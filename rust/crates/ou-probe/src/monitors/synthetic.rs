@@ -4,6 +4,7 @@
 //! concurrency limits, TOTP redaction, the check's screenshot budget, and complete fault
 //! isolation.
 
+use crate::client::error_chain;
 use crate::monitors::check_budget::CheckLimit;
 use crate::monitors::totp::{TotpCodeIssuer, TotpSecretSpec};
 use crate::unreadable;
@@ -11,7 +12,7 @@ use crate::wire::{
     BrowserType, CapturedMetric, RetryAttempt, ScreenSizeType, SyntheticMonitorResponse,
 };
 use bytes::Bytes;
-use http::{header, HeaderValue, Method, Request, Uri};
+use http::{header, HeaderValue, Method, Request, StatusCode, Uri};
 use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
@@ -21,6 +22,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -47,6 +49,10 @@ const RUNNER_CONCURRENCY_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Timeout for querying `GET /healthz` on the browser runner.
 const RUNNER_HEALTHZ_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long a check waits, all its runs together, for a browser runner that does not answer. The
+/// runner restarts when it is updated, when it fails and when it runs out of memory.
+const RUNNER_RETURN_WAIT: Duration = Duration::from_secs(60);
 
 /// Optional response header carrying the runner's effective concurrency limit.
 const HEADER_RUNNER_CONCURRENCY: &str = "x-browser-runner-concurrency";
@@ -236,6 +242,63 @@ impl BrowserRunnerKey {
     }
 }
 
+/// Why the browser runner made no run. It says nothing of the website.
+#[derive(Debug)]
+struct RunnerFailure {
+    /// What people are told. They cannot see the runner.
+    cause: String,
+    /// What the probe's log says.
+    details: String,
+}
+
+impl RunnerFailure {
+    fn new(cause: &str, details: impl fmt::Display) -> Self {
+        Self {
+            cause: format!("{cause} The probe's log says why."),
+            details: details.to_string(),
+        }
+    }
+
+    /// It could not be reached, hung up, or took longer than any run may.
+    fn no_answer(details: impl fmt::Display) -> Self {
+        Self::new("The probe's browser runner did not answer.", details)
+    }
+
+    /// It answered `status` in place of a result, and may have said why.
+    fn refused(status: StatusCode, body: &[u8]) -> Self {
+        let answer: Option<Value> = serde_json::from_slice(body).ok();
+        let why = answer
+            .as_ref()
+            .and_then(|answer| answer.get("error")?.as_str());
+        let why = why.map_or_else(
+            || format!("it answered with HTTP {status}."),
+            str::to_string,
+        );
+        let body: String = String::from_utf8_lossy(body).chars().take(500).collect();
+        Self {
+            cause: format!("The probe's browser runner did not make the run: {why}"),
+            details: format!("HTTP {status}: {body}"),
+        }
+    }
+
+    /// It answered with something that is no result.
+    fn no_result(error: &serde_json::Error) -> Self {
+        let cause = "The probe's browser runner sent an answer that the probe could not read.";
+        Self::new(cause, error)
+    }
+}
+
+/// Whether a run that failed is made again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Retry {
+    /// It would end the same.
+    Never,
+    /// The script failed, or the browser: as often as the monitor says.
+    AsSet,
+    /// The browser runner did not make it: once more at least, when the runner answers again.
+    WhenTheRunnerIsBack,
+}
+
 #[derive(Debug)]
 struct LimiterState {
     active: usize,
@@ -374,6 +437,7 @@ pub struct BrowserRunnerClient {
     key: BrowserRunnerKey,
     screenshot_bytes_per_check: u64,
     retry_delay: Duration,
+    runner_return_wait: Duration,
     runner_concurrency_discovery: bool,
 }
 
@@ -447,6 +511,8 @@ struct TimeOfRuns {
     to_come: u32,
     /// The time that the longest run so far took.
     longest: Duration,
+    /// How much longer the check waits for a runner that does not answer.
+    runner_return_wait: Duration,
 }
 
 impl TimeOfRuns {
@@ -491,6 +557,7 @@ impl BrowserRunnerClient {
             key: BrowserRunnerKey::Unset,
             screenshot_bytes_per_check: DEFAULT_SYNTHETIC_SCREENSHOT_BYTES_PER_CHECK,
             retry_delay: DEFAULT_SYNTHETIC_RETRY_DELAY,
+            runner_return_wait: RUNNER_RETURN_WAIT,
             runner_concurrency_discovery: false,
         }
     }
@@ -518,6 +585,13 @@ impl BrowserRunnerClient {
     /// Overrides the delay between script error retries (defaults to `1000ms`).
     pub const fn with_retry_delay(mut self, delay: Duration) -> Self {
         self.retry_delay = delay;
+        self
+    }
+
+    /// This client, a check waiting at most `wait` for a runner that does not answer.
+    #[cfg(test)]
+    pub(crate) const fn with_runner_return_wait(mut self, wait: Duration) -> Self {
+        self.runner_return_wait = wait;
         self
     }
 
@@ -560,7 +634,20 @@ impl BrowserRunnerClient {
     /// concurrency ceiling when `{ "concurrency": N }` is reported, and returns the
     /// discovered runner concurrency (if any).
     pub async fn sync_runner_concurrency(&self) -> Option<usize> {
-        let endpoint = self.endpoint.as_ref()?;
+        self.ask_runner().await.ok().flatten()
+    }
+
+    /// Whether the runner answers.
+    async fn runner_answers(&self) -> bool {
+        self.ask_runner().await.is_ok()
+    }
+
+    /// Asks the runner how it is, and keeps the answer: how many runs it makes at once, if it
+    /// says, or why it does not answer.
+    async fn ask_runner(&self) -> Result<Option<usize>, String> {
+        let Some(endpoint) = self.endpoint.as_ref() else {
+            return Ok(None);
+        };
         let res = match endpoint {
             BrowserRunnerEndpoint::Http(base_url) => {
                 self.fetch_healthz_concurrency_http(base_url).await
@@ -569,16 +656,11 @@ impl BrowserRunnerClient {
                 self.fetch_healthz_concurrency_unix(sock_path).await
             }
         };
-        match res {
-            Ok(discovered) => {
-                self.limiter.mark_synced(discovered, true, None);
-                discovered
-            }
-            Err(err) => {
-                self.limiter.mark_synced(None, false, Some(err));
-                None
-            }
+        match &res {
+            Ok(discovered) => self.limiter.mark_synced(*discovered, true, None),
+            Err(error) => self.limiter.mark_synced(None, false, Some(error.clone())),
         }
+        res
     }
 
     async fn maybe_sync_runner_concurrency(&self) {
@@ -675,9 +757,9 @@ impl BrowserRunnerClient {
         .await
     }
 
-    /// Makes the runs of `check`, one after the other. A run that fails is made again as often as
-    /// the check says and its time allows, with fresh TOTP codes, and keeps its attempt history;
-    /// only the attempt that is kept is charged against the check's screenshot budget.
+    /// Makes the runs of `check`, one after the other. A run that fails is made again as its
+    /// [`Retry`] says and the check's time allows, with fresh TOTP codes, and keeps its attempt
+    /// history; only the attempt that is kept is charged against the check's screenshot budget.
     pub(crate) async fn run_synthetic_check(
         &self,
         check: SyntheticCheck<'_>,
@@ -691,6 +773,7 @@ impl BrowserRunnerClient {
             limit: check.limit,
             to_come: u32::try_from(runs.len()).unwrap_or(u32::MAX),
             longest: Duration::ZERO,
+            runner_return_wait: self.runner_return_wait,
         };
         let mut results = Vec::with_capacity(runs.len());
         for &(browser_type, screen_size_type) in runs {
@@ -740,6 +823,7 @@ impl BrowserRunnerClient {
 
         let mut totp = TotpCodeIssuer::new(check.totp_secrets.clone());
         let mut attempt_history: Vec<RetryAttempt> = Vec::new();
+        let (mut failed_runs, mut runner_failures) = (0, 0);
 
         loop {
             let attempt_number = u32::try_from(attempt_history.len() + 1).unwrap_or(u32::MAX);
@@ -752,22 +836,25 @@ impl BrowserRunnerClient {
                 &mut totp,
                 max_screenshot_bytes,
             );
-            let attempt = async { Ok::<_, String>(attempt.await) };
-            let attempt = unreadable::attempt("The browser runner", attempt);
-            let attempt = match check.limit {
+            let attempt = unreadable::attempt("The probe's browser runner", attempt);
+            let ended = match check.limit {
                 Some(limit) => {
                     let ended = limit.wait_for(attempt).await;
-                    ended.unwrap_or_else(|| Err(limit.exceeded()))
+                    ended.ok_or_else(|| limit.exceeded())
                 }
-                None => attempt.await,
+                None => Ok(attempt.await),
             };
-            time.longest = time.longest.max(started.elapsed() + self.retry_delay);
-            let (mut response, retryable) = attempt.unwrap_or_else(|cause| {
-                let took_ms = started.elapsed().as_secs_f64() * 1000.0;
-                let response =
-                    error_synthetic_response(browser_type, screen_size_type, cause, took_ms);
-                (response, true)
-            });
+            let took = started.elapsed();
+            time.longest = time.longest.max(took + self.retry_delay);
+            let failed = |cause| {
+                let took_ms = took.as_secs_f64() * 1000.0;
+                error_synthetic_response(browser_type, screen_size_type, cause, took_ms)
+            };
+            let (mut response, retry) = match ended {
+                Ok(Ok(made)) => made,
+                Ok(Err(cause)) => (failed(cause), Retry::WhenTheRunnerIsBack),
+                Err(cause) => (failed(cause), Retry::Never),
+            };
 
             attempt_history.push(RetryAttempt {
                 attempt_number,
@@ -775,9 +862,20 @@ impl BrowserRunnerClient {
                 execution_time_in_ms: response.execution_time_in_ms,
             });
 
-            let has_error = response.script_error.is_some();
-            let is_tried_again = has_error && retryable && attempt_number <= max_retries;
-            if is_tried_again && time.holds_another_run() {
+            let may_be_made_again = match retry {
+                Retry::Never => false,
+                Retry::AsSet => {
+                    failed_runs += 1;
+                    response.script_error.is_some() && failed_runs <= max_retries
+                }
+                Retry::WhenTheRunnerIsBack => {
+                    runner_failures += 1;
+                    runner_failures <= max_retries.max(1)
+                        && time.holds_another_run()
+                        && self.runner_is_back(time).await
+                }
+            };
+            if may_be_made_again && time.holds_another_run() {
                 if !self.retry_delay.is_zero() {
                     tokio::time::sleep(self.retry_delay).await;
                 }
@@ -806,6 +904,21 @@ impl BrowserRunnerClient {
         }
     }
 
+    /// Waits until the runner answers, for as much of the check's time as is left for that.
+    async fn runner_is_back(&self, time: &mut TimeOfRuns) -> bool {
+        let started = tokio::time::Instant::now();
+        let back = async {
+            while !self.runner_answers().await {
+                tokio::time::sleep(self.retry_delay).await;
+            }
+        };
+        let left = time.limit.map_or(Duration::MAX, |limit| limit.left());
+        let wait = time.runner_return_wait.min(left);
+        let is_back = tokio::time::timeout(wait, back).await.is_ok();
+        time.runner_return_wait = time.runner_return_wait.saturating_sub(started.elapsed());
+        is_back
+    }
+
     async fn run_single_attempt(
         &self,
         script: &str,
@@ -814,9 +927,9 @@ impl BrowserRunnerClient {
         timeout: Duration,
         totp: &mut TotpCodeIssuer,
         max_screenshot_bytes: u64,
-    ) -> (SyntheticMonitorResponse, bool) {
+    ) -> Result<(SyntheticMonitorResponse, Retry), String> {
         let Some(ref endpoint) = self.endpoint else {
-            return (
+            return Ok((
                 error_synthetic_response(
                     browser_type,
                     screen_size_type,
@@ -824,23 +937,23 @@ impl BrowserRunnerClient {
                         .to_string(),
                     0.0,
                 ),
-                false,
-            );
+                Retry::Never,
+            ));
         };
 
         self.maybe_sync_runner_concurrency().await;
 
         let slot_wait_start = Instant::now();
         let Some(_permit) = self.limiter.acquire_timeout(timeout).await else {
-            return (
+            return Ok((
                 error_synthetic_response(
                     browser_type,
                     screen_size_type,
                     "Timed out waiting for synthetic monitor concurrency slot".to_string(),
                     slot_wait_start.elapsed().as_secs_f64() * 1000.0,
                 ),
-                true,
-            );
+                Retry::AsSet,
+            ));
         };
 
         // Fill TOTP codes AFTER acquiring our concurrency slot (and waiting for minimum
@@ -848,15 +961,15 @@ impl BrowserRunnerClient {
         let filled_script = match totp.fill(script).await {
             Ok(s) => s,
             Err(e) => {
-                return (
+                return Ok((
                     error_synthetic_response(
                         browser_type,
                         screen_size_type,
                         totp.redact_str(&e.to_string()),
                         0.0,
                     ),
-                    false,
-                );
+                    Retry::Never,
+                ));
             }
         };
 
@@ -877,92 +990,90 @@ impl BrowserRunnerClient {
         };
 
         let transport_timeout = timeout + RUNNER_TIME_ALLOWANCE;
-        let dispatch_res = match self.key.current() {
-            Err(error) => Err(error),
-            Ok(key) => match endpoint {
-                BrowserRunnerEndpoint::Http(base_url) => {
-                    self.dispatch_http(base_url, &req_body, key.as_deref(), transport_timeout)
-                        .await
-                }
-                BrowserRunnerEndpoint::UnixSocket(sock_path) => {
-                    self.dispatch_unix_socket(
-                        sock_path,
-                        &req_body,
-                        key.as_deref(),
-                        transport_timeout,
-                    )
-                    .await
-                }
-            },
-        };
+        let answer = self.dispatch(endpoint, &req_body, transport_timeout).await;
+        let runner_resp = answer.map_err(|failure| {
+            let details = totp.redact_str(&failure.details);
+            unreadable::note(&format!("the browser runner made no run: {details}"));
+            totp.redact_str(&failure.cause)
+        })?;
 
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        match dispatch_res {
-            Ok(runner_resp) => {
-                if !runner_resp.issued_totp_codes.is_empty() {
-                    totp.record_issued_codes(&runner_resp.issued_totp_codes);
+        if !runner_resp.issued_totp_codes.is_empty() {
+            totp.record_issued_codes(&runner_resp.issued_totp_codes);
+        }
+        // The runner keeps a run to its share; one that kept more keeps no more here.
+        let screenshots = runner_resp.screenshots.map(|map| {
+            let mut kept = BTreeMap::new();
+            let mut total = 0u64;
+            for (name, encoded) in map {
+                let bytes = screenshot_bytes(&encoded);
+                if total.saturating_add(bytes) <= max_screenshot_bytes {
+                    total = total.saturating_add(bytes);
+                    kept.insert(name, encoded);
                 }
-                // The runner keeps a run to its share; one that kept more keeps no more here.
-                let screenshots = runner_resp.screenshots.map(|map| {
-                    let mut kept = BTreeMap::new();
-                    let mut total = 0u64;
-                    for (name, encoded) in map {
-                        let bytes = screenshot_bytes(&encoded);
-                        if total.saturating_add(bytes) <= max_screenshot_bytes {
-                            total = total.saturating_add(bytes);
-                            kept.insert(name, encoded);
-                        }
-                    }
-                    kept
-                });
-                let captured_metrics = runner_resp
-                    .captured_metrics
-                    .into_iter()
-                    .map(|mut m| {
-                        m.name = totp.redact_str(&m.name);
-                        if let Some(attrs) = m.attributes.take() {
-                            let mut clean = serde_json::Map::new();
-                            for (k, v) in attrs {
-                                clean.insert(totp.redact_str(&k), totp.redact_value(&v));
-                            }
-                            m.attributes = Some(clean);
-                        }
-                        m
-                    })
-                    .collect();
-                (
-                    SyntheticMonitorResponse {
-                        result: runner_resp.result.map(|v| totp.redact_value(&v)),
-                        script_error: runner_resp.script_error.map(|e| totp.redact_str(&e)),
-                        log_messages: runner_resp
-                            .log_messages
-                            .iter()
-                            .map(|m| totp.redact_str(m))
-                            .collect(),
-                        captured_metrics,
-                        execution_time_in_ms: if runner_resp.execution_time_in_ms > 0.0 {
-                            runner_resp.execution_time_in_ms
-                        } else {
-                            elapsed_ms
-                        },
-                        screenshots,
-                        browser_type,
-                        screen_size_type,
-                        retry_attempts: None,
-                        total_attempts: Some(1),
-                    },
-                    true,
-                )
             }
-            Err(err_msg) => (
-                error_synthetic_response(
-                    browser_type,
-                    screen_size_type,
-                    totp.redact_str(&err_msg),
-                    elapsed_ms,
-                ),
-                true,
-            ),
+            kept
+        });
+        let captured_metrics = runner_resp
+            .captured_metrics
+            .into_iter()
+            .map(|mut m| {
+                m.name = totp.redact_str(&m.name);
+                if let Some(attrs) = m.attributes.take() {
+                    let mut clean = serde_json::Map::new();
+                    for (k, v) in attrs {
+                        clean.insert(totp.redact_str(&k), totp.redact_value(&v));
+                    }
+                    m.attributes = Some(clean);
+                }
+                m
+            })
+            .collect();
+        let response = SyntheticMonitorResponse {
+            result: runner_resp.result.map(|v| totp.redact_value(&v)),
+            script_error: runner_resp.script_error.map(|e| totp.redact_str(&e)),
+            log_messages: runner_resp
+                .log_messages
+                .iter()
+                .map(|m| totp.redact_str(m))
+                .collect(),
+            captured_metrics,
+            execution_time_in_ms: if runner_resp.execution_time_in_ms > 0.0 {
+                runner_resp.execution_time_in_ms
+            } else {
+                elapsed_ms
+            },
+            screenshots,
+            browser_type,
+            screen_size_type,
+            retry_attempts: None,
+            total_attempts: Some(1),
+        };
+        Ok((response, Retry::AsSet))
+    }
+
+    /// Sends the runner a run, with the key it wants.
+    async fn dispatch(
+        &self,
+        endpoint: &BrowserRunnerEndpoint,
+        req_body: &BrowserRunnerJobRequest,
+        timeout: Duration,
+    ) -> Result<BrowserRunnerJobResponse, RunnerFailure> {
+        let key = self.key.current().map_err(|error| {
+            RunnerFailure::new(
+                "The probe could not read the key of its browser runner.",
+                error,
+            )
+        })?;
+        match endpoint {
+            BrowserRunnerEndpoint::Http(base_url) => {
+                self.dispatch_http(base_url, req_body, key.as_deref(), timeout)
+                    .await
+            }
+            BrowserRunnerEndpoint::UnixSocket(sock_path) => {
+                self.dispatch_unix_socket(sock_path, req_body, key.as_deref(), timeout)
+                    .await
+            }
         }
     }
 
@@ -972,16 +1083,14 @@ impl BrowserRunnerClient {
         job: &BrowserRunnerJobRequest,
         key: Option<&str>,
         timeout: Duration,
-    ) -> Result<BrowserRunnerJobResponse, String> {
+    ) -> Result<BrowserRunnerJobResponse, RunnerFailure> {
+        let lost = |error: reqwest::Error| RunnerFailure::no_answer(error_chain(&error));
         let url = format!("{base_url}/run");
         let mut request = self.http.post(&url).timeout(timeout).json(job);
         if let Some(key) = key {
             request = request.bearer_auth(key);
         }
-        let resp = request
-            .send()
-            .await
-            .map_err(|e| format!("browser runner HTTP request failed: {e}"))?;
+        let resp = request.send().await.map_err(lost)?;
         if let Some(c) = resp
             .headers()
             .get(HEADER_RUNNER_CONCURRENCY)
@@ -992,18 +1101,11 @@ impl BrowserRunnerClient {
             self.limiter.mark_synced(Some(c), true, None);
         }
         let status = resp.status();
-        let body = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("browser runner read failed: {e}"))?;
+        let body = resp.bytes().await.map_err(lost)?;
         if !status.is_success() {
-            return Err(format!(
-                "browser runner returned HTTP {status}: {}",
-                String::from_utf8_lossy(&body)
-            ));
+            return Err(RunnerFailure::refused(status, &body));
         }
-        serde_json::from_slice(&body)
-            .map_err(|e| format!("browser runner returned invalid JSON: {e}"))
+        serde_json::from_slice(&body).map_err(|error| RunnerFailure::no_result(&error))
     }
 
     async fn dispatch_unix_socket(
@@ -1012,7 +1114,7 @@ impl BrowserRunnerClient {
         job: &BrowserRunnerJobRequest,
         key: Option<&str>,
         timeout: Duration,
-    ) -> Result<BrowserRunnerJobResponse, String> {
+    ) -> Result<BrowserRunnerJobResponse, RunnerFailure> {
         // A plain struct of strings, numbers and enums always serializes.
         let payload = serde_json::to_vec(job).unwrap_or_default();
         let mut req = Request::new(Full::new(Bytes::from(payload)));
@@ -1031,16 +1133,18 @@ impl BrowserRunnerClient {
         }
 
         let fut = async move {
-            let stream = UnixStream::connect(socket_path)
-                .await
-                .map_err(|e| format!("browser runner unix socket connect failed: {e}"))?;
+            let lost = |error: hyper::Error| RunnerFailure::no_answer(error_chain(&error));
+            let stream = UnixStream::connect(socket_path).await.map_err(|error| {
+                let socket = socket_path.display();
+                RunnerFailure::no_answer(format!("the socket {socket}: {error}"))
+            })?;
             let resp = async {
                 let (mut sender, conn) = http1::handshake(TokioIo::new(stream)).await?;
                 tokio::spawn(conn);
                 sender.send_request(req).await
             }
             .await
-            .map_err(|e| format!("browser runner unix request failed: {e}"))?;
+            .map_err(lost)?;
             if let Some(c) = resp
                 .headers()
                 .get(HEADER_RUNNER_CONCURRENCY)
@@ -1051,26 +1155,19 @@ impl BrowserRunnerClient {
                 self.limiter.mark_synced(Some(c), true, None);
             }
             let status = resp.status();
-            let bytes = resp
-                .into_body()
-                .collect()
-                .await
-                .map_err(|e| format!("browser runner unix body read failed: {e}"))?
-                .to_bytes();
+            let bytes = resp.into_body().collect().await.map_err(lost)?.to_bytes();
 
             if !status.is_success() {
-                return Err(format!(
-                    "browser runner unix returned HTTP {status}: {}",
-                    String::from_utf8_lossy(&bytes)
-                ));
+                return Err(RunnerFailure::refused(status, &bytes));
             }
-            serde_json::from_slice(&bytes)
-                .map_err(|e| format!("browser runner unix invalid JSON: {e}"))
+            serde_json::from_slice(&bytes).map_err(|error| RunnerFailure::no_result(&error))
         };
 
-        tokio::time::timeout(timeout, fut)
-            .await
-            .map_err(|_| "browser runner unix socket request timed out".to_string())?
+        let in_time = tokio::time::timeout(timeout, fut).await;
+        in_time.map_err(|_| {
+            let seconds = timeout.as_secs_f64();
+            RunnerFailure::no_answer(format!("nothing came within {seconds} seconds"))
+        })?
     }
 }
 
@@ -1105,9 +1202,8 @@ fn error_synthetic_response(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{joined, serve, serve_raw_http};
+    use crate::test_support::{capture_logs, joined, serve, serve_raw_http};
     use axum::{
-        http::StatusCode,
         routing::{get, post},
         Json, Router,
     };
@@ -1118,6 +1214,15 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::UnixListener;
+
+    const NO_ANSWER: &str = "The probe's browser runner did not answer. The probe's log says why.";
+    const NO_RESULT: &str = "The probe's browser runner sent an answer that the probe could not \
+                             read. The probe's log says why.";
+    const NO_KEY: &str = "The probe could not read the key of its browser runner. The probe's log \
+                          says why.";
+    const HTTP_500: &str =
+        "The probe's browser runner did not make the run: it answered with HTTP \
+                            500 Internal Server Error.";
 
     /// Answers one connection on a Unix socket at `path` with the raw bytes in
     /// `response`, then closes it.
@@ -1176,6 +1281,7 @@ mod tests {
             1,
             false,
         )
+        .with_runner_return_wait(Duration::ZERO)
         .with_key(key);
         let res = run_once(&client, "return 1;").await;
         Ok(match res.result {
@@ -1245,21 +1351,30 @@ mod tests {
             "Bearer secret-key"
         );
         // No key: the runner refuses the check.
-        assert!(carried_key(BrowserRunnerKey::Unset)
-            .await?
-            .contains("HTTP 401 Unauthorized: no key"));
-        // A key file that cannot be read, or holds nothing: the check is not sent.
         assert_eq!(
-            carried_key(BrowserRunnerKey::File(missing.clone())).await?,
-            format!(
-                "Could not read the browser runner's key from {} (No such file or directory (os error 2))",
-                missing.display()
-            )
+            carried_key(BrowserRunnerKey::Unset).await?,
+            "The probe's browser runner did not make the run: it answered with HTTP 401 \
+             Unauthorized."
         );
-        assert_eq!(
-            carried_key(BrowserRunnerKey::File(empty.clone())).await?,
-            format!("The browser runner's key file {} is empty", empty.display())
-        );
+        // A key file that cannot be read, or holds nothing: the check is not sent. Which file it
+        // is, the probe's log says.
+        for (file, why) in [
+            (
+                missing.clone(),
+                format!(
+                    "Could not read the browser runner's key from {} (No such file or directory (os error 2))",
+                    missing.display()
+                ),
+            ),
+            (
+                empty.clone(),
+                format!("The browser runner's key file {} is empty", empty.display()),
+            ),
+        ] {
+            let (logs, _guard) = capture_logs();
+            assert_eq!(carried_key(BrowserRunnerKey::File(file)).await?, NO_KEY);
+            assert_eq!(logs.count(&why), 1, "{why}: {logs:?}");
+        }
 
         // Over a Unix socket too.
         let sock_path = dir.path().join("runner.sock");
@@ -1350,7 +1465,8 @@ mod tests {
             Some(BrowserRunnerEndpoint::Http(format!("http://{addr}"))),
             2,
             false,
-        );
+        )
+        .with_runner_return_wait(Duration::ZERO);
         let ok = http_client
             .run_synthetic_monitor(
                 "await page.goto('https://example.com');",
@@ -1382,10 +1498,7 @@ mod tests {
                 &BTreeMap::new(),
             )
             .await;
-        assert!(crashed[0]
-            .script_error
-            .as_deref()
-            .is_some_and(|e| e.contains("OOM killed")));
+        assert_eq!(crashed[0].script_error.as_deref(), Some(HTTP_500));
 
         // 3. Unix domain socket sidecar dispatch
         let dir = tempfile::tempdir()?;
@@ -1439,7 +1552,8 @@ mod tests {
             )),
             1,
             false,
-        );
+        )
+        .with_runner_return_wait(Duration::ZERO);
         let dead_res = dead_http
             .run_synthetic_monitor(
                 "return 1;",
@@ -1449,7 +1563,7 @@ mod tests {
                 &BTreeMap::new(),
             )
             .await;
-        assert!(dead_res[0].script_error.is_some());
+        assert_eq!(dead_res[0].script_error.as_deref(), Some(NO_ANSWER));
 
         let bad_json_app = Router::new().route(
             "/run",
@@ -1469,14 +1583,12 @@ mod tests {
             Some(BrowserRunnerEndpoint::Http(format!("http://{bj_addr}"))),
             1,
             false,
-        );
+        )
+        .with_runner_return_wait(Duration::ZERO);
         let bj_res = bj_client
             .run_synthetic_monitor("BAD", &[], &[], Duration::from_secs(1), &BTreeMap::new())
             .await;
-        assert!(bj_res[0]
-            .script_error
-            .as_deref()
-            .is_some_and(|e| e.contains("invalid JSON")));
+        assert_eq!(bj_res[0].script_error.as_deref(), Some(NO_RESULT));
         let zero_ms_res = bj_client
             .run_synthetic_monitor(
                 "ZERO_MS",
@@ -1522,7 +1634,8 @@ mod tests {
             )),
             1,
             false,
-        );
+        )
+        .with_runner_return_wait(Duration::ZERO);
         let mu_res = missing_unix
             .run_synthetic_monitor(
                 "return 1;",
@@ -1532,7 +1645,7 @@ mod tests {
                 &BTreeMap::new(),
             )
             .await;
-        assert!(mu_res[0].script_error.is_some());
+        assert_eq!(mu_res[0].script_error.as_deref(), Some(NO_ANSWER));
 
         let err_sock = dir.path().join("err.sock");
         serve_raw_unix(
@@ -1540,7 +1653,8 @@ mod tests {
             b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail",
         )?;
         let err_uc =
-            BrowserRunnerClient::new(Some(BrowserRunnerEndpoint::UnixSocket(err_sock)), 1, false);
+            BrowserRunnerClient::new(Some(BrowserRunnerEndpoint::UnixSocket(err_sock)), 1, false)
+                .with_runner_return_wait(Duration::ZERO);
         let u500 = err_uc
             .run_synthetic_monitor(
                 "return 1;",
@@ -1550,17 +1664,15 @@ mod tests {
                 &BTreeMap::new(),
             )
             .await;
-        assert!(u500[0]
-            .script_error
-            .as_deref()
-            .is_some_and(|e| e.contains("500")));
+        assert_eq!(u500[0].script_error.as_deref(), Some(HTTP_500));
         let bad_sock = dir.path().join("bad.sock");
         serve_raw_unix(
             &bad_sock,
             b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad",
         )?;
         let bad_uc =
-            BrowserRunnerClient::new(Some(BrowserRunnerEndpoint::UnixSocket(bad_sock)), 1, false);
+            BrowserRunnerClient::new(Some(BrowserRunnerEndpoint::UnixSocket(bad_sock)), 1, false)
+                .with_runner_return_wait(Duration::ZERO);
         let ubad = bad_uc
             .run_synthetic_monitor(
                 "return 1;",
@@ -1570,10 +1682,7 @@ mod tests {
                 &BTreeMap::new(),
             )
             .await;
-        assert!(ubad[0]
-            .script_error
-            .as_deref()
-            .is_some_and(|e| e.contains("invalid JSON")));
+        assert_eq!(ubad[0].script_error.as_deref(), Some(NO_RESULT));
         Ok(())
     }
 
@@ -1672,10 +1781,10 @@ mod tests {
             Some(BrowserRunnerEndpoint::Http(format!("http://{addr}"))),
             1,
             false,
-        );
+        )
+        .with_runner_return_wait(Duration::ZERO);
         let res = run_once(&client, "return 1;").await;
-        let err = res.script_error.unwrap_or_default();
-        assert!(err.starts_with("browser runner read failed"), "{err}");
+        assert_eq!(res.script_error.as_deref(), Some(NO_ANSWER));
         drop(client);
         assert!(joined(server)
             .await??
@@ -1690,15 +1799,10 @@ mod tests {
         let hang_up = dir.path().join("hang-up.sock");
         serve_raw_unix(&hang_up, b"")?;
         let client =
-            BrowserRunnerClient::new(Some(BrowserRunnerEndpoint::UnixSocket(hang_up)), 1, false);
-        let err = run_once(&client, "return 1;")
-            .await
-            .script_error
-            .unwrap_or_default();
-        assert!(
-            err.starts_with("browser runner unix request failed"),
-            "{err}"
-        );
+            BrowserRunnerClient::new(Some(BrowserRunnerEndpoint::UnixSocket(hang_up)), 1, false)
+                .with_runner_return_wait(Duration::ZERO);
+        let res = run_once(&client, "return 1;").await;
+        assert_eq!(res.script_error.as_deref(), Some(NO_ANSWER));
 
         let truncated = dir.path().join("truncated.sock");
         serve_raw_unix(
@@ -1706,15 +1810,10 @@ mod tests {
             b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"res",
         )?;
         let client =
-            BrowserRunnerClient::new(Some(BrowserRunnerEndpoint::UnixSocket(truncated)), 1, false);
-        let err = run_once(&client, "return 1;")
-            .await
-            .script_error
-            .unwrap_or_default();
-        assert!(
-            err.starts_with("browser runner unix body read failed"),
-            "{err}"
-        );
+            BrowserRunnerClient::new(Some(BrowserRunnerEndpoint::UnixSocket(truncated)), 1, false)
+                .with_runner_return_wait(Duration::ZERO);
+        let res = run_once(&client, "return 1;").await;
+        assert_eq!(res.script_error.as_deref(), Some(NO_ANSWER));
         Ok(())
     }
 
@@ -1726,14 +1825,173 @@ mod tests {
         // Bound but never accepted: the connection queues in the backlog unanswered.
         let _silent = UnixListener::bind(&path)?;
         let client = BrowserRunnerClient::new(None, 1, false);
-        let err = client
+        let failure = client
             .dispatch_unix_socket(&path, &job(), None, Duration::from_millis(50))
             .await
-            .err();
+            .err()
+            .ok_or("answered")?;
+        assert_eq!(failure.cause, NO_ANSWER);
+        assert_eq!(failure.details, "nothing came within 0.05 seconds");
+        Ok(())
+    }
+
+    /// What became of each attempt at the only run of a check, which is tried again `retries`
+    /// times after a failure of the script.
+    async fn attempts(
+        client: &BrowserRunnerClient,
+        retries: u32,
+    ) -> Result<Vec<Option<String>>, crate::test_support::BoxError> {
+        let check = SyntheticCheck {
+            script: "return 1;",
+            runs: &SyntheticRuns::new(&[], &[ScreenSizeType::Desktop]),
+            timeout: Duration::from_secs(2),
+            totp_secrets: &BTreeMap::new(),
+            retry_count_on_error: retries,
+            limit: None,
+        };
+        let mut results = client.run_synthetic_check(check).await;
+        let result = results.pop().ok_or("no result")?;
+        Ok(result.retry_attempts.map_or_else(
+            || vec![result.script_error],
+            |attempts| {
+                attempts
+                    .into_iter()
+                    .map(|attempt| attempt.script_error)
+                    .collect()
+            },
+        ))
+    }
+
+    /// Issue #17784: a browser runner restarts when it is updated and when it runs out of memory.
+    /// Each run that it was making then failed, and with it the check of a website that was up.
+    #[tokio::test]
+    async fn a_run_is_made_again_when_the_runner_that_hung_up_is_back(
+    ) -> Result<(), crate::test_support::BoxError> {
+        let dir = tempfile::tempdir()?;
+        let (socket, key) = (dir.path().join("runner.sock"), dir.path().join("key"));
+        std::fs::write(&key, "old")?;
+        let first = UnixListener::bind(&socket)?;
+        let (its_socket, its_key) = (socket.clone(), key.clone());
+        let runner = tokio::spawn(async move {
+            let hung_up_on = first.accept().await?;
+            drop((hung_up_on, first));
+            std::fs::remove_file(&its_socket)?;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            // It writes a new key each time it starts.
+            std::fs::write(&its_key, "new")?;
+            let run = |headers: axum::http::HeaderMap| async move {
+                let has_new_key = headers
+                    .get("authorization")
+                    .is_some_and(|key| key == "Bearer new");
+                Json(json!({ "result": has_new_key }))
+            };
+            let app = Router::new()
+                .route(
+                    "/healthz",
+                    get(|| async { Json(json!({ "concurrency": 2 })) }),
+                )
+                .route("/run", post(run));
+            axum::serve(UnixListener::bind(&its_socket)?, app).await
+        });
+        let endpoint = BrowserRunnerEndpoint::UnixSocket(socket);
+        let client = BrowserRunnerClient::new(Some(endpoint), 1, false)
+            .with_key(BrowserRunnerKey::File(key))
+            .with_retry_delay(Duration::from_millis(1));
+
+        // The monitor's own setting is not to try again.
+        let attempts = attempts(&client, 0).await?;
+
+        assert_eq!(attempts, [Some(NO_ANSWER.to_string()), None]);
+        assert_eq!(client.playwright_status(), (true, None));
         assert_eq!(
-            err.as_deref(),
-            Some("browser runner unix socket request timed out")
+            run_once(&client, "return 1;").await.result,
+            Some(json!(true))
         );
+        runner.abort();
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_check_waits_a_minute_for_its_runner_and_fails_without_saying_where_it_runs(
+    ) -> Result<(), crate::test_support::BoxError> {
+        let dir = tempfile::tempdir()?;
+        let socket = dir.path().join("runner.sock");
+        let (logs, _guard) = capture_logs();
+        let endpoint = BrowserRunnerEndpoint::UnixSocket(socket.clone());
+        let client = BrowserRunnerClient::new(Some(endpoint), 1, false);
+        let sizes = [
+            ScreenSizeType::Desktop,
+            ScreenSizeType::Tablet,
+            ScreenSizeType::Mobile,
+        ];
+        let started = tokio::time::Instant::now();
+        let check = SyntheticCheck {
+            script: "return 1;",
+            runs: &SyntheticRuns::new(&[], &sizes),
+            timeout: Duration::from_secs(60),
+            totp_secrets: &BTreeMap::new(),
+            retry_count_on_error: 5,
+            limit: None,
+        };
+
+        let results = client.run_synthetic_check(check).await;
+
+        // All its runs together, not each of them.
+        assert_eq!(started.elapsed().as_secs(), 60);
+        assert_eq!(results.len(), 3);
+        for result in &results {
+            assert_eq!(result.script_error.as_deref(), Some(NO_ANSWER));
+            assert_eq!(result.total_attempts, Some(1));
+        }
+        assert_eq!(logs.count(&socket.display().to_string()), 3, "{logs:?}");
+        assert!(!client.playwright_status().0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failures_of_the_script_and_of_the_runner_are_counted_apart(
+    ) -> Result<(), crate::test_support::BoxError> {
+        const BUSY: &str = "The probe's browser runner did not make the run: The browser runner \
+                            failed to run it.";
+        const FAILED: &str = "The button is not there.";
+        // How the runner answers, how often the monitor tries again, and what each attempt says.
+        let cases = [
+            ("busy failed ok", 0, vec![Some(BUSY), Some(FAILED)]),
+            ("busy failed ok", 1, vec![Some(BUSY), Some(FAILED), None]),
+            ("busy busy ok", 1, vec![Some(BUSY), Some(BUSY)]),
+            ("busy busy ok", 2, vec![Some(BUSY), Some(BUSY), None]),
+            ("failed ok", 0, vec![Some(FAILED)]),
+        ];
+        for (answers, retries, expected) in cases {
+            let left = Arc::new(Mutex::new(answers.rsplit(' ').collect::<Vec<_>>()));
+            let run = move || {
+                let answer = left.lock().pop();
+                async move {
+                    match answer {
+                        Some("busy") => {
+                            let error = json!({ "error": "The browser runner failed to run it." });
+                            (StatusCode::INTERNAL_SERVER_ERROR, Json(error))
+                        }
+                        Some("failed") => (StatusCode::OK, Json(json!({ "scriptError": FAILED }))),
+                        _ => (StatusCode::OK, Json(json!({ "result": 1 }))),
+                    }
+                }
+            };
+            let app = Router::new()
+                .route(
+                    "/healthz",
+                    get(|| async { Json(json!({ "status": "ok" })) }),
+                )
+                .route("/run", post(run));
+            let endpoint = BrowserRunnerEndpoint::Http(format!("http://{}", serve(app).await?));
+            let client = BrowserRunnerClient::new(Some(endpoint), 1, false)
+                .with_retry_delay(Duration::from_millis(1));
+
+            let attempts = attempts(&client, retries).await?;
+
+            let attempts: Vec<_> = attempts.iter().map(Option::as_deref).collect();
+            assert_eq!(attempts, expected, "{answers}, {retries} times again");
+        }
         Ok(())
     }
 
