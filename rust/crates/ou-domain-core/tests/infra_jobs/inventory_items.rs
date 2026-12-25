@@ -4,6 +4,7 @@
 //! `POST /api/inventory-item/get-list`.
 
 use crate::support::{deps, keyless, logged_while, run_job, AnyError, TestResult};
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
@@ -12,17 +13,21 @@ use http_body_util::BodyExt as _;
 use ou_base_api::{
     BaseApiConfig, BaseApiRouter, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims,
 };
+use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
 use ou_db_pg::{
     PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
 use ou_domain_core::infra_jobs::inventory_items::{copy_records, SYNC_INVENTORY_ENTITIES};
 use ou_testkit::TestPgDatabase;
+use ou_workers::catalog::find_job_spec;
 use ou_workers::execution::{DeadlineReason, JobDeadline};
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
@@ -545,6 +550,13 @@ async fn more_records_than_one_page_are_all_copied_and_all_taken_away() -> TestR
     .execute(&mut shop.conn)
     .await?;
     assert_eq!(shop.run().await?, 2001);
+    // An item that says it all already is not even locked.
+    assert_eq!(shop.run().await?, 0);
+    let touched: i64 =
+        sqlx::query_scalar(r#"SELECT count(*) FROM "InventoryItem" WHERE xmax <> 0"#)
+            .fetch_one(&shop.pool)
+            .await?;
+    assert_eq!(touched, 0);
     sqlx::query(r#"DELETE FROM "PodmanHost" WHERE "name" <> 'edge-7'"#)
         .execute(&mut shop.conn)
         .await?;
@@ -555,31 +567,149 @@ async fn more_records_than_one_page_are_all_copied_and_all_taken_away() -> TestR
     Ok(())
 }
 
+/// The cache of a server without Valkey, in which the time of a run is up as soon as it has
+/// kept its place: each run gets through one page.
+struct TimeForOnePage {
+    cache: LocalCacheBackend,
+    deadline: Mutex<JobDeadline>,
+}
+
+#[async_trait]
+impl CacheBackend for TimeForOnePage {
+    async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
+        self.cache.get(key).await
+    }
+
+    async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), CacheError> {
+        let time_is_up = DeadlineReason::Timeout("its time is up".into());
+        self.deadline.lock().end(time_is_up);
+        self.cache.set(key, value, ttl).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), CacheError> {
+        self.cache.delete(key).await
+    }
+}
+
+impl TimeForOnePage {
+    /// The kind each run stopped at, up to the run that came to the end.
+    async fn runs(&self, pool: &PgPool) -> Result<Vec<String>, AnyError> {
+        let mut stopped_at = Vec::new();
+        for _ in 0..100 {
+            let deadline = JobDeadline::none();
+            *self.deadline.lock() = deadline.clone();
+            let (_, logged) = logged_while(copy_records(pool, self, &deadline)).await?;
+            let stop = logged.iter().find_map(|line| {
+                let (_, at) = line.split_once("its time was up at ")?;
+                Some(at.split_once(';')?.0.to_string())
+            });
+            match stop {
+                Some(at) => stopped_at.push(at),
+                None => return Ok(stopped_at),
+            }
+        }
+        Err("no run came to the end".into())
+    }
+}
+
 #[tokio::test]
-async fn a_kind_that_cannot_be_read_does_not_stop_the_others() -> TestResult {
+async fn runs_whose_time_is_up_go_on_from_each_other_to_the_last_kind() -> TestResult {
     let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let mut shop = Shop::open(&db, pool).await?;
-    let host = shop
+    let switch = shop
         .record(
-            "DockerHost",
-            json!({ "name": "build-1", "hostIdentifier": "build-1" }),
+            "NetworkDevice",
+            json!({ "name": "core-1", "hostname": "core-1" }),
         )
         .await?;
-    let gone = JobDeadline::none();
-    gone.end(DeadlineReason::Shutdown("stop".into()));
-    assert_eq!(copy_records(&shop.pool, &gone).await, 0);
-    sqlx::query(r#"ALTER TABLE "CloudResource" RENAME TO "CloudResourceMoved""#)
-        .execute(&mut shop.conn)
-        .await?;
-    let (changed, logged) =
-        logged_while(async { copy_records(&shop.pool, &JobDeadline::none()).await }).await?;
-    assert_eq!(changed, 1);
-    assert_eq!(shop.details(host).await?, json!({ "host.name": "build-1" }));
-    let errors: Vec<&String> = logged
-        .iter()
-        .filter(|line| line.contains("ERROR"))
-        .collect();
-    assert_eq!(errors.len(), 1, "{logged:?}");
-    assert!(errors[0].contains("CloudResource"), "{logged:?}");
+    sqlx::query(
+        r#"INSERT INTO "CloudResource"
+               ("projectId", "version", "name", "slug", "resourceIdentifier")
+           SELECT $1, 1, 'vm-' || n, 'vm-' || n, 'vm-' || n FROM generate_series(1, 1001) AS n"#,
+    )
+    .bind(shop.project)
+    .execute(&mut shop.conn)
+    .await?;
+    let host = json!({ "name": "edge-1", "hostIdentifier": "edge-1" });
+    shop.record("PodmanHost", host).await?;
+    let count = r#"SELECT count(*) FROM "InventoryItem""#;
+    let cache = TimeForOnePage {
+        cache: LocalCacheBackend::new(8),
+        deadline: Mutex::new(JobDeadline::none()),
+    };
+    // Each run stops at the page after its own. A kind has one of records and one of items.
+    let stops = |pages_of_cloud_resources| {
+        let kinds = [
+            ("NetworkDevice", 1),
+            ("CloudResource", pages_of_cloud_resources),
+            ("ServerlessFunction", 2),
+            ("RumApplication", 2),
+            ("IoTDevice", 2),
+            ("DockerHost", 2),
+            ("PodmanHost", 2),
+        ];
+        kinds.map(|(kind, pages)| vec![kind; pages]).concat()
+    };
+
+    assert_eq!(cache.runs(&shop.pool).await?, stops(4));
+    let copied: i64 = sqlx::query_scalar(count).fetch_one(&shop.pool).await?;
+    assert_eq!(copied, 1003);
+
+    // The next run starts with the first kind again.
+    shop.change(
+        r#"UPDATE "NetworkDevice" SET "name" = 'core-2' WHERE "_id" = $1"#,
+        switch,
+    )
+    .await?;
+    for gone in [
+        r#"DELETE FROM "CloudResource""#,
+        r#"DELETE FROM "PodmanHost""#,
+    ] {
+        sqlx::query(gone).execute(&mut shop.conn).await?;
+    }
+    assert_eq!(cache.runs(&shop.pool).await?, stops(3));
+    let left = shop.items(json!({})).await?;
+    let names: Vec<&Value> = left.values().map(|item| &item["displayName"]).collect();
+    assert_eq!(names, [&json!("core-2")]);
+    let left: i64 = sqlx::query_scalar(count).fetch_one(&shop.pool).await?;
+    assert_eq!(left, 1);
+    Ok(())
+}
+
+#[test]
+fn a_run_has_the_time_until_just_before_the_next_one() {
+    let limit = find_job_spec(SYNC_INVENTORY_ENTITIES, false).map(|job| job.timeout_ms);
+    assert_eq!(limit, Some(14 * 60 * 1000));
+}
+
+#[tokio::test]
+async fn a_kind_that_cannot_be_copied_does_not_stop_the_others() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut shop = Shop::open(&db, pool).await?;
+    // One kind that cannot be read, and the last, which cannot be written.
+    for sql in [
+        r#"ALTER TABLE "CloudResource" RENAME TO "CloudResourceMoved""#,
+        r#"ALTER TABLE "InventoryItem" ADD CHECK ("entityType" <> 'podman.host')"#,
+    ] {
+        sqlx::query(sql).execute(&mut shop.conn).await?;
+    }
+    let cache = LocalCacheBackend::new(8);
+    // The run after one that ended with a failure starts with the first kind too.
+    for name in ["build-1", "build-2"] {
+        let record = json!({ "name": name, "hostIdentifier": name });
+        let host = shop.record("DockerHost", record.clone()).await?;
+        shop.record("PodmanHost", record).await?;
+        let run = JobDeadline::none();
+        let (changed, logged) = logged_while(copy_records(&shop.pool, &cache, &run)).await?;
+        assert_eq!(changed, 1);
+        assert_eq!(shop.details(host).await?, json!({ "host.name": name }));
+        let errors: Vec<&String> = logged
+            .iter()
+            .filter(|line| line.contains("ERROR"))
+            .collect();
+        assert_eq!(errors.len(), 2, "{logged:?}");
+        assert!(errors[0].contains("CloudResource"), "{logged:?}");
+        assert!(errors[1].contains("PodmanHost"), "{logged:?}");
+    }
     Ok(())
 }
