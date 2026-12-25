@@ -13,6 +13,7 @@ mod logs;
 mod logs_context;
 mod metrics_exceptions_profiles;
 mod resource_facets;
+mod trace_charts;
 mod traces_llm;
 
 use attribute_lists::*;
@@ -22,6 +23,7 @@ use logs::*;
 use logs_context::logs_context;
 use metrics_exceptions_profiles::*;
 use resource_facets::*;
+use trace_charts::traces_analytics;
 pub use traces_llm::*;
 
 pub(super) use crate::base_api::{rows_to_csv, schema_table, serialize_analytics_row_for_wire};

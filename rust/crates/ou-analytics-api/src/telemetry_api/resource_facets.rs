@@ -4,7 +4,9 @@
 
 use super::*;
 use ou_db_pg::escape_like_literal;
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
+use std::collections::BTreeSet;
 
 /// Where the resources of a facet are kept.
 struct ResourceTable {
@@ -131,18 +133,105 @@ pub(super) async fn list_resources(
     for row in query.fetch_all(pool).await.map_err(failed)? {
         let facet: String = row.try_get("facet").map_err(failed)?;
         let id: Uuid = row.try_get("_id").map_err(failed)?;
-        let name: Option<String> = row.try_get("name").map_err(failed)?;
-        let identifier: Option<String> = row.try_get("identifier").map_err(failed)?;
         listed.entry(facet).or_default().push(ListedResource {
             id: id.to_string(),
-            name: [name, identifier]
-                .into_iter()
-                .flatten()
-                .find(|name| !name.is_empty())
+            name: called(&row)
+                .map_err(failed)?
                 .unwrap_or_else(|| "Unknown".to_string()),
         });
     }
     Ok(listed)
+}
+
+/// What people call the resource of a row: its name, or else what telemetry calls it.
+fn called(row: &PgRow) -> Result<Option<String>, sqlx::Error> {
+    let name: Option<String> = row.try_get("name")?;
+    let identifier: Option<String> = row.try_get("identifier")?;
+    Ok([name, identifier]
+        .into_iter()
+        .flatten()
+        .find(|name| !name.is_empty()))
+}
+
+/// Says the names of hosts, clusters and other resources in the rows of a chart that is split by a
+/// kind of them. An ID whose resource is gone stays, and so do all when the names cannot be read:
+/// the numbers beside them are right without. The IDs of services stay too, the pages name them.
+pub(super) async fn name_resources(
+    pool: Option<&PgPool>,
+    project_id: &str,
+    fields: &[String],
+    rows: &mut [Value],
+) {
+    let (Some(pool), Ok(project)) = (pool, Uuid::parse_str(project_id.trim())) else {
+        return;
+    };
+    for field in fields {
+        let kind = normalize_facet_key(field);
+        let Some(table) = resource_table(kind).filter(|_| kind != "primaryEntityId") else {
+            continue;
+        };
+        let ids: BTreeSet<Uuid> = rows
+            .iter()
+            .filter_map(|row| Uuid::parse_str(row["groupValues"][field].as_str()?).ok())
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let names = match resource_names(pool, project, &table, ids).await {
+            Ok(names) => names,
+            Err(error) => {
+                tracing::warn!(%error, %field, "a chart shows IDs, as the names could not be read");
+                continue;
+            }
+        };
+        for row in rows.iter_mut() {
+            let Some(value) = row["groupValues"].get_mut(field) else {
+                continue;
+            };
+            let id = value.as_str().and_then(|id| Uuid::parse_str(id).ok());
+            if let Some(name) = id.and_then(|id| names.get(&id)) {
+                *value = json!(name);
+            }
+        }
+    }
+}
+
+/// The names of the resources in `table` that have these IDs. Two that are called the same are
+/// told apart by the beginning of their IDs, or a chart would draw them as one line.
+async fn resource_names(
+    pool: &PgPool,
+    project: Uuid,
+    table: &ResourceTable,
+    ids: BTreeSet<Uuid>,
+) -> Result<HashMap<Uuid, String>, sqlx::Error> {
+    let identifier = table
+        .identifier
+        .map_or_else(|| "NULL".to_string(), |column| format!(r#""{column}""#));
+    let sql = format!(
+        r#"SELECT _id, "name"::text AS name, {identifier}::text AS identifier FROM "{}"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND _id = ANY($2)"#,
+        table.name
+    );
+    let found = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(project)
+        .bind(ids.into_iter().collect::<Vec<Uuid>>())
+        .fetch_all(pool)
+        .await?;
+    let mut names: HashMap<Uuid, String> = HashMap::new();
+    let mut holders: HashMap<String, usize> = HashMap::new();
+    for row in &found {
+        if let Some(name) = called(row)? {
+            *holders.entry(name.clone()).or_default() += 1;
+            names.insert(row.try_get("_id")?, name);
+        }
+    }
+    for (id, name) in &mut names {
+        if holders.get(name.as_str()).is_some_and(|held| *held > 1) {
+            let id: String = id.to_string().chars().take(8).collect();
+            name.push_str(&format!(" ({id})"));
+        }
+    }
+    Ok(names)
 }
 
 fn uuids(ids: Vec<String>) -> Vec<Uuid> {

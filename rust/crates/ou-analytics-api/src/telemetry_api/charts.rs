@@ -9,6 +9,8 @@ const DEFAULT_CHART_ROWS: i64 = 10;
 const MAX_CHART_ROWS: i64 = 1000;
 /// The most fields a chart is split by.
 const MAX_DIMENSIONS: usize = 2;
+/// The most points a chart over time is answered with.
+const MAX_CHART_POINTS: usize = 50_000;
 
 const NUMBER_NEEDS_A_FIELD: &str = "A sum, an average, a minimum, a maximum or a percentile reads a numeric log attribute. Set aggregationField to its key, such as duration_ms.";
 const FIELD_HOLDS_NO_NUMBER: &str = "A sum, an average, a minimum, a maximum or a percentile reads a numeric log attribute, such as duration_ms. A log's severity, service, trace and span hold no number.";
@@ -107,6 +109,61 @@ fn push_attribute(stmt: &mut Statement, key: &str) {
     stmt.push_sql("attributes[");
     stmt.push_text_param(key, ParamOptions::plain());
     stmt.push_sql("]");
+}
+
+/// What a statement calls the fields a chart is split by.
+pub(super) fn split_names(fields: &[String]) -> &'static [&'static str] {
+    const NAMES: [&str; MAX_DIMENSIONS] = ["g_0", "g_1"];
+    &NAMES[..fields.len().min(MAX_DIMENSIONS)]
+}
+
+/// Adds the fields a chart is split by to what is selected.
+pub(super) fn push_split(
+    stmt: &mut Statement,
+    sig: SignalSpec,
+    fields: &[String],
+) -> Result<(), AnalyticsApiError> {
+    for (field, name) in fields.iter().zip(split_names(fields)) {
+        stmt.push_sql(", ");
+        push_dimension(stmt, sig, field)?;
+        stmt.push_sql(&format!(" AS {name}"));
+    }
+    Ok(())
+}
+
+/// What a row of a chart is of: its values in the fields the chart is split by.
+pub(super) fn group_values(row: &Map<String, Value>, fields: &[String]) -> Value {
+    let values = fields.iter().zip(split_names(fields)).map(|(field, name)| {
+        let value = row.get(*name).and_then(Value::as_str).unwrap_or("");
+        (field.clone(), json!(value))
+    });
+    Value::Object(values.collect())
+}
+
+/// Ends the statement of a chart over time that has a bar or a point of each of `lines` at a time.
+/// It answers the newest, and one more than a chart has: that says whether there are older ones.
+pub(super) fn push_newest_points(stmt: &mut Statement, lines: &[&str]) {
+    let point = [&[BUCKET][..], lines].concat();
+    let limit = MAX_CHART_POINTS + 1;
+    stmt.push_sql(&format!(
+        " GROUP BY {} ORDER BY {} DESC LIMIT {limit}",
+        point.join(", "),
+        point.join(" DESC, ")
+    ));
+}
+
+/// The rows of a chart over time as it is drawn, from left to right. A chart with more points than
+/// an answer holds loses its beginning, and never what is happening now. It loses whole bars, as
+/// the last one that was read may lack some of its lines.
+pub(super) fn points_as_drawn(mut rows: Vec<Value>) -> Vec<Value> {
+    if rows.len() > MAX_CHART_POINTS {
+        let cut = rows.last().map(|row| row[BUCKET].clone());
+        let whole = rows.partition_point(|row| Some(&row[BUCKET]) != cut.as_ref());
+        // One bar of more lines than that is all there is to show.
+        rows.truncate(if whole == 0 { MAX_CHART_POINTS } else { whole });
+    }
+    rows.reverse();
+    rows
 }
 
 /// Keeps the rows a resource dimension is of: a host's rows for the hosts, a service's for the
