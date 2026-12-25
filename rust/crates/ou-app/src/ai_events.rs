@@ -8,10 +8,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_ai::{ClosedLoopEventNotification, ClosedLoopEventPublisher};
-use ou_config::{AppConfig, FeatureSet};
+use ou_config::{should_block_private_addresses, AppConfig, EnvSource, FeatureSet};
+use ou_http_kit::SsrfPolicy;
 use ou_mcp::event_broadcaster::{
-    CiFailureInput, CodeFaultInsightInput, DeployRegressionInput, FixProductionVerdict,
-    FixVerdictInput, McpEventBroadcaster,
+    default_webhook_ssrf_policy, CiFailureInput, CodeFaultInsightInput, DeployRegressionInput,
+    FixProductionVerdict, FixVerdictInput, McpEventBroadcaster,
 };
 use serde_json::{Map, Value};
 
@@ -37,23 +38,44 @@ pub fn publisher(broadcaster: Arc<McpEventBroadcaster>) -> Arc<dyn ClosedLoopEve
     Arc::new(McpClosedLoopEventPublisher::new(broadcaster))
 }
 
+/// The broadcaster of a server with these settings, which every server's cache joins to the
+/// others'.
+pub fn broadcaster(
+    config: &AppConfig,
+    env: &EnvSource,
+    datastores: &Datastores,
+) -> McpEventBroadcaster {
+    McpEventBroadcaster::new()
+        .with_cache_and_pubsub(
+            datastores.cache_backend(),
+            Some(datastores.atomic_cache()),
+            Some(datastores.pubsub_backend()),
+        )
+        .with_ssrf_policy(webhook_policy(env))
+        .with_dashboard_client_url(format!("{}/dashboard", config.base_url()))
+}
+
+/// Where an agent's webhook may be sent: to public addresses. Where the installation blocks
+/// private ones for everyone, a refusal does not say what became of a host name.
+fn webhook_policy(env: &EnvSource) -> SsrfPolicy {
+    let is_billed = crate::billing_enabled(env);
+    SsrfPolicy {
+        opaque_errors: should_block_private_addresses(env, is_billed, &mut Vec::new()),
+        ..default_webhook_ssrf_policy()
+    }
+}
+
 /// The same for the background jobs, which serve no subscriber of their own: the servers that
 /// do hear of the events through the cache every one shares. None where MCP is switched off.
 pub fn publisher_for_jobs(
     config: &AppConfig,
+    env: &EnvSource,
     datastores: &Datastores,
 ) -> Option<Arc<dyn ClosedLoopEventPublisher>> {
-    config.enabled_features.contains(&FeatureSet::Mcp).then(|| {
-        publisher(Arc::new(
-            McpEventBroadcaster::new()
-                .with_cache_and_pubsub(
-                    datastores.cache_backend(),
-                    Some(datastores.atomic_cache()),
-                    Some(datastores.pubsub_backend()),
-                )
-                .with_dashboard_client_url(format!("{}/dashboard", config.base_url())),
-        ))
-    })
+    config
+        .enabled_features
+        .contains(&FeatureSet::Mcp)
+        .then(|| publisher(Arc::new(broadcaster(config, env, datastores))))
 }
 
 fn detail_text(details: &Map<String, Value>, key: &str) -> Option<String> {
@@ -254,6 +276,19 @@ mod tests {
             summary: "The fix regressed in production".to_string(),
             details,
             is_private_record: false,
+        }
+    }
+
+    #[test]
+    fn what_became_of_a_webhooks_host_name_is_told_only_where_private_addresses_are_open() {
+        for (setting, value, hidden) in [
+            ("BILLING_ENABLED", "true", true),
+            ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "true", true),
+            ("BILLING_ENABLED", "false", false),
+        ] {
+            let policy = webhook_policy(&EnvSource::from_pairs([(setting, value)]));
+            assert_eq!(policy.opaque_errors, hidden, "{setting}={value}");
+            assert!(!policy.allow_private_networks);
         }
     }
 

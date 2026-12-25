@@ -27,7 +27,6 @@ pub(super) use video_call::{video_call_connection_test, video_call_zoom_transcri
 
 use super::*;
 use crate::caller_guard::{CallerGuard, Check, Envelope, Permissions, TableRead};
-use crate::live_data_source::resolve_and_validate_url;
 use crate::slack_connect;
 use crate::state::PlatformDomainState;
 use crate::RequestHeaders;
@@ -38,6 +37,8 @@ use axum::Json;
 use ou_crypto::decrypt_with_rotation;
 use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
+use ou_notifications::smtp_egress::SystemResolver;
+use ou_notifications::webhook_target::allowed_webhook_target;
 use serde_json::{json, Value};
 use std::time::Duration;
 use uuid::Uuid;
@@ -207,15 +208,18 @@ pub(crate) fn decrypt_platform_secret(state: &PlatformDomainState, raw: &str) ->
     .unwrap_or_else(|_| raw.trim().to_owned())
 }
 
+/// Asks the server of a project's workspace, whose address is `called` this when `policy` refuses
+/// it.
 pub(crate) async fn pinned_json_call(
     policy: &SsrfPolicy,
+    called: &str,
     method: Method,
     url: &str,
     bearer_token: Option<&str>,
     content_type: Option<&str>,
     body: Option<Bytes>,
 ) -> Result<(StatusCode, Value), String> {
-    let (_parsed, ips) = resolve_and_validate_url(url, policy).await?;
+    let (_, ips) = allowed_webhook_target(policy, &SystemResolver, called, url).await?;
     let mut headers = HeaderMap::new();
     headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
     if let Some(ct) = content_type {

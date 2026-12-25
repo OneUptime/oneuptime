@@ -24,6 +24,7 @@ use axum::Json;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::matrix_markdown::matrix_text;
+use ou_notifications::webhook_target::{MATRIX_HOMESERVER_ADDRESS, MATTERMOST_SERVER_ADDRESS};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -137,6 +138,7 @@ async fn send_matrix_direct_message(
     .to_string();
     let (create_status, create_json) = pinned_json_call(
         &policy,
+        MATRIX_HOMESERVER_ADDRESS,
         Method::POST,
         &create_url,
         Some(access_token),
@@ -165,6 +167,7 @@ async fn send_matrix_direct_message(
     );
     let (send_status, _) = pinned_json_call(
         &policy,
+        MATRIX_HOMESERVER_ADDRESS,
         Method::PUT,
         &send_url,
         Some(access_token),
@@ -299,6 +302,7 @@ pub(super) async fn matrix_sign_in_link(
     );
     let display_name = match pinned_json_call(
         &policy,
+        MATRIX_HOMESERVER_ADDRESS,
         Method::GET,
         &profile_url,
         Some(&access_token),
@@ -557,6 +561,7 @@ async fn resolve_mattermost_account(
         let lookup_url = format!("{server_url}/api/v4/users/{}", encode_path_segment(mm_id));
         let (st, val) = pinned_json_call(
             &policy,
+            MATTERMOST_SERVER_ADDRESS,
             Method::GET,
             &lookup_url,
             Some(access_token),
@@ -599,6 +604,7 @@ async fn resolve_mattermost_account(
         );
         let (st, val) = pinned_json_call(
             &policy,
+            MATTERMOST_SERVER_ADDRESS,
             Method::GET,
             &lookup_url,
             Some(access_token),
@@ -665,6 +671,7 @@ async fn resolve_mattermost_account(
     );
     let (st, val) = pinned_json_call(
         &policy,
+        MATTERMOST_SERVER_ADDRESS,
         Method::GET,
         &lookup_url,
         Some(access_token),
@@ -716,6 +723,7 @@ async fn send_mattermost_direct_message(
     } else {
         let (st, val) = pinned_json_call(
             &policy,
+            MATTERMOST_SERVER_ADDRESS,
             Method::GET,
             &format!("{server_url}/api/v4/users/me"),
             Some(access_token),
@@ -739,6 +747,7 @@ async fn send_mattermost_direct_message(
     let dm_body = json!([effective_bot_id, target_user_id]).to_string();
     let (dm_status, dm_json) = pinned_json_call(
         &policy,
+        MATTERMOST_SERVER_ADDRESS,
         Method::POST,
         &format!("{server_url}/api/v4/channels/direct"),
         Some(access_token),
@@ -768,6 +777,7 @@ async fn send_mattermost_direct_message(
     .to_string();
     let (post_status, _) = pinned_json_call(
         &policy,
+        MATTERMOST_SERVER_ADDRESS,
         Method::POST,
         &format!("{server_url}/api/v4/posts"),
         Some(access_token),

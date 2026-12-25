@@ -208,6 +208,7 @@ pub fn default_ssrf_policy(deps: &ExecutorDeps) -> SsrfPolicy {
         should_block_private_addresses(&deps.env, deps.billing_enabled, &mut warnings);
     SsrfPolicy {
         allow_private_networks: !block_private,
+        opaque_errors: block_private,
         ..SsrfPolicy::default()
     }
 }
@@ -817,6 +818,10 @@ mod tests {
             ExecutorDeps::new(pool, service, Arc::new(LocalCacheBackend::new(64))).with_env(env);
         let policy = default_ssrf_policy(&deps);
         assert!(!policy.allow_private_networks);
+        assert!(
+            policy.opaque_errors,
+            "a refusal must not tell what DNS answered (#17279)"
+        );
         assert!(
             policy.allowlist.is_empty(),
             "non-webhook SSRF policy must never inherit PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"

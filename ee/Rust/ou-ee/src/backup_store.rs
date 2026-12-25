@@ -275,6 +275,7 @@ impl PgGovernanceStore {
             SsrfPolicy {
                 // Set up by a master admin, who runs the network it points into.
                 allow_private_networks: true,
+                opaque_errors: false,
                 ..self.webhook_ssrf_policy()
             },
             ProxyConfig::from_map(&std::env::vars().collect()),
