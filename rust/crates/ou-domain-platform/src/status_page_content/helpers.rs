@@ -11,7 +11,7 @@ use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use ou_markdown::remove_openstack_reach_from_description;
+use ou_markdown::description_for_visitors;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -404,10 +404,8 @@ pub(super) fn serialize_incidents(
                 obj.remove("statusPages");
                 obj.remove("isScopedToStatusPages");
                 obj.remove("statusPagesNotifiedOnCreation");
-                // What an OpenStack failure reaches is for the team alone and never leaves
-                // through a status page (`OPENSTACK_REACH_HEADING`).
                 if let Some(desc) = obj.get("description").and_then(Value::as_str) {
-                    let stripped = remove_openstack_reach_from_description(Some(desc));
+                    let stripped = description_for_visitors(Some(desc));
                     obj.insert("description".to_string(), Value::String(stripped));
                 }
                 if let Some(Value::Array(monitors)) = obj.get("monitors") {
@@ -472,7 +470,7 @@ pub(super) fn serialize_episodes(
         let mut val = row_json(episode_selection, episode);
         if let Some(obj) = val.as_object_mut() {
             if let Some(desc) = obj.get("description").and_then(Value::as_str) {
-                let stripped = remove_openstack_reach_from_description(Some(desc));
+                let stripped = description_for_visitors(Some(desc));
                 obj.insert("description".to_string(), Value::String(stripped));
             }
             obj.insert("monitors".to_string(), Value::Array(monitor_ids));

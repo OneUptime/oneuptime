@@ -175,6 +175,8 @@ Alerts for payments:
 | `seriesResourceBlock` | 시리즈의 모든 레이블을 담은 Markdown 목록. 설명에 가장 잘 맞습니다. |
 | `seriesDebugCommands` | 바로 이 리소스를 위한 읽기 전용 명령(예: `kubectl`, `docker`)을 담은 Markdown 목록. |
 
+레이블과 명령은 팀을 위한 것입니다. 템플릿에 넣지 않은 것은 OneUptime이 설명 끝의 **Affected resource**와 **Start here** 아래에 추가합니다. 상태 페이지와 그 RSS 피드, 구독자에게 가는 메시지는 이 두 블록을 뺀 설명을 보여 줍니다. 제목은 시리즈의 이름까지 그대로 표시됩니다.
+
 ## 모니터 유형별 변수
 
 ### 웹사이트 및 API 모니터
