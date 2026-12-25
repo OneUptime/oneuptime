@@ -7,6 +7,7 @@
 use crate::security_value_match::{any_element, or_all, text_matches_value, WILDCARD};
 use chrono::{DateTime, Utc};
 use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ParamOptions, Statement};
+use ou_db_pg::query::escape_like_literal;
 use ou_security::sigma::fields::{resolve_field, SigmaField};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
@@ -147,6 +148,22 @@ pub fn does_exception_value_match_text(value: Option<&str>, text: &str) -> bool 
         }
     }
     remaining.len() >= last.len() && remaining.ends_with(last)
+}
+
+/// What PostgreSQL is asked for to find the API keys `exception` may name, as a pattern of `ILIKE`;
+/// `None` for one that names none. It asks for too many rather than too few, and
+/// [`does_exception_value_match_text`] decides: the spaces around a key's name do not count, and
+/// how a database folds the case of a letter that is not English depends on its locale.
+fn api_key_name_pattern(exception: &DetectionRuleException) -> Option<String> {
+    let value = normalize_exception_value(exception.value.as_deref());
+    if value.is_empty() || value == WILDCARD || !does_exception_name_users(exception) {
+        return None;
+    }
+    let name: String = escape_like_literal(&value)
+        .chars()
+        .map(|c| if c == '*' || !c.is_ascii() { '%' } else { c })
+        .collect();
+    Some(format!("%{name}%"))
 }
 
 /// The principals of the API keys whose names `exception` names (`getApiKeyPrincipalsNamedBy`).
@@ -360,32 +377,36 @@ pub async fn load_exceptions_for_project(
             applying.push((rule_id, exception));
         }
     }
-    let api_keys: Vec<(Uuid, String)> =
-        if applying.iter().any(|(_, e)| does_exception_name_users(e)) {
-            sqlx::query(
-                r#"SELECT "_id", "name" FROM "ApiKey"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "_id" ASC LIMIT 200"#,
-            )
-            .bind(project_id)
-            .fetch_all(pool)
-            .await
-            .map_err(|e| format!("The project's API keys could not be read: {e}"))?
-            .iter()
-            .filter_map(|row| {
-                let id: Uuid = row.try_get("_id").ok()?;
-                let name = row
-                    .try_get::<Option<String>, _>("name")
-                    .ok()
-                    .flatten()?
-                    .trim()
-                    .to_string();
-                (!name.is_empty()).then_some((id, name))
-            })
-            .collect()
-        } else {
-            Vec::new()
-        };
+    let patterns: Vec<String> = applying
+        .iter()
+        .filter_map(|(_, exception)| api_key_name_pattern(exception))
+        .collect();
+    let api_keys: Vec<(Uuid, String)> = if patterns.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query(
+            r#"SELECT "_id", "name" FROM "ApiKey"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "name" ILIKE ANY($2)
+               ORDER BY "_id" ASC"#,
+        )
+        .bind(project_id)
+        .bind(&patterns)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| format!("The project's API keys could not be read: {e}"))?
+        .iter()
+        .filter_map(|row| {
+            let id: Uuid = row.try_get("_id").ok()?;
+            let name = row
+                .try_get::<Option<String>, _>("name")
+                .ok()
+                .flatten()?
+                .trim()
+                .to_string();
+            (!name.is_empty()).then_some((id, name))
+        })
+        .collect()
+    };
     for (rule_id, mut exception) in applying {
         exception.api_key_principals = api_key_principals_named_by(&exception, &api_keys);
         by_rule.entry(rule_id).or_default().push(exception);
