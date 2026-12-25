@@ -483,6 +483,18 @@ export const PROCESS_MIXED_VERSIONS_WORDS: string = translationKey(
   "Since {{time}}, OneUptime's server processes have run different versions side by side: {{versions}}.",
 );
 
+// The first release whose server is Rust: the ones before it are Node.js.
+const FIRST_RUST_RELEASE: string = "18.8.0";
+
+/*
+ * The same while Node.js servers run beside Rust ones: these leave the
+ * scheduled jobs to those until they stop, and not for longer than 15 minutes
+ * (#17073, LEFT_TO_NODE_AT_MOST in bullmq_cutover.rs).
+ */
+export const PROCESS_MIXED_VERSIONS_BESIDE_NODE_WORDS: string = translationKey(
+  "Since {{time}}, OneUptime's server processes have run different versions side by side: {{versions}}. Those from before 18.8.0 run the scheduled jobs until they stop. After 15 minutes the newer ones run them as well, and each scheduled workflow runs twice.",
+);
+
 // How to bring every process to one release, by install.
 export const PROCESS_MIXED_VERSIONS_FIXES: Readonly<{
   dockerCompose: string;
@@ -1649,6 +1661,9 @@ export default class ProcessHealthUtil {
       return [];
     }
 
+    const ofNode: number = groups.filter((group: ProcessGroup): boolean => {
+      return (VersionUtil.compare(group.key, FIRST_RUST_RELEASE) ?? 0) < 0;
+    }).length;
     const versions: string = groups
       .sort((a: ProcessGroup, b: ProcessGroup): number => {
         return VersionUtil.compare(a.key, b.key) || a.key.localeCompare(b.key);
@@ -1663,7 +1678,10 @@ export default class ProcessHealthUtil {
         kind: ProcessFindingKind.MixedVersions,
         id: PROCESS_FINDING_IDS[ProcessFindingKind.MixedVersions],
         isFix: true,
-        words: PROCESS_MIXED_VERSIONS_WORDS,
+        words:
+          ofNode > 0 && ofNode < groups.length
+            ? PROCESS_MIXED_VERSIONS_BESIDE_NODE_WORDS
+            : PROCESS_MIXED_VERSIONS_WORDS,
         fix: ProcessHealthUtil.getMixedVersionsFix(fleet.installKind),
         values: { versions: versions },
         times: { time: new Date(sinceMs).toISOString() },

@@ -199,6 +199,15 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
         due_at: DateTime<Utc>,
     ) -> Result<bool, WorkerError>;
 
+    /// Queues the run of `job_name` that was due at `due_at`, a time gone by, once, and says to
+    /// the job that it is late.
+    async fn enqueue_late_run(
+        &self,
+        queue: QueueName,
+        job_name: &str,
+        due_at: DateTime<Utc>,
+    ) -> Result<bool, WorkerError>;
+
     /// Takes back the jobs on `queue` whose worker stopped renewing their
     /// lease (BullMQ's stalled-job check): each goes back to the queue, the
     /// attempt it stalled in not counted, until it has stalled more than
@@ -582,7 +591,16 @@ impl WorkerQueueBackend for PgQueueBackend {
         job_name: &str,
         due_at: DateTime<Utc>,
     ) -> Result<bool, WorkerError> {
-        pg_queue::enqueue_due_run(&self.pool, queue, job_name, due_at).await
+        pg_queue::enqueue_due_run(&self.pool, queue, job_name, due_at, false).await
+    }
+
+    async fn enqueue_late_run(
+        &self,
+        queue: QueueName,
+        job_name: &str,
+        due_at: DateTime<Utc>,
+    ) -> Result<bool, WorkerError> {
+        pg_queue::enqueue_due_run(&self.pool, queue, job_name, due_at, true).await
     }
 
     async fn reclaim_stalled(
@@ -702,6 +720,50 @@ impl InMemoryQueueBackend {
             fail_enqueues: AtomicBool::new(false),
             told: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Keeps the run due at `due_at`, as the queue in PostgreSQL does.
+    fn queue_due_run(
+        &self,
+        queue: QueueName,
+        job_name: &str,
+        due_at: DateTime<Utc>,
+        is_late: bool,
+    ) -> bool {
+        let key = due_run_key(job_name, due_at);
+        let has_passed = due_at <= Utc::now();
+        let mut guard = self.jobs.lock();
+        let is_known = |j: &InMemoryJobRow| {
+            let is_active = matches!(
+                j.status,
+                InMemoryJobStatus::Queued | InMemoryJobStatus::Running
+            );
+            j.queue == queue.as_str()
+                && j.idempotency_key.as_deref() == Some(&key)
+                && (is_active || has_passed)
+        };
+        if guard.values().any(is_known) {
+            return false;
+        }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        guard.insert(
+            id,
+            InMemoryJobRow {
+                id,
+                queue: queue.as_str().to_string(),
+                payload: due_run_payload(job_name, due_at, is_late),
+                status: InMemoryJobStatus::Queued,
+                priority: 0,
+                attempts: 0,
+                max_attempts: queue.policy().retry.max_attempts,
+                idempotency_key: Some(key),
+                available_at: due_at,
+                locked_by: None,
+                lease_expires_at: None,
+                last_error: None,
+            },
+        );
+        true
     }
 
     /// Simulates a queue error when a job is enqueued, for tests of what a caller does when
@@ -1136,40 +1198,16 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
         job_name: &str,
         due_at: DateTime<Utc>,
     ) -> Result<bool, WorkerError> {
-        let key = due_run_key(job_name, due_at);
-        let has_passed = due_at <= Utc::now();
-        let mut guard = self.jobs.lock();
-        let is_known = |j: &InMemoryJobRow| {
-            let is_active = matches!(
-                j.status,
-                InMemoryJobStatus::Queued | InMemoryJobStatus::Running
-            );
-            j.queue == queue.as_str()
-                && j.idempotency_key.as_deref() == Some(&key)
-                && (is_active || has_passed)
-        };
-        if guard.values().any(is_known) {
-            return Ok(false);
-        }
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        guard.insert(
-            id,
-            InMemoryJobRow {
-                id,
-                queue: queue.as_str().to_string(),
-                payload: due_run_payload(job_name, due_at),
-                status: InMemoryJobStatus::Queued,
-                priority: 0,
-                attempts: 0,
-                max_attempts: queue.policy().retry.max_attempts,
-                idempotency_key: Some(key),
-                available_at: due_at,
-                locked_by: None,
-                lease_expires_at: None,
-                last_error: None,
-            },
-        );
-        Ok(true)
+        Ok(self.queue_due_run(queue, job_name, due_at, false))
+    }
+
+    async fn enqueue_late_run(
+        &self,
+        queue: QueueName,
+        job_name: &str,
+        due_at: DateTime<Utc>,
+    ) -> Result<bool, WorkerError> {
+        Ok(self.queue_due_run(queue, job_name, due_at, true))
     }
 
     async fn reclaim_stalled(
