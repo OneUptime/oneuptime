@@ -35,6 +35,7 @@ pub(super) use crate::otlp_codec::{
 pub(super) use crate::pipelines::{
     CompiledScrubRule, LogPipeline, LogPipelineService, LogScrubRuleService, ScrubSidecars,
 };
+pub(super) use crate::sent_values;
 pub(super) use crate::stack_trace_parser::{
     clamp_str, detect_mobile_app_fault, looks_like_stack_trace, parse_log_error_header,
     parse_stack_trace_all_languages, serialize_parsed_frames, to_readable_metrickit_stack_trace,
@@ -65,7 +66,7 @@ pub const LOG_SEVERITY_INFERRED_ATTRIBUTE: &str = "oneuptime.severity.inferred";
 pub fn is_inferred_log_severity(attrs: &BTreeMap<String, String>) -> bool {
     attrs
         .get(LOG_SEVERITY_INFERRED_ATTRIBUTE)
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+        .is_some_and(|inferred| sent_values::flag(inferred) == Some(true))
 }
 
 /// Maximum stack trace length inspected for grouping, in UTF-16 code units as Node counts.
