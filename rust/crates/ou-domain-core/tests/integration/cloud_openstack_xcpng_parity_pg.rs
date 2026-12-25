@@ -372,7 +372,7 @@ async fn finding1_5_6_7_and_14407_jobs_openstack_routes_xcpng_and_inventory() ->
     .queued;
     assert_eq!(queued_cloud, 2);
 
-    let queued_eh = enqueue_due_azure_event_hubs(&pool, now).await?;
+    let queued_eh = enqueue_due_azure_event_hubs(&pool).await?;
     assert_eq!(
         queued_eh, 1,
         "lowercase 'azure' streaming connection must be queued"

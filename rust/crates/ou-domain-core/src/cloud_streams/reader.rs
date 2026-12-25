@@ -2,7 +2,10 @@
 //! `AzureEventHubsIngestService.ts`, #14928).
 //!
 //! `CloudStream:ReadDueEventHubs` queues one every minute for every Azure connection that is on
-//! and streams; `CloudStream:ReadEventHubs` runs it, one per connection at a time. A read:
+//! and streams, unless the last one still waits or runs; `CloudStream:ReadEventHubs` runs it.
+//! Should two reads of a connection be at it all the same - a server that stood still, or one of
+//! the release before - a lease in PostgreSQL keeps them apart, over all servers: a read that
+//! does not get it reads nothing, and one that lost it stores nothing more. A read:
 //!
 //! 1. holds to the project as every ingest path does - a plan with telemetry, a project not
 //!    blocked, one that may be billed - else it reads nothing, says why on the connection, and
@@ -41,12 +44,16 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
+use ou_workers::execution::{
+    take_lease, CronLeaseError, CronLockConfig, CronLockGuard, DeadlineReason, JobDeadline,
+    PgCronLeaseStore,
+};
 use ou_workers::TelemetryImporter;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -438,14 +445,100 @@ async fn write_offsets(
     Ok(())
 }
 
-/// One read of a connection's event hubs (`readAzure`).
+/// Keeps two reads of a connection apart, whatever servers they run on: a lease in the database,
+/// renewed while the read goes on.
+struct ReadLock {
+    lease: CronLockGuard,
+    /// Ends as the read does, also one that is cut off: the lease is given back then.
+    read: JobDeadline,
+}
+
+impl ReadLock {
+    /// `None` while another read of the connection has it.
+    async fn take(pool: &PgPool, connection_id: Uuid) -> Result<Option<Self>, CronLeaseError> {
+        let read = JobDeadline::none();
+        let lease = take_lease(
+            Arc::new(PgCronLeaseStore::new(pool.clone())),
+            &format!("CloudStream:ReadEventHubs:{connection_id}"),
+            &Uuid::new_v4().to_string(),
+            read.clone(),
+            CronLockConfig {
+                grace_duration: Duration::ZERO,
+                ..CronLockConfig::default()
+            },
+        )
+        .await?;
+        Ok(lease.map(|lease| Self { lease, read }))
+    }
+}
+
+impl Drop for ReadLock {
+    fn drop(&mut self) {
+        let over = "The read of the event hubs is over.".to_string();
+        self.read.end(DeadlineReason::Timeout(over));
+    }
+}
+
+/// The delivery of the read that holds the connection's lock.
+struct LockedDelivery<'a> {
+    lock: &'a ReadLock,
+    delivery: &'a Delivery<'a>,
+    /// Where this read got to: the partitions it moved on in.
+    reached: Mutex<StreamOffsets>,
+}
+
+#[async_trait]
+impl EventHubsDelivery for LockedDelivery<'_> {
+    async fn deliver(&self, batch: EventHubBatch<'_>) -> Result<(), String> {
+        // Another read of the connection takes the same events once this one's lease is gone.
+        if !self.lock.lease.is_still_held().await.map_err(said)? {
+            return Err("another read of the connection may have started".to_string());
+        }
+        self.delivery.deliver(batch).await
+    }
+
+    async fn on_offset(&self, namespace: &str, partition: i32, offset: i64) {
+        self.reached
+            .lock()
+            .entry(namespace.to_string())
+            .or_default()
+            .insert(partition, offset);
+        self.delivery.on_offset(namespace, partition, offset).await;
+    }
+}
+
+/// One read of a connection's event hubs (`readAzure`); none while another one goes on.
 pub async fn read_azure(
     deps: &StreamReadDeps<'_>,
     connection_id: Uuid,
     now: DateTime<Utc>,
 ) -> CloudStreamReadOutcome {
-    match try_read_azure(deps, connection_id, now).await {
+    let lock = match ReadLock::take(deps.pool, connection_id).await {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            return CloudStreamReadOutcome::of(
+                StreamReadStatus::Skipped,
+                0,
+                Some("another read goes on"),
+            )
+        }
+        Err(error) => {
+            tracing::warn!(
+                %connection_id,
+                "Cloud stream: its event hubs are left for the next minute, as the lock that keeps two reads of them apart could not be taken: {error}"
+            );
+            return CloudStreamReadOutcome::of(StreamReadStatus::Failed, 0, Some("error"));
+        }
+    };
+    let outcome = match try_read_azure(deps, &lock, connection_id, now).await {
         Ok(outcome) => outcome,
+        Err(Failure::Overtaken) => {
+            tracing::warn!(
+                %connection_id,
+                "Cloud stream: a read of its event hubs went on for too long and was stopped: another one may have started since, and reads the rest."
+            );
+            CloudStreamReadOutcome::of(StreamReadStatus::Failed, 0, Some("overtaken"))
+        }
         Err(Failure::Delivery(message)) => {
             // The ingest could not take what was read: OneUptime's trouble, not the
             // connection's. Nothing is said on it; what the shared cache holds of the fetches
@@ -461,12 +554,20 @@ pub async fn read_azure(
             note_refusal(deps.pool, connection_id, problem.as_str(), now).await;
             CloudStreamReadOutcome::of(StreamReadStatus::Failed, 0, Some("error"))
         }
-    }
+    };
+    lock.lease.release().await;
+    outcome
 }
 
 enum Failure {
+    /// The read's lease is gone, so another read may have started.
+    Overtaken,
     Delivery(String),
     Other(String, EventHubsProblem),
+}
+
+fn said(error: CronLeaseError) -> String {
+    error.to_string()
 }
 
 fn store_failure(error: sqlx::Error) -> Failure {
@@ -475,6 +576,7 @@ fn store_failure(error: sqlx::Error) -> Failure {
 
 async fn try_read_azure(
     deps: &StreamReadDeps<'_>,
+    lock: &ReadLock,
     connection_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<CloudStreamReadOutcome, Failure> {
@@ -598,6 +700,11 @@ async fn try_read_azure(
         },
         sightings: Mutex::new(Vec::new()),
     };
+    let locked = LockedDelivery {
+        lock,
+        delivery: &delivery,
+        reached: Mutex::new(StreamOffsets::new()),
+    };
     let mut offsets =
         with_cached_offsets(deps.cache, connection_id, &namespaces, &state.offsets).await;
     let read = stream
@@ -606,10 +713,30 @@ async fn try_read_azure(
             &offsets,
             CLOUD_STREAM_EVENT_HUB_MAX_BYTES_PER_READ,
             started + CLOUD_STREAM_READ_DEADLINE,
-            &delivery,
+            &locked,
         )
-        .await
-        .map_err(|error| Failure::Delivery(error.to_string()))?;
+        .await;
+    // Where another read has got to since is not written over.
+    let is_ours = lock.lease.is_still_held().await;
+    if !is_ours.map_err(|error| Failure::Other(said(error), EventHubsProblem::Unreachable))? {
+        return Err(Failure::Overtaken);
+    }
+    let read = match read {
+        Ok(read) => read,
+        Err(error) => {
+            // What the ingest took before it took no more is not read again.
+            let reached = std::mem::take(&mut *locked.reached.lock());
+            if !reached.is_empty() {
+                for (namespace, partitions) in reached {
+                    offsets.entry(namespace).or_default().extend(partitions);
+                }
+                write_offsets(deps.pool, connection_id, &state, offsets)
+                    .await
+                    .map_err(store_failure)?;
+            }
+            return Err(Failure::Delivery(error.to_string()));
+        }
+    };
     offsets.extend(read.offsets.clone());
     write_offsets(deps.pool, connection_id, &state, offsets)
         .await
