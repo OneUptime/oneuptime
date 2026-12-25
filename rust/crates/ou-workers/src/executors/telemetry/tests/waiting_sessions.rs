@@ -224,7 +224,7 @@ async fn a_session_that_cannot_be_read_waits_and_the_others_are_finished() -> Te
         } else if request.contains("broken") {
             let error = "Code: 241. DB::Exception: too much memory".to_string();
             (StatusCode::INTERNAL_SERVER_ERROR, error)
-        } else if request.contains("SELECT * FROM") {
+        } else if request.contains("SELECT *, ") {
             (StatusCode::OK, header.to_string())
         } else if request.contains("chunkStartOffsetMs") {
             (
@@ -255,5 +255,87 @@ async fn a_session_that_cannot_be_read_waits_and_the_others_are_finished() -> Te
             && failure.contains("too much memory"),
         "{failure}"
     );
+    Ok(())
+}
+
+/// Two servers took the pieces of these sessions, or one was restarted in between: each piece's
+/// header says what its server knew (#17805).
+#[tokio::test]
+async fn a_session_has_its_first_start_and_its_visitor_whichever_server_took_its_pieces(
+) -> TestResult {
+    let (_db, ch) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&TABLES).await?);
+    let deps = test_deps(unreachable_pg_pool()?).with_clickhouse(ch.clone());
+    let project = Uuid::new_v4();
+    let now = Utc::now();
+    let ago = |minutes| now - ChronoDuration::minutes(minutes);
+    let time = ou_db_ch::format_clickhouse_datetime64;
+    let mut recorded = Recorded::default();
+    // The first piece of each arrived long before the last, whose tab was closed or fell silent.
+    for (session, last, is_closed) in [("closed", ago(2), true), ("quiet", ago(12), false)] {
+        let common = json!({
+            "projectId": project, "rumApplicationId": project, "sessionId": session,
+            "retentionDate": "2099-01-01 00:00:00",
+        });
+        let first_piece = json!({
+            "startTime": time(ago(90)), "version": ago(85).timestamp_millis(),
+            "browserName": "Firefox", "browserVersion": "145", "osName": "Linux",
+            "deviceType": "desktop", "viewportWidth": 1280, "viewportHeight": 720,
+            "visitorId": "visitor-1", "appVersion": "2.4.0", "tags": { "tier": "gold" },
+            "identifiedUserKey": "key-1", "identifiedUserLabel": "ada@example.com",
+            "identifiedUserTraits": { "plan": "pro" },
+        });
+        let last_piece = json!({
+            "startTime": time(ago(30)), "version": last.timestamp_millis(),
+        });
+        let first_chunk = json!({
+            "chunkIndex": 0, "chunkEndOffsetMs": 300_000, "version": ago(85).timestamp_millis(),
+        });
+        let last_chunk = json!({
+            "chunkIndex": 1, "chunkStartOffsetMs": 300_000, "chunkEndOffsetMs": 5_100_000,
+            "eventCount": 9, "isFinal": is_closed, "version": last.timestamp_millis(),
+        });
+        for (rows, facts) in [
+            (&mut recorded.headers, [first_piece, last_piece]),
+            (&mut recorded.chunks, [first_chunk, last_chunk]),
+        ] {
+            for fact in facts {
+                let mut row = common.as_object().cloned().ok_or("an object")?;
+                row.extend(fact.as_object().cloned().ok_or("an object")?);
+                row.insert("tabId".into(), json!("tab"));
+                rows.push_str(&format!("{}\n", Value::Object(row)));
+            }
+        }
+    }
+    recorded.store(&ch).await?;
+
+    let report = CronRunReport::new();
+    for mode in [FinalizeMode::Ended, FinalizeMode::IdleTimeout] {
+        let finished = finalize_rum_sessions(&deps, mode, &JobDeadline::none(), &report).await?;
+        assert_eq!(finished, 1, "{mode:?}");
+    }
+    assert_eq!(report.into_failure(), None);
+    let sessions = ch
+        .query_json_rows::<Value>(&format!(
+            "SELECT sessionId, toString(startTime) AS start, toString(endTime) AS end, \
+                    durationMs, browserName, browserVersion, osName, deviceType, viewportWidth, \
+                    viewportHeight, visitorId, appVersion, tags, identifiedUserKey, \
+                    identifiedUserLabel, identifiedUserTraits \
+             FROM {}.RumSessionV1 WHERE isFinalized ORDER BY sessionId",
+            ch.database()
+        ))
+        .await?;
+    let finished = |session: &str| {
+        json!({
+            "sessionId": session, "start": time(ago(90)), "end": time(ago(5)),
+            "durationMs": 5_100_000,
+            "browserName": "Firefox", "browserVersion": "145", "osName": "Linux",
+            "deviceType": "desktop", "viewportWidth": 1280, "viewportHeight": 720,
+            "visitorId": "visitor-1", "appVersion": "2.4.0", "tags": { "tier": "gold" },
+            "identifiedUserKey": "key-1", "identifiedUserLabel": "ada@example.com",
+            "identifiedUserTraits": { "plan": "pro" },
+        })
+    };
+    assert_eq!(sessions, [finished("closed"), finished("quiet")]);
     Ok(())
 }
