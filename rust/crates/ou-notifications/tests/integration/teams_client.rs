@@ -353,7 +353,8 @@ async fn refused_token_request_reports_its_status_and_reason() -> TestResult {
         StatusCode::BAD_REQUEST,
         json!({ "error": "unauthorized_client" }),
     );
-    for _ in 0..3 {
+    // A request that may be taken in a moment is sent four times.
+    for _ in 0..4 {
         fake.reply(path, StatusCode::BAD_GATEWAY, "<html>Bad gateway</html>");
     }
     let mut client = client_for(&base, MicrosoftTeamsCloud::Commercial);
