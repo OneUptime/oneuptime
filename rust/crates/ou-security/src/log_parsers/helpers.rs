@@ -9,9 +9,13 @@ use super::js::{date_from_millis, js_date_parse, js_len, js_lower, js_string_to_
 use super::json::{js_to_string, stringify, write_string, JsObject, JsValue};
 use crate::normalized_event::StoredTimeRange;
 
+/// The longest name whose fields are listed one by one: each of them has a copy of it.
+const LONGEST_NAME: usize = 512;
+
 /// `flattenPayload(payload, maxDepth)`: dot-notation keys with text values. Arrays of
 /// scalars become one comma-joined text, arrays of objects recurse with the index in the key;
-/// an object past `max_depth` is kept as its JSON text.
+/// an object past `max_depth`, or under a name longer than [`LONGEST_NAME`], is kept as its JSON
+/// text.
 pub fn flatten_payload(payload: &JsObject, max_depth: usize) -> JsObject {
     let mut result = JsObject::new();
 
@@ -34,6 +38,10 @@ fn visit(value: &JsValue, prefix: &str, depth: usize, max_depth: usize, result: 
 
                 return;
             }
+            if prefix.len() > LONGEST_NAME {
+                result.insert(prefix.to_owned(), JsValue::String(stringify(value)));
+                return;
+            }
 
             for (index, item) in items.iter().enumerate() {
                 visit(
@@ -46,7 +54,7 @@ fn visit(value: &JsValue, prefix: &str, depth: usize, max_depth: usize, result: 
             }
         }
         JsValue::Object(object) => {
-            if depth >= max_depth {
+            if depth >= max_depth || prefix.len() > LONGEST_NAME {
                 result.insert(prefix.to_owned(), JsValue::String(stringify(value)));
                 return;
             }
@@ -570,6 +578,23 @@ mod tests {
             flattened.get("a.b").map(js_to_string).as_deref(),
             Some(r#"{"c":1}"#)
         );
+    }
+
+    /// Each field has a copy of the names above it.
+    #[test]
+    fn what_a_very_long_name_holds_is_kept_as_its_json() {
+        for held in [r#"{"b":{"c":1},"d":2}"#, r#"[{"b":1},{"b":2}]"#] {
+            let listed = |name: &str| {
+                let record = object(&format!(r#"{{"{name}":{held}}}"#));
+                flatten_payload(&record, 10)
+                    .iter()
+                    .map(|(key, value)| (key, js_to_string(value)))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(listed(&"a".repeat(LONGEST_NAME)).len(), 2);
+            let name = "a".repeat(LONGEST_NAME + 1);
+            assert_eq!(listed(&name), [(name, held.to_owned())]);
+        }
     }
 
     #[test]
