@@ -1675,6 +1675,19 @@ async fn team_member_invitation_hook_and_resend_report_truthful_delivery_result(
     Ok(())
 }
 
+/// How much of a sign-in link and of another address that waits for its link an account holds.
+async fn links_and_waiting_address_of(
+    pool: &PgPool,
+    user: &str,
+) -> Result<i32, Box<dyn std::error::Error>> {
+    let held = sqlx::query_scalar(
+        r#"SELECT num_nonnulls("magicLinkToken", "magicLinkExpires", "newUnverifiedTemporaryEmail",
+                               "newUnverifiedTemporaryEmailExpires")
+           FROM "User" WHERE "_id" = $1"#,
+    );
+    Ok(held.bind(parse_id(user)?).fetch_one(pool).await?)
+}
+
 #[tokio::test]
 async fn admin_set_password_and_sign_in_clearing_clear_magic_link_token_on_postgres() -> TestResult
 {
@@ -1692,7 +1705,9 @@ async fn admin_set_password_and_sign_in_clearing_clear_magic_link_token_on_postg
     sqlx::query(
         r#"UPDATE "User"
            SET "magicLinkToken" = 'hashed-magic-1',
-               "magicLinkExpires" = now() + interval '15 minutes'
+               "magicLinkExpires" = now() + interval '15 minutes',
+               "newUnverifiedTemporaryEmail" = 'waiting@acme.test',
+               "newUnverifiedTemporaryEmailExpires" = now() + interval '1 day'
            WHERE "_id" = $1"#,
     )
     .bind(parse_id(TARGET)?)
@@ -1710,19 +1725,15 @@ async fn admin_set_password_and_sign_in_clearing_clear_magic_link_token_on_postg
     .await?;
     assert_eq!(st, StatusCode::OK, "admin set-password failed: {body}");
 
-    let (tok, exp): (Option<String>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
-        r#"SELECT "magicLinkToken", "magicLinkExpires" FROM "User" WHERE "_id" = $1"#,
-    )
-    .bind(parse_id(TARGET)?)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!((tok, exp), (None, None));
+    assert_eq!(links_and_waiting_address_of(&pool, TARGET).await?, 0);
 
     // 2. Re-seed a live magic link token on TARGET, then run POST /api/user/:id/clear-local-sign-in.
     sqlx::query(
         r#"UPDATE "User"
            SET "magicLinkToken" = 'hashed-magic-2',
-               "magicLinkExpires" = now() + interval '15 minutes'
+               "magicLinkExpires" = now() + interval '15 minutes',
+               "newUnverifiedTemporaryEmail" = 'waiting@acme.test',
+               "newUnverifiedTemporaryEmailExpires" = now() + interval '1 day'
            WHERE "_id" = $1"#,
     )
     .bind(parse_id(TARGET)?)
@@ -1740,13 +1751,7 @@ async fn admin_set_password_and_sign_in_clearing_clear_magic_link_token_on_postg
     .await?;
     assert_eq!(st, StatusCode::OK, "clear-local-sign-in failed: {body}");
 
-    let (tok, exp): (Option<String>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
-        r#"SELECT "magicLinkToken", "magicLinkExpires" FROM "User" WHERE "_id" = $1"#,
-    )
-    .bind(parse_id(TARGET)?)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!((tok, exp), (None, None));
+    assert_eq!(links_and_waiting_address_of(&pool, TARGET).await?, 0);
 
     Ok(())
 }

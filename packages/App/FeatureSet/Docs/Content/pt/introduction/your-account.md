@@ -77,7 +77,7 @@ Expanda **Segurança** no menu lateral de **Perfil do usuário**. Ela tem quatro
 3. Clique em **Atualizar Senha**.
 :::
 
-Uma nova senha desconecta todos os dispositivos da sua conta, e qualquer link de redefinição ou de acesso já enviado deixa de funcionar.
+Uma nova senha desconecta todos os dispositivos da sua conta, e qualquer link de redefinição ou de acesso já enviado deixa de funcionar. Ela também cancela uma alteração do seu endereço cujo link ainda não foi aberto: se a alteração era sua, faça-a de novo.
 
 Toda página que define uma senha pede o mesmo: o cadastro, o link de redefinição de **Esqueceu a senha?**, esta página e **Definir senha** de um administrador do servidor. Uma senha definida antes desta regra continua funcionando até você trocá-la.
 

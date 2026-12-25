@@ -77,7 +77,7 @@ Expand **Security** in the side menu of **User Profile**. It has four pages.
 3. Click **Update Password**.
 :::
 
-A new password signs every device out of your account, and any password reset link or sign-in link already sent stops working.
+A new password signs every device out of your account, and any password reset link or sign-in link already sent stops working. It also cancels a change of your email address whose link has not been opened yet: if the change was yours, make it again.
 
 Every page that sets a password asks the same: signing up, the reset link from **Forgot password?**, this page, and a server admin's **Set Password**. A password you set before this rule keeps working until you change it.
 

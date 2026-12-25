@@ -24,6 +24,11 @@ impl UserStore for InMemoryCoreStore {
         Ok(())
     }
 
+    /// Nothing waits here: an account's record has no place for another address.
+    async fn end_waiting_email_change(&self, _user_id: &str) -> Result<(), DomainError> {
+        Ok(())
+    }
+
     async fn find_totp_authenticator(
         &self,
         authenticator_id: &str,

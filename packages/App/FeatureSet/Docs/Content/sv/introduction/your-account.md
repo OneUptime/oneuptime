@@ -77,7 +77,7 @@ Fäll ut **Säkerhet** i sidomenyn i **Användarprofil**. Avsnittet har fyra sid
 3. Klicka på **Uppdatera lösenord**.
 :::
 
-Ett nytt lösenord loggar ut alla enheter från ditt konto, och varje återställningslänk eller inloggningslänk som redan skickats slutar fungera.
+Ett nytt lösenord loggar ut alla enheter från ditt konto, och varje återställningslänk eller inloggningslänk som redan skickats slutar fungera. Det avbryter också en ändring av din adress vars länk ännu inte har öppnats: var ändringen din, gör den igen.
 
 Alla sidor som anger ett lösenord kräver samma sak: registreringen, återställningslänken från **Glömt lösenord?**, den här sidan och en serveradministratörs **Ange lösenord**. Ett lösenord som du angav före den här regeln fortsätter att fungera tills du ändrar det.
 
