@@ -472,6 +472,8 @@ async fn load_unfinalized_ended_map(
     let mut end_stmt = Statement::from_sql(
         "SELECT sessionId, tabId, \
          max(isFinal) AS tabHasFinal, \
+         toFloat64(toUnixTimestamp64Milli(maxIf(chunkEndTime, isFinal))) AS tabClosedMs, \
+         toFloat64(toUnixTimestamp64Milli(max(chunkStartTime))) AS tabLastStartMs, \
          max(chunkIndex) AS tabMaxChunkIndex, \
          toFloat64(toUnixTimestamp(max(createdAt)) * 1000) AS tabMaxCreatedMs \
          FROM ",
@@ -492,15 +494,18 @@ async fn load_unfinalized_ended_map(
         .query_statement_json_values(&end_stmt, &QuerySettings::interactive())
         .await
     {
-        let mut by_session: HashMap<String, (Vec<(bool, i64)>, i64)> = HashMap::new();
+        let mut by_session: HashMap<String, (Vec<TabEnd>, i64)> = HashMap::new();
         for tr in tab_rows {
             if let Some(obj) = tr.as_object() {
                 let sid = json_str(obj, "sessionId");
-                let has_final = json_bool(obj, "tabHasFinal");
-                let max_idx = json_i64(obj, "tabMaxChunkIndex");
+                let is_closed = json_bool(obj, "tabHasFinal");
                 let created_ms = json_i64(obj, "tabMaxCreatedMs");
                 let entry = by_session.entry(sid).or_insert_with(|| (Vec::new(), 0));
-                entry.0.push((has_final, max_idx));
+                entry.0.push(TabEnd {
+                    closed_at_ms: is_closed.then(|| json_i64(obj, "tabClosedMs")),
+                    last_start_ms: json_i64(obj, "tabLastStartMs"),
+                    max_chunk_index: json_i64(obj, "tabMaxChunkIndex"),
+                });
                 entry.1 = entry.1.max(created_ms);
             }
         }
@@ -785,10 +790,9 @@ fn aggregate_manifest_chunks(chunk_rows: Vec<Value>, is_finalized: bool) -> Mani
         chunk_indexes: Vec<i64>,
         full_snapshot_indexes: Vec<i64>,
         gaps: Vec<Value>,
-        max_chunk_index: i64,
+        end: TabEnd,
         total_payload_bytes: i64,
         first_chunk_start_offset_ms: i64,
-        has_final_chunk: bool,
         max_end_offset_ms: i64,
         prev_idx: Option<i64>,
         prev_end_ms: i64,
@@ -869,10 +873,9 @@ fn aggregate_manifest_chunks(chunk_rows: Vec<Value>, is_finalized: bool) -> Mani
             chunk_indexes: Vec::new(),
             full_snapshot_indexes: Vec::new(),
             gaps: Vec::new(),
-            max_chunk_index: chunk_index,
+            end: TabEnd::default(),
             total_payload_bytes: 0,
             first_chunk_start_offset_ms: start_offset,
-            has_final_chunk: false,
             max_end_offset_ms: end_offset,
             prev_idx: None,
             prev_end_ms: start_offset,
@@ -898,12 +901,14 @@ fn aggregate_manifest_chunks(chunk_rows: Vec<Value>, is_finalized: bool) -> Mani
 
         acc.prev_idx = Some(chunk_index);
         acc.prev_end_ms = end_offset;
-        acc.max_chunk_index = acc.max_chunk_index.max(chunk_index);
+        acc.end.max_chunk_index = acc.end.max_chunk_index.max(chunk_index);
+        acc.end.last_start_ms = acc.end.last_start_ms.max(json_i64(obj, "chunkStartUnixMs"));
         acc.max_end_offset_ms = acc.max_end_offset_ms.max(end_offset);
         acc.total_payload_bytes += payload_bytes;
         acc.first_chunk_start_offset_ms = acc.first_chunk_start_offset_ms.min(start_offset);
         if is_final {
-            acc.has_final_chunk = true;
+            let closed_at = Some(json_i64(obj, "chunkEndUnixMs"));
+            acc.end.closed_at_ms = acc.end.closed_at_ms.max(closed_at);
         }
         acc.chunk_indexes.push(chunk_index);
         if has_full_snapshot {
@@ -941,13 +946,10 @@ fn aggregate_manifest_chunks(chunk_rows: Vec<Value>, is_finalized: bool) -> Mani
 
     all_full_snapshots.sort_unstable();
 
-    let tab_end_facts: Vec<(bool, i64)> = tab_map
-        .values()
-        .map(|t| (t.has_final_chunk, t.max_chunk_index))
-        .collect();
+    let tab_ends: Vec<TabEnd> = tab_map.values().map(|tab| tab.end).collect();
     let session_has_ended = has_session_recording_ended(
         is_finalized,
-        &tab_end_facts,
+        &tab_ends,
         newest_created_ms,
         Utc::now().timestamp_millis(),
     );
@@ -955,9 +957,7 @@ fn aggregate_manifest_chunks(chunk_rows: Vec<Value>, is_finalized: bool) -> Mani
     let mut tabs_vec: Vec<(i64, Value)> = tab_map
         .into_iter()
         .map(|(tab_id, acc)| {
-            let tab_ended = is_finalized
-                || session_has_ended
-                || has_tab_recording_ended(acc.has_final_chunk, acc.max_chunk_index);
+            let tab_ended = is_finalized || session_has_ended || has_tab_recording_ended(&acc.end);
             (
                 acc.first_chunk_start_offset_ms,
                 json!({
@@ -966,7 +966,7 @@ fn aggregate_manifest_chunks(chunk_rows: Vec<Value>, is_finalized: bool) -> Mani
                     "chunkIndexes": acc.chunk_indexes,
                     "fullSnapshotChunkIndexes": acc.full_snapshot_indexes,
                     "gaps": acc.gaps,
-                    "maxChunkIndex": acc.max_chunk_index,
+                    "maxChunkIndex": acc.end.max_chunk_index,
                     "totalPayloadBytes": acc.total_payload_bytes,
                     "firstChunkStartOffsetMs": acc.first_chunk_start_offset_ms,
                     "hasRecordingEnded": tab_ended,
