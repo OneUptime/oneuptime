@@ -100,7 +100,7 @@ OneUptime telt de workers in PostgreSQL, waar elke worker om de 30 seconden meld
 
 ### Wanneer een geplande taak stopt of blijft mislukken
 
-OneUptime draait zo'n 240 geplande taken op deze wachtrijen: bereikbaarheidsescalaties, heartbeatcontroles, bewaartermijnen, het vernieuwen van certificaten en, bij de Enterprise Edition, back-ups. Elke uitvoering legt in Valkey of, zonder Valkey, in PostgreSQL vast wanneer ze begon, hoe lang ze duurde en hoe ze eindigde, of u de eigen telemetrie van OneUptime nu ergens naartoe stuurt of niet. **Admin Dashboard > OneUptime-gezondheid > Geplande taken** somt elke taak op, in elke editie, met haar schema, haar laatste uitvoering, hoe die eindigde en hoeveel uitvoeringen op rij mislukten.
+OneUptime draait zo'n 240 geplande taken op deze wachtrijen: bereikbaarheidsescalaties, heartbeatcontroles, bewaartermijnen, het vernieuwen van certificaten en, bij de Enterprise Edition, back-ups. Elke uitvoering legt in PostgreSQL vast wanneer ze begon, hoe lang ze duurde en hoe ze eindigde, of u de eigen telemetrie van OneUptime nu ergens naartoe stuurt of niet. **Admin Dashboard > OneUptime-gezondheid > Geplande taken** somt elke taak op, in elke editie, met haar schema, haar laatste uitvoering, hoe die eindigde en hoeveel uitvoeringen op rij mislukten.
 
 Het overzicht bovenaan **OneUptime-gezondheid**, `npm run doctor` en `HelmChart/Public/diagnose.sh` noemen:
 

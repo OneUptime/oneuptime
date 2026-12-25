@@ -8,6 +8,7 @@ use crate::executors::support::{failed, ExecutorDeps};
 use chrono::{DateTime, Utc};
 use futures::future::join_all;
 use ou_config::EnvSource;
+use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{
     format_clickhouse_datetime, ChParamType, ParamOptions, QuerySettings, Statement,
     TimeoutOverflowMode,
@@ -1336,7 +1337,7 @@ pub(super) async fn compute_single_recording_rule(
 
     match eval_res {
         Ok((metric_rows, unit)) => {
-            if let Err(err) = insert_derived_metric_rows(ch, &metric_rows).await {
+            if let Err(err) = of_kept_rows(insert_derived_metric_rows(ch, &metric_rows)).await {
                 tracing::warn!(
                     rule_id = %rule_id,
                     error = %err,

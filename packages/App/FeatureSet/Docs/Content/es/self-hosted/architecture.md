@@ -100,7 +100,7 @@ OneUptime cuenta los workers en PostgreSQL, donde cada uno indica cada 30 segund
 
 ### Cuando un trabajo programado se detiene o sigue fallando
 
-OneUptime ejecuta unos 240 trabajos programados en estas colas: los escalados de guardia, las comprobaciones de latidos, la retención, la renovación de certificados y, en la Enterprise Edition, las copias de seguridad. Cada ejecución registra en Valkey o, sin él, en PostgreSQL cuándo empezó, cuánto tardó y cómo terminó, envíes o no a algún sitio la telemetría propia de OneUptime. **Admin Dashboard > Estado de OneUptime > Trabajos programados** lista cada trabajo, en todas las ediciones, con su programación, su última ejecución, cómo terminó y cuántas ejecuciones seguidas fallaron.
+OneUptime ejecuta unos 240 trabajos programados en estas colas: los escalados de guardia, las comprobaciones de latidos, la retención, la renovación de certificados y, en la Enterprise Edition, las copias de seguridad. Cada ejecución registra en PostgreSQL cuándo empezó, cuánto tardó y cómo terminó, envíes o no a algún sitio la telemetría propia de OneUptime. **Admin Dashboard > Estado de OneUptime > Trabajos programados** lista cada trabajo, en todas las ediciones, con su programación, su última ejecución, cómo terminó y cuántas ejecuciones seguidas fallaron.
 
 La parte superior de **Estado de OneUptime**, `npm run doctor` y `HelmChart/Public/diagnose.sh` nombran:
 

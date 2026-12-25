@@ -26,6 +26,7 @@ use ou_db_ch::change_events::{
     build_change_event_db_row, ParsedChangeEventEntry, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
     MAX_CHANGE_EVENT_DESCRIPTION_LENGTH, MAX_CHANGE_EVENT_TITLE_LENGTH,
 };
+use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::ClickHouseClient;
 use ou_model_hooks::js;
 use serde_json::Value;
@@ -777,10 +778,8 @@ pub async fn record(
                 payload.push(b'\n');
             }
         }
-        if let Err(error) = clickhouse
-            .insert_json_each_row_bytes("ChangeEventV1", &payload)
-            .await
-        {
+        let written = clickhouse.insert_json_each_row_bytes("ChangeEventV1", &payload);
+        if let Err(error) = of_kept_rows(written).await {
             tracing::error!("Cloud changes of project {project_id} could not be recorded: {error}");
             let rest: Vec<Pending<'_>> = entries[batch_index * WRITE_BATCH_SIZE..]
                 .iter()

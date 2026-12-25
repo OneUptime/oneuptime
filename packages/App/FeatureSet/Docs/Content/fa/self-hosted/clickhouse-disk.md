@@ -105,7 +105,7 @@ clickhouseCapacity:
 
 | یافته | چه معنایی دارد |
 | --- | --- |
-| **درج‌های ردشده ClickHouse** | در ۱۰ دقیقه گذشته ClickHouse تله‌متری را رد کرده است، و دلیلش را می‌گوید: `NOT_ENOUGH_SPACE` (دیسک پر)، `TABLE_IS_READ_ONLY`، `KEEPER_EXCEPTION` یا `NO_ZOOKEEPER` (Keeper)، `AUTHENTICATION_FAILED` (دیگر گذرواژه‌ای را که OneUptime برای ClickHouse دارد نمی‌پذیرد). آن تله‌متری ذخیره نشد. |
+| **درج‌های ردشده ClickHouse** | در ۱۰ دقیقه گذشته ClickHouse تله‌متری را رد کرده است، و دلیلش را می‌گوید: `NOT_ENOUGH_SPACE` (دیسک پر)، `TABLE_IS_READ_ONLY`، `KEEPER_EXCEPTION` یا `NO_ZOOKEEPER` (Keeper)، `AUTHENTICATION_FAILED` (دیگر گذرواژه‌ای را که OneUptime برای ClickHouse دارد نمی‌پذیرد). همچنین می‌گوید که OneUptime آن تله‌متری را نگه داشته است تا به محض پذیرش ClickHouse ذخیره‌اش کند، یا ذخیره نشد. |
 | **جدول‌های فقط‌خواندنی ClickHouse** | جدول‌هایی که ClickHouse فقط‌خواندنی نگه می‌دارد، با نامشان. |
 | **ClickHouse Keeper** | ClickHouse به Keeper دسترسی ندارد. |
 | **درج‌های توزیع‌شده ClickHouse** | تله‌متری‌ای که ClickHouse برای شاردهایش نگه داشته و نتوانسته برایشان بفرستد، همراه با نام جدول. |

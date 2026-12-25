@@ -11,10 +11,18 @@
 //! [`RECORD_INTERVAL`] for each table and code. An insert into a table that
 //! goes through again clears what this process told of it.
 //!
+//! Most rows are not lost by it: the write-ahead log, the rows written
+//! behind and many jobs keep theirs, or make them again, and write them once
+//! ClickHouse takes them. Such an insert is made within [`of_kept_rows`],
+//! and its refusal is told with the time since when rows of the table wait.
+//! Any other refused insert is told as one whose rows are not saved, and so
+//! are rows there is no more room to keep ([`rows_left_out`]).
+//!
 //! Fire and forget: the sink never makes an insert wait, and nothing is
 //! told while no sink is installed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -51,8 +59,16 @@ pub const RECORD_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Where the refusals go: Valkey, for every process's OneUptime Health.
 pub trait InsertRefusalSink: Send + Sync {
-    /// ClickHouse refused an insert into `table`, with `code`, at `at`.
-    fn refused(&self, table: &str, code: &'static str, at: DateTime<Utc>);
+    /// ClickHouse refused an insert into `table`, with `code`, at `at`. Its
+    /// rows are not saved; with `kept_since`, they wait to be written again,
+    /// and rows of the table have waited since then.
+    fn refused(
+        &self,
+        table: &str,
+        code: &'static str,
+        at: DateTime<Utc>,
+        kept_since: Option<DateTime<Utc>>,
+    );
     /// An insert into `table`, which this process told was refused, went
     /// through.
     fn cleared(&self, table: &str);
@@ -62,8 +78,55 @@ pub trait InsertRefusalSink: Send + Sync {
 /// [`RECORD_INTERVAL`] and clears only the tables it marked.
 #[derive(Default)]
 struct Told {
-    last_told_ms: HashMap<(String, &'static str), i64>,
-    marked: HashSet<String>,
+    /// When each refusal of a table was told last, that of kept rows and that
+    /// of lost ones each for itself.
+    last_told_ms: HashMap<(String, &'static str, bool), i64>,
+    /// The tables ClickHouse has taken no rows of since it refused some.
+    refusing: HashMap<String, Refusing>,
+}
+
+/// A table ClickHouse takes no rows of.
+struct Refusing {
+    code: &'static str,
+    last_at: DateTime<Utc>,
+    /// Since when rows of it wait.
+    kept_since: Option<DateTime<Utc>>,
+}
+
+impl Told {
+    /// Whether a refusal of `table` is to be told at `now`: none of the same
+    /// was in the last [`RECORD_INTERVAL`].
+    fn is_due(
+        &mut self,
+        table: &str,
+        code: &'static str,
+        is_kept: bool,
+        now: DateTime<Utc>,
+    ) -> bool {
+        let now_ms = now.timestamp_millis();
+        let interval_ms = i64::try_from(RECORD_INTERVAL.as_millis()).unwrap_or(i64::MAX);
+        let last = self
+            .last_told_ms
+            .entry((table.to_string(), code, is_kept))
+            .or_insert(i64::MIN);
+        let is_due = now_ms.saturating_sub(*last) >= interval_ms;
+        if is_due {
+            *last = now_ms;
+        }
+        is_due
+    }
+}
+
+tokio::task_local! {
+    /// Set while an insert is made whose rows are kept.
+    static ROWS_ARE_KEPT: ();
+}
+
+/// Makes `insert`, whose rows are not lost when ClickHouse refuses them:
+/// whoever makes it keeps them, or makes them again, and writes them once
+/// ClickHouse takes them.
+pub async fn of_kept_rows<F: Future>(insert: F) -> F::Output {
+    ROWS_ARE_KEPT.scope((), insert).await
 }
 
 static SINK: OnceLock<Arc<dyn InsertRefusalSink>> = OnceLock::new();
@@ -117,27 +180,53 @@ pub fn record_at(table: &str, err: &ClickHouseError, now: DateTime<Utc>) {
     else {
         return;
     };
-    let now_ms = now.timestamp_millis();
-    let interval_ms = i64::try_from(RECORD_INTERVAL.as_millis()).unwrap_or(i64::MAX);
-    {
+    let is_kept = ROWS_ARE_KEPT.try_with(|()| ()).is_ok();
+    let kept_since = {
         let mut told = told().lock();
-        let key = (table.to_string(), code);
-        if told
-            .last_told_ms
-            .get(&key)
-            .is_some_and(|last| now_ms.saturating_sub(*last) < interval_ms)
-        {
+        let refusing = told.refusing.entry(table.to_string()).or_insert(Refusing {
+            code,
+            last_at: now,
+            kept_since: None,
+        });
+        refusing.code = code;
+        refusing.last_at = now;
+        let kept_since = is_kept.then(|| *refusing.kept_since.get_or_insert(now));
+        if !told.is_due(table, code, is_kept, now) {
             return;
         }
-        told.last_told_ms.insert(key, now_ms);
-        told.marked.insert(table.to_string());
-    }
-    sink.refused(table, code, now);
+        kept_since
+    };
+    sink.refused(table, code, now, kept_since);
 }
 
 /// [`record_at`], now.
 pub fn record(table: &str, err: &ClickHouseError) {
     record_at(table, err, Utc::now());
+}
+
+/// Rows of `table` that waited for ClickHouse to take them, or were to, are
+/// left out, at `now`: told as not saved with the table's last refusal, when
+/// it is one that is why they waited.
+fn rows_left_out_at(table: &str, now: DateTime<Utc>) {
+    let Some(sink) = SINK.get() else {
+        return;
+    };
+    let (code, last_at) = {
+        let mut told = told().lock();
+        let Some(&Refusing { code, last_at, .. }) = told.refusing.get(table) else {
+            return;
+        };
+        if !told.is_due(table, code, false, now) {
+            return;
+        }
+        (code, last_at)
+    };
+    sink.refused(table, code, last_at, None);
+}
+
+/// [`rows_left_out_at`], now.
+pub(crate) fn rows_left_out(table: &str) {
+    rows_left_out_at(table, Utc::now());
 }
 
 /// An insert into `table` went through: what this process told of it is
@@ -148,10 +237,11 @@ pub fn clear(table: &str) {
     };
     {
         let mut told = told().lock();
-        if !told.marked.remove(table) {
+        if told.refusing.remove(table).is_none() {
             return;
         }
-        told.last_told_ms.retain(|(marked, _), _| marked != table);
+        told.last_told_ms
+            .retain(|(refused, _, _), _| refused != table);
     }
     sink.cleared(table);
 }
@@ -198,15 +288,24 @@ mod tests {
         assert_eq!(table_name("bad table;"), None);
     }
 
+    type Refused = (String, &'static str, DateTime<Utc>, Option<DateTime<Utc>>);
+
     #[derive(Default)]
     struct CapturingSink {
-        refused: Mutex<Vec<(String, &'static str, DateTime<Utc>)>>,
+        refused: Mutex<Vec<Refused>>,
         cleared: Mutex<Vec<String>>,
     }
 
     impl InsertRefusalSink for CapturingSink {
-        fn refused(&self, table: &str, code: &'static str, at: DateTime<Utc>) {
-            self.refused.lock().push((table.to_string(), code, at));
+        fn refused(
+            &self,
+            table: &str,
+            code: &'static str,
+            at: DateTime<Utc>,
+            kept_since: Option<DateTime<Utc>>,
+        ) {
+            let table = table.to_string();
+            self.refused.lock().push((table, code, at, kept_since));
         }
 
         fn cleared(&self, table: &str) {
@@ -262,5 +361,47 @@ mod tests {
         record("SpanItemV3", &disk_full);
         assert_eq!(sink.refused.lock().len(), 4);
         assert_eq!(sink.refused.lock()[3].0, "SpanItemV3");
+    }
+
+    #[tokio::test]
+    async fn rows_that_wait_are_told_apart_from_rows_that_are_lost() {
+        let sink = Arc::new(CapturingSink::default());
+        install(Arc::clone(&sink) as Arc<dyn InsertRefusalSink>);
+        let start = DateTime::from_timestamp(1_760_000_000, 0).unwrap_or_else(Utc::now);
+        let after = |seconds| start + chrono::Duration::seconds(seconds);
+        let disk_full = ClickHouseError::Http(
+            "HTTP 507: Code: 243. DB::Exception: no space (NOT_ENOUGH_SPACE)".to_string(),
+        );
+        let refused_of_kept = |at| {
+            let disk_full = &disk_full;
+            of_kept_rows(async move { record_at("MonitorLogV2", disk_full, at) })
+        };
+
+        // Left out while ClickHouse only hangs: no refusal is why.
+        rows_left_out_at("MonitorLogV2", start);
+        assert_eq!(*sink.refused.lock(), []);
+
+        refused_of_kept(start).await;
+        refused_of_kept(after(30)).await;
+        // There is no room for more, and somebody else has no way to keep theirs.
+        rows_left_out_at("MonitorLogV2", after(31));
+        rows_left_out_at("MonitorLogV2", after(32));
+        record_at("SloHistory", &disk_full, after(32));
+        let of_monitor_logs = |at, kept_since| ("MonitorLogV2".to_string(), "243", at, kept_since);
+        assert_eq!(
+            *sink.refused.lock(),
+            [
+                of_monitor_logs(start, Some(start)),
+                of_monitor_logs(after(30), Some(start)),
+                of_monitor_logs(after(30), None),
+                ("SloHistory".to_string(), "243", after(32), None),
+            ]
+        );
+
+        // ClickHouse took what waited. What waits later does since then.
+        clear("MonitorLogV2");
+        refused_of_kept(after(60)).await;
+        let last = sink.refused.lock().last().cloned();
+        assert_eq!(last, Some(of_monitor_logs(after(60), Some(after(60)))));
     }
 }

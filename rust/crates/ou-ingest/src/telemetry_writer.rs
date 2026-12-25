@@ -30,6 +30,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
+use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{
     is_permanent_clickhouse_insert_error, ClickHouseError, WalRecord, ROWS_REFUSED,
     TELEMETRY_WAL_HANDOFF_FROM_HEADER,
@@ -248,7 +249,8 @@ async fn take_writer_insert(
     if rows > 0 {
         // Its turn among the inserts this writer runs at once.
         let turn = state.writer_insert_turns.acquire().await;
-        let inserted = state.ingest_buffer.append(&batch).await;
+        // The server that posts them has them in its write-ahead log until they are taken.
+        let inserted = of_kept_rows(state.ingest_buffer.append(&batch)).await;
         drop(turn);
         inserted.map_err(|error| refused_insert(&batch.table, rows, &error))?;
     }

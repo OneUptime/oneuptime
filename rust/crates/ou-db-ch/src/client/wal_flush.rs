@@ -2,6 +2,7 @@
 
 use super::deserializer::*;
 use super::*;
+use crate::insert_refusals::of_kept_rows;
 use crate::settings::DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK;
 use crate::wal::{LocalDiskWal, WalRecord};
 use ou_runtime::app_metrics::telemetry_ingest;
@@ -362,7 +363,7 @@ impl ClickHouseClient {
         let mut splits_performed = 0usize;
 
         while let Some(chunk) = pending_chunks.pop_front() {
-            match self.insert_wal_chunk(table, &chunk).await {
+            match of_kept_rows(self.insert_wal_chunk(table, &chunk)).await {
                 Ok(()) => {
                     on_flushed(table, &chunk);
                     parts.flushed += 1;

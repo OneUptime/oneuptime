@@ -156,7 +156,7 @@ pub(super) fn admin(context: &Context<'_>, builder: &mut Builder) {
     // The scheduled jobs, where this process runs the background jobs' code.
     let jobs = context
         .workers
-        .and_then(|runtime| crate::workers::scheduled_job_records(runtime, context.datastores));
+        .map(|runtime| crate::workers::scheduled_job_records(runtime, context.datastores));
     let state = match jobs {
         Some(jobs) => state.with_scheduled_jobs(jobs),
         None => state,

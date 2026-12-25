@@ -100,7 +100,7 @@ OneUptime 在 PostgreSQL 中計算 worker 的數量，每個 worker 每 30 秒�
 
 ### 排程工作停止或持續失敗時
 
-OneUptime 在這些佇列上執行約 240 個排程工作：待命上報、心跳檢查、資料保留、憑證續約，以及企業版上的備份。無論你是否將 OneUptime 自己的遙測傳送到任何地方，每次執行都會在 Valkey 中（沒有 Valkey 時在 PostgreSQL 中）記錄它的開始時間、耗時和結束方式。**Admin Dashboard > OneUptime 健康狀態 > 排程工作** 在每種版別上都會列出每個工作，以及其排程、上次執行、該次執行的結束方式，以及連續失敗了幾次。
+OneUptime 在這些佇列上執行約 240 個排程工作：待命上報、心跳檢查、資料保留、憑證續約，以及企業版上的備份。無論你是否將 OneUptime 自己的遙測傳送到任何地方，每次執行都會在 PostgreSQL 中記錄它的開始時間、耗時和結束方式。**Admin Dashboard > OneUptime 健康狀態 > 排程工作** 在每種版別上都會列出每個工作，以及其排程、上次執行、該次執行的結束方式，以及連續失敗了幾次。
 
 **OneUptime 健康狀態** 的頂部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 會指出：
 

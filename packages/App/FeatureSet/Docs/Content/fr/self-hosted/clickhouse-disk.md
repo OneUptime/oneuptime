@@ -105,7 +105,7 @@ Chaque table ClickHouse dans laquelle OneUptime garde de la télémétrie est r�
 
 | Constat | Ce qu'il signifie |
 | --- | --- |
-| **Insertions refusées par ClickHouse** | Au cours des 10 dernières minutes, ClickHouse a refusé de la télémétrie, et dit pourquoi : `NOT_ENOUGH_SPACE` (un disque plein), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` ou `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (il n'accepte plus le mot de passe ClickHouse de OneUptime). Cette télémétrie n'a pas été enregistrée. |
+| **Insertions refusées par ClickHouse** | Au cours des 10 dernières minutes, ClickHouse a refusé de la télémétrie, et dit pourquoi : `NOT_ENOUGH_SPACE` (un disque plein), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` ou `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (il n'accepte plus le mot de passe ClickHouse de OneUptime). On y lit aussi si OneUptime conserve cette télémétrie, pour l'enregistrer dès que ClickHouse l'acceptera, ou si elle n'a pas été enregistrée. |
 | **Tables ClickHouse en lecture seule** | Les tables que ClickHouse garde en lecture seule, par nom. |
 | **ClickHouse Keeper** | ClickHouse ne peut pas joindre Keeper. |
 | **Insertions distribuées ClickHouse** | La télémétrie que ClickHouse garde pour ses shards et n'a pas pu transmettre, avec la table. |

@@ -105,7 +105,7 @@ Hver ClickHouse-tabell OneUptime lagrer telemetri i, er replikert, og ClickHouse
 
 | Funn | Hva det betyr |
 | --- | --- |
-| **ClickHouse avviste innsettinger** | De siste 10 minuttene avviste ClickHouse telemetri, og sier hvorfor: `NOT_ENOUGH_SPACE` (en full disk), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` eller `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (den godtar ikke lenger OneUptimes ClickHouse-passord). Den telemetrien ble ikke lagret. |
+| **ClickHouse avviste innsettinger** | De siste 10 minuttene avviste ClickHouse telemetri, og sier hvorfor: `NOT_ENOUGH_SPACE` (en full disk), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` eller `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (den godtar ikke lenger OneUptimes ClickHouse-passord). Den sier også om OneUptime har beholdt den telemetrien for å lagre den så snart ClickHouse tar imot den, eller om den ikke ble lagret. |
 | **Skrivebeskyttede ClickHouse-tabeller** | Tabellene ClickHouse holder skrivebeskyttet, etter navn. |
 | **ClickHouse Keeper** | ClickHouse når ikke Keeper. |
 | **Distribuerte innsettinger i ClickHouse** | Telemetri ClickHouse holder for shardene sine og ikke kunne sende videre, med tabellen. |

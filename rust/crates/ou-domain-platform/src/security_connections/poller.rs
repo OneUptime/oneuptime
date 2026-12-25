@@ -22,6 +22,7 @@ use crate::security_event_dedupe::{
 use crate::security_event_rows::{build_security_event_row, telemetry_service_from_name};
 use chrono::{DateTime, Utc};
 use ou_cache::redis_semaphore::LockRequest;
+use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{ClickHouseClient, ClickHouseInsertSettings};
 use ou_security::normalized_event::NormalizedEvent;
 use ou_security_connectors::redaction::error_text;
@@ -781,12 +782,13 @@ async fn insert_at_once(clickhouse: &ClickHouseClient, rows: &[Value]) -> Result
             body.push_str(&row.to_string());
             body.push('\n');
         }
-        clickhouse
-            .insert_json_each_row_bytes_with_settings(
-                "SecurityEventItemV1",
-                body.as_bytes(),
-                &settings,
-            )
+        // The next read of the source starts where the last one stored did.
+        let stored = clickhouse.insert_json_each_row_bytes_with_settings(
+            "SecurityEventItemV1",
+            body.as_bytes(),
+            &settings,
+        );
+        of_kept_rows(stored)
             .await
             .map_err(|error| format!("The security events could not be stored: {error}"))?;
     }
