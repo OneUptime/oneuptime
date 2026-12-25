@@ -1873,6 +1873,100 @@ async fn a_sessions_country_is_the_trusted_proxys_where_its_application_captures
     Ok(())
 }
 
+/// Product Analytics keeps the highest number of all headers a session ever had.
+#[tokio::test]
+async fn a_live_header_claims_no_more_than_the_finished_one_will_say() -> TestResult {
+    let buffer = Arc::new(MemoryIngestBuffer::new());
+    let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+    let storage = SessionReplayChunkStorage::new(blob, buffer.clone(), false);
+    let started = 1_777_629_600_000_i64;
+    let home = "https://shop.example.com/";
+    let cart = "https://shop.example.com/cart";
+    for (index, (from, to), events, changes, is_final) in [
+        (0, (0, 15_000), 9, 1, false),
+        // It arrives twice.
+        (1, (15_000, 30_000), 9, 3, false),
+        (1, (15_000, 30_000), 9, 3, false),
+        // The recorder learned forty minutes later that the visitor had gone.
+        (2, (2_415_000, 2_415_000), 0, 0, true),
+    ] {
+        let frame = make_replay_frame(
+            json!({
+                "v": 1, "appIdentifier": "shop", "sessionId": "left-open", "tabId": "tab-1",
+                "chunkIndex": index, "payloadEncoding": "identity", "payloadBytes": 2,
+                "consentState": "Granted", "sessionStartUnixMs": started, "isFinal": is_final,
+                "chunkStartOffsetMs": from, "chunkEndOffsetMs": to, "eventCount": events,
+                "url": home, "routes": [home, cart, home],
+                "signals": { "routeCount": changes },
+            }),
+            b"[]",
+        );
+        let parsed = SessionReplayEnvelopeParser::parse(&frame, "shop").map_err(|e| e.message)?;
+        storage.store_frame("proj-1", &parsed.frames[0]).await?;
+    }
+    let headers = buffer.rows_for_table("RumSessionV1");
+    let claimed: Vec<_> = headers
+        .iter()
+        .map(|header| (header["pageCount"].as_i64(), header["durationMs"].as_i64()))
+        .collect();
+    assert_eq!(
+        claimed,
+        [
+            (Some(1), Some(15_000)),
+            (Some(3), Some(30_000)),
+            (Some(3), Some(30_000)),
+            (Some(3), Some(30_000))
+        ]
+    );
+    // Until then it was heard of.
+    let last = headers.last().ok_or("a header")?;
+    let end = last["endTime"].as_str().ok_or("an end")?;
+    let start = last["startTime"].as_str().ok_or("a start")?;
+    let time = |text: &str| chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f");
+    assert_eq!((time(end)? - time(start)?).num_milliseconds(), 2_415_000);
+    Ok(())
+}
+
+/// The player shows a notice beside a recording that may hold what the visitor typed or read.
+#[tokio::test]
+async fn an_unknown_masking_mode_counts_as_the_strictest() -> TestResult {
+    let buffer = Arc::new(MemoryIngestBuffer::new());
+    let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+    let storage = SessionReplayChunkStorage::new(blob, buffer.clone(), false);
+    let mut stored = Vec::new();
+    for mode in [
+        json!("None"),
+        Value::Null,
+        json!("MaskAllText"),
+        json!("MaskInputsOnly"),
+        json!("MaskSensitiveInputsOnly"),
+    ] {
+        let frame = make_replay_frame(
+            json!({
+                "v": 1, "appIdentifier": "shop", "sessionId": "masked", "tabId": "tab-1",
+                "chunkIndex": 0, "payloadEncoding": "identity", "payloadBytes": 2,
+                "consentState": "Granted", "maskingMode": mode,
+            }),
+            b"[]",
+        );
+        let parsed = SessionReplayEnvelopeParser::parse(&frame, "shop").map_err(|e| e.message)?;
+        storage.store_frame("proj-1", &parsed.frames[0]).await?;
+        let headers = buffer.rows_for_table("RumSessionV1");
+        stored.push(headers.last().ok_or("a header")?["maskingMode"].clone());
+    }
+    assert_eq!(
+        stored,
+        [
+            "MaskAllText",
+            "MaskAllText",
+            "MaskAllText",
+            "MaskInputsOnly",
+            "MaskSensitiveInputsOnly"
+        ]
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn source_map_uploads_are_held_to_the_source_map_settings() -> TestResult {
     let key_store = Arc::new(InMemoryTelemetryKeyStore::new());

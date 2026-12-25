@@ -1017,7 +1017,14 @@ fn build_manifest_header_json(
     let (_, client_start_ms) = parse_ch_timestamp_ms(hdr_obj.get("sClientReportedStartTime"));
     let (_, expires_ms) = parse_ch_timestamp_ms(hdr_obj.get("sRetentionDate"));
 
-    let duration_ms = json_i64(hdr_obj, "sDurationMs").max(summary.max_end_offset_ms);
+    // A finished header says how long the session was; a chunk that only closed the recording may
+    // have come long after its end. Until then the chunks know more than the header.
+    let header_duration_ms = json_i64(hdr_obj, "sDurationMs");
+    let duration_ms = if is_finalized {
+        header_duration_ms
+    } else {
+        header_duration_ms.max(summary.max_end_offset_ms)
+    };
     let end_ms = hdr_end_ms.max(start_ms.saturating_add(duration_ms));
     let end_iso = if end_ms > hdr_end_ms {
         unix_ms_to_iso(end_ms)

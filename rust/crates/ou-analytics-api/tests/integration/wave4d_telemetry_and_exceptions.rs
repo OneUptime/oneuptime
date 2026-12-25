@@ -291,6 +291,67 @@ async fn session_replay_manifest_gaps_use_bounding_chunk_indexes_and_skip_leadin
     Ok(())
 }
 
+/// The recorder closed the recording 40 minutes after the last thing the visitor did: the
+/// finished header leaves that out, and what reads the chunks beside it does too.
+#[tokio::test]
+async fn a_finished_session_is_as_long_as_its_header_says() -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed_pg_project(&pool, TEST_TENANT_ID).await?;
+    let start = 1_777_629_600_000_i64;
+    for (is_finalized, length) in [(true, 30_000), (false, 2_415_000)] {
+        let mock = MockClickHouse::start(move |req| {
+            let rows = if req.contains("RumSessionChunkV1") {
+                [(0, 0, 30_000, 12), (1, 2_415_000, 2_415_000, 0)]
+                    .into_iter()
+                    .map(|(index, from, to, events)| {
+                        json!({
+                            "sessionId": "left-open", "tabId": "tab-a", "chunkIndex": index,
+                            "chunkStartOffsetMs": from, "chunkEndOffsetMs": to,
+                            "cStartMs": start + from, "cEndMs": start + to, "eventCount": events,
+                            "isFinal": index == 1, "url": "https://app.test/",
+                        })
+                    })
+                    .collect()
+            } else if req.contains("RumSessionV1") {
+                vec![json!({
+                    "sessionId": "left-open", "sessionApp": RUM_APP_1, "totalSessions": 1,
+                    "sStartTime": "2026-05-01 10:00:00.000", "sEndTime": "2026-05-01 10:00:30.000",
+                    "sDurationMs": 30_000, "sIsFinalized": is_finalized,
+                    "flowSessionId": "left-open", "flowStartUnixMs": start,
+                    "flowDurationMs": 30_000, "flowIsFinalized": is_finalized,
+                    "flowChunkCount": 2,
+                })]
+            } else {
+                Vec::new()
+            };
+            let body: String = rows.iter().map(|row| format!("{row}\n")).collect();
+            (200, body)
+        })
+        .await?;
+        let state = (*mock.state()?).clone().with_pg_pool(pool.clone());
+        let router = analytics_router(Arc::new(state));
+        for (path, session) in [("manifest", "/header"), ("user-flow", "/sessions/0")] {
+            let mut asked = json!({ "rumApplicationId": RUM_APP_1 });
+            if path == "manifest" {
+                asked["sessionId"] = json!("left-open");
+            }
+            let (status, body) = send_json(
+                &router,
+                Method::POST,
+                &format!("/telemetry/rum/session-replay/{path}"),
+                &common::owner_headers(),
+                Some(asked),
+            )
+            .await?;
+            assert_eq!(status, StatusCode::OK, "{path}: {body}");
+            let answer: Value = serde_json::from_str(&body)?;
+            let session = answer.pointer(session).ok_or("the session")?;
+            assert_eq!(session["durationMs"], length, "{path}: {body}");
+        }
+    }
+    Ok(())
+}
+
 // ============================================================================
 // 2. Live PG + ClickHouse: Issue #14436 (all 8 TelemetryExceptionAPI routes)
 // ============================================================================
