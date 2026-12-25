@@ -560,7 +560,7 @@ Docker Engine 27 и новее выбирает для сети подсеть I
 | `PROBE_MONITORING_WORKERS` | `10` | Сколько пакетов мониторов зонд проверяет одновременно. |
 | `PROBE_MONITOR_FETCH_LIMIT` | `50` | Сколько мониторов в одном пакете. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Повторы после первой попытки неудачной проверки монитора, если шаг не задаёт своё число повторов, то есть до 4 попыток. `0` отключает повторы. |
-| `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Срок проверки одного монитора, после которого проверка бросается и повторяется в следующем цикле. Значение по умолчанию растёт, когда увеличен тайм-аут синтетических скриптов, чтобы скрипт никогда не обрывался. |
+| `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Срок проверки одного монитора. Проверка, которая к этому времени не закончилась, считается неудачной, а монитор проверяется снова в следующем цикле. Значение по умолчанию растёт, когда увеличен тайм-аут синтетических скриптов, чтобы скрипт никогда не обрывался. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Тайм-аут скриптов синтетических мониторов, в миллисекундах. |
 | `PROBE_BROWSER_RUNNER_URL` | none | Where the probe's browser runner answers, such as `http://127.0.0.1:4100`. Without it, the probe runs no synthetic monitors. See [Run synthetic monitors](#run-synthetic-monitors). |
 | `PROBE_BROWSER_RUNNER_KEY_FILE` | none | The file the browser runner writes its key to. The probe sends the key with each check. |

@@ -276,6 +276,7 @@ Das Skript läuft in einem Browser-Worker, nicht in Node.js, und kann keine eige
 | Grenze | Standard | Sondeneinstellung |
 | --- | --- | --- |
 | Skript-Zeitlimit | 60 Sekunden. Worker im Zeitlimit und alle Nachkommen des Browsers werden beendet. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| Eine ganze Prüfung mit allen ihren Läufen und Wiederholungen | 15 Minuten. Eine Prüfung, die länger dauert, ist fehlgeschlagen. Ein fehlgeschlagener Lauf wird nur wiederholt, solange für die noch ausstehenden Läufe Zeit bleibt. | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | Speicher für den ganzen Prozessbaum eines Laufs | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Beschreibbarer Browserspeicher | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
 | Screenshots, die eine Prüfung über ihre Browser und Bildschirmgrößen hinweg behält | 8 MiB, höchstens 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |

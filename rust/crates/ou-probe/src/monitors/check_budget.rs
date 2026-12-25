@@ -42,6 +42,54 @@ tokio::task_local! {
     static BUDGET: Cell<State>;
 }
 
+/// How long after its limit a check is given up from outside: one that keeps to the limit itself
+/// has said by then what it found out.
+const GIVEN_UP_AFTER: Duration = Duration::from_secs(1);
+
+/// The time a probe gives a whole check (`PROBE_MONITOR_CHECK_TIMEOUT_IN_MS`). A check that takes
+/// longer has failed: were it only dropped, a monitor whose target hangs would look healthy.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CheckLimit {
+    length: Duration,
+    ends_at: Instant,
+}
+
+impl CheckLimit {
+    /// The limit of a check that starts now.
+    pub(crate) fn starting_now(length: Duration) -> Self {
+        let ends_at = Instant::now() + length;
+        Self { length, ends_at }
+    }
+
+    /// The time that is left.
+    pub(crate) fn left(&self) -> Duration {
+        self.ends_at.saturating_duration_since(Instant::now())
+    }
+
+    /// Waits for a part of the check. `None` when it has not ended by the limit.
+    pub(crate) async fn wait_for<T>(&self, part: impl Future<Output = T>) -> Option<T> {
+        tokio::time::timeout_at(self.ends_at, part).await.ok()
+    }
+
+    /// Waits for a step, which may keep to the limit itself. `None` when it has not.
+    pub(crate) async fn wait_for_step<T>(&self, step: impl Future<Output = T>) -> Option<T> {
+        let given_up_at = self.ends_at + GIVEN_UP_AFTER;
+        tokio::time::timeout_at(given_up_at, step).await.ok()
+    }
+
+    /// What people are told of a check that took longer.
+    pub(crate) fn exceeded(&self) -> String {
+        let seconds = self.length.as_secs().max(1);
+        let (count, unit) = if seconds >= 60 && seconds % 60 == 0 {
+            (seconds / 60, "minute")
+        } else {
+            (seconds, "second")
+        };
+        let plural = if count == 1 { "" } else { "s" };
+        format!("The check did not end within {count} {unit}{plural}, the time that the probe gives it.")
+    }
+}
+
 /// The budget of a check of a monitor checked at `monitoring_interval`
 /// (`MonitorCheckBudget.getBudgetInMs`): 90% of the time between its runs, at most `max` and
 /// at least a second. `None` for a monitor that is not on a schedule.
@@ -185,6 +233,32 @@ mod tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     const SECOND: Duration = Duration::from_secs(1);
+
+    #[tokio::test(start_paused = true)]
+    async fn a_check_that_takes_too_long_says_how_long_it_had() {
+        let limit = CheckLimit::starting_now(Duration::from_secs(900));
+        assert_eq!(limit.wait_for(async { 7 }).await, Some(7));
+        assert_eq!(limit.left(), Duration::from_secs(900));
+        // A step that says so itself, just at the limit, is heard.
+        let step = async { limit.wait_for(std::future::pending::<u8>()).await };
+        assert_eq!(limit.wait_for_step(step).await, Some(None));
+        assert_eq!(limit.left(), Duration::ZERO);
+        assert_eq!(
+            limit.wait_for_step(std::future::pending::<u8>()).await,
+            None
+        );
+        for (seconds, had) in [
+            (900, "15 minutes"),
+            (60, "1 minute"),
+            (90, "90 seconds"),
+            (1, "1 second"),
+        ] {
+            assert_eq!(
+                CheckLimit::starting_now(Duration::from_secs(seconds)).exceeded(),
+                format!("The check did not end within {had}, the time that the probe gives it."),
+            );
+        }
+    }
 
     #[test]
     fn a_check_has_90_percent_of_its_interval() -> TestResult {
