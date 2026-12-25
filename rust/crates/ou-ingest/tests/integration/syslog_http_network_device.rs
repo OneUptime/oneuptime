@@ -3,7 +3,8 @@
 //! `SyslogIngestService.readVendorMessage` did (#15059): the device is found by what the line says
 //! (a MAC address, a serial number, an address or a name one device of the project has), its
 //! attributes put the log on the device's pages, and a server's sshd line is no network event.
-//! What a scrub rule hides in a line's fields is hidden in the copies of the line (#18687).
+//! An event that a pipeline names on a device's log is one, as on what a probe forwards (#18625),
+//! and what a scrub rule hides in a line's fields is hidden in the copies of the line (#18687).
 
 use crate::otlp_service::Pipeline;
 use axum::body::Body;
@@ -15,7 +16,11 @@ use ou_ingest::auth::{TelemetryKeyPolicy, TelemetryState};
 use ou_ingest::otlp_bridge::synthetic_project_authorized;
 use ou_ingest::secondary;
 use ou_telemetry::otlp_codec::decode_logs_json;
-use ou_telemetry::pipelines::{ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule};
+use ou_telemetry::otlp_http::ProjectPipelineConfig;
+use ou_telemetry::pipelines::{
+    CategoryRule, LogPipeline, LogPipelineProcessor, ScrubActionType, ScrubFieldsTarget,
+    ScrubPatternType, ScrubRule,
+};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::error::Error;
@@ -360,6 +365,147 @@ async fn a_servers_sshd_line_keeps_its_event_name_but_is_no_network_event() -> T
     assert_eq!(text(gateway, "event.domain"), Some("network"));
     assert_eq!(text(gateway, "event.name"), Some("auth.login_failed"));
     assert_eq!(text(gateway, "event.device"), Some("edge-gw"));
+    Ok(())
+}
+
+/// A processor that writes under `key` the name beside the first words that a log's body holds.
+fn names(key: &str, by_words: &[(&str, &str)]) -> LogPipelineProcessor {
+    LogPipelineProcessor::CategoryProcessor {
+        target_key: key.to_string(),
+        categories: by_words
+            .iter()
+            .map(|(words, name)| CategoryRule {
+                name: (*name).to_string(),
+                filter_query: format!("body LIKE '%{words}%'"),
+            })
+            .collect(),
+    }
+}
+
+#[tokio::test]
+async fn an_event_that_a_pipeline_names_on_a_devices_syslog_is_a_network_event() -> TestResult {
+    let Some((_guard, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_id = project(&pool).await?;
+    let ups = device(
+        &pool,
+        project_id,
+        Device {
+            name: "rack-ups",
+            hostname: "ups-1",
+            vendor: None,
+            mac_address: None,
+        },
+    )
+    .await?;
+    let pipeline = Pipeline::in_memory().map_err(|error| error.to_string())?;
+    pipeline.projects.set_config(
+        project_id.to_string(),
+        ProjectPipelineConfig {
+            log_pipelines: vec![LogPipeline {
+                id: "p-1".to_string(),
+                name: "Power".to_string(),
+                filter_query: String::new(),
+                sort_order: 1,
+                processors: vec![
+                    names(
+                        "event.name",
+                        &[
+                            ("on battery", "ups.on_battery"),
+                            ("battery low", "ups.battery_low"),
+                            ("fan stopped", "hardware.fan_failed"),
+                        ],
+                    ),
+                    names("event.kind", &[("battery low", "problem")]),
+                ],
+            }],
+            ..ProjectPipelineConfig::default()
+        },
+    );
+
+    post_lines_through(
+        &pipeline,
+        Some(&pool),
+        project_id,
+        &[
+            "<12>1 2026-12-11T22:00:00Z ups-1 upsd - - - running on battery",
+            "<12>1 2026-12-11T22:00:01Z ups-1 upsd - - - battery low",
+            "<12>1 2026-12-11T22:00:02Z ups-1 upsd - - - fan stopped",
+            "<12>1 2026-12-11T22:00:03Z ups-1 upsd - - - self test passed",
+            "<12>1 2026-12-11T22:00:04Z web-1 upsd - - - web-1 is on battery",
+        ],
+    )
+    .await?;
+    let stored = logs_stored_by(&pipeline).await?;
+    assert_eq!(stored.len(), 5, "{stored:#?}");
+
+    // What the Events pages ask for: the logs of the network's domain, and on the device's own
+    // page those of the device.
+    let events: Vec<(Option<&str>, [Option<&str>; 5])> = stored
+        .iter()
+        .filter(|row| row["attributes"]["event.domain"] == "network")
+        .map(|row| {
+            let text = |key: &str| row["attributes"][key].as_str();
+            let read = [
+                text("event.name"),
+                text("event.kind"),
+                text("event.category"),
+                text("event.device"),
+                text("networkDevice.id"),
+            ];
+            (row["body"].as_str(), read)
+        })
+        .collect();
+    let ups = ups.to_string();
+    let event = |name, kind, category| {
+        [
+            Some(name),
+            Some(kind),
+            category,
+            Some("rack-ups"),
+            Some(ups.as_str()),
+        ]
+    };
+    assert_eq!(
+        events,
+        [
+            // A project's own event is information, unless its pipeline says what it is.
+            (
+                Some("running on battery"),
+                event("ups.on_battery", "info", None)
+            ),
+            (
+                Some("battery low"),
+                event("ups.battery_low", "problem", None)
+            ),
+            // A built-in name is a built-in event.
+            (
+                Some("fan stopped"),
+                event("hardware.fan_failed", "problem", Some("hardware"))
+            ),
+        ]
+    );
+    for row in &stored {
+        let keys: Vec<&str> = row["attributeKeys"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let attributes = row["attributes"].as_object().cloned().unwrap_or_default();
+        assert_eq!(keys, attributes.keys().collect::<Vec<_>>(), "{row}");
+    }
+
+    // A server is no network device: its log is what the pipelines left.
+    let server = stored
+        .iter()
+        .find(|row| row["body"] == "web-1 is on battery")
+        .ok_or("no log of the server")?;
+    assert_eq!(server["attributes"]["event.name"], "ups.on_battery");
+    for left_out in ["event.domain", "event.kind", "event.device"] {
+        assert_eq!(server["attributes"].get(left_out), None, "{server:#}");
+    }
     Ok(())
 }
 

@@ -1,15 +1,19 @@
 use super::key_resources::as_kept;
 use super::request_rows::RequestRows;
 use super::*;
+use crate::named_logs::complete_network_event;
 use crate::otlp_codec::LogItemV3;
 use crate::syslog_raw_copies;
+use ou_security::log_parsers::log_line::{
+    NETWORK_DEVICE_ID_ATTRIBUTE, NETWORK_DEVICE_NAME_ATTRIBUTE,
+};
 
 /// Who sent the logs of a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LogsFrom {
     /// Whoever sends OpenTelemetry's logs, or logs that an endpoint reads as those.
     OpenTelemetry,
-    /// Whoever posts syslog.
+    /// Whoever posts syslog, whose devices the endpoint looked up.
     Syslog,
 }
 
@@ -294,9 +298,10 @@ impl OtlpIngestService {
             .await
     }
 
-    /// As [`Self::ingest_typed_logs`], for syslog posted over HTTPS: the raw copies of a line hold
-    /// what the scrub rules left of its parts ([`syslog_raw_copies::scrub_log`]), as those of a
-    /// line that a probe forwards do.
+    /// As [`Self::ingest_typed_logs`], for syslog posted over HTTPS, read as what a probe forwards
+    /// is. The raw copies of a line hold what the scrub rules left of its parts
+    /// ([`syslog_raw_copies::scrub_log`]). An event that a pipeline names on the log of a network
+    /// device is a network event; any other sender's log is stored as the pipelines leave it.
     pub async fn ingest_posted_syslog(
         &self,
         authorized: &AuthorizedIngest,
@@ -436,6 +441,9 @@ impl OtlpIngestService {
                             .unwrap_or(now);
                         openstack_events.push(cloud_id, &row.attributes, event, at);
                     }
+                    // Which device a syslog line is from was looked up before the rules read it.
+                    let of_network_device = from == LogsFrom::Syslog
+                        && row.attributes.contains_key(NETWORK_DEVICE_ID_ATTRIBUTE);
                     let pre_scrub = row.clone();
                     let mut scrub = |row: &mut LogItemV3| {
                         LogScrubRuleService::scrub_log(
@@ -454,6 +462,11 @@ impl OtlpIngestService {
                     // Whether the rules changed it, read before the pipelines.
                     let scrub_changed = scrub_changed_record(&pre_scrub, &row);
                     LogPipelineService::process_log(&mut row, &cfg.log_pipelines);
+                    if of_network_device {
+                        // Its name as the rules left it.
+                        let device = row.attributes.get(NETWORK_DEVICE_NAME_ATTRIBUTE).cloned();
+                        complete_network_event(&mut row, device.as_deref());
+                    }
                     let severity_bucket =
                         log_severity_retention_bucket(&row.severity_text, row.severity_number);
                     let row_retention = resolve_telemetry_retention_days(
