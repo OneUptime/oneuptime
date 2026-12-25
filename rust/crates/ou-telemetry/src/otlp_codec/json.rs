@@ -145,7 +145,11 @@ pub(super) fn parse_any_value_json(v: &JsonValue) -> AnyValue {
         return whole.map_or_else(|| json_scalar(sent), AnyValue::Int);
     }
     if let Some(sent) = field("doubleValue", "double_value") {
-        let double = sent.as_str().and_then(sent_values::number);
+        // JSON may write a whole one without a point.
+        let double = match sent {
+            JsonValue::Number(number) => number.as_f64(),
+            _ => sent.as_str().and_then(sent_values::number),
+        };
         return double.map_or_else(|| json_scalar(sent), AnyValue::Double);
     }
     if let Some(arr) = json_get(obj, "arrayValue", "array_value")
