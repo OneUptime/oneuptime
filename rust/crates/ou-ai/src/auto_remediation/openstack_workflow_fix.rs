@@ -13,6 +13,7 @@
 //! Nothing here executes a write command or auto-approves the suggestion, whatever the cloud's
 //! `aiRemediationMode` is.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -333,7 +334,7 @@ async fn build_workflow_command_plan(
         created_at: now,
         mode: ToolkitMode::Suggest,
         allow_bash: false,
-        allowed_runner_ids: None,
+        allowed_runner_ids: HashSet::new(),
         bash_allowlist: Vec::new(),
         clusters: Vec::new(),
         held_clusters: Vec::new(),
