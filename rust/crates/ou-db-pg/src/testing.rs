@@ -1,6 +1,7 @@
 //! Databases for tests, this crate's and those of the crates above it
-//! (enable the `testing` feature in `[dev-dependencies]`), and a project's
-//! workspaces that only keep what they are asked to post ([`RecordedChannels`]).
+//! (enable the `testing` feature in `[dev-dependencies]`), a record of any kind
+//! to put in them ([`any_record`]), and a project's workspaces that only keep
+//! what they are asked to post ([`RecordedChannels`]).
 //!
 //! `fresh_database` hands each test a database of its own holding the
 //! baseline, what this release's own migrations make
@@ -14,6 +15,10 @@
 //! the next run), and each test gets a copy of that. Without `OU_TEST_PG_URL`
 //! the helpers return `None` and the test skips, unless
 //! `OU_TEST_REQUIRE_SERVICES=1`.
+
+mod any_record;
+
+pub use any_record::{any_record, store_record};
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
