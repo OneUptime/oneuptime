@@ -47,6 +47,16 @@ impl Provider {
         }
     }
 
+    /// `getDeviceManagementProviderShortTitle`.
+    pub(crate) fn short_title(self) -> &'static str {
+        match self {
+            Self::Esper => "Esper",
+            Self::Intune => "Intune",
+            Self::WorkspaceOne => "Workspace ONE",
+            Self::Soti => "SOTI",
+        }
+    }
+
     /// `getDeviceManagementProviderTitle`.
     pub fn title(self) -> &'static str {
         match self {
