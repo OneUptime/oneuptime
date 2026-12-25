@@ -110,8 +110,15 @@ async fn the_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResult
         WEEKLY_READINESS_DIGEST,
     ];
     expected.extend(OVERRIDDEN_JOBS);
-    // Not in Node's catalog.
-    let jobs_of_its_own: Vec<&JobSpec> = registry.extra_jobs().to_vec();
+    // Not in Node's catalog: first those that tell people which policies page them.
+    let all_of_its_own = registry.extra_jobs().to_vec();
+    let (tell, jobs_of_its_own): (Vec<&JobSpec>, Vec<&JobSpec>) = all_of_its_own
+        .iter()
+        .copied()
+        .partition(|job| job.name.starts_with("OnCallDutyPolicy:Tell"));
+    let tell: Vec<&str> = tell.iter().map(|job| job.name).collect();
+    assert_eq!(tell, ["OnCallDutyPolicy:TellAddedOrRemoved"]);
+    expected.extend(tell);
     let names: Vec<&str> = jobs_of_its_own.iter().map(|job| job.name).collect();
     assert_eq!(names, ["Monitor:GiveBackMonitorsNothingPauses"]);
     expected.extend(names);
@@ -122,7 +129,7 @@ async fn the_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResult
     for job_name in expected {
         let spec = find_job_spec(job_name, false)
             .or_else(|| {
-                jobs_of_its_own
+                all_of_its_own
                     .iter()
                     .copied()
                     .find(|job| job.name == job_name)
