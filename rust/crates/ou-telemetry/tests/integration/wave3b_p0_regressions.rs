@@ -24,6 +24,7 @@ use ou_telemetry::pipelines::{
     LogScrubRuleService, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
     ScrubSidecars,
 };
+use ou_telemetry::scrub_openstack_secrets;
 use ou_telemetry::service_resolution::{
     ServiceResolution, ServiceResolutionError, TelemetryServiceResolver, TelemetryServiceStore,
 };
@@ -31,8 +32,7 @@ use ou_telemetry::span_repair::{
     apply_span_repairs, build_session_trace_state_member, parse_session_trace_state,
 };
 use ou_telemetry::special_logs::{
-    apply_special_log_parsers, is_genai_json_text_attribute, scrub_openstack_secrets,
-    K8sSnapshotDedupCache,
+    apply_special_log_parsers, is_genai_json_text_attribute, K8sSnapshotDedupCache,
 };
 use ou_telemetry::validation::{
     validate_drop_filter, validate_log_pipeline_processor, validate_log_scrub_rule,

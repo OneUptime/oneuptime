@@ -10,9 +10,11 @@ use crate::inventory::openstack::notifications::{
     NOTIFICATION_LOGGER_PREFIX,
 };
 use crate::inventory::openstack::short_host_name;
+use crate::openstack_scrub::{
+    remove_openstack_secret_fields, scrub_openstack_secrets, scrub_openstack_secrets_cut,
+};
 use crate::special_logs::{
-    read_notification_message, remove_openstack_secret_fields, scrub_openstack_secrets,
-    scrub_openstack_secrets_cut, strip_ansi_codes, MAX_OPENSTACK_LOG_BODY_LENGTH,
+    read_notification_message, strip_ansi_codes, MAX_OPENSTACK_LOG_BODY_LENGTH,
 };
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde_json::{Map, Value};
