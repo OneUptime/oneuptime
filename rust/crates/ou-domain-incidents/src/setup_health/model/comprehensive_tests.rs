@@ -813,7 +813,7 @@ fn owner_workspace_telemetry_ingestion_key_fleet_and_resource_watch_findings() {
     assert!(resource_not_watched_findings(&f).is_empty());
     f.fleet = Some(FleetFacts {
         server_version: Some("18.8.0".to_string()),
-        host_collector_latest_version: Some("0.166.0".to_string()),
+        host_collector_latest_version: Some("0.167.0".to_string()),
         probes: vec![
             ProbeFact {
                 id: String::new(),
@@ -879,7 +879,7 @@ fn owner_workspace_telemetry_ingestion_key_fleet_and_resource_watch_findings() {
                 name: "web-02".to_string(),
                 kind: RecordKind::Host,
                 is_disconnected: false,
-                agent_version: Some("0.166.0".to_string()),
+                agent_version: Some("0.167.0".to_string()),
                 identifier: Some("web-02".to_string()),
             },
             CollectorResourceFact {

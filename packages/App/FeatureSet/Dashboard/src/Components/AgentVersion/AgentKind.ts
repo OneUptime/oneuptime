@@ -23,7 +23,7 @@ import VersionUtil from "Common/Utils/VersionUtil";
  *     OneUptime changes the files and not the collector (0.161.1 is the
  *     second set of files on collector 0.161.0), and starting again at the
  *     collector's release when the pin moves (0.165.0, #9828; 0.166.0,
- *     #10655). The newest is
+ *     #10655; 0.167.0, #14681). The newest is
  *     the version this release's files report. A change to an agent's files is a new
  *     version of the agent, or an agent running the old files would never
  *     be called outdated: the Docker Swarm agent's CPU fix (#5076) changed
@@ -151,7 +151,7 @@ export const ONEUPTIME_AGENT_PLACEHOLDER_VERSION: string = "1.0.0";
  * The collector the Docker Swarm agent runs: the image
  * agents/DockerSwarmAgent/docker-compose.yml pins.
  */
-export const DOCKER_SWARM_AGENT_COLLECTOR_VERSION: string = "0.166.0";
+export const DOCKER_SWARM_AGENT_COLLECTOR_VERSION: string = "0.167.0";
 
 /*
  * The version the Docker Swarm agent reports: the default of APP_VERSION in
@@ -180,11 +180,12 @@ export const DOCKER_SWARM_AGENT_COLLECTOR_VERSION: string = "0.166.0";
  * collector 0.166.0 started it again at the collector's (#10655), and
  * 0.166.1 moved docker_stats off the deprecated
  * container_labels_to_metric_labels onto
- * container_labels_to_resource_attributes (#13272).
+ * container_labels_to_resource_attributes (#13272). Then collector 0.167.0
+ * started it again at the collector's (#14681).
  * AgentKind.test.ts and AgentFilesVersion.test.ts fail when the agent's
  * files move on without this.
  */
-export const DOCKER_SWARM_AGENT_VERSION: string = "0.166.1";
+export const DOCKER_SWARM_AGENT_VERSION: string = "0.167.0";
 
 /*
  * The version the Database agent reports: the oneuptime.agent.version every
@@ -200,15 +201,16 @@ export const DOCKER_SWARM_AGENT_VERSION: string = "0.166.1";
  * exporter compression/retry/queue; 0.165.3, the collector's container memory
  * limit and GOMEMLIMIT (#12456). Then collector 0.166.0 started it again
  * at the collector's (#10655), and 0.166.1 pinned the AI agent container
- * image tag to ONEUPTIME_AI_AGENT_IMAGE_TAG (#13276). So an agent
+ * image tag to ONEUPTIME_AI_AGENT_IMAGE_TAG (#13276). Then collector 0.167.0
+ * started it again at the collector's (#14681). So an agent
  * still running the old files reports its older number and is told to
  * upgrade. AgentKind.test.ts and AgentFilesVersion.test.ts fail when the
  * agent's files move on without this.
  */
-export const DATABASE_AGENT_VERSION: string = "0.166.1";
+export const DATABASE_AGENT_VERSION: string = "0.167.0";
 
 // The collector the Database agent runs: the image its docker-compose.yml pins.
-export const DATABASE_AGENT_COLLECTOR_VERSION: string = "0.166.0";
+export const DATABASE_AGENT_COLLECTOR_VERSION: string = "0.167.0";
 
 /*
  * The versions the Proxmox, Ceph, VMware, Storage Array and XCP-ng agents
@@ -227,9 +229,10 @@ export const DATABASE_AGENT_COLLECTOR_VERSION: string = "0.166.0";
  * GOMEMLIMIT (#12456). Then collector 0.166.0 started each again at the
  * collector's (#10655), and Proxmox's, Ceph's, VMware's and XCP-ng's
  * 0.166.1 pinned the AI agent container image tag to
- * ONEUPTIME_AI_AGENT_IMAGE_TAG (#13276).
+ * ONEUPTIME_AI_AGENT_IMAGE_TAG (#13276). Then collector 0.167.0 started each
+ * again at the collector's (#14681).
  */
-export const PROXMOX_AGENT_VERSION: string = "0.166.1";
+export const PROXMOX_AGENT_VERSION: string = "0.167.0";
 
 /*
  * The collector the Proxmox agent runs: the image its docker-compose.yml
@@ -240,7 +243,7 @@ export const PROXMOX_AGENT_VERSION: string = "0.166.1";
  * (#6844) - so an agent still running older files reports what it reported
  * and is told to upgrade.
  */
-export const PROXMOX_AGENT_COLLECTOR_VERSION: string = "0.166.0";
+export const PROXMOX_AGENT_COLLECTOR_VERSION: string = "0.167.0";
 /*
  * The version the OpenStack agent reports. Its files changed on the same collector -
  * 0.161.1, real per-instance usage read from libvirt or Ceilometer when asked; 0.161.2,
@@ -256,17 +259,17 @@ export const PROXMOX_AGENT_COLLECTOR_VERSION: string = "0.166.0";
  * 0.165.4, the main collector the first thing the kernel stops should it outgrow the
  * machine (#12617). Then collector 0.166.0 started it again at the collector's (#10655),
  * and 0.166.1 pinned the AI agent container image tag to ONEUPTIME_AI_AGENT_IMAGE_TAG
- * (#13276).
+ * (#13276). Then collector 0.167.0 started it again at the collector's (#14681).
  */
-export const OPENSTACK_AGENT_VERSION: string = "0.166.1";
+export const OPENSTACK_AGENT_VERSION: string = "0.167.0";
 // The collector the OpenStack agent runs: the image its docker-compose.yml pins.
-export const OPENSTACK_AGENT_COLLECTOR_VERSION: string = "0.166.0";
-export const CEPH_AGENT_VERSION: string = "0.166.1";
+export const OPENSTACK_AGENT_COLLECTOR_VERSION: string = "0.167.0";
+export const CEPH_AGENT_VERSION: string = "0.167.0";
 // The collector the Ceph agent runs: the image its docker-compose.yml pins.
-export const CEPH_AGENT_COLLECTOR_VERSION: string = "0.166.0";
-export const VMWARE_AGENT_VERSION: string = "0.166.1";
+export const CEPH_AGENT_COLLECTOR_VERSION: string = "0.167.0";
+export const VMWARE_AGENT_VERSION: string = "0.167.0";
 // The collector the VMware agent runs: the image its docker-compose.yml pins.
-export const VMWARE_AGENT_COLLECTOR_VERSION: string = "0.166.0";
+export const VMWARE_AGENT_COLLECTOR_VERSION: string = "0.167.0";
 /*
  * The version the Storage Array agent reports. Its files changed on
  * collector 0.165.0 - 0.165.1, NetApp ONTAP read through Harvest (#11189),
@@ -279,11 +282,12 @@ export const VMWARE_AGENT_COLLECTOR_VERSION: string = "0.166.0";
  * was pinned to (#12999); 0.165.5, that busybox from ECR Public's copy of
  * Docker's official image, which keeps its digests (#12999) - so an agent
  * still running older files is told to upgrade. Then collector 0.166.0
- * started it again at the collector's (#10655).
+ * started it again at the collector's (#10655), and collector 0.167.0 started
+ * it again at the collector's (#14681).
  */
-export const STORAGE_ARRAY_AGENT_VERSION: string = "0.166.0";
+export const STORAGE_ARRAY_AGENT_VERSION: string = "0.167.0";
 // The collector the Storage Array agent runs: the image its docker-compose.yml pins.
-export const STORAGE_ARRAY_AGENT_COLLECTOR_VERSION: string = "0.166.0";
+export const STORAGE_ARRAY_AGENT_COLLECTOR_VERSION: string = "0.167.0";
 /*
  * The version the XCP-ng agent reports, on every pool it reads: the
  * collector its docker-compose.yml pins, until its files change on that
@@ -291,11 +295,12 @@ export const STORAGE_ARRAY_AGENT_COLLECTOR_VERSION: string = "0.166.0";
  * exporter's bounded retries and queue, and the collector's container
  * memory limit and GOMEMLIMIT (#12456). Then collector 0.166.0 started it
  * again at the collector's (#10655), and 0.166.1 pinned the AI agent
- * container image tag to ONEUPTIME_AI_AGENT_IMAGE_TAG (#13276).
+ * container image tag to ONEUPTIME_AI_AGENT_IMAGE_TAG (#13276). Then
+ * collector 0.167.0 started it again at the collector's (#14681).
  */
-export const XCP_NG_AGENT_VERSION: string = "0.166.1";
+export const XCP_NG_AGENT_VERSION: string = "0.167.0";
 // The collector the XCP-ng agent runs: the image its docker-compose.yml pins.
-export const XCP_NG_AGENT_COLLECTOR_VERSION: string = "0.166.0";
+export const XCP_NG_AGENT_COLLECTOR_VERSION: string = "0.167.0";
 
 /*
  * The otelcol-contrib release the host guide installs (every install method:
@@ -304,7 +309,7 @@ export const XCP_NG_AGENT_COLLECTOR_VERSION: string = "0.166.0";
  * guide reads it from here, so the two cannot drift
  * (Pages/Host/Utils/DocumentationMarkdown.ts).
  */
-export const HOST_COLLECTOR_VERSION: string = "0.166.0";
+export const HOST_COLLECTOR_VERSION: string = "0.167.0";
 
 export const AGENT_KINDS: Record<AgentKind, AgentKindDefinition> = {
   [AgentKind.KubernetesAgent]: {

@@ -27,7 +27,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # The version the agent images are built FROM. Keep this in step with the
 # Dockerfiles; validating against a different collector proves less than it
 # looks, because operator and receiver schemas move between releases.
-COLLECTOR_IMAGE="otel/opentelemetry-collector-contrib:0.166.0"
+COLLECTOR_IMAGE="otel/opentelemetry-collector-contrib:0.167.0"
 
 # The same image at the tag the Kubernetes agent chart pinned before this one
 # (its image.tag), which `helm upgrade --reuse-values` keeps: see the
@@ -248,7 +248,7 @@ VALIDATE_IMAGE="${COLLECTOR_IMAGE}"
 # (kubernetes-agent.componentType, #9930).
 DEPRECATED_ALIAS_LOG='alias is deprecated'
 
-# Collector 0.166.0 deprecates docker_stats' `container_labels_to_metric_labels`
+# Collector 0.167.0 deprecates docker_stats' `container_labels_to_metric_labels`
 # in favour of `container_labels_to_resource_attributes` (#13272). The warning
 # is logged when the receiver is constructed (before Start fails on the absent
 # Docker/Podman socket), so starting the collector catches any regression.

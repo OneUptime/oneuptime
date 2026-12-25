@@ -757,12 +757,13 @@ describe("Docker Swarm overview page", () => {
    * older files reports their version, behind the files this release ships.
    * Then the files moved to collector 0.165.0 (#9828) and their version
    * started again at it, so the last files of the 0.161 line are behind too;
-   * then to collector 0.166.0 (#10655), and the last of the 0.165 line are.
+   * then to collector 0.166.0 (#10655), then to collector 0.167.0 (#14681),
+   * and the last of the 0.166 line are.
    */
-  test.each(["0.161.4", "0.165.5"])(
+  test.each(["0.161.4", "0.165.5", "0.166.1"])(
     "an agent on older files (%s) gets the sign",
     async (olderFiles: string) => {
-      expect(DOCKER_SWARM_AGENT_COLLECTOR_VERSION).toBe("0.166.0");
+      expect(DOCKER_SWARM_AGENT_COLLECTOR_VERSION).toBe("0.167.0");
       getItemMock.mockImplementation(async () => {
         const model: DockerSwarmCluster = cluster();
         model.agentVersion = olderFiles;

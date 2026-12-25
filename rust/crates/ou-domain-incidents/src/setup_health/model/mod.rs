@@ -782,7 +782,7 @@ pub const SETUP_HEALTH_CACHE_TTL_IN_MS: i64 = 60 * 1000;
 /// The version the fleet's agents report before a release names them (`ONEUPTIME_FLEET_PLACEHOLDER_VERSIONS`).
 pub const ONEUPTIME_FLEET_PLACEHOLDER_VERSIONS: &[&str] = &["1.0.0"];
 /// The OpenTelemetry Collector release the host installers pin (`HOST_COLLECTOR_PINNED_VERSION`).
-pub const HOST_COLLECTOR_PINNED_VERSION: &str = "0.166.0";
+pub const HOST_COLLECTOR_PINNED_VERSION: &str = "0.167.0";
 /// Days before an uploaded certificate expires that it is said to (`UPLOADED_CERTIFICATE_WARNING_DAYS`).
 pub const UPLOADED_CERTIFICATE_WARNING_DAYS: i64 = 30;
 /// Days before an uploaded certificate expires that it is said again (`UPLOADED_CERTIFICATE_LAST_WARNING_DAYS`).

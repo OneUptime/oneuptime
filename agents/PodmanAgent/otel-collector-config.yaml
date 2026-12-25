@@ -54,7 +54,7 @@ receivers:
         enabled: true
     # Copy the container labels OneUptime's database discovery reads onto
     # every metric of the container, as `container.label.<key>` RESOURCE
-    # attributes (verified against otel/opentelemetry-collector-contrib:0.166.0;
+    # attributes (verified against otel/opentelemetry-collector-contrib:0.167.0;
     # Podman's Docker-compatible API returns container labels the same way; a
     # label the container lacks is simply absent). podman-compose stamps both
     # com.docker.compose.* and io.podman.compose.*. They group the replicas
