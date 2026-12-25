@@ -780,7 +780,7 @@ oneuptime:
 clusterName: prod
 ```
 
-Etiketter matchas utan hänsyn till skiftläge, så en befintlig `Production`-etikett som du skapat för hand återanvänds i stället för att dupliceras, och etiketter som lagts till i OneUptime tas aldrig bort av agenten.
+Etiketter matchas utan hänsyn till skiftläge, så en befintlig `Production`-etikett som du skapat för hand återanvänds i stället för att dupliceras, och etiketter som lagts till i OneUptime tas aldrig bort av agenten. Ett kluster ger högst 100 etiketter, och fler utelämnas.
 
 ## Applikationsspår och HTTP-mätvärden via eBPF (avstängt som standard)
 
