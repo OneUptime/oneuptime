@@ -25,6 +25,7 @@ use ou_config::settings_list::{
     SettingValueState,
 };
 use ou_config::EnvSource;
+use ou_http_kit::proxy::{is_this_machine, ProxyConfig};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
 
@@ -334,129 +335,8 @@ fn config_warning(env_var: &str, raw: &str, setting: &str, reason: &str) -> Valu
 // `outboundProxy`
 // ---------------------------------------------------------------------------
 
-/// The settings that name a host of OneUptime's own, as "host" or
-/// "host:port" (`OWN_SERVICE_HOST_SETTINGS`).
-const OWN_SERVICE_HOST_SETTINGS: [&str; 8] = [
-    "SERVER_APP_HOSTNAME",
-    "SERVER_HOME_HOSTNAME",
-    "DATABASE_HOST",
-    "DATABASE_READ_REPLICA_HOST",
-    "CLICKHOUSE_HOST",
-    "CLICKHOUSE_READ_HOST",
-    "VALKEY_HOST",
-    "REDIS_HOST",
-];
-
-/// The settings that name one of OneUptime's own services by its URL
-/// (`OWN_SERVICE_URL_SETTINGS`).
-const OWN_SERVICE_URL_SETTINGS: [&str; 1] = ["TELEMETRY_WRITER_URL"];
-
 /// This machine, as the summary names it (`THIS_MACHINE_ENTRIES`).
 const THIS_MACHINE_ENTRIES: [&str; 4] = ["localhost", "*.localhost", "127.0.0.0/8", "::1"];
-
-/// A host as a URL's hostname has it: lower case, no brackets, no final dot.
-fn normalized_host(host: &str) -> String {
-    let mut host = host.trim().to_lowercase();
-    if host.len() >= 2 && host.starts_with('[') && host.ends_with(']') {
-        host = host[1..host.len() - 1].to_string();
-    }
-    host.trim_end_matches('.').to_string()
-}
-
-/// Whether `host`, a URL's hostname, is this machine, by name or address
-/// (`OwnServiceHosts.isThisMachine`): 127.0.0.0/8, 0.0.0.0, ::1 and ::, an
-/// IPv4 address written as IPv6 included.
-fn is_this_machine(host: &str) -> bool {
-    let host = normalized_host(host);
-    if host == "localhost" || host.ends_with(".localhost") {
-        return true;
-    }
-    let is_this_machine_v4 =
-        |address: std::net::Ipv4Addr| address.is_loopback() || address.is_unspecified();
-    match host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(address)) => is_this_machine_v4(address),
-        Ok(std::net::IpAddr::V6(address)) => {
-            address.is_loopback()
-                || address.is_unspecified()
-                || address.to_ipv4_mapped().is_some_and(is_this_machine_v4)
-        }
-        Err(_) => false,
-    }
-}
-
-/// OneUptime's own hosts on this server, and the name endings that are its
-/// own too (`OwnServiceHosts.read`).
-fn own_service_hosts(env: &EnvSource) -> (Vec<String>, Vec<String>) {
-    let mut hosts: Vec<String> = Vec::new();
-    for setting in OWN_SERVICE_HOST_SETTINGS {
-        for entry in env.get(setting).unwrap_or_default().split(',') {
-            let entry = entry.trim();
-            let host = match entry
-                .strip_prefix('[')
-                .and_then(|rest| rest.split_once(']'))
-            {
-                Some((inside, port))
-                    if port.is_empty()
-                        || port
-                            .strip_prefix(':')
-                            .is_some_and(|port| port.bytes().all(|byte| byte.is_ascii_digit())) =>
-                {
-                    normalized_host(inside)
-                }
-                // A port after a name or an IPv4 address; an IPv6 address has more colons.
-                _ if entry.matches(':').count() == 1 => {
-                    let (name, port) = entry.rsplit_once(':').unwrap_or((entry, ""));
-                    if port.bytes().all(|byte| byte.is_ascii_digit()) {
-                        normalized_host(name)
-                    } else {
-                        normalized_host(entry)
-                    }
-                }
-                _ => normalized_host(entry),
-            };
-            if !host.is_empty() {
-                hosts.push(host);
-            }
-        }
-    }
-    for setting in OWN_SERVICE_URL_SETTINGS {
-        let value = env.get(setting).unwrap_or_default().trim();
-        if let Some(host) = url::Url::parse(value)
-            .ok()
-            .and_then(|url| url.host_str().map(normalized_host))
-            .filter(|host| !host.is_empty())
-        {
-            hosts.push(host);
-        }
-    }
-    let mut unique: Vec<String> = Vec::new();
-    for host in hosts {
-        if !unique.contains(&host) {
-            unique.push(host);
-        }
-    }
-    // A Kubernetes Service's name: <name>.<namespace>.svc.<cluster domain>.
-    let mut cluster_domains = vec!["cluster.local".to_string()];
-    for host in &unique {
-        let parts: Vec<&str> = host.splitn(4, '.').collect();
-        if let [name, namespace, "svc", domain] = parts.as_slice() {
-            if !name.is_empty()
-                && !namespace.is_empty()
-                && !domain.is_empty()
-                && !cluster_domains.iter().any(|known| known == domain)
-            {
-                cluster_domains.push((*domain).to_string());
-            }
-        }
-    }
-    let mut suffixes = vec![".svc".to_string()];
-    suffixes.extend(
-        cluster_domains
-            .iter()
-            .map(|domain| format!(".svc.{domain}")),
-    );
-    (unique, suffixes)
-}
 
 /// A variable as the outbound proxy reads it: lower case first, its value
 /// trimmed; none when empty.
@@ -546,7 +426,7 @@ fn outbound_proxy(env: &EnvSource) -> Value {
             "directWhateverNoProxySays": [],
         });
     }
-    let (hosts, suffixes) = own_service_hosts(env);
+    let own = ProxyConfig::from_env(env).own_services;
     // The host of a proxy as summarized: "proxy.corp:3128" or "[::1]:3128".
     let host_of = |proxy: &str| -> String {
         if let Some((inside, _)) = proxy
@@ -567,8 +447,8 @@ fn outbound_proxy(env: &EnvSource) -> Value {
             .as_str()
             .is_some_and(|proxy| !is_this_machine(&host_of(proxy)))
     });
-    let mut direct: Vec<String> = hosts;
-    direct.extend(suffixes.iter().map(|suffix| format!("*{suffix}")));
+    let mut direct: Vec<String> = own.hosts;
+    direct.extend(own.suffixes.iter().map(|suffix| format!("*{suffix}")));
     if is_any_proxy_elsewhere {
         direct.extend(
             THIS_MACHINE_ENTRIES

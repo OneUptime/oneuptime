@@ -3,7 +3,6 @@
 //! Runner its settings name - its tools are listed, and what the test found is told in Node's
 //! words and kept on the server's row.
 
-use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use chrono::{SecondsFormat, Utc};
@@ -35,27 +34,6 @@ const PRODUCT_NAME: &str = "OneUptime";
 /// The client's version when the server's is unknown (`getClientVersion`).
 const FALLBACK_CLIENT_VERSION: &str = "1.0.0";
 
-/// The environment's names an outbound proxy is read from (`OutboundProxy`).
-const PROXY_ENVIRONMENT: [&str; 17] = [
-    "http_proxy",
-    "HTTP_PROXY",
-    "https_proxy",
-    "HTTPS_PROXY",
-    "all_proxy",
-    "ALL_PROXY",
-    "no_proxy",
-    "NO_PROXY",
-    "SERVER_APP_HOSTNAME",
-    "SERVER_HOME_HOSTNAME",
-    "DATABASE_HOST",
-    "DATABASE_READ_REPLICA_HOST",
-    "CLICKHOUSE_HOST",
-    "CLICKHOUSE_READ_HOST",
-    "VALKEY_HOST",
-    "REDIS_HOST",
-    "KUBERNETES_CLUSTER_DOMAIN",
-];
-
 /// What a connection to a project's MCP server is made with: the deployment's timeouts, its
 /// egress settings, and OneUptime's version.
 #[derive(Debug, Clone, Default)]
@@ -81,18 +59,11 @@ impl ExternalMcpSettings {
                 false,
                 warnings,
             );
-        let proxy_environment: BTreeMap<String, String> = PROXY_ENVIRONMENT
-            .iter()
-            .filter_map(|name| {
-                env.get(name)
-                    .map(|value| (name.to_string(), value.to_string()))
-            })
-            .collect();
         Self {
             timeouts: McpTimeouts::from_env(env),
             egress: McpEgress {
                 block_private,
-                proxies: ProxyConfig::from_map(&proxy_environment),
+                proxies: ProxyConfig::from_env(env),
                 ..McpEgress::default()
             },
             app_version: env.get("APP_VERSION").map(str::to_string),
