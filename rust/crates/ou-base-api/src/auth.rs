@@ -24,6 +24,7 @@ use chrono::{DateTime, Utc};
 use http::{HeaderMap, HeaderValue};
 #[cfg(any(test, feature = "testkit"))]
 use ou_crypto::{timing_safe_equal, verify_hs256_jwt};
+pub use ou_db_pg::ProjectPlan;
 use ou_db_pg::{
     validate_uuid, AccessChange, DbError, InteractionProps, PlanType, UserGlobalAccessPermission,
     UserPermission, UserTenantAccessPermission,
@@ -155,15 +156,6 @@ pub struct ProjectAuthState {
     pub is_subscription_unpaid: bool,
     /// Whether the project requires SSO sign-in (`406` unless satisfied).
     pub requires_sso: bool,
-}
-
-/// The plan a project is on, as `ProjectService.getCurrentPlan` reads it (`CurrentPlan`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProjectPlan {
-    /// The plan.
-    pub plan: PlanType,
-    /// Whether its subscription, or its metered one, is unpaid.
-    pub is_subscription_unpaid: bool,
 }
 
 /// Outcome of checking SSO satisfaction for `(user_id, project_id)`.
