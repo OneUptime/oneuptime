@@ -26,8 +26,8 @@ use crate::test_helpers::{seed_row, test_deps};
 use ou_model_hooks::xcp_ng_events::XcpNgProbeEventsQueue;
 
 #[test]
-fn probe_ingest_raw_queues_has_all_17_entries() {
-    assert_eq!(PROBE_INGEST_RAW_QUEUES.len(), 17);
+fn probe_ingest_raw_queues_has_all_16_entries() {
+    assert_eq!(PROBE_INGEST_RAW_QUEUES.len(), 16);
 }
 
 #[test]
@@ -393,7 +393,7 @@ async fn xcp_ng_importer_queue_errors_when_importer_missing() {
 }
 
 #[tokio::test]
-async fn live_pg_probe_ingest_queue_consumers_cover_all_17_queues(
+async fn live_pg_probe_ingest_queue_consumers_cover_all_16_queues(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
@@ -404,7 +404,7 @@ async fn live_pg_probe_ingest_queue_consumers_cover_all_17_queues(
     let importer = Arc::new(RecordingTelemetryImporter::default());
     let deps = test_deps(pool.clone()).with_telemetry_importer(importer.clone());
 
-    // Register all 17 consumers onto a runtime.
+    // Register all 16 consumers onto a runtime.
     let runtime = WorkerRuntime::in_memory(WorkerConfig::from_env(&EnvSource::new()));
     register_probe_ingest_queue_consumers(&runtime, &deps);
 
@@ -507,62 +507,6 @@ async fn live_pg_probe_ingest_queue_consumers_cover_all_17_queues(
             .fetch_one(&pool)
             .await?;
     assert_eq!(diag_status, "Completed");
-
-    // 2. DiscoveryScan (partial update + final Completed recurring + Failed non-recurring).
-    let scan_id = Uuid::new_v4();
-    seed_row(
-        &pool,
-        &project_id.to_string(),
-        "NetworkDeviceDiscoveryScan",
-        json!({
-            "_id": scan_id,
-            "projectId": project_id,
-            "probeId": probe_id,
-            "cidr": "10.0.0.0/24",
-            "status": "In Progress",
-            "isRecurring": true,
-            "rescanIntervalInMinutes": 5,
-            "isSnmpEnabled": true,
-            "isNetbiosLookupEnabled": false,
-            "useShortDeviceNames": false,
-        }),
-    )
-    .await?;
-    let scan_consumer =
-        ProbeIngestQueueConsumer::new(deps.clone(), ProbeIngestQueueKind::DiscoveryScan);
-    scan_consumer
-        .process_payload(&json!({
-            "probeId": probe_id,
-            "payload": {
-                "scanId": scan_id,
-                "isPartial": true,
-                "discoveredDevices": [{ "ip": "10.0.0.2" }],
-                "scannedHostCount": 12,
-                "statusMessage": "Scanning"
-            }
-        }))
-        .await?;
-    scan_consumer
-        .process_payload(&json!({
-            "probeId": probe_id,
-            "payload": {
-                "scanId": scan_id,
-                "isPartial": false,
-                "success": true,
-                "discoveredDevices": [{ "ip": "10.0.0.2" }, { "ip": "10.0.0.3" }],
-                "scannedHostCount": 254,
-                "statusMessage": "Done"
-            }
-        }))
-        .await?;
-    let (scan_status, next_scan): (String, Option<DateTime<Utc>>) = sqlx::query_as(
-        r#"SELECT "status", "nextScanAt" FROM "NetworkDeviceDiscoveryScan" WHERE "_id" = $1"#,
-    )
-    .bind(scan_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(scan_status, "Completed");
-    assert!(next_scan.is_some());
 
     // 3. PacketCaptureCapability & PacketCapture (Failed, bad base64, bad pcap, valid pcap Completed).
     let cap_consumer =

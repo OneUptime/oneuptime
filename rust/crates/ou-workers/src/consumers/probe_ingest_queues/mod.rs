@@ -1,4 +1,4 @@
-//! Raw-queue consumers for probe diagnostics, discovery scans, packet captures,
+//! Raw-queue consumers for probe diagnostics, packet captures,
 //! agentless collections/connection tests, OpenStack checks, data security scans,
 //! and data observability table-health collections (`#14020`).
 //!
@@ -18,7 +18,7 @@ use crate::executors::support::ExecutorDeps;
 use crate::queues::QueueName;
 use crate::WorkerRuntime;
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use ou_model_hooks::packet_capture::{
     self, PacketCaptureDbError, PACKET_CAPTURE_MAX_UPLOAD_BASE64_LENGTH,
 };
@@ -27,7 +27,6 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 pub const PROBE_NETWORK_DEVICE_DIAGNOSTIC_QUEUE: &str = "probe-network-device-diagnostic";
-pub const PROBE_DISCOVERY_SCAN_QUEUE: &str = "probe-discovery-scan";
 pub const PROBE_PACKET_CAPTURE_CAPABILITY_QUEUE: &str = "probe-packet-capture-capability";
 pub const PROBE_PACKET_CAPTURE_QUEUE: &str = "probe-packet-capture";
 
@@ -47,10 +46,9 @@ pub const PROBE_OPENSTACK_CHECKS_QUEUE: &str = "probe-openstack-checks";
 pub const PROBE_DATA_SECURITY_QUEUE: &str = "probe-data-security";
 pub const PROBE_DATA_OBSERVABILITY_QUEUE: &str = "probe-data-observability";
 
-/// All 17 non-monitor-evaluator raw probe ingest queues driven by `ou-workers`.
-pub const PROBE_INGEST_RAW_QUEUES: [&str; 17] = [
+/// All 16 non-monitor-evaluator raw probe ingest queues driven by `ou-workers`.
+pub const PROBE_INGEST_RAW_QUEUES: [&str; 16] = [
     PROBE_NETWORK_DEVICE_DIAGNOSTIC_QUEUE,
-    PROBE_DISCOVERY_SCAN_QUEUE,
     PROBE_PACKET_CAPTURE_CAPABILITY_QUEUE,
     PROBE_PACKET_CAPTURE_QUEUE,
     PROBE_HOST_COLLECTION_QUEUE,
@@ -69,14 +67,11 @@ pub const PROBE_INGEST_RAW_QUEUES: [&str; 17] = [
 ];
 
 pub(super) const MAX_STATUS_MESSAGE_CHARS: usize = 500;
-pub(super) const MIN_DISCOVERY_RESCAN_MINUTES: i64 = 15;
-pub(super) const MAX_DISCOVERY_RESCAN_MINUTES: i64 = 10_080; // 7 days
 
 /// Which raw probe ingest queue a consumer instance processes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProbeIngestQueueKind {
     NetworkDeviceDiagnostic,
-    DiscoveryScan,
     PacketCaptureCapability,
     PacketCapture,
     HostCollection,
@@ -98,7 +93,6 @@ impl ProbeIngestQueueKind {
     pub const fn queue_name(self) -> &'static str {
         match self {
             Self::NetworkDeviceDiagnostic => PROBE_NETWORK_DEVICE_DIAGNOSTIC_QUEUE,
-            Self::DiscoveryScan => PROBE_DISCOVERY_SCAN_QUEUE,
             Self::PacketCaptureCapability => PROBE_PACKET_CAPTURE_CAPABILITY_QUEUE,
             Self::PacketCapture => PROBE_PACKET_CAPTURE_QUEUE,
             Self::HostCollection => PROBE_HOST_COLLECTION_QUEUE,
@@ -118,9 +112,8 @@ impl ProbeIngestQueueKind {
     }
 }
 
-pub(super) const ALL_KINDS: [ProbeIngestQueueKind; 17] = [
+pub(super) const ALL_KINDS: [ProbeIngestQueueKind; 16] = [
     ProbeIngestQueueKind::NetworkDeviceDiagnostic,
-    ProbeIngestQueueKind::DiscoveryScan,
     ProbeIngestQueueKind::PacketCaptureCapability,
     ProbeIngestQueueKind::PacketCapture,
     ProbeIngestQueueKind::HostCollection,
@@ -138,7 +131,7 @@ pub(super) const ALL_KINDS: [ProbeIngestQueueKind; 17] = [
     ProbeIngestQueueKind::DataObservability,
 ];
 
-/// Registers all 17 non-monitor-evaluator probe ingest raw queue consumers on `runtime`
+/// Registers all 16 non-monitor-evaluator probe ingest raw queue consumers on `runtime`
 /// under parent queue [`QueueName::MonitorIngest`].
 pub fn register_probe_ingest_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
     let dict = runtime.dictionary();
@@ -153,7 +146,7 @@ pub fn register_probe_ingest_queue_consumers(runtime: &WorkerRuntime, deps: &Exe
     }
 }
 
-/// Queue consumer handling probe diagnostic, discovery, packet-capture, and agentless
+/// Queue consumer handling probe diagnostic, packet-capture, and agentless
 /// result payloads enqueued by `ou-ingest`.
 #[derive(Debug, Clone)]
 pub struct ProbeIngestQueueConsumer {
@@ -175,7 +168,6 @@ impl ProbeIngestQueueConsumer {
             ProbeIngestQueueKind::NetworkDeviceDiagnostic => {
                 self.handle_network_device_diagnostic(probe_id, body).await
             }
-            ProbeIngestQueueKind::DiscoveryScan => self.handle_discovery_scan(probe_id, body).await,
             ProbeIngestQueueKind::PacketCaptureCapability => {
                 self.handle_packet_capture_capability(probe_id, body).await
             }
@@ -369,118 +361,6 @@ impl ProbeIngestQueueConsumer {
         .bind(ping_result)
         .bind(trace_route_result)
         .bind(snmp_walk_result)
-        .execute(&self.deps.pool)
-        .await
-        .map_err(db_err)?;
-        Ok(())
-    }
-
-    pub(super) async fn handle_discovery_scan(
-        &self,
-        probe_id: Uuid,
-        body: &Value,
-    ) -> Result<(), HandlerError> {
-        let payload = body.get("payload").unwrap_or(body);
-        let Some(scan_id) = parse_uuid_field(payload, "scanId") else {
-            return Ok(());
-        };
-        let existing: Option<(String, bool, Option<i32>)> = sqlx::query_as(
-            r#"SELECT "status", COALESCE("isRecurring", FALSE), "rescanIntervalInMinutes"
-               FROM "NetworkDeviceDiscoveryScan"
-               WHERE "_id" = $1 AND "probeId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(scan_id)
-        .bind(probe_id)
-        .fetch_optional(&self.deps.pool)
-        .await
-        .map_err(db_err)?;
-        let Some((_current_status, is_recurring, rescan_interval)) = existing else {
-            return Ok(());
-        };
-
-        let is_partial = payload
-            .get("isPartial")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let discovered_devices = payload.get("discoveredDevices").filter(|v| v.is_array());
-        let responded_count: Option<i32> = discovered_devices
-            .and_then(Value::as_array)
-            .and_then(|arr| i32::try_from(arr.len()).ok());
-        let scanned_count: Option<i32> = payload
-            .get("scannedHostCount")
-            .and_then(Value::as_i64)
-            .and_then(|n| i32::try_from(n.max(0)).ok());
-        let status_message = payload
-            .get("statusMessage")
-            .and_then(Value::as_str)
-            .map(|s| clip_chars(s, MAX_STATUS_MESSAGE_CHARS));
-
-        if is_partial {
-            sqlx::query(
-                r#"UPDATE "NetworkDeviceDiscoveryScan"
-                   SET "discoveredDevices" = COALESCE($3, "discoveredDevices"),
-                       "respondedHostCount" = COALESCE($4, "respondedHostCount"),
-                       "scannedHostCount" = COALESCE($5, "scannedHostCount"),
-                       "statusMessage" = COALESCE($6, "statusMessage"),
-                       "autoImportProcessedAt" = CASE WHEN $3 IS NOT NULL THEN NULL ELSE "autoImportProcessedAt" END,
-                       "updatedAt" = NOW(),
-                       "version" = "version" + 1
-                   WHERE "_id" = $1
-                     AND "probeId" = $2
-                     AND "status" = 'In Progress'
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(scan_id)
-            .bind(probe_id)
-            .bind(discovered_devices)
-            .bind(responded_count)
-            .bind(scanned_count)
-            .bind(status_message)
-            .execute(&self.deps.pool)
-            .await
-            .map_err(db_err)?;
-            return Ok(());
-        }
-
-        let succeeded = payload
-            .get("success")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let final_status = if succeeded { "Completed" } else { "Failed" };
-        let next_scan_at: Option<DateTime<Utc>> = if is_recurring {
-            rescan_interval.map(|mins| {
-                let clamped = i64::from(mins)
-                    .clamp(MIN_DISCOVERY_RESCAN_MINUTES, MAX_DISCOVERY_RESCAN_MINUTES);
-                Utc::now() + ChronoDuration::minutes(clamped)
-            })
-        } else {
-            None
-        };
-
-        sqlx::query(
-            r#"UPDATE "NetworkDeviceDiscoveryScan"
-               SET "status" = $3,
-                   "discoveredDevices" = COALESCE($4, "discoveredDevices"),
-                   "respondedHostCount" = COALESCE($5, "respondedHostCount"),
-                   "scannedHostCount" = COALESCE($6, "scannedHostCount"),
-                   "statusMessage" = COALESCE($7, "statusMessage"),
-                   "completedAt" = NOW(),
-                   "autoImportProcessedAt" = NULL,
-                   "nextScanAt" = COALESCE($8, "nextScanAt"),
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1
-                 AND "probeId" = $2
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(scan_id)
-        .bind(probe_id)
-        .bind(final_status)
-        .bind(discovered_devices)
-        .bind(responded_count)
-        .bind(scanned_count)
-        .bind(status_message)
-        .bind(next_scan_at)
         .execute(&self.deps.pool)
         .await
         .map_err(db_err)?;
