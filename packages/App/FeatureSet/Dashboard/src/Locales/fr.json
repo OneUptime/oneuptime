@@ -40980,6 +40980,7 @@
   "Resolved and reopened, severity changes, public notes and the postmortem.": "Résolu et rouvert, changements de gravité, notes publiques et post-mortem.",
   "Resolved and reopened.": "Résolu et rouvert.",
   "Resolved at {{time}}": "Résolu : {{time}}",
+  "Resolved automatically because all linked alerts were resolved.": "Résolu automatiquement car toutes les alertes liées ont été résolues.",
   "Resolved because every alert in it is resolved.": "Résolu car toutes ses alertes sont résolues.",
   "Resolved because every incident in it is resolved.": "Résolu car tous ses incidents sont résolus.",
   "Resolved because linked Incident was resolved.": "Résolue car l'incident lié a été résolu.",

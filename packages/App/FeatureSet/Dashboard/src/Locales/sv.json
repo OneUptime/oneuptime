@@ -40980,6 +40980,7 @@
   "Resolved and reopened, severity changes, public notes and the postmortem.": "Löst och öppnat igen, ändringar av allvarlighetsgrad, offentliga anteckningar och efteranalysen.",
   "Resolved and reopened.": "Löst och öppnat igen.",
   "Resolved at {{time}}": "Löst: {{time}}",
+  "Resolved automatically because all linked alerts were resolved.": "Löst automatiskt eftersom alla länkade larm löstes.",
   "Resolved because every alert in it is resolved.": "Löst eftersom alla larm i den är lösta.",
   "Resolved because every incident in it is resolved.": "Löst eftersom alla incidenter i den är lösta.",
   "Resolved because linked Incident was resolved.": "Löst eftersom den länkade incidenten löstes.",

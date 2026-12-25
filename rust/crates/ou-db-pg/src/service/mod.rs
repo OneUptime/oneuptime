@@ -228,6 +228,8 @@ pub(crate) type SeenIds<'a> =
     Pin<Box<dyn Future<Output = Result<HashSet<Uuid>, DbError>> + Send + 'a>>;
 
 /// Generic PostgreSQL CRUD service supporting all 707 OneUptime models with zero monomorphization.
+/// A clone shares everything with it: what a hook hands to work that goes on behind its write.
+#[derive(Clone)]
 pub struct PgService {
     executor: Arc<dyn PgExecutor>,
     config: PgServiceConfig,

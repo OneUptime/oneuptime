@@ -33,6 +33,7 @@ mod incidents;
 mod incidents_alerts_episodes;
 mod incidents_rules_maintenance_pg;
 mod joined_people_pages_pg;
+mod linked_alerts_pg;
 mod lists_by_entry_pg;
 mod live_stores_and_providers_pg;
 mod monitor_holds_pg;

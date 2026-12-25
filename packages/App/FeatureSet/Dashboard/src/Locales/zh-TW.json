@@ -40980,6 +40980,7 @@
   "Resolved and reopened, severity changes, public notes and the postmortem.": "已解決和重新開啟、嚴重程度變更、公開備註和事後分析。",
   "Resolved and reopened.": "已解決和重新開啟。",
   "Resolved at {{time}}": "解決時間：{{time}}",
+  "Resolved automatically because all linked alerts were resolved.": "已自動解決，因為所有關聯警示都已解決。",
   "Resolved because every alert in it is resolved.": "已解決，因為其中的所有警示都已解決。",
   "Resolved because every incident in it is resolved.": "已解決，因為其中的所有事件都已解決。",
   "Resolved because linked Incident was resolved.": "已解決，因為關聯事件已解決。",

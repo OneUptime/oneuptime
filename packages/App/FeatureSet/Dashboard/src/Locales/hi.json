@@ -40980,6 +40980,7 @@
   "Resolved and reopened, severity changes, public notes and the postmortem.": "सुलझाया गया और फिर से खोला गया, गंभीरता में बदलाव, सार्वजनिक नोट और पोस्टमॉर्टम।",
   "Resolved and reopened.": "सुलझाया गया और फिर से खोला गया।",
   "Resolved at {{time}}": "सुलझाया गया: {{time}}",
+  "Resolved automatically because all linked alerts were resolved.": "अपने आप सुलझाई गई क्योंकि सभी जुड़े अलर्ट सुलझा दिए गए।",
   "Resolved because every alert in it is resolved.": "सुलझाया गया क्योंकि इसका हर अलर्ट सुलझ चुका है।",
   "Resolved because every incident in it is resolved.": "सुलझाया गया क्योंकि इसकी हर घटना सुलझ चुकी है।",
   "Resolved because linked Incident was resolved.": "सुलझाया गया क्योंकि जुड़ी घटना सुलझा दी गई।",
