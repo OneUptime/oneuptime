@@ -223,8 +223,6 @@ enum Sender {
         socket: Arc<UdpSocket>,
         host: String,
         port: f64,
-        /// What `host` was found to be: a call stays with the PBX it began with.
-        address: OnceLock<SocketAddr>,
     },
     Stream(Mutex<tokio::io::WriteHalf<Box<dyn Stream>>>),
 }
@@ -237,6 +235,8 @@ pub struct SipTransport {
     pub local_port: u16,
     pub transport_name: &'static str,
     sender: Sender,
+    /// The PBX's address, once something was sent there: a call stays with the PBX it began with.
+    peer: OnceLock<SocketAddr>,
     messages: broadcast::Sender<Arc<SipMessage>>,
     reader: JoinHandle<()>,
     /// Cancelled once nothing more can be sent or received.
@@ -262,17 +262,12 @@ impl SipTransport {
     /// Sends one message's bytes.
     pub async fn send(&self, buf: &[u8]) -> Result<(), GatewayError> {
         match &self.sender {
-            Sender::Udp {
-                socket,
-                host,
-                port,
-                address,
-            } => {
-                let to = match address.get() {
+            Sender::Udp { socket, host, port } => {
+                let to = match self.peer.get() {
                     Some(address) => *address,
                     None => {
                         let found = resolve_host_ipv4(host, socket_port(*port, true)?).await?;
-                        *address.get_or_init(|| found)
+                        *self.peer.get_or_init(|| found)
                     }
                 };
                 socket.send_to(buf, to).await?;
@@ -293,6 +288,11 @@ impl SipTransport {
     /// Whether messages can be lost on the way, and are therefore sent again.
     pub(crate) fn is_udp(&self) -> bool {
         matches!(self.sender, Sender::Udp { .. })
+    }
+
+    /// From where the PBX signals, once something was sent there.
+    pub(crate) fn peer_ip(&self) -> Option<IpAddr> {
+        self.peer.get().map(|peer| peer.ip().to_canonical())
     }
 
     /// Waits until the connection is lost or closed.
@@ -409,8 +409,8 @@ pub async fn open_sip_transport(
                 socket,
                 host: config.pbx_host.clone(),
                 port: config.pbx_port,
-                address: OnceLock::new(),
             },
+            peer: OnceLock::new(),
             messages,
             reader,
             closed,
@@ -441,7 +441,7 @@ pub async fn open_sip_transport(
         let tcp = TcpStream::connect(addresses.as_slice())
             .await
             .map_err(|error| connect_error(&error, &host, port))?;
-        let local = tcp.local_addr()?;
+        let (local, peer) = (tcp.local_addr()?, tcp.peer_addr()?);
         let stream: Box<dyn Stream> = if config.transport == SipTransportKind::Tls {
             let check = if config.reject_unauthorized == Some(false) {
                 CertificateCheck::Skipped
@@ -469,10 +469,10 @@ pub async fn open_sip_transport(
         } else {
             Box::new(tcp)
         };
-        Ok::<_, GatewayError>((stream, local))
+        Ok::<_, GatewayError>((stream, local, peer))
     };
 
-    let (stream, local) = tokio::time::timeout(timeout, connect)
+    let (stream, local, peer) = tokio::time::timeout(timeout, connect)
         .await
         .map_err(|_| timed_out())??;
 
@@ -530,6 +530,7 @@ pub async fn open_sip_transport(
         local_port,
         transport_name: config.transport.via_name(),
         sender: Sender::Stream(Mutex::new(write_half)),
+        peer: OnceLock::from(peer),
         messages,
         reader,
         closed,

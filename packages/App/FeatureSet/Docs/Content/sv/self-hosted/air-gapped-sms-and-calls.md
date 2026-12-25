@@ -124,6 +124,9 @@ callProvider:
 > [!NOTE]
 > Varje samtal använder två portar i ljudintervallet, så standardintervallet (10000 till 10200) räcker till 101 samtal samtidigt. När fler personer rings upp på en gång väntar nästa samtal i upp till en minut på en port. Därefter använder det vilken annan ledig port som helst, och en brandvägg som bara släpper igenom intervallet kan göra samtalet tyst. Utöka intervallet med `sipVoiceGateway.rtp.portMin` och `sipVoiceGateway.rtp.portMax`, eller med `SIP_RTP_PORT_MIN` och `SIP_RTP_PORT_MAX` i `config.env`.
 
+> [!IMPORTANT]
+> Bara din växel behöver nå ljudportarna (10000 till 10200). Låt brandväggen släppa igenom dem enbart för växelns adress, och för dina telefoners adresser om växeln låter dem skicka sitt ljud direkt (direct media). Gatewayen tar bara emot ljud och knapptryckningar från den adress som växeln anger för ett samtal. Bakom en adressöversättning (NAT) lär den sig den verkliga adressen en gång, i början av samtalet. När den kastar något annat står det i dess logg, en gång per samtal. Om din växel kan kryptera ljudet anger du `SIP_SRTP_MODE=required` i `config.env`, eller `sipVoiceGateway.sip.srtpMode: required`.
+
 ### Installera neurala Piper-röster offline
 
 Containeravbildningen innehåller både den neurala **Piper ONNX**-TTS-binären (`piper`) och **eSpeak-NG** utan nedladdningar under körning, så röstsamtal fungerar offline direkt. För att byta från eSpeak-NG till naturliga flerspråkiga neurala röster (till exempel franska `fr_FR`, tyska `de_DE` eller engelska `en_US`) placerar du parade `.onnx`- och `.onnx.json`-filer i `/voices`:

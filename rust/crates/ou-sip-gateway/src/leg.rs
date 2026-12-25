@@ -17,12 +17,13 @@ use crate::client::random_branch;
 use crate::digest::{
     build_sip_digest_authorization, parse_sip_digest_challenge, DigestAnswerInput,
 };
+use crate::in_call::{InCall, Reply};
 use crate::sip_message::{
     extract_tag_from_header, parse_cseq_header, serialize_sip_request, serialize_sip_response,
     SipMessage,
 };
 use crate::sound::Sound;
-use crate::transaction::{Repeats, SipTimers};
+use crate::transaction::{AnswersGiven, Repeats, RequestId, SipTimers};
 use crate::transport::{SipEndpointConfig, SipTransport};
 use crate::GatewayError;
 
@@ -121,21 +122,19 @@ impl Call {
         to.unwrap_or(&self.to).to_string()
     }
 
-    /// The 200 OK that answers a request of the other end.
-    fn ok_to(&self, request: &SipMessage) -> Vec<u8> {
+    /// Words the answer to a request of the other end.
+    fn answer_to(&self, request: &SipMessage, reply: &Reply) -> Vec<u8> {
         let copied = |name: &str| request.header(name).unwrap_or_default();
-        serialize_sip_response(
-            200,
-            "OK",
-            &[
-                ("Via", copied("via")),
-                ("From", copied("from")),
-                ("To", copied("to")),
-                ("Call-ID", &self.call_id),
-                ("CSeq", copied("cseq")),
-            ],
-            None,
-        )
+        let mut headers = vec![
+            ("Via", copied("via")),
+            ("From", copied("from")),
+            ("To", copied("to")),
+            ("Call-ID", &self.call_id),
+            ("CSeq", copied("cseq")),
+        ];
+        headers.extend(reply.headers(&self.contact));
+        let (code, reason) = reply.status;
+        serialize_sip_response(code, reason, &headers, reply.sound.as_deref())
     }
 }
 
@@ -158,13 +157,15 @@ impl Leg {
         let (tell, rung) = oneshot::channel();
         let line = Line {
             messages: call.transport.subscribe(),
+            given: AnswersGiven::new(&call.timers),
             call: Arc::new(call),
-            sound,
+            in_call: InCall::placed(sound),
             ring_time,
             cseq: 0,
             invites: Vec::new(),
             open: None,
             answers: Vec::new(),
+            is_over: false,
             is_wanted: true,
             over: over.clone(),
             hung_up: hung_up.clone(),
@@ -232,13 +233,17 @@ enum Event {
 /// The task that keeps one call.
 struct Line {
     call: Arc<Call>,
-    sound: Sound,
+    in_call: InCall,
+    /// What requests of the other end that come again are answered.
+    given: AnswersGiven,
     ring_time: RingTime,
     messages: broadcast::Receiver<Arc<SipMessage>>,
     cseq: u64,
     invites: Vec<Invite>,
     open: Option<OpenInvite>,
     answers: Vec<Confirmed>,
+    /// Whether nobody is on the line any more.
+    is_over: bool,
     is_wanted: bool,
     /// Cancelled when the call is dropped.
     over: CancellationToken,
@@ -282,7 +287,8 @@ impl Line {
         if is_picked_up {
             self.talk().await;
         }
-        self.sound.close();
+        self.is_over = true;
+        self.in_call.sound().close();
         self.take_back().await;
         while self.open.is_some() && self.answers_until(self.gives_up_at()).await {}
         drop(holds_a_stop);
@@ -336,7 +342,7 @@ impl Line {
             extra.push((name, value));
         }
         let head = ("INVITE", cseq, branch.as_str());
-        let offer = Some(self.sound.offer.as_str());
+        let offer = Some(self.in_call.sound().offer());
         let invite = self.call.request(head, &self.call.to, &extra, offer);
         self.call.transport.send(&invite).await?;
         self.invites.push(Invite {
@@ -417,7 +423,9 @@ impl Line {
 
     /// Somebody picked up: agrees on the sound, and confirms the answer.
     async fn pick_up(&mut self, answer: &SipMessage) -> Rung {
-        let agreed = self.sound.agree(&answer.body).await;
+        let system = self.call.transport.peer_ip();
+        self.in_call.sound().belongs_to(&self.call.call_id, system);
+        let agreed = self.in_call.agree(&answer.body).await;
         let tag = self.acknowledge(answer);
         self.confirm(answer).await;
         match agreed {
@@ -494,17 +502,7 @@ impl Line {
             return None;
         }
         if !message.is_response {
-            if message.method.as_deref() != Some("BYE") {
-                return None;
-            }
-            self.call.send(&self.call.ok_to(&message)).await;
-            // Only the first who picked up is on the line. The others were hung up on.
-            let tag = extract_tag_from_header(message.header("from"));
-            if self.answers.iter().skip(1).any(|other| other.tag == tag) {
-                return None;
-            }
-            self.hung_up.cancel();
-            return Some(Event::HungUp);
+            return self.answer(&message).await;
         }
 
         let is_final = message.code() >= 200;
@@ -532,6 +530,59 @@ impl Line {
             self.confirm(&message).await;
         }
         None
+    }
+
+    /// Answers a request of the other end, and does what it asks for.
+    async fn answer(&mut self, request: &SipMessage) -> Option<Event> {
+        let method = request.method.as_deref().unwrap_or_default();
+        if method == "ACK" {
+            self.in_call.confirmed(request).await;
+            return None;
+        }
+        let id = RequestId::of(request);
+        if let Some(answer) = self.given.to(&id) {
+            self.call.send(&answer).await;
+            return None;
+        }
+        // Only the first who picked up is on the line. The others were hung up on.
+        let tag = extract_tag_from_header(request.header("from"));
+        let is_on_the_line = !self.answers.iter().skip(1).any(|other| other.tag == tag);
+        let reply = match method {
+            "BYE" => Reply::only(200, "OK"),
+            _ if self.is_over || !is_on_the_line => Reply::NO_CALL,
+            _ => self.in_call.reply(request).await,
+        };
+        let answer = self.call.answer_to(request, &reply);
+        self.given.keep(&id, &answer);
+        if method == "INVITE" {
+            self.answer_until_confirmed(answer, request);
+        } else {
+            self.call.send(&answer).await;
+        }
+        if method != "BYE" || !is_on_the_line {
+            return None;
+        }
+        self.hung_up.cancel();
+        Some(Event::HungUp)
+    }
+
+    /// Sends the final answer to an INVITE of the other end until it confirms that (RFC 3261,
+    /// 13.3.1.4 and 17.2.1). The call goes on without, too.
+    fn answer_until_confirmed(&self, answer: Vec<u8>, invite: &SipMessage) {
+        let (cseq, _) = parse_cseq_header(invite.header("cseq")).unwrap_or_default();
+        let call = Arc::clone(&self.call);
+        tokio::spawn(async move {
+            let is_ack = |message: &SipMessage| {
+                message.method.as_deref() == Some("ACK")
+                    && call.is_of_this_call(message)
+                    && parse_cseq_header(message.header("cseq")).is_some_and(|(seq, _)| seq == cseq)
+            };
+            let limit = call.timers.waits_for;
+            let _ = call
+                .transport
+                .ask(&answer, &call.timers, limit, is_ack)
+                .await;
+        });
     }
 
     /// Has the phone stop ringing, once the telephone system has the INVITE (RFC 3261, 9.1).

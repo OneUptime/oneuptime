@@ -5002,6 +5002,7 @@ sipVoiceGateway:
     # Optional existing PersistentVolumeClaim containing offline Piper .onnx voices, mounted at /voices.
     voicesPvcName: ""
   rtp:
+    # The ports for the sound of the calls. Only the telephone system needs to reach them.
     portMin: 10000
     portMax: 10200
     # Enable hostNetwork when your on-premises SIP PBX requires direct RTP reachability.
