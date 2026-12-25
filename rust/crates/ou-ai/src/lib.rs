@@ -121,6 +121,7 @@ pub(crate) mod redaction_readings;
 pub mod rejected_parameter;
 pub mod remediation;
 pub mod resource_telemetry;
+mod root_cause_post;
 pub mod run_attempts;
 pub mod run_limits;
 pub mod run_queue;

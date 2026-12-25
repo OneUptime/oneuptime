@@ -874,13 +874,13 @@ async fn covers_queued_run_routing_security_case_insight_incident_recording_and_
         "Alert analysis",
     )
     .await;
-    post_root_cause_feed(
+    post_root_cause(
         &pool,
-        project_id,
-        InvestigationSubject::Alert(alert_id),
+        &InvestigationSubject::Alert(alert_id).record(project_id),
         inc_run_id,
         "Alert root cause",
         Utc::now(),
+        false,
     )
     .await;
 
