@@ -113,7 +113,7 @@ När din bank fortfarande behandlar en betalning säger OneUptime det: vissa ban
 | **Dag** | Dagen den skickades. |
 | **Tjänst** | Tjänsten, eller värden, klustret eller den andra resursen som skickade den. |
 | **Inmatad data (i GB)** | Hur mycket som kom in. |
-| **Datalagring (i dagar)** | Hur länge den lagras. |
+| **Datalagring (i dagar)** | Hur länge den lagras: genomsnittet, när en del av den lagras längre än resten. |
 | **Total kostnad** | Vad den kostade, i amerikanska dollar. |
 
 En dags användning visas när dagen är slut, senast omkring 08:00 UTC nästa dag. Filtrera efter **Produkt**, **Dag** eller **Tjänst** för att hitta det som har växt.
