@@ -1476,6 +1476,62 @@ async fn a_parent_monitor_keeps_its_dependents_from_opening_records_as_node_does
     Ok(())
 }
 
+/// In a circle each monitor would wait for the next one, and nobody would be paged while all of
+/// them are down (#17731).
+#[tokio::test]
+async fn monitors_in_a_circle_do_not_wait_for_each_other() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let node = Node::load()?;
+    seed_project(&pool, &node, node.scenario("offline-opens")?).await?;
+    let offline = node.id("offline")?;
+    let [shop, database, disk, report] = [(); 4].map(|()| Uuid::new_v4());
+    let names = [
+        (shop, "Shop"),
+        (database, "Database"),
+        (disk, "Disk"),
+        (report, "Report"),
+    ];
+    for (monitor, name) in names {
+        seed_monitor(&pool, &node, monitor, name, node.steps(), offline).await?;
+    }
+    for (monitor, parent) in [
+        (shop, database),
+        (database, disk),
+        (disk, shop),
+        (report, shop),
+    ] {
+        sqlx::query(r#"INSERT INTO "MonitorDependency" ("monitorId", "dependsOnMonitorId") VALUES ($1, $2)"#)
+            .bind(monitor)
+            .bind(parent)
+            .execute(&pool)
+            .await?;
+    }
+    let stand_ins = StandIns::new(&pool);
+    let records = records_on(&pool, &stand_ins, &EnvSource::new())?;
+    for (monitor, waits) in [
+        (shop, false),
+        (database, false),
+        (disk, false),
+        (report, true),
+    ] {
+        let suppression = records.dependency_suppression(monitor).await?;
+        assert_eq!(suppression.is_suppressed(), waits, "{suppression:?}");
+    }
+
+    // Without the database it is a line: the disk waits for the shop, and the shop for nothing.
+    sqlx::query(r#"UPDATE "Monitor" SET "deletedAt" = now() WHERE "_id" = $1"#)
+        .bind(database)
+        .execute(&pool)
+        .await?;
+    for (monitor, waits) in [(shop, false), (disk, true), (report, true)] {
+        let suppression = records.dependency_suppression(monitor).await?;
+        assert_eq!(suppression.is_suppressed(), waits, "{suppression:?}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn what_node_cannot_open_is_skipped_and_said_as_node_says_it() -> TestResult {
     ou_testkit::trace_everything();
