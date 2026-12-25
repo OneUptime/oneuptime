@@ -253,7 +253,7 @@ async fn target_access_all_gap_codes_and_subject_linking_live_pg() -> TestResult
     sqlx::query(
         r#"INSERT INTO "Monitor" ("_id", version, "projectId", name, slug, "monitorType", "currentMonitorStatusId", "monitorSteps")
            VALUES ($1, 1, $2, 'K8s Mon', 'k8s-mon', 'Kubernetes', $3,
-                   '{"data":{"monitorStepsInstanceArray":[{"data":{"kubernetesMonitor":{"clusterIdentifier":"c-legacy"}}}]}}'::jsonb)"#,
+                   '{"_type":"MonitorSteps","value":{"monitorStepsInstanceArray":[{"_type":"MonitorStep","value":{"kubernetesMonitor":{"clusterIdentifier":"c-legacy"}}}]}}'::jsonb)"#,
     )
     .bind(mon_id)
     .bind(project_id)

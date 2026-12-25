@@ -195,7 +195,7 @@ pub(crate) fn select_of(columns: &[&str]) -> Map<String, Value> {
 }
 
 /// A query on `_id`-like `column` naming every id of `ids`.
-fn any_of(ids: &[Uuid]) -> Value {
+pub(crate) fn any_of(ids: &[Uuid]) -> Value {
     json!({
         "_type": "Includes",
         "value": ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
@@ -203,19 +203,19 @@ fn any_of(ids: &[Uuid]) -> Value {
 }
 
 /// The id `row` holds in `key`.
-fn id_at(row: &PgRow, key: &str) -> Option<Uuid> {
+pub(crate) fn id_at(row: &PgRow, key: &str) -> Option<Uuid> {
     row.get(key)
         .and_then(ou_db_pg::relation_id::read)
         .and_then(|id| Uuid::parse_str(&id).ok())
 }
 
 /// The text `row` holds in `key`.
-fn text_at<'a>(row: &'a PgRow, key: &str) -> Option<&'a str> {
+pub(crate) fn text_at<'a>(row: &'a PgRow, key: &str) -> Option<&'a str> {
     row.get(key).and_then(Value::as_str)
 }
 
 /// When `row` says in `key`.
-fn time_at(row: &PgRow, key: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn time_at(row: &PgRow, key: &str) -> Option<DateTime<Utc>> {
     text_at(row, key)
         .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
         .map(|at| at.with_timezone(&Utc))
