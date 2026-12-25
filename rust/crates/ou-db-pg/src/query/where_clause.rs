@@ -150,6 +150,14 @@ pub enum ScopePredicate {
         /// Its column naming the row (`"metricTypeId"`).
         source_fk: String,
     },
+    /// The rows no record of `table` in their own project names in `column`: a connection to a
+    /// Git server that no repository uses.
+    NamedByNone {
+        /// The records' table (`"CodeRepository"`).
+        table: String,
+        /// Its column naming the row (`"codeRepositoryConnectionId"`).
+        column: String,
+    },
     /// Every row, when the project has a record of `table` that meets `predicates`, whichever row
     /// it is; none, when it has not. Asked once of the project, not of each row.
     ProjectHasRecord {
@@ -392,6 +400,13 @@ impl ScopePredicate {
                 let sub = binder.next_alias("ln");
                 Ok(format!(
                     "NOT EXISTS (SELECT 1 FROM {jt} {sub} WHERE {sub}.{sfk} = {alias}.\"_id\")"
+                ))
+            }
+            Self::NamedByNone { table, column } => {
+                let (table, column) = (quote_ident(table)?, quote_ident(column)?);
+                let sub = binder.next_alias("nn");
+                Ok(format!(
+                    "NOT EXISTS (SELECT 1 FROM {table} {sub} WHERE {sub}.{column} = {alias}.\"_id\" AND {sub}.\"projectId\" = {alias}.\"projectId\" AND {sub}.\"deletedAt\" IS NULL)"
                 ))
             }
             Self::ProjectHasRecord {

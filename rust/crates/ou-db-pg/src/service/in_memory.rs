@@ -425,6 +425,19 @@ pub(super) fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePr
             let links = state.m2m.get(join_table);
             !links.is_some_and(|links| links.iter().any(|(source, _)| Some(*source) == row_id))
         }
+        ScopePredicate::NamedByNone { table, column } => {
+            let id_in = |row: &PgRow, column: &str| {
+                let id = row.get(column)?;
+                extract_uuid(id).ok()
+            };
+            !state.tables.get(table).is_some_and(|records| {
+                records.iter().any(|record| {
+                    record.get("deletedAt").is_none_or(Value::is_null)
+                        && id_in(record, column).is_some_and(|id| Some(id) == row_id)
+                        && id_in(record, "projectId") == id_in(row, "projectId")
+                })
+            })
+        }
         ScopePredicate::ProjectHasRecord {
             table,
             project_id,
