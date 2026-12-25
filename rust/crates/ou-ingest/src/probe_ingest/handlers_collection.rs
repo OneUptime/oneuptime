@@ -417,6 +417,11 @@ pub fn too_many_network_flow_records_message() -> String {
     )
 }
 
+/// Node's answer when a batch of flow records could not be stored, 503 with `Retry-After`
+/// (PROBE_NETWORK_FLOW_STORAGE_UNAVAILABLE_MESSAGE).
+pub const PROBE_NETWORK_FLOW_STORAGE_UNAVAILABLE_MESSAGE: &str =
+    "OneUptime could not store this batch of flow records right now. Send it again shortly.";
+
 pub(super) async fn probe_network_flow(
     State(state): State<ProbeIngestState>,
     ClientPeer(peer): ClientPeer,
@@ -437,7 +442,27 @@ pub(super) async fn probe_network_flow(
             too_many_network_flow_records_message(),
         ));
     }
+    if let Err(error) = store_network_flows(&state, &probe, &data, records).await {
+        tracing::error!(
+            %error,
+            "A probe's flow records could not be stored; it is told to send them again."
+        );
+        return Err(json_error_with_retry_after(
+            StatusCode::SERVICE_UNAVAILABLE,
+            PROBE_NETWORK_FLOW_STORAGE_UNAVAILABLE_MESSAGE,
+            PROBE_QUEUE_RETRY_AFTER_SECS,
+        ));
+    }
+    Ok((StatusCode::OK, Json(json!({ "result": "processing" }))).into_response())
+}
 
+/// Stores the flow `records` of a probe's report `data` under the devices that exported them.
+async fn store_network_flows(
+    state: &ProbeIngestState,
+    probe: &ProbeRecord,
+    data: &Value,
+    records: &[Value],
+) -> Result<(), String> {
     let now = Utc::now();
     let probe_project_uuid = probe
         .project_id
@@ -456,27 +481,20 @@ pub(super) async fn probe_network_flow(
             state.is_billing_enabled,
         )
         .await
+        .map_err(|error| error.to_string())?
     } else {
         let project_id = probe.project_id.clone().unwrap_or_default();
         let address_names = data.get("addressNames").and_then(Value::as_object);
         build_network_flow_rows(&project_id, &probe.id, records, address_names, now)
     };
 
-    let insert_result = if let Some(ch) = &state.clickhouse {
-        insert_network_flows_clickhouse(ch, &rows)
-            .await
-            .map(|_| ())
-            .map_err(|_| ())
+    if let Some(ch) = &state.clickhouse {
+        insert_network_flows_clickhouse(ch, &rows).await.map(|_| ())
     } else {
         write_ch_rows(state.ingest_buffer.as_ref(), "NetworkFlowV1", &rows)
             .await
-            .map_err(|_| ())
-    };
-    if insert_result.is_err() {
-        return Err(queue_unavailable_503());
+            .map_err(|error| error.to_string())
     }
-
-    Ok((StatusCode::OK, Json(json!({ "result": "processing" }))).into_response())
 }
 
 /// Node's answer when a syslog batch could not be stored, 503 with
@@ -503,6 +521,9 @@ pub const UNREADABLE_SYSLOG_BATCH_MESSAGE: &str = "This probe sent syslog messag
 ///    for none, kept for the service's and the project's retention for its severity, and read
 ///    by its project's drop filters, scrub rules - the syslog raw copies put together again -
 ///    and pipelines, in that order. An event a pipeline names is marked as a network event.
+///
+/// A device or a service that cannot be looked up fails the whole batch too, as does a store
+/// that does not take it.
 ///
 /// Without the database or the telemetry ingest this server cannot file a probe's syslog, and
 /// refuses the batch as not stored.
@@ -535,8 +556,9 @@ pub(super) async fn probe_syslog(
         .as_deref()
         .and_then(|s| Uuid::parse_str(s.trim()).ok());
     let now = Utc::now();
-    let logs =
-        build_probe_syslog_logs(work.pool(), probe_uuid, probe_project_uuid, messages, now).await;
+    let logs = build_probe_syslog_logs(work.pool(), probe_uuid, probe_project_uuid, messages, now)
+        .await
+        .map_err(|error| syslog_not_stored(&error))?;
 
     // 1. Each project's processing, read before its share is counted.
     let mut processing: HashMap<Uuid, NamedLogProcessing> = HashMap::new();
@@ -586,14 +608,25 @@ pub(super) async fn probe_syslog(
         }
         let key = (log.project_id, log.service_name.clone());
         if !services.contains_key(&key) {
-            let service = otlp
+            let found = otlp
                 .service_resolver
                 .telemetry_service_from_name(&project_id, &log.service_name, now)
                 .await;
-            if let Err(error) = &service {
-                tracing::warn!(%project_id, "A probe's syslog was not filed under its service: {error}");
-            }
-            services.insert(key.clone(), service.ok());
+            let service = match found {
+                Ok(service) => Some(service),
+                Err(error @ ServiceResolutionError::Store(_)) => {
+                    if let Some(held) = held {
+                        held.settle(false).await;
+                    }
+                    return Err(syslog_not_stored(&error));
+                }
+                // Refused for good: the batch would never get in.
+                Err(error) => {
+                    tracing::warn!(%project_id, "A probe's syslog was not filed under its service: {error}");
+                    None
+                }
+            };
+            services.insert(key.clone(), service);
         }
         let (Some(Some(service)), Some(processing)) =
             (services.get(&key), processing.get(&log.project_id))
@@ -626,14 +659,11 @@ pub(super) async fn probe_syslog(
     }
 
     let insert_result = if let Some(ch) = &state.clickhouse {
-        insert_syslog_rows_clickhouse(ch, &rows)
-            .await
-            .map(|_| ())
-            .map_err(|_| ())
+        insert_syslog_rows_clickhouse(ch, &rows).await.map(|_| ())
     } else {
         write_ch_rows(state.ingest_buffer.as_ref(), "LogItemV3", &rows)
             .await
-            .map_err(|_| ())
+            .map_err(|error| error.to_string())
     };
     if insert_result.is_ok() && !sidecars.value_counts.is_empty() {
         write_scrub_value_counts(&state, &sidecars).await;
@@ -641,10 +671,17 @@ pub(super) async fn probe_syslog(
     if let Some(held) = held {
         held.settle(insert_result.is_ok()).await;
     }
-    if insert_result.is_err() {
-        return Err(syslog_storage_unavailable());
-    }
+    insert_result.map_err(|error| syslog_not_stored(&error))?;
     Ok((StatusCode::OK, Json(json!({ "result": "processing" }))).into_response())
+}
+
+/// Says in the log why a probe's syslog batch was not stored, and answers the probe.
+fn syslog_not_stored(error: &dyn std::fmt::Display) -> Response {
+    tracing::error!(
+        %error,
+        "A probe's syslog messages could not be stored; it is told to send them again."
+    );
+    syslog_storage_unavailable()
 }
 
 /// Node's answer when a syslog batch was not stored: 503 with `Retry-After: 5`, which the

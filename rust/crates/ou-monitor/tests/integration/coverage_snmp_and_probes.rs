@@ -1298,7 +1298,7 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
         now,
         false,
     )
-    .await;
+    .await?;
     assert_eq!(flows.len(), 2);
     let global_flows = build_network_flow_v1_rows(
         &pool,
@@ -1309,7 +1309,7 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
         now,
         true,
     )
-    .await;
+    .await?;
     assert_eq!(global_flows.len(), 1);
 
     let syslogs = build_probe_syslog_logs(
@@ -1328,7 +1328,7 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
         })],
         now,
     )
-    .await;
+    .await?;
     assert_eq!(syslogs.len(), 1);
 
     Ok(())

@@ -10,7 +10,7 @@ use crate::probe_syslog_message::{
 };
 use crate::snmp_trap_routing::{
     canonicalize_ip_or_host, lookup_device_tiers_by_probe_and_source,
-    lookup_device_tiers_by_project_and_source, TrapCandidateDevice,
+    lookup_device_tiers_by_project_and_source, DeviceTiers, TrapCandidateDevice,
 };
 use crate::syslog_device_matcher::{
     attribute_from_source, project_device_index, ProjectDeviceIndex, SyslogDeviceMatchKind,
@@ -101,6 +101,9 @@ fn canonical_address_names(raw: Option<&Value>) -> HashMap<String, String> {
 /// on `probe_id` (falling back to `probe_project_id` devices if project probe; unmatched
 /// rows on a project probe fall back to `(projectId, networkDeviceId = projectId)`, while
 /// unmatched rows on a global probe are dropped).
+///
+/// A look-up that fails fails the batch: an exporter that could not be looked up is not one
+/// that is no device.
 pub async fn build_network_flow_v1_rows(
     pool: &PgPool,
     probe_id: Uuid,
@@ -109,7 +112,11 @@ pub async fn build_network_flow_v1_rows(
     address_names: Option<&Value>,
     ingested_at: DateTime<Utc>,
     is_billing_enabled: bool,
-) -> Vec<Value> {
+) -> Result<Vec<Value>, sqlx::Error> {
+    let first_device = |tiers: DeviceTiers| {
+        let device = tiers.first_non_empty().first();
+        device.map(|device| (device.project_id, device.id))
+    };
     let addr_names = canonical_address_names(address_names);
     let is_global_probe = probe_project_id.is_none();
     let mut exporter_cache: HashMap<String, Option<(Uuid, Uuid)>> = HashMap::new();
@@ -148,18 +155,13 @@ pub async fn build_network_flow_v1_rows(
         let owner = if let Some(cached) = exporter_cache.get(&exporter_ip) {
             *cached
         } else {
-            let mut matched = lookup_device_tiers_by_probe_and_source(pool, probe_id, &exporter_ip)
-                .await
-                .ok()
-                .and_then(|t| t.first_non_empty().first().map(|d| (d.project_id, d.id)));
-            if matched.is_none() {
-                if let Some(pid) = probe_project_id {
-                    matched = lookup_device_tiers_by_project_and_source(pool, pid, &exporter_ip)
-                        .await
-                        .ok()
-                        .and_then(|t| t.first_non_empty().first().map(|d| (d.project_id, d.id)))
-                        .or(Some((pid, pid)));
-                }
+            let of_probe =
+                lookup_device_tiers_by_probe_and_source(pool, probe_id, &exporter_ip).await?;
+            let mut matched = first_device(of_probe);
+            if let (None, Some(pid)) = (matched, probe_project_id) {
+                let of_project =
+                    lookup_device_tiers_by_project_and_source(pool, pid, &exporter_ip).await?;
+                matched = first_device(of_project).or(Some((pid, pid)));
             }
             exporter_cache.insert(exporter_ip.clone(), matched);
             matched
@@ -245,7 +247,7 @@ pub async fn build_network_flow_v1_rows(
         }));
     }
 
-    out
+    Ok(out)
 }
 
 /// Inserts built `NetworkFlowV1` rows into ClickHouse as JSONEachRow.
@@ -459,15 +461,18 @@ pub struct ProbeSyslogLog {
 /// probe's project, unless it is text with no priority that no vendor parser knows: an open port
 /// hears more than syslog. On a global probe it is dropped. Each log is stored under the time
 /// [`resolve_log_time`] gives, and was created `now`.
+///
+/// A look-up that fails fails the batch: a sender that could not be looked up is not one that is
+/// no device.
 pub async fn build_probe_syslog_logs(
     pool: &PgPool,
     probe_id: Uuid,
     probe_project_id: Option<Uuid>,
     messages: &[Value],
     now: DateTime<Utc>,
-) -> Vec<ProbeSyslogLog> {
+) -> Result<Vec<ProbeSyslogLog>, sqlx::Error> {
     let mut source_cache: HashMap<String, Vec<TrapCandidateDevice>> = HashMap::new();
-    let mut indexes: HashMap<Uuid, Option<Arc<ProjectDeviceIndex>>> = HashMap::new();
+    let mut indexes: HashMap<Uuid, Arc<ProjectDeviceIndex>> = HashMap::new();
     let mut out = Vec::with_capacity(messages.len());
 
     for msg in messages {
@@ -491,10 +496,8 @@ pub async fn build_probe_syslog_logs(
         } else if let Some(cached) = source_cache.get(&source_ip) {
             cached.clone()
         } else {
-            let found = lookup_device_tiers_by_probe_and_source(pool, probe_id, &source_ip)
-                .await
-                .map(|tiers| tiers.first_non_empty().to_vec())
-                .unwrap_or_default();
+            let tiers = lookup_device_tiers_by_probe_and_source(pool, probe_id, &source_ip).await?;
+            let found = tiers.first_non_empty().to_vec();
             source_cache.insert(source_ip.clone(), found.clone());
             found
         };
@@ -509,7 +512,7 @@ pub async fn build_probe_syslog_logs(
         projects.extend(probe_project_id);
         for project_id in projects {
             if let Entry::Vacant(slot) = indexes.entry(project_id) {
-                slot.insert(project_device_index(pool, project_id).await.ok());
+                slot.insert(project_device_index(pool, project_id).await?);
             }
         }
         let attribution = attribute_from_source(
@@ -518,7 +521,7 @@ pub async fn build_probe_syslog_logs(
             &source_ip,
             &normalized.identity,
             normalized.header_hostname.as_deref(),
-            &|project_id| indexes.get(&project_id).cloned().flatten(),
+            &|project_id| indexes.get(&project_id).cloned(),
         );
         let log_time = resolve_log_time(read.timestamp, read.received_at, read.header_format, now);
         let row = |project_id: Uuid,
@@ -638,7 +641,7 @@ pub async fn build_probe_syslog_logs(
         }
     }
 
-    out
+    Ok(out)
 }
 
 /// What a forwarded message is stored with before ingest says whose it is (Node's
