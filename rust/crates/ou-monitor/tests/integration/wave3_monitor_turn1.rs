@@ -910,8 +910,9 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
 
     // 6. Live Valkey ProbeAuthCache + ProbeUpdateEffects + ProbePendingWorkHints + ProbeSchedulingMetrics.
     if let Some(valkey) = connect_valkey().await {
-        let shared: Arc<dyn CacheBackend> = Arc::new(valkey);
-        let auth_cache = ProbeAuthCache::new(Some(Arc::clone(&shared)));
+        let valkey = Arc::new(valkey);
+        let shared: Arc<dyn CacheBackend> = valkey.clone();
+        let auth_cache = ProbeAuthCache::new(valkey);
         let hints = ProbePendingWorkHints::new(Some(Arc::clone(&shared)));
         let effects = ProbeUpdateEffects::new(auth_cache.clone());
         let replica_id = format!("w3-test-{}", Uuid::new_v4());

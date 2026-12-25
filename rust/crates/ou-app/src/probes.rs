@@ -102,7 +102,7 @@ pub fn router(
         .map(|valkey| valkey.client().clone());
     let key_secrets = KeySecrets::new(secret.clone(), previous.clone());
     let store = PgProbeStore::new(postgres.clone(), database.service(), secret, previous)
-        .with_cache(Arc::clone(&cache));
+        .with_cache(datastores.server_cache());
     let pending_hints = store.pending_work_hints().cloned();
     let heartbeat_stores = ProbeHeartbeatStores::production(
         postgres.clone(),
