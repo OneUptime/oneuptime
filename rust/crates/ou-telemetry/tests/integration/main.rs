@@ -23,6 +23,7 @@ mod ingest_attribution;
 mod ingest_refusals_counted;
 mod ingestion_keys_on_postgres;
 mod inventory_container_hosts;
+mod inventory_rum_clients;
 mod inventory_serverless_instances;
 mod inventory_snapshot_throttle;
 mod key_caches;
