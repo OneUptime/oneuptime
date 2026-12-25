@@ -20,7 +20,8 @@ pub(super) struct Subscribed {
     severity: String,
     /// The state an incident begins in.
     pub(super) state: Uuid,
-    hook: String,
+    /// The address of the webhook.
+    pub(super) hook: String,
     posted: Arc<TokioMutex<Vec<Value>>>,
 }
 
