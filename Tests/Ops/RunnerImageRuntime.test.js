@@ -688,17 +688,16 @@ describeRuntime("the Runner image, as a global Runner", () => {
     expect(runner.logs).toContain(OWN_USER_LOG);
     expect(runner.usersWhileRunning.some(isSandboxUser)).toBe(true);
     expect(runner.usersWhileRunning).toContain(RUNNER_UID);
-    const heartbeatsWithSandbox = runner.stand.requests.filter((request) => {
-      return (
-        request.url === "/runner-ingest/heartbeat" &&
-        request.body &&
-        request.body.sandbox
-      );
-    });
-    expect(heartbeatsWithSandbox.length).toBeGreaterThanOrEqual(1);
-    expect(
-      heartbeatsWithSandbox[heartbeatsWithSandbox.length - 1].body.sandbox,
-    ).toEqual({
+    // As the Admin Dashboard reads it (Common/Types/Runner/GlobalRunnerSandbox).
+    const said = runner.stand.requests
+      .filter((request) => {
+        return request.url === "/runner-ingest/heartbeat";
+      })
+      .map((request) => {
+        return request.body?.hostInfo?.javaScriptSandbox;
+      })
+      .filter(Boolean);
+    expect(said[said.length - 1]).toEqual({
       user: "own-user",
       network: "none",
     });
