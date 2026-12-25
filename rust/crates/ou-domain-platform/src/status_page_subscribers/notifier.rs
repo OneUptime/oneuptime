@@ -231,17 +231,16 @@ impl LiveSubscriberNotifier {
                 teams: subscriber_teams_client(),
             };
         };
-        let mut pg_config = PgServiceConfig::default();
-        if let Some(secret) = parts
-            .encryption_secret
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| parts.env.get_non_empty("ENCRYPTION_SECRET"))
-        {
-            pg_config.encryption_secret = secret;
-        }
-        pg_config.previous_encryption_secret = parts
-            .previous_encryption_secret
-            .or_else(|| parts.env.previous_encryption_secret());
+        let pg_config = PgServiceConfig {
+            encryption_secret: parts
+                .encryption_secret
+                .filter(|secret| !secret.trim().is_empty())
+                .unwrap_or_else(|| parts.env.encryption_secret_or_default()),
+            previous_encryption_secret: parts
+                .previous_encryption_secret
+                .or_else(|| parts.env.previous_encryption_secret()),
+            ..PgServiceConfig::without_key()
+        };
         let service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             pg_config,

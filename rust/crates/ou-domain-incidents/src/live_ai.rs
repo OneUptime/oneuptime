@@ -978,13 +978,12 @@ impl LiveAiDraftProvider {
 
     /// The database as the draft's reader reads it.
     fn reader_service(&self) -> Arc<PgService> {
-        let mut config = PgServiceConfig::default();
-        if let Some(secret) = &self.encryption_secret {
-            config.encryption_secret.clone_from(secret);
-        }
         Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
-            config,
+            PgServiceConfig {
+                encryption_secret: self.encryption_secret.clone().unwrap_or_default(),
+                ..PgServiceConfig::without_key()
+            },
         ))
     }
 
@@ -1855,7 +1854,7 @@ impl LiveAiDraftProvider {
         // 2. LLM provider, AI credits, Runner online (`CodeFixReadiness`), and daily AI limits (`AiUsage`).
         let pg_cfg = PgServiceConfig {
             encryption_secret: self.encryption_secret.clone().unwrap_or_default(),
-            ..PgServiceConfig::default()
+            ..PgServiceConfig::without_key()
         };
         let service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),

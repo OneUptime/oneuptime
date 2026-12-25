@@ -1332,7 +1332,7 @@ pub(super) fn build_invitation_mail_service(
     let pg_cfg = PgServiceConfig {
         encryption_secret: state.config.encryption_secret.clone(),
         previous_encryption_secret: state.config.previous_encryption_secret.clone(),
-        ..PgServiceConfig::default()
+        ..PgServiceConfig::without_key()
     };
     let pg_service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -1395,7 +1395,7 @@ pub(super) async fn resend_invitation(
     if let Some(pool) = state.store.pg_pool() {
         let service = ou_db_pg::PgService::new(
             Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
-            ou_db_pg::PgServiceConfig::default(),
+            ou_db_pg::PgServiceConfig::without_key(),
         );
         ou_db_pg::grant_ceiling::assert_can_grant_team_permissions(
             &service,

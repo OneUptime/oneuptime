@@ -2164,10 +2164,13 @@ async fn r3_t7_01_postmortem_action_item_code_task_rbac_gate_privacy_and_claim_p
             ..PgServiceConfig::default()
         },
     ));
-    let ai_provider = Arc::new(LiveAiDraftProvider::new(
-        Arc::new(StubProjectLlm { pool: pool.clone() }),
-        pool.clone(),
-    ));
+    let ai_provider = Arc::new(
+        LiveAiDraftProvider::new(
+            Arc::new(StubProjectLlm { pool: pool.clone() }),
+            pool.clone(),
+        )
+        .with_encryption_secret(SECRET),
+    );
     let state = IncidentsDomainState::new(
         resolver,
         Arc::new(PgIncidentsStore::new(pool.clone())),
@@ -2604,10 +2607,13 @@ async fn r3_t7_03_incidents_api_enforces_per_record_label_rbac_and_unpaid_lockou
         Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
         Arc::new(PgIncidentsStore::new(pool.clone())),
         Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None)),
-        Arc::new(LiveAiDraftProvider::new(
-            Arc::new(StubProjectLlm { pool: pool.clone() }),
-            pool.clone(),
-        )),
+        Arc::new(
+            LiveAiDraftProvider::new(
+                Arc::new(StubProjectLlm { pool: pool.clone() }),
+                pool.clone(),
+            )
+            .with_encryption_secret(SECRET),
+        ),
         Arc::new(UnconfiguredTranscriptProvider),
         Arc::new(RecordingNotificationDispatcher::default()),
         SECRET.to_string(),

@@ -24,7 +24,7 @@ pub(super) fn pg_service_for_read(state: &CoreDomainState, pool: &PgPool) -> Arc
     let cfg = PgServiceConfig {
         rbac: RbacEngine::new().with_billing_enabled(state.config.billing_enabled),
         encryption_secret: state.config.encryption_secret.clone(),
-        ..PgServiceConfig::default()
+        ..PgServiceConfig::without_key()
     };
     Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),

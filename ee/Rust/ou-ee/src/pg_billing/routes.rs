@@ -319,7 +319,7 @@ impl PgBillingApiState {
     ) -> Self {
         let pg_service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(store.pool.clone(), None)),
-            PgServiceConfig::default(),
+            PgServiceConfig::without_key(),
         ));
         Self {
             is_billing_enabled,

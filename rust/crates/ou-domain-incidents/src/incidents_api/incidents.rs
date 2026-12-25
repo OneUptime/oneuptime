@@ -576,7 +576,7 @@ pub(super) fn active_incidents_pg_service(
 ) -> PgService {
     let config = PgServiceConfig {
         encryption_secret: state.encryption_secret.clone(),
-        ..PgServiceConfig::default()
+        ..PgServiceConfig::without_key()
     };
     PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), config)
 }
