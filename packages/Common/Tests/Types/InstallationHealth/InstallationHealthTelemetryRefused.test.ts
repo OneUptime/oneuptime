@@ -18,10 +18,8 @@ import {
   getTelemetryRefusedProjectPath,
 } from "../../../Types/InstallationHealth/TelemetryRefusals";
 import TelemetryIngestRefusalsUtil, {
-  TelemetryIngestRefusalSignal,
   TelemetryIngestRefusals,
   TelemetryIngestRefusalsSnapshot,
-  TelemetryIngestRefusedProjectSnapshot,
   TelemetryIngestWalRefusedProject,
 } from "../../../Types/Telemetry/TelemetryIngestRefusals";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
@@ -29,11 +27,10 @@ import { ONEUPTIME_HEALTH_GUIDES } from "../../../Types/InstallationHealth/Insta
 
 /*
  * THE TELEMETRY ONEUPTIME REFUSES NOW, AS FINDINGS (#12764): every
- * project's while the Valkey that holds the telemetry queue is too full,
- * something to fix; one project's signal while too much of it waits, worth
- * a look, naming the project, the signal and the setting. On the Health
- * page's list of what needs attention, in `npm run doctor` and in
- * diagnose.sh, for as long as the refusal lasts.
+ * project's while Valkey is too full, something to fix; and what this
+ * release refuses for its buffer on disk. On the Health page's list of what
+ * needs attention, in `npm run doctor` and in diagnose.sh, for as long as
+ * the refusal lasts.
  */
 
 const GIGABYTE: number = 1000 * 1000 * 1000;
@@ -85,22 +82,6 @@ const valkeyAt: (percent: number) => InstallationHealthValkeySnapshot = (
   };
 };
 
-const flood: (
-  projectId: string,
-  signal: TelemetryIngestRefusalSignal,
-  estimatedQueuedBatches: number,
-) => TelemetryIngestRefusedProjectSnapshot = (
-  projectId: string,
-  signal: TelemetryIngestRefusalSignal,
-  estimatedQueuedBatches: number,
-): TelemetryIngestRefusedProjectSnapshot => {
-  return {
-    projectId: projectId,
-    signal: signal,
-    estimatedQueuedBatches: estimatedQueuedBatches,
-  };
-};
-
 // What one process that takes telemetry wrote it refuses.
 const snapshot: (
   overrides?: Partial<TelemetryIngestRefusalsSnapshot>,
@@ -110,13 +91,11 @@ const snapshot: (
   return {
     process: "ingest-1:7",
     readAt: Date.parse(NOW),
-    projectQueueLimit: 10_000,
     valkeyMemoryLimitPercent: 85,
     isRefusingAll: false,
     usedMemoryInBytes: GIGABYTE,
     maxMemoryInBytes: 4 * GIGABYTE,
     isQueueValkeySeparate: false,
-    projects: [],
     ...overrides,
   };
 };
@@ -132,18 +111,10 @@ const refusals: (
   const merged: TelemetryIngestRefusals = TelemetryIngestRefusalsUtil.merge({
     snapshots: snapshots,
     valkeyMemoryLimitPercent: 85,
-    projectQueueLimit: 10_000,
   });
 
   return {
     ...merged,
-    projects: merged.projects.map(
-      (
-        project: TelemetryIngestRefusals["projects"][number],
-      ): TelemetryIngestRefusals["projects"][number] => {
-        return { ...project, projectName: names[project.projectId] || null };
-      },
-    ),
     walProjects: (merged.walProjects || []).map(
       (
         project: TelemetryIngestWalRefusedProject,
@@ -367,190 +338,6 @@ describe("every project's telemetry refused", () => {
       InstallationHealthFindingId.TelemetryRefusedAll,
     ]);
     expect(findings[0]!.values["percent"]).toBe("86");
-  });
-});
-
-describe("one project's telemetry refused", () => {
-  test("the card names the project, the signal and the setting, and links its page", () => {
-    const findings: Array<InstallationHealthFinding> =
-      InstallationHealthUtil.evaluate(
-        facts({
-          valkeyHealth: valkeyAt(40),
-          telemetryIngestRefusals: refusals([
-            snapshot({
-              projects: [
-                flood(ACME, TelemetryIngestRefusalSignal.Metrics, 650_000),
-              ],
-            }),
-          ]),
-        }),
-      );
-
-    expect(ids(findings)).toEqual([
-      `telemetry-refused-project-${ACME}-metrics`,
-    ]);
-
-    const refused: InstallationHealthFinding = findings[0]!;
-
-    expect(refused.level).toBe(InstallationHealthLevel.Warn);
-    expect(refused.title).toBe("A project's telemetry refused");
-    expect(refused.sentence).toBe(
-      "OneUptime is refusing telemetry from Acme: about 650000 batches of metrics wait in the telemetry queue, more than the 10000 batches a project may have waiting of one kind (TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT). Only that kind is refused: its senders are told to retry later, and every other project is taken as before.",
-    );
-    expect(refused.fixSentence).toContain("Find out why Acme sends so much");
-    expect(refused.fixSentence).toContain("telemetry.projectQueueLimit");
-    expect(refused.plurals).toEqual({
-      batches: {
-        count: 650_000,
-        one: "{{count}} batch of metrics",
-        other: "{{count}} batches of metrics",
-      },
-      limit: {
-        count: 10_000,
-        one: "{{count}} batch",
-        other: "{{count}} batches",
-      },
-    });
-    expect(refused.adminPath).toBe(getTelemetryRefusedProjectPath(ACME));
-    expect(refused.adminPath).toBe(`/admin/projects/${ACME}/ingestion-budgets`);
-  });
-
-  test("a project whose name could not be read is named by its id", () => {
-    const findings: Array<InstallationHealthFinding> =
-      InstallationHealthUtil.telemetryRefusedFindings(
-        facts({
-          telemetryIngestRefusals: refusals(
-            [
-              snapshot({
-                projects: [
-                  flood(ACME, TelemetryIngestRefusalSignal.Logs, 12_000),
-                ],
-              }),
-            ],
-            {},
-          ),
-        }),
-      );
-
-    expect(findings[0]!.values).toEqual({
-      project: ACME,
-      batches: "12000 batches of logs",
-      limit: "10000 batches",
-    });
-  });
-
-  test("a project every pod refuses is one finding, with the most any pod counts", () => {
-    const findings: Array<InstallationHealthFinding> =
-      InstallationHealthUtil.telemetryRefusedFindings(
-        facts({
-          telemetryIngestRefusals: refusals([
-            snapshot({
-              process: "ingest-1:7",
-              projects: [
-                flood(ACME, TelemetryIngestRefusalSignal.Traces, 11_000),
-              ],
-            }),
-            snapshot({
-              process: "ingest-2:7",
-              projects: [
-                flood(ACME, TelemetryIngestRefusalSignal.Traces, 12_500),
-              ],
-            }),
-            snapshot({
-              process: "ingest-3:7",
-              projects: [
-                flood(ACME, TelemetryIngestRefusalSignal.Traces, 11_800),
-              ],
-            }),
-          ]),
-        }),
-      );
-
-    expect(ids(findings)).toEqual([`telemetry-refused-project-${ACME}-traces`]);
-    expect(findings[0]!.values["batches"]).toBe("12500 batches of traces");
-  });
-
-  test("each refused signal of a project is its own finding, the most waiting first", () => {
-    const findings: Array<InstallationHealthFinding> =
-      InstallationHealthUtil.telemetryRefusedFindings(
-        facts({
-          telemetryIngestRefusals: refusals([
-            snapshot({
-              projects: [
-                flood(ACME, TelemetryIngestRefusalSignal.Logs, 15_000),
-                flood(BETA, TelemetryIngestRefusalSignal.SessionReplay, 40_000),
-                flood(ACME, TelemetryIngestRefusalSignal.Metrics, 20_000),
-              ],
-            }),
-          ]),
-        }),
-      );
-
-    expect(ids(findings)).toEqual([
-      `telemetry-refused-project-${BETA}-session-replay`,
-      `telemetry-refused-project-${ACME}-metrics`,
-      `telemetry-refused-project-${ACME}-logs`,
-    ]);
-    expect(findings[0]!.values["batches"]).toBe(
-      "40000 batches of session replays",
-    );
-  });
-
-  test("past the projects named one by one, one more finding counts the rest", () => {
-    const many: Array<TelemetryIngestRefusedProjectSnapshot> = [];
-
-    for (let index: number = 0; index < 13; index++) {
-      many.push(
-        flood(
-          `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
-          TelemetryIngestRefusalSignal.Logs,
-          100_000 - index,
-        ),
-      );
-    }
-
-    const findings: Array<InstallationHealthFinding> =
-      InstallationHealthUtil.telemetryRefusedFindings(
-        facts({
-          telemetryIngestRefusals: refusals([snapshot({ projects: many })]),
-        }),
-      );
-
-    expect(findings).toHaveLength(TELEMETRY_REFUSED_LISTED_PROJECTS + 1);
-
-    const more: InstallationHealthFinding = findings[findings.length - 1]!;
-
-    expect(more.id).toBe(
-      InstallationHealthFindingId.TelemetryRefusedMoreProjects,
-    );
-    expect(more.level).toBe(InstallationHealthLevel.Warn);
-    expect(more.sentence).toBe(
-      "OneUptime is also refusing telemetry from 3 more projects, each because too much of one kind of its telemetry waits in the telemetry queue.",
-    );
-    expect(more.adminPath).toBe(TELEMETRY_REFUSED_PROJECTS_PATH);
-  });
-
-  test("while every project's is refused, a flooding project is still named", () => {
-    const findings: Array<InstallationHealthFinding> =
-      InstallationHealthUtil.telemetryRefusedFindings(
-        facts({
-          valkeyHealth: valkeyAt(90),
-          telemetryIngestRefusals: refusals([
-            snapshot({
-              isRefusingAll: true,
-              usedMemoryInBytes: 3.6 * GIGABYTE,
-              projects: [
-                flood(ACME, TelemetryIngestRefusalSignal.Metrics, 650_000),
-              ],
-            }),
-          ]),
-        }),
-      );
-
-    expect(ids(findings)).toEqual([
-      InstallationHealthFindingId.TelemetryRefusedAll,
-      `telemetry-refused-project-${ACME}-metrics`,
-    ]);
   });
 });
 
@@ -783,7 +570,6 @@ describe("every refusal together", () => {
         ...bufferFull("app-0:7", 950),
         isRefusingAll: true,
         usedMemoryInBytes: 3.6 * GIGABYTE,
-        projects: [flood(BETA, TelemetryIngestRefusalSignal.Logs, 12_000)],
       }),
       bufferHeldBy("app-1:7", { [ACME]: 80 }),
     ]);
@@ -797,7 +583,6 @@ describe("every refusal together", () => {
     ).toEqual([
       InstallationHealthFindingId.TelemetryRefusedAll,
       InstallationHealthFindingId.TelemetryRefusedBuffer,
-      `telemetry-refused-project-${BETA}-logs`,
       `telemetry-refused-buffer-project-${ACME}`,
     ]);
     expect(
@@ -818,7 +603,6 @@ describe("what could not be read", () => {
           valkeyHealth: valkeyAt(40),
           telemetryIngestRefusals: TelemetryIngestRefusalsUtil.unread({
             valkeyMemoryLimitPercent: 85,
-            projectQueueLimit: 10_000,
           }),
         }),
       );
@@ -858,7 +642,6 @@ describe("what could not be read", () => {
             valkeyHealth: valkeyAt(91),
             telemetryIngestRefusals: TelemetryIngestRefusalsUtil.unread({
               valkeyMemoryLimitPercent: 85,
-              projectQueueLimit: 10_000,
             }),
           }),
         ),
@@ -883,10 +666,8 @@ describe("npm run doctor", () => {
           snapshot({
             isRefusingAll: true,
             usedMemoryInBytes: 3.48 * GIGABYTE,
-            projects: [
-              flood(ACME, TelemetryIngestRefusalSignal.Metrics, 650_000),
-            ],
           }),
+          bufferHeldBy("app-1:7", { [ACME]: 74 }),
         ]),
       }),
       addressProof: null,
@@ -922,7 +703,7 @@ describe("npm run doctor", () => {
 
     expect(project.level).toBe("warn");
     expect(project.message).toContain(
-      "refusing telemetry from Acme: about 650000 batches of metrics wait",
+      "refusing telemetry from Acme: it holds 74% of the telemetry waiting in a buffer on disk",
     );
     expect(project.fix).toContain(
       `https://oneuptime.example.com/admin/projects/${ACME}/ingestion-budgets`,
@@ -933,15 +714,7 @@ describe("npm run doctor", () => {
     const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer({
       facts: facts({
         telemetryIngestRefusals: refusals([
-          snapshot({
-            projects: [
-              flood(
-                ACME,
-                TelemetryIngestRefusalSignal.ProductAnalyticsEvents,
-                12_000,
-              ),
-            ],
-          }),
+          bufferHeldBy("app-1:7", { [ACME]: 74 }),
         ]),
       }),
       addressProof: null,
@@ -953,7 +726,7 @@ describe("npm run doctor", () => {
 
     expect(read!.findings).toEqual(answer.findings);
     expect(read!.findings[0]!.id).toBe(
-      `telemetry-refused-project-${ACME}-product-analytics-events`,
+      `telemetry-refused-buffer-project-${ACME}`,
     );
   });
 });

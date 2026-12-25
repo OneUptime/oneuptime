@@ -176,8 +176,6 @@ import {
   INSTALLATION_HEALTH_SCHEDULED_JOB_SKIPPED_WORDS,
 } from "../../../Types/InstallationHealth/ScheduledJobsHealth";
 import {
-  TELEMETRY_REFUSED_BATCHES,
-  TELEMETRY_REFUSED_LIMIT,
   TELEMETRY_REFUSED_MORE_PROJECTS,
   VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
 } from "../../../Types/InstallationHealth/TelemetryRefusals";
@@ -1099,26 +1097,15 @@ const catalogue: () => Record<string, unknown> = (): Record<
         monitors: INSTALLATION_HEALTH_MONITORS,
         // The probes App replicas refused their work (probe_work_refusals.rs).
         probes: INSTALLATION_HEALTH_PROBES,
-        // The telemetry OneUptime refuses (telemetry_refusals.rs): a project's batches waiting, of each signal.
-        ...Object.fromEntries(
-          Object.entries(TELEMETRY_REFUSED_BATCHES).map(
-            ([signal, words]: [string, { one: string; other: string }]): [
-              string,
-              { one: string; other: string },
-            ] => {
-              return [`telemetryRefusedBatches.${signal}`, words];
-            },
-          ),
-        ),
         // The live updates connections refused, or opened on long-polling (realtime_connections.rs).
         liveUpdatesConnections: INSTALLATION_HEALTH_LIVE_UPDATES_CONNECTIONS,
         // How many devices a global probe polls a minute, or needs to (global_probes_behind.rs).
         aboutDevices: INSTALLATION_HEALTH_ABOUT_DEVICES,
         // The audit log entries ClickHouse did not store, a failed job each at least (health_findings.rs).
         auditLogEntries: INSTALLATION_HEALTH_AUDIT_LOG_ENTRIES,
-        telemetryRefusedLimit: TELEMETRY_REFUSED_LIMIT,
         // The master admins a password alone signs in, or who have yet to set it up (server_setup.rs).
         masterAdmins: INSTALLATION_HEALTH_MASTER_ADMINS,
+        // The projects whose telemetry OneUptime refuses, past the named (telemetry_refusals.rs).
         telemetryRefusedMoreProjects: TELEMETRY_REFUSED_MORE_PROJECTS,
       }).map(
         ([name, words]: [string, { one: string; other: string }]): [

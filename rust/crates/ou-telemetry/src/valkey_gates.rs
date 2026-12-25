@@ -6,10 +6,11 @@
 //!   `telemetry:ingestkey:rate:<ingestionKeyId>:<minuteBucket>`. Fails OPEN when
 //!   Valkey is unreachable (`RpmDecision::CounterUnavailable`).
 //! - [`ValkeyQueueShedder`]: implements [`QueueShedder`] by periodically
-//!   refreshing an in-memory snapshot from PostgreSQL `ou_jobs` telemetry queue
-//!   depths (per `(project_id, signal)` with 80% hysteresis) and Valkey
-//!   `INFO memory`, as Node's `TelemetryIngestShedding` decided; and on each
-//!   request from the local `WalBatchWriter`'s fill.
+//!   refreshing an in-memory snapshot from Valkey's `INFO memory`, as Node's
+//!   `TelemetryIngestShedding` decided; and on each request from the local
+//!   `WalBatchWriter`'s fill. Node also bounded the batches one project could
+//!   have waiting in the telemetry queue: telemetry waits in no queue now, and
+//!   a project is refused by its share of the WAL instead (#17625).
 //! - [`TelemetryInsertBackpressure`] — records
 //!   [`TELEMETRY_INSERT_BACKPRESSURE_KEY`] in Valkey with Node's
 //!   exact 2-minute TTL and 10-second per-process throttle whenever ClickHouse
@@ -23,14 +24,13 @@ use fred::interfaces::ClientLike;
 use fred::types::{ClusterHash, CustomCommand};
 use ou_admin::telemetry_refusals::{
     TelemetryIngestRefusalsFleet, TelemetryIngestRefusalsWrite,
-    TelemetryIngestRefusedProjectSnapshot, TelemetryIngestWalRefusedProjectSnapshot,
+    TelemetryIngestWalRefusedProjectSnapshot,
 };
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::{is_permanent_clickhouse_insert_error, ClickHouseError};
 use ou_runtime::faults::caught;
 use parking_lot::RwLock;
-use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -202,11 +202,9 @@ impl TelemetryInsertBackpressure {
 }
 
 // ============================================================================
-// 3. ValkeyQueueShedder (TelemetryIngestShedding parity on PG ou_jobs + Valkey)
+// 3. ValkeyQueueShedder (Node's TelemetryIngestShedding, and the WAL's fill)
 // ============================================================================
 
-/// Default per-(project, signal) queued batch limit (`DEFAULT_PROJECT_QUEUE_LIMIT`).
-pub const DEFAULT_PROJECT_QUEUE_LIMIT: u64 = 10_000;
 /// Default Valkey memory percentage threshold (`DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT`).
 pub const DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT: u64 = 85;
 /// Hysteresis release share (`RELEASE_SHARE_OF_LIMIT` = 80%).
@@ -256,8 +254,6 @@ struct WalRefusals {
 /// Tuning settings for [`ValkeyQueueShedder`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueShedderSettings {
-    /// Queued batches for one `(project_id, signal)` in `ou_jobs` at which to shed (`0` disables).
-    pub project_queue_limit: u64,
     /// Valkey `used_memory / maxmemory * 100` threshold at which to shed all bulk signals (`0` disables).
     pub valkey_memory_limit_percent: u64,
     /// `Retry-After` seconds surfaced on HTTP 429 / gRPC RESOURCE_EXHAUSTED.
@@ -277,7 +273,6 @@ pub struct QueueShedderSettings {
 impl Default for QueueShedderSettings {
     fn default() -> Self {
         Self {
-            project_queue_limit: DEFAULT_PROJECT_QUEUE_LIMIT,
             valkey_memory_limit_percent: DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT,
             retry_after_seconds: DEFAULT_SHED_RETRY_AFTER_SECONDS,
             refresh_interval: DEFAULT_SHED_REFRESH_INTERVAL,
@@ -292,14 +287,6 @@ impl QueueShedderSettings {
     /// Reads queue-shedding thresholds from `env` via `EnvSource`.
     pub fn from_env(env: &EnvSource) -> Self {
         let mut warnings = Vec::new();
-        let project_queue_limit = u64::try_from(env.parse_int(
-            "TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT",
-            i64::try_from(DEFAULT_PROJECT_QUEUE_LIMIT).unwrap_or(i64::MAX),
-            Some(0),
-            None,
-            &mut warnings,
-        ))
-        .unwrap_or(DEFAULT_PROJECT_QUEUE_LIMIT);
         let valkey_memory_limit_percent = u64::try_from(env.parse_int(
             "TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT",
             i64::try_from(DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT).unwrap_or(85),
@@ -312,25 +299,19 @@ impl QueueShedderSettings {
             tracing::warn!(key = %warning.key, "{}", warning.message);
         }
         Self {
-            project_queue_limit,
             valkey_memory_limit_percent,
             ..Self::default()
         }
     }
 }
 
-/// Point-in-time shedding snapshot refreshed from PostgreSQL `ou_jobs` and Valkey.
+/// Point-in-time shedding snapshot refreshed from Valkey.
 #[derive(Debug, Clone, Default)]
 pub struct SheddingSnapshot {
-    /// Currently shed `(lowercase_project_id, signal)` -> queued batch count.
-    pub refused_projects: HashMap<(String, BudgetSignal), u64>,
     /// `true` when Valkey `used_memory >= maxmemory * limit_percent / 100`.
     pub is_valkey_over_memory_limit: bool,
     /// Monotonic instant when this snapshot was last updated (`None` before first refresh).
     pub read_at: Option<Instant>,
-    /// Monotonic instant when the `ou_jobs` backlog was last read (`None` until a backlog
-    /// read succeeds or backlog shedding is disabled during a refresh).
-    pub backlog_read_at: Option<Instant>,
     /// Monotonic instant when Valkey `INFO memory` was last read (`None` until a memory
     /// read succeeds or memory shedding is disabled during a refresh).
     pub memory_read_at: Option<Instant>,
@@ -372,69 +353,9 @@ pub fn is_valkey_over_memory_limit(info: &HashMap<String, String>, limit_percent
     u128::from(used_memory) * 100 >= u128::from(max_memory) * u128::from(limit_percent)
 }
 
-/// Maps a telemetry job type/slug from `ou_jobs` to its [`BudgetSignal`].
-pub fn budget_signal_for_job_type(job_type: &str) -> Option<BudgetSignal> {
-    match job_type.trim().to_ascii_lowercase().as_str() {
-        "logs"
-        | "syslog"
-        | "fluentlogs"
-        | "syslog-staged"
-        | "fluentlogs-staged"
-        | "loki"
-        | "splunk"
-        | "vercel"
-        | "pubsub"
-        | "product-analytics-events"
-        | "session-replay" => Some(BudgetSignal::Logs),
-        "traces" | "sentry" | "datadog-traces" => Some(BudgetSignal::Traces),
-        "metrics" | "prometheus" | "kubernetes-cost" | "firehose-metrics" => {
-            Some(BudgetSignal::Metrics)
-        }
-        "profiles" | "pyroscope" => Some(BudgetSignal::Profiles),
-        "security-events" | "security-events-staged" => Some(BudgetSignal::SecurityEvents),
-        _ => None,
-    }
-}
-
-/// Parses `<type>-<uuid>-...` job idempotency keys (matching `parseQueuedTelemetryJobId`).
-pub fn parse_queued_telemetry_job_key(key: &str) -> Option<(String, BudgetSignal)> {
-    // Find the UUID segment inside `<type>-<8-4-4-4-12>-...`.
-    for (idx, _) in key.match_indices('-') {
-        let rest = &key[idx + 1..];
-        if let Some((candidate, after)) = rest.split_at_checked(36) {
-            let after_ok = after.is_empty() || after.starts_with('-');
-            if after_ok && uuid::Uuid::parse_str(candidate).is_ok() {
-                let job_type = &key[..idx];
-                if let Some(signal) = budget_signal_for_job_type(job_type) {
-                    return Some((candidate.to_ascii_lowercase(), signal));
-                }
-            }
-        }
-    }
-    None
-}
-
-const OU_JOBS_TELEMETRY_BACKLOG_SQL: &str = r#"
-SELECT
-    "idempotency_key",
-    COALESCE("payload"->>'projectId', "payload"->'data'->>'projectId') AS project_id,
-    COALESCE(
-        "payload"->>'signal',
-        "payload"->>'jobType',
-        "payload"->>'jobName',
-        "payload"->'data'->>'signal'
-    ) AS job_type
-FROM "ou_jobs"
-WHERE "queue" = 'Telemetry'
-  AND "status" = 'queued'
-LIMIT 20000
-"#;
-
-/// Production [`QueueShedder`] reading PostgreSQL `ou_jobs` queue depth,
-/// Valkey memory / ClickHouse backpressure state, and local `WalBatchWriter`
-/// disk/memory pressure + per-project fair-share attribution.
+/// Production [`QueueShedder`] reading Valkey's memory, and the local
+/// `WalBatchWriter`'s disk/memory pressure + per-project fair-share attribution.
 pub struct ValkeyQueueShedder {
-    pool: Option<PgPool>,
     valkey: Option<Client>,
     settings: QueueShedderSettings,
     snapshot: RwLock<SheddingSnapshot>,
@@ -449,7 +370,6 @@ impl fmt::Debug for ValkeyQueueShedder {
         let snap = self.snapshot.read();
         f.debug_struct("ValkeyQueueShedder")
             .field("settings", &self.settings)
-            .field("refused_count", &snap.refused_projects.len())
             .field("valkey_over_memory", &snap.is_valkey_over_memory_limit)
             .field(
                 "wal_shedding_active",
@@ -460,14 +380,9 @@ impl fmt::Debug for ValkeyQueueShedder {
 }
 
 impl ValkeyQueueShedder {
-    /// Creates a new `ValkeyQueueShedder` backed by PostgreSQL `ou_jobs` and Valkey.
-    pub fn new(
-        pool: Option<PgPool>,
-        valkey: Option<Client>,
-        settings: QueueShedderSettings,
-    ) -> Self {
+    /// Creates a new `ValkeyQueueShedder` that reads the memory of `valkey`, when there is one.
+    pub fn new(valkey: Option<Client>, settings: QueueShedderSettings) -> Self {
         Self {
-            pool,
             valkey,
             settings,
             snapshot: RwLock::new(SheddingSnapshot::default()),
@@ -479,9 +394,9 @@ impl ValkeyQueueShedder {
 
     /// Writes what this process refuses after each refresh, where OneUptime
     /// Health reads it (`TelemetryIngestRefusalsFleet`, #12764): while it
-    /// refuses a project's signal for its backlog, every project's for
-    /// Valkey's memory or for its WAL, or a project that holds most of its
-    /// WAL, and taken back once it refuses none of them.
+    /// refuses every project's for Valkey's memory or for its WAL, or a
+    /// project that holds most of its WAL, and taken back once it refuses
+    /// none of them.
     pub fn with_refusals_fleet(self, fleet: Arc<TelemetryIngestRefusalsFleet>) -> Self {
         *self.refusals_fleet.write() = Some(fleet);
         self
@@ -657,91 +572,39 @@ impl ValkeyQueueShedder {
         self.snapshot.read().clone()
     }
 
-    /// Refreshes the shedding snapshot from PostgreSQL `ou_jobs` and Valkey.
-    /// Never panics; keeps previous state until stale if either backend cannot be read.
+    /// Refreshes the shedding snapshot from Valkey, and writes what this
+    /// process refuses for OneUptime Health. Never panics; keeps the last
+    /// reading until it is stale while Valkey's memory cannot be read.
     pub async fn refresh(&self) {
-        let mut backlog_read: Option<HashMap<(String, BudgetSignal), u64>> = None;
-
-        if self.settings.project_queue_limit > 0 {
-            if let Some(pool) = &self.pool {
-                match sqlx::query(OU_JOBS_TELEMETRY_BACKLOG_SQL)
-                    .fetch_all(pool)
-                    .await
-                {
-                    Ok(rows) => {
-                        let mut counts: HashMap<(String, BudgetSignal), u64> = HashMap::new();
-                        for row in rows {
-                            let idem: Option<String> =
-                                row.try_get("idempotency_key").ok().flatten();
-                            let parsed = idem
-                                .as_deref()
-                                .and_then(parse_queued_telemetry_job_key)
-                                .or_else(|| {
-                                    let pid = row
-                                        .try_get::<Option<String>, _>("project_id")
-                                        .ok()
-                                        .flatten()?;
-                                    let jtype = row
-                                        .try_get::<Option<String>, _>("job_type")
-                                        .ok()
-                                        .flatten()?;
-                                    let sig = budget_signal_for_job_type(&jtype)?;
-                                    Some((pid.trim().to_ascii_lowercase(), sig))
-                                });
-                            if let Some(key) = parsed {
-                                *counts.entry(key).or_insert(0) += 1;
-                            }
-                        }
-                        backlog_read = Some(counts);
-                    }
-                    Err(err) => {
-                        tracing::debug!(
-                            error = %err,
-                            "ValkeyQueueShedder: could not query ou_jobs backlog"
-                        );
-                    }
-                }
-            }
-        }
-
-        // Valkey's memory verdict and `(used_memory, maxmemory)` when `INFO memory` succeeded
-        // (or when memory shedding is disabled on a connected Valkey).
+        // Valkey's memory verdict and `(used_memory, maxmemory)` when `INFO memory` succeeded.
         type ValkeyMemoryRead = (bool, (Option<u64>, Option<u64>));
         let mut memory_read: Option<ValkeyMemoryRead> = None;
 
-        if let Some(client) = self.valkey.as_ref().filter(|c| c.is_connected()) {
-            if self.settings.valkey_memory_limit_percent > 0 {
-                let info_cmd = CustomCommand::new_static("INFO", ClusterHash::Random, false);
-                match client
-                    .custom::<String, _>(info_cmd, vec!["memory".to_string()])
-                    .await
-                {
-                    Ok(raw) => {
-                        let parsed = parse_valkey_info(&raw);
-                        let is_over_memory = is_valkey_over_memory_limit(
-                            &parsed,
-                            self.settings.valkey_memory_limit_percent,
-                        );
-                        let count = |name: &str| parsed.get(name).and_then(|v| v.parse().ok());
-                        memory_read =
-                            Some((is_over_memory, (count("used_memory"), count("maxmemory"))));
-                    }
-                    Err(err) => {
-                        tracing::debug!(
-                            error = %err,
-                            "ValkeyQueueShedder: INFO memory failed"
-                        );
-                    }
+        if self.settings.valkey_memory_limit_percent == 0 {
+            memory_read = Some((false, (None, None)));
+        } else if let Some(client) = self.valkey.as_ref().filter(|c| c.is_connected()) {
+            let info_cmd = CustomCommand::new_static("INFO", ClusterHash::Random, false);
+            match client
+                .custom::<String, _>(info_cmd, vec!["memory".to_string()])
+                .await
+            {
+                Ok(raw) => {
+                    let parsed = parse_valkey_info(&raw);
+                    let is_over_memory = is_valkey_over_memory_limit(
+                        &parsed,
+                        self.settings.valkey_memory_limit_percent,
+                    );
+                    let count = |name: &str| parsed.get(name).and_then(|v| v.parse().ok());
+                    memory_read =
+                        Some((is_over_memory, (count("used_memory"), count("maxmemory"))));
                 }
-            } else {
-                // Nothing to read of it, as Node's read was then: what this
-                // process refuses is still written where it answers.
-                memory_read = Some((false, (None, None)));
+                Err(err) => {
+                    tracing::debug!(
+                        error = %err,
+                        "ValkeyQueueShedder: INFO memory failed"
+                    );
+                }
             }
-        }
-
-        if backlog_read.is_none() && memory_read.is_none() {
-            return;
         }
 
         // Read before the snapshot is locked, so no request waits on the WAL's locks.
@@ -749,37 +612,9 @@ impl ValkeyQueueShedder {
         let now = Instant::now();
         let write = {
             let mut snap = self.snapshot.write();
-            if self.settings.project_queue_limit == 0 {
-                snap.refused_projects.clear();
-                snap.backlog_read_at = Some(now);
-            } else if let Some(counts) = backlog_read {
-                let limit = self.settings.project_queue_limit;
-                let release_limit = ((limit as f64) * SHEDDING_RELEASE_SHARE).ceil() as u64;
-                let backlog_was_fresh = snap.backlog_read_at.is_some_and(|at| {
-                    now.saturating_duration_since(at) <= self.settings.stale_after
-                });
-                let mut next_refused = HashMap::new();
-                for (key, count) in counts {
-                    let threshold = if backlog_was_fresh && snap.refused_projects.contains_key(&key)
-                    {
-                        release_limit
-                    } else {
-                        limit
-                    };
-                    if count >= threshold {
-                        next_refused.insert(key, count);
-                    }
-                }
-                snap.refused_projects = next_refused;
-                snap.backlog_read_at = Some(now);
-            }
             if let Some((is_over_memory, memory)) = memory_read {
                 snap.is_valkey_over_memory_limit = is_over_memory;
                 snap.valkey_memory = memory;
-                snap.memory_read_at = Some(now);
-            } else if self.settings.valkey_memory_limit_percent == 0 {
-                snap.is_valkey_over_memory_limit = false;
-                snap.valkey_memory = (None, None);
                 snap.memory_read_at = Some(now);
             }
             snap.read_at = Some(now);
@@ -794,19 +629,16 @@ impl ValkeyQueueShedder {
     }
 
     /// What a refresh decided, as the process writes it for OneUptime Health
-    /// (`getTelemetryIngestRefusalsWrite`): the projects and signals it
-    /// refuses for their backlog, whether it refuses everyone's for Valkey's
-    /// memory, and that memory as read. Then, in fields of this release's
-    /// own (#15526): whether it refuses everyone's for its WAL, the projects
-    /// that hold most of it, how full it is and the lines it refuses from.
+    /// (`getTelemetryIngestRefusalsWrite`): whether it refuses everyone's for
+    /// Valkey's memory, and that memory as read. Then, in fields of this
+    /// release's own (#15526): whether it refuses everyone's for its WAL, the
+    /// projects that hold most of it, how full it is and the lines it refuses
+    /// from.
     fn refusals_write(
         &self,
         snap: &SheddingSnapshot,
         wal: WalRefusals,
     ) -> TelemetryIngestRefusalsWrite {
-        let backlog_fresh = snap
-            .backlog_read_at
-            .is_some_and(|at| at.elapsed() <= self.settings.stale_after);
         let memory_fresh = snap
             .memory_read_at
             .is_some_and(|at| at.elapsed() <= self.settings.stale_after);
@@ -815,26 +647,8 @@ impl ValkeyQueueShedder {
         } else {
             (None, None)
         };
-        let mut projects: Vec<TelemetryIngestRefusedProjectSnapshot> = if backlog_fresh {
-            snap.refused_projects
-                .iter()
-                .map(
-                    |((project_id, signal), queued)| TelemetryIngestRefusedProjectSnapshot {
-                        project_id: project_id.clone(),
-                        signal: signal.slug().to_string(),
-                        estimated_queued_batches: *queued,
-                    },
-                )
-                .collect()
-        } else {
-            Vec::new()
-        };
-        projects.sort_by(|left, right| {
-            (&left.project_id, &left.signal).cmp(&(&right.project_id, &right.signal))
-        });
         TelemetryIngestRefusalsWrite {
             read_at: Utc::now().timestamp_millis(),
-            project_queue_limit: self.settings.project_queue_limit,
             valkey_memory_limit_percent: self.settings.valkey_memory_limit_percent,
             is_refusing_all: memory_fresh && snap.is_valkey_over_memory_limit,
             used_memory_in_bytes: used_memory,
@@ -842,7 +656,6 @@ impl ValkeyQueueShedder {
             max_memory_in_bytes: max_memory.filter(|max| *max > 0),
             // This release keeps its queues in PostgreSQL: no queue Valkey.
             is_queue_valkey_separate: false,
-            projects,
             wal_high_water_percent: self.settings.wal_high_water_percent.min(100),
             wal_release_percent: if self.settings.wal_high_water_percent > 0 {
                 self.wal_release_percent()
@@ -911,26 +724,7 @@ impl QueueShedder for ValkeyQueueShedder {
             });
         }
 
-        let backlog_fresh = snap
-            .backlog_read_at
-            .is_some_and(|at| at.elapsed() <= self.settings.stale_after);
-        if !backlog_fresh {
-            return None;
-        }
-
-        let key = (project_id.trim().to_ascii_lowercase(), signal);
-        let queued = snap.refused_projects.get(&key).copied()?;
-        Some(BudgetRefusal {
-            kind: BudgetRefusalKind::RateLimited,
-            scope: BudgetScope::QueueBacklogged,
-            message: format!(
-                "OneUptime has not yet stored the {} this project already sent: about {queued} batches are waiting, and a project may have {} waiting. Retry in {retry} seconds.",
-                signal.words(),
-                self.settings.project_queue_limit
-            ),
-            resets_at,
-            retry_after_seconds: Some(retry),
-        })
+        None
     }
 }
 
@@ -940,8 +734,6 @@ mod tests {
     use crate::wal_writer::WalBatcherConfig;
     use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
     use ou_db_ch::WalConfig;
-    use ou_jobs::{EnqueueJob, PgJobQueue};
-    use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -949,7 +741,7 @@ mod tests {
     const QUIET: &str = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
 
     fn shedder(settings: QueueShedderSettings) -> ValkeyQueueShedder {
-        ValkeyQueueShedder::new(None, None, settings)
+        ValkeyQueueShedder::new(None, settings)
     }
 
     /// A project's telemetry, committed to the WAL: `bytes` of NDJSON.
@@ -969,7 +761,6 @@ mod tests {
         let now = Instant::now();
         let read = SheddingSnapshot {
             read_at: Some(now),
-            backlog_read_at: Some(now),
             memory_read_at: Some(now),
             ..SheddingSnapshot::default()
         };
@@ -1004,9 +795,8 @@ mod tests {
         );
         assert!(written.is_refusing_anything());
         assert!(written.is_refusing_all_for_wal);
-        // Nothing a Node release's reader would take for Valkey's memory or the queue.
+        // Nothing a Node release's reader would take for Valkey's memory.
         assert!(!written.is_refusing_all);
-        assert!(written.projects.is_empty());
         assert_eq!(
             (written.wal_used_bytes, written.wal_max_bytes),
             (Some(900), Some(1_000))
@@ -1030,57 +820,41 @@ mod tests {
         );
     }
 
-    #[test]
-    fn memory_and_backlog_refusals_expire_independently_after_stale_after() {
+    /// A reading of Valkey's memory decides for `stale_after` while the next
+    /// ones fail, and for no longer.
+    #[tokio::test]
+    async fn a_reading_of_valkeys_memory_refuses_everyone_until_it_is_stale() {
         let now = Instant::now();
         let stale = now.checked_sub(Duration::from_secs(120)).unwrap_or(now);
+        // No Valkey answers: a refresh leaves the last reading as it is.
         let shed = shedder(QueueShedderSettings {
-            project_queue_limit: 5,
             valkey_memory_limit_percent: 85,
             stale_after: Duration::from_secs(60),
             ..QueueShedderSettings::default()
         });
-
-        // Fresh backlog refusal with stale memory refusal -> backlog still refuses, memory fails open.
         {
             let mut snap = shed.snapshot.write();
-            snap.refused_projects
-                .insert((NOISY.to_string(), BudgetSignal::Logs), 9);
-            snap.backlog_read_at = Some(now);
             snap.is_valkey_over_memory_limit = true;
             snap.valkey_memory = (Some(900), Some(1_000));
-            snap.memory_read_at = Some(stale);
-            snap.read_at = Some(now);
-        }
-        let noisy_refusal = shed.check_shed(NOISY, BudgetSignal::Logs);
-        assert_eq!(
-            noisy_refusal.as_ref().map(|r| r.scope),
-            Some(BudgetScope::QueueBacklogged)
-        );
-        assert!(shed.check_shed(QUIET, BudgetSignal::Logs).is_none());
-        let written = shed.refusals_write(&shed.snapshot(), WalRefusals::default());
-        assert!(!written.is_refusing_all);
-        assert_eq!(written.used_memory_in_bytes, None);
-        assert_eq!(written.projects.len(), 1);
-        assert_eq!(written.projects[0].project_id, NOISY);
-
-        // Fresh memory refusal with stale backlog refusal -> memory still refuses everyone, backlog is dropped.
-        {
-            let mut snap = shed.snapshot.write();
-            snap.backlog_read_at = Some(stale);
             snap.memory_read_at = Some(now);
-            snap.read_at = Some(now);
         }
-        let quiet_refusal = shed.check_shed(QUIET, BudgetSignal::Metrics);
+        shed.refresh().await;
+        let refusal = shed.check_shed(QUIET, BudgetSignal::Metrics);
         assert_eq!(
-            quiet_refusal.as_ref().map(|r| r.scope),
+            refusal.as_ref().map(|r| r.scope),
             Some(BudgetScope::QueueFull)
         );
         let written = shed.refusals_write(&shed.snapshot(), WalRefusals::default());
         assert!(written.is_refusing_all);
         assert_eq!(written.used_memory_in_bytes, Some(900));
         assert_eq!(written.max_memory_in_bytes, Some(1_000));
-        assert!(written.projects.is_empty());
+
+        shed.snapshot.write().memory_read_at = Some(stale);
+        shed.refresh().await;
+        assert!(shed.check_shed(QUIET, BudgetSignal::Metrics).is_none());
+        let written = shed.refusals_write(&shed.snapshot(), WalRefusals::default());
+        assert!(!written.is_refusing_all);
+        assert_eq!(written.used_memory_in_bytes, None);
     }
 
     #[tokio::test]
@@ -1193,10 +967,8 @@ mod tests {
 
         // QueueShedderSettings::from_env (valid + invalid warning).
         let mut env = EnvSource::new();
-        env.set("TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT", "500");
         env.set("TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT", "999");
         let parsed_settings = QueueShedderSettings::from_env(&env);
-        assert_eq!(parsed_settings.project_queue_limit, 500);
         assert_eq!(
             parsed_settings.valkey_memory_limit_percent,
             DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT
@@ -1208,62 +980,14 @@ mod tests {
         assert!(!is_valkey_over_memory_limit(&info, 0));
         assert!(!is_valkey_over_memory_limit(&HashMap::new(), 85));
 
-        // Job type mapping & idempotency key parsing.
-        assert_eq!(
-            budget_signal_for_job_type("syslog"),
-            Some(BudgetSignal::Logs)
-        );
-        assert_eq!(
-            budget_signal_for_job_type("sentry"),
-            Some(BudgetSignal::Traces)
-        );
-        assert_eq!(
-            budget_signal_for_job_type("prometheus"),
-            Some(BudgetSignal::Metrics)
-        );
-        assert_eq!(
-            budget_signal_for_job_type("pyroscope"),
-            Some(BudgetSignal::Profiles)
-        );
-        assert_eq!(
-            budget_signal_for_job_type("security-events"),
-            Some(BudgetSignal::SecurityEvents)
-        );
-        assert_eq!(budget_signal_for_job_type("unknown"), None);
-        let p_uuid = Uuid::new_v4();
-        let parsed_key = parse_queued_telemetry_job_key(&format!("logs-{p_uuid}-123"));
-        assert_eq!(parsed_key, Some((p_uuid.to_string(), BudgetSignal::Logs)));
-        assert_eq!(parse_queued_telemetry_job_key("no-uuid-here"), None);
-
-        // Live PG + Valkey refresh + background refresher.
-        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-            return Ok(());
-        };
-        let queue = PgJobQueue::new(pool.clone());
-        queue.ensure_schema().await?;
-        let pid_a = Uuid::new_v4();
-        let pid_b = Uuid::new_v4();
-        for idx in 1..=2 {
-            let mut job = EnqueueJob::new("Telemetry", serde_json::json!({}));
-            job.idempotency_key = Some(format!("logs-{pid_a}-{idx}"));
-            queue.enqueue(&job).await?;
-        }
-        queue
-            .enqueue(&EnqueueJob::new(
-                "Telemetry",
-                serde_json::json!({ "projectId": pid_b.to_string(), "signal": "traces" }),
-            ))
-            .await?;
-
+        // Live Valkey refresh + background refresher.
         let valkey = match std::env::var("OU_TEST_VALKEY_URL") {
             Ok(url) => Some(Arc::new(ValkeyCacheBackend::connect(&url).await?)),
             Err(_) => None,
         };
         let mut shed = ValkeyQueueShedder::new(
-            Some(pool.clone()),
             valkey.as_ref().map(|v| v.client().clone()),
             QueueShedderSettings {
-                project_queue_limit: 2,
                 valkey_memory_limit_percent: 85,
                 refresh_interval: Duration::from_millis(100),
                 ..QueueShedderSettings::default()
@@ -1275,19 +999,9 @@ mod tests {
         assert!(format!("{shed:?}").contains("ValkeyQueueShedder"));
         let shed = Arc::new(shed);
         shed.refresh().await;
-        assert!(shed
-            .check_shed(&pid_a.to_string(), BudgetSignal::Logs)
-            .is_some());
-        assert!(shed
-            .check_shed(&pid_b.to_string(), BudgetSignal::Traces)
-            .is_none());
-
-        // Second refresh exercises hysteresis check on already-refused project.
-        shed.refresh().await;
-        assert!(shed
-            .snapshot()
-            .refused_projects
-            .contains_key(&(pid_a.to_string(), BudgetSignal::Logs)));
+        assert!(shed.snapshot().read_at.is_some());
+        assert_eq!(shed.snapshot().memory_read_at.is_some(), valkey.is_some());
+        assert!(shed.check_shed(QUIET, BudgetSignal::Logs).is_none());
 
         // Background refresher ticks and shuts down cleanly.
         let (tx, rx) = watch::channel(false);
@@ -1295,17 +1009,17 @@ mod tests {
         let _ = tx.send(true);
         let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
 
-        // Also test project_queue_limit=0 & valkey_memory_limit_percent=0 refresh branch.
+        // Off, nothing of Valkey is read: what the WAL refuses is still written.
         let off_shed = ValkeyQueueShedder::new(
-            Some(pool),
             valkey.as_ref().map(|v| v.client().clone()),
             QueueShedderSettings {
-                project_queue_limit: 0,
                 valkey_memory_limit_percent: 0,
                 ..QueueShedderSettings::default()
             },
         );
         off_shed.refresh().await;
+        assert!(off_shed.snapshot().memory_read_at.is_some());
+        assert_eq!(off_shed.snapshot().valkey_memory, (None, None));
         Ok(())
     }
 }

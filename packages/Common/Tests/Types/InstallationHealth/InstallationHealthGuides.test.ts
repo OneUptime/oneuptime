@@ -105,10 +105,10 @@ describe("the guide of a finding", () => {
     ).toBe(ONEUPTIME_HEALTH_GUIDES.tlsCertificate);
     expect(
       InstallationHealthUtil.getGuide(
-        "telemetry-refused-project-0b6f0e9e-logs",
+        "telemetry-refused-buffer-project-0b6f0e9e",
         null,
       ),
-    ).toBe(ONEUPTIME_HEALTH_GUIDES.telemetryRefused);
+    ).toBe(ONEUPTIME_HEALTH_GUIDES.telemetryBufferNearlyFull);
 
     // The longest kind it is: a Valkey's memory, not Valkey that does not answer.
     expect(InstallationHealthUtil.getGuide("valkey", null)).toBe(

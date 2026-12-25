@@ -5100,7 +5100,6 @@ dependencies = [
  "ou-databases",
  "ou-db-ch",
  "ou-db-pg",
- "ou-jobs",
  "ou-kubernetes",
  "ou-markdown",
  "ou-message-queues",

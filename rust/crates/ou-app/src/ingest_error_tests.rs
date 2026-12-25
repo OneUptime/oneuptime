@@ -32,12 +32,10 @@ async fn ingest_env_warnings_oidc_throttling_and_cache_edge_cases() {
     // 1. Env warnings on invalid DISABLE_TELEMETRY_INGESTION and queue shedder settings
     let bad_env = EnvSource::from_pairs([
         ("DISABLE_TELEMETRY_INGESTION", "maybe"),
-        ("TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT", "-5"),
         ("TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT", "999"),
     ]);
     assert!(!telemetry_ingestion_disabled(&bad_env));
     let shed = queue_shedder_settings(&bad_env);
-    assert!(shed.project_queue_limit > 0);
     assert!(shed.valkey_memory_limit_percent <= 100);
 
     // 2. VerifiedOidcTokenCache duplicate update + zero-cap clear path

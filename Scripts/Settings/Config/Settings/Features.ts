@@ -51,27 +51,17 @@ const FeaturesSettings: SettingGroupDefinition = {
       },
     },
     {
-      name: "TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT",
-      type: SettingType.Integer,
-      helm: "telemetry.projectQueueLimit",
-      template: {
-        value: "10000",
-        isNewBlock: true,
-        comment: [
-          "Telemetry waits on the disk of the server that took it until ClickHouse has",
-          "it, so the first of these refuses nothing any more: it bounded the batches",
-          "one project could have waiting in Valkey before 18.8.0. While Valkey uses",
-          "more than the second, a percentage of its maxmemory, every project's bulk",
-          "telemetry is answered 429 with a Retry-After (0: never; needs a maxmemory).",
-        ],
-      },
-    },
-    {
       name: "TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT",
       type: SettingType.Integer,
       helm: "telemetry.valkeyMemoryLimitPercent",
       template: {
         value: "85",
+        isNewBlock: true,
+        comment: [
+          "While Valkey uses more than this percentage of its maxmemory, every project's",
+          "bulk telemetry is answered 429 with a Retry-After (0: never; needs a",
+          "maxmemory).",
+        ],
       },
     },
     {
