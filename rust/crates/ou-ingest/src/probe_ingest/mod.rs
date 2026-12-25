@@ -79,6 +79,7 @@ use ou_telemetry::otlp_http::OtlpIngestService;
 use ou_telemetry::pipelines::ScrubSidecars;
 use ou_telemetry::service_resolution::SERVICE_ENTITY_TYPE;
 use parking_lot::{Mutex, RwLock};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -224,6 +225,24 @@ pub fn parse_probe_report_opening(bytes: &[u8]) -> Option<ProbeOpeningCredential
         probe_id: probe_id?,
         probe_key: probe_key?,
     })
+}
+
+/// The probe that a report names in its body.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct NamedProbe {
+    probe_id: Option<String>,
+    probe_key: Option<String>,
+}
+
+impl NamedProbe {
+    /// The probe `report` names; the rest of it is passed over. `None` for one that is no JSON.
+    fn of(report: &[u8]) -> Option<Self> {
+        let named = js_json::from_slice(report);
+        // JSON of another shape names none.
+        let or_none = |_| js_json::from_slice::<IgnoredAny>(report).map(|_| Self::default());
+        named.or_else(or_none).ok()
+    }
 }
 
 struct OpeningJsonReader<'a> {
@@ -893,17 +912,16 @@ impl ProbeIngestState {
         // Counted before it is parsed.
         count_json_values(&decoded, RequestBodyLimit::large())
             .map_err(IntoResponse::into_response)?;
-        let json_body: Value = js_json::from_slice(&decoded)
-            .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Probe body must be valid JSON."))?;
-
+        let not_json = || json_error(StatusCode::BAD_REQUEST, "Probe body must be valid JSON.");
         let probe = if let Some(probe) = header_probe {
             probe
         } else {
-            // Mode 1: Body `probeId` + `probeKey`
-            let bid = json_body.get("probeId").and_then(Value::as_str);
-            let bkey = json_body.get("probeKey").and_then(Value::as_str);
-            self.verify_credentials(headers, peer, bid, bkey).await?
+            // Mode 1: Body `probeId` + `probeKey`, checked before the rest of it is read.
+            let named = NamedProbe::of(&decoded).ok_or_else(not_json)?;
+            let (id, key) = (named.probe_id.as_deref(), named.probe_key.as_deref());
+            self.verify_credentials(headers, peer, id, key).await?
         };
+        let json_body: Value = js_json::from_slice(&decoded).map_err(|_| not_json())?;
         // The release is in the body, also of a probe that sends its key in the headers.
         self.record_request_of(&probe, headers, peer, reported_version_of(&json_body));
         Ok((probe, json_body))
