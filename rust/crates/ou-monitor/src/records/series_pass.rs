@@ -326,6 +326,7 @@ mod tests {
             created_criteria_id: Some("hot".to_string()),
             created_template_id: template.map(str::to_string),
             series_fingerprint: series.map(str::to_string),
+            series_labels: None,
             rolled_up_fingerprints: Vec::new(),
         }
     }

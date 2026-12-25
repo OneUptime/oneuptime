@@ -11,17 +11,26 @@ pub(super) struct RecordWords {
     pub(super) root_cause: String,
 }
 
-/// What a template can place in a record: the check, and the series the record is about.
-fn placeable(opening: &Opening<'_>, series: Option<&SeriesToOpen<'_>>) -> Json {
-    let mut map = storage_map(opening.monitor, opening.check);
+/// What a template can place in a record: the check, and the series the record is about. The words
+/// that name the series come with it.
+fn placeable(opening: &Opening<'_>, series: Option<&SeriesToOpen<'_>>) -> (Json, SeriesWords) {
+    let labels = series.and_then(|series| series.labels);
+    let context = series.and_then(|series| series.context);
     let monitor_type = &opening.monitor.monitor_type;
-    if let Some(labels) = series.and_then(|series| series.labels) {
-        inject_series_labels_into_storage_map(&mut map, monitor_type, labels);
+    let words = SeriesWords::new(monitor_type, opening.check, labels, context);
+    let mut map = storage_map(opening.monitor, opening.check);
+    if let Some(labels) = labels {
+        inject_series_labels_into_storage_map(&mut map, labels);
     }
-    if let Some(context) = series.and_then(|series| series.context) {
+    if let Some(context) = context {
         inject_flat_map_into_storage_map(&mut map, context);
     }
-    map
+    if let Json::Object(entries) = &mut map {
+        for (key, text) in words.renderings() {
+            upsert_json_object_entry(entries, key.to_string(), Json::String(text));
+        }
+    }
+    (map, words)
 }
 
 /// `template` rendered for what the record is `about`. `None` when its title would be blank,
@@ -39,13 +48,14 @@ pub(super) fn words_of_record(
             .unwrap_or_default()
     };
     let markdown = |key: &str, map: &Json| render_markdown(Some(text(key)), map).text;
-    let map = match about {
+    let (map, series) = match about {
         About::One(series) => placeable(opening, Some(series)),
         // The record of many series reads as one of the whole monitor.
         About::Rest(_) | About::AllSilent(_) => placeable(opening, None),
     };
     let title_map = title_storage_map(&opening.monitor.monitor_type, &map);
-    let title = render_title(text("title"), &title_map).text;
+    let title = series.in_title(&render_text(Some(text("title")), &title_map).text);
+    let title = kept_title(&title);
     if js_trim(&title).is_empty() {
         let (monitor_id, noun) = (opening.monitor_id, kind.noun());
         let criteria_name = opening.criteria_name();
@@ -54,7 +64,7 @@ pub(super) fn words_of_record(
         );
         return None;
     }
-    let description = markdown("description", &map);
+    let description = series.in_description(&markdown("description", &map));
     let has_notes = !text("remediationNotes").is_empty();
     let notes = has_notes.then(|| markdown("remediationNotes", &map));
     let rollup = match about {
@@ -80,7 +90,7 @@ pub(super) fn words_of_record(
     };
 
     // What a template says of one series only is said of the first of them.
-    let of_the_first = placeable(opening, rollup.series.first());
+    let (of_the_first, _) = placeable(opening, rollup.series.first());
     let criteria_name = opening.criteria.get("name").and_then(Value::as_str);
     let names = [criteria_name, opening.monitor.name.as_deref()];
     Some(RecordWords {
@@ -146,13 +156,8 @@ pub(super) fn upsert_nested_json_path(
 
 /// Injects per-series labels into a template storage map both flat AND nested
 /// along `.` segments (so `{{resource.host.name}}`, `{{resource.k8s.pod.name}}`,
-/// and `{{diskPath}}` all resolve cleanly), along with `seriesLabels`,
-/// `seriesResourceSummary`, `seriesResourceSuffix`, and `seriesResourceBlock`.
-pub(super) fn inject_series_labels_into_storage_map(
-    map: &mut Json,
-    monitor_type: &str,
-    labels: &Map<String, Value>,
-) {
+/// and `{{diskPath}}` all resolve cleanly), along with `seriesLabels`.
+pub(super) fn inject_series_labels_into_storage_map(map: &mut Json, labels: &Map<String, Value>) {
     let Json::Object(entries) = map else {
         return;
     };
@@ -162,10 +167,7 @@ pub(super) fn inject_series_labels_into_storage_map(
     let mut keys: Vec<&String> = labels.keys().collect();
     keys.sort();
 
-    let mut summary_parts = Vec::with_capacity(keys.len());
-    let mut block_lines = Vec::with_capacity(keys.len());
     let mut label_obj_entries = Vec::with_capacity(keys.len());
-
     for k in &keys {
         if let Some(v) = labels.get(*k) {
             let converted = Json::from(v);
@@ -176,51 +178,12 @@ pub(super) fn inject_series_labels_into_storage_map(
                 upsert_by_name_parts(entries, stripped, &converted);
             }
             label_obj_entries.push(((*k).clone(), converted));
-            let val_text = match v {
-                Value::String(s) => s.clone(),
-                Value::Null => String::new(),
-                other => other.to_string(),
-            };
-            let display_k = k.strip_prefix("resource.").unwrap_or(k.as_str());
-            summary_parts.push(format!("{display_k}={val_text}"));
-            block_lines.push(format!("- **{display_k}**: `{val_text}`"));
         }
     }
-
-    let summary = summary_parts.join(", ");
-    let suffix = format!(" ({summary})");
-    let block = block_lines.join("\n");
-
     upsert_json_object_entry(
         entries,
         "seriesLabels".to_string(),
         Json::Object(label_obj_entries),
-    );
-    upsert_json_object_entry(
-        entries,
-        "seriesResourceSummary".to_string(),
-        Json::String(summary),
-    );
-    upsert_json_object_entry(
-        entries,
-        "seriesResourceSuffix".to_string(),
-        Json::String(suffix),
-    );
-    upsert_json_object_entry(
-        entries,
-        "seriesResourceBlock".to_string(),
-        Json::String(block),
-    );
-    let debug_commands = build_series_debug_commands(monitor_type, labels);
-    upsert_json_object_entry(
-        entries,
-        "seriesDebugCommands".to_string(),
-        Json::String(debug_commands.clone()),
-    );
-    upsert_json_object_entry(
-        entries,
-        "seriesResourceDebugCommands".to_string(),
-        Json::String(debug_commands),
     );
 }
 
@@ -230,6 +193,11 @@ pub(super) fn inject_flat_map_into_storage_map(map: &mut Json, ctx: &Map<String,
     };
     for (k, v) in ctx {
         upsert_json_object_entry(entries, k.clone(), Json::from(v));
+    }
+    if !ctx.is_empty() {
+        let context = ctx.iter().map(|(k, v)| (k.clone(), Json::from(v)));
+        let context = Json::Object(context.collect());
+        upsert_json_object_entry(entries, "seriesContext".to_string(), context);
     }
 }
 
@@ -278,7 +246,7 @@ mod formatting_unit_tests {
             let mut labels = Map::new();
             labels.insert(name.clone(), json!("web-1"));
             let mut map = Json::Object(Vec::new());
-            inject_series_labels_into_storage_map(&mut map, "Metrics", &labels);
+            inject_series_labels_into_storage_map(&mut map, &labels);
             matches!(&map, Json::Object(entries) if entries.iter().any(|(key, value)| {
                 *key == name && matches!(value, Json::String(host) if host == "web-1")
             }))
@@ -300,16 +268,16 @@ mod formatting_unit_tests {
         assert!(entries.len() == 2);
 
         let mut non_obj = Json::Null;
-        inject_series_labels_into_storage_map(&mut non_obj, "Metrics", &Map::new());
+        inject_series_labels_into_storage_map(&mut non_obj, &Map::new());
         inject_flat_map_into_storage_map(&mut non_obj, &Map::new());
 
         let mut map = Json::Object(Vec::new());
-        inject_series_labels_into_storage_map(&mut map, "Metrics", &Map::new());
+        inject_series_labels_into_storage_map(&mut map, &Map::new());
         let mut labels = Map::new();
         labels.insert("resource.host.name".to_string(), json!("web-1"));
         labels.insert("null_label".to_string(), Value::Null);
         labels.insert("count".to_string(), json!(3));
-        inject_series_labels_into_storage_map(&mut map, "Metrics", &labels);
+        inject_series_labels_into_storage_map(&mut map, &labels);
         let mut ctx = Map::new();
         ctx.insert("customKey".to_string(), json!("customVal"));
         inject_flat_map_into_storage_map(&mut map, &ctx);

@@ -247,7 +247,9 @@ async fn each_alert_of_a_tool_has_an_incident_that_its_recovery_resolves() -> Te
         .fetch_all(&pool)
         .await?;
         if monitor == "By name" {
-            assert_eq!(titles, ["Cpu fires", "Disk fires", "Disk fires"]);
+            // A value of three letters stands in many a title that does not name its series.
+            let cpu = "Cpu fires - Alertname: Cpu";
+            assert_eq!(titles, [cpu, "Disk fires", "Disk fires"]);
         } else {
             assert!(titles.iter().all(|title| title.starts_with("Shop")));
         }
