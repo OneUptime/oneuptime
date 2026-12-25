@@ -15,7 +15,9 @@ name: Infrastructure Agent Service Test
 #               on Linux (systemd) and macOS (launchd), in
 #               Scripts/PackageManagers/TestServiceLifecycle.sh.
 #
-# Both check that the service sends reports its host's readers filled in.
+# Both check that the service sends reports its host's readers filled in, and
+# compare a report with the system, on Windows in every area the documentation
+# names (Scripts/PackageManagers/windows/CompareReport.ps1).
 # The apt, dnf and Homebrew packages of each release are installed by
 # infrastructure-agent-release-status.yml.
 #
