@@ -270,6 +270,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | Quali processi tocca l'arricchitore. Ogni voce è un selettore [GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery) di OBI, con campi come `exe_path`, `languages`, `k8s_pod_labels`, `k8s_pod_annotations`, `open_ports` e `cmd_args`. |
 | `ebpf.logEnricher.plainText` | `false` | Collega anche le righe di log in testo semplice (non JSON). Cambia la riga che conserva il file di log del container. |
 
+> [!NOTE]
+> Ogni riga che scrive un processo selezionato compare allora due volte nel file di log del container sul nodo, una volta come byte nulli: OBI non può fermare una scrittura, quindi sovrascrive la riga e la riscrive da sé, che sia JSON o no e che ci sia o no una traccia da collegare. Il collector di nodo scarta i byte nulli. Il file si riempie e ruota comunque circa al doppio della velocità, `grep` lo prende per un file binario, e anche un altro collector di log sul nodo deve scartare le righe che corrispondono a `^[\x00\s]*$`. Nessuna versione di OBI fino alla 1.0.1 ha un'opzione per evitarlo, quindi punta `ebpf.logEnricher.services` sui servizi di cui colleghi i log.
+
 #### Agenti APM che vanno in crash con questa funzione
 
 L'arricchitore riscrive il buffer di output dell'applicazione **all'interno del processo**: quando un processo selezionato chiama `write()`, OBI cancella i byte originali e scrive una copia arricchita. Gli agenti APM che si caricano tramite `LD_PRELOAD` e avvolgono essi stessi `write()` non sopravvivono a questo:

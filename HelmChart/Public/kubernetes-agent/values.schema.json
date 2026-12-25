@@ -1054,7 +1054,7 @@
         },
         "logToTraceCorrelation": {
           "type": "boolean",
-          "description": "Inject trace_id / span_id into JSON log lines from instrumented processes (via OBI's log enricher) and lift them onto the LogRecord in the filelog pipeline so trace ↔ log click-through works. Non-JSON logs pass through unchanged. **Off by default** — the log enricher rewrites the application's stdout buffer in-process and is incompatible with LD_PRELOAD-based APM agents (Dynatrace OneAgent, New Relic, AppDynamics, Datadog, Instana); enabling it inside a process that already has one of those agents typically crashes the application with SIGSEGV. Opt in only when no LD_PRELOAD APM agent runs in the same pods (or scope `logEnricher.services` to skip those pods)."
+          "description": "Inject trace_id / span_id into JSON log lines from instrumented processes (via OBI's log enricher) and lift them onto the LogRecord in the filelog pipeline so trace ↔ log click-through works. Non-JSON logs pass through unchanged. Every line a matched process writes then stands twice in the container's log file on the node, once as zero bytes, which the node collector drops. **Off by default** — the log enricher rewrites the application's stdout buffer in-process and is incompatible with LD_PRELOAD-based APM agents (Dynatrace OneAgent, New Relic, AppDynamics, Datadog, Instana); enabling it inside a process that already has one of those agents typically crashes the application with SIGSEGV. Opt in only when no LD_PRELOAD APM agent runs in the same pods (or scope `logEnricher.services` to skip those pods)."
         },
         "logEnricher": {
           "type": "object",

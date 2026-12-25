@@ -270,6 +270,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | Hvilke prosesser berikeren rører. Hver oppføring er en OBI-[GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery)-selektor, med felt som `exe_path`, `languages`, `k8s_pod_labels`, `k8s_pod_annotations`, `open_ports` og `cmd_args`. |
 | `ebpf.logEnricher.plainText` | `false` | Kobler også logglinjer i ren tekst (ikke JSON). Endrer linjen som containerens loggfil beholder. |
 
+> [!NOTE]
+> Hver linje som en valgt prosess skriver, står da to ganger i containerens loggfil på noden, den ene gangen som nullbyte: OBI kan ikke stoppe en skriving, så den overskriver linjen og skriver den på nytt selv, enten den er JSON eller ikke, og enten det finnes et spor å koble til eller ikke. Node-collectoren forkaster nullbytene. Filen fylles og roteres likevel omtrent dobbelt så raskt, `grep` tar den for en binærfil, og en annen logginnsamler på noden må også forkaste linjene som samsvarer med `^[\x00\s]*$`. Ingen OBI-utgivelse til og med 1.0.1 har et valg mot dette, så la `ebpf.logEnricher.services` peke på tjenestene som du kobler loggene til.
+
 #### APM-agenter som krasjer med det
 
 Berikeren skriver om appens utdatabuffer **inne i prosessen**: når en valgt prosess kaller `write()`, blanker OBI de opprinnelige bytene og skriver en beriket kopi. APM-agenter som lastes gjennom `LD_PRELOAD` og selv pakker inn `write()`, overlever ikke det:

@@ -270,6 +270,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | エンリッチャーが対象にするプロセス。各エントリは OBI の [GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery) セレクターで、`exe_path`、`languages`、`k8s_pod_labels`、`k8s_pod_annotations`、`open_ports`、`cmd_args` などのフィールドを使います。 |
 | `ebpf.logEnricher.plainText` | `false` | プレーンテキスト (JSON 以外) のログ行にもリンクを付けます。コンテナーのログファイルに残る行が変わります。 |
 
+> [!NOTE]
+> この場合、対象のプロセスが書き込む各行は、ノード上のコンテナーのログファイルに 2 回残り、そのうち 1 回は NUL バイトだけの行になります。OBI は書き込みを止められないため、JSON かどうかやリンクするトレースの有無にかかわらず、行を NUL バイトで上書きしてから自分で書き直します。ノードコレクターは NUL バイトの行を捨てます。それでもファイルはおよそ 2 倍の速さでいっぱいになってローテーションされ、`grep` はそのファイルをバイナリとみなし、ノード上の別のログコレクターも `^[\x00\s]*$` に一致する行を捨てる必要があります。1.0.1 までの OBI には、これを避けるオプションがありません。そのため、`ebpf.logEnricher.services` にはログをリンクするサービスだけを指定してください。
+
 #### これと一緒にクラッシュする APM エージェント
 
 エンリッチャーは、アプリの出力バッファを **プロセスの内部で** 書き換えます。一致したプロセスが `write()` を呼び出すと、OBI は元のバイトを消して、エンリッチしたコピーを書き込みます。`LD_PRELOAD` で読み込まれ、自分でも `write()` をラップする APM エージェントは、これに耐えられません。
