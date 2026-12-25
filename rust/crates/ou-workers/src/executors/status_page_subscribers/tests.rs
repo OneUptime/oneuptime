@@ -7,7 +7,7 @@ use super::reports::*;
 use super::rollups::*;
 use super::skip_reasons::*;
 use super::*;
-use crate::execution::{DeadlineReason, JobDeadline};
+use crate::execution::{CronRunReport, DeadlineReason, JobDeadline};
 use crate::executors::incident_custom_fields::IncidentCustomField;
 use crate::executors::support::ExecutorDeps;
 use crate::subscriber_webhook::post_to_subscriber_webhook;
@@ -45,6 +45,7 @@ mod next_reports;
 mod postmortems;
 mod report_figures;
 mod rollup_emails;
+mod rollup_runs;
 mod skip_reasons;
 mod subscribed;
 mod texts;
@@ -631,6 +632,9 @@ async fn live_pg_incident_notifications_coordination_reminders_reports_and_rollu
     assert!(next_rep.is_some_and(|t| t > now));
 
     // Test Job #19: EmailRollup:FlushDueRollups
+    let on = json!({ "userId": user_id, "eventType": "Incident Created", "alertByEmail": true });
+    let project = project_id.to_string();
+    seed_row(&pool, &project, "UserNotificationSetting", on).await?;
     for idx in 0..2 {
         sqlx::query(
             r#"INSERT INTO "UserNotificationEmailRollupItem"
@@ -648,7 +652,8 @@ async fn live_pg_incident_notifications_coordination_reminders_reports_and_rollu
         .await?;
     }
 
-    let rollups = flush_due_email_rollups(&deps, &JobDeadline::none()).await?;
+    let rollups =
+        flush_due_email_rollups(&deps, &JobDeadline::none(), &CronRunReport::new()).await?;
     assert_eq!(rollups, 1);
     let batch_row = sqlx::query(
         r#"SELECT "status", "itemCount" FROM "UserNotificationEmailRollupBatch"
@@ -2835,7 +2840,10 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
     // 8. Email rollups: unverified/non-member Skip + disabled-event Skip + passed deadline
     let expired_dl = JobDeadline::none();
     expired_dl.end(DeadlineReason::Timeout("expired".to_string()));
-    assert_eq!(flush_due_email_rollups(&deps, &expired_dl).await?, 0);
+    assert_eq!(
+        flush_due_email_rollups(&deps, &expired_dl, &CronRunReport::new()).await?,
+        0
+    );
 
     // Unverified email -> batch Skipped
     seed_row(
@@ -2852,7 +2860,10 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
         }),
     )
     .await?;
-    assert_eq!(flush_due_email_rollups(&deps, &deadline).await?, 1);
+    assert_eq!(
+        flush_due_email_rollups(&deps, &deadline, &CronRunReport::new()).await?,
+        1
+    );
 
     // Verify email but disable the eventType -> batch Skipped
     seed_row(
@@ -2883,7 +2894,10 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
         }),
     )
     .await?;
-    assert_eq!(flush_due_email_rollups(&deps, &deadline).await?, 1);
+    assert_eq!(
+        flush_due_email_rollups(&deps, &deadline, &CronRunReport::new()).await?,
+        1
+    );
 
     // 7. One that answers 200, and one that answers 400
     let loopback_ssrf = ou_http_kit::SsrfPolicy {
