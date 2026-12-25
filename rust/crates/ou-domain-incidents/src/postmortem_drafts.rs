@@ -22,7 +22,7 @@ use ou_ai::prompt_text::field;
 use ou_ai::service::{AiLogRequest, ProjectLlm};
 use ou_ai::LLMMessage;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
-use ou_db_pg::{find_table, InteractionProps, PgService};
+use ou_db_pg::{announce_update, find_table, InteractionProps, PgService};
 use ou_markdown::{escape_markdown_inline, FeedMarkdown};
 use ou_model_hooks::feed::BLUE_500;
 use ou_model_hooks::incident_feed::IncidentFeedEventType;
@@ -58,13 +58,14 @@ const TEMPLATE_DESCRIPTION_LENGTH: usize = 500;
 const TEMPLATE_OUTLINE_LENGTH: usize = 1_500;
 
 /// Marks a resolved incident as waiting for its postmortem draft, when the project drafts them
-/// and the incident has none (`startPostmortemDraftWait`).
+/// and the incident has none (`startPostmortemDraftWait`). Node marks only one whose calls the
+/// draft waits for, and writes the others' at once: only that one's workflows hear of it.
 pub(crate) async fn want_draft(
     pool: &PgPool,
     project_id: Uuid,
     incident_id: Uuid,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    let marked = sqlx::query(
         r#"UPDATE "Incident" i SET "postmortemDraftWaitingSince" = now()
              FROM "Project" p
             WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL
@@ -76,8 +77,40 @@ pub(crate) async fn want_draft(
     .bind(incident_id)
     .bind(project_id)
     .execute(pool)
+    .await?;
+    if marked.rows_affected() > 0 && waits_for_calls(pool, incident_id, Utc::now()).await? {
+        let columns = ["postmortemDraftWaitingSince"];
+        announce_update("Incident", &[incident_id], &columns).await;
+    }
+    Ok(())
+}
+
+/// Whether a call of the incident still has a transcript or a summary to come for a draft that
+/// waits since `since` (`isPostmortemWaitingForCalls`).
+async fn waits_for_calls(
+    pool: &PgPool,
+    incident_id: Uuid,
+    since: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
+    let waited = Utc::now() - since;
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "IncidentVideoCall"
+                WHERE "incidentId" = $1 AND "deletedAt" IS NULL
+                  AND CASE
+                      WHEN "transcriptAddedAt" IS NOT NULL THEN
+                          "callSummaryStatus" = 'Pending' AND "callSummaryUpdatedAt" > $2
+                      WHEN "transcriptFetchStatus" = 'Waiting' THEN
+                          CASE WHEN "transcriptFetchReason" = 'NotReady' THEN $3 ELSE $4 END
+                      ELSE FALSE
+                  END)"#,
+    )
+    .bind(incident_id)
+    .bind(Utc::now() - Duration::minutes(CALL_SUMMARY_STALE_MINUTES))
+    .bind(waited < Duration::hours(WAITS_FOR_PREPARING_TRANSCRIPT_HOURS))
+    .bind(waited < Duration::hours(WAITS_FOR_UNSEEN_TRANSCRIPT_HOURS))
+    .fetch_one(pool)
     .await
-    .map(|_| ())
 }
 
 /// An incident that waits for its draft.
@@ -195,7 +228,9 @@ impl PostmortemDrafter {
     /// One incident's draft (`draftWaitingPostmortem`); whether it was written.
     async fn write_one(&self, incident: &Wanted) -> Result<bool, String> {
         let failed = |error: sqlx::Error| error.to_string();
-        if incident.is_resolved && self.waits_for_calls(incident).await.map_err(failed)? {
+        if incident.is_resolved
+            && (waits_for_calls(&self.pool, incident.id, incident.since).await).map_err(failed)?
+        {
             return Ok(false);
         }
         // Whoever ends the wait writes the draft.
@@ -268,30 +303,6 @@ impl PostmortemDrafter {
         self.tell(incident, &plan, &llm_provider, template.as_ref(), &draft)
             .await?;
         Ok(true)
-    }
-
-    /// Whether a call of the incident still has a transcript or a summary to come
-    /// (`isPostmortemWaitingForCalls`).
-    async fn waits_for_calls(&self, incident: &Wanted) -> Result<bool, sqlx::Error> {
-        let waited = Utc::now() - incident.since;
-        sqlx::query_scalar(
-            r#"SELECT EXISTS (
-                   SELECT 1 FROM "IncidentVideoCall"
-                    WHERE "incidentId" = $1 AND "deletedAt" IS NULL
-                      AND CASE
-                          WHEN "transcriptAddedAt" IS NOT NULL THEN
-                              "callSummaryStatus" = 'Pending' AND "callSummaryUpdatedAt" > $2
-                          WHEN "transcriptFetchStatus" = 'Waiting' THEN
-                              CASE WHEN "transcriptFetchReason" = 'NotReady' THEN $3 ELSE $4 END
-                          ELSE FALSE
-                      END)"#,
-        )
-        .bind(incident.id)
-        .bind(Utc::now() - Duration::minutes(CALL_SUMMARY_STALE_MINUTES))
-        .bind(waited < Duration::hours(WAITS_FOR_PREPARING_TRANSCRIPT_HOURS))
-        .bind(waited < Duration::hours(WAITS_FOR_UNSEEN_TRANSCRIPT_HOURS))
-        .fetch_one(&self.pool)
-        .await
     }
 
     /// The template the draft fills in, when the rule names one: of several, the one that fits

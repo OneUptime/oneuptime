@@ -15,6 +15,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::Utc;
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient};
 use ou_notifications::router::{
@@ -402,6 +403,7 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
     );
     let app = keyed_router(Arc::clone(&state));
     let store = PgNotificationDataStore::new(pool.clone(), Arc::clone(&service));
+    let told = ToldWorkflows::install(&pool);
 
     // 1. /sms/send via inline customProviderConfig (Telnyx) -> dispatches & writes SmsLog.
     let sms_resp = post_json(
@@ -429,6 +431,11 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
         .find_sms_log_by_provider_message_id("telnyx-msg-1")
         .await?
         .ok_or("telnyx SmsLog missing")?;
+    // The workflows that wait for a new SMS log start once it says that this one went out (#17122).
+    let started = told.rows_created("SmsLog");
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(started[0]["_id"], telnyx_log.id);
+    assert_eq!(started[0]["status"], "Sent");
     let telnyx_cb_tok = telnyx_log
         .status_callback_token
         .clone()
@@ -455,6 +462,7 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
         .find_call_log_by_provider_call_id("plivo-call-1")
         .await?
         .ok_or("plivo CallLog missing")?;
+    assert_eq!(told.created("CallLog"), [plivo_call_log.id.as_str()]);
     let plivo_cb_tok = plivo_call_log
         .status_callback_token
         .clone()

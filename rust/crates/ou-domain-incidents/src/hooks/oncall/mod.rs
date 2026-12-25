@@ -41,9 +41,9 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceMessaging, WorkspaceRecord, WorkspaceType,
 };
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
-    ModelHooks, MovedRow, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService,
-    PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
+    announce_insert, announce_update, CarryForward, CreateBy, DbError, DeleteBy, HookContext,
+    HookRegistryError, InteractionProps, ModelHooks, MovedRow, OnCreate, OnDelete, OnUpdate,
+    PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
 };
 use ou_i18n::{to_supported_language, ServerTranslator};
 use ou_model_hooks::js;
@@ -787,7 +787,7 @@ impl ModelHooks for PolicyHooks {
 
     async fn on_delete_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         _on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
@@ -796,21 +796,27 @@ impl ModelHooks for PolicyHooks {
         }
         if let Some(ref pool) = self.postgres {
             // 1. Close all open OnCallDutyPolicyTimeLog stints for the deleted policies.
-            if let Err(err) = sqlx::query(
+            match sqlx::query_scalar::<_, Uuid>(
                 r#"UPDATE "OnCallDutyPolicyTimeLog"
                    SET "endsAt" = NOW(), "updatedAt" = NOW()
                    WHERE "onCallDutyPolicyId" = ANY($1)
                      AND "endsAt" IS NULL
-                     AND "deletedAt" IS NULL"#,
+                     AND "deletedAt" IS NULL
+                   RETURNING "_id""#,
             )
             .bind(deleted_ids)
-            .execute(pool)
+            .fetch_all(pool)
             .await
             {
-                error!(
+                Ok(ended) => {
+                    ctx.service
+                        .announce_update("OnCallDutyPolicyTimeLog", &ended, &["endsAt"])
+                        .await;
+                }
+                Err(err) => error!(
                     error = %err,
                     "Failed to end open OnCallDutyPolicyTimeLog stints for deleted policies"
-                );
+                ),
             }
 
             // 2. Soft-delete escalation rules and their responder links (mirroring Node's FK cascade).

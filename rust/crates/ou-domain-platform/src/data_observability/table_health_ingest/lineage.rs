@@ -182,7 +182,7 @@ const TABLES_FORGOTTEN_PER_DELETE: usize = 100;
 /// Soft-deletes previously watched tables that the engine says still exist but are no longer
 /// watched (`forgetUnwatchedTables`, `#12552`).
 pub(super) async fn forget_unwatched_tables(
-    pool: &PgPool,
+    ctx: &IngestContext<'_>,
     store: &IngestStore,
     existing: &[ExistingAsset],
     seen_keys: &HashSet<String>,
@@ -211,19 +211,25 @@ pub(super) async fn forget_unwatched_tables(
         }
     }
     for batch in ids.chunks(TABLES_FORGOTTEN_PER_DELETE) {
-        let res = sqlx::query(
+        let res: Result<Vec<Uuid>, sqlx::Error> = sqlx::query_scalar(
             r#"UPDATE "DataAsset"
                SET "deletedAt" = NOW(), "updatedAt" = NOW()
                WHERE "projectId" = $1 AND "dataStoreId" = $2
-                 AND "_id" = ANY($3) AND "deletedAt" IS NULL"#,
+                 AND "_id" = ANY($3) AND "deletedAt" IS NULL
+               RETURNING "_id""#,
         )
         .bind(store.project_id)
         .bind(store.id)
         .bind(batch)
-        .execute(pool)
+        .fetch_all(ctx.pool)
         .await;
         match res {
-            Ok(_) => deleted += batch.len(),
+            Ok(gone) => {
+                deleted += batch.len();
+                ctx.service
+                    .announce_delete("DataAsset", &gone, store.project_id)
+                    .await;
+            }
             Err(error) => {
                 tracing::error!(
                     "Data Observability: could not forget {} tables of store {} that are no longer watched: {error}",

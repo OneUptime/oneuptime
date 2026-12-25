@@ -21,8 +21,9 @@ mod any_record;
 pub use any_record::{any_record, store_record};
 
 use std::collections::HashSet;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
+use crate::service::RecordingWorkflowEmitter;
 use crate::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
     WorkspaceChannelsCreated, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany,
@@ -30,8 +31,8 @@ use crate::workspace_messaging::{
     WorkspaceType,
 };
 use crate::{
-    run_schema_migrations_with, rust_schema_migrations, Baseline, MigrationOptions, PgError,
-    SqlMigration,
+    install_server_service, run_schema_migrations_with, rust_schema_migrations, Baseline,
+    MigrationOptions, PgError, PgService, PgServiceConfig, SqlMigration, SqlxPgExecutor,
 };
 use async_trait::async_trait;
 use ou_testkit::{
@@ -39,6 +40,7 @@ use ou_testkit::{
     PG_URL_VAR,
 };
 use parking_lot::Mutex;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgConnection, PgPool};
 
@@ -57,6 +59,72 @@ pub enum TestingError {
     /// `OU_TEST_PG_URL` is not a URL.
     #[error("OU_TEST_PG_URL: {0}")]
     Url(#[from] url::ParseError),
+}
+
+/// The workflows a server would start, only noted: what is told to the server's own service
+/// ([`install_server_service`]), by the writers that hold only a pool and by every service made
+/// without an emitter of its own.
+#[derive(Debug, Clone)]
+pub struct ToldWorkflows(Arc<RecordingWorkflowEmitter>);
+
+impl ToldWorkflows {
+    /// Installs a service over `pool` that notes them, as a server installs its own.
+    pub fn install(pool: &PgPool) -> Self {
+        let events = Arc::new(RecordingWorkflowEmitter::default());
+        let config = PgServiceConfig {
+            workflow_emitter: Some(events.clone()),
+            ..PgServiceConfig::default()
+        };
+        let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+        install_server_service(Arc::new(PgService::new(executor, config)));
+        Self(events)
+    }
+
+    /// The records of `table_name` whose On Create workflows started, in turn.
+    pub fn created(&self, table_name: &str) -> Vec<String> {
+        self.started(table_name, "on-create")
+            .into_iter()
+            .map(|(record, _)| record)
+            .collect()
+    }
+
+    /// The records of `table_name` whose On Create workflows started, in turn, each as it was
+    /// when they did.
+    pub fn rows_created(&self, table_name: &str) -> Vec<Value> {
+        self.started(table_name, "on-create")
+            .into_iter()
+            .map(|(_, row)| row)
+            .collect()
+    }
+
+    /// The records of `table_name` whose On Update workflows started, in turn, each with the
+    /// columns that changed.
+    pub fn updated(&self, table_name: &str) -> Vec<(String, Value)> {
+        self.started(table_name, "on-update")
+    }
+
+    /// The columns whose change started the On Update workflows of `table_name`, in turn.
+    pub fn columns_updated(&self, table_name: &str) -> Vec<String> {
+        (self.updated(table_name).iter())
+            .filter_map(|(_, columns)| columns.as_object())
+            .flat_map(|columns| columns.keys().cloned())
+            .collect()
+    }
+
+    /// The records of `table_name` whose On Delete workflows started, in turn.
+    pub fn deleted(&self, table_name: &str) -> Vec<String> {
+        self.started(table_name, "on-delete")
+            .into_iter()
+            .map(|(record, _)| record)
+            .collect()
+    }
+
+    fn started(&self, table_name: &str, trigger: &str) -> Vec<(String, Value)> {
+        (self.0.events().into_iter())
+            .filter(|event| event.table_name == table_name && event.trigger == trigger)
+            .map(|event| (event.record_id, Value::Object(event.data)))
+            .collect()
+    }
 }
 
 /// A project's workspaces that post nowhere: what a test's records asked to have posted, and

@@ -194,7 +194,7 @@ pub(crate) async fn apply_incident_edit(
     let mut pauses = MonitorPauses::new(service, pool, project_id, now.monitors.len()).await?;
     if changes_them {
         if before.holds_monitors != Some(true) {
-            record_holds_monitors(pool, project_id, incident_id, true).await?;
+            record_holds_monitors(service, pool, project_id, incident_id, true).await?;
         }
         if let Some(status) = now.status_id {
             let change = StatusChange {

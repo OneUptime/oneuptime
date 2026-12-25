@@ -10,7 +10,7 @@
 
 use super::*;
 use chrono::Duration;
-use ou_db_pg::DeleteBy;
+use ou_db_pg::{announce_update, DeleteBy};
 use ou_model_hooks::ScheduleRosterRefresherRelay;
 use std::collections::BTreeSet;
 use std::fmt::Display;
@@ -197,19 +197,23 @@ pub async fn end_on_call_time_logs_for_team(
     ) else {
         return 0;
     };
-    match sqlx::query(
+    match sqlx::query_scalar::<_, Uuid>(
         r#"UPDATE "OnCallDutyPolicyTimeLog"
            SET "endsAt" = now(), "updatedAt" = now(), "version" = "version" + 1
            WHERE "projectId" = $1 AND "userId" = $2 AND "teamId" = $3
-             AND "endsAt" IS NULL AND "deletedAt" IS NULL"#,
+             AND "endsAt" IS NULL AND "deletedAt" IS NULL
+           RETURNING "_id""#,
     )
     .bind(pid)
     .bind(uid)
     .bind(tid)
-    .execute(pool)
+    .fetch_all(pool)
     .await
     {
-        Ok(res) => res.rows_affected(),
+        Ok(ended) => {
+            announce_update("OnCallDutyPolicyTimeLog", &ended, &["endsAt"]).await;
+            ended.len() as u64
+        }
         Err(err) => {
             warn!(
                 project_id = %project_id,
@@ -607,18 +611,24 @@ impl Leaver<'_> {
 
     /// Ends whatever on-call time of theirs is still open.
     async fn end_time_logs(&self) -> u64 {
-        let ended = sqlx::query(
+        let ended = sqlx::query_scalar::<_, Uuid>(
             r#"UPDATE "OnCallDutyPolicyTimeLog"
                SET "endsAt" = now(), "updatedAt" = now(), "version" = "version" + 1
                WHERE "projectId" = $1 AND "userId" = $2
-                 AND "endsAt" IS NULL AND "deletedAt" IS NULL"#,
+                 AND "endsAt" IS NULL AND "deletedAt" IS NULL
+               RETURNING "_id""#,
         )
         .bind(self.project_id)
         .bind(self.user_id)
-        .execute(self.pool)
+        .fetch_all(self.pool)
         .await;
         match ended {
-            Ok(ended) => ended.rows_affected(),
+            Ok(ended) => {
+                self.service
+                    .announce_update("OnCallDutyPolicyTimeLog", &ended, &["endsAt"])
+                    .await;
+                ended.len() as u64
+            }
             Err(err) => {
                 self.log_failure("could not end their on-call time", &err);
                 0

@@ -484,7 +484,11 @@ async fn add_events(
             message: "Security event storage is not reachable from this server, so events cannot be kept on the case yet.".to_string(),
             retry_after_secs: None,
         })?;
-    let service = dashboard_pg_service(pool, state);
+    // The server's own service: the evidence starts the workflows that wait for it.
+    let service = state
+        .hooked_service
+        .clone()
+        .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, state)));
     let hunt = read_hunt(&service, &project_id, body.get("securityHuntId"), &props).await?;
     let detection = match body
         .get("securityDetectionId")
@@ -670,6 +674,7 @@ async fn persist_events(req: &PersistEventsRequest<'_>) -> Result<AddResult, Pla
         let event_time = snapshot
             .get("time")
             .and_then(|time| read_instant(Some(time)));
+        let evidence_id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "SecurityCaseEvidence" (
                    "_id", "projectId", "securityCaseId", "kind", "name", "eventUid", "eventTime",
@@ -678,7 +683,7 @@ async fn persist_events(req: &PersistEventsRequest<'_>) -> Result<AddResult, Pla
                )
                VALUES ($1, $2, $3, 'Event', $4, $5, $6, $7, $8, 1, $9, NOW(), NOW())"#,
         )
-        .bind(Uuid::new_v4())
+        .bind(evidence_id)
         .bind(project)
         .bind(case_id)
         .bind(&name)
@@ -690,6 +695,9 @@ async fn persist_events(req: &PersistEventsRequest<'_>) -> Result<AddResult, Pla
         .execute(pool)
         .await
         .map_err(|error| PlatformError::Internal(error.to_string()))?;
+        service
+            .announce_insert("SecurityCaseEvidence", &[evidence_id])
+            .await;
         kept_uids.insert(reference.event_uid.clone());
         result.added.push(reference.event_uid.clone());
         let severity = snapshot

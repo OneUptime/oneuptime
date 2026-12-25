@@ -38,6 +38,8 @@ mod hooks;
 
 pub use hooks::*;
 
+use ou_db_pg::{announce_delete, announce_insert, announce_update};
+
 /// Valkey cache generation namespace checked by `ou-base-api`'s `PgAuthResolver`
 /// (`API_KEY_PERMISSIONS_GENERATION_NAMESPACE`).
 pub const API_KEY_PERMISSIONS_GENERATION_NAMESPACE: &str = "api-key-permissions-generation";
@@ -91,11 +93,30 @@ struct RolePerm {
     labels: BTreeSet<Uuid>,
 }
 
+/// The copies of a role a sync made and took away in one table.
+#[derive(Default)]
+struct CopyChanges {
+    made: Vec<Uuid>,
+    removed: Vec<Uuid>,
+    /// The teams, or API keys, whose copies those are.
+    holders: BTreeSet<Uuid>,
+}
+
+impl CopyChanges {
+    /// Tells of them, once they are committed: `table` is the one the copies are rows of.
+    async fn tell(&self, table: &str, project_id: Uuid) {
+        announce_delete(table, &self.removed, project_id).await;
+        announce_insert(table, &self.made).await;
+    }
+}
+
+/// The permissions of the role its copies hold, and whether the number of its permissions, which
+/// the role keeps, was brought up to date.
 async fn load_role_permissions_and_update_count(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     project_id: Uuid,
     custom_role_id: Uuid,
-) -> Result<Vec<RolePerm>, DbError> {
+) -> Result<(Vec<RolePerm>, bool), DbError> {
     let db_err = |err: sqlx::Error| DbError::Database(err.to_string());
     let role_perm_rows: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
         r#"SELECT _id, permission, scope
@@ -109,10 +130,11 @@ async fn load_role_permissions_and_update_count(
     .map_err(db_err)?;
 
     let perm_count = i32::try_from(role_perm_rows.len()).unwrap_or(i32::MAX);
-    sqlx::query(
+    let counted = sqlx::query(
         r#"UPDATE "CustomRole"
            SET "permissionCount" = $1, "updatedAt" = NOW()
-           WHERE _id = $2 AND "projectId" = $3 AND "deletedAt" IS NULL"#,
+           WHERE _id = $2 AND "projectId" = $3 AND "deletedAt" IS NULL
+             AND "permissionCount" IS DISTINCT FROM $1"#,
     )
     .bind(perm_count)
     .bind(custom_role_id)
@@ -141,7 +163,7 @@ async fn load_role_permissions_and_update_count(
             .insert(label_id);
     }
 
-    Ok(role_perm_rows
+    let role_perms = role_perm_rows
         .into_iter()
         .filter(|(_, perm, _)| is_assignable_to_tenant(perm))
         .map(|(id, permission, scope)| {
@@ -160,7 +182,8 @@ async fn load_role_permissions_and_update_count(
                 scope,
             }
         })
-        .collect())
+        .collect();
+    Ok((role_perms, counted.rows_affected() > 0))
 }
 
 async fn reconcile_team_permission_copies(
@@ -168,7 +191,7 @@ async fn reconcile_team_permission_copies(
     project_id: Uuid,
     custom_role_id: Uuid,
     role_perms: &[RolePerm],
-) -> Result<BTreeSet<Uuid>, DbError> {
+) -> Result<CopyChanges, DbError> {
     let db_err = |err: sqlx::Error| DbError::Database(err.to_string());
     let team_assignments: Vec<(Uuid, Uuid)> = sqlx::query_as(
         r#"SELECT _id, "teamId"
@@ -240,9 +263,8 @@ async fn reconcile_team_permission_copies(
         }
     }
 
-    let mut team_ids_to_delete = Vec::new();
+    let mut changes = CopyChanges::default();
     let mut kept_team_keys = HashSet::new();
-    let mut changed_teams = BTreeSet::new();
     for (copy_id, team_id, tcr_id, crp_id, perm, scope, is_block) in existing_team_copies {
         let labels = existing_team_copy_labels
             .remove(&copy_id)
@@ -262,24 +284,22 @@ async fn reconcile_team_permission_copies(
             _ => false,
         };
         if !matches_wanted {
-            team_ids_to_delete.push(copy_id);
-            if let Some(tid) = team_id {
-                changed_teams.insert(tid);
-            }
+            changes.removed.push(copy_id);
+            changes.holders.extend(team_id);
         }
     }
 
     // Delete stale TeamPermission copies BEFORE creating missing ones!
-    if !team_ids_to_delete.is_empty() {
+    if !changes.removed.is_empty() {
         sqlx::query(
             r#"DELETE FROM "TeamPermissionLabel" WHERE "teamPermissionId" = ANY($1::uuid[])"#,
         )
-        .bind(&team_ids_to_delete)
+        .bind(&changes.removed)
         .execute(&mut **tx)
         .await
         .map_err(db_err)?;
         sqlx::query(r#"DELETE FROM "TeamPermission" WHERE _id = ANY($1::uuid[])"#)
-            .bind(&team_ids_to_delete)
+            .bind(&changes.removed)
             .execute(&mut **tx)
             .await
             .map_err(db_err)?;
@@ -320,10 +340,11 @@ async fn reconcile_team_permission_copies(
             .await
             .map_err(db_err)?;
         }
-        changed_teams.insert(wanted.team_id);
+        changes.made.push(new_id);
+        changes.holders.insert(wanted.team_id);
     }
 
-    Ok(changed_teams)
+    Ok(changes)
 }
 
 async fn reconcile_api_key_permission_copies(
@@ -331,7 +352,7 @@ async fn reconcile_api_key_permission_copies(
     project_id: Uuid,
     custom_role_id: Uuid,
     role_perms: &[RolePerm],
-) -> Result<BTreeSet<Uuid>, DbError> {
+) -> Result<CopyChanges, DbError> {
     let db_err = |err: sqlx::Error| DbError::Database(err.to_string());
     // Permissions with scope == "Owned" give an API key nothing and are skipped.
     let key_assignments: Vec<(Uuid, Uuid)> = sqlx::query_as(
@@ -400,9 +421,8 @@ async fn reconcile_api_key_permission_copies(
         }
     }
 
-    let mut key_ids_to_delete = Vec::new();
+    let mut changes = CopyChanges::default();
     let mut kept_key_keys = HashSet::new();
-    let mut changed_api_keys = BTreeSet::new();
     for (copy_id, api_key_id, acr_id, crp_id, perm, is_block) in existing_key_copies {
         let labels = existing_key_copy_labels
             .remove(&copy_id)
@@ -421,21 +441,21 @@ async fn reconcile_api_key_permission_copies(
             _ => false,
         };
         if !matches_wanted {
-            key_ids_to_delete.push(copy_id);
-            changed_api_keys.insert(api_key_id);
+            changes.removed.push(copy_id);
+            changes.holders.insert(api_key_id);
         }
     }
 
-    if !key_ids_to_delete.is_empty() {
+    if !changes.removed.is_empty() {
         sqlx::query(
             r#"DELETE FROM "ApiKeyPermissionLabel" WHERE "apiKeyPermissionId" = ANY($1::uuid[])"#,
         )
-        .bind(&key_ids_to_delete)
+        .bind(&changes.removed)
         .execute(&mut **tx)
         .await
         .map_err(db_err)?;
         sqlx::query(r#"DELETE FROM "ApiKeyPermission" WHERE _id = ANY($1::uuid[])"#)
-            .bind(&key_ids_to_delete)
+            .bind(&changes.removed)
             .execute(&mut **tx)
             .await
             .map_err(db_err)?;
@@ -475,10 +495,11 @@ async fn reconcile_api_key_permission_copies(
             .await
             .map_err(db_err)?;
         }
-        changed_api_keys.insert(wanted.api_key_id);
+        changes.made.push(new_id);
+        changes.holders.insert(wanted.api_key_id);
     }
 
-    Ok(changed_api_keys)
+    Ok(changes)
 }
 
 /// Reconciles every `TeamPermission` and `ApiKeyPermission` copy of `custom_role_id` inside
@@ -498,21 +519,27 @@ pub async fn sync_custom_role(
         .await
         .map_err(db_err)?;
 
-    let role_perms =
+    let (role_perms, is_count_new) =
         load_role_permissions_and_update_count(&mut tx, project_id, custom_role_id).await?;
-    let changed_teams =
+    let of_teams =
         reconcile_team_permission_copies(&mut tx, project_id, custom_role_id, &role_perms).await?;
-    let changed_api_keys =
+    let of_api_keys =
         reconcile_api_key_permission_copies(&mut tx, project_id, custom_role_id, &role_perms)
             .await?;
 
     tx.commit().await.map_err(db_err)?;
 
+    if is_count_new {
+        announce_update("CustomRole", &[custom_role_id], &["permissionCount"]).await;
+    }
+    of_teams.tell("TeamPermission", project_id).await;
+    of_api_keys.tell("ApiKeyPermission", project_id).await;
+
     Ok(CustomRoleSyncOutcome {
         project_id,
         custom_role_id,
-        changed_team_ids: changed_teams.into_iter().collect(),
-        changed_api_key_ids: changed_api_keys.into_iter().collect(),
+        changed_team_ids: of_teams.holders.into_iter().collect(),
+        changed_api_key_ids: of_api_keys.holders.into_iter().collect(),
     })
 }
 

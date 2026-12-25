@@ -20,6 +20,7 @@ use crate::policy_runs::user_on_call_pending::atomic_claim_notification_rule;
 use chrono::{DateTime, Utc};
 use ou_config::escape::escape_html;
 use ou_config::EnvSource;
+use ou_db_pg::announce_insert;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecord};
 use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
 use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch, DeliveryProvider};
@@ -165,7 +166,10 @@ impl LiveNotificationDispatcher {
         .execute(&self.pool)
         .await
         {
-            Ok(_) => Some(log_id),
+            Ok(_) => {
+                announce_insert("PushNotificationLog", &[log_id]).await;
+                Some(log_id)
+            }
             Err(err) => {
                 tracing::warn!(
                     project_id = %project_id,

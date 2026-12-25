@@ -920,6 +920,9 @@ impl PostmortemDocumentStore for PgPostmortemDocumentStore {
                     .await
                     .map_err(failed)?;
                 tx.commit().await.map_err(failed)?;
+                if let Some(service) = &self.pg_service {
+                    service.announce_insert("IncidentFeed", &[fid]).await;
+                }
                 version_id = Some(vid.to_string());
                 let feed_id_str = fid.to_string();
                 feed_id = Some(feed_id_str.clone());
