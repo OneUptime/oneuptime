@@ -8,13 +8,13 @@ use super::security_case_feed::{create_security_case_feed_item, SecurityCaseFeed
 use super::security_case_lines as lines;
 use super::security_case_task::changed;
 use async_trait::async_trait;
+use ou_db_pg::typed_values::url_from_string;
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, ModelHooks, OnCreate,
     OnDelete, OnUpdate, PgRow, PgService, UpdateBy,
 };
 use ou_model_hooks::feed::{GRAY_500, RED_500};
 use ou_model_hooks::js;
-use ou_notifications::node_url::url_from_string;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;

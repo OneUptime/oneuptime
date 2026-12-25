@@ -7,8 +7,8 @@
 //! caller's behalf ([`InteractionProps::on_behalf_of`]).
 
 use chrono::{SecondsFormat, Utc};
+use ou_db_pg::typed_values::phone;
 use ou_db_pg::{find_table, DbError, DeleteBy, InteractionProps, PgRow, PgService};
-use ou_setup::node_values;
 use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -268,7 +268,7 @@ impl<'a> PolicyNumbers<'a> {
         account_id: Uuid,
         provider_id: Option<&str>,
     ) -> Result<(), DbError> {
-        let phone_number = node_values::phone(phone_number).map_err(DbError::BadData)?;
+        let phone_number = phone(phone_number).map_err(DbError::BadData)?;
         let of_policy = where_all([("routingPhoneNumber", json!(phone_number))]);
         let mut is_attached = self
             .is_there(NUMBERS, where_all([("phoneNumber", json!(phone_number))]))
@@ -344,7 +344,7 @@ impl<'a> PolicyNumbers<'a> {
         number: &PurchasedPhoneNumber,
         written_by: &InteractionProps,
     ) -> Result<String, DbError> {
-        let phone_number = node_values::phone(&number.phone_number).map_err(DbError::BadData)?;
+        let phone_number = phone(&number.phone_number).map_err(DbError::BadData)?;
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         let row = where_all([
             ("projectId", json!(policy.project_id)),
