@@ -1549,6 +1549,7 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
     assert!(matches!(missing_repo, Err(DomainError::NotFound(_))));
 
     // Happy path: inserts queued CodeFix AIRun and links IncidentPostmortemActionItem.codeTaskId.
+    let told = ou_db_pg::testing::ToldWorkflows::install(&pool);
     let task_id_str = provider
         .start_code_task(
             PROJ,
@@ -1612,6 +1613,13 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
         )
         .await;
     assert!(matches!(dup, Err(DomainError::Conflict(_))), "{dup:?}");
+
+    // The one task started told of its feed entry.
+    let entries = told.rows_created("IncidentFeed");
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert!(entries[0]["feedInfoInMarkdown"]
+        .as_str()
+        .is_some_and(|text| text.contains("Add connection pool timeout")));
 
     Ok(())
 }
