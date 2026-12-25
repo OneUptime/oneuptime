@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ou_db_ch::{is_mutable_metric_name, BudgetedRows, QuerySettings, Statement};
-use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{DbError, PgService, PgServiceConfig, PostgresErrorTranslator, SqlxPgExecutor};
 use ou_schema_ir::find_pg_table;
 use ou_telemetry::ttl_cache::TtlCache;
 use ou_wire::LIMIT_PER_PROJECT;
@@ -44,6 +44,17 @@ impl Default for StoredMetricsCache {
     }
 }
 
+/// Why a project's catalogue was not read, as the one who asked for its metrics is told.
+fn catalogue_not_read(error: DbError) -> PromEvalError {
+    match error {
+        DbError::QueryTimeout(_) => PromEvalError::Timeout(
+            "Reading the list of this project's metrics took too long. Try again in a minute."
+                .to_string(),
+        ),
+        error => PromEvalError::Internal(format!("MetricType: {error}")),
+    }
+}
+
 /// The metrics a project's catalogue lists, whoever asks: they only decide which rows to read,
 /// and the rows themselves are read through the caller's scope. None on an install without
 /// PostgreSQL.
@@ -67,7 +78,12 @@ pub(in crate::promql_loki) async fn stored_metrics(
     .bind(i64::from(LIMIT_PER_PROJECT))
     .fetch_all(pool)
     .await
-    .map_err(|error| PromEvalError::Internal(format!("MetricType: {error}")))?;
+    .map_err(|error| {
+        catalogue_not_read(PostgresErrorTranslator::translate_sqlx(
+            &error,
+            Some("MetricType"),
+        ))
+    })?;
     let metrics: Arc<Vec<StoredMetric>> = Arc::new(
         rows.into_iter()
             .filter(|(name, _, _)| !name.is_empty())
@@ -150,8 +166,7 @@ pub(in crate::promql_loki) async fn listed_metrics(
     let rows = match found {
         Ok(found) => found.rows,
         Err(DbError::NotAuthorized(_)) => return Ok(Vec::new()),
-        Err(DbError::QueryTimeout(message)) => return Err(PromEvalError::Timeout(message)),
-        Err(error) => return Err(PromEvalError::Internal(error.to_string())),
+        Err(error) => return Err(catalogue_not_read(error)),
     };
     Ok(rows
         .iter()

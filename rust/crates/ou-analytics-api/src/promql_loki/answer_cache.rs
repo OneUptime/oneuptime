@@ -100,27 +100,30 @@ pub(super) fn compatible_answer_slot(req: &CompatibleAnswerKey<'_>) -> Compatibl
     }
 }
 
-/// Reads a cached JSON answer envelope (`{"answer": "<json>"}`) if present.
+/// The longest answer that is kept. One that is longer is worked out again: a few of them would
+/// take all the room there is.
+const MAX_KEPT_BYTES: usize = 16 * 1024 * 1024;
+
+/// The answer kept in a slot (`{"answer": "<json>"}`), as the JSON text it was answered in.
 pub(super) async fn get_cached_answer(
     cache: &SnappedWindowCache,
     slot: &CompatibleAnswerSlot,
-) -> Option<Value> {
+) -> Option<String> {
     let kept = cache.get_json(&slot.cache_key).await?;
-    let raw = kept.get("answer")?.as_str()?;
-    serde_json::from_str::<Value>(raw).ok()
+    Some(kept.get("answer")?.as_str()?.to_string())
 }
 
-/// Stores a successful JSON answer envelope as serialized JSON text so label keys
-/// such as `_type` are preserved verbatim across Redis/Valkey round-trips.
+/// Keeps an answer that is JSON. It is kept as text, so that label keys such as `_type` are the
+/// same when it is read again.
 pub(super) async fn set_cached_answer(
     cache: &SnappedWindowCache,
     slot: &CompatibleAnswerSlot,
-    answer: &Value,
+    answer: &str,
 ) {
-    let Ok(serialized) = serde_json::to_string(answer) else {
+    if answer.len() > MAX_KEPT_BYTES {
         return;
-    };
-    let envelope = json!({ "answer": serialized });
+    }
+    let envelope = json!({ "answer": answer });
     cache
         .set_json(&slot.cache_key, &envelope, slot.bucket)
         .await;
@@ -206,12 +209,17 @@ mod tests {
                 "resultType": "vector",
                 "result": [{ "metric": { "_type": "DateTime", "value": "raw" }, "value": [1700000000.0, "1"] }]
             }
-        });
+        })
+        .to_string();
         set_cached_answer(&cache, &slot1, &payload).await;
         let hit = get_cached_answer(&cache, &slot2)
             .await
             .ok_or("expected snapped cache hit")?;
         assert_eq!(hit, payload);
+        assert!(get_cached_answer(&cache, &slot_other).await.is_none());
+
+        let long = " ".repeat(MAX_KEPT_BYTES + 1);
+        set_cached_answer(&cache, &slot_other, &long).await;
         assert!(get_cached_answer(&cache, &slot_other).await.is_none());
         Ok(())
     }
