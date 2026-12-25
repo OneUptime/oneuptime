@@ -34,9 +34,22 @@ pub const INFO_REFUSAL: &str = "NOPERM User oneuptime has no permissions to run 
 /// The refusal [`Later::Full`] answers.
 pub const FULL_REFUSAL: &str = "ERR max number of clients reached";
 
+/// Commands the Valkey answers besides those it always does, each with its reply.
+pub type Replies = &'static [(&'static str, &'static str)];
+
 /// Starts the Valkey: its `redis://` URL. It serves the first `served`
 /// connections and treats the rest as `later` says, until the test ends.
 pub async fn start(served: usize, info: Info, later: Later) -> std::io::Result<String> {
+    start_with(served, info, later, &[]).await
+}
+
+/// The same, which answers the commands of `replies` too.
+pub async fn start_with(
+    served: usize,
+    info: Info,
+    later: Later,
+    replies: Replies,
+) -> std::io::Result<String> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("redis://127.0.0.1:{}", listener.local_addr()?.port());
     tokio::spawn(async move {
@@ -45,7 +58,7 @@ pub async fn start(served: usize, info: Info, later: Later) -> std::io::Result<S
         while let Ok((stream, _)) = listener.accept().await {
             accepted += 1;
             if accepted <= served {
-                tokio::spawn(serve(stream, info));
+                tokio::spawn(serve(stream, info, replies));
             } else if later == Later::Full {
                 tokio::spawn(refuse_as_full(stream));
             } else {
@@ -56,7 +69,7 @@ pub async fn start(served: usize, info: Info, later: Later) -> std::io::Result<S
     Ok(url)
 }
 
-async fn serve(stream: TcpStream, info: Info) {
+async fn serve(stream: TcpStream, info: Info, replies: Replies) {
     let (read, mut write) = tokio::io::split(stream);
     let mut reader = BufReader::new(read);
     while let Some(command) = read_command(&mut reader).await {
@@ -73,7 +86,11 @@ async fn serve(stream: TcpStream, info: Info) {
                 format!("${}\r\n{body}\r\n", body.len())
             }
             ("INFO", Info::Refused) => format!("-{INFO_REFUSAL}\r\n"),
-            _ => "-ERR unknown command\r\n".to_string(),
+            (verb, _) => replies
+                .iter()
+                .find(|(command, _)| *command == verb)
+                .map_or("-ERR unknown command\r\n", |(_, reply)| *reply)
+                .to_string(),
         };
         if write.write_all(reply.as_bytes()).await.is_err() || verb == "QUIT" {
             break;

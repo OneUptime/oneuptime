@@ -7,6 +7,8 @@ mod backups;
 mod fake_clickhouse;
 #[path = "support/identity.rs"]
 mod identity;
+#[path = "support/logged.rs"]
+mod logged;
 #[path = "support/object_storage.rs"]
 mod object_storage;
 #[path = "support/postgres_tools.rs"]
@@ -19,6 +21,7 @@ use backups::{add_project, destination_at, Fallible, Installation, TestResult, T
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::Identities;
+use logged::Logged;
 use object_storage::Refusal;
 use ou_ee::backup_storage::BackupStorage;
 use ou_ee::governance::{build_pg_backup_router, PgGovernanceApiState};
@@ -319,6 +322,31 @@ async fn back_up_now_queues_one_backup_at_a_time() -> TestResult {
     assert!(run.clickhouse_size_in_bytes.is_some());
     let other = Page::of(&acme.unlicensed().await?);
     assert_eq!(other.refused("run-now", json!({})).await?, LICENSE_REQUIRED);
+    Ok(())
+}
+
+/// A backup that no worker can be asked to start at once is queued all the same: the schedule
+/// starts it.
+#[tokio::test]
+async fn a_backup_waits_for_the_schedule_where_the_queue_takes_no_job() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(false).await?;
+    sqlx::query("DROP TABLE ou_jobs").execute(&pool).await?;
+    let (logged, _guard) = Logged::start();
+    let queued = Page::of(&acme).post("run-now", json!({})).await?;
+    let not_started = logged.with("Backups: could not start the run at once: ");
+    assert_eq!(not_started.len(), 1, "{not_started:?}");
+    let id = Uuid::parse_str(queued["backupRunId"].as_str().unwrap_or_default())?;
+    assert_eq!(acme.run(id).await?.status, "queued");
+    acme.run_next().await?;
+    let run = acme.run(id).await?;
+    assert_eq!(
+        (run.trigger.as_str(), run.status.as_str()),
+        ("manual", "succeeded")
+    );
     Ok(())
 }
 
