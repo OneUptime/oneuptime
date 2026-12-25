@@ -874,6 +874,15 @@ async fn next_turn(turns: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit, Click
     turn.map_err(|_| ClickHouseError::Http("the ClickHouse client was closed".to_string()))
 }
 
+/// The rows of a `JSONEachRow` answer.
+fn json_values(text: &str) -> Result<Vec<Value>, ClickHouseError> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(deserialize_clickhouse_json_row)
+        .collect()
+}
+
 impl ClickHouseClient {
     /// Creates a new `ClickHouseClient`.
     pub fn new(config: ClickHouseConfig) -> Result<Self, ClickHouseError> {
@@ -1174,11 +1183,36 @@ impl ClickHouseClient {
                 &[("readonly", "2")],
             )
             .await?;
-        text.lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(deserialize_clickhouse_json_row)
-            .collect()
+        json_values(&text)
+    }
+
+    /// [`Self::query_statement_json_values`] for a question a job asks again and again, under the
+    /// name `query_id`: while ClickHouse still works on the last one of that name it does not
+    /// start another, and the answer is `None`. ClickHouse lets go of a name a moment after it
+    /// has answered, so different questions need different names.
+    pub async fn query_statement_json_values_unless_running(
+        &self,
+        statement: &Statement,
+        settings: &QuerySettings,
+        query_id: &str,
+    ) -> Result<Option<Vec<Value>>, ClickHouseError> {
+        let answer = self
+            .execute_statement_with_format(
+                statement,
+                settings,
+                Some("JSONEachRow"),
+                &[("query_id", query_id)],
+            )
+            .await;
+        match answer {
+            Ok(text) => json_values(&text).map(Some),
+            Err(ClickHouseError::Http(said))
+                if said.contains("QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING") =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Executes a row deletion trying lightweight `DELETE FROM ...Local` first
