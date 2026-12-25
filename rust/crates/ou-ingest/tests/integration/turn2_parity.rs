@@ -23,7 +23,7 @@ use flate2::Compression;
 use http_body_util::BodyExt;
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::LockLease;
-use ou_db_ch::IngestBuffer;
+use ou_db_ch::{IngestBuffer, WalConfig};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_ingest::auth::{
     CloudStreamConnection, CloudStreamRefusalReason, GcpOidcVerifier, InMemoryTelemetryKeyStore,
@@ -42,7 +42,6 @@ use ou_ingest::secondary::{
 };
 use ou_ingest::source_maps::{self, SourceMapState};
 use ou_ingest::wire::{hmac_sha1_hex, sha256_hex, UNEXPLAINED_SERVER_ERROR_MESSAGE};
-use ou_jobs::PgJobQueue;
 use ou_monitor::edge::SignatureMemory;
 use ou_monitor::incoming_secrets::SecretDecision;
 use ou_monitor::incoming_signature::{MatchedSignature, SigningSecret};
@@ -60,6 +59,7 @@ use ou_telemetry::ingestion_keys::{
 };
 use ou_telemetry::ttl_cache::ManualClock;
 use ou_telemetry::valkey_gates::{QueueShedderSettings, ValkeyQueueShedder};
+use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -278,37 +278,33 @@ async fn issue_14001_live_queue_shedder_drives_compatible_and_secondary_routes_a
     Ok(())
 }
 
+/// A project that holds most of the telemetry waiting in the half-full buffer
+/// on disk is refused on each kind of route, and every other is taken.
 #[tokio::test]
-async fn issue_14001_valkey_queue_shedder_reads_live_postgres_ou_jobs_and_sheds_routes(
+async fn issue_14001_a_project_that_holds_most_of_the_buffer_is_refused_on_every_route(
 ) -> TestResult {
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-        return Ok(());
-    };
-    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let dir = tempfile::tempdir()?;
+    let mut wal = WalConfig::new(dir.path().join("wal"));
+    wal.max_total_bytes = 1_000;
+    let writer = Arc::new(WalBatchWriter::open(WalBatcherConfig::new(wal))?);
     let proj_shed = Uuid::new_v4().to_string();
     let proj_ok = Uuid::new_v4().to_string();
-    for i in 0..3 {
-        let idem = format!("loki-{proj_shed}-{i}");
-        sqlx::query(
-            r#"INSERT INTO "ou_jobs" ("queue", "idempotency_key", "payload", "status") VALUES ('Telemetry', $1, $2, 'queued')"#,
-        )
-        .bind(&idem)
-        .bind(json!({"projectId": proj_shed, "signal": "loki"}))
-        .execute(&pool)
+    let held = format!("{{\"msg\":\"{}\"}}\n", "a".repeat(580)).into_bytes();
+    writer
+        .commit_request_batches_for_project(&proj_shed, vec![("LogItemV3".to_string(), held, 1)])
         .await?;
-    }
 
-    let shedder = Arc::new(ValkeyQueueShedder::new(
-        Some(pool.clone()),
-        None,
-        QueueShedderSettings {
-            project_queue_limit: 2,
-            valkey_memory_limit_percent: 0,
-            retry_after_seconds: 17,
-            ..QueueShedderSettings::default()
-        },
-    ));
-    shedder.refresh().await;
+    let shedder = Arc::new(
+        ValkeyQueueShedder::new(
+            None,
+            QueueShedderSettings {
+                valkey_memory_limit_percent: 0,
+                retry_after_seconds: 17,
+                ..QueueShedderSettings::default()
+            },
+        )
+        .with_wal_writer(writer),
+    );
 
     let (state, store, _, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("k-1", &proj_shed, "secret-shed"));
@@ -320,7 +316,7 @@ async fn issue_14001_valkey_queue_shedder_reads_live_postgres_ou_jobs_and_sheds_
     let compat_app = compatible::router(state.clone());
     let sec_app = secondary::router(state);
 
-    // proj_shed is shed on Loki & Fluentd because ou_jobs backlog (3) >= limit (2)
+    // proj_shed is shed on Loki & Fluentd: it holds all of a buffer that is over half full
     let (st, hdrs, _) = send(
         &compat_app,
         Request::builder()

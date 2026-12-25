@@ -82,7 +82,8 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   `telemetryFanInMaxBatchRowsSessionReplay`, `telemetryFanInMaxPendingRows` and
   `telemetryFanInRetryMaxAttempts` under `app`, `worker` and `telemetryWriter`;
   `testServer.disableTelemetryCollection` and `testServer.enableProfiling`;
-  and `inboundEmail.provider`. `values.schema.json` still
+  `telemetry.projectQueueLimit`; and `inboundEmail.provider`.
+  `values.schema.json` still
   takes them, so your values file renders as before. When it sets one to a
   value of your own, not the one a release shipped, the chart's notes and
   OneUptime Health name it, with why, and so do they an `extraEnv` entry that
