@@ -87,7 +87,7 @@ Vanliga portar:
 | `27017` | MongoDB |
 
 > [!NOTE]
-> Många värdleverantörer blockerar utgående SMTP. På en sond som inte kan skicka ping, vilket är hur en sond märker att den körs hos en sådan leverantör, räknas en kontroll av port `25` som når tidsgränsen som online. För att pålitligt kontrollera port `25` på en e-postserver kör du monitorn på en [anpassad sond](/docs/probe/custom-probe) som får ansluta till den.
+> Många värdleverantörer blockerar utgående SMTP, och bakom en sådan spärr ser alla e-postservrar ut att ligga nere. När en kontroll av port `25` på en offentlig adress når tidsgränsen på en sond som inte kan skicka ping provar sonden därför e-postservrarna hos Google, Microsoft och Apple. Kontrollen räknas som online bara om ingen av dem heller svarar och sonden inte har nått någon offentlig e-postserver sedan den startade. För att pålitligt kontrollera port `25` på en e-postserver kör du monitorn på en [anpassad sond](/docs/probe/custom-probe) som får ansluta till den.
 
 ## Anslutningstider
 

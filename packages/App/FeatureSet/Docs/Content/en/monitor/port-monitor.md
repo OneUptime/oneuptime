@@ -87,7 +87,7 @@ Common ports:
 | `27017` | MongoDB |
 
 > [!NOTE]
-> Many hosting providers block outbound SMTP. On a probe that cannot send pings, which is how a probe notices it runs on such a provider, a check of port `25` that times out counts as online. To check a mail server's port `25` reliably, run the monitor on a [custom probe](/docs/probe/custom-probe) that is allowed to connect to it.
+> Many hosting providers block outbound SMTP, and behind such a block every mail server looks as if it were down. So when a check of port `25` of a public address times out on a probe that cannot send pings, the probe tries the mail servers of Google, Microsoft and Apple. The check counts as online only if none of them answers either and the probe has reached no public mail server since it started. To check a mail server's port `25` reliably, run the monitor on a [custom probe](/docs/probe/custom-probe) that is allowed to connect to it.
 
 ## Connection timing
 
