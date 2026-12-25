@@ -1,6 +1,7 @@
 //! Public dashboard SLO widget targeting, SLO history policy bounds, and SLO record formatting.
 
 use super::*;
+use ou_db_ch::{validate_and_canonicalize_timezone, AggregationInterval};
 
 /// Target objective resolved from an `Slo` widget (`PublicDashboardSloWidgetTarget`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,32 +185,6 @@ pub(super) fn resolve_slo_widget_target(
     Ok(SloWidgetTarget::Selected(slo_name))
 }
 
-/// Bucket interval computed from the clamped SLO history range
-/// (`getSloChartAggregationInterval`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SloHistoryInterval {
-    /// `<= 12h`: 5-minute buckets.
-    FiveMinutes,
-    /// `<= 3d`: 30-minute buckets.
-    ThirtyMinutes,
-    /// `<= 45d`: 1-hour buckets.
-    Hour,
-    /// `> 45d`: 1-day buckets.
-    Day,
-}
-
-impl SloHistoryInterval {
-    /// ClickHouse `INTERVAL ...` clause for `toStartOfInterval`.
-    pub fn clickhouse_interval_sql(self) -> &'static str {
-        match self {
-            Self::FiveMinutes => "INTERVAL 5 MINUTE",
-            Self::ThirtyMinutes => "INTERVAL 30 MINUTE",
-            Self::Hour => "INTERVAL 1 HOUR",
-            Self::Day => "INTERVAL 1 DAY",
-        }
-    }
-}
-
 /// Validated SLO history aggregation policy (`PublicDashboardSloHistoryPolicyResult`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SloHistoryPolicy {
@@ -221,8 +196,10 @@ pub struct SloHistoryPolicy {
     pub start_date: DateTime<Utc>,
     /// Window end timestamp.
     pub end_date: DateTime<Utc>,
-    /// Recomputed bucket aggregation interval.
-    pub interval: SloHistoryInterval,
+    /// The size of a point, worked out from the window (`getSloChartAggregationInterval`).
+    pub interval: AggregationInterval,
+    /// The reader's time zone, which a point of a day begins in; UTC without one.
+    pub timezone: Option<String>,
 }
 
 /// Maps `SloWidgetMetric` to ClickHouse `SloHistory.metricName` (`getSloHistoryMetricName`).
@@ -300,13 +277,13 @@ pub fn build_slo_history_policy(
     let range_minutes = (end_date - clamped_start).num_minutes();
 
     let interval = if range_minutes <= 12 * 60 {
-        SloHistoryInterval::FiveMinutes
+        AggregationInterval::FiveMinutes
     } else if range_minutes <= 3 * 24 * 60 {
-        SloHistoryInterval::ThirtyMinutes
+        AggregationInterval::ThirtyMinutes
     } else if range_minutes <= 45 * 24 * 60 {
-        SloHistoryInterval::Hour
+        AggregationInterval::Hour
     } else {
-        SloHistoryInterval::Day
+        AggregationInterval::Day
     };
 
     Ok(SloHistoryPolicy {
@@ -315,7 +292,29 @@ pub fn build_slo_history_policy(
         start_date: clamped_start,
         end_date,
         interval,
+        timezone: read_chart_timezone(agg_obj.get("timezone"))?,
     })
+}
+
+/// The time zone a public chart is asked to draw its days in (`AggregateUtil.readTimezone`):
+/// `None` when the request names none, and a refusal for anything that is not the name of a zone.
+pub(crate) fn read_chart_timezone(
+    requested: Option<&Value>,
+) -> Result<Option<String>, PlatformError> {
+    let Some(requested) = requested.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let refusal = || {
+        PlatformError::BadData(
+            "timezone must be a time zone name from the list OneUptime supports, such as America/New_York."
+                .to_string(),
+        )
+    };
+    let name = requested.as_str().ok_or_else(refusal)?;
+    // That checks how a name is written, the parse that there is such a zone.
+    let zone = validate_and_canonicalize_timezone(name).map_err(|_| refusal())?;
+    zone.parse::<ou_tz::Tz>().map_err(|_| refusal())?;
+    Ok(Some(zone))
 }
 
 /// Formats an in-memory [`SloRecord`] using strictly the 10 public SLO columns
