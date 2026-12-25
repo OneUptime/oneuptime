@@ -125,6 +125,8 @@ pub struct DataCheckPlan {
     pub freshness_reads: Vec<PlannedFreshnessRead>,
     /// Leave the checks for the next collection when the database is busy.
     pub wait_when_busy: bool,
+    /// The most bytes one freshness read may scan, where the warehouse bills by them.
+    pub freshness_max_bytes_scanned: Option<u64>,
 }
 
 /// The checks a Database Agent runs: each as its type and the names it reads, never a
@@ -518,6 +520,7 @@ pub async fn plan_due_checks(
     };
     let settings = data_observability_settings(pool, service, project_id).await?;
     let limits = check_limits(&settings, engine);
+    plan.freshness_max_bytes_scanned = limits;
     plan.wait_when_busy = settings.wait_when_database_is_busy;
     // Read at every collection, unless reading it costs money by what it scans: there, in the
     // first collection of each hour.
