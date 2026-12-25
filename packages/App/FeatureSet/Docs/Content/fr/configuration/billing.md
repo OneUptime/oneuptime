@@ -113,7 +113,7 @@ Quand votre banque traite encore un paiement, OneUptime l'indique : certaines ba
 | **Jour** | Le jour de l'envoi. |
 | **Service** | Le service, ou l'hôte, le cluster ou l'autre ressource, qui l'a envoyée. |
 | **Données ingérées (en GB)** | La quantité arrivée. |
-| **Conservation des données (en jours)** | La durée de conservation. |
+| **Conservation des données (en jours)** | La durée de conservation : la moyenne, quand une partie est conservée plus longtemps que le reste. |
 | **Coût total** | Ce qu'elle a coûté, en dollars américains. |
 
 L'utilisation d'un jour apparaît une fois la journée terminée, au plus tard vers 08:00 UTC le lendemain. Filtrez par **Produit**, **Jour** ou **Service** pour trouver ce qui a augmenté.

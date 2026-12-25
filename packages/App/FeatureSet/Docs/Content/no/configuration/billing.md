@@ -113,7 +113,7 @@ Når banken din fortsatt behandler en betaling, sier OneUptime det: noen banker 
 | **Dag** | Dagen den ble sendt. |
 | **Tjeneste** | Tjenesten, eller verten, klyngen eller den andre ressursen som sendte den. |
 | **Data inntatt (i GB)** | Hvor mye som kom inn. |
-| **Dataoppbevaring (i dager)** | Hvor lenge den oppbevares. |
+| **Dataoppbevaring (i dager)** | Hvor lenge den oppbevares: gjennomsnittet, når noe av den oppbevares lenger enn resten. |
 | **Totalkostnad** | Hva den kostet, i amerikanske dollar. |
 
 En dags bruk vises når dagen er over, innen omtrent kl. 08:00 UTC dagen etter. Filtrer etter **Produkt**, **Dag** eller **Tjeneste** for å finne det som har vokst.
