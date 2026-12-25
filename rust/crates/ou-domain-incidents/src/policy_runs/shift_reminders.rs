@@ -114,6 +114,15 @@ pub(crate) struct LedgerRow {
     pub(crate) sent_at: Option<DateTime<Utc>>,
 }
 
+impl LedgerRow {
+    /// Whether this row is about `shift`. A schedule may change hands at any second, and the
+    /// ledger keeps the minute.
+    fn is_of(&self, shift: &MaterializedShift) -> bool {
+        self.schedule_id == shift.schedule_id
+            && self.shift_starts_at == truncate_to_minute(shift.start)
+    }
+}
+
 /// The rows a pass read, and the ones it claimed since (`Ledger`).
 #[derive(Debug, Default)]
 pub(crate) struct Ledger {
@@ -578,7 +587,8 @@ pub(crate) fn notification_request(
 }
 
 /// The ledger rows of `project_id` for shifts from `from` on, of `user_ids` and `schedule_ids`
-/// when given (`loadLedgerRows`).
+/// when given (`loadLedgerRows`). A shift that starts later in the minute of `from` is kept
+/// under that minute, so it is read too.
 pub(crate) async fn load_ledger_rows(
     pool: &PgPool,
     project_id: Uuid,
@@ -598,7 +608,7 @@ pub(crate) async fn load_ledger_rows(
              AND ($4::uuid[] IS NULL OR "onCallDutyPolicyScheduleId" = ANY($4))"#,
     )
     .bind(project_id)
-    .bind(from)
+    .bind(truncate_to_minute(from))
     .bind(user_ids)
     .bind(schedule_ids)
     .fetch_all(pool)
@@ -1423,11 +1433,7 @@ async fn send_catch_ups(
         else {
             continue;
         };
-        let of_this_shift = |row: &&LedgerRow| {
-            row.user_id == user.user_id
-                && row.schedule_id == shift.schedule_id
-                && row.shift_starts_at == shift.start
-        };
+        let of_this_shift = |row: &&LedgerRow| row.user_id == user.user_id && row.is_of(shift);
         // Told already - unless a later notice took the shift away again.
         let told: Vec<&LedgerRow> = ledger
             .rows
@@ -1545,10 +1551,7 @@ async fn send_reassigned_notices(
         else {
             continue;
         };
-        if held
-            .iter()
-            .any(|shift| shift.schedule_id == row.schedule_id && shift.start == row.shift_starts_at)
-        {
+        if held.iter().any(|shift| row.is_of(shift)) {
             continue;
         }
         let latest_told = ledger
@@ -1585,8 +1588,7 @@ async fn send_reassigned_notices(
             Claim::AlreadySent | Claim::InFlight => continue,
         };
         let replacement = materialized.shifts.iter().find(|shift| {
-            shift.schedule_id == row.schedule_id
-                && shift.start == row.shift_starts_at
+            row.is_of(shift)
                 && !shift.user_id.eq_ignore_ascii_case(&user_id.to_string())
                 && shift.policy_variant_of.is_none()
         });
