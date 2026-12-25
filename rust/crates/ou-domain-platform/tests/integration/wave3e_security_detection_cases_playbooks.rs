@@ -61,6 +61,7 @@ use serde_json::{json, Value};
 use sha2::Digest as _;
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::future::IntoFuture;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -375,7 +376,8 @@ fn sent_as_rows(project_id: Uuid, body: &Value) -> Vec<Value> {
         entity_type: "OpenTelemetry",
         retention_days: 90,
     };
-    SentEvents::read(&body.to_string())
+    let read: Result<_, Infallible> = SentEvents::read(&body.to_string(), |_| Ok(()));
+    read.unwrap_or_default()
         .unwrap_or_default()
         .events
         .iter()

@@ -11,8 +11,10 @@ use crate::otlp_codec::{
     OtlpMetricData, OtlpMetricsRequest, OtlpProfile, OtlpProfilesRequest, OtlpResource, OtlpSpan,
     OtlpTracesRequest, ProfilesDictionary, MAX_DECODED_BYTES,
 };
+use ou_security::{JsonElementTally, RequestBodyLimit};
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Display;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -27,6 +29,10 @@ const EVENT_BYTES: usize = 256;
 /// What an attribute, a frame of a stack or a text takes beside its letters.
 const PART_BYTES: usize = 48;
 const NUMBER_BYTES: usize = 8;
+/// What an object, a list or a text of a JSON body takes once it is read, with the room that is
+/// kept for more fields or entries, and what any other value takes.
+const JSON_PART_BYTES: usize = 256;
+const JSON_VALUE_BYTES: usize = 64;
 
 /// A request that comes to more than is accepted at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -40,7 +46,7 @@ const QUIET_FOR: Duration = Duration::from_secs(600);
 
 /// Logs that a request of the project was refused for its size. A client that keeps sending too
 /// much is one line in ten minutes, not one a request.
-pub(crate) fn note_request_refused(project_id: &str, refusal: &UnpackedTooLarge) {
+pub fn note_request_refused(project_id: &str, refusal: &dyn Display) {
     static LOGGED: LazyLock<Mutex<HashMap<String, Instant>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
     if is_news(&mut LOGGED.lock(), project_id, Instant::now()) {
@@ -117,6 +123,27 @@ impl Unpacked {
     /// Counts `records`, each of which has a copy of `shared` bytes.
     pub fn records(&mut self, records: usize, shared: usize) -> Result<(), UnpackedTooLarge> {
         self.add(records.saturating_mul(RECORD_BYTES.saturating_add(shared)))
+    }
+
+    /// Counts the lines of `text` that are not blank, each a record.
+    pub fn lines(&mut self, text: &str) -> Result<(), UnpackedTooLarge> {
+        let lines = text.lines().filter(|line| !line.trim().is_empty());
+        self.records(lines.count(), 0)
+    }
+
+    /// Counts what `json` takes once it is read: a place for each of its values, however little
+    /// they say, and the room that is kept for more.
+    pub fn json(&mut self, json: &[u8]) -> Result<(), UnpackedTooLarge> {
+        let mut values = JsonElementTally::new(RequestBodyLimit {
+            values: self.limit / JSON_VALUE_BYTES,
+            objects_arrays_and_strings: self.limit / JSON_PART_BYTES,
+            ..RequestBodyLimit::large()
+        });
+        // Past either limit it stops, with more counted than is taken.
+        values.add(json);
+        let count = values.count();
+        let parts = count.objects_arrays_and_strings;
+        self.add(parts * JSON_PART_BYTES + (count.values - parts) * JSON_VALUE_BYTES)
     }
 
     /// A copy of `text`, counted.
@@ -633,6 +660,40 @@ mod tests {
             let refused = Unpacked::rows(log * MB).record(256 * MB + 1);
             assert_eq!(refused, Err(UnpackedTooLarge { megabytes: 256 }));
         }
+        Ok(())
+    }
+
+    /// A body of a million values is taken.
+    #[test]
+    fn json_takes_what_its_values_do() -> Result<(), UnpackedTooLarge> {
+        for (value, taken) in [
+            ("{}", 256),
+            ("\"a, b\"", 256),
+            ("-1.5", 64),
+            ("[1,{\"a\":null}]", 896),
+        ] {
+            let mut unpacked = Unpacked::default();
+            unpacked.json(value.as_bytes())?;
+            assert_eq!(unpacked.bytes, taken, "{value}");
+        }
+        let many = |value: &str, count: usize| {
+            format!("[{value}{}]", format!(",{value}").repeat(count - 1))
+        };
+        Unpacked::default().json(many("{}", 1_000_000).as_bytes())?;
+        for (value, count) in [("{}", 1_100_000), ("0", 4_300_000)] {
+            let refused = Unpacked::default().json(many(value, count).as_bytes());
+            assert_eq!(refused, Err(UnpackedTooLarge { megabytes: 256 }), "{value}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_line_is_a_record() -> Result<(), UnpackedTooLarge> {
+        let mut unpacked = Unpacked::default();
+        unpacked.lines("a\n\r\n  \nb")?;
+        assert_eq!(unpacked.bytes, 2 * RECORD_BYTES);
+        let refused = Unpacked::default().lines(&"a\n".repeat(300_000));
+        assert_eq!(refused, Err(UnpackedTooLarge { megabytes: 256 }));
         Ok(())
     }
 }

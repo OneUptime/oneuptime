@@ -24,9 +24,10 @@
 //!     emitting `StreamedReadingMinute`s for `CloudStreamReadings`.
 //!   - Leaves non-key metrics as `Summary` (keeping account/namespace totals with no resource).
 
+use crate::wire::read_json;
 use chrono::{DateTime, Utc};
-use ou_config::js_json;
 use ou_config::oldest_key_map::OldestKeyMap;
+use ou_telemetry::auth::BudgetSignal;
 use ou_telemetry::aws_catalog::{
     is_key_metric_series, is_key_metric_streamable, key_metric_of_stored_name, stored_metric_name,
     StoredAwsKeyMetric,
@@ -35,10 +36,11 @@ use ou_telemetry::aws_stream_stack::{does_aws_stream_stack_carry, AwsStreamStack
 use ou_telemetry::cloud_stream_readings::{to_streamed_reading_minute, StreamedReadingMinute};
 use ou_telemetry::discovery::cloud_monitored::MonitoredResource;
 use ou_telemetry::otlp_codec::{
-    decode_metrics_protobuf, flatten_attributes, AnyValue, InstrumentationScope, KeyValue,
-    NumberDataPoint, NumberValue, OtlpMetric, OtlpMetricData, OtlpResource, ProtoReader,
+    decode_metrics_protobuf, decoded_bytes, flatten_attributes, AnyValue, InstrumentationScope,
+    KeyValue, NumberDataPoint, NumberValue, OtlpMetric, OtlpMetricData, OtlpResource, ProtoReader,
     QuantileValue, ResourceMetrics, ScopeMetrics, SummaryDataPoint,
 };
+use ou_telemetry::unpacked::{Unpacked, UnpackedTooLarge};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -188,8 +190,11 @@ pub fn read_json_metric_update(update: &Map<String, Value>) -> Option<JsonMetric
 
 /// Decodes a CloudWatch Metric Streams JSON-format record into OTLP `ResourceMetrics` grouped by
 /// `(account_id, region)` in first-seen order (`decodeJsonMetricRecord`). Non-update lines are
-/// skipped in a single linear pass.
-pub fn decode_json_metric_record(text: &str) -> Vec<ResourceMetrics> {
+/// skipped in a single linear pass. Each update is counted in `unpacked`.
+pub fn decode_json_metric_record(
+    text: &str,
+    unpacked: &mut Unpacked,
+) -> Result<Vec<ResourceMetrics>, UnpackedTooLarge> {
     struct Place {
         account_id: String,
         region: String,
@@ -204,12 +209,14 @@ pub fn decode_json_metric_record(text: &str) -> Vec<ResourceMetrics> {
         if line.is_empty() {
             continue;
         }
-        let Ok(Value::Object(parsed)) = js_json::from_str::<Value>(line) else {
+        let read = read_json(line.as_bytes(), &mut Unpacked::default())?;
+        let Some(Value::Object(parsed)) = read else {
             continue;
         };
         let Some(update) = read_json_metric_update(&parsed) else {
             continue;
         };
+        unpacked.records(1, 0)?;
         let key = format!("{}|{}", update.account_id, update.region);
         match by_place.get_mut(&key) {
             Some(place) => place.metrics.push(update.metric),
@@ -227,7 +234,7 @@ pub fn decode_json_metric_record(text: &str) -> Vec<ResourceMetrics> {
         }
     }
 
-    order
+    let resources = order
         .into_iter()
         .filter_map(|key| by_place.remove(&key))
         .map(|place| {
@@ -253,8 +260,8 @@ pub fn decode_json_metric_record(text: &str) -> Vec<ResourceMetrics> {
                 }],
                 schema_url: String::new(),
             }
-        })
-        .collect()
+        });
+    Ok(resources.collect())
 }
 
 /// Decodes a CloudWatch Metric Streams `opentelemetry1.0` binary record: varint-length-delimited
@@ -262,41 +269,41 @@ pub fn decode_json_metric_record(text: &str) -> Vec<ResourceMetrics> {
 ///
 /// Unlike naive sniffers, this does NOT reject payloads starting with `0x7b` (`'{'`), because a
 /// 123-byte protobuf message starts with varint `123 == 0x7b`. Truncated frames fail cleanly.
-pub fn decode_delimited_otlp_metrics(raw: &[u8]) -> Option<Vec<ResourceMetrics>> {
-    if raw.is_empty() {
-        return None;
-    }
-    let mut pos = 0usize;
+/// What each frame takes is counted in `unpacked` before it is decoded.
+pub fn decode_delimited_otlp_metrics(
+    raw: &[u8],
+    unpacked: &mut Unpacked,
+) -> Result<Option<Vec<ResourceMetrics>>, UnpackedTooLarge> {
+    let mut rest = raw;
     let mut all = Vec::new();
-    while pos < raw.len() {
-        let mut r = ProtoReader::new(&raw[pos..]);
-        let len_u64 = r.read_varint().ok()?;
-        let len = usize::try_from(len_u64).ok()?;
-        // Exact bytes consumed by the varint header.
-        let mut varint_end = pos;
-        while varint_end < raw.len() && (raw[varint_end] & 0x80) != 0 {
-            varint_end += 1;
-        }
-        if varint_end >= raw.len() {
-            return None;
-        }
-        pos = varint_end + 1;
-        let end = pos.checked_add(len)?;
-        if len == 0 || end > raw.len() {
-            return None;
-        }
-        let frame = &raw[pos..end];
-        pos = end;
-        let req = decode_metrics_protobuf(frame).ok()?;
-        all.extend(req.resource_metrics);
+    while !rest.is_empty() {
+        let Some((frame, after)) = split_frame(rest) else {
+            return Ok(None);
+        };
+        rest = after;
+        unpacked.add(decoded_bytes(BudgetSignal::Metrics, true, frame).unwrap_or(0))?;
+        let Ok(request) = decode_metrics_protobuf(frame) else {
+            return Ok(None);
+        };
+        all.extend(request.resource_metrics);
     }
-    (!all.is_empty()).then_some(all)
+    Ok((!all.is_empty()).then_some(all))
+}
+
+/// The first of the length-delimited frames in `raw`, and what follows it.
+fn split_frame(raw: &[u8]) -> Option<(&[u8], &[u8])> {
+    let length = usize::try_from(ProtoReader::new(raw).read_varint().ok()?).ok()?;
+    // The last byte of a varint is below 128.
+    let header = raw.iter().position(|byte| *byte < 0x80)? + 1;
+    let (frame, after) = raw[header..].split_at_checked(length)?;
+    (!frame.is_empty()).then_some((frame, after))
 }
 
 /// Splits concatenated JSON objects (e.g. CloudWatch Logs Firehose records without newlines) in
 /// one linear pass (`readConcatenatedJson`).
-pub fn read_concatenated_json(text: &str) -> Vec<Value> {
+pub fn read_concatenated_json(text: &str) -> Result<Vec<Value>, UnpackedTooLarge> {
     let mut docs = Vec::new();
+    let mut unpacked = Unpacked::default();
     let bytes = text.as_bytes();
     let mut i = 0usize;
     let mut start: Option<usize> = None;
@@ -332,9 +339,7 @@ pub fn read_concatenated_json(text: &str) -> Vec<Value> {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
                         if let Some(s) = start.take() {
-                            if let Ok(val) = js_json::from_str::<Value>(&text[s..=i]) {
-                                docs.push(val);
-                            }
+                            docs.extend(read_json(&bytes[s..=i], &mut unpacked)?);
                         }
                     }
                 }
@@ -343,7 +348,7 @@ pub fn read_concatenated_json(text: &str) -> Vec<Value> {
         }
         i += 1;
     }
-    docs
+    Ok(docs)
 }
 
 /// Stamps the connection's `service.name`, `cloud.provider = "aws"`, and
@@ -1010,10 +1015,11 @@ mod tests {
         }
         assert_eq!(record.first(), Some(&b'{'));
         assert_eq!(record.len(), 124);
-        let decoded = decode_delimited_otlp_metrics(&record).ok_or("expected decode")?;
-        assert_eq!(decoded.len(), 1);
+        let decode =
+            |record: &[u8]| decode_delimited_otlp_metrics(record, &mut Unpacked::decoded());
+        assert_eq!(decode(&record)?.ok_or("expected decode")?.len(), 1);
         // A truncated record fails cleanly.
-        assert!(decode_delimited_otlp_metrics(&record[..record.len() - 5]).is_none());
+        assert_eq!(decode(&record[..record.len() - 5])?, None);
         Ok(())
     }
 

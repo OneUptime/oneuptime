@@ -2,34 +2,43 @@
 //! copy of it, so a request is counted before its rows are made and refused when it would be stored
 //! as more than the limit, whichever protocol it comes by.
 
+use crate::otlp_service::Pipeline;
 use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use http_body_util::BodyExt;
 use ou_ingest::auth::{CloudStreamConnection, OidcClaims, TelemetryKeyPolicy, TelemetryState};
-use ou_ingest::wire::ProtoWriter;
+use ou_ingest::wire::{hmac_sha1_hex, hmac_sha256_hex, ProtoWriter};
 use ou_ingest::{compatible, secondary};
 use serde_json::{json, Map, Value};
 use tower::ServiceExt;
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+pub(crate) type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const KEY: &str = "00000000-0000-4000-8000-0000000000aa";
+pub(crate) const KEY: &str = "00000000-0000-4000-8000-0000000000aa";
+pub(crate) const KEY_ID: &str = "00000000-0000-4000-8000-0000000000bb";
+pub(crate) const PROJECT: &str = "00000000-0000-4000-8000-0000000000cc";
+pub(crate) const SECURITY_EVENTS: &str = "SecurityEventItemV1";
 const NOW_MS: u64 = 1_766_500_000_000;
-const PROTOBUF: &str = "application/x-protobuf";
-const JSON: &str = "application/json";
+pub(crate) const PROTOBUF: &str = "application/x-protobuf";
+pub(crate) const JSON: &str = "application/json";
 
 /// A request of one of the protocols.
-struct Sent {
-    uri: String,
-    content_type: &'static str,
-    body: Vec<u8>,
+pub(crate) struct Sent {
+    pub(crate) uri: String,
+    pub(crate) content_type: &'static str,
+    pub(crate) body: Vec<u8>,
     /// The table its records are stored in.
     table: &'static str,
 }
 
-fn sent(uri: &str, content_type: &'static str, body: Vec<u8>, table: &'static str) -> Sent {
+pub(crate) fn sent(
+    uri: &str,
+    content_type: &'static str,
+    body: Vec<u8>,
+    table: &'static str,
+) -> Sent {
     Sent {
         uri: uri.to_string(),
         content_type,
@@ -370,17 +379,17 @@ fn requests(text: &str, records: usize) -> Vec<Sent> {
 
 /// The answer to a request that is sent twice, as a cloud sends one again that was refused, and
 /// how many rows of it were stored.
-async fn answer(request: Sent) -> Result<(StatusCode, String, usize), Box<dyn std::error::Error>> {
-    let (state, keys, stored, _, google) = TelemetryState::in_memory();
-    keys.upsert_key(TelemetryKeyPolicy::server("key-1", "project-1", KEY));
-    keys.upsert_cloud_stream(CloudStreamConnection::aws("aws-1", "project-1", KEY));
+pub(crate) async fn answer(
+    request: Sent,
+) -> Result<(StatusCode, String, usize), Box<dyn std::error::Error>> {
+    let (mut state, keys, stored, _, google) = TelemetryState::in_memory();
+    // They are filed under a service. What is stored through that one's log is not read here.
+    let pipeline = Pipeline::in_memory()?;
+    state.otlp_service = (request.table == SECURITY_EVENTS).then_some(pipeline.service);
+    keys.upsert_key(TelemetryKeyPolicy::server(KEY_ID, PROJECT, KEY));
+    keys.upsert_cloud_stream(CloudStreamConnection::aws("aws-1", PROJECT, KEY));
     let pusher = "push@acme.iam.gserviceaccount.com";
-    keys.upsert_cloud_stream(CloudStreamConnection::gcp(
-        "gcp-1",
-        "project-1",
-        "key",
-        pusher,
-    ));
+    keys.upsert_cloud_stream(CloudStreamConnection::gcp("gcp-1", PROJECT, "key", pusher));
     let claims = OidcClaims {
         audience: "key".to_string(),
         email: pusher.to_string(),
@@ -388,6 +397,11 @@ async fn answer(request: Sent) -> Result<(StatusCode, String, usize), Box<dyn st
     google.register_token("a-push", claims);
     let router = compatible::router(state.clone()).merge(secondary::router(state));
     let body = Bytes::from(request.body);
+    let signature = match request.uri.split('/').nth(1) {
+        Some("vercel") => hmac_sha1_hex(KEY.as_bytes(), &body),
+        Some("fivetran") => hmac_sha256_hex(KEY.as_bytes(), &body),
+        _ => String::new(),
+    };
     let send = || {
         Request::builder()
             .method(Method::POST)
@@ -395,6 +409,8 @@ async fn answer(request: Sent) -> Result<(StatusCode, String, usize), Box<dyn st
             .header("x-oneuptime-token", KEY)
             .header("x-amz-firehose-access-key", KEY)
             .header("authorization", "Bearer a-push")
+            .header("x-vercel-signature", &signature)
+            .header("x-fivetran-signature-256", &signature)
             .header("content-type", request.content_type)
             .body(Body::from(body.clone()))
             .map(|request| router.clone().oneshot(request))
@@ -417,8 +433,8 @@ async fn a_long_text_that_many_records_share_is_held_to_a_limit() -> TestResult 
         assert!(status.is_success(), "{uri}: {status} {answer}");
         assert!(rows > 0, "{uri}: nothing is stored");
     }
-    // Three hundred are 300 MB.
-    for request in requests(&text, 300) {
+    // Six hundred are 600 MB.
+    for request in requests(&text, 600) {
         let uri = request.uri[..request.uri.len().min(60)].to_string();
         let (status, answer, rows) = answer(request).await?;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{uri}: {answer}");

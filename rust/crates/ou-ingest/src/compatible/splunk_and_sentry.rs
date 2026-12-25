@@ -103,6 +103,9 @@ pub(super) async fn splunk_hec_events(
     if trimmed.is_empty() {
         return Ok(splunk_json(StatusCode::BAD_REQUEST, "No data", 5));
     }
+    Unpacked::default()
+        .json(trimmed.as_bytes())
+        .map_err(splunk_too_large)?;
 
     let events: Vec<Value> = if trimmed.starts_with('[') {
         match js_json::from_str::<Vec<Value>>(trimmed) {
@@ -975,10 +978,13 @@ pub(super) async fn sentry_store(
     }
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    let ev: Value = js_json::from_slice(&decoded)
-        .ok()
+    let ev = read_json(&decoded, &mut Unpacked::default())
+        .map_err(|err| sentry_failure(err.into()))?
         .filter(Value::is_object)
         .ok_or_else(|| sentry_failure("The body is not a JSON event.".to_string().into()))?;
+    Unpacked::default()
+        .records(sentry_records(&ev), 0)
+        .map_err(|err| sentry_failure(err.into()))?;
     let event_id = sentry_event_id_or_new(&ev);
 
     let mut parsed = DecodedSentryPayload {
@@ -1009,13 +1015,19 @@ pub(super) fn sentry_event_id_or_new(event: &Value) -> String {
     sentry_event_id(event.get("event_id")).unwrap_or_else(|| Uuid::new_v4().simple().to_string())
 }
 
+/// How many records an item holds: itself, and the logs or the spans it lists.
+fn sentry_records(item: &Value) -> usize {
+    let listed = |list: &str| item.get(list).and_then(Value::as_array).map_or(0, Vec::len);
+    1 + listed("items") + listed("spans")
+}
+
 pub(super) fn parse_sentry_envelope(bytes: &[u8]) -> Result<DecodedSentryPayload, BodyRefusal> {
     let first_nl = bytes
         .iter()
         .position(|&b| b == b'\n')
         .unwrap_or(bytes.len());
-    let env_hdr: Value = js_json::from_slice(&bytes[..first_nl])
-        .ok()
+    let mut json = Unpacked::default();
+    let env_hdr = read_json(&bytes[..first_nl], &mut json)?
         .filter(Value::is_object)
         .ok_or_else(|| "The envelope header (its first line) is not a JSON object.".to_string())?;
     let now = Utc::now();
@@ -1040,8 +1052,7 @@ pub(super) fn parse_sentry_envelope(bytes: &[u8]) -> Result<DecodedSentryPayload
             .position(|&b| b == b'\n')
             .map_or(bytes.len(), |i| pos + i);
         item_number += 1;
-        let item_hdr: Value = js_json::from_slice(&bytes[pos..hdr_end])
-            .ok()
+        let item_hdr = read_json(&bytes[pos..hdr_end], &mut json)?
             .filter(Value::is_object)
             .ok_or_else(|| format!("The header of item {item_number} is not a JSON object."))?;
         pos = (hdr_end + 1).min(bytes.len());
@@ -1070,13 +1081,12 @@ pub(super) fn parse_sentry_envelope(bytes: &[u8]) -> Result<DecodedSentryPayload
             slice
         };
 
-        let Ok(item_json @ Value::Object(_)) = js_json::from_slice::<Value>(payload_slice) else {
+        let Some(item_json @ Value::Object(_)) = read_json(payload_slice, &mut json)? else {
             continue;
         };
         // Everything in the envelope has its own copy of the release and the environment its
         // header names.
-        let held = item_json.get("items").and_then(Value::as_array);
-        unpacked.records(held.map_or(1, Vec::len), first_nl)?;
+        unpacked.records(sentry_records(&item_json), first_nl)?;
         match item_type {
             "event" => {
                 parsed

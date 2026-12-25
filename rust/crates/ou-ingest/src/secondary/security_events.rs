@@ -6,6 +6,7 @@ use super::*;
 use crate::pushed_alerts::{
     requested_connection_id, PushedConnectionAlerts, PushedConnectionRefusal,
 };
+use crate::wire::{count_json, too_large_http};
 use async_trait::async_trait;
 use ou_security::event_normalizer::{normalize, SecurityEventFormat, SentEvents};
 use ou_security::log_parsers::json::JsObject;
@@ -13,12 +14,15 @@ use ou_security::normalized_event::NormalizedEvent;
 use ou_telemetry::billable::estimate_row_bytes;
 use ou_telemetry::security_event_rows::{build_security_event_row, TelemetryServiceMetadata};
 use ou_telemetry::service_resolution::SERVICE_ENTITY_TYPE;
+use ou_telemetry::unpacked::Unpacked;
 
 /// The service of events that name neither one, nor a product, nor a vendor.
 const DEFAULT_SERVICE_NAME: &str = "Security Events";
 const FORMAT_HEADER: &str = "x-oneuptime-security-event-format";
 const NO_EVENTS_MESSAGE: &str = "No security events found in request. Send a JSON object, an array of objects, or { \"events\": [...] }.";
 const NOT_STORED_MESSAGE: &str = "The security events could not be stored. Send them again.";
+/// What the row of an event takes beside what the record of any signal does: it has more columns.
+const EVENT_ROW_BYTES: usize = 3 * 1024;
 
 /// The project's threat intelligence, as the ingest marks events with it: the app's, in
 /// production.
@@ -57,6 +61,7 @@ pub(super) async fn security_events_ingest(
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::SecurityEvents)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    count_json(&decoded, &mut Unpacked::default()).map_err(too_large_http)?;
     let charge = count_batch(
         budget_gate(&state),
         &policy.project_id,
@@ -68,7 +73,13 @@ pub(super) async fn security_events_ingest(
     .await?
     .and_then(|counted| counted.charge);
 
-    let Some(sent) = SentEvents::read(&String::from_utf8_lossy(&decoded)) else {
+    let mut lines = Unpacked::default();
+    let sent = SentEvents::read(&String::from_utf8_lossy(&decoded), |text| lines.lines(text));
+    let sent = match sent {
+        Ok(sent) => sent,
+        Err(err) => return Err(not_taken(&state, charge.as_ref(), too_large_http(err)).await),
+    };
+    let Some(sent) = sent else {
         return Err(json_refusal(
             StatusCode::BAD_REQUEST,
             "Security events body must be valid JSON.",
@@ -100,7 +111,10 @@ pub(super) async fn security_events_ingest(
         .await;
     }
 
-    let mut events = normalized(&sent.events, format);
+    let mut events = match normalized(&sent.events, format) {
+        Ok(events) => events,
+        Err(refusal) => return Err(not_taken(&state, charge.as_ref(), refusal).await),
+    };
     let stored = match events.first() {
         None => Ok(Vec::new()),
         Some(first) => {
@@ -141,11 +155,20 @@ fn named_format(
     .and_then(SecurityEventFormat::parse)
 }
 
-fn normalized(events: &[JsObject], format: Option<SecurityEventFormat>) -> Vec<NormalizedEvent> {
-    events
-        .iter()
-        .filter_map(|event| normalize(event, format))
-        .collect()
+/// The events as OneUptime keeps them, each counted.
+fn normalized(
+    events: &[JsObject],
+    format: Option<SecurityEventFormat>,
+) -> Result<Vec<NormalizedEvent>, Response> {
+    let mut unpacked = Unpacked::default();
+    let mut kept = Vec::new();
+    for event in events.iter().filter_map(|event| normalize(event, format)) {
+        unpacked
+            .records(1, EVENT_ROW_BYTES)
+            .map_err(too_large_http)?;
+        kept.push(event);
+    }
+    Ok(kept)
 }
 
 /// Stores the events under the project's service of that name, and says what was stored.
@@ -239,7 +262,10 @@ async fn receive_pushed_alerts(
             });
         }
     };
-    let events = normalized(events, named.or(connection.format));
+    let events = match normalized(events, named.or(connection.format)) {
+        Ok(events) => events,
+        Err(refusal) => return Err(not_taken(state, charge.as_ref(), refusal).await),
+    };
     match pushed.receive(project, &connection, events).await {
         Ok(stored) => {
             settle(state, charge.as_ref(), &stored.rows).await;
@@ -254,6 +280,16 @@ async fn receive_pushed_alerts(
             ))
         }
     }
+}
+
+/// The refusal of a request that was charged for, which then counts nothing.
+async fn not_taken(
+    state: &TelemetryState,
+    charge: Option<&BudgetCharge>,
+    refusal: Response,
+) -> Response {
+    settle(state, charge, &[]).await;
+    refusal
 }
 
 /// Settles a request's budget charge at the bytes of the rows it stored.
