@@ -879,6 +879,8 @@ async fn a_page_is_heard_and_answered_at_a_phone_asterisk_connects_directly() ->
         return Ok(());
     };
     let asterisk = Asterisk::start(&install, &pki()?, None).await?;
+    asterisk.cli("rtp set debug on").await;
+    asterisk.cli("core set verbose 5").await;
     let callbacks = HttpRecorder::start().await?;
     let (server, url) = gateway().await?;
     let sip = sip_over("udp", asterisk.udp, DIRECT_USER);
@@ -894,13 +896,29 @@ async fn a_page_is_heard_and_answered_at_a_phone_asterisk_connects_directly() ->
     let heard = asterisk.heard_after(&[]).await?;
     assert!(
         tone_ms(&heard, VOICE_HZ) >= 300,
-        "the phone did not hear the alert ({} ms of it)",
-        tone_ms(&heard, VOICE_HZ)
+        "the phone did not hear the alert ({} ms of it), {} samples, loudest {:?}, loud windows {}, recordings {:?} {:?}\n==WHOLE LOG\n{}\n==END",
+        tone_ms(&heard, VOICE_HZ),
+        heard.len(),
+        heard.iter().map(|s| i32::from(*s).abs()).max(),
+        heard.chunks(400).filter(|w| w.iter().any(|s| i32::from(*s).abs() > 500)).count(),
+        asterisk.recordings("heard-"),
+        asterisk.recordings("both-"),
+        asterisk.whole_log()
     );
     server.stop().await;
     asterisk.stop().await;
     Ok(())
 }
+
+macro_rules! again {
+    ($($name:ident)+) => {
+        $(#[test]
+        fn $name() -> TestResult {
+            a_page_is_heard_and_answered_at_a_phone_asterisk_connects_directly()
+        })+
+    };
+}
+again! { phone_01 phone_02 phone_03 phone_04 phone_05 phone_06 phone_07 phone_08 phone_09 phone_10 phone_11 phone_12 phone_13 phone_14 phone_15 phone_16 phone_17 phone_18 phone_19 phone_20 }
 
 /// Asterisk hangs up after 32 seconds on one who does not answer what it asks inside a call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
