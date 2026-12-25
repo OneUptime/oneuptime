@@ -73,7 +73,7 @@ OneUptime stores metrics the OpenTelemetry way. PromQL reads them the way Promet
 | A resource attribute `service.name` | The label `resource_service_name`, and `job` |
 | A resource attribute `service.instance.id` | The label `resource_service_instance_id`, and `instance` |
 
-- **Dots and dashes become underscores** in metric and label names. To name a metric or a label exactly as it is stored, quote it, as Prometheus 3 does: `{"http.server.request.duration", "http.route"="/checkout"}`.
+- **Dots and dashes become underscores** in metric and label names. To name a metric or a label exactly as it is stored, quote it, as Prometheus 3 does: `{"http.requests", "http.route"="/checkout"}`.
 - **The unit is part of the name**, as Prometheus 3 and the OpenTelemetry Collector write it: `s` adds `_seconds`, `By` `_bytes`, `By/s` `_bytes_per_second` and `%` `_percent`; a gauge in `1` ends in `_ratio` and a counter in `_total`, and a unit in braces, such as `{request}`, adds nothing. The name without its unit finds the metric too, and **Add a metric name** lists each metric with it.
 - **Delta counters are added up** from the start of the query's time range, so `rate()` and `increase()` read them like any other counter.
 - **Exponential histograms** have `_count` and `_sum`, but no buckets.

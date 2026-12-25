@@ -73,7 +73,7 @@ OneUptime slaat metrieken op zoals OpenTelemetry dat doet. PromQL leest ze met d
 | Een resource-attribuut `service.name` | Het label `resource_service_name`, en `job` |
 | Een resource-attribuut `service.instance.id` | Het label `resource_service_instance_id`, en `instance` |
 
-- **Punten en streepjes worden underscores** in metriek- en labelnamen. Om een metriek of een label precies zo te noemen als hij is opgeslagen, zet u de naam tussen aanhalingstekens, zoals Prometheus 3 doet: `{"http.server.request.duration", "http.route"="/checkout"}`.
+- **Punten en streepjes worden underscores** in metriek- en labelnamen. Om een metriek of een label precies zo te noemen als hij is opgeslagen, zet u de naam tussen aanhalingstekens, zoals Prometheus 3 doet: `{"http.requests", "http.route"="/checkout"}`.
 - **De eenheid hoort bij de naam**, zoals Prometheus 3 en de OpenTelemetry Collector haar schrijven: `s` voegt `_seconds` toe, `By` `_bytes`, `By/s` `_bytes_per_second` en `%` `_percent`; een gauge in `1` eindigt op `_ratio` en een teller op `_total`, en een eenheid tussen accolades, zoals `{request}`, voegt niets toe. De naam zonder eenheid vindt de metriek ook, en **Een metriekenaam toevoegen** toont elke metriek met haar eenheid.
 - **Deltatellers worden opgeteld** vanaf het begin van het tijdsbereik van de query, zodat `rate()` en `increase()` ze lezen zoals elke andere teller.
 - **Exponentiële histogrammen** hebben `_count` en `_sum`, maar geen buckets.
