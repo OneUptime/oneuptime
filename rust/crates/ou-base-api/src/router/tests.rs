@@ -1745,7 +1745,7 @@ fn parse_sanitized_body_rejects_non_object_and_error_response_maps_all_db_errors
     }
 }
 
-/// What a body holds is copied once while it is read, and not again for each level it stands in.
+/// What a body holds is copied once while it is read.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_nested_body_takes_as_much_memory_as_a_flat_one() -> Result<(), Box<dyn std::error::Error>> {

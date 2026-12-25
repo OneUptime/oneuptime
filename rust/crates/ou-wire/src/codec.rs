@@ -187,7 +187,7 @@ pub fn deserialize_value(value: &Value, is_nested: bool) -> Result<WireValue, Wi
 }
 
 /// Serializes a `WireValue` back into the exact OneUptime wire JSON representation. Its values are
-/// moved there: an object in an object in an object is not copied once for each.
+/// moved there, not copied.
 pub fn serialize_value(value: WireValue) -> Value {
     match value {
         WireValue::Null => Value::Null,
