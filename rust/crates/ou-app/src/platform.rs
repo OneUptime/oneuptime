@@ -172,6 +172,7 @@ pub(crate) fn build_state(
     .with_hooked_service(database.service())
     .with_auth_resolver(parts.resolver())
     .with_trial_gate(database.trial_gate())
+    .with_form_workflow_runs(database.workflow_runs())
     .with_watched_table_billing(crate::data_observability_desk::watched_table_billing(
         env, database,
     ))

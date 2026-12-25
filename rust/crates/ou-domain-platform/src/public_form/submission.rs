@@ -204,7 +204,7 @@ pub fn sort_form_answers(
 // Target Settings Helpers
 // ============================================================================
 
-pub(super) fn target_setting_string(settings: Option<&Value>, key: &str) -> Option<String> {
+pub(crate) fn target_setting_string(settings: Option<&Value>, key: &str) -> Option<String> {
     settings
         .and_then(Value::as_object)
         .and_then(|o| o.get(key))
@@ -228,7 +228,7 @@ pub(super) fn extract_uuid_value(val: &Value) -> Option<Uuid> {
     }
 }
 
-pub(super) fn target_setting_uuid(settings: Option<&Value>, key: &str) -> Option<Uuid> {
+pub(crate) fn target_setting_uuid(settings: Option<&Value>, key: &str) -> Option<Uuid> {
     settings
         .and_then(Value::as_object)
         .and_then(|o| o.get(key))
