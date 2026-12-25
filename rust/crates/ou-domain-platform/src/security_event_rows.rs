@@ -11,7 +11,8 @@ use ou_db_ch::{ClickHouseClient, ClickHouseInsertSettings};
 use ou_db_pg::Slug;
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
-use ou_telemetry::retention_edition::RetentionOverrides;
+use ou_telemetry::project_retention::ProjectRetention;
+use ou_telemetry::TelemetryPillar;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -21,67 +22,10 @@ pub use ou_telemetry::security_event_rows::{
     TelemetryServiceMetadata,
 };
 
-/// The days a security event is kept when neither its service nor its project says
-/// (`HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS`).
-pub const DEFAULT_RETENTION_IN_DAYS: i64 = 15;
-
 const SERVICE_COLORS: [&str; 10] = [
     "#6366f1", "#d97706", "#0d9488", "#ec4899", "#65a30d", "#0284c7", "#ef4444", "#a855f7",
     "#16a34a", "#d946ef",
 ];
-
-fn positive_days(value: Option<&Value>) -> Option<i64> {
-    let value = value?;
-    let days = value.as_i64().or_else(|| {
-        value
-            .as_f64()
-            .filter(|f| f.is_finite())
-            .map(|f| f.trunc() as i64)
-    })?;
-    (days > 0).then_some(days)
-}
-
-fn pillar_default(config: Option<&Value>) -> Option<i64> {
-    positive_days(config?.get("securityEvents")?.get("default"))
-}
-
-/// The days security events are kept, narrowest first: the service's security events default,
-/// its days, the project's security events default, its days, then 15; held to the project's
-/// most (`resolveTelemetryRetentionInDays` for `securityEvents`). The overrides count only while
-/// the Enterprise feature `telemetry-retention` is active (`applyRetentionOverrideEdition`):
-/// without it the events get the project's default.
-pub fn security_events_retention_days(
-    service_config: Option<&Value>,
-    service_days: Option<i64>,
-    project_config: Option<&Value>,
-    project_days: Option<i64>,
-    project_max_days: Option<i64>,
-) -> i64 {
-    let RetentionOverrides {
-        resource_config: service_config,
-        resource_days: service_days,
-        project_config,
-    } = RetentionOverrides {
-        resource_config: service_config,
-        resource_days: service_days,
-        project_config,
-    }
-    .counted();
-    let resolved = [
-        pillar_default(service_config),
-        service_days.filter(|d| *d > 0),
-        pillar_default(project_config),
-        project_days.filter(|d| *d > 0),
-    ]
-    .into_iter()
-    .flatten()
-    .next()
-    .unwrap_or(DEFAULT_RETENTION_IN_DAYS);
-    match project_max_days.filter(|m| *m > 0) {
-        Some(max) => resolved.min(max),
-        None => resolved,
-    }
-}
 
 /// The project's service named `name`, made when there is none, with its retention for
 /// security events (`telemetryServiceFromName`).
@@ -183,30 +127,13 @@ async fn retention_days_of(
     service_config: Option<&Value>,
     service_days: Option<i64>,
 ) -> Result<i64, String> {
-    let project = sqlx::query(
-        r#"SELECT "defaultTelemetryRetentionInDays"::bigint AS "days", "telemetryRetentionConfig",
-                  "maxTelemetryRetentionInDays"::bigint AS "maxDays"
-           FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("The project's retention could not be read: {e}"))?;
-    let days = |column: &str| {
-        let row = project.as_ref()?;
-        row.try_get::<Option<i64>, _>(column).ok().flatten()
-    };
-    let config = project.as_ref().and_then(|row| {
-        row.try_get::<Option<Value>, _>("telemetryRetentionConfig")
-            .ok()
-            .flatten()
-    });
-    Ok(security_events_retention_days(
+    let project = ProjectRetention::read(pool, project_id)
+        .await
+        .map_err(|e| format!("The project's retention could not be read: {e}"))?;
+    Ok(project.days_of(
+        TelemetryPillar::SecurityEvents,
         service_config,
         service_days,
-        config.as_ref(),
-        days("days"),
-        days("maxDays"),
     ))
 }
 
@@ -274,67 +201,4 @@ async fn insert_security_event_rows_with_settings(
             .map_err(|e| format!("The security events could not be stored: {e}"))?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[derive(Debug)]
-    struct Lapsed;
-
-    impl ou_db_pg::enterprise_features::EnterpriseFeatures for Lapsed {
-        fn is_feature_active(&self, _feature: &str) -> bool {
-            false
-        }
-    }
-
-    #[test]
-    fn without_telemetry_retention_security_events_get_the_projects_default() {
-        let service = json!({ "securityEvents": { "default": 3 } });
-        let project = json!({ "securityEvents": { "default": 4 } });
-        ou_telemetry::retention_edition::install(Some(std::sync::Arc::new(Lapsed)));
-        assert_eq!(
-            security_events_retention_days(Some(&service), Some(5), Some(&project), Some(7), None),
-            7
-        );
-        assert_eq!(
-            security_events_retention_days(
-                Some(&service),
-                Some(5),
-                Some(&project),
-                Some(7),
-                Some(6)
-            ),
-            6
-        );
-        ou_telemetry::retention_edition::install(None);
-        assert_eq!(
-            security_events_retention_days(Some(&service), Some(5), Some(&project), Some(7), None),
-            3
-        );
-    }
-
-    #[test]
-    fn retention_is_the_narrowest_said_and_held_to_the_projects_most() {
-        let service = json!({ "securityEvents": { "default": 9 } });
-        let project = json!({ "securityEvents": { "default": 30 } });
-        assert_eq!(
-            security_events_retention_days(Some(&service), Some(5), Some(&project), Some(7), None),
-            9
-        );
-        assert_eq!(
-            security_events_retention_days(None, Some(5), Some(&project), Some(7), None),
-            5
-        );
-        assert_eq!(
-            security_events_retention_days(None, None, Some(&project), Some(7), Some(20)),
-            20
-        );
-        assert_eq!(
-            security_events_retention_days(None, None, None, None, None),
-            15
-        );
-    }
 }

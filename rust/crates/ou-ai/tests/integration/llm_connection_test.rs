@@ -1611,7 +1611,15 @@ async fn an_openai_account_is_read_into_daily_metrics_and_read_again_exactly() -
     .await?;
     assert_eq!(registered, 3);
 
-    // Read again later: today grew; only the difference is written, and the sum is the figure.
+    // Read again later: today grew; only the difference is written, and the sum is the figure. It
+    // is kept no longer than the installation allows by then.
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version", "maxTelemetryRetentionInDays")
+           VALUES ('00000000-0000-0000-0000-000000000000', 1, 7)
+           ON CONFLICT ("_id") DO UPDATE SET "maxTelemetryRetentionInDays" = 7"#,
+    )
+    .execute(&route.pool)
+    .await?;
     *input.lock() = 1500.0;
     let outcome = read_connection(&stores, connection, Utc::now()).await;
     assert_eq!(outcome.status, ReadStatus::Success, "{outcome:?}");
@@ -1624,6 +1632,22 @@ async fn an_openai_account_is_read_into_daily_metrics_and_read_again_exactly() -
         .find(|metric| metric.0 == LLM_PROVIDER_TOKENS_METRIC_NAME && metric.1 == "input")
         .map(|metric| metric.4);
     assert_eq!(input_total, Some(1500.0));
+    let days = clickhouse
+        .query_statement_json_values(
+            &ou_db_ch::Statement::from_sql(
+                "SELECT toUInt32(dateDiff('day', createdAt, retentionDate)) AS days, count() > 1 AS isMany
+                 FROM MetricItemV3 GROUP BY days ORDER BY days",
+            ),
+            &ou_db_ch::QuerySettings::default(),
+        )
+        .await?;
+    assert_eq!(
+        days,
+        [
+            json!({ "days": 7, "isMany": 0 }),
+            json!({ "days": 15, "isMany": 1 })
+        ]
+    );
     // Nothing changed: nothing is written.
     let outcome = read_connection(&stores, connection, Utc::now()).await;
     assert_eq!(outcome.result["pointsWritten"], json!(0));

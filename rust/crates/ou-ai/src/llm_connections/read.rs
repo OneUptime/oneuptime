@@ -23,7 +23,8 @@ use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_security_connectors::ConnectorTransport;
-use ou_telemetry::service_resolution::{resolve_telemetry_retention_days, TelemetryPillar};
+use ou_telemetry::project_retention::ProjectRetention;
+use ou_telemetry::service_resolution::TelemetryPillar;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -547,36 +548,24 @@ async fn pick_telemetry_service_name(
 }
 
 /// How long the service keeps metrics, in days (`resolveTelemetryRetentionInDays` for metrics).
-async fn metric_retention_days(pool: &PgPool, service_id: Uuid) -> Result<i64, String> {
-    let row = sqlx::query(
-        r#"SELECT s."retainTelemetryDataForDays"::bigint AS "serviceDays",
-                  s."telemetryRetentionConfig" AS "serviceConfig",
-                  p."defaultTelemetryRetentionInDays"::bigint AS "projectDays",
-                  p."telemetryRetentionConfig" AS "projectConfig"
-             FROM "Service" s JOIN "Project" p ON p."_id" = s."projectId"
-            WHERE s."_id" = $1"#,
+async fn metric_retention_days(
+    pool: &PgPool,
+    project_id: Uuid,
+    service_id: Uuid,
+) -> Result<i64, String> {
+    let service: Option<(Option<i32>, Option<Value>)> = sqlx::query_as(
+        r#"SELECT "retainTelemetryDataForDays", "telemetryRetentionConfig" FROM "Service" WHERE "_id" = $1"#,
     )
     .bind(service_id)
     .fetch_optional(pool)
     .await
     .map_err(|error| error.to_string())?;
-    let read = |column: &str| {
-        row.as_ref()
-            .and_then(|row| row.try_get::<Option<i64>, _>(column).ok().flatten())
-    };
-    let config = |column: &str| {
-        row.as_ref()
-            .and_then(|row| row.try_get::<Option<Value>, _>(column).ok().flatten())
-    };
-    Ok(resolve_telemetry_retention_days(
-        TelemetryPillar::Metrics,
-        None,
-        config("serviceConfig").as_ref(),
-        read("serviceDays"),
-        config("projectConfig").as_ref(),
-        read("projectDays"),
-        None,
-    ))
+    let (days, config) = service.unwrap_or_default();
+    let project = ProjectRetention::read(pool, project_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let days = days.map(i64::from);
+    Ok(project.days_of(TelemetryPillar::Metrics, config.as_ref(), days))
 }
 
 /// What a read records on its connection.
@@ -867,7 +856,7 @@ async fn read_usage(
         gen_ai_provider_name: provider.gen_ai_provider_name().to_string(),
         service_id,
         service_name,
-        retention_in_days: metric_retention_days(stores.pool, service_id)
+        retention_in_days: metric_retention_days(stores.pool, connection.project_id, service_id)
             .await
             .map_err(unreachable)?,
         // A provider that names no cost has its tokens priced at the project's prices, then

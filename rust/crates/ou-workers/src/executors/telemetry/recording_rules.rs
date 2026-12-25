@@ -1299,6 +1299,10 @@ pub(super) async fn compute_single_recording_rule(
         );
     }
 
+    let retention_days = fetch_project_metric_retention_days(&deps.pool, project_id)
+        .await
+        .map_err(failed)?;
+
     // CAS claim computedUntil -> window_end.
     let claim_sql = format!(
         r#"UPDATE "{table}"
@@ -1318,7 +1322,6 @@ pub(super) async fn compute_single_recording_rule(
         return Ok(false);
     }
 
-    let retention_days = fetch_project_metric_retention_days(&deps.pool, project_id).await;
     let eval_ctx = RecordingRuleEvalContext {
         project_id,
         rule_id,

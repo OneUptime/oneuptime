@@ -10,6 +10,7 @@ use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
 use ou_db_pg::{PermissionScope, UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::security_event_rows::telemetry_service_from_name;
 use ou_domain_platform::state::*;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -269,6 +270,31 @@ async fn the_rules_page_is_told_of_events_no_rule_judged_or_could_count() -> Tes
     .json()?;
     assert_eq!(told["retentionInDays"], 5);
     assert_eq!(told["rulesPastRetention"], Value::Null);
+    // The project keeps them no longer than the installation allows, unless it has an exception.
+    // So do the services that OneUptime files its own security events under.
+    for (setting, days) in [
+        (
+            r#"INSERT INTO "GlobalConfig" ("_id", "version", "maxTelemetryRetentionInDays")
+               VALUES ('00000000-0000-0000-0000-000000000000', 1, 3)
+               ON CONFLICT ("_id") DO UPDATE SET "maxTelemetryRetentionInDays" = 3"#,
+            3,
+        ),
+        (
+            r#"UPDATE "Project" SET "maxTelemetryRetentionInDays" = 4"#,
+            4,
+        ),
+        (
+            r#"UPDATE "Project" SET "maxTelemetryRetentionInDays" = 0"#,
+            5,
+        ),
+    ] {
+        sqlx::query(setting).execute(&pool).await?;
+        let told = reads("retention", json!({})).await?;
+        assert_eq!(told["retentionInDays"], days, "{setting}");
+        let project = Uuid::parse_str(&project)?;
+        let filed = telemetry_service_from_name(&pool, project, "OneUptime Detections").await?;
+        assert_eq!(filed.retention_days, days, "{setting}");
+    }
 
     // Events that arrived more than a day after they happened, and events of a client a scrub
     // rule hid: from a log, and from a request's trace.
