@@ -1183,7 +1183,7 @@ async fn writes_a_refusal_on_its_monitor_as_node_does() -> TestResult {
 }
 
 #[tokio::test]
-async fn finds_a_server_monitor_of_an_active_project_as_node_does() -> TestResult {
+async fn finds_a_server_monitor_and_says_whether_its_project_is_active() -> TestResult {
     let Some((_db, pool)) = fresh_pool().await? else {
         return Ok(());
     };
@@ -1206,6 +1206,7 @@ async fn finds_a_server_monitor_of_an_active_project_as_node_does() -> TestResul
 
     let found = edge.find_server(&key).await?.ok_or("the server monitor")?;
     assert_eq!(found.monitor_id, monitor);
+    assert!(found.is_project_active);
     assert_eq!(
         serde_json::to_value(&found.watched_processes)?,
         process_filters["watched"]
@@ -1222,26 +1223,39 @@ async fn finds_a_server_monitor_of_an_active_project_as_node_does() -> TestResul
     assert_eq!(found.monitor_id, bare);
     assert_eq!(found.watched_processes, WatchedProcesses::default());
 
-    // Only a project Node counts as active (`getActiveProjectStatusQuery`).
+    // Which project is active (`getActiveProjectStatusQuery`). One that is not keeps its monitors
+    // (#18192); a deleted one has none.
     let statuses = [
-        (r#""paymentProviderSubscriptionStatus" = 'active'"#, true),
-        (r#""paymentProviderSubscriptionStatus" = 'trialing'"#, true),
-        (r#""paymentProviderSubscriptionStatus" = 'past_due'"#, true),
-        (r#""paymentProviderSubscriptionStatus" = 'canceled'"#, false),
+        (
+            r#""paymentProviderSubscriptionStatus" = 'active'"#,
+            Some(true),
+        ),
+        (
+            r#""paymentProviderSubscriptionStatus" = 'trialing'"#,
+            Some(true),
+        ),
+        (
+            r#""paymentProviderSubscriptionStatus" = 'past_due'"#,
+            Some(true),
+        ),
+        (
+            r#""paymentProviderSubscriptionStatus" = 'canceled'"#,
+            Some(false),
+        ),
         (
             r#""paymentProviderMeteredSubscriptionStatus" = 'unpaid'"#,
-            false,
+            Some(false),
         ),
         (
             r#""paymentProviderMeteredSubscriptionStatus" = 'active'"#,
-            true,
+            Some(true),
         ),
-        (r#""isBlocked" = true"#, false),
-        (r#""deletedAt" = now()"#, false),
+        (r#""isBlocked" = true"#, Some(false)),
+        (r#""deletedAt" = now()"#, None),
     ];
     for (set, is_active) in statuses {
         let project = seeded.project(false).await?;
-        let (_, key) = seeded
+        let (monitor, key) = seeded
             .monitor(project, SERVER, "serverMonitorSecretKey")
             .await?;
         seeded
@@ -1250,7 +1264,13 @@ async fn finds_a_server_monitor_of_an_active_project_as_node_does() -> TestResul
                 project,
             )
             .await?;
-        assert_eq!(edge.find_server(&key).await?.is_some(), is_active, "{set}");
+        let found = edge.find_server(&key).await?;
+        let found = found.map(|found| (found.monitor_id, found.is_project_active));
+        assert_eq!(
+            found,
+            is_active.map(|is_active| (monitor, is_active)),
+            "{set}"
+        );
     }
     // Another kind of monitor's key, or a deleted one's, is none.
     let (_, incoming_key) = seeded
