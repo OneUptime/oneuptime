@@ -8,8 +8,9 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use ou_agent::k8s_ai::{
     parse_claimed_k8s_job, K8sAgentPosture, K8sAiCredentials, K8sAiIngestClient, KubectlExecutor,
-    ServiceAccountPaths,
+    ServiceAccountPaths, WritesOff,
 };
+use ou_agent::resource_ai::{AgentAiFixesMode, AgentAiSettings};
 use ou_app::AppServer;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -68,7 +69,11 @@ impl World {
             pod_namespace: None,
             kubectl_version: None,
             agent_chart_version: None,
-            ai_settings: None,
+            ai_settings: AgentAiSettings {
+                investigation: true,
+                fixes: AgentAiFixesMode::Disabled,
+                is_configured: false,
+            },
         };
         let registered = client.register(CLUSTER, VERSION, None, &posture).await;
         let identity = registered.body.ok_or(registered.message)?;
@@ -151,7 +156,7 @@ fn test_connection_runs_kubectl_through_the_agent_of_the_cluster() -> TestResult
         }
         let kubectl = KubectlExecutor {
             cluster_name: CLUSTER.to_string(),
-            allow_writes: false,
+            writes_off: Some(WritesOff::BySwitch(None)),
             allow_node_operations: false,
             write_namespaces: Vec::new(),
             pod_namespace: None,
