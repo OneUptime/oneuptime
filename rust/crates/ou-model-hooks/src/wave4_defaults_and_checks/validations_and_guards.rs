@@ -691,10 +691,10 @@ impl ModelHooks for TeamOwnerBuiltInGuardHooks {
 }
 
 /// The address an account moves to once the link sent there is opened.
-const PENDING_EMAIL: &str = "newUnverifiedTemporaryEmail";
+pub(crate) const PENDING_EMAIL: &str = "newUnverifiedTemporaryEmail";
 
 /// When that link stops working, for User Profile to say so.
-const PENDING_EMAIL_EXPIRES: &str = "newUnverifiedTemporaryEmailExpires";
+pub(crate) const PENDING_EMAIL_EXPIRES: &str = "newUnverifiedTemporaryEmailExpires";
 
 struct PendingEmailChangeCarry {
     user_id: String,

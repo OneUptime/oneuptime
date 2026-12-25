@@ -77,7 +77,7 @@ Espandi **Sicurezza** nel menu laterale di **Profilo utente**. Contiene quattro 
 3. Fai clic su **Aggiorna password**.
 :::
 
-Una nuova password disconnette tutti i dispositivi dal tuo account, e qualsiasi link di reimpostazione o di accesso già inviato smette di funzionare.
+Una nuova password disconnette tutti i dispositivi dal tuo account, e qualsiasi link di reimpostazione o di accesso già inviato smette di funzionare. Annulla anche una modifica del tuo indirizzo il cui link non è ancora stato aperto: se la modifica era tua, falla di nuovo.
 
 Ogni pagina che imposta una password chiede lo stesso: la registrazione, il link di reimpostazione di **Password dimenticata?**, questa pagina e **Imposta password** di un amministratore del server. Una password impostata prima di questa regola continua a funzionare finché non la cambi.
 

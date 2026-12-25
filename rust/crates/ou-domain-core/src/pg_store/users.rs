@@ -623,6 +623,22 @@ impl UserStore for PgCoreStore {
         Ok(())
     }
 
+    async fn end_waiting_email_change(&self, user_id: &str) -> Result<(), DomainError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "User" SET "newUnverifiedTemporaryEmail" = NULL,
+               "newUnverifiedTemporaryEmailExpires" = NULL
+               WHERE "_id" = $1 AND "newUnverifiedTemporaryEmail" IS NOT NULL"#,
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
     async fn find_totp_authenticator(
         &self,
         authenticator_id: &str,

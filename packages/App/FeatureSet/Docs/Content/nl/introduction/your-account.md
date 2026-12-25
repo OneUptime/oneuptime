@@ -77,7 +77,7 @@ Klap **Beveiliging** open in het zijmenu van **Gebruikersprofiel**. De sectie he
 3. Klik op **Wachtwoord bijwerken**.
 :::
 
-Een nieuw wachtwoord meldt elk apparaat af bij uw account, en elke al verzonden resetlink of inloglink werkt niet meer.
+Een nieuw wachtwoord meldt elk apparaat af bij uw account, en elke al verzonden resetlink of inloglink werkt niet meer. Het annuleert ook een wijziging van uw adres waarvan de link nog niet is geopend: was de wijziging van u, breng die dan opnieuw aan.
 
 Elke pagina waar u een wachtwoord instelt, vraagt hetzelfde: aanmelden, de resetlink van **Wachtwoord vergeten?**, deze pagina en **Wachtwoord instellen** van een serverbeheerder. Een wachtwoord dat u vóór deze regel hebt ingesteld, blijft werken tot u het wijzigt.
 
