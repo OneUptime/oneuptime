@@ -500,6 +500,8 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
               <PermissionScopeCell
                 scope={item["scope"]}
                 labels={(item["labels"] || []) as Array<Label>}
+                permission={item["permission"]}
+                isBlock={isBlock}
               />
             );
           },

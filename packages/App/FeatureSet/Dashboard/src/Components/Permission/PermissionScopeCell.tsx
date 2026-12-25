@@ -16,6 +16,8 @@ import React, { FunctionComponent, ReactElement } from "react";
 export interface ComponentProps {
   scope?: unknown;
   labels?: Array<Label> | undefined | null;
+  permission?: unknown;
+  isBlock?: boolean | undefined;
 }
 
 const PermissionScopeCell: FunctionComponent<ComponentProps> = (
@@ -25,6 +27,8 @@ const PermissionScopeCell: FunctionComponent<ComponentProps> = (
   const cell: PermissionScopeCellWords = getPermissionScopeCell({
     scope: props.scope,
     labels: props.labels,
+    permission: props.permission,
+    isBlock: props.isBlock,
   });
 
   return (

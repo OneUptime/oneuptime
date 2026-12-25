@@ -223,6 +223,38 @@ describe("what a Scope cell says", () => {
     }
   });
 
+  /*
+   * Issue #18832: Create and Edit Runbook Execution given with labels
+   * saved on the row reach every runbook - a run carries none - so the
+   * cell says all resources and keeps the labels drawn under it. On a
+   * block the labels do narrow it, and the cell says so.
+   */
+  test("a runbook execution permission given with labels reaches all, and keeps them drawn", () => {
+    for (const permission of [
+      Permission.CreateRunbookExecution,
+      Permission.EditRunbookExecution,
+    ]) {
+      expect(
+        getPermissionScopeCell({
+          scope: PermissionScope.Labels,
+          labels: [ops],
+          permission,
+        }),
+      ).toEqual({ title: "All resources in the project", labels: [ops] });
+      expect(
+        getPermissionScopeCell({
+          scope: PermissionScope.Labels,
+          labels: [ops],
+          permission,
+          isBlock: true,
+        }),
+      ).toEqual({
+        title: "Only resources with certain labels",
+        labels: [ops],
+      });
+    }
+  });
+
   test("Owned keeps its words, with any labels that also narrow it under them", () => {
     expect(getPermissionScopeCell({ scope: PermissionScope.Owned })).toEqual({
       title: "Only resources they own",
@@ -698,6 +730,22 @@ describe("one permission's Scope", () => {
       PermissionScope.All,
       PermissionScope.Labels,
     ]);
+  });
+
+  test("Create and Edit Runbook Execution are offered no labels when given, and labels on a block", () => {
+    for (const permission of [
+      Permission.CreateRunbookExecution,
+      Permission.EditRunbookExecution,
+    ]) {
+      expect(getPermissionScopes(permission)).toEqual([
+        PermissionScope.All,
+        PermissionScope.Owned,
+      ]);
+      expect(getPermissionScopes(permission, { isBlock: true })).toEqual([
+        PermissionScope.All,
+        PermissionScope.Labels,
+      ]);
+    }
   });
 
   test("a role keeps all three answers: it reaches records of many kinds", () => {

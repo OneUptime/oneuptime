@@ -99,6 +99,39 @@ describe("PermissionScopeNarrowing", () => {
     },
   );
 
+  /*
+   * Issue #18832: a run carries no labels, so Create and Edit Runbook
+   * Execution given to a team, a custom role or an API key reach every
+   * runbook, or the team's own under Owned - labels narrow nothing of
+   * them. On a block the labels do count: they take the runbooks
+   * carrying them away.
+   */
+  test("Create and Edit Runbook Execution: Owned when given, labels only on a block", () => {
+    for (const permission of [
+      Permission.CreateRunbookExecution,
+      Permission.EditRunbookExecution,
+    ]) {
+      expect({
+        permission,
+        narrowedBy: PermissionScopeNarrowing.getNarrowedBy(permission),
+        byLabels: PermissionScopeNarrowing.isNarrowedByLabels(permission),
+        byLabelsOnBlock:
+          PermissionScopeNarrowing.isNarrowedByLabelsOnBlock(permission),
+        given: PermissionScopeNarrowing.getScopes(permission),
+        block: PermissionScopeNarrowing.getScopes(permission, {
+          isBlock: true,
+        }),
+      }).toEqual({
+        permission,
+        narrowedBy: NarrowedBy.Owners,
+        byLabels: false,
+        byLabelsOnBlock: true,
+        given: [PermissionScope.All, PermissionScope.Owned],
+        block: [PermissionScope.All, PermissionScope.Labels],
+      });
+    }
+  });
+
   test("a role that reaches the whole project by definition is offered All alone", () => {
     for (const permission of [
       Permission.ProjectOwner,
