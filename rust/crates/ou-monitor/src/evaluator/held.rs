@@ -367,59 +367,24 @@ impl PgMonitorEvaluator {
             project_id: monitor.project_id.to_string(),
             ..Evaluation::default()
         };
-        if self.is_project_blocked(monitor.project_id).await? {
-            return Ok(evaluation);
-        }
+        let is_blocked = self.is_project_blocked(monitor.project_id).await?;
         let only_check =
             request.get("onlyCheckForIncomingRequestReceivedAt") == Some(&Value::Bool(true));
-        if !only_check {
+        if !only_check && !is_blocked {
             self.stamp_first_measured(&monitor, monitor_id, now).await;
         }
         let is_incoming = monitor.identity.monitor_type == INCOMING_REQUEST;
-        let mut wrote_latest_request = false;
-        if is_incoming && !only_check && truthy(request.get("incomingRequestReceivedAt")) {
-            let received_at =
-                parse_payload_timestamp(request.get("incomingRequestReceivedAt")).unwrap_or(now);
-            if let Some(hb) = &self.heartbeat_state {
-                hb.record_incoming_request(monitor_id, received_at).await;
-                let fp = MonitorHeartbeatState::get_incoming_request_fingerprint(
-                    request,
-                    &monitor.steps,
-                );
-                let write_due = skipped.is_some()
-                    || hb
-                        .is_write_due(monitor_id, HeartbeatWrite::IncomingRequest, Some(&fp))
-                        .await;
-                if write_due {
-                    self.keep_latest_request(
-                        monitor_id,
-                        request,
-                        monitor.keep_response_content,
-                        now,
-                    )
-                    .await?;
-                    hb.mark_written(
-                        monitor_id,
-                        HeartbeatWrite::IncomingRequest,
-                        Some(&fp),
-                        MonitorHeartbeatState::get_incoming_request_write_every_seconds(
-                            &monitor.steps,
-                        ),
-                    )
-                    .await;
-                    wrote_latest_request = true;
-                } else {
-                    tracing::debug!(
-                        "{monitor_id} - Incoming request not written: the same request was written moments ago."
-                    );
-                }
-            } else {
-                // Before the request is judged, so a monitor whose criteria are
-                // not judged here still has its latest request.
-                self.keep_latest_request(monitor_id, request, monitor.keep_response_content, now)
-                    .await?;
-                wrote_latest_request = true;
-            }
+        // Before the request is judged, so a monitor whose criteria are not judged here still has
+        // its latest request.
+        let wrote_latest_request = is_incoming
+            && !only_check
+            && truthy(request.get("incomingRequestReceivedAt"))
+            && self
+                .keep_arrived_request(&monitor, monitor_id, request, skipped.is_some(), now)
+                .await?;
+        // Once the project is unblocked, silence is counted from the last request that came.
+        if is_blocked {
+            return Ok(evaluation);
         }
         let result = self
             .judge_check_with_options(JudgeCheckRequest {
@@ -879,6 +844,43 @@ impl PgMonitorEvaluator {
     fn series_with<'a>(&'a self, measured: &'a [MonitorMetricPoint]) -> Option<WithThisCheck<'a>> {
         let kept = self.series_reader.as_deref()?;
         Some(WithThisCheck::new(kept, measured))
+    }
+
+    /// Keeps a request that came: when it did, and what it said as the monitor's latest. One that
+    /// says the same as the last is written only once in a while, unless it stands for others
+    /// that were skipped. Answers whether it was written.
+    async fn keep_arrived_request(
+        &self,
+        monitor: &CheckedMonitor,
+        monitor_id: Uuid,
+        request: &Value,
+        stands_for_others: bool,
+        now: DateTime<Utc>,
+    ) -> Result<bool, EvaluationError> {
+        let keep_content = monitor.keep_response_content;
+        let Some(state) = &self.heartbeat_state else {
+            self.keep_latest_request(monitor_id, request, keep_content, now)
+                .await?;
+            return Ok(true);
+        };
+        let received_at =
+            parse_payload_timestamp(request.get("incomingRequestReceivedAt")).unwrap_or(now);
+        state.record_incoming_request(monitor_id, received_at).await;
+        let says = MonitorHeartbeatState::get_incoming_request_fingerprint(request, &monitor.steps);
+        let write = HeartbeatWrite::IncomingRequest;
+        if !stands_for_others && !state.is_write_due(monitor_id, write, Some(&says)).await {
+            tracing::debug!(
+                "{monitor_id} - Incoming request not written: the same request was written moments ago."
+            );
+            return Ok(false);
+        }
+        self.keep_latest_request(monitor_id, request, keep_content, now)
+            .await?;
+        let every = MonitorHeartbeatState::get_incoming_request_write_every_seconds(&monitor.steps);
+        state
+            .mark_written(monitor_id, write, Some(&says), every)
+            .await;
+        Ok(true)
     }
 
     /// Writes down a request as the monitor's latest
