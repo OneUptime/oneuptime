@@ -18,6 +18,7 @@ use crate::cloud_marketplace_adapters::{
     MarketplaceUsageRecord, MarketplaceUsageResult, PurchaseStatus, UsageOutcome,
 };
 use crate::marketplace::{marketplace_usage_hour, CloudMarketplaceKind};
+use crate::plan_change_notices::SubscriptionNotices;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, TimeZone, Timelike, Utc};
 use ou_billing::SubscriptionPlans;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
@@ -391,6 +392,8 @@ pub(crate) struct CloudMarketplaceBilling<'a> {
     pub plans: &'a SubscriptionPlans,
     pub semaphore: &'a Semaphore,
     pub cache: &'a dyn CacheBackend,
+    /// Who hears that a purchase, and with it its project's subscription, has another status.
+    pub notices: &'a SubscriptionNotices,
 }
 
 impl CloudMarketplaceBilling<'_> {
@@ -1391,17 +1394,18 @@ impl CloudMarketplaceBilling<'_> {
         .await
         .map_err(said)?;
         if let (Some(status), Some(project_id)) = (new_status, purchase.project_id) {
-            set_marketplace_billing_status(self.pool, project_id, status).await?;
+            set_marketplace_billing_status(self.pool, self.notices, project_id, status).await?;
         }
         Ok(())
     }
 }
 
 /// A marketplace-billed project's subscription columns follow its purchase
-/// (`ProjectService.setMarketplaceBillingStatus`); a project paid for again has
-/// its probes' work made due now (#12697).
+/// (`ProjectService.setMarketplaceBillingStatus`), and `notices` are told; a project paid for
+/// again has its probes' work made due now (#12697).
 pub(crate) async fn set_marketplace_billing_status(
     pool: &PgPool,
+    notices: &SubscriptionNotices,
     project_id: Uuid,
     status: PurchaseStatus,
 ) -> Result<(), String> {
@@ -1423,6 +1427,8 @@ pub(crate) async fn set_marketplace_billing_status(
     .await
     .map_err(said)?;
     if updated.rows_affected() > 0 {
+        // First of all: a project nobody pays for uses nothing more from here on.
+        notices.subscription_changed(pool, project_id, &[]).await;
         billing
             .resume_served_projects(&[project_id], &served_before, Utc::now())
             .await

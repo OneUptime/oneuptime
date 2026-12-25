@@ -5,28 +5,37 @@
 //! server, replaced subscriptions that could not be cancelled raised to the operator, the owners
 //! told what a downgrade stopped (`PlanDowngradeOwnerNotice.notifyIfStopped`), and the operator's
 //! Slack channel told of the change. The effects are the cache keys, the emails, the row's
-//! `planCutoffNoticeSentAt` and the Slack requests.
+//! `planCutoffNoticeSentAt` and the Slack requests. A project that subscribes again is told of
+//! the same way (#17389).
 
 #[path = "support/fake_marketplace.rs"]
 mod fake_marketplace;
+#[allow(dead_code)]
+#[path = "support/stripe.rs"]
+mod stripe;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fake_marketplace::FakeMarketplace;
-use ou_billing::SubscriptionPlans;
+use ou_billing::{BillingSettings, SubscriptionPlans};
+use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_domain_core::billing_projects::{PlanChanged, ProjectBillingHooks};
+use ou_ee::billing::StripeBillingProvider;
 use ou_ee::billing_hooks::{
     BillingHookRuntime, BillingHookRuntimeCell, MarketplacePlanChanges, PlanChangeNoticeSettings,
 };
-use ou_ee::pg_billing::{BillingMailer, NotificationBillingMailer};
-use ou_ee::plan_change_notices::{PlanChangeNotices, PlanDowngradeNoticeOutcome};
+use ou_ee::pg_billing::{BillingMailer, NotificationBillingMailer, PgBillingStore};
+use ou_ee::plan_change_notices::{
+    OperatorSlack, PlanChangeNotices, PlanDowngradeNoticeOutcome, SubscriptionNotices,
+};
 use ou_notifications::slack::SlackClient;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
+use stripe::{list, refusal, reply, MockStripe};
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -215,27 +224,15 @@ async fn notice_sent_at(pool: &PgPool, project: Uuid) -> TestResult<Option<DateT
     )
 }
 
-/// The texts Slack was sent, once `count` have arrived (the posts go in the background, each
-/// on its own), in order.
-async fn slack_texts(slack: &FakeMarketplace, count: usize) -> Vec<String> {
-    for _ in 0..600 {
-        if slack.seen().len() >= count {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+/// The operator's channel, whose messages arrive at `webhook`.
+fn channel(webhook: &str) -> SubscriptionNotices {
+    SubscriptionNotices {
+        cache: None,
+        operator_slack: Some(OperatorSlack {
+            webhook: webhook.to_string(),
+            client: SlackClient::new("https://slack.test/api", false),
+        }),
     }
-    let mut texts: Vec<String> = slack
-        .seen()
-        .iter()
-        .map(|seen| {
-            seen.json()["blocks"][0]["text"]["text"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string()
-        })
-        .collect();
-    texts.sort();
-    texts
 }
 
 fn change(project: Uuid, from: Option<&str>, to: &str, pending: &[&str]) -> PlanChanged {
@@ -279,15 +276,19 @@ async fn a_downgrade_tells_the_owners_what_stopped_and_the_operator_of_the_chang
         pool: Some(pool.clone()),
         cache: Some(Arc::clone(&cache)),
         plans: plans(),
+        notices: SubscriptionNotices {
+            cache: Some(Arc::clone(&cache)),
+            ..channel(&webhook)
+        },
         ..BillingHookRuntime::default()
     }));
+    let told = cell.get().notices;
+    assert!(told.operator_slack.is_some() && !format!("{told:?}").contains("secret"));
     let settings = PlanChangeNoticeSettings {
         mailer: Some(Arc::clone(&mailbox) as Arc<dyn BillingMailer>),
         dashboard_url: "https://oneuptime.test/dashboard".to_string(),
-        operator_slack_webhook: Some(webhook.clone()),
-        slack: SlackClient::new("https://slack.test/api", false),
     };
-    assert!(!format!("{settings:?}").contains("secret"));
+    assert!(format!("{settings:?}").contains("has_mailer: true"));
     cell.set_plan_change_notices(settings);
     let hooks = MarketplacePlanChanges::new(Arc::clone(&cell));
 
@@ -325,7 +326,7 @@ async fn a_downgrade_tells_the_owners_what_stopped_and_the_operator_of_the_chang
     );
     assert!(notice_sent_at(&pool, project).await?.is_some());
     // The operator: the change, and the subscriptions to cancel by hand.
-    let texts = slack_texts(&slack, 2).await;
+    let texts = slack.slack_texts(2).await;
     assert_eq!(
         texts,
         [
@@ -350,16 +351,14 @@ async fn a_change_that_stops_nothing_tells_the_owners_nothing() -> TestResult {
     };
     let project = project(&pool, "Scale").await?;
     let mailbox = Mailbox::default();
-    let slack = SlackClient::new("https://slack.test/api", false);
+    let nobody = SubscriptionNotices::default();
     let plans = plans();
     let notices = PlanChangeNotices {
         pool: &pool,
         plans: &plans,
         mailer: Some(&mailbox),
         dashboard_url: "",
-        cache: None,
-        operator_slack_webhook: None,
-        slack: &slack,
+        subscriptions: &nobody,
     };
     assert!(format!("{notices:?}").starts_with("PlanChangeNotices"));
     let now = Utc::now();
@@ -421,16 +420,14 @@ async fn what_cannot_be_told_is_logged_and_never_fails_the_change() -> TestResul
     // A webhook that was taken away, which Slack's client does not try again.
     slack_fake.answer(404, "no_service");
     let webhook = format!("{}/services/T/B/x", slack_fake.serve().await?);
-    let slack = SlackClient::new("https://slack.test/api", false);
+    let operator = channel(&webhook);
     let plans = plans();
     let refused_mail = PlanChangeNotices {
         pool: &pool,
         plans: &plans,
         mailer: Some(&mailbox),
         dashboard_url: "https://oneuptime.test/dashboard",
-        cache: None,
-        operator_slack_webhook: Some(&webhook),
-        slack: &slack,
+        subscriptions: &operator,
     };
     let downgrade = change(project, Some("price_growth"), "price_free", &[]);
     assert_eq!(
@@ -475,7 +472,7 @@ async fn what_cannot_be_told_is_logged_and_never_fails_the_change() -> TestResul
     );
     // Slack refuses the post: logged, in the background, once its answer is read.
     unknown_plans.after_plan_change(&downgrade).await;
-    let _ = slack_texts(&slack_fake, 1).await;
+    let _ = slack_fake.slack_texts(1).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     // A project gone before Slack is told: nothing posted.
     let gone = change(Uuid::new_v4(), Some("price_growth"), "price_free", &[]);
@@ -512,16 +509,14 @@ async fn where_the_database_refuses_part_way_the_notice_says_so() -> TestResult 
     };
     let project = project(&pool, "Free").await?;
     let mailbox = Mailbox::default();
-    let slack = SlackClient::new("https://slack.test/api", false);
+    let nobody = SubscriptionNotices::default();
     let plans = plans();
     let notices = PlanChangeNotices {
         pool: &pool,
         plans: &plans,
         mailer: Some(&mailbox),
         dashboard_url: "https://oneuptime.test/dashboard",
-        cache: None,
-        operator_slack_webhook: None,
-        slack: &slack,
+        subscriptions: &nobody,
     };
     let downgrade = change(
         project,
@@ -559,6 +554,93 @@ async fn where_the_database_refuses_part_way_the_notice_says_so() -> TestResult 
     assert_eq!(mailbox.sent.lock().len(), 1, "nobody else was told");
     notices.after_plan_change(&downgrade).await;
     assert_eq!(mailbox.sent.lock().len(), 2);
+    Ok(())
+}
+
+/// A customer subscribes again (`ProjectService.reactiveSubscription`): every server works out
+/// anew what the project may use, and the operator reads of it, with the subscriptions Stripe
+/// would not cancel. Those stay open beside the new ones until somebody cancels them (#17389).
+#[tokio::test]
+async fn a_reactivation_is_told_with_the_subscriptions_to_cancel_by_hand() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(&pool, "Growth").await?;
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "paymentProviderCustomerId" = 'cus_back', "paymentProviderPlanId" = 'price_growth',
+               "paymentProviderSubscriptionSeats" = 2,
+               "paymentProviderSubscriptionId" = 'sub_first',
+               "paymentProviderMeteredSubscriptionId" = 'sub_usage'
+           WHERE _id = $1"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let stripe = MockStripe::default();
+    let is = |id: &str, status: &str| {
+        reply(
+            200,
+            json!({ "id": id, "customer": "cus_back", "status": status }),
+        )
+    };
+    stripe.customer_holds("cus_back", &["pm_1"]);
+    // The first payment for its plan never went through, twice: it is subscribed anew each time.
+    // Stripe cancels the first of these subscriptions, and not the second.
+    for (replaced, by) in [("sub_first", "sub_second"), ("sub_second", "sub_third")] {
+        let incomplete = vec![is(replaced, "incomplete"); 2];
+        stripe.on(&format!("GET /subscriptions/{replaced}"), incomplete);
+        stripe.on(
+            "GET /subscriptions/sub_usage",
+            vec![is("sub_usage", "active"); 3],
+        );
+        stripe.on("GET /invoices", vec![list(json!([]), false)]);
+        stripe.on("POST /subscriptions", vec![reply(200, json!({ "id": by }))]);
+        stripe.on(
+            &format!("GET /subscriptions/{by}"),
+            vec![is(by, "trialing")],
+        );
+    }
+    let refused = refusal(400, "invalid_request_error", None, "Not now.");
+    stripe.on("DELETE /subscriptions/sub_second", vec![refused]);
+    let provider = StripeBillingProvider::new("sk_test_back", Some(stripe.serve().await?))?;
+    let slack = FakeMarketplace::default();
+    let webhook = format!("{}/services/T000/B000/secret", slack.serve().await?);
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
+    let store = PgBillingStore::new(pool.clone()).telling(SubscriptionNotices {
+        cache: Some(Arc::clone(&cache)),
+        ..channel(&webhook)
+    });
+    for named in ["sub_second", "sub_third"] {
+        store
+            .refresh_subscription_status_with_plans(
+                project,
+                &provider,
+                &plans(),
+                &BillingSettings::default(),
+                &Semaphore::in_process(),
+                Utc::now(),
+            )
+            .await?;
+        let subscription: String = sqlx::query_scalar(
+            r#"SELECT "paymentProviderSubscriptionId" FROM "Project" WHERE _id = $1"#,
+        )
+        .bind(project)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(subscription, named);
+    }
+
+    let changed = format!(
+        "*Project Plan Changed:*\n*Project Name:* Acme &lt;Prod&gt;\n*Project ID:* {project}\n*Project Created By:* Ada Owner (ada@acme.test)\n*Plan:* Growth\n*Subscription Status:* trialing"
+    );
+    let still_open = format!(
+        "*Subscriptions could not be cancelled after a plan change:*\n*Project ID:* {project}\n*Subscriptions still open at the payment provider:* sub\\_second\nThese are no longer recorded against the project and have to be cancelled by hand."
+    );
+    assert_eq!(
+        slack.slack_texts(3).await,
+        [changed.clone(), changed, still_open]
+    );
+    let generation = format!("billing-admission-{project}-generation");
+    assert_eq!(cache.get(&generation).await?.as_deref(), Some("2"));
     Ok(())
 }
 

@@ -44,7 +44,6 @@ use ou_db_pg::{AuditEmitter, HookRegistryError, PgHookRegistry, PgService};
 use ou_domain_core::billing_projects::ProjectBillingHooks as CoreProjectBillingHooks;
 use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_frontend_host::spa::ProductBranding;
-use ou_notifications::slack::SlackClient;
 use ou_security::CaptchaVerifier;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
@@ -89,6 +88,7 @@ use crate::pg_scim::{
     build_pg_scim_api_router, build_pg_scim_identity_router, register_scim_model_hooks,
     PgScimApiState, PgScimStore,
 };
+use crate::plan_change_notices::SubscriptionNotices;
 use crate::session_length::{PgSessionLengthStore, SessionLengthArea, SessionLengthProvider};
 use crate::session_length_change::register_session_length_hooks;
 use crate::vercel_marketplace_api::VercelMarketplaceApi;
@@ -565,6 +565,7 @@ impl OneUptimeEnterprise {
             marketplace_adapters: Arc::new(CloudMarketplaceAdapters::from_settings(
                 &CloudMarketplaceSettings::from_env(env),
             )),
+            notices: subscription_notices(env, datastores),
             // A Vercel resource whose project is deleted is deleted on Vercel with its
             // installation's token, as Node did whenever billing is on.
             vercel: Some(Arc::new(VercelHookAccess {
@@ -576,7 +577,7 @@ impl OneUptimeEnterprise {
         // The app's model hooks say what is wrong with these settings.
         self.billing_hook_runtime
             .set_free_plan_limits(FreePlanLimits::from_env(env, &mut Vec::new()));
-        // A plan change's owners are emailed and its operator's Slack channel told.
+        // A plan change's owners are emailed.
         let public_url = public_url_from_env(env);
         self.billing_hook_runtime
             .set_plan_change_notices(PlanChangeNoticeSettings {
@@ -588,9 +589,6 @@ impl OneUptimeEnterprise {
                     enterprise_features,
                 ))),
                 dashboard_url: format!("{public_url}/dashboard"),
-                operator_slack_webhook: env
-                    .get_non_empty("NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE"),
-                slack: SlackClient::default(),
             });
     }
 }
@@ -728,8 +726,9 @@ impl EnterpriseModule for OneUptimeEnterprise {
             store: Arc::clone(governance_store),
         });
 
+        let notices = subscription_notices(context.env, context.datastores);
         let mut marketplace = PgCloudMarketplaceState::from_env(
-            PgMarketplaceStore::new(context.datastores.postgres.clone()),
+            PgMarketplaceStore::new(context.datastores.postgres.clone()).telling(notices.clone()),
             context.env,
         );
         // A purchase is completed one at a time across the server's pods.
@@ -815,7 +814,10 @@ impl EnterpriseModule for OneUptimeEnterprise {
                                 .get_non_empty("BILLING_WEBHOOK_SECRET")
                                 .unwrap_or_default(),
                             stripe,
-                            Arc::new(PgBillingStore::new(context.datastores.postgres.clone())),
+                            Arc::new(
+                                PgBillingStore::new(context.datastores.postgres.clone())
+                                    .telling(notices.clone()),
+                            ),
                         )
                         .with_pg_service(context.database.service())
                         .with_cache(cache)
@@ -997,6 +999,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
             .with_clickhouse(datastores.clickhouse.clone())
             .with_semaphore(semaphore)
             .with_billing_mailer(Some(mailer))
+            .telling(subscription_notices(env, datastores))
             .with_dashboard_url(dashboard_url),
         );
         register_enterprise_worker_jobs(executors, job_ctx);
@@ -1032,6 +1035,11 @@ fn vercel_provider(context: &EnterpriseContext<'_>) -> VercelProvider {
         datastores.cache_backend(),
     )
     .with_records(context.database.service(), context.database.permissions())
+}
+
+/// Who hears here that a project's subscription changed.
+fn subscription_notices(env: &EnvSource, datastores: &Datastores) -> SubscriptionNotices {
+    SubscriptionNotices::from_env(env, Some(datastores.cache_backend()))
 }
 
 fn public_url_from_env(env: &EnvSource) -> String {

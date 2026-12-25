@@ -932,7 +932,9 @@ async fn pg_billing_webhook(
                         return unexplained(&headers);
                     }
                 }
-                if sync_res.subscriptions_found > 0 {
+                if sync_res.failed > 0 {
+                    BillingWebhookOutcome::Error
+                } else if sync_res.subscriptions_found > 0 {
                     BillingWebhookOutcome::Processed
                 } else {
                     BillingWebhookOutcome::Ignored
