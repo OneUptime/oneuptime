@@ -1,8 +1,8 @@
 import { GlobalObject } from "../Types/Object";
 
 export default class ObjectUtil {
-  public static isEmpty(object: GlobalObject): boolean {
-    // check if object is empty
-    return Object.keys(object).length === 0;
+  // Whether there is nothing in it: no keys, or no object at all.
+  public static isEmpty(object: GlobalObject | null | undefined): boolean {
+    return !object || Object.keys(object).length === 0;
   }
 }
