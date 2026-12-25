@@ -5,6 +5,7 @@
 //! isolation.
 
 use crate::monitors::totp::{TotpCodeIssuer, TotpSecretSpec};
+use crate::unreadable;
 use crate::wire::{
     BrowserType, CapturedMetric, RetryAttempt, ScreenSizeType, SyntheticMonitorResponse,
 };
@@ -678,16 +679,23 @@ impl BrowserRunnerClient {
 
         loop {
             let attempt_number = u32::try_from(attempt_history.len() + 1).unwrap_or(u32::MAX);
-            let (mut response, retryable) = self
-                .run_single_attempt(
-                    script,
-                    browser_type,
-                    screen_size_type,
-                    timeout,
-                    &mut totp,
-                    max_screenshot_bytes,
-                )
-                .await;
+            let started = Instant::now();
+            let attempt = self.run_single_attempt(
+                script,
+                browser_type,
+                screen_size_type,
+                timeout,
+                &mut totp,
+                max_screenshot_bytes,
+            );
+            let attempt = async { Ok::<_, String>(attempt.await) };
+            let attempt = unreadable::attempt("The browser runner", attempt).await;
+            let (mut response, retryable) = attempt.unwrap_or_else(|cause| {
+                let took_ms = started.elapsed().as_secs_f64() * 1000.0;
+                let response =
+                    error_synthetic_response(browser_type, screen_size_type, cause, took_ms);
+                (response, true)
+            });
 
             attempt_history.push(RetryAttempt {
                 attempt_number,
