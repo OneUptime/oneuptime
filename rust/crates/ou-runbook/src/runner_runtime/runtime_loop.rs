@@ -9,17 +9,16 @@ use axum::{routing::get, Router};
 use chrono::Utc;
 use ou_log_redaction::redact_log_string;
 use ou_runtime::app_metrics::process;
+use ou_runtime::listen::{address, listen};
 use ou_runtime::log_level::{apply_raised_log_level, LogLevelSwitch, RaiseApplied};
 use ou_runtime::own_telemetry::{
     describe_serve_failure, OwnTelemetryCollector, OWN_TELEMETRY_INTERNAL_TARGET,
 };
 use serde_json::{json, Value};
-use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::net::TcpListener;
 use tokio::sync::{watch, Semaphore};
 
 /// After how many heartbeats in a row that refused its key an in-cluster Runner registers again
@@ -172,10 +171,10 @@ impl RunnerRuntime {
         reclaim_step_dirs(&self.config.temp_dir);
 
         let started_at = Instant::now();
-        let addr = SocketAddr::from(([0, 0, 0, 0], self.config.metrics_port));
-        let listener = TcpListener::bind(addr)
+        let port = self.config.metrics_port;
+        let listener = listen(EVERY_ADDRESS, port)
             .await
-            .map_err(|e| RunnerRuntimeError::Bind(format!("{addr}: {e}")))?;
+            .map_err(|e| RunnerRuntimeError::Bind(format!("{}: {e}", address(EVERY_ADDRESS, port))))?;
 
         let metrics_router = build_metrics_router(self.metrics.clone());
         let mut srv_shutdown = shutdown_rx.clone();
@@ -313,7 +312,7 @@ impl RunnerRuntime {
             return None;
         }
         let host = self.config.prometheus_host.as_str();
-        match TcpListener::bind((host, port)).await {
+        match listen(host, port).await {
             Ok(prom_listener) => {
                 let prom_router = Router::new()
                     .route("/metrics", get(handle_prometheus_metrics))

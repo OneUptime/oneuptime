@@ -25,6 +25,7 @@ use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_http_kit::MeasuredRequestExt;
 use ou_runtime::app_metrics::{health as health_metrics, process};
+use ou_runtime::listen::listen;
 use ou_runtime::own_telemetry::{
     configure_trace_propagation_hosts, describe_serve_failure,
     describe_signals_exported_without_a_header, describe_unreadable_otlp_headers,
@@ -1120,7 +1121,7 @@ async fn serve_prometheus(
     routes: watch::Receiver<Option<Routes>>,
     shutdown: ShutdownSignal,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    let listener = match TcpListener::bind((host, port)).await {
+    let listener = match listen(host, port).await {
         Ok(listener) => listener,
         Err(err) => {
             tracing::warn!(

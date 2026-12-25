@@ -18,6 +18,7 @@ use ou_cache::CacheMode;
 use ou_config::{AppConfig, AppRole, EnvSource, FeatureSet};
 use ou_notifications::email_logos;
 use ou_runtime::faults::{self, essential, FAULT_EXIT_DEADLINE};
+use ou_runtime::listen::{address, listen};
 use ou_runtime::requests::AtWork;
 use ou_runtime::{
     init_tracing, GateState, GracefulShutdownBudget, LogOutput, LogStream, RuntimeState,
@@ -667,7 +668,12 @@ async fn serve_http(
     loop {
         let (stream, peer) = tokio::select! {
             accepted = listener.accept() => match accepted {
-                Ok((stream, peer)) => (stream, peer),
+                // A client that comes over IPv4 is told by its IPv4 address, also where the port
+                // takes both.
+                Ok((stream, peer)) => (
+                    stream,
+                    SocketAddr::new(peer.ip().to_canonical(), peer.port()),
+                ),
                 Err(error) => {
                     if is_out_of_files(&error) {
                         make_room.send_replace(());
@@ -810,16 +816,16 @@ async fn verify_auxiliary_listener_binds(
     mqtt_cfg: Option<&ou_app::ingest::MqttTcpConfig>,
 ) -> Result<(), String> {
     if let Some(addr) = grpc_addr.filter(|addr| addr.port() != 0) {
-        let listener = TcpListener::bind(addr)
+        let listener = listen(&addr.ip().to_string(), addr.port())
             .await
             .map_err(|e| format!("failed to bind OTLP gRPC listener {addr}: {e}"))?;
         drop(listener);
     }
     if let Some(cfg) = mqtt_cfg.filter(|cfg| cfg.port != 0) {
-        let bind_addr = format!("{}:{}", cfg.bind_host, cfg.port);
-        let listener = TcpListener::bind(&bind_addr)
-            .await
-            .map_err(|e| format!("failed to bind MQTT TCP listener {bind_addr}: {e}"))?;
+        let listener = listen(&cfg.bind_host, cfg.port).await.map_err(|e| {
+            let bind_addr = address(&cfg.bind_host, cfg.port);
+            format!("failed to bind MQTT TCP listener {bind_addr}: {e}")
+        })?;
         drop(listener);
     }
     Ok(())
@@ -934,10 +940,8 @@ fn spawn_mqtt_tcp_task(
             return Ok::<(), String>(());
         };
         let handle = broker.spawn_tcp_server(&mqtt_cfg).await.map_err(|e| {
-            let msg = format!(
-                "failed to bind MQTT TCP listener {}:{}: {e}",
-                mqtt_cfg.bind_host, mqtt_cfg.port
-            );
+            let bind_addr = address(&mqtt_cfg.bind_host, mqtt_cfg.port);
+            let msg = format!("failed to bind MQTT TCP listener {bind_addr}: {e}");
             tracing::error!("{msg}");
             fatal_tx.send_replace(Some(msg.clone()));
             msg
@@ -1028,8 +1032,8 @@ async fn serve_with_shutdown_and_drain_inner(
         .await
         .map_err(ServeFailure::Unrecorded)?;
 
-    let addr = format!("{}:{}", config.bind_host, config.port);
-    let listener = TcpListener::bind(&addr)
+    let addr = address(&config.bind_host, config.port);
+    let listener = listen(&config.bind_host, config.port)
         .await
         .map_err(|e| ServeFailure::Unrecorded(format!("failed to bind {addr}: {e}")))?;
     let local_addr = listener.local_addr().map_or(addr, |a| a.to_string());

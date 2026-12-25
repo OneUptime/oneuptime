@@ -6,6 +6,7 @@ use ou_home::{
     build_home_router, spawn_home_background_jobs, HomeJobsConfig, HomeServerConfig, HomeState,
     DEFAULT_HSTS_MAX_AGE_SECONDS, DEFAULT_TRUSTED_PROXY_HOPS,
 };
+use ou_runtime::listen::{address, listen};
 use ou_runtime::{
     init_tracing, LogOutput, LogStream, RuntimeState, ShutdownController, ShutdownSignal,
     StartupGate,
@@ -238,8 +239,8 @@ pub async fn serve_home_with_shutdown(
         shutdown.subscribe(),
     );
     let router = build_home_router(state, runtime_state.clone());
-    let addr = format!("{}:{}", app_config.bind_host, app_config.port);
-    let listener = TcpListener::bind(&addr)
+    let addr = address(&app_config.bind_host, app_config.port);
+    let listener = listen(&app_config.bind_host, app_config.port)
         .await
         .map_err(|e| format!("failed to bind {addr}: {e}"))?;
     let local_addr = listener.local_addr().map_or(addr, |a| a.to_string());
