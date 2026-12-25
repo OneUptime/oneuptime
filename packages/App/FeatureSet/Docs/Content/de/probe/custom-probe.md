@@ -478,7 +478,7 @@ spec:
 Was über den Proxy läuft:
 
 - **Die eigenen Anfragen der Sonde an OneUptime.**
-- **Die HTTP-Prüfungen von Monitoren**: Website-, API-, External-Status-Page-, Custom-Code-, SSL-Zertifikat-, synthetische und Domain-Monitore. SSL-Zertifikat- und synthetische Monitore nutzen `HTTPS_PROXY_URL`, oder `HTTP_PROXY_URL`, wenn nur diese gesetzt ist.
+- **Die HTTP-Prüfungen von Monitoren**: Website-, API-, External-Status-Page-, SSL-Zertifikat-, synthetische und Domain-Monitore. SSL-Zertifikat- und synthetische Monitore nutzen `HTTPS_PROXY_URL`, oder `HTTP_PROXY_URL`, wenn nur diese gesetzt ist. Die Anfragen von Custom-Code-Monitoren gehen direkt hinaus, ohne den Proxy.
 - **Nicht die übrigen Prüfungen.** Ping, Port, DNS, SNMP und die anderen Prüfungen, die kein HTTP sind, verbinden sich direkt.
 
 Ein Eintrag in `NO_PROXY` ist ein Hostname (`api.internal`), eine Domain mit führendem Punkt oder `*.` für jeden Namen darunter (`.internal.example.com`), beides auch mit `:port`, eine Adresse (`10.0.0.5`, `fd00::5`), ein Adressbereich (`10.0.0.0/8`, `fd00::/8`) oder `*` für alles. Ein Bereich trifft auf einen Monitor zu, dessen URL eine Adresse darin enthält, nicht auf einen Hostnamen, der in ihn aufgelöst wird: Führen Sie solche Namen ebenfalls auf. Jeder Monitor liest die Liste auf dieselbe Weise, und die Sonde schreibt beim Start für jeden Eintrag, den sie nicht lesen kann, eine Warnung ins Log und ignoriert ihn. Die kleingeschriebenen Namen `http_proxy`, `https_proxy` und `no_proxy` sowie `HTTP_PROXY` und `HTTPS_PROXY` funktionieren ebenfalls.
@@ -535,7 +535,7 @@ Docker Engine 27 und neuer wählt ein IPv6-Subnetz für das Netzwerk und maskier
 
 Ein [Netzwerk-Discovery-Scan](/docs/monitor/network-device-monitor) mit eingeschaltetem **Windows-Namen nachschlagen (NetBIOS)** sendet NetBIOS-Namensabfragen (NBSTAT) von der Sonde an jeden Host ohne SNMP-Systemnamen. Für Scans, die das nutzen, lassen Sie diesen Verkehr zu:
 
-- **Welche Hosts abgefragt werden:** gefundene Hosts, die weder einen SNMP-Systemnamen noch einen Reverse-DNS-Namen (PTR) haben, und nur unter privaten Adressen (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) oder Carrier-Grade-NAT-Adressen (`100.64.0.0/10`). Öffentliche Adressen werden nie abgefragt, und ein Host, dessen Reverse-DNS-Abfrage von der Sonde aus einen Namen lieferte, bekommt nie eine Abfrage. Ein Host, dessen Abfrage fehlschlug, in eine Zeitüberschreitung lief oder übersprungen wurde, als das Zeitbudget der Abfragen aufgebraucht war, kann trotzdem abgefragt werden, selbst wenn er einen PTR-Eintrag hat.
+- **Welche Hosts abgefragt werden:** alle gefundenen Hosts ohne SNMP-Systemnamen, und nur unter privaten Adressen (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) oder Carrier-Grade-NAT-Adressen (`100.64.0.0/10`). Öffentliche Adressen werden nie abgefragt. Hosts, die auch keinen Reverse-DNS-Namen (PTR) haben, sind zuerst an der Reihe, danach die Hosts, die einen haben.
 - **Ausgehend:** UDP von einem flüchtigen (zufälligen, hohen) Quellport der Sonde an UDP-Port 137 dieser Hosts. Die Proxy-Einstellungen oben gelten dafür nicht.
 - **Eingehend:** die Antworten, von UDP-Port 137 jedes Hosts zurück an diesen flüchtigen Port. Eine zustandsbehaftete Firewall lässt sie automatisch zu. Ohne sie werden die Hosts weiter nach ihrer IP-Adresse benannt.
 

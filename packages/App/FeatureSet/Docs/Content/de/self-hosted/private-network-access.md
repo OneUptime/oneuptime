@@ -230,7 +230,7 @@ Das Einschalten öffnet Loopback, Link-Local und den Cloud-Metadaten-Endpunkt **
 > [!WARNING]
 > Lassen Sie es auf Sonden aus, die Sie im Auftrag anderer Personen betreiben.
 
-Hinter einem ausgehenden Proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) sendet eine Sonde die HTTP-Anfragen ihrer Monitore über ihn, außer an die Hosts, die ihr `NO_PROXY` nennt, und ein Proxy außerhalb Ihres Netzwerks erreicht eine private Adresse meist nicht. Führen Sie diese Hosts im `NO_PROXY` der Sonde so auf, wie Sie sie für den Server aufführen: nach Namen, nach einem Suffix wie `.corp.example` oder nach einem Adressbereich wie `10.0.0.0/8`. Ein Bereich trifft auf einen Monitor zu, dessen URL eine Adresse darin enthält, nicht auf einen Hostnamen, der in ihn aufgelöst wird. Jeder Monitor auf der Sonde liest die Liste auf dieselbe Weise: siehe [Über einen Proxy verbinden](/docs/probe/custom-probe#über-einen-proxy-verbinden).
+Hinter einem ausgehenden Proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) sendet eine Sonde die HTTP-Anfragen ihrer Monitore über ihn, außer an die Hosts, die ihr `NO_PROXY` nennt, und ein Proxy außerhalb Ihres Netzwerks erreicht eine private Adresse meist nicht. Führen Sie diese Hosts im `NO_PROXY` der Sonde so auf, wie Sie sie für den Server aufführen: nach Namen, nach einem Suffix wie `.corp.example` oder nach einem Adressbereich wie `10.0.0.0/8`. Ein Bereich trifft auf einen Monitor zu, dessen URL eine Adresse darin enthält, nicht auf einen Hostnamen, der in ihn aufgelöst wird. Jeder Monitor auf der Sonde liest die Liste auf dieselbe Weise: siehe [Über einen Proxy verbinden](/docs/probe/custom-probe#über-einen-proxy-verbinden). Die Anfragen von Custom-Code-Monitoren gehen direkt hinaus, ohne den Proxy.
 
 ## Prüfen, ob es funktioniert
 

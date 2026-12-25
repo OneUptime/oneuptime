@@ -230,7 +230,7 @@ L'activer n'ouvre **pas** le loopback, le link-local ni le point de terminaison 
 > [!WARNING]
 > Laissez-le désactivé sur les sondes que vous exploitez pour le compte d'autres personnes.
 
-Derrière un proxy sortant (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), une sonde envoie par lui les requêtes HTTP de ses moniteurs, sauf vers les hôtes que nomme son `NO_PROXY`, et un proxy hors de votre réseau ne peut généralement pas joindre une adresse privée. Listez ces hôtes dans le `NO_PROXY` de la sonde comme vous les listez pour le serveur : par nom, par un suffixe comme `.corp.example` ou par une plage d'adresses comme `10.0.0.0/8`. Une plage correspond à un moniteur dont l'URL contient une adresse de cette plage, pas à un nom d'hôte qui s'y résout. Chaque moniteur de la sonde lit la liste de la même façon : voir [Passer par un proxy](/docs/probe/custom-probe#passer-par-un-proxy).
+Derrière un proxy sortant (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), une sonde envoie par lui les requêtes HTTP de ses moniteurs, sauf vers les hôtes que nomme son `NO_PROXY`, et un proxy hors de votre réseau ne peut généralement pas joindre une adresse privée. Listez ces hôtes dans le `NO_PROXY` de la sonde comme vous les listez pour le serveur : par nom, par un suffixe comme `.corp.example` ou par une plage d'adresses comme `10.0.0.0/8`. Une plage correspond à un moniteur dont l'URL contient une adresse de cette plage, pas à un nom d'hôte qui s'y résout. Chaque moniteur de la sonde lit la liste de la même façon : voir [Passer par un proxy](/docs/probe/custom-probe#passer-par-un-proxy). Les requêtes des moniteurs Custom Code partent directement, sans passer par le proxy.
 
 ## Vérifier que cela fonctionne
 

@@ -478,7 +478,7 @@ spec:
 Lo que pasa por el proxy:
 
 - **Las propias solicitudes de la sonda a OneUptime.**
-- **Las comprobaciones HTTP de los monitores**: monitores Website, API, Página de estado externa, Custom Code, de certificado SSL, sintéticos y de dominio. Los monitores de certificado SSL y sintéticos usan `HTTPS_PROXY_URL`, o `HTTP_PROXY_URL` cuando solo esa está definida.
+- **Las comprobaciones HTTP de los monitores**: monitores Website, API, Página de estado externa, de certificado SSL, sintéticos y de dominio. Los monitores de certificado SSL y sintéticos usan `HTTPS_PROXY_URL`, o `HTTP_PROXY_URL` cuando solo esa está definida. Las solicitudes de los monitores Custom Code van directamente, sin el proxy.
 - **No las demás comprobaciones.** Ping, Port, DNS, SNMP y las demás comprobaciones que no son HTTP se conectan directamente.
 
 Una entrada de `NO_PROXY` es un nombre de host (`api.internal`), un dominio con un punto inicial o `*.` para todos los nombres que hay bajo él (`.internal.example.com`), cualquiera de los dos con un `:port`, una dirección (`10.0.0.5`, `fd00::5`), un rango de direcciones (`10.0.0.0/8`, `fd00::/8`) o `*` para todo. Un rango coincide con un monitor cuya URL contiene una dirección de ese rango, no con un nombre de host que se resuelve a una de ellas: incluya también esos nombres en la lista. Todos los monitores leen la lista de la misma forma, y la sonda registra al arrancar una advertencia por cada entrada que no puede leer, que ignora. Los nombres en minúsculas `http_proxy`, `https_proxy` y `no_proxy`, y `HTTP_PROXY` y `HTTPS_PROXY`, también funcionan.
@@ -535,7 +535,7 @@ Docker Engine 27 y posteriores eligen una subred IPv6 para la red y enmascaran e
 
 Un [escaneo de descubrimiento de red](/docs/monitor/network-device-monitor) con **Buscar nombres de Windows (NetBIOS)** activado envía desde la sonda consultas de nombre NetBIOS (NBSTAT) a cada host que no tiene nombre de sistema SNMP. Para los escaneos que lo usan, permita este tráfico:
 
-- **Qué hosts se consultan:** los hosts descubiertos que no tienen ni nombre de sistema SNMP ni nombre de DNS inverso (PTR), y solo en direcciones privadas (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) o de NAT de nivel de operador (`100.64.0.0/10`). Las direcciones públicas nunca se consultan, y un host cuya búsqueda de DNS inverso desde la sonda devolvió un nombre nunca recibe una consulta. Un host cuya búsqueda falló, agotó el tiempo o se omitió al acabarse el presupuesto de tiempo de las búsquedas aún puede consultarse, aunque tenga un registro PTR.
+- **Qué hosts se consultan:** todos los hosts descubiertos que no tienen nombre de sistema SNMP, y solo en direcciones privadas (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) o de NAT de nivel de operador (`100.64.0.0/10`). Las direcciones públicas nunca se consultan. Primero se consultan los hosts que tampoco tienen nombre de DNS inverso (PTR) y después los que sí lo tienen.
 - **Saliente:** UDP desde un puerto de origen efímero (aleatorio y alto) de la sonda hacia el puerto UDP 137 de esos hosts. Los ajustes de proxy de arriba no se le aplican.
 - **Entrante:** las respuestas, desde el puerto UDP 137 de cada host hacia ese puerto efímero. Un cortafuegos con estado las permite automáticamente. Sin ellas, los hosts siguen nombrándose por su dirección IP.
 

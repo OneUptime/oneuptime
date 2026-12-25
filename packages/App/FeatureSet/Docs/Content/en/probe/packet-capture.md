@@ -193,10 +193,10 @@ A filter you write yourself is one line of at most 500 characters, made of lette
 
 | Permission | Lets someone | Who has it by default |
 | --- | --- | --- |
-| **Start Packet Capture** | Start captures, and stop them | Project Owner, Project Admin |
-| **Download Packet Capture** | Download capture files | Project Owner, Project Admin |
-| **Delete Packet Capture** | Delete captures and their files | Project Owner, Project Admin |
-| **Read Packet Capture** | See captures: when they ran, on which probe and with which filter | Project Owner, Project Admin, Project Member, Viewer |
+| **Start Packet Capture** | Start captures, and stop them | Project Owner, Project Admin, Network Admin |
+| **Download Packet Capture** | Download capture files | Project Owner, Project Admin, Network Admin |
+| **Delete Packet Capture** | Delete captures and their files | Project Owner, Project Admin, Network Admin |
+| **Read Packet Capture** | See captures: when they ran, on which probe and with which filter | Project Owner, Project Admin, Project Member, Viewer, Network Admin, Network Member, Network Viewer |
 
 To give a team **Start Packet Capture** or **Download Packet Capture**, open it under **Settings → Teams** and add the permission on its **Permissions** page. See [Permissions](/docs/permissions/index).
 

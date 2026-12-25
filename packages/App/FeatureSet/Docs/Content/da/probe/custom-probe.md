@@ -478,7 +478,7 @@ spec:
 Hvad der går gennem proxyen:
 
 - **Sondens egne forespørgsler til OneUptime.**
-- **Overvågningers HTTP-tjek**: Website-, API-, Ekstern statusside-, Custom Code-, SSL-certifikat-, syntetiske og domænemonitorer. SSL-certifikat- og syntetiske monitorer bruger `HTTPS_PROXY_URL`, eller `HTTP_PROXY_URL`, når kun den er sat.
+- **Overvågningers HTTP-tjek**: Website-, API-, Ekstern statusside-, SSL-certifikat-, syntetiske og domænemonitorer. SSL-certifikat- og syntetiske monitorer bruger `HTTPS_PROXY_URL`, eller `HTTP_PROXY_URL`, når kun den er sat. Custom Code-monitorers anmodninger sendes direkte, uden om proxyen.
 - **Ikke de andre tjek.** Ping, Port, DNS, SNMP og de andre tjek, der ikke er HTTP, forbinder direkte.
 
 En post i `NO_PROXY` er et værtsnavn (`api.internal`), et domæne med et punktum foran eller `*.` for hvert navn under det (`.internal.example.com`), begge med en `:port`, en adresse (`10.0.0.5`, `fd00::5`), et adresseinterval (`10.0.0.0/8`, `fd00::/8`) eller `*` for alt. Et interval matcher en monitor, hvis URL indeholder en adresse i det, ikke et værtsnavn, der slås op til en adresse i det: angiv også sådanne navne. Hver monitor læser listen på samme måde, og sonden logger ved opstart en advarsel for hver post, den ikke kan læse, og som den ignorerer. Navnene med små bogstaver, `http_proxy`, `https_proxy` og `no_proxy`, samt `HTTP_PROXY` og `HTTPS_PROXY` virker også.
@@ -535,7 +535,7 @@ Docker Engine 27 og nyere vælger et IPv6-undernet til netværket og maskerer so
 
 En [netværks-discovery-scanning](/docs/monitor/network-device-monitor) med **Slå Windows-navne op (NetBIOS)** slået til sender NetBIOS-navneforespørgsler (NBSTAT) fra sonden til hver vært uden SNMP-systemnavn. For scanninger, der bruger det, skal du tillade denne trafik:
 
-- **Hvilke værter der spørges:** fundne værter, der hverken har et SNMP-systemnavn eller et reverse-DNS-navn (PTR), og kun på private adresser (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) eller carrier-grade NAT-adresser (`100.64.0.0/10`). Offentlige adresser spørges aldrig, og en vært, hvis reverse-DNS-opslag fra sonden gav et navn, får aldrig en forespørgsel. En vært, hvis opslag fejlede, fik timeout eller blev sprunget over, da opslagenes tidsbudget slap op, kan stadig blive spurgt, selv om den har en PTR-post.
+- **Hvilke værter der spørges:** alle fundne værter uden et SNMP-systemnavn, og kun på private adresser (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) eller carrier-grade NAT-adresser (`100.64.0.0/10`). Offentlige adresser spørges aldrig. Værter, der heller ikke har et reverse-DNS-navn (PTR), spørges først, og derefter dem, der har et.
 - **Udgående:** UDP fra én midlertidig (tilfældig, høj) kildeport på sonden til UDP-port 137 på de værter. Proxyindstillingerne ovenfor gælder ikke for den.
 - **Indgående:** svarene, fra UDP-port 137 på hver vært tilbage til den midlertidige port. En stateful firewall tillader dem automatisk. Uden dem bliver værterne ved med at blive navngivet efter deres IP-adresse.
 

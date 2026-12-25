@@ -478,7 +478,7 @@ spec:
 What goes through the proxy:
 
 - **The probe's own requests to OneUptime.**
-- **The HTTP checks of monitors**: Website, API, External Status Page, Custom Code, SSL Certificate, Synthetic and Domain monitors. SSL Certificate and Synthetic monitors use `HTTPS_PROXY_URL`, or `HTTP_PROXY_URL` when only that one is set.
+- **The HTTP checks of monitors**: Website, API, External Status Page, SSL Certificate, Synthetic and Domain monitors. SSL Certificate and Synthetic monitors use `HTTPS_PROXY_URL`, or `HTTP_PROXY_URL` when only that one is set. The requests of Custom Code monitors go directly, without the proxy.
 - **Not the other checks.** Ping, Port, DNS, SNMP and the other checks that are not HTTP connect directly.
 
 A `NO_PROXY` entry is a host name (`api.internal`), a domain with a leading dot or `*.` for every name under it (`.internal.example.com`), either of them with a `:port`, an address (`10.0.0.5`, `fd00::5`), an address range (`10.0.0.0/8`, `fd00::/8`), or `*` for everything. A range matches a monitor whose URL holds an address in it, not a host name that resolves into it: list such names too. Every monitor reads the list the same way, and the probe logs a warning at startup for each entry it cannot read, which it ignores. The lowercase names `http_proxy`, `https_proxy` and `no_proxy`, and `HTTP_PROXY` and `HTTPS_PROXY`, work too.
@@ -535,7 +535,7 @@ Docker Engine 27 and later picks an IPv6 subnet for the network and masquerades 
 
 A [network discovery scan](/docs/monitor/network-device-monitor) with **Look up Windows names (NetBIOS)** turned on sends NetBIOS name queries (NBSTAT) from the probe, to every host that has no SNMP system name. For scans that use it, allow this traffic:
 
-- **Which hosts are queried:** discovered hosts that have neither an SNMP system name nor a reverse-DNS (PTR) name, and only at private addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) or carrier-grade NAT addresses (`100.64.0.0/10`). Public addresses are never queried, and a host whose reverse-DNS lookup from the probe returned a name is never sent a query. A host whose lookup failed, timed out, or was skipped when the lookup time budget ran out can still be queried, even if it has a PTR record.
+- **Which hosts are queried:** every discovered host that has no SNMP system name, and only at private addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) or carrier-grade NAT addresses (`100.64.0.0/10`). Public addresses are never queried. Hosts that have no reverse-DNS (PTR) name either are asked first, and hosts that have one after them.
 - **Outbound:** UDP from one ephemeral (random, high-numbered) source port on the probe to UDP port 137 on those hosts. The proxy settings above do not apply to it.
 - **Inbound:** the replies, from UDP port 137 on each host back to that ephemeral port. A stateful firewall allows them automatically. Without them, the hosts keep being named by their IP address.
 

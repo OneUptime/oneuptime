@@ -193,10 +193,10 @@ Ein selbst geschriebener Filter ist eine Zeile mit höchstens 500 Zeichen aus Bu
 
 | Berechtigung | Erlaubt | Wer sie standardmäßig hat |
 | --- | --- | --- |
-| **Start Packet Capture** | Mitschnitte starten und stoppen | Projektinhaber, Projektadministrator |
-| **Download Packet Capture** | Mitschnittdateien herunterladen | Projektinhaber, Projektadministrator |
-| **Delete Packet Capture** | Mitschnitte und ihre Dateien löschen | Projektinhaber, Projektadministrator |
-| **Read Packet Capture** | Mitschnitte sehen: wann sie liefen, auf welcher Sonde und mit welchem Filter | Projektinhaber, Projektadministrator, Projektmitglied, Betrachter |
+| **Start Packet Capture** | Mitschnitte starten und stoppen | Projektinhaber, Projektadministrator, Netzwerk-Administrator |
+| **Download Packet Capture** | Mitschnittdateien herunterladen | Projektinhaber, Projektadministrator, Netzwerk-Administrator |
+| **Delete Packet Capture** | Mitschnitte und ihre Dateien löschen | Projektinhaber, Projektadministrator, Netzwerk-Administrator |
+| **Read Packet Capture** | Mitschnitte sehen: wann sie liefen, auf welcher Sonde und mit welchem Filter | Projektinhaber, Projektadministrator, Projektmitglied, Betrachter, Netzwerk-Administrator, Netzwerk-Mitglied, Netzwerk-Betrachter |
 
 Um einem Team **Start Packet Capture** oder **Download Packet Capture** zu geben, öffnen Sie es unter **Einstellungen → Teams** und fügen Sie die Berechtigung auf seiner Seite **Berechtigungen** hinzu. Siehe [Berechtigungen](/docs/permissions/index).
 

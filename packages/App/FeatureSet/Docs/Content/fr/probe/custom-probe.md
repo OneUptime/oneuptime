@@ -478,7 +478,7 @@ spec:
 Ce qui passe par le proxy :
 
 - **Les propres requêtes de la sonde vers OneUptime.**
-- **Les vérifications HTTP des moniteurs** : les moniteurs Website, API, Page de statut externe, Custom Code, de certificat SSL, synthétiques et de domaine. Les moniteurs de certificat SSL et synthétiques utilisent `HTTPS_PROXY_URL`, ou `HTTP_PROXY_URL` quand seule celle-ci est définie.
+- **Les vérifications HTTP des moniteurs** : les moniteurs Website, API, Page de statut externe, de certificat SSL, synthétiques et de domaine. Les moniteurs de certificat SSL et synthétiques utilisent `HTTPS_PROXY_URL`, ou `HTTP_PROXY_URL` quand seule celle-ci est définie. Les requêtes des moniteurs Custom Code partent directement, sans passer par le proxy.
 - **Pas les autres vérifications.** Ping, Port, DNS, SNMP et les autres vérifications qui ne sont pas en HTTP se connectent directement.
 
 Une entrée de `NO_PROXY` est un nom d'hôte (`api.internal`), un domaine précédé d'un point ou de `*.` pour chaque nom en dessous (`.internal.example.com`), l'un ou l'autre avec un `:port`, une adresse (`10.0.0.5`, `fd00::5`), une plage d'adresses (`10.0.0.0/8`, `fd00::/8`), ou `*` pour tout. Une plage correspond à un moniteur dont l'URL contient une adresse de cette plage, pas à un nom d'hôte qui s'y résout : listez aussi ces noms. Chaque moniteur lit la liste de la même façon, et la sonde journalise au démarrage un avertissement pour chaque entrée qu'elle ne peut pas lire, et qu'elle ignore. Les noms en minuscules `http_proxy`, `https_proxy` et `no_proxy`, ainsi que `HTTP_PROXY` et `HTTPS_PROXY`, fonctionnent aussi.
@@ -535,7 +535,7 @@ Docker Engine 27 et les versions suivantes choisissent un sous-réseau IPv6 pour
 
 Un [scan de découverte réseau](/docs/monitor/network-device-monitor) avec **Rechercher les noms Windows (NetBIOS)** activé envoie depuis la sonde des requêtes de nom NetBIOS (NBSTAT) à chaque hôte qui n'a pas de nom système SNMP. Pour les scans qui l'utilisent, autorisez ce trafic :
 
-- **Les hôtes interrogés :** les hôtes découverts qui n'ont ni nom système SNMP ni nom DNS inverse (PTR), et seulement à des adresses privées (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) ou de NAT de niveau opérateur (`100.64.0.0/10`). Les adresses publiques ne sont jamais interrogées, et un hôte dont la recherche DNS inverse depuis la sonde a renvoyé un nom ne reçoit jamais de requête. Un hôte dont la recherche a échoué, a expiré ou a été sautée faute de temps dans le budget de recherche peut encore être interrogé, même s'il a un enregistrement PTR.
+- **Les hôtes interrogés :** tous les hôtes découverts qui n'ont pas de nom système SNMP, et seulement à des adresses privées (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) ou de NAT de niveau opérateur (`100.64.0.0/10`). Les adresses publiques ne sont jamais interrogées. Les hôtes qui n'ont pas non plus de nom DNS inverse (PTR) sont interrogés d'abord, puis ceux qui en ont un.
 - **Sortant :** de l'UDP depuis un port source éphémère (aléatoire, élevé) de la sonde vers le port UDP 137 de ces hôtes. Les réglages de proxy ci-dessus ne s'y appliquent pas.
 - **Entrant :** les réponses, depuis le port UDP 137 de chaque hôte vers ce port éphémère. Un pare-feu à états les autorise automatiquement. Sans elles, les hôtes restent nommés par leur adresse IP.
 

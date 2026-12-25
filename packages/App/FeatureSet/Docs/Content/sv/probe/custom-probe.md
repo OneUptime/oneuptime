@@ -478,7 +478,7 @@ spec:
 Det här går via proxyn:
 
 - **Sondens egna förfrågningar till OneUptime.**
-- **Monitorernas HTTP-kontroller**: Website-, API-, Extern statussida-, Custom Code-, SSL-certifikat-, syntetiska och domänmonitorer. SSL-certifikat- och syntetiska monitorer använder `HTTPS_PROXY_URL`, eller `HTTP_PROXY_URL` när bara den är satt.
+- **Monitorernas HTTP-kontroller**: Website-, API-, Extern statussida-, SSL-certifikat-, syntetiska och domänmonitorer. SSL-certifikat- och syntetiska monitorer använder `HTTPS_PROXY_URL`, eller `HTTP_PROXY_URL` när bara den är satt. Custom Code-monitorers förfrågningar går direkt, utan proxyn.
 - **Inte de andra kontrollerna.** Ping, Port, DNS, SNMP och de andra kontrollerna som inte är HTTP ansluter direkt.
 
 En post i `NO_PROXY` är ett värdnamn (`api.internal`), en domän med en inledande punkt eller `*.` för varje namn under den (`.internal.example.com`), båda även med en `:port`, en adress (`10.0.0.5`, `fd00::5`), ett adressintervall (`10.0.0.0/8`, `fd00::/8`) eller `*` för allt. Ett intervall matchar en monitor vars URL innehåller en adress i intervallet, inte ett värdnamn som slås upp till en adress i det: lista sådana namn också. Varje monitor läser listan på samma sätt, och sonden loggar vid start en varning för varje post den inte kan läsa, och ignorerar den. Namnen med gemener `http_proxy`, `https_proxy` och `no_proxy`, samt `HTTP_PROXY` och `HTTPS_PROXY`, fungerar också.
@@ -535,7 +535,7 @@ Docker Engine 27 och senare väljer ett IPv6-subnät för nätverket och maskera
 
 En [nätverks-discovery-skanning](/docs/monitor/network-device-monitor) med **Slå upp Windows-namn (NetBIOS)** påslaget skickar NetBIOS-namnfrågor (NBSTAT) från sonden till varje värd utan SNMP-systemnamn. För skanningar som använder det tillåter du den här trafiken:
 
-- **Vilka värdar som frågas:** upptäckta värdar som varken har ett SNMP-systemnamn eller ett omvänt DNS-namn (PTR), och bara på privata adresser (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) eller carrier-grade NAT-adresser (`100.64.0.0/10`). Offentliga adresser frågas aldrig, och en värd vars omvända DNS-uppslag från sonden gav ett namn får aldrig någon fråga. En värd vars uppslag misslyckades, fick timeout eller hoppades över när uppslagens tidsbudget tog slut kan fortfarande frågas, även om den har en PTR-post.
+- **Vilka värdar som frågas:** alla upptäckta värdar utan ett SNMP-systemnamn, och bara på privata adresser (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) eller carrier-grade NAT-adresser (`100.64.0.0/10`). Offentliga adresser frågas aldrig. Värdar som inte heller har ett omvänt DNS-namn (PTR) frågas först, och därefter de som har ett.
 - **Utgående:** UDP från en tillfällig (slumpmässig, hög) källport på sonden till UDP-port 137 på de värdarna. Proxyinställningarna ovan gäller inte för den.
 - **Inkommande:** svaren, från UDP-port 137 på varje värd tillbaka till den tillfälliga porten. En tillståndsbaserad brandvägg tillåter dem automatiskt. Utan dem fortsätter värdarna att namnges efter sin IP-adress.
 
