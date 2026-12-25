@@ -7,14 +7,22 @@
 //! its title, its nav group, its summary or its headings do - and then the sections that hold
 //! it, the same way. A search reads the runs of the few words it looks for.
 //!
-//! Node kept each section's text too, deflated, for the line its docs search box shows under a
-//! result; Ask AI's and the MCP server's `search_docs` never read it, and this index does not
-//! keep it.
+//! What a section says is read only for the line the docs' search box shows under a result
+//! ([`DocsIndexedPage::text_of`]): each page keeps its sections' text deflated. The section as a
+//! phrase is compared with it ([`docs_phrase_of`]), which the box reads through for three words
+//! or more, is kept as it is.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
+use std::ops::Range;
 use std::sync::OnceLock;
 
-use super::search_words::DocsVocabulary;
+use flate2::read::DeflateDecoder;
+use flate2::write::DeflateEncoder;
+use flate2::Compression;
+
+use super::search_words::{is_word_char, lower, nfkc, DocsVocabulary};
 
 /// The page's title holds the word (a bit of a page's entry).
 pub const IN_PAGE_TITLE: u8 = 1;
@@ -26,6 +34,22 @@ pub const IN_PAGE_SUMMARY: u8 = 4;
 pub const IN_PAGE_HEADINGS: u8 = 8;
 /// The section's heading holds the word (the bit of a section's entry).
 pub const IN_SECTION_TITLE: u8 = 1;
+
+/// Text as a phrase is compared with it (`docsPhraseOf`): lower case, one space between words
+/// and one at each end, so " a phrase " is found only where its words are whole.
+pub(crate) fn docs_phrase_of(text: &str) -> String {
+    let words = lower(&nfkc(text));
+    let mut phrase = String::with_capacity(words.len() + 2);
+    phrase.push(' ');
+    for word in words
+        .split(|c| !is_word_char(c))
+        .filter(|word| !word.is_empty())
+    {
+        phrase.push_str(word);
+        phrase.push(' ');
+    }
+    phrase
+}
 
 /// A section as [`DocsIndexBuilder`] is handed it: its words already read
 /// (`DocsIndexSectionInput`).
@@ -41,6 +65,8 @@ pub struct DocsIndexSectionInput {
     pub terms: HashMap<String, u32>,
     /// The words of its heading.
     pub title_terms: HashSet<String>,
+    /// What it says, as plain text.
+    pub text: String,
 }
 
 /// A page as [`DocsIndexBuilder`] is handed it: its words already read (`DocsIndexPageInput`).
@@ -87,6 +113,43 @@ pub struct DocsIndexedSection {
     pub word_count: u32,
     /// A Glossary term's other name.
     pub is_other_name: bool,
+    /// Its heading and what it says, as a phrase is compared with them.
+    pub phrase: Box<str>,
+    /// Where what it says is in its page's text.
+    text: Range<usize>,
+}
+
+/// What a page's sections say, one after another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PageText {
+    /// Deflated: a third of its size.
+    Deflated(Box<[u8]>),
+    /// As it is, should it not deflate.
+    Plain(Box<str>),
+}
+
+impl PageText {
+    fn of(text: String) -> Self {
+        let mut deflater = DeflateEncoder::new(Vec::new(), Compression::fast());
+        let written = deflater.write_all(text.as_bytes());
+        match written.and_then(|()| deflater.finish()) {
+            Ok(deflated) => Self::Deflated(deflated.into_boxed_slice()),
+            Err(_) => Self::Plain(text.into_boxed_str()),
+        }
+    }
+
+    fn read(&self) -> String {
+        match self {
+            Self::Deflated(deflated) => {
+                let mut text = String::new();
+                if let Err(error) = DeflateDecoder::new(&**deflated).read_to_string(&mut text) {
+                    tracing::error!(%error, "a docs page's text was not read from its index");
+                }
+                text
+            }
+            Self::Plain(text) => text.to_string(),
+        }
+    }
 }
 
 /// An indexed page (`AIDocsIndexedPage`).
@@ -113,6 +176,18 @@ pub struct DocsIndexedPage {
     /// Its title as a question that asks for it reads, worked out the first time a search
     /// needs it (`nameAsAsked`).
     pub(crate) name_as_asked: OnceLock<String>,
+    text: PageText,
+}
+
+impl DocsIndexedPage {
+    /// What `section`, one of the page's own, says, as plain text.
+    pub fn text_of(&self, section: &DocsIndexedSection) -> String {
+        self.text
+            .read()
+            .get(section.text.clone())
+            .unwrap_or_default()
+            .to_string()
+    }
 }
 
 /// One word's entry for a page or a section: how many times it is written there, and where
@@ -134,6 +209,53 @@ pub struct DocsTermRun {
     section_to: usize,
 }
 
+/// Reads one word's entries (`DocsTermReader`) for whoever asks about every page and section of the
+/// index, in their order: each entry is passed once.
+#[derive(Debug, Clone)]
+pub(crate) struct DocsTermReader<'a> {
+    pages: EntryRun<'a>,
+    sections: EntryRun<'a>,
+}
+
+impl DocsTermReader<'_> {
+    /// The word's entry for page `page`: none of its places, and no count, for a page without it.
+    pub(crate) fn page(&self, page: u32) -> DocsIndexEntry {
+        self.pages.entry(page)
+    }
+
+    /// The word's entry for section `section`, as [`Self::page`] reads a page's.
+    pub(crate) fn section(&self, section: u32) -> DocsIndexEntry {
+        self.sections.entry(section)
+    }
+}
+
+/// A run of entries, by the number of the page or section each is for, and the place reached.
+#[derive(Debug, Clone)]
+struct EntryRun<'a> {
+    numbers: &'a [u32],
+    entries: &'a [DocsIndexEntry],
+    at: Cell<usize>,
+}
+
+impl EntryRun<'_> {
+    fn entry(&self, number: u32) -> DocsIndexEntry {
+        let mut at = self.at.get();
+        while self
+            .numbers
+            .get(at)
+            .is_some_and(|&reached| reached < number)
+        {
+            at += 1;
+        }
+        self.at.set(at);
+        if self.numbers.get(at) == Some(&number) {
+            self.entries.get(at).copied().unwrap_or_default()
+        } else {
+            DocsIndexEntry::default()
+        }
+    }
+}
+
 /// A docs language's index (`AIDocsLanguageIndex`).
 #[derive(Debug, Clone, Default)]
 pub struct DocsAiLanguageIndex {
@@ -143,6 +265,8 @@ pub struct DocsAiLanguageIndex {
     pub pages: Vec<DocsIndexedPage>,
     /// How many words a page's body holds, on average.
     pub average_body_length: f64,
+    /// How many words a section's text holds, on average.
+    pub average_section_length: f64,
     /// Every word, with how many pages hold it.
     pub vocabulary: DocsVocabulary,
     page_start: Vec<u32>,
@@ -171,6 +295,34 @@ impl DocsAiLanguageIndex {
             page_to: at(&self.page_start, place + 1),
             section_from: at(&self.section_start, place),
             section_to: at(&self.section_start, place + 1),
+        }
+    }
+
+    /// Reads `term`'s entries page by page and section by section, in the index's order.
+    pub(crate) fn reader_of(&self, term: &str) -> DocsTermReader<'_> {
+        fn run_of<'a>(
+            numbers: &'a [u32],
+            entries: &'a [DocsIndexEntry],
+            run: Range<usize>,
+        ) -> EntryRun<'a> {
+            EntryRun {
+                numbers: numbers.get(run.clone()).unwrap_or_default(),
+                entries: entries.get(run).unwrap_or_default(),
+                at: Cell::new(0),
+            }
+        }
+        let run = self.run_of(term);
+        DocsTermReader {
+            pages: run_of(
+                &self.page_of,
+                &self.page_entry_of,
+                run.page_from..run.page_to,
+            ),
+            sections: run_of(
+                &self.section_of,
+                &self.section_entry_of,
+                run.section_from..run.section_to,
+            ),
         }
     }
 
@@ -229,6 +381,7 @@ pub struct DocsIndexBuilder {
     pages: Vec<DocsIndexedPage>,
     section_count: u32,
     body_lengths: u64,
+    section_lengths: u64,
     met: HashMap<String, u32>,
     words: Vec<String>,
     pages_holding: Vec<u32>,
@@ -310,10 +463,11 @@ impl DocsIndexBuilder {
             }
         }
 
+        let mut text = String::new();
         let sections: Vec<DocsIndexedSection> = input
             .sections
             .iter()
-            .map(|section| self.add_section(section))
+            .map(|section| self.add_section(section, &mut text))
             .collect();
         self.body_lengths += u64::from(input.body_length);
         self.pages.push(DocsIndexedPage {
@@ -327,10 +481,16 @@ impl DocsIndexBuilder {
             sections,
             is_guide: input.is_guide,
             name_as_asked: OnceLock::new(),
+            text: PageText::of(text),
         });
     }
 
-    fn add_section(&mut self, section: &DocsIndexSectionInput) -> DocsIndexedSection {
+    /// Adds a section, and what it says to `page_text`.
+    fn add_section(
+        &mut self,
+        section: &DocsIndexSectionInput,
+        page_text: &mut String,
+    ) -> DocsIndexedSection {
         let number = self.section_count;
         self.section_count += 1;
         let mut fields: HashMap<&str, u8> = HashMap::new();
@@ -350,12 +510,17 @@ impl DocsIndexBuilder {
             self.section_entries
                 .push((met, number, DocsIndexEntry { count, fields }));
         }
+        self.section_lengths += u64::from(word_count);
+        let text_from = page_text.len();
+        page_text.push_str(&section.text);
         DocsIndexedSection {
             number,
             title: section.title.clone(),
             anchor: section.anchor.clone(),
             word_count,
             is_other_name: section.is_other_name,
+            phrase: docs_phrase_of(&format!("{} {}", section.title, section.text)).into_boxed_str(),
+            text: text_from..page_text.len(),
         }
     }
 
@@ -419,6 +584,8 @@ impl DocsIndexBuilder {
             language: self.language,
             pages: self.pages,
             average_body_length: self.body_lengths as f64 / page_count.max(1) as f64,
+            average_section_length: self.section_lengths as f64
+                / f64::from(self.section_count.max(1)),
             vocabulary: DocsVocabulary::from_sorted(sorted, page_counts),
             page_start,
             page_of,

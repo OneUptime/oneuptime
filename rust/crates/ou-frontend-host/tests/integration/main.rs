@@ -4,6 +4,7 @@ mod acme_order_and_renewal_suite;
 mod api_reference_seo_suite;
 mod dns01_suite;
 mod docs_ai_reader_suite;
+mod docs_search_suite;
 mod docs_suite;
 mod feeds_and_tailwind_suite;
 mod frontend_host_suite;
