@@ -824,13 +824,55 @@ pub async fn find_matching_reminder_rule(
 }
 
 /// Computes and persists `nextReminderNotificationAt` for `record_id` from its project's
-/// matching reminder rule and current state.
+/// matching reminder rule and current state. The rule's interval starts at `now`.
 pub async fn refresh_reminder_schedule(
     pool: &PgPool,
     kind: ReminderRecordKind,
     project_id: Uuid,
     record_id: Uuid,
     now: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, DomainError> {
+    write_next_reminder(pool, kind, project_id, record_id, now, "").await
+}
+
+/// Has the reminders of a record follow a change of its state: they stop in a state its rule
+/// stops at, and start again once the record is open again. A reminder that is still to come
+/// stays when it is: acknowledging a record does not put off the next one. What fails is logged.
+pub(crate) async fn stop_or_restart_reminders(
+    pool: &PgPool,
+    kind: ReminderRecordKind,
+    (project_id, record_id): (Uuid, Uuid),
+) {
+    let starts_or_stops =
+        r#"AND ("nextReminderNotificationAt" IS NULL) <> ($2::timestamptz IS NULL)"#;
+    let written = write_next_reminder(
+        pool,
+        kind,
+        project_id,
+        record_id,
+        Utc::now(),
+        starts_or_stops,
+    );
+    if let Err(err) = written.await {
+        tracing::error!(
+            project_id = %project_id,
+            record_id = %record_id,
+            kind = ?kind,
+            error = %err,
+            "Failed to stop or restart the reminders of a record whose state changed"
+        );
+    }
+}
+
+/// Writes when `record_id` is next reminded of, counted from `now`, where `condition` holds:
+/// the time it worked out.
+async fn write_next_reminder(
+    pool: &PgPool,
+    kind: ReminderRecordKind,
+    project_id: Uuid,
+    record_id: Uuid,
+    now: DateTime<Utc>,
+    condition: &str,
 ) -> Result<Option<DateTime<Utc>>, DomainError> {
     let (table_name, state_col, has_starts_at) = match kind {
         ReminderRecordKind::Incident => ("Incident", "currentIncidentStateId", false),
@@ -899,7 +941,7 @@ pub async fn refresh_reminder_schedule(
         r#"UPDATE "{table_name}"
            SET "nextReminderNotificationAt" = $2,
                "updatedAt" = NOW()
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+           WHERE "_id" = $1 AND "deletedAt" IS NULL {condition}"#
     )))
     .bind(record_id)
     .bind(next_at)
