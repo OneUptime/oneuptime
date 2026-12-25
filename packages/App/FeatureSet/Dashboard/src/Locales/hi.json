@@ -6993,7 +6993,7 @@
   "Block addresses in AWS WAF": "AWS WAF में पते ब्लॉक करें",
   "Block addresses in Azure WAF": "Azure WAF में पते ब्लॉक करें",
   "Block addresses in Cloud Armor": "Cloud Armor में पते ब्लॉक करें",
-  "Block addresses is set to On its own, but no Security Admin has confirmed it yet, so it asks.": "\"पते ब्लॉक करें\" \"अपने आप\" पर सेट है, लेकिन किसी सुरक्षा एडमिन ने अभी तक इसकी पुष्टि नहीं की है, इसलिए यह पूछता है।",
+  "Block addresses is set to On its own, but no Project Owner or Project Admin has confirmed it yet, so it asks.": "\"पते ब्लॉक करें\" \"अपने आप\" पर सेट है, लेकिन किसी प्रोजेक्ट स्वामी या प्रोजेक्ट एडमिन ने अभी तक इसकी पुष्टि नहीं की है, इसलिए यह पूछता है।",
   "Block addresses with CrowdSec": "CrowdSec से पते ब्लॉक करें",
   "Block addresses without asking?": "बिना पूछे पते ब्लॉक करें?",
   "Block an address that attacks your app. Every block expires unless someone keeps it, and your own addresses are never blocked.": "उस पते को ब्लॉक करें जो आपके ऐप पर हमला करता है। हर ब्लॉक की समय-सीमा खत्म हो जाती है, जब तक कि कोई उसे बनाए न रखे, और आपके अपने पते कभी ब्लॉक नहीं होते।",
