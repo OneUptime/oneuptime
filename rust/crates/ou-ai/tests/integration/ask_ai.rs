@@ -145,6 +145,10 @@ impl ProjectLlm for ScriptedProjectLlm {
         }
         let reply = {
             let mut script = self.script.lock();
+            // Offered no tools, it goes on to what it answers.
+            while request.tools.is_none() && matches!(script.front(), Some(Reply::Tool)) {
+                script.pop_front();
+            }
             script
                 .pop_front()
                 .unwrap_or(Reply::Answer("Nothing more to add."))
@@ -1079,6 +1083,49 @@ async fn no_question_offers_a_tool_that_openai_refuses() -> TestResult {
             "{name} was not offered"
         );
     }
+    Ok(())
+}
+
+/// `#16996`: a model that asks for the same rows again and again is told so, then has to answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_that_goes_in_circles_ends_within_seven_model_calls() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut script = vec![Reply::Tool; 20];
+    script.push(Reply::Answer(ANSWER));
+    let f = fixture(pool, ScriptedProjectLlm::new(script), None).await?;
+    let asked = f.ask(the_question("Which incidents are open?")).await?;
+    assert_eq!(f.finished(asked.run).await?, "Completed");
+
+    let calls = f.llm.calls_of(OBSERVABILITY_CHAT_FEATURE);
+    assert_eq!(calls.len(), 7);
+    let told = |call: usize| {
+        calls[call]
+            .messages
+            .last()
+            .map(|last| last.content.as_str())
+    };
+    assert_eq!(
+        told(4),
+        Some("Your last 3 rounds of tool calls returned only results you had already seen. Do not repeat them: try a different approach, or answer with what you have.")
+    );
+    assert!(calls[5].tools.is_some() && calls[6].tools.is_none());
+    assert!(
+        told(6).is_some_and(|last| last.contains("this run is going in circles. Answer now")),
+        "{:?}",
+        told(6)
+    );
+    let written: Option<String> = sqlx::query_scalar(
+        r#"SELECT "contentInMarkdown" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+    )
+    .bind(asked.assistant_message)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(
+        written,
+        Some(format!(
+            "{ANSWER}\n\n_This run stopped early: it kept repeating calls that showed it nothing new._"
+        ))
+    );
     Ok(())
 }
 
