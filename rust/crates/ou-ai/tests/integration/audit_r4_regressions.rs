@@ -17,7 +17,7 @@ use ou_ai::ask_ai::page_infrastructure::{
     INFRASTRUCTURE_OUT_OF_VIEW_SECTION, PAGE_INFRASTRUCTURE_SECTION_HEADING,
 };
 use ou_ai::ask_ai::records_seen::{workflow_record_seen, WORKFLOW_DRAFT_PROPOSED_ON_KEY};
-use ou_ai::ask_ai::store::AskAiStore;
+use ou_ai::ask_ai::store::{AskAiStore, FinishedAnswer, RunCounts};
 use ou_ai::ask_ai::turn::{run_turn, ActionDeps, TurnDeps, TurnRequest, CHAT_TITLE_FEATURE};
 use ou_ai::auto_remediation::approval::Approver;
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
@@ -2278,6 +2278,7 @@ async fn a4_t8_07_ask_ai_turn_persists_records_seen_and_blocks_auto_run_on_unsee
     // verify `pausedState.recordsSeenBeforeTurn` is populated from kept history instead of `[]`.
     let other_wf_id = Uuid::new_v4();
     let prior_seen = workflow_record_seen(other_wf_id, 0, Some(&wf_graph));
+    let prior_run_id = store.create_chat_run(project_id, user_id, conv_id).await?;
     let prior_msg_id = store
         .create_message(
             project_id,
@@ -2286,24 +2287,31 @@ async fn a4_t8_07_ask_ai_turn_persists_records_seen_and_blocks_auto_run_on_unsee
             "Assistant",
             "InProgress",
             None,
+            Some(prior_run_id),
+        )
+        .await?;
+    let prior_answer = FinishedAnswer {
+        content: "Looked at another workflow earlier.".to_string(),
+        citations: json!([{
+            "id": "C1",
+            "toolName": "query_workflows",
+            "label": "Workflows",
+            "rowCount": 1,
+            "recordSeen": prior_seen,
+        }]),
+        tool_actions: json!([]),
+        widgets: json!([]),
+    };
+    let completed = store
+        .complete_answer(
+            prior_msg_id,
+            &prior_answer,
+            prior_run_id,
+            RunCounts::default(),
             None,
         )
         .await?;
-    store
-        .complete_message(
-            prior_msg_id,
-            "Looked at another workflow earlier.",
-            json!([{
-                "id": "C1",
-                "toolName": "query_workflows",
-                "label": "Workflows",
-                "rowCount": 1,
-                "recordSeen": prior_seen,
-            }]),
-            json!([]),
-            json!([]),
-        )
-        .await?;
+    assert_eq!(completed, 1);
     store
         .create_message(
             project_id,
