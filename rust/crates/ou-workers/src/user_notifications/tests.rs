@@ -2506,7 +2506,10 @@ async fn live_workspace_dms_slack_teams_mattermost_and_live_messages(
         .send_workspace_dm("Mattermost", "mm-user-1", "T", "Blocked", &about)
         .await;
     assert!(!mm_ssrf.sent);
-    assert!(mm_ssrf.status_message.contains("refused"));
+    assert_eq!(
+        mm_ssrf.status_message,
+        "Mattermost server address points to a private, loopback, or link-local address and is not allowed."
+    );
 
     server.abort();
     Ok(())
