@@ -295,6 +295,8 @@ async fn session_replay_manifest_gaps_use_bounding_chunk_indexes_and_skip_leadin
 /// finished header leaves that out, and what reads the chunks beside it does too.
 #[tokio::test]
 async fn a_finished_session_is_as_long_as_its_header_says() -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed_pg_project(&pool, TEST_TENANT_ID).await?;
     let start = 1_777_629_600_000_i64;
     for (is_finalized, length) in [(true, 30_000), (false, 2_415_000)] {
         let mock = MockClickHouse::start(move |req| {
@@ -326,7 +328,8 @@ async fn a_finished_session_is_as_long_as_its_header_says() -> TestResult {
             (200, body)
         })
         .await?;
-        let router = mock.router()?;
+        let state = (*mock.state()?).clone().with_pg_pool(pool.clone());
+        let router = analytics_router(Arc::new(state));
         for (path, session) in [("manifest", "/header"), ("user-flow", "/sessions/0")] {
             let mut asked = json!({ "rumApplicationId": RUM_APP_1 });
             if path == "manifest" {
