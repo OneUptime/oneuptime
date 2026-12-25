@@ -28,8 +28,7 @@ use thiserror::Error;
 pub const WEBHOOK_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// What the values of an answer's JSON may take in memory for each byte the
-/// answer may have: the API answers and exports measured took nine, and at
-/// most thirty.
+/// answer may have.
 const VALUE_BYTES_PER_BYTE: usize = 16;
 /// What the values of any answer may take in memory, in MB.
 const MIN_VALUES_MB: usize = 256;
@@ -100,8 +99,7 @@ pub struct BoundedResponse {
 
 impl BoundedResponse {
     /// This answer, read up to `max_bytes`, unless its body is JSON whose
-    /// values would take too much memory: beside its text, each of them has a
-    /// size of its own.
+    /// values would take more memory than they may.
     fn with_room_for_its_values(self, max_bytes: usize) -> Result<Self, PinnedRequestError> {
         let most = max_bytes.saturating_mul(VALUE_BYTES_PER_BYTE) / (1024 * 1024);
         let megabytes = most.max(MIN_VALUES_MB);

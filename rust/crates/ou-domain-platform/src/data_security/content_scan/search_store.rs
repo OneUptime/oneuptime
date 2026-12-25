@@ -1591,7 +1591,7 @@ mod tests {
         Ok((addr, handle))
     }
 
-    /// A JSON list of `megabytes` MB of the records that take the most memory for their length.
+    /// A JSON list of small records, `megabytes` MB long.
     fn small_records(megabytes: usize) -> String {
         format!("[{}0]", r#"{"a":1},"#.repeat(megabytes * 1024 * 1024 / 8))
     }

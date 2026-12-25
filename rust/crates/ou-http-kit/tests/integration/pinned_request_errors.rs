@@ -411,7 +411,6 @@ async fn a_body_over_the_limit_keeps_the_response_and_the_bytes_read() -> TestRe
     Ok(())
 }
 
-/// Beside its text, each value of JSON takes memory of its own.
 #[tokio::test]
 async fn an_answer_whose_values_take_too_much_memory_is_refused() -> TestResult {
     const MB: usize = 1024 * 1024;
