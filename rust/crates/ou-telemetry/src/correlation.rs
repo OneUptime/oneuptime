@@ -5,6 +5,7 @@
 //! `MessagingEntityKeys.ts` and `OpenStackTraceEntityKeys.ts` byte-for-byte.
 
 use crate::otlp_codec::{MetricItemV3, ScalarEntityKeys, SpanItemV3};
+use ou_config::js::trim as js_trim;
 use ou_databases::endpoint::{instance_name as database_instance_name, CallerContext};
 use ou_databases::resolver::{
     call_target as database_call_target, ADDRESS_ATTRIBUTES as DATABASE_ADDRESS_ATTRIBUTES,
@@ -122,9 +123,10 @@ impl EntityType {
     }
 }
 
-/// Canonicalizes an entity identifying attribute value: trimmed and lowercased.
+/// `canonicalizeEntityValue`: a value as an entity is known by it, without outer white space (as
+/// JavaScript reads it) and in lower case.
 pub fn canonicalize_entity_value(value: &str) -> String {
-    value.trim().to_lowercase()
+    js_trim(value).to_lowercase()
 }
 
 /// Escapes `\`, `|`, and `=` with a leading `\` so key preimages are injective.

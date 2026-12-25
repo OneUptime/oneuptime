@@ -53,6 +53,7 @@ mod pipeline_config_on_postgres;
 mod pipeline_processors;
 mod pipelines;
 mod production_gates;
+mod resources_as_stored;
 mod scrub_custom_patterns;
 mod scrub_json_texts;
 mod scrub_rules_on_postgres;

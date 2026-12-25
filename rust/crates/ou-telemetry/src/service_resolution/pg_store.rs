@@ -293,7 +293,9 @@ impl PgTelemetryServiceStore {
         self
     }
 
-    /// The oldest row of `kind` found by `lookup_key`, case aside.
+    /// The oldest row of `kind` found by `lookup_key`, case aside. A machine whose row spells
+    /// its name another way is called `lookup_key` from now on: that is how its telemetry names
+    /// it, and its pages and monitors ask for the name its row has.
     pub(super) async fn find_resource(
         &self,
         project_id: &str,
@@ -304,17 +306,37 @@ impl PgTelemetryServiceStore {
             table, identity, ..
         } = kind.table();
         let find = format!(
-            r#"SELECT "_id"::text, "retainTelemetryDataForDays", "telemetryRetentionConfig"
+            r#"SELECT "_id"::text, "retainTelemetryDataForDays", "telemetryRetentionConfig",
+                      "{identity}" = $2
                FROM "{table}"
                WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER("{identity}") = $2
                ORDER BY "createdAt" ASC LIMIT 1"#
         );
-        sqlx::query_as(sqlx::AssertSqlSafe(find))
-            .bind(project_id)
-            .bind(lookup_key)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(store_error)
+        let found: Option<(String, Option<i32>, Option<Value>, bool)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(find))
+                .bind(project_id)
+                .bind(lookup_key)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(store_error)?;
+        let Some((id, retain, config, is_spelled_so)) = found else {
+            return Ok(None);
+        };
+        if kind.is_a_machine() && !is_spelled_so {
+            let spell = format!(
+                r#"UPDATE "{table}" SET "{identity}" = $2, "version" = "version" + 1, "updatedAt" = now()
+                   WHERE "_id" = $1::uuid"#
+            );
+            let spelled = sqlx::query(sqlx::AssertSqlSafe(spell))
+                .bind(&id)
+                .bind(lookup_key)
+                .execute(&self.pool)
+                .await;
+            if let Err(err) = spelled {
+                tracing::warn!("{table} {id} keeps its name in another spelling: {err}");
+            }
+        }
+        Ok(Some((id, retain, config)))
     }
 
     /// A new row for a resource telemetry named first, created by OneUptime itself.
@@ -680,7 +702,12 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
         if kind == NonServiceResourceKind::DatabaseServer {
             return Ok(None);
         }
-        let identifier = truncate_utf16(js_trim(&resource.identifier), SERVICE_NAME_MAX_LENGTH);
+        let identifier = if kind.is_a_machine() {
+            same_text(&resource.identifier)
+        } else {
+            js_trim(&resource.identifier).to_string()
+        };
+        let identifier = truncate_utf16(&identifier, SERVICE_NAME_MAX_LENGTH);
         if identifier.is_empty() {
             return Ok(None);
         }
