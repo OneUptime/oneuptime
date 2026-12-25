@@ -336,7 +336,7 @@ OneUptime が自身について記録するすべてのメトリクスを、測�
 
 メトリクスは、OneUptime が最初に記録したときに現れます。プローブのメトリクスはプローブにだけ現れ、ジョブのメトリクスはジョブが実行されたときに現れます。
 
-This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; databases; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records all of them, but for those the note above a table leaves out.
 
 ### HTTP リクエスト
 
@@ -410,24 +410,18 @@ OneUptime 自身の PostgreSQL、ClickHouse、Valkey。`db.system.name` はデ�
 | `oneuptime.semaphore.acquire.duration` | ヒストグラム | `ms` | `semaphore.kind`, `semaphore.namespace`, `outcome` | 各試行にかかった時間 |
 | `oneuptime.semaphore.lock_lost.count` | カウンター | `1` | `semaphore.kind`, `semaphore.namespace` | 解放される前に失われたロックと許可 |
 
-### Node.js のプロセス
+### プロセス
 
 OneUptime のすべてのプロセスがこれらを記録します。Prometheus の形式では、`process.runtime.nodejs.eventloop.lag` は専用の属性の代わりに `quantile` ラベルを持ちます。値は `mean`、`p99`、`max` です。
 
+The names are those of the Node.js releases, so dashboards and alerts made with them keep working. What only Node.js has is no longer recorded: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` and `process.runtime.nodejs.active_resources`. Watch `process.runtime.nodejs.memory.rss` against the container's memory limit instead.
+
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
-| `process.runtime.nodejs.eventloop.lag` | ゲージ | `ms` | `quantile` | 前回の測定以降、イベントループが予定の処理をどれだけ遅れて実行したか。OneUptime が遅いときに最初に読む数値 |
-| `process.runtime.nodejs.eventloop.utilization` | ゲージ | `1` | — | 前回の測定以降、イベントループが処理中だった時間の割合。0 から 1 まで |
-| `process.runtime.nodejs.cpu.utilization` | ゲージ | `1` | — | 前回の測定以降にプロセスが使った CPU コア一つ分に対する割合。複数のコアでは 1 を超えます |
-| `process.runtime.nodejs.memory.heap.used` | ゲージ | `By` | — | 使用中の JavaScript ヒープ |
-| `process.runtime.nodejs.memory.heap.total` | ゲージ | `By` | — | 割り当て済みの JavaScript ヒープ |
-| `process.runtime.nodejs.memory.heap.limit` | ゲージ | `By` | — | プロセスが使えるヒープの上限 |
-| `process.runtime.nodejs.memory.heap.utilization` | ゲージ | `1` | — | 使用中のヒープの、その上限に対する割合。0 から 1 まで |
+| `process.runtime.nodejs.eventloop.lag` | ゲージ | `ms` | `quantile` | 直近 1 分間に、イベントループが予定の処理をどれだけ遅れて実行したか。OneUptime が遅いときに最初に読む数値 |
+| `process.runtime.nodejs.eventloop.utilization` | ゲージ | `1` | — | 直近 1 分間のうち、イベントループが処理中だった時間の割合。0 から 1 まで |
+| `process.runtime.nodejs.cpu.utilization` | ゲージ | `1` | — | 直近 1 分間にプロセスが使った CPU コア一つ分に対する割合。複数のコアでは 1 を超えます |
 | `process.runtime.nodejs.memory.rss` | ゲージ | `By` | — | プロセスが保持するすべてのメモリ |
-| `process.runtime.nodejs.memory.external` | ゲージ | `By` | — | JavaScript のオブジェクトが保持する、ヒープの外にあるオブジェクトのメモリ |
-| `process.runtime.nodejs.memory.array_buffers` | ゲージ | `By` | — | Node.js 自身のものを含む、バッファーのメモリ |
-| `process.runtime.nodejs.gc.duration` | ヒストグラム | `ms` | `gc.type` | 各ガベージコレクションがプロセスを止めた時間。`gc.type` ごと |
-| `process.runtime.nodejs.active_resources` | ゲージ | `1` | — | プロセスを動かし続けているハンドルとリクエスト (ソケット、タイマー、ファイル) |
 | `process.runtime.nodejs.uptime` | ゲージ | `s` | — | プロセスが動いている時間 |
 
 ### ヘルスチェック、ログ、障害

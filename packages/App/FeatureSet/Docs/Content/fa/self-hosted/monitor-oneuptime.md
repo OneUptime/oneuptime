@@ -336,7 +336,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 یک متریک وقتی ظاهر می‌شود که OneUptime نخستین بار آن را ثبت کند: متریک یک پراب فقط در پراب‌ها، و متریک یک کار وقتی کاری اجرا شود.
 
-This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; databases; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records all of them, but for those the note above a table leaves out.
 
 ### درخواست‌های HTTP
 
@@ -410,24 +410,18 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 | `oneuptime.semaphore.acquire.duration` | هیستوگرام | `ms` | `semaphore.kind`، `semaphore.namespace`، `outcome` | هر تلاش چقدر طول کشید |
 | `oneuptime.semaphore.lock_lost.count` | شمارنده | `1` | `semaphore.kind`، `semaphore.namespace` | قفل‌ها و مجوزهایی که پیش از آزاد شدن از دست رفتند |
 
-### فرایندهای Node.js
+### فرایندها
 
 هر فرایند OneUptime این‌ها را ثبت می‌کند. در قالب Prometheus، `process.runtime.nodejs.eventloop.lag` به‌جای ویژگی خودش یک برچسب `quantile` دارد: `mean`، `p99` یا `max`.
 
+The names are those of the Node.js releases, so dashboards and alerts made with them keep working. What only Node.js has is no longer recorded: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` and `process.runtime.nodejs.active_resources`. Watch `process.runtime.nodejs.memory.rss` against the container's memory limit instead.
+
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
-| `process.runtime.nodejs.eventloop.lag` | گِیج | `ms` | `quantile` | حلقه رویداد کارهایی را که موعدشان رسیده بود چقدر دیر اجرا کرد، از آخرین خوانش تاکنون: نخستین عددی که وقتی OneUptime کند است باید خواند |
-| `process.runtime.nodejs.eventloop.utilization` | گِیج | `1` | — | سهمی از زمان که حلقه رویداد از آخرین خوانش تاکنون مشغول بود، از ۰ تا ۱ |
-| `process.runtime.nodejs.cpu.utilization` | گِیج | `1` | — | سهمی از یک هسته CPU که فرایند از آخرین خوانش تاکنون مصرف کرد؛ روی چند هسته بیش از ۱ |
-| `process.runtime.nodejs.memory.heap.used` | گِیج | `By` | — | هیپ JavaScript که در حال استفاده است |
-| `process.runtime.nodejs.memory.heap.total` | گِیج | `By` | — | هیپ JavaScript که تخصیص یافته است |
-| `process.runtime.nodejs.memory.heap.limit` | گِیج | `By` | — | بیشترین هیپی که فرایند می‌تواند مصرف کند |
-| `process.runtime.nodejs.memory.heap.utilization` | گِیج | `1` | — | هیپ در حال استفاده، به‌صورت سهمی از آن سقف، از ۰ تا ۱ |
+| `process.runtime.nodejs.eventloop.lag` | گِیج | `ms` | `quantile` | حلقه رویداد کارهایی را که موعدشان رسیده بود در یک دقیقهٔ گذشته چقدر دیر اجرا کرد: نخستین عددی که وقتی OneUptime کند است باید خواند |
+| `process.runtime.nodejs.eventloop.utilization` | گِیج | `1` | — | سهمی از یک دقیقهٔ گذشته که حلقه رویداد مشغول بود، از ۰ تا ۱ |
+| `process.runtime.nodejs.cpu.utilization` | گِیج | `1` | — | سهمی از یک هسته CPU که فرایند در یک دقیقهٔ گذشته مصرف کرد؛ روی چند هسته بیش از ۱ |
 | `process.runtime.nodejs.memory.rss` | گِیج | `By` | — | همهٔ حافظه‌ای که فرایند در اختیار دارد |
-| `process.runtime.nodejs.memory.external` | گِیج | `By` | — | حافظهٔ اشیایی بیرون از هیپ که اشیای JavaScript نگهشان می‌دارند |
-| `process.runtime.nodejs.memory.array_buffers` | گِیج | `By` | — | حافظهٔ بافرها، از جمله بافرهای خود Node.js |
-| `process.runtime.nodejs.gc.duration` | هیستوگرام | `ms` | `gc.type` | هر جمع‌آوری زباله فرایند را چه مدت متوقف کرد، بر اساس `gc.type` |
-| `process.runtime.nodejs.active_resources` | گِیج | `1` | — | هندل‌ها و درخواست‌هایی که فرایند را در حال اجرا نگه می‌دارند: سوکت‌ها، تایمرها، فایل‌ها |
 | `process.runtime.nodejs.uptime` | گِیج | `s` | — | فرایند چه مدت اجرا شده است |
 
 ### بررسی‌های سلامت، لاگ‌ها و خطاها

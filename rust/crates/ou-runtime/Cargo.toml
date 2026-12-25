@@ -23,9 +23,10 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
-# Raises the limit of open files the process is started with (open_files).
+# Raises the limit of open files the process is started with (open_files), and reads the CPU time
+# it used (app_metrics::process).
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["process", "time"] }
 
 [dev-dependencies]
 tower.workspace = true
