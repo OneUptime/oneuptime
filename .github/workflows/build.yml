@@ -126,20 +126,24 @@ jobs:
       - name: Warm base images
         run: bash ./Scripts/GHA/warm_base_images.sh ./rust/Dockerfile.app
 
+      # The last link of the server's program needs more memory than the runner
+      # has (.github/actions/add-swap).
+      - uses: ./.github/actions/add-swap
+
       # The Rust App Dockerfile builds both editions (rust/Dockerfile.app):
       # --target community is the Community Edition and --target enterprise is
       # the same build plus ee/Rust and rebuilt Enterprise UI bundles.
       - name: build the Community Edition image
         uses: nick-fields/retry@v3
         with:
-          timeout_minutes: 45
+          timeout_minutes: 90
           max_attempts: 3
           command: docker build --no-cache --target community -t oneuptime-app:community -f ./rust/Dockerfile.app .
 
       - name: build the Enterprise Edition image
         uses: nick-fields/retry@v3
         with:
-          timeout_minutes: 45
+          timeout_minutes: 90
           max_attempts: 3
           command: docker build --target enterprise -t oneuptime-app:enterprise -f ./rust/Dockerfile.app .
 
@@ -261,11 +265,15 @@ jobs:
       - name: Warm base images
         run: bash ./Scripts/GHA/warm_base_images.sh ./rust/Dockerfile.probe
 
+      # The last link of the server's program needs more memory than the runner
+      # has (.github/actions/add-swap).
+      - uses: ./.github/actions/add-swap
+
       # build Rust probe image
       - name: build docker image
         uses: nick-fields/retry@v3
         with:
-          timeout_minutes: 45
+          timeout_minutes: 90
           max_attempts: 3
           command: docker build --no-cache -t oneuptime-probe:ci -f ./rust/Dockerfile.probe .
 
