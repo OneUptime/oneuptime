@@ -85,7 +85,9 @@ async fn rows_read_for_values(
 }
 
 /// Two million logs, spans and metric points of one project in the last day, of 5,000 pods and
-/// 5,000 metrics. A feature flag was switched on ten minutes ago.
+/// 5,000 metrics, each metric of hundreds of pods: the points are stored in the order of their
+/// names, and a lookup may read no further than the first few of them. A feature flag was
+/// switched on ten minutes ago.
 #[tokio::test]
 async fn a_project_with_millions_of_rows_gets_its_lists() -> TestResult {
     let tables = [
@@ -113,7 +115,7 @@ async fn a_project_with_millions_of_rows_gets_its_lists() -> TestResult {
                 "INSERT INTO {table} (_id, createdAt, projectId, primaryEntityId, \
                  retentionDate, attributes, {columns}) \
                  WITH number % 86000 AS age, now64(9) - toIntervalSecond(age) AS at, \
-                 concat('pod-', toString(number % 5000)) AS pod \
+                 concat('pod-', toString((number + intDiv(number, 5000)) % 5000)) AS pod \
                  SELECT toString(number), now(), '{TEST_TENANT_ID}', '{TEST_SERVICE_ID}', \
                  toDateTime('2099-01-01 00:00:00'), \
                  if(age < 600, map('http.route', '/pay', 'k8s.pod.name', pod, 'flag', 'on'), \
