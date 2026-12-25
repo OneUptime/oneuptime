@@ -271,7 +271,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logEnricher.plainText` | `false` | خط‌های لاگ متن ساده (غیر JSON) را هم پیوند می‌دهد. خطی را که فایل لاگ کانتینر نگه می‌دارد تغییر می‌دهد. |
 
 > [!NOTE]
-> Each line a matched process writes then stands twice in the container's log file on the node, once as zero bytes: OBI cannot stop a write, so it overwrites the line and writes it again itself, JSON or not and with a trace to link or without. The node collector drops the zero bytes. The file still fills and rotates about twice as fast, `grep` takes it for a binary file, and another log collector on the node has to drop the lines that match `^[\x00\s]*$` too. No OBI release up to 1.0.1 has an option against it, so point `ebpf.logEnricher.services` at the services whose logs you link.
+> در این حالت هر خطی که یک فرایند انتخاب‌شده می‌نویسد دو بار در فایل لاگ کانتینر روی گره می‌آید، یک بار به شکل بایت‌های صفر: OBI نمی‌تواند جلوی نوشتن را بگیرد، پس روی خط را با صفر می‌پوشاند و خودش آن را دوباره می‌نویسد؛ چه JSON باشد چه نباشد، و چه ترِیسی برای پیوند دادن باشد چه نباشد. گردآورنده گره بایت‌های صفر را دور می‌ریزد. با این حال فایل حدود دو برابر سریع‌تر پر و چرخانده می‌شود، `grep` آن را فایل باینری می‌پندارد، و هر گردآورنده لاگ دیگری روی گره هم باید خط‌هایی را که با `^[\x00\s]*$` می‌خوانند دور بریزد. هیچ نسخه‌ای از OBI تا 1.0.1 گزینه‌ای برای جلوگیری از آن ندارد، پس `ebpf.logEnricher.services` را روی سرویس‌هایی بگذارید که لاگ‌هایشان را پیوند می‌دهید.
 
 #### عامل‌های APM که با آن از کار می‌افتند
 

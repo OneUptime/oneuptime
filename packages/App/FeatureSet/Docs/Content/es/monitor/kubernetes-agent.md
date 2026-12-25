@@ -271,7 +271,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logEnricher.plainText` | `false` | Enlaza también las líneas de registro en texto sin formato (que no son JSON). Cambia la línea que conserva el archivo de registro del contenedor. |
 
 > [!NOTE]
-> Each line a matched process writes then stands twice in the container's log file on the node, once as zero bytes: OBI cannot stop a write, so it overwrites the line and writes it again itself, JSON or not and with a trace to link or without. The node collector drops the zero bytes. The file still fills and rotates about twice as fast, `grep` takes it for a binary file, and another log collector on the node has to drop the lines that match `^[\x00\s]*$` too. No OBI release up to 1.0.1 has an option against it, so point `ebpf.logEnricher.services` at the services whose logs you link.
+> Cada línea que escribe un proceso seleccionado aparece entonces dos veces en el archivo de registro del contenedor en el nodo, una de ellas como bytes nulos: OBI no puede detener una escritura, así que sobrescribe la línea y la vuelve a escribir él mismo, sea JSON o no y haya o no una traza que enlazar. El colector de nodo descarta los bytes nulos. Aun así, el archivo se llena y rota más o menos el doble de rápido, `grep` lo toma por un archivo binario y cualquier otro colector de registros del nodo también tiene que descartar las líneas que coinciden con `^[\x00\s]*$`. Ninguna versión de OBI hasta la 1.0.1 tiene una opción para evitarlo, así que apunta `ebpf.logEnricher.services` a los servicios cuyos registros enlazas.
 
 #### Agentes APM que fallan con él
 

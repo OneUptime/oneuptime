@@ -271,7 +271,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logEnricher.plainText` | `false` | Kobler også loglinjer i almindelig tekst (ikke JSON). Ændrer den linje, som containerens logfil beholder. |
 
 > [!NOTE]
-> Each line a matched process writes then stands twice in the container's log file on the node, once as zero bytes: OBI cannot stop a write, so it overwrites the line and writes it again itself, JSON or not and with a trace to link or without. The node collector drops the zero bytes. The file still fills and rotates about twice as fast, `grep` takes it for a binary file, and another log collector on the node has to drop the lines that match `^[\x00\s]*$` too. No OBI release up to 1.0.1 has an option against it, so point `ebpf.logEnricher.services` at the services whose logs you link.
+> Hver linje, som en udvalgt proces skriver, står så to gange i containerens logfil på noden, den ene gang som nulbytes: OBI kan ikke stoppe en skrivning, så den overskriver linjen og skriver den selv igen, uanset om den er JSON, og om der er et spor at koble til. Node-collectoren kasserer nulbytes. Filen fyldes og roteres stadig omtrent dobbelt så hurtigt, `grep` tager den for en binær fil, og en anden logindsamler på noden skal også kassere de linjer, der matcher `^[\x00\s]*$`. Ingen OBI-udgivelse til og med 1.0.1 har en indstilling mod det, så lad `ebpf.logEnricher.services` pege på de services, hvis logs du kobler.
 
 #### APM-agenter, der går ned med det
 

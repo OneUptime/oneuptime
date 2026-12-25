@@ -271,7 +271,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logEnricher.plainText` | `false` | 同时关联纯文本(非 JSON)日志行。会改变容器日志文件所保留的那一行。 |
 
 > [!NOTE]
-> Each line a matched process writes then stands twice in the container's log file on the node, once as zero bytes: OBI cannot stop a write, so it overwrites the line and writes it again itself, JSON or not and with a trace to link or without. The node collector drops the zero bytes. The file still fills and rotates about twice as fast, `grep` takes it for a binary file, and another log collector on the node has to drop the lines that match `^[\x00\s]*$` too. No OBI release up to 1.0.1 has an option against it, so point `ebpf.logEnricher.services` at the services whose logs you link.
+> 此时，被选中的进程写出的每一行都会在节点上的容器日志文件中出现两次，其中一次全是 NUL 字节：OBI 无法阻止写入，因此无论该行是不是 JSON、有没有可关联的追踪，它都会先覆盖该行，再自己重新写一遍。节点采集器会丢弃这些 NUL 字节。但文件写满和轮转的速度仍约为原来的两倍，`grep` 会把它当作二进制文件，节点上的其他日志采集器也必须丢弃匹配 `^[\x00\s]*$` 的行。到 1.0.1 为止，OBI 的任何版本都没有避免这一点的选项，因此请让 `ebpf.logEnricher.services` 只指向需要关联日志的服务。
 
 #### 与之一起会崩溃的 APM 代理
 

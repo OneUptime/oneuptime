@@ -271,7 +271,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logEnricher.plainText` | `false` | プレーンテキスト (JSON 以外) のログ行にもリンクを付けます。コンテナーのログファイルに残る行が変わります。 |
 
 > [!NOTE]
-> Each line a matched process writes then stands twice in the container's log file on the node, once as zero bytes: OBI cannot stop a write, so it overwrites the line and writes it again itself, JSON or not and with a trace to link or without. The node collector drops the zero bytes. The file still fills and rotates about twice as fast, `grep` takes it for a binary file, and another log collector on the node has to drop the lines that match `^[\x00\s]*$` too. No OBI release up to 1.0.1 has an option against it, so point `ebpf.logEnricher.services` at the services whose logs you link.
+> この場合、対象のプロセスが書き込む各行は、ノード上のコンテナーのログファイルに 2 回残り、そのうち 1 回は NUL バイトだけの行になります。OBI は書き込みを止められないため、JSON かどうかやリンクするトレースの有無にかかわらず、行を NUL バイトで上書きしてから自分で書き直します。ノードコレクターは NUL バイトの行を捨てます。それでもファイルはおよそ 2 倍の速さでいっぱいになってローテーションされ、`grep` はそのファイルをバイナリとみなし、ノード上の別のログコレクターも `^[\x00\s]*$` に一致する行を捨てる必要があります。1.0.1 までの OBI には、これを避けるオプションがありません。そのため、`ebpf.logEnricher.services` にはログをリンクするサービスだけを指定してください。
 
 #### これと一緒にクラッシュする APM エージェント
 
