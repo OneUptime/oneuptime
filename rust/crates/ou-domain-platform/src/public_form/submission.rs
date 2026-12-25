@@ -294,17 +294,6 @@ pub(super) fn merge_uuids(first: Vec<Uuid>, second: Vec<Uuid>) -> Vec<Uuid> {
     out
 }
 
-/// Applies Node's `IncidentService` template fallback rule: the template's list
-/// (labels, monitors, on-call policies) is used ONLY when neither the submitter's
-/// answers nor the form's `targetSettings` produced any usable IDs.
-pub fn resolve_template_fallback_ids(explicit: Vec<Uuid>, template: Vec<Uuid>) -> Vec<Uuid> {
-    if explicit.is_empty() {
-        template
-    } else {
-        explicit
-    }
-}
-
 pub(super) fn default_option_values_for_form(form: &FormRecord) -> HashMap<String, String> {
     let mut defaults = HashMap::new();
     match FormTargetType::from_stored(&form.target_type) {

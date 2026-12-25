@@ -25,6 +25,7 @@ mod external_calendar_read_now;
 mod file_response;
 mod form_conversations_pg;
 mod form_files_by_every_way_pg;
+mod form_incident_templates_pg;
 mod form_people_pg;
 mod form_templates_pg;
 mod form_text_is_harmless_pg;
