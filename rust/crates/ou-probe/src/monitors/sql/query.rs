@@ -369,6 +369,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_server_that_refuses_is_named_by_the_address_tried() -> TestResult {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let refused = format!("connect ECONNREFUSED {closed}");
+        let behind_tedious = format!("Failed to connect to ***:{} - {refused}", closed.port());
+        for (engine, cause) in [
+            ("PostgreSQL", &refused),
+            ("MySQL", &refused),
+            ("Microsoft SQL Server", &behind_tedious),
+        ] {
+            let mut step = config(engine, closed, "select 1");
+            step.connection.host = "db.example.com".to_string();
+            step.connection.pinned_ips = Some(vec![closed.ip()]);
+            let res = execute_sql_query(&step, 0, &online(), "m")
+                .await
+                .ok_or("no result")?;
+            assert_eq!(&res.failure_cause, cause, "{engine}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn refused_steps_never_connect() -> TestResult {
         let addr: std::net::SocketAddr = "127.0.0.1:9".parse()?;
         let refused = |reason: &str| SqlMonitorResponse {

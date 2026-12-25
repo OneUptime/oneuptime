@@ -375,24 +375,26 @@ async fn on_a_blocking_thread<T: Send + 'static>(
 }
 
 /// Connects TCP directly to one of `pinned_ips` without performing any OS DNS lookup,
-/// falling back to `(host, port)` only when no pinned IPs were supplied.
+/// falling back to `(host, port)` only when no pinned IPs were supplied. A failure is what the
+/// last address tried said, in the words of the TS probe's sockets.
 async fn connect_tcp_pinned(
     host: &str,
     port: u16,
     pinned_ips: Option<&[IpAddr]>,
-) -> io::Result<TcpStream> {
+) -> Result<TcpStream, String> {
     let Some(ips) = pinned_ips.filter(|ips| !ips.is_empty()) else {
-        return TcpStream::connect((host, port)).await;
+        return TcpStream::connect((host, port))
+            .await
+            .map_err(|error| socket_error_message(&error, host, port));
     };
-    let mut last_err = None;
+    let mut failure = String::new();
     for &ip in ips {
         match TcpStream::connect(SocketAddr::new(ip, port)).await {
             Ok(stream) => return Ok(stream),
-            Err(err) => last_err = Some(err),
+            Err(error) => failure = socket_error_message(&error, &ip.to_string(), port),
         }
     }
-    Err(last_err
-        .unwrap_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no pinned IP connected")))
+    Err(failure)
 }
 
 async fn connect_with_options(
@@ -427,12 +429,9 @@ async fn connect_with_options(
     let open = async {
         let tcp = connect_tcp_pinned(host, port, config.pinned_ips.as_deref())
             .await
-            .map_err(|error| {
+            .map_err(|failure| {
                 DbError::coded(
-                    format!(
-                        "Failed to connect to {host}:{port} - {}",
-                        socket_error_message(&error, host, port)
-                    ),
+                    format!("Failed to connect to {host}:{port} - {failure}"),
                     "ESOCKET",
                 )
             })?;

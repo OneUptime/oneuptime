@@ -3,19 +3,10 @@
 use super::*;
 use ou_runtime::faults;
 
-#[derive(Debug, Clone)]
-pub(super) enum TlsVerifyFailure {
-    Expired,
-    SelfSigned,
-    UnknownAuthority,
-    Revoked,
-    Handshake(String),
-}
-
 #[derive(Debug)]
 pub(super) struct ClassifyingTlsVerifier {
     inner: Arc<WebPkiServerVerifier>,
-    failure: Arc<Mutex<Option<TlsVerifyFailure>>>,
+    fault: Arc<Mutex<Option<CertificateFault>>>,
     allow_self_signed: bool,
     recorded_cert: Option<Arc<Mutex<Option<RecordedHopCert>>>>,
 }
@@ -53,27 +44,11 @@ impl ServerCertVerifier for ClassifyingTlsVerifier {
                 Ok(verified)
             }
             Err(err) => {
-                let classified = match &err {
-                    RustlsError::InvalidCertificate(
-                        CertificateError::Expired | CertificateError::ExpiredContext { .. },
-                    ) => TlsVerifyFailure::Expired,
-                    RustlsError::InvalidCertificate(CertificateError::Revoked) => {
-                        TlsVerifyFailure::Revoked
-                    }
-                    RustlsError::InvalidCertificate(CertificateError::UnknownIssuer) => {
-                        let parsed = parse_x509_der(end_entity.as_ref()).ok();
-                        let is_self_signed = parsed
-                            .as_ref()
-                            .is_some_and(|cert| cert.is_self_signed && intermediates.is_empty());
-                        if is_self_signed {
-                            TlsVerifyFailure::SelfSigned
-                        } else {
-                            TlsVerifyFailure::UnknownAuthority
-                        }
-                    }
-                    other => TlsVerifyFailure::Handshake(other.to_string()),
-                };
-                *self.failure.lock() = Some(classified);
+                if let RustlsError::InvalidCertificate(why) = &err {
+                    let name = server_name.to_str();
+                    let fault = CertificateFault::of(why, &name, Some(end_entity), intermediates);
+                    *self.fault.lock() = Some(fault);
+                }
                 Err(err)
             }
         }
@@ -109,7 +84,7 @@ pub(super) struct ParsedClientIdentity {
 
 pub(super) fn build_classifying_tls_config(
     trusted_cas: &TrustedCas,
-    failure: Arc<Mutex<Option<TlsVerifyFailure>>>,
+    fault: Arc<Mutex<Option<CertificateFault>>>,
     allow_self_signed: bool,
     client_identity: Option<&ParsedClientIdentity>,
     recorded_cert: Option<Arc<Mutex<Option<RecordedHopCert>>>>,
@@ -123,7 +98,7 @@ pub(super) fn build_classifying_tls_config(
         .build()?;
     let verifier = Arc::new(ClassifyingTlsVerifier {
         inner,
-        failure,
+        fault,
         allow_self_signed,
         recorded_cert,
     });
