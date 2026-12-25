@@ -471,6 +471,91 @@ async fn the_record_names_the_custom_fields_that_went_out() -> TestResult {
     Ok(())
 }
 
+/// #17816: a picture in a rich text field is the project's alone until a message carries the field.
+/// When the message arrives, anybody can load the picture.
+#[tokio::test]
+async fn the_pictures_of_a_message_can_be_loaded_when_it_arrives() -> TestResult {
+    let Some(shop) = Subscribed::new().await? else {
+        return Ok(());
+    };
+    let project = shop.project.to_string();
+    let other = json!({ "name": "Other" });
+    let other = seed_row(&shop.pool, "", "Project", other).await?;
+    for (picture, project) in [
+        ("included", &project),
+        ("placed", &project),
+        ("not-sent", &project),
+        ("of-another", &other),
+    ] {
+        let file = json!({
+            "name": "chart.png",
+            "fileType": "image/png",
+            "file": "\\x89504e47",
+            "imageAccessToken": format!("{picture}-0123456789ab"),
+            "isPublic": false,
+        });
+        seed_row(&shop.pool, project, "File", file).await?;
+    }
+    let shows = |picture: &str| {
+        format!("![chart](https://oneuptime.example.com/file/image/access-token/{picture}-0123456789ab)")
+    };
+    for (name, is_included) in [("Cause", true), ("Impact", false), ("Internal", false)] {
+        let field = json!({
+            "name": name,
+            "variableKey": name.to_lowercase(),
+            "customFieldType": "Markdown",
+            "includeInSubscriberNotifications": is_included,
+        });
+        shop.row("IncidentCustomField", field).await?;
+    }
+    // The page's Slack messages place a field of their own. So would its emails, but it has no
+    // mail server of its own to send them through.
+    for (method, places) in [("Slack", "impact"), ("Email", "internal")] {
+        let template = json!({
+            "templateName": method,
+            "eventType": "Subscriber Incident Created",
+            "notificationMethod": method,
+            "emailSubject": "Down",
+            "templateBody": format!("Look: {{{{incident.customFields.{places}}}}}"),
+        });
+        let template = shop
+            .row("StatusPageSubscriberNotificationTemplate", template)
+            .await?;
+        let linked = json!({
+            "statusPageId": shop.page,
+            "statusPageSubscriberNotificationTemplateId": template,
+        });
+        let link = "StatusPageSubscriberNotificationTemplateStatusPage";
+        shop.row(link, linked).await?;
+    }
+    for (column, picture) in [
+        ("subscriberWebhook", "included"),
+        ("slackIncomingWebhookUrl", "placed"),
+    ] {
+        let is_public = format!(
+            r#"SELECT "isPublic" FROM "File" WHERE "imageAccessToken" = '{picture}-0123456789ab'"#
+        );
+        shop.subscriber_that_asks(column, is_public).await?;
+    }
+    let cause = [shows("included"), shows("of-another")].join(" ");
+    let fields = json!({
+        "Cause": cause,
+        "Impact": shows("placed"),
+        "Internal": shows("not-sent"),
+    });
+    let incident = shop.incident(json!({ "customFields": fields })).await?;
+
+    let record = sent(&shop, Kind::IncidentCreated, incident, |_| ()).await?;
+    assert_eq!(record.settlement(), Settlement::Sent, "{record:?}");
+    let public: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "imageAccessToken" FROM "File" WHERE "isPublic" ORDER BY "imageAccessToken""#,
+    )
+    .fetch_all(&shop.pool)
+    .await?;
+    assert_eq!(public, ["included-0123456789ab", "placed-0123456789ab"]);
+    Ok(())
+}
+
 /// #17117: the feed says of each message whether everyone was sent it, in words of its own, and
 /// beside that what went out where.
 #[tokio::test]
