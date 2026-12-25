@@ -6,6 +6,8 @@ use crate::common::{router, TestResult};
 use crate::form_ways_in::{FormProject, Target, TestForm, WayIn, WAYS_AND_TARGETS};
 use axum::http::StatusCode;
 use axum::Router;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
 use ou_db_pg::{find_table, InteractionProps};
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
@@ -221,6 +223,40 @@ async fn a_form_that_is_sent_in_starts_its_workflow() -> TestResult {
             runs[0].logs
         );
     }
+    Ok(())
+}
+
+/// The names somebody typed: their own, and the one of a file they sent. A step of the workflow may
+/// post them to a chat as they are.
+#[tokio::test]
+async fn a_name_a_visitor_typed_mentions_nobody_in_the_workflow() -> TestResult {
+    let server = ou_testkit::or_skip!(Server::start().await?);
+    let workflow_id = server.add_workflow(json!({})).await?;
+    let photos = json!({ "id": "photos", "source": "Question", "label": "Photos", "type": "Multiple files" });
+    let on_submit = json!({ "triggerWorkflowId": workflow_id });
+    let form = (server.project)
+        .add_form("Desk", Target::Incident, &[photos], on_submit)
+        .await?;
+    let photo = json!({
+        "name": "<@U0123ANA>.png",
+        "fileType": "image/png",
+        "data": STANDARD.encode(b"\x89PNG\r\n\x1a\n"),
+    });
+    let answers =
+        json!({ "title": "Printer is on fire", "name": "Jo <!channel>", "photos": [photo] });
+    let submitted = form.submit(&server.router, WayIn::Link, &answers).await?;
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.text()?);
+
+    let runs = server.runs_of(workflow_id).await?;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let returned = &runs[0].trigger_returned;
+    let name = "Jo <\u{2060}!channel>";
+    assert_eq!(returned["submitterName"], name);
+    assert_eq!(returned["answers"]["name"], name);
+    assert_eq!(
+        returned["answers"]["photos"][0]["name"],
+        "<\u{2060}@U0123ANA>.png"
+    );
     Ok(())
 }
 

@@ -844,8 +844,8 @@ async fn each_channel_hears_what_its_rules_chose_in_the_thread_they_ask_for() ->
     assert!(posts[0].get("thread_ts").is_none());
     let root = posts[1]["thread_ts"].as_str().unwrap_or_default();
     assert!(root.ends_with(".1"), "{}", posts[1]);
-    // What was typed in the note does not call the whole channel.
-    assert!(!posts[1].to_string().contains("<!here>"), "{}", posts[1]);
+    // Somebody of the team wrote the note: a mention in it calls whom it names (#17014).
+    assert!(posts[1].to_string().contains("<!here>"), "{}", posts[1]);
     Ok(())
 }
 

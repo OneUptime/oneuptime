@@ -1313,7 +1313,7 @@ async fn fix_data_security_issue_with_ai_chooses_repo_and_starts_infra_and_telem
             ),
             &format!(
                 r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
-                   VALUES ('{svc_id}', 1, '{{project}}', 'checkout-api', 'checkout-{svc_id}')"#
+                   VALUES ('{svc_id}', 1, '{{project}}', 'checkout <!channel>', 'checkout-{svc_id}')"#
             ),
         ])
         .await?;
@@ -1471,5 +1471,17 @@ async fn fix_data_security_issue_with_ai_chooses_repo_and_starts_infra_and_telem
         ))
         .await?;
     assert_eq!(updated_tel_issue[0]["codeFixTaskId"], tel_runs[0]["_id"]);
+    // The service's name comes from its telemetry: it mentions nobody.
+    let told = platform
+        .read(&format!(
+            r#"SELECT "feedInfoInMarkdown" FROM "DataSecurityIssueFeed"
+               WHERE "dataSecurityIssueId" = '{telemetry_issue}'
+                 AND "dataSecurityIssueFeedEventType" = 'AiFixRequested'"#
+        ))
+        .await?;
+    assert_eq!(told.len(), 1, "{told:?}");
+    let told = told[0]["feedInfoInMarkdown"].as_str().unwrap_or_default();
+    assert!(told.contains("checkout"), "{told}");
+    assert!(!told.contains("<!channel>"), "{told}");
     Ok(())
 }

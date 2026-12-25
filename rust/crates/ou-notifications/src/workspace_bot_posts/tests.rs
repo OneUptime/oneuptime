@@ -11,6 +11,23 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::TcpListener;
 
+/// The team wrote the first two mentions, a visitor of a form the third.
+#[test]
+fn a_mention_the_team_wrote_reaches_slack_and_a_visitors_does_not() {
+    let visitors = ou_markdown::neutralize_untrusted_markdown("<!channel> help");
+    let blocks = slack_blocks_of(&[
+        PostBlock::Markdown(format!(
+            "Call <!subteam^S0SRE> and <@U0123ANA>.\n\n{visitors}"
+        )),
+        PostBlock::Context("Seen by <!here>".to_string()),
+    ]);
+    assert_eq!(
+        blocks[0]["text"]["text"],
+        json!("Call <!subteam^S0SRE> and <@U0123ANA>.\n\n&lt;\u{2060}!channel&gt; help")
+    );
+    assert_eq!(blocks[1]["elements"][0]["text"], json!("Seen by <!here>"));
+}
+
 #[test]
 fn a_card_draws_titles_and_markdown_and_no_divider() {
     let card = teams_card_of(&[
