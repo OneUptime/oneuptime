@@ -1,7 +1,8 @@
 //! A message that holds a secret: every member of a project reads its logs, and none of them may
-//! read the code that proves whose a phone number is (#16926).
+//! read the code that proves whose a phone number is (#16926), nor a link that answers somebody
+//! else's page (#17886).
 
-use super::{local_ssrf_policy, mock_telephony_and_chat_router};
+use super::{local_ssrf_policy, mock_telephony_and_chat_router, seed_timeline};
 use crate::test_helpers::seed_row;
 use crate::user_notifications::{ChannelDispatcher, NotificationAbout, GLOBAL_CONFIG_ID};
 use axum::routing::post;
@@ -9,6 +10,7 @@ use axum::{Json, Router};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient};
+use ou_notifications::slack::SlackClient;
 use ou_notifications::voice_sms::TwimlStep;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -104,6 +106,12 @@ async fn logged_texts(pool: &PgPool, project: Uuid) -> Result<Vec<String>, sqlx:
            SELECT 'whatsapp: ' || "messageText" FROM "WhatsAppLog" WHERE "projectId" = $1
            UNION ALL
            SELECT 'telegram: ' || "messageText" FROM "TelegramLog" WHERE "projectId" = $1
+           UNION ALL
+           SELECT 'chat: ' || "message" FROM "WorkspaceNotificationLog" WHERE "projectId" = $1
+           UNION ALL
+           SELECT 'webhook: ' || "requestBody" FROM "WebhookLog" WHERE "projectId" = $1
+           UNION ALL
+           SELECT 'answer: ' || "responseBody" FROM "WebhookLog" WHERE "projectId" = $1
            ORDER BY 1"#,
     )
     .bind(project)
@@ -166,6 +174,114 @@ async fn a_code_is_in_no_log_whether_it_is_sent_or_not() -> TestResult {
                 .map(|log| format!("{log}: Your code is {CODE}.")),
         );
     }
+    Ok(())
+}
+
+/// A page goes out with the link that answers it, by text message, WhatsApp, Telegram, chat and
+/// webhook, and each log holds it without: the link to the record stays.
+#[tokio::test]
+async fn a_page_is_logged_without_the_links_that_answer_it() -> TestResult {
+    const RECORD: &str = "https://oneuptime.example.com/dashboard/p1/incidents/i1";
+    const ANSWER: &str = "https://oneuptime.example.com/l/aB3dE5gH";
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+    let taken = Arc::clone(&sent);
+    // Answers as each of the services does, and says back what it was sent.
+    let services = Router::new().fallback(move |body: String| {
+        taken.lock().push(body.clone());
+        async move {
+            Json(json!({
+                "channel": "D1", "messages": [{ "id": "wamid.1" }], "ok": true,
+                "result": { "message_id": 7 }, "sent": body, "sid": "SM1", "ts": "1.1",
+            }))
+        }
+    });
+    let address = serve(services).await?;
+    let dispatcher = dispatcher(&pool, address)
+        .with_slack_client(SlackClient::new(format!("http://{address}"), false));
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET
+               "metaWhatsAppAccessToken" = 'token', "metaWhatsAppPhoneNumberId" = 'phone',
+               "telegramBotToken" = 'token', "telegramBotUsername" = 'acme_bot',
+               "twilioAccountSID" = 'AC1', "twilioAuthToken" = 'token',
+               "twilioPrimaryPhoneNumber" = '+15550007777'
+           WHERE "_id" = $1"#,
+    )
+    .bind(GLOBAL_CONFIG_ID)
+    .execute(&pool)
+    .await?;
+    let project = project(&pool, json!({})).await?;
+    let slack = json!({
+        "workspaceType": "Slack", "authToken": "made-up-bot-token",
+        "workspaceProjectId": "T1", "miscData": {},
+    });
+    seed_row(
+        &pool,
+        &project.to_string(),
+        "WorkspaceProjectAuthToken",
+        slack,
+    )
+    .await?;
+    let ada = json!({ "email": "ada@example.com", "name": "Ada" });
+    let ada = Uuid::parse_str(&seed_row(&pool, "", "User", ada).await?)?;
+    let about = NotificationAbout {
+        project_id: Some(project),
+        user_id: Some(ada),
+        user_on_call_log_timeline_id: Some(
+            seed_timeline(&pool, project, ada, "Sending", "").await?,
+        ),
+        ..NotificationAbout::default()
+    };
+
+    let text = format!("Checkout is down: {RECORD} Ack: {ANSWER}");
+    let to = "+15551230001";
+    let template = "Checkout is down: {{1}} Ack: {{2}}";
+    let names = ["record".to_string(), "answer".to_string()];
+    let values = HashMap::from([
+        ("record".to_string(), RECORD.to_string()),
+        ("answer".to_string(), ANSWER.to_string()),
+    ]);
+    let hook = json!({ "acknowledgeUrl": ANSWER, "viewUrl": RECORD });
+    let outcomes = [
+        dispatcher.send_sms(to, &text, &about).await,
+        dispatcher
+            .send_whatsapp(to, "page", "en", template, &names, &values, &text, &about)
+            .await,
+        dispatcher.send_telegram("12345", &text, None, &about).await,
+        dispatcher
+            .send_workspace_dm("Slack", "U1", "Page", &text, &about)
+            .await,
+        dispatcher
+            .send_webhook(&format!("http://{address}/hook"), None, None, &hook, &about)
+            .await,
+    ];
+    for outcome in &outcomes {
+        assert!(outcome.sent, "{}", outcome.status_message);
+    }
+    let sent = std::mem::take(&mut *sent.lock());
+    assert_eq!(sent.len(), outcomes.len(), "{sent:?}");
+    assert!(
+        sent.iter().all(|body| body.contains("aB3dE5gH")),
+        "{sent:?}"
+    );
+
+    let logs = logged_texts(&pool, project).await?;
+    let (answer, logs) = logs.split_first().ok_or("nothing is logged")?;
+    assert!(
+        answer.contains(RECORD) && !answer.contains("aB3dE5gH"),
+        "{answer}"
+    );
+    let logged = format!("Checkout is down: {RECORD} Ack: [link]");
+    assert_eq!(
+        logs,
+        [
+            format!("chat: {logged}"),
+            format!("sms: {logged}"),
+            format!("telegram: {logged}"),
+            format!(r#"webhook: {{"acknowledgeUrl":"[link]","viewUrl":"{RECORD}"}}"#),
+            format!("whatsapp: {logged}"),
+        ]
+    );
     Ok(())
 }
 

@@ -56,6 +56,7 @@ use ou_notifications::push_support::{
     build_expo_push_client, load_or_create_vapid_keys_with_pool, DEFAULT_VAPID_SUBJECT,
 };
 use ou_notifications::router::stores::ProjectCallSmsConfigRecord;
+use ou_notifications::secret_messages::{without_answering_links, MESSAGE_NOT_LOGGED};
 use ou_notifications::slack::SlackClient;
 use ou_notifications::smtp_egress::{HostResolver, SystemResolver};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
@@ -67,6 +68,7 @@ use ou_notifications::webhook_target::{allowed_webhook_target, MATTERMOST_SERVER
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
+use std::borrow::Cow;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -107,6 +109,18 @@ pub fn truncated_for_webhook_log(text: &str, max: usize) -> String {
         return text.to_string();
     }
     format!("{}…[truncated]", js::substring(text, max))
+}
+
+/// What a log keeps of `text`, sent about `about`: nothing of a message that holds a secret, and
+/// a page without the links that answer it.
+fn logged_text<'a>(text: &'a str, about: &NotificationAbout) -> Cow<'a, str> {
+    if about.is_sensitive {
+        Cow::Borrowed(MESSAGE_NOT_LOGGED)
+    } else if about.user_on_call_log_timeline_id.is_some() {
+        Cow::Owned(without_answering_links(text))
+    } else {
+        Cow::Borrowed(text)
+    }
 }
 
 /// What a webhook's log says of the endpoint's answer, in Node's words

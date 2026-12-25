@@ -1,6 +1,6 @@
 # Registros de notificación
 
-Los registros de notificación listan cada mensaje que OneUptime envió para tu proyecto, una pestaña por canal, y qué fue de cada uno: si salió, si llegó y, si no, por qué. Ábrelos en **Ajustes del proyecto → Notificaciones → Registros de notificación**, o en **Registros de notificación** de un incidente, una alerta, un evento de mantenimiento, una página de estado o una política de guardia, para ver lo que se envió sobre ellos.
+Los registros de notificación listan cada mensaje que OneUptime envió para tu proyecto, una pestaña por canal, y qué fue de cada uno: si salió, si llegó y, si no, por qué. Ábrelos en **Ajustes del proyecto → Notificaciones → Registros de notificación**, o en **Registros de notificación** de un incidente, una alerta, un evento de mantenimiento, una página de estado o una política de guardia, para ver lo que se envió sobre ellos. En el mensaje de un aviso, `[link]` ocupa el lugar de los enlaces que lo reconocen y lo escalan, que son solo para la persona a la que se envió.
 
 :::cards
 - [Cómo leer un estado](#cómo-leer-un-estado): Su color dice dónde está el mensaje, y al señalarlo dice qué significa.

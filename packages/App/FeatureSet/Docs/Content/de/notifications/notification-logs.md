@@ -1,6 +1,6 @@
 # Benachrichtigungsprotokolle
 
-Benachrichtigungsprotokolle listen jede Nachricht auf, die OneUptime für Ihr Projekt gesendet hat, mit einem Tab pro Kanal, und zeigen, was aus jeder wurde: ob sie hinausging, ob sie ankam und, falls nicht, warum. Sie finden sie unter **Projekteinstellungen → Benachrichtigungen → Benachrichtigungsprotokolle** oder unter **Benachrichtigungsprotokolle** bei einem Vorfall, einer Warnung, einem Wartungsereignis, einer Statusseite oder einer Bereitschaftsrichtlinie, für das, was dazu gesendet wurde.
+Benachrichtigungsprotokolle listen jede Nachricht auf, die OneUptime für Ihr Projekt gesendet hat, mit einem Tab pro Kanal, und zeigen, was aus jeder wurde: ob sie hinausging, ob sie ankam und, falls nicht, warum. Sie finden sie unter **Projekteinstellungen → Benachrichtigungen → Benachrichtigungsprotokolle** oder unter **Benachrichtigungsprotokolle** bei einem Vorfall, einer Warnung, einem Wartungsereignis, einer Statusseite oder einer Bereitschaftsrichtlinie, für das, was dazu gesendet wurde. In der Nachricht einer Alarmierung steht `[link]` anstelle der Links, die sie bestätigen und eskalieren: Sie sind nur für die Person bestimmt, an die sie ging.
 
 :::cards
 - [Einen Status lesen](#einen-status-lesen): Seine Farbe zeigt, wo die Nachricht ist, und wenn Sie darauf zeigen, sagt er, was er bedeutet.
