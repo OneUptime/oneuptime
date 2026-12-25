@@ -1,9 +1,10 @@
 //! `acknowledge`, `resolve`, `start`, `end` and `add-note` (#14472, finding 1): each asks the
 //! state table only for the flags it has, moves the record by a row of its state timeline, and
-//! leaves a record that is there already as it is.
+//! leaves a record that is there already, or past it, as it is.
 
 use crate::support::*;
 use ou_cli::CliExitCode;
+use serde_json::{json, Value};
 
 const TIMELINE_STATES: &str = r#"SELECT "incidentStateId"::text FROM "IncidentStateTimeline" WHERE "incidentId" = $1::uuid ORDER BY "createdAt""#;
 
@@ -76,6 +77,59 @@ async fn an_incident_past_acknowledged_is_left_as_it_is() -> TestResult {
     for incident in [INCIDENT_2, INCIDENT_3] {
         assert!(server.texts(TIMELINE_STATES, incident).await?.is_empty());
     }
+    Ok(())
+}
+
+/// REGRESSION (#18747): the other actions asked the server for a move back, which it refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_past_a_state_is_left_as_it_is_by_every_action() -> TestResult {
+    let Some(server) = RealServer::start().await? else {
+        return Ok(());
+    };
+    // A state of the project's own after Resolved, and an event that ran to its last state.
+    let closed = "a1000000-0000-4000-8000-000000000005";
+    let is_in = |state: &str| {
+        format!(
+            r#"UPDATE "ScheduledMaintenance" SET "currentScheduledMaintenanceStateId" = '{state}' WHERE "_id" = '{MAINTENANCE_5}';"#
+        )
+    };
+    server
+        .run_sql(&format!(
+            r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState") VALUES
+  ('{closed}', 1, '{PROJECT_ID}', 'Closed', 'closed', '#808080', 5, false, false, false);
+UPDATE "Incident" SET "currentIncidentStateId" = '{closed}' WHERE "_id" = '{INCIDENT_3}';
+{}"#,
+            is_in(MAINTENANCE_COMPLETED)
+        ))
+        .await?;
+
+    let out = server.cli(&["incident", "resolve", "INC-3"]).await;
+    assert_eq!(out.exit_code, CliExitCode::Success, "{out:?}");
+    assert_eq!(
+        out.stdout,
+        "Incident INC-3 is resolved already: it is in Closed. Nothing changed."
+    );
+    let event = "scheduled-maintenance-event";
+    let out = server.cli(&[event, "end", "SM-5", "-o", "json"]).await;
+    assert_eq!(out.exit_code, CliExitCode::Success, "{out:?}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&out.stdout)?,
+        json!({
+            "_id": MAINTENANCE_5, "action": "end", "changed": false,
+            "state": { "_id": MAINTENANCE_COMPLETED, "name": "Completed" },
+        })
+    );
+    server.run_sql(&is_in(MAINTENANCE_ENDED)).await?;
+    let out = server.cli(&[event, "start", "SM-5"]).await;
+    assert_eq!(out.exit_code, CliExitCode::Success, "{out:?}");
+    assert_eq!(
+        out.stdout,
+        "Maintenance Event SM-5 is started already: it is in Ended. Nothing changed."
+    );
+
+    assert!(server.texts(TIMELINE_STATES, INCIDENT_3).await?.is_empty());
+    let moves = r#"SELECT "_id"::text FROM "ScheduledMaintenanceStateTimeline" WHERE "scheduledMaintenanceId" = $1::uuid"#;
+    assert!(server.texts(moves, MAINTENANCE_5).await?.is_empty());
     Ok(())
 }
 
