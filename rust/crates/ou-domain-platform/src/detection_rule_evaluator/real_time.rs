@@ -16,6 +16,7 @@ use crate::detection_reads::{
     push_second, read_number, read_rows, ArrivedEvents, DetectionArrival,
 };
 use crate::detection_rule_exceptions::{load_exceptions_for_project, DetectionRuleException};
+use crate::security_arrivals::iso;
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::ProjectLlm;
 use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ParamOptions, Statement};
@@ -26,8 +27,7 @@ use ou_security_rules::real_time::{
 };
 use ou_workers::ExecutorDeps;
 use serde::Deserialize;
-use serde_json::Value;
-use sqlx::PgPool;
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration as StdDuration, Instant};
 use uuid::Uuid;
@@ -155,19 +155,14 @@ async fn record_run(
     judgement: &Judgement,
     covered_until: DateTime<Utc>,
 ) -> Result<(), String> {
-    sqlx::query(
-        r#"UPDATE "DetectionRule"
-           SET "lastError" = $2, "lastMatchAt" = CASE WHEN $3 THEN $4 ELSE "lastMatchAt" END,
-               "updatedAt" = NOW()
-           WHERE "_id" = $1"#,
-    )
-    .bind(rule.id)
-    .bind(judgement.notice())
-    .bind(judgement.matched_groups > 0)
-    .bind(covered_until)
-    .execute(&context.deps.pool)
-    .await
-    .map_err(|e| format!("What a rule's run did could not be recorded: {e}"))?;
+    let mut run = vec![("lastError", json!(judgement.notice()))];
+    if judgement.matched_groups > 0 {
+        run.push(("lastMatchAt", json!(iso(covered_until))));
+    }
+    (context.deps.service)
+        .write_columns("DetectionRule", rule.id, run)
+        .await
+        .map_err(|e| format!("What a rule's run did could not be recorded: {e}"))?;
     Ok(())
 }
 
@@ -298,23 +293,32 @@ impl RuleRun<'_, '_> {
 }
 
 /// Rules whose run failed say why; their next events are judged all the same.
-async fn record_failure(pool: &PgPool, rule_ids: &[Uuid], error: &str) {
+async fn record_failure(deps: &ExecutorDeps, rule_ids: &[Uuid], error: &str) {
     tracing::error!(
         ?rule_ids,
         error,
         "DetectionRuleEvaluator: the rules' real-time run failed"
     );
     let message: String = error.chars().take(1000).collect();
-    let written = sqlx::query(
+    let written: Result<Vec<Uuid>, sqlx::Error> = sqlx::query_scalar(
         r#"UPDATE "DetectionRule" SET "lastError" = $2, "updatedAt" = NOW()
-           WHERE "_id" = ANY($1) AND "isEnabled" = true AND "isRealTime" = true"#,
+           WHERE "_id" = ANY($1) AND "isEnabled" = true AND "isRealTime" = true
+             AND "lastError" IS DISTINCT FROM $2
+           RETURNING "_id""#,
     )
     .bind(rule_ids)
     .bind(message)
-    .execute(pool)
+    .fetch_all(&deps.pool)
     .await;
-    if let Err(error) = written {
-        tracing::error!(?rule_ids, error = %error, "DetectionRuleEvaluator: the rules' failure could not be recorded");
+    match written {
+        Ok(failed) => {
+            (deps.service)
+                .announce_update("DetectionRule", &failed, &["lastError"])
+                .await;
+        }
+        Err(error) => {
+            tracing::error!(?rule_ids, error = %error, "DetectionRuleEvaluator: the rules' failure could not be recorded");
+        }
     }
 }
 
@@ -396,7 +400,7 @@ pub async fn run_real_time_job(
         .await
         .unwrap_or_else(|_| Err("Not every event was judged: the run took too long.".to_string()));
     if let Err(error) = &done {
-        record_failure(&deps.pool, &rules_named(data), error).await;
+        record_failure(deps, &rules_named(data), error).await;
     }
     done
 }
@@ -565,7 +569,7 @@ impl DetectionEvalSummary {
             }
             Err(error) => {
                 self.rules_failed += 1;
-                record_failure(&context.deps.pool, &[rule_id], &error).await;
+                record_failure(context.deps, &[rule_id], &error).await;
             }
         }
     }

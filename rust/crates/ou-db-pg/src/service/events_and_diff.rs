@@ -60,7 +60,7 @@ impl PgService {
         snapshots: &HashMap<Uuid, PgRow>,
         props: &InteractionProps,
     ) -> Option<RealtimeWriteDecision> {
-        let rt = self.config.realtime_emitter.as_ref()?;
+        let rt = self.realtime_emitter()?;
         if ids.is_empty() {
             return None;
         }
@@ -200,7 +200,7 @@ impl PgService {
         meta: WorkflowUpdateMeta,
     ) {
         if starts_workflows {
-            if let Some(ref wf) = self.config.workflow_emitter {
+            if let Some(wf) = self.workflow_emitter() {
                 wf.emit_workflow(WorkflowTriggerEvent {
                     table_name: table.table_name.to_string(),
                     trigger: format!("on-{}", op.verb()),
@@ -229,31 +229,15 @@ impl PgService {
         tenant_id: Option<String>,
         columns: &[&str],
     ) {
-        let Some(ref emitter) = self.config.workflow_emitter else {
+        let Some(emitter) = self.workflow_emitter() else {
             return;
         };
         if !table.workflow_update || columns.is_empty() {
             return;
         }
-        let columns: Vec<String> = columns.iter().map(|column| (*column).to_owned()).collect();
-        let mut data = match self
-            .executor
-            .snapshot_row_for_diff(table, id, &columns)
-            .await
-        {
-            Ok(Some(row)) => row,
-            Ok(None) => return,
-            Err(error) => {
-                tracing::error!(
-                    table = table.table_name,
-                    %id,
-                    %error,
-                    "Could not start the workflows that watch a row's bookkeeping"
-                );
-                return;
-            }
+        let Some((data, _)) = self.columns_now(table, id, columns).await else {
+            return;
         };
-        data.retain(|column, _| columns.contains(column));
         emitter
             .emit_workflow(WorkflowTriggerEvent {
                 table_name: table.table_name.to_owned(),
@@ -695,7 +679,7 @@ impl PgService {
                 .mark_table_write(tenant, table.table_name)
                 .await;
         }
-        if let Some(ref rt) = self.config.realtime_emitter {
+        if let Some(rt) = self.realtime_emitter() {
             let event = RealtimeEvent {
                 table_name: table.table_name.to_string(),
                 event_type: op.verb().to_string(),
@@ -725,7 +709,7 @@ impl PgService {
         update_by: &UpdateBy,
         valid_row_sql_cols: &[String],
     ) -> Option<RealtimeWriteDecision> {
-        let rt = self.config.realtime_emitter.as_ref()?;
+        let rt = self.realtime_emitter()?;
         if ids_by_tenant.is_empty()
             || (update_by.data.is_empty()
                 && update_by.list_changes.is_none()

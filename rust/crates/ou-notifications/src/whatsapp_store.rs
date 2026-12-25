@@ -8,6 +8,7 @@ use std::fmt;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_pg::announce_insert;
 #[cfg(any(test, feature = "testkit"))]
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -488,6 +489,7 @@ impl WhatsAppStatusStore for PgWhatsAppStatusStore {
             .bind(record.on_call_duty_policy_schedule_id)
             .execute(&self.pool)
             .await?;
+            announce_insert("WhatsAppLog", &[row_id]).await;
             return Ok(());
         }
 

@@ -33,6 +33,7 @@ use crate::policy_runs::runs::keep_page_again_start_if_missing;
 use crate::state::{DomainError, NotificationDispatcher, OnCallStore, RunningClock};
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
+use ou_db_pg::announce_insert;
 use ou_delivery_ledger::timing::{self, PageStartMoment};
 use ou_runtime::app_metrics::notification::PageStartKind;
 use sqlx::{PgPool, Row};
@@ -720,6 +721,7 @@ async fn insert_page_again_run(
         .execute(pool)
         .await
         .map_err(pg_err("page_again_after_ack_timeout"))?;
+    announce_insert("OnCallDutyPolicyExecutionLog", &[new_run_id]).await;
     Ok(())
 }
 

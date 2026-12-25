@@ -10,6 +10,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{
     DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
@@ -278,6 +279,7 @@ async fn each_missed_deadline_tells_the_incidents_owner_in_the_notices_words() -
     .fetch_one(pool)
     .await?;
 
+    let told = ToldWorkflows::install(pool);
     let mailbox = Arc::new(Mailbox::default());
     let deps = deps(pool, &mailbox)?;
     let sla_status = || async {
@@ -338,6 +340,12 @@ async fn each_missed_deadline_tells_the_incidents_owner_in_the_notices_words() -
     assert!(emails[0]
         .html
         .contains("This incident was not resolved before its SLA resolution deadline."));
+
+    // The workflows that wait for the SLA started on each breach, and on nothing between them.
+    let statuses: Vec<Value> = (told.updated("IncidentSla").into_iter())
+        .map(|(_, columns)| columns["status"].clone())
+        .collect();
+    assert_eq!(statuses, ["Response Breached", "Resolution Breached"]);
     Ok(())
 }
 
@@ -478,6 +486,7 @@ async fn sla_note_reminders_are_filled_in_tell_no_owner_and_follow_their_inciden
             .fetch_one(pool)
             .await?;
 
+    let told = ToldWorkflows::install(pool);
     let mailbox = Arc::new(Mailbox::default());
     let deps = deps(pool, &mailbox)?;
 
@@ -520,8 +529,15 @@ async fn sla_note_reminders_are_filled_in_tell_no_owner_and_follow_their_inciden
         )]
     );
 
-    // 2. Not due again yet: nothing more is posted.
+    // 2. Not due again yet: nothing more is posted, and no workflow hears of the SLA again.
     assert_eq!(run(&deps, NOTE_REMINDERS).await?, 0);
+    assert_eq!(
+        told.columns_updated("IncidentSla"),
+        [
+            "lastInternalNoteReminderSentAt",
+            "lastPublicNoteReminderSentAt"
+        ]
+    );
 
     // 3. Ana is told of the note a person posts, and of no reminder.
     service(pool)?

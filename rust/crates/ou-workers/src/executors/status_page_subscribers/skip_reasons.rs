@@ -3,6 +3,7 @@
 use super::event_payload::load_episode_member_reaches;
 use super::{JobMetadata, SubscriberNotificationJobKind as Kind};
 use chrono::{DateTime, Utc};
+use ou_db_pg::announce_update;
 use ou_model_hooks::resource_defaults::{
     INCIDENT_HIDDEN_FROM_STATUS_PAGES_MESSAGE, POSTMORTEM_HIDDEN_INCIDENT_MESSAGE,
     POSTMORTEM_NOT_SHOWN_MESSAGE, POSTMORTEM_NO_NOTE_MESSAGE,
@@ -275,5 +276,9 @@ pub(super) async fn skip_pending_row(
         .bind(reason)
         .execute(pool)
         .await?;
-    Ok(skipped.rows_affected() == 1)
+    if skipped.rows_affected() == 0 {
+        return Ok(false);
+    }
+    announce_update(meta.table, &[id], &[meta.status_col, meta.msg_col]).await;
+    Ok(true)
 }

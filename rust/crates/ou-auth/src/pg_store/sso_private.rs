@@ -1,6 +1,8 @@
 //! PostgreSQL `IdentityStore` SSO provider, project SSO, reseller, and private-user/session operations.
 
+use super::identity_store::ACCEPTED_INVITATION_COLUMNS;
 use super::*;
+use ou_db_pg::{announce_insert, announce_update, announce_upsert};
 
 impl PgIdentityStore {
     pub(super) async fn pg_discover_project_providers(
@@ -393,7 +395,8 @@ impl PgIdentityStore {
             }
         }
         for team in teams.iter().filter_map(|team| id_of(team)) {
-            sqlx::query(
+            let membership = Uuid::new_v4();
+            let joined = sqlx::query(
                 r#"INSERT INTO "TeamMember" ("_id", "teamId", "projectId", "userId",
                    "hasAcceptedInvitation", "invitationAcceptedAt", "version",
                    "createdByActorType", "createdAt", "updatedAt")
@@ -401,7 +404,7 @@ impl PgIdentityStore {
                    WHERE NOT EXISTS (SELECT 1 FROM "TeamMember" WHERE "teamId" = $2
                    AND "userId" = $4 AND "deletedAt" IS NULL)"#,
             )
-            .bind(Uuid::new_v4())
+            .bind(membership)
             .bind(team)
             .bind(project)
             .bind(user)
@@ -409,6 +412,9 @@ impl PgIdentityStore {
             .execute(&self.pool)
             .await
             .map_err(failed)?;
+            if joined.rows_affected() > 0 {
+                announce_insert("TeamMember", &[membership]).await;
+            }
         }
         self.milestones()
             .note_second_member_joined_in_background(project.to_string());
@@ -531,7 +537,7 @@ impl PgIdentityStore {
         let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
             return Ok(0);
         };
-        let res = sqlx::query(
+        let accepted: Vec<Uuid> = sqlx::query_scalar(
             r#"UPDATE "TeamMember"
                SET "hasAcceptedInvitation" = true,
                    "invitationAcceptedAt" = NOW(),
@@ -539,15 +545,16 @@ impl PgIdentityStore {
                WHERE "projectId" = $1
                  AND "userId" = $2
                  AND COALESCE("hasAcceptedInvitation", false) = false
-                 AND "deletedAt" IS NULL"#,
+                 AND "deletedAt" IS NULL
+               RETURNING "_id""#,
         )
         .bind(project)
         .bind(user)
-        .execute(&self.pool)
+        .fetch_all(&self.pool)
         .await
         .map_err(failed)?;
-        let accepted = usize::try_from(res.rows_affected()).unwrap_or(0);
-        if accepted > 0 {
+        if !accepted.is_empty() {
+            announce_update("TeamMember", &accepted, &ACCEPTED_INVITATION_COLUMNS).await;
             self.milestones()
                 .note_second_member_joined_in_background(project.to_string());
             if let Err(err) =
@@ -559,7 +566,7 @@ impl PgIdentityStore {
                 tracing::warn!(%err, %project, %user, "Failed to seed default notification settings after SSO invitation accept");
             }
         }
-        Ok(accepted)
+        Ok(accepted.len())
     }
 
     pub(super) async fn pg_find_reseller(
@@ -891,11 +898,19 @@ impl PgIdentityStore {
                "resetPasswordToken" = EXCLUDED."resetPasswordToken",
                "resetPasswordExpires" = EXCLUDED."resetPasswordExpires"{extra_updates},
                "version" = "{users}"."version" + 1, "updatedAt" = now()
-               RETURNING "projectId""#,
+               RETURNING "projectId", to_jsonb("{users}") AS "written""#,
             users = tables.users,
             owner = tables.owner,
             resource = tables.resource,
         );
+        let before: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT to_jsonb(u) FROM "{}" u WHERE u."_id" = $1"#,
+            tables.users
+        )))
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
         let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(resource)
@@ -911,10 +926,12 @@ impl PgIdentityStore {
             .fetch_optional(&self.pool)
             .await
             .map_err(failed)?;
-        let Some(project) = done else {
+        let Some(row) = done else {
             return Err(AuthError::NotFound("Resource not found.".to_string()));
         };
-        let project: Uuid = project.try_get("projectId").map_err(failed)?;
+        let project: Uuid = row.try_get("projectId").map_err(failed)?;
+        let written: Value = row.try_get("written").map_err(failed)?;
+        announce_upsert(tables.users, id, before.as_ref(), &written).await;
         Ok(PrivateUserRecord {
             project_id: project.to_string(),
             ..user

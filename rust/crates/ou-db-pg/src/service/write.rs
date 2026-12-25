@@ -346,8 +346,8 @@ impl PgService {
             }
         };
 
-        let track_workflow = table.workflow_update && self.config.workflow_emitter.is_some();
-        let track_realtime = self.config.realtime_emitter.is_some();
+        let track_workflow = table.workflow_update && self.workflow_emitter().is_some();
+        let track_realtime = self.realtime_emitter().is_some();
         let track_audit = self.is_audited(table);
         let track_changes = track_workflow || track_realtime || track_audit;
         // A row the write leaves as it is was changed by no one, so each is compared first.
@@ -1017,9 +1017,9 @@ impl PgService {
         delete_by: &DeleteBy,
     ) -> Result<(HashMap<Uuid, PgRow>, HashMap<Uuid, PgRow>), DbError> {
         let whole = self.rows_told_of_delete(table, ids, delete_by).await?;
-        let is_told = self.config.workflow_emitter.is_some()
+        let is_told = self.workflow_emitter().is_some()
             || self.config.audit_emitter.is_some()
-            || self.config.realtime_emitter.is_some();
+            || self.realtime_emitter().is_some();
         let is_private = find_column(table, "isPrivate").map(|column| column.name);
         let columns: Vec<String> = (table.tenant_column.into_iter())
             .chain(is_private)

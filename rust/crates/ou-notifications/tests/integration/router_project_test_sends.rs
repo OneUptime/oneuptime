@@ -8,6 +8,7 @@ use crate::router_support::{
 use crate::support::{Answer, FakeServer};
 use axum::http::StatusCode;
 use axum::Router;
+use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig};
 use ou_notifications::router::NotificationRouterState;
@@ -205,6 +206,26 @@ async fn a_test_call_says_so_from_the_number_calls_come_from() -> TestResult {
     .fetch_one(&project.pool)
     .await?;
     assert_eq!(log, (UK.to_owned(), "Success".to_owned()));
+    Ok(())
+}
+
+/// A test starts the workflows that wait for a new log once, when its log says whether Twilio
+/// took it (#17122).
+#[tokio::test]
+async fn a_test_starts_the_workflows_of_its_log_once_it_says_how_it_ended() -> TestResult {
+    let script = vec![taken(), Answer::new(503, "down"), taken()];
+    let project = ou_testkit::or_skip!(Project::start(script).await?);
+    let config = project.config(json!({})).await?;
+    let told = ToldWorkflows::install(&project.pool);
+    for channel in ["sms", "sms", "call"] {
+        project.test(channel, &config, US).await?;
+    }
+    let statuses = |log| {
+        let rows = told.rows_created(log).into_iter();
+        rows.map(|row| row["status"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(statuses("SmsLog"), ["Sent", "Error"]);
+    assert_eq!(statuses("CallLog"), ["Success"]);
     Ok(())
 }
 

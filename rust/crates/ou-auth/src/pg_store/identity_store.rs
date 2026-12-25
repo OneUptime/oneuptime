@@ -2,6 +2,11 @@
 
 use super::*;
 use crate::account_links::EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE;
+use ou_db_pg::announce_update;
+
+/// What accepting an invitation changes in the membership.
+pub(super) const ACCEPTED_INVITATION_COLUMNS: [&str; 2] =
+    ["hasAcceptedInvitation", "invitationAcceptedAt"];
 
 // ============================================================================
 // The store
@@ -1183,6 +1188,7 @@ impl IdentityStore for PgIdentityStore {
         .await
         .map_err(failed)?;
         if let Some(project) = project_id {
+            announce_update("TeamMember", &[id], &ACCEPTED_INVITATION_COLUMNS).await;
             self.milestones()
                 .note_second_member_joined_in_background(project.to_string());
             if let Err(err) =
@@ -1347,21 +1353,23 @@ impl IdentityStore for PgIdentityStore {
         let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
             return Ok(0);
         };
-        let done = sqlx::query(
+        let accepted: Vec<Uuid> = sqlx::query_scalar(
             r#"UPDATE "TeamMember"
                SET "hasAcceptedInvitation" = true,
                    "invitationAcceptedAt" = now(),
                    "updatedAt" = now(),
                    "version" = "version" + 1
                WHERE "userId" = $1 AND "projectId" = $2
-                 AND "hasAcceptedInvitation" = false AND "deletedAt" IS NULL"#,
+                 AND "hasAcceptedInvitation" = false AND "deletedAt" IS NULL
+               RETURNING "_id""#,
         )
         .bind(user)
         .bind(project)
-        .execute(&self.pool)
+        .fetch_all(&self.pool)
         .await
         .map_err(failed)?;
-        if done.rows_affected() > 0 {
+        if !accepted.is_empty() {
+            announce_update("TeamMember", &accepted, &ACCEPTED_INVITATION_COLUMNS).await;
             self.milestones()
                 .note_second_member_joined_in_background(project.to_string());
             if let Err(err) =
@@ -1373,7 +1381,7 @@ impl IdentityStore for PgIdentityStore {
                 tracing::warn!(%err, %project, %user, "Failed to seed default notification settings after accepting project invitations");
             }
         }
-        Ok(usize::try_from(done.rows_affected()).unwrap_or(0))
+        Ok(accepted.len())
     }
 
     async fn save_email_verification_token(

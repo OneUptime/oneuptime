@@ -25,6 +25,7 @@ use axum::http::{header, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::Utc;
+use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email_store::GLOBAL_CONFIG_ID;
 use ou_notifications::on_call_duty::{OnCallDuty, OnCallDutyRelay, OnCallInSchedule};
@@ -346,12 +347,21 @@ async fn incoming_call_pg_schedule_person_on_call_and_missed_call() -> TestResul
     assert_eq!(cover_left.status, StatusCode::OK);
     assert!(cover_left.text().contains("+15551110001"));
 
-    // 6. Nobody on call: nobody is rung, not whom the roster keeps either.
+    // 6. Nobody on call: nobody is rung, not whom the roster keeps either. A workflow hears that
+    //    a call came in, and that it ended (#17122).
     *schedule.on_call.lock() = None;
+    let told = ToldWorkflows::install(&pool);
     let nobody = send(&app, call()?).await?;
     assert_eq!(nobody.status, StatusCode::OK);
     assert!(nobody.text().contains("<Hangup/>"));
     assert!(!nobody.text().contains("+1555111"));
+    let came_in = told.rows_created("IncomingCallLog");
+    assert_eq!(came_in.len(), 1, "{came_in:?}");
+    assert_eq!(came_in[0]["status"], "Initiated");
+    let ended = told.updated("IncomingCallLog");
+    let last = ended.last().ok_or("nothing was told of the call's end")?;
+    assert_eq!(last.0, came_in[0]["_id"].as_str().unwrap_or_default());
+    assert!(last.1["endedAt"].is_string(), "{last:?}");
 
     // 7. Dial-status error paths: call log not found (404), item not found (hangup), item mismatched call log (400)
     let ds_params = BTreeMap::from([("DialCallStatus".to_owned(), vec!["no-answer".to_owned()])]);

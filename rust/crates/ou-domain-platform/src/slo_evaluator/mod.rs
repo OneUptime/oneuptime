@@ -39,6 +39,7 @@ mod records_and_feed;
 pub use measurement::*;
 pub(crate) use records_and_feed::*;
 
+use crate::security_arrivals::iso;
 use crate::slo::{
     calendar_month_window, compute_error_budget, compute_event_sli, compute_slo_policy_tier,
     compute_slo_status, compute_time_sli, evaluate_deploy_gate, rolling_compliance_window,
@@ -73,7 +74,7 @@ use ou_monitor::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::time::Instant;
 use uuid::Uuid;
@@ -737,59 +738,55 @@ async fn persist_and_notify_slo_evaluation(
         .active_tier_id_opt
         .as_deref()
         .and_then(|s| Uuid::parse_str(s).ok());
-    let keep_entered_at = !outcome.tier_changed && active_tier_uuid.is_some();
-    let entered_at = if outcome.tier_changed && active_tier_uuid.is_some() {
-        Some(now)
-    } else {
-        None
-    };
-    let changed: Option<bool> = sqlx::query_scalar(
-        r#"UPDATE "ServiceLevelObjective" AS slo
-           SET "currentSliPercentage" = $2::float8::numeric,
-               "errorBudgetRemainingPercentage" = $3::float8::numeric,
-               "errorBudgetTotalSeconds" = $4::float8::numeric,
-               "errorBudgetRemainingSeconds" = $5::float8::numeric,
-               "goodEventCount" = $6,
-               "totalEventCount" = $7,
-               "errorBudgetTotalEvents" = $8::float8::numeric,
-               "errorBudgetRemainingEvents" = $9::float8::numeric,
-               "currentBurnRate" = $10::float8::numeric,
-               "sloStatus" = $11,
-               "currentErrorBudgetPolicyTierId" = $12,
-               "currentErrorBudgetPolicyTierName" = $13,
-               "currentErrorBudgetPolicyTierEnteredAt" =
-                   CASE WHEN $14 THEN slo."currentErrorBudgetPolicyTierEnteredAt" ELSE $15 END,
-               "deploymentsAllowed" = $16,
-               "deploymentsFrozenAt" = $17,
-               "updatedAt" = NOW()
-           FROM "ServiceLevelObjective" AS was
-           WHERE slo."_id" = $1 AND was."_id" = slo."_id"
-           RETURNING to_jsonb(slo) - 'updatedAt' IS DISTINCT FROM to_jsonb(was) - 'updatedAt'"#,
-    )
-    .bind(slo_id)
-    .bind(measurement.sli_percentage)
-    .bind(measurement.budget_remaining_pct)
-    .bind(measurement.budget_total_seconds.map(f64::round))
-    .bind(measurement.budget_remaining_seconds.map(f64::round))
-    .bind(measurement.good_events.map(|v| v.round() as i64))
-    .bind(measurement.total_events.map(|v| v.round() as i64))
-    .bind(measurement.budget_total_events)
-    .bind(measurement.budget_remaining_events)
-    .bind(measurement.burn_rate)
-    .bind(outcome.new_status)
-    .bind(active_tier_uuid)
-    .bind(outcome.active_tier_name_opt.as_deref())
-    .bind(keep_entered_at)
-    .bind(entered_at)
-    .bind(outcome.deployments_allowed)
-    .bind(outcome.deployments_frozen_at)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to update ServiceLevelObjective {slo_id}: {err}"))?;
-    // An evaluation that measured what the last one did leaves open pages as they are.
-    if changed == Some(true) {
-        tell_open_pages_of_slo(deps, project_id, slo_id).await;
+    // The seconds stand in columns of whole numbers, as the events that were counted do.
+    let whole = |number: Option<f64>| json!(number.map(|v| v.round() as i64));
+    let mut state = vec![
+        ("currentSliPercentage", json!(measurement.sli_percentage)),
+        (
+            "errorBudgetRemainingPercentage",
+            json!(measurement.budget_remaining_pct),
+        ),
+        (
+            "errorBudgetTotalSeconds",
+            whole(measurement.budget_total_seconds),
+        ),
+        (
+            "errorBudgetRemainingSeconds",
+            whole(measurement.budget_remaining_seconds),
+        ),
+        ("goodEventCount", whole(measurement.good_events)),
+        ("totalEventCount", whole(measurement.total_events)),
+        (
+            "errorBudgetTotalEvents",
+            json!(measurement.budget_total_events),
+        ),
+        (
+            "errorBudgetRemainingEvents",
+            json!(measurement.budget_remaining_events),
+        ),
+        ("currentBurnRate", json!(measurement.burn_rate)),
+        ("sloStatus", json!(outcome.new_status)),
+        ("currentErrorBudgetPolicyTierId", json!(active_tier_uuid)),
+        (
+            "currentErrorBudgetPolicyTierName",
+            json!(outcome.active_tier_name_opt),
+        ),
+        ("deploymentsAllowed", json!(outcome.deployments_allowed)),
+        (
+            "deploymentsFrozenAt",
+            json!(outcome.deployments_frozen_at.map(iso)),
+        ),
+    ];
+    if outcome.tier_changed || active_tier_uuid.is_none() {
+        let entered_at = active_tier_uuid.map(|_| iso(now));
+        state.push(("currentErrorBudgetPolicyTierEnteredAt", json!(entered_at)));
     }
+    // The workflows that wait for the status, and the pages open on the SLO, hear of what this
+    // write changes. The evaluation's other writes are bookkeeping, and nobody is told of them.
+    (deps.service)
+        .write_columns("ServiceLevelObjective", slo_id, state)
+        .await
+        .map_err(|err| format!("Failed to update ServiceLevelObjective {slo_id}: {err}"))?;
 
     // 6. What changed, after the write that committed it: the StatusChanged item, the
     //    policy's change on the feed and in the channels, and the status in the channels.
@@ -901,20 +898,29 @@ async fn persist_and_notify_slo_evaluation(
         )
         .await;
         if notified {
-            sqlx::query(
-                r#"UPDATE "ServiceLevelObjective" SET "statusChangeNotificationSentAt" = $2
-                   WHERE "_id" = $1"#,
-            )
-            .bind(slo_id)
-            .bind(now)
-            .execute(&deps.pool)
-            .await
-            .map_err(|err| {
-                format!("Failed to stamp the status notification of SLO {slo_id}: {err}")
-            })?;
+            stamp_status_notification(&deps.pool, slo_id, now).await?;
         }
     }
     Ok(())
+}
+
+/// Notes that the owners of an SLO were told of its status now: how long they are left alone while
+/// it goes back and forth counts from here.
+async fn stamp_status_notification(
+    pool: &PgPool,
+    slo_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    sqlx::query(
+        r#"UPDATE "ServiceLevelObjective" SET "statusChangeNotificationSentAt" = $2
+           WHERE "_id" = $1"#,
+    )
+    .bind(slo_id)
+    .bind(now)
+    .execute(pool)
+    .await
+    .map(|_| ())
+    .map_err(|err| format!("Failed to stamp the status notification of SLO {slo_id}: {err}"))
 }
 
 async fn evaluate_slo_rules_and_tiers(
@@ -1278,7 +1284,6 @@ mod tests {
     use ou_jobs::PgJobQueue;
     use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
     use ou_workers::execution::JobDeadline;
-    use serde_json::json;
     use std::collections::BTreeMap;
     use std::sync::Arc;
 

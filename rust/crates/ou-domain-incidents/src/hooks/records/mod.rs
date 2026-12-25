@@ -945,12 +945,13 @@ struct EditedRecords {
     scope_changes: std::collections::HashMap<String, StatusPageScopeCarry>,
 }
 
-/// Rows and episode IDs captured before an incident/alert delete so `on_delete_success` can
+/// Rows and episodes captured before an incident/alert delete so `on_delete_success` can
 /// release paused monitors, recount affected episodes, and cancel active on-call runs.
 #[derive(Debug, Clone)]
 pub(super) struct RecordDeleteCarry {
     rows: Vec<PgRow>,
-    episode_ids: Vec<String>,
+    /// The project of each episode, and the episode.
+    episodes: HashSet<(Uuid, Uuid)>,
 }
 
 /// Node's `StateChangeFollowOn.getEventWriteProps`: OneUptime's own write, made for whoever

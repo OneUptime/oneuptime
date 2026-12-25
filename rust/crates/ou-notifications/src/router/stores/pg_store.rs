@@ -211,6 +211,10 @@ impl NotificationDataStore for PgNotificationDataStore {
         .execute(&self.pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
+        // One on its way is told of once it says what became of it (`tell_of_log`).
+        if record.status != "Sending" {
+            self.service.announce_insert("SmsLog", &[id]).await;
+        }
         Ok(id.to_string())
     }
 
@@ -264,6 +268,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         .execute(&self.pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
+        self.service.announce_insert("TelegramLog", &[id]).await;
         Ok(Some(id.to_string()))
     }
 
@@ -318,6 +323,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         .execute(&self.pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
+        self.service.announce_insert("WhatsAppLog", &[id]).await;
         Ok(Some(id.to_string()))
     }
 
@@ -469,7 +475,18 @@ impl NotificationDataStore for PgNotificationDataStore {
         .execute(&self.pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
+        // One on its way is told of once it says what became of it (`tell_of_log`).
+        if !matches!(record.status.as_str(), "Calling" | "Sending") {
+            self.service.announce_insert("CallLog", &[id]).await;
+        }
         Ok(id.to_string())
+    }
+
+    async fn tell_of_log(&self, is_call: bool, log_id: &str) {
+        let table = if is_call { "CallLog" } else { "SmsLog" };
+        if let Ok(id) = parse_uuid(log_id) {
+            self.service.announce_insert(table, &[id]).await;
+        }
     }
 
     async fn find_call_log_for_callback(
@@ -613,6 +630,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         .execute(&self.pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
+        self.service.announce_insert("WebhookLog", &[id]).await;
         Ok(id.to_string())
     }
 
