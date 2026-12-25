@@ -1067,6 +1067,96 @@ async fn hpe_wsapi_covers_full_collect_parsers_fallbacks_test_and_errors() -> Te
     Ok(())
 }
 
+/// An HPE 3PAR whose System Reporter has no samples says that its performance is not collected,
+/// and why (#18691).
+#[tokio::test]
+async fn an_hpe_3par_without_a_performance_sample_says_so() -> TestResult {
+    let none = || json!([]);
+    // What System Reporter says of the volumes, the ports and the controllers.
+    let cases = [
+        (false, [none(), none(), none()]),
+        // Rows that measure nothing.
+        (
+            false,
+            [
+                json!([{"vvName": "vol-prod"}]),
+                json!([{"portPos": "0:1:1"}]),
+                json!([{"node": 0}]),
+            ],
+        ),
+        // An idle volume is a sample.
+        (
+            true,
+            [
+                json!([{"vvName": "vol-prod", "IO": {"read": 0, "write": 0}}]),
+                none(),
+                none(),
+            ],
+        ),
+        (
+            true,
+            [
+                none(),
+                json!([{"portPos": "0:1:1", "busyPct": 2.0}]),
+                none(),
+            ],
+        ),
+        (
+            true,
+            [none(), none(), json!([{"node": 0, "totalPct": 28.0}])],
+        ),
+    ];
+    for (is_collected, [volumes, ports, controllers]) in cases {
+        let handler: RespFn = Arc::new(move |request| {
+            let members = match request.path.as_str() {
+                "/api/v1" => return json_ok(200, json!({"major": 1, "minor": 6})),
+                "/api/v1/credentials" => return json_ok(201, json!({"key": "wsapi-key-1"})),
+                "/api/v1/system" => return json_ok(200, json!({"serialNumber": "CZ20250011"})),
+                "/api/v1/volumes" => json!([{"name": "vol-prod", "sizeMiB": 1024.0}]),
+                "/api/v1/ports" => json!([{"portPos": "0:1:1", "linkState": 4}]),
+                path if path.contains("/vlunstatistics/") => volumes.clone(),
+                path if path.contains("/portstatistics/") => ports.clone(),
+                path if path.contains("/cpustatistics/") => controllers.clone(),
+                _ => none(),
+            };
+            json_ok(200, json!({"members": members}))
+        });
+        let deps = make_deps(Arc::default(), handler, 48 * 1024 * 1024, None);
+        let job = StorageArrayCollectionJob {
+            storage_system: STORAGE_SYSTEM_HPE_3PAR.to_string(),
+            ..pm_job("https://alletra.lab")
+        };
+        let report = collect_storage_array(&job, &StorageArrayPollerState::new(), &deps).await;
+        let test_job = StorageArrayConnectionTestJob {
+            storage_system: STORAGE_SYSTEM_HPE_3PAR.to_string(),
+            ..pm_test_job("https://alletra.lab")
+        };
+        let test = test_storage_array(&test_job, &deps).await;
+
+        for summary in [&report.summary, &test.summary] {
+            let array = &summary.as_ref().ok_or("no summary")?.arrays[0];
+            assert_eq!(array.is_performance_collected, Some(Some(is_collected)));
+            let mut warnings = array.warnings.iter();
+            let says_why = warnings.any(|warning| warning.contains("no performance samples"));
+            assert_eq!(says_why, !is_collected, "{:?}", array.warnings);
+        }
+        let resources = report.resource_metrics.ok_or("no metrics")?;
+        let metrics = resources[0]["scopeMetrics"][0]["metrics"].as_array();
+        let metrics = metrics.ok_or("no metrics")?;
+        let mut has_a_sample = false;
+        for metric in metrics {
+            let name = metric["name"].as_str().unwrap_or_default();
+            if name == "hpewsapi_array_performance_collection" {
+                let value = &metric["gauge"]["dataPoints"][0]["asDouble"];
+                assert_eq!(value.as_f64(), Some(f64::from(u8::from(is_collected))));
+            }
+            has_a_sample |= name.ends_with("_iops") || name.ends_with("_busy_percent");
+        }
+        assert_eq!(has_a_sample, is_collected);
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // 3. HPE Nimble: multi-array, paging, all parsers, test & errors
 // ---------------------------------------------------------------------------

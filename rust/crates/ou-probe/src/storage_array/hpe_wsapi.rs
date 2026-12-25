@@ -476,6 +476,67 @@ where
     }
 }
 
+/// The newest samples of System Reporter.
+struct WsapiPerformance {
+    by_volume: HashMap<String, WsapiVolumePerf>,
+    array: Option<WsapiArrayPerf>,
+    by_port: HashMap<String, WsapiPortPerf>,
+    cpu_by_node: HashMap<String, f64>,
+    peak_cpu_percent: Option<f64>,
+}
+
+impl WsapiPerformance {
+    /// An answer without a single sample is no performance data.
+    fn has_samples(&self) -> bool {
+        self.array.is_some() || !self.by_port.is_empty() || self.peak_cpu_percent.is_some()
+    }
+}
+
+/// Reads what System Reporter has measured. The `warnings` say what it did not give, and that
+/// inventory and capacity `are_read` without it.
+async fn read_performance(
+    client: &HpeWsapiClient,
+    warnings: &mut Vec<String>,
+    are_read: &str,
+) -> WsapiPerformance {
+    let mut failures = Vec::new();
+    let volumes = read_optional("System Reporter VLUN statistics", &mut failures, || {
+        client.get_vlun_statistics()
+    })
+    .await;
+    let ports = read_optional("System Reporter port statistics", &mut failures, || {
+        client.get_object("/api/v1/systemreporter/attime/portstatistics/hires", true)
+    })
+    .await;
+    let cpus = read_optional("System Reporter CPU statistics", &mut failures, || {
+        client.get_object("/api/v1/systemreporter/attime/cpustatistics/hires", true)
+    })
+    .await;
+
+    let (by_volume, array) = read_vlun_statistics(volumes.as_ref());
+    let (cpu_by_node, peak_cpu_percent) = read_cpu_statistics(cpus.as_ref());
+    let performance = WsapiPerformance {
+        by_volume,
+        array,
+        by_port: read_port_statistics(ports.as_ref()),
+        cpu_by_node,
+        peak_cpu_percent,
+    };
+    if volumes.is_none() && ports.is_none() && cpus.is_none() {
+        warnings.push(format!(
+            "System Reporter performance endpoints were unavailable; inventory and capacity {are_read}."
+        ));
+        return performance;
+    }
+    warnings.append(&mut failures);
+    if !performance.has_samples() {
+        warnings.push(format!(
+            "System Reporter returned no performance samples; inventory and capacity {are_read}. Check on the array that System Reporter is enabled."
+        ));
+    }
+    performance
+}
+
 fn check_budget(
     started_ms: i64,
     budget: Duration,
@@ -528,36 +589,9 @@ pub async fn collect_hpe_wsapi(
             let capacity = read_capacity(raw_cap.as_ref(), &system);
             check_budget(started_ms, budget, deps)?;
 
-            let mut perf_warnings = Vec::new();
-            let vlun_stats = read_optional(
-                "System Reporter VLUN statistics",
-                &mut perf_warnings,
-                || client.get_vlun_statistics(),
-            )
-            .await;
-            let port_stats = read_optional(
-                "System Reporter port statistics",
-                &mut perf_warnings,
-                || client.get_object("/api/v1/systemreporter/attime/portstatistics/hires", true),
-            )
-            .await;
-            let cpu_stats = read_optional(
-                "System Reporter CPU statistics",
-                &mut perf_warnings,
-                || client.get_object("/api/v1/systemreporter/attime/cpustatistics/hires", true),
-            )
-            .await;
-
-            let (perf_by_vol, array_perf) = read_vlun_statistics(vlun_stats.as_ref());
-            let port_perf = read_port_statistics(port_stats.as_ref());
-            let (cpu_by_node, peak_cpu_percent) = read_cpu_statistics(cpu_stats.as_ref());
-            let is_perf = vlun_stats.is_some() || port_stats.is_some() || cpu_stats.is_some();
-            if !is_perf {
-                array_warnings.push(
-                    "System Reporter performance endpoints were unavailable; inventory and capacity were collected without performance charts."
-                        .to_string(),
-                );
-            }
+            let without = "were collected without performance charts";
+            let performance = read_performance(&client, &mut array_warnings, without).await;
+            let is_perf = performance.has_samples();
             check_budget(started_ms, budget, deps)?;
 
             let cpgs = if let Some(raw) = read_optional("CPGs", &mut array_warnings, || {
@@ -586,7 +620,7 @@ pub async fn collect_hpe_wsapi(
                 }
                 raw.iter()
                     .take(MAX_VOLUMES)
-                    .filter_map(|item| read_volume(item, &perf_by_vol))
+                    .filter_map(|item| read_volume(item, &performance.by_volume))
                     .collect::<Vec<_>>()
             } else {
                 Vec::new()
@@ -622,7 +656,7 @@ pub async fn collect_hpe_wsapi(
                 client.get_members("/api/v1/nodes")
             })
             .await;
-            let nodes = read_nodes(raw_nodes.as_deref(), &system, &cpu_by_node);
+            let nodes = read_nodes(raw_nodes.as_deref(), &system, &performance.cpu_by_node);
             if !nodes.is_empty() || raw_nodes.is_some() {
                 listed_endpoints.push("nodes");
             }
@@ -646,7 +680,7 @@ pub async fn collect_hpe_wsapi(
             {
                 listed_endpoints.push("ports");
                 raw.iter()
-                    .filter_map(|item| read_port(item, &port_perf))
+                    .filter_map(|item| read_port(item, &performance.by_port))
                     .collect::<Vec<_>>()
             } else {
                 Vec::new()
@@ -700,8 +734,8 @@ pub async fn collect_hpe_wsapi(
                 ports,
                 rcgs,
                 alerts,
-                array_perf,
-                peak_cpu_percent,
+                array_perf: performance.array,
+                peak_cpu_percent: performance.peak_cpu_percent,
                 is_performance_collected: is_perf,
                 listed_endpoints,
             };
@@ -823,7 +857,10 @@ pub async fn test_hpe_wsapi(
             })
             .await
             {
-                counts.insert(KIND_CPG.to_string(), raw.iter().filter_map(read_cpg).count());
+                counts.insert(
+                    KIND_CPG.to_string(),
+                    raw.iter().filter_map(read_cpg).count(),
+                );
             }
             if let Some(raw) = read_optional("volumes", &mut array_warnings, || {
                 client.get_members("/api/v1/volumes")
@@ -854,32 +891,8 @@ pub async fn test_hpe_wsapi(
                 counts.insert(RESOURCE_KIND_NETWORK_INTERFACE.to_string(), raw.len());
             }
 
-            let mut perf_warnings = Vec::new();
-            let vlun_perf = read_optional(
-                "System Reporter VLUN statistics",
-                &mut perf_warnings,
-                || client.get_vlun_statistics(),
-            )
-            .await
-            .is_some();
-            let is_perf = if vlun_perf
-                || read_optional(
-                    "System Reporter CPU statistics",
-                    &mut perf_warnings,
-                    || client.get_object("/api/v1/systemreporter/attime/cpustatistics/hires", true),
-                )
-                .await
-                .is_some()
-            {
-                true
-            } else {
-                array_warnings.push(
-                    "System Reporter performance endpoints were unavailable; inventory and capacity will still be collected."
-                        .to_string(),
-                );
-                false
-            };
-
+            let without = "will still be collected";
+            let performance = read_performance(&client, &mut array_warnings, without).await;
             check_budget(started_ms, budget, deps)?;
             Ok(StorageArrayCollectionSummary {
                 server_product_name: Some(SERVER_PRODUCT_NAME.to_string()),
@@ -891,7 +904,7 @@ pub async fn test_hpe_wsapi(
                     os_version: system.system_version,
                     is_local: true,
                     is_collected: true,
-                    is_performance_collected: Some(Some(is_perf)),
+                    is_performance_collected: Some(Some(performance.has_samples())),
                     is_realtime_collected: None,
                     realtime_objects: None,
                     counts,
