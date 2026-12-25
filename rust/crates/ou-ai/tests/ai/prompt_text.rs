@@ -687,6 +687,174 @@ fn data_urls_and_encoded_runs_are_left_out_apart_or_together() -> TestResult {
     Ok(())
 }
 
+/// `#17237`: the data of a file ends at the colon of the `data:` right after it, whose four
+/// letters were read as base64. The results are Node's, its odd ones too.
+#[test]
+fn files_back_to_back_are_a_note_each() -> TestResult {
+    for (text, expected, omissions) in [
+        (
+            "data:text/plain;base64,AAAAdata:text/plain;base64,BBBB",
+            "[file omitted: text/plain, 6 bytes][file omitted: text/plain, 3 bytes]",
+            encoded(2, 9),
+        ),
+        (
+            "GET /?q=data:a/b;base64,AAAAdata:a/b;base64,BBBB HTTP/1.1",
+            "GET /?q=[file omitted: a/b, 6 bytes][file omitted: a/b, 3 bytes] HTTP/1.1",
+            encoded(2, 9),
+        ),
+        (
+            "data:text/plain;base64,AAAA data:text/plain;base64,BBBB",
+            "[file omitted: text/plain, 3 bytes] [file omitted: text/plain, 3 bytes]",
+            encoded(2, 6),
+        ),
+        (
+            "data:text/plain;base64,AAAAdata:text/plain;base64,BBBBdata:text/plain;base64,CCCC",
+            "[file omitted: text/plain, 6 bytes][file omitted: text/plain, 6 bytes][file omitted: text/plain, 3 bytes]",
+            encoded(3, 15),
+        ),
+        (
+            "data:text/plain;base64,AAA=data:text/plain;base64,BB==data:text/plain;base64,CCCC",
+            "[file omitted: text/plain, 2 bytes][file omitted: text/plain, 1 byte][file omitted: text/plain, 3 bytes]",
+            encoded(3, 6),
+        ),
+        (
+            "x data:text/plain;base64,AAAADATA:text/plain;base64,BBBB y",
+            "x [file omitted: text/plain, 6 bytes][file omitted: text/plain, 3 bytes] y",
+            encoded(2, 9),
+        ),
+        (
+            "data:data:text/plain;base64,AAAA",
+            "data:[file omitted: text/plain, 3 bytes]",
+            encoded(1, 3),
+        ),
+        (
+            "data:text/plain;base64,data:text/plain;base64,AAAA",
+            "[file omitted: text/plain, 3 bytes][file omitted: text/plain, 3 bytes]",
+            encoded(2, 6),
+        ),
+        (
+            "data:text/plain;base64,datadata:text/plain;base64,datadata:text/plain;base64,data",
+            "[file omitted: text/plain, 6 bytes][file omitted: text/plain, 6 bytes][file omitted: text/plain, 3 bytes]",
+            encoded(3, 15),
+        ),
+        // The second file cut off: before its data, in its media type, right after "data:".
+        (
+            "data:text/plain;base64,AAAAdata:text/plain;base64,",
+            "[file omitted: text/plain, 6 bytes]:text/plain;base64,",
+            encoded(1, 6),
+        ),
+        (
+            "data:text/plain;base64,AAAAdata:text/pl",
+            "[file omitted: text/plain, 6 bytes]:text/pl",
+            encoded(1, 6),
+        ),
+        (
+            "data:text/plain;base64,AAAAdata:",
+            "[file omitted: text/plain, 6 bytes]:",
+            encoded(1, 6),
+        ),
+    ] {
+        assert_eq!(omit(text), expected, "{text}");
+        assert_eq!(omissions_of(text), omissions, "{text}");
+        assert_eq!(omit_data_urls(text).text, expected, "{text}");
+    }
+
+    // An image is one on either side.
+    let image_and_file = PromptOmissions {
+        encoded_data_count: 1,
+        ..images(1, 70)
+    };
+    let image_last = format!("data:text/plain;base64,AAAAdata:image/png;base64,{PNG}");
+    assert_eq!(
+        omit(&image_last),
+        "[file omitted: text/plain, 6 bytes][image omitted: PNG, 70 bytes]"
+    );
+    assert_eq!(
+        omissions_of(&image_last),
+        PromptOmissions {
+            encoded_data_bytes: 6,
+            ..image_and_file
+        }
+    );
+    let image_first = format!("data:image/png;base64,{PNG}data:text/plain;base64,BBBB");
+    assert_eq!(
+        omit(&image_first),
+        "[image omitted: PNG, 70 bytes][file omitted: text/plain, 3 bytes]"
+    );
+    assert_eq!(
+        omissions_of(&image_first),
+        PromptOmissions {
+            encoded_data_bytes: 3,
+            ..image_and_file
+        }
+    );
+
+    // Megabytes of them, whose base64 needs no padding.
+    let screenshot = format!("data:image/png;base64,{}", png_screenshot(3 * 1024));
+    assert_eq!(
+        omit(&format!("Before {screenshot}{screenshot} after")),
+        "Before [image omitted: PNG, 3 MB][image omitted: PNG, 3 MB] after"
+    );
+    Ok(())
+}
+
+/// `#17237`: whatever a record or a log line holds, reading it for a model comes to its end.
+#[test]
+fn no_text_ends_its_own_reading() -> TestResult {
+    let long_run = noise_base64(1500);
+    let image = format!("data:image/png;base64,{PNG}");
+    let pieces = [
+        "data:text/plain;base64,AAAA",
+        "DATA:a/b;base64,QUJD",
+        "data:application/pdf;name=x%20y;base64,QUI=",
+        "data:;base64,QQ==",
+        &image,
+        &long_run,
+        PNG,
+        "data:",
+        "data",
+        "dat",
+        "Data:",
+        "a/b",
+        "image/png",
+        ";base64",
+        ";base64,",
+        ",",
+        ":",
+        ";",
+        "=",
+        "==",
+        "AAAA",
+        "d",
+        "0",
+        "/+",
+        " ",
+        "\n",
+        "{{screenshot}}",
+        "[image omitted: PNG, 3 KB]",
+        "[file omitted: ",
+        "]",
+        "password=",
+        "é",
+        "😀",
+    ];
+    for seed in 1..=4_000 {
+        let text: String = noise(24, seed)
+            .into_iter()
+            .map(|pick| pieces[usize::from(pick) % pieces.len()])
+            .collect();
+        let without_data = omit(&text);
+        // What is left holds nothing more to leave out.
+        assert_eq!(omit(&without_data), without_data, "{text}");
+        let _ = (omit_data_urls(&text), omit_encoded_runs(&text));
+        let _ = field(Some(&text), 40, None);
+        let _ = find_note(&text);
+        let _ =
+            ToolResultSerializer::redact_and_omit_embedded_data(&text, RedactionOptions::default());
+    }
+    Ok(())
+}
+
 #[test]
 fn redaction_reads_the_text_between_the_data_urls_and_the_encoded_runs() -> TestResult {
     let omitted = |text: &str| {
