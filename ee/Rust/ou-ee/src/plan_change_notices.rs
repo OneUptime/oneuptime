@@ -385,27 +385,36 @@ impl SubscriptionNotices {
     ) {
         self.forget_plan(project_id).await;
         forget_billing_answer(self.cache.as_deref(), &project_id.to_string()).await;
-        self.alert_on_subscriptions_pending_cancellation(project_id, not_cancelled);
+        self.alert_on_subscriptions_pending_cancellation(
+            project_id,
+            "a plan change",
+            not_cancelled,
+        );
         self.send_plan_changed_to_slack(pool, project_id).await;
     }
 
-    /// `alertOnSubscriptionsPendingCancellation`: subscriptions that were replaced and could not
-    /// be cancelled are still open at the payment provider, recorded against the project no more,
-    /// so somebody has to cancel them by hand.
-    fn alert_on_subscriptions_pending_cancellation(&self, project_id: Uuid, ids: &[String]) {
+    /// `alertOnSubscriptionsPendingCancellation`: subscriptions that could not be cancelled after
+    /// what is said in `after` are still open at the payment provider, recorded against the
+    /// project no more, so somebody has to cancel them by hand.
+    pub(crate) fn alert_on_subscriptions_pending_cancellation(
+        &self,
+        project_id: Uuid,
+        after: &str,
+        ids: &[String],
+    ) {
         if ids.is_empty() {
             return;
         }
         tracing::error!(
             %project_id,
-            "Could not cancel subscriptions replaced by a plan change for project {project_id}. They are still open at the payment provider and have to be cancelled by hand: {}",
+            "Could not cancel subscriptions of project {project_id} after {after}. They are still open at the payment provider and have to be cancelled by hand: {}",
             ids.join(", ")
         );
         if let Some(slack) = &self.operator_slack {
             post_operator_slack(
                 slack,
-                subscriptions_pending_cancellation_text(project_id, ids),
-                "subscriptions a plan change could not cancel",
+                subscriptions_pending_cancellation_text(project_id, after, ids),
+                "subscriptions that could not be cancelled",
                 project_id,
             );
         }
@@ -680,10 +689,14 @@ pub fn project_plan_changed_text(project: &PlanChangedProject) -> String {
 }
 
 /// `OperatorSlackNotice.getSubscriptionsPendingCancellationText`.
-pub fn subscriptions_pending_cancellation_text(project_id: Uuid, ids: &[String]) -> String {
+pub fn subscriptions_pending_cancellation_text(
+    project_id: Uuid,
+    after: &str,
+    ids: &[String],
+) -> String {
     let ids: Vec<String> = ids.iter().map(|id| slack_text(id)).collect();
     [
-        "*Subscriptions could not be cancelled after a plan change:*".to_string(),
+        format!("*Subscriptions could not be cancelled after {after}:*"),
         format!("*Project ID:* {project_id}"),
         format!(
             "*Subscriptions still open at the payment provider:* {}",
@@ -857,6 +870,7 @@ mod tests {
         assert_eq!(
             subscriptions_pending_cancellation_text(
                 project_id,
+                "a plan change",
                 &["sub_1".to_string(), "sub_2".to_string()]
             ),
             "*Subscriptions could not be cancelled after a plan change:*\n*Project ID:* 00000000-0000-0000-0000-000000000000\n*Subscriptions still open at the payment provider:* sub\\_1, sub\\_2\nThese are no longer recorded against the project and have to be cancelled by hand."

@@ -15,10 +15,13 @@ mod payg;
 mod routes;
 mod store_core;
 mod store_metered;
+mod subscriptions_to_end;
 pub use mailer_and_provider::*;
 pub use payg::*;
 pub use routes::*;
 pub use store_core::*;
+pub use subscriptions_to_end::END_SUBSCRIPTIONS_JOB;
+pub(crate) use subscriptions_to_end::{end_subscriptions, EndedBy, SubscriptionsToEnd};
 
 /// Who may add a payment method (`PAYMENT_METHOD_ADD_PERMISSIONS`, `ProjectBilling.ts`).
 pub const PAYMENT_METHOD_ADD_PERMISSIONS: &[&str] = &[

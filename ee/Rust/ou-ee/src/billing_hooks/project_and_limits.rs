@@ -527,7 +527,7 @@ impl ModelHooks for ProjectBillingHooks {
         };
         let mut root_props = InteractionProps::root();
         root_props.ignore_hooks = true;
-        let Ok(found) = ctx
+        let found = ctx
             .service
             .find_by(
                 ctx.table,
@@ -539,10 +539,7 @@ impl ModelHooks for ProjectBillingHooks {
                 &root_props,
                 false,
             )
-            .await
-        else {
-            return Ok(OnDelete::new(delete_by));
-        };
+            .await?;
         let mut snaps = Vec::new();
         for row in found.rows {
             let Some(id) = extract_uuid_from_row(&row, "_id") else {
@@ -563,18 +560,31 @@ impl ModelHooks for ProjectBillingHooks {
                 Option<Uuid>,
                 Option<String>,
                 Option<String>,
+                Option<String>,
             );
-            if let Ok(Some(r)) = sqlx::query_as::<_, SnapRow>(
+            let row: Option<SnapRow> = sqlx::query_as(
                 r#"SELECT name, slug, "planName", "paymentProviderPlanId",
                           "paymentProviderCustomerId", "paymentProviderSubscriptionId",
                           "paymentProviderSubscriptionStatus", "paymentProviderSubscriptionSeats",
-                          "createdByUserId", "createdOwnerName", "createdOwnerEmail"
+                          "createdByUserId", "createdOwnerName", "createdOwnerEmail",
+                          "paymentProviderMeteredSubscriptionId"
                    FROM "Project" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
             )
             .bind(id)
             .fetch_optional(pool)
             .await
-            {
+            .map_err(sqlx_db_err)?;
+            if let Some(r) = row {
+                if runtime.is_billing_enabled {
+                    // Before the delete, so that they end whatever happens to the server after it.
+                    let to_end = SubscriptionsToEnd {
+                        project_id: id,
+                        subscription_ids: [r.5.clone(), r.11].into_iter().flatten().collect(),
+                        ended_by: EndedBy::Delete,
+                    };
+                    let mut conn = pool.acquire().await.map_err(sqlx_db_err)?;
+                    to_end.queue_on(&mut conn).await.map_err(sqlx_db_err)?;
+                }
                 snaps.push(DeletedProjectRowCarry {
                     id,
                     name: r.0,
