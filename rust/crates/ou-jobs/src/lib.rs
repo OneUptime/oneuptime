@@ -76,6 +76,10 @@ pub const MAX_KEPT_LOG_LINES: usize = 200;
 /// The worker id column's width (`locked_by`, `processed_by`: `VARCHAR(128)`).
 const MAX_WORKER_ID_LEN: usize = 128;
 
+/// How much the payload of a small job takes at most as PostgreSQL stores it, which is packed
+/// (`32 KiB`, [`PgJobQueue::claim_next_small`]).
+const SMALL_JOB_STORED_BYTES: i32 = 32 * 1024;
+
 /// Active worker count grouped by release version (`QueueWorkerRelease`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -365,13 +369,15 @@ pub fn retry_backoff_for_attempt(base: Duration, max_backoff: Duration, attempts
 /// Claims the next ready job on queue `$1` for worker `$2`, leased for `$3`
 /// seconds: the highest priority first, then the longest due, then the
 /// first queued. It reads `idx_ou_jobs_ready` in that order, and notes when
-/// the attempt started (`processed_at`, BullMQ's `processedOn`).
+/// the attempt started (`processed_at`, BullMQ's `processedOn`). A payload of more
+/// than `$4` bytes, as it is stored, stays in the queue; its size is known without reading it.
 const CLAIM_NEXT_SQL: &str = r#"WITH next_job AS (
        SELECT "id"
        FROM "ou_jobs"
        WHERE "queue" = $1
          AND "status" = 'queued'
          AND "available_at" <= NOW()
+         AND ($4::int4 IS NULL OR pg_column_size("payload") <= $4)
          AND (
              "waiting_dedup_key" IS NULL
              OR NOT EXISTS (
@@ -923,11 +929,34 @@ impl PgJobQueue {
         worker_id: &str,
         lease: Duration,
     ) -> Result<Option<ClaimedJob>, JobError> {
+        self.claim(queue, worker_id, lease, None).await
+    }
+
+    /// [`Self::claim_next`] of the jobs whose payload takes no more than
+    /// [`SMALL_JOB_STORED_BYTES`] as it is stored. The larger ones stay in the queue.
+    pub async fn claim_next_small(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        lease: Duration,
+    ) -> Result<Option<ClaimedJob>, JobError> {
+        self.claim(queue, worker_id, lease, Some(SMALL_JOB_STORED_BYTES))
+            .await
+    }
+
+    async fn claim(
+        &self,
+        queue: &str,
+        worker_id: &str,
+        lease: Duration,
+        most_stored_bytes: Option<i32>,
+    ) -> Result<Option<ClaimedJob>, JobError> {
         let lease_secs = lease.as_secs_f64().max(0.001);
         let row = sqlx::query(CLAIM_NEXT_SQL)
             .bind(queue)
             .bind(worker_id)
             .bind(lease_secs)
+            .bind(most_stored_bytes)
             .fetch_optional(&self.pool)
             .await?;
 
@@ -1908,6 +1937,39 @@ mod tests {
         Ok(())
     }
 
+    /// What a job carries is packed where it is stored: a long text of one letter is small.
+    #[tokio::test]
+    async fn a_claim_of_small_jobs_leaves_the_large_ones() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let queue = PgJobQueue::new(db.connect().await?);
+        queue.ensure_schema().await?;
+        let numbers = |many: u64| (0..many).map(|n| n * 7_919 % 1_000_003).collect::<Vec<_>>();
+        for (name, data) in [
+            ("large", json!(numbers(50_000))),
+            ("small", json!(numbers(100))),
+            ("packed", json!("a".repeat(500_000))),
+        ] {
+            let job = EnqueueJob::new("Workflow", json!({ "name": name, "data": data }));
+            queue.enqueue(&job).await?;
+        }
+        let lease = Duration::from_secs(30);
+        for expected in ["small", "packed"] {
+            let claimed = queue
+                .claim_next_small("Workflow", "worker-a", lease)
+                .await?
+                .ok_or(expected)?;
+            assert_eq!(claimed.payload["name"], expected);
+        }
+        let none = queue
+            .claim_next_small("Workflow", "worker-a", lease)
+            .await?;
+        assert_eq!(none, None);
+        let large = queue.claim_next("Workflow", "worker-a", lease).await?;
+        assert_eq!(large.ok_or("the large one")?.payload["name"], "large");
+        Ok(())
+    }
+
     /// A request's body may nest nearly as deep as serde_json reads, and the job that holds it
     /// deeper: such a job is claimed, tried again, given up on and listed as any other, and the
     /// job after it is claimed (#16911).
@@ -2195,19 +2257,22 @@ mod tests {
                 .await?;
         }
 
-        let claim: Vec<String> =
-            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN {CLAIM_NEXT_SQL}")))
-                .bind("q")
-                .bind("worker")
-                .bind(30.0_f64)
-                .fetch_all(&pool)
-                .await?;
-        let claim = claim.join("\n");
-        // An index scan, not a bitmap one: the jobs come in the order taken.
-        let in_order = "Index Scan using idx_ou_jobs_ready";
-        assert!(claim.contains(in_order), "{claim}");
-        assert!(!claim.contains("Seq Scan"), "{claim}");
-        assert!(!claim.contains("Sort"), "{claim}");
+        for most_stored_bytes in [None, Some(SMALL_JOB_STORED_BYTES)] {
+            let claim: Vec<String> =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN {CLAIM_NEXT_SQL}")))
+                    .bind("q")
+                    .bind("worker")
+                    .bind(30.0_f64)
+                    .bind(most_stored_bytes)
+                    .fetch_all(&pool)
+                    .await?;
+            let claim = claim.join("\n");
+            // An index scan, not a bitmap one: the jobs come in the order taken.
+            let in_order = "Index Scan using idx_ou_jobs_ready";
+            assert!(claim.contains(in_order), "{claim}");
+            assert!(!claim.contains("Seq Scan"), "{claim}");
+            assert!(!claim.contains("Sort"), "{claim}");
+        }
 
         for reclaim in [RECLAIM_EXHAUSTED_SQL, RECLAIM_REQUEUE_SQL] {
             let plan: Vec<String> =
