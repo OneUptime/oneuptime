@@ -69,12 +69,25 @@ pub(super) async fn metrics_has_exemplars(
         .into_response())
 }
 
+/// How far back the metric points of a trace are looked for when the request has no times.
+const TRACE_LOOKBACK_HOURS: i64 = 7 * 24;
+/// How far before and after the times of a trace its metric points are looked for.
+const TRACE_SLACK: ChronoDuration = ChronoDuration::minutes(5);
+/// The most metric points of a trace that are answered.
+const MAX_TRACE_POINTS: u64 = 500;
+
 pub(super) async fn metrics_for_trace(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&st, &h, b, SIG_METRIC).await?;
+    // A trace is opened days after it was recorded, and its page does not say when it was. A
+    // point may be stamped a little before the trace's first span, or after its last.
+    let mut req =
+        prepare_signal_request_with_default_hours(&st, &h, b, SIG_METRIC, TRACE_LOOKBACK_HOURS)
+            .await?;
+    req.start -= TRACE_SLACK;
+    req.end += TRACE_SLACK;
     let trace_id = req
         .body
         .get("traceId")
@@ -87,12 +100,12 @@ pub(super) async fn metrics_for_trace(
         .body
         .get("limit")
         .and_then(Value::as_u64)
-        .unwrap_or(500)
-        .clamp(1, 1000);
+        .unwrap_or(MAX_TRACE_POINTS)
+        .clamp(1, MAX_TRACE_POINTS);
 
     let mut stmt = Statement::from_sql(
-        "SELECT name, time, toFloat64(coalesce(value, sum, 0)) AS value, \
-         coalesce(spanId, '') AS spanId, toString(primaryEntityId) AS serviceId, attributes FROM ",
+        "SELECT name, time, toFloat64(coalesce(value, sum, 0)) AS value, spanId, \
+         toString(primaryEntityId) AS serviceId, attributes FROM ",
     );
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".MetricItemV3");
