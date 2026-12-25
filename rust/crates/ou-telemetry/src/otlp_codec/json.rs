@@ -1,5 +1,6 @@
 //! OTLP JSON decoders (camelCase + snake_case).
 
+use super::json_tree::{JsonMap, JsonValue};
 use super::*;
 use ou_config::js_json;
 
@@ -7,11 +8,7 @@ use ou_config::js_json;
 // 5. OTLP JSON Decoders (camelCase + snake_case + stringified int64)
 // ============================================================================
 
-pub(super) fn json_get<'a>(
-    obj: &'a JsonMap<String, JsonValue>,
-    camel: &str,
-    snake: &str,
-) -> Option<&'a JsonValue> {
+pub(super) fn json_get<'a>(obj: &'a JsonMap, camel: &str, snake: &str) -> Option<&'a JsonValue> {
     obj.get(camel).or_else(|| obj.get(snake))
 }
 
@@ -86,7 +83,7 @@ pub(super) fn json_id_hex(v: Option<&JsonValue>) -> String {
 pub(super) fn parse_any_value_json(v: &JsonValue) -> AnyValue {
     let Some(obj) = v.as_object() else {
         return match v {
-            JsonValue::String(s) => AnyValue::String(s.clone()),
+            JsonValue::String(s) => AnyValue::String(s.to_string()),
             JsonValue::Bool(b) => AnyValue::Bool(*b),
             JsonValue::Number(n) => {
                 if let Some(i) = n.as_i64() {
@@ -130,7 +127,7 @@ pub(super) fn parse_any_value_json(v: &JsonValue) -> AnyValue {
     AnyValue::Empty
 }
 
-pub(super) fn parse_kvs_json(arr: Option<&Vec<JsonValue>>) -> Vec<KeyValue> {
+pub(super) fn parse_kvs_json(arr: Option<&[JsonValue]>) -> Vec<KeyValue> {
     let Some(items) = arr else {
         return Vec::new();
     };
@@ -261,7 +258,7 @@ pub fn decode_logs_json(bytes: &[u8]) -> Result<OtlpLogsRequest, CodecError> {
 pub(super) fn parse_severity_number_json(v: Option<&JsonValue>) -> i32 {
     match v {
         Some(JsonValue::Number(n)) => n.as_i64().unwrap_or(0) as i32,
-        Some(JsonValue::String(s)) => match s.as_str() {
+        Some(JsonValue::String(s)) => match s.as_ref() {
             "SEVERITY_NUMBER_UNSPECIFIED" => 0,
             "SEVERITY_NUMBER_TRACE" => 1,
             "SEVERITY_NUMBER_TRACE2" => 2,
@@ -296,7 +293,7 @@ pub(super) fn parse_severity_number_json(v: Option<&JsonValue>) -> i32 {
 pub(super) fn parse_span_kind_json(v: Option<&JsonValue>) -> i32 {
     match v {
         Some(JsonValue::Number(n)) => n.as_i64().unwrap_or(0) as i32,
-        Some(JsonValue::String(s)) => match s.as_str() {
+        Some(JsonValue::String(s)) => match s.as_ref() {
             "SPAN_KIND_INTERNAL" => 1,
             "SPAN_KIND_SERVER" => 2,
             "SPAN_KIND_CLIENT" => 3,
@@ -311,7 +308,7 @@ pub(super) fn parse_span_kind_json(v: Option<&JsonValue>) -> i32 {
 pub(super) fn parse_span_status_code_json(v: Option<&JsonValue>) -> i32 {
     match v {
         Some(JsonValue::Number(n)) => n.as_i64().unwrap_or(0) as i32,
-        Some(JsonValue::String(s)) => match s.as_str() {
+        Some(JsonValue::String(s)) => match s.as_ref() {
             "STATUS_CODE_OK" => 1,
             "STATUS_CODE_ERROR" => 2,
             other => other.parse::<i32>().unwrap_or(0),
@@ -465,7 +462,7 @@ pub fn decode_traces_json(bytes: &[u8]) -> Result<OtlpTracesRequest, CodecError>
 pub(super) fn parse_temporality_json(v: Option<&JsonValue>) -> i32 {
     match v {
         Some(JsonValue::Number(n)) => n.as_i64().unwrap_or(0) as i32,
-        Some(JsonValue::String(s)) => match s.as_str() {
+        Some(JsonValue::String(s)) => match s.as_ref() {
             "AGGREGATION_TEMPORALITY_DELTA" => 1,
             "AGGREGATION_TEMPORALITY_CUMULATIVE" => 2,
             other => other.parse::<i32>().unwrap_or(0),

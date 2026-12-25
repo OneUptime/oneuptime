@@ -21,15 +21,11 @@ use crate::auth::{
     authorize_before_body, authorize_budget_after_body, encode_google_rpc_status, AuthRefusal,
     BudgetRefusalKind, BudgetScope, BudgetSignal, TelemetryIngestSurface,
 };
-use crate::decode_budget::{
-    self, estimate_actual_decode_bytes, estimate_initial_decode_bytes,
-    DEFAULT_DECODE_BUDGET_TIMEOUT,
-};
-use crate::decompress::{
-    decompress_payload_with_limit, parse_single_encoding, MAX_ZSTD_WINDOW_BYTES,
-};
+use crate::decode_budget;
+use crate::decompress::{parse_single_encoding, ContentEncoding, DecompressError};
 use crate::ingest_refusals::count_budget_refusal;
 use crate::key_refusals::RefusedKey;
+use crate::otlp_body::{unpack_within_budget, BodyRefusal, UnpackedBody};
 use crate::otlp_http::{
     stamp_key_used, IngestProcessError, OtlpIngestService, SERVICE_UNAVAILABLE_RETRY_AFTER_SECS,
     SERVICE_UNRESOLVED_MESSAGE,
@@ -402,65 +398,54 @@ async fn answer_grpc_export(
         Err((code, msg)) => return grpc_error_response(code, &msg, None),
     };
 
-    // Reserve per-pod decode byte budget before decompression and adjust once
-    // the decompressed protobuf byte count is known (#14693).
-    let initial_estimate = estimate_initial_decode_bytes(
-        msg_slice.len(),
-        compressed,
+    let encoding = if compressed {
+        let enc_hdr = headers
+            .get("grpc-encoding")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("gzip");
+        match parse_single_encoding(enc_hdr) {
+            Ok(enc) => enc,
+            Err(err) => {
+                return grpc_error_response(GRPC_STATUS_INVALID_ARGUMENT, &err.to_string(), None);
+            }
+        }
+    } else {
+        ContentEncoding::Identity
+    };
+    // Decompressed within the per-pod decode byte budget (#14693).
+    let UnpackedBody {
+        bytes: payload,
+        lease: decode_lease,
+    } = match unpack_within_budget(
+        &decode_budget::global(),
+        signal,
         true,
+        msg_slice,
+        encoding,
         svc.max_decompressed_bytes,
-    );
-    let mut decode_lease = match decode_budget::global()
-        .acquire(initial_estimate, Some(DEFAULT_DECODE_BUDGET_TIMEOUT))
-        .await
+    )
+    .await
     {
-        Ok(lease) => lease,
-        Err(err) => {
+        Ok(body) => body,
+        Err(BodyRefusal::NoRoom(err)) => {
             return grpc_error_response(
                 GRPC_STATUS_RESOURCE_EXHAUSTED,
                 &err.to_string(),
                 Some(SERVICE_UNAVAILABLE_RETRY_AFTER_SECS),
             );
         }
-    };
-
-    let payload = if compressed {
-        let enc_hdr = headers
-            .get("grpc-encoding")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("gzip");
-        let encoding = match parse_single_encoding(enc_hdr) {
-            Ok(enc) => enc,
-            Err(err) => {
-                return grpc_error_response(GRPC_STATUS_INVALID_ARGUMENT, &err.to_string(), None);
-            }
-        };
-        match decompress_payload_with_limit(
-            msg_slice,
-            encoding,
-            svc.max_decompressed_bytes,
-            MAX_ZSTD_WINDOW_BYTES,
-        ) {
-            Ok(b) => b,
-            Err(err) => {
-                let code = match err {
-                    crate::decompress::DecompressError::WirePayloadTooLarge { .. }
-                    | crate::decompress::DecompressError::DecompressedTooLarge { .. } => {
-                        GRPC_STATUS_RESOURCE_EXHAUSTED
-                    }
-                    _ => GRPC_STATUS_INVALID_ARGUMENT,
-                };
-                return grpc_error_response(code, &err.to_string(), None);
-            }
+        Err(BodyRefusal::Packing(err)) => {
+            let code = match err {
+                DecompressError::WirePayloadTooLarge { .. }
+                | DecompressError::DecompressedTooLarge { .. } => GRPC_STATUS_RESOURCE_EXHAUSTED,
+                _ => GRPC_STATUS_INVALID_ARGUMENT,
+            };
+            return grpc_error_response(code, &err.to_string(), None);
         }
-    } else {
-        msg_slice.to_vec()
+        Err(BodyRefusal::Records(err)) => {
+            return refused_records_response(&authorized.policy.project_id, &err)
+        }
     };
-    decode_lease.adjust(estimate_actual_decode_bytes(
-        payload.len(),
-        true,
-        svc.max_decompressed_bytes,
-    ));
     *message_bytes = payload.len() as u64;
 
     // Step 12: Ingestion budget gate (counted at uncompressed protobuf size,
@@ -495,21 +480,31 @@ async fn answer_grpc_export(
             stamp_key_used(&svc, &authorized.policy.ingestion_key_id);
             grpc_ok_response()
         }
-        Err(IngestProcessError::Decode(err)) => {
+        Err(err) => refused_records_response(&authorized.policy.project_id, &err),
+    }
+}
+
+/// The answer to an export of a project whose records were not taken.
+fn refused_records_response(
+    project_id: &str,
+    refusal: &IngestProcessError,
+) -> Response<BoxBody<Bytes, Infallible>> {
+    match refusal {
+        IngestProcessError::Decode(err) => {
             grpc_error_response(GRPC_STATUS_INVALID_ARGUMENT, &err.to_string(), None)
         }
-        Err(IngestProcessError::TooLarge(err)) => {
-            crate::unpacked::note_request_refused(&authorized.policy.project_id, &err);
+        IngestProcessError::TooLarge(err) => {
+            crate::unpacked::note_request_refused(project_id, err);
             // A client error (not RESOURCE_EXHAUSTED): sent again it would be refused again, so a
             // collector does not repeat it.
             grpc_error_response(GRPC_STATUS_INVALID_ARGUMENT, &err.to_string(), None)
         }
-        Err(IngestProcessError::ScrubUnavailable(_)) => grpc_error_response(
+        IngestProcessError::ScrubUnavailable(_) => grpc_error_response(
             GRPC_STATUS_UNAVAILABLE,
             "Telemetry scrub rules temporarily unavailable. Please retry.",
             Some(SERVICE_UNAVAILABLE_RETRY_AFTER_SECS),
         ),
-        Err(IngestProcessError::Wal(_) | IngestProcessError::ServiceUnresolved(_)) => {
+        IngestProcessError::Wal(_) | IngestProcessError::ServiceUnresolved(_) => {
             grpc_error_response(
                 GRPC_STATUS_UNAVAILABLE,
                 SERVICE_UNRESOLVED_MESSAGE,

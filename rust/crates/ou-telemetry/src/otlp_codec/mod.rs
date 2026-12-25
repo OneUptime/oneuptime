@@ -5,11 +5,15 @@
 //! `ScrubRuleValueCountV1`).
 
 mod json;
+mod json_tree;
+mod memory;
 mod models;
 mod proto;
 mod rows;
 
 pub use json::*;
+pub use memory::decoded_bytes;
+pub(crate) use memory::MAX_DECODED_BYTES;
 pub use models::*;
 pub use proto::*;
 pub use rows::*;
