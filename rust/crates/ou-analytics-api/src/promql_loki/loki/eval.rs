@@ -7,9 +7,13 @@ use super::labels::{
     row_severity_number, DETECTED_LEVEL_SQL,
 };
 use super::parser::{LogMetricFn, LogQLMetricAst, LogQLRangeAgg};
-use super::pipeline::{run_log_unwrap, run_rich_pipeline, RichLogStage, LOGQL_ERROR_LABEL};
+use super::pipeline::{
+    room_for_lines, run_log_unwrap, run_rich_pipeline, series_of, too_much_of_lines, RichLogStage,
+    LOGQL_ERROR_LABEL,
+};
 use super::source::{LogSource, LOG_COLUMNS};
 use super::windows::{SeriesTally, Tally, Windows};
+use ou_config::TextRoom;
 
 /// The most counts one range aggregation reads: one for each set of labels and time.
 const MAX_COUNTS: usize = 200_000;
@@ -148,13 +152,22 @@ fn range_seconds(range: &LogQLRangeAgg) -> f64 {
 }
 
 /// The series of a query's range aggregations, by the names its expression knows them by.
-#[derive(Default)]
 struct RangeSeries {
     by_name: BTreeMap<String, Vec<RawSeries>>,
     samples: usize,
+    /// For what all of them make of their logs, and for the labels they keep.
+    room: TextRoom,
 }
 
 impl RangeSeries {
+    fn new() -> Self {
+        Self {
+            by_name: BTreeMap::new(),
+            samples: 0,
+            room: room_for_lines(),
+        }
+    }
+
     /// Adds a series of `range`, unless it has no sample.
     fn add(
         &mut self,
@@ -283,8 +296,7 @@ async fn count_at_source(
         }
         let mut labels = counted_labels(&row, needed_labels);
         apply_drop_keep(&range.selector.stages, &mut labels);
-        let series = tallies.entry(labels_signature(&labels));
-        let (_, tally) = series.or_insert_with(|| (labels, SeriesTally::default()));
+        let tally = series_of(&mut tallies, labels, &out.room).map_err(too_much_of_lines)?;
         tally.add(&row);
     }
 
@@ -323,6 +335,7 @@ fn log_time_ms(row: &Value) -> Option<i64> {
 fn log_sample(
     row: &Value,
     range: &LogQLRangeAgg,
+    room: &TextRoom,
 ) -> Result<Option<(LabelMap, LogSample)>, PromEvalError> {
     let labels = logql_labels_of(
         row.get("attributes").and_then(Value::as_object),
@@ -333,8 +346,8 @@ fn log_sample(
         return Ok(None);
     }
     let body = row.get("body").and_then(Value::as_str).unwrap_or("");
-    let Some((line, labels)) = run_rich_pipeline(&range.selector.stages, body.to_string(), labels)
-    else {
+    let made = run_rich_pipeline(&range.selector.stages, body.to_string(), labels, room);
+    let Some((line, labels)) = made.map_err(too_much_of_lines)? else {
         return Ok(None);
     };
     let (value, labels) = match &range.unwrap {
@@ -394,12 +407,9 @@ async fn count_here(
                     .to_string(),
             ));
         }
-        if let Some((labels, sample)) = log_sample(&row, range)? {
-            let series = logs.entry(labels_signature(&labels));
-            series
-                .or_insert_with(|| (labels, Vec::new()))
-                .1
-                .push(sample);
+        if let Some((labels, sample)) = log_sample(&row, range, &out.room)? {
+            let of_series = series_of(&mut logs, labels, &out.room);
+            of_series.map_err(too_much_of_lines)?.push(sample);
         }
     }
     for (_, samples) in logs.values_mut() {
@@ -440,7 +450,7 @@ pub(super) async fn eval_logql_metric(
     let mut needed = BTreeMap::new();
     collect_needed_labels(&query.expr, &mut needed);
 
-    let mut series = RangeSeries::default();
+    let mut series = RangeSeries::new();
     for range in &query.ranges {
         if is_counted_at_source(range) {
             let labels = needed.get(&range.series_name).map(Vec::as_slice);

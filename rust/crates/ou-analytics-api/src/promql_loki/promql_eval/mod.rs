@@ -15,11 +15,14 @@ use super::metric_sql::{MetricSource, ReadWindow, Reading};
 use super::*;
 use futures::future::BoxFuture;
 use levels::Levels;
+use ou_config::{TextRoom, TextTooLong};
 
 /// Default Prometheus staleness lookback delta (5 minutes).
 pub(in crate::promql_loki) const DEFAULT_PROMQL_LOOKBACK_MS: i64 = 5 * 60_000;
 /// Default subquery step resolution (1 minute) when `[range:]` omits the step.
 pub(in crate::promql_loki) const DEFAULT_SUBQUERY_STEP_MS: i64 = 60_000;
+/// How much text the labels a query makes may have together, in MB.
+const MADE_LABELS_MB: usize = 64;
 
 /// Structured PromQL evaluation error mapping cleanly to Prometheus HTTP status codes:
 /// - `BadData` -> HTTP 400 (`errorType: "bad_data"`)
@@ -64,6 +67,15 @@ pub(in crate::promql_loki) fn too_many_samples() -> PromEvalError {
     )
 }
 
+impl From<TextTooLong> for PromEvalError {
+    fn from(too_long: TextTooLong) -> Self {
+        Self::Execution(format!(
+            "The labels this query makes are {too_long}. Select fewer series, or let label_replace, \
+             label_join, count_values or group_left write less."
+        ))
+    }
+}
+
 /// Typed PromQL evaluation value preserving Prometheus `resultType` (`scalar` / `vector` / `matrix`).
 #[derive(Debug, Clone)]
 pub(in crate::promql_loki) enum EvalValue {
@@ -86,6 +98,8 @@ pub(in crate::promql_loki) struct EvalContext<'a> {
     pub(in crate::promql_loki) query_end_ms: i64,
     pub(in crate::promql_loki) lookback_ms: i64,
     pub(in crate::promql_loki) default_subquery_step_ms: i64,
+    /// The room left for labels the query makes. Those it reads do not count.
+    pub(in crate::promql_loki) made_labels: TextRoom,
 }
 
 impl<'a> EvalContext<'a> {
@@ -117,6 +131,7 @@ impl<'a> EvalContext<'a> {
             query_end_ms,
             lookback_ms: DEFAULT_PROMQL_LOOKBACK_MS,
             default_subquery_step_ms: DEFAULT_SUBQUERY_STEP_MS,
+            made_labels: TextRoom::of_megabytes(MADE_LABELS_MB),
         }
     }
 
@@ -132,6 +147,7 @@ impl<'a> EvalContext<'a> {
             query_end_ms,
             lookback_ms,
             default_subquery_step_ms: DEFAULT_SUBQUERY_STEP_MS,
+            made_labels: TextRoom::of_megabytes(MADE_LABELS_MB),
         }
     }
 
@@ -541,6 +557,9 @@ fn evaluate<'a>(
                         "set operators (and, or, unless) require two instant vectors".to_string(),
                     ));
                 }
+                let included =
+                    included_label_bytes(matching.as_deref(), &left_series, &right_series);
+                ctx.made_labels.take(included)?;
                 let result = eval_binary_op_checked(
                     *op,
                     *return_bool,
@@ -587,12 +606,14 @@ fn evaluate<'a>(
                         ))
                     }
                 };
-                Ok(EvalValue::Vector(eval_aggregation(
+                let result = eval_aggregation(
                     *op,
                     grouping.as_ref(),
                     eval_param.as_ref(),
                     input,
-                )))
+                    &ctx.made_labels,
+                )?;
+                Ok(EvalValue::Vector(result))
             }
             RichPromExpr::Call { name, args } => {
                 functions::eval_rich_call(ctx, name, args, eval_timestamps_ms).await
@@ -604,6 +625,73 @@ fn evaluate<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A series of `name` with a point every minute from the first one on.
+    fn series_of(name: &str, instance: usize, path: String, points: i64) -> RawSeries {
+        let labels = [
+            ("__name__", name.to_string()),
+            ("env", "prod".to_string()),
+            ("instance", instance.to_string()),
+            ("path", path),
+        ];
+        RawSeries {
+            labels: labels.map(|(name, value)| (name.to_string(), value)).into(),
+            samples: (0..points)
+                .map(|minute| SamplePoint {
+                    ts_ms: minute * 60_000,
+                    value: minute as f64,
+                })
+                .collect(),
+            stale_timestamps_ms: Vec::new(),
+            is_delta: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_labels_a_query_makes_have_a_limit() -> Result<(), Box<dyn std::error::Error>> {
+        let many = (0..200).map(|n| series_of("many", n, "x".repeat(1_000), 1));
+        let one = series_of("one", 0, "x".repeat(1_000_000), 100);
+        let map = BTreeMap::from([
+            ("many".to_string(), many.collect::<Vec<_>>()),
+            ("one".to_string(), vec![one]),
+        ]);
+        let steps: Vec<i64> = (0..100).map(|minute| minute * 60_000).collect();
+        let last = 99 * 60_000;
+        let context = || EvalContext::in_memory(&map, 0, last, DEFAULT_PROMQL_LOOKBACK_MS);
+
+        for (query, series) in [
+            (
+                r#"label_replace(many, "short", "$1", "path", "(x{5}).*")"#,
+                200,
+            ),
+            (r#"label_join(many, "at", "/", "env", "instance")"#, 200),
+            (r#"count_values by (env) ("n", one)"#, 100),
+            ("many * on (env) group_left (env) one", 200),
+        ] {
+            let answer = eval_rich_prom_expr(&context(), &parse_promql_rich(query)?, &steps).await;
+            let Ok(EvalValue::Vector(answer)) = answer else {
+                return Err(format!("{query} is not answered").into());
+            };
+            assert_eq!(answer.len(), series, "{query}");
+        }
+
+        let copies = "$1".repeat(1_000);
+        let sources = r#", "path""#.repeat(1_000);
+        for query in [
+            format!(r#"label_replace(many, "path", "{copies}", "path", "(.*)")"#),
+            format!(r#"label_join(many, "path", ""{sources})"#),
+            r#"count_values by (path) ("n", one)"#.to_string(),
+            "many * on (env) group_left (path) one".to_string(),
+        ] {
+            let answer = eval_rich_prom_expr(&context(), &parse_promql_rich(&query)?, &steps).await;
+            let Err(PromEvalError::Execution(said)) = answer else {
+                return Err(format!("{query:.40} is answered").into());
+            };
+            let expected = "The labels this query makes are more than 64 MB of text.";
+            assert!(said.starts_with(expected), "{said}");
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn rich_eval_supports_stale_markers_subqueries_at_modifier_and_all_new_functions(
