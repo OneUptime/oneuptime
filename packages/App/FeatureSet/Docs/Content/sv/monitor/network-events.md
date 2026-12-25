@@ -258,6 +258,6 @@ Om en Händelser-sida fortfarande visar sina konfigurationssteg:
 
 - **Tar sonden emot något alls?** Nätverkets Händelser-sida listar under **Skickar syslog eller SNMP-traps, ännu inte en enhet** varje adress som har skickat syslog eller SNMP-traps i tidsintervallet. Om enheten står där skickar den från en adress som inte är dess värdnamn: lägg till den adressen bland dess **Övriga adresser**.
 - **Brandväggar och Docker.** Tillåt port 5140 från enheten till sonden, och publicera porten om sonden körs i Docker. Många enheter skickar till port 514 om de inte får veta något annat.
-- **Sondens logg.** Vid start loggar sonden porten den lyssnar på, eller att den inte kunde öppna den. När den kastar meddelanden över `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` loggar den hur många, en gång i minuten.
+- **Sondens logg.** Vid start loggar sonden porten den lyssnar på, eller att den inte kunde öppna den. När den kastar meddelanden över `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` loggar den hur många, och vilken adress som skickade flest, en gång i minuten.
 - **En global sond.** En enhet som pollas av en global sond kan inte skicka syslog till den från ett privat nätverk. Kör en anpassad sond i enhetens nätverk och välj den i enhetens inställningar.
 - **Meddelanden kommer, men inga händelser.** Sidan säger det, och varje meddelande finns på enhetens **Loggar**-flik. Kontrollera att enheten skickar informationsmeddelanden, inte bara fel, och att produkten är en av dem under [Vad OneUptime läser](#vad-oneuptime-läser); annars namnger du dess händelser i en loggpipeline.

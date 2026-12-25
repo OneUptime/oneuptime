@@ -258,6 +258,6 @@ Hvis en Begivenheder-side stadig viser sine opsætningstrin:
 
 - **Modtager sonden overhovedet noget?** Netværkets Begivenheder-side viser under **Sender syslog eller SNMP-traps, endnu ikke en enhed** alle adresser, der har sendt syslog eller SNMP-traps i tidsrummet. Står enheden der, sender den fra en adresse, der ikke er dens værtsnavn: føj den adresse til dens **Andre adresser**.
 - **Firewalls og Docker.** Tillad port 5140 fra enheden til sonden, og publicer porten, hvis sonden kører i Docker. Mange enheder sender til port 514, medmindre de får andet at vide.
-- **Sondens log.** Ved opstart logger sonden den port, den lytter på, eller at den ikke kunne åbne den. Når den smider beskeder væk over `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, logger den hvor mange, én gang i minuttet.
+- **Sondens log.** Ved opstart logger sonden den port, den lytter på, eller at den ikke kunne åbne den. Når den smider beskeder væk over `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, logger den hvor mange, og hvilken adresse der sendte flest, én gang i minuttet.
 - **En global sonde.** En enhed, der polles af en global sonde, kan ikke sende syslog til den fra et privat netværk. Kør en brugerdefineret sonde på enhedens netværk, og vælg den i enhedens indstillinger.
 - **Der kommer beskeder, men ingen begivenheder.** Siden siger det, og hver besked står på enhedens **Protokoller**-fane. Tjek, at enheden sender informationsbeskeder, ikke kun fejl, og at produktet er et af dem under [Hvad OneUptime læser](#hvad-oneuptime-læser); ellers navngiver du dens begivenheder i en logpipeline.

@@ -952,7 +952,7 @@ När du har lagt till paketet väljer du allvarlighetsgrader och jourpolicyer f�
 
 ## SNMP-traps
 
-Avsökning fångar ett problem vid nästa avsökning; traps fångar det inom sekunder. Varje sond kör en SNMP-trapmottagare som tar emot v1-, v2c- och v3-traps och -informs och vidarebefordrar dem till OneUptime. Den kvitterar varje inform, så att enheten slutar skicka den igen.
+Avsökning fångar ett problem vid nästa avsökning; traps fångar det inom sekunder. Varje sond kör en SNMP-trapmottagare som tar emot v1-, v2c- och v3-traps och -informs och vidarebefordrar dem till OneUptime. Den kvitterar varje inform som den tar emot, så att enheten slutar skicka den igen.
 
 ```mermaid title="Från en trap till en incident"
 flowchart TB
@@ -977,6 +977,8 @@ Mottagaren är påslagen som standard och lyssnar på UDP 162. Konfigurera den p
 | `PROBE_SNMP_TRAP_RECEIVER_PORT` | UDP-porten som mottagaren lyssnar på. | `162` |
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Hur många traps den vidarebefordrar per minut innan den kastar resten. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | Sondens SNMPv3-motor-ID i hex (5 till 32 oktetter). Ange det bara för att behålla motor-ID:t för en mottagare som den här sonden ersätter. | Härlett från sondens ID |
+
+Gränsen gäller för alla enheter tillsammans. När den är förbrukad kommer traps från en enhet som skickat mindre än en tiondel av den fortfarande fram, upp till lika många till för alla sådana enheter, så att en enda högljudd enhet inte tystar de andra. Sonden kastar resten och loggar hur många, och vilken adress som skickade flest. Den kvitterar inte en inform som den kastar, så enheten skickar den igen.
 
 Med värdnätverk, som varje installation på sidan [Anpassade sonder](/docs/probe/custom-probe) använder, tar sonden emot traps på värdens egen adress. Utan det publicerar du UDP-porten så att traps kan nå den:
 

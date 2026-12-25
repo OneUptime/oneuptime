@@ -60,7 +60,7 @@ De collector staat standaard aan. De instellingen zijn omgevingsvariabelen van d
 
 Stel op `probe-1`, de sonde die een zelf gehoste OneUptime met Docker Compose draait, de eerste vier in `config.env` in als `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` en `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT`, en voer daarna `npm start` uit.
 
-Die 6.000 datagrammen per minuut worden gedeeld door alle apparaten die naar de sonde exporteren. Met honderden apparaten verhoog je `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE` of verdeel je de apparaten over meerdere sondes: datagrammen boven de limiet worden weggegooid, en het logboek van de sonde zegt hoeveel (zie [Problemen oplossen](#problemen-oplossen)). Een Meraki-omgeving heeft helemaal geen export nodig: zie [Cisco Meraki zonder NetFlow](#cisco-meraki-zonder-netflow).
+Die 6.000 datagrammen per minuut worden gedeeld door alle apparaten die naar de sonde exporteren. Zijn ze opgebruikt, dan komt een apparaat dat er minder dan een tiende van stuurde nog steeds door, tot nog eens zoveel voor al die apparaten samen. Met honderden apparaten verhoog je `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE` of verdeel je de apparaten over meerdere sondes: datagrammen boven de limiet worden weggegooid, en het logboek van de sonde zegt hoeveel, en welk adres de meeste stuurde (zie [Problemen oplossen](#problemen-oplossen)). Een Meraki-omgeving heeft helemaal geen export nodig: zie [Cisco Meraki zonder NetFlow](#cisco-meraki-zonder-netflow).
 
 ### Cisco IOS XE (Flexible NetFlow)
 

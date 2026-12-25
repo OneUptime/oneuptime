@@ -636,7 +636,7 @@ Una sonda apre solo connessioni in uscita, a meno che tu non attivi un listener,
 
 In un container, una porta è raggiungibile da altre macchine solo con la rete dell'host o se la pubblichi.
 
-Il ricevitore syslog inoltra al massimo `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` messaggi al minuto, `600` per impostazione predefinita. Oltre questo limite continua a inoltrare i messaggi che legge come eventi di rete, fino ad altrettanti, scarta il resto e scrive nel log quanti ne ha scartati.
+Il ricevitore syslog inoltra al massimo `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` messaggi al minuto, `600` per impostazione predefinita. Oltre questo limite continua a inoltrare i messaggi di un dispositivo che ne ha inviato meno di un decimo, fino ad altrettanti, e quelli che legge come eventi di rete, fino ad altrettanti. Scarta il resto e scrive nel log quanti ne ha scartati, e quale indirizzo ne ha inviati di più.
 
 Finché OneUptime non è raggiungibile, anche quando la sonda si avvia prima di OneUptime, la sonda conserva i trap SNMP, i messaggi syslog e i record di flusso che arrivano, e li invia appena OneUptime risponde, i più vecchi per primi. Conserva fino a 2.000 trap, 5.000 messaggi e 15.000 record di flusso, meno se sono grandi; oltre questo limite scarta i più vecchi e scrive nel log quanti. Sono solo nella memoria della sonda, quindi vanno persi quando la sonda si riavvia.
 
