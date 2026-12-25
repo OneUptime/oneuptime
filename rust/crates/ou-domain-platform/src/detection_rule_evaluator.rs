@@ -41,6 +41,7 @@ use crate::detection_reads::{read_date, read_number, read_rows, ArrivedEvents, D
 use crate::detection_rule_exceptions::{
     and_restrictions, exceptions_filter, load_exceptions_for_project, DetectionRuleException,
 };
+use crate::security_project_turns::{give_turns, Turn};
 use crate::sigma_clickhouse::{compile, field_expression};
 use crate::sigma_correlations::Correlation;
 use chrono::{DateTime, Duration, TimeZone, Utc};
@@ -51,7 +52,7 @@ use ou_security::sigma::rule_set::describe_timespan;
 use ou_security::sigma::{DetectionRuleDefinition, DetectionRuleHeader, SigmaCorrelationType};
 use ou_security_rules::reader::RuleReader;
 use ou_workers::ExecutorDeps;
-use sqlx::Row;
+use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use std::time::{Duration as StdDuration, Instant};
 use uuid::Uuid;
@@ -86,7 +87,8 @@ pub(super) const FINDINGS_CATEGORY_UID: i32 = 2;
 pub(super) const FINDINGS_CATEGORY_NAME: &str = "Findings";
 pub(super) const RULE_RUN_LOCK_NAMESPACE: &str = "DetectionRuleRun";
 pub(super) const RULE_RUN_LOCK_TIMEOUT: StdDuration = StdDuration::from_secs(10 * 60);
-pub(super) const DUE_RULES_PER_RUN: i64 = 500;
+/// The projects whose due rules run at once (`DETECTION_RULES_PROJECT_WORK`).
+const PROJECTS_AT_ONCE: usize = 16;
 
 /// What a sweep did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -107,6 +109,19 @@ pub struct DetectionEvalSummary {
     pub findings_written: u64,
     /// Cases the runs opened.
     pub cases_opened: u64,
+}
+
+impl DetectionEvalSummary {
+    fn add(&mut self, other: &Self) {
+        self.rules_checked += other.rules_checked;
+        self.rules_evaluated += other.rules_evaluated;
+        self.rules_failed += other.rules_failed;
+        self.detections_created += other.detections_created;
+        self.alerts_created += other.alerts_created;
+        self.incidents_created += other.incidents_created;
+        self.findings_written += other.findings_written;
+        self.cases_opened += other.cases_opened;
+    }
 }
 
 /// A whole second, as `createdAt` keeps it (`floorToSecond`).
@@ -147,8 +162,7 @@ pub fn scheduled_arrival_range(
     interval: Option<i64>,
     last_failed_at: Option<DateTime<Utc>>,
 ) -> ArrivalRange {
-    let arrived_until =
-        floor_to_second(now - Duration::seconds(DETECTION_EVALUATION_DELAY_IN_SECONDS));
+    let arrived_until = floor_to_second(evaluation_clock(now));
     let earliest = arrived_until - Duration::minutes(DETECTION_MAX_LOOKBACK_IN_MINUTES);
     let mut arrived_after = match last_evaluated_at {
         Some(last) => floor_to_second(last),
@@ -319,7 +333,8 @@ impl DetectionRule {
             .filter(|f| !f.is_empty())
     }
 
-    /// When the rule is next due on the clock rules are due by (`getDetectionRuleDueTime`).
+    /// When the rule is next due on the clock rules are due by (`getDetectionRuleDueTime`);
+    /// [`due_at_sql`] asks the same.
     pub(super) fn due_time(&self) -> DateTime<Utc> {
         let regular = self
             .last_evaluated_at
@@ -350,14 +365,108 @@ pub(super) const RULE_COLUMNS: &str = r#""_id", "projectId", "name", "descriptio
     "riskScore", "alertSeverityId", "incidentSeverityId", "lastEvaluatedAt", "evaluatingUntil",
     "lastFailedAt", "isEnabled", "isRealTime""#;
 
-/// The due-rule condition the cron and a turn ask alike (`getDueRuleCondition`).
-pub(super) const DUE_RULE_CONDITION: &str = r#""isEnabled" = true AND "isRealTime" = false AND "deletedAt" IS NULL
-  AND GREATEST(
-    CASE WHEN "lastEvaluatedAt" IS NULL THEN '-infinity'::timestamptz
-      ELSE "lastEvaluatedAt" + GREATEST(1, COALESCE(NULLIF("evaluationIntervalInMinutes", 0), 1)) * interval '1 minute' END,
-    CASE WHEN "lastFailedAt" IS NULL THEN '-infinity'::timestamptz
-      ELSE "lastFailedAt" + LEAST(GREATEST(1, COALESCE(NULLIF("evaluationIntervalInMinutes", 0), 1)), $2::integer) * interval '1 minute' - $3::integer * interval '1 second' END
-  ) <= $1::timestamptz"#;
+/// When a scheduled rule is next due, as [`DetectionRule::due_time`] has it.
+fn due_at_sql() -> String {
+    let interval = r#"GREATEST(1, COALESCE(NULLIF("evaluationIntervalInMinutes", 0), 1))"#;
+    format!(
+        r#"GREATEST(
+             CASE WHEN "lastEvaluatedAt" IS NULL THEN '-infinity'::timestamptz
+               ELSE "lastEvaluatedAt" + {interval} * interval '1 minute' END,
+             CASE WHEN "lastFailedAt" IS NULL THEN '-infinity'::timestamptz
+               ELSE "lastFailedAt"
+                 + LEAST({interval}, {DETECTION_RETRY_AFTER_FAILURE_IN_MINUTES}) * interval '1 minute'
+                 - {DETECTION_EVALUATION_DELAY_IN_SECONDS} * interval '1 second' END)"#
+    )
+}
+
+/// The scheduled rules due at `$1` (`getDueRuleCondition`), and since when one waits for its
+/// run: when it was due, or was made, where it never ran.
+fn due_rules_sql() -> (String, String) {
+    let due_at = due_at_sql();
+    (
+        format!(
+            r#"FROM "DetectionRule" WHERE "isEnabled" = true AND "isRealTime" = false
+               AND "deletedAt" IS NULL AND {due_at} <= $1::timestamptz"#
+        ),
+        format!(r#"GREATEST("createdAt", {due_at})"#),
+    )
+}
+
+/// The projects with a rule due at `clock`, the one whose rule waits longest first
+/// (`buildDueRuleProjectsStatement`).
+async fn projects_with_due_rules(pool: &PgPool, clock: DateTime<Utc>) -> Result<Vec<Uuid>, String> {
+    let (due_rules, waits_since) = due_rules_sql();
+    let sql = format!(
+        r#"SELECT "projectId" {due_rules}
+           GROUP BY "projectId" ORDER BY min({waits_since}), "projectId""#
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(clock)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| format!("The projects with due detection rules could not be read: {e}"))
+}
+
+/// A due rule, as its project's turn reads it: what says how far back its run looks. The run
+/// reads the rest itself.
+struct DueRule {
+    id: Uuid,
+    interval: Option<i64>,
+    last_evaluated_at: Option<DateTime<Utc>>,
+    evaluating_until: Option<DateTime<Utc>>,
+    last_failed_at: Option<DateTime<Utc>>,
+}
+
+impl DueRule {
+    /// Since when a run at `now` reads what arrived.
+    fn reads_arrivals_after(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+        let scheduled = scheduled_arrival_range(
+            now,
+            self.last_evaluated_at,
+            self.interval,
+            self.last_failed_at,
+        );
+        stretch_to_judge_again(self.last_evaluated_at, self.evaluating_until)
+            .map_or(scheduled.arrived_after, |again| {
+                again.arrived_after.min(scheduled.arrived_after)
+            })
+    }
+}
+
+/// The rules of the project due at `clock`, the one that waits longest first
+/// (`readDueRulesOfProject`).
+async fn due_rules_of_project(
+    pool: &PgPool,
+    project_id: Uuid,
+    clock: DateTime<Utc>,
+) -> Result<Vec<DueRule>, String> {
+    type Dates = Option<DateTime<Utc>>;
+    let (due_rules, waits_since) = due_rules_sql();
+    let sql = format!(
+        r#"SELECT "_id", "evaluationIntervalInMinutes", "lastEvaluatedAt", "evaluatingUntil",
+                  "lastFailedAt" {due_rules} AND "projectId" = $2
+           ORDER BY {waits_since}, "_id""#
+    );
+    let rows: Vec<(Uuid, Option<i32>, Dates, Dates, Dates)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(clock)
+            .bind(project_id)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| format!("The due detection rules could not be read: {e}"))?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, interval, last_evaluated_at, evaluating_until, last_failed_at)| DueRule {
+                id,
+                interval: interval.map(i64::from),
+                last_evaluated_at,
+                evaluating_until,
+                last_failed_at,
+            },
+        )
+        .collect())
+}
 
 pub(super) fn read_rule(row: &sqlx::postgres::PgRow) -> Option<DetectionRule> {
     let int = |column: &str| {
@@ -618,13 +727,14 @@ pub async fn evaluate_rule_for_setup_test(
     Ok(judgement.cases_opened)
 }
 
-/// Evaluates the due scheduled rules of every project, the longest overdue first, until
-/// `budget` runs out (`DetectionRuleEvaluator`'s cron and project turns, taken in one run). A
-/// rule left over is due next minute and resumes from its own last run.
+/// Evaluates the due scheduled rules of every project until `budget` runs out: the project whose
+/// rule waits longest has its turn first, [`PROJECTS_AT_ONCE`] at a time (`DetectionRuleEvaluator`'s
+/// cron and project turns, taken in one run). A rule left over is still due next minute and
+/// resumes from its own last run.
 ///
 /// # Errors
 ///
-/// When the due rules cannot be read, or ClickHouse is not reachable.
+/// When the projects with due rules cannot be read, or ClickHouse is not reachable.
 pub async fn evaluate_due_detection_rules(
     deps: &ExecutorDeps,
     now: DateTime<Utc>,
@@ -638,7 +748,7 @@ pub async fn evaluate_due_detection_rules(
 ///
 /// # Errors
 ///
-/// When the due rules cannot be read, or ClickHouse is not reachable.
+/// When the projects with due rules cannot be read, or ClickHouse is not reachable.
 pub async fn evaluate_due_detection_rules_with_ai(
     deps: &ExecutorDeps,
     project_llm: Option<&dyn ProjectLlm>,
@@ -649,76 +759,104 @@ pub async fn evaluate_due_detection_rules_with_ai(
         .clickhouse
         .as_ref()
         .ok_or("ClickHouse is not reachable; the detection rules cannot be evaluated.")?;
-    let clock = now - Duration::seconds(DETECTION_EVALUATION_DELAY_IN_SECONDS);
-    let sql = format!(
-        r#"SELECT {RULE_COLUMNS} FROM "DetectionRule" WHERE {DUE_RULE_CONDITION}
-           ORDER BY "projectId", "_id" LIMIT {DUE_RULES_PER_RUN}"#
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(clock)
-        .bind(i32::try_from(DETECTION_RETRY_AFTER_FAILURE_IN_MINUTES).unwrap_or(60))
-        .bind(i32::try_from(DETECTION_EVALUATION_DELAY_IN_SECONDS).unwrap_or(120))
-        .fetch_all(&deps.pool)
-        .await
-        .map_err(|e| format!("The due detection rules could not be read: {e}"))?;
-    let mut by_project: BTreeMap<Uuid, Vec<DetectionRule>> = BTreeMap::new();
-    for row in &rows {
-        if let Some(rule) = read_rule(row) {
-            if rule.is_due(clock) {
-                by_project.entry(rule.project_id).or_default().push(rule);
-            }
-        }
-    }
-    let context = RunContext {
-        deps,
-        clickhouse,
-        project_llm,
-        encryption_secret: deps.service.encryption_secret().to_string(),
-        deadline: Instant::now() + budget,
-        now,
-    };
+    let started = tokio::time::Instant::now();
+    let time = || now + Duration::from_std(started.elapsed()).unwrap_or_default();
+    let turns = give_turns(
+        "DetectionRuleEvaluator",
+        PROJECTS_AT_ONCE,
+        started + budget,
+        || projects_with_due_rules(&deps.pool, evaluation_clock(time())),
+        |project_id, until| {
+            let context = RunContext {
+                deps,
+                clickhouse,
+                project_llm,
+                encryption_secret: deps.service.encryption_secret().to_string(),
+                deadline: until.into_std(),
+                now: time(),
+            };
+            async move { evaluate_project_rules(&context, project_id).await }
+        },
+    )
+    .await?;
     let mut summary = DetectionEvalSummary::default();
-    for (project_id, mut rules) in by_project {
-        if !context.has_time_left() {
-            break;
-        }
-        rules.sort_by_key(DetectionRule::due_time);
-        evaluate_project_rules(&context, project_id, &rules, now, &mut summary).await;
+    for turn in &turns {
+        summary.add(turn);
     }
     Ok(summary)
 }
 
-pub(super) async fn evaluate_project_rules(
+/// The clock rules are due by, and up to which a run at `now` judges.
+fn evaluation_clock(now: DateTime<Utc>) -> DateTime<Utc> {
+    now - Duration::seconds(DETECTION_EVALUATION_DELAY_IN_SECONDS)
+}
+
+/// One project's turn: its due rules, the one that waits longest first, while the turn has time,
+/// and at least one (`evaluateDueRulesForProject`).
+async fn evaluate_project_rules(
     context: &RunContext<'_>,
     project_id: Uuid,
-    rules: &[DetectionRule],
-    now: DateTime<Utc>,
-    summary: &mut DetectionEvalSummary,
-) {
-    // The due rules' exceptions, one read for the turn: those that take part in any window a
-    // rule may read now. A read that fails fails the turn before any rule runs.
-    let clock = now - Duration::seconds(DETECTION_EVALUATION_DELAY_IN_SECONDS);
-    let mut oldest = clock - Duration::minutes(DETECTION_MAX_LOOKBACK_IN_MINUTES);
-    for rule in rules {
-        let again = stretch_to_judge_again(rule.last_evaluated_at, rule.evaluating_until)
-            .map(|r| r.arrived_after);
-        let scheduled = scheduled_arrival_range(
-            now,
-            rule.last_evaluated_at,
-            rule.interval,
-            rule.last_failed_at,
-        )
-        .arrived_after;
-        for start in [again, Some(scheduled)].into_iter().flatten() {
-            oldest = oldest.min(start);
+) -> Turn<DetectionEvalSummary> {
+    let mut summary = DetectionEvalSummary::default();
+    let read = async {
+        let clock = evaluation_clock(context.now);
+        let rules = due_rules_of_project(&context.deps.pool, project_id, clock).await?;
+        let exceptions = exceptions_of_due_rules(context, project_id, &rules).await?;
+        Ok::<_, String>((rules, exceptions))
+    };
+    let (rules, exceptions) = match read.await {
+        Ok(read) => read,
+        Err(error) => {
+            tracing::error!(%project_id, error = %error, "DetectionRuleEvaluator: the project's rules wait for the next turn");
+            return Turn {
+                done: summary,
+                has_more: false,
+            };
         }
+    };
+    // Each watchlist and other rule they name is read once for the turn.
+    let mut reader = RuleReader::new(&context.deps.pool, project_id);
+    for rule in &rules {
+        if summary.rules_checked > 0 && !context.has_time_left() {
+            break;
+        }
+        summary.rules_checked += 1;
+        let rule_exceptions = exceptions.get(&rule.id).cloned().unwrap_or_default();
+        evaluate_scheduled_rule(
+            context,
+            rule.id,
+            &rule_exceptions,
+            &mut reader,
+            &mut summary,
+        )
+        .await;
     }
+    // Without time left, a rule waits, or the last one stopped part way.
+    Turn {
+        done: summary,
+        has_more: !context.has_time_left(),
+    }
+}
+
+/// The exceptions of the turn's `rules`, in one read: those that take part in any window a rule
+/// may read now. A read that fails fails the turn before any rule runs.
+async fn exceptions_of_due_rules(
+    context: &RunContext<'_>,
+    project_id: Uuid,
+    rules: &[DueRule],
+) -> Result<BTreeMap<Uuid, Vec<DetectionRuleException>>, String> {
+    let clock = evaluation_clock(context.now);
+    let a_day_back = clock - Duration::minutes(DETECTION_MAX_LOOKBACK_IN_MINUTES);
+    let oldest = rules
+        .iter()
+        .map(|rule| rule.reads_arrivals_after(context.now))
+        .fold(a_day_back, DateTime::min);
     let (readable_from, readable_until) = arrival_event_time_bounds(&ArrivalRange {
         arrived_after: oldest,
         arrived_until: clock,
     });
-    let rule_ids: Vec<Uuid> = rules.iter().map(|r| r.id).collect();
-    let exceptions = match load_exceptions_for_project(
+    let rule_ids: Vec<Uuid> = rules.iter().map(|rule| rule.id).collect();
+    load_exceptions_for_project(
         &context.deps.pool,
         project_id,
         &rule_ids,
@@ -727,23 +865,6 @@ pub(super) async fn evaluate_project_rules(
         Utc::now(),
     )
     .await
-    {
-        Ok(exceptions) => exceptions,
-        Err(error) => {
-            tracing::error!(%project_id, error = %error, "DetectionRuleEvaluator: the project's rules wait for the next turn");
-            return;
-        }
-    };
-    // Each watchlist and other rule they name is read once for the turn.
-    let mut reader = RuleReader::new(&context.deps.pool, project_id);
-    for rule in rules {
-        if !context.has_time_left() {
-            return;
-        }
-        summary.rules_checked += 1;
-        let rule_exceptions = exceptions.get(&rule.id).cloned().unwrap_or_default();
-        evaluate_scheduled_rule(context, rule.id, &rule_exceptions, &mut reader, summary).await;
-    }
 }
 
 /// One due rule's run, under the rule's own lock, the rule read again under it: a run that
@@ -771,7 +892,7 @@ pub(super) async fn evaluate_scheduled_rule(
         .bind(rule_id)
         .fetch_optional(&context.deps.pool)
         .await;
-    let clock = context.now - Duration::seconds(DETECTION_EVALUATION_DELAY_IN_SECONDS);
+    let clock = evaluation_clock(context.now);
     match current {
         Ok(Some(row)) => {
             if let Some(rule) = read_rule(&row) {
