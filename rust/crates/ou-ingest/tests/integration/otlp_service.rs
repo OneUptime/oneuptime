@@ -23,6 +23,8 @@ pub struct Pipeline {
     pub service: Arc<OtlpIngestService>,
     /// What each project says of its telemetry: nothing, until the test sets it.
     pub projects: Arc<InMemoryPipelineConfigProvider>,
+    /// What each project hides in it: nothing, until the test sets it.
+    pub scrub_rules: Arc<InMemoryScrubRuleStore>,
     _log: TempDir,
 }
 
@@ -32,13 +34,14 @@ impl Pipeline {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let log = tempfile::tempdir()?;
         let projects = Arc::new(InMemoryPipelineConfigProvider::new());
+        let scrub_rules = Arc::new(InMemoryScrubRuleStore::new());
         let service = OtlpIngestService {
             switch: Arc::new(TelemetryIngestionSwitch::new(false)),
             key_lookup: Arc::new(InMemoryKeyStore::default()),
             rpm_limiter: Arc::new(InMemoryRpmLimiter::new()),
             shedder: Arc::new(InMemoryQueueShedder::new()),
             budget_gate: Arc::new(InMemoryBudgetGate::new()),
-            scrub_store: Arc::new(InMemoryScrubRuleStore::new()),
+            scrub_store: Arc::clone(&scrub_rules) as _,
             pipeline_config: Arc::clone(&projects) as _,
             wal_writer: Arc::new(WalBatchWriter::open(WalBatcherConfig::new(
                 WalConfig::new(log.path()),
@@ -54,6 +57,7 @@ impl Pipeline {
         Ok(Self {
             service: Arc::new(service),
             projects,
+            scrub_rules,
             _log: log,
         })
     }

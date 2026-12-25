@@ -1,6 +1,17 @@
 use super::key_resources::as_kept;
 use super::request_rows::RequestRows;
 use super::*;
+use crate::otlp_codec::LogItemV3;
+use crate::syslog_raw_copies;
+
+/// Who sent the logs of a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LogsFrom {
+    /// Whoever sends OpenTelemetry's logs, or logs that an endpoint reads as those.
+    OpenTelemetry,
+    /// Whoever posts syslog.
+    Syslog,
+}
 
 struct MetricBatchSidecars {
     catalog_metrics: Vec<MetricTypeEntry>,
@@ -278,7 +289,22 @@ impl OtlpIngestService {
         req: &OtlpLogsRequest,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        self.ingest_logs(authorized, Cow::Borrowed(req), service_name_header)
+        let from = LogsFrom::OpenTelemetry;
+        self.ingest_logs(authorized, Cow::Borrowed(req), service_name_header, from)
+            .await
+    }
+
+    /// As [`Self::ingest_typed_logs`], for syslog posted over HTTPS: the raw copies of a line hold
+    /// what the scrub rules left of its parts ([`syslog_raw_copies::scrub_log`]), as those of a
+    /// line that a probe forwards do.
+    pub async fn ingest_posted_syslog(
+        &self,
+        authorized: &AuthorizedIngest,
+        req: &OtlpLogsRequest,
+        service_name_header: Option<&str>,
+    ) -> Result<IngestResultStats, IngestProcessError> {
+        let from = LogsFrom::Syslog;
+        self.ingest_logs(authorized, Cow::Borrowed(req), service_name_header, from)
             .await
     }
 
@@ -287,22 +313,24 @@ impl OtlpIngestService {
         authorized: &AuthorizedIngest,
         req: Cow<'_, OtlpLogsRequest>,
         service_name_header: Option<&str>,
+        from: LogsFrom,
     ) -> Result<IngestResultStats, IngestProcessError> {
         let req = as_kept(req, &authorized.policy);
         let mut meter = self.meter(authorized, BudgetSignal::Logs).await;
         let stored = self
-            .store_logs(authorized, &req, service_name_header, &mut meter)
+            .store_logs(authorized, &req, service_name_header, from, &mut meter)
             .await;
         meter.settle(stored.is_ok()).await;
         count_records(BudgetSignal::Logs, &stored);
         stored
     }
 
-    pub(super) async fn store_logs(
+    async fn store_logs(
         &self,
         authorized: &AuthorizedIngest,
         req: &OtlpLogsRequest,
         service_name_header: Option<&str>,
+        from: LogsFrom,
         meter: &mut BatchMeter<'_>,
     ) -> Result<IngestResultStats, IngestProcessError> {
         let project_id = &authorized.policy.project_id;
@@ -409,13 +437,20 @@ impl OtlpIngestService {
                         openstack_events.push(cloud_id, &row.attributes, event, at);
                     }
                     let pre_scrub = row.clone();
-                    LogScrubRuleService::scrub_log(
-                        &mut row,
-                        &scrub_rules,
-                        &self.encryption_secret,
-                        now,
-                        &mut sidecars,
-                    );
+                    let mut scrub = |row: &mut LogItemV3| {
+                        LogScrubRuleService::scrub_log(
+                            row,
+                            &scrub_rules,
+                            &self.encryption_secret,
+                            now,
+                            &mut sidecars,
+                        );
+                    };
+                    if from == LogsFrom::Syslog && !scrub_rules.is_empty() {
+                        syslog_raw_copies::scrub_log(&mut row, &mut scrub);
+                    } else {
+                        scrub(&mut row);
+                    }
                     // Whether the rules changed it, read before the pipelines.
                     let scrub_changed = scrub_changed_record(&pre_scrub, &row);
                     LogPipelineService::process_log(&mut row, &cfg.log_pipelines);
@@ -1363,7 +1398,8 @@ impl OtlpIngestService {
                     decode_logs_json(decompressed)?
                 };
                 count_decoded(BudgetSignal::Logs, decompressed.len());
-                self.ingest_logs(authorized, Cow::Owned(req), service_name_header)
+                let from = LogsFrom::OpenTelemetry;
+                self.ingest_logs(authorized, Cow::Owned(req), service_name_header, from)
                     .await
             }
             BudgetSignal::Traces => {
