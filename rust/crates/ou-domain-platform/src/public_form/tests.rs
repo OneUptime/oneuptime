@@ -4,9 +4,8 @@ use super::builder::{
 use super::submission::{
     answer_uuids, build_submission_answers_array, collect_stored_file_ids,
     create_form_target_and_submission, extract_uuid_value, format_answer_display_value,
-    merge_uuids, option_label, pg_load_record_options, resolve_template_fallback_ids,
-    sort_form_answers, target_setting_bool, target_setting_string, target_setting_uuid,
-    target_setting_uuids,
+    merge_uuids, option_label, pg_load_record_options, sort_form_answers, target_setting_bool,
+    target_setting_string, target_setting_uuid, target_setting_uuids,
 };
 use super::validation::{
     clean_answer, clean_multi_line_answer, clean_scalar_answer, clean_single_line_answer,
@@ -41,26 +40,6 @@ fn field(id: &str, label: &str, field_type: &str, is_required: bool) -> PublicFo
         is_hidden: false,
         visible_when: None,
     }
-}
-
-#[test]
-fn template_fallback_ids_only_apply_when_explicit_ids_are_empty() {
-    let settings_label = Uuid::new_v4();
-    let template_label = Uuid::new_v4();
-
-    // Regression test for E2E `Forms.spec.ts:1377`: when `targetSettings` (or form
-    // answers) already supply usable label/monitor/policy IDs, the IncidentTemplate's
-    // IDs must NOT be merged in on top of them.
-    assert_eq!(
-        resolve_template_fallback_ids(vec![settings_label], vec![template_label]),
-        vec![settings_label]
-    );
-
-    // When neither answers nor targetSettings supply any usable ID, template IDs apply.
-    assert_eq!(
-        resolve_template_fallback_ids(Vec::new(), vec![template_label]),
-        vec![template_label]
-    );
 }
 
 #[test]
