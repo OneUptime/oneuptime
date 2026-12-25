@@ -11,7 +11,7 @@ use ou_notifications::project_messaging::{
     check_project_channel_gate_with_notice, deduct_project_messaging_balance, project_name,
     ChannelGateOutcome, PaidMessagingChannel,
 };
-use ou_notifications::secret_messages::{keep_call_words, CALL_NOT_LOGGED, MESSAGE_NOT_LOGGED};
+use ou_notifications::secret_messages::{keep_call_words, CALL_NOT_LOGGED};
 use ou_notifications::sending_health::{
     record_project_sending_outcome, record_server_sending_outcome, ProjectSenderType,
     ProjectSendingOutcome, ProjectSendingPart, ServerSendingChannel, ServerSendingOutcome,
@@ -611,11 +611,7 @@ impl ChannelDispatcher {
         let Some(project_id) = about.project_id else {
             return Ok(Uuid::nil());
         };
-        let sms_text = if about.is_sensitive {
-            MESSAGE_NOT_LOGGED
-        } else {
-            sms_text
-        };
+        let sms_text = logged_text(sms_text, about);
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "SmsLog" (
