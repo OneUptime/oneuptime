@@ -119,6 +119,22 @@ const OF_THE_SHARED_MACHINE: [&str; 3] = [
     "scheduled-job-not-running",
 ];
 
+/// The Enterprise Edition's dashboards and query console say that they are its own, to a master
+/// admin.
+async fn assert_enterprise_dashboards_say_so(router: &axum::Router, admin: &str) -> TestResult {
+    let (queues, console) = (
+        "/api/admin/health/queues",
+        "/api/admin/health/query/postgres",
+    );
+    for (cookie, status) in [("", 401), (admin, 402)] {
+        let signed = [("cookie", cookie)];
+        assert_eq!(get(router, queues, &signed).await?.status, status);
+        let asked = post_json(router, console, &json!({}), &signed).await?;
+        assert_eq!(asked.status, status, "{}", asked.body);
+    }
+    Ok(())
+}
+
 /// `/status/health` says what OneUptime Health finds: a new installation is
 /// "degraded" until its setup is done, and has nothing else to fix but what
 /// the machine the tests run on has.
@@ -1625,6 +1641,7 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
     }
     assert!(server.routes.otlp_service().is_some());
     assert!(mounts.mounted.len() >= 20, "{:?}", mounts.mounted);
+    assert_enterprise_dashboards_say_so(router, &admin).await?;
 
     let own = [("host", "single-node.example.com")];
 
