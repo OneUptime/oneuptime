@@ -339,6 +339,7 @@ impl PgMcpBackend {
             let user_id = user_id_raw.trim().to_ascii_lowercase();
             let mut props = InteractionProps::for_user(user_id.clone(), Some(project_id.clone()));
             props.is_read_only_credential = !ctx.can_write;
+            props.mcp_oauth_grant_id = ctx.mcp_oauth_grant_id.clone();
             props.mcp_client_name = ctx.mcp_client_name.clone();
 
             if let Some(resolver) = &self.auth_resolver {
@@ -404,6 +405,7 @@ impl PgMcpBackend {
         props.user_type = UserType::Api;
         props.tenant_id = Some(project_id.clone());
         props.is_read_only_credential = !ctx.can_write;
+        props.api_key_id = ctx.api_key_id.clone();
         props.api_key_name = ctx.mcp_client_name.clone();
         props.user_global_access_permission = Some(UserGlobalAccessPermission {
             project_ids: vec![project_id.clone()],
@@ -1258,6 +1260,7 @@ impl ApiKeyVerifier for PgApiKeyVerifier {
         match resolved {
             ResolvedApiKey::Master { .. } => Ok(Some(ApiKeyIdentity {
                 project_id: None,
+                key_id: None,
                 key_name: MASTER_API_KEY_AUDIT_NAME.to_owned(),
                 permissions: Vec::new(),
                 can_write: true,
@@ -1265,6 +1268,7 @@ impl ApiKeyVerifier for PgApiKeyVerifier {
             })),
             ResolvedApiKey::Project {
                 project_id,
+                api_key_id,
                 api_key_name,
                 permissions,
                 is_read_only,
@@ -1285,6 +1289,7 @@ impl ApiKeyVerifier for PgApiKeyVerifier {
                 }
                 Ok(Some(ApiKeyIdentity {
                     project_id: Some(project_id),
+                    key_id: Some(api_key_id),
                     key_name: api_key_name,
                     permissions: permissions.permissions,
                     can_write: !is_read_only,

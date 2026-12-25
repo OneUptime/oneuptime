@@ -411,8 +411,10 @@ async fn wave8_hooks_oncall_postmortem_public_notes_paging_timing_and_carried_al
     let Some(pol_tbl) = find_table("OnCallDutyPolicy") else {
         return Err("missing OnCallDutyPolicy".into());
     };
+    let connection = Uuid::new_v4();
     let mut creator_props = InteractionProps::root();
     creator_props.user_id = Some(s.user_named.to_string());
+    creator_props.mcp_oauth_grant_id = Some(connection.to_string());
     let mut pol_cb = CreateBy::new(
         Map::from_iter([
             ("projectId".to_string(), json!(s.project_id.to_string())),
@@ -441,6 +443,30 @@ async fn wave8_hooks_oncall_postmortem_public_notes_paging_timing_and_carried_al
             .fetch_one(&pool)
             .await?;
     assert!(inc_rule_cnt >= 1);
+    // The policy and all that was made with it name the assistant that asked for it, and the
+    // person it acted for.
+    for made in [
+        "OnCallDutyPolicy",
+        "OnCallDutyPolicyEscalationRule",
+        "OnCallDutyPolicyEscalationRuleUser",
+        "IncidentOnCallRule",
+        "AlertOnCallRule",
+    ] {
+        let makers: Vec<(Option<String>, Option<Uuid>, Option<Uuid>)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                r#"SELECT DISTINCT "createdByActorType", "createdByActorId", "createdByUserId"
+                   FROM "{made}" WHERE "projectId" = $1"#
+            )))
+            .bind(s.project_id)
+            .fetch_all(&pool)
+            .await?;
+        let assistant = (
+            Some("McpClient".to_string()),
+            Some(connection),
+            Some(s.user_named),
+        );
+        assert_eq!(makers, [assistant], "{made}");
+    }
 
     // 2. Carried alerts onto Incident by non-root user with CreateIncident + CreateAlertStateTimeline (hooks/records/helpers.rs L292-308)!
     let alert_id = Uuid::new_v4();

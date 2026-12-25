@@ -824,7 +824,8 @@ async fn a_question_is_answered_from_the_projects_data_on_the_provider_asked_for
     assert_eq!(manifest["toolDataSentToLlm"][0]["toolName"], json!(TOOL));
 
     let conversation = sqlx::query(
-        r#"SELECT "permissionMode", "llmProviderId", "pageContext", "createdByUserId", "lastMessageAt"
+        r#"SELECT "permissionMode", "llmProviderId", "pageContext", "createdByUserId", "lastMessageAt",
+                  "createdByActorType", "lastModifiedByActorType"
            FROM "AIConversation" WHERE "_id" = $1 AND "projectId" = $2"#,
     )
     .bind(asked.conversation)
@@ -849,6 +850,10 @@ async fn a_question_is_answered_from_the_projects_data_on_the_provider_asked_for
         conversation.try_get::<Option<Uuid>, _>("createdByUserId")?,
         Some(f.asker)
     );
+    // Theirs, and what the server wrote on it since - the answer's time, a title - no one's change.
+    let kind = |column| conversation.try_get::<Option<String>, _>(column);
+    assert_eq!(kind("createdByActorType")?.as_deref(), Some("User"));
+    assert_eq!(kind("lastModifiedByActorType")?, None);
 
     assert_eq!(
         f.events_once(asked.run, "RunCompleted").await?,

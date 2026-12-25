@@ -4,12 +4,12 @@
 //!
 //! Every read made for a person keeps to their project and, unless they are OneUptime or a
 //! server admin, to their own rows (the privacy pins: a conversation on `createdByUserId`, a
-//! message on `userId`), so another person's conversation is not found. Every write the
-//! server makes as OneUptime is stamped as Node stamps a root write: `updatedAt` and `version`
-//! moved on, the last change made by `System`.
+//! message on `userId`), so another person's conversation is not found. A write the server
+//! makes as OneUptime moves `updatedAt` and `version` on, and is no one's change: who last
+//! changed the row stays as it is.
 
 use chrono::{DateTime, Utc};
-use ou_db_pg::{DbError, PostgresErrorTranslator, MONOTONIC_UPDATED_AT_SQL};
+use ou_db_pg::{DbError, InteractionProps, PostgresErrorTranslator, MONOTONIC_UPDATED_AT_SQL};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -21,7 +21,7 @@ use super::history::{author_name, StoredMessage};
 /// each is passed to `sqlx` as audited (`AssertSqlSafe`).
 fn touched() -> String {
     format!(
-        "\"updatedAt\" = {MONOTONIC_UPDATED_AT_SQL}, \"version\" = COALESCE(\"version\", 1) + 1, \"lastModifiedByActorType\" = 'System'"
+        "\"updatedAt\" = {MONOTONIC_UPDATED_AT_SQL}, \"version\" = COALESCE(\"version\", 1) + 1"
     )
 }
 
@@ -300,10 +300,9 @@ impl AskAiStore {
         let id = Uuid::new_v4();
         let sql = format!(
             r#"INSERT INTO "AIConversation" (
-                   "_id", "version", "projectId", "title", "{column}",
-                   "createdByActorType", "lastModifiedByActorType"
+                   "_id", "version", "projectId", "title", "{column}", "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, 'System', 'System')"#
+               VALUES ($1, 1, $2, $3, $4, 'System')"#
         );
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(id)
@@ -337,27 +336,25 @@ impl AskAiStore {
         }))
     }
 
-    /// A new conversation of `user_id`'s, made by `actor` (its type and id, as
-    /// `InteractionProps::actor_attribution` gives them), titled and set as its first message
+    /// A new conversation of `user_id`'s, made by `creator`, titled and set as its first message
     /// asks.
     pub async fn create_conversation(
         &self,
         project_id: Uuid,
         user_id: Uuid,
-        actor: (&str, Option<Uuid>),
+        creator: &InteractionProps,
         title: &str,
         permission_mode: &str,
         llm_provider_id: Option<Uuid>,
     ) -> Result<Uuid, DbError> {
         let id = Uuid::new_v4();
-        let (actor_type, actor_id) = actor;
+        let creator = creator.record_actor();
         sqlx::query(
             r#"INSERT INTO "AIConversation" (
                    "_id", "version", "projectId", "title", "permissionMode", "llmProviderId",
-                   "createdByUserId", "createdByActorType", "createdByActorId",
-                   "lastModifiedByUserId", "lastModifiedByActorType", "lastModifiedByActorId"
+                   "createdByUserId", "createdByActorType", "createdByActorId"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $6, $7, $8)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8)"#,
         )
         .bind(id)
         .bind(project_id)
@@ -365,8 +362,8 @@ impl AskAiStore {
         .bind(permission_mode)
         .bind(llm_provider_id)
         .bind(user_id)
-        .bind(actor_type)
-        .bind(actor_id)
+        .bind(creator.as_ref().map(|creator| creator.kind.as_str()))
+        .bind(creator.and_then(|creator| Uuid::parse_str(&creator.actor_id?).ok()))
         .execute(&self.pool)
         .await
         .map_err(failed("AIConversation"))?;
@@ -501,9 +498,9 @@ impl AskAiStore {
         sqlx::query(
             r#"INSERT INTO "AIRun" (
                    "_id", "version", "projectId", "runType", "status", "userId", "conversationId",
-                   "startedAt", "lastHeartbeatAt", "createdByActorType", "lastModifiedByActorType"
+                   "startedAt", "lastHeartbeatAt", "createdByActorType"
                )
-               VALUES ($1, 1, $2, 'Chat', 'Running', $3, $4, now(), now(), 'System', 'System')"#,
+               VALUES ($1, 1, $2, 'Chat', 'Running', $3, $4, now(), now(), 'System')"#,
         )
         .bind(id)
         .bind(project_id)
@@ -765,9 +762,9 @@ impl AskAiStore {
             r#"INSERT INTO "AIRunEvent" (
                    "_id", "version", "projectId", "aiRunId", "userId", "sequence", "eventType",
                    "toolName", "toolArguments", "resultSummary", "citationId",
-                   "createdByActorType", "lastModifiedByActorType"
+                   "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'System', 'System')"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'System')"#,
         )
         .bind(Uuid::new_v4())
         .bind(project_id)
@@ -805,10 +802,10 @@ impl AskAiStore {
             r#"INSERT INTO "AIConversationMessage" (
                    "_id", "createdAt", "updatedAt", "version", "projectId", "conversationId",
                    "userId", "role", "status", "contentInMarkdown", "aiRunId",
-                   "createdByActorType", "lastModifiedByActorType"
+                   "createdByActorType"
                )
                VALUES ($1, clock_timestamp(), clock_timestamp(), 1, $2, $3, $4, $5, $6, $7, $8,
-                       'System', 'System')"#,
+                       'System')"#,
         )
         .bind(id)
         .bind(project_id)

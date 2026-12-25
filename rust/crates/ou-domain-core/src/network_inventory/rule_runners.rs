@@ -30,14 +30,10 @@ const MAX_SITE_RULES_PER_PROJECT: i64 = 10_000;
 /// Builds root-write `InteractionProps` that still credits the human/principal caller in audit
 /// logs (Node's `RuleRunWriteProps.get(props)`).
 fn rule_run_write_props(caller: &InteractionProps, project_id: &str) -> InteractionProps {
-    let mut props = InteractionProps::root();
-    props.tenant_id = Some(project_id.to_string());
-    props.user_id = caller.user_id.clone();
-    props.user_type = caller.user_type;
-    props.api_key_id = caller.api_key_id.clone();
-    props.api_key_name = caller.api_key_name.clone();
-    props.mcp_client_name = caller.mcp_client_name.clone();
-    props
+    InteractionProps {
+        tenant_id: Some(project_id.to_string()),
+        ..caller.on_behalf_of()
+    }
 }
 
 /// Whether a rule's JSONB `criteria` explicitly marks the rule disabled (`criteria.isEnabled == false`).

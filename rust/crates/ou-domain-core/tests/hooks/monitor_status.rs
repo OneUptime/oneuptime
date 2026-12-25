@@ -5,7 +5,10 @@ use crate::api::{id_of, message_of, Api, Res};
 use axum::http::StatusCode;
 use chrono::{DateTime, Duration as ChronoDuration, SubsecRound, Utc};
 use ou_cache::LocalCacheBackend;
-use ou_db_pg::{HookRegistryError, PgHookRegistry};
+use ou_db_pg::{
+    find_table, HookRegistryError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    SqlxPgExecutor,
+};
 use ou_domain_core::monitor_status_hooks::{
     register_monitor_status_hooks, MONITOR_STATUS_SAME_AS_NEXT_ERROR_MESSAGE,
 };
@@ -231,6 +234,84 @@ async fn a_status_a_person_sets_moves_the_monitor() -> Res<()> {
     assert_eq!(status, StatusCode::OK, "{back}");
     assert_eq!(seeded.current_status().await?, seeded.operational);
     assert_eq!(seeded.events().await?.len(), 3);
+    Ok(())
+}
+
+/// Who last changed the monitor: when, what kind of caller, and the person or the API key.
+type LastChange = (
+    Option<DateTime<Utc>>,
+    Option<String>,
+    Option<Uuid>,
+    Option<Uuid>,
+);
+
+/// OneUptime sets a monitor's status many times a day, and a monitor says who last edited it all
+/// the same: a status a probe found is no one's change (#16976). One that somebody sets is theirs.
+#[tokio::test]
+async fn a_status_oneuptime_sets_is_no_ones_change_of_the_monitor() -> Res<()> {
+    let Some(seeded) = Seeded::start().await? else {
+        return Ok(());
+    };
+    let monitor = seeded.monitor.to_string();
+    let last_change = || {
+        sqlx::query_as::<_, LastChange>(
+            r#"SELECT "lastModifiedAt", "lastModifiedByActorType", "lastModifiedByUserId",
+                      "lastModifiedByActorId"
+               FROM "Monitor" WHERE _id = $1"#,
+        )
+        .bind(seeded.monitor)
+        .fetch_one(&seeded.api.pool)
+    };
+    assert_eq!(last_change().await?, (None, None, None, None));
+    let renamed = json!({ "name": "Back door" });
+    let (status, answer) = seeded.api.update("monitor", &monitor, renamed).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let edited = last_change().await?;
+    let (Some(edited_at), Some(kind), Some(_), None) = &edited else {
+        return Err(format!("nobody edited it: {edited:?}").into());
+    };
+    assert_eq!(kind, "User");
+
+    let mut hooks = PgHookRegistry::new();
+    register(&mut hooks)?;
+    let config = PgServiceConfig {
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    let pool = seeded.api.pool.clone();
+    let service = PgService::new(Arc::new(SqlxPgExecutor::new(pool, None)), config);
+    let found = json!({
+        "projectId": seeded.api.project,
+        "monitorId": seeded.monitor,
+        "monitorStatusId": seeded.offline,
+    });
+    service
+        .create(
+            find_table("MonitorStatusTimeline").ok_or("no such table")?,
+            found.as_object().cloned().unwrap_or_default(),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(seeded.current_status().await?, seeded.offline);
+    assert_eq!(last_change().await?, edited);
+
+    // An API key's status names the key, and nothing of the person before it.
+    let key = seeded
+        .api
+        .api_key(&["ReadProjectMonitor", "EditProjectMonitor"]);
+    let back = json!({ "currentMonitorStatusId": seeded.operational.to_string() });
+    let (status, answer) = seeded
+        .api
+        .update_with_api_key(key, "monitor", &monitor, back)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let by_key = last_change().await?;
+    let (Some(at), Some(kind), None, Some(_)) = &by_key else {
+        return Err(format!("no key changed it: {by_key:?}").into());
+    };
+    assert_eq!(kind, "ApiKey");
+    assert!(at > edited_at);
     Ok(())
 }
 

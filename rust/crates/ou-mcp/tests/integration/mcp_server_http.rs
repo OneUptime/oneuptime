@@ -127,6 +127,7 @@ fn build_test_mcp_state(
         "ro-api-key-1",
         ApiKeyIdentity {
             project_id: Some(PROJECT.to_string()),
+            key_id: None,
             key_name: "RO Key".to_string(),
             permissions: vec![UserPermission::allow("ProjectMember")],
             can_write: false,
@@ -137,6 +138,7 @@ fn build_test_mcp_state(
         "rw-api-key-1",
         ApiKeyIdentity {
             project_id: Some(PROJECT.to_string()),
+            key_id: None,
             key_name: "RW Key".to_string(),
             permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,

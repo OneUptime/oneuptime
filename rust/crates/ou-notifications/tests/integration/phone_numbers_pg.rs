@@ -495,11 +495,11 @@ async fn a_bought_number_is_attached_for_whoever_bought_it() -> TestResult {
     assert!(row.try_get::<bool, _>("isRecent")?);
     let account: Uuid = row.try_get("projectCallSMSConfigId")?;
     assert_eq!(account, server.account);
-    // OneUptime writes the row, and says for whom.
+    // OneUptime writes the row, and says that a person had it made. Who, the audit log says: only
+    // a key, a workflow or an assistant's connection has an ID here.
     let owner = server.auth.owner_user_id.clone();
     assert_eq!(kept("createdByActorType")?, "User");
-    let by: Uuid = row.try_get("createdByActorId")?;
-    assert_eq!(by.to_string(), owner);
+    assert_eq!(row.try_get::<Option<Uuid>, _>("createdByActorId")?, None);
     let written: Vec<AuditEvent> = server
         .audit
         .events()
@@ -1003,7 +1003,7 @@ async fn numbers_are_changed_only_by_who_may_edit_the_policy() -> TestResult {
     )
     .fetch_one(&server.pool)
     .await?;
-    assert_eq!(by, ("APIKey".to_owned(), key_id));
+    assert_eq!(by, ("ApiKey".to_owned(), key_id));
     Ok(())
 }
 
