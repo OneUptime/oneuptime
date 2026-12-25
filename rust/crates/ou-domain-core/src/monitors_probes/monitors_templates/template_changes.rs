@@ -3,9 +3,17 @@
 use super::super::*;
 use super::monitor_routes::{assert_member_may_change_templates, require_project_template};
 use super::template_sync::{assert_can_delete_template_when_done, enqueue_run_template_changes};
+use ou_workers::executors::monitors::{stop_template_change, MONITOR_NOT_REACHED_STOPPED};
 
 const TEMPLATE_CHANGE_NEEDS_USER_MESSAGE: &str = "Changing monitors' template acts as the person who asks for it, so it needs a person signed in to the project.";
 const MAX_MONITORS_PER_TEMPLATE_CHANGE: usize = 10_000;
+
+/// How long a change that left monitors out, or failed, is shown once it is done
+/// (`MONITOR_TEMPLATE_CHANGE_SHOWN_FOR_MS`).
+const TEMPLATE_CHANGE_SHOWN_FOR_MS: i64 = 60 * 60 * 1000;
+
+/// Changes a project's pages show at most (`MONITOR_TEMPLATE_CHANGES_SHOWN_LIMIT`).
+const TEMPLATE_CHANGES_SHOWN_LIMIT: usize = 10;
 
 fn require_human_actor_id(props: &InteractionProps) -> Result<Uuid, DomainError> {
     assert_authenticated_user(props)?;
@@ -402,6 +410,8 @@ pub(in super::super) async fn template_change_start(
         is_template_deleted: false,
         auto_import_rule_id,
         auto_import_rule_name,
+        network_alert_policy_id: None,
+        network_alert_policy_name: None,
         retry_of_change_id: None,
         created_at_ms: Some(now_ms),
         started_at_ms: None,
@@ -507,10 +517,20 @@ pub(in super::super) async fn template_change_active_for_project(
         .store
         .list_monitor_template_changes(&project_id)
         .await?;
-    let mut active = Vec::new();
-    for mut c in changes {
-        if !ACTIVE_TEMPLATE_CHANGE_STATUSES.contains(&c.status.as_str()) {
-            continue;
+    let shown_since = state.now_ms() - TEMPLATE_CHANGE_SHOWN_FOR_MS;
+    let (mut shown, mut done): (Vec<_>, Vec<_>) = changes
+        .into_iter()
+        .partition(|c| ACTIVE_TEMPLATE_CHANGE_STATUSES.contains(&c.status.as_str()));
+    done.retain(|c| {
+        c.completed_at_ms.is_some_and(|at| at > shown_since)
+            && (c.status == "Failed" || left_monitors_out(c))
+    });
+    done.sort_by_key(|c| std::cmp::Reverse(c.completed_at_ms));
+    shown.append(&mut done);
+    let mut views = Vec::new();
+    for mut c in shown {
+        if views.len() == TEMPLATE_CHANGES_SHOWN_LIMIT {
+            break;
         }
         if !template_is_readable_or_deleted(&state, &props, &project_id, &c.monitor_template_id)
             .await?
@@ -518,9 +538,18 @@ pub(in super::super) async fn template_change_active_for_project(
             continue;
         }
         filter_change_results_for_caller(&state, &props, &project_id, &mut c).await?;
-        active.push(serialize_template_change_view(&c, false));
+        views.push(serialize_template_change_view(&c, false));
     }
-    Ok(Json(json!({ "changes": active })))
+    Ok(Json(json!({ "changes": views })))
+}
+
+fn left_monitors_out(change: &MonitorTemplateChangeRecord) -> bool {
+    change.results.iter().any(|line| {
+        matches!(
+            line.get("outcome").and_then(Value::as_str),
+            Some("skipped" | "failed" | "notReached")
+        )
+    })
 }
 
 pub(in super::super) async fn template_change_auto_import_monitors(
@@ -609,35 +638,37 @@ pub(in super::super) async fn template_change_stop(
         .await?
         .filter(|c| c.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::BadData(TEMPLATE_CHANGE_NOT_FOUND_MESSAGE.to_string()))?;
-    let now_ms = state.now_ms();
-    if change.status == "Queued" {
-        change.status = "Stopped".to_string();
-        change.stop_requested_at_ms.get_or_insert(now_ms);
-        change.completed_at_ms = Some(now_ms);
-        let processed: HashSet<String> = change
-            .results
-            .iter()
-            .filter_map(|line| line.get("monitorId").and_then(Value::as_str))
-            .map(str::to_ascii_lowercase)
-            .collect();
-        for mid in &change.target_monitor_ids {
-            if !processed.contains(&mid.to_ascii_lowercase()) {
-                change.results.push(json!({
-                    "monitorId": mid,
-                    "outcome": "notReached",
-                }));
-            }
+    if let (Some(pool), Ok(id)) = (state.store.pg_pool(), Uuid::parse_str(&cid)) {
+        stop_template_change(pool, id)
+            .await
+            .map_err(|err| DomainError::Internal(format!("stopping a template change: {err}")))?;
+        if let Some(stopped) = state.store.get_monitor_template_change(&cid).await? {
+            change = stopped;
         }
-        state
-            .store
-            .upsert_monitor_template_change(change.clone())
-            .await?;
-    } else if change.status == "Running" {
-        change.stop_requested_at_ms.get_or_insert(now_ms);
-        state
-            .store
-            .upsert_monitor_template_change(change.clone())
-            .await?;
+    } else {
+        let now_ms = state.now_ms();
+        if change.status == "Queued" {
+            change.status = "Stopped".to_string();
+            change.completed_at_ms = Some(now_ms);
+            change.results = change
+                .target_monitor_ids
+                .iter()
+                .map(|id| {
+                    json!({
+                        "monitorId": id,
+                        "outcome": "notReached",
+                        "reason": MONITOR_NOT_REACHED_STOPPED,
+                    })
+                })
+                .collect();
+        }
+        if matches!(change.status.as_str(), "Stopped" | "Running") {
+            change.stop_requested_at_ms.get_or_insert(now_ms);
+            state
+                .store
+                .upsert_monitor_template_change(change.clone())
+                .await?;
+        }
     }
     Ok(Json(json!({
         "change": serialize_template_change_view(&change, false),
@@ -674,7 +705,10 @@ pub(in super::super) async fn template_change_retry(
                 .to_string(),
         ));
     }
-    if !earlier.monitor_template_id.is_empty()
+    // A policy's change is OneUptime's, whoever tries it again: the person need not read its
+    // template.
+    if earlier.network_alert_policy_id.is_none()
+        && !earlier.monitor_template_id.is_empty()
         && state
             .store
             .get_monitor_template(&earlier.monitor_template_id)
@@ -726,6 +760,8 @@ pub(in super::super) async fn template_change_retry(
         is_template_deleted: false,
         auto_import_rule_id: earlier.auto_import_rule_id,
         auto_import_rule_name: earlier.auto_import_rule_name,
+        network_alert_policy_id: earlier.network_alert_policy_id,
+        network_alert_policy_name: earlier.network_alert_policy_name,
         retry_of_change_id: Some(earlier.id),
         created_at_ms: Some(now_ms),
         started_at_ms: None,

@@ -3,6 +3,8 @@ use super::template_sync::*;
 use super::*;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::CacheBackend;
+use ou_db_pg::{DbError, HookContext, ModelHooks, OnUpdate, PgHookRegistry};
+use ou_model_hooks::monitor_template_change::{running_criteria_change, ResolvedRecords};
 use serde_json::json;
 
 use ou_cache::LocalCacheBackend;
@@ -98,19 +100,7 @@ fn worker_template_step_sync_preserves_targets_and_do_not_sync_fields() {
         "https://10.0.5.9:8443/health?token={{monitorSecrets.ApiKey}}"
     );
 
-    // 3. Custom fields overlay keeps monitor values where template has blanks and keeps false/0.
-    let overlaid = worker_overlay_custom_fields(
-        Some(&json!({ "ci": "SRV-42", "vendor": "Old", "flag": true })),
-        Some(&json!({ "ci": "  ", "vendor": "Cisco", "flag": false, "retries": 0, "tags": [] })),
-    )
-    .unwrap_or_default();
-    assert_eq!(overlaid["ci"], "SRV-42");
-    assert_eq!(overlaid["vendor"], "Cisco");
-    assert_eq!(overlaid["flag"], false);
-    assert_eq!(overlaid["retries"], 0);
-    assert!(overlaid.get("tags").is_none());
-
-    // 4. Clearing criteria keeps destination intact and removes all criteria instances.
+    // 3. Clearing criteria keeps destination intact and removes all criteria instances.
     let with_criteria = json!({
         "monitorStepsInstanceArray": [{
             "id": "s1",
@@ -132,9 +122,6 @@ fn worker_template_step_sync_preserves_targets_and_do_not_sync_fields() {
         cleared["monitorStepsInstanceArray"][0]["monitorCriteria"]["monitorCriteriaInstanceArray"],
         json!([])
     );
-    let (rem_inc, _rem_alert) =
-        worker_extract_removed_auto_resolve(Some(&with_criteria), Some(&cleared));
-    assert_eq!(rem_inc.get("crit-1"), Some(&vec!["inc-tpl-1".to_string()]));
 }
 
 #[test]
@@ -281,15 +268,42 @@ fn template_sync_helpers_cover_url_rewrite_do_not_sync_paths_and_edge_cases() {
     assert!(cutoff_open < base - ChronoDuration::minutes(10));
 }
 
+/// Stands in for the lifecycle hooks of monitors, which another crate registers: the criteria that
+/// each write of a change takes away had opened an incident and an alert.
+struct ResolvesOneOfEach;
+
+#[async_trait]
+impl ModelHooks for ResolvesOneOfEach {
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_update: &mut OnUpdate,
+        _updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if let Some(change) = running_criteria_change() {
+            change.count(ResolvedRecords {
+                incidents: 1,
+                alerts: 1,
+            });
+        }
+        Ok(())
+    }
+}
+
 #[tokio::test]
 async fn live_pg_template_changes_link_unlink_stop_sweep_and_probe_status_flips(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("Monitor", Arc::new(ResolvesOneOfEach))?;
     let pg_service = Arc::new(ou_db_pg::PgService::new(
         Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
-        ou_db_pg::PgServiceConfig::default(),
+        ou_db_pg::PgServiceConfig {
+            hooks,
+            ..ou_db_pg::PgServiceConfig::default()
+        },
     ));
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(128));
     let deps = ExecutorDeps::new(pool.clone(), pg_service, cache);
@@ -314,7 +328,6 @@ async fn live_pg_template_changes_link_unlink_stop_sweep_and_probe_status_flips(
     )
     .await?;
 
-    // Seed MonitorStatus + Incident/Alert resolved states so monitors & criteria resolution work!
     let mon_status_id = Uuid::new_v4();
     crate::test_helpers::seed_row(
         &pool,
@@ -323,40 +336,7 @@ async fn live_pg_template_changes_link_unlink_stop_sweep_and_probe_status_flips(
         json!({ "_id": mon_status_id, "projectId": project_id, "name": "Operational", "slug": "operational", "color": "#22c55e", "priority": 1 }),
     )
     .await?;
-    let inc_open_state = Uuid::new_v4();
-    let inc_resolved_state = Uuid::new_v4();
-    let alert_open_state = Uuid::new_v4();
-    let alert_resolved_state = Uuid::new_v4();
-    crate::test_helpers::seed_row(
-        &pool,
-        &project_id.to_string(),
-        "IncidentState",
-        json!({ "_id": inc_open_state, "projectId": project_id, "name": "Created", "slug": "created", "color": "#ef4444", "order": 1, "isCreatedState": true }),
-    )
-    .await?;
-    crate::test_helpers::seed_row(
-        &pool,
-        &project_id.to_string(),
-        "IncidentState",
-        json!({ "_id": inc_resolved_state, "projectId": project_id, "name": "Resolved", "slug": "resolved", "color": "#22c55e", "order": 2, "isResolvedState": true }),
-    )
-    .await?;
-    crate::test_helpers::seed_row(
-        &pool,
-        &project_id.to_string(),
-        "AlertState",
-        json!({ "_id": alert_open_state, "projectId": project_id, "name": "Created", "color": "#ef4444", "order": 1, "isCreatedState": true }),
-    )
-    .await?;
-    crate::test_helpers::seed_row(
-        &pool,
-        &project_id.to_string(),
-        "AlertState",
-        json!({ "_id": alert_resolved_state, "projectId": project_id, "name": "Resolved", "color": "#22c55e", "order": 2, "isResolvedState": true }),
-    )
-    .await?;
-
-    // Seed a Website MonitorTemplate + label + two monitors (Website + mismatched Ping) + open Incident & Alert.
+    // Seed a Website MonitorTemplate + label + two monitors (Website + mismatched Ping).
     let tpl_id = Uuid::new_v4();
     let tpl_steps = json!({
         "monitorStepsInstanceArray": [{
@@ -431,77 +411,6 @@ async fn live_pg_template_changes_link_unlink_stop_sweep_and_probe_status_flips(
             "slug": "prod-ping",
             "monitorType": "Ping",
             "currentMonitorStatusId": mon_status_id,
-        }),
-    )
-    .await?;
-
-    let inc_sev_id = Uuid::new_v4();
-    let alert_sev_id = Uuid::new_v4();
-    crate::test_helpers::seed_row(
-        &pool,
-        &project_id.to_string(),
-        "IncidentSeverity",
-        json!({
-            "_id": inc_sev_id,
-            "projectId": project_id,
-            "name": "Critical",
-            "slug": "critical",
-            "color": "#ef4444",
-            "order": 1,
-            "isArchived": false,
-        }),
-    )
-    .await?;
-    crate::test_helpers::seed_row(
-        &pool,
-        &project_id.to_string(),
-        "AlertSeverity",
-        json!({
-            "_id": alert_sev_id,
-            "projectId": project_id,
-            "name": "Critical",
-            "slug": "critical",
-            "color": "#ef4444",
-            "order": 1,
-            "isArchived": false,
-        }),
-    )
-    .await?;
-
-    let inc_id = Uuid::new_v4();
-    let alert_id = Uuid::new_v4();
-    crate::test_helpers::seed_row(
-        &pool,
-        &project_id.to_string(),
-        "Incident",
-        json!({
-            "_id": inc_id,
-            "projectId": project_id,
-            "title": "Old Criteria Down",
-            "currentIncidentStateId": inc_open_state,
-            "incidentSeverityId": inc_sev_id,
-            "createdCriteriaId": "crit-old",
-            "createdIncidentTemplateId": "inc-tpl-old",
-        }),
-    )
-    .await?;
-    sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
-        .bind(inc_id)
-        .bind(web_mon_id)
-        .execute(&pool)
-        .await?;
-    crate::test_helpers::seed_row(
-        &pool,
-        &project_id.to_string(),
-        "Alert",
-        json!({
-            "_id": alert_id,
-            "projectId": project_id,
-            "title": "Old Alert",
-            "monitorId": web_mon_id,
-            "currentAlertStateId": alert_open_state,
-            "alertSeverityId": alert_sev_id,
-            "createdCriteriaId": "crit-old",
         }),
     )
     .await?;
@@ -761,7 +670,7 @@ async fn live_pg_template_changes_link_unlink_stop_sweep_and_probe_status_flips(
 }
 
 #[test]
-fn template_sync_remaining_paths_errors_and_criteria_diff() {
+fn template_sync_remaining_paths_and_errors() {
     // Remaining worker_expand_sync_paths arms.
     assert_eq!(worker_expand_sync_paths("tlsClientAuthentication").len(), 3);
     assert_eq!(worker_expand_sync_paths("dnsMonitor.resolver").len(), 2);
@@ -901,11 +810,7 @@ fn template_sync_remaining_paths_errors_and_criteria_diff() {
         Some("10.9.8.7")
     );
 
-    // Custom fields blank template returns None; clear criteria inserts monitorCriteria when missing.
-    assert_eq!(
-        worker_overlay_custom_fields(None, Some(&json!({ "a": null, "b": " ", "c": [] }))),
-        None
-    );
+    // Clear criteria inserts monitorCriteria when missing.
     let no_crit = json!({ "monitorStepsInstanceArray": [{ "id": "s1" }] });
     let cleared = worker_clear_monitor_criteria(&no_crit);
     assert_eq!(
@@ -913,43 +818,6 @@ fn template_sync_remaining_paths_errors_and_criteria_diff() {
             ["monitorCriteriaInstanceArray"],
         json!([])
     );
-
-    // Criteria kept with incident template removed / alert removed / autoResolve false ignored.
-    let before = json!({
-        "monitorStepsInstanceArray": [{
-            "id": "s1",
-            "monitorCriteria": {
-                "monitorCriteriaInstanceArray": [{
-                    "id": "c1",
-                    "incidents": [
-                        { "id": "i-keep", "autoResolveIncident": true },
-                        { "id": "i-drop", "autoResolveIncident": true },
-                        { "id": "", "autoResolveIncident": true },
-                        { "id": "i-noauto", "autoResolveIncident": false }
-                    ],
-                    "alerts": [
-                        { "id": "a-drop", "autoResolveAlert": true },
-                        { "id": "a-noauto", "autoResolveAlert": false }
-                    ]
-                }]
-            }
-        }]
-    });
-    let after = json!({
-        "monitorStepsInstanceArray": [{
-            "id": "s1",
-            "monitorCriteria": {
-                "monitorCriteriaInstanceArray": [{
-                    "id": "c1",
-                    "incidents": [{ "id": "i-keep" }],
-                    "alerts": []
-                }]
-            }
-        }]
-    });
-    let (ri, ra) = worker_extract_removed_auto_resolve(Some(&before), Some(&after));
-    assert_eq!(ri.get("c1"), Some(&vec!["i-drop".to_string()]));
-    assert_eq!(ra.get("c1"), Some(&vec!["a-drop".to_string()]));
 }
 
 #[tokio::test]
@@ -1046,8 +914,6 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
         ),
         monitoring_interval: None,
         minimum_probe_agreement: None,
-        custom_fields: None,
-        label_ids: Vec::new(),
     };
     // 1. Link with template=None -> failed; already linked with apply=false -> unchanged; apply=true with no ND binding -> failed.
     let (r_none, _, _) = process_single_monitor_in_template_change(
@@ -1062,6 +928,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
             template_name: "",
             apply_template_settings: false,
             clear_template_settings: false,
+            alert_policy_id: None,
         },
     )
     .await;
@@ -1078,6 +945,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
             template_name: "Tpl A",
             apply_template_settings: false,
             clear_template_settings: false,
+            alert_policy_id: None,
         },
     )
     .await;
@@ -1094,6 +962,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
             template_name: "Tpl A",
             apply_template_settings: true,
             clear_template_settings: false,
+            alert_policy_id: None,
         },
     )
     .await;
@@ -1112,6 +981,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
             template_name: "",
             apply_template_settings: false,
             clear_template_settings: false,
+            alert_policy_id: None,
         },
     )
     .await;
@@ -1128,6 +998,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
             template_name: "",
             apply_template_settings: false,
             clear_template_settings: false,
+            alert_policy_id: None,
         },
     )
     .await;
@@ -1144,6 +1015,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
             template_name: "",
             apply_template_settings: false,
             clear_template_settings: false,
+            alert_policy_id: None,
         },
     )
     .await;
@@ -1379,15 +1251,11 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
         monitor_type: "API".to_string(),
         current_template_id: Some(tpl_b),
         current_steps: Some(crit_steps),
-        current_interval: None,
-        current_agreement: None,
-        current_custom_fields: None,
         auto_dev_id: None,
     };
     let (res_skip, _, _) = apply_unlink_template_from_monitor(
         &deps,
         &root_actor,
-        pid,
         loaded_mon.clone(),
         Some(Uuid::new_v4()),
         "",
@@ -1400,7 +1268,6 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     let (res_unch, _, _) = apply_unlink_template_from_monitor(
         &deps,
         &root_actor,
-        pid,
         unlinked_mon,
         Some(tpl_b),
         "",
@@ -1408,135 +1275,9 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     )
     .await;
     assert_eq!(res_unch["outcome"], json!("unchanged"));
-    let (res_clr, _, _) = apply_unlink_template_from_monitor(
-        &deps,
-        &root_actor,
-        pid,
-        loaded_mon,
-        Some(tpl_b),
-        "",
-        true,
-    )
-    .await;
+    let (res_clr, _, _) =
+        apply_unlink_template_from_monitor(&deps, &root_actor, loaded_mon, Some(tpl_b), "", true)
+            .await;
     assert_eq!(res_clr["outcome"], json!("changed"));
-
-    // Resolve removed criteria on ClearedOnUnlink with an open Incident + open Alert matching createdCriteriaId!
-    let inc_sev = crate::test_helpers::seed_row(
-        &pool,
-        &pid_str,
-        "IncidentSeverity",
-        json!({ "name": "Sev1", "color": "#dc2626", "order": 1 }),
-    )
-    .await?;
-    let inc_open = crate::test_helpers::seed_row(
-        &pool,
-        &pid_str,
-        "IncidentState",
-        json!({ "name": "Open", "color": "#f59e0b", "order": 1, "isResolvedState": false }),
-    )
-    .await?;
-    let _inc_res = crate::test_helpers::seed_row(
-        &pool,
-        &pid_str,
-        "IncidentState",
-        json!({ "name": "Resolved", "color": "#10b981", "order": 2, "isResolvedState": true }),
-    )
-    .await?;
-    let alrt_sev = crate::test_helpers::seed_row(
-        &pool,
-        &pid_str,
-        "AlertSeverity",
-        json!({ "name": "High", "color": "#dc2626", "order": 1 }),
-    )
-    .await?;
-    let alrt_open = crate::test_helpers::seed_row(
-        &pool,
-        &pid_str,
-        "AlertState",
-        json!({ "name": "Firing", "color": "#f59e0b", "order": 1, "isResolvedState": false }),
-    )
-    .await?;
-    let _alrt_res = crate::test_helpers::seed_row(
-        &pool,
-        &pid_str,
-        "AlertState",
-        json!({ "name": "Resolved", "color": "#10b981", "order": 2, "isResolvedState": true }),
-    )
-    .await?;
-    let open_inc_id = Uuid::parse_str(
-        &crate::test_helpers::seed_row(
-            &pool,
-            &pid_str,
-            "Incident",
-            json!({
-                "title": "Auto Inc",
-                "incidentNumber": 1,
-                "incidentSeverityId": inc_sev,
-                "currentIncidentStateId": inc_open,
-                "createdCriteriaId": "crit-auto",
-                "createdIncidentTemplateId": "inc-tpl-1"
-            }),
-        )
-        .await?,
-    )?;
-    sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
-        .bind(open_inc_id)
-        .bind(mon_linked_id)
-        .execute(&pool)
-        .await?;
-    let _open_alrt_id = crate::test_helpers::seed_row(
-        &pool,
-        &pid_str,
-        "Alert",
-        json!({
-            "title": "Auto Alert",
-            "alertNumber": 1,
-            "monitorId": mon_linked_id,
-            "alertSeverityId": alrt_sev,
-            "currentAlertStateId": alrt_open,
-            "createdCriteriaId": "crit-auto"
-        }),
-    )
-    .await?;
-    let before_auto = json!({
-        "_type": "MonitorSteps",
-        "value": {
-            "monitorStepsInstanceArray": [{
-                "_type": "MonitorStep",
-                "value": {
-                    "id": "step-1",
-                    "monitorCriteria": {
-                        "_type": "MonitorCriteria",
-                        "value": {
-                            "monitorCriteriaInstanceArray": [{
-                                "_type": "MonitorCriteriaInstance",
-                                "value": {
-                                    "id": "crit-auto",
-                                    "name": "Down",
-                                    "incidents": [{ "id": "inc-tpl-1", "autoResolveIncident": true }],
-                                    "alerts": [{ "id": "alrt-tpl-1", "autoResolveAlert": true }]
-                                }
-                            }]
-                        }
-                    }
-                }
-            }]
-        }
-    });
-    let (ri, ra) = resolve_removed_criteria_in_worker(
-        &pool,
-        &RemovedCriteriaContext {
-            project_id: pid,
-            monitor_id: mon_linked_id,
-            monitor_name: "LinkedMon",
-            template_name: "Template B",
-            because: WorkerCriteriaReplacedBecause::ClearedOnUnlink,
-            old_steps: Some(&before_auto),
-            new_steps: None,
-        },
-    )
-    .await;
-    assert_eq!(ri, 1);
-    assert_eq!(ra, 1);
     Ok(())
 }

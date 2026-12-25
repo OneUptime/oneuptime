@@ -939,6 +939,12 @@ pub(super) fn enforce_device_oid_limits(data: &PgRow) -> Result<(), DbError> {
     Ok(())
 }
 
+/// A write that points policies at a template.
+struct PointedAtTemplate {
+    /// Those of the policies that named another template before.
+    of_other_template: Vec<Uuid>,
+}
+
 /// `ModelHooks` for `"NetworkAlertPolicy"` keeping policy-owned monitors and
 /// `coveredDeviceCount` continuously synchronized (`#14429`).
 #[derive(Debug, Default)]
@@ -977,7 +983,7 @@ impl ModelHooks for NetworkAlertPolicyHooks {
         ) {
             let mut run = PolicyRunContext::new(project_id);
             if let Err(err) = PolicyEngine::new(ctx.service, pool, &self.plans)
-                .sync_policy(pid, &mut run)
+                .sync_policy_on_new_template(pid, &mut run)
                 .await
             {
                 tracing::warn!(
@@ -997,13 +1003,31 @@ impl ModelHooks for NetworkAlertPolicyHooks {
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         check_update(ctx, &mut update_by).await?;
-        Ok(OnUpdate::new(update_by))
+        let Some(template) = json_uuid_field(&update_by.data, "monitorTemplateId") else {
+            return Ok(OnUpdate::new(update_by));
+        };
+        let select = Map::from_iter(
+            ["_id", "monitorTemplateId"].map(|column| (column.to_string(), Value::Bool(true))),
+        );
+        let policies = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        let of_other_template = policies
+            .iter()
+            .filter(|policy| json_uuid_field(policy, "monitorTemplateId") != Some(template))
+            .filter_map(|policy| json_uuid_field(policy, "_id"))
+            .collect();
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(PointedAtTemplate { of_other_template }),
+        ))
     }
 
     async fn on_update_success(
         &self,
         ctx: HookContext<'_>,
-        _on_update: &mut OnUpdate,
+        on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let Some(pool) = ctx.service.primary_pool() else {
@@ -1011,8 +1035,30 @@ impl ModelHooks for NetworkAlertPolicyHooks {
         };
         let engine = PolicyEngine::new(ctx.service, pool, &self.plans);
         let mut run = PolicyRunContext::new(Uuid::nil());
+        let pointed = on_update.carry_forward.take::<PointedAtTemplate>();
+        let saved_by = on_update.update_by.props.user_id.as_deref();
+        let saved_by = saved_by.and_then(|id| Uuid::parse_str(id.trim()).ok());
         for &pid in updated_ids {
-            if let Err(err) = engine.sync_policy(pid, &mut run).await {
+            // Also when it names the same template again: that goes on with a move that a person
+            // stopped, or that failed. The devices keep their monitors meanwhile.
+            if pointed.is_some() {
+                if let Err(err) = engine.start_move_to_template(pid, saved_by).await {
+                    tracing::error!(
+                        policy_id = %pid,
+                        error = %err,
+                        "a network alert policy's monitors do not move to its template"
+                    );
+                }
+            }
+            let is_on_new_template = pointed
+                .as_ref()
+                .is_some_and(|pointed| pointed.of_other_template.contains(&pid));
+            let synced = if is_on_new_template {
+                engine.sync_policy_on_new_template(pid, &mut run).await
+            } else {
+                engine.sync_policy(pid, &mut run).await
+            };
+            if let Err(err) = synced {
                 tracing::warn!(
                     policy_id = %pid,
                     error = %err,
