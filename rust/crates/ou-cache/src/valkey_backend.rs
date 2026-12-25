@@ -461,6 +461,46 @@ impl ValkeyCacheBackend {
             .await?)
     }
 
+    /// Notes that something happened to each of `members` at `at_ms`, in the sorted set at `key`:
+    /// a member's score is the latest moment noted, whatever order the notes come in. The set
+    /// also holds when it began, the earliest moment noted, and expires `ttl` after the last note.
+    pub async fn note_latest(
+        &self,
+        key: &str,
+        members: &[String],
+        at_ms: i64,
+        ttl: Duration,
+    ) -> Result<(), CacheError> {
+        for members in members.chunks(MEMBERS_AT_ONCE) {
+            let args = latest_args(members, at_ms, ttl);
+            let noted = self
+                .client
+                .eval(NOTE_LATEST_LUA, vec![key.to_string()], args);
+            let _: i64 = self.answer("EVAL", key, noted).await?;
+        }
+        Ok(())
+    }
+
+    /// When something last happened to each of `members`, in their order, as
+    /// [`Self::note_latest`] noted it: for one that was not noted, when the set began, since
+    /// nothing is known of the time before. A set that is not there begins at `now_ms`.
+    pub async fn latest_of(
+        &self,
+        key: &str,
+        members: &[String],
+        now_ms: i64,
+        ttl: Duration,
+    ) -> Result<Vec<i64>, CacheError> {
+        let mut latest = Vec::with_capacity(members.len());
+        for members in members.chunks(MEMBERS_AT_ONCE) {
+            let args = latest_args(members, now_ms, ttl);
+            let read = self.client.eval(LATEST_OF_LUA, vec![key.to_string()], args);
+            let of_these: Vec<i64> = self.answer("EVAL", key, read).await?;
+            latest.extend(of_these);
+        }
+        Ok(latest)
+    }
+
     /// The value at each of `keys`, in their order (`MGET`): none where no
     /// value is.
     pub async fn get_many(&self, keys: &[String]) -> Result<Vec<Option<String>>, CacheError> {
@@ -835,6 +875,36 @@ pub(crate) const SREM_LUA: &str = "return redis.call('SREM', KEYS[1], unpack(ARG
 
 /// `SMEMBERS KEYS[1]`.
 pub(crate) const SMEMBERS_LUA: &str = "return redis.call('SMEMBERS', KEYS[1])";
+
+/// The members of a sorted set one script goes through.
+const MEMBERS_AT_ONCE: usize = 1000;
+
+/// What [`NOTE_LATEST_LUA`] and [`LATEST_OF_LUA`] take: a moment, how long the set is kept, and
+/// the members.
+fn latest_args(members: &[String], at_ms: i64, ttl: Duration) -> Vec<String> {
+    let mut args = vec![at_ms.to_string(), ttl.as_secs().max(1).to_string()];
+    args.extend_from_slice(members);
+    args
+}
+
+/// Raises the score of each member from `ARGV[3]` on to `ARGV[1]`, never lowering one. The
+/// member `began` keeps the earliest moment.
+const NOTE_LATEST_LUA: &str = "redis.call('ZADD', KEYS[1], 'LT', ARGV[1], 'began')
+for i = 3, #ARGV do
+  redis.call('ZADD', KEYS[1], 'GT', ARGV[1], ARGV[i])
+end
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return #ARGV - 2";
+
+/// The score of each member from `ARGV[3]` on, and that of `began` for one without.
+const LATEST_OF_LUA: &str = "redis.call('ZADD', KEYS[1], 'NX', ARGV[1], 'began')
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+local began = tonumber(redis.call('ZSCORE', KEYS[1], 'began'))
+local latest = {}
+for i = 3, #ARGV do
+  latest[i - 2] = math.max(began, tonumber(redis.call('ZSCORE', KEYS[1], ARGV[i]) or began))
+end
+return latest";
 
 /// `SET KEYS[1] ARGV[1] EX ARGV[2] NX`, then `EXPIRE KEYS[1] ARGV[2]`.
 pub(crate) const SET_NX_EXPIRE_LUA: &str =

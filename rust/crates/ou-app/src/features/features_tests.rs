@@ -511,11 +511,15 @@ async fn what_is_written_behind_is_written_before_the_server_stops(
     crate::test_logged();
     let (_db, clickhouse) =
         ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&["MonitorLogV4"]).await?);
+    let url = ou_testkit::or_skip!(ou_testkit::service_url("OU_TEST_VALKEY_URL")?);
+    let valkey = Arc::new(ou_cache::ValkeyCacheBackend::connect(&url).await?);
+    let arrivals = SecurityDataArrivals::new(Arc::clone(&valkey));
     let handles = |clickhouse: &ClickHouseClient| {
         let mut handles = BackgroundHandles::default();
         handles.written_behind = Some(WrittenBehind {
             clickhouse: clickhouse.clone(),
             metrics: None,
+            arrivals: Some(arrivals.clone()),
         });
         Mutex::new(handles)
     };
@@ -524,7 +528,15 @@ async fn what_is_written_behind_is_written_before_the_server_stops(
     clickhouse
         .insert_behind("MonitorLogV4", row.clone())
         .await?;
+    // The projects security data arrived for are written a second later, or now (#17337).
+    let began = chrono::Utc::now().timestamp_millis();
+    let project = uuid::Uuid::new_v4().to_string();
+    let log = json!({ "projectId": project }).to_string();
+    arrivals.note("LogItemV3", log.as_bytes());
     drain_handles(&handles(&clickhouse), Duration::from_secs(30)).await;
+    let (key, kept) = ("security-data-arrivals:LogItemV3", Duration::from_secs(600));
+    let noted = valkey.latest_of(key, &[project], began, kept).await?;
+    assert!(noted.first().is_some_and(|at| *at >= began), "{noted:?}");
     let rows = clickhouse
         .execute("SELECT count() FROM MonitorLogV4 WHERE monitorId = 'm'")
         .await?;
