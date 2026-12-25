@@ -25,7 +25,7 @@ Two security-critical boundaries in OneUptime require specialized runtime isolat
    - Run customer JavaScript inside **QuickJS compiled to WebAssembly executing under `wasmtime`** (replacing `isolated-vm`).
    - Enforce deterministic resource ceilings via `wasmtime`:
      - **CPU / infinite-loop cap:** fuel metering + epoch interruption timers (`wall_timeout_ms`).
-     - **Memory cap:** `ResourceLimiter` linear-memory hard limit per invocation (e.g., 32–64 MB, zero shared heap across tenants).
+     - **Memory cap:** a hard limit of 128 MB per invocation, as Node's `isolated-vm` had and as the guides to monitors and runbooks say, with zero shared heap across tenants.
      - **Network isolation:** zero direct WASI socket access; outbound HTTP is exposed strictly through a host callback routed through `ou-http-kit` (SSRF-guarded, DNS-pinned, redirect-blocked, response-capped) matching `VMHttpBridge.ts`.
      - **Zero filesystem / env / process access:** pure compute + explicitly bridged OneUptime helper APIs (`console.log` capture, `axios`/`http` bridge, `crypto` helpers).
 

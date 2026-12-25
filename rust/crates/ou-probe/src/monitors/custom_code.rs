@@ -1,8 +1,7 @@
 //! Safe, zero-unsafe, bounded sandboxed script engine for `CustomCodeMonitor`,
 //! powered by `ou-sandbox` so probe scripts match Node's `VMRunner.runCodeInSandbox`:
 //! - Hard wall-clock deadline (`timeout`)
-//! - Instruction fuel ceiling (`max_steps`, default `100_000_000`)
-//! - ADR-004 memory budget (`max_memory_bytes`, default `64 MiB`)
+//! - ADR-004 memory budget (`max_memory_bytes`, default `128 MiB`)
 //! - `PinnedHttpBridge`: SSRF-guarded, DNS-pinned `axios` with 10 MiB per-response /
 //!   10 MiB per-run HTTP budget, `https.Agent` (`rejectUnauthorized`, `ca`, `cert`,
 //!   `key`, `servername`, protocol bounds, ciphers, ALPN), and Node's exact `AxiosError`
@@ -15,8 +14,8 @@ use crate::trusted_ca::TrustedCas;
 use crate::wire::{CapturedMetric, CustomCodeMonitorResponse};
 use ou_http_kit::{SsrfPolicy, TrustRoots};
 use ou_sandbox::{
-    SandboxError, SandboxOptions, SandboxRunner, TotpProvider, DEFAULT_FUEL_LIMIT,
-    DEFAULT_MEMORY_LIMIT_BYTES, MAX_CAPTURED_METRICS, MAX_LOG_MESSAGES, MAX_RECURSION_DEPTH,
+    SandboxError, SandboxOptions, SandboxRunner, TotpProvider, DEFAULT_MEMORY_LIMIT_BYTES,
+    MAX_CAPTURED_METRICS, MAX_LOG_MESSAGES, MAX_RECURSION_DEPTH,
 };
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
@@ -24,9 +23,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Default maximum interpreter execution steps before aborting (`100_000_000`, matching `ou-sandbox`).
-pub const DEFAULT_SANDBOX_MAX_STEPS: u64 = DEFAULT_FUEL_LIMIT;
-/// Default maximum allocated heap memory bytes inside sandbox (`64 MiB`, ADR-004).
+/// Default maximum allocated heap memory bytes inside sandbox (`128 MiB`, ADR-004).
 pub const DEFAULT_SANDBOX_MAX_MEMORY_BYTES: usize = DEFAULT_MEMORY_LIMIT_BYTES;
 /// Default maximum expression/statement recursion depth (`ou-sandbox`'s `MAX_RECURSION_DEPTH`).
 pub const DEFAULT_SANDBOX_MAX_DEPTH: usize = MAX_RECURSION_DEPTH;
@@ -42,8 +39,6 @@ pub struct CustomCodeOptions {
     pub script: String,
     /// Hard wall-clock execution timeout.
     pub timeout: Duration,
-    /// Maximum interpreter steps (fuel ceiling).
-    pub max_steps: u64,
     /// Maximum approximate memory bytes allocated in script variables/buffers.
     pub max_memory_bytes: usize,
     /// SSRF policy applied to outbound HTTP calls from `axios`.
@@ -61,7 +56,6 @@ impl Default for CustomCodeOptions {
         Self {
             script: String::new(),
             timeout: Duration::from_secs(30),
-            max_steps: DEFAULT_SANDBOX_MAX_STEPS,
             max_memory_bytes: DEFAULT_SANDBOX_MAX_MEMORY_BYTES,
             ssrf_policy: SsrfPolicy::default(),
             trusted_cas: TrustedCas::default(),
@@ -144,7 +138,8 @@ async fn run_script(
         args: Value::Object(Map::new()),
         script_timeout_ms: timeout_ms.max(1),
         remaining_workflow_ms: options.timeout.is_zero().then_some(0),
-        fuel_limit: options.max_steps.max(1),
+        // Its time and its memory bound a script, as the guide says, not how much it computes.
+        fuel_limit: u64::MAX,
         memory_limit_bytes: options.max_memory_bytes.max(1024),
         http_policy,
         http_bridge: None,
@@ -373,6 +368,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_script_may_compute_for_as_long_as_its_time_allows() {
+        // A hundred and ten million steps, which a loop of twenty million rounds passes too.
+        let script = "const list = new Uint8Array(1000000); let sum = 0; \
+                      for (let i = 1; i <= 110; i++) { list.fill(i); sum += list[i]; } \
+                      return { data: sum };";
+        let computed = run(script).await;
+        assert_eq!(computed.script_error, None);
+        assert_eq!(computed.result, Some(json!(6105)));
+    }
+
+    /// The guide gives each run 128 MB.
+    #[tokio::test]
+    async fn a_script_may_hold_as_much_memory_as_the_guide_says() {
+        let hold = |mib: usize| {
+            format!(
+                "const held = [];
+                 for (let i = 0; i < {mib}; i++) {{ held.push('x'.repeat(1024 * 1024)); }}
+                 return {{ data: held.length }};"
+            )
+        };
+        let fits = run(&hold(100)).await;
+        assert_eq!(fits.script_error, None);
+        assert_eq!(fits.result, Some(json!(100)));
+        let too_much = run(&hold(130)).await.script_error;
+        assert!(
+            too_much.is_some_and(|error| error.contains("memory limit")),
+            "a script of 130 MiB"
+        );
+    }
+
+    #[tokio::test]
     async fn whole_numbers_leave_the_script_without_a_decimal_point(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let bodies = Arc::new(AsyncMutex::new(Vec::new()));
@@ -533,17 +559,17 @@ mod tests {
             Some("Request URL points to a private, loopback, or link-local address and is not allowed.")
         );
 
-        // Infinite loop hits fuel ceiling cleanly without hanging
-        let fuel_res = execute_custom_code(&CustomCodeOptions {
+        // An endless loop is stopped at the time limit
+        let endless = execute_custom_code(&CustomCodeOptions {
             script: "let i = 0; while (true) { i = i + 1; }".to_string(),
-            max_steps: 200,
+            timeout: Duration::from_millis(300),
             ..CustomCodeOptions::default()
         })
         .await;
-        assert!(fuel_res
-            .script_error
-            .as_deref()
-            .is_some_and(|e| e.contains("fuel limit")));
+        assert_eq!(
+            endless.script_error.as_deref(),
+            Some("Script execution timed out.")
+        );
 
         // Memory bomb hits memory cap cleanly
         let mem_res = execute_custom_code(&CustomCodeOptions {

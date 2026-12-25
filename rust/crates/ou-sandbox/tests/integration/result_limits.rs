@@ -37,7 +37,7 @@ impl HttpBridge for CountingBridge {
     }
 }
 
-/// Runs `code` with the production memory limit (64 MiB) and time enough
+/// Runs `code` with the production memory limit and time enough
 /// that only the memory limit can stop it.
 async fn run_with(code: &str, bridge: Option<Arc<CountingBridge>>) -> (SandboxResult, Duration) {
     run_within(code, bridge, DEFAULT_MEMORY_LIMIT_BYTES).await
