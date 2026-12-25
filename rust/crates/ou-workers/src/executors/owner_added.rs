@@ -2099,7 +2099,11 @@ mod tests {
         let processed = send_owner_added(&deps, ocp_spec, &deadline, now).await?;
         assert_eq!(processed, 4);
         // user_id was in both team + user rows -> emailed exactly ONCE! non_member_id & gone_ocp skipped!
-        assert_eq!(sent_emails.lock().await.len(), 1);
+        let sent = sent_emails.lock().await;
+        assert_eq!(sent.len(), 1);
+        // The link under the email opens the tab that holds the switch of its event.
+        let preferences = "/user-settings/notification-settings?tab&#x3D;on-call";
+        assert!(sent[0].2.contains(preferences), "{}", sent[0].2);
 
         Ok(())
     }
