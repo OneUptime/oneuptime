@@ -7,6 +7,7 @@
 //! in Node.
 
 use crate::js::{number_to_string, JsStr, JsString};
+use ou_config::each_key_once;
 
 /// How deep a document may nest before it is read as no JSON: deeper than any scan follows one,
 /// and as deep as reading one calls itself.
@@ -161,20 +162,7 @@ fn array_index(key: JsStr<'_>) -> Option<u64> {
 /// Entries as a JavaScript object keeps them: a key written twice holds its last value where it
 /// was first, and whole numbers come first, from the lowest up.
 fn in_javascripts_order(entries: Vec<(JsString, JsonValue)>) -> Vec<(JsString, JsonValue)> {
-    let mut places = std::collections::HashMap::with_capacity(entries.len());
-    let mut kept: Vec<(JsString, JsonValue)> = Vec::with_capacity(entries.len());
-    for (key, value) in entries {
-        match places
-            .get(&key)
-            .and_then(|place: &usize| kept.get_mut(*place))
-        {
-            Some(entry) => entry.1 = value,
-            None => {
-                places.insert(key.clone(), kept.len());
-                kept.push((key, value));
-            }
-        }
-    }
+    let mut kept = each_key_once(entries);
     // A stable sort: the other keys stay as they were written.
     kept.sort_by_key(|(key, _)| array_index(key.as_js()).unwrap_or(u64::MAX));
     kept

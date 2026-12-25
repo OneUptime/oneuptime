@@ -2,6 +2,8 @@
 //! a record back exactly as Node wrote it: members in `Object.keys` order (integer keys first),
 //! numbers as JavaScript prints them, strings escaped as `JSON.stringify` escapes them.
 
+use ou_config::each_key_once;
+
 /// A parsed JSON value. An object keeps its members in insertion order; a repeated key keeps its
 /// first place and its last value, as `JSON.parse` does.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,7 +59,7 @@ impl Parser<'_> {
 
     fn object(&mut self, depth: usize) -> Option<JsonValue> {
         self.index += 1;
-        let mut members: Vec<(String, JsonValue)> = Vec::new();
+        let mut members = Vec::new();
         self.skip_space();
         if self.bytes.get(self.index) == Some(&b'}') {
             self.index += 1;
@@ -74,17 +76,13 @@ impl Parser<'_> {
                 return None;
             }
             self.index += 1;
-            let value = self.value(depth + 1)?;
-            match members.iter_mut().find(|(existing, _)| *existing == key) {
-                Some(member) => member.1 = value,
-                None => members.push((key, value)),
-            }
+            members.push((key, self.value(depth + 1)?));
             self.skip_space();
             match self.bytes.get(self.index)? {
                 b',' => self.index += 1,
                 b'}' => {
                     self.index += 1;
-                    return Some(JsonValue::Object(members));
+                    return Some(JsonValue::Object(each_key_once(members)));
                 }
                 _ => return None,
             }
@@ -359,6 +357,22 @@ mod tests {
         ] {
             assert_eq!(number_to_string(value), printed);
         }
+    }
+
+    /// A key written twice keeps its first place and its last value.
+    #[test]
+    fn a_record_of_many_members_is_read_in_a_time_in_line_with_their_number() {
+        let twice = parse(r#"{"b":1,"a":2,"b":3}"#);
+        assert_eq!(
+            twice.as_ref().map(stringify).as_deref(),
+            Some(r#"{"b":3,"a":2}"#)
+        );
+
+        let member = |n: usize| format!(r#""member-{n}":{n}"#);
+        let members = (0..300_000).map(member).collect::<Vec<_>>().join(",");
+        let text = format!("{{{members}}}");
+        let written_again = parse(&text).as_ref().map(stringify);
+        assert!(written_again == Some(text));
     }
 
     #[test]
