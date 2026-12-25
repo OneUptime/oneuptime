@@ -42,6 +42,7 @@ mod openstack_alert_context_pg_ch;
 mod pg_store;
 mod previous_encryption_key_pg;
 mod private_pages;
+mod production_health_pg_ch;
 mod public_dashboard_and_form_parity;
 mod public_dashboard_lists_pg;
 mod public_dashboard_telemetry_lists_pg_ch;
