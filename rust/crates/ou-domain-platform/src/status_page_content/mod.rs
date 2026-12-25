@@ -11,11 +11,13 @@ mod handlers;
 mod helpers;
 mod lists;
 mod overview;
+mod uptime;
 
 pub use handlers::*;
 pub(crate) use helpers::*;
 pub(crate) use lists::*;
 pub(crate) use overview::*;
+pub(crate) use uptime::uptime;
 
 use crate::node_rows::{Order, Related, Selection};
 
