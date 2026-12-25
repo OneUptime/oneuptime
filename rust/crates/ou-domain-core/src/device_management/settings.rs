@@ -10,9 +10,13 @@ use serde_json::{Map, Value};
 use std::net::Ipv4Addr;
 
 /// The read intervals offered (`DEVICE_MANAGEMENT_READ_INTERVALS_IN_MINUTES`).
-const READ_INTERVALS: [i64; 5] = [5, 10, 15, 30, 60];
+pub(super) const READ_INTERVALS: [i64; 5] = [5, 10, 15, 30, 60];
 /// The one a connection without any has.
 pub const DEFAULT_READ_INTERVAL: i64 = 15;
+
+/// The clouds an Intune tenant can be in, the worldwide one first: a connection that names none
+/// of them reads that one.
+pub(super) const INTUNE_CLOUDS: [&str; 4] = ["public", "gcc", "usgov", "dod"];
 
 const ESPER_TENANT_HELP: &str = "Enter your Esper tenant: the name before .esper.cloud in your Esper console's address, like acme for acme.esper.cloud.";
 const INTUNE_TENANT_HELP: &str = "Enter your tenant ID: the Directory (tenant) ID on the app registration's Overview in the Microsoft Entra admin center, or a domain of the tenant like contoso.onmicrosoft.com.";
@@ -186,6 +190,23 @@ fn host_part<'a>(text: &'a str, separators: &[char]) -> &'a str {
     rest.split(separators).next().unwrap_or("")
 }
 
+/// The tenant or server a connection of `provider` reads, as it is stored: it must have one.
+pub(super) fn read_tenant(provider: Provider, value: &str) -> Result<String, &'static str> {
+    let (tenant, help) = match provider {
+        Provider::Esper => (read_esper_tenant(value), ESPER_TENANT_HELP),
+        Provider::Intune => (read_intune_tenant(value), INTUNE_TENANT_HELP),
+        Provider::WorkspaceOne => (read_workspace_one_server(value), WORKSPACE_ONE_SERVER_HELP),
+        Provider::Soti => (
+            read_server_address(value, SOTI_SERVER_HELP),
+            SOTI_SERVER_HELP,
+        ),
+    };
+    match tenant {
+        Ok(tenant) if tenant.is_empty() => Err(help),
+        read => read,
+    }
+}
+
 /// `readEsperTenant`: `acme`, `acme.esper.cloud` or the console's address.
 pub fn read_esper_tenant(value: &str) -> Result<String, &'static str> {
     let text = value.trim().to_lowercase();
@@ -240,6 +261,16 @@ pub fn read_intune_tenant(value: &str) -> Result<String, &'static str> {
         Ok(text.to_string())
     } else {
         Err(INTUNE_TENANT_HELP)
+    }
+}
+
+/// `readIntuneClientId`: the application (client) ID, a GUID.
+pub(super) fn read_intune_client_id(value: &str) -> Result<String, &'static str> {
+    let client_id = value.trim().to_lowercase();
+    if is_guid(&client_id) {
+        Ok(client_id)
+    } else {
+        Err("Enter the Application (client) ID: a GUID on the app registration's Overview in the Microsoft Entra admin center.")
     }
 }
 
@@ -351,8 +382,53 @@ fn generated(value: &str, help: &'static str, min: usize) -> Result<String, &'st
     }
 }
 
+/// `readWorkspaceOneClientId`.
+pub(super) fn read_workspace_one_client_id(value: &str) -> Result<String, &'static str> {
+    generated(
+        value,
+        "Enter the OAuth client's Client ID. Workspace ONE shows it under Groups & Settings > Configurations > OAuth Client Management.",
+        4,
+    )
+}
+
+/// `readWorkspaceOneClientSecret`.
+pub(super) fn read_workspace_one_client_secret(value: &str) -> Result<String, &'static str> {
+    generated(
+        value,
+        "Enter the OAuth client's Client Secret. Workspace ONE shows it once, when the OAuth client is made: if it is lost, regenerate it on the client.",
+        10,
+    )
+}
+
+/// `readWorkspaceOneApiKey`.
+pub(super) fn read_workspace_one_api_key(value: &str) -> Result<String, &'static str> {
+    generated(
+        value,
+        "Enter the REST API key. Find it under Groups & Settings > All Settings > System > Advanced > API > REST API.",
+        10,
+    )
+}
+
+/// `readSotiClientId`.
+pub(super) fn read_soti_client_id(value: &str) -> Result<String, &'static str> {
+    generated(
+        value,
+        "Enter the API client's Client ID. Make one in the MobiControl web console under Global Settings > Services > API Client.",
+        4,
+    )
+}
+
+/// `readSotiClientSecret`.
+pub(super) fn read_soti_client_secret(value: &str) -> Result<String, &'static str> {
+    generated(
+        value,
+        "Enter the API client's Client Secret. MobiControl shows it once, when the API client is made.",
+        10,
+    )
+}
+
 /// `readEsperApiKey`.
-fn read_esper_api_key(value: &str) -> Result<String, &'static str> {
+pub(super) fn read_esper_api_key(value: &str) -> Result<String, &'static str> {
     let key = value.trim();
     if key.is_empty() {
         return Err(
@@ -371,7 +447,7 @@ fn read_esper_api_key(value: &str) -> Result<String, &'static str> {
 }
 
 /// `readIntuneClientSecret`.
-fn read_intune_client_secret(value: &str) -> Result<String, &'static str> {
+pub(super) fn read_intune_client_secret(value: &str) -> Result<String, &'static str> {
     let secret = value.trim();
     if secret.is_empty() {
         return Err("Enter the client secret's value. Make one under Certificates & secrets on the app registration.");
@@ -412,13 +488,36 @@ fn read_password(value: &str, help: &'static str) -> Result<String, &'static str
     }
 }
 
-/// A tenant a connection must have.
-fn required(tenant: String, help: &'static str) -> Result<String, &'static str> {
-    if tenant.is_empty() {
-        Err(help)
-    } else {
-        Ok(tenant)
-    }
+/// `readWorkspaceOneUsername`.
+pub(super) fn read_workspace_one_username(value: &str) -> Result<String, &'static str> {
+    read_username(
+        value,
+        "Enter the username of the administrator OneUptime signs in as.",
+    )
+}
+
+/// `readWorkspaceOnePassword`.
+pub(super) fn read_workspace_one_password(value: &str) -> Result<String, &'static str> {
+    read_password(
+        value,
+        "Enter the password of the administrator OneUptime signs in as.",
+    )
+}
+
+/// `readSotiUsername`.
+pub(super) fn read_soti_username(value: &str) -> Result<String, &'static str> {
+    read_username(
+        value,
+        "Enter the username of the MobiControl user OneUptime signs in as.",
+    )
+}
+
+/// `readSotiPassword`.
+pub(super) fn read_soti_password(value: &str) -> Result<String, &'static str> {
+    read_password(
+        value,
+        "Enter the password of the MobiControl user OneUptime signs in as.",
+    )
 }
 
 /// `getDeviceManagementSettings`: the connection's settings read and checked. `Err` is a
@@ -436,96 +535,39 @@ pub fn read_settings(
     };
     let secret = |key: &str| secrets.get(key).and_then(Value::as_str).unwrap_or("");
     let provider = Provider::read(provider);
-    let (tenant, credentials) = match provider {
-        Provider::Esper => (
-            required(read_esper_tenant(config_text("tenant"))?, ESPER_TENANT_HELP)?,
-            Credentials::Esper {
-                api_key: read_esper_api_key(secret("apiKey"))?,
-            },
-        ),
-        Provider::Intune => {
-            let client_id = config_text("clientId").trim().to_lowercase();
-            if !is_guid(&client_id) {
-                return Err("Enter the Application (client) ID: a GUID on the app registration's Overview in the Microsoft Entra admin center.");
+    let tenant = read_tenant(provider, config_text("tenant"))?;
+    let credentials = match provider {
+        Provider::Esper => Credentials::Esper {
+            api_key: read_esper_api_key(secret("apiKey"))?,
+        },
+        Provider::Intune => Credentials::Intune {
+            client_id: read_intune_client_id(config_text("clientId"))?,
+            client_secret: read_intune_client_secret(secret("clientSecret"))?,
+            hosts: intune_hosts(config_text("cloud")),
+        },
+        Provider::WorkspaceOne if config_text("authMethod") == "basic" => {
+            Credentials::WorkspaceOneBasic {
+                username: read_workspace_one_username(config_text("username"))?,
+                password: read_workspace_one_password(secret("password"))?,
+                api_key: read_workspace_one_api_key(secret("apiKey"))?,
             }
-            (
-                required(read_intune_tenant(config_text("tenant"))?, INTUNE_TENANT_HELP)?,
-                Credentials::Intune {
-                    client_id,
-                    client_secret: read_intune_client_secret(secret("clientSecret"))?,
-                    hosts: intune_hosts(config_text("cloud")),
-                },
-            )
         }
-        Provider::WorkspaceOne => {
-            let tenant = required(
-                read_workspace_one_server(config_text("tenant"))?,
-                WORKSPACE_ONE_SERVER_HELP,
-            )?;
-            let credentials = if config_text("authMethod") == "basic" {
-                Credentials::WorkspaceOneBasic {
-                    username: read_username(
-                        config_text("username"),
-                        "Enter the username of the administrator OneUptime signs in as.",
-                    )?,
-                    password: read_password(
-                        secret("password"),
-                        "Enter the password of the administrator OneUptime signs in as.",
-                    )?,
-                    api_key: generated(
-                        secret("apiKey"),
-                        "Enter the REST API key. Find it under Groups & Settings > All Settings > System > Advanced > API > REST API.",
-                        10,
-                    )?,
-                }
-            } else {
-                Credentials::WorkspaceOneOAuth {
-                    client_id: generated(
-                        config_text("clientId"),
-                        "Enter the OAuth client's Client ID. Workspace ONE shows it under Groups & Settings > Configurations > OAuth Client Management.",
-                        4,
-                    )?,
-                    client_secret: generated(
-                        secret("clientSecret"),
-                        "Enter the OAuth client's Client Secret. Workspace ONE shows it once, when the OAuth client is made: if it is lost, regenerate it on the client.",
-                        10,
-                    )?,
-                    region: match config_text("region") {
-                        "emea" => "emea",
-                        "apac" => "apac",
-                        "uat" => "uat",
-                        _ => "na",
-                    },
-                }
-            };
-            (tenant, credentials)
-        }
-        Provider::Soti => (
-            required(
-                read_server_address(config_text("tenant"), SOTI_SERVER_HELP)?,
-                SOTI_SERVER_HELP,
-            )?,
-            Credentials::Soti {
-                client_id: generated(
-                    config_text("clientId"),
-                    "Enter the API client's Client ID. Make one in the MobiControl web console under Global Settings > Services > API Client.",
-                    4,
-                )?,
-                client_secret: generated(
-                    secret("clientSecret"),
-                    "Enter the API client's Client Secret. MobiControl shows it once, when the API client is made.",
-                    10,
-                )?,
-                username: read_username(
-                    config_text("username"),
-                    "Enter the username of the MobiControl user OneUptime signs in as.",
-                )?,
-                password: read_password(
-                    secret("password"),
-                    "Enter the password of the MobiControl user OneUptime signs in as.",
-                )?,
+        Provider::WorkspaceOne => Credentials::WorkspaceOneOAuth {
+            client_id: read_workspace_one_client_id(config_text("clientId"))?,
+            client_secret: read_workspace_one_client_secret(secret("clientSecret"))?,
+            region: match config_text("region") {
+                "emea" => "emea",
+                "apac" => "apac",
+                "uat" => "uat",
+                _ => "na",
             },
-        ),
+        },
+        Provider::Soti => Credentials::Soti {
+            client_id: read_soti_client_id(config_text("clientId"))?,
+            client_secret: read_soti_client_secret(secret("clientSecret"))?,
+            username: read_soti_username(config_text("username"))?,
+            password: read_soti_password(secret("password"))?,
+        },
     };
     Ok(Settings {
         provider,
@@ -554,13 +596,7 @@ pub fn tenant_of(provider: &str, config: Option<&Value>) -> String {
         .and_then(|config| config.get("tenant"))
         .and_then(Value::as_str)
         .unwrap_or("");
-    match Provider::read(provider) {
-        Provider::Esper => read_esper_tenant(tenant),
-        Provider::Intune => read_intune_tenant(tenant),
-        Provider::WorkspaceOne => read_workspace_one_server(tenant),
-        Provider::Soti => read_server_address(tenant, SOTI_SERVER_HELP),
-    }
-    .unwrap_or_default()
+    read_tenant(Provider::read(provider), tenant).unwrap_or_default()
 }
 
 #[cfg(test)]
