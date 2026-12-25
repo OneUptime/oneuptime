@@ -52,6 +52,7 @@ pub mod mobile_app_telemetry;
 pub mod named_logs;
 pub mod openstack_log_defaults;
 pub mod openstack_logs;
+mod openstack_scrub;
 mod otlp_body;
 pub mod otlp_codec;
 pub mod otlp_grpc;
@@ -160,6 +161,7 @@ pub use exception_store::{
 pub use ingestion_keys::{
     BillingDisabled, IngestionKeyError, KeySecrets, PayAsYouGo, PgIngestionKeys, ProjectAdmission,
 };
+pub use openstack_scrub::scrub_openstack_secrets;
 pub use otlp_codec::{
     compute_is_entry_span, decode_logs_json, decode_logs_protobuf, decode_metrics_json,
     decode_metrics_protobuf, decode_profiles_json, decode_profiles_protobuf, decode_traces_json,
@@ -236,11 +238,10 @@ pub use special_logs::{
     is_kubernetes_event_log_record, is_kubernetes_object_log_record,
     is_openshift_status_log_record, is_openstack_log_record, is_proxmox_notification_log_record,
     log_body_to_stored_string, otlp_kv_json_to_plain, parse_kubernetes_event_from_log_body,
-    parse_proxmox_backup_guests, scrub_openstack_secrets, stamp_kubernetes_event,
-    stamp_metrickit_diagnostic_event_name, stamp_openshift_status, stamp_openstack_log,
-    stamp_proxmox_notification, strip_ansi_codes, trim_kubernetes_object_any_value,
-    trim_kubernetes_object_body_json, K8sSnapshotDedupCache, ParsedKubernetesEvent,
-    ProxmoxBackupGuestResult, OPENSTACK_SCRUBBED_VALUE,
+    parse_proxmox_backup_guests, stamp_kubernetes_event, stamp_metrickit_diagnostic_event_name,
+    stamp_openshift_status, stamp_openstack_log, stamp_proxmox_notification, strip_ansi_codes,
+    trim_kubernetes_object_any_value, trim_kubernetes_object_body_json, K8sSnapshotDedupCache,
+    ParsedKubernetesEvent, ProxmoxBackupGuestResult,
 };
 pub use stack_trace_parser::{
     detect_mobile_app_fault, is_app_code, looks_like_stack_trace, parse_log_error_header,
