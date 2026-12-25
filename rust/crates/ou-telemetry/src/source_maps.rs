@@ -9,13 +9,15 @@
 //! caller to their `ExceptionItemV3` read scope) and what OneUptime AI and Code are told of an
 //! exception.
 
-use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
-use ou_model_hooks::telemetry_source_map::inflate_source_map_brotli;
+use ou_model_hooks::telemetry_source_map::{
+    inflate_source_map_brotli, MAX_SOURCE_MAP_SIZE_IN_BYTES,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sqlx::{PgPool, Row};
-use std::collections::HashSet;
+use sqlx::PgPool;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashSet};
 use thiserror::Error;
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -286,30 +288,30 @@ pub fn can_resolve(frame: &MinifiedStackFrame) -> bool {
     !frame.file_name.is_empty() && frame.line_number >= 1
 }
 
-/// Scores how well a normalized bundle path matches a normalized frame file path:
-/// exact match yields `usize::MAX / 2`; otherwise counts trailing matching path segments
-/// (requiring at least the basename segment to match, ignoring `.map` suffix).
+/// How well a bundle's path matches a frame's file, both normalized: how many segments they end
+/// in alike, the file's name first, and more than that when they are the same path. A bundle's
+/// path may name its map. Nothing is copied: a release has thousands of maps, and each is
+/// compared with the file of each frame.
 pub fn score_bundle_match(bundle_path: &str, frame_file: &str) -> usize {
-    let norm_bundle = normalize_path(bundle_path);
-    let norm_bundle = norm_bundle.strip_suffix(".map").unwrap_or(&norm_bundle);
-    let norm_frame = normalize_path(frame_file);
-    if norm_bundle.is_empty() || norm_frame.is_empty() {
-        return 0;
-    }
-    if norm_bundle == norm_frame {
-        return 10_000 + norm_bundle.split('/').count();
-    }
-    let b_segs: Vec<&str> = norm_bundle.split('/').filter(|s| !s.is_empty()).collect();
-    let f_segs: Vec<&str> = norm_frame.split('/').filter(|s| !s.is_empty()).collect();
-    let mut matched = 0usize;
-    for (b, f) in b_segs.iter().rev().zip(f_segs.iter().rev()) {
-        if b == f {
-            matched += 1;
-        } else {
+    let bundle = bundle_path.strip_suffix(".map").unwrap_or(bundle_path);
+    let segments = bundle.rsplit('/').filter(|segment| !segment.is_empty());
+    let mut rest = frame_file.trim_end_matches('/');
+    let mut matched = 0;
+    for segment in segments {
+        let Some(before) = rest.strip_suffix(segment) else {
+            break;
+        };
+        if !before.is_empty() && !before.ends_with('/') {
             break;
         }
+        matched += 1;
+        rest = before.trim_end_matches('/');
     }
-    matched
+    if matched > 0 && bundle == frame_file {
+        10_000 + matched
+    } else {
+        matched
+    }
 }
 
 // ============================================================================
@@ -701,7 +703,7 @@ pub fn resolve_frames_with_maps(
             continue;
         }
         let resolved = pick_map(frame, maps.iter().map(|map| map.normalized_path.as_str()))
-            .and_then(|picked| maps[picked].resolve_frame(frame));
+            .and_then(|(picked, _)| maps[picked].resolve_frame(frame));
         results.push(resolved.unwrap_or_else(|| ResolvedStackFrame::unresolved(frame)));
     }
     results
@@ -709,18 +711,22 @@ pub fn resolve_frames_with_maps(
 
 /// Which of the maps of bundles at `normalized_paths` `frame` resolves through: the one whose
 /// path shares the most with the frame's file, the first of those that share as much
-/// (`SourceMapResolver.pickBundle`).
+/// (`SourceMapResolver.pickBundle`). With it, how well it matches.
 fn pick_map<'a>(
     frame: &MinifiedStackFrame,
     normalized_paths: impl Iterator<Item = &'a str>,
-) -> Option<usize> {
+) -> Option<(usize, usize)> {
+    // Without its empty segments, so that a comparison takes no longer than the bundle's path is.
+    let file = normalize_path(&frame.file_name);
+    let segments: Vec<&str> = file.split('/').filter(|part| !part.is_empty()).collect();
+    let file = segments.join("/");
     let mut picked = None;
     let mut best_score = 0;
     for (index, path) in normalized_paths.enumerate() {
-        let score = score_bundle_match(path, &frame.file_name);
+        let score = score_bundle_match(path, &file);
         if score > best_score {
             best_score = score;
-            picked = Some(index);
+            picked = Some((index, score));
         }
     }
     picked
@@ -820,12 +826,20 @@ impl StoredSourceMap {
     }
 }
 
-/// A map a resolve may read, with what it is chosen by.
-struct SourceMapRowMeta {
+/// A map of a release, with what it is chosen by.
+struct ListedMap {
     map: StoredSourceMap,
     normalized_path: String,
     size_in_bytes: usize,
-    created_at_ms: i64,
+}
+
+/// A map that frames of a stack trace resolve through.
+struct PickedMap<'a> {
+    listed: &'a ListedMap,
+    /// How well it matches the frame that it matches best.
+    score: usize,
+    /// Where its frames stand in the stack trace.
+    places: Vec<usize>,
 }
 
 /// Resolves `frames` against uploaded source maps in PostgreSQL for
@@ -838,7 +852,7 @@ pub async fn resolve_frames_for_service(
     frames: &[MinifiedStackFrame],
     max_bytes_budget: usize,
 ) -> ResolveStackTraceResult {
-    let unresolved_all = || ResolveStackTraceResult {
+    let mut answer = ResolveStackTraceResult {
         frames: frames.iter().map(ResolvedStackFrame::unresolved).collect(),
         resolved_count: 0,
         source_map_count: 0,
@@ -846,35 +860,20 @@ pub async fn resolve_frames_for_service(
     };
 
     if service_version.trim().is_empty() || frames.is_empty() {
-        return unresolved_all();
+        return answer;
     }
     let Some(pool) = pg_pool else {
-        return unresolved_all();
+        return answer;
     };
     let (Ok(project_uuid), Ok(service_uuid)) = (
         Uuid::parse_str(project_id.trim()),
         Uuid::parse_str(service_id.trim()),
     ) else {
-        return unresolved_all();
+        return answer;
     };
 
-    let rows = match sqlx::query(
-        r#"SELECT _id, "bundlePath", "contentHash", "sizeInBytes", "createdAt"
-           FROM "TelemetrySourceMap"
-           WHERE "projectId" = $1
-             AND "serviceId" = $2
-             AND "serviceVersion" = $3
-             AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC
-           LIMIT 1000"#,
-    )
-    .bind(project_uuid)
-    .bind(service_uuid)
-    .bind(service_version)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(r) => r,
+    let maps = match list_maps(pool, project_uuid, service_uuid, service_version).await {
+        Ok(maps) => maps,
         Err(err) => {
             tracing::warn!(
                 error = %err,
@@ -882,131 +881,119 @@ pub async fn resolve_frames_for_service(
                 service_version,
                 "TelemetrySourceMap lookup failed; returning unresolved frames"
             );
-            return unresolved_all();
+            return answer;
         }
     };
+    answer.source_map_count = maps.len();
 
-    // Newest-first deduplication by normalized bundlePath.
-    let mut seen_paths: HashSet<String> = HashSet::new();
-    let mut deduped: Vec<SourceMapRowMeta> = Vec::new();
-    for row in rows {
-        let Ok(id) = row.try_get::<Uuid, _>("_id") else {
+    // One map is read after the other, and let go of before the next: the best match whatever
+    // its size, and of the others those that still fit (`SourceMapMaxBytesPerResolve`).
+    let mut budget_used: usize = 0;
+    for PickedMap { listed, places, .. } in pick_maps(frames, &maps) {
+        let used = budget_used.saturating_add(listed.size_in_bytes);
+        if budget_used > 0 && used > max_bytes_budget {
+            answer.source_maps_skipped_for_size += 1;
+            continue;
+        }
+        budget_used = used;
+        let own = places.iter().map(|place| frames[*place].clone()).collect();
+        let Some(resolved) = resolve_through(pool, own, &listed.map).await else {
             continue;
         };
-        let bundle_path: String = row.try_get("bundlePath").unwrap_or_default();
-        if bundle_path.trim().is_empty() {
-            continue;
+        for (place, frame) in places.into_iter().zip(resolved) {
+            answer.frames[place] = frame;
         }
+    }
+    if answer.source_maps_skipped_for_size > 0 {
+        tracing::warn!(
+            project_id,
+            service_id,
+            service_version,
+            skipped = answer.source_maps_skipped_for_size,
+            max_bytes = max_bytes_budget,
+            "the source maps of a stack trace are larger than SOURCE_MAP_MAX_BYTES_PER_RESOLVE together; the frames of those that were not read stay minified"
+        );
+    }
+    answer.resolved_count = answer.frames.iter().filter(|frame| frame.resolved).count();
+    answer
+}
+
+/// The maps of a release, the newest first, and of a bundle that was uploaded twice at the same
+/// time the newer one. The list has no end of its own: an upload holds a release to
+/// `SOURCE_MAP_MAX_MAPS_PER_RELEASE` bundles, and a resolve holds what it reads to its budget.
+async fn list_maps(
+    pool: &PgPool,
+    project_id: Uuid,
+    service_id: Uuid,
+    service_version: &str,
+) -> Result<Vec<ListedMap>, sqlx::Error> {
+    let rows: Vec<(Uuid, String, Option<String>, Option<i32>)> = sqlx::query_as(
+        r#"SELECT _id, "bundlePath", "contentHash", "sizeInBytes"
+           FROM "TelemetrySourceMap"
+           WHERE "projectId" = $1
+             AND "serviceId" = $2
+             AND "serviceVersion" = $3
+             AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC"#,
+    )
+    .bind(project_id)
+    .bind(service_id)
+    .bind(service_version)
+    .fetch_all(pool)
+    .await?;
+
+    let mut seen_paths: HashSet<String> = HashSet::with_capacity(rows.len());
+    let mut maps = Vec::with_capacity(rows.len());
+    for (id, bundle_path, content_hash, size_in_bytes) in rows {
         let normalized_path = normalize_path(&bundle_path);
-        if !seen_paths.insert(normalized_path.clone()) {
+        if bundle_path.trim().is_empty() || !seen_paths.insert(normalized_path.clone()) {
             continue;
         }
-        let content_hash: Option<String> = row.try_get("contentHash").ok().flatten();
-        let size_in_bytes = row
-            .try_get::<Option<i32>, _>("sizeInBytes")
-            .ok()
-            .flatten()
-            .and_then(|s| usize::try_from(s).ok())
-            .unwrap_or(0);
-        let created_at_ms = row
-            .try_get::<DateTime<Utc>, _>("createdAt")
-            .map(|dt| dt.timestamp_millis())
-            .unwrap_or(0);
-        deduped.push(SourceMapRowMeta {
+        maps.push(ListedMap {
             map: StoredSourceMap {
                 id,
-                project_id: project_uuid,
-                service_id: service_uuid,
+                project_id,
+                service_id,
                 service_version: service_version.to_string(),
                 bundle_path,
                 content_hash,
             },
             normalized_path,
-            size_in_bytes,
-            created_at_ms,
+            // A map of an unknown size counts as the largest that there can be.
+            size_in_bytes: size_in_bytes
+                .and_then(|size| usize::try_from(size).ok())
+                .filter(|size| *size > 0)
+                .unwrap_or(MAX_SOURCE_MAP_SIZE_IN_BYTES),
         });
     }
-
-    let source_map_count = deduped.len();
-    if source_map_count == 0 {
-        return unresolved_all();
-    }
-
-    // Score maps against the input frames, keeping only maps matching at least one frame.
-    let mut scored: Vec<(usize, &SourceMapRowMeta)> = deduped
-        .iter()
-        .filter_map(|meta| {
-            let best_score = frames
-                .iter()
-                .take(MAX_FRAMES_TO_RESOLVE)
-                .map(|f| score_bundle_match(&meta.normalized_path, &f.file_name))
-                .max()
-                .unwrap_or(0);
-            (best_score > 0).then_some((best_score, meta))
-        })
-        .collect();
-
-    scored.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| b.1.created_at_ms.cmp(&a.1.created_at_ms))
-    });
-
-    // Enforce byte budget (`SourceMapMaxBytesPerResolve`), always attempting the best match.
-    let mut selected: Vec<&SourceMapRowMeta> = Vec::new();
-    let mut budget_used: usize = 0;
-    let mut skipped_for_size: usize = 0;
-
-    for (_, meta) in scored {
-        if budget_used.saturating_add(meta.size_in_bytes) > max_bytes_budget && !selected.is_empty()
-        {
-            skipped_for_size += 1;
-            continue;
-        }
-        budget_used = budget_used.saturating_add(meta.size_in_bytes);
-        selected.push(meta);
-    }
-
-    let resolved_frames = resolve_through_maps(pool, frames, &selected).await;
-    let resolved_count = resolved_frames.iter().filter(|f| f.resolved).count();
-
-    ResolveStackTraceResult {
-        frames: resolved_frames,
-        resolved_count,
-        source_map_count,
-        source_maps_skipped_for_size: skipped_for_size,
-    }
+    Ok(maps)
 }
 
-/// `frames` resolved through the stored `maps`, each through the one picked for it
-/// (`TelemetrySourceMapService.resolveThroughMaps`). A map is read only for the frames that
-/// resolve through it, and is let go of before the next one is read.
-async fn resolve_through_maps(
-    pool: &PgPool,
-    frames: &[MinifiedStackFrame],
-    maps: &[&SourceMapRowMeta],
-) -> Vec<ResolvedStackFrame> {
-    let mut resolved: Vec<_> = frames.iter().map(ResolvedStackFrame::unresolved).collect();
-    // The frames each map resolves, by their place in the stack.
-    let mut places = vec![Vec::new(); maps.len()];
+/// Those of `maps` that `frames` resolve through, each frame through the one picked for it, the
+/// best match first and the newer of equals. The others are neither read nor counted, so that
+/// they take no other map's place, and a frame whose own map is not read is not looked up in the
+/// map of another bundle.
+fn pick_maps<'a>(frames: &[MinifiedStackFrame], maps: &'a [ListedMap]) -> Vec<PickedMap<'a>> {
+    let mut picked: BTreeMap<usize, PickedMap<'a>> = BTreeMap::new();
     for (place, frame) in frames.iter().enumerate().take(MAX_FRAMES_TO_RESOLVE) {
-        let paths = maps.iter().map(|map| map.normalized_path.as_str());
-        if let Some(picked) = pick_map(frame, paths).filter(|_| can_resolve(frame)) {
-            places[picked].push(place);
-        }
-    }
-    for (SourceMapRowMeta { map, .. }, places) in maps.iter().zip(places) {
-        if places.is_empty() {
+        if !can_resolve(frame) {
             continue;
         }
-        let own = places.iter().map(|place| frames[*place].clone()).collect();
-        let Some(answers) = resolve_through(pool, own, map).await else {
+        let paths = maps.iter().map(|listed| listed.normalized_path.as_str());
+        let Some((index, score)) = pick_map(frame, paths) else {
             continue;
         };
-        for (place, answer) in places.into_iter().zip(answers) {
-            resolved[place] = answer;
-        }
+        let map = picked.entry(index).or_insert_with(|| PickedMap {
+            listed: &maps[index],
+            score,
+            places: Vec::new(),
+        });
+        map.score = map.score.max(score);
+        map.places.push(place);
     }
-    resolved
+    let mut picked: Vec<_> = picked.into_values().collect();
+    picked.sort_by_key(|map| Reverse(map.score));
+    picked
 }
 
 /// `frames` resolved through the stored `map`. None when it cannot be read, which is logged.
@@ -1319,6 +1306,23 @@ mod tests {
         );
         assert!(!resolved.in_app);
         Ok(())
+    }
+
+    #[test]
+    fn a_bundle_matches_a_file_by_the_segments_that_both_end_in() {
+        for (bundle, file, score) in [
+            ("static/js/main.js", "static/js/main.js", 10_003),
+            ("static/js/main.js.map", "static/js/main.js", 10_003),
+            ("js/main.js", "static/js/main.js", 2),
+            ("static/js//main.js", "static/js/main.js", 3),
+            ("other/main.js", "static/main.js", 1),
+            ("shop/checkout", "shop/checkout/", 2),
+            ("in.js", "static/main.js", 0),
+            ("", "static/main.js", 0),
+            ("main.js", "", 0),
+        ] {
+            assert_eq!(score_bundle_match(bundle, file), score, "{bundle} {file}");
+        }
     }
 
     #[test]
