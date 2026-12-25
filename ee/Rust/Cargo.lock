@@ -4367,7 +4367,6 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
- "data-encoding",
  "flate2",
  "futures",
  "hex",

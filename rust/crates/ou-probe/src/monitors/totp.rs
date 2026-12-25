@@ -3,7 +3,6 @@
 //! automatic redaction so generated codes never appear in logs, errors, or results.
 
 use chrono::Utc;
-use data_encoding::BASE32_NOPAD;
 use hmac::digest::KeyInit;
 use hmac::{Hmac, Mac};
 use rand::Rng;
@@ -146,9 +145,11 @@ pub fn generate_totp_code(
     if cleaned.is_empty() {
         return Err(TotpError::InvalidSecret("empty secret".to_string()));
     }
-    let key = BASE32_NOPAD
-        .decode(cleaned.as_bytes())
-        .map_err(|e| TotpError::InvalidSecret(e.to_string()))?;
+    let key = key_bytes(&cleaned).ok_or_else(|| {
+        TotpError::InvalidSecret(
+            "a key has only the letters A to Z and the digits 2 to 7".to_string(),
+        )
+    })?;
 
     let counter_bytes = (unix_timestamp_secs / spec.period).to_be_bytes();
     let digest = match spec.algorithm {
@@ -161,6 +162,28 @@ pub fn generate_totp_code(
     let code = dynamic_truncate(&digest) % modulo;
     let width = usize::try_from(spec.digits).unwrap_or(6);
     Ok(format!("{code:0width$}"))
+}
+
+/// The bytes of a base32 `key`, five bits a character, as authenticator apps read them: bits at
+/// its end that fill no byte are dropped.
+fn key_bytes(key: &str) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(key.len() * 5 / 8);
+    let (mut held, mut bits) = (0_u16, 0);
+    for character in key.bytes() {
+        let value = match character {
+            b'A'..=b'Z' => character - b'A',
+            b'2'..=b'7' => character - b'2' + 26,
+            _ => return None,
+        };
+        held = (held << 5) | u16::from(value);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            let [_, byte] = (held >> bits).to_be_bytes();
+            bytes.push(byte);
+        }
+    }
+    Some(bytes)
 }
 
 /// HMAC of `message` under `key`. HMAC accepts keys of any length, so keying
@@ -476,8 +499,37 @@ pub fn expand_dynamic_placeholders(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use data_encoding::BASE32_NOPAD;
     use serde_json::json;
     use std::cell::{Cell, RefCell};
+
+    /// Some sites hand out keys of as many characters as they like. The codes are those of the
+    /// Node probe.
+    #[test]
+    fn a_key_whose_last_characters_fill_no_byte_makes_codes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for (key, expected) in [
+            ("JBSWY3DPEHPK3PXP", ["996554", "071271", "752434"]),
+            ("JBSWY3DPEHPK3PXPJ", ["996554", "071271", "752434"]),
+            ("JBSWY3DPEHPK3PXPJB", ["083538", "880086", "341710"]),
+            ("JBSWY3DPEHPK3PXPJBS", ["083538", "880086", "341710"]),
+            ("JBSWY3DPEHPK3PXPJBSWZZ", ["662206", "485740", "824993"]),
+        ] {
+            let spec = TotpSecretSpec {
+                secret: key.to_string(),
+                algorithm: TotpAlgorithm::Sha1,
+                digits: 6,
+                period: 30,
+            };
+            let seconds = [59, 1_111_111_109, 20_000_000_000];
+            let codes: Result<Vec<String>, TotpError> = seconds
+                .iter()
+                .map(|at| generate_totp_code(&spec, *at))
+                .collect();
+            assert_eq!(codes?, expected, "{key}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn rfc_6238_test_vectors_sha1_sha256_sha512() -> Result<(), Box<dyn std::error::Error>> {

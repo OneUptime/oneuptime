@@ -15,7 +15,6 @@ axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
-data-encoding.workspace = true
 flate2.workspace = true
 futures.workspace = true
 hex.workspace = true
@@ -72,6 +71,7 @@ webpki-roots.workspace = true
 tiberius = { workspace = true, features = ["integrated-auth-gssapi"] }
 
 [dev-dependencies]
+data-encoding.workspace = true
 ou-mongodb-relay = { workspace = true, features = ["testing"] }
 ou-postgres-relay = { workspace = true, features = ["testing"] }
 # A certificate authority of a test's own.
