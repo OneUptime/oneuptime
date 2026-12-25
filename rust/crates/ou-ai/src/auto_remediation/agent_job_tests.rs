@@ -9,6 +9,7 @@ use super::{
 use crate::auto_remediation::command_plan::{
     CommandPlan, CommandRun, CommandRunStatus, CommandStepType, PlanCommand,
 };
+use crate::auto_remediation::command_tools::wait_with_heartbeat;
 use crate::auto_remediation::resource_type::AiResourceType;
 use crate::auto_remediation::suggestion::{Suggestion, SuggestionType};
 
@@ -536,5 +537,58 @@ async fn a_command_and_its_undo_go_to_the_agent_as_its_policy_reads_them() -> Te
             "{command}"
         );
     }
+    Ok(())
+}
+
+/// The end of a command is seen while the sign of life of its run waits for the database
+/// (#17591): here somebody else has the run's row.
+#[tokio::test]
+async fn a_command_ends_while_the_sign_of_life_of_its_run_waits() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" ("version", "name", "slug")
+           VALUES (1, 'Signs of life', gen_random_uuid()::text) RETURNING "_id""#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    let run: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AIRun" ("version", "projectId", "runType", "status")
+           VALUES (1, $1, 'RemediationExecution', 'Running') RETURNING "_id""#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    let job: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "RunnerJob"
+             ("version", "projectId", "stepId", "status", "stepType", "origin", "script",
+              "timeoutInMs", "claimDeadlineAt")
+           VALUES (1, $1, 'step-1', 'Pending', 'Bash', 'AiRemediation', 'echo 1', 5000,
+                   now() + interval '5 minutes')
+           RETURNING "_id""#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    let command = make_command(CommandStepType::Bash, Uuid::new_v4(), None, None)?;
+
+    let mut held = pool.begin().await?;
+    sqlx::query(r#"SELECT 1 FROM "AIRun" WHERE "_id" = $1 FOR UPDATE"#)
+        .bind(run)
+        .execute(&mut *held)
+        .await?;
+    let touch_every = std::time::Duration::from_millis(50);
+    let waiting = wait_with_heartbeat(&pool, run, touch_every, job, &command);
+    let ending = async {
+        tokio::time::sleep(touch_every * 10).await;
+        sqlx::query(r#"UPDATE "RunnerJob" SET "status" = 'Succeeded' WHERE "_id" = $1"#)
+            .bind(job)
+            .execute(&pool)
+            .await
+    };
+    let both = async { tokio::join!(waiting, ending) };
+    let (waited, ended) = tokio::time::timeout(std::time::Duration::from_secs(20), both).await?;
+    ended?;
+    assert_eq!(waited?.status, "Succeeded");
+    held.rollback().await?;
     Ok(())
 }
