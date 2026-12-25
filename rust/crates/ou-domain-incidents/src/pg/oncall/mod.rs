@@ -16,8 +16,8 @@ pub(crate) use policies_schedules::{
 pub(crate) use rows::rotation_of;
 
 pub(super) use super::{
-    decode, decode_all, failed, fit, id_to_write, ids_to_write, optional_id, uuid_of, IN_ORDER,
-    SYSTEM_ACTOR,
+    decode, decode_all, decode_readable, failed, fit, id_to_write, ids_to_write, optional_id,
+    uuid_of, IN_ORDER, ROW_UNREADABLE_MESSAGE, SYSTEM_ACTOR,
 };
 pub(super) use crate::escalation::{
     ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, RunPlace,
@@ -449,7 +449,7 @@ impl PgOnCallStore {
                FROM "OnCallDutyPolicySchedule" s WHERE {filter} AND s."deletedAt" IS NULL
                ORDER BY s."name", s."_id""#
         );
-        let rows: Vec<ScheduleRow> = decode_all(self.all(&sql, id).await?)?;
+        let rows: Vec<ScheduleRow> = decode_readable(self.all(&sql, id).await?, "on-call schedule");
         rows.into_iter().map(ScheduleRow::into_record).collect()
     }
 
@@ -466,7 +466,7 @@ impl PgOnCallStore {
                FROM "OnCallDutyPolicyUserOverride" o WHERE {filter} AND o."deletedAt" IS NULL
                ORDER BY o."startsAt", o."createdAt", o."_id""#
         );
-        let rows: Vec<OverrideRow> = decode_all(self.all(&sql, id).await?)?;
+        let rows: Vec<OverrideRow> = decode_readable(self.all(&sql, id).await?, "user override");
         Ok(rows
             .into_iter()
             .map(|row| StoredUserOverride {
@@ -497,7 +497,7 @@ impl PgOnCallStore {
                FROM "Team" t WHERE {filter} AND t."deletedAt" IS NULL
                ORDER BY t."createdAt", t.xmin::text::bigint, t."_id""#
         );
-        decode_all(self.all(&sql, id).await?)
+        Ok(decode_readable(self.all(&sql, id).await?, "team"))
     }
 
     pub(super) async fn execution_logs(
