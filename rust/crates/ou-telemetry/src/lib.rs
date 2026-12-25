@@ -52,6 +52,7 @@ pub mod mobile_app_telemetry;
 pub mod named_logs;
 pub mod openstack_log_defaults;
 pub mod openstack_logs;
+mod otlp_body;
 pub mod otlp_codec;
 pub mod otlp_grpc;
 pub mod otlp_http;
@@ -124,11 +125,11 @@ pub use correlation::{
     OpenStackTraceEntityKeys,
 };
 pub use decode_budget::{
-    estimate_actual_decode_bytes, estimate_initial_decode_bytes,
-    telemetry_decode_max_inflight_bytes, DecodeByteLease, TelemetryDecodeBudgetTimeoutError,
-    TelemetryDecodeByteBudget, DEFAULT_COMPRESSED_DECODE_ESTIMATE_BYTES,
-    DEFAULT_DECODE_BUDGET_TIMEOUT, DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES,
-    PROTOBUF_DECODED_BYTES_PER_BODY_BYTE, TELEMETRY_DECODE_MAX_INFLIGHT_BYTES_ENV,
+    estimate_initial_decode_bytes, telemetry_decode_max_inflight_bytes, DecodeByteLease,
+    TelemetryDecodeBudgetTimeoutError, TelemetryDecodeByteBudget,
+    DEFAULT_COMPRESSED_DECODE_ESTIMATE_BYTES, DEFAULT_DECODE_BUDGET_TIMEOUT,
+    DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES, PROTOBUF_DECODED_BYTES_PER_BODY_BYTE,
+    TELEMETRY_DECODE_MAX_INFLIGHT_BYTES_ENV,
 };
 pub use decompress::{
     build_raw_zstd_frame, check_content_length_header, check_wire_length, decompress_payload,

@@ -1,14 +1,15 @@
-//! How much a request is stored as, counted before its rows are made.
+//! What a request comes to once its records are unpacked, counted before they are.
 //!
-//! Each row is written with the texts of its resource, its scope and its own attributes: the
-//! attributes of a resource, the functions of a profile, a table its spans name by number. So the
-//! rows of a request come to more than it was sent as. What they will come to is counted first, and
-//! a request that would be stored as more than the limit is refused with a clear reason.
+//! A record takes its place in memory, and each of its values takes one, however little they say.
+//! And each row is written with the texts of its resource, its scope and its own attributes: the
+//! attributes of a resource, the functions of a profile, a table its spans name by number. So a
+//! request comes to more than it was sent as. That is counted first, and a request that comes to
+//! more than the limit is refused with a clear reason.
 
 use crate::otlp_codec::{
     AnyValue, InstrumentationScope, KeyValue, OtlpLogRecord, OtlpLogsRequest, OtlpMetric,
     OtlpMetricData, OtlpMetricsRequest, OtlpProfile, OtlpProfilesRequest, OtlpResource, OtlpSpan,
-    OtlpTracesRequest, ProfilesDictionary,
+    OtlpTracesRequest, ProfilesDictionary, MAX_DECODED_BYTES,
 };
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
@@ -27,9 +28,9 @@ const EVENT_BYTES: usize = 256;
 const PART_BYTES: usize = 48;
 const NUMBER_BYTES: usize = 8;
 
-/// A request that would be stored as more than is accepted at once.
+/// A request that comes to more than is accepted at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("This request would be stored as more than {megabytes} MB of rows, more than is accepted at once. Send fewer records in a request: lower the client's batch size.")]
+#[error("This request comes to more than {megabytes} MB once its records are unpacked, more than is accepted at once. Send fewer records in a request: lower the client's batch size.")]
 pub struct UnpackedTooLarge {
     megabytes: usize,
 }
@@ -74,6 +75,14 @@ impl Default for Unpacked {
 }
 
 impl Unpacked {
+    /// The records of a request as they are decoded.
+    pub fn decoded() -> Self {
+        Self {
+            bytes: 0,
+            limit: MAX_DECODED_BYTES,
+        }
+    }
+
     /// The rows of a request, which go to the write-ahead log in parts: as many as it holds.
     fn rows(max_log_bytes: usize) -> Self {
         Self {

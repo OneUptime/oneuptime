@@ -59,6 +59,7 @@ mod security_vault;
 mod service_facts;
 mod service_resolution;
 mod shared_texts;
+mod small_records;
 mod source_maps;
 mod span_events;
 mod swift_demangle;
