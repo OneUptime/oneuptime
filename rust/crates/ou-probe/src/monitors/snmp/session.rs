@@ -1,5 +1,7 @@
 //! SNMP session, UDP transport, OID polling, config parsing, and monitor poll orchestration.
 
+use super::fibre_channel::read_fibre_channel_ports;
+use super::transceivers::read_optics;
 use super::*;
 
 /// Parses SNMPv2 system group varbinds (`1.3.6.1.2.1.1.*`) into `SnmpSystemInfo`.
@@ -51,7 +53,8 @@ pub fn parse_if_mib_interfaces(varbinds: &[SnmpVarbind]) -> Vec<SnmpInterface> {
         };
         let entry = by_idx.entry(if_idx).or_insert_with(|| SnmpInterface {
             interface_index: if_idx,
-            name: format!("if-{if_idx}"),
+            name: String::new(),
+            description: None,
             alias: None,
             is_operationally_up: false,
             is_administratively_up: false,
@@ -78,16 +81,11 @@ pub fn parse_if_mib_interfaces(varbinds: &[SnmpVarbind]) -> Vec<SnmpInterface> {
         match prefix {
             "1.3.6.1.2.1.2.2.1.2" => {
                 let s = vb.value.to_display_string();
-                if !s.is_empty() && entry.name == format!("if-{if_idx}") {
-                    entry.name = s;
+                if !s.is_empty() {
+                    entry.description = Some(s);
                 }
             } // ifDescr
-            "1.3.6.1.2.1.31.1.1.1.1" => {
-                let s = vb.value.to_display_string();
-                if !s.is_empty() {
-                    entry.name = s;
-                }
-            } // ifName
+            "1.3.6.1.2.1.31.1.1.1.1" => entry.name = vb.value.to_display_string(), // ifName
             "1.3.6.1.2.1.31.1.1.1.18" => {
                 let s = vb.value.to_display_string();
                 if !s.is_empty() {
@@ -137,6 +135,11 @@ pub fn parse_if_mib_interfaces(varbinds: &[SnmpVarbind]) -> Vec<SnmpInterface> {
             "1.3.6.1.2.1.2.2.1.20" => entry.out_errors = vb.value.as_u64(),
             _ => {}
         }
+    }
+    for port in by_idx.values_mut().filter(|port| port.name.is_empty()) {
+        let number = port.interface_index;
+        let described = port.description.clone();
+        port.name = described.unwrap_or_else(|| format!("Interface {number}"));
     }
     by_idx.into_values().collect()
 }
@@ -1268,6 +1271,22 @@ impl SnmpSession {
         Ok(vbs)
     }
 
+    /// Walks these columns of a table. Without an answer to each of them there is none: a table
+    /// that lacks a column says something else than the device.
+    pub(super) async fn walk_columns(
+        &mut self,
+        columns: &[&str],
+        max_varbinds: usize,
+        timeout: Duration,
+    ) -> Result<Vec<SnmpVarbind>, (String, bool)> {
+        let mut walked = Vec::new();
+        for column in columns {
+            let walk = self.walk_subtree(column, max_varbinds, timeout, 25);
+            walked.append(&mut walk.await?);
+        }
+        Ok(walked)
+    }
+
     pub(super) async fn walk_subtree_with_truncation(
         &mut self,
         root_oid: &str,
@@ -1348,6 +1367,12 @@ impl SnmpSession {
     }
 }
 
+/// Whether a device answered that it does not give what it was asked for. It is there and heard
+/// the question, unlike one whose answer was lost.
+pub(super) fn is_refusal(cause: &str) -> bool {
+    cause.starts_with("SNMP agent returned error")
+}
+
 pub(super) fn is_non_retryable_snmp_error(cause: &str) -> bool {
     cause.contains("SNMPv3 Report PDU")
         || cause.contains("HMAC verification failed")
@@ -1426,20 +1451,22 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
 
     let (sys, has_sys) = read_system_info_and_engine_id(&mut session, config, &varbinds).await;
     let oid_responses = build_oid_responses(config, &varbinds, &name_by_oid);
-    let (entity_info, cached_ent_vbs) =
-        read_cached_entity_info(&mut session, config, &sys, has_sys).await;
+    let entity_info = read_cached_entity_info(&mut session, config, &sys, has_sys).await;
+    let sys_object_id = sys.sys_object_id.as_deref();
 
     let (mut interfaces, interface_walk_failure) = if config.monitor_interfaces {
-        walk_if_mib_interfaces(&mut session, config.timeout).await
+        walk_if_mib_interfaces(&mut session, config.timeout, config.retries).await
     } else {
         (None, None)
     };
-    enrich_fibre_channel_interfaces(&mut session, config, &sys, &mut interfaces).await;
+    if let Some(ports) = &mut interfaces {
+        add_fibre_channel(&mut session, config, sys_object_id, ports).await;
+    }
 
     let (lldp_neighbors, cdp_neighbors) = if config.monitor_interfaces {
         let lldp = walk_lldp_neighbors(&mut session, config.timeout).await;
         let cdp = walk_cdp_neighbors(&mut session, config.timeout).await;
-        (lldp, cdp)
+        (whole("LLDP", lldp), whole("CDP", cdp))
     } else {
         (None, None)
     };
@@ -1447,25 +1474,24 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
     let (arp_entries, fdb_entries) = if config.collect_endpoints {
         let arp = walk_arp_entries(&mut session, config.timeout).await;
         let fdb = walk_fdb_entries(&mut session, config.timeout).await;
-        (arp, fdb)
+        (whole("ARP", arp), whole("FDB", fdb))
     } else {
         (None, None)
     };
 
-    let (transceivers, transceiver_source, transceiver_walk_failure) =
-        if config.collect_transceivers {
-            let ifaces_slice = interfaces.as_deref().unwrap_or(&[]);
-            walk_optical_transceivers(
-                &mut session,
-                sys.sys_object_id.as_deref(),
-                ifaces_slice,
-                &cached_ent_vbs,
-                config.timeout,
-            )
-            .await
-        } else {
-            (None, None, None)
-        };
+    // Optics are told by their ports: without these nothing is known of them either.
+    let optics = match &interfaces {
+        Some(ports) if config.collect_transceivers => {
+            let now = Instant::now();
+            Some(read_optics(&mut session, config, sys_object_id, ports, now).await)
+        }
+        _ => None,
+    };
+    let (transceivers, transceiver_source, transceiver_walk_failure) = match optics {
+        Some(Ok((optics, source))) => (Some(optics), source, None),
+        Some(Err(cause)) => (None, None, Some(cause.to_string())),
+        None => (None, None, None),
+    };
 
     let table_results = walk_configured_tables(&mut session, config).await;
 
@@ -1490,6 +1516,17 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
         cdp_neighbors,
         arp_entries,
         fdb_entries,
+    }
+}
+
+/// A table that was read whole. Of one that is not sent the server keeps what it has.
+fn whole<T>(table: &str, read: Result<T, (String, bool)>) -> Option<T> {
+    match read {
+        Ok(read) => Some(read),
+        Err((cause, _)) => {
+            tracing::debug!(table, cause, "a table of a device was not read");
+            None
+        }
     }
 }
 
@@ -1741,17 +1778,15 @@ async fn read_cached_entity_info(
     config: &SnmpPollConfig,
     sys: &SnmpSystemInfo,
     has_sys: bool,
-) -> (Option<Value>, Vec<SnmpVarbind>) {
+) -> Option<Value> {
     // Cross-poll SNMP inventory cache (`SnmpInventoryCache`, #12307/#13954): caches static
     // ENTITY-MIB chassis info for 60 minutes, automatically invalidated on sysUpTime reboot or
     // sysObjectID/sysName/sysDescr identity change.
-    let Some(ref cache_key) = config.inventory_cache_key else {
-        return (None, Vec::new());
-    };
+    let cache_key = config.inventory_cache_key.as_ref()?;
     let sys_opt = has_sys.then_some(sys);
     if let Some(cached) = GLOBAL_SNMP_INVENTORY_CACHE.get_valid(cache_key, sys_opt, Instant::now())
     {
-        return (cached.entity_info, cached.entity_varbinds);
+        return cached.entity_info;
     }
     let mut ent_vbs = Vec::new();
     for col in ENT_PHYSICAL_WALK_COLUMNS {
@@ -1761,44 +1796,27 @@ async fn read_cached_entity_info(
     }
     let parsed_entity = parse_chassis_entity_info(&ent_vbs);
     if has_sys {
-        GLOBAL_SNMP_INVENTORY_CACHE.record(
-            cache_key,
-            sys,
-            parsed_entity.clone(),
-            ent_vbs.clone(),
-            Instant::now(),
-        );
+        GLOBAL_SNMP_INVENTORY_CACHE.record(cache_key, sys, parsed_entity.clone(), Instant::now());
     }
-    (parsed_entity, ent_vbs)
+    parsed_entity
 }
 
-async fn enrich_fibre_channel_interfaces(
+/// Adds what a SAN switch says of its Fibre Channel ports. When it cannot be read the ports go
+/// without: their errors per second are worked out over a longer time at the next poll.
+async fn add_fibre_channel(
     session: &mut SnmpSession,
     config: &SnmpPollConfig,
-    sys: &SnmpSystemInfo,
-    interfaces: &mut Option<Vec<SnmpInterface>>,
+    sys_object_id: Option<&str>,
+    ports: &mut [SnmpInterface],
 ) {
-    // Enrich Fibre Channel interfaces (`ifType == 56`) from Cisco CISCO-FC-FE-MIB or
-    // Brocade SW-MIB + FCMGMT-MIB.
-    let Some(ref mut ifaces) = interfaces else {
-        return;
-    };
-    let has_fc = ifaces
-        .iter()
-        .any(|i| i.interface_type == Some(FIBRE_CHANNEL_IF_TYPE));
-    if !has_fc {
-        return;
-    }
-    let fc_ports = walk_fibre_channel_ports(
-        session,
-        sys.sys_object_id.as_deref(),
-        ifaces,
-        config.timeout,
-    )
-    .await;
-    for iface in ifaces.iter_mut() {
-        if let Some(fc) = fc_ports.get(&iface.interface_index) {
-            iface.fibre_channel = Some(fc.clone());
+    match read_fibre_channel_ports(session, config, sys_object_id, ports).await {
+        Ok(mut read) => {
+            for port in ports {
+                port.fibre_channel = read.remove(&port.interface_index);
+            }
+        }
+        Err(cause) => {
+            tracing::debug!(host = %config.hostname, %cause, "the Fibre Channel ports of a device were not read");
         }
     }
 }

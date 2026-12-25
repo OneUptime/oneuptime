@@ -716,6 +716,7 @@ fn interfaces_merge_if_table_and_if_x_table_columns() {
         [SnmpInterface {
             interface_index: 1,
             name: "eth0".to_string(),
+            description: Some("Ethernet0".to_string()),
             alias: Some("Uplink".to_string()),
             is_operationally_up: false,
             is_administratively_up: true,
@@ -743,7 +744,10 @@ fn interfaces_without_a_hardware_address_have_no_mac() {
         .iter()
         .map(|i| (i.interface_index, i.name.as_str(), i.mac_address.as_deref()))
         .collect();
-    assert_eq!(summary, [(1, "if-1", None), (2, "if-2", None)]);
+    assert_eq!(
+        summary,
+        [(1, "Interface 1", None), (2, "Interface 2", None)]
+    );
 }
 
 #[test]
@@ -1493,7 +1497,7 @@ fn snmp_inventory_cache_hits_and_invalidates_on_reboot_identity_change_and_ttl()
         ..SnmpSystemInfo::default()
     };
     let entity = Some(json!({ "manufacturer": "Cisco", "modelName": "N9K-C93180YC" }));
-    cache.record("dev-1", &sys, entity.clone(), Vec::new(), t0);
+    cache.record("dev-1", &sys, entity.clone(), t0);
 
     // Same run, higher uptime, within TTL -> cache hit.
     let mut sys_next = sys.clone();
@@ -1520,167 +1524,6 @@ fn snmp_inventory_cache_hits_and_invalidates_on_reboot_identity_change_and_ttl()
     assert!(cache
         .get_valid("dev-1", Some(&sys_next), t0 + Duration::from_secs(61))
         .is_none());
-}
-
-#[test]
-fn transceiver_and_fibre_channel_parsers_extract_dom_and_san_counters() -> TestResult {
-    let ifaces = vec![
-        SnmpInterface {
-            interface_index: 101,
-            name: "Ethernet1/1".to_string(),
-            alias: None,
-            is_operationally_up: true,
-            is_administratively_up: true,
-            mac_address: None,
-            interface_type: Some(6),
-            speed_in_bits_per_second: Some(10_000_000_000),
-            in_octets: None,
-            out_octets: None,
-            in_errors: None,
-            out_errors: None,
-            in_discards: None,
-            out_discards: None,
-            fibre_channel: None,
-        },
-        SnmpInterface {
-            interface_index: 201,
-            name: "FC port 3/15".to_string(),
-            alias: None,
-            is_operationally_up: false,
-            is_administratively_up: true,
-            mac_address: None,
-            interface_type: Some(FIBRE_CHANNEL_IF_TYPE),
-            speed_in_bits_per_second: Some(32_000_000_000),
-            in_octets: None,
-            out_octets: None,
-            in_errors: None,
-            out_errors: None,
-            in_discards: None,
-            out_discards: None,
-            fibre_channel: None,
-        },
-    ];
-
-    // 1. Cisco ENTITY-SENSOR-MIB optical transceiver + thresholds.
-    let ent_vbs = vec![
-        vb("1.3.6.1.2.1.47.1.1.1.1.5.1000", SnmpValue::Integer(9)), // module
-        vb(
-            "1.3.6.1.2.1.47.1.1.1.1.7.1000",
-            SnmpValue::OctetString(b"Ethernet1/1".to_vec()),
-        ),
-        vb(
-            "1.3.6.1.2.1.47.1.1.1.1.12.1000",
-            SnmpValue::OctetString(b"Finisar".to_vec()),
-        ),
-        vb(
-            "1.3.6.1.2.1.47.1.1.1.1.13.1000",
-            SnmpValue::OctetString(b"FTLX1475D3BCL".to_vec()),
-        ),
-        vb(
-            "1.3.6.1.2.1.47.1.1.1.1.11.1000",
-            SnmpValue::OctetString(b"SN-OPTIC-1".to_vec()),
-        ),
-        vb("1.3.6.1.2.1.47.1.1.1.1.4.1001", SnmpValue::Integer(1000)),
-        vb("1.3.6.1.2.1.47.1.1.1.1.5.1001", SnmpValue::Integer(8)), // sensor
-        vb(
-            "1.3.6.1.2.1.47.1.1.1.1.2.1001",
-            SnmpValue::OctetString(b"Ethernet1/1 Receive Power Sensor".to_vec()),
-        ),
-    ];
-    let alias_vbs = vec![vb(
-        "1.3.6.1.2.1.47.1.3.2.1.2.1000.0",
-        SnmpValue::ObjectIdentifier("1.3.6.1.2.1.2.2.1.1.101".into()),
-    )];
-    let sensor_vbs = vec![
-        vb("1.3.6.1.4.1.9.9.91.1.1.1.1.1.1001", SnmpValue::Integer(14)), // dBm
-        vb("1.3.6.1.4.1.9.9.91.1.1.1.1.2.1001", SnmpValue::Integer(9)),  // units
-        vb("1.3.6.1.4.1.9.9.91.1.1.1.1.3.1001", SnmpValue::Integer(1)),  // precision 1 -> /10
-        vb("1.3.6.1.4.1.9.9.91.1.1.1.1.4.1001", SnmpValue::Integer(-45)), // -4.5 dBm
-        vb("1.3.6.1.4.1.9.9.91.1.1.1.1.5.1001", SnmpValue::Integer(1)),  // ok
-    ];
-    let th_vbs = vec![
-        vb(
-            "1.3.6.1.4.1.9.9.91.1.2.1.1.2.1001.1",
-            SnmpValue::Integer(20),
-        ), // major (alarm)
-        vb("1.3.6.1.4.1.9.9.91.1.2.1.1.3.1001.1", SnmpValue::Integer(2)), // <= (low)
-        vb(
-            "1.3.6.1.4.1.9.9.91.1.2.1.1.4.1001.1",
-            SnmpValue::Integer(-140),
-        ), // -14.0 dBm
-    ];
-    let xcvrs = parse_entity_sensor_transceivers(
-        "CISCO-ENTITY-SENSOR-MIB",
-        &ent_vbs,
-        &alias_vbs,
-        &sensor_vbs,
-        &th_vbs,
-        &ifaces,
-    );
-    assert_eq!(xcvrs.len(), 1);
-    assert_eq!(xcvrs[0].interface_index, 101);
-    assert_eq!(xcvrs[0].vendor.as_deref(), Some("Finisar"));
-    assert_eq!(xcvrs[0].serial_number.as_deref(), Some("SN-OPTIC-1"));
-    let rx = &xcvrs[0].measurements["rxPower"];
-    assert_eq!(rx.readings[0].value, -4.5);
-    assert_eq!(
-        rx.thresholds.as_ref().and_then(|t| t.low_alarm),
-        Some(-14.0)
-    );
-
-    // 2. Juniper DOM transceiver parser.
-    let jnx = parse_juniper_dom_transceivers(&[
-        vb(
-            "1.3.6.1.4.1.2636.3.60.1.1.1.1.5.101",
-            SnmpValue::Integer(-325),
-        ), // -3.25 dBm
-        vb(
-            "1.3.6.1.4.1.2636.3.60.1.1.1.1.8.101",
-            SnmpValue::Integer(38),
-        ), // 38 C
-    ]);
-    assert_eq!(jnx.len(), 1);
-    assert_eq!(jnx[0].measurements["rxPower"].readings[0].value, -3.25);
-    assert_eq!(jnx[0].measurements["temperature"].readings[0].value, 38.0);
-
-    // 3. Brocade SW-MIB + FCMGMT-MIB Fibre Channel parser (8-byte OCTET STRING counters).
-    let sw_vbs = vec![
-        vb("1.3.6.1.4.1.1588.2.1.1.1.6.2.1.3.16", SnmpValue::Integer(4)), // No light
-        vb("1.3.6.1.4.1.1588.2.1.1.1.6.2.1.4.16", SnmpValue::Integer(2)), // Offline
-        vb(
-            "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.37.16",
-            SnmpValue::OctetString(b"3/15".to_vec()),
-        ),
-        vb(
-            "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.39.16",
-            SnmpValue::Integer(5),
-        ), // E-Port
-    ];
-    let fc_stats = vec![
-        vb(
-            "1.3.6.1.3.94.4.5.1.40.1.16",
-            SnmpValue::OctetString(vec![0, 0, 0, 0, 0, 0, 0x01, 0x05]), // 261 CRC errors
-        ),
-        vb(
-            "1.3.6.1.3.94.4.5.1.43.1.16",
-            SnmpValue::OctetString(vec![0, 0, 0, 0, 0, 0, 0, 7]), // 7 loss of signal
-        ),
-    ];
-    let fc_map = parse_brocade_fibre_channel_ports(&sw_vbs, &fc_stats, &ifaces);
-    let fc = fc_map
-        .get(&201)
-        .ok_or("expected joined FC port for ifIndex 201")?;
-    assert_eq!(fc.port_type.as_deref(), Some("E"));
-    assert_eq!(fc.down_reason.as_deref(), Some("No light"));
-    assert_eq!(
-        fc.counters.as_ref().and_then(|c| c.get("crcErrors")),
-        Some(&261)
-    );
-    assert_eq!(
-        fc.counters.as_ref().and_then(|c| c.get("lossOfSignal")),
-        Some(&7)
-    );
-    Ok(())
 }
 
 #[test]
