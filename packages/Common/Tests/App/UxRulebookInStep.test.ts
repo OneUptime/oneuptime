@@ -104,6 +104,8 @@ export const NOT_UX_GUARDS: Record<string, string> = {
     "Permissions: a private record's gates ask with its owning teams' scope.",
   "packages/Common/Tests/App/FrontendsImportNoServiceGuard.test.ts":
     "The build: no frontend's browser code imports a service, not even a type, which would bring Common/Server into its type check.",
+  "packages/App/Tests/Dashboard/RustNetworkPagesGuard.test.ts":
+    "The API: the parsers of the network pages read what the Rust server answers them (#17105).",
 };
 
 // Sections of the guide that hold no rules: the principles and the guide's own upkeep.
