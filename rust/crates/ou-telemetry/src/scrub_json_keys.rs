@@ -26,6 +26,7 @@
 //! Every structural character of JSON is ASCII, so the text is read byte by byte, as Node read it
 //! code unit by code unit.
 
+use crate::unpacked::may_be_read_as_json;
 use serde_json::Value;
 
 /// How many levels inside a JSON text a rule reads value by value (`SCRUB_MAX_VALUE_DEPTH`).
@@ -269,14 +270,16 @@ impl<'r> JsonKeysRule<'r> {
     }
 
     /// Whether a JSON text read as one text - a part past the bounds - names a secret anywhere:
-    /// its words as written, or, when it holds an escape, as they read (`namesSecret`).
+    /// its words as written, or, when it holds an escape, as they read (`namesSecret`). One with
+    /// an escape that is too large to be read may name one.
     fn names_secret(&self, json_text: &str) -> bool {
         if (self.is_sensitive_key)(json_text) {
             return true;
         }
         json_text.contains('\\')
-            && serde_json::from_str::<Value>(json_text)
-                .is_ok_and(|value| (self.is_sensitive_key)(&value.to_string()))
+            && (!may_be_read_as_json(json_text)
+                || serde_json::from_str::<Value>(json_text)
+                    .is_ok_and(|value| (self.is_sensitive_key)(&value.to_string())))
     }
 
     /// Whether a text may be the JSON text of a list or a map with a key that names a secret: a
@@ -550,6 +553,12 @@ mod tests {
             out.contains("[REDACTED]") && !out.contains("token"),
             "{out}"
         );
+        // One that is too large to be read for what its escapes spell may name one.
+        let mut hide = |_: &str| String::new();
+        let rule = JsonKeysRule::new(&is_secret, &mut hide);
+        let zeros = |count| format!("[\"\\u0061\"{}]", ",0".repeat(count));
+        assert!(!rule.names_secret(&zeros(1_000_000)));
+        assert!(rule.names_secret(&zeros(1_100_000)));
     }
 
     #[test]

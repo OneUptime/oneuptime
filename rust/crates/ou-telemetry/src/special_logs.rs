@@ -15,6 +15,7 @@ use crate::openstack_logs::stamp_openstack_log_record;
 use crate::otlp_codec::{AnyValue, KeyValue, LogItemV3};
 use crate::stack_trace_parser::{read_metrickit_diagnostic_name, LOG_EVENT_NAME_ATTRIBUTE};
 use crate::swift_demangle::js_trim;
+use crate::unpacked::json_in_a_record;
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -200,7 +201,7 @@ fn trim_kubernetes_metadata_kv_slice(kvs: &mut [KeyValue]) {
 /// Strips `metadata.managedFields` and `kubectl.kubernetes.io/last-applied-configuration`
 /// from a JSON string body (either OTLP `kvlistValue` JSON or plain JSON object).
 pub fn trim_kubernetes_object_body_json(body: &str) -> Option<String> {
-    let mut parsed: Value = serde_json::from_str(body).ok()?;
+    let mut parsed = json_in_a_record(body)?;
     let modified = trim_k8s_json_value(&mut parsed);
     if modified {
         serde_json::to_string(&parsed).ok()
@@ -325,7 +326,7 @@ impl K8sSnapshotDedupCache {
         ) {
             return false;
         }
-        let Ok(parsed) = serde_json::from_str::<Value>(body) else {
+        let Some(parsed) = json_in_a_record(body) else {
             return false;
         };
         let plain = otlp_kv_json_to_plain(&parsed);
@@ -671,7 +672,7 @@ pub fn stamp_openshift_status(row: &mut LogItemV3) -> bool {
     let Some(body) = row.body.as_deref() else {
         return false;
     };
-    let Ok(parsed) = serde_json::from_str::<Value>(body) else {
+    let Some(parsed) = json_in_a_record(body) else {
         return false;
     };
     let plain = otlp_kv_json_to_plain(&parsed);
@@ -1874,6 +1875,11 @@ mod tests {
         assert!(!trimmed.contains("last-applied-configuration"));
         assert!(!cache.should_skip_unchanged("p1", &attrs, &trimmed));
         assert!(cache.should_skip_unchanged("p1", &attrs, &trimmed));
+
+        // An object that would take too much memory once it is read is kept as it was sent.
+        let ports = vec!["{\"port\":80}"; 120_000].join(",");
+        let large = format!("{{\"metadata\":{{\"managedFields\":[]}},\"ports\":[{ports}]}}");
+        assert_eq!(trim_kubernetes_object_body_json(&large), None);
     }
 
     #[test]

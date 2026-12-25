@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
+use crate::unpacked::json_in_a_record;
 use ou_config::js::{number_to_string, trim, utf16_len};
 use serde_json::{Map, Value};
 
@@ -218,9 +219,7 @@ pub(super) fn is_longer_than(text: &str, max: usize) -> bool {
 /// `text` as JSON, as `JSON.parse` reads it: half of a character, which a client that cut an
 /// emoji in two writes as an escape (`"\ud83d"`) and a Rust string cannot hold, is U+FFFD.
 pub(super) fn parse_json(text: &str) -> Option<Value> {
-    serde_json::from_str(text)
-        .ok()
-        .or_else(|| serde_json::from_str(&with_whole_characters(text)?).ok())
+    json_in_a_record(text).or_else(|| json_in_a_record(&with_whole_characters(text)?))
 }
 
 /// `text` with each escape of half a character replaced; nothing when it has none.
