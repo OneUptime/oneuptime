@@ -689,22 +689,22 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
             ),
             (
                 monitor_type::STORAGE_ARRAY,
-                json!({"storageSystem": "powermax", "resourceFilters": {"volumeName": "v1", "componentName": "c1", "hostName": "h1", "podName": "p1"}}),
+                json!({"storageSystem": "dell.powermax", "resourceFilters": {"volumeName": "v1", "componentName": "c1", "hostName": "h1", "podName": "p1"}}),
                 Some("replica_lag"),
             ),
             (
                 monitor_type::STORAGE_ARRAY,
-                json!({"storageSystem": "powerscale", "resourceFilters": {"componentName": "n1", "fileSystemName": "q1"}}),
+                json!({"storageSystem": "dell.powerscale", "resourceFilters": {"componentName": "n1", "fileSystemName": "q1"}}),
                 None,
             ),
             (
                 monitor_type::STORAGE_ARRAY,
-                json!({"storageSystem": "ontap", "resourceFilters": {"volumeName": "v1", "componentName": "n1"}}),
+                json!({"storageSystem": "netapp.ontap", "resourceFilters": {"volumeName": "v1", "componentName": "n1"}}),
                 None,
             ),
             (
                 monitor_type::STORAGE_ARRAY,
-                json!({"storageSystem": "flashblade", "resourceFilters": {"bucketName": "b1"}}),
+                json!({"storageSystem": "purestorage.flashblade", "resourceFilters": {"bucketName": "b1"}}),
                 None,
             ),
             (
