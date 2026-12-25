@@ -405,9 +405,10 @@ impl ReplayReader {
             || !self.held.is_granted_any(permissions, None)
     }
 
-    /// Whether `permissions` reach every application of the project, whichever it has.
+    /// Whether `permissions` reach every application of the project, whichever it has. A run that
+    /// reads for others holds none of them: it watches nobody's session.
     fn reads_every_application(&self, permissions: &[&str]) -> bool {
-        if self.caller.is_root || self.caller.is_master_admin {
+        if self.caller.reads_everything() {
             return true;
         }
         let grants = self.grants(permissions);
@@ -543,5 +544,38 @@ fn assert_session_replay_plan(
         None => Err(AnalyticsApiError::NotAuthorized(
             "Unable to verify your project's billing plan.".to_string(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_db_pg::ReadAudience;
+
+    fn reader(caller: CallerContext) -> ReplayReader {
+        let project_id = caller.tenant_id.clone().unwrap_or_default();
+        ReplayReader {
+            held: held_permissions_for_caller(&caller, Some(&project_id)),
+            project_id,
+            caller,
+        }
+    }
+
+    #[test]
+    fn a_run_that_reads_for_others_watches_nobodys_session() {
+        let oneuptime = CallerContext::root(Uuid::nil().to_string());
+        for permissions in [
+            SESSION_REPLAY_LIST_PERMISSIONS,
+            SESSION_REPLAY_PAYLOAD_PERMISSIONS,
+            SESSION_REPLAY_IDENTITY_PERMISSIONS,
+        ] {
+            assert!(reader(oneuptime.clone()).reads_every_application(permissions));
+            let for_others = reader(CallerContext {
+                interaction_props: Some(ReadAudience::of_project(Uuid::nil()).read_props()),
+                ..oneuptime.clone()
+            });
+            assert!(!for_others.reads_every_application(permissions));
+            assert!(for_others.is_refused(permissions));
+        }
     }
 }

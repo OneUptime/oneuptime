@@ -1426,11 +1426,11 @@ fn may_read_all_of(_state: &AiState, props: &InteractionProps, tool_name: &str) 
         // with `viewer.props`.
         return false;
     }
-    if tool_name == "query_resource_telemetry" && !(props.is_root || props.is_master_admin) {
+    if tool_name == "query_resource_telemetry" && !props.reads_everything() {
         // Parent infrastructure resource access is checked as the viewer in `run_for_viewer`.
         return false;
     }
-    props.is_root || props.is_master_admin || reads_all_of_tool(props, tool_name)
+    reads_all_of_tool(props, tool_name)
 }
 
 /// `POST /ai-investigation/evidence`: the query behind one of the report's citations, run

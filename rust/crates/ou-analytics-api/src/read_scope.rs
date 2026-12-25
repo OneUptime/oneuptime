@@ -552,6 +552,9 @@ impl ou_ai::TelemetryReadScopes for ReadScopes {
     ) -> Result<ou_ai::TelemetryScope, String> {
         let descriptor = ou_schema_ir::find_ch_table(table)
             .ok_or_else(|| format!("{table} is not a telemetry table."))?;
+        if let Some(audience) = props.audience() {
+            return Ok(ou_ai::TelemetryScope::of_audience(audience, table));
+        }
         if props.is_root || props.is_master_admin {
             return Ok(ou_ai::TelemetryScope::project_wide());
         }
@@ -618,7 +621,7 @@ impl ReadScopes {
         op: OperationKind,
     ) -> Result<CallerContext, AnalyticsApiError> {
         if caller.is_root || caller.is_master_admin {
-            return Ok(caller);
+            return self.scope_to_audience(caller, table, op).await;
         }
         if caller.is_multi_tenant_query {
             if op.is_write() {
@@ -674,6 +677,31 @@ impl ReadScopes {
         }
         caller.readable_resource_ids = read.readable_ids;
         caller.blocked_resource_ids = blocked_ids.into_iter().collect();
+        Ok(caller)
+    }
+
+    /// OneUptime's own request, or a server admin's. One that reads for an audience is told what
+    /// its readers are kept from: the resources set apart from one of them, and what a company's
+    /// people wrote to its AI tools (`LlmConversationPrivacy.restrictSystemScope`).
+    async fn scope_to_audience(
+        &self,
+        mut caller: CallerContext,
+        table: &ChTableDescriptor,
+        op: OperationKind,
+    ) -> Result<CallerContext, AnalyticsApiError> {
+        let (Some(audience), Some(owned), false) = (
+            caller.audience(),
+            owned_through_for_table(table.table_name),
+            op.is_write(),
+        ) else {
+            return Ok(caller);
+        };
+        let project = audience.project_id.to_string();
+        let mut left_out = audience.telemetry_blocked_ids();
+        if owned.llm_privacy {
+            left_out.extend(self.restricted_ai_services(&project).await?);
+        }
+        caller.blocked_resource_ids = left_out;
         Ok(caller)
     }
 

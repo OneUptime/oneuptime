@@ -309,8 +309,7 @@ async fn pending_invitee_profiles_withheld_narrowed_and_ordered_live() -> TestRe
         project_id,
         ..ReadAudience::default()
     };
-    let mut audience_find =
-        audience.find_by(team_member_table, obj(json!({ "_id": tm_pending_named })));
+    let mut audience_find = audience.find_by(obj(json!({ "_id": tm_pending_named })));
     audience_find.select = Some(obj(json!({
         "_id": true,
         "user": { "_id": true, "name": true, "email": true, "twoFactorAuthEnabled": true }

@@ -321,7 +321,7 @@ fn holds_private_records(table: &str) -> bool {
 /// project without viewer-level filtering (used by `investigation_card::may_read_all_of` so
 /// non-Owner/non-Admin and label-scoped viewers ALWAYS go through `evidence_for_viewer`).
 pub(crate) fn reads_all_of_tool(props: &InteractionProps, tool_name: &str) -> bool {
-    if props.is_root || props.is_master_admin {
+    if props.reads_everything() {
         return true;
     }
     let Some(tool) = all_tools().find(|t| t.name == tool_name) else {
@@ -381,6 +381,8 @@ fn reads_workflows(held: &HeldPermissions) -> bool {
 
 /// The names of the tools Ask AI offers `props`, with ClickHouse's when this server reads it.
 pub fn offered_tool_names(props: &InteractionProps, reads_clickhouse: bool) -> Vec<String> {
+    // OneUptime's own run holds no permission to offer a tool by. What a tool answers is held to
+    // the readers of its report, when it has some.
     let sees_everything = props.is_root || props.is_master_admin;
     let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
     let workflow_reads = ASK_AI_WORKFLOW_READS

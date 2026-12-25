@@ -563,13 +563,10 @@ pub async fn read_services_of_incident(
 ) -> Vec<NamedService> {
     let read = async {
         let table = table("Incident")?;
-        let mut find = audience.find_by(
-            table,
-            query([
-                ("_id", json!(incident_id.to_string())),
-                ("projectId", json!(project_id.to_string())),
-            ]),
-        );
+        let mut find = audience.find_by(query([
+            ("_id", json!(incident_id.to_string())),
+            ("projectId", json!(project_id.to_string())),
+        ]));
         let mut selected = select(&["_id"]);
         selected.insert("services".to_string(), json!({ "_id": true, "name": true }));
         selected.insert("monitors".to_string(), json!({ "_id": true }));
@@ -626,13 +623,10 @@ async fn read_services_of_monitors(
         return Ok(Vec::new());
     }
     let table = table("Monitor")?;
-    let mut find = audience.find_by(
-        table,
-        query([
-            ("projectId", json!(project_id.to_string())),
-            ("_id", any_of(monitor_ids)),
-        ]),
-    );
+    let mut find = audience.find_by(query([
+        ("projectId", json!(project_id.to_string())),
+        ("_id", any_of(monitor_ids)),
+    ]));
     let mut selected = select(&["_id"]);
     selected.insert("services".to_string(), json!({ "_id": true, "name": true }));
     find.select = Some(selected);

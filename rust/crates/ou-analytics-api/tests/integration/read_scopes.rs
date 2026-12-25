@@ -18,10 +18,11 @@ use ou_analytics_api::scope::{
 };
 use ou_analytics_api::AnalyticsApiError;
 use ou_db_ch::{StatementGenerator, QUERY_OR_GROUPS_KEY};
-use ou_db_pg::{HeldPermissions, OwnerTableEntry, PermissionScope, UserPermission};
+use ou_db_pg::{HeldPermissions, OwnerTableEntry, PermissionScope, ReadAudience, UserPermission};
 use ou_schema_ir::{find_ch_table, ChTableDescriptor};
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -33,6 +34,8 @@ const L1: &str = "aaaaaaaa-0000-0000-0000-000000000001";
 const L2: &str = "aaaaaaaa-0000-0000-0000-000000000002";
 const T1: &str = "bbbbbbbb-0000-0000-0000-000000000001";
 const T2: &str = "bbbbbbbb-0000-0000-0000-000000000002";
+/// A service kept from one of the readers of what a run of OneUptime's own writes.
+const SET_APART: &str = "cccccccc-0000-0000-0000-000000000001";
 
 /// `text` with each ID the fixture shortens shortened.
 fn short(text: &str) -> String {
@@ -588,6 +591,98 @@ async fn a_caller_with_a_grant_over_the_project_looks_nothing_up() -> TestResult
         .await?;
     assert_eq!(scoped.readable_resource_ids, None);
     assert!(store.lookups().is_empty());
+    Ok(())
+}
+
+/// A run of OneUptime's own in `P` whose report others read (`ReadAudience`): `SET_APART` is kept
+/// from one of them.
+fn run_for_others() -> Result<CallerContext, uuid::Error> {
+    let audience = ReadAudience {
+        telemetry_blocked_ids: vec![SET_APART.to_string()],
+        ..ReadAudience::of_project(Uuid::parse_str(P)?)
+    };
+    Ok(CallerContext {
+        interaction_props: Some(audience.read_props()),
+        ..CallerContext::root(P)
+    })
+}
+
+#[tokio::test]
+async fn what_a_run_reads_for_others_leaves_out_what_is_set_apart_from_one_of_them() -> TestResult {
+    let store = Arc::new(NamingStore::default());
+    let scopes = ReadScopes::new(Arc::clone(&store) as Arc<dyn ResourceScopeStore>);
+    // What `caller` reads of `table`, and the rows its query asks for.
+    let asked = |caller: CallerContext, table: &'static ChTableDescriptor, op: OperationKind| {
+        let scopes = &scopes;
+        async move {
+            let caller = scopes.scope_to_table(caller, table, op).await?;
+            let mut query = Map::new();
+            let scope = authorize_and_scope_query(&caller, table, op, &mut query, &[])?;
+            Ok::<_, AnalyticsApiError>((scope, Value::Object(query).to_string()))
+        }
+    };
+    let read = OperationKind::Read;
+    for name in [
+        "LogItemV3",
+        "MetricItemV3",
+        "ExceptionItemV3",
+        "ProfileItemV3",
+        "MonitorLogV4",
+        "CloudCostV1",
+    ] {
+        let (scope, query) = asked(run_for_others()?, table(name)?, read).await?;
+        assert_eq!(scope.readable_ids, None, "{name}");
+        assert_eq!(scope.blocked_ids, vec![SET_APART.to_string()], "{name}");
+        assert!(query.contains(SET_APART), "{name}: {query}");
+    }
+    assert!(store.lookups().is_empty());
+
+    // What a company's people wrote to its AI tools is read by its owners and admins alone.
+    let spans = table("SpanItemV3")?;
+    let (scope, query) = asked(run_for_others()?, spans, read).await?;
+    assert_eq!(
+        scope.blocked_ids,
+        vec!["ai-svc-1111".to_string(), SET_APART.to_string()]
+    );
+    assert!(query.contains("ai-svc-1111"), "{query}");
+
+    // Asked for by its id, it is not found.
+    let caller = scopes
+        .scope_to_table(run_for_others()?, spans, read)
+        .await?;
+    let mut query = Map::new();
+    query.insert("primaryEntityId".to_string(), Value::from(SET_APART));
+    authorize_and_scope_query(&caller, spans, read, &mut query, &[])?;
+    assert!(
+        !Value::Object(query).to_string().contains(SET_APART),
+        "a resource set apart was asked for"
+    );
+
+    // Rows that name no resource are read whole, and what the run writes is not held to its
+    // readers.
+    let (scope, _) = asked(run_for_others()?, table("AuditLogV2")?, read).await?;
+    assert!(scope.is_project_wide());
+    for op in [
+        OperationKind::Create,
+        OperationKind::Update,
+        OperationKind::Delete,
+    ] {
+        let (scope, _) = asked(run_for_others()?, spans, op).await?;
+        assert!(scope.is_project_wide(), "{op:?}");
+    }
+
+    // What OneUptime reads for itself is every row there is. Readers on a person's own request
+    // are nobody's: they are held to their permissions, as ever.
+    let (scope, _) = asked(CallerContext::root(P), spans, read).await?;
+    assert!(scope.is_project_wide());
+    assert!(CallerContext::root(P).may_read_llm_restricted());
+    assert!(!run_for_others()?.may_read_llm_restricted());
+    let person = CallerContext {
+        interaction_props: run_for_others()?.interaction_props,
+        ..member(vec![allow("ProjectMember")])
+    };
+    let (scope, _) = asked(person, table("LogItemV3")?, read).await?;
+    assert!(scope.is_project_wide());
     Ok(())
 }
 
