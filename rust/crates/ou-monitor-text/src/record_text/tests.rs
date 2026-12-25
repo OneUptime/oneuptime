@@ -118,6 +118,39 @@ fn keeps_keys_in_javascripts_order() {
 }
 
 #[test]
+fn an_object_of_many_fields_is_read_in_a_time_in_line_with_their_number() {
+    let fields = 300_000;
+    let field = |n: usize| format!(r#""field-{n}":{n}"#);
+    let body = format!(
+        "{{{}}}",
+        (0..fields).map(field).collect::<Vec<_>>().join(",")
+    );
+    let monitor = MonitorIdentity {
+        monitor_type: "API".to_string(),
+        ..MonitorIdentity::default()
+    };
+    let map = storage_map(&monitor, &json!({ "responseBody": body }));
+    let template = Some("{{responseBody.field-0}} to {{responseBody.field-299999}}");
+    assert_eq!(render_text(template, &map).text, "0 to 299999");
+    assert_eq!(render_markdown(template, &map).text, "0 to 299999");
+}
+
+#[test]
+fn a_reported_name_is_kept_once_when_it_is_neutralized() {
+    let map = Json::Object(vec![
+        entry("a <b", Json::Number(1.0)),
+        entry("a <\u{2060}b", Json::Number(2.0)),
+        entry("c", Json::Number(3.0)),
+    ]);
+    let neutralized = markdown_storage_map(&Json::Object(vec![entry("body", map)]));
+    let kept = Json::Object(vec![
+        entry("a <\u{2060}b", Json::Number(1.0)),
+        entry("c", Json::Number(3.0)),
+    ]);
+    assert_eq!(own(&neutralized, "body"), Some(kept));
+}
+
+#[test]
 fn finds_placeholders_on_their_own_lines() {
     let found = placeholders("a {{b}} {{c\n}} {{d {{e}}");
     let inner: Vec<&str> = found.iter().map(|found| found.inner).collect();
