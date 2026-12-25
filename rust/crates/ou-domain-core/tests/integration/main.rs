@@ -66,6 +66,7 @@ mod openstack_capacity_pg_ch;
 mod openstack_notices_pg;
 mod openstack_notices_send_pg;
 mod openstack_notices_writer_pg;
+mod openstack_status_pages_pg;
 mod openstack_usage_pg;
 mod operator_slack_webhooks_pg;
 mod probe_valkey;

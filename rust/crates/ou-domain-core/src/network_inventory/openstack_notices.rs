@@ -1,5 +1,10 @@
-//! OpenStackProjectNoticeAPI preview, enable/disable, status-page planning, and cloud-level notice actions.
+//! OpenStackProjectNoticeAPI preview, enable/disable, and cloud-level notice actions. The status
+//! pages it plans and makes are in `openstack_status_pages`.
 
+use super::openstack_status_pages::{
+    answer_project_page_plan, answer_status_page_plan, make_objectives, make_project_page,
+    make_status_page,
+};
 use super::*;
 
 pub(super) fn routes() -> Router<Arc<CoreDomainState>> {
@@ -39,16 +44,16 @@ pub(super) fn routes() -> Router<Arc<CoreDomainState>> {
     router
 }
 
-struct OpenStackNoticeActionCtx<'a> {
-    state: &'a CoreDomainState,
-    pool: &'a PgPool,
-    project_id: &'a str,
-    pid: Uuid,
-    cid: Uuid,
-    cid_str: &'a str,
-    cloud_name: &'a str,
-    props: &'a InteractionProps,
-    payload: &'a Map<String, Value>,
+pub(super) struct OpenStackNoticeActionCtx<'a> {
+    pub(super) state: &'a CoreDomainState,
+    pub(super) pool: &'a PgPool,
+    pub(super) project_id: &'a str,
+    pub(super) pid: Uuid,
+    pub(super) cid: Uuid,
+    pub(super) cid_str: &'a str,
+    pub(super) cloud_name: &'a str,
+    pub(super) props: &'a InteractionProps,
+    pub(super) payload: &'a Map<String, Value>,
 }
 
 /// Who the notice of `row` tells, its webhook's address read with the server's secrets.
@@ -465,479 +470,6 @@ pub(super) async fn openstack_notice_turn_off(
     Ok(Json(json!({})))
 }
 
-#[derive(Clone, Copy)]
-struct StatusPageServiceSpec {
-    service: &'static str,
-    api_name: &'static str,
-    template_ids: &'static [&'static str],
-    check_template_ids: &'static [&'static str],
-}
-
-/// Exact port of `OPENSTACK_STATUS_PAGE_SERVICES` (`Types/OpenStack/OpenStackStatusPageService.ts`).
-const OPENSTACK_STATUS_PAGE_SERVICES: [StatusPageServiceSpec; 6] = [
-    StatusPageServiceSpec {
-        service: "Compute",
-        api_name: "compute",
-        template_ids: &[
-            "openstack-compute-api-down",
-            "openstack-compute-service-down",
-        ],
-        check_template_ids: &["openstack-instance-boot-failing"],
-    },
-    StatusPageServiceSpec {
-        service: "Networking",
-        api_name: "network",
-        template_ids: &["openstack-network-api-down", "openstack-network-agent-down"],
-        check_template_ids: &["openstack-floating-ip-unreachable"],
-    },
-    StatusPageServiceSpec {
-        service: "Block Storage",
-        api_name: "volume",
-        template_ids: &[
-            "openstack-block-storage-api-down",
-            "openstack-block-storage-service-down",
-        ],
-        check_template_ids: &["openstack-volume-attach-failing"],
-    },
-    StatusPageServiceSpec {
-        service: "Images",
-        api_name: "image",
-        template_ids: &["openstack-image-api-down"],
-        check_template_ids: &[],
-    },
-    StatusPageServiceSpec {
-        service: "Identity",
-        api_name: "identity",
-        template_ids: &["openstack-identity-api-down"],
-        check_template_ids: &["openstack-token-issue-failing"],
-    },
-    StatusPageServiceSpec {
-        service: "Load Balancing",
-        api_name: "load-balancer",
-        template_ids: &["openstack-load-balancer-api-down"],
-        check_template_ids: &[],
-    },
-];
-
-fn status_page_template_name(template_id: &str) -> Option<&'static str> {
-    match template_id {
-        "openstack-compute-api-down" => Some("Compute API Down"),
-        "openstack-compute-service-down" => Some("Compute Service Down"),
-        "openstack-network-api-down" => Some("Network API Down"),
-        "openstack-network-agent-down" => Some("Network Agent Down"),
-        "openstack-block-storage-api-down" => Some("Block Storage API Down"),
-        "openstack-block-storage-service-down" => Some("Block Storage Service Down"),
-        "openstack-image-api-down" => Some("Image API Down"),
-        "openstack-identity-api-down" => Some("Identity API Down"),
-        "openstack-load-balancer-api-down" => Some("Load Balancers API Down"),
-        "openstack-instance-boot-failing" => Some("Instance Boot Failing"),
-        "openstack-floating-ip-unreachable" => Some("Floating IP Unreachable"),
-        "openstack-volume-attach-failing" => Some("Volume Attach Failing"),
-        "openstack-token-issue-failing" => Some("Token Issue Failing"),
-        _ => None,
-    }
-}
-
-fn is_status_page_template_offered(
-    template_id: &str,
-    is_api_check_on: bool,
-    is_lifecycle_check_on: bool,
-) -> bool {
-    match template_id {
-        "openstack-token-issue-failing" => is_api_check_on,
-        "openstack-instance-boot-failing"
-        | "openstack-floating-ip-unreachable"
-        | "openstack-volume-attach-failing" => is_lifecycle_check_on,
-        _ => true,
-    }
-}
-
-struct ExistingStatusPageMonitor {
-    id: String,
-    name: String,
-    template_id: String,
-    region_name: Option<String>,
-}
-
-fn monitor_steps_array(monitor_steps: Option<&Value>) -> &[Value] {
-    let Some(root) = monitor_steps.and_then(Value::as_object) else {
-        return &[];
-    };
-    let inner = root
-        .get("value")
-        .or_else(|| root.get("data"))
-        .and_then(Value::as_object)
-        .unwrap_or(root);
-    inner
-        .get("monitorStepsInstanceArray")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
-}
-
-fn openstack_monitor_from_step(step: &Value) -> Option<&serde_json::Map<String, Value>> {
-    let obj = step.as_object()?;
-    let inner = obj
-        .get("value")
-        .or_else(|| obj.get("data"))
-        .and_then(Value::as_object)
-        .unwrap_or(obj);
-    inner.get("openstackMonitor").and_then(Value::as_object)
-}
-
-fn infer_template_id_from_openstack_monitor(
-    steps: &[Value],
-    cloud_name: &str,
-    monitor_name: &str,
-) -> Option<&'static str> {
-    for step in steps {
-        let Some(os_mon) = openstack_monitor_from_step(step) else {
-            continue;
-        };
-        let queries = os_mon
-            .get("metricQueries")
-            .or_else(|| os_mon.get("queries"))
-            .and_then(Value::as_array);
-        if let Some(queries) = queries {
-            for q in queries {
-                let metric = q
-                    .get("metricName")
-                    .or_else(|| q.get("value").and_then(|v| v.get("metricName")))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let attrs = q
-                    .get("attributes")
-                    .or_else(|| q.get("value").and_then(|v| v.get("attributes")))
-                    .and_then(Value::as_object);
-                let matched = match metric {
-                    "openstack_check_token_success" => Some("openstack-token-issue-failing"),
-                    "openstack_check_lifecycle_phase_success" => {
-                        match attrs.and_then(|a| a.get("phase")).and_then(Value::as_str) {
-                            Some("boot") => Some("openstack-instance-boot-failing"),
-                            Some("volume") => Some("openstack-volume-attach-failing"),
-                            Some("floating_ip") => Some("openstack-floating-ip-unreachable"),
-                            _ => None,
-                        }
-                    }
-                    "openstack_identity_up" => Some("openstack-identity-api-down"),
-                    "openstack_nova_up" => Some("openstack-compute-api-down"),
-                    "openstack_nova_agent_state" => Some("openstack-compute-service-down"),
-                    "openstack_neutron_up" => Some("openstack-network-api-down"),
-                    "openstack_neutron_agent_state" => Some("openstack-network-agent-down"),
-                    "openstack_cinder_up" => Some("openstack-block-storage-api-down"),
-                    "openstack_cinder_agent_state" => Some("openstack-block-storage-service-down"),
-                    "openstack_glance_up" => Some("openstack-image-api-down"),
-                    "openstack_loadbalancer_up" => Some("openstack-load-balancer-api-down"),
-                    _ => None,
-                };
-                if matched.is_some() {
-                    return matched;
-                }
-            }
-        }
-    }
-
-    let prefix = format!("{cloud_name} - ");
-    let rest = monitor_name.strip_prefix(&prefix)?;
-    for spec in OPENSTACK_STATUS_PAGE_SERVICES {
-        for tid in spec
-            .template_ids
-            .iter()
-            .chain(spec.check_template_ids.iter())
-        {
-            if let Some(tname) = status_page_template_name(tid) {
-                if rest == tname || rest.starts_with(&format!("{tname} (")) {
-                    return Some(tid);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn parse_existing_status_page_monitor(
-    id: Uuid,
-    name: &str,
-    monitor_steps: Option<&Value>,
-    cloud_name: &str,
-) -> Option<ExistingStatusPageMonitor> {
-    let steps = monitor_steps_array(monitor_steps);
-    let mut matched_cloud = false;
-    let mut region_name: Option<String> = None;
-
-    for step in steps {
-        let Some(os_mon) = openstack_monitor_from_step(step) else {
-            continue;
-        };
-        if let Some(cid_str) = os_mon.get("cloudIdentifier").and_then(Value::as_str) {
-            if cid_str != cloud_name {
-                return None;
-            }
-            matched_cloud = true;
-        }
-        if let Some(filters) = os_mon.get("resourceFilters").and_then(Value::as_object) {
-            for (k, v) in filters {
-                let truthy = match v {
-                    Value::Null => false,
-                    Value::Bool(b) => *b,
-                    Value::String(s) => !s.is_empty(),
-                    _ => true,
-                };
-                if !truthy {
-                    continue;
-                }
-                if k != "regionName" {
-                    // Narrowed to a host or project, not a whole-service monitor.
-                    return None;
-                }
-                region_name = v.as_str().map(str::to_string);
-            }
-        }
-    }
-
-    if !matched_cloud && !name.starts_with(&format!("{cloud_name} - ")) {
-        return None;
-    }
-    if region_name.is_none() {
-        if let Some(paren_start) = name.rfind(" (") {
-            if name.ends_with(')') && paren_start + 2 < name.len() - 1 {
-                region_name = Some(name[paren_start + 2..name.len() - 1].to_string());
-            }
-        }
-    }
-    let template_id = infer_template_id_from_openstack_monitor(steps, cloud_name, name)?;
-    Some(ExistingStatusPageMonitor {
-        id: id.to_string(),
-        name: name.to_string(),
-        template_id: template_id.to_string(),
-        region_name,
-    })
-}
-
-fn plan_status_page_monitor(
-    template_id: &str,
-    region_name: Option<&str>,
-    cloud_name: &str,
-    region_count: usize,
-    existing: &[ExistingStatusPageMonitor],
-) -> Option<Value> {
-    let template_name = status_page_template_name(template_id)?;
-    let of_template: Vec<&ExistingStatusPageMonitor> = existing
-        .iter()
-        .filter(|m| m.template_id == template_id)
-        .collect();
-
-    if let Some(same_region) = of_template
-        .iter()
-        .find(|m| m.region_name.as_deref() == region_name)
-    {
-        return Some(json!({
-            "templateId": template_id,
-            "name": same_region.name,
-            "regionName": region_name,
-            "existingMonitorId": same_region.id,
-        }));
-    }
-
-    let whole_cloud = of_template.iter().find(|m| m.region_name.is_none());
-    if let (Some(wc), 1) = (whole_cloud, region_count) {
-        return Some(json!({
-            "templateId": template_id,
-            "name": wc.name,
-            "regionName": region_name,
-            "existingMonitorId": wc.id,
-        }));
-    }
-
-    let base_name = format!("{cloud_name} - {template_name}");
-    let planned_name = match region_name {
-        Some(reg) => format!("{base_name} ({reg})"),
-        None => base_name,
-    };
-    let mut entry = json!({
-        "templateId": template_id,
-        "name": planned_name,
-        "regionName": region_name,
-        "existingMonitorId": null,
-    });
-    if let Some(wc) = whole_cloud {
-        if let Some(obj) = entry.as_object_mut() {
-            obj.insert(
-                "incidentsOpenedBy".to_string(),
-                Value::String(wc.name.clone()),
-            );
-        }
-    }
-    Some(entry)
-}
-
-pub(super) async fn build_openstack_status_page_plan(
-    state: &CoreDomainState,
-    pool: &PgPool,
-    project_id_str: &str,
-    project_id: Uuid,
-    cloud_id: Uuid,
-    cloud_name: &str,
-    props: &InteractionProps,
-) -> Result<(Value, String), DomainError> {
-    let api_rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
-        r#"SELECT "regionName", "name"
-           FROM "OpenStackResource"
-           WHERE "projectId" = $1
-             AND "openStackCloudId" = $2
-             AND "kind" = 'Api'
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(cloud_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let (is_api_check_on, is_lifecycle_check_on): (bool, bool) = sqlx::query_as(
-        r#"SELECT COALESCE("isApiCheckEnabled", false), COALESCE("isLifecycleCheckEnabled", false)
-           FROM "OpenStackCloudCheck"
-           WHERE "projectId" = $1
-             AND "openStackCloudId" = $2
-             AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .bind(cloud_id)
-    .fetch_optional(pool)
-    .await
-    .unwrap_or(None)
-    .unwrap_or((false, false));
-
-    let visible_monitors =
-        rbac::visible_ids_if_permitted(state, "Monitor", project_id_str, props, None, 20_000)
-            .await?
-            .unwrap_or_default();
-    let existing_monitors: Vec<ExistingStatusPageMonitor> = if visible_monitors.is_empty() {
-        Vec::new()
-    } else {
-        let allowed_monitors: Vec<Uuid> = visible_monitors.into_iter().collect();
-        let rows: Vec<(Uuid, String, Option<Value>)> = sqlx::query_as(
-            r#"SELECT "_id", "name", "monitorSteps"
-               FROM "Monitor"
-               WHERE "projectId" = $1
-                 AND "_id" = ANY($2)
-                 AND "monitorType" = 'OpenStack'
-                 AND COALESCE("disableActiveMonitoring", false) = false
-                 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC"#,
-        )
-        .bind(project_id)
-        .bind(&allowed_monitors)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-        rows.into_iter()
-            .filter_map(|(id, name, steps)| {
-                parse_existing_status_page_monitor(id, &name, steps.as_ref(), cloud_name)
-            })
-            .collect()
-    };
-
-    let mut by_region: BTreeMap<String, (Option<String>, BTreeSet<String>)> = BTreeMap::new();
-    for (reg_opt, api_opt) in api_rows {
-        let normalized_reg = reg_opt
-            .map(|r| r.trim().to_string())
-            .filter(|r| !r.is_empty());
-        let key = normalized_reg.clone().unwrap_or_default();
-        let entry = by_region
-            .entry(key)
-            .or_insert_with(|| (normalized_reg, BTreeSet::new()));
-        if let Some(api_name) = api_opt
-            .map(|a| a.trim().to_string())
-            .filter(|a| !a.is_empty())
-        {
-            entry.1.insert(api_name);
-        }
-    }
-
-    let region_count = by_region.len();
-    let mut groups: Vec<Value> = Vec::new();
-    let mut monitors_to_make = 0usize;
-    let mut reused_monitor_ids: BTreeSet<String> = BTreeSet::new();
-
-    for (_, (region_name, api_names)) in by_region {
-        let mut rows: Vec<Value> = Vec::new();
-        for spec in OPENSTACK_STATUS_PAGE_SERVICES {
-            if !api_names.contains(spec.api_name) {
-                continue;
-            }
-            let monitors: Vec<Value> = spec
-                .template_ids
-                .iter()
-                .filter(|tid| {
-                    is_status_page_template_offered(tid, is_api_check_on, is_lifecycle_check_on)
-                })
-                .filter_map(|tid| {
-                    plan_status_page_monitor(
-                        tid,
-                        region_name.as_deref(),
-                        cloud_name,
-                        region_count,
-                        &existing_monitors,
-                    )
-                })
-                .collect();
-            if monitors.is_empty() {
-                continue;
-            }
-            for mon in &monitors {
-                if let Some(eid) = mon.get("existingMonitorId").and_then(Value::as_str) {
-                    reused_monitor_ids.insert(eid.to_string());
-                } else {
-                    monitors_to_make += 1;
-                }
-            }
-            let check_monitors: Vec<Value> = spec
-                .check_template_ids
-                .iter()
-                .filter(|tid| {
-                    is_status_page_template_offered(tid, is_api_check_on, is_lifecycle_check_on)
-                })
-                .filter_map(|tid| {
-                    plan_status_page_monitor(
-                        tid,
-                        region_name.as_deref(),
-                        cloud_name,
-                        region_count,
-                        &existing_monitors,
-                    )
-                })
-                .collect();
-
-            rows.push(json!({
-                "service": spec.service,
-                "monitors": monitors,
-                "checkMonitors": check_monitors,
-            }));
-        }
-        if !rows.is_empty() {
-            groups.push(json!({
-                "regionName": region_name,
-                "name": region_name.as_deref().unwrap_or(cloud_name),
-                "rows": rows,
-            }));
-        }
-    }
-
-    let plan = json!({
-        "name": format!("{cloud_name} status"),
-        "groups": groups,
-        "monitorsToMake": monitors_to_make,
-        "monitorsReused": reused_monitor_ids.len(),
-    });
-    let mut hasher = Sha256::new();
-    hasher.update(cloud_id.as_bytes());
-    hasher.update(plan.to_string().as_bytes());
-    let plan_key = hex::encode(hasher.finalize());
-    Ok((plan, plan_key))
-}
-
 /// One told project entry in `POST /openstack-project-notice/who-would-be-told/:cloudId`
 /// (`OpenStackProjectNoticeAPI.whoWouldBeTold`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1019,266 +551,42 @@ pub(super) async fn handle_openstack_notice_cloud_action(
     )
     .await?;
 
-    let ctx = OpenStackNoticeActionCtx {
-        state: &state,
-        pool,
-        project_id: &project_id,
-        pid,
-        cid,
-        cid_str: &cid_str,
-        cloud_name: &cloud_name,
-        props: &props,
-        payload: &payload,
+    let pool = pool.clone();
+    let answer = async move {
+        let ctx = OpenStackNoticeActionCtx {
+            state: &state,
+            pool: &pool,
+            project_id: &project_id,
+            pid,
+            cid,
+            cid_str: &cid_str,
+            cloud_name: &cloud_name,
+            props: &props,
+            payload: &payload,
+        };
+        match action {
+            "status-page-plan" => answer_status_page_plan(&ctx).await,
+            "make-status-page" => make_status_page(&ctx).await,
+            "make-objectives" => make_objectives(&ctx).await,
+            "project-page-plan" => answer_project_page_plan(&ctx).await,
+            "make-project-page" => make_project_page(&ctx).await,
+            "who-would-be-told" => openstack_notice_who_would_be_told(&ctx).await,
+            "maintenance-covering" => openstack_notice_maintenance_covering(&ctx).await,
+            other => Err(DomainError::BadData(format!(
+                "Unsupported OpenStack notice action \"{other}\"."
+            ))),
+        }
     };
-
-    match action {
-        "status-page-plan" => openstack_notice_status_page_plan(&ctx).await,
-        "make-status-page" => openstack_notice_make_status_page(&ctx).await,
-        "make-objectives" => openstack_notice_make_objectives(&ctx).await,
-        "project-page-plan" => openstack_notice_project_page_plan(&ctx).await,
-        "make-project-page" => openstack_notice_make_project_page(&ctx).await,
-        "who-would-be-told" => openstack_notice_who_would_be_told(&ctx).await,
-        "maintenance-covering" => openstack_notice_maintenance_covering(&ctx).await,
-        other => Err(DomainError::BadData(format!(
-            "Unsupported OpenStack notice action \"{other}\"."
-        ))),
+    if !is_write {
+        return answer.await;
     }
-}
-
-async fn openstack_notice_status_page_plan(
-    ctx: &OpenStackNoticeActionCtx<'_>,
-) -> Result<Json<Value>, DomainError> {
-    let (plan, plan_key) = build_openstack_status_page_plan(
-        ctx.state,
-        ctx.pool,
-        ctx.project_id,
-        ctx.pid,
-        ctx.cid,
-        ctx.cloud_name,
-        ctx.props,
-    )
-    .await?;
-    Ok(Json(json!({ "plan": plan, "planKey": plan_key })))
-}
-
-async fn openstack_notice_make_status_page(
-    ctx: &OpenStackNoticeActionCtx<'_>,
-) -> Result<Json<Value>, DomainError> {
-    let pool = ctx.pool;
-    let project_id = ctx.project_id;
-    let pid = ctx.pid;
-    let cid = ctx.cid;
-    let cloud_name = ctx.cloud_name;
-    let props = ctx.props;
-    let payload = ctx.payload;
-    check_dynamic_model_permission("StatusPage", props, DatabaseRequestType::Create)?;
-    check_dynamic_model_permission("StatusPageGroup", props, DatabaseRequestType::Create)?;
-    check_dynamic_model_permission("StatusPageResource", props, DatabaseRequestType::Create)?;
-    let req_plan_key = body_opt_str(payload, "planKey")
-        .ok_or_else(|| DomainError::BadData("planKey is required.".to_string()))?;
-    let (plan, current_plan_key) =
-        build_openstack_status_page_plan(ctx.state, pool, project_id, pid, cid, cloud_name, props)
-            .await?;
-    if req_plan_key != current_plan_key {
-        return Err(DomainError::BadData(
-            "The status page plan is out of date. Refresh the plan and try again.".to_string(),
-        ));
-    }
-    let sp_name = body_opt_str(payload, "name")
-        .unwrap_or_else(|| {
-            plan.get("name")
-                .and_then(Value::as_str)
-                .unwrap_or(cloud_name)
-        })
-        .to_string();
-    let is_public = payload
-        .get("isPublic")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let sp_id = Uuid::new_v4();
-    let slug = format!(
-        "{}-{}",
-        sp_name
-            .to_ascii_lowercase()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect::<String>()
-            .trim_matches('-'),
-        &sp_id.to_string()[..8]
-    );
-    sqlx::query(
-        r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug", "isPublicStatusPage", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, $4, $5, NOW(), NOW())"#,
-    )
-    .bind(sp_id)
-    .bind(pid)
-    .bind(&sp_name)
-    .bind(&slug)
-    .bind(is_public)
-    .execute(pool)
-    .await
-    .map_err(|e| DomainError::ServiceUnavailable(format!("Could not create status page: {e}")))?;
-    // Made through `StatusPageService.create`, it took its project's label and owner
-    // rules (`onCreateSuccess`).
-    apply_rules_to_discovered_resource(pool, "StatusPage", project_id, &sp_id.to_string()).await;
-
-    for (order, grp) in (1i32..).zip(
-        plan.get("groups")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten(),
-    ) {
-        let gname = grp
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("Services");
-        let gid = Uuid::new_v4();
-        let gslug = format!("group-{}", &gid.to_string()[..8]);
-        let _ = sqlx::query(
-            r#"INSERT INTO "StatusPageGroup" ("_id", "version", "projectId", "statusPageId", "name", "slug", "order", "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, $3, $4, $5, $6, NOW(), NOW())"#,
-        )
-        .bind(gid)
-        .bind(pid)
-        .bind(sp_id)
-        .bind(gname)
-        .bind(&gslug)
-        .bind(order)
-        .execute(pool)
-        .await;
-    }
-    Ok(Json(json!({
-        "statusPageId": sp_id.to_string(),
-        "monitorsMade": 0,
-    })))
-}
-
-async fn openstack_notice_make_objectives(
-    ctx: &OpenStackNoticeActionCtx<'_>,
-) -> Result<Json<Value>, DomainError> {
-    let pool = ctx.pool;
-    let pid = ctx.pid;
-    let cid = ctx.cid;
-    let cloud_name = ctx.cloud_name;
-    let props = ctx.props;
-    let payload = ctx.payload;
-    check_dynamic_model_permission("ServiceLevelObjective", props, DatabaseRequestType::Create)?;
-    let req_plan_key = body_opt_str(payload, "planKey")
-        .ok_or_else(|| DomainError::BadData("planKey is required.".to_string()))?;
-    let (plan, current_plan_key) = build_openstack_status_page_plan(
-        ctx.state,
-        pool,
-        ctx.project_id,
-        pid,
-        cid,
-        cloud_name,
-        props,
-    )
-    .await?;
-    if req_plan_key != current_plan_key {
-        return Err(DomainError::BadData(
-            "The objectives plan is out of date. Refresh the plan and try again.".to_string(),
-        ));
-    }
-    let row_count: usize = plan
-        .get("groups")
-        .and_then(Value::as_array)
-        .map(|gs| {
-            gs.iter()
-                .filter_map(|g| g.get("rows").and_then(Value::as_array))
-                .map(Vec::len)
-                .sum()
-        })
-        .unwrap_or(0);
-    Ok(Json(json!({
-        "objectivesMade": 0,
-        "objectivesLeft": row_count,
-        "monitorsMade": 0,
-    })))
-}
-
-async fn openstack_notice_project_page_plan(
-    ctx: &OpenStackNoticeActionCtx<'_>,
-) -> Result<Json<Value>, DomainError> {
-    let pool = ctx.pool;
-    let cid = ctx.cid;
-    let payload = ctx.payload;
-    let os_proj = body_opt_str(payload, "openStackProjectId")
-        .ok_or_else(|| DomainError::BadData("openStackProjectId is required.".to_string()))?;
-    let proj_name_opt: Option<Option<String>> = sqlx::query_scalar(
-        r#"SELECT "name" FROM "OpenStackResource"
-           WHERE "openStackCloudId" = $1 AND "kind" = 'Project'
-             AND "externalId" = $2 AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(cid)
-    .bind(os_proj)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    let is_in_cloud = proj_name_opt.is_some();
-    let pname = proj_name_opt
-        .flatten()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| os_proj.to_string());
-    Ok(Json(json!({
-        "name": format!("{pname} Status"),
-        "projectId": os_proj,
-        "projectName": pname,
-        "isProjectInCloud": is_in_cloud,
-        "rows": [],
-    })))
-}
-
-async fn openstack_notice_make_project_page(
-    ctx: &OpenStackNoticeActionCtx<'_>,
-) -> Result<Json<Value>, DomainError> {
-    let pool = ctx.pool;
-    let project_id = ctx.project_id;
-    let pid = ctx.pid;
-    let cid = ctx.cid;
-    let cloud_name = ctx.cloud_name;
-    let props = ctx.props;
-    let payload = ctx.payload;
-    check_dynamic_model_permission("StatusPage", props, DatabaseRequestType::Create)?;
-    check_dynamic_model_permission("OpenStackProjectNotice", props, DatabaseRequestType::Create)?;
-    let os_proj = body_opt_str(payload, "openStackProjectId")
-        .ok_or_else(|| DomainError::BadData("openStackProjectId is required.".to_string()))?;
-    let sp_id = Uuid::new_v4();
-    let sp_name = format!("{cloud_name} - {os_proj}");
-    let slug = format!("os-proj-{}", &sp_id.to_string()[..8]);
-    sqlx::query(
-        r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug", "isPublicStatusPage", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, $4, FALSE, NOW(), NOW())"#,
-    )
-    .bind(sp_id)
-    .bind(pid)
-    .bind(&sp_name)
-    .bind(&slug)
-    .execute(pool)
-    .await
-    .map_err(|e| DomainError::ServiceUnavailable(format!("Could not create project status page: {e}")))?;
-    apply_rules_to_discovered_resource(pool, "StatusPage", project_id, &sp_id.to_string()).await;
-
-    let _ = sqlx::query(
-        r#"INSERT INTO "OpenStackProjectNotice"
-           ("_id", "version", "projectId", "openStackCloudId", "openStackProjectId",
-            "statusPageId", "isEnabled", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, $4, $5, FALSE, NOW(), NOW())"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(pid)
-    .bind(cid)
-    .bind(os_proj)
-    .bind(sp_id)
-    .execute(pool)
-    .await;
-
-    Ok(Json(json!({
-        "statusPageId": sp_id.to_string(),
-        "monitorsMade": 0,
-    })))
+    // A browser that goes away does not stop a make half way, with its page unfinished and its
+    // cloud locked.
+    tokio::spawn(answer).await.unwrap_or_else(|error| {
+        Err(DomainError::Internal(format!(
+            "Making something for an OpenStack cloud stopped before it ended: {error}"
+        )))
+    })
 }
 
 async fn openstack_notice_who_would_be_told(
@@ -1493,7 +801,10 @@ mod coverage_push_tests {
         AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
     };
     use ou_cache::LocalCacheBackend;
-    use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+    use ou_db_pg::{
+        PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission,
+        UserPermission, UserTenantAccessPermission,
+    };
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1680,7 +991,7 @@ mod coverage_push_tests {
                 Some("compute-01"),
                 Some("os-proj-2"),
             ),
-            ("Api", "api-nova", "nova", "RegionOne", None, None),
+            ("Api", "api-compute", "compute", "RegionOne", None, None),
         ] {
             sqlx::query(
                 r#"INSERT INTO "OpenStackResource"
@@ -1723,15 +1034,48 @@ mod coverage_push_tests {
         )
         .bind(empty_notice_id).bind(project_id).bind(cloud_id).execute(&pool).await?;
 
+        // What the status pages' monitors are made with, and what saves them.
+        for (table, columns) in [
+            ("MonitorStatus", r#""priority", "isOperationalState""#),
+            ("MonitorStatus", r#""priority", "isOfflineState""#),
+            ("IncidentSeverity", r#""order", "isArchived""#),
+            ("AlertSeverity", r#""order", "isArchived""#),
+        ] {
+            let id = Uuid::new_v4();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"INSERT INTO "{table}" ("_id", "projectId", "name", "slug", "color", "version", {columns})
+                   VALUES ($1, $2, $3, $3, '#3b82f6', 1, 1, $4)"#
+            )))
+            .bind(id)
+            .bind(project_id)
+            .bind(format!("s-{}", id.simple()))
+            .bind(table == "MonitorStatus")
+            .execute(&pool)
+            .await?;
+        }
+        let secret = "secret-key-for-openstack-notices-123456";
+        let mut hooks = PgHookRegistry::new();
+        ou_model_hooks::register_model_hooks(&mut hooks, &ou_model_hooks::ModelHookDeps::new())?;
+        let records = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                encryption_secret: secret.to_string(),
+                ..PgServiceConfig::default()
+            },
+        );
+
         let pg_store = Arc::new(PgCoreStore::new(pool.clone()));
-        let pg_state = Arc::new(CoreDomainState::with_in_memory_providers(
+        let mut pg_state = CoreDomainState::with_in_memory_providers(
             CoreDomainConfig {
-                encryption_secret: "secret-key-for-openstack-notices-123456".to_string(),
+                encryption_secret: secret.to_string(),
                 ..CoreDomainConfig::default()
             },
             Arc::clone(&resolver) as Arc<dyn AuthResolver>,
             pg_store as Arc<dyn CoreStore>,
-        ));
+        );
+        pg_state.records = Some(Arc::new(records));
+        let pg_state = Arc::new(pg_state);
 
         // Preview + turn_on errors (wrong token, missing recipient, SSRF webhook) + valid turn_on + turn_off
         let Json(pg_prev) = openstack_notice_preview(
@@ -1820,13 +1164,23 @@ mod coverage_push_tests {
         )
         .await
         .is_err());
+        // The page has made this cloud's monitors, so its plan is another now.
+        let Json(sp_plan) = handle_openstack_notice_cloud_action(
+            Arc::clone(&pg_state),
+            "status-page-plan",
+            cloud_id.to_string(),
+            headers.clone(),
+            HashMap::new(),
+            Bytes::new(),
+        )
+        .await?;
         let _ = handle_openstack_notice_cloud_action(
             Arc::clone(&pg_state),
             "make-objectives",
             cloud_id.to_string(),
             headers.clone(),
             HashMap::new(),
-            Bytes::from(json!({"planKey": plan_key}).to_string()),
+            Bytes::from(json!({"planKey": sp_plan["planKey"]}).to_string()),
         )
         .await?;
         let _ = handle_openstack_notice_cloud_action(

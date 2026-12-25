@@ -1,7 +1,8 @@
 //! WHICH SERVICE OF A CLOUD'S STATUS PAGE A PART IS IN, AND HOW IT IS CALLED TO A PROJECT (Node's
-//! `Types/OpenStack/OpenStackStatusPageService.ts`, the part a notice reads).
+//! `Types/OpenStack/OpenStackStatusPageService.ts`).
 
 use crate::project_notice::NoticePart;
+use serde::Serialize;
 
 /// `getFamilyOfServiceRow`: a worker's row is `region/family/host/binary`, and its family is the
 /// service it is a worker of.
@@ -9,14 +10,65 @@ fn family_of_service_row(external_id: Option<&str>) -> &str {
     external_id.unwrap_or("").split('/').nth(1).unwrap_or("")
 }
 
-/// The status page services, with the API each is of (`OPENSTACK_STATUS_PAGE_SERVICES`).
-const SERVICES: [(&str, &str); 6] = [
-    ("Compute", "compute"),
-    ("Networking", "network"),
-    ("Block Storage", "volume"),
-    ("Images", "image"),
-    ("Identity", "identity"),
-    ("Load Balancing", "load-balancer"),
+/// A service a cloud's status page has a row for, and the alert templates whose monitors say
+/// whether it works.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusPageService {
+    /// What the page calls it.
+    pub service: &'static str,
+    /// Its API, as the cloud's API rows call it.
+    pub api_name: &'static str,
+    /// The templates of the monitors behind its row.
+    pub template_ids: &'static [&'static str],
+    /// The templates that only an objective reads too, once a check from outside is on.
+    pub check_template_ids: &'static [&'static str],
+}
+
+/// The status page services, in the order of a page (`OPENSTACK_STATUS_PAGE_SERVICES`).
+pub static STATUS_PAGE_SERVICES: [StatusPageService; 6] = [
+    StatusPageService {
+        service: "Compute",
+        api_name: "compute",
+        template_ids: &[
+            "openstack-compute-api-down",
+            "openstack-compute-service-down",
+        ],
+        check_template_ids: &["openstack-instance-boot-failing"],
+    },
+    StatusPageService {
+        service: "Networking",
+        api_name: "network",
+        template_ids: &["openstack-network-api-down", "openstack-network-agent-down"],
+        check_template_ids: &["openstack-floating-ip-unreachable"],
+    },
+    StatusPageService {
+        service: "Block Storage",
+        api_name: "volume",
+        template_ids: &[
+            "openstack-block-storage-api-down",
+            "openstack-block-storage-service-down",
+        ],
+        check_template_ids: &["openstack-volume-attach-failing"],
+    },
+    StatusPageService {
+        service: "Images",
+        api_name: "image",
+        template_ids: &["openstack-image-api-down"],
+        check_template_ids: &[],
+    },
+    StatusPageService {
+        service: "Identity",
+        api_name: "identity",
+        template_ids: &["openstack-identity-api-down"],
+        check_template_ids: &["openstack-token-issue-failing"],
+    },
+    StatusPageService {
+        service: "Load Balancing",
+        api_name: "load-balancer",
+        template_ids: &["openstack-load-balancer-api-down"],
+        check_template_ids: &[],
+    },
 ];
 
 /// `getOpenStackStatusPageServiceOfPart`: which row a failed part belongs to, or none: not
@@ -40,10 +92,10 @@ pub fn status_page_service_of_part(part: &NoticePart<'_>) -> Option<&'static str
             if matches!(part.name, Some("compute" | "placement")) {
                 return Some("Compute");
             }
-            SERVICES
+            STATUS_PAGE_SERVICES
                 .iter()
-                .find(|(_, api)| Some(*api) == part.name)
-                .map(|(service, _)| *service)
+                .find(|service| Some(service.api_name) == part.name)
+                .map(|service| service.service)
         }
         _ => None,
     }

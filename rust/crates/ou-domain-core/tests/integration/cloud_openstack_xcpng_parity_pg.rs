@@ -10,6 +10,7 @@
 //! - Finding 7: XCP-ng two-notice deduplication, pool-owner -> project-owner target selection, and renewal expiry clearing
 //! - #14407: Inventory overview counts `source = 'inventory'` as mirrored.
 
+use super::openstack_status_pages_pg;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
@@ -608,13 +609,18 @@ async fn finding1_5_6_7_and_14407_jobs_openstack_routes_xcpng_and_inventory() ->
 
     let store = Arc::new(PgCoreStore::new(pool.clone())) as Arc<dyn CoreStore>;
     let cache = Arc::new(LocalCacheBackend::new(1024));
-    let state = CoreDomainState::with_refusing_providers(
+    let mut state = CoreDomainState::with_refusing_providers(
         CoreDomainConfig::default(),
         Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
         store,
         cache,
         &EnvSource::new(),
     );
+    // The status page is made as the server saves any other record.
+    let hooks = openstack_status_pages_pg::every_hook(&pool, "enc-sec")?;
+    state.records = Some(openstack_status_pages_pg::service_with(
+        &pool, "enc-sec", hooks,
+    ));
     let app = build_router(Arc::new(state));
 
     // #14407 regression: inventory overview counts `source = 'inventory'` in `counts.mirrored`!
@@ -828,6 +834,18 @@ async fn finding1_5_6_7_and_14407_jobs_openstack_routes_xcpng_and_inventory() ->
     // The status page the plan makes takes its project's label and owner rules, as the page
     // Node made through `StatusPageService.create` took them (#14664).
     let rules = rules_for_every_new(&pool, &project_id.to_string(), "StatusPage").await?;
+    openstack_status_pages_pg::can_make_monitors(&pool, project_id).await?;
+    sqlx::query(
+        r#"INSERT INTO "OpenStackResource"
+           ("_id", "version", "projectId", "openStackCloudId", "kind", "externalId", "name",
+            "regionName", "lastSeenAt")
+           VALUES ($1, 1, $2, $3, 'Api', 'RegionOne/compute', 'compute', 'RegionOne', NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(cloud_id)
+    .execute(&pool)
+    .await?;
     let (st, plan_res) = post_json(
         &app,
         &format!("/api/openstack-project-notice/status-page-plan/{cloud_id}"),

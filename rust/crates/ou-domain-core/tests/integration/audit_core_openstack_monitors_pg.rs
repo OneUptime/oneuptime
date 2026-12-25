@@ -10,6 +10,7 @@
 //!   `network_import::auto_import` (`AutoImporter::process_scan` + `run_rule`),
 //!   `infra_hooks::vmware_overrides` (`VMwareHealthRuleOverrideHooks` create/update/validation)
 
+use super::openstack_status_pages_pg;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -954,7 +955,7 @@ async fn openstack_all_cloud_resource_and_notice_actions_cover_full_pg_lifecycle
 
     let (auth, tok) = setup_auth(user_id, project_id)?;
     let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENC_SECRET));
-    let state = CoreDomainState::with_in_memory_providers(
+    let mut state = CoreDomainState::with_in_memory_providers(
         CoreDomainConfig {
             encryption_secret: ENC_SECRET.to_string(),
             ..CoreDomainConfig::default()
@@ -962,6 +963,11 @@ async fn openstack_all_cloud_resource_and_notice_actions_cover_full_pg_lifecycle
         auth.clone(),
         store,
     );
+    // The status pages are made of ordinary records, saved as the server saves them.
+    let hooks = openstack_status_pages_pg::every_hook(pool, ENC_SECRET)?;
+    let records = openstack_status_pages_pg::service_with(pool, ENC_SECRET, hooks);
+    state.records = Some(records);
+    openstack_status_pages_pg::can_make_monitors(pool, project_id).await?;
     let app = build_router(Arc::new(state));
 
     // Exercise ALL 20 OPENSTACK_CLOUD_ACTIONS
@@ -1479,17 +1485,31 @@ async fn openstack_all_cloud_resource_and_notice_actions_cover_full_pg_lifecycle
     )
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    let (st, obj_made) = req_json(
-        &app,
-        Method::POST,
-        &format!("/openstack-project-notice/make-objectives/{cid_str}"),
-        &tok,
-        Some(&pid_str),
-        Some(json!({ "planKey": plan_key })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert!(obj_made["objectivesLeft"].as_u64().unwrap_or(0) >= 1);
+    // The page has made this cloud's monitors, so its plan is another now.
+    for (made, left) in [(1, 0), (0, 1)] {
+        let (st, sp_plan) = req_json(
+            &app,
+            Method::POST,
+            &format!("/openstack-project-notice/status-page-plan/{cid_str}"),
+            &tok,
+            Some(&pid_str),
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        let (st, objectives) = req_json(
+            &app,
+            Method::POST,
+            &format!("/openstack-project-notice/make-objectives/{cid_str}"),
+            &tok,
+            Some(&pid_str),
+            Some(json!({ "planKey": sp_plan["planKey"] })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "make-objectives: {objectives}");
+        assert_eq!(objectives["objectivesMade"], json!(made), "{objectives}");
+        assert_eq!(objectives["objectivesLeft"], json!(left), "{objectives}");
+    }
 
     let (st, pp_plan) = req_json(
         &app,
@@ -1526,7 +1546,15 @@ async fn openstack_all_cloud_resource_and_notice_actions_cover_full_pg_lifecycle
     .await?;
     assert_eq!(st, StatusCode::OK, "who-would-be-told part: {wwt1}");
     assert_eq!(wwt1["isReachKnown"], json!(true));
-    assert_eq!(wwt1["told"].as_array().map(Vec::len), Some(1));
+    // By email, and on its own page, which is told from the moment it is made.
+    let mut channels: Vec<&Value> = wwt1["told"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|told| &told["channel"])
+        .collect();
+    channels.sort_by_key(|channel| channel.to_string());
+    assert_eq!(json!(channels), json!(["Email", "Status Page"]));
     let (st, wwt2) = req_json(&app, Method::POST, &format!("/openstack-project-notice/who-would-be-told/{cid_str}"), &tok, Some(&pid_str), Some(json!({
         "parts": [{ "openStackCloudId": cid_str, "kind": "AvailabilityZone", "name": "nova-az1", "regionName": "RegionOne" }]
     }))).await?;

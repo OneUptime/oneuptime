@@ -23,6 +23,8 @@
 //!   (`OpenStackProjectNotice.ts`, and what `OpenStackProjectNotices` writes of it).
 //! - [`status_page_service`]: which status page service a part is in, and how a project calls it
 //!   (`OpenStackStatusPageService.ts`).
+//! - [`status_page_plan`]: what making a status page for a cloud, or for one of its projects, will
+//!   do (`OpenStackStatusPagePlan.ts`).
 //! - [`maintenance_part`]: the hosts and zones a maintenance event is on (`OpenStackMaintenancePart.ts`).
 //! - [`alert_context`]: which part a monitor's series is about (`OpenStackAlertContext.ts`).
 //! - [`notice_text`]: what a project's notice says, from the facts its delivery keeps
@@ -49,6 +51,7 @@ pub mod notice_text;
 pub mod price_list;
 pub mod project_notice;
 pub mod spend;
+pub mod status_page_plan;
 pub mod status_page_service;
 pub mod usage;
 pub mod usage_refresh;
