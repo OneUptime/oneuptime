@@ -7,6 +7,7 @@
 //!   check-ins, user feedback, standalone spans)
 
 use crate::otlp_bridge::kv_str;
+use crate::otlp_fields;
 use crate::wire::{ProtoReader, WireCodecError};
 use ou_telemetry::otlp_codec::{
     ExponentialBuckets, ExponentialHistogramDataPoint, HistogramDataPoint, InstrumentationScope,
@@ -14,7 +15,8 @@ use ou_telemetry::otlp_codec::{
     OtlpMetricsRequest, OtlpResource, ResourceMetrics, ScopeMetrics,
 };
 use ou_telemetry::unpacked::{attributes_bytes, Unpacked, UnpackedTooLarge};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::RangeInclusive;
 
 mod datadog;
 mod sentry;
@@ -82,6 +84,11 @@ impl DecodedPrometheusWrite {
         }
     }
 
+    fn refuse_series(&mut self, reason: PrometheusRefusal, series: &RawPromSeries) {
+        self.refuse(reason, false, series.samples.len());
+        self.refuse(reason, true, series.histograms.len());
+    }
+
     /// Plain-text description of partial-write refusals (HTTP 400), or `None` when none refused.
     pub fn refusal_text(&self) -> Option<String> {
         if self.refused.is_empty() {
@@ -111,7 +118,6 @@ impl DecodedPrometheusWrite {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PromMetricKind {
-    Unspecified,
     Counter,
     Gauge,
     Histogram,
@@ -133,11 +139,11 @@ struct RawPromBucketSpan {
 
 #[derive(Debug, Default)]
 struct RawPromHistogram {
-    count: u64,
+    count: f64,
     sum: f64,
     schema: i32,
     zero_threshold: f64,
-    zero_count: u64,
+    zero_count: f64,
     negative_spans: Vec<RawPromBucketSpan>,
     negative_deltas: Vec<i64>,
     negative_counts: Vec<f64>,
@@ -281,7 +287,7 @@ fn read_prometheus_v1_wire(
             (3, 2) => {
                 // MetricMetadata: type = 1, metric_family_name = 2, help = 4, unit = 5
                 let mut mr = reader.read_submessage()?;
-                let mut kind = PromMetricKind::Unspecified;
+                let mut kind = None;
                 let mut family = String::new();
                 let mut help = String::new();
                 let mut unit = String::new();
@@ -296,14 +302,7 @@ fn read_prometheus_v1_wire(
                     }
                 }
                 if !family.is_empty() {
-                    family_meta.insert(
-                        family,
-                        PromMetadata {
-                            kind: (kind != PromMetricKind::Unspecified).then_some(kind),
-                            help,
-                            unit,
-                        },
-                    );
+                    family_meta.insert(family, PromMetadata { kind, help, unit });
                 }
             }
             _ => reader.skip_field(wt)?,
@@ -383,20 +382,24 @@ fn read_prometheus_v2_wire(
                             _ => exr.skip_field(ewt)?,
                         }
                     }
-                    for pair in ex_refs.as_chunks::<2>().0 {
-                        if let (Some(k), Some(v)) =
-                            (symbols.get(pair[0] as usize), symbols.get(pair[1] as usize))
-                        {
+                    let (pairs, left_over) = ex_refs.as_chunks::<2>();
+                    let labels: Option<Vec<(&String, &String)>> = pairs
+                        .iter()
+                        .map(|[k, v]| Some((symbols.get(*k as usize)?, symbols.get(*v as usize)?)))
+                        .collect();
+                    // One whose labels are not among the symbols names no trace.
+                    if let (Some(labels), []) = (labels, left_over) {
+                        for (k, v) in labels {
                             if !k.is_empty() && !v.is_empty() {
                                 ex.labels.push((unpacked.copy(k)?, unpacked.copy(v)?));
                             }
                         }
+                        s.exemplars.push(ex);
                     }
-                    s.exemplars.push(ex);
                 }
                 (5, 2) => {
                     let mut mr = ts.read_submessage()?;
-                    let mut kind = PromMetricKind::Unspecified;
+                    let mut kind = None;
                     let mut help_ref = 0usize;
                     let mut unit_ref = 0usize;
                     while mr.has_remaining() {
@@ -409,7 +412,7 @@ fn read_prometheus_v2_wire(
                         }
                     }
                     s.metadata = Some(PromMetadata {
-                        kind: (kind != PromMetricKind::Unspecified).then_some(kind),
+                        kind,
                         help: unpacked.copy(symbols.get(help_ref).map_or("", String::as_str))?,
                         unit: unpacked.copy(symbols.get(unit_ref).map_or("", String::as_str))?,
                     });
@@ -443,11 +446,15 @@ fn read_prometheus_v2_wire(
             }
         }
 
-        if created_ts_ms > 0 {
-            for (_, _, start_ms) in &mut s.samples {
-                if *start_ms == 0 {
-                    *start_ms = created_ts_ms;
-                }
+        // When the series began, for what does not say it itself.
+        let samples = s.samples.iter_mut().map(|(_, ms, start)| (*ms, start));
+        let histograms = s
+            .histograms
+            .iter_mut()
+            .map(|h| (h.timestamp_ms, &mut h.start_timestamp_ms));
+        for (ms, start_ms) in samples.chain(histograms) {
+            if start_unix_nano(*start_ms, ms) == 0 {
+                *start_ms = created_ts_ms;
             }
         }
         series_list.push(s);
@@ -461,13 +468,13 @@ fn read_prometheus_histogram(mut r: ProtoReader<'_>) -> Result<RawPromHistogram,
     while r.has_remaining() {
         let (field, wt) = r.read_tag()?;
         match (field, wt) {
-            (1, 0) => h.count = r.read_varint()?,
-            (2, 1) => h.count = r.read_f64()?.max(0.0).round() as u64,
+            (1, 0) => h.count = r.read_varint()? as f64,
+            (2, 1) => h.count = r.read_f64()?,
             (3, 1) => h.sum = r.read_f64()?,
             (4, 0) => h.schema = r.read_sint32()?,
             (5, 1) => h.zero_threshold = r.read_f64()?,
-            (6, 0) => h.zero_count = r.read_varint()?,
-            (7, 1) => h.zero_count = r.read_f64()?.max(0.0).round() as u64,
+            (6, 0) => h.zero_count = r.read_varint()? as f64,
+            (7, 1) => h.zero_count = r.read_f64()?,
             (8, 2) => h
                 .negative_spans
                 .push(read_prom_bucket_span(r.read_submessage()?)?),
@@ -505,358 +512,466 @@ fn read_prom_bucket_span(mut r: ProtoReader<'_>) -> Result<RawPromBucketSpan, Wi
     Ok(span)
 }
 
-fn prom_metric_kind_from_wire(code: u64) -> PromMetricKind {
+/// The type a sender gives a metric, by the number both versions have for it. A gauge histogram,
+/// an info metric and a state set go up and down, as a gauge does.
+fn prom_metric_kind_from_wire(code: u64) -> Option<PromMetricKind> {
     match code {
-        1 => PromMetricKind::Counter,
-        2 => PromMetricKind::Gauge,
-        3 | 4 => PromMetricKind::Histogram,
-        5 => PromMetricKind::Summary,
-        _ => PromMetricKind::Unspecified,
+        1 => Some(PromMetricKind::Counter),
+        2 | 4 | 6 | 7 => Some(PromMetricKind::Gauge),
+        3 => Some(PromMetricKind::Histogram),
+        5 => Some(PromMetricKind::Summary),
+        _ => None,
     }
 }
 
-fn decode_prom_buckets(
-    spans: &[RawPromBucketSpan],
-    deltas: &[i64],
-    counts: &[f64],
-) -> Result<ExponentialBuckets, ()> {
-    if spans.is_empty() {
-        return Ok(ExponentialBuckets::default());
-    }
-    let total_buckets: usize = spans
-        .iter()
-        .try_fold(0usize, |acc, s| acc.checked_add(s.length as usize))
-        .ok_or(())?;
-    if total_buckets > 65_536 {
-        return Err(());
-    }
-    let use_float = !counts.is_empty();
-    let bucket_values: Vec<u64> = if use_float {
-        if counts.len() < total_buckets {
-            return Err(());
-        }
-        counts[..total_buckets]
-            .iter()
-            .map(|v| {
-                if v.is_finite() && *v > 0.0 {
-                    v.round() as u64
-                } else {
-                    0
-                }
-            })
-            .collect()
+/// Both versions' number for a histogram with bounds of its own (custom buckets).
+const CUSTOM_BUCKETS_SCHEMA: i32 = -53;
+/// The schemas of the other native histograms, whose buckets grow by a factor.
+const EXPONENTIAL_SCHEMAS: RangeInclusive<i32> = -4..=8;
+/// The most buckets of one side of a native histogram, the empty ones between its spans counted:
+/// Prometheus itself stops at a few hundred.
+const MAX_NATIVE_BUCKETS: usize = 16_384;
+/// OTLP's number for a sum or a histogram of all there was since its start.
+const CUMULATIVE: i32 = 2;
+
+/// How the samples of a series are stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PromShape {
+    Gauge,
+    Sum { is_monotonic: bool },
+}
+
+/// The points of a series.
+#[derive(Default)]
+struct PromPoints {
+    numbers: Vec<NumberDataPoint>,
+    explicit: Vec<HistogramDataPoint>,
+    exponential: Vec<ExponentialHistogramDataPoint>,
+}
+
+fn unix_nano(ms: i64) -> u64 {
+    u64::try_from(ms).unwrap_or(0).saturating_mul(1_000_000)
+}
+
+/// When what a point counts began; 0 for one that does not say, or that says a time after its own.
+fn start_unix_nano(start_ms: i64, ms: i64) -> u64 {
+    if start_ms <= ms {
+        unix_nano(start_ms)
     } else {
-        if deltas.len() < total_buckets {
-            return Err(());
-        }
-        let mut running: i64 = 0;
-        let mut out = Vec::with_capacity(total_buckets);
-        for &d in &deltas[..total_buckets] {
-            running = running.saturating_add(d);
-            out.push(u64::try_from(running.max(0)).unwrap_or(0));
-        }
-        out
-    };
+        0
+    }
+}
 
-    // Prometheus bucket index i corresponds to OTel bucket index i - 1.
-    let mut out_counts: Vec<u64> = Vec::new();
-    let mut first_offset: Option<i32> = None;
-    let mut cur_idx: i32 = 0;
-    let mut val_pos = 0usize;
-    for span in spans {
-        let gap = span.offset;
-        if let Some(first) = first_offset {
-            cur_idx = cur_idx.saturating_add(gap);
-            let target_len = usize::try_from(cur_idx.saturating_sub(first)).unwrap_or(0);
-            if target_len > 65_536 {
-                return Err(());
-            }
-            while out_counts.len() < target_len {
-                out_counts.push(0);
-            }
-        } else {
-            // First span offset is Prometheus bucket index (shifted by -1 for OTel).
-            cur_idx = gap.saturating_sub(1);
-            first_offset = Some(cur_idx);
+/// What the sender says of a series: with the series itself (2.0), or of its name or of the
+/// family its name belongs to, as `http_requests` for `http_requests_total` (1.0).
+fn prom_metadata<'a>(
+    own: Option<&'a PromMetadata>,
+    name: &str,
+    families: &'a HashMap<String, PromMetadata>,
+) -> Option<&'a PromMetadata> {
+    const SUFFIXES: [&str; 8] = [
+        "_total", "_bucket", "_count", "_sum", "_created", "_gcount", "_gsum", "_info",
+    ];
+    own.or_else(|| families.get(name)).or_else(|| {
+        SUFFIXES
+            .iter()
+            .filter_map(|suffix| name.strip_suffix(suffix))
+            .find_map(|family| families.get(family))
+    })
+}
+
+/// The histograms and summaries of a request, by what comes in it: a bucket, a quantile, or a
+/// count and its sum. Prometheus sends the types of 1.0 in requests of their own.
+fn histograms_and_summaries(entries: &[RawPromSeries]) -> HashSet<String> {
+    let mut families = HashSet::new();
+    let (mut counts, mut sums) = (HashSet::new(), HashSet::new());
+    for entry in entries {
+        let Some(name) = entry.metric_name.as_deref() else {
+            continue;
+        };
+        if entry.labels.iter().any(|(label, _)| label == "quantile") {
+            families.insert(name);
         }
-        for _ in 0..span.length {
-            out_counts.push(bucket_values[val_pos]);
-            val_pos += 1;
-            cur_idx = cur_idx.saturating_add(1);
+        if let Some(family) = name.strip_suffix("_bucket") {
+            families.insert(family);
+        } else if let Some(family) = name.strip_suffix("_count") {
+            counts.insert(family);
+        } else if let Some(family) = name.strip_suffix("_sum") {
+            sums.insert(family);
         }
     }
+    families.extend(counts.intersection(&sums));
+    families.into_iter().map(str::to_string).collect()
+}
 
-    Ok(ExponentialBuckets {
-        offset: first_offset.unwrap_or(0),
-        bucket_counts: out_counts,
+/// How the samples of a series are stored (Node's `shapeOf`), by its type or, without one, by
+/// Prometheus' names. `None` for when a count began (`_created`), which is no metric of its own.
+fn prom_shape(
+    name: &str,
+    has_le: bool,
+    kind: Option<PromMetricKind>,
+    families: &HashSet<String>,
+) -> Option<PromShape> {
+    const COUNT: PromShape = PromShape::Sum { is_monotonic: true };
+    // What is observed may be negative, so its sum may go down.
+    const SUM: PromShape = PromShape::Sum {
+        is_monotonic: false,
+    };
+    let in_a_family = |suffix: &str| {
+        name.strip_suffix(suffix)
+            .is_some_and(|family| families.contains(family))
+    };
+    Some(match kind {
+        Some(PromMetricKind::Gauge) => PromShape::Gauge,
+        Some(_) if name.ends_with("_created") => return None,
+        Some(PromMetricKind::Counter) => COUNT,
+        Some(PromMetricKind::Histogram | PromMetricKind::Summary) if name.ends_with("_sum") => SUM,
+        Some(PromMetricKind::Histogram) => COUNT,
+        Some(PromMetricKind::Summary) if name.ends_with("_count") => COUNT,
+        Some(PromMetricKind::Summary) => PromShape::Gauge,
+        None if name.ends_with("_total") || (has_le && name.ends_with("_bucket")) => COUNT,
+        None if in_a_family("_count") => COUNT,
+        None if in_a_family("_sum") => SUM,
+        None => PromShape::Gauge,
+    })
+}
+
+/// Makes the entries of a series one: Prometheus sends each sample and each exemplar as an entry
+/// of its own, and an exemplar's says no type.
+fn join_entries(entries: &mut Vec<RawPromSeries>) {
+    fn series(entry: &RawPromSeries) -> (bool, &Option<String>, &[(String, String)]) {
+        let invalid = entry.unnamed_or_invalid_label;
+        (invalid, &entry.metric_name, &entry.labels)
+    }
+    for entry in entries.iter_mut() {
+        entry.labels.sort_unstable();
+    }
+    entries.sort_by(|a, b| series(a).cmp(&series(b)));
+    entries.dedup_by(|entry, first| {
+        let same = series(entry) == series(first);
+        if same {
+            first.samples.append(&mut entry.samples);
+            first.histograms.append(&mut entry.histograms);
+            first.exemplars.append(&mut entry.exemplars);
+            if entry
+                .metadata
+                .as_ref()
+                .is_some_and(|own| own.kind.is_some())
+            {
+                first.metadata = entry.metadata.take();
+            }
+        }
+        same
+    });
+}
+
+/// The count of each bucket, from what each has more than the one before it.
+fn counts_of_deltas(deltas: &[i64]) -> Vec<f64> {
+    let counts = deltas.iter().scan(0i64, |count, delta| {
+        *count = count.saturating_add(*delta);
+        Some(*count as f64)
+    });
+    counts.collect()
+}
+
+/// The buckets of one side of a native histogram without gaps: the number of the first, and the
+/// count of each. A span begins as many buckets after the one before it as its offset says.
+/// `None` when the spans and the counts do not fit each other.
+fn prom_buckets(spans: &[RawPromBucketSpan], counts: &[f64]) -> Option<(i32, Vec<u64>)> {
+    let in_spans: usize = spans.iter().map(|span| span.length as usize).sum();
+    if in_spans != counts.len() || !counts.iter().all(|count| count.is_finite()) {
+        return None;
+    }
+    let mut buckets = Vec::new();
+    let mut counts = counts.iter().map(|count| count.round() as u64);
+    for (at, span) in spans.iter().enumerate() {
+        let gap = if at == 0 {
+            0
+        } else {
+            usize::try_from(span.offset).ok()?
+        };
+        let end = buckets.len() + gap + span.length as usize;
+        if end > MAX_NATIVE_BUCKETS {
+            return None;
+        }
+        buckets.resize(buckets.len() + gap, 0);
+        buckets.extend(counts.by_ref().take(span.length as usize));
+    }
+    Some((spans.first().map_or(0, |span| span.offset), buckets))
+}
+
+impl PromPoints {
+    /// Adds a native histogram: one with bounds of its own as a histogram, any other as an
+    /// exponential one. Returns how many buckets it has, `None` when it cannot be read.
+    fn add_histogram(&mut self, hist: RawPromHistogram, attributes: &[KeyValue]) -> Option<usize> {
+        // Its counts are whole ones, each more or less than the one before, or fractions.
+        let is_float = !(hist.positive_counts.is_empty() && hist.negative_counts.is_empty());
+        let (positive, negative) = if is_float {
+            (hist.positive_counts, hist.negative_counts)
+        } else {
+            (
+                counts_of_deltas(&hist.positive_deltas),
+                counts_of_deltas(&hist.negative_deltas),
+            )
+        };
+        let (first, positive) = prom_buckets(&hist.positive_spans, &positive)?;
+        let (first_negative, negative) = prom_buckets(&hist.negative_spans, &negative)?;
+        if hist.count < 0.0 {
+            return None;
+        }
+        let count = hist.count.round() as u64;
+        let start_time_unix_nano = start_unix_nano(hist.start_timestamp_ms, hist.timestamp_ms);
+        let time_unix_nano = unix_nano(hist.timestamp_ms);
+
+        if hist.schema == CUSTOM_BUCKETS_SCHEMA {
+            let explicit_bounds = hist.custom_values;
+            if !explicit_bounds.iter().all(|bound| bound.is_finite()) {
+                return None;
+            }
+            // Bucket i ends at bound i, and the last one has no end.
+            let mut bucket_counts = vec![0; explicit_bounds.len() + 1];
+            for (at, count) in (i64::from(first)..).zip(positive) {
+                let at = usize::try_from(at).ok()?;
+                *bucket_counts.get_mut(at)? = count;
+            }
+            let buckets = bucket_counts.len();
+            self.explicit.push(HistogramDataPoint {
+                attributes: attributes.to_vec(),
+                start_time_unix_nano,
+                time_unix_nano,
+                count,
+                sum: Some(hist.sum),
+                bucket_counts,
+                explicit_bounds,
+                ..HistogramDataPoint::default()
+            });
+            return Some(buckets);
+        }
+        if !EXPONENTIAL_SCHEMAS.contains(&hist.schema) {
+            return None;
+        }
+        let buckets = positive.len() + negative.len();
+        // Prometheus' bucket i is OpenTelemetry's bucket i - 1.
+        let side = |first: i32, bucket_counts| ExponentialBuckets {
+            offset: first.saturating_sub(1),
+            bucket_counts,
+        };
+        self.exponential.push(ExponentialHistogramDataPoint {
+            attributes: attributes.to_vec(),
+            start_time_unix_nano,
+            time_unix_nano,
+            count,
+            sum: Some(hist.sum),
+            scale: hist.schema,
+            zero_count: hist.zero_count.round() as u64,
+            positive: side(first, positive),
+            negative: side(first_negative, negative),
+            zero_threshold: if hist.zero_threshold.is_finite() {
+                hist.zero_threshold.max(0.0)
+            } else {
+                0.0
+            },
+            ..ExponentialHistogramDataPoint::default()
+        });
+        Some(buckets)
+    }
+
+    /// Puts each exemplar on the point nearest to it in time, the later of two that are as near:
+    /// the scrape that counted it. A point keeps the nearest of its exemplars, as its row has
+    /// one trace. Returns how many points have one.
+    fn attach(&mut self, exemplars: Vec<OtlpExemplar>) -> usize {
+        let numbers = self.numbers.iter_mut();
+        let explicit = self.explicit.iter_mut();
+        let exponential = self.exponential.iter_mut();
+        let mut points: Vec<(u64, &mut Vec<OtlpExemplar>)> = numbers
+            .map(|point| (point.time_unix_nano, &mut point.exemplars))
+            .chain(explicit.map(|point| (point.time_unix_nano, &mut point.exemplars)))
+            .chain(exponential.map(|point| (point.time_unix_nano, &mut point.exemplars)))
+            .collect();
+        points.sort_by_key(|(time, _)| *time);
+        for exemplar in exemplars {
+            let distance = |time: u64| time.abs_diff(exemplar.time_unix_nano);
+            let after = points.partition_point(|(time, _)| *time < exemplar.time_unix_nano);
+            let nearest = (after.saturating_sub(1)..points.len().min(after + 1))
+                .rev()
+                .min_by_key(|at| distance(points[*at].0));
+            let Some((time, kept)) = nearest.map(|at| &mut points[at]) else {
+                break;
+            };
+            let nearer = kept
+                .first()
+                .is_none_or(|kept| distance(*time) < time.abs_diff(kept.time_unix_nano));
+            if nearer {
+                **kept = vec![exemplar];
+            }
+        }
+        points.iter().filter(|(_, kept)| !kept.is_empty()).count()
+    }
+
+    /// Its metrics, each of one kind of points.
+    fn into_metrics(self, shape: PromShape) -> Vec<OtlpMetricData> {
+        let mut metrics = Vec::new();
+        if !self.numbers.is_empty() {
+            metrics.push(match shape {
+                PromShape::Gauge => OtlpMetricData::Gauge(self.numbers),
+                PromShape::Sum { is_monotonic } => OtlpMetricData::Sum {
+                    data_points: self.numbers,
+                    aggregation_temporality: CUMULATIVE,
+                    is_monotonic,
+                },
+            });
+        }
+        if !self.exponential.is_empty() {
+            metrics.push(OtlpMetricData::ExponentialHistogram {
+                data_points: self.exponential,
+                aggregation_temporality: CUMULATIVE,
+            });
+        }
+        if !self.explicit.is_empty() {
+            metrics.push(OtlpMetricData::Histogram {
+                data_points: self.explicit,
+                aggregation_temporality: CUMULATIVE,
+            });
+        }
+        metrics
+    }
+}
+
+/// An exemplar that names a trace. Any other is of no use: what a point keeps of it is the trace.
+fn exemplar_of_a_trace(exemplar: RawPromExemplar) -> Option<OtlpExemplar> {
+    let mut trace_id = None;
+    let mut span_id = None;
+    let mut filtered_attributes = Vec::new();
+    for (name, value) in exemplar.labels {
+        let is = |names: [&str; 2]| names.iter().any(|one| name.eq_ignore_ascii_case(one));
+        let is_id = if trace_id.is_none() && is(["trace_id", "traceid"]) {
+            trace_id = otlp_fields::normalize_hex_id(&value, 32);
+            trace_id.is_some()
+        } else if span_id.is_none() && is(["span_id", "spanid"]) {
+            span_id = otlp_fields::normalize_hex_id(&value, 16);
+            span_id.is_some()
+        } else {
+            false
+        };
+        if !is_id {
+            filtered_attributes.push(kv_str(name, value));
+        }
+    }
+    let value = exemplar.value;
+    Some(OtlpExemplar {
+        filtered_attributes,
+        time_unix_nano: unix_nano(exemplar.timestamp_ms),
+        value: value.is_finite().then_some(NumberValue::Double(value)),
+        span_id: span_id.unwrap_or_default(),
+        trace_id: trace_id?,
     })
 }
 
 fn translate_prometheus_series(
-    series_list: Vec<RawPromSeries>,
+    mut entries: Vec<RawPromSeries>,
     family_meta: &HashMap<String, PromMetadata>,
     unpacked: &mut Unpacked,
 ) -> Result<DecodedPrometheusWrite, UnpackedTooLarge> {
     let mut out = DecodedPrometheusWrite::default();
+    let families = histograms_and_summaries(&entries);
+    // Only an exemplar looks for the other entries of its series.
+    if entries.iter().any(|entry| !entry.exemplars.is_empty()) {
+        join_entries(&mut entries);
+    }
     // Group translated metrics by (job, instance) resource so OTel Prometheus compatibility applies.
     let mut grouped: BTreeMap<(String, String), Vec<OtlpMetric>> = BTreeMap::new();
 
-    for series in series_list {
+    for series in entries {
         if series.unnamed_or_invalid_label {
-            out.refuse(
-                PrometheusRefusal::InvalidLabels,
-                false,
-                series.samples.len(),
-            );
-            out.refuse(
-                PrometheusRefusal::InvalidLabels,
-                true,
-                series.histograms.len(),
-            );
+            out.refuse_series(PrometheusRefusal::InvalidLabels, &series);
             continue;
         }
-        let Some(metric_name) = series.metric_name.filter(|n| !n.is_empty()) else {
-            out.refuse(PrometheusRefusal::MissingName, false, series.samples.len());
-            out.refuse(
-                PrometheusRefusal::MissingName,
-                true,
-                series.histograms.len(),
-            );
+        let Some(metric_name) = series.metric_name.as_deref().filter(|n| !n.is_empty()) else {
+            out.refuse_series(PrometheusRefusal::MissingName, &series);
             continue;
         };
 
-        let meta = series.metadata.as_ref().or_else(|| {
-            family_meta.get(&metric_name).or_else(|| {
-                metric_name
-                    .strip_suffix("_total")
-                    .or_else(|| metric_name.strip_suffix("_bucket"))
-                    .or_else(|| metric_name.strip_suffix("_count"))
-                    .or_else(|| metric_name.strip_suffix("_sum"))
-                    .and_then(|base| family_meta.get(base))
-            })
-        });
+        let meta = prom_metadata(series.metadata.as_ref(), metric_name, family_meta);
+        let label = |name: &str| {
+            let found = series.labels.iter().find(|(label, _)| label == name);
+            found.map(|(_, value)| value.clone())
+        };
+        let kind = meta.and_then(|meta| meta.kind);
+        let shape = prom_shape(metric_name, label("le").is_some(), kind, &families);
+        let resource = (
+            label("job").unwrap_or_default(),
+            label("instance").unwrap_or_default(),
+        );
+        let attributes: Vec<KeyValue> = series.labels.iter().map(|(k, v)| kv_str(k, v)).collect();
 
-        let mut job = String::new();
-        let mut instance = String::new();
-        let mut has_le = false;
-        let mut attrs: Vec<KeyValue> = Vec::with_capacity(series.labels.len());
-        for (k, v) in &series.labels {
-            if k == "job" {
-                job = v.clone();
-            } else if k == "instance" {
-                instance = v.clone();
-            } else if k == "le" {
-                has_le = true;
-            }
-            attrs.push(kv_str(k, v));
-        }
-
-        // Convert exemplars linked to trace_id
-        let exemplars: Vec<OtlpExemplar> = series
-            .exemplars
-            .iter()
-            .filter_map(|ex| {
-                let trace_id = ex
-                    .labels
-                    .iter()
-                    .find(|(k, _)| k == "trace_id" || k == "traceID")
-                    .map(|(_, v)| v.clone())?;
-                let span_id = ex
-                    .labels
-                    .iter()
-                    .find(|(k, _)| k == "span_id" || k == "spanID")
-                    .map(|(_, v)| v.clone())
-                    .unwrap_or_default();
-                let ts_ns = u64::try_from(ex.timestamp_ms.max(0))
-                    .ok()
-                    .and_then(|ms| ms.checked_mul(1_000_000))
-                    .unwrap_or(0);
-                out.exemplars_written += 1;
-                Some(OtlpExemplar {
-                    filtered_attributes: ex.labels.iter().map(|(k, v)| kv_str(k, v)).collect(),
-                    time_unix_nano: ts_ns,
-                    value: ex
-                        .value
-                        .is_finite()
-                        .then_some(NumberValue::Double(ex.value)),
-                    span_id,
-                    trace_id,
-                })
-            })
-            .collect();
-
-        // Every point has its own copy of the labels and the exemplars, and each of the at most
-        // three metrics one of the name, the help text and the unit.
+        // Every point has its own copy of the labels, each of the at most three metrics one of the
+        // name, the help text and the unit.
         let texts = meta.map_or(0, |meta| meta.help.len() + meta.unit.len()) + metric_name.len();
         unpacked.add(3 * texts)?;
-        let of_a_point = exemplars
-            .iter()
-            .map(|exemplar| attributes_bytes(&exemplar.filtered_attributes))
-            .fold(attributes_bytes(&attrs), usize::saturating_add);
-        unpacked.records(series.samples.len() + series.histograms.len(), of_a_point)?;
+        unpacked.records(
+            series.samples.len() + series.histograms.len(),
+            attributes_bytes(&attributes),
+        )?;
 
-        // Scalar samples
-        let mut invalid_ts = 0usize;
-        let mut points: Vec<NumberDataPoint> = Vec::new();
-        for (val, ts_ms, start_ms) in series.samples {
-            if ts_ms < 0 {
-                invalid_ts += 1;
+        let mut points = PromPoints::default();
+        let mut refused = 0;
+        for (value, ms, start_ms) in series.samples {
+            if ms < 0 {
+                refused += 1;
                 continue;
             }
             out.samples_written += 1;
-            if !val.is_finite() || metric_name.ends_with("_created") {
+            // A staleness marker (NaN) says that there is no sample.
+            let Some(shape) = shape.filter(|_| value.is_finite()) else {
                 continue;
-            }
-            let time_unix_nano = (ts_ms as u64).saturating_mul(1_000_000);
-            let start_time_unix_nano = u64::try_from(start_ms.max(0))
-                .unwrap_or(0)
-                .saturating_mul(1_000_000);
-            points.push(NumberDataPoint {
-                attributes: attrs.clone(),
-                start_time_unix_nano,
-                time_unix_nano,
-                value: Some(NumberValue::Double(val)),
-                exemplars: exemplars.clone(),
-                flags: 0,
+            };
+            points.numbers.push(NumberDataPoint {
+                attributes: attributes.clone(),
+                start_time_unix_nano: match shape {
+                    PromShape::Gauge => 0,
+                    PromShape::Sum { .. } => start_unix_nano(start_ms, ms),
+                },
+                time_unix_nano: unix_nano(ms),
+                value: Some(NumberValue::Double(value)),
+                ..NumberDataPoint::default()
             });
         }
-        out.refuse(PrometheusRefusal::InvalidTimestamp, false, invalid_ts);
+        out.refuse(PrometheusRefusal::InvalidTimestamp, false, refused);
 
-        let is_counter = matches!(meta.and_then(|m| m.kind), Some(PromMetricKind::Counter))
-            || metric_name.ends_with("_total")
-            || (metric_name.ends_with("_bucket") && has_le);
-        let is_sum_non_monotonic = metric_name.ends_with("_sum");
-
-        let entry = grouped.entry((job, instance)).or_default();
-        if !points.is_empty() {
-            let data = if is_counter {
-                OtlpMetricData::Sum {
-                    data_points: points,
-                    aggregation_temporality: 2, // Cumulative
-                    is_monotonic: true,
-                }
-            } else if is_sum_non_monotonic {
-                OtlpMetricData::Sum {
-                    data_points: points,
-                    aggregation_temporality: 2,
-                    is_monotonic: false,
-                }
+        for hist in series.histograms {
+            if hist.timestamp_ms < 0 {
+                out.refuse(PrometheusRefusal::InvalidTimestamp, true, 1);
+            } else if !hist.sum.is_finite() || !hist.count.is_finite() {
+                // Its staleness marker is a sum that is none.
+                out.histograms_written += 1;
+            } else if let Some(buckets) = points.add_histogram(hist, &attributes) {
+                out.histograms_written += 1;
+                unpacked.add(buckets.saturating_mul(size_of::<u64>()))?;
             } else {
-                OtlpMetricData::Gauge(points)
-            };
-            entry.push(OtlpMetric {
-                name: metric_name.clone(),
+                out.refuse(PrometheusRefusal::UnreadableHistogram, true, 1);
+            }
+        }
+
+        let exemplars: Vec<OtlpExemplar> = series
+            .exemplars
+            .into_iter()
+            .filter_map(exemplar_of_a_trace)
+            .collect();
+        for exemplar in &exemplars {
+            unpacked.add(attributes_bytes(&exemplar.filtered_attributes))?;
+        }
+        out.exemplars_written += points.attach(exemplars);
+
+        let metrics = points.into_metrics(shape.unwrap_or(PromShape::Gauge));
+        grouped
+            .entry(resource)
+            .or_default()
+            .extend(metrics.into_iter().map(|data| OtlpMetric {
+                name: metric_name.to_string(),
                 description: meta.map(|m| m.help.clone()).unwrap_or_default(),
                 unit: meta.map(|m| m.unit.clone()).unwrap_or_default(),
                 data,
-            });
-        }
-
-        // Native histograms
-        let mut invalid_hist_ts = 0usize;
-        let mut unreadable_hist = 0usize;
-        let mut exp_points: Vec<ExponentialHistogramDataPoint> = Vec::new();
-        let mut explicit_points: Vec<HistogramDataPoint> = Vec::new();
-        for hist in series.histograms {
-            if hist.timestamp_ms < 0 {
-                invalid_hist_ts += 1;
-                continue;
-            }
-            let time_unix_nano = (hist.timestamp_ms as u64).saturating_mul(1_000_000);
-            let start_time_unix_nano = u64::try_from(hist.start_timestamp_ms.max(0))
-                .unwrap_or(0)
-                .saturating_mul(1_000_000);
-            if hist.schema == -53 {
-                // Custom-bucket histogram -> explicit bucket OTLP Histogram
-                let Ok(pos) = decode_prom_buckets(
-                    &hist.positive_spans,
-                    &hist.positive_deltas,
-                    &hist.positive_counts,
-                ) else {
-                    unreadable_hist += 1;
-                    continue;
-                };
-                out.histograms_written += 1;
-                unpacked.add(size_of_val(pos.bucket_counts.as_slice()))?;
-                explicit_points.push(HistogramDataPoint {
-                    attributes: attrs.clone(),
-                    start_time_unix_nano,
-                    time_unix_nano,
-                    count: hist.count,
-                    sum: hist.sum.is_finite().then_some(hist.sum),
-                    bucket_counts: pos.bucket_counts,
-                    explicit_bounds: hist.custom_values,
-                    exemplars: exemplars.clone(),
-                    flags: 0,
-                    min: None,
-                    max: None,
-                });
-            } else {
-                let (Ok(positive), Ok(negative)) = (
-                    decode_prom_buckets(
-                        &hist.positive_spans,
-                        &hist.positive_deltas,
-                        &hist.positive_counts,
-                    ),
-                    decode_prom_buckets(
-                        &hist.negative_spans,
-                        &hist.negative_deltas,
-                        &hist.negative_counts,
-                    ),
-                ) else {
-                    unreadable_hist += 1;
-                    continue;
-                };
-                out.histograms_written += 1;
-                unpacked.add(size_of_val(positive.bucket_counts.as_slice()))?;
-                unpacked.add(size_of_val(negative.bucket_counts.as_slice()))?;
-                exp_points.push(ExponentialHistogramDataPoint {
-                    attributes: attrs.clone(),
-                    start_time_unix_nano,
-                    time_unix_nano,
-                    count: hist.count,
-                    sum: hist.sum.is_finite().then_some(hist.sum),
-                    scale: hist.schema,
-                    zero_count: hist.zero_count,
-                    positive,
-                    negative,
-                    flags: 0,
-                    exemplars: exemplars.clone(),
-                    min: None,
-                    max: None,
-                    zero_threshold: hist.zero_threshold,
-                });
-            }
-        }
-        out.refuse(PrometheusRefusal::InvalidTimestamp, true, invalid_hist_ts);
-        out.refuse(
-            PrometheusRefusal::UnreadableHistogram,
-            true,
-            unreadable_hist,
-        );
-
-        if !exp_points.is_empty() {
-            entry.push(OtlpMetric {
-                name: metric_name.clone(),
-                description: meta.map(|m| m.help.clone()).unwrap_or_default(),
-                unit: meta.map(|m| m.unit.clone()).unwrap_or_default(),
-                data: OtlpMetricData::ExponentialHistogram {
-                    data_points: exp_points,
-                    aggregation_temporality: 2,
-                },
-            });
-        }
-        if !explicit_points.is_empty() {
-            entry.push(OtlpMetric {
-                name: metric_name,
-                description: meta.map(|m| m.help.clone()).unwrap_or_default(),
-                unit: meta.map(|m| m.unit.clone()).unwrap_or_default(),
-                data: OtlpMetricData::Histogram {
-                    data_points: explicit_points,
-                    aggregation_temporality: 2,
-                },
-            });
-        }
+            }));
     }
 
     let resource_metrics = grouped
@@ -877,7 +992,7 @@ fn translate_prometheus_series(
                 }),
                 scope_metrics: vec![ScopeMetrics {
                     scope: Some(InstrumentationScope {
-                        name: "oneuptime-prometheus-remote-write".to_string(),
+                        name: "prometheus-remote-write".to_string(),
                         ..InstrumentationScope::default()
                     }),
                     metrics,
@@ -956,7 +1071,7 @@ mod tests {
         ex.write_f64_field(2, 0.25);
         ex.write_varint_field(3, 1_700_000_000_000);
         ts1.write_bytes_field(3, &ex.into_bytes());
-        // exponential native histogram (int deltas + negative float counts + multi-span gap)
+        // exponential native histogram (int deltas on both sides + multi-span gap)
         let mut h1 = ProtoWriter::new();
         h1.write_varint_field(1, 10);
         h1.write_f64_field(3, 12.5);
@@ -969,8 +1084,8 @@ mod tests {
         h1.write_varint_field(12, zigzag64(-1));
         h1.write_varint_field(12, zigzag64(2));
         h1.write_bytes_field(8, &encode_span(0, 2));
-        h1.write_f64_field(10, 1.4);
-        h1.write_f64_field(10, -2.0);
+        h1.write_varint_field(9, zigzag64(1));
+        h1.write_varint_field(9, zigzag64(1));
         h1.write_varint_field(15, 1_700_000_000_000);
         h1.write_varint_field(17, 1_699_999_000_000);
         ts1.write_bytes_field(4, &h1.into_bytes());
@@ -1145,39 +1260,15 @@ mod tests {
             assert_eq!(d.request.resource_metrics.len(), 1);
         }
 
-        // Bucket span overflow rejection (> 65_536 buckets & gap > 65_536)
-        assert!(decode_prom_buckets(
-            &[RawPromBucketSpan {
-                offset: 0,
-                length: 70_000
-            }],
-            &[],
-            &[]
-        )
-        .is_err());
-        assert!(decode_prom_buckets(
-            &[
-                RawPromBucketSpan {
-                    offset: 0,
-                    length: 1
-                },
-                RawPromBucketSpan {
-                    offset: 70_000,
-                    length: 1
-                }
-            ],
-            &[1, 1],
-            &[]
-        )
-        .is_err());
-        assert!(decode_prom_buckets(
-            &[RawPromBucketSpan {
-                offset: 0,
-                length: 2
-            }],
-            &[],
-            &[1.0]
-        )
-        .is_err());
+        // More buckets than a histogram has, in one span and between two, and too few counts.
+        let span = |offset, length| RawPromBucketSpan { offset, length };
+        assert_eq!(prom_buckets(&[span(0, 20_000)], &[1.0; 20_000]), None);
+        let apart = [span(0, 1), span(20_000, 1)];
+        assert_eq!(prom_buckets(&apart, &[1.0, 2.0]), None);
+        assert_eq!(prom_buckets(&[span(0, 2)], &[1.0]), None);
+        assert_eq!(
+            prom_buckets(&[span(3, 1), span(2, 1)], &[1.0, 2.0]),
+            Some((3, vec![1, 0, 0, 2]))
+        );
     }
 }
