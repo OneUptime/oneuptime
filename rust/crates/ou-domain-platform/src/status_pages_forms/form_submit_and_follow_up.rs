@@ -1546,7 +1546,8 @@ mod tests {
             "http://localhost/hook",
             "http://169.254.169.254/latest",
         ] {
-            send_submission_webhook(&SsrfPolicy::default(), bad_url, &json!({ "ok": true })).await;
+            let submission = json!({ "ok": true });
+            send_submission_webhook(&SsrfPolicy::default(), "form", bad_url, &submission).await;
         }
 
         // 2. Email send success + failure logging + Audit/Workflow emitters
