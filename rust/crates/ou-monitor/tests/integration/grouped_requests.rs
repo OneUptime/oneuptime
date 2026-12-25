@@ -81,6 +81,22 @@ fn a_request_is_split_into_its_values_as_node_splits_it() -> TestResult {
     Ok(())
 }
 
+/// A path of nothing but blanks is none: nothing is grouped, and no value is said to be missing.
+#[test]
+fn a_blank_path_groups_nothing() -> TestResult {
+    let criteria = json!({ "id": "criteria", "incidentGrouping": { "groupByJSONPath": "  " } });
+    let criteria = criteria.as_object().ok_or("the criteria")?;
+    let request = json!({ "requestBody": { "status": "firing" } });
+    let whole_monitor = GroupingDecision::WholeMonitor {
+        root_cause_note: None,
+    };
+    assert_eq!(
+        decide_for_matched_criteria(&request, criteria, false),
+        whole_monitor
+    );
+    Ok(())
+}
+
 /// One of the documentation's monitors, and what its requests made of it.
 struct Receiver {
     pool: PgPool,
