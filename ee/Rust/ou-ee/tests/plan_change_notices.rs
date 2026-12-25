@@ -227,11 +227,11 @@ async fn notice_sent_at(pool: &PgPool, project: Uuid) -> TestResult<Option<DateT
 /// The operator's channel, whose messages arrive at `webhook`.
 fn channel(webhook: &str) -> SubscriptionNotices {
     SubscriptionNotices {
-        cache: None,
         operator_slack: Some(OperatorSlack {
             webhook: webhook.to_string(),
             client: SlackClient::new("https://slack.test/api", false),
         }),
+        ..SubscriptionNotices::default()
     }
 }
 

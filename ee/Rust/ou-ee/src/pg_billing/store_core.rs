@@ -8,11 +8,12 @@ use crate::billing::{
     StripeWebhookEvent, SubscriptionPlans, SubscriptionStatus,
 };
 use crate::plan_change_notices::SubscriptionNotices;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
 use ou_cache::CacheBackend;
 use ou_db_ch::ClickHouseClient;
 use ou_domain_core::billing_projects::{NO_SUBSCRIPTION_MESSAGE, NO_USAGE_SUBSCRIPTION_MESSAGE};
+use ou_domain_core::projects_served_again::{read_served, read_served_before, resume_at};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
@@ -412,73 +413,6 @@ impl PgBillingStore {
         .bind(customer_id)
         .fetch_optional(&self.pool)
         .await
-    }
-
-    /// Returns the subset of `project_ids` currently served (`ProjectsServedAgain.readServed`).
-    pub async fn read_served_projects(
-        &self,
-        project_ids: &[Uuid],
-    ) -> Result<HashSet<Uuid>, sqlx::Error> {
-        if project_ids.is_empty() {
-            return Ok(HashSet::new());
-        }
-        let ids: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT _id
-               FROM "Project"
-               WHERE _id = ANY($1::uuid[])
-                 AND "deletedAt" IS NULL
-                 AND COALESCE("isBlocked", false) = false
-                 AND (
-                     "paymentProviderSubscriptionStatus" IS NULL
-                     OR "paymentProviderSubscriptionStatus" = ANY($2::text[])
-                 )
-                 AND (
-                     "paymentProviderMeteredSubscriptionStatus" IS NULL
-                     OR "paymentProviderMeteredSubscriptionStatus" = ANY($2::text[])
-                 )"#,
-        )
-        .bind(project_ids)
-        .bind(ACTIVE_SUBSCRIPTION_STATUSES)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(ids.into_iter().collect())
-    }
-
-    /// Makes `"MonitorProbe"."nextPingAt"` due immediately for any project in `project_ids`
-    /// that transitioned from unserved to served (`ProjectsServedAgain.resume`).
-    pub async fn resume_served_projects(
-        &self,
-        project_ids: &[Uuid],
-        served_before: &HashSet<Uuid>,
-        now: DateTime<Utc>,
-    ) -> Result<u64, sqlx::Error> {
-        let candidates: Vec<Uuid> = project_ids
-            .iter()
-            .copied()
-            .filter(|pid| !served_before.contains(pid))
-            .collect();
-        if candidates.is_empty() {
-            return Ok(0);
-        }
-        let served_now = self.read_served_projects(&candidates).await?;
-        if served_now.is_empty() {
-            return Ok(0);
-        }
-        let resumed_ids: Vec<Uuid> = served_now.into_iter().collect();
-        let due_cutoff = now + ChronoDuration::minutes(2);
-        let res = sqlx::query(
-            r#"UPDATE "MonitorProbe"
-               SET "nextPingAt" = $2, "updatedAt" = NOW()
-               WHERE "projectId" = ANY($1::uuid[])
-                 AND "deletedAt" IS NULL
-                 AND ("nextPingAt" IS NULL OR "nextPingAt" > $3)"#,
-        )
-        .bind(&resumed_ids)
-        .bind(now)
-        .bind(due_cutoff)
-        .execute(&self.pool)
-        .await?;
-        Ok(res.rows_affected())
     }
 
     /// Upserts a `"BillingPaymentMethod"` row and marks `"Project"."paymentProviderHasPaymentMethod"`.
@@ -1002,10 +936,7 @@ impl PgBillingStore {
             None => None,
         };
 
-        let served_before = self
-            .read_served_projects(&[project_id])
-            .await
-            .unwrap_or_default();
+        let served_before = read_served(&self.pool, &[project_id]).await;
         sqlx::query(
             r#"UPDATE "Project"
                SET "paymentProviderSubscriptionStatus" = COALESCE($2, "paymentProviderSubscriptionStatus"),
@@ -1019,8 +950,7 @@ impl PgBillingStore {
         .execute(&self.pool)
         .await
         .map_err(pg_billing_err)?;
-        let _ = self
-            .resume_served_projects(&[project_id], &served_before, now)
+        self.status_written(project_id, served_before.as_ref(), now)
             .await;
 
         let any_inactive = plan_status
@@ -1035,10 +965,7 @@ impl PgBillingStore {
                 .iter()
                 .any(|inv| matches!(inv.status.as_str(), "open" | "uncollectible"));
             if !has_unpaid {
-                let served_before_reactivate = self
-                    .read_served_projects(&[project_id])
-                    .await
-                    .unwrap_or_default();
+                let served_before = read_served(&self.pool, &[project_id]).await;
                 if let Err(err) = self
                     .reactivate_project_subscription(ReactivateSubscriptionRequest {
                         project_id,
@@ -1074,8 +1001,7 @@ impl PgBillingStore {
                 .execute(&self.pool)
                 .await
                 .map_err(pg_billing_err)?;
-                let _ = self
-                    .resume_served_projects(&[project_id], &served_before_reactivate, now)
+                self.status_written(project_id, served_before.as_ref(), now)
                     .await;
             }
         }
@@ -1412,11 +1338,8 @@ impl PgBillingStore {
         new_status: &str,
         now: DateTime<Utc>,
     ) -> Result<bool, sqlx::Error> {
-        let served_before = if is_subscription_status_active(new_status) {
-            Some(self.read_served_projects(&[sub.project_id]).await?)
-        } else {
-            None
-        };
+        let may_serve = is_subscription_status_active(new_status);
+        let served_before = read_served_before(&self.pool, &[sub.project_id], may_serve).await;
         let res = match sub.kind {
             ProjectSubscriptionKind::Plan => sqlx::query(
                 r#"UPDATE "Project"
@@ -1456,13 +1379,24 @@ impl PgBillingStore {
         };
         let written = res.rows_affected() > 0;
         if written {
-            if let Some(before) = served_before.as_ref() {
-                let _ = self
-                    .resume_served_projects(&[sub.project_id], before, now)
-                    .await;
-            }
+            self.status_written(sub.project_id, served_before.as_ref(), now)
+                .await;
         }
         Ok(written)
+    }
+
+    /// A subscription's status was written: this server goes by it from the project's next request
+    /// on (`forgetCurrentPlan`), and a project that is served now and was not among
+    /// `served_before` has its probes' work made due (`ProjectsServedAgain.resume`).
+    async fn status_written(
+        &self,
+        project_id: Uuid,
+        served_before: Option<&HashSet<Uuid>>,
+        now: DateTime<Utc>,
+    ) {
+        self.notices.forget_plan(project_id).await;
+        let cache = self.notices.cache.as_deref();
+        resume_at(&self.pool, cache, &[project_id], served_before, now).await;
     }
 
     /// Brings the kept status of each of `subs` up to date (`syncSubscriptions`). One that cannot be

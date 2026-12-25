@@ -2,6 +2,8 @@
 //! Node's `ee/Server/Index.ts` as the Rust server takes it, backed by PostgreSQL,
 //! ClickHouse, Valkey, and Stripe.
 
+#[path = "support/access_checks.rs"]
+mod access_checks;
 #[path = "support/fake_marketplace.rs"]
 mod fake_marketplace;
 #[path = "support/logged.rs"]
@@ -10,6 +12,7 @@ mod logged;
 use std::sync::Arc;
 use std::time::Duration;
 
+use access_checks::AccessChecks;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -618,7 +621,8 @@ async fn app_database_with_enterprise_registers_all_hooks_without_collision() ->
 /// The Slack channel the settings name for changes of subscriptions
 /// (`NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE`) is told of each, whoever makes it: here a
 /// marketplace that suspends a purchase, and a customer who changes the plan (#17389). The one
-/// named here is not Slack's, so no message leaves, and the log says so of each.
+/// named here is not Slack's, so no message leaves, and the log says so of each. And the server
+/// goes by each at once, though its access checks remember a project for a minute (#17594).
 #[tokio::test]
 async fn whoever_changes_a_subscription_tells_the_channel_the_settings_name() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -638,6 +642,8 @@ async fn whoever_changes_a_subscription_tells_the_channel_the_settings_name() ->
     ])
     .await?;
     parts.datastores.postgres = pool.clone();
+    let (access, _) = AccessChecks::over(&pool);
+    parts.auth = Some(Arc::clone(&access.0));
     let project = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project" (_id, version, name, slug, "billingMarketplace",
@@ -678,6 +684,7 @@ async fn whoever_changes_a_subscription_tells_the_channel_the_settings_name() ->
         }
     };
 
+    assert!(!access.are_unpaid(project).await?);
     entra.answer_json(200, json!({ "access_token": "landing-token" }));
     microsoft.answer_json(
         200,
@@ -694,7 +701,11 @@ async fn whoever_changes_a_subscription_tells_the_channel_the_settings_name() ->
         .await?;
     assert_eq!(answer.status(), StatusCode::SEE_OTHER);
     assert_eq!(refused(1).await, 1);
+    assert!(access.are_unpaid(project).await?);
 
+    let paid = r#"UPDATE "Project" SET "paymentProviderSubscriptionStatus" = 'active',
+                      "paymentProviderMeteredSubscriptionStatus" = 'active'"#;
+    sqlx::query(paid).execute(&pool).await?;
     let billing = module.project_billing_hooks().ok_or("no billing hooks")?;
     billing
         .after_plan_change(&PlanChanged {
@@ -705,5 +716,6 @@ async fn whoever_changes_a_subscription_tells_the_channel_the_settings_name() ->
         })
         .await;
     assert_eq!(refused(3).await, 3);
+    assert!(!access.are_unpaid(project).await?);
     Ok(())
 }
