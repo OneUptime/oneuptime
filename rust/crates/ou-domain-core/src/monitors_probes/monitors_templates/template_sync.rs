@@ -1,37 +1,116 @@
 //! MonitorTemplateAPI sync, link/unlink, and delete-guard handlers.
 
 use super::super::*;
-use super::auto_resolve::{
-    lookup_auto_provisioned_device_id, resolve_criteria_replaced_records,
-    RUN_TEMPLATE_CHANGES_JOB_NAME,
-};
 use super::monitor_routes::{require_project_template, require_template_target_monitor};
-use crate::infra_inventory::pg_service;
-use ou_model_hooks::saved_monitor_steps::{complete_steps, WrittenFor};
+use crate::monitors_parity::{lay_template_patch_over_monitor, template_fields_patch};
+use ou_model_hooks::monitor_template_change::{
+    stamp_policies_on_template, within_criteria_change, ResolvedRecords,
+};
+use ou_workers::executors::monitors::queue_template_change;
 
-/// Completes the steps a template gave `monitor`, as every other save of a monitor's steps does:
-/// a template names a host or a cluster by its name, and the monitor is tied to its own project's.
-async fn complete_steps_from_template(
+/// What a link brings of its template beside the template: the monitor's labels, custom fields,
+/// name, description and owners stay its own (`MonitorTemplateService.linkMonitorOnce`).
+const LINKED_TEMPLATE_FIELDS: [&str; 3] = [
+    "monitorSteps",
+    "monitoringInterval",
+    "minimumProbeAgreement",
+];
+
+/// Reads `"autoProvisionedNetworkDeviceId"` from PostgreSQL `"Monitor"` when backed by Postgres,
+/// falling back to `mon.network_device_id` on in-memory stores.
+async fn lookup_auto_provisioned_device_id(
     state: &CoreDomainState,
-    monitor: &mut MonitorRecord,
-    stored: Option<&Value>,
-) -> Result<(), DomainError> {
-    let Some(pool) = state.store.pg_pool() else {
-        return Ok(());
-    };
-    let Some(steps) = monitor.monitor_steps.as_mut() else {
-        return Ok(());
-    };
-    if Some(&*steps) == stored {
-        return Ok(());
+    mon: &MonitorRecord,
+) -> Option<String> {
+    if let Some(pool) = state.store.pg_pool() {
+        let Ok(monitor_uuid) = Uuid::parse_str(&mon.id) else {
+            return None;
+        };
+        let res: Result<Option<Option<Uuid>>, sqlx::Error> = sqlx::query_scalar(
+            r#"SELECT "autoProvisionedNetworkDeviceId"
+               FROM "Monitor"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(monitor_uuid)
+        .fetch_optional(pool)
+        .await;
+        return res.ok().flatten().flatten().map(|id| id.to_string());
     }
-    let service = pg_service(state, pool);
-    let written_for = WrittenFor {
-        project_id: Some(&monitor.project_id),
-        monitor_type: Some(&monitor.monitor_type),
-        stored,
+    mon.network_device_id.clone()
+}
+
+/// Writes each monitor's patch as the caller, all in one change of template, which the monitors'
+/// own hooks know. Says how many it wrote, and what those hooks resolved.
+async fn write_monitors(
+    state: &CoreDomainState,
+    caller: &InteractionProps,
+    project_id: &str,
+    (because, template_name): (CriteriaReplacedBecause, &str),
+    writes: Vec<(MonitorRecord, Map<String, Value>)>,
+) -> Result<(u64, ResolvedRecords), DomainError> {
+    let Some(pool) = state.store.pg_pool() else {
+        let mut written = 0;
+        for (mut monitor, patch) in writes {
+            lay_template_patch_over_monitor(&mut monitor, &patch);
+            state.store.upsert_monitor(monitor).await?;
+            written += 1;
+        }
+        return Ok((written, ResolvedRecords::default()));
     };
-    Ok(complete_steps(&service, steps, written_for).await?)
+    let table = find_table("Monitor")
+        .ok_or_else(|| DomainError::Internal("Monitor table missing from schema.".to_string()))?;
+    let props = enrich_props_for_project(pool, caller, project_id).await?;
+    let service = pg_service_for_monitors(state, pool);
+    let writes = async {
+        let mut written = 0;
+        for (monitor, patch) in writes {
+            let id = Uuid::parse_str(&monitor.id)
+                .map_err(|_| DomainError::Internal("A monitor has no valid id.".to_string()))?;
+            written += service
+                .update_one_by_id(table, id, patch, None, &props)
+                .await?;
+        }
+        Ok::<u64, DomainError>(written)
+    };
+    let (written, resolved) = within_criteria_change(because, template_name, writes).await;
+    Ok((written?, resolved))
+}
+
+/// [`write_monitors`] of one monitor, which its caller must be able to change.
+async fn write_monitor(
+    state: &CoreDomainState,
+    caller: &InteractionProps,
+    change: (CriteriaReplacedBecause, &str),
+    monitor: MonitorRecord,
+    patch: Map<String, Value>,
+) -> Result<ResolvedRecords, DomainError> {
+    let project_id = monitor.project_id.clone();
+    let writes = vec![(monitor, patch)];
+    let (written, resolved) = write_monitors(state, caller, &project_id, change, writes).await?;
+    if written == 0 {
+        return Err(DomainError::BadData(
+            MONITOR_TEMPLATE_MONITOR_UNREACHABLE_MESSAGE.to_string(),
+        ));
+    }
+    Ok(resolved)
+}
+
+/// Says on the alert policies of a template that every monitor runs it as it is now
+/// (`stampPolicyTemplateSync`). What was asked for is done by then, so a failure is only logged.
+async fn stamp_policies_of_synced_template(
+    state: &CoreDomainState,
+    template: &MonitorTemplateRecord,
+) {
+    let (Some(pool), Ok(project_id), Ok(template_id)) = (
+        state.store.pg_pool(),
+        Uuid::parse_str(&template.project_id),
+        Uuid::parse_str(&template.id),
+    ) else {
+        return;
+    };
+    if let Err(error) = stamp_policies_on_template(pool, project_id, template_id, None).await {
+        tracing::warn!(%template_id, %error, "could not say that a template's policies are synced");
+    }
 }
 
 /// Enqueues `MonitorTemplate:RunTemplateChanges` onto PostgreSQL `ou_jobs` (`QueueName::Worker`)
@@ -45,26 +124,13 @@ pub(in super::super) async fn enqueue_run_template_changes(
         return Ok(());
     };
     let queue = PgJobQueue::new(pool.clone());
-    let mut job = EnqueueJob::new(
-        QueueName::Worker.as_str(),
-        json!({
-            "jobName": RUN_TEMPLATE_CHANGES_JOB_NAME,
-            "data": {
-                "projectId": project_id,
-                "monitorTemplateChangeId": change_id,
-            }
-        }),
-    );
-    job.idempotency_key = Some(format!(
-        "monitor-template-change:{}",
-        change_id.trim().to_ascii_lowercase()
-    ));
-    queue.enqueue(&job).await.map_err(|err| {
-        DomainError::ServiceUnavailable(format!(
-            "Could not queue monitor template change execution: {err}"
-        ))
-    })?;
-    Ok(())
+    queue_template_change(&queue, project_id, change_id)
+        .await
+        .map_err(|err| {
+            DomainError::ServiceUnavailable(format!(
+                "Could not queue monitor template change execution: {err}"
+            ))
+        })
 }
 
 pub(in super::super) async fn template_sync_linked(
@@ -106,61 +172,49 @@ pub(in super::super) async fn template_sync_linked(
 
     // Validate and materialize every monitor update before persisting any row
     // (matches Node `MonitorTemplateService.syncLinkedMonitors`).
-    let mut prepared: Vec<(MonitorRecord, Option<Value>)> = Vec::new();
+    let mut writes = Vec::new();
     for mid in &tpl.linked_monitor_ids {
-        if let Some(mut mon) = state.store.get_monitor(mid).await? {
+        if let Some(mon) = state.store.get_monitor(mid).await? {
             if mon.project_id.eq_ignore_ascii_case(&project_id)
                 && reachable_updates.allows_monitor(&mon, &props, update)
             {
-                let old_steps = mon.monitor_steps.clone();
                 let provenance = lookup_auto_provisioned_device_id(&state, &mon).await;
-                apply_template_fields_to_monitor_with_provenance(
-                    &tpl,
-                    &mut mon,
-                    &fields,
-                    provenance.as_deref(),
-                )?;
-                complete_steps_from_template(&state, &mut mon, old_steps.as_ref()).await?;
-                prepared.push((mon, old_steps));
+                let patch = template_fields_patch(&tpl, &mon, &fields, provenance.as_deref())?;
+                if !patch.is_empty() {
+                    writes.push((mon, patch));
+                }
             }
         }
     }
 
-    let mut synced = 0usize;
-    let mut resolved_incidents = 0usize;
-    let mut resolved_alerts = 0usize;
-    let template_name = tpl.name.clone();
-    for (mon, old_steps) in prepared {
-        let new_steps = mon.monitor_steps.clone();
-        state.store.upsert_monitor(mon.clone()).await?;
-        let (ri, ra) = resolve_criteria_replaced_records(
-            &state,
-            &mon,
-            old_steps.as_ref(),
-            new_steps.as_ref(),
-            CriteriaReplacedBecause::SyncedFromTemplate,
-            &template_name,
-        )
-        .await;
-        resolved_incidents += ri;
-        resolved_alerts += ra;
-        synced += 1;
+    let change = (
+        CriteriaReplacedBecause::SyncedFromTemplate,
+        tpl.name.as_str(),
+    );
+    let (synced, resolved) = write_monitors(&state, &props, &project_id, change, writes).await?;
+    if synced > 0 && usize::try_from(synced).is_ok_and(|synced| synced == total_linked) {
+        stamp_policies_of_synced_template(&state, &tpl).await;
     }
-    tpl.last_synced_at_ms = Some(state.now_ms());
-    state.store.upsert_monitor_template(tpl).await?;
+    if state.store.pg_pool().is_none() {
+        tpl.last_synced_at_ms = Some(state.now_ms());
+        state.store.upsert_monitor_template(tpl).await?;
+    }
     let mut out = Map::new();
     out.insert("totalLinkedMonitors".to_string(), json!(total_linked));
     out.insert("syncedMonitors".to_string(), json!(synced));
-    if resolved_incidents > 0 {
-        out.insert(
-            "resolvedIncidentCount".to_string(),
-            json!(resolved_incidents),
-        );
-    }
-    if resolved_alerts > 0 {
-        out.insert("resolvedAlertCount".to_string(), json!(resolved_alerts));
-    }
+    say_what_was_resolved(&mut out, resolved);
     Ok(Json(Value::Object(out)))
+}
+
+fn say_what_was_resolved(answer: &mut Map<String, Value>, resolved: ResolvedRecords) {
+    for (key, count) in [
+        ("resolvedIncidentCount", resolved.incidents),
+        ("resolvedAlertCount", resolved.alerts),
+    ] {
+        if count > 0 {
+            answer.insert(key.to_string(), json!(count));
+        }
+    }
 }
 
 pub(in super::super) async fn template_sync_one(
@@ -185,8 +239,7 @@ pub(in super::super) async fn template_sync_one(
     let fields = parse_template_sync_fields(&payload)?;
     let tpl = require_project_template(&state, &props, &project_id, &tid).await?;
     let update = DatabaseRequestType::Update;
-    let mut mon =
-        require_template_target_monitor(&state, &props, update, &project_id, &mid).await?;
+    let mon = require_template_target_monitor(&state, &props, update, &project_id, &mid).await?;
     if !mon
         .monitor_template_id
         .as_deref()
@@ -194,35 +247,16 @@ pub(in super::super) async fn template_sync_one(
     {
         return Err(DomainError::BadData(MONITOR_NOT_LINKED_MESSAGE.to_string()));
     }
-    let old_steps = mon.monitor_steps.clone();
     let provenance = lookup_auto_provisioned_device_id(&state, &mon).await;
-    apply_template_fields_to_monitor_with_provenance(
-        &tpl,
-        &mut mon,
-        &fields,
-        provenance.as_deref(),
-    )?;
-    complete_steps_from_template(&state, &mut mon, old_steps.as_ref()).await?;
-    let new_steps = mon.monitor_steps.clone();
-    state.store.upsert_monitor(mon.clone()).await?;
-    let (resolved_incidents, resolved_alerts) = resolve_criteria_replaced_records(
-        &state,
-        &mon,
-        old_steps.as_ref(),
-        new_steps.as_ref(),
-        CriteriaReplacedBecause::SyncedFromTemplate,
-        &tpl.name,
-    )
-    .await;
+    let patch = template_fields_patch(&tpl, &mon, &fields, provenance.as_deref())?;
     let mut out = Map::new();
-    if resolved_incidents > 0 {
-        out.insert(
-            "resolvedIncidentCount".to_string(),
-            json!(resolved_incidents),
+    if !patch.is_empty() {
+        let change = (
+            CriteriaReplacedBecause::SyncedFromTemplate,
+            tpl.name.as_str(),
         );
-    }
-    if resolved_alerts > 0 {
-        out.insert("resolvedAlertCount".to_string(), json!(resolved_alerts));
+        let resolved = write_monitor(&state, &props, change, mon, patch).await?;
+        say_what_was_resolved(&mut out, resolved);
     }
     Ok(Json(Value::Object(out)))
 }
@@ -248,8 +282,7 @@ pub(in super::super) async fn template_link_monitor(
     assert_authenticated_project_principal(&props, &project_id)?;
     let mut tpl = require_project_template(&state, &props, &project_id, &tid).await?;
     let update = DatabaseRequestType::Update;
-    let mut mon =
-        require_template_target_monitor(&state, &props, update, &project_id, &mid).await?;
+    let mon = require_template_target_monitor(&state, &props, update, &project_id, &mid).await?;
     if !tpl.monitor_type.is_empty()
         && !mon.monitor_type.is_empty()
         && !tpl.monitor_type.eq_ignore_ascii_case(&mon.monitor_type)
@@ -267,58 +300,39 @@ pub(in super::super) async fn template_link_monitor(
         .get("applyTemplateSettings")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let mut resolved_incidents = 0usize;
-    let mut resolved_alerts = 0usize;
-    let outcome = if already_linked && !apply_settings {
-        "unchanged"
+    let mut patch = Map::new();
+    if !already_linked {
+        patch.insert("monitorTemplateId".to_string(), json!(tid));
+    }
+    if apply_settings {
+        let provenance = lookup_auto_provisioned_device_id(&state, &mon).await;
+        let settings =
+            template_fields_patch(&tpl, &mon, &LINKED_TEMPLATE_FIELDS, provenance.as_deref())?;
+        patch.extend(settings);
+    }
+    if patch.is_empty() {
+        return Ok(outcome_of_change("unchanged", ResolvedRecords::default()));
+    }
+    let because = if already_linked {
+        CriteriaReplacedBecause::SyncedFromTemplate
     } else {
-        if !tpl
-            .linked_monitor_ids
-            .iter()
-            .any(|id| id.eq_ignore_ascii_case(&mid))
-        {
-            tpl.linked_monitor_ids.push(mid.clone());
-        }
-        mon.monitor_template_id = Some(tid.clone());
-        let old_steps = mon.monitor_steps.clone();
-        if apply_settings {
-            let default_fields: Vec<String> = crate::monitors_parity::DEFAULT_TEMPLATE_SYNC_FIELDS
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect();
-            let provenance = lookup_auto_provisioned_device_id(&state, &mon).await;
-            apply_template_fields_to_monitor_with_provenance(
-                &tpl,
-                &mut mon,
-                &default_fields,
-                provenance.as_deref(),
-            )?;
-            complete_steps_from_template(&state, &mut mon, old_steps.as_ref()).await?;
-        }
-        let template_name = tpl.name.clone();
-        let new_steps = mon.monitor_steps.clone();
-        state.store.upsert_monitor_template(tpl).await?;
-        state.store.upsert_monitor(mon.clone()).await?;
-        if apply_settings {
-            let (ri, ra) = resolve_criteria_replaced_records(
-                &state,
-                &mon,
-                old_steps.as_ref(),
-                new_steps.as_ref(),
-                CriteriaReplacedBecause::LinkedToTemplate,
-                &template_name,
-            )
-            .await;
-            resolved_incidents = ri;
-            resolved_alerts = ra;
-        }
-        "changed"
+        CriteriaReplacedBecause::LinkedToTemplate
     };
-    Ok(Json(json!({
+    let change = (because, tpl.name.as_str());
+    let resolved = write_monitor(&state, &props, change, mon, patch).await?;
+    if state.store.pg_pool().is_none() && !already_linked {
+        tpl.linked_monitor_ids.push(mid);
+        state.store.upsert_monitor_template(tpl).await?;
+    }
+    Ok(outcome_of_change("changed", resolved))
+}
+
+fn outcome_of_change(outcome: &str, resolved: ResolvedRecords) -> Json<Value> {
+    Json(json!({
         "outcome": outcome,
-        "resolvedIncidentCount": resolved_incidents,
-        "resolvedAlertCount": resolved_alerts,
-    })))
+        "resolvedIncidentCount": resolved.incidents,
+        "resolvedAlertCount": resolved.alerts,
+    }))
 }
 
 pub(in super::super) async fn template_unlink_monitor(
@@ -342,8 +356,7 @@ pub(in super::super) async fn template_unlink_monitor(
     assert_authenticated_project_principal(&props, &project_id)?;
     let mut tpl = require_project_template(&state, &props, &project_id, &tid).await?;
     let update = DatabaseRequestType::Update;
-    let mut mon =
-        require_template_target_monitor(&state, &props, update, &project_id, &mid).await?;
+    let mon = require_template_target_monitor(&state, &props, update, &project_id, &mid).await?;
     // Unlinking from another template must not cut the monitor loose from
     // its own (Node's `MonitorTemplateService.unlinkMonitor`).
     if !mon
@@ -357,38 +370,20 @@ pub(in super::super) async fn template_unlink_monitor(
         .get("clearTemplateSettings")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let old_steps = mon.monitor_steps.clone();
-    let is_clearing = clear_settings && has_monitor_criteria(mon.monitor_steps.as_ref());
-    if is_clearing {
-        if let Some(steps) = mon.monitor_steps.as_ref() {
-            mon.monitor_steps = Some(clear_monitor_criteria(steps));
+    let mut patch = Map::from_iter([("monitorTemplateId".to_string(), Value::Null)]);
+    if let Some(steps) = mon.monitor_steps.as_ref() {
+        if clear_settings && has_monitor_criteria(Some(steps)) {
+            patch.insert("monitorSteps".to_string(), clear_monitor_criteria(steps));
         }
     }
-    tpl.linked_monitor_ids
-        .retain(|id| !id.eq_ignore_ascii_case(&mid));
-    mon.monitor_template_id = None;
-    let template_name = tpl.name.clone();
-    let new_steps = mon.monitor_steps.clone();
-    state.store.upsert_monitor_template(tpl).await?;
-    state.store.upsert_monitor(mon.clone()).await?;
-    let (resolved_incidents, resolved_alerts) = if is_clearing {
-        resolve_criteria_replaced_records(
-            &state,
-            &mon,
-            old_steps.as_ref(),
-            new_steps.as_ref(),
-            CriteriaReplacedBecause::ClearedOnUnlink,
-            &template_name,
-        )
-        .await
-    } else {
-        (0, 0)
-    };
-    Ok(Json(json!({
-        "outcome": "changed",
-        "resolvedIncidentCount": resolved_incidents,
-        "resolvedAlertCount": resolved_alerts,
-    })))
+    let change = (CriteriaReplacedBecause::ClearedOnUnlink, tpl.name.as_str());
+    let resolved = write_monitor(&state, &props, change, mon, patch).await?;
+    if state.store.pg_pool().is_none() {
+        tpl.linked_monitor_ids
+            .retain(|id| !id.eq_ignore_ascii_case(&mid));
+        state.store.upsert_monitor_template(tpl).await?;
+    }
+    Ok(outcome_of_change("changed", resolved))
 }
 
 /// Validates `deleteTemplateWhenDone` permission (table-level and per-record label/`Owned`

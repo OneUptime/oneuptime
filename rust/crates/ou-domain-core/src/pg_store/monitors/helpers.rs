@@ -143,7 +143,8 @@ pub(super) const UPSERT_TIMELINE_ROW: &str = r#"
 pub(super) const SELECT_TEMPLATE_CHANGE_COLS: &str = r#"SELECT "_id", "projectId", "monitorTemplateId",
     "monitorTemplateName", "status", "settings", "monitorIds", "results", "progress",
     "error", "stopRequestedAt", "networkDeviceAutoImportRuleId",
-    "networkDeviceAutoImportRuleName", "retryOfChangeId", "createdAt", "startedAt", "completedAt"
+    "networkDeviceAutoImportRuleName", "networkAlertPolicyId", "networkAlertPolicyName",
+    "retryOfChangeId", "createdAt", "startedAt", "completedAt"
     FROM "MonitorTemplateChange""#;
 
 pub(super) const UPSERT_TEMPLATE_CHANGE: &str = r#"
@@ -151,10 +152,12 @@ pub(super) const UPSERT_TEMPLATE_CHANGE: &str = r#"
       "monitorTemplateName", "status", "settings", "monitorIds", "results", "progress",
       "error", "stopRequestedAt", "networkDeviceAutoImportRuleId",
       "networkDeviceAutoImportRuleName", "retryOfChangeId", "startedAt", "completedAt",
-      "resumeCount", "version", "createdByActorType", "createdAt", "updatedAt")
+      "resumeCount", "version", "createdByActorType", "createdAt", "updatedAt",
+      "networkAlertPolicyId", "networkAlertPolicyName")
     VALUES ($1, $2, $3,
       COALESCE($4, (SELECT "templateName" FROM "MonitorTemplate" WHERE "_id" = $3)),
-      $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 0, 1, $17, COALESCE($18, now()), now())
+      $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 0, 1, $17, COALESCE($18, now()), now(),
+      $19, $20)
     ON CONFLICT ("_id") DO UPDATE SET "monitorTemplateId" = EXCLUDED."monitorTemplateId",
       "monitorTemplateName" = COALESCE(EXCLUDED."monitorTemplateName", c."monitorTemplateName"),
       "status" = EXCLUDED."status",
@@ -396,6 +399,8 @@ pub(super) fn change_from(row: &PgRow) -> Result<MonitorTemplateChangeRecord, sq
         is_template_deleted,
         auto_import_rule_id: uuid_text(row, "networkDeviceAutoImportRuleId")?,
         auto_import_rule_name: row.try_get("networkDeviceAutoImportRuleName")?,
+        network_alert_policy_id: uuid_text(row, "networkAlertPolicyId")?,
+        network_alert_policy_name: row.try_get("networkAlertPolicyName")?,
         retry_of_change_id: uuid_text(row, "retryOfChangeId")?,
         created_at_ms: ms_of(row, "createdAt")?,
         started_at_ms: ms_of(row, "startedAt")?,

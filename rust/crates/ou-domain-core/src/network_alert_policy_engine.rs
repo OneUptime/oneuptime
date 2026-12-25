@@ -14,7 +14,8 @@
 //!   policies (`stopIfPlanRefusesAnotherMonitor`);
 //! - a monitor of the policy whose device the scope no longer covers is deleted, through the
 //!   monitors' own delete pipeline;
-//! - a disabled policy's monitors are paused, an enabled one's resumed.
+//! - a disabled policy's monitors are paused, an enabled one's resumed;
+//! - a policy pointed at another template moves its monitors there ([`template_move`]).
 //!
 //! A run - one sweep tick for one project, or one policy saved - may write at most
 //! [`MAX_MONITORS_PER_POLICY_SYNC`] monitors; the rest is the next sweep's. What a run did is
@@ -29,12 +30,15 @@ use ou_billing::{
 };
 use ou_config::EnvSource;
 use ou_db_pg::{find_table, DbError, DeleteBy, InteractionProps, PgService, UpdateBy};
+use ou_model_hooks::monitor_template_change::stamp_policies_on_template;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use uuid::Uuid;
+
+mod template_move;
 
 /// Monitor writes one project's run may make (`MAX_MONITORS_PER_POLICY_SYNC`).
 pub const MAX_MONITORS_PER_POLICY_SYNC: usize = 500;
@@ -904,7 +908,18 @@ impl<'a> PolicyEngine<'a> {
         policy_id: Uuid,
         ctx: &mut PolicyRunContext,
     ) -> Result<Option<PolicySyncResult>, DbError> {
-        self.sync_policy_for(policy_id, ctx, None).await
+        self.sync_policy_for(policy_id, ctx, None, false).await
+    }
+
+    /// The same, of a policy that was just made or pointed at another template: a pass that left
+    /// nothing over and adopted nothing says that the policy's monitors run its template, once
+    /// none of them is on another (`stampTemplateSyncedOnCleanPass`).
+    pub async fn sync_policy_on_new_template(
+        &self,
+        policy_id: Uuid,
+        ctx: &mut PolicyRunContext,
+    ) -> Result<Option<PolicySyncResult>, DbError> {
+        self.sync_policy_for(policy_id, ctx, None, true).await
     }
 
     /// The same, for the devices `only` alone: the policy says nothing of itself then, as a run
@@ -914,6 +929,7 @@ impl<'a> PolicyEngine<'a> {
         policy_id: Uuid,
         ctx: &mut PolicyRunContext,
         only: Option<&[Uuid]>,
+        is_on_new_template: bool,
     ) -> Result<Option<PolicySyncResult>, DbError> {
         let row = sqlx::query(
             r#"SELECT "projectId", "name", "isEnabled", "monitorTemplateId", "scope"
@@ -1029,6 +1045,11 @@ impl<'a> PolicyEngine<'a> {
             )
             .await;
         }
+        if is_on_new_template && is_complete && error.is_none() && ctx.monitors_adopted == adopted {
+            stamp_policies_on_template(self.pool, project_id, template_id, Some(policy_id))
+                .await
+                .map_err(db)?;
+        }
         Ok(Some(PolicySyncResult {
             covered_devices: covered.len(),
             monitors_created: ctx.monitors_created - created,
@@ -1055,7 +1076,10 @@ impl<'a> PolicyEngine<'a> {
             if ctx.is_stopped || ctx.is_truncated {
                 break;
             }
-            if let Err(err) = self.sync_policy_for(id, &mut ctx, Some(device_ids)).await {
+            if let Err(err) = self
+                .sync_policy_for(id, &mut ctx, Some(device_ids), false)
+                .await
+            {
                 ctx.record_failure(format!("Could not sync policy {id}: {err}"));
             }
         }

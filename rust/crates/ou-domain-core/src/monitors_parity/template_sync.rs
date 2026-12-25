@@ -990,19 +990,6 @@ pub fn clear_monitor_criteria(monitor_steps: &Value) -> Value {
     cloned
 }
 
-/// Why a monitor's criteria were replaced (`CriteriaReplacedBecause` in `MonitorCriteriaReplaced.ts`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CriteriaReplacedBecause {
-    /// Linked to a template whose criteria replaced the monitor's.
-    LinkedToTemplate,
-    /// Unlinked from its template with `clearTemplateSettings: true`.
-    ClearedOnUnlink,
-    /// Synced from its template which no longer carries the criteria.
-    SyncedFromTemplate,
-    /// Direct criteria edit outside a template operation.
-    CriteriaChanged,
-}
-
 /// Auto-resolving incident and alert template IDs keyed by criteria ID
 /// (`MonitorAutoResolveTemplateIds` in `MonitorAutoResolveTemplates.ts`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

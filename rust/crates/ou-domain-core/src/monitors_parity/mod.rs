@@ -12,6 +12,7 @@ pub(super) use ou_db_pg::{
     find_table, CarryForward, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnUpdate, PgHookRegistry, PgService, UpdateBy,
 };
+pub use ou_model_hooks::monitor_template_change::CriteriaReplacedBecause;
 pub(super) use ou_tz::Tz;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::{PgPool, Row as _};
