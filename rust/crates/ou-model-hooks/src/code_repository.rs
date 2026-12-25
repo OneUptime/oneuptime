@@ -14,11 +14,12 @@ use crate::runner::is_kubernetes_agent_runner_row;
 use async_trait::async_trait;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::relation_id;
+use ou_db_pg::unused_code_connections::delete_unused_code_connections;
 use ou_db_pg::{
     CarryForward, CreateBy, DatabaseRequestType, DbError, DeleteBy, HookContext, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy, UserType,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -381,124 +382,7 @@ fn non_empty_installation_id(data: &PgRow) -> Option<String> {
 #[derive(Debug, Clone)]
 struct DeletedReposCarry {
     /// `(repo_id, project_id)` for deleted repos that held a `codeRepositoryConnectionId`.
-    connected_repos: Vec<(String, String)>,
-}
-
-async fn delete_unused_connections(ctx: HookContext<'_>, project_id: &str) {
-    let Some(conn_table) = find_table("CodeRepositoryConnection") else {
-        return;
-    };
-    let Some(repo_table) = find_table("CodeRepository") else {
-        return;
-    };
-
-    let mut conn_query = Map::new();
-    conn_query.insert(
-        "projectId".to_string(),
-        Value::String(project_id.to_string()),
-    );
-    let mut conn_select = Map::new();
-    conn_select.insert("_id".to_string(), Value::Bool(true));
-    let connections = match ctx
-        .service
-        .find_by(
-            conn_table,
-            conn_query,
-            Some(&conn_select),
-            None,
-            0,
-            1_000,
-            &InteractionProps::root_no_hooks(),
-            false,
-        )
-        .await
-    {
-        Ok(found) => found.rows,
-        Err(err) => {
-            tracing::error!(
-                project_id = %project_id,
-                error = %err,
-                "Could not list CodeRepositoryConnection rows for unused cleanup"
-            );
-            return;
-        }
-    };
-    if connections.is_empty() {
-        return;
-    }
-
-    let conn_ids: Vec<String> = connections
-        .iter()
-        .filter_map(|row| row.get("_id").and_then(relation_id::read))
-        .collect();
-    if conn_ids.is_empty() {
-        return;
-    }
-
-    let mut used_query = Map::new();
-    used_query.insert(
-        "projectId".to_string(),
-        Value::String(project_id.to_string()),
-    );
-    used_query.insert(
-        "codeRepositoryConnectionId".to_string(),
-        json!({ "_type": "Includes", "value": conn_ids }),
-    );
-    let mut used_select = Map::new();
-    used_select.insert("_id".to_string(), Value::Bool(true));
-    used_select.insert("codeRepositoryConnectionId".to_string(), Value::Bool(true));
-    let used_rows = match ctx
-        .service
-        .find_by(
-            repo_table,
-            used_query,
-            Some(&used_select),
-            None,
-            0,
-            1_000,
-            &InteractionProps::root_no_hooks(),
-            false,
-        )
-        .await
-    {
-        Ok(found) => found.rows,
-        Err(err) => {
-            tracing::error!(
-                project_id = %project_id,
-                error = %err,
-                "Could not check used CodeRepositoryConnection rows"
-            );
-            return;
-        }
-    };
-    let used_ids: BTreeSet<String> = used_rows
-        .iter()
-        .filter_map(|row| {
-            row.get("codeRepositoryConnectionId")
-                .and_then(relation_id::read)
-                .map(|id| id.to_ascii_lowercase())
-        })
-        .collect();
-
-    for conn_id in conn_ids {
-        if used_ids.contains(&conn_id.to_ascii_lowercase()) {
-            continue;
-        }
-        let Ok(uuid) = Uuid::try_parse(&conn_id) else {
-            continue;
-        };
-        if let Err(err) = ctx
-            .service
-            .delete_by(conn_table, DeleteBy::by_id(uuid, InteractionProps::root()))
-            .await
-        {
-            tracing::error!(
-                connection_id = %conn_id,
-                error = %err,
-                "Could not delete unused CodeRepositoryConnection"
-            );
-        }
-    }
+    connected_repos: Vec<(Uuid, Uuid)>,
 }
 
 /// `CodeRepository`'s hooks.
@@ -596,15 +480,15 @@ impl ModelHooks for CodeRepositoryHooks {
             .service
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
-        let connected_repos: Vec<(String, String)> = rows
-            .into_iter()
+        let connected_repos: Vec<(Uuid, Uuid)> = rows
+            .iter()
             .filter_map(|row| {
-                let _conn_id = row
-                    .get("codeRepositoryConnectionId")
-                    .and_then(relation_id::read)?;
-                let repo_id = row.get("_id").and_then(relation_id::read)?;
-                let project_id = row.get("projectId").and_then(relation_id::read)?;
-                Some((repo_id, project_id))
+                let id_in = |column: &str| {
+                    let id = relation_id::read(row.get(column)?)?;
+                    Uuid::parse_str(&id).ok()
+                };
+                id_in("codeRepositoryConnectionId")?;
+                Some((id_in("_id")?, id_in("projectId")?))
             })
             .collect();
         Ok(OnDelete::with_carry_forward(
@@ -625,18 +509,21 @@ impl ModelHooks for CodeRepositoryHooks {
         let Some(carry) = on_delete.carry_forward.take::<DeletedReposCarry>() else {
             return Ok(());
         };
-        let deleted_set: BTreeSet<String> = deleted_ids
-            .iter()
-            .map(|id| id.to_string().to_ascii_lowercase())
-            .collect();
-        let project_ids: BTreeSet<String> = carry
+        let deleted: BTreeSet<&Uuid> = deleted_ids.iter().collect();
+        let project_ids: BTreeSet<Uuid> = carry
             .connected_repos
             .into_iter()
-            .filter(|(repo_id, _)| deleted_set.contains(&repo_id.to_ascii_lowercase()))
-            .map(|(_, pid)| pid)
+            .filter(|(repo_id, _)| deleted.contains(repo_id))
+            .map(|(_, project_id)| project_id)
             .collect();
         for project_id in project_ids {
-            delete_unused_connections(ctx, &project_id).await;
+            // The repositories are deleted; a connection left over is harmless.
+            if let Err(error) = delete_unused_code_connections(ctx.service, project_id).await {
+                tracing::error!(
+                    "Could not delete project {project_id}'s unused code repository connections:"
+                );
+                tracing::error!("{error}");
+            }
         }
         Ok(())
     }

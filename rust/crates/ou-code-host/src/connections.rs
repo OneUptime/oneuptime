@@ -3,12 +3,10 @@
 //! repositories. Written and read only by the server, as root - by Code's connect routes,
 //! and by whatever reads a repository's code or hands its token to a Runner.
 
-use std::collections::HashSet;
 use std::fmt;
 
 use chrono::{DateTime, Utc};
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
-use ou_wire::LIMIT_MAX;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -17,9 +15,6 @@ use crate::{millis_text, object, table, uuid_of};
 
 /// The table connections are kept in.
 pub const CONNECTION_TABLE: &str = "CodeRepositoryConnection";
-
-/// The table repositories are kept in, which name the connection they are reached with.
-const REPOSITORY_TABLE: &str = "CodeRepository";
 
 /// How many of a token's last characters a person is shown, to tell tokens apart.
 const CREDENTIAL_HINT_LENGTH: usize = 4;
@@ -237,76 +232,6 @@ async fn update(db: &PgService, id: Uuid, data: PgRow) -> Result<(), DbError> {
     db.update_one_by_id(table(CONNECTION_TABLE)?, id, data, None, &props)
         .await
         .map(|_| ())
-}
-
-/// A project's connections no repository uses any more: deleted, so a token nobody needs
-/// is not kept. Called once repositories are deleted. A delete that fails is logged, as
-/// Node logs it, and the others go on; returns how many were deleted.
-pub async fn delete_unused_connections(db: &PgService, project_id: Uuid) -> Result<usize, DbError> {
-    let props = InteractionProps::root();
-    let project = json!(project_id.to_string());
-    let connections: Vec<Uuid> = db
-        .find_by(
-            table(CONNECTION_TABLE)?,
-            object([("projectId", project.clone())]),
-            Some(&object([("_id", json!(true))])),
-            None,
-            0,
-            LIMIT_MAX,
-            &props,
-            false,
-        )
-        .await?
-        .rows
-        .iter()
-        .filter_map(|row| uuid_of(row.get("_id")))
-        .collect();
-
-    if connections.is_empty() {
-        return Ok(0);
-    }
-
-    let ids: Vec<String> = connections.iter().map(Uuid::to_string).collect();
-    let used: HashSet<Uuid> = db
-        .find_by(
-            table(REPOSITORY_TABLE)?,
-            object([
-                ("projectId", project),
-                (
-                    "codeRepositoryConnectionId",
-                    json!({"_type": "Includes", "value": ids}),
-                ),
-            ]),
-            Some(&object([
-                ("_id", json!(true)),
-                ("codeRepositoryConnectionId", json!(true)),
-            ])),
-            None,
-            0,
-            LIMIT_MAX,
-            &props,
-            false,
-        )
-        .await?
-        .rows
-        .iter()
-        .filter_map(|row| uuid_of(row.get("codeRepositoryConnectionId")))
-        .collect();
-
-    let mut deleted = 0;
-    for id in connections.into_iter().filter(|id| !used.contains(id)) {
-        match db
-            .delete_one_by_id(table(CONNECTION_TABLE)?, id, false, &props)
-            .await
-        {
-            Ok(_) => deleted += 1,
-            Err(error) => {
-                tracing::error!("Could not delete unused code repository connection {id}:");
-                tracing::error!("{error}");
-            }
-        }
-    }
-    Ok(deleted)
 }
 
 /// Whether a connection is of a provider that has connections at all: GitLab, Forgejo
