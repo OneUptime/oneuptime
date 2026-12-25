@@ -734,6 +734,20 @@ async fn a_providers_refusal_is_told_without_its_answer_or_a_secret() -> TestRes
 }
 
 #[tokio::test]
+async fn a_number_its_provider_no_longer_knows_counts_as_given_back() -> TestResult {
+    for account in [telnyx_account(), plivo_account(None)] {
+        let answers = vec![(404, json!({ "error": "not found" })), (403, json!({}))];
+        let api = FakeApi::answering(answers).await?;
+        let releasing = provider(&account, Some(&api.base_url))?;
+        assert_eq!(releasing.release("14155550123").await, Ok(()));
+        // Any other refusal is one.
+        let refused = refusal(releasing.release("14155550123").await);
+        assert!(refused.ends_with("returned HTTP 403."), "{refused}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_busy_or_failing_provider_is_asked_three_times() -> TestResult {
     let api = FakeApi::answering(vec![
         (503, json!({})),
