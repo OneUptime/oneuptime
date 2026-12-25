@@ -564,7 +564,7 @@ pub fn merge_time_intervals_secs(intervals: &[(DateTime<Utc>, DateTime<Utc>)]) -
 
 /// The uptime over the seconds that were measured, or none where nothing was.
 fn uptime_percent(covered_secs: f64, downtime_secs: f64) -> Option<f64> {
-    (covered_secs > 0.0).then(|| (covered_secs - downtime_secs) / covered_secs * 100.0)
+    (covered_secs > 0.0).then_some((covered_secs - downtime_secs) / covered_secs * 100.0)
 }
 
 /// The page's average of its resources' figures, "96.03%". It reads 100% only for a page on which
