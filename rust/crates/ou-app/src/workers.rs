@@ -1256,6 +1256,9 @@ fn register_data_observability_executors(
 }
 
 #[cfg(test)]
+mod job_time_limits;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use ou_cache::LocalCacheBackend;

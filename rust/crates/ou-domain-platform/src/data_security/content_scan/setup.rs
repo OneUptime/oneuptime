@@ -22,7 +22,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// How long a content turn may run.
-const TURN_TIME_LIMIT_IN_MINUTES: i64 = 8;
+pub const TURN_TIME_LIMIT_IN_MINUTES: i64 = 8;
 /// The most data types of its own a project's scans look for.
 const MAX_CUSTOM_DATA_TYPES: i64 = 500;
 
