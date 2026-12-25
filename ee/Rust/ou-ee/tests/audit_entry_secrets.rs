@@ -2,9 +2,12 @@
 //! somebody typed into a step of a workflow, not what a step of a runbook printed, and not what an
 //! older server wrote into an entry in clear.
 
+#[path = "support/audit_queue.rs"]
+mod audit_queue;
 #[path = "support/clickhouse.rs"]
 mod clickhouse;
 
+use audit_queue::store_queued_entries;
 use axum::extract::State;
 use axum::routing::post;
 use axum::Router;
@@ -137,6 +140,7 @@ impl Audited {
 
     /// The changes every entry holds, as it is stored: each with its action.
     async fn stored(&self) -> Result<Vec<Value>, Problem> {
+        store_queued_entries(&self.pool, &self.clickhouse).await?;
         let sql = format!("SELECT action, changes FROM {AUDIT_LOG_CH_TABLE} ORDER BY _id");
         let rows: Vec<Value> = self.clickhouse.query_json_rows(&sql).await?;
         let entries = rows.iter().map(|row| {
@@ -149,6 +153,7 @@ impl Audited {
 
     /// Exports every entry there is, and answers what the webhook was sent of them.
     async fn exported(&self) -> Result<Vec<Value>, Problem> {
+        store_queued_entries(&self.pool, &self.clickhouse).await?;
         let store = PgGovernanceStore::new(self.pool.clone(), self.clickhouse.clone(), None);
         store.set_webhook_ssrf_policy(SsrfPolicy {
             allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
