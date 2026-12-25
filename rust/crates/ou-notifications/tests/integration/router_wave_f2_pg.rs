@@ -490,7 +490,7 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
         },
         DeliveryConfig::Server,
     )
-    .await;
+    .await?;
     assert!(receipt_ok);
     let tl1_status: String =
         sqlx::query_scalar(r#"SELECT "status" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#)
@@ -524,7 +524,7 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
         },
         DeliveryConfig::Server,
     )
-    .await;
+    .await?;
     assert!(receipt_fail);
     let tl2_status: String =
         sqlx::query_scalar(r#"SELECT "status" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#)

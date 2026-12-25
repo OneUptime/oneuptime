@@ -1,9 +1,12 @@
 //! Twilio status/AMD/incoming-call callbacks and Call & SMS Gateway send/test/callback handlers.
 
 use super::alt_callbacks::{project_call_sms_config_to_alternative_config, provider_kind_db_name};
+use super::provider_reports::{
+    count_voicemail, not_taken, reported_call, reported_sms, take_call_report, take_sms_report,
+    taken, ProviderReport,
+};
 use super::*;
 use crate::delivery_reports::provider_config_of_query;
-use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
 use crate::telephony_config::ServerTelephonyConfig;
 use crate::voice_sms::{
     build_call_and_sms_gateway_payload, verify_gateway_status_callback,
@@ -24,11 +27,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-
-pub(crate) fn is_stale_sms_status(current: Option<&str>, next: &str) -> bool {
-    let is_final = |s: &str| matches!(s, "Delivered" | "Undelivered" | "Failed");
-    current.is_some_and(is_final) && !is_final(next)
-}
+use std::time::Duration;
 
 fn map_twilio_sms_status(raw: &str) -> &'static str {
     match raw.to_ascii_lowercase().as_str() {
@@ -57,14 +56,12 @@ async fn collect_twilio_candidate_auth_tokens(
     state: &NotificationRouterState,
     store: &dyn stores::NotificationDataStore,
     project_id: Option<&str>,
-) -> Vec<String> {
+) -> Result<Vec<String>, DbError> {
     let mut auth_tokens = Vec::new();
     if let Some(proj_id) = project_id {
-        if let Ok(project_tokens) = store.list_project_twilio_auth_tokens(proj_id).await {
-            for tok in project_tokens {
-                if !tok.is_empty() && !auth_tokens.contains(&tok) {
-                    auth_tokens.push(tok);
-                }
+        for tok in store.list_project_twilio_auth_tokens(proj_id).await? {
+            if !tok.is_empty() && !auth_tokens.contains(&tok) {
+                auth_tokens.push(tok);
             }
         }
     }
@@ -77,469 +74,209 @@ async fn collect_twilio_candidate_auth_tokens(
             auth_tokens.push(server_tok.to_owned());
         }
     }
-    if let Ok(server_cfg) = store.load_server_telephony_config().await {
-        if let Some(tok) = server_cfg.twilio_auth_token() {
-            if !auth_tokens.iter().any(|t| t == tok) {
-                auth_tokens.push(tok.to_owned());
-            }
+    let server_cfg = store.load_server_telephony_config().await?;
+    if let Some(tok) = server_cfg.twilio_auth_token() {
+        if !auth_tokens.iter().any(|t| t == tok) {
+            auth_tokens.push(tok.to_owned());
         }
     }
-    auth_tokens
+    Ok(auth_tokens)
 }
 
-/// Whether Twilio signed a status or answering machine callback about a log of `project_id`'s,
-/// made at a URL that carries the log's `token` (`findTwilioAccountThatSigned`): through the
-/// server's own checks ([`NotificationRouterState::twilio_status_callback_checks`]), which log
-/// and count a refusal for OneUptime Health, else against every candidate auth token. `Err` is
-/// the answer to give when the accounts could not be read: Node's `next(err)`, a 500 Twilio
-/// sends the callback again on.
-#[allow(clippy::too_many_arguments)]
-async fn is_twilio_status_callback_signed(
-    state: &NotificationRouterState,
-    store: &dyn stores::NotificationDataStore,
+/// A status or answering machine callback of Twilio's, at the address of its own message.
+struct TwilioReport<'a> {
     callback: TwilioStatusCallback,
-    log_id: &str,
-    project_id: Option<&str>,
-    token: &str,
-    uri: &Uri,
-    headers: &HeaderMap,
-    body: &[u8],
-    params: &BTreeMap<String, Vec<String>>,
-) -> Result<bool, Response> {
-    if let Some(checks) = &state.twilio_status_callback_checks {
-        // As posted, in order: Twilio signs every value of a parameter posted twice.
-        let posted: Vec<(String, String)> = url::form_urlencoded::parse(body)
-            .into_owned()
-            .take(FORM_FIELD_LIMIT)
-            .collect();
-        return checks
-            .is_signed(TwilioStatusCallbackRequest {
-                callback,
-                log_id,
+    log_id: &'a str,
+    token: &'a str,
+    uri: &'a Uri,
+    headers: &'a HeaderMap,
+    body: &'a Bytes,
+    params: BTreeMap<String, Vec<String>>,
+}
+
+impl<'a> TwilioReport<'a> {
+    fn new(
+        callback: TwilioStatusCallback,
+        (log_id, token): (&'a str, &'a str),
+        (uri, headers, body): (&'a Uri, &'a HeaderMap, &'a Bytes),
+    ) -> Self {
+        Self {
+            callback,
+            log_id,
+            token,
+            uri,
+            headers,
+            body,
+            params: parse_form_params(body),
+        }
+    }
+
+    fn param(&self, name: &str) -> Option<&str> {
+        self.params.get(name)?.first().map(String::as_str)
+    }
+
+    /// Whose account the message went out on, by the address Twilio was given.
+    fn config(&self) -> DeliveryConfig {
+        provider_config_of_query(self.uri.query())
+    }
+
+    /// Passes when Twilio signed it with an account that sends for `project_id`
+    /// (`findTwilioAccountThatSigned`): by the server's own checks
+    /// ([`NotificationRouterState::twilio_status_callback_checks`]), which log and count a refusal
+    /// for OneUptime Health, else with every auth token there is. `Err` is the answer when none
+    /// did, or when they could not be read.
+    async fn signed(
+        &self,
+        state: &NotificationRouterState,
+        store: &dyn stores::NotificationDataStore,
+        project_id: Option<&str>,
+    ) -> Result<(), Response> {
+        let Self { uri, headers, .. } = *self;
+        let is_signed = if let Some(checks) = &state.twilio_status_callback_checks {
+            // As posted, in order: Twilio signs every value of a parameter posted twice.
+            let posted: Vec<(String, String)> = url::form_urlencoded::parse(self.body)
+                .into_owned()
+                .take(FORM_FIELD_LIMIT)
+                .collect();
+            let request = TwilioStatusCallbackRequest {
+                callback: self.callback,
+                log_id: self.log_id,
                 project_id,
                 headers,
-                original_url: uri.path_and_query().map_or(uri.path(), PathAndQuery::as_str),
+                original_url: uri
+                    .path_and_query()
+                    .map_or(uri.path(), PathAndQuery::as_str),
                 params: &posted,
-                url_secrets: &[token],
+                url_secrets: &[self.token],
+            };
+            let signed = checks.is_signed(request).await;
+            signed.map_err(DbError::Database)
+        } else {
+            let tokens = collect_twilio_candidate_auth_tokens(state, store, project_id).await;
+            let urls = twilio_webhook_urls(&state.twilio_public_base_url, headers, uri);
+            tokens.map(|tokens| {
+                call_keypad::verify_any_twilio_auth_token(&tokens, headers, &urls, &self.params)
             })
-            .await
-            .map_err(|err| {
-                tracing::error!(error = %err, log_id, "the {} could not be checked", callback.kind());
-                answers::unexplained_answer(&answers::request_id(headers))
-            });
+        };
+        match is_signed {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(json_error(
+                StatusCode::FORBIDDEN,
+                "invalid twilio signature",
+            )),
+            Err(error) => Err(not_taken(headers, &error)),
+        }
     }
-    let auth_tokens = collect_twilio_candidate_auth_tokens(state, store, project_id).await;
-    let urls = twilio_webhook_urls(&state.twilio_public_base_url, headers, uri);
-    Ok(call_keypad::verify_any_twilio_auth_token(
-        &auth_tokens,
-        headers,
-        &urls,
-        params,
-    ))
+
+    fn answer(&self, taken: Result<(), DbError>) -> Result<Response, Response> {
+        taken
+            .map(|()| (StatusCode::OK, Json(json!({}))).into_response())
+            .map_err(|error| not_taken(self.headers, &error))
+    }
 }
 
-/// `POST /sms/status-callback/{sms_log_id}/{token}` (`API/SMS.ts`, `#13923`):
-/// verifies the log's own per-message `statusCallbackToken` AND Twilio's signature
-/// against the project's `ProjectCallSMSConfig` auth tokens or the server's auth token.
+/// `POST /sms/status-callback/{sms_log_id}/{token}` (`API/SMS.ts`, `#13923`): what Twilio reports
+/// of an SMS, at an address that has a token of the SMS's own.
 pub(super) async fn handle_sms_status_callback_per_log(
     State(state): State<Arc<NotificationRouterState>>,
     Path((sms_log_id, token)): Path<(String, String)>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    let Some(store) = &state.data_store else {
-        return json_error(StatusCode::FORBIDDEN, "sms log store not configured");
-    };
-    let log = match store.find_sms_log_for_callback(&sms_log_id).await {
-        Ok(Some(row)) => row,
-        Ok(None) | Err(_) => return json_error(StatusCode::FORBIDDEN, "invalid callback"),
-    };
-    let Some(expected_token) = log.status_callback_token.as_deref() else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    };
-    if !constant_time_str_eq(expected_token, &token) {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    }
-
-    let params = parse_form_params(&body);
-    match is_twilio_status_callback_signed(
-        &state,
-        store.as_ref(),
+) -> Result<Response, Response> {
+    let (store, log) = reported_sms(&state, &headers, &sms_log_id, &token).await?;
+    let posted = TwilioReport::new(
         TwilioStatusCallback::SmsStatus,
-        &log.id,
-        log.project_id.as_deref(),
-        &token,
-        &uri,
-        &headers,
-        &body,
-        &params,
-    )
-    .await
-    {
-        Ok(true) => {}
-        Ok(false) => return json_error(StatusCode::FORBIDDEN, "invalid twilio signature"),
-        Err(answer) => return answer,
-    }
+        (&log.id, &token),
+        (&uri, &headers, &body),
+    );
+    let project = log.project_id.as_deref();
+    posted.signed(&state, store, project).await?;
 
-    let raw_status = params
-        .get("MessageStatus")
-        .or_else(|| params.get("SmsStatus"))
-        .and_then(|v| v.first())
-        .map(String::as_str)
-        .unwrap_or("");
-    let next_status = map_twilio_sms_status(raw_status);
-    let error_code = params
-        .get("ErrorCode")
-        .and_then(|v| v.first())
-        .map(String::as_str);
-    let error_message = params
-        .get("ErrorMessage")
-        .and_then(|v| v.first())
-        .map(String::as_str);
-
-    if !is_stale_sms_status(log.status.as_deref(), next_status) {
-        let moved = match store
-            .move_sms_log_status(
-                &log.id,
-                log.status.as_deref(),
-                next_status,
-                error_message,
-                error_code,
-            )
-            .await
-        {
-            Ok(moved) => moved,
-            Err(err) => {
-                tracing::warn!(
-                    error = %err,
-                    sms_log_id = %log.id,
-                    next_status,
-                    "Failed to update SmsLog status from Twilio callback"
-                );
-                return json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "failed to update sms log status",
-                );
-            }
-        };
-        // How it ended, for OneUptime Health > Delivery: once, by the callback that moved its
-        // log into it, on the account its callback's address names (`recordDelivery`).
-        let config = provider_config_of_query(uri.query());
-        if moved {
-            crate::delivery_reports::count_sms_report(
-                log.status.as_deref(),
-                next_status,
-                crate::delivery_reports::ReportedMessage {
-                    provider: DeliveryProvider::Twilio,
-                    config,
-                    is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
-                    project_id: log.project_id.as_deref(),
-                    written_at: log.created_at,
-                },
-                crate::delivery_reports::twilio_reason(error_code),
-            );
-            if let (Some(tid), Some((tl_status, tl_default))) = (
-                log.user_on_call_log_timeline_id.as_deref(),
-                alt_callbacks::timeline_outcome_for_sms_status(next_status),
-            ) {
-                let msg = error_message
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(tl_default);
-                if let Err(err) = store
-                    .record_on_call_timeline_provider_report(tid, tl_status, msg)
-                    .await
-                {
-                    tracing::warn!(
-                        error = %err,
-                        timeline_id = tid,
-                        status = tl_status,
-                        "Failed recording Twilio SMS provider report on on-call timeline"
-                    );
-                }
-            }
-            if config == DeliveryConfig::Server {
-                if next_status == "Delivered" {
-                    if let Err(err) = store
-                        .record_server_sending_health(&ServerSendingOutcome::success(
-                            ServerSendingChannel::Sms,
-                        ))
-                        .await
-                    {
-                        tracing::warn!(error = %err, "Failed recording SMS server sending health success");
-                    }
-                } else if matches!(next_status, "Failed" | "Undelivered") {
-                    let msg = error_message
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("SMS delivery failed");
-                    if let Err(err) = store
-                        .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
-                            ServerSendingChannel::Sms,
-                            "",
-                            msg,
-                            error_code.map(str::to_owned),
-                        ))
-                        .await
-                    {
-                        tracing::warn!(error = %err, "Failed recording SMS server sending health failure");
-                    }
-                }
-            }
-        }
-    }
-
-    (StatusCode::OK, Json(json!({}))).into_response()
+    let status = posted.param("MessageStatus");
+    let status = status.or_else(|| posted.param("SmsStatus"));
+    let status = map_twilio_sms_status(status.unwrap_or_default());
+    let report = ProviderReport {
+        message: posted.param("ErrorMessage"),
+        error_code: posted.param("ErrorCode"),
+        ..ProviderReport::new(status, DeliveryProvider::Twilio, posted.config())
+    };
+    posted.answer(take_sms_report(store, &log, &report).await)
 }
 
-/// `POST /call/status-callback/{call_log_id}/{token}` (`API/Call.ts`, `#13923`):
-/// verifies the log's own per-call `statusCallbackToken` AND Twilio's signature.
+/// `POST /call/status-callback/{call_log_id}/{token}` (`API/Call.ts`, `#13923`): the same for a
+/// call.
 pub(super) async fn handle_call_status_callback_per_log(
     State(state): State<Arc<NotificationRouterState>>,
     Path((call_log_id, token)): Path<(String, String)>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    let Some(store) = &state.data_store else {
-        return json_error(StatusCode::FORBIDDEN, "call log store not configured");
-    };
-    let log = match store.find_call_log_for_callback(&call_log_id).await {
-        Ok(Some(row)) => row,
-        Ok(None) | Err(_) => return json_error(StatusCode::FORBIDDEN, "invalid callback"),
-    };
-    let Some(expected_token) = log.status_callback_token.as_deref() else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    };
-    if !constant_time_str_eq(expected_token, &token) {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    }
-
-    let params = parse_form_params(&body);
-    match is_twilio_status_callback_signed(
-        &state,
-        store.as_ref(),
+) -> Result<Response, Response> {
+    let (store, log) = reported_call(&state, &headers, &call_log_id, &token).await?;
+    let posted = TwilioReport::new(
         TwilioStatusCallback::CallStatus,
-        &log.id,
-        log.project_id.as_deref(),
-        &token,
-        &uri,
-        &headers,
-        &body,
-        &params,
-    )
-    .await
-    {
-        Ok(true) => {}
-        Ok(false) => return json_error(StatusCode::FORBIDDEN, "invalid twilio signature"),
-        Err(answer) => return answer,
-    }
+        (&log.id, &token),
+        (&uri, &headers, &body),
+    );
+    let project = log.project_id.as_deref();
+    posted.signed(&state, store, project).await?;
 
-    let raw_status = params
-        .get("CallStatus")
-        .and_then(|v| v.first())
-        .map(String::as_str)
-        .unwrap_or("");
-    let next_status = map_twilio_call_status(raw_status);
-    let error_code = params
-        .get("ErrorCode")
-        .and_then(|v| v.first())
-        .map(String::as_str);
-
-    // How the call ended, for OneUptime Health > Delivery (`recordCallEnd`): once a call, by its
-    // status callback - a machine's answer written first by its answering machine callback is
-    // an answered call too.
-    let message = crate::delivery_reports::ReportedMessage {
-        provider: DeliveryProvider::Twilio,
-        config: provider_config_of_query(uri.query()),
-        is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
-        project_id: log.project_id.as_deref(),
-        written_at: log.created_at,
+    let lasted = posted.param("CallDuration");
+    let lasted = lasted.and_then(|seconds| seconds.trim().parse::<u64>().ok());
+    let status = map_twilio_call_status(posted.param("CallStatus").unwrap_or_default());
+    let report = ProviderReport {
+        error_code: posted.param("ErrorCode"),
+        lasted: lasted.map(Duration::from_secs),
+        ..ProviderReport::new(status, DeliveryProvider::Twilio, posted.config())
     };
-    // How long the call lasted, in seconds, as Twilio says: what its answer's time leaves out.
-    let lasted = params
-        .get("CallDuration")
-        .and_then(|v| v.first())
-        .and_then(|seconds| seconds.trim().parse::<u64>().ok())
-        .map(std::time::Duration::from_secs);
     if log.status.as_deref() == Some("Voicemail") {
-        crate::delivery_reports::count_twilio_call_report("Voicemail", message, lasted);
+        count_voicemail(&log, &report);
     }
-    if alt_callbacks::is_call_status_before_outcome(log.status.as_deref()) {
-        let moved = match store
-            .move_call_log_status(
-                &log.id,
-                log.status.as_deref(),
-                next_status,
-                None,
-                error_code,
-            )
-            .await
-        {
-            Ok(moved) => moved,
-            Err(err) => {
-                tracing::warn!(
-                    error = %err,
-                    call_log_id = %log.id,
-                    next_status,
-                    "Failed to update CallLog status from Twilio callback"
-                );
-                return json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "failed to update call log status",
-                );
-            }
-        };
-        if moved {
-            crate::delivery_reports::count_twilio_call_report(next_status, message, lasted);
-            if let (Some(tid), Some((tl_status, tl_default))) = (
-                log.user_on_call_log_timeline_id.as_deref(),
-                alt_callbacks::timeline_outcome_for_call_status(next_status),
-            ) {
-                if let Err(err) = store
-                    .record_on_call_timeline_provider_report(tid, tl_status, tl_default)
-                    .await
-                {
-                    tracing::warn!(
-                        error = %err,
-                        timeline_id = tid,
-                        status = tl_status,
-                        "Failed recording Twilio call provider report on on-call timeline"
-                    );
-                }
-            }
-            if message.config == DeliveryConfig::Server {
-                if next_status == "Success" {
-                    if let Err(err) = store
-                        .record_server_sending_health(&ServerSendingOutcome::success(
-                            ServerSendingChannel::Call,
-                        ))
-                        .await
-                    {
-                        tracing::warn!(error = %err, "Failed recording call server sending health success");
-                    }
-                } else if next_status == "Error" {
-                    if let Err(err) = store
-                        .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
-                            ServerSendingChannel::Call,
-                            "",
-                            "Call failed",
-                            error_code.map(str::to_owned),
-                        ))
-                        .await
-                    {
-                        tracing::warn!(error = %err, "Failed recording call server sending health failure");
-                    }
-                }
-            }
-        }
-    }
-
-    (StatusCode::OK, Json(json!({}))).into_response()
+    posted.answer(take_call_report(store, &log, &report).await)
 }
 
-/// `POST /call/amd-callback/{call_log_id}/{token}` (`API/Call.ts`, `#14455` Finding 3):
-/// Twilio asynchronous Answering Machine Detection callback. Marks the call as `Voicemail`
-/// and transitions an unacknowledged `UserOnCallLogTimeline` to `Not Answered`.
+/// `POST /call/amd-callback/{call_log_id}/{token}` (`API/Call.ts`, `#14455` Finding 3): what
+/// Twilio heard answer a call. A machine: the call is `Voicemail`, and its page `Not Answered`,
+/// unless the person answered the page before.
 pub(super) async fn handle_call_amd_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path((call_log_id, token)): Path<(String, String)>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    let Some(store) = &state.data_store else {
-        return json_error(StatusCode::FORBIDDEN, "call log store not configured");
-    };
-    let log = match store.find_call_log_for_callback(&call_log_id).await {
-        Ok(Some(row)) => row,
-        Ok(None) | Err(_) => return json_error(StatusCode::FORBIDDEN, "invalid callback"),
-    };
-    let Some(expected_token) = log.status_callback_token.as_deref() else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    };
-    if !constant_time_str_eq(expected_token, &token) {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    }
-
-    let params = parse_form_params(&body);
-    match is_twilio_status_callback_signed(
-        &state,
-        store.as_ref(),
+) -> Result<Response, Response> {
+    let (store, log) = reported_call(&state, &headers, &call_log_id, &token).await?;
+    let posted = TwilioReport::new(
         TwilioStatusCallback::CallAnsweringMachine,
-        &log.id,
-        log.project_id.as_deref(),
-        &token,
-        &uri,
-        &headers,
-        &body,
-        &params,
-    )
-    .await
-    {
-        Ok(true) => {}
-        Ok(false) => return json_error(StatusCode::FORBIDDEN, "invalid twilio signature"),
-        Err(answer) => return answer,
-    }
+        (&log.id, &token),
+        (&uri, &headers, &body),
+    );
+    let project = log.project_id.as_deref();
+    posted.signed(&state, store, project).await?;
 
-    let answered_by = params
-        .get("AnsweredBy")
-        .and_then(|v| v.first())
-        .map(|s| s.trim().to_ascii_lowercase())
-        .unwrap_or_default();
+    let answered_by = posted.param("AnsweredBy").unwrap_or_default();
+    let answered_by = answered_by.trim().to_ascii_lowercase();
     let is_machine = matches!(
         answered_by.as_str(),
         "machine_start" | "machine_end_beep" | "machine_end_silence" | "machine_end_other" | "fax"
     );
     if !is_machine {
-        return (StatusCode::OK, Json(json!({}))).into_response();
+        return posted.answer(Ok(()));
     }
-
-    if let Some(tid) = log.user_on_call_log_timeline_id.as_deref() {
-        match store.is_on_call_timeline_acknowledged(tid).await {
-            Ok(true) => return (StatusCode::OK, Json(json!({}))).into_response(),
+    if let Some(page) = log.user_on_call_log_timeline_id.as_deref() {
+        match store.is_on_call_timeline_acknowledged(page).await {
             Ok(false) => {}
-            Err(err) => {
-                tracing::warn!(
-                    error = %err,
-                    timeline_id = tid,
-                    "Failed checking on-call timeline acknowledgement in AMD callback"
-                );
-            }
+            Ok(true) => return posted.answer(Ok(())),
+            Err(error) => return posted.answer(Err(error)),
         }
     }
-
-    let can_mark_voicemail = alt_callbacks::is_call_status_before_outcome(log.status.as_deref());
-    if can_mark_voicemail {
-        let msg = format!("Call was answered by an answering machine ({answered_by}).");
-        if let Err(err) = store
-            .update_call_log_status(&log.id, "Voicemail", Some(&msg), None)
-            .await
-        {
-            tracing::warn!(
-                error = %err,
-                call_log_id = %log.id,
-                "Failed to update CallLog status to Voicemail in AMD callback"
-            );
-            return json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "failed to update call log status",
-            );
-        }
-        if let Some(tid) = log.user_on_call_log_timeline_id.as_deref() {
-            if let Err(err) = store
-                .record_on_call_timeline_provider_report(tid, "Not Answered", &msg)
-                .await
-            {
-                tracing::warn!(
-                    error = %err,
-                    timeline_id = tid,
-                    "Failed recording AMD Not Answered report on on-call timeline"
-                );
-            }
-        }
-    }
-
-    (StatusCode::OK, Json(json!({}))).into_response()
+    let message = format!("Call was answered by an answering machine ({answered_by}).");
+    let report = ProviderReport {
+        message: Some(&message),
+        ..ProviderReport::new("Voicemail", DeliveryProvider::Twilio, posted.config())
+    };
+    posted.answer(take_call_report(store, &log, &report).await)
 }
 
 /// Legacy single-segment Twilio delivery-status callback (`/{token}`).
@@ -746,16 +483,11 @@ fn map_gateway_call_status(raw: &str) -> Option<&'static str> {
 async fn signed_by_gateway(
     state: &NotificationRouterState,
     store: &dyn stores::NotificationDataStore,
+    headers: &HeaderMap,
     project_id: Option<&str>,
     is_signed_with: impl Fn(&str) -> bool,
 ) -> Result<(), Response> {
-    let could_not_read = |error: DbError| {
-        tracing::error!(%error, "whether a gateway signed its report could not be read");
-        json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "failed to read the gateway's settings",
-        )
-    };
+    let could_not_read = |error: DbError| not_taken(headers, &error);
     let stand_in = state.gateway_client.iter();
     let mut secrets: Vec<String> = stand_in.map(|gateway| gateway.secret.clone()).collect();
     let server = store.load_server_telephony_config().await;
@@ -784,238 +516,77 @@ async fn signed_by_gateway(
     }
 }
 
-/// Writes how the server's own gateway does. A project's says nothing about it.
-async fn note_server_health(
-    store: &dyn stores::NotificationDataStore,
-    config: DeliveryConfig,
-    outcome: Option<ServerSendingOutcome>,
-) {
-    let Some(outcome) = outcome.filter(|_| config == DeliveryConfig::Server) else {
-        return;
-    };
-    if let Err(error) = store.record_server_sending_health(&outcome).await {
-        tracing::warn!(%error, "what a gateway reported could not be noted for the server");
-    }
-}
-
 /// `POST /call-and-sms-gateway/status-callback/{channel}/{log_id}/{token}` (`#14455` Finding 4):
-/// Node's 3-part SMS & Call Gateway delivery report callback authenticated by per-log
-/// `statusCallbackToken` AND `X-OneUptime-Signature` against project or server gateway secrets.
+/// what a gateway reports of an SMS or a call, with the token of the message's own and signed with
+/// the secret of the project's gateway or of the server's.
 pub(super) async fn handle_gateway_status_callback_per_log(
     State(state): State<Arc<NotificationRouterState>>,
     Path((channel, log_id, token)): Path<(String, String, String)>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
-) -> Response {
+) -> Result<Response, Response> {
     // Whose gateway reports: what a project's own does says nothing about the server's.
     let config = provider_config_of_query(uri.query());
-    let channel_lower = channel.trim().to_ascii_lowercase();
-    if channel_lower != "sms" && channel_lower != "call" {
-        return json_error(StatusCode::BAD_REQUEST, "invalid gateway channel");
-    }
-    let Some(store) = &state.data_store else {
-        return json_error(StatusCode::FORBIDDEN, "gateway log store not configured");
-    };
     let sig = header_str(&headers, "x-oneuptime-signature").unwrap_or("");
-    let parsed = serde_json::from_slice::<Value>(&body).ok();
-    let raw_status = parsed
-        .as_ref()
-        .and_then(|v| v.get("status").and_then(Value::as_str))
-        .unwrap_or("");
-    let status_message = parsed
-        .as_ref()
-        .and_then(|v| {
-            v.get("statusMessage")
-                .or_else(|| v.get("message"))
-                .or_else(|| v.get("error"))
-                .and_then(Value::as_str)
-        })
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let error_code = parsed
-        .as_ref()
-        .and_then(|v| v.get("errorCode").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    if channel_lower == "sms" {
-        let Ok(Some(log)) = store.find_sms_log_for_callback(&log_id).await else {
-            return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
-        };
-        let Some(expected_token) = log.status_callback_token.as_deref() else {
-            return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-        };
-        let is_signed_with = |secret: &str| {
-            verify_gateway_status_callback(secret, sig, &body, expected_token, &token)
-        };
-        let project_id = log.project_id.as_deref();
-        if let Err(answer) =
-            signed_by_gateway(&state, store.as_ref(), project_id, is_signed_with).await
-        {
-            return answer;
-        }
-        if let Some(next_status) = map_gateway_sms_status(raw_status) {
-            if !is_stale_sms_status(log.status.as_deref(), next_status) {
-                let default_msg = format!("Gateway reported SMS status: {next_status}.");
-                let msg = status_message.unwrap_or(&default_msg);
-                let moved = match store
-                    .move_sms_log_status(
-                        &log.id,
-                        log.status.as_deref(),
-                        next_status,
-                        Some(msg),
-                        error_code,
-                    )
-                    .await
-                {
-                    Ok(moved) => moved,
-                    Err(err) => {
-                        tracing::warn!(
-                            error = %err,
-                            sms_log_id = %log.id,
-                            next_status,
-                            "Failed to update SmsLog status from gateway delivery callback"
-                        );
-                        return json_error(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "failed to update sms log status",
-                        );
-                    }
-                };
-                // Counted once (`recordDelivery`).
-                if moved {
-                    crate::delivery_reports::count_sms_report(
-                        log.status.as_deref(),
-                        next_status,
-                        crate::delivery_reports::ReportedMessage {
-                            provider: DeliveryProvider::SmsAndCallGateway,
-                            config,
-                            is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
-                            project_id: log.project_id.as_deref(),
-                            written_at: log.created_at,
-                        },
-                        None,
-                    );
-                    if let (Some(tid), Some((tl_status, _))) = (
-                        log.user_on_call_log_timeline_id.as_deref(),
-                        alt_callbacks::timeline_outcome_for_sms_status(next_status),
-                    ) {
-                        if let Err(err) = store
-                            .record_on_call_timeline_provider_report(tid, tl_status, msg)
-                            .await
-                        {
-                            tracing::warn!(
-                                error = %err,
-                                timeline_id = tid,
-                                status = tl_status,
-                                "Failed recording gateway SMS report on on-call timeline"
-                            );
-                        }
-                    }
-                    let health = match next_status {
-                        "Delivered" => {
-                            Some(ServerSendingOutcome::success(ServerSendingChannel::Sms))
-                        }
-                        "Failed" | "Undelivered" => Some(ServerSendingOutcome::recipient_refusal(
-                            ServerSendingChannel::Sms,
-                            "",
-                            msg,
-                            error_code.map(str::to_owned),
-                        )),
-                        _ => None,
-                    };
-                    note_server_health(store.as_ref(), config, health).await;
-                }
-            }
-        }
-        return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
-    }
-
-    let Ok(Some(log)) = store.find_call_log_for_callback(&log_id).await else {
-        return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
-    };
-    let Some(expected_token) = log.status_callback_token.as_deref() else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    };
     let is_signed_with =
-        |secret: &str| verify_gateway_status_callback(secret, sig, &body, expected_token, &token);
-    let project_id = log.project_id.as_deref();
-    if let Err(answer) = signed_by_gateway(&state, store.as_ref(), project_id, is_signed_with).await
-    {
-        return answer;
-    }
-    if let Some(next_status) = map_gateway_call_status(raw_status) {
-        if alt_callbacks::is_call_status_before_outcome(log.status.as_deref()) {
-            let default_msg = format!("Gateway reported call status: {next_status}.");
-            let msg = status_message.unwrap_or(&default_msg);
-            let moved = match store
-                .move_call_log_status(
-                    &log.id,
-                    log.status.as_deref(),
-                    next_status,
-                    Some(msg),
-                    error_code,
-                )
-                .await
-            {
-                Ok(moved) => moved,
-                Err(err) => {
-                    tracing::warn!(
-                        error = %err,
-                        call_log_id = %log.id,
-                        next_status,
-                        "Failed to update CallLog status from gateway delivery callback"
-                    );
-                    return json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "failed to update call log status",
-                    );
+        |secret: &str| verify_gateway_status_callback(secret, sig, &body, &token, &token);
+    let posted = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+    let text = |name: &str| posted.get(name).and_then(Value::as_str);
+    let raw_status = text("status").unwrap_or("");
+    let message = text("statusMessage")
+        .or_else(|| text("message"))
+        .or_else(|| text("error"));
+    let message = message.map(str::trim).filter(|said| !said.is_empty());
+    let error_code = text("errorCode").map(str::trim);
+    let error_code = error_code.filter(|code| !code.is_empty());
+    let gateway = DeliveryProvider::SmsAndCallGateway;
+
+    let written = match channel.trim().to_ascii_lowercase().as_str() {
+        "sms" => {
+            let (store, log) = reported_sms(&state, &headers, &log_id, &token).await?;
+            let project = log.project_id.as_deref();
+            signed_by_gateway(&state, store, &headers, project, is_signed_with).await?;
+            match map_gateway_sms_status(raw_status) {
+                Some(status) => {
+                    let otherwise = format!("Gateway reported SMS status: {status}.");
+                    let report = ProviderReport {
+                        message: message.or(Some(&otherwise)),
+                        error_code,
+                        ..ProviderReport::new(status, gateway, config)
+                    };
+                    take_sms_report(store, &log, &report).await
                 }
-            };
-            if moved {
-                // How the call ended (`recordCallEnd`).
-                crate::delivery_reports::count_call_report(
-                    next_status,
-                    crate::delivery_reports::ReportedMessage {
-                        provider: DeliveryProvider::SmsAndCallGateway,
-                        config,
-                        is_on_call_page: log.user_on_call_log_timeline_id.is_some(),
-                        project_id: log.project_id.as_deref(),
-                        written_at: log.created_at,
-                    },
-                );
-                if let (Some(tid), Some((tl_status, _))) = (
-                    log.user_on_call_log_timeline_id.as_deref(),
-                    alt_callbacks::timeline_outcome_for_call_status(next_status),
-                ) {
-                    if let Err(err) = store
-                        .record_on_call_timeline_provider_report(tid, tl_status, msg)
-                        .await
-                    {
-                        tracing::warn!(
-                            error = %err,
-                            timeline_id = tid,
-                            status = tl_status,
-                            "Failed recording gateway call report on on-call timeline"
-                        );
-                    }
-                }
-                let health = match next_status {
-                    "Success" => Some(ServerSendingOutcome::success(ServerSendingChannel::Call)),
-                    "Error" => Some(ServerSendingOutcome::recipient_refusal(
-                        ServerSendingChannel::Call,
-                        "",
-                        msg,
-                        error_code.map(str::to_owned),
-                    )),
-                    _ => None,
-                };
-                note_server_health(store.as_ref(), config, health).await;
+                None => Ok(()),
             }
         }
-    }
-    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+        "call" => {
+            let (store, log) = reported_call(&state, &headers, &log_id, &token).await?;
+            let project = log.project_id.as_deref();
+            signed_by_gateway(&state, store, &headers, project, is_signed_with).await?;
+            match map_gateway_call_status(raw_status) {
+                Some(status) => {
+                    let otherwise = format!("Gateway reported call status: {status}.");
+                    let report = ProviderReport {
+                        message: message.or(Some(&otherwise)),
+                        error_code,
+                        ..ProviderReport::new(status, gateway, config)
+                    };
+                    take_call_report(store, &log, &report).await
+                }
+                None => Ok(()),
+            }
+        }
+        _ => {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "invalid gateway channel",
+            ))
+        }
+    };
+    written
+        .map(|()| taken())
+        .map_err(|error| not_taken(&headers, &error))
 }
 
 #[cfg(test)]

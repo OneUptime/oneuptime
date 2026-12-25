@@ -77,6 +77,7 @@ mod pg_and_valkey_stores;
 mod phone_numbers_pg;
 mod plivo_calls_pg;
 mod provider_answers;
+mod provider_reports_pg;
 mod provider_requests;
 mod provider_servers_pg;
 mod provider_webhooks;
