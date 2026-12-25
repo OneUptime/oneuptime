@@ -990,6 +990,59 @@ async fn claims_no_more_than_asked_and_skips_rows_another_claim_holds() -> TestR
     Ok(())
 }
 
+/// It cost each monitor of the claim its turn, a daily one a whole day (#17769).
+#[tokio::test]
+async fn a_monitor_is_still_due_when_a_read_after_its_claim_failed() -> TestResult {
+    let Some(fx) = fixture().await? else {
+        return Ok(());
+    };
+    let pool = &fx.pool;
+    let project_id = project(pool, Uuid::new_v4()).await?;
+    let probe_id = probe(pool, "k", "P", true).await?;
+    let with_a_secret = port_steps()?
+        .to_string()
+        .replace("127.0.0.1", "{{monitorSecrets.host}}");
+    let daily = monitor(
+        pool,
+        MonitorSeed {
+            id: Uuid::new_v4(),
+            project_id,
+            status_id: monitor_status(pool, project_id).await?,
+            monitor_type: "Port",
+            interval: Some("0 0 * * *"),
+            steps: serde_json::from_str(&with_a_secret)?,
+        },
+    )
+    .await?;
+    let due_since = Utc::now() - Duration::minutes(10);
+    let row = monitor_probe(pool, project_id, probe_id, daily, Some(due_since)).await?;
+    let before = pings_of(pool, row).await?;
+    let probe_id = probe_id.to_string();
+
+    // The first read after a claim, and the last.
+    for (table, column) in [
+        ("Monitor", "probeMonitorStepsVersion"),
+        ("MonitorSecret", "secretValue"),
+    ] {
+        let rename = |from: &str, to: &str| {
+            sqlx::AssertSqlSafe(format!(
+                r#"ALTER TABLE "{table}" RENAME COLUMN "{from}" TO "{to}""#
+            ))
+        };
+        sqlx::query(rename(column, "away")).execute(pool).await?;
+        let claim = fx.store.claim_monitors(&probe_id, 10, None).await;
+        assert!(claim.is_err(), "{table}: {claim:?}");
+        assert_eq!(pings_of(pool, row).await?, before, "{table}");
+        sqlx::query(rename("away", column)).execute(pool).await?;
+    }
+
+    let claim = fx.store.claim_monitors(&probe_id, 10, None).await?;
+    assert_eq!(claim.monitor_probe_ids, vec![row.to_string()]);
+    let (_, next) = pings_of(pool, row).await?;
+    assert!(next > Some(Utc::now()), "{next:?}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn limits_the_synthetic_monitors_a_claim_hands_out() -> TestResult {
     let Some(fx) = fixture().await? else {

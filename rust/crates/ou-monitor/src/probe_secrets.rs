@@ -19,7 +19,7 @@ use ou_config::{TextRoom, TextTooLong};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 use url::Url;
@@ -257,11 +257,42 @@ pub async fn load_secrets_for_monitors(
     monitor_ids: &[Uuid],
     scoped_project_id: Option<Uuid>,
 ) -> Result<HashMap<Uuid, Vec<DecryptedMonitorSecret>>, sqlx::Error> {
-    let mut out: HashMap<Uuid, Vec<DecryptedMonitorSecret>> = HashMap::new();
-    if monitor_ids.is_empty() {
-        return Ok(out);
+    let of_every_project = cache.filter(|_| scoped_project_id.is_none());
+    let (mut out, missing) = cached_secrets(of_every_project, monitor_ids);
+    if !missing.is_empty() {
+        let mut conn = pool.acquire().await?;
+        let read = read_secrets(
+            &mut conn,
+            key_secrets,
+            of_every_project,
+            &missing,
+            scoped_project_id,
+        );
+        out.extend(read.await?);
     }
+    Ok(out)
+}
 
+/// [`load_secrets_for_monitors`] on a connection that the caller has, for monitors of any project.
+pub(crate) async fn load_secrets_for_monitors_on(
+    conn: &mut PgConnection,
+    key_secrets: &KeySecrets,
+    cache: &MonitorSecretCache,
+    monitor_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<DecryptedMonitorSecret>>, sqlx::Error> {
+    let (mut out, missing) = cached_secrets(Some(cache), monitor_ids);
+    if !missing.is_empty() {
+        out.extend(read_secrets(conn, key_secrets, Some(cache), &missing, None).await?);
+    }
+    Ok(out)
+}
+
+/// The secrets of `monitor_ids` that `cache` holds, and the monitors it does not know.
+fn cached_secrets(
+    cache: Option<&MonitorSecretCache>,
+    monitor_ids: &[Uuid],
+) -> (HashMap<Uuid, Vec<DecryptedMonitorSecret>>, Vec<Uuid>) {
+    let mut out: HashMap<Uuid, Vec<DecryptedMonitorSecret>> = HashMap::new();
     let now = Instant::now();
     let mut missing: Vec<Uuid> = Vec::new();
     let mut seen = HashSet::new();
@@ -269,19 +300,27 @@ pub async fn load_secrets_for_monitors(
         if !seen.insert(mid) {
             continue;
         }
-        if scoped_project_id.is_none() {
-            if let Some(cached) = cache.and_then(|c| c.get(mid, now)) {
-                if !cached.is_empty() {
-                    out.insert(mid, cached);
-                }
-                continue;
+        if let Some(cached) = cache.and_then(|c| c.get(mid, now)) {
+            if !cached.is_empty() {
+                out.insert(mid, cached);
             }
+            continue;
         }
         missing.push(mid);
     }
-    if missing.is_empty() {
-        return Ok(out);
-    }
+    (out, missing)
+}
+
+/// Reads the secrets of the monitors `missing` in the cache, and keeps them there.
+async fn read_secrets(
+    conn: &mut PgConnection,
+    key_secrets: &KeySecrets,
+    cache: Option<&MonitorSecretCache>,
+    missing: &[Uuid],
+    scoped_project_id: Option<Uuid>,
+) -> Result<HashMap<Uuid, Vec<DecryptedMonitorSecret>>, sqlx::Error> {
+    let mut out: HashMap<Uuid, Vec<DecryptedMonitorSecret>> = HashMap::new();
+    let now = Instant::now();
 
     // 1. Load monitor -> projectId (+ labels) for uncached monitors.
     let monitor_rows = if let Some(pid) = scoped_project_id {
@@ -289,17 +328,17 @@ pub async fn load_secrets_for_monitors(
             r#"SELECT "_id", "projectId" FROM "Monitor"
                WHERE "_id" = ANY($1::uuid[]) AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
-        .bind(&missing)
+        .bind(missing)
         .bind(pid)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?
     } else {
         sqlx::query(
             r#"SELECT "_id", "projectId" FROM "Monitor"
                WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
         )
-        .bind(&missing)
-        .fetch_all(pool)
+        .bind(missing)
+        .fetch_all(&mut *conn)
         .await?
     };
 
@@ -325,7 +364,7 @@ pub async fn load_secrets_for_monitors(
            WHERE "monitorId" = ANY($1::uuid[])"#,
     )
     .bind(&valid_monitor_ids)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     let mut monitor_labels: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
     let mut all_label_ids: HashSet<Uuid> = HashSet::new();
@@ -345,7 +384,7 @@ pub async fn load_secrets_for_monitors(
            WHERE "projectId" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
     )
     .bind(&project_id_list)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
 
     let mut secrets_by_id: HashMap<Uuid, DecryptedMonitorSecret> = HashMap::new();
@@ -402,7 +441,7 @@ pub async fn load_secrets_for_monitors(
         )
         .bind(&valid_monitor_ids)
         .bind(&specific_secret_ids)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
         for row in rows {
             let sid: Uuid = row.try_get("monitorSecretId")?;
@@ -421,7 +460,7 @@ pub async fn load_secrets_for_monitors(
         )
         .bind(&label_list)
         .bind(&label_secret_ids)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
         for row in rows {
             let sid: Uuid = row.try_get("monitorSecretId")?;
@@ -468,10 +507,8 @@ pub async fn load_secrets_for_monitors(
             .into_iter()
             .filter_map(|sid| secrets_by_id.get(&sid).cloned())
             .collect();
-        if scoped_project_id.is_none() {
-            if let Some(c) = cache {
-                c.insert(mid, resolved.clone(), now);
-            }
+        if let Some(c) = cache {
+            c.insert(mid, resolved.clone(), now);
         }
         if !resolved.is_empty() {
             out.insert(mid, resolved);
