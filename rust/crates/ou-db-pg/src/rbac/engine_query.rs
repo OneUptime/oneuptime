@@ -12,6 +12,15 @@ pub(super) struct SingleTenantQueryCheck<'a> {
     pub(super) update_data: Option<&'a Map<String, Value>>,
 }
 
+/// Why a change that names no project, or asks across projects, is refused, and what to do
+/// instead (Node's `TenantPermission.getWriteAcrossProjectsMessage`).
+fn write_across_projects_refusal(table: &PgTableDescriptor) -> DbError {
+    DbError::BadData(format!(
+        "Changes to {} are made in one project at a time. Please pass the project ID in the 'tenantid' header.",
+        table.plural_name.to_lowercase()
+    ))
+}
+
 impl RbacEngine {
     /// Creates an `RbacEngine` with default OneUptime billing gates.
     pub fn new() -> Self {
@@ -501,13 +510,13 @@ impl RbacEngine {
         // 1. Public & read-only credential gate
         self.check_public_and_credential_rules(table, props, op)?;
 
-        // 2. Multi-tenant writes are refused with 400 BadData — except on tables that allow
-        // user-scoped operations without a tenant (`@AllowUserQueryWithoutTenant`, e.g.
-        // `TeamMember` for accepting or declining pending project invitations with
-        // `is-multi-tenant-query: true`). Matching Node's `TenantPermission.addTenantScopeToQuery`
-        // branch order, such writes drop `tenant_id` so the caller holds only global/CurrentUser
-        // permissions and `check_single_tenant_query` strictly pins the query to `props.user_id`.
-        if props.is_multi_tenant_request && op.is_write() {
+        // 2. A request across projects of what belongs to the person rather than to a project
+        // (`@AllowUserQueryWithoutTenant`: their memberships, an invitation to accept or decline
+        // among them) reads and changes what is theirs, whatever a project's grants let them read
+        // there. It asks no project, as in Node's `TenantPermission.addTenantScopeToQuery`: the
+        // caller holds their global permissions alone, which pin the query to `props.user_id`.
+        // Any other write across projects is refused.
+        if props.is_multi_tenant_request {
             if table.is_multi_tenant_query_allowed
                 && table.allow_user_query_without_tenant
                 && props.user_id.is_some()
@@ -526,14 +535,17 @@ impl RbacEngine {
                     update_data,
                 });
             }
-            return Err(DbError::BadData(
-                "Multi-tenant queries are not allowed for write operations.".to_string(),
-            ));
+            if op.is_write() {
+                return Err(write_across_projects_refusal(table));
+            }
         }
 
-        // 3. Multi-tenant Read fan-out across accessible projects
-        if props.is_multi_tenant_request {
-            return self.check_multi_tenant_read(table, raw_query, raw_select, raw_sort, props);
+        // 3. A read across the caller's projects: one that asks for it, and a person's of what is
+        // theirs in each of them, which names no project.
+        let is_across_projects = props.is_multi_tenant_request
+            || (op == DatabaseRequestType::Read && Self::reads_as_oneself(table, props));
+        if is_across_projects {
+            return self.check_read_across_projects(table, raw_query, raw_select, raw_sort, props);
         }
 
         // 4. Single-tenant / tenantless check
@@ -548,7 +560,7 @@ impl RbacEngine {
         })
     }
 
-    pub(super) fn check_multi_tenant_read(
+    pub(super) fn check_read_across_projects(
         &self,
         table: &PgTableDescriptor,
         raw_query: &Map<String, Value>,
@@ -556,7 +568,7 @@ impl RbacEngine {
         raw_sort: Option<&Map<String, Value>>,
         props: &InteractionProps,
     ) -> Result<RbacQueryResult, DbError> {
-        if !table.is_multi_tenant_query_allowed {
+        if props.is_multi_tenant_request && !table.is_multi_tenant_query_allowed {
             return Err(DbError::BadData(format!(
                 "Multi-tenant queries are not allowed on {}.",
                 table.singular_name
@@ -576,18 +588,15 @@ impl RbacEngine {
         let mut combined_withholding = ColumnWithholdingPlan::default();
         let mut withholding_by_tenant = Vec::new();
         let mut last_refusal = None;
-        let mut tenants: Vec<(&String, &UserTenantAccessPermission)> =
-            props.user_tenant_access_permission.iter().collect();
-        tenants.sort_by(|a, b| a.0.cmp(b.0));
-
-        for (tid, own_access) in tenants {
+        for tid in projects_read_across(props) {
             if kept.as_ref().is_some_and(|kept| !kept.keeps(tid)) {
                 continue;
             }
-            // The lookup every check makes; a tenant the caller holds access in always has it.
-            let access = props.tenant_access(tid).unwrap_or(own_access);
             // Skip projects awaiting SSO sign-in (except Project table itself so UI can show SSO prompt).
-            if access.is_sso_sign_in_awaited && table.table_name != "Project" {
+            let is_awaited = props
+                .tenant_access(tid)
+                .is_some_and(|access| access.is_sso_sign_in_awaited);
+            if is_awaited && table.table_name != "Project" {
                 continue;
             }
             let pinned = props.pinned_to_tenant(tid);
@@ -614,22 +623,6 @@ impl RbacEngine {
                 // reach is.
                 Err(refusal) => last_refusal = Some(refusal),
             }
-        }
-
-        // If user has CurrentUser-only access on a user-scoped table without tenants
-        if branches.is_empty() && table.allow_user_query_without_tenant && props.user_id.is_some() {
-            let mut tenantless = props.clone();
-            tenantless.is_multi_tenant_request = false;
-            tenantless.tenant_id = None;
-            return self.check_single_tenant_query(SingleTenantQueryCheck {
-                table,
-                raw_query,
-                raw_select,
-                raw_sort,
-                props: &tenantless,
-                op: DatabaseRequestType::Read,
-                update_data: None,
-            });
         }
 
         // No project lets the read through: refused with the last project's reason, as Node's
@@ -688,6 +681,9 @@ impl RbacEngine {
             } else if !table.allow_user_query_without_tenant
                 && !Self::table_permissions(table, op).contains(&"Public")
             {
+                if op.is_write() {
+                    return Err(write_across_projects_refusal(table));
+                }
                 return Err(self.deny(
                     props,
                     format!(
@@ -786,6 +782,28 @@ impl RbacEngine {
             withholding,
             withholding_by_tenant: Vec::new(),
         })
+    }
+
+    /// Whether a read of `table` that names no project is a person's, of a kind everybody reads
+    /// as themselves: their notification methods and rules, their on-call log. It reads what is
+    /// theirs in each of their projects (Node's `TenantPermission.addTenantScopeToQuery`).
+    fn reads_as_oneself(table: &PgTableDescriptor, props: &InteractionProps) -> bool {
+        table.tenant_column.is_some()
+            && !table.allow_user_query_without_tenant
+            && props.user_id.is_some()
+            && props.normalized_tenant_id().is_none()
+            && table.read_permissions().contains(&"CurrentUser")
+    }
+
+    /// Whether a project's plan decides who may do `op` on `table`: billing is on, and the table
+    /// names a plan for it that not every project is on (Node's `PlanGates.isPlanAtStake`).
+    pub fn is_held_to_a_plan(&self, table: &PgTableDescriptor, op: DatabaseRequestType) -> bool {
+        self.is_billing_enabled
+            && self
+                .billing_gates
+                .get(table.table_name)
+                .and_then(|gate| gate.required_for(op))
+                .is_some_and(|required| !PlanType::Free.satisfies(required))
     }
 
     /// Node's `TenantPermission.isAccessGrantedOnlyByCurrentUser`: `CurrentUser` is what lets
