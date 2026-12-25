@@ -656,7 +656,8 @@ fn find_each_closing(template: &str, body_start: usize) -> Option<(usize, usize)
 /// Walks `template` once, front to back, expanding `{{#each path}}...{{/each}}` blocks
 /// (`VMUtil.renderEachLoops`). `loops_around` loops hold the template: each is a step of the
 /// stack, so within as many as one budget expands, those further in stay as they are written.
-/// A loop ends at the element whose body there is no `room` for.
+/// A loop ends at the element whose body there is no `room` for; if that is its first, it stays
+/// as it is written too.
 fn render_each_loops(
     template: &str,
     scope: &EachLoopScope<'_>,
@@ -696,6 +697,9 @@ fn render_each_loops(
 
         for (index, element) in items.iter().enumerate() {
             if room.take(ROUND + loop_body.len()).is_err() {
+                if index == 0 {
+                    pending_text.push_str(&template[block_start..block_end]);
+                }
                 break;
             }
             let iteration_body = loop_body.replace("{{@index}}", &index.to_string());
