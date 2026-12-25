@@ -104,7 +104,7 @@ const WORKER_HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
 const WORKER_HEARTBEAT_TTL: Duration = Duration::from_secs(90);
 
 /// How much of the server's memory the data of a queue's running jobs takes before large ones
-/// wait (`128 MiB`). A job makes a few times as much of its data while it is worked on.
+/// wait (`128 MiB`).
 const LARGE_JOBS_WAIT_FROM: usize = 128 * 1024 * 1024;
 
 /// How often the log says that a queue's large jobs wait.

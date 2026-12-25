@@ -12,7 +12,7 @@ use ou_workers::{InMemoryQueueBackend, WorkerQueueBackend};
 use serde_json::json;
 use std::sync::Arc;
 
-/// So many empty lists take about 20 MB with the room they keep.
+/// So many lists make a job with about 20 MB of data.
 const LISTS_OF_A_LARGE_JOB: usize = 110_000;
 
 #[tokio::test]
