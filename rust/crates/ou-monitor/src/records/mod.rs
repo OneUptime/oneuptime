@@ -256,12 +256,14 @@ fn list_order(a: &StateRow, b: &StateRow) -> Ordering {
     }
 }
 
-/// A project's resolved state and the states that are not resolved, as
+/// A project's resolved state, its acknowledged one and the states that are not resolved, as
 /// Node's `ResolvedStateUtil` tells them apart: the resolved state is the
 /// topmost one flagged resolved, and every state at or below it is resolved.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectStates {
     pub resolved: Option<String>,
+    /// The topmost one flagged acknowledged, when it is not resolved.
+    pub acknowledged: Option<String>,
     pub unresolved: Vec<String>,
 }
 
@@ -269,7 +271,7 @@ impl ProjectStates {
     pub fn of(rows: &[StateRow]) -> Self {
         let mut sorted: Vec<&StateRow> = rows.iter().collect();
         sorted.sort_by(|a, b| list_order(a, b));
-        let resolved_row = sorted.into_iter().find(|row| row.is_resolved);
+        let resolved_row = sorted.iter().find(|row| row.is_resolved).copied();
         let resolved_order = resolved_row.and_then(|row| row.order);
         let is_resolved = |row: &StateRow| {
             row.is_resolved
@@ -277,6 +279,10 @@ impl ProjectStates {
         };
         Self {
             resolved: resolved_row.map(|row| row.id.clone()),
+            acknowledged: sorted
+                .iter()
+                .find(|row| row.is_acknowledged && !is_resolved(row))
+                .map(|row| row.id.clone()),
             unresolved: rows
                 .iter()
                 .filter(|row| !is_resolved(row) && !row.id.is_empty())
@@ -863,6 +869,7 @@ fn open_record(row: &sqlx::postgres::PgRow) -> Result<OpenRecord, sqlx::Error> {
 }
 
 mod cloud_parents;
+mod data_alerts;
 mod emails;
 mod formatting;
 mod series_pass;

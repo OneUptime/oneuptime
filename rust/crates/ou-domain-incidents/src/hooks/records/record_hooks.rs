@@ -338,6 +338,10 @@ impl ModelHooks for RecordHooks {
             create_by,
         )
         .await;
+        if self.record == Record::Alert {
+            let postgres = self.postgres.as_ref();
+            write_down_data_alert(ctx, postgres, &record_id, &project_id, create_by).await;
+        }
         if self.record == Record::Incident {
             record_open_stack_notices(
                 ctx,
