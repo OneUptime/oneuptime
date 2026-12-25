@@ -58,16 +58,17 @@ capabilities' add and drop are each kept apart.
 {{- /*
 The user and group each image's processes run as, from the image itself:
 
-  nonroot     OneUptime's Rust Home (rust/Dockerfile.oneuptime-home) and Runner
-              (rust/Dockerfile.runner) images: numeric nonroot user, 65532.
-  node        OneUptime's Rust App (rust/Dockerfile.app) and SIP Voice Gateway
+  nonroot     OneUptime's Rust Home (rust/Dockerfile.oneuptime-home) image:
+              numeric nonroot user, 65532.
+  node        OneUptime's Rust App (rust/Dockerfile.app), Runner
+              (rust/Dockerfile.runner) and SIP Voice Gateway
               (rust/Dockerfile.sip-voice-gateway), which keep the uid and gid
               their Node.js images ran as, 1000, the test and test-server
               images (USER node), and the E2E image, which starts as root and
               has the same node user.
   probe       the Rust Probe (rust/Dockerfile.probe), as 65532, with ping's sysctl.
   kubectl     the image the chart's kubectl Jobs run (_kubectl.tpl): the
-              Rust Runner's, as 65532.
+              Rust Runner's, as 1000.
   nginx       OneUptime's ingress image: nginx, 101.
   postgres    postgres: 999 in the Debian image, 70 in the Alpine one.
   clickhouse  clickhouse/clickhouse-server and clickhouse-keeper: 101.
@@ -94,9 +95,9 @@ probe:
   runAsGroup: 65532
   fsGroup: 65532
 kubectl:
-  runAsUser: 65532
-  runAsGroup: 65532
-  fsGroup: 65532
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
 nginx:
   runAsUser: 101
   runAsGroup: 101

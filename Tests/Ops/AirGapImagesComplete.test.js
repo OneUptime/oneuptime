@@ -629,7 +629,7 @@ describe("the kubectl Jobs' image, the release's Runner, runs their scripts", ()
   );
   const stages = dockerfile.split(/^FROM /m).slice(1);
 
-  test("the runtime stage installs bash and kubectl, and the image runs as numeric nonroot 65532:65532", () => {
+  test("the runtime stage installs bash and kubectl, and the image runs as numeric 1000:1000", () => {
     const runtime = stages[stages.length - 1];
 
     expect(runtime).toMatch(
@@ -638,10 +638,10 @@ describe("the kubectl Jobs' image, the release's Runner, runs their scripts", ()
     expect(runtime).toContain(
       "install -o root -g root -m 0755 /tmp/kubectl /usr/local/bin/kubectl",
     );
-    expect(runtime).toMatch(/^USER 65532:65532$/m);
+    expect(runtime).toMatch(/^USER 1000:1000$/m);
   });
 
-  test("each kubectl Job runs its script with bash, as the Runner's nonroot user under a platform preset", () => {
+  test("each kubectl Job runs its script with bash, as the Runner's own user under a platform preset", () => {
     const kubectlSites = imageSites().filter((site) => {
       return howBuilt(site).how === "kubectl";
     });
@@ -673,9 +673,9 @@ describe("the kubectl Jobs' image, the release's Runner, runs their scripts", ()
 
     expect(kubectlUser).not.toBeNull();
     expect(yaml.load(kubectlUser[1])).toEqual({
-      runAsUser: 65532,
-      runAsGroup: 65532,
-      fsGroup: 65532,
+      runAsUser: 1000,
+      runAsGroup: 1000,
+      fsGroup: 1000,
     });
   });
 });

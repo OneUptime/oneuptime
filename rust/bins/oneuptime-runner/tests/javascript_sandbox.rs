@@ -5,10 +5,10 @@
 //!
 //! - Off the network: a step's process may open no socket, even with code that got out of the
 //!   interpreter; the Runner's real step runs under the filter.
-//! - A user of its own: in the image the launcher is setuid root, `root:nonroot`, mode 4750. The
+//! - A user of its own: in the image the launcher is setuid root, `root:node`, mode 4750. The
 //!   tests that need that install a copy so, with `sudo -n` (or as root), in a temporary folder
 //!   every user may enter, beside copies of the other programs, and run the Runner's side as this
-//!   test's own user, as the image runs it as `nonroot`. Where neither root nor `sudo -n` is
+//!   test's own user, as the image runs it as `node`. Where neither root nor `sudo -n` is
 //!   there, they say so and check nothing; CI's runners have `sudo -n`.
 //! - Its end: everything a step started dies at its deadline: as the Runner's user its process
 //!   group is killed; as a user of its own the launcher's end ends it, and the launcher's `reap`
@@ -407,7 +407,7 @@ fn inherited_descriptors() -> Vec<String> {
 
 /// The four programs in a folder every user may enter, the launcher setuid root and runnable by
 /// this test's group alone (`root:<group>`, 4750), as the image installs them in
-/// `/usr/lib/oneuptime-runner` (`root:nonroot`).
+/// `/usr/lib/oneuptime-runner` (`root:node`).
 struct Installed {
     folder: tempfile::TempDir,
 }

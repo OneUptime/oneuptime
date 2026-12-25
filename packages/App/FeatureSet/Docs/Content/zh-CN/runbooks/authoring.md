@@ -144,7 +144,7 @@ config = {
 | **执行超时** | Runner 在用 `SIGKILL` 终止脚本之前允许其运行的时长。对于确实需要几分钟的步骤，请调高它。 | 30 秒 |
 | **领取超时** | Worker 等待 Runner 领取作业的时长。 | 2 分钟 |
 
-脚本在 Runner 的容器中运行，可以使用镜像自带的工具，例如 `curl`、`wget` 和 `ssh` 客户端，并拥有其所在主机的网络访问权限。例如，检查只有你的网络才能访问的服务：
+脚本在 Runner 的容器中运行，并拥有其所在主机的网络访问权限。例如，检查只有你的网络才能访问的服务：
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+步骤以镜像的用户 `node`（UID 1000）运行，其主目录是 `/home/node`：请把步骤使用的密钥和 kubeconfig 挂载到 `/home/node/.ssh` 和 `/home/node/.kube`，并让该用户可以读取。镜像带有 Debian 的基本命令，以及 `bash`、`bzip2`、`curl`、`git`、`kubectl`、`node`、`npm`、`npx`、`openssl`、`pgrep`、`pkill`、`ps`、`scp`、`sftp`、`ssh`、`ssh-keygen`、`ssh-keyscan`、`top`、`unzip`、`wget` 和 `xz`。
 
 如果执行到达此步骤时所选 Runner 处于离线状态，步骤会等待至 **claim timeout** （默认 2 分钟），然后因超时而失败。在依赖 Bash 步骤之前，请在 **运行手册 → Runbook 代理** 下添加一个代理。
 

@@ -144,7 +144,7 @@ config = {
 | **실행 제한 시간** | Runner가 `SIGKILL`로 종료하기 전까지 스크립트를 실행하게 두는 시간입니다. 정당한 이유로 몇 분이 걸리는 단계라면 늘리세요. | 30초 |
 | **가져가기 제한 시간** | Worker가 Runner가 작업을 가져가기를 기다리는 시간입니다. | 2분 |
 
-스크립트는 Runner의 컨테이너에서 이미지에 포함된 도구(`curl`, `wget`, `ssh` 클라이언트 등)와 실행 중인 호스트의 네트워크 접근으로 실행됩니다. 예를 들어 자체 네트워크에서만 접근할 수 있는 서비스를 확인하려면 다음과 같이 합니다.
+스크립트는 Runner의 컨테이너에서 실행 중인 호스트의 네트워크 접근으로 실행됩니다. 예를 들어 자체 네트워크에서만 접근할 수 있는 서비스를 확인하려면 다음과 같이 합니다.
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+단계는 이미지의 사용자 `node`(UID 1000)로 실행되며, 홈 폴더는 `/home/node`입니다. 단계에서 쓰는 키와 kubeconfig는 이 사용자가 읽을 수 있게 `/home/node/.ssh`와 `/home/node/.kube`에 마운트하세요. 이미지에는 Debian의 기본 명령과 `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget`, `xz`가 있습니다.
 
 실행이 이 단계에 도달했을 때 선택한 Runner가 오프라인이면, 단계는 **claim timeout**(기본 2분)까지 기다린 뒤 시간 초과로 실패합니다. Bash 단계에 의존하기 전에 **런북 → Runbook 에이전트**에서 에이전트를 추가하세요.
 
