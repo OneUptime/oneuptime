@@ -32,6 +32,7 @@ mod key_refusals_on_postgres;
 mod key_resources;
 mod kubernetes_inventory;
 mod large_requests;
+mod letters_that_are_no_utf8;
 mod llm_calls;
 mod llm_cost_budgets;
 mod llm_prices;

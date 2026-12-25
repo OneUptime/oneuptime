@@ -895,7 +895,7 @@ fn otlp_codec_comprehensive_json_protobuf_anyvalue_stale_and_error_paths() -> Te
     let b = bad_utf8.into_bytes();
     let mut br = ProtoReader::new(&b);
     let _ = br.next_tag()?;
-    assert!(br.read_string().is_err());
+    assert_eq!(br.read_string()?, "\u{fffd}\u{fffd}");
 
     let overflow_varint = [0x80u8; 11];
     assert!(ProtoReader::new(&overflow_varint).read_varint().is_err());

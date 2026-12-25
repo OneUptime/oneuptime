@@ -837,9 +837,7 @@ pub fn mqtt_payload_to_otlp_metrics(
     stored_fleet_name: Option<&str>,
     now: DateTime<Utc>,
 ) -> OtlpMetricsRequest {
-    let Ok(text) = std::str::from_utf8(payload) else {
-        return OtlpMetricsRequest::default();
-    };
+    let text = String::from_utf8_lossy(payload);
     let text = text.trim();
     if text.is_empty() {
         return OtlpMetricsRequest::default();

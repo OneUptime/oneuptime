@@ -569,9 +569,11 @@ pub(super) fn mqtt_read_bin(body: &[u8], cursor: &mut usize) -> Result<Vec<u8>, 
     Ok(slice)
 }
 
+/// A byte that is no UTF-8 is read as U+FFFD, as aedes read one: a topic or a client's name with
+/// one is not worth the connection, on which other devices may send too.
 pub(super) fn mqtt_read_str(body: &[u8], cursor: &mut usize) -> Result<String, String> {
     let bin = mqtt_read_bin(body, cursor)?;
-    String::from_utf8(bin).map_err(|e| format!("invalid utf8 in mqtt string: {e}"))
+    Ok(String::from_utf8_lossy(&bin).into_owned())
 }
 
 #[derive(Clone)]
