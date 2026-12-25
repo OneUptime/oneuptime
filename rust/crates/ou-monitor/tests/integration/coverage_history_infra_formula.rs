@@ -557,7 +557,10 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
             "memoryMetrics": {"percentUsed": 60.0, "percentFree": 40.0, "swapPercentUsed": 5.0},
             "diskMetrics": [{"diskPath": "/var", "device": "/dev/sda1", "fstype": "ext4", "percentUsed": 70.0, "readBytes": 100.0, "writeBytes": 200.0, "readCount": 5.0, "writeCount": 6.0}],
             "networkMetrics": {
-                "interfaces": [{"name": "eth0", "bytesReceived": 10.0, "bytesSent": 20.0, "packetsReceived": 1.0, "packetsSent": 2.0, "errorsIn": 0.0, "errorsOut": 0.0}],
+                "interfaces": [
+                    {"interfaceName": "eth0", "bytesReceived": 10, "bytesSent": 20, "packetsReceived": 1, "packetsSent": 2, "errorsIn": 0, "errorsOut": 0, "dropsIn": 0, "dropsOut": 0},
+                    {"interfaceName": "docker0", "bytesReceived": 30, "bytesSent": 40, "packetsReceived": 3, "packetsSent": 4, "errorsIn": 5, "errorsOut": 6, "dropsIn": 0, "dropsOut": 0}
+                ],
                 "connectionsEstablished": 15,
                 "connectionsListen": 4
             },
@@ -578,6 +581,34 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
         7,
     );
     assert!(pts_srv.len() >= 15, "got {}", pts_srv.len());
+    // Each point of a network interface says which one it is of.
+    let of_interfaces: Vec<(&str, &str, f64)> = pts_srv
+        .iter()
+        .filter_map(|point| {
+            let interface = point.attributes.get("interfaceName")?.as_str();
+            let metric = point.name.strip_prefix("oneuptime.monitor.network.")?;
+            Some((interface, metric, point.value))
+        })
+        .collect();
+    let metrics = [
+        "bytes.received.total",
+        "bytes.sent.total",
+        "packets.received.total",
+        "packets.sent.total",
+        "errors.in",
+        "errors.out",
+    ];
+    let expected: Vec<(&str, &str, f64)> = [
+        ("eth0", [10.0, 20.0, 1.0, 2.0, 0.0, 0.0]),
+        ("docker0", [30.0, 40.0, 3.0, 4.0, 5.0, 6.0]),
+    ]
+    .into_iter()
+    .flat_map(|(interface, values)| {
+        let points = metrics.into_iter().zip(values);
+        points.map(move |(metric, value)| (interface, metric, value))
+    })
+    .collect();
+    assert_eq!(of_interfaces, expected);
     let pts_ps = extract_monitor_metric_points(
         monitor_type::PROBE_STATUS,
         pid,
