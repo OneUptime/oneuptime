@@ -47,7 +47,7 @@ flowchart TB
 | `ingress` | `oneuptime/nginx` | همهٔ ترافیک را روی پورت‌های ۸۰ و ۴۴۳ می‌گیرد و به برنامه می‌فرستد. وقتی OneUptime گواهی را مدیریت می‌کند، HTTPS ارائه می‌دهد. |
 | `app` | `oneuptime/app` | داشبورد، API، صفحه‌های وضعیت، دریافت تله‌متری و کارگرهای پس‌زمینه. |
 | `probe-1` | `oneuptime/probe` | یک پراب سراسری که بررسی‌های مانیتورهای شما را اجرا می‌کند. از شبکهٔ میزبان استفاده می‌کند. |
-| `browser-runner` | `oneuptime/browser-runner` | The browsers `probe-1` runs synthetic monitors in, Chromium and Firefox. Nothing but `probe-1` reaches it. A probe you run yourself needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). |
+| `browser-runner` | `oneuptime/browser-runner` | مرورگرهایی که `probe-1` مانیتورهای سینتتیک را در آن‌ها اجرا می‌کند: Chromium و Firefox. فقط `probe-1` به آن دسترسی دارد. پرابی که خودتان اجرا می‌کنید یکی برای خودش لازم دارد: [اجرای مانیتورهای سینتتیک](/docs/probe/custom-probe#run-synthetic-monitors) را ببینید. |
 | `global-runner` | `oneuptime/runner` | Runner سراسری همراه، که گام‌های JavaScript رانبوک‌ها و اصلاح‌های کد OneUptime AI را برای همه پروژه‌ها اجرا می‌کند. |
 | `postgres` | `postgres:17` | پیکربندی و وضعیت: مانیتورها، رخدادها، کاربران. در ولوم `postgres` ذخیره می‌شود. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | تله‌متری: لاگ‌ها، متریک‌ها، تریس‌ها و استثناها. در ولوم `clickhouse` ذخیره می‌شود. |
@@ -90,7 +90,7 @@ Docker پایگاه‌های دادهٔ OneUptime را زیر ریشهٔ داد�
 | ۴۳۱۷ | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | OTLP روی gRPC بدون TLS، از صادرکننده‌های OpenTelemetry و از پراکسی خودتان. برای بستن آن، این تنظیم را خالی بگذارید. [فرستادن OTLP روی gRPC](#فرستادن-otlp-روی-grpc) را ببینید. |
 | ۵۴۰۰ | `postgres` | `DATABASE_PUBLISHED_PORT` | به `npm run backup` و `restore.sh` اجازه می‌دهد از خود سرور به PostgreSQL برسند. این پورت فقط روی `127.0.0.1` منتشر شده است. |
 | ۳۸۷۴ | `probe-1` | `GLOBAL_PROBE_1_PORT` | سرور خود پراب. هیچ چیز بیرون از سرور به آن نیاز ندارد. |
-| 4100 | `browser-runner` | `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | Where `probe-1` hands it synthetic checks, on `127.0.0.1` only. When another program holds the port, `npm start` says so: set this to a free one. |
+| 4100 | `browser-runner` | `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | جایی که `probe-1` بررسی‌های سینتتیک را به آن می‌سپارد، فقط روی `127.0.0.1`. وقتی برنامهٔ دیگری این پورت را گرفته باشد، `npm start` این را می‌گوید: این را روی یک پورت آزاد بگذارید. |
 | ۵۱۴۰، UDP و TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | syslog از دستگاه‌های شبکهٔ شما. [رویدادهای شبکه](/docs/monitor/network-events) را ببینید. |
 | ۲۰۵۵، ۴۷۳۹ و ۶۳۴۳، UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`، `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`، `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | NetFlow، IPFIX و sFlow از دستگاه‌های شبکهٔ شما. [ترافیک شبکه](/docs/monitor/network-traffic) را ببینید. |
 | ۱۶۲، UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP trapها. پراب دسترسی لازم برای پورتی زیر ۱۰۲۴ را ندارد، پس روی بیشتر سرورها نمی‌تواند این پورت را باز کند: پورتی بالای ۱۰۲۴، مانند `1162`، تنظیم کنید و trapهای دستگاه‌هایتان را به آنجا بفرستید. [مانیتور دستگاه شبکه](/docs/monitor/network-device-monitor) را ببینید. |
@@ -274,7 +274,7 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 ```
 پیش از نخستین اجرا، رازهای جای‌نگهدار را خودتان جایگزین کنید، همان‌طور که [رازهای تصادفی بسازید](#رازهای-تصادفی-بسازید) نشان می‌دهد: فقط `npm start` این کار را برایتان انجام می‌دهد.
 
-After `oneuptime init`, `.env` links to `config.env`, so a plain `docker compose up --remove-orphans -d` reads `config.env` directly. Keep in mind that plain `docker compose` does not add the low-RAM overlay (`ONEUPTIME_COMPOSE_OVERLAY=low-ram`) automatically and prefers variables already exported in your shell over `.env`, so use `npm start` or `sh Scripts/Install/WithConfig.sh docker compose ...` when you rely on either.
+پس از `oneuptime init`، فایل `.env` پیوندی به `config.env` است، پس یک `docker compose up --remove-orphans -d` ساده مستقیم `config.env` را می‌خواند. در نظر داشته باشید که `docker compose` ساده خودبه‌خود هم‌پوشان کم‌حافظه (`ONEUPTIME_COMPOSE_OVERLAY=low-ram`) را اضافه نمی‌کند و متغیرهایی را که از پیش در پوستهٔ شما export شده‌اند بر `.env` مقدم می‌داند. پس وقتی به یکی از این دو تکیه دارید، از `npm start` یا `sh Scripts/Install/WithConfig.sh docker compose ...` استفاده کنید.
 :::
 
 `npm start` نخست سرور را بررسی می‌کند: Docker، حافظه، فضای دیسک، پورت‌هایی که OneUptime به کار می‌برد و `HOST`. در برابر هر چیزی که جلوی کار کردن OneUptime را بگیرد می‌ایستد و می‌گوید چه چیزی را باید تغییر دهید. سپس به هر راز جای‌نگهدار در `config.env` مقدار تصادفی مخصوص خودش را می‌دهد، OneUptime را اجرا می‌کند و منتظر می‌ماند تا هر بخش پاسخ دهد. نخستین اجرا چند دقیقه طول می‌کشد، چون Docker ایمیج‌ها را دانلود می‌کند و OneUptime پایگاه‌های داده‌اش را می‌سازد. در پایان **OneUptime is up!** و نشانی‌ای را که باید باز کنید نشان می‌دهد.
@@ -1791,7 +1791,7 @@ Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALK
 
 آنچه را این خط نام می‌برد درست کنید، سپس `npm start` را اجرا کنید. اگر می‌خواهید برنامه به‌جای آن پس از مدتی متوقف شود، `DATASTORE_BOOT_WAIT_TIMEOUT_MS` را در `config.env` برابر آن مدت به میلی‌ثانیه قرار دهید.
 
-An error that the app's code does not handle (a panic) ends the request or the job it happened in, and the app keeps running: the request is answered with an error, and the job is tried again like any job that failed. Only when it ends a part the app cannot do without, such as what takes the queued jobs, does the app finish what it can for up to 10 seconds and exit with code 1, and Docker starts it again. Its log has a line with `panicked at` that says where in the code the error happened. `npm run doctor -- --logs` shows it.
+خطایی که کد برنامه به آن رسیدگی نمی‌کند (یک panic) به همان درخواست یا کاری که در آن رخ داده پایان می‌دهد و برنامه به کار خود ادامه می‌دهد: درخواست با خطا پاسخ داده می‌شود و کار مانند هر کار ناموفق دیگری دوباره امتحان می‌شود. فقط وقتی به بخشی پایان دهد که برنامه بدون آن نمی‌تواند کار کند، مانند بخشی که کارهای در صف را برمی‌دارد، برنامه تا ۱۰ ثانیه آنچه را می‌تواند تمام می‌کند و با کد ۱ خارج می‌شود، و Docker آن را دوباره راه می‌اندازد. لاگ آن خطی با `panicked at` دارد که می‌گوید خطا در کجای کد رخ داده است. دستور `npm run doctor -- --logs` آن را نشان می‌دهد.
 
 ## عیب‌یابی
 
