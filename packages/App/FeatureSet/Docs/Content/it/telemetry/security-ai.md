@@ -157,7 +157,7 @@ In **Cosa può fare OneUptime AI su un caso**, in **Prodotti → Eventi di sicur
 
 Le impostazioni hanno effetto mentre **Gestisci i casi dall'inizio alla fine** è attivo, e la scheda lo segnala mentre è disattivato. Proprietario del progetto e Amministratore del progetto possono cambiarle.
 
-Impostare **Blocca indirizzi**, **Contieni account** o **Contieni host** su **In autonomia** richiede l'autorità di un Amministratore della sicurezza, che hanno anche i Proprietari del progetto e gli Amministratori del progetto, e OneUptime registra chi l'ha fatto e quando, come per un passaggio di playbook con l'approvazione disattivata. **Blocca indirizzi** chiede prima: **Conferma e attiva** è la conferma di un Amministratore della sicurezza, e la riga poi dice quando è stata data. Finché un Amministratore della sicurezza non lo conferma, OneUptime AI chiede prima di bloccare.
+OneUptime registra chi ha impostato **Blocca indirizzi**, **Contieni account** o **Contieni host** su **In autonomia** e quando, come per un passaggio di playbook con l'approvazione disattivata. **Blocca indirizzi** chiede prima: il Proprietario del progetto o l'Amministratore del progetto che lo imposta sceglie **Conferma e attiva**, e la riga poi dice quando è stato confermato. Finché uno di loro non lo conferma, OneUptime AI chiede prima di bloccare.
 
 Qualunque cosa dicano le righe, OneUptime AI:
 
@@ -220,7 +220,7 @@ Un caso non viene mai trattenuto, e le persone vengono avvisate come al solito, 
 
 La cronologia del caso dice perché non è stato trattenuto, tranne per un caso con la priorità che hai scelto o una superiore, un caso aperto da una persona e il caso dell'attacco di prova. Gli avvisi di un obiettivo di risposta non vengono mai trattenuti.
 
-Bloccare indirizzi e contenere account e host chiedono prima finché non li imposti su **In autonomia** in **Cosa può fare OneUptime AI su un caso**, e un caso raggiunge le persone appena OneUptime AI chiede. Con **Blocca indirizzi** su **In autonomia**, confermato da un Amministratore della sicurezza, può contenere uno scanner senza che nessuno venga avvisato.
+Bloccare indirizzi e contenere account e host chiedono prima finché non li imposti su **In autonomia** in **Cosa può fare OneUptime AI su un caso**, e un caso raggiunge le persone appena OneUptime AI chiede. Con **Blocca indirizzi** su **In autonomia**, confermato da un Proprietario del progetto o da un Amministratore del progetto, può contenere uno scanner senza che nessuno venga avvisato.
 
 ### L'email settimanale
 
@@ -275,7 +275,7 @@ Controlla che **Gestisci i casi dall'inizio alla fine** sia attivo in **Prodotti
 :::
 
 :::details Chiede prima di bloccare, anche se Blocca indirizzi è In autonomia
-**In autonomia** per **Blocca indirizzi** conta solo dopo che un Amministratore della sicurezza l'ha confermato: la riga dice quando, o che nessuno l'ha ancora fatto. Un indirizzo protetto, o uno dei tuoi, non viene mai bloccato: OneUptime AI affida il caso alle persone. Finché niente applica la tua blocklist, lascia il passaggio a una persona.
+**In autonomia** per **Blocca indirizzi** conta solo dopo che un Proprietario del progetto o un Amministratore del progetto l'ha confermato: la riga dice quando, o che nessuno l'ha ancora fatto. Un indirizzo protetto, o uno dei tuoi, non viene mai bloccato: OneUptime AI affida il caso alle persone. Finché niente applica la tua blocklist, lascia il passaggio a una persona.
 :::
 
 :::details La scheda dice che il progetto ha esaurito i crediti IA, o che ha raggiunto il suo limite giornaliero di IA
