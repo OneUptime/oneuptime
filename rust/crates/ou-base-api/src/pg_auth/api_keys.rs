@@ -11,6 +11,7 @@ use super::PgAuthResolver;
 use crate::auth::ResolvedApiKey;
 use crate::signing_key::{database_error, INSTANCE_TOKEN_SIGNING_KEY_ROW_ID as ZERO_ID};
 use chrono::{DateTime, Utc};
+use ou_cache::generations::changes_here;
 use ou_crypto::{legacy_hash_bare, timing_safe_equal};
 use ou_db_pg::{DbError, PlanType, UserPermission, UserTenantAccessPermission};
 use uuid::Uuid;
@@ -152,11 +153,6 @@ impl PgAuthResolver {
         }))
     }
 
-    /// Clears the in-process API key lookup cache (`ApiKeyService.apiKeyCache.clear()`).
-    pub fn clear_api_key_cache(&self) {
-        self.api_keys.clear();
-    }
-
     /// Reads the shared API key cache generation (`api-key-cache-generation-all`) directly from
     /// Valkey when configured so any key reset, disable, expiry change, or delete invalidates
     /// cached entries across all replicas immediately (0s stale window).
@@ -199,7 +195,9 @@ impl PgAuthResolver {
     async fn find_api_key(&self, presented: &str) -> Result<Option<FoundApiKey>, DbError> {
         let hash = legacy_hash_bare(presented, &self.encryption_secret);
         let generation = self.api_key_generation().await;
-        let cache_key = format!("{hash}|{generation}");
+        // What this server itself changed counts at once, also while Valkey is away.
+        let changes = changes_here(API_KEY_GENERATION_NAMESPACE);
+        let cache_key = format!("{hash}|{generation}.{changes}");
         let now_ms = self.now_ms();
         match self.api_keys.get(&cache_key, now_ms) {
             Some(found)
@@ -382,7 +380,8 @@ impl PgAuthResolver {
         let generation = self
             .permissions_generation(&found.project_id.to_lowercase())
             .await;
-        let key = format!("{}:{}|{generation}.0", found.project_id, found.id);
+        let changes = changes_here(GENERATION_NAMESPACE);
+        let key = format!("{}:{}|{generation}.{changes}", found.project_id, found.id);
         let now_ms = self.now_ms();
         let rows = match self.api_key_permissions.get(&key, now_ms) {
             Some(rows) => rows,
@@ -446,8 +445,8 @@ impl PgAuthResolver {
             .collect())
     }
 
-    /// `CacheGenerations.get` of the project's key permissions, as a server that never changes
-    /// them reads it: Valkey's, read at most once a second (or as often as
+    /// `CacheGenerations.get` of the project's key permissions, but for this server's own changes
+    /// (`changes_here`): Valkey's, read at most once a second (or as often as
     /// `CACHE_GENERATIONS_SHARED_READ_TTL_MS` says); `"unreachable"` (with the last one seen)
     /// while Valkey does not answer, asked again after a second.
     async fn permissions_generation(&self, project_key: &str) -> String {
@@ -777,15 +776,6 @@ mod tests {
         // When Valkey is temporarily unreachable, the last-seen generation is preserved in the marker.
         valkey.fails_reads.store(true, Ordering::SeqCst);
         assert_eq!(resolver.api_key_generation().await, "unreachable:gen-2");
-
-        // Explicit local cache clearing empties cached entries immediately.
-        let begun = resolver.api_keys.begin();
-        resolver
-            .api_keys
-            .keep(begun, "hash|gen-2", None, FOUND_TTL_MS, NOW_MS);
-        assert!(resolver.api_keys.get("hash|gen-2", NOW_MS).is_some());
-        resolver.clear_api_key_cache();
-        assert!(resolver.api_keys.get("hash|gen-2", NOW_MS).is_none());
         Ok(())
     }
 }
