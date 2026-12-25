@@ -14,8 +14,6 @@ use crate::license::{EnterpriseFeature, LicenseProvider};
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_auth::session_audit::{session_events, SessionKind};
-use ou_auth::session_length::{SessionEndReason, SessionLengths};
 use ou_db_ch::{ClickHouseClient, ClickHouseError};
 use ou_db_pg::session_audit::{SessionAuditEvent, SessionOwner, SignInFailureAuditEvent};
 use ou_db_pg::{
@@ -45,6 +43,7 @@ pub(crate) mod entry_values;
 mod leaving_entries;
 mod record_names;
 mod routes;
+mod sessions_that_ran_out;
 mod settings_cache;
 mod store_and_export;
 use audited_fields::{AuditedFields, Held};
@@ -83,14 +82,6 @@ pub const PROJECT_TABLE: &str = "Project";
 
 /// Exact Node `SessionEndCause.Expired` revoked reason (`SESSION_END_CAUSE_REVOKED_REASONS`).
 pub const SESSION_EXPIRED_REVOKED_REASON: &str = "Refresh token expired";
-
-/// Node `SESSIONS_RAN_OUT_LOOKBACK_IN_HOURS` (`UserSessionService.ts`): never backfill
-/// `SessionTimeout` entries for sessions that expired more than 24 hours ago.
-pub const SESSIONS_RAN_OUT_LOOKBACK_HOURS: i64 = 24;
-
-/// Node `IDLE_TIMEOUT_SWEEP_MARGIN_IN_MINUTES`: extra 30-minute grace before revoking an idle
-/// browser session (`UserSessionService.ts:1126-1228`, `#14489` #10).
-pub const IDLE_TIMEOUT_SWEEP_MARGIN_MINUTES: i64 = 30;
 
 /// Redaction placeholder matching Node's `AUDIT_LOG_REDACTED_VALUE`.
 pub const AUDIT_LOG_REDACTED_VALUE: &str = "[REDACTED]";
@@ -1048,100 +1039,6 @@ impl PgAuditLogRecorder {
         self.write_audit_rows(&rows).await?;
         Ok(rows.len() as u64)
     }
-
-    /// Executes `AuditLog:EndSessionsThatRanOut`: revokes expired / over-length / idle
-    /// `"UserSession"` rows in PG within the 24-hour lookback window (applying idle timeout
-    /// only to sessions with `additionalInfo.reportsActivityWhileInUse = true` + 30m margin,
-    /// re-checking `lastActiveAt` in the UPDATE, and skipping audit logging if 0 rows matched,
-    /// `#14489` Finding 10) and writes `SessionTimeout` rows with full `changes` details.
-    pub async fn end_sessions_that_ran_out(
-        &self,
-        lengths: Option<SessionLengths>,
-        now: DateTime<Utc>,
-    ) -> Result<u64, String> {
-        let recording = self.is_billing_enabled.load(Ordering::Relaxed)
-            || self
-                .license
-                .is_feature_active(EnterpriseFeature::AuditLogs, now)
-                .await;
-        if !recording {
-            return Ok(0);
-        }
-
-        type ActiveSessionRow = (
-            Uuid,
-            DateTime<Utc>,
-            DateTime<Utc>,
-            Option<DateTime<Utc>>,
-            Option<Value>,
-        );
-        let rows: Vec<ActiveSessionRow> = sqlx::query_as(
-            r#"SELECT _id, "createdAt", "refreshTokenExpiresAt", "lastActiveAt", "additionalInfo"
-                   FROM "UserSession"
-                   WHERE "deletedAt" IS NULL AND "isRevoked" = false"#,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(gov_err_str)?;
-
-        let mut ended_sessions = Vec::new();
-        for (session_id, created_at, refresh_exp, last_active, additional_info) in rows {
-            if let Some((revoked_reason, idle_cutoff)) = evaluate_session_timeout_outcome(
-                created_at,
-                refresh_exp,
-                last_active,
-                additional_info.as_ref(),
-                lengths,
-                now,
-            ) {
-                let ran_out_at = session_ran_out_at(
-                    revoked_reason,
-                    created_at,
-                    last_active,
-                    additional_info.as_ref(),
-                    lengths,
-                    now,
-                );
-                ended_sessions.push((session_id, revoked_reason, idle_cutoff, ran_out_at));
-            }
-        }
-        if ended_sessions.is_empty() {
-            return Ok(0);
-        }
-
-        let mut ended_count = 0u64;
-        for (session_id, revoked_reason, idle_cutoff, ran_out_at) in ended_sessions {
-            let res = sqlx::query(
-                r#"UPDATE "UserSession"
-                   SET "isRevoked" = true,
-                       "revokedAt" = $2,
-                       "revokedReason" = $3,
-                       "updatedAt" = NOW()
-                   WHERE _id = $1
-                     AND "isRevoked" = false
-                     AND ($4::timestamptz IS NULL OR "lastActiveAt" <= $4)"#,
-            )
-            .bind(session_id)
-            .bind(now)
-            .bind(revoked_reason)
-            .bind(idle_cutoff)
-            .execute(&self.pool)
-            .await
-            .map_err(gov_err_str)?;
-            if res.rows_affected() > 0 {
-                ended_count += res.rows_affected();
-                let ended =
-                    session_events(&self.pool, SessionKind::User, &[session_id], None, true)
-                        .await
-                        .map_err(gov_err_str)?;
-                for mut event in ended {
-                    event.ended_at = event.ended_at.or(ran_out_at);
-                    self.record_session_event(&event, now).await?;
-                }
-            }
-        }
-        Ok(ended_count)
-    }
 }
 
 #[async_trait]
@@ -1236,93 +1133,6 @@ fn with_audit_switch_recorded(
     settings
 }
 
-/// When a session the server's lengths ended ran out (`UserSessionService.getRanOutAt`): its
-/// sign-in plus its session length, or its last activity plus its idle timeout, never later than
-/// `now`. `None` for one whose refresh token ran out, which its row says itself.
-fn session_ran_out_at(
-    revoked_reason: &str,
-    created_at: DateTime<Utc>,
-    last_active: Option<DateTime<Utc>>,
-    additional_info: Option<&Value>,
-    lengths: Option<SessionLengths>,
-    now: DateTime<Utc>,
-) -> Option<DateTime<Utc>> {
-    let is_sso = additional_info.and_then(|v| v.get("isGlobalLogin")) == Some(&Value::Bool(false));
-    let rule = lengths.map(|l| if is_sso { l.sso } else { l.standard })?;
-    let (from, minutes) = if revoked_reason == SessionEndReason::LengthReached.revoked_reason() {
-        (created_at, rule.length_in_minutes?)
-    } else if revoked_reason == SessionEndReason::Inactive.revoked_reason() {
-        (last_active?, rule.idle_timeout_in_minutes?)
-    } else {
-        return None;
-    };
-    Some((from + ChronoDuration::minutes(minutes)).min(now))
-}
-
-/// Evaluates whether a live `UserSession` ran out within the 24-hour lookback window,
-/// returning `(revoked_reason, optional_idle_sweep_cutoff)` (`#14489` Finding 10).
-fn evaluate_session_timeout_outcome(
-    created_at: DateTime<Utc>,
-    refresh_exp: DateTime<Utc>,
-    last_active: Option<DateTime<Utc>>,
-    additional_info: Option<&Value>,
-    lengths: Option<SessionLengths>,
-    now: DateTime<Utc>,
-) -> Option<(&'static str, Option<DateTime<Utc>>)> {
-    let lookback = ChronoDuration::hours(SESSIONS_RAN_OUT_LOOKBACK_HOURS);
-    if refresh_exp <= now {
-        return (refresh_exp > now - lookback).then_some((SESSION_EXPIRED_REVOKED_REASON, None));
-    }
-    let is_sso = additional_info.and_then(|v| v.get("isGlobalLogin")) == Some(&Value::Bool(false));
-    let rule = lengths.map(|l| if is_sso { l.sso } else { l.standard })?;
-    if let Some(length_mins) = rule.length_in_minutes {
-        let len_dur = ChronoDuration::minutes(length_mins);
-        if created_at + len_dur <= now {
-            return (created_at > now - len_dur - lookback)
-                .then_some((SessionEndReason::LengthReached.revoked_reason(), None));
-        }
-    }
-    let reports_activity = additional_info
-        .and_then(|v| v.get("reportsActivityWhileInUse"))
-        .is_some_and(|v| v == &Value::Bool(true) || v.as_str() == Some("true"));
-    if reports_activity {
-        if let (Some(idle_mins), Some(active_at)) = (rule.idle_timeout_in_minutes, last_active) {
-            let idle_dur = ChronoDuration::minutes(idle_mins);
-            let sweep_cutoff =
-                now - idle_dur - ChronoDuration::minutes(IDLE_TIMEOUT_SWEEP_MARGIN_MINUTES);
-            let lookback_cutoff = now - idle_dur - lookback;
-            if active_at <= sweep_cutoff && active_at > lookback_cutoff {
-                return Some((
-                    SessionEndReason::Inactive.revoked_reason(),
-                    Some(sweep_cutoff),
-                ));
-            }
-        }
-    }
-    None
-}
-
-/// Evaluates whether a live `UserSession` ran out within the 24-hour lookback window,
-/// matching Node's `UserSessionService.endSessionsThatRanOut` (`#14481` Finding 7, `#14489` #10).
-pub fn evaluate_session_timeout_reason(
-    created_at: DateTime<Utc>,
-    refresh_exp: DateTime<Utc>,
-    last_active: Option<DateTime<Utc>>,
-    additional_info: Option<&Value>,
-    lengths: Option<SessionLengths>,
-    now: DateTime<Utc>,
-) -> Option<&'static str> {
-    evaluate_session_timeout_outcome(
-        created_at,
-        refresh_exp,
-        last_active,
-        additional_info,
-        lengths,
-        now,
-    )
-    .map(|(reason, _)| reason)
-}
-
 fn normalize_audit_action(op: &str) -> &'static str {
     match op.to_ascii_lowercase().as_str() {
         "create" => "Create",
@@ -1355,148 +1165,8 @@ pub(super) fn verify_internal_cluster_key(secret: &str, headers: &HeaderMap) -> 
 #[cfg(test)]
 mod governance_unit_tests {
     use super::*;
-    use ou_auth::session_length::SessionLengthRule;
     use ou_db_pg::WorkflowRunAsAudit;
     use serde_json::json;
-
-    #[test]
-    fn session_timeout_evaluation_enforces_24h_lookback_and_reports_activity_flag() {
-        let now = Utc::now();
-        let lengths = Some(SessionLengths {
-            standard: SessionLengthRule {
-                length_in_minutes: Some(60),
-                idle_timeout_in_minutes: Some(15),
-            },
-            sso: SessionLengthRule {
-                length_in_minutes: Some(120),
-                idle_timeout_in_minutes: Some(30),
-            },
-        });
-
-        // Expired refresh token within 24h -> revoked; older than 24h -> skipped (no upgrade flood!).
-        assert_eq!(
-            evaluate_session_timeout_reason(
-                now - ChronoDuration::hours(2),
-                now - ChronoDuration::minutes(5),
-                None,
-                None,
-                lengths,
-                now,
-            ),
-            Some(SESSION_EXPIRED_REVOKED_REASON)
-        );
-        assert_eq!(
-            evaluate_session_timeout_reason(
-                now - ChronoDuration::days(10),
-                now - ChronoDuration::hours(25),
-                None,
-                None,
-                lengths,
-                now,
-            ),
-            None
-        );
-
-        // Max session length reached within 24h -> revoked; older than length + 24h -> skipped.
-        assert_eq!(
-            evaluate_session_timeout_reason(
-                now - ChronoDuration::minutes(90),
-                now + ChronoDuration::hours(2),
-                None,
-                None,
-                lengths,
-                now,
-            ),
-            Some(SessionEndReason::LengthReached.revoked_reason())
-        );
-        assert_eq!(
-            evaluate_session_timeout_reason(
-                now - ChronoDuration::hours(30),
-                now + ChronoDuration::hours(2),
-                None,
-                None,
-                lengths,
-                now,
-            ),
-            None
-        );
-
-        // Idle timeout WITHOUT reportsActivityWhileInUse (e.g. mobile app) -> NOT revoked!
-        assert_eq!(
-            evaluate_session_timeout_reason(
-                now - ChronoDuration::minutes(40),
-                now + ChronoDuration::hours(2),
-                Some(now - ChronoDuration::minutes(25)),
-                None,
-                lengths,
-                now,
-            ),
-            None
-        );
-
-        // Idle timeout WITH reportsActivityWhileInUse = true, within 30m sweep margin -> NOT yet revoked!
-        let browser_info = json!({ "reportsActivityWhileInUse": true });
-        assert_eq!(
-            evaluate_session_timeout_reason(
-                now - ChronoDuration::minutes(40),
-                now + ChronoDuration::hours(2),
-                Some(now - ChronoDuration::minutes(25)),
-                Some(&browser_info),
-                lengths,
-                now,
-            ),
-            None
-        );
-
-        // Idle timeout WITH reportsActivityWhileInUse = true and past idle + 30m -> revoked!
-        assert_eq!(
-            evaluate_session_timeout_reason(
-                now - ChronoDuration::minutes(55),
-                now + ChronoDuration::hours(2),
-                Some(now - ChronoDuration::minutes(50)),
-                Some(&browser_info),
-                lengths,
-                now,
-            ),
-            Some(SessionEndReason::Inactive.revoked_reason())
-        );
-
-        // SSO session uses SSO rule (`isGlobalLogin: false`).
-        let sso_info = json!({ "isGlobalLogin": false, "reportsActivityWhileInUse": "true" });
-        assert_eq!(
-            evaluate_session_timeout_reason(
-                now - ChronoDuration::minutes(90),
-                now + ChronoDuration::hours(2),
-                Some(now - ChronoDuration::minutes(5)),
-                Some(&sso_info),
-                lengths,
-                now,
-            ),
-            None
-        );
-        // No max length configured and missing last_active with reportsActivityWhileInUse=true.
-        let no_len_rules = Some(SessionLengths {
-            standard: SessionLengthRule {
-                length_in_minutes: None,
-                idle_timeout_in_minutes: Some(30),
-            },
-            sso: SessionLengthRule {
-                length_in_minutes: None,
-                idle_timeout_in_minutes: Some(30),
-            },
-        });
-        assert_eq!(
-            evaluate_session_timeout_reason(
-                now - ChronoDuration::hours(2),
-                now + ChronoDuration::days(1),
-                None,
-                Some(&json!({"reportsActivityWhileInUse": true})),
-                no_len_rules,
-                now,
-            ),
-            None
-        );
-    }
 
     #[test]
     fn event_project_resolution_and_disable_check() {
