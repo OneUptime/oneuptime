@@ -296,6 +296,117 @@ async fn a_fix_of_commands_is_approved_only_by_who_may_change_their_cluster() ->
     Ok(())
 }
 
+#[tokio::test]
+async fn a_fix_whose_agent_is_away_waits_until_it_is_back() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let server = Server::new(&world);
+    let cluster = cluster(&world).await?;
+    let fix = kubectl_fix(&world, cluster).await?;
+    let member = server
+        .member(vec![UserPermission::allow("ProjectMember")])
+        .await?;
+    let agent_is = |status: &'static str| {
+        sqlx::query(r#"UPDATE "KubernetesAiAgent" SET "connectionStatus" = $1"#)
+            .bind(status)
+            .execute(&world.pool)
+    };
+    let mode_is = |mode: &'static str| {
+        sqlx::query(r#"UPDATE "KubernetesCluster" SET "aiRemediationMode" = $1"#)
+            .bind(mode)
+            .execute(&world.pool)
+    };
+
+    agent_is("disconnected").await?;
+    let (status, answer) = server.press("approve", fix, &member).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(
+        answer["message"],
+        json!("Command 1 cannot run now: cluster \"production\" no longer allows AI remediation (its Kubernetes AI agent is not connected). Nothing ran, and the fix still waits. Approve it again once this is put right, or dismiss it.")
+    );
+    agent_is("connected").await?;
+
+    mode_is("Disabled").await?;
+    let (status, answer) = server.press("approve", fix, &member).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    let why = answer["message"].as_str().unwrap_or_default();
+    assert!(why.contains("AI fixes are turned off for it"), "{why}");
+    assert_eq!(world.fix(fix).await?["status"], json!("Suggested"));
+    assert_eq!(commands_handed_out(&world).await?, 0);
+
+    mode_is("RequireApproval").await?;
+    let (status, answer) = server.press("approve", fix, &member).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(world.fix(fix).await?["status"], json!("Approved"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_fix_on_a_runner_is_approved_only_while_the_runner_takes_its_commands() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let server = Server::new(&world);
+    let member = server
+        .member(vec![UserPermission::allow("ProjectMember")])
+        .await?;
+    let runner: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Runner" (version, "projectId", name, slug, key, "connectionStatus",
+               "lastAlive", "canRunAiCommands")
+           VALUES (1, $1, 'web-1', 'web-1', 'a-key', 'disconnected', now(), TRUE)
+           RETURNING "_id""#,
+    )
+    .bind(world.project_id)
+    .fetch_one(&world.pool)
+    .await?;
+    let fix: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AutoRemediationSuggestion" (version, "projectId", "incidentId",
+               "suggestionType", status, "executionMode", "commandPlan")
+           VALUES (1, $1, $2, 'CommandPlan', 'Suggested', 'Suggest', $3) RETURNING "_id""#,
+    )
+    .bind(world.project_id)
+    .bind(world.incident_id)
+    .bind(json!({ "commands": [{
+        "sequence": 1,
+        "stepType": "Bash",
+        "runnerId": runner,
+        "runnerNameSnapshot": "web-1",
+        "command": "systemctl restart nginx",
+        "policyVerdict": "RequiresApproval"
+    }]}))
+    .fetch_one(&world.pool)
+    .await?;
+    let refusals = [
+        ("", "Runner \"web-1\" is not connected"),
+        (
+            r#"UPDATE "Runner" SET "connectionStatus" = 'connected', "canRunAiCommands" = FALSE"#,
+            "Runner \"web-1\" no longer runs commands of OneUptime AI",
+        ),
+        (
+            r#"UPDATE "Runner" SET "canRunAiCommands" = TRUE, "deletedAt" = now()"#,
+            "Runner \"web-1\" no longer exists in this project",
+        ),
+    ];
+    for (change, why) in refusals {
+        if !change.is_empty() {
+            sqlx::query(change).execute(&world.pool).await?;
+        }
+        let (status, answer) = server.press("approve", fix, &member).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        let said = answer["message"].as_str().unwrap_or_default();
+        assert!(
+            said.contains(&format!("cannot run now: {why}. Nothing ran")),
+            "{said}"
+        );
+    }
+    assert_eq!(world.fix(fix).await?["status"], json!("Suggested"));
+
+    sqlx::query(r#"UPDATE "Runner" SET "deletedAt" = NULL"#)
+        .execute(&world.pool)
+        .await?;
+    let (status, answer) = server.press("approve", fix, &member).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(world.fix(fix).await?["status"], json!("Approved"));
+    Ok(())
+}
+
 /// What an installation calls itself.
 #[derive(Debug)]
 struct Named(&'static str);

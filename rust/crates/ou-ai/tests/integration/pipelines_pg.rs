@@ -2025,7 +2025,24 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     assert_eq!(settled_dec.stage, "Evaluated");
 
     // 3. Auto-Remediation HTTP routes persisted to AutoRemediationSuggestion (#14463 #2:
-    //    must require an existing suggestionId and never insert a stray row).
+    //    must require an existing suggestionId and never insert a stray row), for a cluster
+    //    whose AI fixes are on, through the agent the plan was made for.
+    sqlx::query(
+        r#"WITH cluster AS (
+               INSERT INTO "KubernetesCluster" ("_id", version, "projectId", name, slug,
+                   "clusterIdentifier", "aiRemediationMode")
+               VALUES ('8f2c1f6a-0000-4000-8000-000000000002', 1, $1, 'shop', 'shop', 'shop',
+                   'RequireApproval')
+               RETURNING "_id"
+           )
+           INSERT INTO "KubernetesAiAgent" ("_id", version, "projectId", "kubernetesClusterId",
+               "connectionStatus", "lastAliveAt", "agentVersion")
+           SELECT '8f2c1f6a-0000-4000-8000-000000000001', 1, $1, "_id", 'connected', NOW(), '18.7.0'
+             FROM cluster"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
     let rem_id = Uuid::new_v4().to_string();
     let mut seeded_sug =
         AutoRemediationSuggestionRecord::new(rem_id.clone(), project_id.to_string(), "Suggested");
