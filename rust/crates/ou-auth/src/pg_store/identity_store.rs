@@ -1,6 +1,7 @@
 //! `IdentityStore` implementation for [`PgIdentityStore`] (accounts, sessions, MFA, invitations, and delegators).
 
 use super::*;
+use crate::account_links::EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE;
 
 // ============================================================================
 // The store
@@ -470,10 +471,19 @@ impl IdentityStore for PgIdentityStore {
         if !pending.trim().eq_ignore_ascii_case(&normalized) {
             return Ok(None);
         }
-        sqlx::query(
+        // A reset or sign-in link ends with the address it was sent to, in the same statement:
+        // whoever reads the old mailbox could otherwise take the account after it has moved.
+        let written = sqlx::query(
             r#"UPDATE "User"
-               SET "email" = $2,
+               SET "resetPasswordToken" =
+                       CASE WHEN lower("email") = $2 THEN "resetPasswordToken" END,
+                   "resetPasswordExpires" =
+                       CASE WHEN lower("email") = $2 THEN "resetPasswordExpires" END,
+                   "magicLinkToken" = CASE WHEN lower("email") = $2 THEN "magicLinkToken" END,
+                   "magicLinkExpires" = CASE WHEN lower("email") = $2 THEN "magicLinkExpires" END,
+                   "email" = $2,
                    "newUnverifiedTemporaryEmail" = NULL,
+                   "newUnverifiedTemporaryEmailExpires" = NULL,
                    "isEmailVerified" = true,
                    "updatedAt" = now()
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -481,8 +491,16 @@ impl IdentityStore for PgIdentityStore {
         .bind(id)
         .bind(&normalized)
         .execute(&self.pool)
-        .await
-        .map_err(failed)?;
+        .await;
+        if let Err(error) = written {
+            // Another account took the address since the caller looked for its owner.
+            let refusal = error.as_database_error();
+            let is_taken = refusal.is_some_and(|refusal| refusal.is_unique_violation());
+            return Err(match is_taken {
+                true => AuthError::BadData(EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE.to_string()),
+                false => failed(error),
+            });
+        }
         let user = self.find_user_by_id(user_id).await?;
         Ok(user.map(|user| ConfirmedEmailChange {
             previous_email,

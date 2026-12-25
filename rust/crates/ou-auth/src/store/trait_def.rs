@@ -116,7 +116,8 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Completes a pending email change when `User.newUnverifiedTemporaryEmail` matches
     /// `new_email` (case-insensitive): moves `email` to `new_email`, clears
     /// `newUnverifiedTemporaryEmail`, sets `isEmailVerified = true`, and returns the account with
-    /// what the address it left is told of it (`#14490` Finding 3).
+    /// what the address it left is told of it (`#14490` Finding 3). The reset and sign-in links
+    /// sent to that address end with it. An address another account has is refused.
     async fn confirm_user_email_change(
         &self,
         _user_id: &str,
