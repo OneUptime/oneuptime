@@ -82,10 +82,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Request, State};
-use axum::http::{header, HeaderValue, Method, StatusCode};
-use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
 use axum::Router;
 use ou_config::{AppConfig, EnvSource};
 use ou_model_hooks::resource_rules::{install_new_resource_rules, NewResourceRules};
@@ -316,47 +312,11 @@ pub async fn compose(inputs: ServerInputs<'_>) -> Result<AppServer, AppError> {
         .guard(routes.router())
         .merge(health.routes())
         .merge(features::runtime_info(routes.clone(), inputs.config));
-    let runtime_router = build_runtime_router(runtime.clone(), app_routes).layer(
-        middleware::from_fn_with_state((runtime, routes.clone()), metrics_with_telemetry_wal),
-    );
     let router = http::wrap(
-        runtime_router,
+        build_runtime_router(runtime, app_routes),
         &http::HttpSettings::new(inputs.config, inputs.env),
     );
     Ok(AppServer { router, routes })
-}
-
-/// What `GET /metrics` serves, on the server's own port and on
-/// `OPENTELEMETRY_PROMETHEUS_PORT` ([`own_telemetry`]): the runtime's metrics and
-/// OneUptime's own ([`ou_runtime::app_metrics`]), and the telemetry local-disk WAL writer's
-/// when Telemetry is mounted (`#14434`).
-pub async fn render_metrics(runtime: &RuntimeState, routes: Option<&Routes>) -> String {
-    let mut body = runtime.render_prometheus_metrics_async().await;
-    if let Some(otlp) = routes.and_then(Routes::otlp_service) {
-        body.push_str(&otlp.wal_writer.render_prometheus_metrics());
-    }
-    body
-}
-
-/// Extends `GET /metrics` with Prometheus exposition metrics from the telemetry
-/// local-disk WAL writer when Telemetry is mounted (`#14434`).
-async fn metrics_with_telemetry_wal(
-    State((runtime, routes)): State<(RuntimeState, Routes)>,
-    request: Request,
-    next: Next,
-) -> Response {
-    if request.method() == Method::GET && request.uri().path() == "/metrics" {
-        let body = render_metrics(&runtime, Some(&routes)).await;
-        let mut resp = (StatusCode::OK, body).into_response();
-        resp.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
-        );
-        resp.headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        return resp;
-    }
-    next.run(request).await
 }
 
 #[cfg(test)]
