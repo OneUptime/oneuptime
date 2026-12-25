@@ -36,7 +36,7 @@ use ou_runtime::own_telemetry::{
     OtlpLogRecord, OtlpSpanRecord, OtlpSpanStatus, OwnTelemetryCollector,
 };
 use parking_lot::Mutex;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -2324,7 +2324,8 @@ async fn runner_otlp_exporter_and_legacy_k8s_registration_cover_all_signals_and_
         &base_url,
         "eks-1",
         "bad\nheader",
-        &cfg,
+        "1.0.0",
+        &Map::new(),
         None,
         Some(&roots)
     )
@@ -2335,7 +2336,8 @@ async fn runner_otlp_exporter_and_legacy_k8s_registration_cover_all_signals_and_
         &base_url,
         "eks-1",
         "my-super-secret-ingest-key",
-        &cfg,
+        "1.0.0",
+        &Map::new(),
         Some("prev-k"),
         Some(&roots),
     )
@@ -2351,7 +2353,8 @@ async fn runner_otlp_exporter_and_legacy_k8s_registration_cover_all_signals_and_
         &base_url,
         "eks-1",
         "tok",
-        &cfg,
+        "1.0.0",
+        &Map::new(),
         None,
         Some(&roots)
     )
@@ -2361,7 +2364,8 @@ async fn runner_otlp_exporter_and_legacy_k8s_registration_cover_all_signals_and_
         &base_url,
         "eks-1",
         "tok",
-        &cfg,
+        "1.0.0",
+        &Map::new(),
         None,
         Some(&roots)
     )
@@ -2371,7 +2375,8 @@ async fn runner_otlp_exporter_and_legacy_k8s_registration_cover_all_signals_and_
         &base_url,
         "eks-1",
         "tok",
-        &cfg,
+        "1.0.0",
+        &Map::new(),
         Some("prev-rk"),
         Some(&roots),
     )
