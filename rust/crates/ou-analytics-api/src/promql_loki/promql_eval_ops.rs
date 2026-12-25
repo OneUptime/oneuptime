@@ -161,16 +161,67 @@ pub(super) fn linear_regression(
     Some((slope, intercept))
 }
 
+fn seconds_between(from_ms: i64, to_ms: i64) -> f64 {
+    (to_ms - from_ms) as f64 / 1000.0
+}
+
+/// `rate`, `increase` and `delta`: the change from the first sample in the window to the last,
+/// carried on to the window's edges as Prometheus carries it on. The samples of a series that
+/// began in the window are far from its start, so the change is not carried on to there.
+fn extrapolated_change(
+    func: &str,
+    window: &[&SamplePoint],
+    (start_ms, end_ms): (i64, i64),
+) -> Option<f64> {
+    let (first, last) = (window.first()?, window.last()?);
+    let sampled = seconds_between(first.ts_ms, last.ts_ms);
+    if sampled <= 0.0 {
+        return None;
+    }
+    let is_counter = func != "delta";
+    let mut change = last.value - first.value;
+    if is_counter {
+        for pair in window.windows(2) {
+            // It began again from zero.
+            if pair[1].value < pair[0].value {
+                change += pair[0].value;
+            }
+        }
+    }
+
+    let gap = sampled / (window.len() - 1) as f64;
+    let carried_on = |to_edge: f64| {
+        if to_edge >= gap * 1.1 {
+            gap / 2.0
+        } else {
+            to_edge
+        }
+    };
+    let mut before = carried_on(seconds_between(start_ms, first.ts_ms));
+    if is_counter && change > 0.0 && first.value >= 0.0 {
+        // A counter is never below zero.
+        before = before.min(sampled * (first.value / change));
+    }
+    let after = carried_on(seconds_between(last.ts_ms, end_ms));
+    let mut factor = (sampled + before + after) / sampled;
+    if func == "rate" {
+        factor /= seconds_between(start_ms, end_ms);
+    }
+    Some(change * factor)
+}
+
+/// What a range function answers for the samples in one window, which begins after `edges.0` and
+/// ends with `edges.1`.
 pub(super) fn compute_range_fn(
     func: &str,
     window: &[&SamplePoint],
-    range_ms: i64,
+    edges: (i64, i64),
     is_delta: bool,
 ) -> Option<f64> {
     if window.is_empty() {
         return None;
     }
-    let range_secs = (range_ms as f64 / 1000.0).max(1.0);
+    let range_secs = seconds_between(edges.0, edges.1);
     match func {
         "count_over_time" => Some(window.len() as f64),
         "sum_over_time" => Some(window.iter().map(|p| p.value).sum()),
@@ -216,19 +267,7 @@ pub(super) fn compute_range_fn(
                 .count();
             Some(count as f64)
         }
-        "delta" => {
-            if window.len() < 2 {
-                return None;
-            }
-            let first = window[0];
-            let last = window[window.len() - 1];
-            let dt_secs = (last.ts_ms - first.ts_ms) as f64 / 1000.0;
-            if dt_secs <= 0.0 {
-                return None;
-            }
-            let raw_delta = last.value - first.value;
-            Some(raw_delta * (range_secs / dt_secs))
-        }
+        "delta" => extrapolated_change(func, window, edges),
         "idelta" => {
             if window.len() < 2 {
                 return None;
@@ -276,30 +315,7 @@ pub(super) fn compute_range_fn(
                     total / range_secs
                 });
             }
-            if window.len() < 2 {
-                return None;
-            }
-            let mut total_delta = 0.0f64;
-            for pair in window.windows(2) {
-                let delta = if pair[1].value >= pair[0].value {
-                    pair[1].value - pair[0].value
-                } else {
-                    pair[1].value
-                };
-                total_delta += delta;
-            }
-            let first = window[0];
-            let last = window[window.len() - 1];
-            let dt_secs = (last.ts_ms - first.ts_ms) as f64 / 1000.0;
-            if dt_secs <= 0.0 {
-                return None;
-            }
-            if func == "increase" {
-                let eff_range = range_secs.max(dt_secs);
-                Some(total_delta * (eff_range / dt_secs))
-            } else {
-                Some(total_delta / dt_secs)
-            }
+            extrapolated_change(func, window, edges)
         }
     }
 }
@@ -1247,7 +1263,8 @@ mod tests {
         let p3 = pt(30_000, 5.0); // counter reset
         let p4 = pt(40_000, 15.0);
         let win = [&p1, &p2, &p3, &p4];
-        assert!(compute_range_fn("rate", &[], 60_000, false).is_none());
+        let edges = (0, 60_000);
+        assert!(compute_range_fn("rate", &[], edges, false).is_none());
         for func in [
             "count_over_time",
             "sum_over_time",
@@ -1267,23 +1284,23 @@ mod tests {
             "increase",
         ] {
             assert!(
-                compute_range_fn(func, &win, 60_000, false).is_some(),
+                compute_range_fn(func, &win, edges, false).is_some(),
                 "cum {func}"
             );
         }
         // Delta counter & edge <2 / dt<=0 cases
-        assert!(compute_range_fn("irate", &[&p1], 60_000, true).is_some());
-        assert!(compute_range_fn("irate", &[&p1, &p2], 60_000, true).is_some());
-        assert!(compute_range_fn("rate", &[&p1, &p2], 60_000, true).is_some());
-        assert!(compute_range_fn("increase", &[&p1, &p2], 60_000, true).is_some());
-        assert!(compute_range_fn("delta", &[&p1], 60_000, false).is_none());
-        assert!(compute_range_fn("idelta", &[&p1], 60_000, false).is_none());
-        assert!(compute_range_fn("irate", &[&p1], 60_000, false).is_none());
-        assert!(compute_range_fn("rate", &[&p1], 60_000, false).is_none());
+        assert!(compute_range_fn("irate", &[&p1], edges, true).is_some());
+        assert!(compute_range_fn("irate", &[&p1, &p2], edges, true).is_some());
+        assert!(compute_range_fn("rate", &[&p1, &p2], edges, true).is_some());
+        assert!(compute_range_fn("increase", &[&p1, &p2], edges, true).is_some());
+        assert!(compute_range_fn("delta", &[&p1], edges, false).is_none());
+        assert!(compute_range_fn("idelta", &[&p1], edges, false).is_none());
+        assert!(compute_range_fn("irate", &[&p1], edges, false).is_none());
+        assert!(compute_range_fn("rate", &[&p1], edges, false).is_none());
         let p_dup = pt(10_000, 12.0);
-        assert!(compute_range_fn("delta", &[&p1, &p_dup], 60_000, false).is_none());
-        assert!(compute_range_fn("irate", &[&p1, &p_dup], 60_000, false).is_none());
-        assert!(compute_range_fn("rate", &[&p1, &p_dup], 60_000, false).is_none());
+        assert!(compute_range_fn("delta", &[&p1, &p_dup], edges, false).is_none());
+        assert!(compute_range_fn("irate", &[&p1, &p_dup], edges, false).is_none());
+        assert!(compute_range_fn("rate", &[&p1, &p_dup], edges, false).is_none());
 
         // Aggregations: Topk, Bottomk, CountValues, Sum/Avg/Min/Max/Count/Group/Stdvar/Stddev/Quantile with By/Without
         let s1 = series(

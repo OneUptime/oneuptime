@@ -185,7 +185,6 @@ impl<'a> Evaluation<'a> {
 
 pub(super) struct RangeWindows {
     pub(super) series: Vec<RawSeries>,
-    pub(super) range_ms: i64,
     pub(super) absent_labels: LabelMap,
     pub(super) step_windows: Vec<(i64, i64)>,
 }
@@ -224,7 +223,6 @@ pub(super) async fn eval_range_windows<'a>(
                 .await?;
             Ok(RangeWindows {
                 series: raw,
-                range_ms: *range_ms,
                 absent_labels: absent_labels_from_selector(&selector.selector),
                 step_windows,
             })
@@ -268,7 +266,6 @@ pub(super) async fn eval_range_windows<'a>(
             if grid.is_empty() {
                 return Ok(RangeWindows {
                     series: Vec::new(),
-                    range_ms: *range_ms,
                     absent_labels: BTreeMap::new(),
                     step_windows,
                 });
@@ -290,7 +287,6 @@ pub(super) async fn eval_range_windows<'a>(
                 .collect();
             Ok(RangeWindows {
                 series: raw,
-                range_ms: *range_ms,
                 absent_labels: BTreeMap::new(),
                 step_windows,
             })
@@ -808,6 +804,105 @@ mod tests {
                 return Err(format!("{query}: expected a vector").into());
             };
             assert_eq!(series.len(), found, "{query}");
+        }
+        Ok(())
+    }
+
+    /// The numbers are those of the Node server's evaluator, which are Prometheus' own.
+    #[tokio::test]
+    async fn a_change_is_carried_on_to_the_edges_of_its_range_as_prometheus_does(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const HOUR_MS: i64 = 3_600_000;
+        // Aligned to a minute, like the steps of a subquery.
+        let start_ms: i64 = 1_700_000_040_000;
+        let end_ms = start_ms + HOUR_MS;
+        // A value a minute, up to the end of the hour.
+        let each_minute = |values: &[f64]| -> Vec<(i64, f64)> {
+            let minutes_ago = (0..60).rev().skip(60 - values.len());
+            minutes_ago
+                .zip(values)
+                .map(|(minutes, value)| (HOUR_MS / 1000 - minutes * 60, *value))
+                .collect()
+        };
+        let map: BTreeMap<String, Vec<RawSeries>> = [
+            // Of a program that was started four minutes ago.
+            ("begun", each_minute(&[0.0, 10.0, 25.0, 40.0, 50.0])),
+            (
+                "restarted",
+                each_minute(&[100.0, 110.0, 120.0, 5.0, 15.0, 35.0, 2.0, 12.0, 22.0, 40.0]),
+            ),
+            // With points missing.
+            (
+                "sparse",
+                vec![
+                    (3310, 5.0),
+                    (3325, 12.0),
+                    (3400, 30.0),
+                    (3415, 31.0),
+                    (3580, 90.0),
+                ],
+            ),
+            // It had counted long before the first point there is.
+            (
+                "old",
+                each_minute(&[1000.0, 1010.0, 1025.0, 1040.0, 1050.0]),
+            ),
+            ("temp", each_minute(&[20.0, 22.0, 21.0, 25.0, 19.0])),
+        ]
+        .into_iter()
+        .map(|(name, samples)| {
+            let samples = samples
+                .into_iter()
+                .map(|(second, value)| SamplePoint {
+                    ts_ms: start_ms + second * 1000,
+                    value,
+                })
+                .collect();
+            let series = RawSeries {
+                labels: BTreeMap::new(),
+                samples,
+                stale_timestamps_ms: Vec::new(),
+                is_delta: false,
+            };
+            (name.to_string(), vec![series])
+        })
+        .collect();
+        let ctx = EvalContext::in_memory(&map, end_ms, end_ms, DEFAULT_PROMQL_LOOKBACK_MS);
+
+        for (query, expected) in [
+            ("increase(begun[1h])", Some(50.0)),
+            ("rate(begun[1h]) * 3600", Some(50.0)),
+            ("increase(begun[5m])", Some(50.0)),
+            ("increase(begun[2m])", Some(20.0)),
+            ("increase(restarted[1h])", Some(100.277_777_777_777_79)),
+            ("increase(restarted[5m])", Some(50.0)),
+            ("rate(restarted[10m])", Some(0.175_925_925_925_925_93)),
+            ("increase(sparse[1h])", Some(96.296_296_296_296_29)),
+            ("increase(sparse[5m])", Some(94.444_444_444_444_44)),
+            ("rate(sparse[5m])", Some(0.314_814_814_814_814_8)),
+            // One point tells of no change.
+            ("rate(sparse[2m])", None),
+            ("increase(old[1h])", Some(56.25)),
+            ("rate(old[5m])", Some(0.208_333_333_333_333_34)),
+            ("delta(temp[1h])", Some(-1.125)),
+            ("delta(temp[5m])", Some(-1.25)),
+            ("delta(temp[90s])", Some(-9.0)),
+            // Of the steps of another query.
+            ("increase(begun[1h:1m])", Some(50.0)),
+            ("delta(temp[1h:1m])", Some(-1.125)),
+            ("rate(restarted[10m:1m])", Some(0.175_925_925_925_925_93)),
+        ] {
+            let EvalValue::Vector(answer) =
+                eval_rich_prom_expr(&ctx, &parse_promql_rich(query)?, &[end_ms]).await?
+            else {
+                return Err(format!("{query} answers no vector").into());
+            };
+            let value = answer.first().map(|series| series.samples[0].value);
+            let is_expected = match (value, expected) {
+                (Some(value), Some(expected)) => (value - expected).abs() < 1e-9,
+                (value, expected) => value == expected,
+            };
+            assert!(is_expected, "{query}: {value:?}, not {expected:?}");
         }
         Ok(())
     }

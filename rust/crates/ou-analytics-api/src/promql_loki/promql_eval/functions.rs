@@ -113,7 +113,6 @@ async fn eval_range_call<'a>(
         }
         let RangeWindows {
             series: raw,
-            range_ms,
             absent_labels,
             step_windows,
         } = eval_range_windows(ctx, &args[0], eval_timestamps_ms, name).await?;
@@ -157,7 +156,8 @@ async fn eval_range_call<'a>(
                     .iter()
                     .filter(|p| p.ts_ms > win_start && p.ts_ms <= win_end)
                     .collect();
-                if let Some(val) = compute_range_fn(lower, &window, range_ms, s.is_delta) {
+                let edges = (win_start, win_end);
+                if let Some(val) = compute_range_fn(lower, &window, edges, s.is_delta) {
                     pts.push(SamplePoint {
                         ts_ms: ts,
                         value: val,
