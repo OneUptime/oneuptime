@@ -157,7 +157,7 @@ Sous **Ce que OneUptime AI peut faire sur un dossier**, sur **Produits → Évé
 
 Les réglages s'appliquent tant que **Traiter les dossiers de bout en bout** est activé, et la carte le signale tant qu'il est désactivé. Propriétaire du projet et Administrateur du projet peuvent les modifier.
 
-Régler **Bloquer des adresses**, **Confiner des comptes** ou **Confiner des hôtes** sur **En autonomie** demande l'autorité d'un Administrateur de la sécurité, que détiennent aussi les Propriétaires du projet et les Administrateurs du projet, et OneUptime conserve qui l'a fait et quand, comme pour une étape de playbook dont l'approbation est désactivée. **Bloquer des adresses** demande d'abord : **Confirmer et activer** est la confirmation d'un Administrateur de la sécurité, et la ligne indique ensuite quand elle a été donnée. Tant qu'un Administrateur de la sécurité ne l'a pas confirmé, OneUptime AI demande avant de bloquer.
+OneUptime conserve qui a réglé **Bloquer des adresses**, **Confiner des comptes** ou **Confiner des hôtes** sur **En autonomie**, et quand, comme pour une étape de playbook dont l'approbation est désactivée. **Bloquer des adresses** demande d'abord : le Propriétaire du projet ou l'Administrateur du projet qui le règle choisit **Confirmer et activer**, et la ligne indique ensuite quand cela a été confirmé. Tant que l'un d'eux ne l'a pas confirmé, OneUptime AI demande avant de bloquer.
 
 Quoi que disent les lignes, OneUptime AI :
 
@@ -220,7 +220,7 @@ Un dossier n'est jamais mis en attente, et les personnes sont alertées comme d'
 
 La chronologie du dossier dit pourquoi il n'a pas été mis en attente, sauf pour un dossier à la priorité que vous avez choisie ou au-dessus, un dossier ouvert par une personne et le dossier de l'attaque de test. Les notifications d'un objectif de réponse ne sont jamais mises en attente.
 
-Bloquer des adresses et confiner des comptes et des hôtes demandent d'abord tant que vous ne les réglez pas sur **En autonomie** sous **Ce que OneUptime AI peut faire sur un dossier**, et un dossier atteint les personnes dès que OneUptime AI demande. Avec **Bloquer des adresses** sur **En autonomie**, confirmé par un Administrateur de la sécurité, il peut confiner un scanner sans que personne soit alerté.
+Bloquer des adresses et confiner des comptes et des hôtes demandent d'abord tant que vous ne les réglez pas sur **En autonomie** sous **Ce que OneUptime AI peut faire sur un dossier**, et un dossier atteint les personnes dès que OneUptime AI demande. Avec **Bloquer des adresses** sur **En autonomie**, confirmé par un Propriétaire du projet ou un Administrateur du projet, il peut confiner un scanner sans que personne soit alerté.
 
 ### L'e-mail hebdomadaire
 
@@ -275,7 +275,7 @@ Vérifiez que **Traiter les dossiers de bout en bout** est activé sous **Produi
 :::
 
 :::details Il demande avant de bloquer, alors que Bloquer des adresses est sur En autonomie
-**En autonomie** pour **Bloquer des adresses** ne compte qu'une fois qu'un Administrateur de la sécurité l'a confirmé : la ligne indique quand, ou que personne ne l'a encore fait. Une adresse protégée, ou l'une des vôtres, n'est jamais bloquée : OneUptime AI confie le dossier à des personnes. Tant que rien n'applique votre liste de blocage, il laisse l'étape à une personne.
+**En autonomie** pour **Bloquer des adresses** ne compte qu'une fois qu'un Propriétaire du projet ou un Administrateur du projet l'a confirmé : la ligne indique quand, ou que personne ne l'a encore fait. Une adresse protégée, ou l'une des vôtres, n'est jamais bloquée : OneUptime AI confie le dossier à des personnes. Tant que rien n'applique votre liste de blocage, il laisse l'étape à une personne.
 :::
 
 :::details La carte indique que le projet n'a plus de crédits IA, ou qu'il a atteint sa limite quotidienne d'IA

@@ -1,4 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import path from "path";
+import Project from "../../../Models/DatabaseModels/Project";
 import {
   SECURITY_CASE_AI_AREA_COPY,
   SECURITY_CASE_AI_MODE_LABELS,
@@ -35,6 +38,8 @@ import {
   SECURITY_CASE_HAND_OFF_SENTENCES,
 } from "../../../Types/SecurityCase/SecurityCaseAiWords";
 import { JSONObject } from "../../../Types/JSON";
+import Permission from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 
 /*
  * WHAT PEOPLE SEE OF ONEUPTIME AI WORKING A CASE (#10352), React-free: the
@@ -226,13 +231,51 @@ describe("What OneUptime AI may do on a case", () => {
     );
   });
 
-  test("Block addresses on its own is confirmed by a Security Admin, never set without a word", () => {
+  test("Block addresses on its own is confirmed, never set without a word", () => {
     expect(SecurityCaseAiLimitsCopy.edgeConfirmButton).toBe(
       "Confirm and Turn On",
     );
     expect(SecurityCaseAiLimitsCopy.edgeConfirmDescription).toContain(
-      "Security Admin",
+      "OneUptime keeps that you confirmed this, and when.",
     );
+  });
+
+  test("the page and the guide ask those to confirm it who may set it", () => {
+    const roles: Array<string> = (
+      new Project().getColumnAccessControlFor("securityCaseAiEdgeMode")
+        ?.update || []
+    ).map((permission: Permission): string => {
+      return PermissionHelper.getTitle(permission);
+    });
+    expect(roles).toEqual(["Project Owner", "Project Admin"]);
+    expect(SecurityCaseAiLimitsCopy.edgeNotConfirmed).toContain(
+      `until a ${roles.join(" or ")} does`,
+    );
+
+    const guide: Array<string> = fs
+      .readFileSync(
+        path.join(
+          __dirname,
+          "../../../../App/FeatureSet/Docs/Content/en/telemetry/security-ai.md",
+        ),
+        "utf8",
+      )
+      .split("\n")
+      .filter((line: string): boolean => {
+        return line.includes("**On its own**");
+      });
+    expect(guide.join("\n")).toContain(
+      `the ${roles.join(" or ")} who sets it chooses **Confirm and Turn On**`,
+    );
+
+    for (const text of [
+      SecurityCaseAiLimitsCopy.edgeConfirmDescription,
+      SecurityCaseAiLimitsCopy.edgeConfirmedOn,
+      SecurityCaseAiLimitsCopy.edgeNotConfirmed,
+      ...guide,
+    ]) {
+      expect(text).not.toContain("Security Admin");
+    }
   });
 
   test("its switch sits beside triaging new cases", () => {
