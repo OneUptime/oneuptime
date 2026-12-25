@@ -1,18 +1,25 @@
 //! The docs the MCP server's `search_docs` and `read_docs` read (#14465): the docs this
 //! server serves at `/docs` - the image's `FeatureSet/Docs`, its `nav.json`, `Content` and
 //! `Locales` - searched and read by ou-frontend-host's docs reader, the port of Node's
-//! `AIDocsReader`. Node's MCP server read the same docs through the same reader.
+//! `AIDocsReader`. Ask AI and the docs' own search box read them through the same reader, as
+//! in Node.
 
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use ou_ai::docs_tool_reads::{DocsPage, DocsSearchHit, DocsSection, DocsToolReader};
 use ou_frontend_host::docs::ai_reader::{DocsAiReader, DocsAiSection, DocsAiSource};
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore};
 use ou_mcp::{McpDocsHit, McpDocsPage, McpDocsReader, McpDocsSection};
+use parking_lot::Mutex;
 
 use crate::features::read_docs_nav;
+
+/// The readers in use, by their docs' folder: whoever reads the same docs shares one, so that a
+/// language's index is in memory once.
+static READERS: Mutex<BTreeMap<PathBuf, Weak<DocsAiReader>>> = Mutex::new(BTreeMap::new());
 
 /// The docs as the MCP server reads them: ou-frontend-host's docs reader, which builds a
 /// language's index the first time it is searched in, off the async runtime, and keeps it
@@ -33,6 +40,10 @@ impl McpDocs {
     pub fn from_app_files(app: &Path) -> Option<Self> {
         let nav = read_docs_nav(app)?;
         let docs = app.join("FeatureSet").join("Docs");
+        let mut readers = READERS.lock();
+        if let Some(reader) = readers.get(&docs).and_then(Weak::upgrade) {
+            return Some(Self::new(reader));
+        }
         let source = DocsAiSource::new(
             &nav,
             DocsContentStore {
@@ -42,7 +53,9 @@ impl McpDocs {
             },
             load_docs_locales(&docs.join("Locales")),
         );
-        Some(Self::new(Arc::new(DocsAiReader::new(source))))
+        let reader = Arc::new(DocsAiReader::new(source));
+        readers.insert(docs, Arc::downgrade(&reader));
+        Some(Self::new(reader))
     }
 
     /// The reader, for whatever else reads the docs.

@@ -323,6 +323,9 @@ async fn an_image_s_docs_are_searched_and_read_an_untranslated_page_in_english()
     let files = tempfile::tempdir()?;
     image_docs(files.path())?;
     let docs = McpDocs::from_app_files(files.path()).ok_or("the image's docs were not read")?;
+    // Whatever else searches the image's docs reads them through the same reader.
+    let others = McpDocs::from_app_files(files.path()).ok_or("the image's docs were not read")?;
+    assert!(Arc::ptr_eq(docs.reader(), others.reader()));
     let app = endpoint(Some(docs))?;
 
     let (failed, found) = call(

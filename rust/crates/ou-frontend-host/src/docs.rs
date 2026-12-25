@@ -2,7 +2,7 @@
 //! load-bearing route order, all 9 permanent `301` redirects, `pulldown-cmark`
 //! rendering with allow-listed `{{PLACEHOLDER}}` substitution, localized callouts,
 //! `screen:<shot>` resolution, French NBSP rules, English anchor aliases on translated
-//! headings, full-text typo-tolerant server search, `/docs/llms.txt` & `/docs/llms-full.txt`,
+//! headings, a search that forgives typos ([`search`]), `/docs/llms.txt` & `/docs/llms-full.txt`,
 //! `X-Robots-Tag: noindex` raw markdown endpoints, and 2 KiB-capped feedback/search reports
 //! (`#13767`).
 
@@ -15,13 +15,12 @@ use flate2::read::GzDecoder;
 use moka::future::Cache as FutureCache;
 use ou_cache::record_moka_eviction;
 use ou_runtime::app_metrics::cache::{count_cache_lookups, CacheOutcome, CacheTier};
-use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 pub mod ai_index;
@@ -30,6 +29,7 @@ pub mod ai_reader;
 pub mod analytics;
 pub mod extensions;
 pub mod feedback_store;
+pub mod search;
 pub mod search_words;
 pub mod translations;
 pub mod views;
@@ -39,6 +39,7 @@ pub use analytics::{
     DOCS_FEEDBACK_GIVEN_EVENT, DOCS_SEARCH_FOUND_NOTHING_EVENT,
 };
 
+use ai_reader::{DocsAiReader, DocsAiSource};
 use feedback_store::PgDocsFeedbackStore;
 use views::{
     AlternateLink, DocsPageView, DocsStaticUrls, DocsTailwindStylesheet, DocsViews, PageCategory,
@@ -47,7 +48,6 @@ use views::{
 
 mod handlers;
 mod markdown;
-mod search;
 
 use handlers::{
     docs_as_markdown_dispatch, docs_glossary_json, docs_llms_full_txt, docs_llms_txt,
@@ -63,8 +63,8 @@ pub use markdown::{
 };
 use markdown::{escape_html, fence_of};
 pub use search::{
-    damerau_levenshtein, DocsGlossary, DocsGlossaryEntry, DocsGlossaryLink,
-    DocsLanguageSearchIndex, DocsSearchAnswer, DocsSearchOutlineEntry, DocsSearchResult,
+    DocsGlossary, DocsGlossaryEntry, DocsGlossaryLink, DocsSearchAnswer, DocsSearchOutlineEntry,
+    DocsSearchResult,
 };
 
 // ============================================================================
@@ -890,8 +890,11 @@ pub struct DocsEngine {
     llms_cache: FutureCache<&'static str, String>,
     /// Rendered HTML page cache (`DocsPageCache`).
     page_cache: FutureCache<String, String>,
-    /// Lazy per-language full-text search index cache.
-    search_indexes: RwLock<HashMap<String, Arc<DocsLanguageSearchIndex>>>,
+    /// The docs' outline in each language asked for (10m TTL, as Node's `SearchIndex.ts` kept it).
+    outlines: FutureCache<String, Arc<Vec<DocsSearchOutlineEntry>>>,
+    /// Whose indexes the search box reads: the server's reader of the docs
+    /// ([`Self::with_reader`]), or one of these docs' own.
+    reader: OnceLock<Arc<DocsAiReader>>,
     /// Cached SHA-256 asset version lookup shared with the page views and static file handler.
     static_urls: Arc<DocsStaticUrls>,
     /// The pages' views (`Views/`), ported to minijinja.
@@ -978,7 +981,14 @@ impl DocsEngine {
                     record_moka_eviction(CacheTier::MemoryTtl, cause);
                 })
                 .build(),
-            search_indexes: RwLock::new(HashMap::new()),
+            outlines: FutureCache::builder()
+                .max_capacity(SUPPORTED_DOCS_LANGUAGES.len() as u64)
+                .time_to_live(Duration::from_secs(600))
+                .eviction_listener(|_k, _v, cause| {
+                    record_moka_eviction(CacheTier::MemoryTtl, cause);
+                })
+                .build(),
+            reader: OnceLock::new(),
             static_urls: statics,
             views,
             tailwind: None,
@@ -1006,6 +1016,13 @@ impl DocsEngine {
     /// wrote none, the pages build their styles in the browser as before.
     pub fn with_tailwind_directory(mut self, directory: &Path) -> Self {
         self.tailwind = DocsTailwindStylesheet::find(directory);
+        self
+    }
+
+    /// Answers the search box from `reader`'s indexes, the ones the MCP server and OneUptime AI
+    /// search: a language's index is in memory once, whoever searches the docs.
+    pub fn with_reader(mut self, reader: Arc<DocsAiReader>) -> Self {
+        self.reader = OnceLock::from(reader);
         self
     }
 
@@ -1069,29 +1086,33 @@ impl DocsEngine {
             .collect()
     }
 
-    /// Returns (or lazily builds) the full-text search index for `lang`.
-    pub fn search_index_for(&self, lang: &str) -> Arc<DocsLanguageSearchIndex> {
-        if let Some(existing) = self.search_indexes.read().get(lang) {
-            return Arc::clone(existing);
-        }
-        let mut entries = Vec::new();
-        for group in &self.nav {
-            for link in &group.links {
-                if let Some(key) = link.page_key() {
-                    if let Some((md, content_lang)) = self.content.read_page(lang, key) {
-                        let rendered_md = self
-                            .placeholders
-                            .render_placeholders_for_locale(&md, self.locales.get(content_lang));
-                        entries.push((link, group.title.as_str(), rendered_md));
-                    }
-                }
-            }
-        }
-        let built = Arc::new(DocsLanguageSearchIndex::build(&entries));
-        self.search_indexes
-            .write()
-            .insert(lang.to_string(), Arc::clone(&built));
-        built
+    /// Whose indexes the search box reads.
+    fn reader(&self) -> &Arc<DocsAiReader> {
+        self.reader.get_or_init(|| {
+            Arc::new(DocsAiReader::new(DocsAiSource::new(
+                &self.nav,
+                self.content.clone(),
+                (*self.locales).clone(),
+            )))
+        })
+    }
+
+    /// The results for `query` in the docs of `lang`, best first: `limit` of them at most, 20
+    /// where it is not said ([`search::rank`]). The first search in a language waits for its index.
+    pub async fn search(
+        self: &Arc<Self>,
+        query: &str,
+        lang: &str,
+        limit: Option<usize>,
+    ) -> Result<DocsSearchAnswer, String> {
+        let index = self.reader().index(lang).await?;
+        let engine = Arc::clone(self);
+        let query = query.to_string();
+        tokio::task::spawn_blocking(move || {
+            search::rank(&index, &query, limit, &engine.placeholders)
+        })
+        .await
+        .map_err(|error| format!("Searching the docs stopped: {error}"))
     }
 
     /// Generates `/docs/llms.txt` (cached 10 minutes) as LlmsTxt.ts writes it: a heading,
@@ -1225,19 +1246,31 @@ impl DocsEngine {
         xml
     }
 
-    /// Builds the `/docs/search-index/:lang.json` outline.
-    pub fn search_outline_for(&self, lang: &str) -> Vec<DocsSearchOutlineEntry> {
-        let idx = self.search_index_for(lang);
-        idx.pages
-            .iter()
-            .map(|p| DocsSearchOutlineEntry {
-                title: p.title.clone(),
-                group: p.group.clone(),
-                url: format!("/docs/{lang}/{}", p.page_key),
-                summary: p.summary.clone(),
-                headings: p.sections.iter().map(|s| s.heading.clone()).collect(),
+    /// The docs' outline in `lang`, `/docs/search-index/<lang>.json`: each page's title, group,
+    /// address, first paragraph and headings (cached 10 minutes).
+    pub async fn search_outline_for(
+        self: &Arc<Self>,
+        lang: &str,
+    ) -> Result<Arc<Vec<DocsSearchOutlineEntry>>, String> {
+        if let Some(cached) = self.outlines.get(lang).await {
+            count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Hit, 1);
+            return Ok(cached);
+        }
+        count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
+        let engine = Arc::clone(self);
+        let language = lang.to_string();
+        let made = async move {
+            tokio::task::spawn_blocking(move || {
+                let (nav, content, locales) = (&engine.nav, &engine.content, &engine.locales);
+                Arc::new(search::outline(nav, content, locales, &language))
             })
-            .collect()
+            .await
+            .map_err(|error| format!("Making the docs' outline stopped: {error}"))
+        };
+        self.outlines
+            .try_get_with(lang.to_string(), made)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     /// Builds the `/docs/glossary/:lang.json` payload with shared English anchor IDs.

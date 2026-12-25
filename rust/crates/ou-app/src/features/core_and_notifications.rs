@@ -67,6 +67,7 @@ use crate::frontend::admin::AdminPageAccess;
 use crate::frontend::env::FrontendEnvironment;
 use crate::frontend::{FirstAccount, FrontendHost, FrontendSettings, PublicPages};
 use crate::licensing::{LicenseResponseSettings, LicenseRoute};
+use crate::mcp_docs::McpDocs;
 use crate::{identity, ingest, keys, probes};
 
 use super::ai_and_analytics::{
@@ -844,6 +845,10 @@ pub(super) fn docs(context: &Context<'_>, builder: &mut Builder) {
         app_version(context.env),
     ));
     engine.google_tag_manager = google_tag_manager(context.env);
+    // The search box reads the indexes of the MCP server's and OneUptime AI's searches.
+    if let Some(docs) = McpDocs::from_app_files(&context.files.app()) {
+        engine = engine.with_reader(Arc::clone(docs.reader()));
+    }
     // Each page's links follow the server's Help and Support settings
     // (`DocsSiteLinksStore.useReader(DocsSiteLinks.getLinks)`).
     let engine = engine.with_site_links(docs_site_links(context));
