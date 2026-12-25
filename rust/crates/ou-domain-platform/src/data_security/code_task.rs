@@ -284,9 +284,11 @@ async fn choose_repository(
     }))
 }
 
-/// Stamps `DataSecurityIssue.codeFixTaskId = task_id` for `issue_ids` (`keepFixOnIssues`).
+/// Stamps `DataSecurityIssue.codeFixTaskId = task_id` for `issue_ids` (`keepFixOnIssues`), and
+/// starts the workflows that wait for an issue to change.
 /// Best-effort: never fails the fix once started.
 pub async fn keep_fix_on_issues(
+    service: &PgService,
     pool: &PgPool,
     project_id: Uuid,
     issue_ids: &[Uuid],
@@ -295,20 +297,27 @@ pub async fn keep_fix_on_issues(
     if issue_ids.is_empty() {
         return;
     }
-    if let Err(error) = sqlx::query(
+    let kept: Result<Vec<Uuid>, sqlx::Error> = sqlx::query_scalar(
         r#"UPDATE "DataSecurityIssue"
            SET "codeFixTaskId" = $3, "updatedAt" = now()
-           WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
+           WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL
+             AND "codeFixTaskId" IS DISTINCT FROM $3
+           RETURNING "_id""#,
     )
     .bind(project_id)
     .bind(issue_ids)
     .bind(task_id)
-    .execute(pool)
-    .await
-    {
-        tracing::error!(
+    .fetch_all(pool)
+    .await;
+    match kept {
+        Ok(changed) => {
+            service
+                .announce_update("DataSecurityIssue", &changed, &["codeFixTaskId"])
+                .await;
+        }
+        Err(error) => tracing::error!(
             "DataSecurity: could not keep task {task_id} on the issues it fixes: {error}"
-        );
+        ),
     }
 }
 
@@ -419,7 +428,7 @@ where
         .await;
     }
 
-    keep_fix_on_issues(pool, project_id, issue_ids, run_id).await;
+    keep_fix_on_issues(service, pool, project_id, issue_ids, run_id).await;
 
     Ok(DataSecurityFixResult {
         message: DATA_SECURITY_FIX_STARTED_MESSAGE.to_string(),
@@ -653,7 +662,7 @@ where
         .await;
     }
 
-    keep_fix_on_issues(pool, project_id, issue_ids, run_id).await;
+    keep_fix_on_issues(service, pool, project_id, issue_ids, run_id).await;
 
     Ok(DataSecurityFixResult {
         message: if is_rum_application {

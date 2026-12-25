@@ -1056,7 +1056,7 @@ async fn code_task_repository_selection_and_fix_requests_cover_all_branches() ->
     assert_eq!(ref_err.as_deref(), Some(CODE_TASK_ASK_REFUSED_MESSAGE));
 
     // keep_fix_on_issues empty no-op
-    keep_fix_on_issues(&platform.pool, project_id, &[], Uuid::new_v4()).await;
+    keep_fix_on_issues(service, &platform.pool, project_id, &[], Uuid::new_v4()).await;
     Ok(())
 }
 

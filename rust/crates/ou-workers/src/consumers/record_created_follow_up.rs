@@ -436,12 +436,13 @@ impl RecordCreatedFollowUpConsumer {
             } else {
                 ("", "")
             };
+            let state_row = Uuid::new_v4();
             sqlx::query(AssertSqlSafe(format!(
                 r#"INSERT INTO "{table}" ("_id", "version", "projectId", "{record_column}",
                        "{state_column}", "startsAt", "isOwnerNotified"{columns})
                    VALUES ($1, 1, $2, $3, $4, $5, FALSE{values})"#
             )))
-            .bind(Uuid::new_v4())
+            .bind(state_row)
             .bind(project_id)
             .bind(id)
             .bind(state_id)
@@ -449,6 +450,7 @@ impl RecordCreatedFollowUpConsumer {
             .execute(&self.deps.pool)
             .await
             .map_err(failed)?;
+            self.deps.service.announce_insert(table, &[state_row]).await;
         }
         Ok(())
     }

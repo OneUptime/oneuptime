@@ -1,4 +1,5 @@
 use super::*;
+use ou_db_pg::announce_insert;
 
 /// The `Service` (and non-service resource) store in OneUptime's Postgres database.
 #[derive(Clone)]
@@ -494,7 +495,10 @@ impl PgTelemetryServiceStore {
                 .fetch_one(&self.pool)
                 .await
             {
-                Ok(id) => ids.push(id),
+                Ok(id) => {
+                    announce_insert("Label", Uuid::parse_str(&id).ok().as_slice()).await;
+                    ids.push(id);
+                }
                 Err(_) => {
                     if let Ok(Some(id)) = sqlx::query_scalar::<_, String>(FIND_LABEL_BY_NAME_SQL)
                         .bind(project_id)
@@ -688,6 +692,7 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             .await
             .map_err(store_error)?;
         self.after_creating(project_id, "Service", &row.0).await;
+        announce_insert("Service", Uuid::parse_str(&row.0).ok().as_slice()).await;
         Ok(resolution_of(row))
     }
 

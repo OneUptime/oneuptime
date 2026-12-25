@@ -18,9 +18,11 @@ use ou_db_ch::{
     ClickHouseClient, ClickHouseConfig,
 };
 use ou_db_pg::{
-    find_table, testing::fresh_pool, CreateBy, InteractionProps, PgHookRegistry, PgService,
-    PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    find_table,
+    testing::{fresh_pool, ToldWorkflows},
+    CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
+    SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_domain_core::monitors_parity::register_monitor_lifecycle_hooks;
 use ou_domain_core::monitors_probes::{MonitorStatusTimelineEngine, RecordMonitorStatusInput};
@@ -1433,21 +1435,10 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
 
     // -----------------------------------------------------------------------
     // 5. #14433 + #14429 — MonitorStatusTimelineEngine status change triggers:
-    //    WorkflowLog + queue, FollowUpStatusChanges job (the feed item),
+    //    workflows, FollowUpStatusChanges job (the feed item),
     //    NetworkDevice.currentMonitorStatusId, NetworkSite rollup + Site Alert!
     // -----------------------------------------------------------------------
-    let wf_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "Workflow" ("_id", "projectId", "name", "slug", "isEnabled",
-           "triggerId", "version")
-           VALUES ($1, $2, 'On Monitor Status Change', $3, TRUE, 'monitor-status-timeline-on-create', 1)"#,
-    )
-    .bind(wf_id)
-    .bind(project_id)
-    .bind(format!("wf-{wf_id}"))
-    .execute(&pool)
-    .await?;
-
+    let told = ToldWorkflows::install(&pool);
     let resolver = Arc::new(InMemoryAuthResolver::new("w4-status-secret"));
     let store = Arc::new(PgCoreStore::new(pool.clone())) as Arc<dyn CoreStore>;
     let domain_state =
@@ -1481,17 +1472,22 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
     .await?;
     assert!(follow_up["data"]["monitorStatusTimelineId"].is_string());
 
-    // Verify WorkflowLog created for listening workflow
-    let wf_log_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)::bigint FROM "WorkflowLog"
-           WHERE "workflowId" = $1 AND "workflowStatus" = 'Scheduled'"#,
+    // The workflows that wait for a status event start, and those that wait for the monitor.
+    let event: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "MonitorStatusTimeline"
+           WHERE "monitorId" = $1 AND "monitorStatusId" = $2 AND "endsAt" IS NULL"#,
     )
-    .bind(wf_id)
+    .bind(policy_monitor_id)
+    .bind(down_status)
     .fetch_one(&pool)
     .await?;
+    assert_eq!(told.created("MonitorStatusTimeline"), [event.to_string()]);
     assert_eq!(
-        wf_log_count, 1,
-        "Workflow must be triggered on monitor status change"
+        told.updated("Monitor"),
+        [(
+            policy_monitor_id.to_string(),
+            json!({ "currentMonitorStatusId": down_status.to_string() })
+        )]
     );
 
     // The device takes its monitor's stamp, and its site and every site above it are made due

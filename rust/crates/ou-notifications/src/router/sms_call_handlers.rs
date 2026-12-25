@@ -400,7 +400,7 @@ async fn dispatch_alternative_sms(
         .dispatch(&alt, input.to, input.message, false)
         .await;
 
-    match dispatch_res {
+    let answer = match dispatch_res {
         Ok(res) => {
             delivery.end_as_sent(true);
             let sent_msg = match res.external_id.as_deref() {
@@ -472,7 +472,11 @@ async fn dispatch_alternative_sms(
             }
             provider_failure(input.headers, &e)
         }
+    };
+    if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
+        store.tell_of_log(false, log_id).await;
     }
+    answer
 }
 
 async fn dispatch_twilio_sms(
@@ -552,7 +556,7 @@ async fn dispatch_twilio_sms(
         input.body,
         &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
     );
-    match message_senders::twilio_client(state, sender)
+    let answer = match message_senders::twilio_client(state, sender)
         .send_sms(input.to, input.message, effective_callback_url.as_deref())
         .await
     {
@@ -628,7 +632,11 @@ async fn dispatch_twilio_sms(
             }
             provider_failure(input.headers, &e)
         }
+    };
+    if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
+        store.tell_of_log(false, log_id).await;
     }
+    answer
 }
 
 /// `POST /sms/send` (`Notification/API/SMS.ts`): accepts Node's camelCase body
@@ -1034,7 +1042,7 @@ async fn dispatch_alternative_call(
         .dispatch(&alt, input.to, message, true)
         .await;
 
-    match dispatch_res {
+    let answer = match dispatch_res {
         Ok(res) => {
             delivery.end_as_sent(true);
             let sent_msg = match res.external_id.as_deref() {
@@ -1110,7 +1118,11 @@ async fn dispatch_alternative_call(
             }
             provider_failure(input.headers, &e)
         }
+    };
+    if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
+        store.tell_of_log(true, log_id).await;
     }
+    answer
 }
 
 /// The answer to a call nothing places: why, which its log and the page it is of say too.
@@ -1266,7 +1278,7 @@ async fn dispatch_twilio_call(
         input.body,
         &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
     );
-    match message_senders::twilio_client(state, sender)
+    let answer = match message_senders::twilio_client(state, sender)
         .make_call(
             input.to,
             input.steps,
@@ -1354,7 +1366,11 @@ async fn dispatch_twilio_call(
             }
             provider_failure(input.headers, &e)
         }
+    };
+    if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
+        store.tell_of_log(true, log_id).await;
     }
+    answer
 }
 
 pub(super) async fn handle_call_make(

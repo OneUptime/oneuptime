@@ -65,4 +65,5 @@ mod wiring;
 mod without_valkey;
 mod workers;
 mod workflow_incidents;
+mod workflow_triggers;
 mod workflow_versions;

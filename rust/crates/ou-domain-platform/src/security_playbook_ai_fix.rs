@@ -12,6 +12,7 @@
 
 use crate::data_security::ai::group_names::describe_issue_group_cause;
 use crate::data_security::checks::is_telemetry_finding_check;
+use crate::data_security::code_task::keep_fix_on_issues;
 use crate::data_security::grouping::{managed_as_code, GroupFacts, Tags};
 use crate::security_data_hooks::common::table;
 use ou_ai::billing::{AiBilling, RechargeGuard};
@@ -652,24 +653,7 @@ async fn fix_standalone_telemetry_issue(
     .await
     {
         Ok(run_id) => {
-            if let Err(error) = sqlx::query(
-                r#"UPDATE "DataSecurityIssue" SET "codeFixTaskId" = $1, "updatedAt" = NOW()
-                   WHERE "_id" = $2 AND "projectId" = $3 AND "deletedAt" IS NULL"#,
-            )
-            .bind(run_id)
-            .bind(issue.id)
-            .bind(ctx.project_id)
-            .execute(ctx.pool)
-            .await
-            {
-                tracing::warn!(
-                    %run_id,
-                    issue_id = %issue.id,
-                    project_id = %ctx.project_id,
-                    %error,
-                    "SecurityPlaybookAiFix: could not link codeFixTaskId on DataSecurityIssue"
-                );
-            }
+            keep_fix_on_issues(ctx.service, ctx.pool, ctx.project_id, &[issue.id], run_id).await;
             out.started.push(FeedMarkdown::template(
                 &[
                     "one pull request that stops ",
@@ -782,24 +766,7 @@ async fn fix_standalone_store_issue(
     .await
     {
         Ok(run_id) => {
-            if let Err(error) = sqlx::query(
-                r#"UPDATE "DataSecurityIssue" SET "codeFixTaskId" = $1, "updatedAt" = NOW()
-                   WHERE "_id" = $2 AND "projectId" = $3 AND "deletedAt" IS NULL"#,
-            )
-            .bind(run_id)
-            .bind(issue.id)
-            .bind(ctx.project_id)
-            .execute(ctx.pool)
-            .await
-            {
-                tracing::warn!(
-                    %run_id,
-                    issue_id = %issue.id,
-                    project_id = %ctx.project_id,
-                    %error,
-                    "SecurityPlaybookAiFix: could not link codeFixTaskId on DataSecurityIssue"
-                );
-            }
+            keep_fix_on_issues(ctx.service, ctx.pool, ctx.project_id, &[issue.id], run_id).await;
             out.started.push(FeedMarkdown::template(
                 &["one pull request that fixes ", ", in the ", " code in ", ""],
                 &[

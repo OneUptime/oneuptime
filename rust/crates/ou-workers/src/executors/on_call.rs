@@ -19,6 +19,7 @@ use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use std::sync::Arc;
+use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
 const SHIFT_REMINDER_MAX_BATCHES: usize = 50;
@@ -117,7 +118,7 @@ async fn delete_old_time_logs(
         if deadline.has_passed() {
             break;
         }
-        let res = sqlx::query(
+        let deleted: Vec<(Uuid, Uuid)> = sqlx::query_as(
             r#"DELETE FROM "OnCallDutyPolicyTimeLog"
                WHERE "_id" IN (
                    SELECT "_id"
@@ -126,14 +127,20 @@ async fn delete_old_time_logs(
                      AND "endsAt" <= $1
                    ORDER BY "_id" ASC
                    LIMIT $2
-               )"#,
+               )
+               RETURNING "_id", "projectId""#,
         )
         .bind(cutoff)
         .bind(TIME_LOG_DELETE_BATCH_SIZE)
-        .execute(&deps.pool)
+        .fetch_all(&deps.pool)
         .await
         .map_err(failed)?;
-        let n = res.rows_affected();
+        for (id, project_id) in &deleted {
+            deps.service
+                .announce_delete("OnCallDutyPolicyTimeLog", &[*id], *project_id)
+                .await;
+        }
+        let n = deleted.len() as u64;
         total_deleted = total_deleted.saturating_add(n);
         if i64::try_from(n).unwrap_or(0) < TIME_LOG_DELETE_BATCH_SIZE {
             break;

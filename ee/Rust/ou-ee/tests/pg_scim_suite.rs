@@ -20,6 +20,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{DbError, HookContext, ModelHooks, OnUpdate, UpdateBy};
 use ou_domain_core::account_emails::{
     EMAIL_ADDRESS_CHANGED_BY_IDENTITY_PROVIDER, EMAIL_ADDRESS_CHANGED_BY_KEY,
@@ -897,6 +898,7 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
         .0,
         StatusCode::BAD_REQUEST
     );
+    let told = ToldWorkflows::install(&pool);
     let (st, sp_user) = send(
         &id_app,
         "POST",
@@ -1064,6 +1066,10 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
     .fetch_one(&pool)
     .await?;
     assert_eq!(remaining_sp_sessions, 0);
+    // The workflows that wait for a visitor heard when the identity provider added one and
+    // removed them, once each.
+    assert_eq!(told.created("StatusPagePrivateUser"), [sp_uid.as_str()]);
+    assert_eq!(told.deleted("StatusPagePrivateUser"), [sp_uid]);
 
     // Direct DELETE StatusPage user (create fresh user first).
     let (_, sp_del_u) = send(

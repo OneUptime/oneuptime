@@ -12,6 +12,7 @@ use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::workspace_messaging::{
     record_created_follow_up_key, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceEventType,
     WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessaging,
@@ -569,6 +570,7 @@ async fn a_matching_rule_opens_the_channel_and_adds_its_people() -> TestResult {
     world.workspaces.lock().taken = vec!["prod-inc-42".to_string()];
 
     let incident = world.incident("Checkout is <!channel> down").await?;
+    let told = ToldWorkflows::install(&world.pool);
     let opened = world.open(&incident).await;
 
     // The name was taken, so the next one was asked for.
@@ -619,6 +621,13 @@ async fn a_matching_rule_opens_the_channel_and_adds_its_people() -> TestResult {
             "InviteUser Success prod-inc-42-2: User invited to channel successfully",
             "InviteUser Success prod-inc-42-2: User invited to channel successfully",
         ]
+    );
+    // The workflows that wait for each of them start, and those that wait for the incident once
+    // it knows its channels.
+    assert_eq!(told.created("WorkspaceNotificationLog").len(), 3);
+    assert_eq!(
+        told.columns_updated("Incident"),
+        ["postUpdatesToWorkspaceChannels"]
     );
     // Opened once: a second run of the job leaves the record as it is.
     world.forget_calls();

@@ -1026,7 +1026,7 @@ pub async fn record_snapshot(
 
     // Still in the database, and no longer watched: forgotten, never dropped (#12552).
     let (forgotten_keys, forgotten_count) = forget_unwatched_tables(
-        ctx.pool,
+        ctx,
         store,
         &existing,
         &seen_keys,
