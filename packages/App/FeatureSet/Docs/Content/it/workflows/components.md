@@ -109,7 +109,7 @@ Collega **Successo** ai blocchi che usano la risposta, ed **Errore** a un'altern
 
 ## Slack
 
-Pubblica un messaggio in un canale Slack tramite un webhook in entrata.
+Pubblica un messaggio in un canale Slack tramite la connessione Slack del tuo progetto o un webhook in entrata.
 
 | Impostazione                   | Cosa fa                                                                                                                                                                                                      |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -119,7 +119,7 @@ Pubblica un messaggio in un canale Slack tramite un webhook in entrata.
 | **Nuovi tentativi** | In **Altri campi**, facoltativo. Numero di tentativi se la richiesta fallisce con un errore temporaneo (da 0 a 5). Predefinito: 0. |
 | **Ritardo ripetizione (ms)** | In **Altri campi**, facoltativo. Ritardo iniziale in millisecondi prima del primo nuovo tentativo (raddoppia a ogni tentativo). Predefinito: 1000. |
 
-**Successo** scatta quando Slack ha accettato il messaggio ed **Errore** quando l'ha rifiutato, con il motivo di Slack in **Errore**. Questi blocchi pubblicano tramite il webhook delle loro impostazioni, non tramite la connessione Slack del tuo progetto.
+**Successo** scatta quando Slack ha accettato il messaggio ed **Errore** quando l'ha rifiutato, con il motivo di Slack in **Errore**. Con un **Canale Slack connesso**, il blocco pubblica tramite la connessione Slack del tuo progetto; senza, tramite il webhook delle sue impostazioni.
 
 ## Microsoft Teams
 
@@ -725,7 +725,7 @@ Una query è sempre limitata al progetto in cui viene eseguito il flusso di lavo
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-Una chiave che non è una colonna viene ignorata invece che rifiutata: il log dell'esecuzione nomina quelle scartate, quindi controlla lì quando un campo non arriva. **Campi da passare**, sui componenti Find e sui trigger, si sceglie da un elenco; il suo **Modifica come JSON** mostra le stesse chiavi di colonna con valori `true`: `{"_id": true, "name": true}`. I campi di un record collegato vanno sotto la sua chiave, come in `{"monitor": {"name": true}}`: `{"monitor": true}` trasmette solo il suo ID.
+Nei componenti Create, una chiave che non è una colonna viene omessa e il log dell'esecuzione la nomina, quindi controlla lì quando un campo non arriva. Un Update con una chiave del genere viene rifiutato, e il log dell'esecuzione nomina la chiave. **Campi da passare**, sui componenti Find e sui trigger, si sceglie da un elenco; il suo **Modifica come JSON** mostra le stesse chiavi di colonna con valori `true`: `{"_id": true, "name": true}`. I campi di un record collegato vanno sotto la sua chiave, come in `{"monitor": {"name": true}}`: `{"monitor": true}` trasmette solo il suo ID.
 
 I **Campi personalizzati** sono un'unica colonna, `customFields`, che contiene il valore di ogni campo personalizzato sotto il nome del campo. I componenti Update modificano solo i campi personalizzati che nomini, e tutti gli altri mantengono il loro valore:
 

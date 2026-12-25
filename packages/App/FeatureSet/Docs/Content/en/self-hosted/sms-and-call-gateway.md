@@ -81,6 +81,7 @@ Each SMS and call is one `POST` request with a JSON body and these headers:
 | `project` | The project's `id` and `name`, or `null` when no project sent it. |
 | `actions` | For an on-call page, the links that act on it. `null` otherwise. |
 | `inLanguage` | For a call to someone who reads OneUptime in another language than English: `language`, its code, and `message`, what the call says in it. `null` otherwise, and for every SMS, which is already in their language. See [Calls in other languages](#calls-in-other-languages). |
+| `statusCallbackUrl` | Where to report what became of the message, while **Status Callback** is on. Left out otherwise. See [Delivery and Retries](#delivery-and-retries). |
 
 A call is described rather than scripted: `message` is what it says, without Twilio's "press 1 to acknowledge". Offer the actions your own way, such as key presses, and call the matching link.
 
@@ -133,7 +134,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 A request counts as delivered when your gateway answers with a 2xx status within 10 seconds. A request it did not answer, or answered with 408, 429 or a 5xx status, is sent again after 1 second and after 4 seconds more: three attempts in all. Any other 4xx status is not sent again.
 
-The SMS or call log, and for an on-call page the person's on-call log, says `Sent to the SMS and call gateway (HTTP 200).` or why it was not delivered, never the URL. OneUptime does not learn whether the message reached the phone, so an SMS shows as sent once your gateway accepts it, and the number it went out from is left blank.
+The SMS or call log, and for an on-call page the person's on-call log, says `Sent to the SMS and call gateway (HTTP 200).` or why it was not delivered, never the URL. An SMS shows as sent once your gateway accepts it, and the number it went out from is left blank. To have OneUptime show whether it reached the phone, turn on **Status Callback** under **More fields** of the provider (`enableStatusCallback` in its JSON configuration). An SMS or call then carries `statusCallbackUrl`: when your gateway knows more, it sends a `POST` request there with a JSON body such as `{"status": "delivered"}`, signed in `X-OneUptime-Signature` with the signing secret, as OneUptime signs its own. `status` is `delivered`, `undelivered` or `failed` for an SMS, and `completed`, `busy`, `no-answer`, `voicemail` or `failed` for a call, and `statusMessage` can say why.
 
 ## Test Requests
 

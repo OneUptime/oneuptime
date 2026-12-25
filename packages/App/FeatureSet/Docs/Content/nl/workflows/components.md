@@ -109,7 +109,7 @@ Sluit **Succes** aan op de blokken die het antwoord gebruiken, en **Fout** op ee
 
 ## Slack
 
-Post een bericht in een Slack-kanaal via een inkomende webhook.
+Post een bericht in een Slack-kanaal via de Slack-verbinding van je project of een inkomende webhook.
 
 | Instelling                     | Wat het doet                                                                                                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -119,7 +119,7 @@ Post een bericht in een Slack-kanaal via een inkomende webhook.
 | **Nieuwe pogingen** | Onder **Meer velden**, optioneel. Aantal nieuwe pogingen als het verzoek mislukt door een tijdelijke fout (0 tot 5). Standaard 0. |
 | **Vertraging tussen pogingen (ms)** | Onder **Meer velden**, optioneel. Begindrempel in milliseconden vóór de eerste nieuwe poging (verdubbelt bij elke poging). Standaard 1000. |
 
-**Succes** gaat af als Slack het bericht aannam en **Fout** als Slack het weigerde, met de reden van Slack in **Fout**. Deze blokken posten via de webhook in hun instellingen, niet via de Slack-verbinding van je project.
+**Succes** gaat af als Slack het bericht aannam en **Fout** als Slack het weigerde, met de reden van Slack in **Fout**. Met een **Gekoppeld Slack-kanaal** post het blok via de Slack-verbinding van je project, zonder via de webhook in zijn instellingen.
 
 ## Microsoft Teams
 
@@ -725,7 +725,7 @@ Een query is altijd beperkt tot het project waarin de workflow draait. Je kunt d
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-Een sleutel die geen kolom is, wordt genegeerd in plaats van geweigerd — het logboek van de uitvoering noemt de sleutels die zijn weggelaten, dus kijk daar als een veld niet aankomt. **Velden om door te geven**, bij de Find-componenten en de triggers, kies je uit een lijst; **Bewerken als JSON** toont daar dezelfde kolomsleutels met de waarde `true`: `{"_id": true, "name": true}`. De velden van een gekoppeld record staan onder zijn sleutel, zoals in `{"monitor": {"name": true}}`: `{"monitor": true}` geeft alleen de ID ervan door.
+Bij de Create-componenten wordt een sleutel die geen kolom is weggelaten en noemt het logboek van de uitvoering hem, dus kijk daar als een veld niet aankomt. Een Update met zo'n sleutel wordt geweigerd, en het logboek van de uitvoering noemt de sleutel. **Velden om door te geven**, bij de Find-componenten en de triggers, kies je uit een lijst; **Bewerken als JSON** toont daar dezelfde kolomsleutels met de waarde `true`: `{"_id": true, "name": true}`. De velden van een gekoppeld record staan onder zijn sleutel, zoals in `{"monitor": {"name": true}}`: `{"monitor": true}` geeft alleen de ID ervan door.
 
 **Aangepaste velden** zijn één kolom, `customFields`, met de waarde van elk aangepast veld onder de naam van het veld. De Update-componenten wijzigen alleen de aangepaste velden die je noemt, en alle andere houden hun waarde:
 

@@ -141,15 +141,15 @@ The first five help you run OneUptime; AI / LLM Observability monitors the AI ap
 
 ## Cloud, App Platforms or Serverless?
 
-All three pull telemetry and inventory from cloud providers. Pick by the abstraction layer your workload runs on.
+All three show what you run at cloud providers. Pick by the abstraction layer your workload runs on.
 
 | View | What it tracks | Use it when |
 | --- | --- | --- |
 | [Cloud](/docs/telemetry/cloud-accounts) | Cloud provider accounts (AWS, GCP, Azure), infrastructure resources, IAM posture and cloud spend. | You want account-wide visibility across VMs, buckets, networks and billing. |
-| [App Platforms](/docs/telemetry/cloud-environments) | Managed deployment platforms such as Vercel, Render, Fly.io, Heroku and Railway. | Your apps deploy to a PaaS where builds, deployments and logs live on the platform. |
+| [App Platforms](/docs/telemetry/cloud-environments) | The managed platforms your apps run on: Amazon ECS and Fargate, Elastic Beanstalk, App Runner, Google Cloud Run, App Engine, Azure Container Apps, Container Instances and App Service. | Your apps deploy to a PaaS where builds, deployments and logs live on the platform. |
 | [Serverless](/docs/telemetry/serverless-functions) | Function-as-a-Service workloads such as AWS Lambda, Cloud Functions and Azure Functions. | You track invocations, cold starts, duration and errors per function. |
 
-Connect a cloud account once and OneUptime populates both Cloud and Serverless views.
+Connect a cloud account, and Cloud lists what is in it, functions included. An app on a managed platform appears in App Platforms, and a function in Serverless, when its first OpenTelemetry data arrives.
 
 ## Which database product should I use?
 

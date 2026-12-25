@@ -29,7 +29,8 @@ import {
  * person stop part-way: the rule running finishes, and no other starts.
  *
  * A bulk run never notifies added owners - it has no place to ask - and its
- * confirmation says so.
+ * confirmation says so. Nor can it offer to continue a run that stopped at
+ * the bound a single run has, so each rule goes through the whole project.
  */
 export function getRunRulesBulkAction<TBaseModel extends BaseModel>(data: {
   ruleType: RuleRunType;
@@ -79,6 +80,7 @@ export function getRunRulesBulkAction<TBaseModel extends BaseModel>(data: {
             notifyOwners: false,
             headers: ModelAPI.getCommonHeaders(),
             nouns: data.nouns,
+            maxPasses: Number.POSITIVE_INFINITY,
           });
 
           // A run that did not succeed fails its rule, in the run's words.

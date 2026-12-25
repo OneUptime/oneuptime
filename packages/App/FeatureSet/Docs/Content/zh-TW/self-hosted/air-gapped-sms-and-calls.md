@@ -42,7 +42,7 @@ flowchart TB
 
 使用 OneUptime 的 SMPP v3.4 收發器用戶端，直接連線至內部企業 SMSC、私有 LTE/5G 核心網或電信業者 MPLS 繫結：
 
-- 支援 TCP（預設連接埠 `2775`）與 TLS（預設連接埠 `2776`），並支援自訂內部 CA PEM 驗證。
+- 支援 TCP 與 TLS，並支援自訂內部 CA PEM 驗證。沒有 `port` 時，OneUptime 會連線到 `2775`，使用 TLS 時也一樣：如果您的 SMSC 在其他連接埠（例如 `2776`）上接受 TLS，請設定 `port`。
 - 自動協商 GSM-7 與 UCS-2 Unicode 編碼，並將長警示分割為多段 UDH 串接簡訊。
 - 透過 `enquire_link` 保持連線維持持續性集區繫結，並剖析即時 `deliver_sm` 傳遞回條（DLR）以更新 `SmsLog` 與待命時間軸。
 

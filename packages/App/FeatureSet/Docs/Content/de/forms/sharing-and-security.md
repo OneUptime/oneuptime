@@ -265,7 +265,7 @@ Das ist so gewollt: Vorfälle aus einem Formular werden verborgen gemeldet, und 
 :::
 
 :::details Niemand wurde alarmiert
-Der Vorfall eines Formulars führt die Bereitschaftsrichtlinien aus, die seine Einstellungen und seine Vorlage nennen, und was Ihre Bereitschaftsregeln hinzufügen, wie jeder andere Vorfall; die Warnung eines Formulars die Richtlinien, die seine Einstellungen nennen, und was Ihre Bereitschaftsregeln für Warnungen hinzufügen. Ohne all das wird niemand alarmiert. Eine Warnung, die in einem späteren Status beginnt, etwa **Bestätigt**, alarmiert absichtlich niemanden. Fügen Sie auf der Seite **Beim Absenden** des Formulars eine Bereitschaftsrichtlinie hinzu, oder schreiben Sie eine Bereitschaftsregel, die auf seine Vorfälle oder Warnungen zutrifft — zum Beispiel über eine Beschriftung, die das Formular immer hinzufügt.
+Der Vorfall eines Formulars führt die Bereitschaftsrichtlinien aus, die seine Einstellungen nennen, oder die seiner Vorlage, wenn sie keine nennen, und was Ihre Bereitschaftsregeln hinzufügen, wie jeder andere Vorfall; die Warnung eines Formulars die Richtlinien, die seine Einstellungen nennen, und was Ihre Bereitschaftsregeln für Warnungen hinzufügen. Ohne all das wird niemand alarmiert. Eine Warnung, die in einem späteren Status beginnt, etwa **Bestätigt**, alarmiert absichtlich niemanden. Fügen Sie auf der Seite **Beim Absenden** des Formulars eine Bereitschaftsrichtlinie hinzu, oder schreiben Sie eine Bereitschaftsregel, die auf seine Vorfälle oder Warnungen zutrifft — zum Beispiel über eine Beschriftung, die das Formular immer hinzufügt.
 :::
 
 ## Nächste Schritte

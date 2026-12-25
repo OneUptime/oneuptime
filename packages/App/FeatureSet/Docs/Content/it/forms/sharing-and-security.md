@@ -265,7 +265,7 @@ La risposta di un modello viene usata solo finché si adatta ancora alla sua dom
 :::
 
 :::details Nessuno è stato chiamato
-L'incidente di un modulo esegue le policy di reperibilità indicate dalle sue impostazioni e dal suo modello, e ciò che aggiungono le tue regole di reperibilità, come qualsiasi altro incidente; l'avviso di un modulo, le policy indicate dalle sue impostazioni e ciò che aggiungono le tue regole di reperibilità degli avvisi. Senza nessuna di queste, nessuno viene chiamato. Un avviso che parte in uno stato successivo, come **Riconosciuto**, non chiama nessuno, di proposito. Aggiungi una policy di reperibilità nella pagina **All'invio** del modulo, oppure scrivi una regola di reperibilità che corrisponda ai suoi incidenti o avvisi — per un'etichetta che il modulo aggiunge sempre, per esempio.
+L'incidente di un modulo esegue le policy di reperibilità indicate dalle sue impostazioni, o dal suo modello quando quelle non ne indicano, e ciò che aggiungono le tue regole di reperibilità, come qualsiasi altro incidente; l'avviso di un modulo, le policy indicate dalle sue impostazioni e ciò che aggiungono le tue regole di reperibilità degli avvisi. Senza nessuna di queste, nessuno viene chiamato. Un avviso che parte in uno stato successivo, come **Riconosciuto**, non chiama nessuno, di proposito. Aggiungi una policy di reperibilità nella pagina **All'invio** del modulo, oppure scrivi una regola di reperibilità che corrisponda ai suoi incidenti o avvisi — per un'etichetta che il modulo aggiunge sempre, per esempio.
 :::
 
 ## Passaggi successivi

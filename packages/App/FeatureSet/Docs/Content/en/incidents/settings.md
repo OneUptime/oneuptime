@@ -29,7 +29,7 @@ Expand **Rules** and you get nine more pages: **Grouping Rules**, **On-Call Rule
 
 ## Incident templates
 
-An incident template is a saved skeleton of an incident. Instead of retyping the same title, the same monitor list and the same on-call policy every time the payments cluster wobbles, you save it once and declare from it.
+An incident template is a saved skeleton of an incident. Instead of retyping the same title, the same monitor list and the same on-call policy every time the payments cluster wobbles, you save it once and declare from it. On OneUptime Cloud, incident templates take the **Growth** plan or above.
 
 :::steps
 1. Go to **Incidents → Settings → Incident Templates** (`/dashboard/{projectId}/incidents/settings/templates`). The card is titled **Incident Templates**.
@@ -118,7 +118,7 @@ A field that is not listed follows its own settings, as with `Default`. A reques
 
 ## Note templates
 
-Note templates give responders canned text for incident updates, so a status page update at 3am is not written from scratch by someone half awake.
+Note templates give responders canned text for incident updates, so a status page update at 3am is not written from scratch by someone half awake. On OneUptime Cloud, note templates take the **Growth** plan or above.
 
 :::steps
 1. Go to **Incidents → Settings → Note Templates** (`/dashboard/{projectId}/incidents/settings/note-templates`). The card is titled **Public or Private Note Templates for Incidents** — one library serves both note types.
@@ -186,7 +186,7 @@ Slack's and Microsoft Teams' incident forms ask too: their box starts as the swi
 
 ## Postmortem templates
 
-A postmortem template is the skeleton of the write-up you produce after an incident — your headings, your prompts, your standing questions — so every review in the project follows the same shape.
+A postmortem template is the skeleton of the write-up you produce after an incident — your headings, your prompts, your standing questions — so every review in the project follows the same shape. On OneUptime Cloud, postmortem templates take the **Growth** plan or above.
 
 :::steps
 1. Go to **Incidents → Settings → Postmortem Templates** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). The card is titled **Postmortem Templates**.
@@ -198,13 +198,13 @@ You apply one from the incident, not from settings. Open an incident, choose **P
 
 ## Postmortem statuses
 
-Every incident's postmortem is in one of the project's postmortem statuses, so **Incidents → Postmortems** can show which postmortems are still owed. Edit them at **Incidents → Settings → Postmortem Statuses** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): a new project has **Not Started**, **Draft**, **Completed** and **Not Needed**, and you add your own, such as **In Review**, with **Create Postmortem Status**.
+Every incident's postmortem is in one of the project's postmortem statuses, so **Incidents → Postmortems** can show which postmortems are still owed. Edit them at **Incidents → Settings → Postmortem Statuses** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): a new project has **Not Started**, **Draft**, **Completed** and **Not Needed**, and you add your own, such as **In Review**, with **Create Postmortem Status**. On OneUptime Cloud, adding or changing a status takes the **Growth** plan or above.
 
 **Not Started**, **Draft** and **Completed** are built in: OneUptime moves postmortems into them as they are written and published, so they can be renamed but not deleted or archived. Where a status sits decides whether a postmortem in it is still owed, shown under **Counts as**. See [Postmortems](/docs/incidents/postmortems#track-where-each-postmortem-stands).
 
 ## Custom fields
 
-Custom fields let you carry your own metadata on every incident — an internal service name, a change ticket reference, a customer tier — and ask the same questions every time an incident is declared, such as its impact and when it is expected to be resolved.
+Custom fields let you carry your own metadata on every incident — an internal service name, a change ticket reference, a customer tier — and ask the same questions every time an incident is declared, such as its impact and when it is expected to be resolved. On OneUptime Cloud, custom fields take the **Growth** plan or above.
 
 :::steps
 1. Go to **Incidents → Settings → Custom Fields** (`/dashboard/{projectId}/incidents/settings/custom-fields`). The page is titled **Incident Custom Fields** and lists the fields in their **Order**, each by its **Field Name** and **Field Type** alone.
@@ -522,7 +522,7 @@ Incident roles are the named jobs you assign people to during a response. Define
 
 A new project starts with one role, **Incident Commander**, the person in charge of the response. OneUptime fills it for you: when you declare an incident from the dashboard without picking anyone for the role, you become its Incident Commander, and an incident that still has none gets the first person who changes its state, unless they already hold another role on it. Incident Commander can be renamed, but not deleted, and it is always held by one person. Its **Delete** is locked, and says why.
 
-Add the other roles your team uses, such as Responder, Communications Lead or Scribe, with **Create Incident Role**. The form is one page: a name and a description, then **More fields**, folded, with **Allow Multiple Users**, the role's icon and its colour. A new role's colour is already picked, one the roles in the list don't use yet, and the icon is optional, so you only open **More fields** to change them. A role is held by one person per incident unless you turn on **Allow Multiple Users**. Projects created by earlier versions of OneUptime also started with Responder, Communications Lead and Observer. They keep them until you delete them.
+Add the other roles your team uses, such as Responder, Communications Lead or Scribe, with **Create Incident Role**. The form is one page: a name and a description, then **More fields**, folded, with **Allow Multiple Users**, the role's icon and its colour. A new role's colour is already picked, one the roles in the list don't use yet, and the icon is optional, so you only open **More fields** to change them. A role is held by one person per incident unless you turn on **Allow Multiple Users**. Projects created by earlier versions of OneUptime also started with Responder, Communications Lead and Observer. They keep them until you delete them. On OneUptime Cloud, adding or changing a role takes the **Growth** plan or above.
 
 Roles are definitions only. You assign people to them per incident — the declare wizard asks on its **On-Call & Roles** step, with an **Assign Incident Roles** field, and each incident has a **Roles** page in its side menu. A monitor's criteria and an incident grouping rule can pick people for them ahead of time. Every one of these forms asks with the same cards, one per role: a role tagged **Primary** is Incident Commander or another primary role, and a role that takes one person drops its picker once it has one. On an incident's **Roles** card, a role that takes several people offers **Add More**. **Reassign** hands a role from the person who holds it to someone else in one step, and needs permission to change the incident's roles (**Edit Incident Member** in a custom role); **Remove** takes someone off a role, and needs **Delete Incident Member**. A button whose permission does not reach this incident, because it is limited to some labels or to the incidents you own, is locked and says why.
 

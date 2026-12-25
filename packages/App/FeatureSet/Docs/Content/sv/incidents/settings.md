@@ -29,7 +29,7 @@ Fäll ut **Regler**, så får du nio sidor till: **Grupperingsregler**, **Jourre
 
 ## Incidentmallar
 
-En incidentmall är ett sparat skelett av en incident. I stället för att skriva samma titel, samma lista över monitorer och samma jourpolicy igen varje gång betalningsklustret vacklar sparar du den en gång och deklarerar från den.
+En incidentmall är ett sparat skelett av en incident. I stället för att skriva samma titel, samma lista över monitorer och samma jourpolicy igen varje gång betalningsklustret vacklar sparar du den en gång och deklarerar från den. På OneUptime Cloud kräver incidentmallar planen **Growth** eller högre.
 
 :::steps
 1. Gå till **Incidenter → Inställningar → Incidentmallar** (`/dashboard/{projectId}/incidents/settings/templates`). Kortet heter **Incidentmallar**.
@@ -118,7 +118,7 @@ Ett fält som inte finns i listan följer sina egna inställningar, som med `Def
 
 ## Anteckningsmallar
 
-Anteckningsmallar ger de som ingriper färdig text till uppdateringar om incidenten, så att en uppdatering på statussidan klockan tre på natten inte skrivs från grunden av någon som är halvsovande.
+Anteckningsmallar ger de som ingriper färdig text till uppdateringar om incidenten, så att en uppdatering på statussidan klockan tre på natten inte skrivs från grunden av någon som är halvsovande. På OneUptime Cloud kräver anteckningsmallar planen **Growth** eller högre.
 
 :::steps
 1. Gå till **Incidenter → Inställningar → Anteckningsmallar** (`/dashboard/{projectId}/incidents/settings/note-templates`). Kortet heter **Mallar för offentliga eller privata anteckningar för incidenter** — ett enda bibliotek tjänar båda sorternas anteckningar.
@@ -186,7 +186,7 @@ Incidentformulären i Slack och Microsoft Teams frågar också: deras ruta börj
 
 ## Mallar för efteranalys
 
-En mall för efteranalys är skelettet till rapporten som du tar fram efter en incident — dina rubriker, dina uppmaningar, dina återkommande frågor — så att varje genomgång i projektet följer samma form.
+En mall för efteranalys är skelettet till rapporten som du tar fram efter en incident — dina rubriker, dina uppmaningar, dina återkommande frågor — så att varje genomgång i projektet följer samma form. På OneUptime Cloud kräver mallar för efteranalys planen **Growth** eller högre.
 
 :::steps
 1. Gå till **Incidenter → Inställningar → Postmortem-mallar** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). Kortet heter **Postmortem-mallar**.
@@ -198,13 +198,13 @@ Du tillämpar en från incidenten, inte från inställningarna. Öppna en incide
 
 ## Efteranalysstatusar
 
-Varje incidents efteranalys har en av projektets efteranalysstatusar, så att **Incidenter → Efteranalyser** kan visa vilka efteranalyser som fortfarande saknas. Redigera dem under **Incidenter → Inställningar → Efteranalysstatusar** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): ett nytt projekt har **Inte påbörjad**, **Utkast**, **Slutförd** och **Behövs inte**, och du lägger till egna, till exempel **Under granskning**, med **Skapa Efteranalysstatus**.
+Varje incidents efteranalys har en av projektets efteranalysstatusar, så att **Incidenter → Efteranalyser** kan visa vilka efteranalyser som fortfarande saknas. Redigera dem under **Incidenter → Inställningar → Efteranalysstatusar** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): ett nytt projekt har **Inte påbörjad**, **Utkast**, **Slutförd** och **Behövs inte**, och du lägger till egna, till exempel **Under granskning**, med **Skapa Efteranalysstatus**. På OneUptime Cloud krävs planen **Growth** eller högre för att lägga till eller ändra en status.
 
 **Inte påbörjad**, **Utkast** och **Slutförd** är inbyggda: OneUptime flyttar efteranalyser till dem allteftersom de skrivs och publiceras, så de kan byta namn men inte tas bort eller arkiveras. Var en status står avgör om en efteranalys i den fortfarande saknas, vilket visas under **Räknas som**. Se [Efteranalyser](/docs/incidents/postmortems#följ-hur-långt-varje-efteranalys-har-kommit).
 
 ## Anpassade fält
 
-Med anpassade fält bär du dina egna metadata på varje incident — namnet på en intern tjänst, en referens till ett ändringsärende, en kundnivå — och ställer samma frågor varje gång en incident deklareras, som dess påverkan och när den väntas vara löst.
+Med anpassade fält bär du dina egna metadata på varje incident — namnet på en intern tjänst, en referens till ett ändringsärende, en kundnivå — och ställer samma frågor varje gång en incident deklareras, som dess påverkan och när den väntas vara löst. På OneUptime Cloud kräver anpassade fält planen **Growth** eller högre.
 
 :::steps
 1. Gå till **Incidenter → Inställningar → Anpassade fält** (`/dashboard/{projectId}/incidents/settings/custom-fields`). Sidan heter **Anpassade incidentfält** och listar fälten i deras **Ordning**, vart och ett bara med sitt **Fältnamn** och sin **Fälttyp**.
@@ -522,7 +522,7 @@ Incidentroller är de namngivna uppgifterna som du tilldelar personer under en i
 
 Ett nytt projekt börjar med en roll, **Incidentansvarig**, personen som leder insatsen. OneUptime fyller i den åt dig: deklarerar du en incident från instrumentpanelen utan att välja någon till rollen blir du dess Incidentansvarig, och en incident som fortfarande saknar en får den första personen som ändrar dess tillstånd, om inte den personen redan har en annan roll på den. Incidentansvarig kan byta namn men inte tas bort, och innehas alltid av en person. Dess **Ta bort** är låst och säger varför.
 
-Lägg till de andra rollerna som ditt team använder, som Responder, Communications Lead eller Scribe, med **Skapa Incidentroll**. Formuläret är en sida: ett namn och en beskrivning, och sedan **Fler fält**, hopfällt, med **Tillåt flera användare**, rollens ikon och dess färg. En ny rolls färg är redan vald, en som rollerna i listan inte använder än, och ikonen är valfri, så du öppnar bara **Fler fält** för att ändra dem. En roll innehas av en person per incident om du inte slår på **Tillåt flera användare**. Projekt som skapades av tidigare versioner av OneUptime började också med Responder, Communications Lead och Observer. De behåller dem tills du tar bort dem.
+Lägg till de andra rollerna som ditt team använder, som Responder, Communications Lead eller Scribe, med **Skapa Incidentroll**. Formuläret är en sida: ett namn och en beskrivning, och sedan **Fler fält**, hopfällt, med **Tillåt flera användare**, rollens ikon och dess färg. En ny rolls färg är redan vald, en som rollerna i listan inte använder än, och ikonen är valfri, så du öppnar bara **Fler fält** för att ändra dem. En roll innehas av en person per incident om du inte slår på **Tillåt flera användare**. Projekt som skapades av tidigare versioner av OneUptime började också med Responder, Communications Lead och Observer. De behåller dem tills du tar bort dem. På OneUptime Cloud krävs planen **Growth** eller högre för att lägga till eller ändra en roll.
 
 Roller är bara definitioner. Du tilldelar personer till dem per incident — deklarationsguiden frågar i sitt steg **Jour och roller**, med ett fält **Tilldela incidentroller**, och varje incident har en sida **Roller** i sin sidomeny. En monitors kriterier och en grupperingsregel för incidenter kan välja personer till dem i förväg. Vart och ett av de formulären frågar med samma kort, ett per roll: en roll med märket **Primär** är Incidentansvarig eller en annan primär roll, och en roll för en person tar bort sin väljare när den har en. På en incidents kort **Roller** erbjuder en roll för flera personer **Add More**. **Tilldela på nytt** lämnar över en roll från den som har den till någon annan i ett steg och kräver behörighet att ändra incidentens roller (**Edit Incident Member** i en anpassad roll); **Ta bort** tar bort någon från en roll och kräver **Delete Incident Member**. På en incident som din behörighet inte når, eftersom den är begränsad till vissa etiketter eller till de incidenter du äger, är de låsta och säger varför.
 

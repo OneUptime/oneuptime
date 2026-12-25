@@ -141,15 +141,15 @@ Las cinco primeras te ayudan a operar OneUptime; AI / LLM Observability monitori
 
 ## ¿Cloud, App Platforms o Serverless?
 
-Los tres obtienen telemetría e inventario de proveedores cloud. Elige según la capa de abstracción donde corre tu carga de trabajo.
+Los tres muestran lo que ejecutas en proveedores cloud. Elige según la capa de abstracción donde corre tu carga de trabajo.
 
 | Vista | Qué rastrea | Úsalo cuando |
 | --- | --- | --- |
 | [Cloud](/docs/telemetry/cloud-accounts) | Cuentas de proveedores cloud (AWS, GCP, Azure), recursos de infraestructura, postura IAM y gasto cloud. | Quieres visibilidad a nivel de cuenta sobre VMs, buckets, redes y facturación. |
-| [App Platforms](/docs/telemetry/cloud-environments) | Plataformas de despliegue gestionadas como Vercel, Render, Fly.io, Heroku y Railway. | Tus aplicaciones se despliegan en una PaaS donde builds, despliegues y logs viven en la plataforma. |
+| [App Platforms](/docs/telemetry/cloud-environments) | Las plataformas gestionadas en las que se ejecutan tus aplicaciones: Amazon ECS y Fargate, Elastic Beanstalk, App Runner, Google Cloud Run, App Engine, Azure Container Apps, Container Instances y App Service. | Tus aplicaciones se despliegan en una PaaS donde builds, despliegues y logs viven en la plataforma. |
 | [Serverless](/docs/telemetry/serverless-functions) | Cargas Function-as-a-Service como AWS Lambda, Cloud Functions y Azure Functions. | Rastreas invocaciones, arranques en frío, duración y errores por función. |
 
-Conecta una cuenta cloud una sola vez y OneUptime rellena las vistas Cloud y Serverless.
+Conecta una cuenta cloud y Cloud muestra lo que hay en ella, funciones incluidas. Una aplicación en una plataforma gestionada aparece en App Platforms, y una función en Serverless, cuando llegan sus primeros datos de OpenTelemetry.
 
 ## ¿Qué producto de bases de datos debo usar?
 

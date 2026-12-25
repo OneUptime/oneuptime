@@ -194,7 +194,7 @@ curl -X POST https://oneuptime.com/api/incident/subscriber-audience \
 
 API では、 `statusPages` を変更する更新とともに `"miscDataProps": {"notifyAddedStatusPagesOfIncidentCreated": true}` を送ります。 `subscriberNotificationStatusOnIncidentCreated` を自分で `Pending` に戻すと、これまでどおり、インシデントが届くすべてのページに「作成」の通知が再送されます。記録もあわせて空になります。失敗の後は、代わりに失敗した送信が止まったところから再開します。失敗の後もすべてのページに送るには、その更新に `"miscDataProps": {"resendIncidentCreatedToAllStatusPages": true}` を加えます。このリクエストは、スキップされた通知や、キューにあるか送信中の通知に対しては拒否されます。
 
-`shouldStatusPageSubscribersBeNotifiedOnIncidentCreated` を書き込むことは、これらには含まれません。これはインシデントの宣言時に選ばれ、その後はどのプロジェクトのロールも API で変更できません。システムとして書き込むワークフローと、インスタンスのマスター管理者は変更できますが、新しい値が保存されるだけです。インシデント全体をコピーするワークフローのように変更せずに書き戻しても何も再送されず、後からオンにしても、インシデントがそれなしで宣言された「作成」の通知は送られません。その通知が送られる前にオフにすると、通知はスキップされます。
+`shouldStatusPageSubscribersBeNotifiedOnIncidentCreated` を書き込むことは、これらには含まれません。これはインシデントの宣言時に選ばれ、その後はどのプロジェクトのロールも API で変更できません。ワークフローのステップも変更できません。ステップはプロジェクト管理者として、または **実行時の権限** の指定どおりに動作するためです。このフィールドに書き込むステップは、インシデント全体をコピーして変更せずに書き戻すものであっても拒否されます。インスタンスのマスター管理者は変更できますが、新しい値が保存されるだけです。後からオンにしても、インシデントがそれなしで宣言された「作成」の通知は送られません。その通知が送られる前にオフにすると、通知はスキップされます。
 
 ### ステータスページの除外
 

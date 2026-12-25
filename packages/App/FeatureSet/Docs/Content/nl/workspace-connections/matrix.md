@@ -74,7 +74,7 @@ Open **Gebruikersinstellingen** > **Werkruimte** > **Matrix**, klik op **Verbind
 
 ### De link openen vanuit je directe berichten in Matrix
 
-OneUptime maakt een kamer voor directe berichten met je aan of hergebruikt er een, en stuurt een verificatielink. Open die link binnen 15 minuten in dezelfde browser.
+OneUptime nodigt je uit in een kamer voor directe berichten en stuurt daar een verificatielink, elke link in een nieuwe kamer. Open die link binnen 15 minuten in dezelfde browser.
 :::
 
 Elke verificatielink werkt maar één keer, is gebonden aan de browsersessie die hem heeft aangevraagd en verloopt na 15 minuten. Niemand kan het Matrix-account van iemand anders koppelen zonder zowel de OneUptime-sessie als het Matrix-account in handen te hebben.

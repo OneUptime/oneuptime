@@ -109,7 +109,7 @@ Verbinden Sie **Erfolg** mit den Bausteinen, die die Antwort verwenden, und **Fe
 
 ## Slack
 
-Eine Nachricht über einen Incoming Webhook in einem Slack-Kanal posten.
+Eine Nachricht in einem Slack-Kanal posten, über die Slack-Verbindung Ihres Projekts oder einen Incoming Webhook.
 
 | Einstellung                    | Was sie tut                                                                                                                                                                                                                       |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -119,7 +119,7 @@ Eine Nachricht über einen Incoming Webhook in einem Slack-Kanal posten.
 | **Wiederholungsversuche** | Unter **Weitere Felder**, optional. Anzahl der Wiederholungsversuche bei einem vorübergehenden Fehler (0 bis 5). Standardwert ist 0. |
 | **Wiederholungsverzögerung (ms)** | Unter **Weitere Felder**, optional. Anfängliche Verzögerung in Millisekunden vor dem ersten Wiederholungsversuch (verdoppelt sich bei jedem Versuch). Standardwert ist 1000. |
 
-**Erfolg** löst aus, wenn Slack die Nachricht angenommen hat, und **Fehler**, wenn Slack sie abgelehnt hat, mit Slacks Grund in **Fehler**. Diese Bausteine posten über den Webhook in ihren Einstellungen, nicht über die Slack-Verbindung Ihres Projekts.
+**Erfolg** löst aus, wenn Slack die Nachricht angenommen hat, und **Fehler**, wenn Slack sie abgelehnt hat, mit Slacks Grund in **Fehler**. Ist **Verbundener Slack-Kanal** gesetzt, postet der Baustein über die Slack-Verbindung Ihres Projekts, sonst über den Webhook in seinen Einstellungen.
 
 ## Microsoft Teams
 
@@ -725,7 +725,7 @@ Eine Abfrage ist immer auf das Projekt beschränkt, in dem der Workflow läuft. 
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-Ein Schlüssel, der keine Spalte ist, wird ignoriert statt abgelehnt – das Protokoll der Ausführung nennt die verworfenen, schauen Sie also dort nach, wenn ein Feld nicht ankommt. **Weiterzugebende Felder** bei den Find-Komponenten und den Triggern wird aus einer Liste gewählt; **Als JSON bearbeiten** zeigt dort dieselben Spaltenschlüssel mit `true`-Werten: `{"_id": true, "name": true}`. Die Felder eines verknüpften Datensatzes stehen unter seinem Schlüssel, wie in `{"monitor": {"name": true}}`: `{"monitor": true}` reicht nur seine ID weiter.
+Bei den Create-Komponenten wird ein Schlüssel, der keine Spalte ist, weggelassen, und das Protokoll der Ausführung nennt ihn; schauen Sie dort nach, wenn ein Feld nicht ankommt. Ein Update mit einem solchen Schlüssel wird abgelehnt, und das Protokoll der Ausführung nennt den Schlüssel. **Weiterzugebende Felder** bei den Find-Komponenten und den Triggern wird aus einer Liste gewählt; **Als JSON bearbeiten** zeigt dort dieselben Spaltenschlüssel mit `true`-Werten: `{"_id": true, "name": true}`. Die Felder eines verknüpften Datensatzes stehen unter seinem Schlüssel, wie in `{"monitor": {"name": true}}`: `{"monitor": true}` reicht nur seine ID weiter.
 
 **Benutzerdefinierte Felder** sind eine Spalte, `customFields`, die den Wert jedes benutzerdefinierten Felds unter dem Namen des Felds enthält. Die Update-Komponenten ändern nur die benutzerdefinierten Felder, die Sie nennen, und jedes andere behält seinen Wert:
 

@@ -42,7 +42,7 @@ Ved interne selvsignerede certifikater skal du indsætte dit interne CA-certifik
 
 Opret direkte forbindelse til en intern virksomheds-SMSC, et privat LTE/5G-kernenetværk eller en operatør-MPLS-forbindelse med OneUptimes SMPP v3.4-transceiverklient:
 
-- Understøtter TCP (standardport `2775`) og TLS (standardport `2776`) med brugerdefineret intern CA-PEM-verifikation.
+- Understøtter TCP og TLS med brugerdefineret intern CA-PEM-verifikation. Uden `port` forbinder OneUptime til `2775`, også med TLS: angiv `port`, når din SMSC tager TLS på en anden, for eksempel `2776`.
 - Forhandler automatisk GSM-7- og UCS-2-Unicode-kodning og opdeler lange advarsler i flerdelte UDH-sammenkædede segmenter.
 - Vedligeholder vedvarende puljede forbindelser med `enquire_link`-keep-alives og parser `deliver_sm`-leveringskvitteringer (DLR'er) i realtid for at opdatere `SmsLog` og vagttidslinjer.
 

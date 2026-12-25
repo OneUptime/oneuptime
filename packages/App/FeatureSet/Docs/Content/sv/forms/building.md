@@ -136,7 +136,7 @@ Ett anpassat fält som kopierar sitt värde från ett anpassat monitorfält säg
 
 ### Inlämnare
 
-**Ditt namn** och **Din e-post** frågar vem som lämnar in. De sparas med inlämningen och nämns i den privata anteckningen, så att ditt team kan följa upp, och visas aldrig på själva incidenten eller händelsen. OneUptime skickar aldrig e-post till inlämnaren. Utelämna dem, eller gör dem valfria, för att ta emot anonyma inlämningar.
+**Ditt namn** och **Din e-post** frågar vem som lämnar in. De sparas med inlämningen och nämns i den privata anteckningen, så att ditt team kan följa upp, och visas aldrig på själva incidenten eller händelsen. När **Uppföljning** är på, som i varje nytt formulär, får inlämnaren med e-post en privat länk till sin förfrågan, varje svar och varje ändring av dess status: se [Följa upp en inlämning](/docs/forms/follow-ups). Är det av skickar OneUptime aldrig e-post till inlämnaren. Utelämna de två frågorna, eller gör dem valfria, för att ta emot anonyma inlämningar.
 
 E-postadressen måste vara en enda vanlig adress, som `ada@example.com` — inte ett namn med adressen inom vinkelparenteser, och inte en lista med adresser. Namn och e-post är upp till 100 tecken var.
 
@@ -233,7 +233,7 @@ Formuläret kan inte sparas medan en fråga har något av de tre sista: **Spara 
 
 Den offentliga sidan visar formulärets logotyp — OneUptimes logotyp tills du laddar upp din — sedan formulärets namn och beskrivning, dess mallar om det har några, de frågor som det ställer — som den valda mallen ställer dem, eller de som det inte döljer när ingen mall har valts — och **Skicka**, och webbläsarfliken visar formulärets namn och dess favicon. Sidan är på inlämnarens språk när OneUptime har det — det språk som inlämnaren senast valde i OneUptime i den webbläsaren, eller annars det som webbläsaren ber om — och annars på engelska. Dina frågor, alternativ och hjälptexter visas som du skrev dem.
 
-Efter inlämningen säger sidan "Tack — ditt svar har skickats." och anger numret på det som skapades — "Ditt referensnummer är INC-42." — följt av formulärets tackmeddelande, om du skrev ett på sidan **Dela**. **Skicka ett till svar** öppnar ett tomt formulär. Inlämnaren får ingen e-post och ingen väg tillbaka till incidenten eller händelsen.
+Efter inlämningen säger sidan "Tack — ditt svar har skickats." och anger numret på det som skapades — "Ditt referensnummer är INC-42." — följt av formulärets tackmeddelande, om du skrev ett på sidan **Dela**. **Skicka ett till svar** öppnar ett tomt formulär. När **Uppföljning** är på erbjuder sidan också **Öppna din förfrågan**, den privata länken som inlämnaren även får med e-post. Är det av får inlämnaren ingen e-post och ingen väg tillbaka till incidenten eller händelsen.
 
 ## Storleksgränser
 

@@ -56,7 +56,7 @@ describe("Subscribers & Announcements (English): Email reports", () => {
   it("says where reports are set, by the card's and the switch's own names", () => {
     expect(section).toContain(`**${StatusPageReportsCopy.cardTitle}**`);
     expect(section).toContain(
-      "**Status Pages → your page → Advanced → Reports**",
+      "**Status Pages → your page → Advanced → Sharing & Reports** (on the **Reports** tab)",
     );
     expect(section).toContain(`**${StatusPageReportsCopy.switchTitle}**`);
     expect(section).toContain("saves as soon as you flip it");

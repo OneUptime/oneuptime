@@ -142,7 +142,7 @@ La cabecera ofrece **Reconocer** y **Resolver** mientras la alerta aún no está
 Una alerta está reconocida desde el momento en que pasa a tu estado reconocido o a cualquier estado posterior, incluido uno resuelto. Entonces:
 
 - **La guardia deja de avisar por ella.** Sus políticas de guardia no avisan al siguiente nivel.
-- **Reconocer ya no se ofrece**, ni en la cabecera ni en Slack y Microsoft Teams, donde volver a reconocerla se rechaza con "Alert is already acknowledged." o "Alert is already resolved." Quien responda a su aviso después de eso ve su aviso reconocido, y la alerta se queda donde está.
+- **Reconocer ya no se ofrece**, ni en la cabecera ni en Slack y Microsoft Teams, donde un botón pulsado demasiado tarde dice quién llegó primero y cuándo, como "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Quien responda a su aviso después de eso ve su aviso reconocido, y la alerta se queda donde está.
 - **Se fija el tiempo hasta el reconocimiento**, a partir del primero de esos cambios: el primer recuadro de la **Vista general** y una medición que termina cuando **Se reconoce la alerta**.
 
 ## Qué hace resolver

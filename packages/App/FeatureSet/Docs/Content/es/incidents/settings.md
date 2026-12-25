@@ -29,7 +29,7 @@ Despliega **Reglas** y tienes nueve páginas más: **Reglas de agrupación**, **
 
 ## Plantillas de incidente
 
-Una plantilla de incidente es el esqueleto guardado de un incidente. En lugar de volver a escribir el mismo título, la misma lista de monitores y la misma política de guardia cada vez que el clúster de pagos se tambalea, lo guardas una vez y declaras a partir de él.
+Una plantilla de incidente es el esqueleto guardado de un incidente. En lugar de volver a escribir el mismo título, la misma lista de monitores y la misma política de guardia cada vez que el clúster de pagos se tambalea, lo guardas una vez y declaras a partir de él. En OneUptime Cloud, las plantillas de incidente requieren el plan **Growth** o superior.
 
 :::steps
 1. Ve a **Incidentes → Ajustes → Plantillas de incidente** (`/dashboard/{projectId}/incidents/settings/templates`). La tarjeta se titula **Plantillas de incidente**.
@@ -118,7 +118,7 @@ Un campo que no aparece sigue sus propios ajustes, como con `Default`. Una solic
 
 ## Plantillas de notas
 
-Las plantillas de notas dan a los respondedores texto preparado para las actualizaciones del incidente, para que una actualización de la página de estado a las tres de la madrugada no la escriba desde cero alguien medio dormido.
+Las plantillas de notas dan a los respondedores texto preparado para las actualizaciones del incidente, para que una actualización de la página de estado a las tres de la madrugada no la escriba desde cero alguien medio dormido. En OneUptime Cloud, las plantillas de notas requieren el plan **Growth** o superior.
 
 :::steps
 1. Ve a **Incidentes → Ajustes → Plantillas de notas** (`/dashboard/{projectId}/incidents/settings/note-templates`). La tarjeta se titula **Plantillas de notas públicas o privadas para incidentes**: una sola biblioteca sirve para ambos tipos de nota.
@@ -186,7 +186,7 @@ Los formularios de incidente de Slack y Microsoft Teams también preguntan: su c
 
 ## Plantillas de post mortem
 
-Una plantilla de post mortem es el esqueleto del informe que escribes después de un incidente —tus encabezados, tus indicaciones, tus preguntas de siempre—, para que cada revisión del proyecto siga la misma forma.
+Una plantilla de post mortem es el esqueleto del informe que escribes después de un incidente —tus encabezados, tus indicaciones, tus preguntas de siempre—, para que cada revisión del proyecto siga la misma forma. En OneUptime Cloud, las plantillas de post mortem requieren el plan **Growth** o superior.
 
 :::steps
 1. Ve a **Incidentes → Ajustes → Plantillas de post mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). La tarjeta se titula **Plantillas de post mortem**.
@@ -198,13 +198,13 @@ Una se aplica desde el incidente, no desde los ajustes. Abre un incidente, elige
 
 ## Estados de post mortem
 
-El post mortem de cada incidente está en uno de los estados de post mortem del proyecto, así que **Incidentes → Informes post mortem** puede mostrar qué post mortem siguen pendientes. Edítalos en **Incidentes → Ajustes → Estados de post mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): un proyecto nuevo tiene **No iniciado**, **Borrador**, **Completado** y **No necesario**, y añades los tuyos, como **En revisión**, con **Crear Estado del post mortem**.
+El post mortem de cada incidente está en uno de los estados de post mortem del proyecto, así que **Incidentes → Informes post mortem** puede mostrar qué post mortem siguen pendientes. Edítalos en **Incidentes → Ajustes → Estados de post mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): un proyecto nuevo tiene **No iniciado**, **Borrador**, **Completado** y **No necesario**, y añades los tuyos, como **En revisión**, con **Crear Estado del post mortem**. En OneUptime Cloud, añadir o cambiar un estado requiere el plan **Growth** o superior.
 
 **No iniciado**, **Borrador** y **Completado** son predefinidos: OneUptime mueve los post mortem a ellos a medida que se escriben y se publican, así que se pueden renombrar, pero no eliminar ni archivar. La posición de un estado decide si un post mortem en él sigue pendiente, y se muestra en **Cuenta como**. Consulta [Informes post mortem](/docs/incidents/postmortems#seguir-en-qué-punto-está-cada-post-mortem).
 
 ## Campos personalizados
 
-Los campos personalizados te permiten llevar tus propios metadatos en cada incidente —un nombre de servicio interno, la referencia de un ticket de cambio, un nivel de cliente— y hacer las mismas preguntas cada vez que se declara un incidente, como su impacto y cuándo se espera resolverlo.
+Los campos personalizados te permiten llevar tus propios metadatos en cada incidente —un nombre de servicio interno, la referencia de un ticket de cambio, un nivel de cliente— y hacer las mismas preguntas cada vez que se declara un incidente, como su impacto y cuándo se espera resolverlo. En OneUptime Cloud, los campos personalizados requieren el plan **Growth** o superior.
 
 :::steps
 1. Ve a **Incidentes → Ajustes → Campos personalizados** (`/dashboard/{projectId}/incidents/settings/custom-fields`). La página se titula **Campos personalizados de incidente** y lista los campos en su **Orden**, cada uno solo con su **Nombre del campo** y su **Tipo de campo**.
@@ -522,7 +522,7 @@ Los roles de incidente son los puestos con nombre a los que asignas personas dur
 
 Un proyecto nuevo empieza con un rol, **Comandante de incidente**, la persona a cargo de la respuesta. OneUptime lo cubre por ti: cuando declaras un incidente desde el panel sin elegir a nadie para el rol, pasas a ser su Comandante de incidente, y un incidente que todavía no tiene ninguno recibe a la primera persona que cambia su estado, salvo que ya tenga otro rol en él. Comandante de incidente se puede renombrar, pero no eliminar, y siempre lo ocupa una sola persona. Su **Eliminar** está bloqueado, y dice por qué.
 
-Añade los demás roles que usa tu equipo, como Respondedor, Responsable de comunicaciones o Escriba, con **Crear Rol de incidente**. El formulario es de una sola página: un nombre y una descripción, y luego **Más campos**, plegado, con **Permitir varios usuarios**, el icono del rol y su color. El color de un rol nuevo ya viene elegido, uno que todavía no usan los roles de la lista, y el icono es opcional, así que solo abres **Más campos** para cambiarlos. Un rol lo ocupa una sola persona por incidente salvo que actives **Permitir varios usuarios**. Los proyectos creados con versiones anteriores de OneUptime también empezaban con Responder, Communications Lead y Observer. Los conservan hasta que los elimines.
+Añade los demás roles que usa tu equipo, como Respondedor, Responsable de comunicaciones o Escriba, con **Crear Rol de incidente**. El formulario es de una sola página: un nombre y una descripción, y luego **Más campos**, plegado, con **Permitir varios usuarios**, el icono del rol y su color. El color de un rol nuevo ya viene elegido, uno que todavía no usan los roles de la lista, y el icono es opcional, así que solo abres **Más campos** para cambiarlos. Un rol lo ocupa una sola persona por incidente salvo que actives **Permitir varios usuarios**. Los proyectos creados con versiones anteriores de OneUptime también empezaban con Responder, Communications Lead y Observer. Los conservan hasta que los elimines. En OneUptime Cloud, añadir o cambiar un rol requiere el plan **Growth** o superior.
 
 Los roles son solo definiciones. Asignas personas a ellos en cada incidente: el asistente de declaración lo pregunta en su paso **Guardia y roles**, con un campo **Asignar roles del incidente**, y cada incidente tiene una página **Roles** en su menú lateral. Los criterios de un monitor y una regla de agrupación de incidentes pueden elegir personas para ellos de antemano. Cada uno de estos formularios pregunta con las mismas tarjetas, una por rol: un rol marcado como **Principal** es Comandante de incidente u otro rol principal, y un rol que admite una sola persona quita su selector en cuanto tiene una. En la tarjeta **Roles** de un incidente, un rol que admite varias personas ofrece **Añadir más**. **Reasignar** pasa un rol de la persona que lo tiene a otra en un solo paso y necesita permiso para cambiar los roles del incidente (**Edit Incident Member** en un rol personalizado); **Eliminar** quita a alguien de un rol y necesita **Delete Incident Member**. En un incidente al que tu permiso no llega, porque está limitado a algunas etiquetas o a los incidentes de los que eres propietario, están bloqueados y dicen por qué.
 

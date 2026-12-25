@@ -81,6 +81,7 @@ Hver SMS og hvert anrop er én `POST`-forespørsel med en JSON-body og disse hea
 | `project` | Prosjektets `id` og `name`, eller `null` når ikke noe prosjekt sendte den. |
 | `actions` | For en vakttilkalling lenkene som handler på den. Ellers `null`. |
 | `inLanguage` | For et anrop til noen som bruker OneUptime på et annet språk enn engelsk: `language`, språkets kode, og `message`, det anropet sier på språket. Ellers `null`, og for hver SMS, som allerede er på personens språk. Se [Anrop på andre språk](#anrop-på-andre-språk). |
+| `statusCallbackUrl` | Hvor gatewayen din melder hva som ble av meldingen, mens **Statustilbakeringing** er på. Utelatt ellers. Se [Levering og nye forsøk](#levering-og-nye-forsøk). |
 
 Et anrop beskrives i stedet for å skrives som et manus: `message` er det anropet sier, uten Twilios «trykk 1 for å bekrefte». Tilby handlingene på din egen måte, for eksempel med tastetrykk, og kall den tilsvarende lenken.
 
@@ -133,7 +134,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 En forespørsel regnes som levert når gatewayen din svarer med en 2xx-status innen 10 sekunder. En forespørsel den ikke svarte på, eller svarte på med 408, 429 eller en 5xx-status, sendes på nytt etter 1 sekund og etter ytterligere 4 sekunder: tre forsøk i alt. Ved alle andre 4xx-statuser sendes den ikke på nytt.
 
-SMS- eller anropsloggen, og for en vakttilkalling personens vaktlogg, sier `Sent to the SMS and call gateway (HTTP 200).` eller hvorfor meldingen ikke ble levert, aldri URL-en. OneUptime får ikke vite om meldingen nådde telefonen, så en SMS vises som sendt så snart gatewayen din godtar den, og nummeret den gikk ut fra, står tomt.
+SMS- eller anropsloggen, og for en vakttilkalling personens vaktlogg, sier `Sent to the SMS and call gateway (HTTP 200).` eller hvorfor meldingen ikke ble levert, aldri URL-en. En SMS vises som sendt så snart gatewayen din godtar den, og nummeret den gikk ut fra, står tomt. For at OneUptime skal vise om den nådde telefonen, slår du på **Statustilbakeringing** under **Flere felt** for leverandøren (`enableStatusCallback` i JSON-konfigurasjonen). En SMS eller en samtale har da `statusCallbackUrl`: når gatewayen din vet mer, sender den en `POST`-forespørsel dit med en JSON-body som `{"status": "delivered"}`, signert i `X-OneUptime-Signature` med signeringshemmeligheten, slik OneUptime signerer sine egne. `status` er `delivered`, `undelivered` eller `failed` for en SMS og `completed`, `busy`, `no-answer`, `voicemail` eller `failed` for en samtale, og `statusMessage` kan si hvorfor.
 
 ## Testforespørsler
 

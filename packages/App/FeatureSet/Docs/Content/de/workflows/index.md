@@ -169,7 +169,7 @@ Ein Bereich **Arbeitsablauf-Ausführung** öffnet sich und verfolgt die Ausführ
 Schalten Sie **Aktiviert** oben im **Editor** ein.
 :::
 
-Ab jetzt startet jeder neue Vorfall im Projekt eine Ausführung. Sie finden alle unter den [Ausführungen](/docs/workflows/runs-and-logs) des Workflows.
+Ab jetzt startet jeder neue Vorfall im Projekt eine Ausführung, es sei denn, er ist privat. Sie finden alle unter den [Ausführungen](/docs/workflows/runs-and-logs) des Workflows.
 
 > [!NOTE]
 > Die Anfrage geht von OneUptime aus. In OneUptime Cloud muss die URL aus dem Internet erreichbar sein. Eine selbst gehostete Installation lehnt private Netzwerkadressen ab, sofern ein Administrator sie nicht erlaubt – siehe [Ausgehender Netzwerkzugriff](/docs/workflows/configuration#ausgehender-netzwerkzugriff).
@@ -178,7 +178,7 @@ Ab jetzt startet jeder neue Vorfall im Projekt eine Ausführung. Sie finden alle
 
 - **Monitore** erkennen das Problem. **Vorfälle** und **Warnungen** halten es fest. **Arbeitsabläufe** reagieren darauf.
 - **Runbooks** sind Reaktionsabläufe, die Ihr Team bei einem Vorfall, einer Warnung oder einem Wartungsereignis durcharbeitet: manuelle Schritte, Freigaben und Skripte, mit Menschen in der Schleife. Workflows laufen unbeaufsichtigt. Nehmen Sie ein [Runbook](/docs/runbooks/index), wenn eine Person unterwegs Entscheidungen treffen muss, und einen Workflow, wenn jeder Schritt automatisch ist.
-- **Arbeitsbereich-Verbindungen** verbinden ein Projekt mit Slack und Microsoft Teams für Vorfallkanäle und Benachrichtigungen. Die Slack- und Microsoft-Teams-Bausteine der Workflows nutzen sie nicht: Jeder Baustein postet über eine eigene Incoming-Webhook-URL.
+- **Arbeitsbereich-Verbindungen** verbinden ein Projekt mit Slack und Microsoft Teams für Vorfallkanäle und Benachrichtigungen. Auch die Slack- und Microsoft-Teams-Bausteine der Workflows posten darüber, wenn Sie einen verbundenen Kanal wählen, und sonst über eine eigene Incoming-Webhook-URL.
 
 ## Nächste Schritte
 

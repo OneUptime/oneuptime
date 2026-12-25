@@ -141,15 +141,15 @@ OneUptime में अलग-अलग कार्यों के लिए �
 
 ## Cloud, App Platforms या Serverless?
 
-ये तीनों क्लाउड प्रदाताओं से टेलीमेट्री और इन्वेंटरी लाते हैं। अपने वर्कलोड के स्तर के अनुसार चुनें।
+ये तीनों दिखाते हैं कि आप क्लाउड प्रदाताओं पर क्या चलाते हैं। अपने वर्कलोड के स्तर के अनुसार चुनें।
 
 | दृश्य | यह क्या ट्रैक करता है | कब उपयोग करें |
 | --- | --- | --- |
 | [Cloud](/docs/telemetry/cloud-accounts) | क्लाउड खाते (AWS, GCP, Azure), इन्फ्रास्ट्रक्चर संसाधन, IAM स्थिति और क्लाउड खर्च। | आप VM, बकेट, नेटवर्क और बिलिंग पर खाता-स्तरीय दृश्यता चाहते हैं। |
-| [App Platforms](/docs/telemetry/cloud-environments) | Vercel, Render, Fly.io, Heroku और Railway जैसे प्रबंधित डिप्लॉयमेंट प्लेटफ़ॉर्म। | आपके ऐप PaaS पर चलते हैं जहां बिल्ड, डिप्लॉयमेंट और लॉग्स प्लेटफ़ॉर्म पर रहते हैं। |
+| [App Platforms](/docs/telemetry/cloud-environments) | वे प्रबंधित प्लेटफ़ॉर्म जिन पर आपके ऐप चलते हैं: Amazon ECS और Fargate, Elastic Beanstalk, App Runner, Google Cloud Run, App Engine, Azure Container Apps, Container Instances और App Service। | आपके ऐप PaaS पर चलते हैं जहां बिल्ड, डिप्लॉयमेंट और लॉग्स प्लेटफ़ॉर्म पर रहते हैं। |
 | [Serverless](/docs/telemetry/serverless-functions) | AWS Lambda, Cloud Functions और Azure Functions जैसे Function-as-a-Service वर्कलोड। | आप प्रति फ़ंक्शन कॉल, कोल्ड स्टार्ट, अवधि और त्रुटियां ट्रैक करते हैं। |
 
-एक बार क्लाउड खाता जोड़ें और OneUptime Cloud तथा Serverless दोनों दृश्य भर देता है।
+एक क्लाउड खाता जोड़ें, और Cloud दिखाता है कि उसमें क्या है, फ़ंक्शन सहित। किसी प्रबंधित प्लेटफ़ॉर्म का ऐप App Platforms में, और कोई फ़ंक्शन Serverless में, तब दिखता है जब उसका पहला OpenTelemetry डेटा आता है।
 
 ## मुझे कौन सा डेटाबेस उत्पाद उपयोग करना चाहिए?
 

@@ -265,7 +265,7 @@ Det er med vilje: hendelser fra et skjema opprettes skjult, og vedlikeholdshende
 :::
 
 :::details Ingen ble tilkalt
-Et skjemas hendelse kjører vaktpolicyene innstillingene og malen nevner, og det vaktreglene dine legger til, som alle andre hendelser; et skjemas varsel kjører policyene innstillingene nevner, og det vaktreglene dine for varsler legger til. Uten noen av dem tilkalles ingen. Et varsel som starter i en senere tilstand, som **Bekreftet**, tilkaller med vilje ingen. Legg til en vaktpolicy på skjemaets side **Ved innsending**, eller skriv en vaktregel som matcher hendelsene eller varslene — på en etikett skjemaet alltid legger til, for eksempel.
+Et skjemas hendelse kjører vaktpolicyene innstillingene nevner, eller malens når de ikke nevner noen, og det vaktreglene dine legger til, som alle andre hendelser; et skjemas varsel kjører policyene innstillingene nevner, og det vaktreglene dine for varsler legger til. Uten noen av dem tilkalles ingen. Et varsel som starter i en senere tilstand, som **Bekreftet**, tilkaller med vilje ingen. Legg til en vaktpolicy på skjemaets side **Ved innsending**, eller skriv en vaktregel som matcher hendelsene eller varslene — på en etikett skjemaet alltid legger til, for eksempel.
 :::
 
 ## Neste steg

@@ -189,7 +189,7 @@ Clique no status, na página **Post-mortem** do incidente ou na linha dele na li
 
 ### Adaptar os status ao seu processo
 
-Se o seu processo tem uma etapa própria, como uma revisão, adicione um status para ela. Abra **Incidentes → Configurações → Status de post-mortem**, clique em **Criar: Status do post-mortem** e dê a ele um nome, como **Em revisão**, uma cor e uma descrição. Um status novo entra logo acima de **Concluído**; arraste um status para mudar sua posição.
+Se o seu processo tem uma etapa própria, como uma revisão, adicione um status para ela. Abra **Incidentes → Configurações → Status de post-mortem**, clique em **Criar: Status do post-mortem** e dê a ele um nome, como **Em revisão**, uma cor e uma descrição. Um status novo entra logo acima de **Concluído**; arraste um status para mudar sua posição. No OneUptime Cloud, adicionar ou alterar um status requer o plano **Growth** ou superior.
 
 A posição de um status define como ele conta, mostrado em **Conta como**: acima de **Rascunho**, **Não iniciado**; de **Rascunho** para baixo, **Em andamento**; de **Concluído** para baixo, **Concluído**, e não está mais pendente. **Em revisão**, entre os dois, ainda está pendente; **Não necessário**, abaixo de **Concluído**, não.
 

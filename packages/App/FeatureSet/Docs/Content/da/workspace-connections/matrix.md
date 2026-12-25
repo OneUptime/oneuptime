@@ -74,7 +74,7 @@ For at køre botkommandoer (`!ack`, `!resolve`, `!note`) som dig selv og lade On
 
 ### Åbn linket fra dine direkte beskeder i Matrix
 
-OneUptime opretter eller genbruger et rum til direkte beskeder med dig og sender et bekræftelseslink. Åbn linket i samme browser inden for 15 minutter.
+OneUptime inviterer dig til et rum til direkte beskeder og sender et bekræftelseslink dér, hvert link i et nyt rum. Åbn linket i samme browser inden for 15 minutter.
 :::
 
 Hvert bekræftelseslink kan kun bruges én gang, er bundet til den browsersession, der bad om det, og udløber efter 15 minutter. Ingen kan tilknytte en andens Matrix-konto uden at have kontrol over både OneUptime-sessionen og Matrix-kontoen.

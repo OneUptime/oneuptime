@@ -136,7 +136,7 @@ Un campo personalizado que copia su valor de un campo personalizado de monitor l
 
 ### Remitente
 
-**Tu nombre** y **Tu correo electrónico** preguntan quién envía. Se guardan con el envío y se nombran en la nota privada, para que tu equipo pueda hacer el seguimiento, y nunca se muestran en el propio incidente o evento. OneUptime nunca envía correos al remitente. Omítelos, o hazlos opcionales, para aceptar envíos anónimos.
+**Tu nombre** y **Tu correo electrónico** preguntan quién envía. Se guardan con el envío y se nombran en la nota privada, para que tu equipo pueda hacer el seguimiento, y nunca se muestran en el propio incidente o evento. Con **Seguimientos** activado, como en todo formulario nuevo, el remitente recibe por correo un enlace privado a su solicitud, cada respuesta y cada cambio de su estado: consulta [Seguimiento de un envío](/docs/forms/follow-ups). Con él desactivado, OneUptime nunca envía correos al remitente. Omite las dos preguntas, o hazlas opcionales, para aceptar envíos anónimos.
 
 El correo debe ser una sola dirección normal, como `ada@example.com` — ni un nombre con la dirección entre corchetes angulares, ni una lista de direcciones. El nombre y el correo tienen hasta 100 caracteres cada uno.
 
@@ -233,7 +233,7 @@ El formulario no puede guardarse mientras una pregunta tenga uno de los tres úl
 
 La página pública muestra el logotipo del formulario — el logotipo de OneUptime hasta que subas el tuyo —, luego el nombre y la descripción del formulario, sus plantillas si tiene alguna, las preguntas que hace — como las hace la plantilla elegida, o las que no oculta cuando no se elige ninguna plantilla — y **Enviar**, y la pestaña del navegador muestra el nombre del formulario y su favicon. Está en el idioma del remitente cuando OneUptime lo tiene — el idioma que eligió por última vez en OneUptime en ese navegador, o si no el que pide su navegador — y en inglés en caso contrario. Tus preguntas, opciones y textos de ayuda se muestran tal como los escribiste.
 
-Después de enviar, la página dice "Gracias: tu respuesta se ha enviado." y da el número de lo que se creó — "Tu número de referencia es INC-42." —, seguido del mensaje de agradecimiento del formulario, si escribiste uno en la página **Compartir**. **Enviar otra respuesta** abre un formulario vacío. El remitente no recibe ningún correo ni tiene forma de volver al incidente o al evento.
+Después de enviar, la página dice "Gracias: tu respuesta se ha enviado." y da el número de lo que se creó — "Tu número de referencia es INC-42." —, seguido del mensaje de agradecimiento del formulario, si escribiste uno en la página **Compartir**. **Enviar otra respuesta** abre un formulario vacío. Con **Seguimientos** activado, la página ofrece también **Abrir tu solicitud**, el enlace privado que el remitente recibe además por correo. Con él desactivado, el remitente no recibe ningún correo ni tiene forma de volver al incidente o al evento.
 
 ## Límites de tamaño
 

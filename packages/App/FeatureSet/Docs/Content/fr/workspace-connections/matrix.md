@@ -74,7 +74,7 @@ Ouvrez **Paramètres utilisateur** > **Espace de travail** > **Matrix**, cliquez
 
 ### Ouvrir le lien depuis vos messages directs Matrix
 
-OneUptime crée ou réutilise un salon de messages directs avec vous et y envoie un lien de vérification. Ouvrez ce lien dans le même navigateur sous 15 minutes.
+OneUptime vous invite dans un salon de messages directs et y envoie un lien de vérification, chaque lien dans un nouveau salon. Ouvrez ce lien dans le même navigateur sous 15 minutes.
 :::
 
 Chaque lien de vérification est à usage unique, lié à la session navigateur qui l'a demandé et expire après 15 minutes. Personne ne peut lier le compte Matrix d'une autre personne sans contrôler à la fois la session OneUptime et le compte Matrix.

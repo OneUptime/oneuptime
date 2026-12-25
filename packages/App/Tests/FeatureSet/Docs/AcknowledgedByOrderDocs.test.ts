@@ -32,6 +32,10 @@ function read(language: string, page: string): string {
   );
 }
 
+// What a button answers that somebody else was quicker with: who, and when.
+const LATE_ANSWER: string =
+  "Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM.";
+
 const STATES_PAGE: string = "incidents/states-and-severities";
 const UPGRADING_PAGE: string = "installation/upgrading";
 const SETTINGS_PAGE: string = "incidents/settings";
@@ -114,7 +118,7 @@ describe("the rule the docs describe is the rule the product runs", () => {
     expect(isAcknowledged(states[3]!._id)).toBe(true);
   });
 
-  test("acknowledging a record that is acknowledged already is refused as the docs quote it", () => {
+  test("acknowledging a record that is acknowledged already is refused", () => {
     expect(
       AcknowledgedStateUtil.getAcknowledgeRefusal({
         list: StateListType.IncidentState,
@@ -164,7 +168,7 @@ describe("the English states page", () => {
       "the mobile app",
       "Slack or Microsoft Teams",
       "`acknowledge_incident`",
-      '"Incident is already acknowledged."',
+      `"${LATE_ANSWER}"`,
       "**On-call stops paging for it.**",
       "**The SLA is marked responded**",
       "**Time to acknowledge runs to that first move**",
@@ -211,11 +215,11 @@ describe.each(LANGUAGES)("the %s states page", (language: string) => {
   test("has a section on what acknowledging does, right before what resolving does", () => {
     const all: Array<string> = sections(page);
     const at: number = all.findIndex((section: string): boolean => {
-      // The refusal is quoted as the product sends it, in any quote marks.
+      // The answer is quoted as the product sends it, in any quote marks.
       return (
         section.startsWith("## ") &&
         section.includes("`acknowledge_incident`") &&
-        section.includes("Incident is already acknowledged.")
+        section.includes(LATE_ANSWER)
       );
     });
 

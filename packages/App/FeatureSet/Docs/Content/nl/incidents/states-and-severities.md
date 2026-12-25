@@ -135,6 +135,9 @@ De drie vlaggen kun je niet met dit formulier instellen — die horen bij de voo
 > [!TIP]
 > Een gangbare vorm is een mitigatiestap tussen de bevestigde en de opgeloste status — maak "Mitigated" aan en hij komt net boven **Opgelost** terecht, na **Bevestigd**, en telt als bevestigd. Voor een triagestap voordat iemand het incident heeft bevestigd, sleep je hem boven **Bevestigd**.
 
+> [!NOTE]
+> In OneUptime Cloud vraagt het toevoegen of wijzigen van incidentstatussen en ernstniveaus het abonnement **Growth** of hoger. Elk abonnement kan ze lezen, gebruiken en toegevoegde verwijderen.
+
 ## De volgorde is een echte beperking, geen weergavevoorkeur
 
 De volgorde wordt afgedwongen wanneer een statuswijziging wordt geschreven, niet alleen wanneer de lijst wordt getekend. Eén regel geldt voor elke statuswijziging van een incident, een waarschuwing, een incident- of waarschuwingsepisode en een onderhoudsgebeurtenis, wie of wat de wijziging ook doorvoert — het dashboard, Slack, Microsoft Teams, de API, Terraform, een workflow of OneUptime zelf — en of die nu wordt verstuurd als rij op de statustijdlijn van het record of als update van zijn huidige status:
@@ -174,7 +177,7 @@ De rang doet ertoe overal waar OneUptime ernstniveaus vergelijkt: een episode ne
 
 Twee verschillen met statussen:
 
-- **Er is geen beveiliging tegen verwijderen.** Elke ernst kan worden verwijderd, ook de drie vooraf aangemaakte.
+- **Geen enkele is ingebouwd.** Elke ernst kan worden verwijderd, ook de drie vooraf aangemaakte, zodra geen incident en geen episode haar nog heeft: zie [Een status of ernst archiveren](#een-status-of-ernst-archiveren).
 - **Er zijn geen vlaggen om over te nemen, en er is geen "Telt als".** Een nieuwe ernst gedraagt zich precies als de vooraf aangemaakte — het is een label met een kleur en een rang.
 
 Waar ernst meer doet dan beschrijven: onder **Incidenten → Regels → Bereikbaarheidsregels** is het veld **Ernstniveaus van incidenten** van een regel een criterium. **Kritiek incident** daar opnemen is hoe "roep het databaseteam op voor alles wat kritiek is" wordt uitgedrukt — het bereikbaarheidsbeleid zit op de regel, niet op de ernst.
@@ -214,7 +217,7 @@ Elk van deze manieren schrijft een tijdlijnrij. Een statuswijziging doet ook een
 
 Een incident is bevestigd vanaf het moment dat het in je bevestigde status komt, in een latere status — een status **Mitigated** of **Investigating** die je onder **Bevestigd** hebt gezet — of in een opgeloste status, via welke van de vijf manieren hierboven ook. De kolom **Telt als** op de instellingenpagina van de statussen toont welke statussen dat zijn. Zodra het bevestigd is:
 
-- **Bevestigen wordt niet meer aangeboden.** Niet in de kop van het incident, niet in de mobiele app (de knop en de veegbeweging), niet in Slack of Microsoft Teams, en niet via `acknowledge_incident` van de OneUptime MCP-server. Het toch bevestigen — vanaf een oproeppagina, Slack of Teams — wordt geweigerd met "Incident is already acknowledged." (of "Incident is already resolved."), in plaats van het weer omhoog in zijn lijst te zetten.
+- **Bevestigen wordt niet meer aangeboden.** Niet in de kop van het incident, niet in de mobiele app (de knop en de veegbeweging), niet in Slack of Microsoft Teams, en niet via `acknowledge_incident` van de OneUptime MCP-server. Het toch bevestigen — vanaf een oproeppagina, Slack of Teams — zet het niet weer omhoog in zijn lijst: het antwoord zegt wie eerder was en wanneer, zoals "Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM."
 - **De bereikbaarheidsdienst stopt met oproepen ervoor.** Een responder die zijn oproep bevestigt nadat een collega het incident bevestigde of verder zette, krijgt zijn oproep bevestigd, en het incident blijft waar het is.
 - **De SLA wordt als beantwoord gemarkeerd**, bij de eerste zo'n verplaatsing; verder gaan door latere statussen houdt dat tijdstip.
 - **De tijd tot bevestiging loopt tot die eerste verplaatsing** — de statistiektegel op het **Overzicht** van het incident, de metriek **Time to Acknowledge**, een meting die eindigt wanneer **Het incident wordt bevestigd**, en de MTTA in de samenvattingen in Slack en Microsoft Teams. Een incident dat rechtstreeks van **Geïdentificeerd** naar **Investigating** ging, werd toen bevestigd; een incident dat meteen werd opgelost, werd bevestigd toen het werd opgelost.

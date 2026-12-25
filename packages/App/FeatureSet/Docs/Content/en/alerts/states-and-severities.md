@@ -142,7 +142,7 @@ The header offers **Acknowledge** and **Resolve** while the alert is not acknowl
 An alert is acknowledged from the moment it moves into your acknowledged state, or into any state after it, a resolved one included. Then:
 
 - **On-call stops paging for it.** Its on-call policies do not page the next level.
-- **Acknowledge is no longer offered**, in the header or in Slack and Microsoft Teams, where acknowledging it again is refused with "Alert is already acknowledged." or "Alert is already resolved." Someone who answers their page after that has the page acknowledged, and the alert stays where it is.
+- **Acknowledge is no longer offered**, in the header or in Slack and Microsoft Teams, where a button pressed too late says who was quicker, and when, such as "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Someone who answers their page after that has the page acknowledged, and the alert stays where it is.
 - **The time to acknowledge is set**, from the first such move: the **Overview**'s first tile, and a measurement that ends when **The alert is acknowledged**.
 
 ## What resolving does

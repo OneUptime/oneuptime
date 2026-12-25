@@ -66,7 +66,7 @@ De endpoints volgen de eigen instellingen van de pagina, in de kaart **Wat uw st
 
 - Een lijst die is uitgeschakeld, weigert haar endpoint, bijvoorbeeld met `Incidents are not enabled on this status page.`
 - Elke lijst reikt zo ver terug als haar instelling **De laatste … dagen weergeven** (standaard 14). De incidentenlijst bevat daarnaast elk incident dat nog niet is opgelost, en de lijst met gepland onderhoud elke gebeurtenis die nog moet komen of loopt.
-- Op ID wordt een incident, episode, gebeurtenis of aankondiging teruggegeven hoe oud die ook is, zodat een link naar een ouder exemplaar blijft werken. Een exemplaar dat de pagina helemaal niet toont, zoals een incident op een monitor die niet op de pagina staat, komt terug als lege lijst, en een episode als `404`.
+- Op ID wordt een incident, episode, gebeurtenis of aankondiging teruggegeven hoe oud die ook is, zodat een link naar een ouder exemplaar blijft werken. Een exemplaar dat de pagina helemaal niet toont, zoals een incident op een monitor die niet op de pagina staat, komt terug als lege lijst, net als een episode die privé is of op statuspagina's is verborgen. Een episode waarvan geen enkel incident op de pagina staat, krijgt `404`.
 
 **Welke incidenten een pagina teruggeeft.** Het incidentenendpoint geeft de incidenten op de monitors van de pagina terug, min de incidenten die tot andere statuspagina's zijn beperkt, en min elk incident dat niet tot deze pagina is beperkt als de pagina alleen incidenten toont die tot haar zijn beperkt (zie [Eén statuspagina per doelgroep](/docs/status-pages/one-status-page-per-audience)). Tot welke pagina's een incident is beperkt, staat nooit in het antwoord.
 
@@ -410,7 +410,7 @@ Een fout antwoordt met een statuscode en JSON-inhoud die de reden noemt:
 | `400` | Het request vraagt om iets wat de pagina niet toont, zoals een uitgeschakelde lijst, of de beschikbaarheidsperiode is langer dan 90 dagen of eindigt voordat ze begint. |
 | `401` | De pagina is privé, en het request heeft geen aangemelde sessie of wachtwoord ervoor. Ook een geldig gevormd ID waar geen statuspagina bij hoort, krijgt `401`. |
 | `403` | De IP-toegangslijst van de pagina bevat het adres van de aanroeper niet. |
-| `404` | Het ID is niet geldig gevormd, geen geverifieerd eigen domein komt overeen, of de pagina is gearchiveerd. Ook een episode die de pagina niet toont, krijgt `404`. |
+| `404` | Het ID is niet geldig gevormd, geen geverifieerd eigen domein komt overeen, of de pagina is gearchiveerd. Ook een episode waarvan geen enkel incident op de pagina staat, krijgt `404`. |
 
 ## Andere manieren om een statuspagina te lezen
 

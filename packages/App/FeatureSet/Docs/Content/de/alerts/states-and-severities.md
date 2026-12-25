@@ -142,7 +142,7 @@ Der Kopfbereich bietet **Bestätigen** und **Beheben** an, solange die Warnung n
 Eine Warnung ist bestätigt, sobald sie in Ihren bestätigten Status wechselt oder in einen Status danach, auch einen behobenen. Dann:
 
 - **Die Bereitschaft alarmiert nicht mehr für sie.** Ihre Bereitschaftsrichtlinien alarmieren die nächste Stufe nicht.
-- **Bestätigen wird nicht mehr angeboten**, weder im Kopfbereich noch in Slack und Microsoft Teams, wo eine erneute Bestätigung mit "Alert is already acknowledged." oder "Alert is already resolved." abgelehnt wird. Wer danach auf seine Alarmierung antwortet, bestätigt die Alarmierung, und die Warnung bleibt, wo sie ist.
+- **Bestätigen wird nicht mehr angeboten**, weder im Kopfbereich noch in Slack und Microsoft Teams, wo eine zu spät gedrückte Schaltfläche sagt, wer schneller war und wann, etwa "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Wer danach auf seine Alarmierung antwortet, bestätigt die Alarmierung, und die Warnung bleibt, wo sie ist.
 - **Die Zeit bis zur Bestätigung steht fest**, ab dem ersten solchen Wechsel: die erste Kachel der **Übersicht** und eine Messung, die endet, wenn **Die Warnung wird bestätigt**.
 
 ## Was Beheben bewirkt

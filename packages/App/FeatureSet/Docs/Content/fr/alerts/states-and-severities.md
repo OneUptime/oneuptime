@@ -142,7 +142,7 @@ L'en-tête propose **Prendre en compte** et **Résoudre** tant que l'alerte n'es
 Une alerte est prise en compte dès qu'elle passe dans votre état de prise en compte, ou dans n'importe quel état suivant, y compris un état résolu. Alors :
 
 - **L'astreinte cesse d'alerter pour elle.** Ses politiques d'astreinte n'alertent pas le niveau suivant.
-- **Prendre en compte n'est plus proposé**, ni dans l'en-tête ni dans Slack et Microsoft Teams, où une nouvelle prise en compte est refusée avec « Alert is already acknowledged. » ou « Alert is already resolved. » Quelqu'un qui répond ensuite à son appel voit son appel pris en compte, et l'alerte reste où elle est.
+- **Prendre en compte n'est plus proposé**, ni dans l'en-tête ni dans Slack et Microsoft Teams, où un bouton utilisé trop tard dit qui a été le plus rapide et quand, comme « Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM. » Quelqu'un qui répond ensuite à son appel voit son appel pris en compte, et l'alerte reste où elle est.
 - **Le temps de prise en compte est fixé**, à partir du premier changement de ce type : la première tuile de la **Vue d'ensemble**, et une mesure qui se termine quand **L'alerte est prise en compte**.
 
 ## Ce que fait la résolution

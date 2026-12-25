@@ -42,7 +42,7 @@ Per certificati interni autofirmati, incolla il certificato della tua CA interna
 
 Connettiti direttamente a un SMSC aziendale interno, a un core privato LTE/5G o a un collegamento MPLS di operatore tramite il client transceiver SMPP v3.4 di OneUptime:
 
-- Supporta TCP (porta predefinita `2775`) e TLS (porta predefinita `2776`) con verifica PEM di CA interna personalizzata.
+- Supporta TCP e TLS, con verifica PEM di CA interna personalizzata. Senza `port`, OneUptime si connette a `2775`, anche con TLS: indica `port` quando il tuo SMSC riceve TLS su un'altra, come `2776`.
 - Negozia automaticamente la codifica GSM-7 e Unicode UCS-2 e suddivide gli avvisi lunghi in segmenti concatenati UDH multiparte.
 - Mantiene bind persistenti in pool con keep-alive `enquire_link` e analizza in tempo reale le ricevute di consegna `deliver_sm` (DLR) per aggiornare `SmsLog` e le cronologie di reperibilità.
 

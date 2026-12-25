@@ -169,7 +169,7 @@ flowchart TB
 在 **生成器** 顶部打开 **已启用**。
 :::
 
-从现在起，项目中的每个新事件都会启动一次运行。你可以在工作流的 [运行记录](/docs/workflows/runs-and-logs) 中找到它们。
+从现在起，项目中的每个新事件都会启动一次运行，私密事件除外。你可以在工作流的 [运行记录](/docs/workflows/runs-and-logs) 中找到它们。
 
 > [!NOTE]
 > 请求从 OneUptime 发出。在 OneUptime Cloud 上，URL 必须能从互联网访问。自托管安装会拒绝私有网络地址，除非管理员允许——参见 [出站网络访问](/docs/workflows/configuration#出站网络访问)。
@@ -178,7 +178,7 @@ flowchart TB
 
 - **监视器** 发现问题。**事件** 和 **警报** 记录问题。**工作流** 对问题做出反应。
 - **Runbook** 是团队在事件、警报或维护事件时逐步执行的响应流程：手动步骤、审批和脚本，有人参与其中。工作流在无人值守的情况下运行。当需要有人在过程中做决定时，使用 [Runbook](/docs/runbooks/index)；当每一步都是自动的，使用工作流。
-- **工作区连接** 把项目连接到 Slack 和 Microsoft Teams，用于事件频道和通知。工作流中的 Slack 和 Microsoft Teams 块不使用它们：每个块都通过自己的传入 Webhook URL 发帖。
+- **工作区连接** 把项目连接到 Slack 和 Microsoft Teams，用于事件频道和通知。工作流中的 Slack 和 Microsoft Teams 块在你选择已连接的频道时也通过它们发帖，否则通过自己的传入 Webhook URL 发帖。
 
 ## 后续步骤
 

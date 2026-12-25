@@ -135,6 +135,9 @@ Du kan ikke sætte de tre flag fra denne formular — de hører til de forudopre
 > [!TIP]
 > En almindelig form er et afbødningstrin mellem den bekræftede og den løste tilstand — opret "Mitigated", og den lander lige over **Løst**, efter **Bekræftet**, og tæller som bekræftet. Til et triagetrin, før nogen har bekræftet hændelsen, trækker du den op over **Bekræftet**.
 
+> [!NOTE]
+> På OneUptime Cloud kræver det planen **Growth** eller højere at tilføje eller ændre hændelsestilstande og alvorsgrader. Alle planer kan læse dem, bruge dem og slette dem, du har tilføjet.
+
 ## Rækkefølgen er en reel begrænsning, ikke en visningspræference
 
 Rækkefølgen håndhæves, når en tilstandsændring skrives, ikke kun når listen tegnes. Én regel gælder for hver tilstandsændring af en hændelse, en advarsel, en hændelses- eller advarselsepisode og en vedligeholdelseshændelse, uanset hvem der foretager den — dashboardet, Slack, Microsoft Teams, API'et, Terraform, en arbejdsgang eller OneUptime selv — og uanset om den sendes som en række på postens tilstandstidslinje eller som en opdatering af dens aktuelle tilstand:
@@ -174,7 +177,7 @@ Rangen betyder noget overalt, hvor OneUptime sammenligner alvorsgrader: en episo
 
 To forskelle fra tilstande:
 
-- **Der er ingen sletningsbeskyttelse.** Enhver alvorsgrad kan slettes, også de tre forudoprettede.
+- **Ingen er indbygget.** Enhver alvorsgrad kan slettes, også de tre forudoprettede, når ingen hændelse og ingen episode har den længere: se [Arkiver en status eller alvorsgrad](#arkiver-en-status-eller-alvorsgrad).
 - **Der er ingen flag at arve og intet "Tæller som".** En ny alvorsgrad opfører sig præcis som de forudoprettede — den er en etiket med en farve og en rang.
 
 Hvor alvorsgraden gør mere end at beskrive: under **Hændelser → Regler → Vagtregler** er en regels felt **Alvorlighedsgrader for hændelser** et matchkriterium. At angive **Kritisk hændelse** dér er, hvordan "tilkald databaseteamet ved alt kritisk" udtrykkes — vagtpolitikken sidder på reglen, ikke på alvorsgraden.
@@ -214,7 +217,7 @@ Hver af dem skriver en tidslinjerække. En tilstandsændring gør også nogle ti
 
 En hændelse er bekræftet fra det øjeblik, den går ind i din bekræftede tilstand, i en senere tilstand — en tilstand **Mitigated** eller **Investigating**, du har placeret under **Bekræftet** — eller i en løst tilstand, uanset hvilken af de fem måder ovenfor der flytter den. Kolonnen **Tæller som** på indstillingssiden for tilstande viser, hvilke tilstande det er. Når den er bekræftet:
 
-- **Bekræft tilbydes ikke længere.** Ikke i hændelsens hoved, ikke i mobilappen (dens knap og dens swipe), ikke i Slack eller Microsoft Teams og ikke via OneUptime MCP-serverens `acknowledge_incident`. At bekræfte den alligevel — fra en tilkaldelsesside, Slack eller Teams — afvises med "Incident is already acknowledged." (eller "Incident is already resolved."), i stedet for at flytte den op i listen igen.
+- **Bekræft tilbydes ikke længere.** Ikke i hændelsens hoved, ikke i mobilappen (dens knap og dens swipe), ikke i Slack eller Microsoft Teams og ikke via OneUptime MCP-serverens `acknowledge_incident`. At bekræfte den alligevel — fra en tilkaldelsesside, Slack eller Teams — flytter den ikke op i listen igen: svaret siger, hvem der kom først og hvornår, for eksempel "Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM."
 - **Vagten holder op med at tilkalde for den.** En vagthavende, der bekræfter sin tilkaldelse, efter at en kollega har bekræftet hændelsen eller flyttet den videre, får sin tilkaldelse bekræftet, og hændelsen bliver, hvor den er.
 - **SLA'en markeres som besvaret** ved den første sådanne flytning; at gå videre gennem senere tilstande beholder det tidspunkt.
 - **Tiden til bekræftelse løber til den første flytning** — nøgletalsfeltet på hændelsens **Oversigt**, metrikken **Time to Acknowledge**, en måling, der slutter, når **Hændelsen bliver bekræftet**, og MTTA i opsummeringerne i Slack og Microsoft Teams. En hændelse, der gik direkte fra **Identificeret** til **Investigating**, blev bekræftet da; en, der blev løst med det samme, blev bekræftet, da den blev løst.

@@ -3,7 +3,7 @@ import fs from "fs";
 import path from "path";
 
 /*
- * Who can see a status page is one choice on its Security -> Access page:
+ * Who can see a status page is one choice on its Access & Security page:
  * anyone with the link, only people who sign in, or anyone with the
  * password. It used to be "Authentication Settings", with an "Is Visible to
  * Public" switch, a "Master Password" card with a "Require Master Password"
@@ -47,7 +47,7 @@ describe("the English status pages guide", () => {
 
   it("sends readers to Access, and lists the three choices in order", () => {
     expect(section).toContain(
-      "**Status Pages → your page → Security → Access**, **Who can see this status page**",
+      "**Status Pages → your page → Advanced → Access & Security** (on the **Access** tab), **Who can see this status page**",
     );
 
     const choices: Array<number> = [

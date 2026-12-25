@@ -265,7 +265,7 @@ Det är avsiktligt: incidenter från ett formulär deklareras dolda, och underh�
 :::
 
 :::details Ingen larmades
-Ett formulärs incident kör de jourpolicyer som dess inställningar och dess mall anger, och det som dina jourregler lägger till, precis som vilken annan incident som helst; ett formulärs larm de policyer som dess inställningar anger och det som dina jourregler för larm lägger till. Utan någon av dem larmas ingen. Ett larm som börjar i ett senare tillstånd, som **Bekräftad**, larmar avsiktligt ingen. Lägg till en jourpolicy på formulärets sida **Vid inlämning**, eller skriv en jourregel som matchar dess incidenter eller larm — på en etikett som formuläret alltid lägger till, till exempel.
+Ett formulärs incident kör de jourpolicyer som dess inställningar anger, eller mallens när de inte anger några, och det som dina jourregler lägger till, precis som vilken annan incident som helst; ett formulärs larm de policyer som dess inställningar anger och det som dina jourregler för larm lägger till. Utan någon av dem larmas ingen. Ett larm som börjar i ett senare tillstånd, som **Bekräftad**, larmar avsiktligt ingen. Lägg till en jourpolicy på formulärets sida **Vid inlämning**, eller skriv en jourregel som matchar dess incidenter eller larm — på en etikett som formuläret alltid lägger till, till exempel.
 :::
 
 ## Nästa steg

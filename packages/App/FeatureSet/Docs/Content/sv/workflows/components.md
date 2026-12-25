@@ -109,7 +109,7 @@ Koppla **Framgång** till de block som använder svaret och **Fel** till en rese
 
 ## Slack
 
-Posta ett meddelande i en Slack-kanal via en inkommande webhook.
+Posta ett meddelande i en Slack-kanal via ditt projekts Slack-koppling eller en inkommande webhook.
 
 | Inställning                    | Vad den gör                                                                                                                                                                                                  |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -119,7 +119,7 @@ Posta ett meddelande i en Slack-kanal via en inkommande webhook.
 | **Nya försök** | Under **Fler fält**, valfritt. Antal nya försök om begäran misslyckas med ett tillfälligt fel (0 till 5). Standard är 0. |
 | **Fördröjning vid nytt försök (ms)** | Under **Fler fält**, valfritt. Inledande fördröjning i millisekunder före första nya försöket (fördubblas vid varje försök). Standard är 1000. |
 
-**Framgång** aktiveras när Slack tog emot meddelandet och **Fel** när Slack avvisade det, med Slacks orsak i **Fel**. De här blocken postar via webhooken i sina inställningar, inte via ditt projekts Slack-koppling.
+**Framgång** aktiveras när Slack tog emot meddelandet och **Fel** när Slack avvisade det, med Slacks orsak i **Fel**. Är **Ansluten Slack-kanal** angiven postar blocket via ditt projekts Slack-koppling, annars via webhooken i sina inställningar.
 
 ## Microsoft Teams
 
@@ -725,7 +725,7 @@ En fråga är alltid begränsad till projektet som arbetsflödet körs i. Du kan
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-En nyckel som inte är en kolumn ignoreras i stället för att avvisas — körningens logg nämner de som släpptes, så titta där när ett fält inte landar. **Fält att skicka vidare**, på Find-komponenterna och utlösarna, väljs från en lista; dess **Redigera som JSON** visar samma kolumnnycklar med värdet `true`: `{"_id": true, "name": true}`. Fälten i en relaterad post står under dess nyckel, som i `{"monitor": {"name": true}}`: `{"monitor": true}` skickar bara vidare dess id.
+I Create-komponenterna utelämnas en nyckel som inte är en kolumn, och körningens logg nämner den, så titta där när ett fält inte landar. En Update med en sådan nyckel avvisas, och körningens logg nämner nyckeln. **Fält att skicka vidare**, på Find-komponenterna och utlösarna, väljs från en lista; dess **Redigera som JSON** visar samma kolumnnycklar med värdet `true`: `{"_id": true, "name": true}`. Fälten i en relaterad post står under dess nyckel, som i `{"monitor": {"name": true}}`: `{"monitor": true}` skickar bara vidare dess id.
 
 **Anpassade fält** är en kolumn, `customFields`, som rymmer varje anpassat fälts värde under fältets namn. Update-komponenterna ändrar bara de anpassade fält du nämner, och alla andra behåller sitt värde:
 

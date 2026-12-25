@@ -141,15 +141,15 @@ De første fem hjælper dig med at drive OneUptime; AI / LLM Observability overv
 
 ## Cloud, App Platforms eller Serverless?
 
-Alle tre henter telemetri og inventar fra cloud-udbydere. Vælg efter det abstraktionslag, din arbejdsbelastning kører på.
+Alle tre viser, hvad du kører hos cloud-udbydere. Vælg efter det abstraktionslag, din arbejdsbelastning kører på.
 
 | Visning | Hvad den sporer | Brug den når |
 | --- | --- | --- |
 | [Cloud](/docs/telemetry/cloud-accounts) | Cloud-udbyderkonti (AWS, GCP, Azure), infrastrukturressourcer, IAM-status og cloud-udgifter. | Du vil have kontooverblik over VM'er, buckets, netværk og fakturering. |
-| [App Platforms](/docs/telemetry/cloud-environments) | Administrerede udrulningsplatforme som Vercel, Render, Fly.io, Heroku og Railway. | Dine apps kører på en PaaS, hvor builds, udrulninger og logfiler bor på platformen. |
+| [App Platforms](/docs/telemetry/cloud-environments) | De administrerede platforme, dine apps kører på: Amazon ECS og Fargate, Elastic Beanstalk, App Runner, Google Cloud Run, App Engine, Azure Container Apps, Container Instances og App Service. | Dine apps kører på en PaaS, hvor builds, udrulninger og logfiler bor på platformen. |
 | [Serverless](/docs/telemetry/serverless-functions) | Function-as-a-Service-arbejdsbelastninger som AWS Lambda, Cloud Functions og Azure Functions. | Du sporer kald, kolde starter, varighed og fejl pr. funktion. |
 
-Forbind en cloud-konto én gang, så udfylder OneUptime både Cloud- og Serverless-visningerne.
+Forbind en cloud-konto, så viser Cloud, hvad der er i den, også funktionerne. En app på en administreret platform dukker op i App Platforms, og en funktion i Serverless, når dens første OpenTelemetry-data kommer.
 
 ## Hvilket databaseprodukt skal jeg bruge?
 

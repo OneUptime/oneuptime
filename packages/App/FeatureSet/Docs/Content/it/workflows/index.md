@@ -169,7 +169,7 @@ Si apre un pannello **Esecuzione del flusso di lavoro** che segue l'esecuzione. 
 Attiva **Abilitato** in cima al **Costruttore**.
 :::
 
-Da ora in poi, ogni nuovo incidente del progetto avvia un'esecuzione. Le trovi tutte nelle [Esecuzioni](/docs/workflows/runs-and-logs) del flusso di lavoro.
+Da ora in poi, ogni nuovo incidente del progetto avvia un'esecuzione, a meno che non sia privato. Le trovi tutte nelle [Esecuzioni](/docs/workflows/runs-and-logs) del flusso di lavoro.
 
 > [!NOTE]
 > La richiesta parte da OneUptime. Su OneUptime Cloud, l'URL deve essere raggiungibile da internet. Un'installazione self-hosted rifiuta gli indirizzi di rete privata a meno che un amministratore non li consenta — vedi [Accesso alla rete in uscita](/docs/workflows/configuration#accesso-alla-rete-in-uscita).
@@ -178,7 +178,7 @@ Da ora in poi, ogni nuovo incidente del progetto avvia un'esecuzione. Le trovi t
 
 - I **monitor** individuano il problema. Gli **incidenti** e gli **avvisi** lo registrano. I **flussi di lavoro** reagiscono.
 - I **runbook** sono procedure di risposta che il tuo team segue durante un incidente, un avviso o un evento di manutenzione: passaggi manuali, approvazioni e script, con persone coinvolte. I flussi di lavoro girano senza supervisione. Usa un [runbook](/docs/runbooks/index) quando una persona deve prendere decisioni lungo il percorso, e un flusso di lavoro quando ogni passaggio è automatico.
-- Le **connessioni dell'area di lavoro** collegano un progetto a Slack e Microsoft Teams per i canali degli incidenti e le notifiche. I blocchi Slack e Microsoft Teams dei flussi di lavoro non le usano: ogni blocco pubblica tramite un proprio URL di webhook in entrata.
+- Le **connessioni dell'area di lavoro** collegano un progetto a Slack e Microsoft Teams per i canali degli incidenti e le notifiche. Anche i blocchi Slack e Microsoft Teams dei flussi di lavoro pubblicano tramite loro quando scegli un canale connesso, e altrimenti tramite un proprio URL di webhook in entrata.
 
 ## Prossimi passi
 

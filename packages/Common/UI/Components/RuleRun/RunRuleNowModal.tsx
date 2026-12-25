@@ -8,7 +8,10 @@ import {
 } from "../../../Types/Rules/RuleRun";
 import RuleRunSummary from "../../../Utils/Rules/RuleRunSummary";
 import ModelAPI from "../../Utils/ModelAPI/ModelAPI";
-import RuleRunClient, { RuleRunOutcome } from "../../Utils/Rules/RuleRunClient";
+import RuleRunClient, {
+  RuleRunOutcome,
+  StoppedRuleRun,
+} from "../../Utils/Rules/RuleRunClient";
 import { ButtonStyleType } from "../Button/Button";
 import CheckboxElement from "../Checkbox/Checkbox";
 import ConfirmModal from "../Modal/ConfirmModal";
@@ -41,7 +44,8 @@ export interface ComponentProps {
  * "Run now" for one rule: a confirmation first - owner rules ask whether to
  * notify the owners the run adds, and that choice belongs before the run - then
  * a progress line while passes chain, then the same modal turned into the
- * report of what the run did.
+ * report of what the run did - with a way to go on, when the run stopped at
+ * its bound before the end of the project.
  */
 const RunRuleNowModal: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -52,6 +56,9 @@ const RunRuleNowModal: FunctionComponent<ComponentProps> = (
   const [summary, setSummary] = useState<string>("");
   const [progress, setProgress] = useState<string>("");
   const [notifyOwners, setNotifyOwners] = useState<boolean>(false);
+  const [stoppedRun, setStoppedRun] = useState<StoppedRuleRun | undefined>(
+    undefined,
+  );
 
   const meta: RuleRunTypeMetadata = RuleRunTypeUtil.getMetadata(
     props.ruleType,
@@ -63,6 +70,7 @@ const RunRuleNowModal: FunctionComponent<ComponentProps> = (
     setIsRunning(true);
     setError("");
     setProgress("");
+    setSummary("");
 
     const outcome: RuleRunOutcome = await RuleRunClient.run({
       ruleType: props.ruleType,
@@ -70,6 +78,7 @@ const RunRuleNowModal: FunctionComponent<ComponentProps> = (
       notifyOwners: isOwnerRule && notifyOwners,
       headers: ModelAPI.getCommonHeaders(),
       nouns: props.nouns,
+      goOnFrom: stoppedRun,
       onProgress: (result: RuleRunResult): void => {
         setProgress(
           RuleRunSummary.describeProgress({
@@ -85,6 +94,7 @@ const RunRuleNowModal: FunctionComponent<ComponentProps> = (
 
     if (outcome.isSuccess) {
       setSummary(outcome.message);
+      setStoppedRun(outcome.stopped);
     } else {
       setError(outcome.message);
     }
@@ -101,6 +111,7 @@ const RunRuleNowModal: FunctionComponent<ComponentProps> = (
     props.nouns,
     isOwnerRule,
     notifyOwners,
+    stoppedRun,
   ]);
 
   const title: string = props.ruleName
@@ -109,8 +120,22 @@ const RunRuleNowModal: FunctionComponent<ComponentProps> = (
 
   /*
    * Once the run has answered, the modal stops being a confirmation and
-   * becomes the report: one button, and it closes.
+   * becomes the report: one button, and it closes. The report of a run that
+   * stopped before the end has another, which goes on with it.
    */
+  if (summary && stoppedRun) {
+    return (
+      <ConfirmModal
+        title={title}
+        description={summary}
+        submitButtonText="Continue"
+        onSubmit={runRule}
+        closeButtonText="Close"
+        onClose={props.onClose}
+      />
+    );
+  }
+
   if (summary) {
     return (
       <ConfirmModal
@@ -131,7 +156,7 @@ const RunRuleNowModal: FunctionComponent<ComponentProps> = (
       )}
       error={error || undefined}
       isLoading={isRunning}
-      submitButtonText="Run Rule"
+      submitButtonText={stoppedRun ? "Continue" : "Run Rule"}
       /*
        * Explicit, because Cancel is taken away while the run is in flight and
        * a ConfirmModal without a Cancel draws its button plain.

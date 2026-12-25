@@ -66,7 +66,7 @@ Gli endpoint seguono le impostazioni della pagina stessa, nella scheda **Cosa mo
 
 - Un elenco disattivato rifiuta il suo endpoint, ad esempio con `Incidents are not enabled on this status page.`
 - Ogni elenco risale fino a dove indica la sua impostazione **Mostra … giorni di cronologia** (14 per impostazione predefinita). L'elenco degli incidenti include anche ogni incidente non ancora risolto, e quello della manutenzione programmata ogni evento in arrivo o in corso.
-- Con il suo ID, un incidente, un episodio, un evento o un annuncio viene restituito qualunque sia la sua età, quindi un link a uno più vecchio continua a funzionare. Uno che la pagina non mostra affatto, come un incidente su un monitor che non è nella pagina, torna come elenco vuoto, e un episodio come `404`.
+- Con il suo ID, un incidente, un episodio, un evento o un annuncio viene restituito qualunque sia la sua età, quindi un link a uno più vecchio continua a funzionare. Uno che la pagina non mostra affatto, come un incidente su un monitor che non è nella pagina, torna come elenco vuoto, e così un episodio privato o nascosto dalle pagine di stato. Un episodio di cui nessun incidente è nella pagina riceve `404`.
 
 **Quali incidenti restituisce una pagina.** L'endpoint degli incidenti restituisce gli incidenti sui monitor della pagina, meno quelli limitati ad altre pagine di stato, e meno ogni incidente non limitato a questa pagina se la pagina mostra solo gli incidenti limitati a lei (vedi [Una pagina di stato per pubblico](/docs/status-pages/one-status-page-per-audience)). Le pagine a cui un incidente è limitato non fanno mai parte della risposta.
 
@@ -410,7 +410,7 @@ Un errore risponde con un codice di stato e un corpo JSON che ne spiega il motiv
 | `400` | La richiesta chiede qualcosa che la pagina non mostra, come un elenco disattivato, oppure l'intervallo della disponibilità supera i 90 giorni o finisce prima di iniziare. |
 | `401` | La pagina è privata e la richiesta non ha né una sessione con accesso né la password per essa. Anche un ID ben formato che non appartiene a nessuna pagina di stato riceve `401`. |
 | `403` | La lista di IP consentiti della pagina non include l'indirizzo del chiamante. |
-| `404` | L'ID non è ben formato, nessun dominio personalizzato verificato corrisponde, oppure la pagina è archiviata. Anche un episodio che la pagina non mostra riceve `404`. |
+| `404` | L'ID non è ben formato, nessun dominio personalizzato verificato corrisponde, oppure la pagina è archiviata. Anche un episodio di cui nessun incidente è nella pagina riceve `404`. |
 
 ## Altri modi per leggere una pagina di stato
 

@@ -148,12 +148,13 @@ describe("Run Rules on Existing Resources docs page", () => {
     }
   });
 
-  it("states the run bound the dashboard actually enforces", () => {
+  it("states the run bound the dashboard enforces, and how to go on from there", () => {
     const bound: string = (
       RULE_RUN_RESOURCES_PER_PASS * MAX_RULE_RUN_PASSES
     ).toLocaleString("en-US");
 
     expect(readPage()).toContain(`up to ${bound} resources`);
+    expect(readPage()).toContain("select **Continue** in the dialog");
   });
 
   it("is linked from the incident rules docs", () => {

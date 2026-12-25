@@ -66,7 +66,7 @@ Endpoints följer sidans egna inställningar, i kortet **Vad din statussida visa
 
 - En lista som är avstängd avvisar sin endpoint, till exempel med `Incidents are not enabled on this status page.`
 - Varje lista sträcker sig så långt bakåt som dess inställning **Visa de senaste … dagarna** (14 som standard). Incidentlistan tar dessutom med varje incident som inte är löst än, och listan över schemalagt underhåll varje händelse som ännu inte har börjat eller pågår.
-- Via sitt ID returneras en incident, episod, händelse eller ett meddelande oavsett ålder, så en länk till en äldre fortsätter att fungera. En som sidan inte visar alls, till exempel en incident på en monitor som inte finns på sidan, kommer tillbaka som en tom lista, och en episod som `404`.
+- Via sitt ID returneras en incident, episod, händelse eller ett meddelande oavsett ålder, så en länk till en äldre fortsätter att fungera. En som sidan inte visar alls, till exempel en incident på en monitor som inte finns på sidan, kommer tillbaka som en tom lista, och det gör även en episod som är privat eller dold på statussidor. En episod där ingen av incidenterna finns på sidan får svaret `404`.
 
 **Vilka incidenter en sida returnerar.** Incidentendpointen returnerar incidenterna på sidans monitorer, minus de som är begränsade till andra statussidor, och minus varje incident som inte är begränsad till den här sidan om sidan bara visar incidenter som är begränsade till den (se [En statussida per målgrupp](/docs/status-pages/one-status-page-per-audience)). Vilka sidor en incident är begränsad till ingår aldrig i svaret.
 
@@ -410,7 +410,7 @@ Ett fel svarar med en statuskod och JSON-innehåll som säger varför:
 | `400` | Requesten frågar efter något som sidan inte visar, till exempel en avstängd lista, eller drifttidsintervallet är längre än 90 dagar eller slutar innan det börjar. |
 | `401` | Sidan är privat, och requesten har varken en inloggad session eller lösenordet till den. Ett välformat ID som ingen statussida har får också svaret `401`. |
 | `403` | Sidans IP-tillåtelselista innehåller inte anroparens adress. |
-| `404` | ID:t är inte välformat, ingen verifierad anpassad domän matchar, eller sidan är arkiverad. En episod som sidan inte visar får också svaret `404`. |
+| `404` | ID:t är inte välformat, ingen verifierad anpassad domän matchar, eller sidan är arkiverad. En episod där ingen av incidenterna finns på sidan får också svaret `404`. |
 
 ## Andra sätt att läsa en statussida
 
