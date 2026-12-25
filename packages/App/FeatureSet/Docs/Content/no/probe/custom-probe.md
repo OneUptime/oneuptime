@@ -170,7 +170,7 @@ En sonde sjekker bare monitorene den er lagt til. En ny monitor velger sondene s
 
 - **Overvåkingsintervall**: hvor ofte hver av overvåkerens sonder sjekker den. Velg et intervall, så lagres det med en gang. Syntetiske, Custom Code- og SSL-sertifikatovervåkere tilbys hvert 5. minutt eller sjeldnere; en overvåker som allerede har et kortere intervall, eller en tidsplan satt via API-et, beholder den og viser den i listen.
 - **Sonder**: klikk på **Legg til sonde** og velg den egendefinerte sonden din. For at en sonde skal slutte å sjekke denne monitoren, slår du den av med **Rediger** i radens meny, eller sletter raden.
-- **Sondeenighet**: hvor mange av monitorens sonder som må se det samme resultatet før statusen endres, skrevet inn i setningen «Endre statusen til denne overvåkeren når ... sonder er enige». La feltet stå tomt for alle. Bare sonder som er slått på og tilkoblet er med, så et høyere tall betyr også alle. Tallet lagres når du forlater feltet eller trykker **Enter**.
+- **Sondeenighet**: hvor mange av monitorens sonder som må se det samme resultatet før statusen endres, skrevet inn i setningen «Endre statusen til denne overvåkeren når ... sonder er enige». La feltet stå tomt for alle. Bare sonder som er slått på og tilkoblet er med, så et høyere tall betyr også alle. En sonde som ikke har kunnet sjekke denne monitoren på 15 minutter eller lenger, for eksempel en sonde uten nettleser for en syntetisk monitor, er ikke med før den sjekker monitoren igjen. Tallet lagres når du forlater feltet eller trykker **Enter**.
 
 Monitorer som sonder ikke sjekker (Manuell, Innkommende forespørsel, Innkommende e-post, Server, Nettverksenhet og telemetrimonitorene), har ingen side Sonder og intervall.
 :::
