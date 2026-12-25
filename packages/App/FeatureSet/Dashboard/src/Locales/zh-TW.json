@@ -6993,7 +6993,7 @@
   "Block addresses in AWS WAF": "在 AWS WAF 中封鎖位址",
   "Block addresses in Azure WAF": "在 Azure WAF 中封鎖位址",
   "Block addresses in Cloud Armor": "在 Cloud Armor 中封鎖位址",
-  "Block addresses is set to On its own, but no Security Admin has confirmed it yet, so it asks.": "「封鎖位址」設為「自主執行」，但尚無安全性管理員確認，因此它會先詢問。",
+  "Block addresses is set to On its own, but no Project Owner or Project Admin has confirmed it yet, so it asks.": "「封鎖位址」設為「自主執行」，但尚無專案擁有者或專案管理員確認，因此它會先詢問。",
   "Block addresses with CrowdSec": "使用 CrowdSec 封鎖位址",
   "Block addresses without asking?": "不經詢問就封鎖位址？",
   "Block an address that attacks your app. Every block expires unless someone keeps it, and your own addresses are never blocked.": "封鎖攻擊你應用程式的位址。除非有人保留，否則每個封鎖都會到期，而你自己的位址永遠不會被封鎖。",

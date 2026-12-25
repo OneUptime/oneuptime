@@ -6993,7 +6993,7 @@
   "Block addresses in AWS WAF": "AWS WAF에서 주소 차단",
   "Block addresses in Azure WAF": "Azure WAF에서 주소 차단",
   "Block addresses in Cloud Armor": "Cloud Armor에서 주소 차단",
-  "Block addresses is set to On its own, but no Security Admin has confirmed it yet, so it asks.": "주소 차단이 자율 실행으로 설정되어 있지만 아직 보안 관리자가 확인하지 않아 먼저 묻습니다.",
+  "Block addresses is set to On its own, but no Project Owner or Project Admin has confirmed it yet, so it asks.": "주소 차단이 자율 실행으로 설정되어 있지만 아직 프로젝트 소유자나 프로젝트 관리자가 확인하지 않아 먼저 묻습니다.",
   "Block addresses with CrowdSec": "CrowdSec으로 주소 차단",
   "Block addresses without asking?": "묻지 않고 주소를 차단할까요?",
   "Block an address that attacks your app. Every block expires unless someone keeps it, and your own addresses are never blocked.": "앱을 공격하는 주소를 차단하세요. 누군가 유지하지 않는 한 모든 차단은 만료되며, 자신의 주소는 절대 차단되지 않습니다.",
