@@ -1,4 +1,14 @@
 use super::*;
+use ou_testkit::tool_schemas::lists_without_items;
+
+/// `#17310`: a model's provider refuses the whole round for one list, in whichever tool, that does
+/// not say what is in it.
+fn assert_lists_say_what_is_in_them(tools: &[Arc<dyn RunTool>]) {
+    for tool in tools.iter().map(|tool| tool.definition()) {
+        let refused = lists_without_items(&tool.input_schema);
+        assert!(refused.is_empty(), "{}: {refused:?}", tool.name);
+    }
+}
 
 #[test]
 fn scope_descriptions_and_cloud_helpers_cover_all_branches() {
@@ -674,6 +684,7 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
         is_cluster_round: true,
     });
     let s_tools = suggest_tk.run_tools();
+    assert_lists_say_what_is_in_them(&s_tools);
     let list_tool = s_tools
         .iter()
         .find(|t| t.definition().name == "list_command_targets")
@@ -881,6 +892,7 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
         is_cluster_round: true,
     });
     let a_tools = auto_tk.run_tools();
+    assert_lists_say_what_is_in_them(&a_tools);
     let exec_tool = a_tools
         .iter()
         .find(|t| t.definition().name == "execute_remediation_command")
