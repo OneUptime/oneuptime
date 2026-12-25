@@ -130,6 +130,7 @@ async fn in_memory_core_store_helpers_and_github_welcome_channel_paths_work(
     );
     let repos = vec![GitHubInstallationRepository {
         full_name: "acme/app".to_string(),
+        description: None,
         organization_name: "acme".to_string(),
         repository_name: "app".to_string(),
         default_branch: String::new(),
