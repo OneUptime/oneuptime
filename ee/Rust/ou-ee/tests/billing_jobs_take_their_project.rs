@@ -3,38 +3,56 @@
 //! Node's jobs read `job.data.projectId` - and tells Stripe about that project only. A run whose
 //! Stripe call fails fails, so the queue tries it again; a job that does not say which project
 //! it is for is dropped, as Node dropped it, never run for every project.
+//!
+//! `PaymentProvider:EndSubscriptions` (#17775) ends the card subscriptions a project has let go of.
 
+#[allow(dead_code)]
+#[path = "support/fake_marketplace.rs"]
+mod fake_marketplace;
+#[path = "support/logged.rs"]
+mod logged;
 #[allow(dead_code)]
 #[path = "support/stripe.rs"]
 mod stripe;
 
+use chrono::Utc;
+use fake_marketplace::FakeMarketplace;
+use logged::Logged;
 use ou_billing::{BillingProvider, BillingService, BillingSettings, ProductType};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_config::EnvSource;
 use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::{
-    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
-    UpdateBy,
+    find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    SqlxPgExecutor, UpdateBy,
 };
 use ou_ee::billing::StripeBillingProvider;
 use ou_ee::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
-    ACTIVE_MONITOR_USAGE_REPORT_JOB, MONITOR_TABLE, TEAM_MEMBER_SEAT_SYNC_JOB, TEAM_MEMBER_TABLE,
+    ACTIVE_MONITOR_USAGE_REPORT_JOB, MONITOR_TABLE, PROJECT_TABLE, TEAM_MEMBER_SEAT_SYNC_JOB,
+    TEAM_MEMBER_TABLE,
 };
+use ou_ee::cloud_marketplace_adapters::MarketplacePurchaseFacts;
 use ou_ee::license::{LicenseProvider, TrustedLicenseKeyRing};
+use ou_ee::marketplace::{
+    CloudMarketplaceKind, CompleteClaimError, LinkTarget, PgMarketplaceStore, PurchaseLink,
+};
+use ou_ee::pg_billing::{EnterpriseBillingProvider, END_SUBSCRIPTIONS_JOB};
 use ou_ee::pg_governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::pg_license::PgLicenseStore;
+use ou_ee::plan_change_notices::{OperatorSlack, SubscriptionNotices};
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
 use ou_jobs::{ClaimedJob, PgJobQueue};
-use ou_workers::catalog::DomainJobExecutor;
-use ou_workers::cron::WorkerJobContext;
+use ou_notifications::slack::SlackClient;
+use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult};
+use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
-use stripe::{reply, MockStripe};
+use stripe::{refusal, reply, MockStripe};
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -168,6 +186,15 @@ fn executor(
     pool: &PgPool,
     stripe: Option<Arc<dyn BillingProvider>>,
 ) -> Result<EnterpriseJobExecutor, Box<dyn std::error::Error>> {
+    executor_telling(pool, stripe, SubscriptionNotices::default())
+}
+
+/// [`executor`], whose `notices` hear of subscriptions.
+fn executor_telling(
+    pool: &PgPool,
+    stripe: Option<Arc<dyn BillingProvider>>,
+    notices: SubscriptionNotices,
+) -> Result<EnterpriseJobExecutor, Box<dyn std::error::Error>> {
     let ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
     let license = Arc::new(LicenseProvider::new(
         Arc::new(PgLicenseStore::new(pool.clone())),
@@ -195,7 +222,7 @@ fn executor(
         Arc::new(PgGovernanceStore::new(pool.clone(), ch, None)),
         stripe,
     );
-    Ok(EnterpriseJobExecutor::new(Arc::new(ctx)))
+    Ok(EnterpriseJobExecutor::new(Arc::new(ctx.telling(notices))))
 }
 
 /// What the hooks queued for `job_name`, as the worker claims it.
@@ -210,13 +237,44 @@ async fn run(
     executor: &EnterpriseJobExecutor,
     job_name: &str,
     payload: Value,
-) -> Result<ou_workers::catalog::JobExecutionResult, ou_workers::cron::HandlerError> {
+) -> Result<JobExecutionResult, HandlerError> {
+    run_try(executor, job_name, payload, (1, 1)).await
+}
+
+/// One try of a job, of as many as it has in all.
+async fn run_try(
+    executor: &EnterpriseJobExecutor,
+    job_name: &str,
+    payload: Value,
+    (attempt, tries): (i32, i32),
+) -> Result<JobExecutionResult, HandlerError> {
     let spec = enterprise_job_catalog()
         .iter()
         .find(|spec| spec.name == job_name)
-        .ok_or_else(|| ou_workers::cron::HandlerError::Failed(format!("no job {job_name}")))?;
-    let ctx = WorkerJobContext::new(job_name, spec.queue, payload, JobDeadline::none());
+        .ok_or_else(|| HandlerError::Failed(format!("no job {job_name}")))?;
+    let ctx = WorkerJobContext::new(job_name, spec.queue, payload, JobDeadline::none())
+        .with_attempt(attempt, tries);
     executor.execute(spec, &ctx).await
+}
+
+/// The one queued job that ends subscriptions: what it is told, how many tries it has, and how
+/// many seconds it is held.
+async fn the_ending_job(pool: &PgPool) -> Result<(Value, i32, f64), sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT "payload", "max_attempts",
+                  EXTRACT(EPOCH FROM "available_at" - "created_at")::float8
+           FROM "ou_jobs" WHERE "payload"->>'jobName' = $1"#,
+    )
+    .bind(END_SUBSCRIPTIONS_JOB)
+    .fetch_one(pool)
+    .await
+}
+
+/// The plan's subscription and the metered one of a project of [`insert_paid_project`].
+fn subscriptions_of(project: Uuid) -> [String; 2] {
+    let plan = format!("sub_{}", &project.simple().to_string()[..8]);
+    let metered = format!("{plan}_metered");
+    [plan, metered]
 }
 
 async fn seats_of(pool: &PgPool, project_id: Uuid) -> Result<Option<i32>, sqlx::Error> {
@@ -594,5 +652,164 @@ async fn a_monitor_change_reports_the_active_monitors_of_its_own_project_and_no_
     assert!(mock.calls().is_empty(), "{:?}", mock.routes());
     let (other_current, _) = counts(other).await?;
     assert_ne!(other_current, Some(1));
+    Ok(())
+}
+
+/// The server stops as soon as it has deleted a project, and Stripe is down for a day after. The
+/// job was queued before the delete, waits for it, and is tried again until both subscriptions
+/// have ended. After the last try the people who run the server read which are left. A delete the
+/// database refused leaves the project its subscriptions.
+#[tokio::test]
+async fn a_deleted_projects_subscriptions_end_whatever_happens_to_the_server() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let project = insert_paid_project(&pool, "Leaving").await?;
+    let [plan, metered] = subscriptions_of(project);
+    let (mock, slack) = (MockStripe::default(), FakeMarketplace::default());
+    let stripe = StripeBillingProvider::new("sk_test_seats", Some(mock.serve().await?))?;
+    let stripe: Arc<dyn BillingProvider> = Arc::new(stripe.with_retry_scale_ms(1));
+    let operator_slack = OperatorSlack {
+        webhook: slack.serve().await?,
+        client: SlackClient::new("https://slack.test/api", false),
+    };
+    let notices = SubscriptionNotices {
+        operator_slack: Some(operator_slack),
+        ..SubscriptionNotices::default()
+    };
+    let worker = executor_telling(&pool, Some(Arc::clone(&stripe)), notices)?;
+    let service = billing_service(&pool, stripe);
+    let delete = async || {
+        let query = Map::from_iter([("_id".to_string(), json!(project))]);
+        let table = find_table(PROJECT_TABLE).ok_or("no Project table")?;
+        let delete = DeleteBy::new(query, InteractionProps::root());
+        let deleted = service.delete_by(table, delete).await;
+        deleted.map_err(|error| error.to_string())
+    };
+
+    let stays = r#"CREATE TABLE "Stays" AS SELECT "_id" FROM "Project";
+                   ALTER TABLE "Stays" ADD FOREIGN KEY ("_id") REFERENCES "Project" ("_id")"#;
+    sqlx::raw_sql(stays).execute(&pool).await?;
+    assert!(delete().await.is_err());
+    let (refused, ..) = the_ending_job(&pool).await?;
+    let done = run(&worker, END_SUBSCRIPTIONS_JOB, refused).await?;
+    assert_eq!(done.records_processed, 0, "{}", done.summary);
+    sqlx::query(r#"DROP TABLE "Stays""#).execute(&pool).await?;
+    sqlx::query(r#"DELETE FROM "ou_jobs""#)
+        .execute(&pool)
+        .await?;
+
+    assert_eq!(delete().await?, 1);
+    assert!(mock.calls().is_empty(), "{:?}", mock.routes());
+    let (payload, tries, held) = the_ending_job(&pool).await?;
+    assert_eq!(held, 600.0);
+    let wait = payload["backoffDelayInMs"].as_u64().ok_or("no wait")?;
+    let in_all: u64 = (0..tries - 1).map(|tried| wait << tried).sum();
+    assert!(Duration::from_millis(in_all) > Duration::from_secs(24 * 60 * 60));
+
+    let down = refusal(500, "api_error", None, "Stripe is down.");
+    let gone = "No such subscription";
+    let gone = refusal(404, "invalid_request_error", Some("resource_missing"), gone);
+    let (ends_plan, ends_metered) = (
+        format!("DELETE /subscriptions/{plan}"),
+        format!("DELETE /subscriptions/{metered}"),
+    );
+    mock.on(&ends_plan, vec![reply(200, json!({})), gone.clone(), gone]);
+    // Each try asks three times.
+    mock.on(&ends_metered, vec![down; 6]);
+    let (logged, _guard) = Logged::start();
+    for attempt in [1, tries] {
+        let failed = run_try(
+            &worker,
+            END_SUBSCRIPTIONS_JOB,
+            payload.clone(),
+            (attempt, tries),
+        );
+        let error = failed.await.err().ok_or("it is still open")?.to_string();
+        let open = format!(
+            "Subscriptions of project {project} are still open after the project was deleted: {metered}: "
+        );
+        assert!(error.contains(&open), "{error}");
+        let told = logged.with("have to be cancelled by hand");
+        assert_eq!(told.len(), usize::from(attempt == tries), "{told:?}");
+    }
+    let told = format!(
+        "*Subscriptions could not be cancelled after the project was deleted:*\n*Project ID:* {project}\n*Subscriptions still open at the payment provider:* {}\nThese are no longer recorded against the project and have to be cancelled by hand.",
+        metered.replace('_', "\\_")
+    );
+    assert_eq!(slack.slack_texts(1).await, [told]);
+
+    let done = run(&worker, END_SUBSCRIPTIONS_JOB, payload).await?;
+    assert_eq!(done.records_processed, 2, "{}", done.summary);
+    Ok(())
+}
+
+/// A project moves to a cloud marketplace, and the server stops, or Stripe does not answer. The
+/// job came with the move, runs at once and is tried again until the card has paid what it owes
+/// and nothing after. A move that was refused leaves no job.
+#[tokio::test]
+async fn a_moved_projects_card_subscriptions_end_on_a_final_invoice() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let project = insert_paid_project(&pool, "Moving").await?;
+    let [plan, metered] = subscriptions_of(project);
+    let purchase = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MarketplaceSubscription"
+               (_id, version, marketplace, "externalSubscriptionId", status)
+           VALUES ($1, 1, 'AWS', 'agreement-1', 'Pending')"#,
+    )
+    .bind(purchase)
+    .execute(&pool)
+    .await?;
+    let store = PgMarketplaceStore::new(pool.clone());
+    let link = PurchaseLink {
+        purchase_id: Uuid::new_v4(),
+        marketplace: CloudMarketplaceKind::Aws,
+        user_id: insert_user(&pool).await?,
+        target: LinkTarget::Existing(project),
+        facts: &MarketplacePurchaseFacts::default(),
+        now: Utc::now(),
+    };
+    let refused = store.link_to_project(link).await;
+    assert_eq!(refused, Err(CompleteClaimError::AlreadyClaimed));
+    assert!(the_ending_job(&pool).await.is_err());
+    let link = PurchaseLink {
+        purchase_id: purchase,
+        ..link
+    };
+    assert_eq!(store.link_to_project(link).await, Ok(project));
+    let (payload, _, held) = the_ending_job(&pool).await?;
+    assert_eq!(held, 0.0);
+
+    let mock = MockStripe::default();
+    let stripe = StripeBillingProvider::new("sk_test_seats", Some(mock.serve().await?))?;
+    let url = "https://oneuptime.example.com";
+    let stripe = EnterpriseBillingProvider::new(Arc::new(stripe), pool.clone(), None, url);
+    let worker = executor(&pool, Some(Arc::new(stripe)))?;
+    let ends_plan = format!("DELETE /subscriptions/{plan}");
+    let ends_metered = format!("DELETE /subscriptions/{metered}");
+    let down = refusal(503, "api_error", None, "Stripe is down.");
+    mock.on(&ends_plan, vec![down]);
+    let failed = run(&worker, END_SUBSCRIPTIONS_JOB, payload.clone()).await;
+    assert!(failed.is_err(), "{failed:?}");
+    let done = run(&worker, END_SUBSCRIPTIONS_JOB, payload.clone()).await?;
+    assert_eq!(done.records_processed, 2, "{}", done.summary);
+    let calls = mock.take_calls();
+    assert_eq!(calls.len(), 4);
+    for (call, route) in calls.iter().zip([&ends_plan, &ends_metered].repeat(2)) {
+        assert_eq!(&call.route(), route);
+        assert_eq!(call.query, "invoice_now=true&prorate=true");
+    }
+
+    // Without a payment provider, without a database, and told of nothing, it fails as well.
+    let unpaid = executor(&pool, None)?;
+    let failed = run(&unpaid, END_SUBSCRIPTIONS_JOB, payload.clone()).await;
+    assert!(failed.is_err(), "{failed:?}");
+    pool.close().await;
+    for payload in [payload, json!({})] {
+        let failed = run(&worker, END_SUBSCRIPTIONS_JOB, payload).await;
+        assert!(failed.is_err(), "{failed:?}");
+    }
+    assert!(mock.calls().is_empty());
     Ok(())
 }

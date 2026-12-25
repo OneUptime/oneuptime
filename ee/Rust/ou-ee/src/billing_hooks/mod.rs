@@ -25,7 +25,8 @@ use crate::cloud_marketplace_adapters::CloudMarketplaceAdapters;
 use crate::cloud_marketplace_usage::CloudMarketplaceBilling;
 use crate::marketplace::CloudMarketplaceKind;
 use crate::pg_billing::{
-    BillingMailer, PgBillingStore, PgPayAsYouGoService, INVOICE_LIST_LOCK_NAMESPACE,
+    BillingMailer, EndedBy, PgBillingStore, PgPayAsYouGoService, SubscriptionsToEnd,
+    INVOICE_LIST_LOCK_NAMESPACE,
 };
 use crate::pg_marketplace::PgMarketplaceStore;
 use crate::plan_change_notices::{PlanChangeNotices, SubscriptionNotices};

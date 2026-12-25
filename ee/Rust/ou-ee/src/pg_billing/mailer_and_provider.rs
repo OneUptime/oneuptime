@@ -753,6 +753,15 @@ impl BillingProvider for EnterpriseBillingProvider {
         self.stripe.cancel_subscription(subscription_id).await
     }
 
+    async fn cancel_subscription_with_final_invoice(
+        &self,
+        subscription_id: &str,
+    ) -> Result<(), BillingError> {
+        self.stripe
+            .cancel_subscription_with_final_invoice(subscription_id)
+            .await
+    }
+
     async fn get_customer_balance(&self, customer_id: &str) -> Result<i64, BillingError> {
         self.stripe.get_customer_balance(customer_id).await
     }

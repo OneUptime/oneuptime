@@ -1637,8 +1637,7 @@ async fn wave3f_marketplace_project_creation_seeds_full_defaults() -> TestResult
             facts: &MarketplacePurchaseFacts::default(),
             now: Utc::now(),
         })
-        .await?
-        .project_id;
+        .await?;
     let (plan_id, billed_by, trial_ends_at): (
         Option<String>,
         Option<String>,

@@ -1,7 +1,7 @@
 //! Comprehensive PostgreSQL, ClickHouse, Valkey & HTTP tests for:
 //! - `pg_marketplace` (`GlobalConfig`, `MarketplaceSubscription`, `MarketplaceUsageReport`,
 //!   `MarketplaceCharge`, `VercelMarketplaceInstallation`, webhooks, claims, Vercel Provider API v1)
-//! - `workers` (all 21 Enterprise worker jobs + unknown-job guard)
+//! - `workers` (all 22 Enterprise worker jobs + unknown-job guard)
 //! - `OneUptimeEnterprise::product_branding` with an active white-label license.
 
 #[path = "support/clickhouse.rs"]
@@ -48,6 +48,7 @@ use ou_ee::marketplace::{
     SelfHostedUsageTransport, AWS_EVENTS_SECRET_HEADER, MARKETPLACE_CLAIM_COOKIE,
 };
 use ou_ee::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
+use ou_ee::pg_billing::END_SUBSCRIPTIONS_JOB;
 use ou_ee::pg_marketplace::{LinkTarget, PurchaseLink};
 use ou_ee::server::OneUptimeEnterprise;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
@@ -965,7 +966,7 @@ async fn execute_all_21_enterprise_worker_jobs_and_product_branding() -> TestRes
     ));
     let gov_store = Arc::new(PgGovernanceStore::new(pool.clone(), ch.clone(), cache_opt));
 
-    // 1. Run all 21 Enterprise jobs with BILLING_ENABLED=false (self-hosted):
+    // 1. Run all 22 Enterprise jobs with BILLING_ENABLED=false (self-hosted):
     //    the 7 Cloud-only LicenseServer/Marketplace/Billing jobs must skip without touching DB/Stripe!
     let trial_expired_project = Uuid::new_v4();
     sqlx::query(
@@ -1007,9 +1008,17 @@ async fn execute_all_21_enterprise_worker_jobs_and_product_branding() -> TestRes
         "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue",
         "PaymentProvider:UpdateTeamMembersIfNull",
     ];
+    // What ends a project's subscriptions is always told of them: here there are none.
+    let none_to_end = json!({ "data": {
+        "projectId": trial_expired_project, "subscriptionIds": [], "endedBy": "delete"
+    } });
     for spec in enterprise_job_catalog() {
         let exec = registry.resolve(spec);
-        let wctx = mk_ctx(spec.name, spec.queue, json!({}));
+        let payload = match spec.name {
+            END_SUBSCRIPTIONS_JOB => none_to_end.clone(),
+            _ => json!({}),
+        };
+        let wctx = mk_ctx(spec.name, spec.queue, payload);
         let res = exec.execute(spec, &wctx).await?;
         assert!(!res.summary.is_empty(), "empty summary for {}", spec.name);
         if cloud_only_jobs.contains(&spec.name) {

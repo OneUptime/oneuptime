@@ -1,11 +1,11 @@
 //! Setting up a OneUptime Cloud purchase from a marketplace (#14755), as the buyer's browser
 //! does it, on a live PostgreSQL, with stand-ins for Microsoft Entra and Marketplace, AWS
-//! Marketplace, Google's token endpoint and Procurement API, and Stripe: the purchase is
+//! Marketplace, and Google's token endpoint and Procurement API: the purchase is
 //! recorded with what the marketplace says of it (`AzureMarketplaceInbound.resolveLandingToken`,
 //! `MarketplacePurchases.recordPurchase`), the purchase page shows it with the buyer's projects
 //! and the plans (`MarketplacePurchaseClaim.getDetails`), and completing it activates it on its
 //! marketplace before anything is linked, links it with what the marketplace answered and
-//! moves the project's billing over, ending its card subscriptions with a final invoice
+//! moves the project's billing over, with a job that ends its card subscriptions
 //! (`MarketplacePurchaseClaim.complete`, `MarketplacePurchases.linkToProject`,
 //! `ProjectService.moveBillingToMarketplace`).
 
@@ -23,9 +23,6 @@ mod logged;
 mod new_project;
 #[path = "support/put_off_check.rs"]
 mod put_off_check;
-#[path = "support/stripe.rs"]
-#[allow(dead_code)]
-mod stripe;
 
 use access_checks::AccessChecks;
 use async_trait::async_trait;
@@ -46,7 +43,6 @@ use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::PgService;
-use ou_ee::billing::StripeBillingProvider;
 use ou_ee::cloud_marketplace_adapters::{
     AwsMarketplaceAdapter, AzureMarketplaceAdapter, CloudMarketplaceAdapters,
     GoogleCloudMarketplaceAdapter, MarketplacePurchaseFacts, PurchaseStatus,
@@ -61,7 +57,9 @@ use ou_ee::marketplace_api::{
     marketplace_http_client, GoogleCloudEndpoints, GoogleCloudMarketplaceApi,
     GoogleServiceAccountKey, MARKETPLACE_HTTP_TIMEOUT,
 };
+use ou_ee::pg_billing::END_SUBSCRIPTIONS_JOB;
 use ou_ee::plan_change_notices::{OperatorSlack, SubscriptionNotices};
+use ou_jobs::PgJobQueue;
 use ou_notifications::slack::SlackClient;
 use ou_testkit::TestPgDatabase;
 use put_off_check::{PutOffChecks, SERVED_AGAIN};
@@ -69,7 +67,6 @@ use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::sync::Arc;
 use std::time::Duration;
-use stripe::{refusal, reply, MockStripe};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -84,7 +81,6 @@ struct Fakes {
     entra: FakeMarketplace,
     aws: FakeMarketplace,
     google: FakeMarketplace,
-    stripe: MockStripe,
     /// The channel where the people who run the server read of subscriptions.
     slack: FakeMarketplace,
     /// Who hears of a new project.
@@ -120,6 +116,7 @@ async fn spawn_with(
     let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
     };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
     let ids = Identities::new();
     let fakes = Fakes::default();
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
@@ -216,10 +213,6 @@ async fn spawn_with(
         )),
         vercel: None,
     });
-    state.stripe = Some(Arc::new(
-        StripeBillingProvider::new("sk_test_marketplace", Some(fakes.stripe.serve().await?))?
-            .with_retry_scale_ms(1),
-    ));
     state.new_projects = fakes.hearers.told_by(&env, &pool, &access.0).await?;
     let records = Arc::clone(&state.new_projects.records);
     customize(&mut state);
@@ -432,6 +425,14 @@ impl World {
         .fetch_one(&self.pool)
         .await?)
     }
+
+    /// What the queued jobs that end card subscriptions are told.
+    async fn subscriptions_to_end(&self) -> TestResult<Vec<Value>> {
+        let jobs = r#"SELECT "payload"->'data' FROM "ou_jobs"
+                      WHERE "payload"->>'jobName' = $1 ORDER BY "id""#;
+        let jobs = sqlx::query_scalar(jobs).bind(END_SUBSCRIPTIONS_JOB);
+        Ok(jobs.fetch_all(&self.pool).await?)
+    }
 }
 
 /// A purchase row, as these tests read it.
@@ -614,22 +615,6 @@ async fn a_microsoft_purchase_is_recorded_activated_and_moves_its_project_over()
     waiting["quantity"] = json!(3);
     fakes.azure.answer_json(200, waiting);
     fakes.azure.answer_json(200, json!({}));
-    fakes.stripe.on(
-        "DELETE /subscriptions/sub_flat",
-        vec![reply(
-            200,
-            json!({ "id": "sub_flat", "status": "canceled" }),
-        )],
-    );
-    fakes.stripe.on(
-        "DELETE /subscriptions/sub_metered",
-        vec![refusal(
-            404,
-            "invalid_request_error",
-            Some("resource_missing"),
-            "No such subscription: 'sub_metered'",
-        )],
-    );
     let (status, headers, linked) = world
         .send(
             "POST",
@@ -702,26 +687,13 @@ async fn a_microsoft_purchase_is_recorded_activated_and_moves_its_project_over()
             Some("active".to_string())
         )
     );
-    // Both card subscriptions ended now, each settled on one final invoice.
-    let cancelled: Vec<(String, String)> = fakes
-        .stripe
-        .calls()
-        .iter()
-        .map(|call| (call.route(), call.query.clone()))
-        .collect();
-    assert_eq!(
-        cancelled,
-        vec![
-            (
-                "DELETE /subscriptions/sub_flat".to_string(),
-                "invoice_now=true&prorate=true".to_string()
-            ),
-            (
-                "DELETE /subscriptions/sub_metered".to_string(),
-                "invoice_now=true&prorate=true".to_string()
-            ),
-        ]
-    );
+    // A job that came with the move ends both card subscriptions, each on a final invoice.
+    let to_end = json!({
+        "projectId": world.project_id,
+        "subscriptionIds": ["sub_flat", "sub_metered"],
+        "endedBy": "marketplace",
+    });
+    assert_eq!(world.subscriptions_to_end().await?, [to_end]);
 
     // Back from Microsoft's "manage" link: the purchase on record follows what Microsoft says,
     // and the buyer goes straight to the billing page of the project it pays for.
@@ -876,7 +848,7 @@ async fn a_google_purchase_is_approved_and_pays_for_a_new_project() -> TestResul
         )
     );
     // A new project has no card to end; the buyer's own project is left as it was.
-    assert!(world.fakes.stripe.calls().is_empty());
+    assert!(world.subscriptions_to_end().await?.is_empty());
     assert_eq!(world.billing_of(world.project_id).await?.0, None);
     Ok(())
 }
@@ -1142,7 +1114,7 @@ async fn a_purchase_is_refused_before_anything_is_activated_or_linked() -> TestR
             Some("active".to_string())
         )
     );
-    assert!(world.fakes.stripe.calls().is_empty());
+    assert!(world.subscriptions_to_end().await?.is_empty());
 
     // A purchase set up for a project the buyer is not in.
     let theirs = Uuid::new_v4();
@@ -1166,15 +1138,13 @@ async fn a_purchase_is_refused_before_anything_is_activated_or_linked() -> TestR
     Ok(())
 }
 
-/// An AWS purchase whose agreement is active moves the buyer's project over even when Stripe
-/// will not end its card subscriptions, or cannot be asked: the marketplace bills it from now,
-/// and what is left of the card is logged for follow-up. The people who run the server read of
-/// the move, with the project's plan and status (#17389). Nobody had paid for the project any
-/// more: from here on its requests are answered, and the check its probe put off is due (#17594,
-/// #17597).
+/// An AWS purchase whose agreement is active moves the buyer's project over: the marketplace
+/// bills it from now. The people who run the server read of the move, with the project's plan and
+/// status (#17389). Nobody had paid for the project any more: from here on its requests are
+/// answered, and the check its probe put off is due (#17594, #17597).
 #[tokio::test]
-async fn an_aws_purchase_moves_its_project_over_whatever_stripe_answers() -> TestResult {
-    let Some((_db, world)) = spawn_with(|state| state.stripe = None).await? else {
+async fn an_aws_purchase_moves_its_project_over_and_it_is_served_again() -> TestResult {
+    let Some((_db, world)) = spawn().await? else {
         return Ok(());
     };
     let claim = world
@@ -1238,52 +1208,6 @@ async fn an_aws_purchase_moves_its_project_over_whatever_stripe_answers() -> Tes
         world.project_id
     );
     assert_eq!(world.fakes.slack.slack_texts(1).await, [told]);
-    Ok(())
-}
-
-/// Stripe refusing to end a card subscription does not undo the move.
-#[tokio::test]
-async fn a_card_subscription_stripe_will_not_end_is_left_to_follow_up() -> TestResult {
-    let Some((_db, world)) = spawn().await? else {
-        return Ok(());
-    };
-    let claim = world
-        .claim(
-            CloudMarketplaceKind::Aws,
-            ResolvedMarketplacePurchase {
-                external_subscription_id: "arn:aws:license-manager::111122223333:license:l-2"
-                    .to_string(),
-                facts: MarketplacePurchaseFacts {
-                    external_entitlement_id: Some("agmt-2".to_string()),
-                    ..MarketplacePurchaseFacts::default()
-                },
-                status: None,
-            },
-        )
-        .await?;
-    world
-        .fakes
-        .aws
-        .answer_json(200, json!({ "agreementId": "agmt-2", "status": "ACTIVE" }));
-    world.fakes.stripe.on(
-        "DELETE /subscriptions/sub_flat",
-        vec![refusal(500, "api_error", None, "Stripe is down")],
-    );
-    let (status, answer) = world
-        .complete(claim, json!({ "projectId": world.project_id.to_string() }))
-        .await?;
-    assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(
-        world.billing_of(world.project_id).await?.0.as_deref(),
-        Some("AWS")
-    );
-    assert_eq!(
-        world.fakes.stripe.routes(),
-        vec![
-            "DELETE /subscriptions/sub_flat",
-            "DELETE /subscriptions/sub_metered"
-        ]
-    );
     Ok(())
 }
 

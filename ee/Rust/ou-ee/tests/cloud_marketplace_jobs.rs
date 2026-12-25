@@ -1337,7 +1337,7 @@ async fn what_a_project_adds_to_its_balances_is_on_its_marketplaces_next_bill() 
         store.record_claim(marketplace, &bought).await?;
         let on_record = store.find_purchase(marketplace, external_id).await?;
         let purchase_id = on_record.ok_or("the purchase")?.id;
-        let linked = store
+        let project = store
             .link_to_project(PurchaseLink {
                 purchase_id,
                 marketplace,
@@ -1350,7 +1350,6 @@ async fn what_a_project_adds_to_its_balances_is_on_its_marketplaces_next_bill() 
                 now: start_of_hour(Utc::now()) - ChronoDuration::hours(1),
             })
             .await?;
-        let project = linked.project_id;
 
         assert_eq!(sms_or_call.recharge_balance(project, 20.0).await?, 2_000);
         assert_eq!(ai.recharge_balance(project, 20.0).await?, 2_000);
