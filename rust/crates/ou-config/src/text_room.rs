@@ -79,9 +79,9 @@ impl TextRoom {
     ///
     /// # Errors
     /// As [`Self::take`]'s.
-    pub fn take_value_of(&self, json: &str) -> Result<(), TextTooLong> {
+    pub fn take_value_of(&self, json: impl AsRef<[u8]>) -> Result<(), TextTooLong> {
         let mut counted = Counted::up_to(self.left(), Some(JsonMemory::default()));
-        let is_counted = io::Write::write_all(&mut counted, json.as_bytes()).is_ok();
+        let is_counted = io::Write::write_all(&mut counted, json.as_ref()).is_ok();
         self.take_counted(is_counted, &counted)
     }
 
@@ -273,7 +273,7 @@ mod tests {
         let room = TextRoom::of_megabytes(1);
         assert_eq!(room.take_value_of(text), Ok(()));
         assert_eq!(room.left(), MEGABYTE - JsonMemory::TEXT - text.len() + 1);
-        assert!(room.take_value_of(&"[".repeat(MEGABYTE)).is_err());
+        assert!(room.take_value_of("[".repeat(MEGABYTE)).is_err());
         Ok(())
     }
 }

@@ -12,6 +12,7 @@ use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use http::header::HeaderValue;
 use http::{HeaderMap, Method, StatusCode};
+use ou_config::TextRoom;
 use ou_runtime::job_places::WaitsOutside;
 use reqwest::{redirect, Client};
 use rustls::pki_types::ServerName;
@@ -25,6 +26,13 @@ use thiserror::Error;
 
 /// Default maximum response size for webhooks (`1 MiB`).
 pub const WEBHOOK_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+
+/// What the values of an answer's JSON may take in memory for each byte the
+/// answer may have: the API answers and exports measured took nine, and at
+/// most thirty.
+const VALUE_BYTES_PER_BYTE: usize = 16;
+/// What the values of any answer may take in memory, in MB.
+const MIN_VALUES_MB: usize = 256;
 
 /// Errors returned by `SafeHttpClient`.
 #[derive(Debug, Error)]
@@ -41,6 +49,14 @@ pub enum HttpClientError {
         /// Configured byte cap.
         max_bytes: usize,
     },
+    /// The values of the response's JSON would take too much memory.
+    #[error(
+        "the values of the answer take more than {megabytes}\u{a0}MB of memory, so it was not read"
+    )]
+    TooManyValues {
+        /// What they may take.
+        megabytes: usize,
+    },
 }
 
 /// Retry and timeout configuration.
@@ -54,7 +70,8 @@ pub struct RetryConfig {
     pub max_delay: Duration,
     /// Per-attempt request timeout.
     pub request_timeout: Duration,
-    /// Maximum response body size in bytes.
+    /// Maximum response body size in bytes. The values of a JSON body may take
+    /// sixteen times as much in memory, and 256 MB at least.
     pub max_response_bytes: usize,
 }
 
@@ -79,6 +96,27 @@ pub struct BoundedResponse {
     pub headers: HeaderMap,
     /// Response body bytes (guaranteed `<= max_response_bytes`).
     pub body: Bytes,
+}
+
+impl BoundedResponse {
+    /// This answer, read up to `max_bytes`, unless its body is JSON whose
+    /// values would take too much memory: beside its text, each of them has a
+    /// size of its own.
+    fn with_room_for_its_values(self, max_bytes: usize) -> Result<Self, PinnedRequestError> {
+        let most = max_bytes.saturating_mul(VALUE_BYTES_PER_BYTE) / (1024 * 1024);
+        let megabytes = most.max(MIN_VALUES_MB);
+        let is_json = matches!(self.body.trim_ascii_start().first(), Some(b'{' | b'['));
+        let room = TextRoom::of_megabytes(megabytes);
+        if is_json && room.take_value_of(&self.body).is_err() {
+            return Err(PinnedRequestError::TooManyValues {
+                status: self.status,
+                headers: self.headers,
+                received: self.body.len(),
+                megabytes,
+            });
+        }
+        Ok(self)
+    }
 }
 
 /// Parses an HTTP `Retry-After` header value (integer seconds or RFC 2822 HTTP-date)
@@ -146,6 +184,7 @@ pub async fn send_pinned_request(
         None,
     )
     .await
+    .and_then(|answer| answer.with_room_for_its_values(retry.max_response_bytes))
     .map_err(HttpClientError::from)
 }
 
@@ -174,6 +213,7 @@ pub async fn send_pinned_request_direct(
     };
     send_pinned(policy, retry, request, Route::Direct, Tls::Reqwest, None)
         .await
+        .and_then(|answer| answer.with_room_for_its_values(retry.max_response_bytes))
         .map_err(HttpClientError::from)
 }
 
@@ -220,7 +260,8 @@ impl PinnedRequest<'_> {
             Tls::Checked(TrustRoots::of_process().store()),
             None,
         )
-        .await
+        .await?
+        .with_room_for_its_values(retry.max_response_bytes)
     }
 
     /// Sends it as [`send_pinned_request_direct`] does, never through a proxy,
@@ -240,13 +281,15 @@ impl PinnedRequest<'_> {
             Tls::Checked(TrustRoots::of_process().store()),
             None,
         )
-        .await
+        .await?
+        .with_room_for_its_values(retry.max_response_bytes)
     }
 
     /// [`PinnedRequest::send_direct`], an HTTPS server's certificate checked
     /// against `roots` rather than this process's, and each piece of the
     /// answer's body taken from `budget`, if it shares one with others, as it
-    /// arrives.
+    /// arrives. What the values of the answer take is left to the caller: a
+    /// script reads them within its own memory.
     pub async fn send_direct_trusting(
         self,
         policy: &SsrfPolicy,
@@ -326,6 +369,18 @@ pub enum PinnedRequestError {
         /// The bytes of the body taken from the budget before.
         received: usize,
     },
+    /// A response came back with JSON whose values would take too much memory.
+    #[error("The values of the answer take more than {megabytes}\u{a0}MB of memory, so it was not read.")]
+    TooManyValues {
+        /// The response's status.
+        status: StatusCode,
+        /// The response's headers.
+        headers: HeaderMap,
+        /// The bytes of the body.
+        received: usize,
+        /// What its values may take.
+        megabytes: usize,
+    },
 }
 
 impl From<PinnedRequestError> for HttpClientError {
@@ -333,6 +388,9 @@ impl From<PinnedRequestError> for HttpClientError {
         match error {
             PinnedRequestError::Ssrf(error) => Self::Ssrf(error),
             PinnedRequestError::TooLarge { max_bytes, .. } => Self::ResponseTooLarge { max_bytes },
+            PinnedRequestError::TooManyValues { megabytes, .. } => {
+                Self::TooManyValues { megabytes }
+            }
             failed => Self::Transport(failed.to_string()),
         }
     }
@@ -889,13 +947,20 @@ fn chain_words(error: &reqwest::Error) -> String {
 /// # Errors
 ///
 /// [`PinnedRequestError::TooLarge`] when it is over that, and as a pinned
-/// request's when it stops before its end or cannot be unpacked.
+/// request's when its values would take too much memory, when it stops before
+/// its end or when it cannot be unpacked.
 pub async fn read_answer(
     answer: reqwest::Response,
     max_bytes: usize,
 ) -> Result<Bytes, PinnedRequestError> {
-    let headers = answer.headers().clone();
-    read_bounded_body(answer, &headers, max_bytes, None).await
+    let (status, headers) = (answer.status(), answer.headers().clone());
+    let body = read_bounded_body(answer, &headers, max_bytes, None).await?;
+    let read = BoundedResponse {
+        status,
+        headers,
+        body,
+    };
+    Ok(read.with_room_for_its_values(max_bytes)?.body)
 }
 
 /// The response's body, up to `max_bytes`: a body over that is refused by its

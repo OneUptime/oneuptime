@@ -13,6 +13,7 @@ use crate::data_security::search_connection::{
     read_search_connection, ClusterTls, SearchConnection,
 };
 use chrono::{SecondsFormat, Utc};
+use ou_config::TextRoom;
 use ou_data_classifier::content_fields::{
     classify_collected_fields, DataStoreLocationKind, FieldsScan, LocationFindings,
 };
@@ -44,6 +45,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const STATEMENT_TIMEOUT: Duration = Duration::from_secs(15);
 const SEARCH_TIMEOUT_IN_SECONDS: u64 = 10;
 const MAX_SEARCH_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+/// What the values of one answer, and those of the documents read of one index, may take in
+/// memory, in MB.
+const MAX_VALUES_MB: usize = 256;
 const MAX_SEARCH_URL_LENGTH: usize = 2_048;
 const MAX_LISTED_INDICES: usize = 25_000;
 const MAX_DOCUMENTS_PER_INDEX: usize = 1_000;
@@ -612,6 +616,9 @@ async fn search_get(
         }
         bytes.extend_from_slice(&chunk);
     }
+    TextRoom::of_megabytes(MAX_VALUES_MB)
+        .take_value_of(&bytes)
+        .map_err(|_| SearchGetError::TooLarge)?;
     Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
@@ -1054,6 +1061,7 @@ async fn sample_single_search_group(
         .max(1);
 
     let mut sources: Vec<JsonValue> = Vec::new();
+    let room = TextRoom::of_megabytes(MAX_VALUES_MB);
     let mut page_size = SEARCH_PAGE_SIZE.min(wanted).max(1);
     let mut read_error: Option<String> = None;
 
@@ -1129,6 +1137,18 @@ async fn sample_single_search_group(
             }
             Ok((_, body)) => {
                 result.bytes_read += body.len() as u64;
+                if room.take_value_of(&body).is_err() {
+                    *is_complete = false;
+                    push_warning(
+                        warnings,
+                        format!(
+                            "Read only {} documents of {}: the values of more of them would take over {MAX_VALUES_MB}\u{a0}MB of memory.",
+                            sources.len(),
+                            group.name
+                        ),
+                    );
+                    break;
+                }
                 let parsed = serde_json::from_str::<Value>(&body).ok();
                 let hits = read_hit_sources(parsed.as_ref());
                 let hit_count = hits.len();
@@ -1571,6 +1591,11 @@ mod tests {
         Ok((addr, handle))
     }
 
+    /// A JSON list of `megabytes` MB of the records that take the most memory for their length.
+    fn small_records(megabytes: usize) -> String {
+        format!("[{}0]", r#"{"a":1},"#.repeat(megabytes * 1024 * 1024 / 8))
+    }
+
     #[test]
     fn pure_search_helpers_cover_patterns_globs_mappings_errors_and_secrets() {
         // push_warning dedup + cap
@@ -1962,6 +1987,7 @@ mod tests {
                     (StatusCode::OK, "{}")
                 }),
             )
+            .route("/crowded", get(|| async { small_records(3) }))
             .route(
                 "/echo-auth",
                 get(|headers: HeaderMap| async move {
@@ -2010,6 +2036,16 @@ mod tests {
             )
             .await,
             Err(SearchGetError::Timeout(_))
+        ));
+        assert!(matches!(
+            search_get(
+                &client,
+                &format!("http://{addr}/crowded"),
+                None,
+                Duration::from_secs(30)
+            )
+            .await,
+            Err(SearchGetError::TooLarge)
         ));
         let (status, body) = search_get(
             &client,
@@ -2635,6 +2671,48 @@ mod tests {
             .any(|w| w.contains("read its 10 bytes")));
         bytes_srv.abort();
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_documents_of_an_index_are_read_while_there_is_room_for_their_values() -> TestResult
+    {
+        let app = Router::new()
+            .route("/", get(|| async { "{}" }))
+            .route(
+                "/_cat/indices",
+                get(|| async {
+                    r#"[{"index": "events", "status": "open", "docs.count": "1000"}]"#
+                }),
+            )
+            // A page of a hundred documents whose values take about 100 MB.
+            .route(
+                "/{index}/_search",
+                get(|| async {
+                    let document = format!(r#"{{"_source":{{"a":{}}}}}"#, small_records(1));
+                    let empty = r#",{"_source":{}}"#.repeat(SEARCH_PAGE_SIZE - 1);
+                    format!(r#"{{"hits":{{"hits":[{document}{empty}]}}}}"#)
+                }),
+            );
+        let (addr, server) = spawn_router(app).await?;
+        let deadline = Utc::now() + ChronoDuration::minutes(5);
+        let result = sample_search_store(
+            "Elasticsearch",
+            &format!("http://{addr}"),
+            &LocalhostGuard,
+            "Private",
+            &[],
+            None,
+            &make_setup(10, 1_000, 50_000_000, deadline, false, false),
+        )
+        .await?;
+        server.abort();
+        assert_eq!(result.rows_read, 200);
+        assert!(!result.is_complete);
+        assert_eq!(
+            result.warnings,
+            ["Read only 200 documents of events: the values of more of them would take over 256\u{a0}MB of memory."]
+        );
         Ok(())
     }
 }

@@ -533,12 +533,12 @@ fn transport_error(error: &PinnedRequestError, host: &str) -> CodeHostHttpError 
             CodeHostHttpErrorKind::NotAllowed,
             format!("OneUptime cannot reach {host}."),
         ),
-        PinnedRequestError::TooLarge { .. } | PinnedRequestError::BudgetSpent { .. } => {
-            CodeHostHttpError::new(
-                CodeHostHttpErrorKind::TooLarge,
-                format!("{host} answered with more than OneUptime reads at once."),
-            )
-        }
+        PinnedRequestError::TooLarge { .. }
+        | PinnedRequestError::BudgetSpent { .. }
+        | PinnedRequestError::TooManyValues { .. } => CodeHostHttpError::new(
+            CodeHostHttpErrorKind::TooLarge,
+            format!("{host} answered with more than OneUptime reads at once."),
+        ),
         PinnedRequestError::Aborted { .. } | PinnedRequestError::DecodeFailed { .. } => {
             unreached(None)
         }
@@ -945,6 +945,16 @@ mod tests {
             host,
         );
         assert_eq!(too_large.kind, CodeHostHttpErrorKind::TooLarge);
+        let too_many_values = transport_error(
+            &PinnedRequestError::TooManyValues {
+                status: reqwest::StatusCode::OK,
+                headers: HeaderMap::new(),
+                received: 20,
+                megabytes: 256,
+            },
+            host,
+        );
+        assert_eq!(too_many_values, too_large);
 
         let aborted = transport_error(
             &PinnedRequestError::Aborted {
