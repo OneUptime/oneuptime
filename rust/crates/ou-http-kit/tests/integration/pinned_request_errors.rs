@@ -411,6 +411,88 @@ async fn a_body_over_the_limit_keeps_the_response_and_the_bytes_read() -> TestRe
     Ok(())
 }
 
+#[tokio::test]
+async fn an_answer_whose_values_take_too_much_memory_is_refused() -> TestResult {
+    const MB: usize = 1024 * 1024;
+    let records = format!("[{}0]", r#"{"a":1},"#.repeat(3 * MB / 8));
+    let text = format!("[\"{}\"]", "a".repeat(records.len()));
+    let served = |body: &str| {
+        let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", body.len());
+        Answer::Bytes((head + body).leak().as_bytes())
+    };
+    let (records_port, _records) = http_server(served(&records)).await?;
+    let (text_port, _text) = http_server(served(&text)).await?;
+    let ask = |port: u16, max_bytes: usize| async move {
+        let url = format!("http://{HOST}:{port}/");
+        get(&url, vec![LOCALHOST], CertificateCheck::Required, max_bytes).await
+    };
+
+    let Err(error) = ask(records_port, 4 * MB).await? else {
+        return Err("an answer of too many values was taken".into());
+    };
+    assert_eq!(
+        error.to_string(),
+        "The values of the answer take more than 256\u{a0}MB of memory, so it was not read."
+    );
+    let PinnedRequestError::TooManyValues {
+        status, received, ..
+    } = error
+    else {
+        return Err(format!("refused for something else: {error:?}").into());
+    };
+    assert_eq!((status, received), (StatusCode::OK, records.len()));
+
+    // One text of that length is read, and so are the records where an answer may be longer.
+    assert_eq!(ask(text_port, 4 * MB).await??.body.len(), text.len());
+    let read = ask(records_port, 32 * MB).await??;
+    assert_eq!(read.body.len(), records.len());
+
+    let url = format!("http://{HOST}:{records_port}/");
+    let (policy, retry) = (policy(), retry(4 * MB));
+    let (ips, headers) = (vec![LOCALHOST], HeaderMap::new());
+    let (proxied, direct) = tokio::join!(
+        send_pinned_request(
+            &policy,
+            &retry,
+            Method::GET,
+            &url,
+            ips.clone(),
+            headers.clone(),
+            None
+        ),
+        send_pinned_request_direct(&policy, &retry, Method::GET, &url, ips, headers, None),
+    );
+    for answered in [proxied, direct] {
+        assert_eq!(
+            answered.err().map(|error| error.to_string()).as_deref(),
+            Some(
+                "the values of the answer take more than 256\u{a0}MB of memory, so it was not read"
+            )
+        );
+    }
+
+    let request = || PinnedRequest {
+        method: Method::GET,
+        url: &url,
+        resolved_ips: vec![LOCALHOST],
+        headers: HeaderMap::new(),
+        body: None,
+        certificate_check: CertificateCheck::Required,
+        tls_options: TlsOptions::default(),
+    };
+    assert!(matches!(
+        request().send(&policy, &retry).await,
+        Err(PinnedRequestError::TooManyValues { megabytes: 256, .. })
+    ));
+    // A script reads an answer within its own memory.
+    let roots = TrustRoots::of_process();
+    let read = request()
+        .send_direct_trusting(&policy, &retry, &roots, None)
+        .await?;
+    assert_eq!(read.body.len(), records.len());
+    Ok(())
+}
+
 /// Answers that share a budget are counted against it together, each piece as it arrives, as
 /// Node's `HTTPResponseBodyReader` counts them.
 #[tokio::test]

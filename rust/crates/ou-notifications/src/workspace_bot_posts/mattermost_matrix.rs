@@ -14,17 +14,20 @@ const MAX_ANSWER_MB: usize = 8;
 ///
 /// # Errors
 ///
-/// That the answer was too large to read, in words for whoever asked for it.
+/// That the answer was too much to read, in words for whoever asked for it.
 async fn chat_server_answer(
     workspace_type: WorkspaceType,
     response: reqwest::Response,
 ) -> Result<Value, String> {
+    let server = workspace_display_name(workspace_type);
     let read = read_answer(response, MAX_ANSWER_MB * 1024 * 1024);
     match read.outside().await {
         Ok(body) => Ok(serde_json::from_slice(&body).unwrap_or_default()),
         Err(PinnedRequestError::TooLarge { .. }) => Err(format!(
-            "{}'s answer was larger than {MAX_ANSWER_MB}\u{a0}MB, so it was not read.",
-            workspace_display_name(workspace_type)
+            "{server}'s answer was larger than {MAX_ANSWER_MB}\u{a0}MB, so it was not read."
+        )),
+        Err(PinnedRequestError::TooManyValues { megabytes, .. }) => Err(format!(
+            "The values of {server}'s answer take more than {megabytes}\u{a0}MB of memory, so it was not read."
         )),
         Err(_) => Ok(Value::Null),
     }
