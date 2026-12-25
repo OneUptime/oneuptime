@@ -115,7 +115,7 @@ jobs:
         run: |
           set -euo pipefail
           for version in 1.0.0 1.0.1; do
-            APP_VERSION="$version" cargo build --locked --bin oneuptime-agent --target "$TARGET"
+            APP_VERSION="$version" cargo build --locked -p oneuptime-agent --target "$TARGET"
             mkdir -p "$RUNNER_TEMP/agent/$version"
             cp "target/$TARGET/debug/oneuptime-agent.exe" "$RUNNER_TEMP/agent/$version/agent-$ARCH.exe"
           done
@@ -250,7 +250,7 @@ jobs:
 
       - name: Build oneuptime-agent
         working-directory: rust
-        run: cargo build --locked --bin oneuptime-agent
+        run: cargo build --locked -p oneuptime-agent
 
       - name: Configure, start, stop, restart and uninstall the agent
         run: sudo bash ./Scripts/PackageManagers/TestServiceLifecycle.sh rust/target/debug/oneuptime-agent "$RUNNER_TEMP/service-logs"

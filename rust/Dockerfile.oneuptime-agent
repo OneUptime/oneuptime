@@ -9,7 +9,7 @@ FROM ${RUST_IMAGE} AS builder
 WORKDIR /src
 COPY rust/ ./rust/
 WORKDIR /src/rust
-RUN cargo build --release --bin oneuptime-agent
+RUN cargo build --release -p oneuptime-agent
 
 # Pinned kubectl matching rust/Dockerfile.runner (version + per-arch sha256).
 # Downloaded and verified in a build stage so curl/sh never ship in distroless.

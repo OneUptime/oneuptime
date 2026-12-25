@@ -16,7 +16,7 @@ WORKDIR /src
 COPY rust/ ./rust/
 WORKDIR /src/rust
 ARG APP_VERSION=unknown
-RUN APP_VERSION="${APP_VERSION}" cargo build --release --bin oneuptime-agent
+RUN APP_VERSION="${APP_VERSION}" cargo build --release -p oneuptime-agent
 
 # Pinned govc release (version + per-arch sha256) matching the legacy
 # ResourceAIAgent Dockerfile so curl never ships in the runtime image.
