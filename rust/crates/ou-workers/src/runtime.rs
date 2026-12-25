@@ -2,6 +2,7 @@
 
 use super::queue_backends::*;
 use super::*;
+use crate::bullmq_cutover::NodeWorkers;
 use crate::catalog::{
     core_job_catalog, register_catalog, CatalogRegistrationSummary, DomainExecutorRegistry,
     DomainJobExecutor, InMemoryDomainExecutor, JobExecutionResult, JobKind, JobSpec, UnportedJob,
@@ -415,6 +416,7 @@ pub struct WorkerRuntime {
     pub(crate) named_queues: Mutex<Vec<NamedQueueBinding>>,
     pub(crate) rounds: driver::Rounds,
     pub(crate) shutdown_begun: tokio::sync::watch::Sender<bool>,
+    pub(crate) node_workers: Option<NodeWorkers>,
 }
 
 impl fmt::Debug for WorkerRuntime {
@@ -458,6 +460,7 @@ impl WorkerRuntime {
             named_queues: Mutex::new(Vec::new()),
             rounds: driver::Rounds::default(),
             shutdown_begun: tokio::sync::watch::Sender::new(false),
+            node_workers: None,
         }
     }
 
@@ -465,6 +468,13 @@ impl WorkerRuntime {
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>) -> Self {
         self.queue_clock = QueueClock::beside(clock);
+        self
+    }
+
+    /// Leaves the scheduled jobs to the workers of a Node release until they have stopped.
+    #[must_use]
+    pub fn after(mut self, node_workers: Option<NodeWorkers>) -> Self {
+        self.node_workers = node_workers;
         self
     }
 

@@ -88,6 +88,7 @@ import {
 import {
   PROCESS_LOG_FIXES,
   PROCESS_MEMORY_FIXES,
+  PROCESS_MIXED_VERSIONS_BESIDE_NODE_WORDS,
   PROCESS_MIXED_VERSIONS_FIXES,
   PROCESS_RESTART_TIMES,
   PROCESS_RESTARTING_WORDS,
@@ -643,6 +644,9 @@ const catalogue: () => Record<string, unknown> = (): Record<
         },
         processMemoryFix: PROCESS_MEMORY_FIXES,
         processLogFix: PROCESS_LOG_FIXES,
+        processMixedVersions: {
+          besideNode: PROCESS_MIXED_VERSIONS_BESIDE_NODE_WORDS,
+        },
         processMixedVersionsFix: PROCESS_MIXED_VERSIONS_FIXES,
         processSettingsDifferFix: PROCESS_SETTINGS_DIFFER_FIXES,
         // The global probes' copies (probe_fleet.rs): each kind of trouble by its id's part, and each fix by how a probe is run.

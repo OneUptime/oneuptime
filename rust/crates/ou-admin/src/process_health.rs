@@ -914,6 +914,9 @@ pub const PROCESS_EVENT_LOOP_BLOCKED_MS: u64 = 1000;
 /// before that is a finding: a rollout replaces its pods in minutes
 /// (`PROCESS_MIXED_AFTER_MS`).
 pub const PROCESS_MIXED_AFTER_MS: i64 = 10 * 60 * 1000;
+
+/// The first release whose server is Rust.
+const FIRST_RUST_RELEASE: &str = "18.8.0";
 /// The most hosts a finding names for one role.
 const HOSTS_NAMED_AT_MOST: usize = 5;
 
@@ -1111,6 +1114,11 @@ pub fn process_findings(fleet: &ProcessFleet, install_kind: InstallKind) -> Vec<
         (!version.is_empty() && version != "unknown").then(|| version.to_string())
     });
     if let Some(since) = mixed_since(&versions, now_ms) {
+        let is_of_node = |group: &&ProcessGroup<'_>| {
+            crate::version_util::compare(&group.key, FIRST_RUST_RELEASE)
+                == Some(std::cmp::Ordering::Less)
+        };
+        let of_node = versions.iter().filter(is_of_node).count();
         versions.sort_by(|a, b| {
             crate::version_util::compare(&a.key, &b.key)
                 .filter(|order| *order != std::cmp::Ordering::Equal)
@@ -1121,18 +1129,23 @@ pub fn process_findings(fleet: &ProcessFleet, install_kind: InstallKind) -> Vec<
             .map(|group| format!("{}: {}", group.key, describe_processes(&group.processes)))
             .collect::<Vec<_>>()
             .join("; ");
+        let mut mixed = finding(
+            "process-mixed-versions",
+            InstallationHealthLevel::Fix,
+            install_kind,
+        );
+        // Rust servers leave the scheduled jobs to those of Node.js until they stop (#17073).
+        if of_node > 0 && of_node < versions.len() {
+            mixed = mixed.words(catalogue.word("processMixedVersions.besideNode"));
+        }
         findings.push(
-            finding(
-                "process-mixed-versions",
-                InstallationHealthLevel::Fix,
-                install_kind,
-            )
-            .fix(&fix_for("processMixedVersionsFix", install_kind))
-            .value("versions", named)
-            .time("time", at_ms(since))
-            .admin_path(catalogue.admin_path("versions"))
-            .guide_path(catalogue.guide("versions"))
-            .build(),
+            mixed
+                .fix(&fix_for("processMixedVersionsFix", install_kind))
+                .value("versions", named)
+                .time("time", at_ms(since))
+                .admin_path(catalogue.admin_path("versions"))
+                .guide_path(catalogue.guide("versions"))
+                .build(),
         );
     }
 
@@ -2316,6 +2329,9 @@ mod tests {
             .fix_sentence
             .as_deref()
             .is_some_and(|fix| fix.starts_with("Run npm start, so every container is recreated")));
+        assert!(found[0]
+            .sentence
+            .ends_with("18.2.0: app (oneuptime-app-1)."));
         // A rollout that completes in five minutes says nothing.
         assert!(findings_of(
             &fleet_of(
@@ -2438,6 +2454,27 @@ mod tests {
         assert!(findings_of(&fleet_of(&[app, silent], &[]), InstallKind::DockerCompose).is_empty());
     }
 
+    /// A rollout from a Node.js release that is stuck: the new servers leave the scheduled jobs
+    /// to the old ones, but not for ever (#17073).
+    #[test]
+    fn beside_servers_of_a_node_release_it_says_who_runs_the_scheduled_jobs() {
+        let mut app = view("boot-now");
+        app.version = FIRST_RUST_RELEASE.to_string();
+        app.started_at = at(12);
+        let old = worker_on("18.7.6", "oneuptime-worker-1", 3 * 24 * 60);
+        let found = findings_of(&fleet_of(&[app, old], &[]), InstallKind::Kubernetes);
+        assert_eq!(found.len(), 1);
+        assert!(
+            found[0].sentence.ends_with(
+                "18.7.6: worker (oneuptime-worker-1); 18.8.0: app (oneuptime-app-1). Those from \
+                 before 18.8.0 run the scheduled jobs until they stop. After 15 minutes the \
+                 newer ones run them as well, and each scheduled workflow runs twice."
+            ),
+            "{}",
+            found[0].sentence
+        );
+    }
+
     #[test]
     fn each_kind_is_a_finding_of_the_catalogue_and_of_the_processes_check() {
         for kind in PROCESS_FINDINGS {
@@ -2452,6 +2489,7 @@ mod tests {
             "processLogFix.quickstart",
             "processLogFix.unknown",
             "processMemoryFix.dockerCompose",
+            "processMixedVersions.besideNode",
             "processMixedVersionsFix.kubernetes",
             "processSettingsDifferFix.quickstart",
         ] {
