@@ -38,7 +38,7 @@ jobs:
       - uses: ./.github/actions/docker-hub-mirror
       - name: Install Helm
         run: |
-          curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+          curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
       # The unit suite needs the helm-unittest plugin, which used to come from
       # `helm plugin install`: its install hook downloads the plugin from
       # GitHub's release CDN with a single unretried curl, and a burst of 500/504s

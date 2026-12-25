@@ -71,7 +71,7 @@ fi
 # Install Helm
 if ! command -v helm >/dev/null 2>&1; then
     echo "Installing Helm..."
-    curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+    curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
 fi
 
 # Create cluster
