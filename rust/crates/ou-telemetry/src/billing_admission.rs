@@ -26,13 +26,13 @@ use crate::ttl_cache::{CacheClock, SystemClock, TtlCache};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_billing::{BillingService, SubscriptionPlans, SubscriptionStatus};
-use ou_cache::CacheBackend;
+use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError};
 use ou_db_pg::trial_features::TrialFeatureGate;
 use ou_db_pg::DbError;
 use parking_lot::Mutex;
 use sqlx::{PgPool, Row};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -154,6 +154,67 @@ pub fn shared_generation_key(project_id: &str) -> String {
     format!("{BILLING_ADMISSION_NAMESPACE}-{project_id}-generation")
 }
 
+/// What a gate remembers of the projects it was asked about.
+struct RememberedVerdicts {
+    verdicts: TtlCache<Option<PaymentAuthorization>>,
+    /// How often a project was forgotten: an answer worked out meanwhile may be from before, and
+    /// is not kept.
+    forgotten: u64,
+}
+
+/// The gates of this process, of which each surface that takes in telemetry has its own, so that
+/// what changes a project's billing here reaches every one (Node had one for the process). One
+/// that is dropped is left out the next time.
+static GATES_OF_THIS_PROCESS: Mutex<Vec<Weak<Mutex<RememberedVerdicts>>>> =
+    parking_lot::const_mutex(Vec::new());
+
+/// A project's card, plan, purchase or subscription has changed
+/// (`PayAsYouGoBillingService.invalidate`): whether it may use what is billed by usage is worked
+/// out again. On this server from its next request on, on every other within the minute it keeps
+/// an answer for itself. With Valkey out of reach the answer they share lapses on its own, which
+/// is logged.
+pub async fn forget_billing_answer(cache: Option<&dyn CacheBackend>, project_id: &str) {
+    let key = project_id.trim().to_ascii_lowercase();
+    if let Some(cache) = cache {
+        if let Err(err) = forget_shared_verdict(cache, &key).await {
+            tracing::warn!(
+                "Could not tell every server that the billing of project {key} changed; the answer they share lapses within {} seconds: {err}",
+                SHARED_APPROVAL_TTL.as_secs()
+            );
+        }
+    }
+    // Last, so that no gate takes the shared answer from before again.
+    let mut gates = GATES_OF_THIS_PROCESS.lock();
+    gates.retain(|gate| {
+        let Some(gate) = gate.upgrade() else {
+            return false;
+        };
+        let mut remembered = gate.lock();
+        remembered.verdicts.delete(&key);
+        remembered.forgotten += 1;
+        true
+    });
+}
+
+/// Moves the project's generation on, in which no answer from before is believed, and deletes the
+/// answer.
+async fn forget_shared_verdict(cache: &dyn CacheBackend, key: &str) -> Result<(), CacheError> {
+    let generation = shared_generation_key(key);
+    match cache.as_valkey() {
+        Some(valkey) => {
+            let ttl = SHARED_GENERATION_TTL;
+            valkey.increment_with_expiry(&generation, ttl).await?;
+        }
+        None => {
+            let current = cache.get(&generation).await?;
+            let current = current.and_then(|it| it.parse::<u64>().ok()).unwrap_or(0);
+            let next = current.saturating_add(1).to_string();
+            cache.set(&generation, next, SHARED_GENERATION_TTL).await?;
+        }
+    }
+    cache.delete(&shared_verdict_key(key)).await
+}
+
 /// PostgreSQL (+ optional Valkey & `BillingService`) pay-as-you-go billing
 /// admission implementing [`PayAsYouGo`] and building [`ProjectAdmission`].
 pub struct PgBillingProjectAdmission {
@@ -163,7 +224,7 @@ pub struct PgBillingProjectAdmission {
     billing_service: Option<Arc<BillingService>>,
     cache: Option<Arc<dyn CacheBackend>>,
     clock: Arc<dyn CacheClock>,
-    local_verdicts: Mutex<TtlCache<Option<PaymentAuthorization>>>,
+    remembered: Arc<Mutex<RememberedVerdicts>>,
 }
 
 impl fmt::Debug for PgBillingProjectAdmission {
@@ -187,6 +248,14 @@ impl PgBillingProjectAdmission {
         cache: Option<Arc<dyn CacheBackend>>,
         clock: Arc<dyn CacheClock>,
     ) -> Self {
+        let remembered = Arc::new(Mutex::new(RememberedVerdicts {
+            verdicts: TtlCache::new(MAX_CACHED_PROJECTS),
+            forgotten: 0,
+        }));
+        let mut gates = GATES_OF_THIS_PROCESS.lock();
+        gates.retain(|gate| gate.strong_count() > 0);
+        gates.push(Arc::downgrade(&remembered));
+        drop(gates);
         Self {
             pool,
             billing_enabled,
@@ -194,7 +263,7 @@ impl PgBillingProjectAdmission {
             billing_service,
             cache,
             clock,
-            local_verdicts: Mutex::new(TtlCache::new(MAX_CACHED_PROJECTS)),
+            remembered,
         }
     }
 
@@ -228,21 +297,6 @@ impl PgBillingProjectAdmission {
     /// Whether `BILLING_ENABLED` is active on this gate.
     pub fn is_billing_enabled(&self) -> bool {
         self.billing_enabled
-    }
-
-    /// Invalidates cached admission verdicts for `project_id` locally and in Valkey.
-    pub async fn invalidate(&self, project_id: &str) {
-        let key = project_id.trim().to_ascii_lowercase();
-        self.local_verdicts.lock().delete(&key);
-        if !self.billing_enabled {
-            return;
-        }
-        if let Some(cache) = &self.cache {
-            let gen_key = shared_generation_key(&key);
-            let next_gen = Utc::now().timestamp_millis().to_string();
-            let _ = cache.set(&gen_key, next_gen, SHARED_GENERATION_TTL).await;
-            let _ = cache.delete(&shared_verdict_key(&key)).await;
-        }
     }
 
     /// Evaluates whether `project_id` may incur pay-as-you-go charges.
@@ -413,7 +467,12 @@ impl PgBillingProjectAdmission {
             return Ok(true);
         }
         let key = project_id.trim().to_ascii_lowercase();
-        if let Some(cached) = self.local_verdicts.lock().get(&key, self.clock.now()) {
+        let (cached, forgotten) = {
+            let mut remembered = self.remembered.lock();
+            let cached = remembered.verdicts.get(&key, self.clock.now());
+            (cached, remembered.forgotten)
+        };
+        if let Some(cached) = cached {
             if cached.is_some() {
                 return Ok(true);
             }
@@ -430,9 +489,11 @@ impl PgBillingProjectAdmission {
         } else {
             DENIAL_CACHE_TTL
         };
-        self.local_verdicts
-            .lock()
-            .set(&key, authorization, ttl, self.clock.now());
+        let mut remembered = self.remembered.lock();
+        if remembered.forgotten == forgotten {
+            let now = self.clock.now();
+            remembered.verdicts.set(&key, authorization, ttl, now);
+        }
         Ok(authorization.is_some())
     }
 
@@ -869,6 +930,7 @@ mod tests {
         let p_paid_trial = Uuid::new_v4();
         let p_free_card = Uuid::new_v4();
         let p_free_nocard = Uuid::new_v4();
+        let p_unknown_plan = Uuid::new_v4();
         let now = Utc::now();
 
         for (pid, slug, plan, cust, status, has_pm, pm_at, mkt, r_id, r_plan) in [
@@ -944,6 +1006,18 @@ mod tests {
                 None,
                 None,
             ),
+            (
+                p_unknown_plan,
+                "p-unk",
+                Some("plan_of_another_account"),
+                Some("cus_3"),
+                Some("active"),
+                Some(true),
+                Some(now),
+                None,
+                None,
+                None,
+            ),
         ] {
             seed(
                 &pool,
@@ -1003,7 +1077,7 @@ mod tests {
             gate.pays_for_held_back_features(&p_reseller.to_string())
                 .await?
         );
-        gate.invalidate(&p_reseller.to_string()).await;
+        forget_billing_answer(Some(cache.as_ref()), &p_reseller.to_string()).await;
 
         // Marketplace active vs inactive.
         assert!(
@@ -1050,6 +1124,10 @@ mod tests {
                 .pays_for_held_back_features(&p_free_nocard.to_string())
                 .await?
         );
+
+        // A plan this server does not know pays for nothing, whatever card is on file.
+        let unknown_plan = p_unknown_plan.to_string();
+        assert!(!gate.can_use_pay_as_you_go(&unknown_plan).await?);
 
         // keep_payment_method CAS NULL -> EQ -> stale skip.
         gate.keep_payment_method(p_paid_trial, true, now, None)

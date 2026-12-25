@@ -44,6 +44,7 @@ ou-notifications.workspace = true
 ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true
+ou-telemetry.workspace = true
 ou-telemetry-jobs.workspace = true
 ou-wire.workspace = true
 ou-workers.workspace = true

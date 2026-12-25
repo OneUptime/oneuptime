@@ -323,6 +323,26 @@ async fn insert_quiet_project(pool: &PgPool, customer: &str) -> Result<Uuid, sql
     Ok(id)
 }
 
+/// Has `project` come from a reseller, who is paid for its plan and its usage.
+async fn redeem_a_resellers_code(pool: &PgPool, project: Uuid) -> Result<(), sqlx::Error> {
+    let redeem = format!(
+        r#"INSERT INTO "Reseller" (_id, version, "resellerId", name, description, username, password)
+           VALUES ('{project}', 1, 'r1', 'Resells', '', 'r1', 'r1');
+           INSERT INTO "ResellerPlan"
+               (_id, version, "resellerId", "planId", name, "planType", description)
+           VALUES ('{project}', 1, '{project}', 'p1', 'P1', 'Growth', '');
+           INSERT INTO "PromoCode"
+               (_id, version, "promoCodeId", "userEmail", "resellerId", "projectId", "isPromoCodeUsed")
+           VALUES ('{project}', 1, 'c1', 'r@example.com', '{project}', '{project}', true);
+           UPDATE "Project" SET "resellerId" = '{project}', "resellerPlanId" = '{project}'
+           WHERE _id = '{project}';"#
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(redeem))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Sets columns of a project, as SQL.
 async fn set(pool: &PgPool, project: Uuid, columns: &'static str) -> Result<(), sqlx::Error> {
     let update = format!(r#"UPDATE "Project" SET {columns} WHERE _id = $1"#);
@@ -1949,23 +1969,25 @@ async fn a_free_projects_monitors_are_never_written_to_stripe() -> TestResult {
     assert!(server.mock.take_calls().is_empty());
     assert_eq!(monitor_counts(&pool, moved).await?, (Some(0), Some(0)));
 
-    // One that pays is billed for its monitors, unless nobody knows what it pays for.
+    // One that pays is billed for its monitors.
     let paying = insert_project(&pool, "cus_pays", "price_growth_m").await?;
     monitors(paying).await?;
     server.meter("cus_pays")?;
     report(paying).await?;
     assert_eq!(server.written(), count("cus_pays", 2));
     assert_eq!(monitor_counts(&pool, paying).await?, (Some(2), Some(2)));
+    // Where nobody knows which plan a project is on, nobody is billed for its monitors: whether it
+    // has a card is not even asked (#17389), and that a reseller sold it changes nothing.
     let unplanned = insert_project(&pool, "cus_unplanned", "").await?;
     monitors(unplanned).await?;
-    let card = json!([{ "id": "pm_1", "card": { "last4": "4242" } }]);
-    server
-        .mock
-        .on("GET /payment_methods", vec![list(card, false)]);
-    report(unplanned).await?;
-    assert!(server.asked_about("cus_unplanned"));
-    assert_eq!(server.written(), []);
-    assert_eq!(monitor_counts(&pool, unplanned).await?, (Some(2), None));
+    let resold = insert_project(&pool, "cus_resold", "").await?;
+    monitors(resold).await?;
+    redeem_a_resellers_code(&pool, resold).await?;
+    for project in [unplanned, resold] {
+        report(project).await?;
+        assert!(server.mock.take_calls().is_empty());
+        assert_eq!(monitor_counts(&pool, project).await?, (Some(2), None));
+    }
     // A project that is gone has nothing to be told of.
     assert_eq!(report(Uuid::new_v4()).await?, 1);
     Ok(())

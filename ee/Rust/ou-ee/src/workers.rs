@@ -27,6 +27,7 @@ use crate::pg_governance::{
 };
 use crate::pg_license::{run_report_user_count, PgLicenseStore};
 use crate::pg_marketplace::PgMarketplaceStore;
+use crate::plan_change_notices::SubscriptionNotices;
 use crate::server::is_billing_enabled;
 use crate::session_length::SessionLengthProvider;
 use crate::vercel_marketplace_api::VercelMarketplaceApi;
@@ -95,6 +96,8 @@ pub struct EnterpriseJobContext {
     pub semaphore: Arc<Semaphore>,
     /// Optional transactional billing mailer (`ProjectSubscriptionOverdue.hbs`).
     pub billing_mailer: Option<Arc<dyn BillingMailer>>,
+    /// Who hears that a purchase, and with it its project's subscription, changed.
+    pub notices: SubscriptionNotices,
     /// Base dashboard URL for overdue email links.
     pub dashboard_url: String,
     /// The backup scheduler of this worker: `Backup:RunBackups`'s ticks share it, and a run it
@@ -148,6 +151,7 @@ impl EnterpriseJobContext {
             clickhouse: None,
             semaphore,
             billing_mailer: None,
+            notices: SubscriptionNotices::default(),
             dashboard_url: String::new(),
             backups,
         }
@@ -239,6 +243,13 @@ impl EnterpriseJobContext {
     /// Attaches a [`BillingMailer`] for overdue subscription emails.
     pub fn with_billing_mailer(mut self, mailer: Option<Arc<dyn BillingMailer>>) -> Self {
         self.billing_mailer = mailer;
+        self
+    }
+
+    /// The same, telling `notices` of every purchase that changes a project's subscription.
+    #[must_use]
+    pub fn telling(mut self, notices: SubscriptionNotices) -> Self {
+        self.notices = notices;
         self
     }
 
@@ -542,6 +553,7 @@ impl EnterpriseJobExecutor {
                     plans,
                     semaphore: &self.ctx.semaphore,
                     cache: self.ctx.cache.as_deref().unwrap_or(&local_cache),
+                    notices: &self.ctx.notices,
                 };
                 if spec.name == "Marketplace:ReportUsage" {
                     let run = billing
@@ -598,6 +610,7 @@ impl EnterpriseJobExecutor {
                         plans,
                         semaphore: &self.ctx.semaphore,
                         cache: self.ctx.cache.as_deref().unwrap_or(&local_cache),
+                        notices: &self.ctx.notices,
                     },
                     api: &self.ctx.vercel_marketplace_api,
                     encryption_secret: secret.as_deref().unwrap_or("secret"),
