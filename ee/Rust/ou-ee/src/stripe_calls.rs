@@ -76,6 +76,12 @@ const FINISHED_SUBSCRIPTION_STATUSES: [&str; 2] = ["canceled", "incomplete_expir
 /// Subscription statuses Stripe refuses a payment method change in
 /// (`STATUSES_REFUSING_PAYMENT_METHOD_UPDATE`).
 const STATUSES_REFUSING_PAYMENT_METHOD_UPDATE: [&str; 1] = ["incomplete"];
+/// The metadata of a subscription that says which one it was made in place of.
+const REPLACED_SUBSCRIPTION_METADATA_KEY: &str = "replacedSubscriptionId";
+/// How long a second request for the same replacement gets the first one's answer.
+const SAME_REPLACEMENT_FOR_SECS: i64 = 600;
+/// Ends a subscription on a last invoice, which gives back the unused part of what was paid.
+const WITH_FINAL_INVOICE: [(&str, &str); 2] = [("invoice_now", "true"), ("prorate", "true")];
 
 impl StripeApi<'_> {
     // ------------------------------------------------------------------
@@ -199,7 +205,12 @@ impl StripeApi<'_> {
                 .zip(request.metadata)
                 .map(|(key, (_, value))| (key.as_str(), *value)),
         );
-        let created = self.post("/subscriptions", &params, None).await?;
+        let replaced = request
+            .metadata
+            .iter()
+            .find(|(key, _)| *key == REPLACED_SUBSCRIPTION_METADATA_KEY);
+        let key = replaced.map(|(_, replaced_id)| replacement_key(replaced_id, Utc::now()));
+        let created = self.post("/subscriptions", &params, key.as_deref()).await?;
         let metered_subscription_id = text(&created["id"]);
         for plan in request.server_metered_plans {
             let options = MeteredPlanReportOptions {
@@ -1046,13 +1057,17 @@ impl StripeApi<'_> {
     /// Node's `StripeBillingProvider.changePlan`: preserves paid seats, keeps the longer
     /// trial, swaps price in place when alive or replaces finished/canceled flat-fee and
     /// metered subscriptions cleanly (`#14483` Findings 4 & 5).
+    ///
+    /// Each is replaced once: where an earlier change made the replacement and got no further,
+    /// so that the project does not name it yet, the project goes on with that one (#17774).
     pub(crate) async fn change_plan_full(
         &self,
         request: ChangePlanRequest<'_>,
     ) -> Result<ChangePlanOutcome, BillingError> {
         let now = Utc::now();
-        let flat_path = subscription_path(request.subscription_id);
-        let flat_sub = self.get(&flat_path, &[]).await?;
+        let flat_sub = self
+            .get(&subscription_path(request.subscription_id), &[])
+            .await?;
         let customer_id = id_of(&flat_sub["customer"]).unwrap_or_default().to_string();
 
         let payment_methods = self.get_payment_methods(&customer_id).await?;
@@ -1062,10 +1077,8 @@ impl StripeApi<'_> {
             ));
         }
 
-        let flat_trial_end = subscription_trial_end(&flat_sub);
-        let end_trial_at = resolve_end_trial_at(request.end_trial_at, flat_trial_end, now);
-
-        let metered_sub = match request.metered_subscription_id.filter(|s| !s.is_empty()) {
+        let old_metered_id = request.metered_subscription_id.filter(|s| !s.is_empty());
+        let metered_sub = match old_metered_id {
             Some(mid) => Some(self.get(&subscription_path(mid), &[]).await?),
             None => None,
         };
@@ -1078,27 +1091,42 @@ impl StripeApi<'_> {
         .filter(|p| !p.is_empty())
         .ok_or_else(|| BillingError::BadData("Plan ID is invalid".to_string()))?;
 
-        let flat_status = flat_sub["status"].as_str().unwrap_or_default();
-        let flat_items = list_data(&flat_sub["items"]);
-        let flat_item_id = flat_items.first().and_then(|it| id_of(&it["id"]));
-        let can_swap_flat = !FINISHED_SUBSCRIPTION_STATUSES.contains(&flat_status)
-            && flat_status != "incomplete"
-            && flat_item_id.is_some();
+        let made = if !can_take_a_price(&flat_sub) || metered_sub.as_ref().is_some_and(is_finished)
+        {
+            self.replacements_made(&customer_id, request.project_id)
+                .await?
+        } else {
+            Vec::new()
+        };
 
-        let mut to_cancel: Vec<String> = Vec::new();
-        let new_subscription_id = if can_swap_flat {
-            let item_id = flat_item_id.unwrap_or_default();
-            let qty_str = request.quantity.max(1).to_string();
+        let mut to_cancel: Vec<Value> = Vec::new();
+        let old_trial_end = subscription_trial_end(&flat_sub);
+        let own_flat = if can_take_a_price(&flat_sub) {
+            Some(flat_sub)
+        } else {
+            let mut left = replacements_of(&made, request.subscription_id);
+            let own = left.iter().position(can_take_a_price);
+            let own = own.map(|at| left.remove(at));
+            left.push(flat_sub);
+            to_cancel.extend(left.into_iter().filter(|left| !is_finished(left)));
+            own
+        };
+        let own_trial_end = own_flat.as_ref().and_then(subscription_trial_end);
+        let trial_end_at_stripe = old_trial_end.max(own_trial_end);
+        let end_trial_at = resolve_end_trial_at(request.end_trial_at, trial_end_at_stripe, now);
+
+        let qty_str = request.quantity.max(1).to_string();
+        let new_subscription_id = if let Some(own_flat) = own_flat {
             let proration = if end_trial_at.is_some() {
                 "none"
             } else {
                 "create_prorations"
             };
             let extended_trial = end_trial_at
-                .filter(|target| flat_trial_end.is_none_or(|cur| *target > cur))
+                .filter(|target| own_trial_end.is_none_or(|cur| *target > cur))
                 .map(|dt| dt.timestamp().to_string());
             let mut params = vec![
-                ("items[0][id]", item_id),
+                ("items[0][id]", first_item_id(&own_flat).unwrap_or_default()),
                 ("items[0][price]", target_price),
                 ("items[0][quantity]", qty_str.as_str()),
                 ("proration_behavior", proration),
@@ -1106,11 +1134,15 @@ impl StripeApi<'_> {
             if let Some(ref ts) = extended_trial {
                 params.push(("trial_end", ts.as_str()));
             }
-            self.post(&flat_path, &params, None).await?;
-            request.subscription_id.to_string()
+            let id = id_of(&own_flat["id"]).unwrap_or(request.subscription_id);
+            self.post(&subscription_path(id), &params, None).await?;
+            id.to_string()
         } else {
-            let qty_str = request.quantity.max(1).to_string();
             let trial_str = trial_end(end_trial_at, now);
+            // In place of one whose first payment failed too: under the same key Stripe would
+            // answer with that one again.
+            let unpaid = to_cancel.first().and_then(|left| id_of(&left["id"]));
+            let key = replacement_key(unpaid.unwrap_or(request.subscription_id), now);
             let created = self
                 .post(
                     "/subscriptions",
@@ -1123,58 +1155,64 @@ impl StripeApi<'_> {
                         ("metadata[projectId]", request.project_id),
                         ("metadata[replacedSubscriptionId]", request.subscription_id),
                     ],
-                    None,
+                    Some(&key),
                 )
                 .await?;
-            if !FINISHED_SUBSCRIPTION_STATUSES.contains(&flat_status) {
-                to_cancel.push(request.subscription_id.to_string());
-            }
             text(&created["id"])
         };
 
-        let new_metered_subscription_id = match (request.metered_subscription_id, metered_sub) {
-            (Some(mid), Some(msub))
-                if !FINISHED_SUBSCRIPTION_STATUSES
-                    .contains(&msub["status"].as_str().unwrap_or_default()) =>
+        let own_metered = match (old_metered_id, metered_sub) {
+            (Some(mid), Some(ended)) if is_finished(&ended) => {
+                replacements_of(&made, mid).into_iter().next()
+            }
+            (_, alive) => alive,
+        };
+        let new_metered_subscription_id = if let Some(own_metered) = own_metered {
+            let mid = id_of(&own_metered["id"]).or(old_metered_id);
+            let mid = mid.unwrap_or_default();
+            let metered_trial_end = subscription_trial_end(&own_metered);
+            if let Some(target) =
+                end_trial_at.filter(|target| metered_trial_end.is_none_or(|cur| *target > cur))
             {
-                let metered_trial_end = subscription_trial_end(&msub);
-                if let Some(target) =
-                    end_trial_at.filter(|target| metered_trial_end.is_none_or(|cur| *target > cur))
-                {
-                    let ts = target.timestamp().to_string();
-                    self.post(
-                        &subscription_path(mid),
-                        &[("trial_end", ts.as_str()), ("proration_behavior", "none")],
-                        None,
-                    )
-                    .await?;
-                }
-                mid.to_string()
+                let ts = target.timestamp().to_string();
+                self.post(
+                    &subscription_path(mid),
+                    &[("trial_end", ts.as_str()), ("proration_behavior", "none")],
+                    None,
+                )
+                .await?;
             }
-            (old_mid, _) => {
-                let mut metadata = vec![("projectId", request.project_id)];
-                if let Some(old_id) = old_mid.filter(|s| !s.is_empty()) {
-                    metadata.push(("replacedSubscriptionId", old_id));
-                }
-                let created = self
-                    .subscribe_to_metered_plan(SubscribeToMeteredPlan {
-                        project_id: request.project_id,
-                        customer_id: &customer_id,
-                        server_metered_plans: request.server_metered_plans,
-                        trial_date: end_trial_at,
-                        default_payment_method_id: None,
-                        promo_code: None,
-                        metadata: &metadata,
-                    })
-                    .await?;
-                created.metered_subscription_id
+            mid.to_string()
+        } else {
+            let mut metadata = vec![("projectId", request.project_id)];
+            if let Some(old_id) = old_metered_id {
+                metadata.push((REPLACED_SUBSCRIPTION_METADATA_KEY, old_id));
             }
+            let created = self
+                .subscribe_to_metered_plan(SubscribeToMeteredPlan {
+                    project_id: request.project_id,
+                    customer_id: &customer_id,
+                    server_metered_plans: request.server_metered_plans,
+                    trial_date: end_trial_at,
+                    default_payment_method_id: None,
+                    promo_code: None,
+                    metadata: &metadata,
+                })
+                .await?;
+            created.metered_subscription_id
         };
 
         let mut pending_cancel = Vec::new();
-        for old_id in to_cancel {
-            if self.delete(&subscription_path(&old_id), &[]).await.is_err() {
-                pending_cancel.push(old_id);
+        for left in to_cancel {
+            let id = text(&left["id"]);
+            // One that was paid for beside the project's own gives back what is left of it.
+            let settled: &[(&str, &str)] = if can_take_a_price(&left) {
+                &WITH_FINAL_INVOICE
+            } else {
+                &[]
+            };
+            if self.delete(&subscription_path(&id), settled).await.is_err() {
+                pending_cancel.push(id);
             }
         }
 
@@ -1184,6 +1222,24 @@ impl StripeApi<'_> {
             trial_ends_at: end_trial_at,
             subscription_ids_pending_cancellation: pending_cancel,
         })
+    }
+
+    /// The subscriptions that go on of those made for the project in place of others, newest
+    /// first.
+    async fn replacements_made(
+        &self,
+        customer_id: &str,
+        project_id: &str,
+    ) -> Result<Vec<Value>, BillingError> {
+        let query = [("customer", customer_id), ("limit", "100")];
+        let subscriptions = self.get("/subscriptions", &query).await?;
+        let is_the_projects = |subscription: &&Value| {
+            let named = subscription["metadata"]["projectId"].as_str();
+            named.is_some_and(|id| id.eq_ignore_ascii_case(project_id))
+                && !is_finished(subscription)
+        };
+        let subscriptions = list_data(&subscriptions).iter();
+        Ok(subscriptions.filter(is_the_projects).cloned().collect())
     }
 
     /// Node's `StripeBillingProvider.extendTrial` (`#14484` Finding 5): validates all
@@ -1385,6 +1441,39 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
+/// Whether a subscription is over: it bills nothing more, and cannot be changed.
+fn is_finished(subscription: &Value) -> bool {
+    let status = subscription["status"].as_str().unwrap_or_default();
+    FINISHED_SUBSCRIPTION_STATUSES.contains(&status)
+}
+
+/// The first of a subscription's items: a plan's subscription has one, with the plan's price.
+fn first_item_id(subscription: &Value) -> Option<&str> {
+    let items = list_data(&subscription["items"]);
+    items.first().and_then(|item| id_of(&item["id"]))
+}
+
+/// Whether a plan's subscription can be given another price where it is.
+fn can_take_a_price(subscription: &Value) -> bool {
+    !is_finished(subscription)
+        && subscription["status"].as_str() != Some("incomplete")
+        && first_item_id(subscription).is_some()
+}
+
+/// Those of `made` that were made in place of `replaced_id`.
+fn replacements_of(made: &[Value], replaced_id: &str) -> Vec<Value> {
+    let replaces =
+        |one: &&Value| one["metadata"][REPLACED_SUBSCRIPTION_METADATA_KEY] == replaced_id;
+    made.iter().filter(replaces).cloned().collect()
+}
+
+/// The key a replacement is asked for with, so that two servers that replace a subscription at
+/// the same moment make one. It is another after a while, as Stripe keeps a failure under it too.
+fn replacement_key(replaced_id: &str, now: DateTime<Utc>) -> String {
+    let period = now.timestamp() / SAME_REPLACEMENT_FOR_SECS;
+    format!("replace-{replaced_id}-{period}")
+}
+
 fn subscription_trial_end(subscription: &Value) -> Option<DateTime<Utc>> {
     subscription["trial_end"]
         .as_i64()
@@ -1558,6 +1647,16 @@ mod tests {
 
     fn at(secs: i64, millis: u32) -> DateTime<Utc> {
         DateTime::from_timestamp(secs, millis * 1_000_000).unwrap_or_default()
+    }
+
+    /// Stripe keeps a failure under the key too, so it is not the same for ever.
+    #[test]
+    fn a_replacement_asked_for_again_has_the_same_key_for_ten_minutes() {
+        let first = at(1_700_000_400, 0);
+        let key = replacement_key("sub_1", first);
+        assert_eq!(replacement_key("sub_1", at(1_700_000_999, 999)), key);
+        assert_ne!(replacement_key("sub_1", at(1_700_001_000, 0)), key);
+        assert_ne!(replacement_key("sub_2", first), key);
     }
 
     #[test]
