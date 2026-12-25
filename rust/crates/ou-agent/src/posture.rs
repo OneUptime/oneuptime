@@ -116,6 +116,15 @@ pub fn normalize_probe(raw: RawProbe) -> NormalizedProbe {
     }
 }
 
+/// A time limit in words: `15s`, `50ms`.
+pub(crate) fn shown_limit(limit: Duration) -> String {
+    if limit >= Duration::from_secs(1) {
+        format!("{}s", limit.as_secs_f64().round())
+    } else {
+        format!("{}ms", limit.as_millis())
+    }
+}
+
 /// A look bounded by `timeout`: one that takes longer is an unreachable resource.
 pub async fn probe_within(
     timeout: Duration,
@@ -123,18 +132,14 @@ pub async fn probe_within(
 ) -> NormalizedProbe {
     match tokio::time::timeout(timeout, look).await {
         Ok(raw) => normalize_probe(raw),
-        Err(_) => {
-            let shown = if timeout >= Duration::from_secs(1) {
-                format!("{}s", (timeout.as_millis() as f64 / 1000.0).round())
-            } else {
-                format!("{}ms", timeout.as_millis())
-            };
-            normalize_probe(RawProbe {
-                reachable: false,
-                reach_error: Some(format!("Checking the resource took longer than {shown}, so it counts as unreachable for now.")),
-                ..RawProbe::default()
-            })
-        }
+        Err(_) => normalize_probe(RawProbe {
+            reachable: false,
+            reach_error: Some(format!(
+                "Checking the resource took longer than {}, so it counts as unreachable for now.",
+                shown_limit(timeout)
+            )),
+            ..RawProbe::default()
+        }),
     }
 }
 
