@@ -24,6 +24,8 @@ pub use login_role::TestPgRole;
 pub use silent_relay::SilentRelay;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, PgConnection, PgPool};
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use thiserror::Error;
 pub use tls_database::{DatabaseProtocol, TlsDatabase};
@@ -353,12 +355,18 @@ where
 /// The most memory this process held at any time until now, in kB: for input of a few bytes that
 /// asks for far more than it is. It counts the other tests of the process too, so `cargo nextest`,
 /// which gives each test a process, tells it exactly.
+///
+/// The system adds up what each processor counts only roughly, so its number can be a little
+/// smaller than one it gave before. This one never is.
 #[cfg(target_os = "linux")]
 pub fn most_memory_kb() -> std::io::Result<u64> {
+    static MOST: AtomicU64 = AtomicU64::new(0);
     let status = std::fs::read_to_string("/proc/self/status")?;
     let most = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
-    most.and_then(|most| most.trim().strip_suffix(" kB")?.parse().ok())
-        .ok_or_else(|| std::io::Error::other("/proc/self/status has no VmHWM"))
+    let most = most
+        .and_then(|most| most.trim().strip_suffix(" kB")?.parse().ok())
+        .ok_or_else(|| std::io::Error::other("/proc/self/status has no VmHWM"))?;
+    Ok(MOST.fetch_max(most, Ordering::Relaxed).max(most))
 }
 
 /// A ClickHouse server's address and credentials, read from `OU_TEST_CLICKHOUSE_URL`.

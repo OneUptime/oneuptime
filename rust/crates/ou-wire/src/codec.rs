@@ -2,7 +2,7 @@
 //! `packages/Common/Types/JSONFunctions.ts`.
 
 use crate::object_type::ObjectType;
-use crate::sanitize::sanitize_wire_object_keys;
+use crate::sanitize::is_wire_key_kept;
 use serde_json::{json, Map, Value};
 use thiserror::Error;
 
@@ -172,64 +172,59 @@ pub fn deserialize_value(value: &Value, is_nested: bool) -> Result<WireValue, Wi
                     return decode_tagged(obj_type, map);
                 }
             }
-            let sanitized = sanitize_wire_object_keys(map, is_nested);
             let mut out = Map::new();
-            for (k, v) in sanitized {
-                let decoded_child = deserialize_value(&v, true)?;
-                out.insert(k, serialize_value(&decoded_child));
+            for (key, child) in map {
+                if is_wire_key_kept(key, child, is_nested) {
+                    out.insert(
+                        key.clone(),
+                        serialize_value(deserialize_value(child, true)?),
+                    );
+                }
             }
             Ok(WireValue::Object(out))
         }
     }
 }
 
-/// Serializes a `WireValue` back into the exact OneUptime wire JSON representation.
-pub fn serialize_value(value: &WireValue) -> Value {
+/// Serializes a `WireValue` back into the exact OneUptime wire JSON representation. Its values are
+/// moved there, not copied.
+pub fn serialize_value(value: WireValue) -> Value {
     match value {
         WireValue::Null => Value::Null,
-        WireValue::Bool(b) => Value::Bool(*b),
-        WireValue::Number(n) => Value::Number(n.clone()),
-        WireValue::String(s) => Value::String(s.clone()),
-        WireValue::Array(items) => Value::Array(items.iter().map(serialize_value).collect()),
-        WireValue::Object(map) => Value::Object(map.clone()),
+        WireValue::Bool(b) => Value::Bool(b),
+        WireValue::Number(n) => Value::Number(n),
+        WireValue::String(s) => Value::String(s),
+        WireValue::Array(items) => serialize_values(items),
+        WireValue::Object(map) => Value::Object(map),
         WireValue::TaggedString { object_type, value } => {
-            json!({ "_type": object_type.as_str(), "value": value })
+            tagged(object_type, [("value", value.into())])
         }
         WireValue::TaggedNumber { object_type, value } => {
-            json!({ "_type": object_type.as_str(), "value": value })
+            tagged(object_type, [("value", value.into())])
         }
         WireValue::Buffer(bytes) => {
             json!({ "_type": "Buffer", "value": { "type": "Buffer", "data": bytes } })
         }
-        WireValue::ComparisonOp { op, value } => {
-            json!({ "_type": op.as_str(), "value": value })
-        }
+        WireValue::ComparisonOp { op, value } => tagged(op, [("value", value)]),
         WireValue::InBetween {
             start_value,
             end_value,
             includes_end,
         } => {
-            let mut obj = Map::new();
-            obj.insert("_type".to_string(), Value::String("InBetween".to_string()));
-            obj.insert("startValue".to_string(), start_value.clone());
-            obj.insert("endValue".to_string(), end_value.clone());
-            if !includes_end {
-                obj.insert("includesEnd".to_string(), Value::Bool(false));
-            }
-            Value::Object(obj)
+            let bounds = [("startValue", start_value), ("endValue", end_value)];
+            let without_end = (!includes_end).then_some(("includesEnd", false.into()));
+            tagged(ObjectType::InBetween, bounds.into_iter().chain(without_end))
         }
-        WireValue::NullOp(op) => json!({ "_type": op.as_str(), "value": Value::Null }),
-        WireValue::TextOp { op, value } => json!({ "_type": op.as_str(), "value": value }),
-        WireValue::MultiSearch { value, fields } => {
-            json!({ "_type": "MultiSearch", "value": value, "fields": fields })
-        }
-        WireValue::WildcardOp { op, values } => json!({ "_type": op.as_str(), "value": values }),
-        WireValue::IncludesOp { op, values } => {
-            let serialized: Vec<Value> = values.iter().map(serialize_value).collect();
-            json!({ "_type": op.as_str(), "value": serialized })
-        }
+        WireValue::NullOp(op) => tagged(op, [("value", Value::Null)]),
+        WireValue::TextOp { op, value } => tagged(op, [("value", value.into())]),
+        WireValue::MultiSearch { value, fields } => tagged(
+            ObjectType::MultiSearch,
+            [("value", value.into()), ("fields", fields.into())],
+        ),
+        WireValue::WildcardOp { op, values } => tagged(op, [("value", values.into())]),
+        WireValue::IncludesOp { op, values } => tagged(op, [("value", serialize_values(values))]),
         WireValue::IncludesAnyOfGroups(groups) => {
-            json!({ "_type": "IncludesAnyOfGroups", "value": groups })
+            tagged(ObjectType::IncludesAnyOfGroups, [("value", groups.into())])
         }
         WireValue::OwnedBy {
             match_mode,
@@ -238,31 +233,48 @@ pub fn serialize_value(value: &WireValue) -> Value {
             me,
             my_teams,
         } => {
-            let mut obj = Map::new();
-            obj.insert("_type".to_string(), Value::String("OwnedBy".to_string()));
-            obj.insert("match".to_string(), Value::String(match_mode.clone()));
-            obj.insert("userIds".to_string(), json!(user_ids));
-            obj.insert("teamIds".to_string(), json!(team_ids));
-            if *me {
-                obj.insert("me".to_string(), Value::Bool(true));
-            }
-            if *my_teams {
-                obj.insert("myTeams".to_string(), Value::Bool(true));
-            }
-            Value::Object(obj)
+            let owners = [
+                ("match", match_mode.into()),
+                ("userIds", user_ids.into()),
+                ("teamIds", team_ids.into()),
+            ];
+            let me = me.then_some(("me", true.into()));
+            let my_teams = my_teams.then_some(("myTeams", true.into()));
+            let owners = owners.into_iter().chain(me).chain(my_teams);
+            tagged(ObjectType::OwnedBy, owners)
         }
         WireValue::LinkedTo {
             match_mode,
             relations,
-        } => {
-            json!({ "_type": "LinkedTo", "match": match_mode, "relations": relations })
-        }
-        WireValue::FilterGroups { match_mode, groups } => {
-            let serialized: Vec<Value> = groups.iter().map(serialize_value).collect();
-            json!({ "_type": "FilterGroups", "match": match_mode, "groups": serialized })
-        }
-        WireValue::TaggedStructured { raw, .. } => Value::Object(raw.clone()),
+        } => tagged(
+            ObjectType::LinkedTo,
+            [
+                ("match", match_mode.into()),
+                ("relations", relations.into()),
+            ],
+        ),
+        WireValue::FilterGroups { match_mode, groups } => tagged(
+            ObjectType::FilterGroups,
+            [
+                ("match", match_mode.into()),
+                ("groups", serialize_values(groups)),
+            ],
+        ),
+        WireValue::TaggedStructured { raw, .. } => Value::Object(raw),
     }
+}
+
+fn serialize_values(values: Vec<WireValue>) -> Value {
+    values.into_iter().map(serialize_value).collect()
+}
+
+/// `{ "_type": <object type>, ... }` with `fields` in it.
+fn tagged(
+    object_type: ObjectType,
+    fields: impl IntoIterator<Item = (&'static str, Value)>,
+) -> Value {
+    let object_type = Value::from(object_type.as_str());
+    fields.into_iter().chain([("_type", object_type)]).collect()
 }
 
 fn require_string_field(

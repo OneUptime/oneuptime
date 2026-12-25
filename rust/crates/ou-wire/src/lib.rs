@@ -26,8 +26,7 @@ pub use pagination::{
     LIMIT_PER_PROJECT,
 };
 pub use sanitize::{
-    copy_safe_json_value, flatten_object, is_unsafe_path_segment, nest_json,
-    sanitize_wire_object_keys, UNSAFE_PATH_SEGMENTS,
+    copy_safe_json_value, flatten_object, is_unsafe_path_segment, nest_json, UNSAFE_PATH_SEGMENTS,
 };
 pub use stored_json::{
     read_stored_json, read_stored_row, storable_json, storable_text, with_signed_year,
@@ -68,7 +67,7 @@ mod tests {
             let wire = &entry["wire"];
             let expected = &entry["roundTripped"];
             let decoded = deserialize_value(wire, false)?;
-            let reencoded = serialize_value(&decoded);
+            let reencoded = serialize_value(decoded);
             assert_eq!(&reencoded, expected, "golden mismatch for variant {name}");
         }
 
@@ -76,7 +75,7 @@ mod tests {
         let proto_in = &golden["protoDeserialize"]["input"];
         let proto_expected = &golden["protoDeserialize"]["output"];
         let proto_decoded = deserialize_value(proto_in, false)?;
-        assert_eq!(&serialize_value(&proto_decoded), proto_expected);
+        assert_eq!(&serialize_value(proto_decoded), proto_expected);
 
         // nestJson golden parity
         let nest_in = golden["nestJson"]["input"]
@@ -102,7 +101,7 @@ mod tests {
         // parse_wire_json success & JSON error
         let parsed = parse_wire_json(r#"{"ok":true,"arr":[1,"x",null]}"#)?;
         assert_eq!(
-            serialize_value(&parsed),
+            serialize_value(parsed),
             json!({"ok": true, "arr": [1, "x", null]})
         );
         assert!(matches!(
@@ -113,7 +112,7 @@ mod tests {
         // Untagged object with unknown _type stays plain object
         let unknown_tag = deserialize_value(&json!({"_type": "CustomThing", "v": 1}), false)?;
         assert_eq!(
-            serialize_value(&unknown_tag),
+            serialize_value(unknown_tag),
             json!({"_type": "CustomThing", "v": 1})
         );
 
@@ -123,19 +122,19 @@ mod tests {
             false,
         )?;
         assert_eq!(
-            serialize_value(&perm),
+            serialize_value(perm),
             json!({"_type": "Permission", "value": "ProjectOwner"})
         );
         let null_name = deserialize_value(&json!({"_type": "Name", "value": null}), false)?;
         assert_eq!(
-            serialize_value(&null_name),
+            serialize_value(null_name),
             json!({"_type": "Name", "value": ""})
         );
 
         // Port as string and out-of-range error
         let port_str = deserialize_value(&json!({"_type": "Port", "value": "8080"}), false)?;
         assert_eq!(
-            serialize_value(&port_str),
+            serialize_value(port_str),
             json!({"_type": "Port", "value": 8080})
         );
         assert!(deserialize_value(&json!({"_type": "Port", "value": 70000}), false).is_err());
@@ -171,7 +170,7 @@ mod tests {
         // Wildcard single string form + invalid element
         let wc = deserialize_value(&json!({"_type": "Wildcard", "value": "svc-*"}), false)?;
         assert_eq!(
-            serialize_value(&wc),
+            serialize_value(wc),
             json!({"_type": "Wildcard", "value": ["svc-*"]})
         );
         assert!(deserialize_value(&json!({"_type": "Wildcard", "value": [1]}), false).is_err());
@@ -187,7 +186,7 @@ mod tests {
         let owned_default =
             deserialize_value(&json!({"_type": "OwnedBy", "myTeams": true}), false)?;
         assert_eq!(
-            serialize_value(&owned_default),
+            serialize_value(owned_default),
             json!({"_type": "OwnedBy", "match": "AnyOf", "userIds": [], "teamIds": [], "myTeams": true})
         );
         assert!(deserialize_value(&json!({"_type": "LinkedTo"}), false).is_err());
