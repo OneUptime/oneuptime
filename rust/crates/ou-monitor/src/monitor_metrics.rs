@@ -537,7 +537,7 @@ fn emit_server_monitor_metrics(
         if let Some(ifaces) = net.get("interfaces").and_then(Value::as_array) {
             for iface in ifaces {
                 let iname = iface
-                    .get("name")
+                    .get("interfaceName")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .unwrap_or("")
