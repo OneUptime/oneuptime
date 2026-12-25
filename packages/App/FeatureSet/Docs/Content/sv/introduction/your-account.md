@@ -81,6 +81,8 @@ Ett nytt lösenord loggar ut alla enheter från ditt konto, och varje återstäl
 
 Alla sidor som anger ett lösenord kräver samma sak: registreringen, återställningslänken från **Glömt lösenord?**, den här sidan och en serveradministratörs **Ange lösenord**. Ett lösenord som du angav före den här regeln fortsätter att fungera tills du ändrar det.
 
+Innan adressen till ett nytt konto har bekräftats kan ingen logga in med dess lösenord. Loggar du först in på ett annat sätt, till exempel med Google, Microsoft, SSO eller en inloggningslänk, bekräftar det din adress och tar bort lösenordet, eftersom någon annan kan ha valt det. OneUptime mejlar dig när det händer, och med **Glömt lösenord?** anger du ett nytt.
+
 ### Lägg till en passnyckel
 
 :::steps

@@ -379,15 +379,16 @@ pub(super) async fn spend_link_carried(
 }
 
 /// Spends the sign-in link `token` that signs `user` in, so it signs in
-/// once (`UserService.consumeMagicLinkToken`), and marks the address it
-/// proved as verified.
+/// once (`UserService.consumeMagicLinkToken`), and confirms the address it
+/// proved ([`confirm_proved_address`]).
 pub(super) async fn spend_sign_in_link(
     state: &IdentityAppState,
     user: &mut UserRecord,
     token: &str,
 ) -> Result<(), AuthError> {
     let secret = &state.config.encryption_secret;
-    spend_link_in(state.store.as_ref(), secret, user, token).await
+    spend_link_in(state.store.as_ref(), secret, user, token).await?;
+    confirm_proved_address(state, user).await
 }
 
 /// [`spend_sign_in_link`] in `store`, whose links are hashed with `secret`.
@@ -406,22 +407,6 @@ pub(super) async fn spend_link_in(
     }
     user.magic_link_token = None;
     user.magic_link_expires_at = None;
-    if !user.is_email_verified {
-        let read = user.clone();
-        user.is_email_verified = true;
-        match store.update_user(&read, user).await {
-            Ok(_) => {
-                let _ = store.on_email_verified(&user.id).await;
-            }
-            Err(error) => {
-                tracing::error!(
-                    %error,
-                    user_id = %user.id,
-                    "Failed to mark email verified after spending sign-in link."
-                );
-            }
-        }
-    }
     Ok(())
 }
 

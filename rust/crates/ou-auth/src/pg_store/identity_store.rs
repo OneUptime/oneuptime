@@ -257,6 +257,21 @@ impl IdentityStore for PgIdentityStore {
         Ok(())
     }
 
+    async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(false);
+        };
+        // An account's last use outlives its sessions, which are deleted some time after they end.
+        sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM "User" WHERE "_id" = $1 AND "lastActive" IS NOT NULL)
+                   OR EXISTS (SELECT 1 FROM "UserSession" WHERE "userId" = $1)"#,
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
     async fn create_first_user(
         &self,
         user: UserRecord,

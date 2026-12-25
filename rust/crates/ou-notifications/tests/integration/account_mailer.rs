@@ -204,6 +204,12 @@ async fn every_account_mail_kind_renders_and_sends_through_mail_service() -> Tes
             "tok-verify",
         ),
         (
+            AccountMailKind::SignUpWelcome,
+            "Please verify email.",
+            Some("https://oneuptime.test/accounts/verify-email/tok-verify"),
+            "<strong>Didn't sign up?</strong> Ignore this email",
+        ),
+        (
             AccountMailKind::AccountAlreadyExists,
             "You already have a OneUptime account",
             Some("https://oneuptime.test/accounts/login"),
@@ -220,6 +226,12 @@ async fn every_account_mail_kind_renders_and_sends_through_mail_service() -> Tes
             "Email verified",
             None,
             "verified",
+        ),
+        (
+            AccountMailKind::SignUpPasswordRemoved,
+            "Your OneUptime password was removed",
+            None,
+            r#"<a href="https://oneuptime.test/accounts/forgot-password">Set a new password</a>"#,
         ),
         (
             AccountMailKind::StatusPageForgotPassword,
@@ -261,7 +273,7 @@ async fn every_account_mail_kind_renders_and_sends_through_mail_service() -> Tes
         );
     }
 
-    assert_eq!(sent.lock().len(), 11);
+    assert_eq!(sent.lock().len(), 13);
     Ok(())
 }
 

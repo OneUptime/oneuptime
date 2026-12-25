@@ -634,7 +634,8 @@ async fn an_invitation_sso_sign_in_is_answered_alike_and_takes_only_a_signed_lin
             is_cloud
         );
         // On the cloud the link was spent, the invitation accepted and the
-        // address verified; a self-hosted server wrote nothing.
+        // address verified, which ended the password chosen before; a
+        // self-hosted server wrote nothing.
         assert_eq!(
             app.store
                 .find_email_verification_token(token)
@@ -654,6 +655,7 @@ async fn an_invitation_sso_sign_in_is_answered_alike_and_takes_only_a_signed_lin
             .await?
             .ok_or("no account")?;
         assert_eq!(account.is_email_verified, is_cloud);
+        assert_eq!(account.is_password_generated, is_cloud);
         // And its permissions were built once it was in the project.
         let (built, projects) = match is_cloud {
             true => (vec![account.id], vec![vec![PROJECT.to_string()]]),

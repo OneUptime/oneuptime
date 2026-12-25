@@ -11,8 +11,9 @@
 //! The OneUptime account is the one with that email address, or a new one, under the rules of
 //! Sign in with Microsoft: an email address Vercel has not verified is never matched; an account
 //! with two-factor authentication, or a master admin's, signs in with its password (they are in
-//! the project all the same); an account whose own address was never verified is sent a
-//! verification link first. Only on OneUptime Cloud, where the integration's credentials are set.
+//! the project all the same). An account whose own address waits to be confirmed has it confirmed
+//! by that, and loses a password that nobody has signed in with, as somebody else may have
+//! registered it. Only on OneUptime Cloud, where the integration's credentials are set.
 
 use crate::cloud_marketplace_adapters::{MarketplacePurchase, PurchaseStatus};
 use crate::vercel_marketplace_billing::said;
@@ -338,11 +339,7 @@ impl VercelSignIn {
             )));
         }
         let account = identity
-            .marketplace_account(
-                email,
-                person.name.as_deref(),
-                "Then open OneUptime from Vercel again.",
-            )
+            .marketplace_account(email, person.name.as_deref())
             .await?;
         Ok(match account {
             MarketplaceAccount::Found(user) => Ok(*user),

@@ -15,7 +15,7 @@ use crate::account_links::{has_expired, is_hyphenated_uuid, js_trim};
 use crate::account_mail::{AccountMail, AccountMailKind, PRODUCT_NAME};
 use crate::crypto_tokens::{DecodeOptions, JsonWebToken, PasswordHash, TokenSigningKey};
 use crate::oidc::is_valid_email;
-use crate::router::{refresh_all_permissions, IdentityAppState};
+use crate::router::{confirm_proved_address, refresh_all_permissions, IdentityAppState};
 use crate::saml::{
     filter_project_teams, SsoTeamMembershipOutcome, PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS,
 };
@@ -542,12 +542,8 @@ async fn join_and_record_consent(
     is_already_member: bool,
 ) -> Result<ProjectSsoConfirmationOutcome, AuthError> {
     let store = state.store.as_ref();
-    if !user.is_email_verified {
-        let mut verified = user.clone();
-        verified.is_email_verified = true;
-        store.update_user(user, &verified).await?;
-        store.on_email_verified(&user.id).await?;
-    }
+    let mut proved = user.clone();
+    confirm_proved_address(state, &mut proved).await?;
     let accepted_invitations = store
         .accept_pending_project_invitations(project_id, &user.id)
         .await?;
