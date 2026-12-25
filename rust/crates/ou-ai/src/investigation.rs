@@ -974,14 +974,26 @@ async fn finalize_and_post_investigation_report(
             .await;
     }
 
-    let reader = services.project_llm.clone().map(|llm| ReportReader {
-        llm,
-        project_id,
-        run_id,
-        incident_id: (subject_kind == "incident").then_some(subject_id),
-        alert_id: (subject_kind == "alert").then_some(subject_id),
-        llm_provider_id,
-    });
+    let subject = match subject_kind {
+        "incident" => Some(InvestigationSubject::Incident(subject_id)),
+        "alert" => Some(InvestigationSubject::Alert(subject_id)),
+        _ => None,
+    };
+    // Only the card of an incident or alert shows a short summary, and only its fix asks how
+    // sure the report is of the cause. Nobody reads either of an insight's triage or a security
+    // case's first look, so the model is not asked again after those.
+    let reader = services
+        .project_llm
+        .clone()
+        .filter(|_| subject.is_some())
+        .map(|llm| ReportReader {
+            llm,
+            project_id,
+            run_id,
+            incident_id: (subject_kind == "incident").then_some(subject_id),
+            alert_id: (subject_kind == "alert").then_some(subject_id),
+            llm_provider_id,
+        });
     let (tldr, confidence) = match &reader {
         Some(reader) => {
             let (tldr, confidence) =
@@ -991,7 +1003,9 @@ async fn finalize_and_post_investigation_report(
         None => (None, None),
     };
     // What the card shows above the report, stored before the report is posted.
-    let summary = tldr.or_else(|| InvestigationTldr::summarize(report).map(|tldr| tldr.summary));
+    let summary = tldr
+        .or_else(|| InvestigationTldr::summarize(report).map(|tldr| tldr.summary))
+        .filter(|_| subject.is_some());
     if let Some(summary) = &summary {
         let stored = sqlx::query(
             r#"UPDATE "AIRun" SET "analysisTldr" = $2, "updatedAt" = now() WHERE "_id" = $1"#,
@@ -1026,13 +1040,8 @@ async fn finalize_and_post_investigation_report(
         result.tool_call_count,
         Some(result.model_name.as_str()),
     );
-    let subject = match subject_kind {
-        "incident" => Some(InvestigationSubject::Incident(subject_id)),
-        "alert" => Some(InvestigationSubject::Alert(subject_id)),
-        _ => None,
-    };
     if subject_kind == "insight" {
-        if let Err(error) = keep_triage(pool, subject_id, report).await {
+        if let Err(error) = keep_triage(pool, subject_id, report, &posted).await {
             tracing::error!(%run_id, "AI insights: could not keep a triage on its insight: {error}");
         }
     }

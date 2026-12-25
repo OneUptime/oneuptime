@@ -31,13 +31,16 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::ai_rules::{telemetry_rules, telemetry_work, RuleFix, RuleService, TelemetryRule};
+use crate::code_task::present::utf16_prefix;
 use crate::insight_scan::correlator::is_duplicate_fix_suppressed;
 use crate::insight_scan::impact_priority::{compare_impact_priority, score_persisted_insight};
 use crate::investigation_card::{database, AiRunRefusal, CardError, AI_OFF};
-use crate::investigation_report::{did_not_finish, iso_date, TERMINAL_RUN_STATUSES};
+use crate::investigation_engine::formatted_date;
+use crate::investigation_report::{did_not_finish, TERMINAL_RUN_STATUSES};
 use crate::investigation_start::InvestigationStarter;
 use crate::pipelines::{accessible_insight, authenticate_user, AiState};
 use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
+use crate::redaction::ToolResultSerializer;
 use crate::run_queue::{send_to_workers, INSUFFICIENT_AI_BALANCE, PROVIDER_MISSING};
 use crate::telemetry_ai::lanes::{FixVerdict, TelemetryAiLane};
 use crate::AiError;
@@ -56,7 +59,8 @@ where <verdict> is exactly one of: code-fault, user-error, expected-denial, infr
 - user-error: an expected consequence of invalid end-user input (bad parameters, malformed values, garbage in a URL). The code rejected it correctly; the input was wrong.
 - expected-denial: an intentional check doing its job — authentication/authorization failures, plan or paywall rejections, rate limits, or security scanners/fuzzers tripping validation on purpose-built probes.
 - infrastructure: an environmental condition (network timeout, connection reset, resource exhaustion, dependency outage) rather than a logic defect.
-- unknown: the evidence does not support a confident verdict.";
+- unknown: the evidence does not support a confident verdict.
+This verdict gates automation: ONLY code-fault findings may get an automatic fix pull request, so classify conservatively — when torn between code-fault and anything else, pick the other one.";
 
 /// What the triage of a service whose exceptions carry no stack trace is told it is
 /// (`EXCEPTION_STACK_TRACE_TRIAGE_FRAMING`).
@@ -253,6 +257,88 @@ where <verdict> is exactly one of: code-fault, user-error, expected-denial, infr
 - unknown: the evidence does not support a confident verdict.
 user-error and expected-denial do not apply to observability findings: do not use them.";
 
+/// What the triage of an AI app whose answers went bad is told it is
+/// (`LLM_BAD_ANSWER_TRIAGE_FRAMING`).
+const LLM_BAD_ANSWER_FRAMING: &str = "IMPORTANT — this is AI APP QUALITY TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read aggregate OpenTelemetry gen_ai.* span counts for this service and found a sharp jump in bad AI answers (failed calls, refusals, cut-off token limits, empty answers, or failing evaluations) compared with its prior baseline. Your job:
+- Identify what changed (recent deploy, prompt/model/parameter update, provider error rate, or max_tokens limit) using aggregate telemetry, recent changes, and code tools when a repository is connected.
+- Respect user privacy strictly: rely on aggregate counts, finish reasons, error types, model names, and code — never quote raw end-user prompts, completions, or PII.
+- Recommend ONE concrete engineering action (e.g., raise max_tokens, pin/roll back the model or prompt template, fix upstream retries/guardrails).
+Cite the evidence for every factual claim. If the telemetry and code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the application's prompt, model configuration, max_tokens limit, tool schema, or response handling caused the bad answers.
+- infrastructure: the upstream LLM provider, rate limit, gateway, or network outage caused the bad answers.
+- expected-denial: safety/content-filter refusals are expected policy enforcement on disallowed inputs.
+- user-error: callers sent malformed or invalid requests.
+- unknown: the evidence does not support a confident verdict.";
+
+/// What the triage of an AI agent that ran away is told it is (`LLM_TOOL_LOOP_TRIAGE_FRAMING`).
+const LLM_TOOL_LOOP_FRAMING: &str = "IMPORTANT — this is AI AGENT RELIABILITY TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) found an AI agent service exhibiting repeated identical tool calls in conversations and/or a sharp spike in turns per conversation compared with its baseline. Your job:
+- Identify why the agent is looping on the named tool or running excessive turns (missing stop condition, unclear tool error response, missing max-iterations cap, or prompt/tool-schema regression) using aggregate traces, recent deploys, and code tools when a repository is connected.
+- Respect user privacy strictly: rely on tool names, aggregate counts, redacted signature hashes, and code — never quote raw user prompts, completions, or raw tool arguments.
+- Recommend ONE concrete engineering fix (e.g., add a per-conversation tool-call dedupe/circuit breaker, cap agent iterations, or fix the looping tool's error/schema handling).
+Cite the evidence for every factual claim. If the telemetry and code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the agent loop, tool handler, prompt, or missing iteration/circuit-breaker guard in application code caused the loop.
+- infrastructure: an external dependency or tool backend failure caused repeated retries.
+- unknown: the evidence does not support a confident verdict.";
+
+/// What the triage of an AI app that costs more is told it is
+/// (`LLM_COST_REGRESSION_TRIAGE_FRAMING`).
+const LLM_COST_REGRESSION_FRAMING: &str = "IMPORTANT — this is AI APP COST TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) found a sharp increase in average LLM tokens or USD cost per call or per conversation compared with this service's baseline (or following a recent deploy). Your job:
+- Identify what drove the token or USD jump (prompt/context bloat, missing prompt caching, higher-priced model switch, unbounded history replay, or extra agent turns) using aggregate telemetry, recent deploys, and code tools when a repository is connected.
+- Respect user privacy strictly: rely on aggregate token/cost metrics, model/operation names, deploy metadata, and code — never quote raw user prompts, completions, or PII.
+- Recommend ONE concrete engineering fix to bring cost/tokens back to baseline.
+Cite the evidence for every factual claim. If the telemetry and code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: a prompt, context-window, model selection, caching, or agent-loop change in application code drove the cost/token increase.
+- infrastructure: provider pricing, gateway routing, or upstream retries outside application code drove the increase.
+- unknown: the evidence does not support a confident verdict.";
+
+/// What the triage of a page that frustrates its visitors is told it is
+/// (`RUM_FRUSTRATION_TRIAGE_FRAMING`).
+const RUM_FRUSTRATION_FRAMING: &str = "IMPORTANT — this is PREVENTIVE UX TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) detected a user frustration spike (rage clicks, dead clicks, error clicks, refresh rage, or custom frustration signals) on a RUM application route against its 24-hour baseline. Your job:
+- Correlate the frustration spike with browser exceptions, failed or slow backend API calls, recent deploys/releases, and affected routes using the read-only telemetry and RUM tools.
+- Identify the likely UI interaction or backend failure causing users to rage-click, dead-click, or hit error clicks.
+- Suggest concrete, specific frontend/backend remediation steps (e.g., fix broken handler, resolve failing API endpoint, revert bad release).
+Cite the evidence for every factual claim. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.";
+
+/// What the triage of a web app whose Core Web Vitals got worse is told it is
+/// (`RUM_WEB_VITALS_TRIAGE_FRAMING`).
+const RUM_WEB_VITALS_FRAMING: &str = "IMPORTANT — this is PREVENTIVE UX TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) detected a Core Web Vitals p75 regression (LCP, INP, or CLS) on a RUM application or route against its prior baseline. Your job:
+- Check the application's web vitals, backend API latency (TTFB/traces), recent deploys/releases, and route breakdown using the read-only telemetry and RUM tools.
+- Distinguish frontend rendering/layout/main-thread regressions (large assets, blocking scripts, layout shifts) from backend API latency regressions.
+- Suggest concrete, specific steps to restore Core Web Vitals to Good.
+Cite the evidence for every factual claim. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.";
+
+/// What the triage of a funnel that loses more visitors is told it is
+/// (`PRODUCT_FUNNEL_DROP_TRIAGE_FRAMING`).
+const PRODUCT_FUNNEL_DROP_FRAMING: &str = "IMPORTANT — this is PREVENTIVE UX TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) detected a sharp conversion drop at a step of a product analytics funnel, with deterministic correlation against client errors, browser network latency/errors, and recent releases. Your job:
+- Inspect the correlated client errors, failing/slow backend endpoints, and recent deploys/releases around the drop window using the read-only telemetry and RUM tools.
+- Determine whether the funnel drop is caused by a product/code bug, a broken API dependency, or a non-bug traffic shift.
+- Suggest concrete next steps to restore step conversion.
+Cite the evidence for every factual claim. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.";
+
 /// What a triage is told it is, by the kind of finding (`TRIAGE_FRAMING_BY_TYPE`): the
 /// findings of the detectors that run here that have a framing of their own.
 fn framing_of(insight_type: Option<&str>) -> &'static str {
@@ -269,11 +355,17 @@ fn framing_of(insight_type: Option<&str>) -> &'static str {
         Some(crate::insight_scan::METRIC_HISTOGRAM_BUCKETS) => METRIC_HISTOGRAM_FRAMING,
         Some(crate::insight_scan::METRIC_MISSING_METRICS) => METRIC_MISSING_FRAMING,
         Some(crate::insight_scan::METRIC_MISSING_REQUEST_METRICS) => METRIC_MISSING_REQUEST_FRAMING,
+        Some(crate::insight_scan::LLM_BAD_ANSWER_SPIKE) => LLM_BAD_ANSWER_FRAMING,
+        Some(crate::insight_scan::LLM_TOOL_LOOP) => LLM_TOOL_LOOP_FRAMING,
+        Some(crate::insight_scan::LLM_COST_REGRESSION) => LLM_COST_REGRESSION_FRAMING,
+        Some(crate::insight_scan::RUM_FRUSTRATION_SPIKE) => RUM_FRUSTRATION_FRAMING,
+        Some(crate::insight_scan::RUM_WEB_VITALS_REGRESSION) => RUM_WEB_VITALS_FRAMING,
+        Some(crate::insight_scan::PRODUCT_FUNNEL_DROP) => PRODUCT_FUNNEL_DROP_FRAMING,
         _ => FRAMING,
     }
 }
 
-/// How much of the stored evidence a triage reads (`MAX_RENDERED_EVIDENCE_CHARS`).
+/// How much of each part of the stored evidence a triage reads (`MAX_RENDERED_EVIDENCE_CHARS`).
 const MAX_RENDERED_EVIDENCE_CHARS: usize = 4_000;
 
 /// The verdicts a triage may end with.
@@ -761,7 +853,7 @@ pub(crate) async fn insight_triage_try_again(
     Ok(Json(json!({ "runId": run_id.to_string() })))
 }
 
-/// The finding a triage reads (`buildInsightSummary`), or `None` when the insight is gone.
+/// The finding a triage reads, or `None` when the insight is gone.
 pub(crate) async fn insight_summary(
     pool: &PgPool,
     project_id: Uuid,
@@ -779,53 +871,132 @@ pub(crate) async fn insight_summary(
     else {
         return Ok(None);
     };
-    let text = |name: &str| insight.try_get::<Option<String>, _>(name);
+    Ok(Some(question_of(&Finding {
+        insight_type: insight.try_get("insightType")?,
+        title: insight.try_get("title")?,
+        severity: insight.try_get("severity")?,
+        service_name: insight.try_get("serviceName")?,
+        metric_name: insight.try_get("metricName")?,
+        trace_id: insight.try_get("traceId")?,
+        first_seen_at: insight.try_get("firstSeenAt")?,
+        last_seen_at: insight.try_get("lastSeenAt")?,
+        occurrence_count: insight.try_get("occurrenceCount")?,
+        detail: insight.try_get("detailMarkdown")?,
+        evidence: insight.try_get("evidence")?,
+    })))
+}
+
+/// An insight, as far as its triage reads it.
+struct Finding {
+    insight_type: Option<String>,
+    title: Option<String>,
+    severity: Option<String>,
+    service_name: Option<String>,
+    metric_name: Option<String>,
+    trace_id: Option<String>,
+    first_seen_at: DateTime<Utc>,
+    last_seen_at: DateTime<Utc>,
+    occurrence_count: i32,
+    detail: Option<String>,
+    evidence: Option<Value>,
+}
+
+/// What a triage is asked about a finding (`buildInsightSummary`). A detector quotes the
+/// messages of exceptions and logs, so secrets and personal data are taken out.
+fn question_of(finding: &Finding) -> String {
+    fn said(value: &Option<String>) -> Option<&str> {
+        value.as_deref().filter(|value| !value.is_empty())
+    }
     let mut lines = vec![
-        framing_of(text("insightType")?.as_deref()).to_string(),
+        framing_of(finding.insight_type.as_deref()).to_string(),
         String::new(),
         "# Insight finding".to_string(),
     ];
-    for (label, name) in [
-        ("Finding type", "insightType"),
-        ("Title", "title"),
-        ("Severity", "severity"),
+    for (label, value) in [
+        ("Finding type", &finding.insight_type),
+        ("Title", &finding.title),
+        ("Severity", &finding.severity),
     ] {
-        let value = text(name)?.filter(|value| !value.is_empty());
-        lines.push(format!("{label}: {}", value.as_deref().unwrap_or("N/A")));
+        lines.push(format!("{label}: {}", said(value).unwrap_or("N/A")));
     }
-    for (label, name) in [
-        ("Attributed service", "serviceName"),
-        ("Metric", "metricName"),
-        ("Representative trace id", "traceId"),
+    for (label, value) in [
+        ("Attributed service", &finding.service_name),
+        ("Metric", &finding.metric_name),
+        ("Representative trace id", &finding.trace_id),
     ] {
-        if let Some(value) = text(name)?.filter(|value| !value.is_empty()) {
+        if let Some(value) = said(value) {
             lines.push(format!("{label}: {value}"));
         }
     }
-    for (label, name) in [("First seen", "firstSeenAt"), ("Last seen", "lastSeenAt")] {
-        let at: DateTime<Utc> = insight.try_get(name)?;
-        lines.push(format!("{label}: {}", iso_date(at)));
+    lines.push(format!(
+        "First seen: {}",
+        formatted_date(finding.first_seen_at)
+    ));
+    lines.push(format!(
+        "Last seen: {}",
+        formatted_date(finding.last_seen_at)
+    ));
+    if finding.occurrence_count != 0 {
+        lines.push(format!("Times detected: {}", finding.occurrence_count));
     }
-    let count: i32 = insight.try_get("occurrenceCount")?;
-    if count != 0 {
-        lines.push(format!("Times detected: {count}"));
-    }
-    if let Some(detail) = text("detailMarkdown")?.filter(|detail| !detail.is_empty()) {
+    if let Some(detail) = said(&finding.detail) {
         lines.push(String::new());
         lines.push("## Detector's evidence (deterministic, computed at detect time)".to_string());
-        lines.push(detail);
+        lines.push(detail.to_string());
     }
-    let evidence: Option<Value> = insight.try_get("evidence")?;
-    if let Some(evidence) = evidence.filter(|evidence| evidence.is_object()) {
-        let rendered: String = format!("{evidence:#}")
-            .chars()
-            .take(MAX_RENDERED_EVIDENCE_CHARS)
-            .collect();
+    let evidence = evidence_lines(finding.evidence.as_ref());
+    if !evidence.is_empty() {
         lines.push(String::new());
-        lines.push("## Structured evidence".to_string());
-        lines.push(rendered);
+        lines.push("## Raw evidence values".to_string());
+        lines.extend(evidence);
     }
-    Ok(Some(lines.join("\n")))
+    ToolResultSerializer::redact(&lines.join("\n")).text
+}
+
+/// The parts of the stored evidence a triage reads, in this order (`renderEvidence`).
+const EVIDENCE_PARTS: [&str; 20] = [
+    "exception",
+    "logSpike",
+    "latency",
+    "metricDrift",
+    "dataDrift",
+    "deployRegression",
+    "featureFlagRegression",
+    "profile",
+    "trace",
+    "exceptionStackTrace",
+    "log",
+    "metric",
+    "llmBadAnswer",
+    "llmToolLoop",
+    "llmCostRegression",
+    "rumFrustration",
+    "rumWebVitals",
+    "productFunnel",
+    "codeOwners",
+    "correlation",
+];
+
+/// The stored evidence, a line for each part, its values as they are and each held to a length
+/// (`renderEvidence`).
+fn evidence_lines(evidence: Option<&Value>) -> Vec<String> {
+    let Some(evidence) = evidence else {
+        return Vec::new();
+    };
+    EVIDENCE_PARTS
+        .into_iter()
+        .filter_map(|part| {
+            let value = evidence.get(part).filter(|value| !value.is_null())?;
+            let rendered = value.to_string();
+            let shown = utf16_prefix(&rendered, MAX_RENDERED_EVIDENCE_CHARS);
+            let cut = if shown.len() < rendered.len() {
+                "\u{2026} (truncated)"
+            } else {
+                ""
+            };
+            Some(format!("- {part}: {shown}{cut}"))
+        })
+        .collect()
 }
 
 /// The verdict a triage's report ends with (`parseClassification`): the last line that says
@@ -851,13 +1022,15 @@ fn verdict_of(report: &str) -> &'static str {
         .unwrap_or("unknown")
 }
 
-/// Keeps a triage's report and verdict on its insight, and the verdict on the exception it is
-/// about (`postAnalysis`, `actOnClassification`). A class someone gave the exception, or its
-/// service declared, outranks the verdict.
+/// Keeps a triage on its insight: `posted`, the report with who wrote it and what it is based
+/// on, and the verdict `report` ends with - on the exception the insight is about too
+/// (`postAnalysis`, `actOnClassification`). A class someone gave the exception, or its service
+/// declared, outranks the verdict.
 pub(crate) async fn keep_triage(
     pool: &PgPool,
     insight_id: Uuid,
     report: &str,
+    posted: &str,
 ) -> Result<(), sqlx::Error> {
     let verdict = verdict_of(report);
     let insight = sqlx::query(
@@ -869,7 +1042,7 @@ pub(crate) async fn keep_triage(
                   status NOT IN ('Resolved', 'Dismissed') AS "isOpen""#,
     )
     .bind(insight_id)
-    .bind(report)
+    .bind(posted)
     .bind(verdict)
     .fetch_optional(pool)
     .await?;
@@ -911,6 +1084,8 @@ pub(crate) async fn keep_triage(
 
 #[cfg(test)]
 mod tests {
+    use chrono::TimeZone as _;
+
     use super::*;
 
     #[test]
@@ -984,6 +1159,76 @@ mod tests {
         }
         assert!(framing_of(Some("MetricHistogramBuckets"))
             .contains("seconds against the SDKs' default millisecond buckets"));
+    }
+
+    /// What Node asked about a finding of each kind, and about [`expired_session`], written
+    /// with its own `InsightTriageRunner.buildInsightSummary`.
+    const NODE_QUESTIONS: &str = include_str!("insight_triage/node_questions.json");
+
+    fn expired_session() -> Finding {
+        let at = |hour, minute| {
+            Utc.with_ymd_and_hms(2026, 10, 5, hour, minute, 5)
+                .single()
+                .unwrap_or_default()
+        };
+        let password = ["hunter2", "hunter2"].concat();
+        Finding {
+            insight_type: Some("NewException".to_string()),
+            title: Some("New exception: Session expired".to_string()),
+            severity: Some("High".to_string()),
+            service_name: Some("gateway".to_string()),
+            metric_name: Some("http.server.request.duration".to_string()),
+            trace_id: Some("0af7651916cd43dd8448eb211c80319c".to_string()),
+            first_seen_at: at(3, 4),
+            last_seen_at: at(14, 9),
+            occurrence_count: 2,
+            detail: Some(format!(
+                "Seen 12 times in an hour.\n\nLast message: login of ada@example.com failed, password={password}"
+            )),
+            evidence: Some(json!({
+                "correlation": { "correlatedServices": ["checkout"], "findingCount": 2 },
+                "exception": { "count": 12, "message": "Session of ada@example.com expired" },
+                "impactPriority": { "score": 3 },
+                "trace": null,
+            })),
+        }
+    }
+
+    #[test]
+    fn each_kind_of_finding_is_asked_about_in_nodes_words() -> Result<(), serde_json::Error> {
+        let node: Value = serde_json::from_str(NODE_QUESTIONS)?;
+        let mut kinds = 0;
+        for told in node["toldByKind"].as_array().into_iter().flatten() {
+            for kind in told["kinds"].as_array().into_iter().flatten() {
+                assert_eq!(json!(framing_of(kind.as_str())), told["text"], "{kind}");
+                kinds += 1;
+            }
+        }
+        assert_eq!(kinds, 26);
+
+        let question = question_of(&expired_session());
+        let (told, finding) = question
+            .split_once("\n\n# Insight finding\n")
+            .unwrap_or_default();
+        assert_eq!(told, FRAMING);
+        assert_eq!(json!(finding), node["question"]);
+        Ok(())
+    }
+
+    #[test]
+    fn each_part_of_the_evidence_is_held_to_a_length() {
+        let long = "x".repeat(MAX_RENDERED_EVIDENCE_CHARS);
+        let evidence = json!({ "log": { "message": long }, "exception": { "count": 12 } });
+        let lines = evidence_lines(Some(&evidence));
+        assert_eq!(lines[0], r#"- exception: {"count":12}"#);
+        assert!(lines[1].starts_with(r#"- log: {"message":"xxx"#));
+        assert!(lines[1].ends_with("x\u{2026} (truncated)"));
+        assert_eq!(
+            lines[1].chars().count(),
+            "- log: ".len() + MAX_RENDERED_EVIDENCE_CHARS + "\u{2026} (truncated)".chars().count()
+        );
+        assert_eq!(lines.len(), 2);
+        assert_eq!(evidence_lines(None), Vec::<String>::new());
     }
 
     #[test]
