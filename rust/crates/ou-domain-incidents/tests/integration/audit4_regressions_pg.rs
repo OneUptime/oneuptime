@@ -69,6 +69,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::mqtt_broker::Broker;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -2536,10 +2537,12 @@ async fn a4_t5_11_custom_channel_http_and_mqtt_v1_payload_no_webhook_log_pg() ->
         let _ = axum::serve(listener, app).await;
     });
 
+    let broker = Broker::letting_in("siren", "mqtt-pass").await?;
+
     let hook_url = format!("http://127.0.0.1:{}/hook", addr.port());
     let enc_hook_url = ou_crypto::encrypt(&hook_url, SECRET);
     let enc_http_secret = ou_crypto::encrypt("http-chan-hmac-secret", SECRET);
-    let enc_mqtt_broker = ou_crypto::encrypt("mqtt://127.0.0.1:1", SECRET);
+    let enc_mqtt_broker = ou_crypto::encrypt(&format!("mqtt://{}", broker.address), SECRET);
     let enc_mqtt_pass = ou_crypto::encrypt("mqtt-pass", SECRET);
 
     let http_ch_id = Uuid::new_v4();
@@ -2744,33 +2747,35 @@ async fn a4_t5_11_custom_channel_http_and_mqtt_v1_payload_no_webhook_log_pg() ->
         Some(CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE)
     );
 
-    // 2. deliveryHealth recorded for BOTH HTTP (ok) and MQTT (attempted & failed, proving MQTT loaded!).
-    let http_health: Option<Value> = sqlx::query_scalar(
-        r#"SELECT "deliveryHealth" FROM "CustomNotificationChannel" WHERE "_id" = $1"#,
-    )
-    .bind(http_ch_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(
-        http_health
-            .as_ref()
-            .and_then(|v| v.get("lastSucceededAt"))
-            .is_some(),
-        "HTTP custom channel must record lastSucceededAt in deliveryHealth: {http_health:?}"
+    // 2. The MQTT channel's broker got the same page, with what the company's app checks it
+    //    with (#17660).
+    let pages = broker.published(1).await;
+    let [page] = pages.as_slice() else {
+        return Err(format!("one page was to come: {pages:?}").into());
+    };
+    assert_eq!(page.topic, "oneuptime/on-call.incident.created");
+    assert_eq!((page.qos, page.is_retained), (1, true));
+    assert!(page.is_signed_with("http-chan-hmac-secret"), "{page:?}");
+    assert_eq!(
+        page.user_property("X-OneUptime-Event"),
+        Some("on-call.incident.created")
     );
-    let mqtt_health: Option<Value> = sqlx::query_scalar(
-        r#"SELECT "deliveryHealth" FROM "CustomNotificationChannel" WHERE "_id" = $1"#,
-    )
-    .bind(mqtt_ch_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(
-        mqtt_health
-            .as_ref()
-            .and_then(|v| v.get("lastFailedAt"))
-            .is_some(),
-        "MQTT custom channel must be loaded and attempted via send_custom_channel (recording deliveryHealth): {mqtt_health:?}"
-    );
+    let paged: Value = serde_json::from_slice(&page.body)?;
+    assert_eq!(paged["channel"]["name"], json!("MQTT Siren"));
+    assert_eq!(paged["user"], body["user"]);
+    assert_eq!(paged["record"], body["record"]);
+
+    // deliveryHealth says of both that they work.
+    for channel in [http_ch_id, mqtt_ch_id] {
+        let health: Option<Value> = sqlx::query_scalar(
+            r#"SELECT "deliveryHealth" FROM "CustomNotificationChannel" WHERE "_id" = $1"#,
+        )
+        .bind(channel)
+        .fetch_one(&pool)
+        .await?;
+        let health = health.unwrap_or_default();
+        assert!(health["lastSucceededAt"].is_string(), "{health}");
+    }
 
     // 3. ZERO rows written into project "WebhookLog"!
     let webhook_logs: i64 =
