@@ -215,7 +215,8 @@ fn project_records() -> Vec<String> {
         insert("NetworkSite", "name, slug", &record(SITE, "'HQ', 'hq'")),
         insert("NetworkDevice", "name, slug, hostname", &record(DEVICE, "'Core', 'core', 'core.example.com'")),
         insert("DatabaseServer", "name, slug, \"databaseIdentifier\", \"dbSystem\"", &record(DATABASE, "'Orders', 'orders', 'orders', 'postgresql'")),
-        insert("Runner", "name, slug, key", &record(RUNNER, "'Runner', 'runner', 'runner-key'")),
+        // The one the Kubernetes agent chart installed in the cluster: no other may be bound to it.
+        insert("Runner", "name, slug, key", &record(RUNNER, "'kubernetes-agent/prod', 'runner', 'runner-key'")),
         insert("KubernetesCluster", "name, slug, \"clusterIdentifier\"", &record(CLUSTER, "'Prod', 'prod', 'prod'")),
         insert("Host", "name, slug, \"hostIdentifier\"", &record(HOST, "'web-1', 'web-1', 'web-1'")),
         insert("Label", "name, slug, color", &record(LABEL, "'Prod', 'prod', '#000000'")),

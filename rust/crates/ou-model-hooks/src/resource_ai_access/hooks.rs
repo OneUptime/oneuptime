@@ -5,7 +5,7 @@
 //! table has.
 
 use super::settings::{Place, Teller};
-use super::{cleanup, settings, AiResourceType};
+use super::{binding, cleanup, settings, AiResourceType};
 use crate::deps::{DashboardUrl, ModelHookDeps};
 use crate::feed::{create_feed_item, find_by_id, text_of};
 use crate::owner_feeds::{OwnedResource, OWNED_RESOURCES};
@@ -157,10 +157,13 @@ impl AiAccessHooks {
 impl ModelHooks for AiAccessHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         settings::check_create(self.place, &mut create_by)?;
+        if self.place == Place::KubernetesCluster && !create_by.props.is_root {
+            binding::check_create(ctx.service, &create_by).await?;
+        }
         Ok(OnCreate::new(create_by))
     }
 
