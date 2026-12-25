@@ -18,7 +18,9 @@
  *     it, naming the backup that release made;
  *   - ONEUPTIME_ROLLBACK_RESTORE puts that backup in the database's place
  *     first, with restore.sh --rollback;
- *   - APP_TAG set back by hand goes back the same way, with the files.
+ *   - APP_TAG set back by hand goes back the same way, with the files;
+ *   - going back before 18.8.0, to a Node.js release, it names the workflow
+ *     runs that wait, which that release cannot go on with (#17074).
  */
 
 const fs = require("fs");
@@ -125,6 +127,9 @@ const RELEASES = {
   "17.3.0": [FIRST],
   "18.3.0": [FIRST, ADDS, DROPS_UNUSED],
   "18.4.0": [FIRST, ADDS, DROPS_UNMARKED, DROPS_UNUSED, DROPS_USED],
+  // The last release on Node.js, and the first that is Rust.
+  "18.7.6": [FIRST, ADDS],
+  "18.8.0": [FIRST, ADDS, DROPS_UNUSED],
 };
 
 const BACKUP_OF_17 = "db-2026-12-01T0215Z-v17.3.0.backup";
@@ -338,6 +343,8 @@ async function stubbed(script, directory, options) {
       });
       return { status: given.pullFails ? 1 : 0 };
     },
+    // docker compose, where a case's psql answers.
+    runCommand: given.runCommand,
     getRunningVersion: () => {
       return given.running === undefined ? null : given.running;
     },
@@ -1060,6 +1067,125 @@ describe("npm run rollback (Scripts/Install/Rollback.js)", () => {
  * restore.sh has stopped OneUptime on the backup - and what to run once
  * Docker can pull.
  */
+/*
+ * The Rust server keeps what wakes a waiting workflow run in PostgreSQL, and
+ * the Node.js releases before 18.8.0 kept it in Valkey.
+ */
+describe("the workflow runs that wait as npm run rollback goes back to a Node.js release (#17074)", () => {
+  const waitingRun = (run) => {
+    return `oneuptime-waiting-run:${JSON.stringify(run)}\n`;
+  };
+
+  // The rollback from `running` to `previous`, with what psql answers, and what psql was asked.
+  const goBack = async (running, previous, psql, options) => {
+    const asked = [];
+    const result = await inInstall(
+      running,
+      Object.assign({ previous: previous }, options),
+      (directory) => {
+        return stubbed(
+          runRollback,
+          directory,
+          Object.assign(
+            {
+              running: running,
+              git: { head: running },
+              runCommand: (command, args, given) => {
+                asked.push({
+                  line: [command].concat(args.slice(0, 4)).join(" "),
+                  sql: given.input,
+                });
+                return psql;
+              },
+            },
+            (options || {}).script,
+          ),
+        );
+      },
+    );
+
+    return Object.assign(result, { asked: asked });
+  };
+
+  test("are named before anything changes, with what to do about them", async () => {
+    const { code, out, asked, git } = await goBack("18.8.0", "18.7.6", {
+      status: 0,
+      stdout: waitingRun({
+        workflow: "Nightly clean-up",
+        project: "Acme",
+        dueAt: "2026-12-24 15:02",
+        all: 1,
+      }),
+    });
+
+    expect(code).toBe(0);
+    expect(git.moves()).toHaveLength(1);
+    expect(asked).toHaveLength(1);
+    expect(asked[0].line).toBe("docker compose exec -T postgres");
+    expect(asked[0].sql).toContain(`"workflowStatus" = 'Waiting'`);
+    expect(out.text()).toContain(
+      'A workflow run waits in a Sleep step or for an approval, and OneUptime 18.7.6 cannot go on with it: ten minutes after it is due it ends with "Error", without its remaining steps. Run the workflow again by hand once 18.7.6 runs:\n    Nightly clean-up (project Acme), due 2026-12-24 15:02 UTC\n',
+    );
+  });
+
+  test("ten are named and the others counted, each name on a line of its own", async () => {
+    const { out } = await goBack("18.8.0", "18.7.6", {
+      status: 0,
+      stdout: Array.from({ length: 10 }, (_, index) => {
+        return waitingRun({
+          workflow: index === 0 ? "Clean\n\u001b[2Jup" : `Workflow ${index}`,
+          project: "Acme",
+          dueAt: "2026-12-24 15:02",
+          all: 12,
+        });
+      }).join(""),
+    });
+
+    expect(out.text()).toContain("12 workflow runs wait in a Sleep step");
+    expect(out.lines).toContain(
+      "    Clean [2Jup (project Acme), due 2026-12-24 15:02 UTC",
+    );
+    expect(out.lines).toContain(
+      "    and 2 more: each project's Workflows > Runs lists its own with the status Waiting.",
+    );
+  });
+
+  test("with none, nothing is said; where they cannot be read, why, and the rollback goes on", async () => {
+    const none = await goBack("18.8.0", "18.7.6", { status: 0, stdout: "" });
+
+    expect(none.code).toBe(0);
+    expect(none.out.text()).not.toContain("Sleep step");
+
+    const unread = await goBack("18.8.0", "18.7.6", {
+      status: 1,
+      stdout: "",
+      stderr: 'service "postgres" is not running\n',
+    });
+
+    expect(unread.code).toBe(0);
+    expect(unread.out.text()).toContain(
+      'Which workflow runs wait in a Sleep step or for an approval could not be read (service "postgres" is not running).',
+    );
+    expect(unread.out.text()).toContain(ROLLING_BACK_URL);
+  });
+
+  test("are not looked for between two releases that keep them in the same place, nor where a backup takes the database's place", async () => {
+    const node = await goBack("18.7.6", "18.3.0", { status: 0, stdout: "" });
+    const restored = await goBack(
+      "18.8.0",
+      "17.3.0",
+      { status: 0, stdout: "" },
+      {
+        backups: [BACKUP_OF_17],
+        script: { env: { ONEUPTIME_ROLLBACK_RESTORE: BACKUP_OF_17 } },
+      },
+    );
+
+    expect([node.code, node.asked]).toEqual([0, []]);
+    expect([restored.code, restored.asked]).toEqual([0, []]);
+  });
+});
+
 describe("the pull of the release npm run rollback goes back to (#13109)", () => {
   const PULL = "sh ./Scripts/Install/WithConfig.sh docker compose pull";
   const CHECKOUT = "-c advice.detachedHead=false checkout --quiet 17.3.0";

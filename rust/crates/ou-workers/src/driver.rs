@@ -1100,6 +1100,8 @@ impl WorkerRuntime {
             if let Some(since) = since.filter(|_| have_stopped) {
                 self.queue_late_runs(&schedules, since, &counts).await;
             }
+            let node = node.clone();
+            tokio::spawn(async move { node.forget_schedules().await });
         }
         let mut times_set_back = self.queue_clock.times_set_back();
         loop {
