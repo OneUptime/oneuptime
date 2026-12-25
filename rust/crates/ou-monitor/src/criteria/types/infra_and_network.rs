@@ -1,6 +1,8 @@
 use super::snmp_value::{asked_in_words, asked_text, SnmpValue};
 use super::*;
 use ou_config::js;
+use ou_network_events::rmon_alarm::RmonAlarm;
+use ou_network_events::snmp_trap::noted_trap_interface;
 
 // ============================================================================
 // 7. Server Monitor (`#14430` Findings 2 & 3)
@@ -588,15 +590,14 @@ pub(super) fn judge_network_device_filter(
             judge_snmp_transceiver_filter(snmp, filter, check_on, ft, threshold)
         }
         extra_check_on::SNMP_TRAP_RECEIVED => {
-            let oid = trap
-                .and_then(|t| t.get("trapOid"))
-                .and_then(Value::as_str)
-                .map(normalize_snmp_oid)?;
+            let trap = trap?;
+            let oid = trap.get("trapOid").and_then(Value::as_str);
+            let oid = oid.map(normalize_snmp_oid)?;
             let norm_threshold = threshold.map(|v| match v {
                 Value::String(s) => Value::String(normalize_snmp_oid(s)),
                 other => other.clone(),
             });
-            cmp_str(check_on, &oid, norm_threshold.as_ref(), ft)
+            cmp_str(check_on, &oid, norm_threshold.as_ref(), ft).map(|_| reason_of_trap(trap, &oid))
         }
         extra_check_on::SNMP_TRAP_VARBIND => {
             judge_snmp_trap_varbind_filter(trap, filter, ft, threshold)
@@ -611,6 +612,21 @@ pub(super) fn judge_network_device_filter(
             None
         }
     }
+}
+
+/// Why a trap of the OID that a criterion names opens an alert. An RMON alarm, which is how the
+/// policy of a switch reports a port, says which counter crossed which threshold on which port.
+fn reason_of_trap(trap: &Value, oid: &str) -> String {
+    let sender = trap.get("sourceIpAddress").and_then(Value::as_str);
+    let received = format!(
+        "SNMP trap {oid} received from {}.",
+        sender.unwrap_or("an unknown address")
+    );
+    let Some(alarm) = RmonAlarm::of(trap) else {
+        return received;
+    };
+    let alarm = alarm.describe(&noted_trap_interface(trap));
+    format!("Alarm: {alarm}. {received}")
 }
 
 fn judge_snmp_oid_filter(

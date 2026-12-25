@@ -621,8 +621,8 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
                 "systemInfo": {"sysName": "sw-1", "sysLocation": "dc1"}
             },
             "snmpTrapResponse": {
-                "oid": "1.3.6.1.2.1.16.0.1",
-                "sourceIp": "10.0.0.2",
+                "trapOid": "1.3.6.1.2.1.16.0.1",
+                "sourceIpAddress": "10.0.0.2",
                 "varbinds": [
                     {"oid": "1.3.6.1.2.1.2.2.1.2.1", "value": "eth0"},
                     {"oid": "1.3.6.1.2.1.16.3.1.1.3.1", "value": "ifInErrors"},
@@ -711,4 +711,81 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
         };
         assert!(summary.contains(expect), "{expect} vs {summary}");
     }
+}
+
+/// Issue #17687: "Port monitor: {{trapAlarmCounter}} {{trapAlarmDirection}} on {{trapInterface}}"
+/// was sent as "Port monitor:   on " for the alarm of a 64-bit counter, and with an OID, the wrong
+/// threshold and no port for that of a 32-bit one.
+#[test]
+fn the_title_of_a_trap_names_its_counter_and_its_port() {
+    let told = |title: &str, trap: Value| {
+        let check = json!({ "snmpTrapResponse": trap });
+        let monitor = MonitorIdentity {
+            monitor_type: "Network Device".to_string(),
+            ..MonitorIdentity::default()
+        };
+        render_text(Some(title), &storage_map(&monitor, &check)).text
+    };
+    let title = "{{trapAlarmCounter}} {{trapAlarmDirection}} on {{trapInterface}}: \
+                 {{trapAlarmValue}} past {{trapAlarmThreshold}}";
+    let varbinds = |table: &str, columns: &[(u8, &str)]| -> Vec<Value> {
+        let varbind = |(column, value): &(u8, &str)| json!({ "oid": format!("{table}.{column}.4"), "value": value });
+        columns.iter().map(varbind).collect()
+    };
+    let credit_loss = [
+        (3, "1.3.6.1.4.1.9.9.289.1.2.1.1.37.16793600"),
+        (5, "3"),
+        (8, "1"),
+        (9, "0"),
+    ];
+    assert_eq!(
+        told(
+            title,
+            json!({
+                "trapOid": "1.3.6.1.2.1.16.29.2.0.1",
+                "varbinds": varbinds("1.3.6.1.2.1.16.29.1.1.1.1", &credit_loss),
+            })
+        ),
+        "Credit loss rising on fc1/5: 3 past 1"
+    );
+    let discards = [
+        (3, "1.3.6.1.4.1.9.9.289.1.2.1.1.35.16793600"),
+        (5, "2"),
+        (11, "7"),
+        (12, "1"),
+    ];
+    assert_eq!(
+        told(
+            title,
+            json!({
+                "trapOid": "1.3.6.1.4.1.9.10.93.2.0.2",
+                "varbinds": varbinds("1.3.6.1.4.1.9.10.93.1.1.1.1", &discards),
+                "interfaceName": "esx13-hba0",
+            })
+        ),
+        "Timeout discards falling on esx13-hba0: 2 past 4294967303"
+    );
+    let errors = [
+        (3, "1.3.6.1.2.1.2.2.1.14.10101"),
+        (5, "2"),
+        (7, "100"),
+        (8, "5"),
+    ];
+    assert_eq!(
+        told(
+            title,
+            json!({
+                "trapOid": "1.3.6.1.2.1.16.0.2",
+                "varbinds": varbinds("1.3.6.1.2.1.16.3.1.1", &errors),
+            })
+        ),
+        "Inbound errors falling on ifIndex 10101: 2 past 5"
+    );
+    // A link trap with the index of its port alone, of a device that was never walked.
+    let link_down = json!({
+        "trapOid": "1.3.6.1.6.3.1.1.5.3",
+        "varbinds": [{ "oid": "1.3.6.1.2.1.2.2.1.1.10101", "value": "10101" }],
+    });
+    let title = "Link down: {{trapInterface}}{{trapAlarmCounter}}";
+    assert_eq!(told(title, link_down), "Link down: ifIndex 10101");
 }

@@ -300,3 +300,83 @@ fn a_negative_filter_is_met_when_no_varbind_is_what_it_excludes() -> TestResult 
     );
     Ok(())
 }
+
+/// Issue #17687: whoever was paged by the port-monitor policy of a switch read the OID of a trap,
+/// and neither the counter that crossed its threshold nor the port.
+#[tokio::test]
+async fn the_alarm_of_a_switch_says_which_counter_crossed_its_threshold_on_which_port() -> TestResult
+{
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    const CREDIT_LOSS_ROSE: &str = "1.3.6.1.2.1.16.29.2.0.1";
+    let credit_loss = json!([
+        { "oid": "1.3.6.1.2.1.16.29.1.1.1.1.3.4", "value": "1.3.6.1.4.1.9.9.289.1.2.1.1.37.16793600" },
+        { "oid": "1.3.6.1.2.1.16.29.1.1.1.1.5.4", "value": "3" },
+        { "oid": "1.3.6.1.2.1.16.29.1.1.1.1.8.4", "value": "1" },
+        { "oid": "1.3.6.1.2.1.16.29.1.1.1.1.9.4", "value": "0" },
+    ]);
+    let link_down = json!([{ "oid": "1.3.6.1.2.1.2.2.1.1.16793600", "value": "16793600" }]);
+    for (address, walked_as, trap_oid, varbinds, reason, interface) in [
+        (
+            "10.9.7.1",
+            Some("esx13-hba0"),
+            CREDIT_LOSS_ROSE,
+            &credit_loss,
+            "Alarm: Credit loss on esx13-hba0 rose past its threshold (value 3, threshold 1). SNMP trap 1.3.6.1.2.1.16.29.2.0.1 received from 10.9.7.1.",
+            "esx13-hba0",
+        ),
+        (
+            "10.9.7.2",
+            None,
+            CREDIT_LOSS_ROSE,
+            &credit_loss,
+            "Alarm: Credit loss on fc1/5 rose past its threshold (value 3, threshold 1). SNMP trap 1.3.6.1.2.1.16.29.2.0.1 received from 10.9.7.2.",
+            "fc1/5",
+        ),
+        (
+            "10.9.7.3",
+            None,
+            "1.3.6.1.6.3.1.1.5.3",
+            &link_down,
+            "SNMP trap 1.3.6.1.6.3.1.1.5.3 received from 10.9.7.3.",
+            "ifIndex 16793600",
+        ),
+    ] {
+        let device = network.device(address).await?;
+        if let Some(name) = walked_as {
+            sqlx::query(
+                r#"INSERT INTO "NetworkInterface" ("_id", "version", "projectId",
+                                                  "networkDeviceId", "interfaceIndex", "name")
+                   VALUES ($1, 1, $2, $3, 16793600, $4)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(network.seeded.project_id)
+            .bind(device)
+            .bind(name)
+            .execute(&network.pool)
+            .await?;
+        }
+        let filter = json!([{
+            "checkOn": "SNMP Trap Received (Trap OID)",
+            "filterType": "Equal To",
+            "value": trap_oid,
+        }]);
+        let monitor = network.monitor(device, filter).await?;
+        network
+            .send(json!({
+                "sourceIpAddress": address,
+                "trapOid": trap_oid,
+                "receivedAt": Utc::now().to_rfc3339(),
+                "varbinds": varbinds,
+            }))
+            .await?;
+        let incidents = network.incidents(monitor).await?;
+        assert_eq!(incidents.len(), 1, "{address}");
+        // The cause is Markdown: what is not a letter or a digit may have a backslash before it.
+        let cause = incidents[0].replace('\\', "");
+        assert!(cause.contains(reason), "{cause}");
+        assert!(cause.contains(&format!("Trap Interface: {interface}")), "{cause}");
+    }
+    Ok(())
+}
