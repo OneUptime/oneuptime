@@ -977,13 +977,25 @@ trap - INT TERM
 # Deletes the permissions OneUptime cached in Valkey from the data before,
 # as the Enterprise restore does (ee/Server/Backup/BackupCaches.ts), in the
 # Valkey container. Valkey that does not answer leaves them to expire.
+restore_clear_valkey() {
+    docker compose exec -T -e RESTORE_VALKEY_DB="${VALKEY_DB:-${REDIS_DB:-0}}" valkey sh -s < ./Scripts/Install/ClearPermissionCaches.sh
+}
+
 restore_clear_caches() {
     local cleared
     # As docker-compose.base.yml reads them: the REDIS_* names still work.
-    local host="${VALKEY_HOST:-${REDIS_HOST:-valkey}}"
-    local database="${VALKEY_DB:-${REDIS_DB:-0}}"
+    local host="${VALKEY_HOST:-${REDIS_HOST:-}}"
 
     case "$host" in
+        "")
+            # OneUptime has no Valkey then, but one may still run from before an update.
+            if cleared="$(restore_clear_valkey 2> /dev/null)"; then
+                echo "Cleared ${cleared:-0} cached permission sets."
+            else
+                echo "OneUptime runs without Valkey here, so the permissions it cached ended when it stopped."
+            fi
+            return 0
+            ;;
         valkey | redis) ;;
         *)
             echo "Valkey is at $host, not in this Docker Compose, so the cached permissions were not cleared. They expire on their own within a day. To clear them sooner, delete from Valkey each key that starts with project-permissions-, and each user-<user id> key."
@@ -991,7 +1003,7 @@ restore_clear_caches() {
             ;;
     esac
 
-    if cleared="$(docker compose exec -T -e RESTORE_VALKEY_DB="$database" valkey sh -s < ./Scripts/Install/ClearPermissionCaches.sh)"; then
+    if cleared="$(restore_clear_valkey)"; then
         echo "Cleared ${cleared:-0} cached permission sets."
     else
         echo "Valkey did not answer, so the cached permissions were not cleared. They expire on their own within a day. To clear them sooner, delete from Valkey each key that starts with project-permissions-, and each user-<user id> key."
