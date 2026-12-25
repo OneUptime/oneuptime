@@ -1,6 +1,9 @@
-//! No secret is in an entry of the audit log, and none leaves in an export of it (#17164): not what
-//! somebody typed into a step of a workflow, not what a step of a runbook printed, and not what an
-//! older server wrote into an entry in clear.
+//! What an entry of the audit log holds, stored and exported.
+//!
+//! No secret is in one, and none leaves in an export (#17164): not what somebody typed into a step
+//! of a workflow, not what a step of a runbook printed, and not what an older server wrote into an
+//! entry in clear. An entry says where a large setting or a long text was changed (#17388), and is
+//! called by whom or what it is about (#17004).
 
 #[path = "support/audit_queue.rs"]
 mod audit_queue;
@@ -51,13 +54,14 @@ async fn receive(State(received): State<Received>, body: String) {
     received.push('\n');
 }
 
-/// A project with audit logs, which are exported to a webhook.
+/// A project with audit logs, and a webhook to export them to.
 struct Audited {
     pool: PgPool,
     clickhouse: ClickHouseClient,
     project_id: Uuid,
     /// A write by Alice, who is on a team of the project.
     alice: InteractionProps,
+    webhook: String,
     received: Received,
 }
 
@@ -91,23 +95,14 @@ impl Audited {
             .route("/audit", post(receive))
             .with_state(Arc::clone(&received));
         let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let url = format!("http://{}/audit", listener.local_addr()?);
+        let webhook = format!("http://{}/audit", listener.local_addr()?);
         tokio::spawn(async move { axum::serve(listener, app).await });
-        sqlx::query(
-            r#"INSERT INTO "AuditLogExport" (_id, version, "projectId", name, "destinationType", config, secrets, "isEnabled", "schemaVersion", "startsAt")
-               VALUES ($1, 1, $2, 'SIEM', 'webhook', $3, '{}', true, 2, $4)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(json!({ "url": url, "bodyFormat": "ndjson" }))
-        .bind(Utc::now() - ChronoDuration::hours(1))
-        .execute(&pool)
-        .await?;
         Ok(Self {
             pool,
             clickhouse,
             project_id,
             alice: InteractionProps::for_user(alice.to_string(), None::<String>).on_behalf_of(),
+            webhook,
             received,
         })
     }
@@ -153,7 +148,28 @@ impl Audited {
 
     /// Exports every entry there is, and answers what the webhook was sent of them.
     async fn exported(&self) -> Result<Vec<Value>, Problem> {
+        self.exported_as(2).await
+    }
+
+    /// Exports every entry there is as records of this version, and answers what the webhook was
+    /// sent of them.
+    async fn exported_as(&self, version: i32) -> Result<Vec<Value>, Problem> {
         store_queued_entries(&self.pool, &self.clickhouse).await?;
+        self.received.lock().clear();
+        sqlx::query(r#"DELETE FROM "AuditLogExport""#)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "AuditLogExport" (_id, version, "projectId", name, "destinationType", config, secrets, "isEnabled", "schemaVersion", "startsAt")
+               VALUES ($1, 1, $2, 'SIEM', 'webhook', $3, '{}', true, $4, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(self.project_id)
+        .bind(json!({ "url": self.webhook, "bodyFormat": "ndjson" }))
+        .bind(version)
+        .bind(Utc::now() - ChronoDuration::hours(1))
+        .execute(&self.pool)
+        .await?;
         let store = PgGovernanceStore::new(self.pool.clone(), self.clickhouse.clone(), None);
         store.set_webhook_ssrf_policy(SsrfPolicy {
             allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
@@ -507,6 +523,251 @@ async fn a_secret_that_was_stored_in_clear_does_not_leave() -> TestResult {
     assert_eq!(
         steps["summary"],
         json!(["Step 1 went from running to failed"])
+    );
+    Ok(())
+}
+
+/// The changes of each update among `entries`.
+fn updates(entries: &[Value]) -> Vec<Value> {
+    let updates = entries.iter().filter(|entry| entry["action"] == "Update");
+    updates.map(|entry| entry["changes"].clone()).collect()
+}
+
+/// An entry says what was changed where a setting or a text is too long to show (#17388): the
+/// place in a layout, the end of a stylesheet. No line quotes a value, and what is a secret by its
+/// name, or by the name beside it, is told as set. An export has the lines from version 2 of its
+/// records on, and a name that was changed is one change in every version (#17004).
+#[tokio::test]
+async fn an_entry_says_where_a_long_value_was_changed() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(clickhouse::fresh_audit_clickhouse().await?);
+    let audited = Audited::new(pool, clickhouse).await?;
+    let service = audited.service();
+
+    let layout = |titles: &[&str], secret: &str| {
+        let widgets = titles.iter().enumerate().map(|(at, title)| {
+            json!({
+                "componentId": { "_type": "ObjectID", "value": format!("widget-{at}") },
+                "arguments": {
+                    "chartTitle": title,
+                    "requestHeaders": { "Authorization": secret, "Accept": "text/html" },
+                    "variables": [{ "key": "apiKey", "value": secret }],
+                },
+            })
+        });
+        json!({ "components": widgets.collect::<Vec<_>>() })
+    };
+    let mut titles = ["CPU"; 100];
+    let large = layout(&titles, SECRET);
+    titles[41] = "Memory";
+    let changed_large = layout(&titles, SECRET);
+    assert!(large.to_string().len() > 16 * 1024);
+    let small = |title: &str, secret: &str| layout(&[title], &format!("{SECRET}-{secret}"));
+    let css = |end: &str| json!(format!("{}{end}", "a".repeat(50_000)));
+    for (table, name, field, before, after) in [
+        (
+            "Dashboard",
+            "Large",
+            "dashboardViewConfig",
+            large.clone(),
+            changed_large.clone(),
+        ),
+        (
+            "Dashboard",
+            "Small",
+            "dashboardViewConfig",
+            small("CPU", "old"),
+            small("Memory", "new"),
+        ),
+        ("StatusPage", "Shop", "customCSS", css("old"), css("new")),
+        (
+            "Label",
+            "Checkout",
+            "name",
+            json!("Checkout"),
+            json!("Checkout 2"),
+        ),
+    ] {
+        let table = find_table(table).ok_or(table)?;
+        let mut row = Map::new();
+        row.insert("projectId".to_string(), json!(audited.project_id));
+        row.insert("name".to_string(), json!(name));
+        if table.find_column("color").is_some() {
+            row.insert("color".to_string(), json!("#ff0000"));
+        }
+        row.insert(field.to_string(), before);
+        let created = service.create(table, row, &audited.alice, vec![]).await?;
+        let id = created.record["_id"].as_str().ok_or("no id")?.parse()?;
+        let change = Map::from_iter([(field.to_string(), after)]);
+        service
+            .update_one_by_id(table, id, change, None, &audited.alice)
+            .await?;
+    }
+
+    let change = |field: &str, [before, after]: [Value; 2], lines: Value| json!([{ "field": field, "oldValue": before, "newValue": after, "summary": lines }]);
+    let size = |layout: &Value| {
+        let tenths = (layout.to_string().len() * 10 + 512) / 1024;
+        json!(format!("[{}.{} KB of JSON]", tenths / 10, tenths % 10))
+    };
+    let end = |end: &str| {
+        let before = "a".repeat(200);
+        json!(format!("[… 49,800 characters] {before}{end}"))
+    };
+    let told = [
+        change(
+            "dashboardViewConfig",
+            [size(&large), size(&changed_large)],
+            json!(["Changed components › 42 › arguments › chartTitle"]),
+        ),
+        change(
+            "dashboardViewConfig",
+            ["CPU", "Memory"].map(|title| layout(&[title], AUDIT_LOG_REDACTED_VALUE)),
+            json!([
+                "Changed components › 1 › arguments › chartTitle",
+                "Changed components › 1 › arguments › requestHeaders › Authorization",
+                "Changed components › 1 › arguments › variables › apiKey › value",
+            ]),
+        ),
+        change("customCSS", ["old", "new"].map(end), Value::Null),
+        change(
+            "name",
+            [json!("Checkout"), json!("Checkout 2")],
+            Value::Null,
+        ),
+    ];
+    let without_lines = |left_out: fn(&Value) -> bool| {
+        let mut told = told.to_vec();
+        let changes = told.iter_mut().filter_map(|it| it[0].as_object_mut());
+        for change in changes {
+            change.retain(|key, lines| key != "summary" || !left_out(lines));
+        }
+        told
+    };
+
+    let stored = audited.stored().await?;
+    assert_eq!(updates(&stored), without_lines(Value::is_null));
+    for (version, told) in [
+        (1, without_lines(|_| true)),
+        (2, told.to_vec()),
+        (3, told.to_vec()),
+    ] {
+        let sent = audited.exported_as(version).await?;
+        assert_eq!(updates(&sent), told, "version {version}");
+        assert!(!format!("{sent:?}").contains(SECRET), "{sent:?}");
+        // One entry for each record that was made, and one for each that was changed.
+        assert_eq!(sent.len(), 8);
+    }
+    assert!(!format!("{stored:?}").contains(SECRET), "{stored:?}");
+    Ok(())
+}
+
+/// Who was invited, what a team may do and who owns a policy is said by the name of the person or
+/// the team, from a record's first entry to its last (#17004), and what kind of a record it is by
+/// the name the audit log has always had for it (#17388).
+#[tokio::test]
+async fn an_entry_is_called_by_whom_it_is_about() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(clickhouse::fresh_audit_clickhouse().await?);
+    let audited = Audited::new(pool, clickhouse).await?;
+    let service = audited.service();
+    let [bob, team, policy] = [(); 3].map(|()| Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, name, email, slug)
+           VALUES ($1, 1, 'Bob', 'bob@example.com', 'bob')"#,
+    )
+    .bind(bob)
+    .execute(&audited.pool)
+    .await?;
+    for (sql, id) in [
+        (
+            r#"INSERT INTO "Team" (_id, version, "projectId", name, slug)
+               VALUES ($1, 1, $2, 'Night', 'night')"#,
+            team,
+        ),
+        (
+            r#"INSERT INTO "OnCallDutyPolicy" (_id, version, "projectId", name, slug)
+               VALUES ($1, 1, $2, 'Weekends', 'weekends')"#,
+            policy,
+        ),
+    ] {
+        sqlx::query(sql)
+            .bind(id)
+            .bind(audited.project_id)
+            .execute(&audited.pool)
+            .await?;
+    }
+
+    let owner = json!({ "onCallDutyPolicyId": policy, "userId": bob });
+    let member = json!({
+        "teamId": team,
+        "userId": bob,
+        "inviteeEmail": "bob.at.work@example.com",
+        "hasAcceptedInvitation": false,
+    });
+    let permission = json!({ "teamId": team, "permission": "ReadProjectLabel" });
+    // As the server writes for her: a service of the test's own would refuse a person who is not in
+    // the project yet.
+    let mut by_alice = audited.alice.clone();
+    by_alice.ignore_hooks = true;
+    for (table, mut row, change) in [
+        (
+            "TeamMember",
+            member,
+            Some(("hasAcceptedInvitation", json!(true))),
+        ),
+        (
+            "TeamPermission",
+            permission,
+            Some(("isBlockPermission", json!(true))),
+        ),
+        ("OnCallDutyPolicyOwnerUser", owner, None),
+    ] {
+        let table = find_table(table).ok_or(table)?;
+        row["projectId"] = json!(audited.project_id);
+        let row = serde_json::from_value(row)?;
+        let created = service.create(table, row, &by_alice, vec![]).await?;
+        let id = created.record["_id"].as_str().ok_or("no id")?.parse()?;
+        if let Some((field, value)) = change {
+            let change = Map::from_iter([(field.to_string(), value)]);
+            service
+                .update_one_by_id(table, id, change, None, &by_alice)
+                .await?;
+        }
+        service
+            .delete_one_by_id(table, id, false, &by_alice)
+            .await?;
+    }
+
+    let sent = audited.exported().await?;
+    let called = sent.iter().map(|entry| {
+        let fields = [
+            "action",
+            "resourceType",
+            "resourceName",
+            "rootResourceType",
+            "rootResourceId",
+        ];
+        fields.map(|field| entry[field].as_str().unwrap_or("nothing"))
+    });
+    let (team, policy) = (team.to_string(), policy.to_string());
+    let of_team = |action, kind, name| [action, kind, name, "Team", team.as_str()];
+    let of_policy = |action| {
+        let kind = "OnCallDutyPolicy User Owner";
+        [action, kind, "Bob", "On-Call Policy", policy.as_str()]
+    };
+    assert_eq!(
+        called.collect::<Vec<_>>(),
+        [
+            // Until he joins, the project knows him by the address it invited him at.
+            of_team("Create", "Team Member", "bob.at.work@example.com"),
+            of_team("Update", "Team Member", "Bob"),
+            of_team("Delete", "Team Member", "Bob"),
+            of_team("Create", "Team Permission", "Night"),
+            of_team("Update", "Team Permission", "Night"),
+            of_team("Delete", "Team Permission", "Night"),
+            of_policy("Create"),
+            of_policy("Delete"),
+        ]
     );
     Ok(())
 }

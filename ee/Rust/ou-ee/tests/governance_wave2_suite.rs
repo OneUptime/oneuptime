@@ -32,8 +32,8 @@ use ou_db_pg::{
 };
 use ou_ee::governance::{
     build_pg_session_length_router, build_redacted_audit_changes, register_governance_model_hooks,
-    resolve_audit_resource_metadata, PgAuditLogRecorder, PgAuditRecorderCell, PgGovernanceApiState,
-    PgGovernanceStore, AUDIT_LOG_REDACTED_VALUE, PROJECT_TABLE, SESSION_EXPIRED_REVOKED_REASON,
+    PgAuditLogRecorder, PgAuditRecorderCell, PgGovernanceApiState, PgGovernanceStore,
+    AUDIT_LOG_REDACTED_VALUE, PROJECT_TABLE, SESSION_EXPIRED_REVOKED_REASON,
 };
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, issue_license_token, InMemoryLicenseInputsLoader,
@@ -523,18 +523,7 @@ async fn audit_log_enrichment_redaction_project_hook_and_sso_session_timeout() -
         false,
     ));
 
-    // 1. Unit tests for resolve_audit_resource_metadata & build_redacted_audit_changes:
-    let (rt_unk, rn_unk, root_t_unk, root_id_unk) =
-        resolve_audit_resource_metadata(None, "UnknownTable", "rec-1", None);
-    assert_eq!(
-        (rt_unk, rn_unk, root_t_unk, root_id_unk),
-        (
-            "UnknownTable".into(),
-            None,
-            "UnknownTable".into(),
-            "rec-1".into()
-        )
-    );
+    // 1. Unit tests for build_redacted_audit_changes:
     let mut secret_map = Map::new();
     secret_map.insert("_id".into(), json!("id-1"));
     secret_map.insert("name".into(), json!("My SCIM"));
@@ -1002,26 +991,6 @@ async fn audit_log_enrichment_redaction_project_hook_and_sso_session_timeout() -
     let mut del_by = DeleteBy::new(q_del, InteractionProps::root());
     del_by.limit = 1;
     let _ = svc.delete_by(proj_table, del_by).await?;
-
-    // Cover display_name_column + unreadable/redacted name skipping + non-UUID record_id snapshot fallback.
-    let lic_table = find_table("EnterpriseLicense").ok_or("missing EnterpriseLicense")?;
-    let mut lic_row = Map::new();
-    lic_row.insert("companyName".into(), json!("HiddenCo"));
-    let (lic_rt, lic_rn, _, _) = resolve_audit_resource_metadata(
-        Some(lic_table),
-        "EnterpriseLicense",
-        "id-1",
-        Some(&lic_row),
-    );
-    assert_eq!(lic_rt, "Enterprise License");
-    assert_eq!(lic_rn, None);
-
-    let ai_table = find_table("AIAgent").ok_or("missing AIAgent")?;
-    let mut ai_row = Map::new();
-    ai_row.insert("key".into(), json!("super-secret-agent-key"));
-    let (_, ai_rn, _, _) =
-        resolve_audit_resource_metadata(Some(ai_table), "AIAgent", "id-2", Some(&ai_row));
-    assert_eq!(ai_rn, None);
 
     // Non-UUID record_id triggers snapshot-skip branch cleanly while still recording audit log.
     assert!(
