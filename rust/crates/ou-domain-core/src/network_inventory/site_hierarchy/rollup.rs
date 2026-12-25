@@ -20,7 +20,7 @@ pub(super) struct Place {
 impl Place {
     /// The place two columns name, if there is one: a longitude imported into the latitude's
     /// column is none.
-    pub fn of(latitude: Option<f64>, longitude: Option<f64>) -> Option<Self> {
+    pub(super) fn of(latitude: Option<f64>, longitude: Option<f64>) -> Option<Self> {
         let (latitude, longitude) = (latitude?, longitude?);
         ((-90.0..=90.0).contains(&latitude) && (-180.0..=180.0).contains(&longitude)).then_some(
             Self {
@@ -99,7 +99,7 @@ impl Rollup {
     }
 
     /// Where the site is shown, and whether that is only the middle of the sites below it.
-    pub fn place(&self) -> Option<(Place, bool)> {
+    pub(super) fn place(&self) -> Option<(Place, bool)> {
         match self.own_place {
             Some(place) => Some((place, false)),
             None => middle(&self.places).map(|place| (place, true)),
@@ -107,7 +107,7 @@ impl Rollup {
     }
 
     /// Whether everything that says how it is is operational; nothing says when nothing does.
-    pub fn is_operational(&self) -> Option<bool> {
+    pub(super) fn is_operational(&self) -> Option<bool> {
         if self.is_any_not_operational {
             return Some(false);
         }
@@ -124,7 +124,7 @@ pub(super) struct Rollups<'a> {
 
 impl<'a> Rollups<'a> {
     /// Of the sites of a level and those below them; `below` may name those of the level too.
-    pub fn of(children: &'a [Site], below: &'a [Site], statuses: &Statuses) -> Self {
+    pub(super) fn of(children: &'a [Site], below: &'a [Site], statuses: &Statuses) -> Self {
         let mut by_child: HashMap<&str, Rollup> = HashMap::with_capacity(children.len());
         let mut child_of: HashMap<&str, &str> = HashMap::with_capacity(below.len());
         for child in children {
@@ -159,14 +159,14 @@ impl<'a> Rollups<'a> {
     }
 
     /// Counts in devices at a site.
-    pub fn add_devices(&mut self, site: &str, devices: HealthCounts) {
+    pub(super) fn add_devices(&mut self, site: &str, devices: HealthCounts) {
         let child = self.child_of.get(site);
         if let Some(rollup) = child.and_then(|child| self.by_child.get_mut(child)) {
             rollup.devices.add(devices);
         }
     }
 
-    pub fn of_child(&self, id: &str) -> Option<&Rollup> {
+    pub(super) fn of_child(&self, id: &str) -> Option<&Rollup> {
         self.by_child.get(id)
     }
 }
