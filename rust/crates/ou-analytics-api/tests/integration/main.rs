@@ -20,6 +20,7 @@ mod exception_ai;
 mod hashed_addresses;
 mod logql_counts;
 mod logql_levels;
+mod logs_context;
 mod nested_input;
 mod network_traffic;
 mod network_traffic_usage;
