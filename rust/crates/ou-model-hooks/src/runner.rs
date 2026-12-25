@@ -26,6 +26,12 @@ pub const KUBERNETES_AGENT_NAME_PREFIX: &str = "kubernetes-agent/";
 /// Valkey Pub/Sub channel notifying waiting runners of newly claimable jobs.
 pub const RUNNER_JOB_PENDING_CHANNEL: &str = "runner-job:pending";
 
+/// The longest name of a Runner, in UTF-16 units (`ColumnLength.ShortText`).
+const MAX_NAME_LENGTH: usize = 100;
+
+/// How much of its cluster's hash ends the name of an in-cluster Runner that was too long.
+const NAME_HASH_LENGTH: usize = 8;
+
 const RUNNER_ENQ_SEQ_TTL: Duration = Duration::from_secs(3600);
 
 /// Publishes a pending-job hint for `scope` (e.g. `"global"`, `"runner:<id>"`,
@@ -127,6 +133,60 @@ pub fn is_kubernetes_agent_runner_row(name: Option<&str>, host_info: Option<&Val
                 .is_some_and(|cluster| !js::trim(cluster).is_empty())
     });
     name.is_some_and(is_kubernetes_agent_name) || names_its_cluster
+}
+
+/// A cluster's name as every comparison reads it (`normalizeKubernetesClusterIdentifier`).
+fn normalized_cluster(cluster: &str) -> String {
+    js::trim(cluster).to_lowercase()
+}
+
+/// The name of `cluster`'s in-cluster Runner (`getKubernetesAgentRunnerNameForCluster`), by which
+/// everything tells it from a Runner of the project's own. A cluster too long for it is cut, and
+/// told from others cut alike by its hash.
+pub fn kubernetes_agent_runner_name(cluster: &str) -> String {
+    let name = format!("{KUBERNETES_AGENT_NAME_PREFIX}{cluster}");
+    if js::length(&name) <= MAX_NAME_LENGTH {
+        return name;
+    }
+    let kept = MAX_NAME_LENGTH - KUBERNETES_AGENT_NAME_PREFIX.len() - 1 - NAME_HASH_LENGTH;
+    let hash = ou_crypto::sha256_hex(normalized_cluster(cluster).as_bytes());
+    format!(
+        "{KUBERNETES_AGENT_NAME_PREFIX}{}-{}",
+        js::slice(cluster, kept),
+        &hash[..NAME_HASH_LENGTH]
+    )
+}
+
+/// The cluster a Runner reports to be of, when it names one.
+fn reported_cluster(host_info: &Value) -> Option<String> {
+    let named = host_info.get("kubernetes")?.get("clusterIdentifier")?;
+    Some(normalized_cluster(named.as_str()?)).filter(|named| !named.is_empty())
+}
+
+/// Whether a Runner reports that it is of another cluster than `cluster`.
+pub fn reports_another_cluster(host_info: &Value, cluster: &str) -> bool {
+    reported_cluster(host_info).is_some_and(|named| named != normalized_cluster(cluster))
+}
+
+/// Whether a Runner reports that it runs inside `cluster` (`isInClusterPostureForCluster`).
+pub fn reports_to_be_in(host_info: &Value, cluster: &str) -> bool {
+    let posture = host_info.get("kubernetes");
+    posture.and_then(|posture| posture.get("inCluster")) == Some(&Value::Bool(true))
+        && reported_cluster(host_info).is_some_and(|named| named == normalized_cluster(cluster))
+}
+
+/// Whether a Runner is the one that the Kubernetes agent chart installed in `cluster`, which
+/// alone reaches it (`RunnerService.isKubernetesAgentRunnerOfCluster`): by the name that only a
+/// registration writes, unless it reports another cluster, or by what it reports. A cluster of
+/// no name has none.
+pub fn is_kubernetes_agent_runner_of(name: &str, host_info: &Value, cluster: &str) -> bool {
+    let cluster = js::trim(cluster);
+    if !is_kubernetes_agent_name(name) {
+        return reports_to_be_in(host_info, cluster);
+    }
+    !cluster.is_empty()
+        && js::trim(name).to_lowercase() == kubernetes_agent_runner_name(cluster).to_lowercase()
+        && !reports_another_cluster(host_info, cluster)
 }
 
 fn validate_runner_key(raw: &str) -> Result<String, DbError> {
