@@ -231,11 +231,19 @@ const ApiKeyPermissionTable: FunctionComponent<ComponentProps> = (
           return false;
         }
 
-        // A row stored with labels shows them, so Edit never hides them.
+        /*
+         * A row stored with labels shows them, so Edit never hides them.
+         * Create and Edit Runbook Execution are offered labels only on a
+         * block: given, a run carries none, so they would narrow nothing.
+         */
         return (
-          PermissionScopeNarrowing.isNarrowedByLabels(
-            values["permission"] as Permission,
-          ) || holdsPermissionLabels(values)
+          (isBlock
+            ? PermissionScopeNarrowing.isNarrowedByLabelsOnBlock(
+                values["permission"] as Permission,
+              )
+            : PermissionScopeNarrowing.isNarrowedByLabels(
+                values["permission"] as Permission,
+              )) || holdsPermissionLabels(values)
         );
       },
       required: false,
@@ -472,6 +480,8 @@ const ApiKeyPermissionTable: FunctionComponent<ComponentProps> = (
             return (
               <PermissionScopeCell
                 labels={(item["labels"] || []) as Array<Label>}
+                permission={item["permission"]}
+                isBlock={isBlock}
               />
             );
           },
