@@ -51,6 +51,15 @@ pub(super) fn text_bytes(length: usize) -> usize {
     ALLOCATION_BYTES + length
 }
 
+/// What the text `sent` takes once it is read. A byte that is no UTF-8 is read as a letter of
+/// three.
+fn sent_text_bytes(sent: &[u8]) -> usize {
+    text_bytes(match std::str::from_utf8(sent) {
+        Ok(text) => text.len(),
+        Err(_) => 3 * sent.len(),
+    })
+}
+
 /// What a list of `entries` takes, which grows to twice its room when that is full.
 pub(super) fn list_bytes(entries: usize, entry: usize) -> usize {
     let room = match entries {
@@ -122,9 +131,9 @@ impl Message {
                 }
                 Some(((_, Field::Texts), entries)) => {
                     *entries += 1;
-                    *taken += size_of::<String>() + text_bytes(bytes.len());
+                    *taken += size_of::<String>() + sent_text_bytes(bytes);
                 }
-                None => *taken += text_bytes(bytes.len()),
+                None => *taken += sent_text_bytes(bytes),
             }
             if *taken > MAX_DECODED_BYTES {
                 return None;
@@ -460,6 +469,29 @@ mod tests {
                 "protobuf {is_protobuf}: {taken} of {}",
                 body.len()
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_text_is_counted_for_what_it_is_read_as() -> TestResult {
+        // The body of a log: in Latin-1, and the same letters in UTF-8.
+        for text in [
+            [0xe9_u8; 3_000].as_slice(),
+            "\u{fffd}".repeat(3_000).as_bytes(),
+        ] {
+            let mut message = text.to_vec();
+            for number in [1, 5, 2, 2, 1] {
+                let mut writer = ProtoWriter::new();
+                writer.write_bytes(number, &message);
+                message = writer.into_bytes();
+            }
+            let read = decode_logs_protobuf(&message)?;
+            let log = &read.resource_logs[0].scope_logs[0].log_records[0];
+            let body = AnyValue::String("\u{fffd}".repeat(3_000));
+            assert_eq!(log.body.as_ref(), Some(&body));
+            let taken = decoded_bytes(BudgetSignal::Logs, true, &message)?;
+            assert!((9_000..16_000).contains(&taken), "{taken}");
         }
         Ok(())
     }

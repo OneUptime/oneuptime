@@ -3364,7 +3364,7 @@ async fn mqtt_sessions_end_and_publish_as_pinned() -> TestResult {
         session.await??;
     }
 
-    // A CONNECT whose client id is not UTF-8 ends the session unanswered.
+    // A CONNECT whose client id is not UTF-8 is read like any other: it has a wrong password.
     let mut connect = MqttPacket::Connect {
         client_id: "zz".to_string(),
         username: None,
@@ -3386,7 +3386,11 @@ async fn mqtt_sessions_end_and_publish_as_pinned() -> TestResult {
     client.write_all(&connect).await?;
     let mut rest = Vec::new();
     client.read_to_end(&mut rest).await?;
-    assert!(rest.is_empty());
+    let refused = MqttPacket::ConnAck {
+        session_present: false,
+        return_code: MQTT_CONNACK_BAD_CREDENTIALS,
+    };
+    assert_eq!(rest, refused.encode());
     session.await??;
 
     // A packet still unread past the size limit ends the session too: one

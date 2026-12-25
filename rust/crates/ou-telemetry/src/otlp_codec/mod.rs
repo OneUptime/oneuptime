@@ -71,9 +71,6 @@ pub enum CodecError {
     /// Invalid protobuf wire type or field tag 0.
     #[error("invalid protobuf wire type {0}")]
     InvalidWireType(u8),
-    /// Invalid UTF-8 string in protobuf message.
-    #[error("invalid UTF-8 in protobuf string")]
-    InvalidUtf8,
     /// Invalid JSON payload.
     #[error("invalid OTLP JSON: {0}")]
     InvalidJson(String),
@@ -205,12 +202,10 @@ impl<'a> ProtoReader<'a> {
         Ok(slice)
     }
 
-    /// Reads a length-delimited UTF-8 string.
+    /// Reads a length-delimited text. What is no UTF-8 in it is read as U+FFFD, as protobufjs
+    /// reads it: one broken letter must not cost what was sent with it.
     pub fn read_string(&mut self) -> Result<String, CodecError> {
-        let bytes = self.read_bytes()?;
-        std::str::from_utf8(bytes)
-            .map(ToString::to_string)
-            .map_err(|_| CodecError::InvalidUtf8)
+        Ok(String::from_utf8_lossy(self.read_bytes()?).into_owned())
     }
 
     /// Skips an unknown field according to its wire type.
