@@ -269,7 +269,7 @@ impl TelemetryServiceResolver {
 
     /// The entity a resource's telemetry is filed under, with its retention overrides. Keeps
     /// every resource the attributes name ([`Self::keep_resources`]), and the serverless
-    /// function's instance among them.
+    /// function's instance or the RUM application's client among them.
     pub async fn resolve_primary_entity(
         &self,
         project_id: &str,
@@ -282,18 +282,19 @@ impl TelemetryServiceResolver {
             .await?;
         self.record_serverless_instance(project_id, attributes, &resolved.infra_ids)
             .await;
+        self.record_rum_client(project_id, attributes, filing, &resolved.entity)
+            .await;
         Ok(resolved)
     }
 
     /// Node's live inventory of a function's instances (`autoDiscoverServerless`): the
     /// instance a resource names (`faas.instance`, trimmed) is recorded under the
-    /// function the resolver found, at most once a fence window per instance
-    /// (`serverless-fn-instance`).
-    pub(super) async fn record_serverless_instance(
+    /// function the resolver found.
+    async fn record_serverless_instance(
         &self,
         project_id: &str,
         attributes: &[KeyValue],
-        infra_ids: &std::collections::BTreeMap<NonServiceResourceKind, String>,
+        infra_ids: &BTreeMap<NonServiceResourceKind, String>,
     ) {
         let Some(function_id) = infra_ids
             .get(&NonServiceResourceKind::ServerlessFunction)
@@ -304,16 +305,64 @@ impl TelemetryServiceResolver {
         let Some(instance) = string_attribute(attributes, "faas.instance") else {
             return;
         };
-        let fence_id = format!("{function_id}:{instance}");
-        if !self
-            .claim_maintenance_fence("serverless-fn-instance", &fence_id, None)
-            .await
-        {
+        let write = self
+            .store
+            .record_serverless_instance(project_id, function_id, instance);
+        self.once_a_window("serverless-fn-instance", function_id, instance, write)
+            .await;
+    }
+
+    /// Node's live inventory of a RUM application's clients (`autoDiscoverRum`): the browser's
+    /// platform a resource names, or else the device's model, is recorded under the
+    /// application the resolver found.
+    async fn record_rum_client(
+        &self,
+        project_id: &str,
+        attributes: &[KeyValue],
+        filing: &RequestFiling<'_>,
+        entity: &PrimaryEntity,
+    ) {
+        if entity.entity_type != RUM_APPLICATION_ENTITY_TYPE {
             return;
         }
-        self.store
-            .record_serverless_instance(project_id, function_id, instance)
+        let (Some(kind), Some(client)) = (
+            filing.rum_client(attributes),
+            string_attribute(attributes, "browser.platform")
+                .or_else(|| string_attribute(attributes, "device.model.identifier")),
+        ) else {
+            return;
+        };
+        let write = self
+            .store
+            .record_rum_client(project_id, &entity.id, client, kind);
+        self.once_a_window("rum-client", &entity.id, client, write)
             .await;
+    }
+
+    /// Does `write`, which records that `name`, a part of the resource `resource_id`, was seen
+    /// now, at most once a fence window. One that fails is logged, and the next batch tries
+    /// again: a batch is not refused for its sake.
+    async fn once_a_window(
+        &self,
+        scope: &str,
+        resource_id: &str,
+        name: &str,
+        write: impl Future<Output = Result<(), ServiceResolutionError>> + Send,
+    ) {
+        let fence_id = format!("{resource_id}:{name}");
+        if !self.claim_maintenance_fence(scope, &fence_id, None).await {
+            return;
+        }
+        if let Err(err) = write.await {
+            self.release_maintenance_fence(scope, &fence_id).await;
+            tracing::warn!(
+                scope,
+                resource_id,
+                name,
+                error = %err,
+                "A part of a resource was seen but not recorded; the next batch tries again."
+            );
+        }
     }
 
     /// [`Self::resolve_primary_entity`] without the instances it records.
@@ -339,10 +388,7 @@ impl TelemetryServiceResolver {
 
         // 1. RUM clients (browser/mobile keys or RUM resource attributes) belong to
         // their `RumApplication`, never a backend `Service` or `Host`.
-        let rum_kind = filing
-            .public_key_client
-            .or_else(|| rum_client_kind_of_resource(attributes));
-        if let Some(client) = rum_kind {
+        if let Some(client) = filing.rum_client(attributes) {
             let app_identifier = filing
                 .pinned_service_name
                 .map(js_trim)
@@ -809,7 +855,7 @@ impl TelemetryServiceResolver {
         attributes: &[KeyValue],
         filing: &RequestFiling<'_>,
     ) -> Option<String> {
-        if filing.public_key_client.is_some() || rum_client_kind_of_resource(attributes).is_some() {
+        if filing.rum_client(attributes).is_some() {
             return None;
         }
         if let Some(pinned) = filing
