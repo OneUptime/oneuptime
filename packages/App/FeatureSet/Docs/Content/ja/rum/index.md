@@ -52,9 +52,10 @@ flowchart TB
 「アプリが表示されない」という質問のほとんどは、ここで解決します。 **ブラウザー** キーが送るものはすべてブラウザー RUM、 **モバイル** キーが送るものはすべてモバイル RUM で、リソースの内容には左右されません。ほかのキーでは、OneUptime は、テレメトリのバッチが届くたびに、そのバッチの **リソース属性** から判断します。
 
 1. リソースに `browser.platform` 、 `browser.language` 、または空でない `browser.brands` があるバッチは **ブラウザー** RUM です。
-2. それ以外で、`device.id` または `device.model.identifier` があるバッチは **モバイル** RUM です。
-3. それ以外で、`device.manufacturer` があり、ホストの識別子 (`host.name` 、 `host.id` 、 `k8s.node.name` ) がないバッチも **モバイル** RUM です。
-4. それ以外はすべてバックエンドサービスです。
+2. それ以外で、`iot.fleet.name` があるバッチは、ほかに何が含まれていても、モバイルアプリではなくその [IoT フリート](/docs/telemetry/iot-devices) のデバイスからのものです。
+3. それ以外で、`device.id` または `device.model.identifier` があるバッチは **モバイル** RUM です。
+4. それ以外で、`device.manufacturer` があり、ホストの識別子 (`host.name` 、 `host.id` 、 `k8s.node.name` ) がないバッチも **モバイル** RUM です。
+5. それ以外はすべてバックエンドサービスです。
 
 バックエンドの SDK が `browser.*` 、 `device.id` 、 `device.model.identifier` を設定することはないため、これらは明確なシグナルです。例外は `device.manufacturer` です。ホストのインベントリもマシンのメーカーをこの属性で報告するため、ホストの識別子がないリソースでのみ判定に使われます。 [インベントリ属性](/docs/telemetry/host-otel-collector#インベントリ属性-ipmacシリアル番号メーカーモデルファームウェア) を参照してください。
 

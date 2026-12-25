@@ -52,9 +52,10 @@ En applikations egen sidomeny grupperar dess sidor så här; **Utvecklare** och 
 De flesta frågor av typen ”min app dyker inte upp” slutar här. Allt som en **Webbläsare**-nyckel skickar är webbläsar-RUM, och allt som en **Mobil**-nyckel skickar är mobil-RUM, oavsett vad dess resurs säger. Med vilken annan nyckel som helst avgör OneUptime för varje telemetribatch när den kommer in, utifrån batchens **resursattribut**:
 
 1. En batch vars resurs har `browser.platform`, `browser.language` eller ett icke-tomt `browser.brands` är **webbläsar**-RUM.
-2. Annars är en batch med `device.id` eller `device.model.identifier` **mobil**-RUM.
-3. Annars är en batch med `device.manufacturer` och utan värdidentitet (`host.name`, `host.id` eller `k8s.node.name`) också **mobil**-RUM.
-4. Allt annat är en backend-tjänst.
+2. Annars kommer en batch med `iot.fleet.name` från en enhet i den [IoT-flottan](/docs/telemetry/iot-devices) och inte från en mobilapp, vad den än anger i övrigt.
+3. Annars är en batch med `device.id` eller `device.model.identifier` **mobil**-RUM.
+4. Annars är en batch med `device.manufacturer` och utan värdidentitet (`host.name`, `host.id` eller `k8s.node.name`) också **mobil**-RUM.
+5. Allt annat är en backend-tjänst.
 
 Backend-SDK:er sätter aldrig `browser.*`, `device.id` eller `device.model.identifier`, så det är tydliga signaler. `device.manufacturer` är undantaget: En värds inventarie rapporterar också en maskins tillverkare med det, så det räknas bara på en resurs utan värdidentitet. Se [Inventarieattribut](/docs/telemetry/host-otel-collector#inventarieattribut-ip-mac-serienummer-tillverkare-modell-firmware).
 

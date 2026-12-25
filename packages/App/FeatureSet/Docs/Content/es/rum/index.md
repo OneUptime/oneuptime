@@ -52,9 +52,10 @@ El menú lateral de una aplicación agrupa sus páginas así; **Desarrolladores*
 La mayoría de las preguntas del tipo «mi aplicación no aparece» terminan aquí. Todo lo que envía una clave de **Navegador** es RUM de navegador, y todo lo que envía una clave de **Móvil** es RUM móvil, diga lo que diga su recurso. Con cualquier otra clave, OneUptime decide, para cada lote de telemetría al llegar, a partir de sus **atributos de recurso**:
 
 1. Un lote cuyo recurso tiene `browser.platform`, `browser.language` o un `browser.brands` no vacío es RUM de **navegador**.
-2. Si no, un lote con `device.id` o `device.model.identifier` es RUM **móvil**.
-3. Si no, un lote con `device.manufacturer` y sin identidad de host (`host.name`, `host.id` o `k8s.node.name`) también es RUM **móvil**.
-4. Todo lo demás es un servicio backend.
+2. Si no, un lote con `iot.fleet.name` viene de un dispositivo de esa [flota IoT](/docs/telemetry/iot-devices), no de una app móvil, sea cual sea el resto de sus atributos.
+3. Si no, un lote con `device.id` o `device.model.identifier` es RUM **móvil**.
+4. Si no, un lote con `device.manufacturer` y sin identidad de host (`host.name`, `host.id` o `k8s.node.name`) también es RUM **móvil**.
+5. Todo lo demás es un servicio backend.
 
 Los SDK de backend nunca definen `browser.*`, `device.id` ni `device.model.identifier`, así que son señales claras. `device.manufacturer` es la excepción: el inventario de un host también informa con él el fabricante de una máquina, por lo que solo cuenta en un recurso sin identidad de host. Consulta [Atributos de inventario](/docs/telemetry/host-otel-collector#atributos-de-inventario-ip-mac-número-de-serie-fabricante-modelo-firmware).
 
