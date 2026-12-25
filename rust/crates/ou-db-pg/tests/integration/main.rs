@@ -41,6 +41,7 @@ mod security_and_query_matrix;
 mod server_products;
 mod service_live;
 mod switches_as_stored;
+mod unique_names;
 mod workspace_messaging;
 mod workspace_messaging_not_ported;
 mod written_rows;

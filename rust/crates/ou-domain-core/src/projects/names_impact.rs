@@ -329,6 +329,12 @@ pub(super) async fn check_unique_name(
         unique_when_required_spec(&table_name)
     {
         (spec.column, false)
+    } else if matches!(
+        table_name.as_str(),
+        "Team" | "OnCallDutyPolicy" | "OnCallDutyPolicySchedule"
+    ) {
+        // Held unique by hooks of their own (`UniqueNameInProject`).
+        ("name", true)
     } else if let Some(ub) = unique_column_by_specs(&table_name)
         .find(|s| s.column == "name" && s.scope_columns == ["projectId"])
     {
@@ -396,12 +402,14 @@ pub(super) async fn check_unique_name(
     } else {
         "false"
     };
+    let name_key = name_key_sql(&format!("{col_sql}::text"));
+    let wanted_key = name_key_sql("$2::text");
     let sql = if except_id.is_some() {
         format!(
             r#"SELECT "_id", {col_sql}::text, {archived_expr}
                FROM {tbl_sql}
                WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                 AND lower(btrim(regexp_replace({col_sql}::text, '\s+', ' ', 'g'))) = $2
+                 AND {name_key} = {wanted_key}
                  AND "_id" != $3
                ORDER BY 3 ASC, "createdAt" ASC LIMIT 1"#
         )
@@ -410,14 +418,14 @@ pub(super) async fn check_unique_name(
             r#"SELECT "_id", {col_sql}::text, {archived_expr}
                FROM {tbl_sql}
                WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                 AND lower(btrim(regexp_replace({col_sql}::text, '\s+', ' ', 'g'))) = $2
+                 AND {name_key} = {wanted_key}
                ORDER BY 3 ASC, "createdAt" ASC LIMIT 1"#
         )
     };
     let hit: Option<(Uuid, Option<String>, bool)> = if let Some(ex) = except_id {
         sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .bind(pid)
-            .bind(&norm_key)
+            .bind(&raw_name)
             .bind(ex)
             .fetch_optional(pool)
             .await
@@ -425,7 +433,7 @@ pub(super) async fn check_unique_name(
     } else {
         sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .bind(pid)
-            .bind(&norm_key)
+            .bind(&raw_name)
             .fetch_optional(pool)
             .await
             .map_err(|e| DomainError::Internal(e.to_string()))?
