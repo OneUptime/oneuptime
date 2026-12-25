@@ -138,7 +138,7 @@ pub trait TelemetryImporter: Send + Sync + fmt::Debug {
 ///
 /// `service` is the server's own [`PgService`], with every record's hooks
 /// registered on it, so a record a job writes is written as any other write
-/// of it is. `cache` is the shared cache (Valkey), and `pubsub` its
+/// of it is. `cache` is the server's cache (Valkey, or its own process), and `pubsub` its
 /// publisher; `None` where Node's `CACHE_GENERATIONS_PUBSUB_ENABLED` is off.
 /// The server sets the rest with the `with_` builders; [`ExecutorDeps::new`]
 /// leaves them as a server with no such store would have them, as tests do.
@@ -149,14 +149,14 @@ pub struct ExecutorDeps {
     pub pool: PgPool,
     /// The records' service, hooks and all.
     pub service: Arc<PgService>,
-    /// The shared cache.
+    /// The server's cache: Valkey, or its own process where none is set up.
     pub cache: Arc<dyn CacheBackend>,
     /// The shared cache's publisher, where generations are announced.
     pub pubsub: Option<Arc<dyn PubSubBackend>>,
     /// The telemetry store, ClickHouse. The server always sets it.
     pub clickhouse: Option<ClickHouseClient>,
-    /// The shared Valkey itself, for what Node's jobs do with its client
-    /// directly (locks, sorted sets, scripts). The server always sets it.
+    /// The Valkey itself, for what only a Valkey can say: none on a server without one, whose
+    /// jobs keep and claim what they need in `cache` and `claims`.
     pub valkey: Option<Arc<ValkeyCacheBackend>>,
     /// Where the name the product goes by comes from.
     pub branding: Arc<dyn BrandingSource>,

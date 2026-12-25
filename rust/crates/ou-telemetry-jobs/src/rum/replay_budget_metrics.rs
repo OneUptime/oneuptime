@@ -3,7 +3,7 @@
 //! `SessionReplayBudgetMetrics`), so running out of one can page someone
 //! instead of only turning a meter red on the Replay Health page.
 //!
-//! The budgets are the counters the ingest gate charges in Valkey: one per
+//! The budgets are the counters the ingest gate charges in the server's cache: one per
 //! project per UTC day against the deployment's daily limit
 //! (`SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`), one per application per
 //! UTC month against the budget set on it. The sweep posts the
@@ -22,8 +22,8 @@
 use crate::telemetry_usage::billed::SESSION_REPLAY_BUDGET_METRIC_NAMES;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use fred::interfaces::{ClientLike, KeysInterface};
-use ou_cache::ValkeyCacheBackend;
+use futures::future::try_join_all;
+use ou_cache::CacheBackend;
 use ou_db_ch::ClickHouseClient;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -60,7 +60,7 @@ pub const DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY: i64 = 1024 * 102
 /// JavaScript's largest exact integer: a limit past it is not taken.
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
-/// Keys a pipeline of reads holds (`BYTE_COUNTER_MGET_CHUNK_SIZE`).
+/// Counters read at once (`BYTE_COUNTER_MGET_CHUNK_SIZE`).
 const BYTE_COUNTER_READ_CHUNK_SIZE: usize = 500;
 
 const PROJECT_DAILY_USED_BYTES: &str = SESSION_REPLAY_BUDGET_METRIC_NAMES[0];
@@ -293,46 +293,29 @@ fn application_rows(
     rows
 }
 
-/// The counters of `keys`, in their order; none when Valkey cannot be read
+/// The counters of `keys`, in their order; none when the cache cannot be read
 /// (`readByteCounters`): an unknown count is never posted as 0.
-async fn read_byte_counters(
-    valkey: Option<&ValkeyCacheBackend>,
-    keys: &[String],
-) -> Option<Vec<f64>> {
-    if keys.is_empty() {
-        return Some(Vec::new());
-    }
-    let client = valkey?.client();
-    if !client.is_connected() {
-        return None;
-    }
-    let mut values = Vec::with_capacity(keys.len());
+async fn read_byte_counters(cache: &dyn CacheBackend, keys: &[String]) -> Option<Vec<f64>> {
+    let mut counters = Vec::with_capacity(keys.len());
     for chunk in keys.chunks(BYTE_COUNTER_READ_CHUNK_SIZE) {
-        let pipeline = client.pipeline();
-        for key in chunk {
-            let queued: Result<(), _> = pipeline.get(key.as_str()).await;
-            if queued.is_err() {
+        match try_join_all(chunk.iter().map(|key| cache.get(key))).await {
+            Ok(values) => {
+                counters.extend(
+                    values
+                        .iter()
+                        .map(|value| parse_counter_value(value.as_deref())),
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "SessionReplayUsage: could not read {} byte counters: {err}",
+                    keys.len()
+                );
                 return None;
             }
         }
-        let answers = pipeline.try_all::<Option<String>>().await;
-        if answers.len() != chunk.len() {
-            return None;
-        }
-        for answer in answers {
-            match answer {
-                Ok(value) => values.push(parse_counter_value(value.as_deref())),
-                Err(err) => {
-                    tracing::warn!(
-                        "SessionReplayUsage: could not read {} byte counters: {err}",
-                        keys.len()
-                    );
-                    return None;
-                }
-            }
-        }
     }
-    Some(values)
+    Some(counters)
 }
 
 /// What a sweep did (`SessionReplayBudgetSweepSummary`).
@@ -419,7 +402,7 @@ impl Sweep<'_> {
                 ));
             }
         }
-        let Some(counters) = read_byte_counters(self.deps.valkey.as_deref(), &keys).await else {
+        let Some(counters) = read_byte_counters(self.deps.cache.as_ref(), &keys).await else {
             return Ok((0, false, false));
         };
         let read = |index: Option<&usize>| index.and_then(|index| counters.get(*index)).copied();
