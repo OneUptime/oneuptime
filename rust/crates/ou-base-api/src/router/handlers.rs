@@ -374,6 +374,7 @@ async fn assert_product_is_on(
 pub(super) async fn handle_create(
     state: &BaseApiState,
     table: &'static PgTableDescriptor,
+    Peer(peer): Peer,
     headers: HeaderMap,
     qp: HashMap<String, String>,
     raw_body: Bytes,
@@ -392,7 +393,7 @@ pub(super) async fn handle_create(
         return error_response(&e, req_id.as_deref());
     }
     if let (Some(gate), Some(headers)) = (state.create_gate.as_ref(), gate_headers.as_ref()) {
-        if let Err(refusal) = gate.before_create(table, &props, headers).await {
+        if let Err(refusal) = gate.before_create(table, &props, headers, peer).await {
             let mut answer = error_response(&refusal.error, req_id.as_deref());
             if let Some(seconds) = refusal.retry_after_seconds {
                 answer
