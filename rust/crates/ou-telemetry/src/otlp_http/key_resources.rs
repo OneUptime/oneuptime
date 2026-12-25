@@ -1,15 +1,22 @@
-//! What an ingestion key makes of the resources sent with it, before anything reads them.
+//! What becomes of the resources of a request before anything reads them.
 //!
-//! A Browser or Mobile key stands in a page or in an app, so anybody can copy it. What is sent
-//! with a key pinned to a service is that service's, whatever it says (Node's
-//! `PinServiceName`), and what is sent with a public key is its page's or its app's and no
-//! host's, cluster's or database's (`PinRumClientResource`).
+//! What its ingestion key makes of them: a Browser or Mobile key stands in a page or in an app,
+//! so anybody can copy it. What is sent with a key pinned to a service is that service's,
+//! whatever it says (Node's `PinServiceName`), and what is sent with a public key is its page's
+//! or its app's and no host's, cluster's or database's (`PinRumClientResource`).
+//!
+//! And the one spelling of a host's name (`normalizeHostNameAttributesInPlace`): Windows writes
+//! it in capital letters, and one host may write it in two ways. It is kept without outer spaces
+//! and in lower case, on the host and on each of its rows, which is how the host's pages and
+//! monitors ask for them.
 
 use super::*;
+use crate::correlation::canonicalize_entity_value;
 use crate::otlp_codec::{AnyValue, KeyValue};
 use crate::service_resolution::{RumClientKind, RUM_CLIENT_KIND_RESOURCE_ATTRIBUTE};
 
 const SERVICE_NAME_ATTRIBUTE: &str = "service.name";
+const HOST_NAME_ATTRIBUTE: &str = "host.name";
 
 /// What a page or an app says about itself: its service, its SDK, its deployment, its session,
 /// its user agent, the visitor it runs for, and its labels. None names a host, a cluster, a
@@ -29,12 +36,77 @@ const BROWSER_ATTRIBUTE_PREFIXES: [&str; 1] = ["browser."];
 /// What only an app says about itself.
 const MOBILE_ATTRIBUTE_PREFIXES: [&str; 6] = ["device.", "os.", "app.", "android.", "ios.", "rum."];
 
-/// `request` as its key files it: every resource of it, as `resources` lists them. A request
-/// that is not the caller's to change is copied first, and only for a key that changes it.
-pub(super) fn filed_under_key<'a, Request: Clone>(
+/// A request of one signal, by the resources its batches are of.
+pub(super) trait OfResources: Clone {
+    fn resources(&self) -> impl Iterator<Item = &OtlpResource>;
+    fn resources_mut(&mut self) -> impl Iterator<Item = &mut Option<OtlpResource>>;
+}
+
+macro_rules! of_resources {
+    ($($request:ty: $batches:ident),+ $(,)?) => {$(
+        impl OfResources for $request {
+            fn resources(&self) -> impl Iterator<Item = &OtlpResource> {
+                self.$batches.iter().filter_map(|batch| batch.resource.as_ref())
+            }
+
+            fn resources_mut(&mut self) -> impl Iterator<Item = &mut Option<OtlpResource>> {
+                self.$batches.iter_mut().map(|batch| &mut batch.resource)
+            }
+        }
+    )+};
+}
+
+of_resources!(
+    OtlpLogsRequest: resource_logs,
+    OtlpTracesRequest: resource_spans,
+    OtlpMetricsRequest: resource_metrics,
+    OtlpProfilesRequest: resource_profiles,
+);
+
+/// `request` as it is read and stored: its resources as its key files them, and their hosts in
+/// the one spelling of their names. A request that is not the caller's to change is copied
+/// first, and only when something of it changes.
+pub(super) fn as_kept<'a, Request: OfResources>(
     request: Cow<'a, Request>,
     policy: &TelemetryIngestionKeyPolicy,
-    resources: impl FnOnce(&mut Request) -> Vec<&mut Option<OtlpResource>>,
+) -> Cow<'a, Request> {
+    with_hosts_in_one_spelling(filed_under_key(request, policy))
+}
+
+fn with_hosts_in_one_spelling<Request: OfResources>(request: Cow<'_, Request>) -> Cow<'_, Request> {
+    let is_as_kept = |attribute: &KeyValue| host_name_to_correct(attribute).is_none();
+    if request
+        .resources()
+        .all(|resource| resource.attributes.iter().all(is_as_kept))
+    {
+        return request;
+    }
+    let mut request = request.into_owned();
+    for resource in request.resources_mut().flatten() {
+        for attribute in &mut resource.attributes {
+            if let Some(name) = host_name_to_correct(attribute) {
+                attribute.value = AnyValue::String(name);
+            }
+        }
+    }
+    Cow::Owned(request)
+}
+
+/// The kept spelling of the host's name in `attribute`, when it is one in another spelling.
+fn host_name_to_correct(attribute: &KeyValue) -> Option<String> {
+    let AnyValue::String(name) = &attribute.value else {
+        return None;
+    };
+    if attribute.key != HOST_NAME_ATTRIBUTE {
+        return None;
+    }
+    let kept = canonicalize_entity_value(name);
+    (kept != *name).then_some(kept)
+}
+
+fn filed_under_key<'a, Request: OfResources>(
+    request: Cow<'a, Request>,
+    policy: &TelemetryIngestionKeyPolicy,
 ) -> Cow<'a, Request> {
     let pinned_service_name = policy
         .pinned_service_name
@@ -46,7 +118,7 @@ pub(super) fn filed_under_key<'a, Request: Clone>(
         return request;
     }
     let mut request = request.into_owned();
-    for resource in resources(&mut request) {
+    for resource in request.resources_mut() {
         let attributes = &mut resource
             .get_or_insert_with(OtlpResource::default)
             .attributes;

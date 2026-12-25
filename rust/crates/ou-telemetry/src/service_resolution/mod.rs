@@ -495,6 +495,12 @@ struct ResourceTable {
 }
 
 impl NonServiceResourceKind {
+    /// Whether it is found by a machine's name, which is kept in one spelling
+    /// ([`crate::canonicalize_entity_value`]).
+    fn is_a_machine(self) -> bool {
+        matches!(self, Self::Host | Self::DockerHost | Self::PodmanHost)
+    }
+
     fn table(self) -> ResourceTable {
         let (table, identity, label_column) = match self {
             Self::Host => ("Host", "hostIdentifier", "hostId"),

@@ -1,4 +1,4 @@
-use super::key_resources::filed_under_key;
+use super::key_resources::as_kept;
 use super::request_rows::RequestRows;
 use super::*;
 
@@ -288,12 +288,7 @@ impl OtlpIngestService {
         req: Cow<'_, OtlpLogsRequest>,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        let req = filed_under_key(req, &authorized.policy, |req| {
-            req.resource_logs
-                .iter_mut()
-                .map(|batch| &mut batch.resource)
-                .collect()
-        });
+        let req = as_kept(req, &authorized.policy);
         let mut meter = self.meter(authorized, BudgetSignal::Logs).await;
         let stored = self
             .store_logs(authorized, &req, service_name_header, &mut meter)
@@ -560,12 +555,7 @@ impl OtlpIngestService {
         req: Cow<'_, OtlpTracesRequest>,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        let req = filed_under_key(req, &authorized.policy, |req| {
-            req.resource_spans
-                .iter_mut()
-                .map(|batch| &mut batch.resource)
-                .collect()
-        });
+        let req = as_kept(req, &authorized.policy);
         let mut meter = self.meter(authorized, BudgetSignal::Traces).await;
         let stored = self
             .store_traces(authorized, &req, service_name_header, &mut meter)
@@ -731,12 +721,7 @@ impl OtlpIngestService {
         req: Cow<'_, OtlpMetricsRequest>,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        let req = filed_under_key(req, &authorized.policy, |req| {
-            req.resource_metrics
-                .iter_mut()
-                .map(|batch| &mut batch.resource)
-                .collect()
-        });
+        let req = as_kept(req, &authorized.policy);
         let mut meter = self.meter(authorized, BudgetSignal::Metrics).await;
         let stored = self
             .store_metrics(authorized, &req, service_name_header, &mut meter)
@@ -1262,12 +1247,7 @@ impl OtlpIngestService {
         req: Cow<'_, OtlpProfilesRequest>,
         service_name_header: Option<&str>,
     ) -> Result<IngestResultStats, IngestProcessError> {
-        let req = filed_under_key(req, &authorized.policy, |req| {
-            req.resource_profiles
-                .iter_mut()
-                .map(|batch| &mut batch.resource)
-                .collect()
-        });
+        let req = as_kept(req, &authorized.policy);
         let mut meter = self.meter(authorized, BudgetSignal::Profiles).await;
         let stored = self
             .store_profiles(authorized, &req, service_name_header, &mut meter)
