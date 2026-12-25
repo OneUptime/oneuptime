@@ -1,10 +1,18 @@
-//! What a Docker, Podman or Docker Swarm AI agent never changes on its engine (Node's
-//! `DockerExecutor.getProtectedTargets`): its own container, OneUptime's docker-family agent
-//! containers, OneUptime's other agent containers that may share the engine, and
-//! `ONEUPTIME_AI_PROTECTED_TARGETS`. Every check of a change is asked with this list
-//! (`PrepareGuard`), and the agent's posture reports it.
+//! The Docker, Podman and Docker Swarm AI agents (Node's `DockerExecutor`): what they never
+//! change on their engine - their own container, OneUptime's docker-family agent containers,
+//! OneUptime's other agent containers that may share the engine, and
+//! `ONEUPTIME_AI_PROTECTED_TARGETS` - and how they run the docker CLI. Every check of a change is
+//! asked with this list (`PrepareGuard`), and the agent's posture reports it.
 
-use crate::resource_ai::merge_targets;
+mod engine;
+mod executor;
+mod targets;
+
+#[cfg(test)]
+mod executor_tests;
+
+pub(crate) use executor::{DockerExecutor, OwnContainerReport};
+
 use std::fs;
 use std::path::PathBuf;
 
@@ -171,22 +179,6 @@ impl DockerProcess {
     pub fn own_container_id(&self) -> Option<String> {
         parse_container_id_from_mountinfo(&self.read_proc_file("self/mountinfo"))
             .or_else(|| parse_container_id_from_cgroup(&self.read_proc_file("self/cgroup")))
-    }
-
-    /// What OneUptime AI never changes through this agent: its own container, OneUptime's
-    /// docker-family agent containers, OneUptime's other agent containers on this engine, and
-    /// the configured protected targets.
-    pub fn protected_targets(&self, configured: &[String]) -> Vec<String> {
-        let own: Vec<String> = self.own_container_id().into_iter().collect();
-        let docker_agents: Vec<String> = ONEUPTIME_DOCKER_AGENT_CONTAINER_NAMES
-            .iter()
-            .map(|name| (*name).to_string())
-            .collect();
-        let other_agents: Vec<String> = ONEUPTIME_OTHER_AGENT_CONTAINER_NAMES
-            .iter()
-            .map(|name| (*name).to_string())
-            .collect();
-        merge_targets(&[&own, &docker_agents, &other_agents, configured])
     }
 }
 
