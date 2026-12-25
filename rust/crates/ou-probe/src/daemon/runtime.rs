@@ -354,9 +354,11 @@ impl ProbeDaemon {
                 .with_current_subscriber(),
         );
 
-        // Whether Ping and IP monitors are pinged or checked over TCP port 80: decided while
-        // monitors already run, as the TS probe's `Register.reportIfOffline` is, and again
-        // every ten minutes while they are not pinged.
+        // Whether Ping and IP monitors are pinged or checked over TCP port 80. That a probe cannot
+        // ping is known before its first checks, which would report hosts offline that are up;
+        // whether its pings get out is decided while they run, and both again every ten minutes
+        // while it does not ping.
+        self.executor.ping_itself().await;
         let icmp_executor = self.executor.clone();
         let icmp_shutdown = shutdown.clone();
         bg_tasks.spawn(

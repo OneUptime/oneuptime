@@ -241,10 +241,16 @@ impl MonitorExecutor {
         self
     }
 
-    /// Decides whether this probe pings its Ping and IP monitors or connects to their port 80
-    /// instead, then checks again every `recheck_interval` while it does not ping
-    /// (`Register.reportIfOffline`, `ProbeCapabilityCheck.startPeriodicRecheck`). Runs until
-    /// dropped.
+    /// Finds out whether this probe can ping at all, for its first checks to know. Takes a few
+    /// milliseconds, and two and a half seconds at most.
+    pub(crate) async fn ping_itself(&self) {
+        self.icmp.ping_itself().await;
+    }
+
+    /// Decides whether this probe, which has pinged itself, pings its Ping and IP monitors or
+    /// connects to their port 80 instead, then checks again every `recheck_interval` while it
+    /// does not ping (`Register.reportIfOffline`, `ProbeCapabilityCheck.startPeriodicRecheck`).
+    /// Runs until dropped.
     pub fn watch_icmp_capability(
         &self,
         recheck_interval: Duration,
@@ -2441,6 +2447,9 @@ mod tests {
     #[tokio::test]
     async fn the_executor_learns_whether_it_can_ping_and_keeps_watching() -> TestResult {
         let exec = executor()?.with_icmp_capability(IcmpCapability::looking_at(Vec::new()));
+        // One that cannot ping connects to port 80 before it has asked anybody else.
+        exec.ping_itself().await;
+        assert!(exec.icmp.is_fallback_active());
         // Watching never ends: it is stopped once the probe has decided.
         let watched = tokio::time::timeout(
             Duration::from_millis(500),
