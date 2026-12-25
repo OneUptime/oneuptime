@@ -1061,6 +1061,61 @@ async fn list_variables_includes_unshadowed_global_runbook_variables_and_redacts
     Ok(())
 }
 
+/// A run may name the variables that are kept for its project's runbooks. It does not go on as if
+/// there were none while they cannot be read, and has them as soon as they can be.
+#[tokio::test]
+async fn a_run_does_not_go_on_without_its_runbook_variables() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let pool = &store.pool;
+    let project = seed_project(pool).await?;
+    sqlx::query(
+        "INSERT INTO \"RunbookVariable\" (\"_id\", version, \"projectId\", name, \"isSecret\", value) \
+         VALUES ($1::uuid, 1, $2::uuid, 'REGION', false, 'eu-west-1')",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&project)
+    .execute(pool)
+    .await?;
+    let graph = json!({
+        "nodes": [
+            built_step("start", "manual", json!({})),
+            built_step("say", "log", json!({ "value": "{{global.variables.REGION}}" })),
+        ],
+        "edges": [{ "source": "start", "sourceHandle": "success", "target": "say" }],
+    });
+    let workflow = seed_workflow(pool, &project, json!({ "graph": graph })).await?;
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let recording = Arc::new(ou_workflow::RecordingIntegrationBackend::default());
+    let engine = engine_on(&store, &queue, recording);
+    let request = start_of(&workflow, json!({}));
+    let queued = enqueue_workflow_run(&store.store, queue.as_ref(), request, None).await?;
+    let EnqueuedWorkflowRun::Scheduled { workflow_log_id } = queued else {
+        return Err(format!("not queued: {queued:?}").into());
+    };
+    let job = queue.pop_front().ok_or("no job")?;
+
+    sqlx::query("ALTER TABLE \"RunbookVariable\" RENAME TO \"RunbookVariable away\"")
+        .execute(pool)
+        .await?;
+    let read = store.store.list_variables(&project, &workflow).await;
+    assert!(read.is_err(), "{read:?}");
+    let ran = engine.execute(job.request.clone()).await;
+    assert!(ran.is_err(), "{ran:?}");
+    let row = RunRow::read(pool, &workflow_log_id).await?;
+    assert_eq!(row.workflow_status, "Scheduled", "{}", row.logs);
+
+    sqlx::query("ALTER TABLE \"RunbookVariable away\" RENAME TO \"RunbookVariable\"")
+        .execute(pool)
+        .await?;
+    engine.execute(job.request).await?;
+    let row = RunRow::read(pool, &workflow_log_id).await?;
+    assert_eq!(row.workflow_status, "Success", "{}", row.logs);
+    assert!(row.logs.contains("eu-west-1"), "{}", row.logs);
+    Ok(())
+}
+
 /// Regression for A4-T6-15: `PgWorkflowStore::save_log` persists `runAs`, `runAsCustomRoleName`,
 /// `runAsGivenByUserId`, `runAsGivenByApiKeyId`, and `runAsGivenByApiKeyName` on both INSERT
 /// and UPDATE, and `get_log` reads them back.
