@@ -15,9 +15,9 @@ flowchart TB
         Probe["Sonder"]
         subgraph Data["Datalagre"]
             direction LR
-            Postgres[("PostgreSQL<br/>konfiguration<br/>og tilstand")]
+            Postgres[("PostgreSQL<br/>konfiguration,<br/>tilstand og køer")]
             ClickHouse[("ClickHouse<br/>logs, metrikker,<br/>traces")]
-            Valkey[("Valkey<br/>cache og<br/>køer")]
+            Valkey[("Valkey<br/>cache, tællere<br/>og låse")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,11 +35,11 @@ flowchart TB
 ## Det viser dette
 
 - Personer når OneUptime gennem **ingress**, som afslutter TLS og sender hver forespørgsel videre til appen: Dashboardet, statussiderne, API'et og hvert ingest-endpoint, som telemetri sendes til.
-- **Appen** læser og skriver sin tilstand i PostgreSQL, gemmer telemetri i ClickHouse og bruger Valkey (den BSD-licenserede fork af Redis 7.2) som cache og til de køer, dens baggrundsjob arbejder sig igennem.
+- **Appen** holder sin tilstand og køerne til sine baggrundsjob i PostgreSQL, telemetri i ClickHouse og sin cache, sine tællere og sine låse i Valkey (den BSD-licenserede fork af Redis 7.2), som også bærer liveopdateringerne.
 - **Sonder** kan køre inde i din klynge (anbefalet) og/eller andre steder på dit netværk. De kan overvåge:
   - Interne/private tjenester bag din firewall.
   - Eksterne/offentlige ressourcer på internettet.
-- Sonderesultater sendes til appen, sættes i kø i Valkey og behandles af baggrundsjobbene ind i dine datalagre. En sonde andre steder på dit netværk når appen gennem ingress, på din OneUptime-URL.
+- Sonderesultater sendes til appen, sættes i kø i PostgreSQL og behandles af baggrundsjobbene ind i dine datalagre. En sonde andre steder på dit netværk når appen gennem ingress, på din OneUptime-URL.
 - Telemetri (metrikker, traces, logs og mere) modtages af den samme app og gemmes i ClickHouse.
 
 > [!NOTE]
@@ -57,9 +57,9 @@ flowchart TB
 | Probe | `probe-1` | `probes` | Kører monitortjek og sender resultaterne tilbage. Hver medfølgende sonde er en global sonde, som alle projekter kan bruge. |
 | Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
 | Global Runner | `global-runner` | `globalRunner` | En [global Runner](/docs/runbooks/agents#globale-runnere): den kører JavaScript-trinnene i alle projekter, der ikke vælger deres egen Runner, hvert i en sandkasse, der kun når internettet, og OneUptime AI's koderettelser i hvert koderepositorie, der ikke vælger nogen. Den har sin egen nøgle og intet andet fra serveren. Bash-, SSH- og kubectl-trin kører på [Runnere](/docs/runbooks/agents), som du installerer der, hvor de skal køre. |
-| PostgreSQL | `postgres` | `postgresql` eller `postgresOperator.cnpg` | Projekter, monitorer, hændelser, brugere og alle andre indstillinger og tilstande. |
+| PostgreSQL | `postgres` | `postgresql` eller `postgresOperator.cnpg` | Projekter, monitorer, hændelser, brugere og alle andre indstillinger og tilstande. Baggrundsjobbenes køer. |
 | ClickHouse | `clickhouse` | `clickhouse` eller `clickhouseOperator.altinity` | Logs, metrikker, traces, undtagelser, profiler og monitorlogs. |
-| Valkey | `valkey` | `valkey` | Cachen, jobkøerne og kortlivet tilstand som ventende push-kvitteringer. |
+| Valkey | `valkey` | `valkey` | Cachen, tællere, låse og kortlivet tilstand som ventende push-kvitteringer. |
 | ClamAV | `clamav` | `clamav` (slået fra som standard) | Scanner de filer, folk sender, for malware, før de gemmes. Den kører kun, når du slår den til: `COMPOSE_PROFILES=clamav` med Docker Compose, `clamav.enabled` med Helm. |
 | SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway` (slået fra som standard) | Foretager OneUptimes telefonopkald gennem dit eget SIP-telefonsystem, med talen lavet på serveren, for en installation, der ikke kan nå en telefoniudbyder (se [Air-gapped SMS og opkald](/docs/self-hosted/air-gapped-sms-and-calls)). Den kører kun, når du slår den til: `COMPOSE_PROFILES=sip-voice-gateway` med Docker Compose, `sipVoiceGateway.enabled` med Helm. |
 
@@ -67,7 +67,7 @@ Alle appens roller er det samme image: Docker Compose kører dem i én `app`-con
 
 ## Baggrundsjobbene
 
-Det meste af det, OneUptime gør af sig selv, kører som baggrundsjob gennem køer i Valkey: vagttilkald og eskaleringer, heartbeat-tjek, notifikationer til abonnenter, sonderesultater, telemetri, arbejdsgange, runbooks og de advarsler, OneUptime sender sine masteradministratorer om sig selv.
+Det meste af det, OneUptime gør af sig selv, kører som baggrundsjob gennem køer i PostgreSQL: vagttilkald og eskaleringer, heartbeat-tjek, notifikationer til abonnenter, sonderesultater, arbejdsgange, runbooks og de advarsler, OneUptime sender sine masteradministratorer om sig selv.
 
 En server behandler køerne, medmindre den kører med `DISABLE_QUEUE_WORKERS=true`:
 
@@ -80,7 +80,7 @@ På Enterprise Edition viser **Admin Dashboard > OneUptime-tilstand > Baggrundsk
 
 ### Når ingen server behandler køerne
 
-Når ingen server tager job fra en kø, venter dens job, og intet kører, men køen ser rolig ud: et planlagt job bliver i køens sæt af forsinkede job, indtil en worker beder om det, så intet tæller som ventende. Toppen af **OneUptime-tilstand**, `npm run doctor` og `HelmChart/Public/diagnose.sh` nævner sådanne køer, som noget, der skal rettes, når vagttilkald eller notifikationer er blandt dem. De siger også, når en køs planlagte job er mere end fem minutter forsinkede, selv om en worker er forbundet, og når OneUptimes egne tjek, som sender masteradministratorer deres advarsler og kapacitets-e-mails, ikke har kørt i 15 minutter.
+Når ingen server tager job fra en kø, venter dens job, og intet kører, men køen ser rolig ud: af hvert planlagt job venter der kun én kørsel, den næste, så næsten intet tæller som ventende. Toppen af **OneUptime-tilstand**, `npm run doctor` og `HelmChart/Public/diagnose.sh` nævner sådanne køer, som noget, der skal rettes, når vagttilkald eller notifikationer er blandt dem. De siger også, når en køs planlagte job er mere end fem minutter forsinkede, selv om en worker er forbundet, og når OneUptimes egne tjek, som sender masteradministratorer deres advarsler og kapacitets-e-mails, ikke har kørt i 15 minutter.
 
 Sådan får du en server til at behandle køerne igen:
 
@@ -96,34 +96,34 @@ Sådan får du en server til at behandle køerne igen:
 
 Når køerne er dem, `WORKER_QUEUES=-critical` overlader til de kritiske workers (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` og `RecordCreatedFollowUp`), nævner rettelsen i stedet de kritiske workers. Med Docker Compose skal du tjekke, at `COMPOSE_PROFILES` nævner `critical-worker`, køre `npm start` og læse deres log med `npm run logs -- critical-worker`: de køers job siger der, hvorfor de fejler. Med Kubernetes ser du på samme måde, hvorfor `<release>-critical-worker`-pods ikke tager nogen job, og i deres log, hvorfor de køers job fejler; hæv `criticalWorker.resources` for pods, der bliver ved med at genstarte. Når de kritiske workers sakker bagud, nævner OneUptime-tilstand `CRITICAL_WORKER_REPLICAS` med Docker Compose og `criticalWorker.keda.maxReplicas` eller `criticalWorker.replicaCount` med Kubernetes.
 
-Nogle administrerede Valkey- og Redis-tjenester svarer ikke på `CLIENT LIST`. Der kan OneUptime ikke tælle workerne og siger det i stedet for at kalde køerne sunde: toppen af **OneUptime-tilstand**, `npm run doctor` og `HelmChart/Public/diagnose.sh` nævner **Kø-workers** som et tjek, der ikke kunne køre, og siden Baggrundskøer viser deres workers som ukendte. En kø, hvis planlagte job er forsinkede, nævnes stadig.
+OneUptime tæller workerne i PostgreSQL, hvor hver af dem hvert 30. sekund melder, at den tager job fra en kø. Når det ikke kan læses, siger OneUptime det i stedet for at kalde køerne sunde: toppen af **OneUptime-tilstand**, `npm run doctor` og `HelmChart/Public/diagnose.sh` nævner **Kø-workers** som et tjek, der ikke kunne køre, og siden Baggrundskøer viser deres workers som ukendte.
 
 ### Når et planlagt job stopper eller bliver ved med at fejle
 
-OneUptime kører omkring 280 planlagte job på disse køer: vagteskaleringer, heartbeat-tjek, opbevaring, fornyelse af certifikater og, på Enterprise Edition, backups. Hver kørsel registrerer i Valkey, hvornår den startede, hvor længe den tog, og hvordan den endte, uanset om du sender OneUptimes egen telemetri nogen steder hen. **Admin Dashboard > OneUptime-tilstand > Planlagte job** viser hvert job, på alle udgaver, med dets tidsplan, dets seneste kørsel, hvordan den endte, og hvor mange kørsler i træk der fejlede.
+OneUptime kører omkring 240 planlagte job på disse køer: vagteskaleringer, heartbeat-tjek, opbevaring, fornyelse af certifikater og, på Enterprise Edition, backups. Hver kørsel registrerer i Valkey, eller uden Valkey i PostgreSQL, hvornår den startede, hvor længe den tog, og hvordan den endte, uanset om du sender OneUptimes egen telemetri nogen steder hen. **Admin Dashboard > OneUptime-tilstand > Planlagte job** viser hvert job, på alle udgaver, med dets tidsplan, dets seneste kørsel, hvordan den endte, og hvor mange kørsler i træk der fejlede.
 
 Toppen af **OneUptime-tilstand**, `npm run doctor` og `HelmChart/Public/diagnose.sh` nævner:
 
-- et job, der ikke er startet i tre af sine intervaller: dets tidsplan kan være forsvundet fra Valkey. Et job på en kø, som ingen server behandler, overlades til den køs fund ovenfor.
+- et job, der ikke er startet i tre af sine intervaller: dets næste kørsel er måske ikke sat i kø. Et job på en kø, som ingen server behandler, overlades til den køs fund ovenfor.
 - et job, hvis seneste tre kørsler fejlede eller løb tør for tid, med dets seneste fejl. En kørsel, der fejler, køres ikke igen: jobbets næste planlagte kørsel er det nye forsøg.
 - et job, hvis seneste tre kørsler blev sprunget over, fordi den forrige kørsel stadig var i gang: en kørsel tager længere tid, end jobbets tidsplan tillader, så jobbet kører sjældnere, end tidsplanen siger.
 
 Et job, der ikke er startet eller bliver ved med at fejle, er noget, der skal rettes, når det er et vagt-, eskalerings- eller heartbeat-job, og ellers værd at se på. Et job, der springes over, er værd at se på. Om et job, som dets dispatcher kun kører, når der er arbejde, f.eks. et job, der underretter ejere, siges det aldrig, at det ikke kører: det siges om dets dispatcher. På en ny installation, eller efter en genstart af Valkey, der mistede dens data, nævnes et job uden registreret kørsel ikke, før tre af dets intervaller er gået.
 
-Et job, der stoppede, kører igen, når dets tidsplan er tilbage: hver server, der behandler køerne, lægger sine tidsplaner tilbage, når den starter, når dens forbindelse til Valkey kommer tilbage, og inden for to minutter efter, at Valkey mister en, mens den kører, ved en `FLUSHALL`, ved eviction, når dens `maxmemory-policy` ikke er `noeviction`, eller ved en fjernelse i kø-dashboardet. Den logger hver tidsplan, den lægger tilbage, som en fejl med `was missing from Valkey and was added again`. For at se, hvorfor et job fejler, skal du læse de servers log for jobbets navn:
+Et job, der stoppede, kører igen, når dets næste kørsel er sat i kø: hver server, der behandler køerne, sætter den næste kørsel af hvert job i kø, når den starter, og sætter en kørsel, der er forsvundet, i kø igen inden for få sekunder efter dens tid. Den logger hver kørsel, den ikke kunne sætte i kø, som en fejl med `Could not queue the run of`. For at se, hvorfor et job fejler, skal du læse de servers log for jobbets navn:
 
 - **Docker Compose:** `npm run logs -- app`, eller `npm run logs -- worker`, når `worker`-containerne behandler køerne.
 - **Kubernetes:** `kubectl logs deploy/<release>-app`, eller `kubectl logs deploy/<release>-worker`, når `worker.enabled` er sat.
 
 ### Når baggrundsjob bliver ved med at fejle
 
-Hvert baggrundsjob, der fejler for altid, efter sit sidste forsøg, tælles i Valkey efter sin kø og sit navn med første linje af sin seneste fejl, uden hemmeligheder. Et job, der fjerner sig selv, når det er færdigt, f.eks. en opfølgning på en monitors statusændring, efterlader intet fejlet job og tælles også. Et jobs data gemmes aldrig. En kørsel, der stopper ved sin tidsgrænse og vender tilbage inden for sin frist, er ikke en fejl.
+Hvert baggrundsjob, der fejler for altid, efter sit sidste forsøg, gemmes i PostgreSQL efter sin kø, med sine data, sin seneste fejl og de sidste linjer, det loggede, begge dele uden hemmeligheder. En kø beholder sine seneste 100 fejlede job, `MonitorIngest` og `TelemetryMonitorEvaluation` deres seneste 50, og auditloggen flere, som beskrevet nedenfor. En kørsel, der stopper ved sin tidsgrænse og vender tilbage inden for sin frist, er ikke en fejl.
 
-**Admin Dashboard > OneUptime-tilstand > Baggrundskøer** viser, på alle udgaver, de baggrundsjob, der fejlede inden for den seneste time: hvor mange gange hvert fejlede i de seneste 15 minutter og i timen, hvornår det fejlede første og seneste gang, og hvorfor det sidst fejlede. Når 10 eller flere job fra én kø fejlede inden for de seneste 15 minutter, nævner toppen af **OneUptime-tilstand**, `npm run doctor` og `HelmChart/Public/diagnose.sh` den kø, det job, der fejlede sidst, og dets fejl, som værd at se på. På Enterprise Edition viser **Admin Dashboard > OneUptime-tilstand > Baggrundskøer** den kø som fejlende, og en kø med færre fejl inden for den seneste time med hvor mange. De fejlede job, en kø beholder, uanset hvor gamle, gør den ikke længere rød.
+**Admin Dashboard > OneUptime-tilstand > Baggrundskøer** viser, på alle udgaver, de baggrundsjob, der fejlede inden for den seneste time: hvor mange gange hvert fejlede i de seneste 15 minutter og i timen, hvornår det fejlede første og seneste gang, og hvorfor det sidst fejlede. Kun de fejlede job, køen beholder, tælles. Når 10 eller flere job fra én kø fejlede inden for de seneste 15 minutter, nævner toppen af **OneUptime-tilstand**, `npm run doctor` og `HelmChart/Public/diagnose.sh` den kø, det job, der fejlede sidst, og dets fejl, som værd at se på. På Enterprise Edition viser **Admin Dashboard > OneUptime-tilstand > Baggrundskøer** den kø som fejlende, og en kø med færre fejl inden for den seneste time med hvor mange. De fejlede job, en kø beholder, uanset hvor gamle, gør den ikke længere rød.
 
 For at se, hvorfor jobbene fejler, skal du læse den fejl, listen viser, og derefter loggen for de servere, der behandler køerne, med kommandoerne ovenfor: hver fejl logges som `Queue job failed` med jobbets navn. Ret det, fejlen nævner, ofte en mailserver, en webhook eller en anden tjeneste, der afviser OneUptime. Når jobbene holder op med at fejle, falder tallene, efterhånden som timen går.
 
-Når du har rettet det, så kør de fejlede job igen. Et job på listen, hvis kø beholder sine fejlede job, har **Prøv igen**, som kører hvert af dets fejlede job én gang til, og **Kasser**, som fjerner dem med deres data, når du bekræfter. Begge virker på hvert fejlet job af det, som køen beholder, uanset hvor gammelt. Et job, der fjerner sig selv, når det er færdigt, beholder intet fejlet job, så det har ingen af dem. På Enterprise Edition viser **Vis fejl** ud for en kø på **Baggrundskøer** dens fejlede job med **Prøv alle igen** og **Kassér alle**. Kun en masteradministrator kan bruge dem, og **Admin Dashboard > OneUptime-tilstand > Instansprotokoller** registrerer hver brug: hvem, hvilken kø og hvilket job, og hvor mange job. Du har ikke længere brug for kø-dashboardet (`ENABLE_QUEUE_DASHBOARD`) til dette.
+Når du har rettet det, så kør de fejlede job igen. Hvert job på listen har **Prøv igen**, som kører hvert af dets fejlede job én gang til, og **Kasser**, som fjerner dem med deres data, når du bekræfter. Begge virker på hvert fejlet job af det, som køen beholder, uanset hvor gammelt. På Enterprise Edition viser **Vis fejl** ud for en kø på **Baggrundskøer** dens fejlede job med **Prøv alle igen** og **Kassér alle**. Kun en masteradministrator kan bruge dem, og **Admin Dashboard > OneUptime-tilstand > Instansprotokoller** registrerer hver brug: hvem, hvilken kø og hvilket job, og hvor mange job. Du har ikke længere brug for kø-dashboardet (`ENABLE_QUEUE_DASHBOARD`) til dette.
 
 ### Når auditlogposter ikke kunne gemmes
 

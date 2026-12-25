@@ -87,11 +87,11 @@ Pour la façon dont les rôles et les autorisations granulaires se combinent, vo
 
 ## File & worker
 
-Les exécutions de runbook passent par la file BullMQ `Runbook`. Chaque processus Worker exécute par défaut jusqu'à 25 exécutions simultanément ; définissez `RUNBOOK_CONCURRENCY` pour augmenter ou réduire ce nombre.
+Les exécutions de runbook passent par la file `Runbook` dans PostgreSQL. Chaque processus Worker exécute par défaut jusqu'à 25 exécutions simultanément ; définissez `RUNBOOK_CONCURRENCY` pour augmenter ou réduire ce nombre.
 
 Quand une étape manuelle est cochée via l'API, l'exécution est remise en file pour continuer à l'étape suivante. Elle attend en `Scheduled` qu'un Worker la reprenne, et une exécution en file n'échoue jamais pour cause d'attente.
 
-La tâche d'une exécution en file peut être perdue avant qu'un Worker ne la prenne : Valkey a redémarré sans conserver ses données, ou la tâche a échoué avant que l'exécution ne soit marquée Running. Toutes les cinq minutes, OneUptime cherche la tâche de chaque exécution qui attend depuis cinq minutes ou plus. Quand la tâche a disparu, l'exécution est remise en file : elle démarre donc dans les dix minutes, et sa page indique quand. Une exécution dont la tâche est de nouveau perdue après avoir été remise en file trois fois, ou qui attendait alors depuis un jour, est mise en échec avec la raison : elle ne retient donc plus la planification de son runbook. Une exécution dont la tâche est encore dans la file est laissée telle quelle, aussi longtemps qu'elle attende.
+La tâche d'une exécution en file peut être perdue avant qu'un Worker ne la prenne, par exemple si la tâche a échoué avant que l'exécution ne soit marquée Running. Toutes les cinq minutes, OneUptime cherche la tâche de chaque exécution qui attend depuis cinq minutes ou plus. Quand la tâche a disparu, l'exécution est remise en file : elle démarre donc dans les dix minutes, et sa page indique quand. Une exécution dont la tâche est de nouveau perdue après avoir été remise en file trois fois, ou qui attendait alors depuis un jour, est mise en échec avec la raison : elle ne retient donc plus la planification de son runbook. Une exécution dont la tâche est encore dans la file est laissée telle quelle, aussi longtemps qu'elle attende.
 
 ## Notes de durcissement
 

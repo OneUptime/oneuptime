@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey 沒有回應
 
-Valkey 存放 OneUptime 的快取、速率限制計數器和鎖定，並傳遞即時更新。在它沒有回應期間，即時更新以及需要計數器或鎖定的操作都會停止。常見的原因：它的容器或 Pod 已停止、它的記憶體不足，或 OneUptime 連線時使用的密碼不是 Valkey 的密碼。
+Valkey 存放 OneUptime 的快取、速率限制計數器和鎖定，並傳遞即時更新。在它沒有回應期間，即時更新會停止，而且由於無法計算嘗試次數，任何人都無法登入。監測器、待命呼叫和其他背景工作會繼續執行。常見的原因：它的容器或 Pod 已停止、它的記憶體不足，或 OneUptime 連線時使用的密碼不是 Valkey 的密碼。
 
 :::tabs
 @tab Docker Compose
@@ -462,7 +462,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of Post
 
 ### Valkey 淘汰策略
 
-當 Valkey 的 `maxmemory-policy` 不是 `noeviction` 時，它會丟棄鍵值以騰出空間。背景工作佇列及其鎖定存放在 Valkey 中，因此它可能會不聲不響地丟棄一個工作或一個鎖定。
+當 Valkey 的 `maxmemory-policy` 不是 `noeviction` 時，它會丟棄鍵值以騰出空間。OneUptime 的鎖定和計數器存放在 Valkey 中，因此它可能會不聲不響地丟棄一個鎖定或一個計數器。
 
 :::tabs
 @tab Docker Compose
@@ -481,7 +481,7 @@ chart 的 Valkey 以 `noeviction` 啟動：如果你設定了 `valkey.commonConf
 
 ### Valkey 記憶體
 
-Valkey 已接近它的 `maxmemory` 上限，或根本沒有設定上限。一旦滿了，它就會拒絕寫入：背景工作無法排入佇列，遙測資料也會被拒絕。
+Valkey 已接近它的 `maxmemory` 上限，或根本沒有設定上限。一旦滿了，它就會拒絕寫入：任何人都無法登入，遙測資料也會被拒絕。
 
 OneUptime 健康狀態會在它的發現、**健康狀態 > 容量** 和其電子郵件，以及故障通知中，以同一條規則判斷。從 `maxmemory` 的 70% 起值得查看：容量頁面會說它接近上限，並以電子郵件通知主要管理員。從 85% 起是需要修正的問題：OneUptime 在這時會拒絕遙測資料（`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`；當你把它設得更低時，從它自己的那一行起就是需要修正的問題），容量電子郵件會標示為嚴重，並發出故障通知。Valkey 回到 70% 以下後，通知會說明問題已結束。沒有 `maxmemory` 的 Valkey 也值得查看：它會一直增長，直到其伺服器的記憶體耗盡，然後被終止。
 
@@ -491,7 +491,7 @@ OneUptime 健康狀態會在它的發現、**健康狀態 > 容量** 和其電�
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-調高 `config.env` 中的 `VALKEY_MAX_MEMORY`（空白時為 `2gb`），然後執行 `npm start`。如果佇列持續增長，表示背景工作程式落後了：請參閱 [沒有伺服器處理佇列時](/docs/self-hosted/architecture#沒有伺服器處理佇列時)。
+調高 `config.env` 中的 `VALKEY_MAX_MEMORY`（空白時為 `2gb`），然後執行 `npm start`。OneUptime 不在其中保存遙測資料和背景工作，因此請找出是什麼占滿了它，例如使用同一個 Valkey 的其他程式。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
@@ -502,7 +502,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 
 ### Valkey 鍵值淘汰
 
-Valkey 已丟棄鍵值以騰出空間，連帶丟棄了背景工作、速率限制計數器或鎖定。這會在淘汰策略不是 `noeviction` 且記憶體已滿時發生。請兩者都修正，如 [Valkey 淘汰策略](#valkey-淘汰策略) 和 [Valkey 記憶體](#valkey-記憶體) 所示。
+Valkey 已丟棄鍵值以騰出空間，連帶丟棄了速率限制計數器、鎖定或快取資料。這會在淘汰策略不是 `noeviction` 且記憶體已滿時發生。請兩者都修正，如 [Valkey 淘汰策略](#valkey-淘汰策略) 和 [Valkey 記憶體](#valkey-記憶體) 所示。
 
 Valkey 會計算它從啟動以來淘汰的鍵值數。OneUptime 健康狀態會告訴你它在最近 30 分鐘內淘汰了多少，並附上啟動以來的數量：它每隔幾分鐘就會在 Valkey 中保存一次 Valkey 計數器的讀數，並加以比較。最後一次淘汰的半小時後，該發現就會消失，故障通知也一樣，不需要重新啟動 Valkey。沒有較早的讀數時，啟動不到一小時的 Valkey 上的計數會算作最近發生；執行較久的 Valkey 上的計數則不會說明，因為 OneUptime 無法判斷它是何時發生的。
 
@@ -519,7 +519,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 ### Valkey 拒絕的連線
 
-Valkey 因為達到 `maxclients` 而拒絕了連線。應用程式、背景工作程式和探測器的每條連線都算在內。
+Valkey 因為達到 `maxclients` 而拒絕了連線。應用程式和背景工作程式的每條連線都算在內。
 
 與淘汰的鍵值一樣，OneUptime 健康狀態會告訴你它在最近 30 分鐘內拒絕了多少，而該發現會在最後一次拒絕的半小時後消失。在這段時間內達到 100 次起，就是需要修正的問題。
 
@@ -733,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### 遙測資料被拒絕
 
-OneUptime 會拒絕它跟不上的遙測資料，並告訴傳送者稍後重試。當Valkey 使用超過其記憶體的 `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` 時，它會拒絕每個專案的遙測資料；當某個專案的某類遙測資料有超過 `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` 個批次在等待時，它會拒絕該專案的這類遙測資料。無論哪種情況，監測器都會繼續檢查。
+OneUptime 會拒絕它跟不上的遙測資料，並告訴傳送者稍後重試。當Valkey 使用超過其記憶體的 `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` 時，它會拒絕每個專案的遙測資料。遙測資料等待寫入 ClickHouse 的緩衝區有自己的上限：請參閱 [遙測緩衝區快滿了](#遙測緩衝區快滿了)。無論哪種情況，監測器都會繼續檢查。
 
 :::tabs
 @tab Docker Compose
@@ -742,14 +742,14 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- app
 ```
 
-對所有專案：用 `config.env` 中的 `VALKEY_MAX_MEMORY` 給 Valkey 更多記憶體，然後找出佇列為何保存這麼多資料：背景工作程式落後了，或 ClickHouse 拒絕它們儲存的內容。對單一專案：在它的 **擷取預算** 頁面上設定預算，或調高 `config.env` 中的 `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT`。然後執行 `npm start`。
+對所有專案：用 `config.env` 中的 `VALKEY_MAX_MEMORY` 給 Valkey 更多記憶體。OneUptime 不在其中保存遙測資料和背景工作，因此請找出是什麼占滿了它，例如使用同一個 Valkey 的其他程式。對單一專案：在它的 **擷取預算** 頁面上設定預算。然後執行 `npm start`。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-對所有專案：調高 `valkey.master.resources.limits.memory`，然後找出佇列為何保存這麼多資料：背景工作程式落後了，或 ClickHouse 拒絕它們儲存的內容。對單一專案：在它的 **擷取預算** 頁面上設定預算，或調高 `telemetry.projectQueueLimit`。然後執行 `helm upgrade`。
+對所有專案：調高 `valkey.master.resources.limits.memory`。OneUptime 不在其中保存遙測資料和背景工作，因此請找出是什麼占滿了它，例如使用同一個 Valkey 的其他程式。對單一專案：在它的 **擷取預算** 頁面上設定預算。然後執行 `helm upgrade`。
 :::
 
 ### 遙測緩衝區快滿了

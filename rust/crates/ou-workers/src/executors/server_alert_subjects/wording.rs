@@ -628,8 +628,8 @@ pub(super) fn valkey_pressure_text(
         );
     }
     let body = match signal.and_then(|signal| signal.reason.as_deref()) {
-        Some(reason) => format!("Valkey on {server} is under pressure ({reason}), risking lost background jobs and locks. {SERVER_ALERT_SEE_WHY}"),
-        None => format!("Valkey on {server} is under memory or eviction pressure, risking lost background jobs and locks. {SERVER_ALERT_SEE_WHY}"),
+        Some(reason) => format!("Valkey on {server} is under pressure ({reason}), risking lost locks, counts and cached data. {SERVER_ALERT_SEE_WHY}"),
+        None => format!("Valkey on {server} is under memory or eviction pressure, risking lost locks, counts and cached data. {SERVER_ALERT_SEE_WHY}"),
     };
     (format!("Valkey on {server} is under pressure"), body)
 }

@@ -345,7 +345,7 @@ pub(super) fn pod_signal_findings(
                 findings.push(with_component(Finding::fix(
                     "pod-not-ready",
                     format!("{name} is Running but not Ready for {}: {probe}", span_words(seconds)),
-                    format!("It gets no traffic until its readiness probe passes. Its log says why: kubectl -n {ns} logs {name}. OneUptime's pods are not ready while PostgreSQL, ClickHouse or Valkey cannot be reached."),
+                    format!("It gets no traffic until its readiness probe passes. Its log says why: kubectl -n {ns} logs {name}. OneUptime's pods are not ready until PostgreSQL, ClickHouse and Valkey answer them as they start, and later while PostgreSQL cannot be reached."),
                 ), name));
             }
         }

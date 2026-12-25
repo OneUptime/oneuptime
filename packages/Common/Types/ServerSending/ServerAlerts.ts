@@ -1796,8 +1796,8 @@ export default class ServerAlertsUtil {
     return {
       title: `${instance} on ${server} is under pressure`,
       body: reason
-        ? `${instance} on ${server} is under pressure (${reason}), risking lost background jobs and locks. ${BEHIND_SEE_WHY}`
-        : `${instance} on ${server} is under memory or eviction pressure, risking lost background jobs and locks. ${BEHIND_SEE_WHY}`,
+        ? `${instance} on ${server} is under pressure (${reason}), risking lost locks, counts and cached data. ${BEHIND_SEE_WHY}`
+        : `${instance} on ${server} is under memory or eviction pressure, risking lost locks, counts and cached data. ${BEHIND_SEE_WHY}`,
     };
   }
 

@@ -539,8 +539,6 @@ describe("OneUptime Health's fixes", () => {
         InstallationHealthFindingId.TwilioCallbacksNotReaching,
         // #12766: the server's disk on Docker Compose, the volume's Helm value.
         InstallationHealthFindingId.PostgresDisk,
-        // #12773: VALKEY_APPEND_ONLY=yes, or the chart's Valkey persistence.
-        InstallationHealthFindingId.ValkeyRestarted,
         // #16934: the browser-runner service, or the probe pod's sidecar.
         InstallationHealthFindingId.ProbePlaywrightUnavailable,
         // #16933: VALKEY_HOST in config.env; the chart names it, and removes the queue Valkey.
@@ -884,7 +882,6 @@ const QUICKSTART_WORDED: Array<InstallationHealthFindingId> = [
   InstallationHealthFindingId.DatabaseTlsUnverified,
   InstallationHealthFindingId.TwilioCallbacksRefused,
   InstallationHealthFindingId.TwilioCallbacksNotReaching,
-  InstallationHealthFindingId.ValkeyRestarted,
   InstallationHealthFindingId.ProbePlaywrightUnavailable,
   InstallationHealthFindingId.EarlierReleaseJobsNotRead,
   // Words for the quickstart alone: every other install reads those for both.
@@ -1047,6 +1044,18 @@ describe("OneUptime Health on the standalone quickstart (#13059)", () => {
       }
     },
   );
+
+  test("valkey-restarted: every install reads the one fix, as there is nothing to run on any", () => {
+    const id: InstallationHealthFindingId =
+      InstallationHealthFindingId.ValkeyRestarted;
+
+    for (const installKind of [QUICKSTART, ...NOT_QUICKSTART]) {
+      const fix: string = InstallationHealthUtil.getFix(id, installKind);
+
+      expect(fix).toBe(INSTALLATION_HEALTH_WORDS[id].fix);
+      expect(fix).not.toMatch(/compose\.quickstart\.yml|npm |helm |kubectl /);
+    }
+  });
 
   test("the catalogue's fixes from the queues', processes', global probes' and proxy's modules read their quickstart words there", () => {
     const roleMissing: Readonly<Partial<Record<ServerInstallKind, string>>> =

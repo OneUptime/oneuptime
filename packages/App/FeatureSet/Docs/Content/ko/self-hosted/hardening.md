@@ -210,7 +210,7 @@ HashiCorp Vault에서는 해당 CSI 공급자를 사용하세요. Vault Agent In
 
 ## 저장 데이터 보호하기
 
-OneUptime은 구성을 PostgreSQL에, 텔레메트리를 ClickHouse에, 캐시와 큐를 Valkey에 보관합니다. 이들이 사용하는 볼륨은 스토리지 플랫폼으로 암호화하세요. 백업하고 복원을 테스트하세요. Enterprise Edition은 [백업](/docs/installation/backups)에서 설명하는 대로 PostgreSQL과 ClickHouse를 직접 운영하는 S3 호환 스토리지에 백업합니다.
+OneUptime은 구성과 작업 큐를 PostgreSQL에, 텔레메트리를 ClickHouse에, 캐시를 Valkey에 보관합니다. 이들이 사용하는 볼륨은 스토리지 플랫폼으로 암호화하세요. 백업하고 복원을 테스트하세요. Enterprise Edition은 [백업](/docs/installation/backups)에서 설명하는 대로 PostgreSQL과 ClickHouse를 직접 운영하는 S3 호환 스토리지에 백업합니다.
 
 ClickHouse는 자체 기록도 남깁니다. 실행하는 모든 쿼리를 값이 채워진 채로 `system.query_log`에 기록하고, `debug`와 `trace` 로그 수준에서는 계획한 조건을 서버 로그와 `system.text_log`에 기록합니다. 보안 스캔은 찾는 단어를 어떤 로그 수준에서도 이 기록들에 남지 않는 방식으로 보냅니다. 사람의 값을 비교하는 읽기도 같은 방식으로 값을 보내며, 클러스터에서는 각 샤드가 받아서 기록하는 쿼리에도 값이 들어가지 않습니다. 누군가 검색하는 주소와 스크럽 규칙이 그 주소를 가리는 토큰, 보안 케이스의 이메일, 주소, URL, 해시, 위협 인텔리전스에서 조회하는 값, 관심 목록의 항목, 네트워크 트래픽을 읽는 주소, 값을 담은 메트릭 이름, 그리고 직접 만든 것을 포함한 데이터 유형의 패턴이 그렇습니다. ClickHouse를 이전 분석기(`enable_analyzer = 0`)로 설정하면, 24.8을 비롯한 일부 버전의 `trace` 줄에는 이 읽기 중 하나가 인덱스로 조회하는 값이 여전히 보일 수 있습니다. 로그 검색의 텍스트나 필터에 입력한 주소처럼, 다른 읽기는 값을 그대로 보냅니다. OneUptime 자체의 ClickHouse는 `warning` 수준으로 로그를 남기고 시스템 로그를 제한된 기간 동안만 보관합니다. 자체 ClickHouse를 운영한다면 [Clickhouse/config.d](https://github.com/OneUptime/oneuptime/tree/main/Clickhouse/config.d)의 파일처럼 똑같이 하세요. `<logger><level>warning</level></logger>`를 설정하고, `system.query_log`와 `system.text_log`에 TTL을 설정하세요.
 

@@ -15,9 +15,9 @@ flowchart TB
         Probe["Sonden"]
         subgraph Data["Datenspeicher"]
             direction LR
-            Postgres[("PostgreSQL<br/>Konfiguration<br/>und Zustand")]
+            Postgres[("PostgreSQL<br/>Konfiguration,<br/>Zustand und<br/>Warteschlangen")]
             ClickHouse[("ClickHouse<br/>Logs, Metriken,<br/>Traces")]
-            Valkey[("Valkey<br/>Cache und<br/>Warteschlangen")]
+            Valkey[("Valkey<br/>Cache, Zähler<br/>und Sperren")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,11 +35,11 @@ flowchart TB
 ## Was das zeigt
 
 - Menschen erreichen OneUptime über den **Ingress**, der TLS terminiert und jede Anfrage an die App weiterleitet: das Dashboard, die Statusseiten, die API und jeden Ingest-Endpunkt, an den Telemetrie gesendet wird.
-- Die **App** liest und schreibt ihren Zustand in PostgreSQL, speichert Telemetrie in ClickHouse und nutzt Valkey (den BSD-lizenzierten Fork von Redis 7.2) als Cache und für die Warteschlangen, die ihre Hintergrundjobs abarbeiten.
+- Die **App** hält ihren Zustand und die Warteschlangen ihrer Hintergrundjobs in PostgreSQL, die Telemetrie in ClickHouse und ihren Cache, ihre Zähler und ihre Sperren in Valkey (dem BSD-lizenzierten Fork von Redis 7.2), das auch die Live-Updates überträgt.
 - **Sonden** können in Ihrem Cluster laufen (empfohlen) und/oder an anderer Stelle in Ihrem Netzwerk. Sie können Folgendes überwachen:
   - Interne/private Dienste hinter Ihrer Firewall.
   - Externe/öffentliche Ressourcen im Internet.
-- Sondenergebnisse werden an die App gesendet, in Valkey eingereiht und von den Hintergrundjobs in Ihre Datenspeicher geschrieben. Eine Sonde an anderer Stelle in Ihrem Netzwerk erreicht die App über den Ingress, unter Ihrer OneUptime-URL.
+- Sondenergebnisse werden an die App gesendet, in PostgreSQL eingereiht und von den Hintergrundjobs in Ihre Datenspeicher geschrieben. Eine Sonde an anderer Stelle in Ihrem Netzwerk erreicht die App über den Ingress, unter Ihrer OneUptime-URL.
 - Telemetrie (Metriken, Traces, Logs und mehr) wird von derselben App aufgenommen und in ClickHouse gespeichert.
 
 > [!NOTE]
@@ -57,9 +57,9 @@ flowchart TB
 | Sonde | `probe-1` | `probes` | Führt Monitorprüfungen aus und sendet die Ergebnisse zurück. Jede mitgelieferte Sonde ist eine globale Sonde, die alle Projekte nutzen können. |
 | Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
 | Globaler Runner | `global-runner` | `globalRunner` | Ein [globaler Runner](/docs/runbooks/agents#globale-runner): Er führt die JavaScript-Schritte jedes Projekts aus, das keinen eigenen Runner wählt, jeden in einer Sandbox, die nur das Internet erreicht, und die Codekorrekturen von OneUptime AI in jedem Code-Repository, das keinen wählt. Er hat seinen eigenen Schlüssel und sonst nichts vom Server. Bash-, SSH- und kubectl-Schritte laufen auf [Runnern](/docs/runbooks/agents), die Sie dort installieren, wo sie laufen sollen. |
-| PostgreSQL | `postgres` | `postgresql` oder `postgresOperator.cnpg` | Projekte, Monitore, Incidents, Benutzer und alle anderen Einstellungen und Zustände. |
+| PostgreSQL | `postgres` | `postgresql` oder `postgresOperator.cnpg` | Projekte, Monitore, Incidents, Benutzer und alle anderen Einstellungen und Zustände. Die Warteschlangen der Hintergrundjobs. |
 | ClickHouse | `clickhouse` | `clickhouse` oder `clickhouseOperator.altinity` | Logs, Metriken, Traces, Ausnahmen, Profile und Monitor-Logs. |
-| Valkey | `valkey` | `valkey` | Der Cache, die Job-Warteschlangen und kurzlebiger Zustand wie ausstehende Push-Belege. |
+| Valkey | `valkey` | `valkey` | Der Cache, Zähler, Sperren und kurzlebiger Zustand wie ausstehende Push-Belege. |
 | ClamAV | `clamav` | `clamav` (standardmäßig aus) | Prüft die Dateien, die Personen senden, auf Malware, bevor sie gespeichert werden. Läuft nur, wenn Sie es einschalten: `COMPOSE_PROFILES=clamav` mit Docker Compose, `clamav.enabled` mit Helm. |
 | SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway` (standardmäßig aus) | Führt die Telefonanrufe von OneUptime über Ihre eigene SIP-Telefonanlage, mit auf dem Server erzeugter Sprache, für eine Installation, die keinen Telefonieanbieter erreichen kann (siehe [Air-Gapped SMS und Anrufe](/docs/self-hosted/air-gapped-sms-and-calls)). Läuft nur, wenn Sie es einschalten: `COMPOSE_PROFILES=sip-voice-gateway` mit Docker Compose, `sipVoiceGateway.enabled` mit Helm. |
 
@@ -67,7 +67,7 @@ Alle Rollen der App sind dasselbe Image: Docker Compose führt sie in einem `app
 
 ## Die Hintergrundjobs
 
-Das meiste, was OneUptime von sich aus tut, läuft als Hintergrundjobs über Warteschlangen in Valkey: Bereitschaftsalarmierungen und Eskalationen, Heartbeat-Prüfungen, Abonnentenbenachrichtigungen, Sondenergebnisse, Telemetrie, Workflows, Runbooks und die Warnungen, die OneUptime seinen Master-Admins über sich selbst sendet.
+Das meiste, was OneUptime von sich aus tut, läuft als Hintergrundjobs über Warteschlangen in PostgreSQL: Bereitschaftsalarmierungen und Eskalationen, Heartbeat-Prüfungen, Abonnentenbenachrichtigungen, Sondenergebnisse, Workflows, Runbooks und die Warnungen, die OneUptime seinen Master-Admins über sich selbst sendet.
 
 Ein Server arbeitet die Warteschlangen ab, sofern er nicht mit `DISABLE_QUEUE_WORKERS=true` läuft:
 
@@ -80,7 +80,7 @@ In der Enterprise Edition zeigt **Admin Dashboard > OneUptime-Zustand > Hintergr
 
 ### Wenn kein Server die Warteschlangen abarbeitet
 
-Übernimmt kein Server Jobs aus einer Warteschlange, warten ihre Jobs, und keiner läuft, doch die Warteschlange wirkt ruhig: Ein geplanter Job bleibt unter den verzögerten Jobs der Warteschlange, bis ein Worker ihn anfordert, also zählt nichts als wartend. Der obere Bereich von **OneUptime-Zustand**, `npm run doctor` und `HelmChart/Public/diagnose.sh` nennen solche Warteschlangen, als etwas zu beheben, wenn Bereitschaftsalarmierungen oder Benachrichtigungen darunter sind. Sie melden auch, wenn die geplanten Jobs einer Warteschlange mehr als fünf Minuten zu spät sind, obwohl ein Worker verbunden ist, und wenn die eigenen Prüfungen von OneUptime, die den Master-Admins ihre Warnungen und Kapazitäts-E-Mails senden, seit 15 Minuten nicht gelaufen sind.
+Übernimmt kein Server Jobs aus einer Warteschlange, warten ihre Jobs, und keiner läuft, doch die Warteschlange wirkt ruhig: Von jedem geplanten Job wartet dort nur eine Ausführung, die nächste, also zählt kaum etwas als wartend. Der obere Bereich von **OneUptime-Zustand**, `npm run doctor` und `HelmChart/Public/diagnose.sh` nennen solche Warteschlangen, als etwas zu beheben, wenn Bereitschaftsalarmierungen oder Benachrichtigungen darunter sind. Sie melden auch, wenn die geplanten Jobs einer Warteschlange mehr als fünf Minuten zu spät sind, obwohl ein Worker verbunden ist, und wenn die eigenen Prüfungen von OneUptime, die den Master-Admins ihre Warnungen und Kapazitäts-E-Mails senden, seit 15 Minuten nicht gelaufen sind.
 
 So arbeitet wieder ein Server die Warteschlangen ab:
 
@@ -96,34 +96,34 @@ So arbeitet wieder ein Server die Warteschlangen ab:
 
 Sind es die Warteschlangen, die `WORKER_QUEUES=-critical` den kritischen Workern überlässt (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` und `RecordCreatedFollowUp`), nennt die Abhilfe stattdessen die kritischen Worker. Prüfen Sie unter Docker Compose, dass `COMPOSE_PROFILES` den Eintrag `critical-worker` enthält, führen Sie `npm start` aus und lesen Sie ihr Log mit `npm run logs -- critical-worker`: Die Jobs dieser Warteschlangen sagen dort, warum sie fehlschlagen. Sehen Sie unter Kubernetes auf dieselbe Weise nach, warum die `<release>-critical-worker`-Pods keine Jobs übernehmen, und in ihrem Log, warum die Jobs dieser Warteschlangen fehlschlagen; erhöhen Sie `criticalWorker.resources` für Pods, die immer wieder neu starten. Fallen die kritischen Worker zurück, nennt OneUptime-Zustand `CRITICAL_WORKER_REPLICAS` unter Docker Compose und `criticalWorker.keda.maxReplicas` oder `criticalWorker.replicaCount` unter Kubernetes.
 
-Manche verwalteten Valkey- und Redis-Dienste beantworten `CLIENT LIST` nicht. Dort kann OneUptime die Worker nicht zählen und sagt das, statt die Warteschlangen für gesund zu erklären: Der obere Bereich von **OneUptime-Zustand**, `npm run doctor` und `HelmChart/Public/diagnose.sh` nennen **Warteschlangen-Worker** als Prüfung, die nicht laufen konnte, und die Seite Hintergrund-Warteschlangen zeigt ihre Worker als unbekannt. Eine Warteschlange, deren geplante Jobs zu spät sind, wird weiterhin genannt.
+OneUptime zählt die Worker in PostgreSQL, wo jeder von ihnen alle 30 Sekunden meldet, dass er Jobs einer Warteschlange übernimmt. Lässt sich das nicht lesen, sagt OneUptime das, statt die Warteschlangen für gesund zu erklären: Der obere Bereich von **OneUptime-Zustand**, `npm run doctor` und `HelmChart/Public/diagnose.sh` nennen **Warteschlangen-Worker** als Prüfung, die nicht laufen konnte, und die Seite Hintergrund-Warteschlangen zeigt ihre Worker als unbekannt.
 
 ### Wenn ein geplanter Job stehen bleibt oder immer wieder fehlschlägt
 
-OneUptime führt auf diesen Warteschlangen rund 280 geplante Jobs aus: Bereitschaftseskalationen, Heartbeat-Prüfungen, Aufbewahrung, Zertifikatserneuerung und, in der Enterprise Edition, Backups. Jede Ausführung hält in Valkey fest, wann sie begann, wie lange sie dauerte und wie sie endete, ob Sie die eigene Telemetrie von OneUptime irgendwohin senden oder nicht. **Admin Dashboard > OneUptime-Zustand > Geplante Jobs** führt in jeder Edition jeden Job auf, mit seinem Zeitplan, seiner letzten Ausführung, wie diese endete und wie viele Ausführungen nacheinander fehlschlugen.
+OneUptime führt auf diesen Warteschlangen rund 240 geplante Jobs aus: Bereitschaftseskalationen, Heartbeat-Prüfungen, Aufbewahrung, Zertifikatserneuerung und, in der Enterprise Edition, Backups. Jede Ausführung hält in Valkey oder, ohne Valkey, in PostgreSQL fest, wann sie begann, wie lange sie dauerte und wie sie endete, ob Sie die eigene Telemetrie von OneUptime irgendwohin senden oder nicht. **Admin Dashboard > OneUptime-Zustand > Geplante Jobs** führt in jeder Edition jeden Job auf, mit seinem Zeitplan, seiner letzten Ausführung, wie diese endete und wie viele Ausführungen nacheinander fehlschlugen.
 
 Der obere Bereich von **OneUptime-Zustand**, `npm run doctor` und `HelmChart/Public/diagnose.sh` nennen:
 
-- einen Job, der drei seiner Intervalle lang nicht gestartet ist: Sein Zeitplan fehlt möglicherweise in Valkey. Ein Job auf einer Warteschlange, die kein Server abarbeitet, bleibt dem Befund dieser Warteschlange überlassen, siehe oben.
+- einen Job, der drei seiner Intervalle lang nicht gestartet ist: Seine nächste Ausführung wurde möglicherweise nicht eingereiht. Ein Job auf einer Warteschlange, die kein Server abarbeitet, bleibt dem Befund dieser Warteschlange überlassen, siehe oben.
 - einen Job, dessen letzte drei Ausführungen fehlschlugen oder ihre Zeit überschritten, mit seinem letzten Fehler. Eine fehlgeschlagene Ausführung wird nicht wiederholt: Die nächste geplante Ausführung des Jobs ist der neue Versuch.
 - einen Job, dessen letzte drei Ausführungen übersprungen wurden, weil seine vorherige Ausführung noch lief: Eine Ausführung dauert länger, als der Zeitplan des Jobs erlaubt, daher läuft der Job seltener, als sein Zeitplan vorsieht.
 
 Ein Job, der nicht gestartet ist oder immer wieder fehlschlägt, ist etwas zu beheben, wenn er ein Bereitschafts-, Eskalations- oder Heartbeat-Job ist, und sonst einen Blick wert. Ein übersprungener Job ist einen Blick wert. Für einen Job, den sein Dispatcher nur ausführt, wenn es Arbeit gibt, etwa einen Job, der Inhaber benachrichtigt, wird nie gemeldet, dass er nicht läuft: Gemeldet wird dann sein Dispatcher. Bei einer neuen Installation oder nach einem Neustart von Valkey, bei dem seine Daten verloren gingen, wird ein Job ohne aufgezeichnete Ausführung erst genannt, wenn drei seiner Intervalle vergangen sind.
 
-Ein stehen gebliebener Job läuft wieder, sobald sein Zeitplan zurück ist: Jeder Server, der die Warteschlangen abarbeitet, legt seine Zeitpläne wieder an, wenn er startet, wenn seine Verbindung zu Valkey zurückkommt und binnen zwei Minuten, nachdem Valkey während seines Laufs einen davon verloren hat, durch ein `FLUSHALL`, durch Verdrängung, wenn die `maxmemory-policy` von Valkey nicht `noeviction` ist, oder durch ein Entfernen im Warteschlangen-Dashboard. Jeden Zeitplan, den er wieder anlegt, protokolliert er als Fehler, mit `was missing from Valkey and was added again`. Um zu sehen, warum ein Job fehlschlägt, suchen Sie im Log dieser Server nach dem Namen des Jobs:
+Ein stehen gebliebener Job läuft wieder, sobald seine nächste Ausführung eingereiht ist: Jeder Server, der die Warteschlangen abarbeitet, reiht beim Start die nächste Ausführung jedes Jobs ein und eine verschwundene binnen Sekunden nach ihrem Zeitpunkt erneut. Jede Ausführung, die er nicht einreihen konnte, protokolliert er als Fehler, mit `Could not queue the run of`. Um zu sehen, warum ein Job fehlschlägt, suchen Sie im Log dieser Server nach dem Namen des Jobs:
 
 - **Docker Compose:** `npm run logs -- app` oder `npm run logs -- worker`, wenn die `worker`-Container die Warteschlangen abarbeiten.
 - **Kubernetes:** `kubectl logs deploy/<release>-app` oder `kubectl logs deploy/<release>-worker`, wenn `worker.enabled` gesetzt ist.
 
 ### Wenn Hintergrundjobs immer wieder fehlschlagen
 
-Jeder Hintergrundjob, der nach seinem letzten Versuch endgültig fehlschlägt, wird in Valkey nach seiner Warteschlange und seinem Namen gezählt, mit der ersten Zeile seines letzten Fehlers, aus der Geheimnisse entfernt sind. Ein Job, der sich nach getaner Arbeit selbst entfernt, etwa ein Folgeschritt der Statusänderung eines Monitors, hinterlässt keinen fehlgeschlagenen Job und wird ebenfalls gezählt. Die Daten eines Jobs werden nie aufbewahrt. Eine Ausführung, die an ihrem Zeitlimit stoppt und innerhalb ihrer Karenzzeit zurückkehrt, ist kein Fehlschlag.
+Jeder Hintergrundjob, der nach seinem letzten Versuch endgültig fehlschlägt, wird in PostgreSQL nach seiner Warteschlange aufbewahrt, mit seinen Daten, seinem letzten Fehler und den letzten Zeilen, die er protokolliert hat, beides ohne Geheimnisse. Eine Warteschlange behält ihre letzten 100 fehlgeschlagenen Jobs, `MonitorIngest` und `TelemetryMonitorEvaluation` ihre letzten 50 und das Audit-Protokoll mehr, wie weiter unten beschrieben. Eine Ausführung, die an ihrem Zeitlimit stoppt und innerhalb ihrer Karenzzeit zurückkehrt, ist kein Fehlschlag.
 
-**Admin Dashboard > OneUptime-Zustand > Hintergrund-Warteschlangen** führt in jeder Edition die Hintergrundjobs auf, die in der letzten Stunde fehlschlugen: wie oft jeder in den letzten 15 Minuten und in der Stunde fehlschlug, wann er zum ersten und zum letzten Mal fehlschlug und warum er zuletzt fehlschlug. Sind in den letzten 15 Minuten 10 oder mehr Jobs einer Warteschlange fehlgeschlagen, nennen der obere Bereich von **OneUptime-Zustand**, `npm run doctor` und `HelmChart/Public/diagnose.sh` diese Warteschlange, den zuletzt fehlgeschlagenen Job und seinen Fehler, als einen Blick wert. In der Enterprise Edition zeigt **Admin Dashboard > OneUptime-Zustand > Hintergrund-Warteschlangen** diese Warteschlange als fehlerhaft und eine Warteschlange mit weniger Fehlschlägen in der letzten Stunde mit deren Anzahl. Die fehlgeschlagenen Jobs, die eine Warteschlange behält, färben sie, wie alt sie auch sind, nicht mehr rot.
+**Admin Dashboard > OneUptime-Zustand > Hintergrund-Warteschlangen** führt in jeder Edition die Hintergrundjobs auf, die in der letzten Stunde fehlschlugen: wie oft jeder in den letzten 15 Minuten und in der Stunde fehlschlug, wann er zum ersten und zum letzten Mal fehlschlug und warum er zuletzt fehlschlug. Gezählt werden nur die fehlgeschlagenen Jobs, die die Warteschlange behält. Sind in den letzten 15 Minuten 10 oder mehr Jobs einer Warteschlange fehlgeschlagen, nennen der obere Bereich von **OneUptime-Zustand**, `npm run doctor` und `HelmChart/Public/diagnose.sh` diese Warteschlange, den zuletzt fehlgeschlagenen Job und seinen Fehler, als einen Blick wert. In der Enterprise Edition zeigt **Admin Dashboard > OneUptime-Zustand > Hintergrund-Warteschlangen** diese Warteschlange als fehlerhaft und eine Warteschlange mit weniger Fehlschlägen in der letzten Stunde mit deren Anzahl. Die fehlgeschlagenen Jobs, die eine Warteschlange behält, färben sie, wie alt sie auch sind, nicht mehr rot.
 
 Um zu sehen, warum die Jobs fehlschlagen, lesen Sie den Fehler, den die Liste zeigt, und dann das Log der Server, die die Warteschlangen abarbeiten, mit den Befehlen oben: Jeder Fehlschlag wird als `Queue job failed` protokolliert, mit dem Namen des Jobs. Beheben Sie, was der Fehler nennt; oft ist es ein Mailserver, ein Webhook oder ein anderer Dienst, der OneUptime abweist. Sobald die Jobs nicht mehr fehlschlagen, sinken die Zahlen im Lauf der Stunde.
 
-Sobald Sie es behoben haben, führen Sie die fehlgeschlagenen Jobs erneut aus. Ein Job in der Liste, dessen Warteschlange ihre fehlgeschlagenen Jobs behält, hat **Wiederholen**, das jeden seiner fehlgeschlagenen Jobs noch einmal ausführt, und **Verwerfen**, das sie nach Ihrer Bestätigung mit ihren Daten entfernt. Beide wirken auf jeden seiner fehlgeschlagenen Jobs, den die Warteschlange behält, wie alt er auch ist. Ein Job, der sich nach getaner Arbeit selbst entfernt, behält keinen fehlgeschlagenen Job und hat daher keines von beiden. In der Enterprise Edition zeigt **Fehler anzeigen** neben einer Warteschlange unter **Hintergrund-Warteschlangen** ihre fehlgeschlagenen Jobs, mit **Alle wiederholen** und **Alle verwerfen**. Nur ein Master-Admin kann sie verwenden, und **Admin Dashboard > OneUptime-Zustand > Instanzprotokolle** zeichnet jede Verwendung auf: wer, welche Warteschlange und welcher Job und wie viele Jobs. Das Warteschlangen-Dashboard (`ENABLE_QUEUE_DASHBOARD`) brauchen Sie dafür nicht mehr.
+Sobald Sie es behoben haben, führen Sie die fehlgeschlagenen Jobs erneut aus. Jeder Job in der Liste hat **Wiederholen**, das jeden seiner fehlgeschlagenen Jobs noch einmal ausführt, und **Verwerfen**, das sie nach Ihrer Bestätigung mit ihren Daten entfernt. Beide wirken auf jeden seiner fehlgeschlagenen Jobs, den die Warteschlange behält, wie alt er auch ist. In der Enterprise Edition zeigt **Fehler anzeigen** neben einer Warteschlange unter **Hintergrund-Warteschlangen** ihre fehlgeschlagenen Jobs, mit **Alle wiederholen** und **Alle verwerfen**. Nur ein Master-Admin kann sie verwenden, und **Admin Dashboard > OneUptime-Zustand > Instanzprotokolle** zeichnet jede Verwendung auf: wer, welche Warteschlange und welcher Job und wie viele Jobs. Das Warteschlangen-Dashboard (`ENABLE_QUEUE_DASHBOARD`) brauchen Sie dafür nicht mehr.
 
 ### Wenn Einträge des Audit-Protokolls nicht gespeichert werden konnten
 

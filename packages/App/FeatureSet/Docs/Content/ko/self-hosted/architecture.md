@@ -15,9 +15,9 @@ flowchart TB
         Probe["프로브"]
         subgraph Data["데이터 저장소"]
             direction LR
-            Postgres[("PostgreSQL<br/>구성<br/>및 상태")]
+            Postgres[("PostgreSQL<br/>구성, 상태,<br/>큐")]
             ClickHouse[("ClickHouse<br/>로그, 메트릭,<br/>트레이스")]
-            Valkey[("Valkey<br/>캐시와<br/>큐")]
+            Valkey[("Valkey<br/>캐시, 카운터,<br/>잠금")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,11 +35,11 @@ flowchart TB
 ## 이 그림이 보여 주는 것
 
 - 사람들은 **ingress**를 통해 OneUptime에 접근합니다. ingress는 TLS를 종료하고 각 요청을 앱으로 보냅니다. Dashboard, 상태 페이지, API, 그리고 텔레메트리가 전송되는 모든 수집 엔드포인트가 그 대상입니다.
-- **앱**은 상태를 PostgreSQL에 읽고 쓰며, 텔레메트리를 ClickHouse에 보관하고, 캐시와 백그라운드 작업이 처리하는 큐에 Valkey(Redis 7.2의 BSD 라이선스 포크)를 사용합니다.
+- **앱**은 상태와 백그라운드 작업의 큐를 PostgreSQL에, 텔레메트리를 ClickHouse에, 캐시와 카운터와 잠금을 Valkey(Redis 7.2의 BSD 라이선스 포크)에 보관합니다. Valkey는 실시간 업데이트도 전달합니다.
 - **프로브**는 클러스터 안(권장) 및/또는 네트워크의 다른 곳에서 실행할 수 있습니다. 프로브가 모니터링할 수 있는 것은 다음과 같습니다.
   - 방화벽 뒤의 내부/비공개 서비스.
   - 인터넷의 외부/공개 리소스.
-- 프로브 결과는 앱으로 보내져 Valkey의 큐에 들어가고, 백그라운드 작업이 처리해 데이터 저장소에 기록합니다. 네트워크의 다른 곳에 있는 프로브는 ingress를 거쳐 OneUptime URL로 앱에 닿습니다.
+- 프로브 결과는 앱으로 보내져 PostgreSQL의 큐에 들어가고, 백그라운드 작업이 처리해 데이터 저장소에 기록합니다. 네트워크의 다른 곳에 있는 프로브는 ingress를 거쳐 OneUptime URL로 앱에 닿습니다.
 - 텔레메트리(메트릭, 트레이스, 로그 등)는 같은 앱이 수집해 ClickHouse에 저장합니다.
 
 > [!NOTE]
@@ -57,9 +57,9 @@ flowchart TB
 | 프로브 | `probe-1` | `probes` | 모니터 검사를 실행하고 결과를 돌려보냅니다. 기본 제공되는 프로브는 모두 모든 프로젝트가 쓸 수 있는 글로벌 프로브입니다. |
 | Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
 | 글로벌 Runner | `global-runner` | `globalRunner` | [글로벌 Runner](/docs/runbooks/agents#글로벌-runner)입니다. 자체 Runner를 고르지 않은 모든 프로젝트의 JavaScript 단계를 각각 인터넷에만 접근할 수 있는 샌드박스에서 실행하고, Runner를 고르지 않은 모든 코드 저장소에서 OneUptime AI의 코드 수정을 실행합니다. 자체 키를 가지며 서버의 다른 것은 아무것도 갖지 않습니다. Bash, SSH, kubectl 단계는 실행되어야 할 곳에 설치한 [Runner](/docs/runbooks/agents)에서 실행됩니다. |
-| PostgreSQL | `postgres` | `postgresql` 또는 `postgresOperator.cnpg` | 프로젝트, 모니터, 인시던트, 사용자와 그 밖의 모든 설정과 상태. |
+| PostgreSQL | `postgres` | `postgresql` 또는 `postgresOperator.cnpg` | 프로젝트, 모니터, 인시던트, 사용자와 그 밖의 모든 설정과 상태. 백그라운드 작업의 큐. |
 | ClickHouse | `clickhouse` | `clickhouse` 또는 `clickhouseOperator.altinity` | 로그, 메트릭, 트레이스, 예외, 프로파일, 모니터 로그. |
-| Valkey | `valkey` | `valkey` | 캐시, 작업 큐, 그리고 대기 중인 푸시 수신 확인 같은 수명이 짧은 상태. |
+| Valkey | `valkey` | `valkey` | 캐시, 카운터, 잠금, 그리고 대기 중인 푸시 수신 확인 같은 수명이 짧은 상태. |
 | ClamAV | `clamav` | `clamav`(기본값은 꺼짐) | 사람들이 보낸 파일을 저장하기 전에 악성코드가 있는지 검사합니다. 켰을 때만 실행됩니다. Docker Compose에서는 `COMPOSE_PROFILES=clamav`, Helm에서는 `clamav.enabled`입니다. |
 | SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway`(기본값은 꺼짐) | OneUptime의 전화를 자체 SIP 전화 시스템을 통해 걸며, 음성은 서버에서 만듭니다. 전화 서비스 제공업체에 연결할 수 없는 설치를 위한 것입니다([에어갭 환경 SMS 및 통화](/docs/self-hosted/air-gapped-sms-and-calls) 참고). 켰을 때만 실행됩니다. Docker Compose에서는 `COMPOSE_PROFILES=sip-voice-gateway`, Helm에서는 `sipVoiceGateway.enabled`입니다. |
 
@@ -67,7 +67,7 @@ flowchart TB
 
 ## 백그라운드 작업
 
-OneUptime이 스스로 하는 일의 대부분은 Valkey의 큐를 거쳐 백그라운드 작업으로 실행됩니다. 온콜 호출과 에스컬레이션, 하트비트 검사, 구독자 알림, 프로브 결과, 텔레메트리, 워크플로, 런북, 그리고 OneUptime이 자신에 대해 마스터 관리자에게 보내는 알림이 그렇습니다.
+OneUptime이 스스로 하는 일의 대부분은 PostgreSQL의 큐를 거쳐 백그라운드 작업으로 실행됩니다. 온콜 호출과 에스컬레이션, 하트비트 검사, 구독자 알림, 프로브 결과, 워크플로, 런북, 그리고 OneUptime이 자신에 대해 마스터 관리자에게 보내는 알림이 그렇습니다.
 
 서버는 `DISABLE_QUEUE_WORKERS=true`로 실행되지 않는 한 큐를 처리합니다:
 
@@ -80,7 +80,7 @@ Enterprise Edition에서는 **Admin Dashboard > OneUptime 상태 > 백그라운�
 
 ### 어떤 서버도 큐를 처리하지 않을 때
 
-어떤 서버도 큐에서 작업을 가져가지 않으면 그 큐의 작업은 기다리기만 하고 하나도 실행되지 않지만, 큐는 조용해 보입니다. 예약 작업은 워커가 요청할 때까지 큐의 지연 집합(delayed set)에 머물러 있으므로 대기 중으로 집계되는 것이 없기 때문입니다. **OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`는 이런 큐를 알려 주며, 온콜 호출이나 알림이 그 안에 있으면 고쳐야 할 것으로 알려 줍니다. 또한 워커가 연결되어 있는데도 큐의 예약 작업이 5분 넘게 늦어질 때와, 마스터 관리자에게 알림과 용량 이메일을 보내는 OneUptime 자체 검사가 15분 동안 실행되지 않았을 때도 알려 줍니다.
+어떤 서버도 큐에서 작업을 가져가지 않으면 그 큐의 작업은 기다리기만 하고 하나도 실행되지 않지만, 큐는 조용해 보입니다. 예약 작업마다 다음 실행 하나만 그곳에서 기다리므로 대기 중으로 집계되는 것이 거의 없기 때문입니다. **OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`는 이런 큐를 알려 주며, 온콜 호출이나 알림이 그 안에 있으면 고쳐야 할 것으로 알려 줍니다. 또한 워커가 연결되어 있는데도 큐의 예약 작업이 5분 넘게 늦어질 때와, 마스터 관리자에게 알림과 용량 이메일을 보내는 OneUptime 자체 검사가 15분 동안 실행되지 않았을 때도 알려 줍니다.
 
 서버가 다시 큐를 처리하게 하려면:
 
@@ -96,34 +96,34 @@ Enterprise Edition에서는 **Admin Dashboard > OneUptime 상태 > 백그라운�
 
 그 큐가 `WORKER_QUEUES=-critical`이 critical worker에 맡기는 큐(`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation`, `RecordCreatedFollowUp`)라면, 해결 방법은 대신 critical worker를 가리킵니다. Docker Compose에서는 `COMPOSE_PROFILES`에 `critical-worker`가 있는지 확인하고, `npm start`를 실행한 다음, `npm run logs -- critical-worker`로 로그를 읽으세요. 그 큐의 작업이 실패하는 이유가 거기에 나옵니다. Kubernetes에서는 같은 방법으로 `<release>-critical-worker` 파드가 작업을 가져가지 않는 이유를 확인하고, 로그에서 그 큐의 작업이 실패하는 이유를 확인하세요. 계속 다시 시작되는 파드에는 `criticalWorker.resources`를 늘리세요. critical worker가 뒤처지면 OneUptime 상태는 Docker Compose에서는 `CRITICAL_WORKER_REPLICAS`를, Kubernetes에서는 `criticalWorker.keda.maxReplicas` 또는 `criticalWorker.replicaCount`를 알려 줍니다.
 
-일부 관리형 Valkey와 Redis 서비스는 `CLIENT LIST`에 응답하지 않습니다. 그런 곳에서는 OneUptime이 워커 수를 셀 수 없으므로, 큐가 정상이라고 하는 대신 셀 수 없다고 알립니다. **OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`는 **큐 워커**를 실행할 수 없었던 검사로 알려 주고, 백그라운드 큐 페이지는 그 워커를 알 수 없음으로 표시합니다. 예약 작업이 늦어지는 큐는 여전히 알려 줍니다.
+OneUptime은 워커 수를 PostgreSQL에서 셉니다. 각 워커는 큐의 작업을 가져가고 있음을 30초마다 그곳에 기록합니다. 이를 읽을 수 없으면 OneUptime은 큐가 정상이라고 하는 대신 셀 수 없다고 알립니다. **OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`는 **큐 워커**를 실행할 수 없었던 검사로 알려 주고, 백그라운드 큐 페이지는 그 워커를 알 수 없음으로 표시합니다.
 
 ### 예약 작업이 멈추거나 계속 실패할 때
 
-OneUptime은 이 큐에서 280개 정도의 예약 작업을 실행합니다. 온콜 에스컬레이션, 하트비트 검사, 보존, 인증서 갱신, 그리고 Enterprise Edition에서는 백업입니다. OneUptime 자체 텔레메트리를 어딘가로 보내든 보내지 않든, 각 실행은 언제 시작했는지, 얼마나 걸렸는지, 어떻게 끝났는지를 Valkey에 기록합니다. 모든 에디션에서 **Admin Dashboard > OneUptime 상태 > 예약 작업**에 모든 작업이 일정, 마지막 실행, 그 실행이 어떻게 끝났는지, 몇 번 연속으로 실패했는지와 함께 나열됩니다.
+OneUptime은 이 큐에서 240개 정도의 예약 작업을 실행합니다. 온콜 에스컬레이션, 하트비트 검사, 보존, 인증서 갱신, 그리고 Enterprise Edition에서는 백업입니다. OneUptime 자체 텔레메트리를 어딘가로 보내든 보내지 않든, 각 실행은 언제 시작했는지, 얼마나 걸렸는지, 어떻게 끝났는지를 Valkey에, Valkey가 없으면 PostgreSQL에 기록합니다. 모든 에디션에서 **Admin Dashboard > OneUptime 상태 > 예약 작업**에 모든 작업이 일정, 마지막 실행, 그 실행이 어떻게 끝났는지, 몇 번 연속으로 실패했는지와 함께 나열됩니다.
 
 **OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`는 다음을 알려 줍니다:
 
-- 실행 간격의 세 배가 지나도록 시작되지 않은 작업. Valkey에서 일정이 사라졌을 수 있습니다. 어떤 서버도 처리하지 않는 큐의 작업은 위에서 설명한 그 큐의 발견 사항에 맡깁니다.
+- 실행 간격의 세 배가 지나도록 시작되지 않은 작업. 다음 실행이 큐에 들어가지 않았을 수 있습니다. 어떤 서버도 처리하지 않는 큐의 작업은 위에서 설명한 그 큐의 발견 사항에 맡깁니다.
 - 마지막 세 번의 실행이 실패했거나 시간이 다 된 작업과 그 마지막 오류. 실패한 실행은 다시 실행되지 않으며, 작업의 다음 예약 실행이 재시도입니다.
 - 이전 실행이 아직 진행 중이어서 마지막 세 번의 실행을 건너뛴 작업. 한 번의 실행이 작업의 일정이 허용하는 것보다 오래 걸리므로, 작업이 일정보다 드물게 실행됩니다.
 
 시작되지 않았거나 계속 실패하는 작업은 온콜, 에스컬레이션, 하트비트 작업이면 고쳐야 할 것이고, 그 밖에는 살펴볼 만한 것입니다. 건너뛴 작업은 살펴볼 만한 것입니다. 소유자 알림 작업처럼 디스패처가 할 일이 있을 때만 실행하는 작업은 실행되지 않는다고 알리지 않으며, 대신 그 디스패처를 알립니다. 새 설치에서나 데이터를 잃은 Valkey 재시작 뒤에는, 기록된 실행이 없는 작업을 실행 간격의 세 배가 지날 때까지 알리지 않습니다.
 
-멈춘 작업은 일정이 돌아오면 다시 실행됩니다. 큐를 처리하는 각 서버는 시작할 때와 Valkey 연결이 돌아올 때 일정을 되돌려 놓고, 실행 중에 Valkey가 `FLUSHALL`, `maxmemory-policy`가 `noeviction`이 아닐 때의 축출, 또는 큐 대시보드에서의 삭제로 일정을 잃으면 2분 안에 되돌려 놓습니다. 되돌려 놓은 일정마다 `was missing from Valkey and was added again`과 함께 오류로 기록합니다. 작업이 실패하는 이유를 보려면 그 서버들의 로그에서 작업 이름을 찾아 읽으세요:
+멈춘 작업은 다음 실행이 큐에 들어가면 다시 실행됩니다. 큐를 처리하는 각 서버는 시작할 때 모든 작업의 다음 실행을 큐에 넣고, 사라진 실행은 예정 시각에서 몇 초 안에 다시 넣습니다. 큐에 넣지 못한 실행마다 `Could not queue the run of`와 함께 오류로 기록합니다. 작업이 실패하는 이유를 보려면 그 서버들의 로그에서 작업 이름을 찾아 읽으세요:
 
 - **Docker Compose:** `npm run logs -- app`, 또는 `worker` 컨테이너가 큐를 처리할 때는 `npm run logs -- worker`.
 - **Kubernetes:** `kubectl logs deploy/<release>-app`, 또는 `worker.enabled`를 설정했을 때는 `kubectl logs deploy/<release>-worker`.
 
 ### 백그라운드 작업이 계속 실패할 때
 
-마지막 시도 뒤에 완전히 실패한 백그라운드 작업은 큐와 이름별로 Valkey에 집계되며, 비밀 정보를 뺀 마지막 오류의 첫 줄도 함께 기록됩니다. 모니터 상태 변경의 후속 작업처럼 끝나면 스스로 지워지는 작업은 실패한 작업을 남기지 않지만, 역시 집계됩니다. 작업의 데이터는 보관되지 않습니다. 시간 제한에 걸려 멈췄다가 유예 시간 안에 돌아온 실행은 실패가 아닙니다.
+마지막 시도 뒤에 완전히 실패한 백그라운드 작업은 데이터, 마지막 오류, 마지막으로 남긴 로그 줄과 함께 큐별로 PostgreSQL에 보관됩니다. 오류와 로그 줄에서는 비밀 정보를 뺍니다. 큐는 최근에 실패한 작업 100개를 보관하고, `MonitorIngest`와 `TelemetryMonitorEvaluation`은 최근 50개를, 감사 로그는 아래에서 설명하듯이 더 많이 보관합니다. 시간 제한에 걸려 멈췄다가 유예 시간 안에 돌아온 실행은 실패가 아닙니다.
 
-모든 에디션에서 **Admin Dashboard > OneUptime 상태 > 백그라운드 큐**에는 지난 1시간 동안 실패한 백그라운드 작업이 나열됩니다. 각 작업이 지난 15분과 1시간 동안 몇 번 실패했는지, 처음과 마지막으로 언제 실패했는지, 마지막에 왜 실패했는지가 표시됩니다. 한 큐에서 작업이 지난 15분 동안 10개 이상 실패하면 **OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`가 그 큐와 마지막으로 실패한 작업, 그 오류를 살펴볼 만한 것으로 알려 줍니다. Enterprise Edition에서는 **Admin Dashboard > OneUptime 상태 > 백그라운드 큐**에 그 큐가 실패 중으로 표시되고, 지난 1시간 동안 실패가 그보다 적은 큐는 실패 횟수와 함께 표시됩니다. 큐가 보관하는 실패한 작업은 아무리 오래되었더라도 더 이상 큐를 빨간색으로 만들지 않습니다.
+모든 에디션에서 **Admin Dashboard > OneUptime 상태 > 백그라운드 큐**에는 지난 1시간 동안 실패한 백그라운드 작업이 나열됩니다. 각 작업이 지난 15분과 1시간 동안 몇 번 실패했는지, 처음과 마지막으로 언제 실패했는지, 마지막에 왜 실패했는지가 표시됩니다. 큐가 보관하는 실패한 작업만 집계됩니다. 한 큐에서 작업이 지난 15분 동안 10개 이상 실패하면 **OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`가 그 큐와 마지막으로 실패한 작업, 그 오류를 살펴볼 만한 것으로 알려 줍니다. Enterprise Edition에서는 **Admin Dashboard > OneUptime 상태 > 백그라운드 큐**에 그 큐가 실패 중으로 표시되고, 지난 1시간 동안 실패가 그보다 적은 큐는 실패 횟수와 함께 표시됩니다. 큐가 보관하는 실패한 작업은 아무리 오래되었더라도 더 이상 큐를 빨간색으로 만들지 않습니다.
 
 작업이 실패하는 이유를 보려면 목록에 표시된 오류를 읽은 다음, 위의 명령으로 큐를 처리하는 서버의 로그를 읽으세요. 각 실패는 작업 이름과 함께 `Queue job failed`로 기록됩니다. 오류가 가리키는 것을 고치세요. 대개 OneUptime을 거부하는 메일 서버, 웹훅 또는 다른 서비스입니다. 작업이 더 이상 실패하지 않으면 1시간이 지나면서 횟수가 줄어듭니다.
 
-고친 뒤에는 실패한 작업을 다시 실행하세요. 목록에서 실패한 작업을 보관하는 큐의 작업에는, 그 작업의 실패한 작업을 각각 한 번 더 실행하는 **다시 시도**와, 확인하면 데이터와 함께 지우는 **버리기**가 있습니다. 둘 다 큐가 보관하는 그 작업의 실패한 작업 모두에 적용되며, 아무리 오래된 것이라도 마찬가지입니다. 끝나면 스스로 지워지는 작업은 실패한 작업을 보관하지 않으므로 둘 다 없습니다. Enterprise Edition에서는 **백그라운드 큐**에서 큐 옆의 **실패 보기**가 그 큐의 실패한 작업을 **모두 다시 시도**, **모두 버리기**와 함께 보여 줍니다. 마스터 관리자만 쓸 수 있으며, 쓸 때마다 **Admin Dashboard > OneUptime 상태 > 인스턴스 로그**에 누가, 어느 큐와 작업에, 몇 개의 작업에 썼는지 기록됩니다. 이제 이 일에 큐 대시보드(`ENABLE_QUEUE_DASHBOARD`)가 필요하지 않습니다.
+고친 뒤에는 실패한 작업을 다시 실행하세요. 목록의 작업마다, 그 작업의 실패한 작업을 각각 한 번 더 실행하는 **다시 시도**와, 확인하면 데이터와 함께 지우는 **버리기**가 있습니다. 둘 다 큐가 보관하는 그 작업의 실패한 작업 모두에 적용되며, 아무리 오래된 것이라도 마찬가지입니다. Enterprise Edition에서는 **백그라운드 큐**에서 큐 옆의 **실패 보기**가 그 큐의 실패한 작업을 **모두 다시 시도**, **모두 버리기**와 함께 보여 줍니다. 마스터 관리자만 쓸 수 있으며, 쓸 때마다 **Admin Dashboard > OneUptime 상태 > 인스턴스 로그**에 누가, 어느 큐와 작업에, 몇 개의 작업에 썼는지 기록됩니다. 이제 이 일에 큐 대시보드(`ENABLE_QUEUE_DASHBOARD`)가 필요하지 않습니다.
 
 ### 감사 로그 항목을 저장하지 못했을 때
 

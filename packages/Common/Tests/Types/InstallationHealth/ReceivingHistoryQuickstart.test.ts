@@ -14,15 +14,10 @@ import { getTemplatePlaceholders } from "../../../Types/Translator";
  * TELEMETRY LOST, AND ONEUPTIME NOT RECEIVING, IN THE STANDALONE
  * QUICKSTART'S OWN WORDS (#13059).
  *
- * The fix of telemetry the queue's Valkey lost names config.env, npm start
- * and the Helm values, both installs' at once. The quickstart has none of
- * them: its Valkey reads VALKEY_APPEND_ONLY from the .env beside
- * compose.quickstart.yml (no, unless it says yes) and keeps its file in
- * the valkey volume, as the full install's does. Telemetry that waited too
- * long, and a time no process takes in data, name workers, replicas, pods
- * and RECEIVES_INGRESS_TRAFFIC: the quickstart's app container works its
- * queues and takes in data itself. So it reads its own words, and every
- * other install reads what it read before.
+ * Telemetry that waited too long, and a time no process takes in data, name
+ * workers, replicas, pods and RECEIVES_INGRESS_TRAFFIC: the quickstart's app
+ * container works its queues and takes in data itself. So it reads its own
+ * words, and every other install reads what it read before.
  */
 
 const QUICKSTART: ServerInstallKind = ServerInstallKind.DockerComposeQuickstart;
@@ -45,27 +40,22 @@ const COMPOSE_QUICKSTART: string = fs.readFileSync(
 );
 
 describe("telemetry lost, on the standalone quickstart (#13059)", () => {
-  test("the queue's Valkey lost what it held: VALKEY_APPEND_ONLY=yes in the quickstart's .env", () => {
-    const fix: string = ReceivingHistoryUtil.getTelemetryLostFix(
-      TelemetryIngestLossReason.QueueLost,
+  test("what an older release lost with its Valkey: nothing is left to do, on every install (#17287)", () => {
+    for (const installKind of [
       QUICKSTART,
-    );
-
-    expect(fix).toBe(
-      "Keep Valkey's data across restarts: set VALKEY_APPEND_ONLY=yes in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. If Valkey already keeps its data, read its log (docker compose -f compose.quickstart.yml logs valkey) for a flush or a failover.",
-    );
-    expect(getTemplatePlaceholders(fix)).toEqual(
-      getTemplatePlaceholders(
-        TELEMETRY_LOST_WORDS[TelemetryIngestLossReason.QueueLost].fix,
-      ),
-    );
-
-    // Its Valkey reads it from .env, no unless it says yes, and keeps its file in the valkey volume.
-    expect(COMPOSE_QUICKSTART).toContain(
-      'VALKEY_APPEND_ONLY: "${VALKEY_APPEND_ONLY:-no}"',
-    );
-    expect(COMPOSE_QUICKSTART).toContain('--appendonly "$${VALKEY_APPEND_ONLY');
-    expect(COMPOSE_QUICKSTART).toContain("- valkey:/data");
+      ServerInstallKind.DockerCompose,
+      ServerInstallKind.Kubernetes,
+      undefined,
+    ]) {
+      expect(
+        ReceivingHistoryUtil.getTelemetryLostFix(
+          TelemetryIngestLossReason.QueueLost,
+          installKind,
+        ),
+      ).toBe(
+        "Nothing is left to do: OneUptime now keeps telemetry in a buffer of its own until ClickHouse has it, and background jobs in PostgreSQL, so a restart of Valkey loses neither.",
+      );
+    }
   });
 
   test("telemetry that waited too long: the app container, which works the quickstart's queues, with no replicas to add", () => {
@@ -120,9 +110,10 @@ describe("telemetry lost, on the standalone quickstart (#13059)", () => {
       ).not.toBe(words.fix);
     }
 
+    // Nothing is left to do after this one, on any install.
     expect(
       TELEMETRY_LOST_WORDS[TelemetryIngestLossReason.QueueLost].fixOn,
-    ).toBeDefined();
+    ).toBeUndefined();
     expect(
       TELEMETRY_LOST_WORDS[TelemetryIngestLossReason.BodyExpired].fixOn,
     ).toBeDefined();
@@ -195,14 +186,5 @@ describe("the other installs read what they read before", () => {
         TELEMETRY_LOST_WORDS[reason].fix,
       );
     }
-
-    expect(
-      ReceivingHistoryUtil.getTelemetryLostFix(
-        TelemetryIngestLossReason.QueueLost,
-        ServerInstallKind.DockerCompose,
-      ),
-    ).toBe(
-      "Keep Valkey's data across restarts. On Docker Compose, set VALKEY_APPEND_ONLY=yes in config.env and run npm start. On Kubernetes, set valkey.master.persistence.enabled: true and run helm upgrade. If Valkey already keeps its data, read its log for a flush or a failover.",
-    );
   });
 });

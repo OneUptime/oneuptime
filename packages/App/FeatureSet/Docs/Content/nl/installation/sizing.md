@@ -31,15 +31,15 @@ OneUptime heeft in productie drie gegevensopslagen nodig. Elk groeit met iets an
 ```mermaid title="Waarmee elke gegevensopslag groeit"
 flowchart TB
     Tel["Logs, metrics,<br/>traces"] -->|"ingestiesnelheid<br/>× bewaartermijn"| CH[("ClickHouse")]
-    State["Monitors,<br/>incidenten,<br/>gebruikers"] -->|"aantal<br/>entiteiten en<br/>geschiedenis"| PG[("PostgreSQL")]
-    Work["Wachtrijen,<br/>cache, sessies"] -->|"wachtrijdiepte"| VK[("Valkey")]
+    State["Monitors,<br/>incidenten,<br/>gebruikers,<br/>takenwachtrijen"] -->|"aantal<br/>entiteiten,<br/>geschiedenis<br/>en taken"| PG[("PostgreSQL")]
+    Work["Cache, tellers,<br/>locks"] -->|"activiteit"| VK[("Valkey")]
 ```
 
 | Gegevensopslag | Wat erin staat | Wat de omvang bepaalt |
 | --- | --- | --- |
 | **ClickHouse** | Alle telemetrie – logs, metrics, traces, exceptions, profielen | Telemetrie: **ingestiesnelheid × bewaartermijn**. Dit is ~95% van uw opslag en de grootste kostenpost. |
-| **PostgreSQL** | Configuratie en status – monitors, incidenten, alerts, gebruikers, teams, projecten, workflows, statuspagina's, dashboards | **Aantal entiteiten en geschiedenis**, niet het telemetrievolume. Groeit langzaam. |
-| **Valkey** | Cache, werkwachtrijen en sessies | **Wachtrijdiepte en actieve sessies**. Geheugengebonden en bescheiden. Geen bron van waarheid. |
+| **PostgreSQL** | Configuratie en status – monitors, incidenten, alerts, gebruikers, teams, projecten, workflows, statuspagina's, dashboards. De wachtrijen van de achtergrondtaken | **Aantal entiteiten en geschiedenis**, niet het telemetrievolume. Groeit langzaam. De schrijfacties groeien met de taken. |
+| **Valkey** | Cache, tellers, locks en live-updates | **Activiteit**: gelijktijdige verzoeken, aanmeldingen en open pagina's. Geheugengebonden en bescheiden. Geen bron van waarheid. |
 
 OneUptime heeft nooit objectopslag (S3, MinIO) nodig om te draaien. Met de Helm-chart kan ClickHouse oudere telemetrie bewaren in een eigen S3-, GCS- of Azure-bucket, als koude laag: zie [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering). Ook back-ups naar objectopslag hebben een bucket nodig: de Barman Cloud-plugin voor CloudNativePG, of [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) voor ClickHouse. De eigen CloudNativePG-back-up van de chart (`postgresOperator.cnpg.backup`) maakt volumesnapshots en heeft geen objectopslag nodig. CloudNativePG verwijdert oude snapshots nooit: ruim ze zelf op, anders blijven ze groeien.
 
@@ -84,13 +84,15 @@ Zodra de server draait, toont **Admin Dashboard → OneUptime-gezondheid → Cap
 
 PostgreSQL slaat uw configuratie en operationele status op, geen telemetrie, dus het groeit langzaam en blijft klein naast ClickHouse. Zelfs grote installaties blijven meestal in de tientallen GB. Het standaardvolume van **25 Gi** volstaat voor kleine installaties; reken op 50–100 GB voor grotere, met ruimte voor de geschiedenis van incidenten en alerts.
 
+Het bevat ook de wachtrijen van de achtergrondtaken van OneUptime: de resultaten van de sondes, bereikbaarheidsoproepen, meldingen, workflows en de geplande taken. Elke taak is een rij die wordt geschreven als ze in de wachtrij komt, wordt gewijzigd als een worker haar oppakt en als ze klaar is, en later wordt verwijderd. De schrijfacties van PostgreSQL groeien dus met het aantal controles dat uw monitors uitvoeren: zet het op een SSD. Elke server die de wachtrijen afwerkt, houdt ook één verbinding open waarop hij van nieuwe taken hoort. Zolang de workers het bijhouden, nemen de wachtrijen weinig ruimte in, omdat elke alleen haar laatste voltooide taken bewaart. Raken ze achter, of werkt geen server een wachtrij af, dan stapelen de taken zich op de schijf van PostgreSQL op tot ze draaien: zie [Wanneer geen server de wachtrijen afwerkt](/docs/self-hosted/architecture#wanneer-geen-server-de-wachtrijen-afwerkt).
+
 Opgeloste incidenten en waarschuwingen blijven tot elk project kiest hoelang het ze bewaart. Om alle projecten aan een limiet te houden, stelt u **Maximaal bewaren** in onder **Admin Dashboard → Instellingen → Server → Gegevensbewaring**: zie [Een limiet voor de hele server](/docs/incidents/settings#een-limiet-voor-de-hele-server).
 
 Met veel replica's van app, workers en sondes kunnen de databaseverbindingen opraken vóór de opslag. Elke pod opent standaard tot 50 verbindingen, en de meegeleverde PostgreSQL staat er 500 toe. Precies daarvoor bevat de chart een optionele connection pooler **PgBouncer** (`pgbouncer.enabled`): zet die aan voor installaties met veel replica's.
 
-## Valkey – cache, wachtrijen en sessies
+## Valkey – cache, tellers en locks
 
-De cachelaag draait [Valkey](https://valkey.io), de BSD-gelicentieerde fork van Redis 7.2, als cache, werkwachtrij en sessieopslag. Elke server met het Redis-protocol kan het vervangen, en de dimensionering hieronder geldt in beide gevallen. Het is **geheugengebonden**, en persistentie staat **standaard uit**: het is geen bron van waarheid en kan opnieuw worden opgebouwd. Dimensioneer het op wachtrijdiepte en gelijktijdige sessies; 2–8 GB geheugen volstaat voor de meeste installaties. De chart geeft het een geheugenlimiet van 4 Gi en begrenst de gegevens op 75% daarvan, 3 GiB (`valkey.maxmemory`), waarna het schrijfacties weigert. Het evictiebeleid is `noeviction`, dus houd het geheugen in de gaten als wachtrijen onder aanhoudende belasting vollopen.
+De cachelaag draait [Valkey](https://valkey.io), de BSD-gelicentieerde fork van Redis 7.2, als cache, en voor tellers zoals die van de snelheidslimieten, locks en live-updates. Elke server met het Redis-protocol kan het vervangen, en de dimensionering hieronder geldt in beide gevallen. Het is **geheugengebonden**, en persistentie staat **standaard uit**: het is geen bron van waarheid en kan opnieuw worden opgebouwd. Achtergrondtaken wachten in PostgreSQL, dus een achterstand ervan vult het niet; 2–8 GB geheugen volstaat voor de meeste installaties. De chart geeft het een geheugenlimiet van 4 Gi en begrenst de gegevens op 75% daarvan, 3 GiB (`valkey.maxmemory`), waarna het schrijfacties weigert. Het evictiebeleid is `noeviction`, dus houd het geheugen in de gaten: als het vol is, kan niemand inloggen.
 
 ## Rekenkracht van de applicatie
 

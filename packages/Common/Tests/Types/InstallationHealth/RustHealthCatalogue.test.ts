@@ -184,7 +184,6 @@ import {
   INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS,
   INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT,
   INSTALLATION_HEALTH_VALKEY_RESTARTED,
-  INSTALLATION_HEALTH_VALKEY_RESTARTED_WITHOUT_QUEUES,
 } from "../../../Types/InstallationHealth/ValkeyFindings";
 import { INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS } from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
 import {
@@ -865,11 +864,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
           INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS.evicted,
         valkeyRefusedLately:
           INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS.refused,
-        valkeyRestartedKept: INSTALLATION_HEALTH_VALKEY_RESTARTED.cacheKept,
+        valkeyRestartedKept: INSTALLATION_HEALTH_VALKEY_RESTARTED.kept,
         valkeyRestartedKeptFix: INSTALLATION_HEALTH_VALKEY_RESTARTED.keptFix,
-        valkeyRestartedEmpty:
-          INSTALLATION_HEALTH_VALKEY_RESTARTED_WITHOUT_QUEUES,
-        valkeyRestartedEmptyFix: INSTALLATION_HEALTH_VALKEY_RESTARTED.cacheFix,
         clickhouseReadOnlySessionExpired:
           INSTALLATION_HEALTH_CLICKHOUSE_READ_ONLY_SESSION_EXPIRED_WORDS,
         ownChecksCapacity: INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS,

@@ -1390,7 +1390,7 @@ DATABASE_PORT=6432
 | `telemetry-writer` | 固定サイズの ClickHouse ファンイン書き込み層（`TELEMETRY_WRITER_REPLICAS`、既定値 `2`）。 | `TELEMETRY_WRITER_URL=http://telemetry-writer:3002` を設定します。 |
 | `pgbouncer` | 内部ポート `6432` の PgBouncer トランザクション接続プーラー。 | `DATABASE_HOST=pgbouncer` と `DATABASE_PORT=6432` を設定します。 |
 
-`config.env` が動かない層に仕事を任せている間、`npm start` は何かを起動する前に止まり、何を追加すべきかを示します: `worker` サービスのない `DISABLE_QUEUE_WORKERS=true` ではキューを処理するものがなくなり、通知は送られず、スケジュールされたジョブも実行されません。`critical-worker` サービスのない `WORKER_QUEUES=-critical` では、呼び出しを行うものがなくなります。このサーバーの Valkey を共有するワーカーのように、層が別のサーバーで動く場合は、`ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker` のように `config.env` でそれを指定します。
+`config.env` が動かない層に仕事を任せている間、`npm start` は何かを起動する前に止まり、何を追加すべきかを示します: `worker` サービスのない `DISABLE_QUEUE_WORKERS=true` ではキューを処理するものがなくなり、通知は送られず、スケジュールされたジョブも実行されません。`critical-worker` サービスのない `WORKER_QUEUES=-critical` では、呼び出しを行うものがなくなります。このサーバーの PostgreSQL からジョブを取り出すワーカーのように、層が別のサーバーで動く場合は、`ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker` のように `config.env` でそれを指定します。
 
 `worker` コンテナーはキューワーカーだけを起動し（`APP_ROLE=worker`）、`telemetry-writer` コンテナーはテレメトリのエンドポイントだけを起動します（`APP_ROLE=telemetry-writer`）。どちらも API、UI、ドキュメントを提供せず、gRPC 経由の OTLP や MQTT も待ち受けません。どちらかで API、UI、ドキュメントも起動するには、`config.env` で `WORKER_APP_ROLE=all` または `TELEMETRY_WRITER_APP_ROLE=all` を設定します。`critical-worker` コンテナーは、`config.env` の `WORKER_QUEUES` がほかのワーカーに何を与えていても、クリティカルなキューのワーカーだけを起動します（`APP_ROLE=critical-worker`、`WORKER_QUEUES=critical`）。
 
@@ -1635,7 +1635,7 @@ docker compose -f compose.quickstart.yml up -d
 
 `npm run update` と同じく、新しいリリースのデータベースのマイグレーションはアプリの起動時に実行されます: `up -d` はそれを最大 20 分待ち、アプリの準備ができると `ingress`、`probe-1`、`global-runner` を起動します。`docker compose -f compose.quickstart.yml logs app` がまだ `Still applying` と示している間に `dependency failed to start` で止まった場合は、マイグレーションが終わるのを待ってから、`docker compose -f compose.quickstart.yml up -d` をもう一度実行します。
 
-18.4.0 の次のリリースから、クイックスタートの Valkey はデータを `valkey` ボリュームに保存し、フルインストールの Valkey と同じく `.env` から `VALKEY_APPEND_ONLY` を読みます: 指定しなければ `no` で、これまでどおり Valkey はディスクに何も保存しません。Valkey の再起動後も、実行を待っているジョブと受け付け済みのテレメトリを保持するには、そこに `VALKEY_APPEND_ONLY=yes` を設定してください。同梱の ClamAV は `.env` に `COMPOSE_PROFILES=clamav` があるときだけ起動し、`CLAMAV_HOST=clamav` もあれば、OneUptime はアップロードされたファイルをそれでスキャンします。
+18.4.0 の次のリリースから、クイックスタートの Valkey はデータを `valkey` ボリュームに保存し、フルインストールの Valkey と同じく `.env` から `VALKEY_APPEND_ONLY` を読みます: 指定しなければ `no` で、これまでどおり Valkey はディスクに何も保存しません。Valkey の再起動後も、まだ誰も回答していないワークフローの承認や、レート制限などのカウンターを保持するには、そこに `VALKEY_APPEND_ONLY=yes` を設定してください。同梱の ClamAV は `.env` に `COMPOSE_PROFILES=clamav` があるときだけ起動し、`CLAMAV_HOST=clamav` もあれば、OneUptime はアップロードされたファイルをそれでスキャンします。
 
 新しいファイルは、隣の `certs` フォルダーを ingress に、`TRUSTED_CA_CERTIFICATES_FILE` が指すファイルをアプリ、ingress、プローブ、グローバル Runner、doctor にも、フルインストールと同じようにマウントします: 独自の証明書と独自の認証局は `.env` から使えます。`certs` フォルダーがなければ、Docker が空のフォルダーを作成します。`.env` ですでに `TRUSTED_CA_CERTIFICATES_FILE` を設定している場合 (これまではどのコンテナーにも届いていませんでした)、更新の前にそのファイルを置いてください: ファイルがない間、`up -d` はどのコンテナーも置き換える前に、Docker の `bind source path does not exist` で止まります。
 
@@ -1671,7 +1671,7 @@ docker compose -f compose.quickstart.yml up -d
 npm run doctor
 ```
 
-問題を重要なものから順に一覧にし、各行に正確な直し方を示し、最後に **Everything looks right.** か直すべき項目の数を表示します。すべてのコンテナーを確認して動いていないもののログの最後の行を示すほか、`config.env`、`HOST` がこのサーバーに届くか、前段のプロキシーがホスト名と `X-Forwarded-Proto` を引き継いでいるか、`PROVISION_SSL` がオンのときの証明書、空きディスク容量を確認します。さらに OneUptime 自身に見えている状態も尋ねます: PostgreSQL、ClickHouse、Valkey、マイグレーション、キュー、受け付けた後に失われたテレメトリと過去一日に受信していなかった時間、キューで待つものが多すぎるために今拒否しているテレメトリ、PostgreSQL、ClickHouse、Valkey の時計が自身の時計と合っているか、バージョン、そしてメールやプローブなどサーバーのセットアップ手順です。実行できなかった OneUptime のチェックが合格として数えられることはありません: 時間切れになったクエリのように自身の読み取りが失敗したものには、理由とともに ! が付きます。実行できなかったものがある間、doctor は最後に、サーバーのチェックのうちいくつが何も見つけず、いくつが実行できなかったかを表示し、**Everything looks right.** とは表示しません。これらのチェックにはそれぞれ数秒が与えられるため、OneUptime は doctor が待つ 10 秒以内に応答します: 接続は受け付けるものの時間内に応答しないデータベースには遅すぎるとして ✗ が付き、時間切れになったチェックには実行できなかったものとして ! が付きます。データベースが応答しなくなったときのように、OneUptime が doctor にまったく応答しない場合も、アプリのログを表示するコマンドとともに ✗ が付きます。• の付いた行は知っておくとよい情報で、問題ではなく、数にも入りません: このサーバーでオフになっている製品とそれがどこで設定されたか、そして必要なデータベースが応答しないために実行できなかったチェックです。OneUptime が知らない名前が `SERVER_PRODUCTS` にあると、確認すべき項目として ! が付きます。`npm start` も最後に同じ確認を行い、対応が必要なものだけを表示します。doctor は、Docker が起動時に開始しないために再起動の後に OneUptime が戻ってこない場合にも警告し、それを判断できないサーバーには • を付けます。
+問題を重要なものから順に一覧にし、各行に正確な直し方を示し、最後に **Everything looks right.** か直すべき項目の数を表示します。すべてのコンテナーを確認して動いていないもののログの最後の行を示すほか、`config.env`、`HOST` がこのサーバーに届くか、前段のプロキシーがホスト名と `X-Forwarded-Proto` を引き継いでいるか、`PROVISION_SSL` がオンのときの証明書、空きディスク容量を確認します。さらに OneUptime 自身に見えている状態も尋ねます: PostgreSQL、ClickHouse、Valkey、マイグレーション、キュー、受け付けた後に失われたテレメトリと過去一日に受信していなかった時間、ディスク上のバッファーまたは Valkey のメモリがほぼ満杯なために今拒否しているテレメトリ、PostgreSQL、ClickHouse、Valkey の時計が自身の時計と合っているか、バージョン、そしてメールやプローブなどサーバーのセットアップ手順です。実行できなかった OneUptime のチェックが合格として数えられることはありません: 時間切れになったクエリのように自身の読み取りが失敗したものには、理由とともに ! が付きます。実行できなかったものがある間、doctor は最後に、サーバーのチェックのうちいくつが何も見つけず、いくつが実行できなかったかを表示し、**Everything looks right.** とは表示しません。これらのチェックにはそれぞれ数秒が与えられるため、OneUptime は doctor が待つ 10 秒以内に応答します: 接続は受け付けるものの時間内に応答しないデータベースには遅すぎるとして ✗ が付き、時間切れになったチェックには実行できなかったものとして ! が付きます。データベースが応答しなくなったときのように、OneUptime が doctor にまったく応答しない場合も、アプリのログを表示するコマンドとともに ✗ が付きます。• の付いた行は知っておくとよい情報で、問題ではなく、数にも入りません: このサーバーでオフになっている製品とそれがどこで設定されたか、そして必要なデータベースが応答しないために実行できなかったチェックです。OneUptime が知らない名前が `SERVER_PRODUCTS` にあると、確認すべき項目として ! が付きます。`npm start` も最後に同じ確認を行い、対応が必要なものだけを表示します。doctor は、Docker が起動時に開始しないために再起動の後に OneUptime が戻ってこない場合にも警告し、それを判断できないサーバーには • を付けます。
 
 Docker Compose がコンテナーを起動できなかったり、OneUptime が時間内に応答しなかったりして起動に失敗すると、`npm start` は止まる前に doctor を実行します: 画面の最後に表示されるのは、何が問題かとその直し方です。それでもエラーで終わるため、`npm start` を実行するスクリプトも止まります。`npm run update` は `npm start` で終わるため、アップデートでも同じです。
 
@@ -1774,16 +1774,16 @@ OneUptime は、メール、プローブ、データベースが失敗すると�
 | アドレス | `200` を返す条件 |
 | --- | --- |
 | `/status/health` | **OneUptime のヘルス** に直す必要があるものがない。 |
-| `/status/ready` | アプリの準備ができていて、PostgreSQL と Valkey に到達できる。 |
+| `/status/ready` | アプリの準備ができていて、PostgreSQL に到達できる。 |
 | `/status/database` | PostgreSQL が応答する。 |
-| `/status/global-cache` | Valkey が応答する。 |
+| `/status/global-cache` | Valkey が応答する、または OneUptime が Valkey なしで動いている。 |
 | `/status/analytics-database` | ClickHouse が応答する。 |
 
 アドレスが応答するのはサーバーが応答している間だけです: サーバー全体が停止したときにそれを伝えるのは、ハートビートが途絶えることだけです。両方を使ってください。
 
 OneUptime のバックグラウンドジョブは、5 分ごとに OneUptime 自身に見えている状態を確認し、見つけたものを 90 日間保持します。**OneUptime のヘルス** には前回の確認結果が、各問題がいつからあるか、過去 24 時間に何が解消したかとともに表示され、その履歴ページには過去 30 日間が表示されます: 各問題がいつ始まり、いつ解消したか、そして各日の確認のうち直すものが見つからなかった割合です。履歴には、サーバーで何が変わったかも表示されます: 起動した各 `app` または `worker` プロセスとその実行バージョン、各バージョンの変更、各マイグレーションの実行、そしてサーバー設定の各保存と、その設定の名前と保存した人です。値は決して表示されません。バージョンの変更、設定の変更、マイグレーションの実行から 2 時間以内に始まった問題は、それとともに表示されます。前回の確認が 15 分より前の場合は、両方のページにそう表示されます: `app` サービス、またはスケールオーバーレイの `worker` サービスが動いているか確認してください。ページの再チェック、`npm run doctor`、`diagnose.sh` は、常にすぐに確認します。
 
-アプリは起動時に、再起動する代わりに PostgreSQL、Valkey、ClickHouse がそれぞれ応答するまで待ちます。再試行のたびに、どれを待っているか、その理由、確認すべきことをログに書きます。doctor も同じ原因を表示します:
+アプリは起動時に、再起動する代わりに PostgreSQL、ClickHouse、そして使っている場合は Valkey がそれぞれ応答するまで待ちます。再試行のたびに、どれを待っているか、その理由、確認すべきことをログに書きます。doctor も同じ原因を表示します:
 
 ```text
 Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.

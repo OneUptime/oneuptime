@@ -365,7 +365,7 @@ OneUptime이 PostgreSQL의 큐에 넣고 백그라운드에서 실행하는 작�
 | `worker.job.retry.count` | 카운터 | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 시도가 실패한 뒤 다시 시작된 작업 |
 | `worker.job.stalled.count` | 카운터 | `1` | `messaging.system`, `messaging.destination.name` | 끝나기 전에 워커가 잠금 갱신을 멈춘 작업 |
 | `worker.error.count` | 카운터 | `1` | `messaging.system`, `messaging.destination.name` | PostgreSQL 연결이 끊기는 것처럼 큐의 워커 자체에서 난 오류 |
-| `queue.enqueue.count` | 카운터 | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | 큐에 추가된 작업, `outcome`별: `enqueued`, `deduplicated`, 또는 큐 Valkey가 응답하지 않는 동안 거부된 경우처럼 추가할 수 없었던 작업이면 `error` |
+| `queue.enqueue.count` | 카운터 | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | 큐에 추가된 작업, `outcome`별: `enqueued`, `deduplicated`, 또는 PostgreSQL이 받지 않은 경우처럼 추가할 수 없었던 작업이면 `error` |
 | `queue.size` | 게이지 | `1` | `messaging.system`, `messaging.destination.name`, `state` | 지금 각 큐에 있는 작업, `state`별: `waiting`, `active`, `delayed`, `failed` 등 |
 
 ### 예약 작업
@@ -401,7 +401,7 @@ OneUptime 자체의 PostgreSQL, ClickHouse, Valkey입니다. `db.system.name`은
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | 카운터 | `1` | `redis.client` | Valkey 재연결, `redis.client`별: `primary`, 큐의 연결이면 `bullmq`, 큐 작업 밖에서 추가되는 작업(큐 Valkey가 응답하지 않는 동안 거부됨)이면 `bullmq-fail-fast`, 큐에 넣은 작업이 별도의 큐 Valkey에서 읽는 데이터면 `job-data` |
+| `oneuptime.redis.reconnect.count` | 카운터 | `1` | `redis.client` | Valkey 재연결. `redis.client`는 항상 `primary`입니다 |
 | `oneuptime.redis.connected` | 게이지 | `1` | `redis.client` | 클라이언트가 Valkey에 연결되어 있는 동안 `1`, 아닌 동안 `0` |
 | `oneuptime.cache.request.count` | 카운터 | `1` | `cache.tier`, `outcome` | 캐시 조회, `cache.tier`와 `outcome`별: `hit`, `miss` 또는 `error` |
 | `oneuptime.cache.eviction.count` | 카운터 | `1` | `cache.tier`, `reason` | 메모리 내 캐시가 버리거나 거부한 항목, `reason`별 |

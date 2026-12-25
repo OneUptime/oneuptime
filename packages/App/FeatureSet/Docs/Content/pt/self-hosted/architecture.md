@@ -15,9 +15,9 @@ flowchart TB
         Probe["Sondas"]
         subgraph Data["Armazenamentos de dados"]
             direction LR
-            Postgres[("PostgreSQL<br/>configuração<br/>e estado")]
+            Postgres[("PostgreSQL<br/>configuração,<br/>estado e filas")]
             ClickHouse[("ClickHouse<br/>logs, métricas,<br/>traces")]
-            Valkey[("Valkey<br/>cache e<br/>filas")]
+            Valkey[("Valkey<br/>cache, contadores<br/>e bloqueios")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,11 +35,11 @@ flowchart TB
 ## O que isto mostra
 
 - As pessoas chegam ao OneUptime pelo **ingress**, que termina o TLS e encaminha cada requisição para a aplicação: o Dashboard, as páginas de status, a API e cada endpoint de ingestão para onde a telemetria é enviada.
-- A **aplicação** lê e grava o seu estado no PostgreSQL, guarda a telemetria no ClickHouse e usa o Valkey (o fork com licença BSD do Redis 7.2) como cache e para as filas que as suas tarefas em segundo plano processam.
+- A **aplicação** guarda o seu estado e as filas das suas tarefas em segundo plano no PostgreSQL, a telemetria no ClickHouse, e o seu cache, os seus contadores e os seus bloqueios no Valkey (o fork com licença BSD do Redis 7.2), que também transmite as atualizações ao vivo.
 - As **sondas** podem rodar dentro do seu cluster (recomendado) e/ou em outro ponto da sua rede. Elas podem monitorar:
   - Serviços internos/privados atrás do seu firewall.
   - Recursos externos/públicos na internet.
-- Os resultados das sondas são enviados para a aplicação, enfileirados no Valkey e processados pelas tarefas em segundo plano para os seus armazenamentos de dados. Uma sonda em outro ponto da sua rede chega à aplicação pelo ingress, na sua URL do OneUptime.
+- Os resultados das sondas são enviados para a aplicação, enfileirados no PostgreSQL e processados pelas tarefas em segundo plano para os seus armazenamentos de dados. Uma sonda em outro ponto da sua rede chega à aplicação pelo ingress, na sua URL do OneUptime.
 - A telemetria (métricas, traces, logs e mais) é ingerida pela mesma aplicação e armazenada no ClickHouse.
 
 > [!NOTE]
@@ -57,9 +57,9 @@ flowchart TB
 | Sonda | `probe-1` | `probes` | Executa as verificações dos monitores e envia os resultados de volta. Cada sonda incluída é uma sonda global que todos os projetos podem usar. |
 | Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
 | Runner global | `global-runner` | `globalRunner` | Um [Runner global](/docs/runbooks/agents#runners-globais): executa as etapas JavaScript de todos os projetos que não escolhem um Runner próprio, cada uma em um sandbox que só alcança a internet, e as correções de código da OneUptime AI em todo repositório de código que não escolhe nenhum. Tem a sua própria chave e nada mais do servidor. Os passos Bash, SSH e kubectl rodam em [Runners](/docs/runbooks/agents) que você instala onde eles devem rodar. |
-| PostgreSQL | `postgres` | `postgresql`, ou `postgresOperator.cnpg` | Projetos, monitores, incidentes, usuários e todas as outras configurações e estados. |
+| PostgreSQL | `postgres` | `postgresql`, ou `postgresOperator.cnpg` | Projetos, monitores, incidentes, usuários e todas as outras configurações e estados. As filas das tarefas em segundo plano. |
 | ClickHouse | `clickhouse` | `clickhouse`, ou `clickhouseOperator.altinity` | Logs, métricas, traces, exceções, perfis e logs de monitores. |
-| Valkey | `valkey` | `valkey` | O cache, as filas de tarefas e o estado de curta duração, como os recibos de push pendentes. |
+| Valkey | `valkey` | `valkey` | O cache, os contadores, os bloqueios e o estado de curta duração, como os recibos de push pendentes. |
 | ClamAV | `clamav` | `clamav` (desligado por padrão) | Verifica se há malware nos arquivos que as pessoas enviam antes de serem armazenados. Só é executado quando você o ativa: `COMPOSE_PROFILES=clamav` com o Docker Compose, `clamav.enabled` com o Helm. |
 | SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway` (desligado por padrão) | Faz as chamadas telefônicas do OneUptime pelo seu próprio sistema telefônico SIP, com a fala gerada no servidor, para uma instalação que não consegue alcançar um provedor de telefonia (veja [SMS e chamadas em rede isolada](/docs/self-hosted/air-gapped-sms-and-calls)). Só é executado quando você o ativa: `COMPOSE_PROFILES=sip-voice-gateway` com o Docker Compose, `sipVoiceGateway.enabled` com o Helm. |
 
@@ -67,7 +67,7 @@ Todos os papéis da aplicação são a mesma imagem: o Docker Compose os executa
 
 ## As tarefas em segundo plano
 
-A maior parte do que o OneUptime faz por conta própria roda como tarefas em segundo plano, por filas no Valkey: os acionamentos e os escalonamentos de plantão, as verificações de heartbeat, as notificações aos assinantes, os resultados das sondas, a telemetria, os workflows, os runbooks e os alertas que o OneUptime envia aos administradores mestres sobre ele mesmo.
+A maior parte do que o OneUptime faz por conta própria roda como tarefas em segundo plano, por filas no PostgreSQL: os acionamentos e os escalonamentos de plantão, as verificações de heartbeat, as notificações aos assinantes, os resultados das sondas, os workflows, os runbooks e os alertas que o OneUptime envia aos administradores mestres sobre ele mesmo.
 
 Um servidor processa as filas, a menos que rode com `DISABLE_QUEUE_WORKERS=true`:
 
@@ -80,7 +80,7 @@ Na Enterprise Edition, **Admin Dashboard > Integridade do OneUptime > Filas em s
 
 ### Quando nenhum servidor processa as filas
 
-Quando nenhum servidor pega tarefas de uma fila, as tarefas dela esperam e nenhuma roda, mas a fila parece calma: uma tarefa agendada fica entre as tarefas adiadas da fila até que um worker a peça, então nada conta como esperando. O topo da **Integridade do OneUptime**, o `npm run doctor` e o `HelmChart/Public/diagnose.sh` nomeiam essas filas, como algo a corrigir quando os acionamentos de plantão ou as notificações estão entre elas. Eles também dizem quando as tarefas agendadas de uma fila estão mais de cinco minutos atrasadas embora um worker esteja conectado, e quando as próprias verificações do OneUptime, que enviam aos administradores mestres os alertas e os e-mails de capacidade deles, não rodam há 15 minutos.
+Quando nenhum servidor pega tarefas de uma fila, as tarefas dela esperam e nenhuma roda, mas a fila parece calma: de cada tarefa agendada só uma execução espera ali, a próxima, então quase nada conta como esperando. O topo da **Integridade do OneUptime**, o `npm run doctor` e o `HelmChart/Public/diagnose.sh` nomeiam essas filas, como algo a corrigir quando os acionamentos de plantão ou as notificações estão entre elas. Eles também dizem quando as tarefas agendadas de uma fila estão mais de cinco minutos atrasadas embora um worker esteja conectado, e quando as próprias verificações do OneUptime, que enviam aos administradores mestres os alertas e os e-mails de capacidade deles, não rodam há 15 minutos.
 
 Para que um servidor volte a processar as filas:
 
@@ -96,34 +96,34 @@ Para que um servidor volte a processar as filas:
 
 Quando as filas são as que `WORKER_QUEUES=-critical` deixa para os workers críticos (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` e `RecordCreatedFollowUp`), a correção nomeia os workers críticos. No Docker Compose, verifique se o `COMPOSE_PROFILES` nomeia `critical-worker`, execute `npm start` e leia o log deles com `npm run logs -- critical-worker`: as tarefas dessas filas dizem ali por que falham. No Kubernetes, veja da mesma forma por que os pods `<release>-critical-worker` não pegam tarefas, e no log deles por que as tarefas dessas filas falham; aumente `criticalWorker.resources` para pods que reiniciam sem parar. Quando os workers críticos ficam para trás, a Integridade do OneUptime nomeia `CRITICAL_WORKER_REPLICAS` no Docker Compose, e `criticalWorker.keda.maxReplicas` ou `criticalWorker.replicaCount` no Kubernetes.
 
-Alguns serviços gerenciados de Valkey e Redis não respondem a `CLIENT LIST`. Neles, o OneUptime não consegue contar os workers, e diz isso em vez de dizer que as filas estão saudáveis: o topo da **Integridade do OneUptime**, o `npm run doctor` e o `HelmChart/Public/diagnose.sh` nomeiam **Workers das filas** como uma verificação que não pôde rodar, e a página Filas em segundo plano mostra os workers delas como desconhecidos. Uma fila cujas tarefas agendadas estão atrasadas continua sendo nomeada.
+O OneUptime conta os workers no PostgreSQL, onde cada um informa a cada 30 segundos que pega tarefas de uma fila. Quando isso não pode ser lido, o OneUptime diz isso em vez de dizer que as filas estão saudáveis: o topo da **Integridade do OneUptime**, o `npm run doctor` e o `HelmChart/Public/diagnose.sh` nomeiam **Workers das filas** como uma verificação que não pôde rodar, e a página Filas em segundo plano mostra os workers delas como desconhecidos.
 
 ### Quando uma tarefa agendada para ou continua falhando
 
-O OneUptime roda umas 280 tarefas agendadas nessas filas: os escalonamentos de plantão, as verificações de heartbeat, a retenção, a renovação de certificados e, na Enterprise Edition, os backups. Cada execução registra no Valkey quando começou, quanto tempo levou e como terminou, quer você envie ou não a telemetria do próprio OneUptime para algum lugar. **Admin Dashboard > Integridade do OneUptime > Tarefas agendadas** lista cada tarefa, em todas as edições, com o agendamento dela, a última execução, como ela terminou e quantas execuções seguidas falharam.
+O OneUptime roda umas 240 tarefas agendadas nessas filas: os escalonamentos de plantão, as verificações de heartbeat, a retenção, a renovação de certificados e, na Enterprise Edition, os backups. Cada execução registra no Valkey ou, sem ele, no PostgreSQL quando começou, quanto tempo levou e como terminou, quer você envie ou não a telemetria do próprio OneUptime para algum lugar. **Admin Dashboard > Integridade do OneUptime > Tarefas agendadas** lista cada tarefa, em todas as edições, com o agendamento dela, a última execução, como ela terminou e quantas execuções seguidas falharam.
 
 O topo da **Integridade do OneUptime**, o `npm run doctor` e o `HelmChart/Public/diagnose.sh` nomeiam:
 
-- uma tarefa que não começou durante três dos seus intervalos: o agendamento dela pode ter sumido do Valkey. Uma tarefa em uma fila que nenhum servidor processa fica para a descoberta dessa fila, acima.
+- uma tarefa que não começou durante três dos seus intervalos: a próxima execução dela pode não ter sido enfileirada. Uma tarefa em uma fila que nenhum servidor processa fica para a descoberta dessa fila, acima.
 - uma tarefa cujas três últimas execuções falharam ou estouraram o tempo, com o último erro dela. Uma execução que falha não roda de novo: a próxima execução agendada da tarefa é a nova tentativa.
 - uma tarefa cujas três últimas execuções foram puladas porque a execução anterior ainda estava em andamento: uma execução leva mais tempo do que o agendamento da tarefa permite, então a tarefa roda com menos frequência do que o agendamento diz.
 
 Uma tarefa que não começou, ou que continua falhando, é algo a corrigir quando é uma tarefa de plantão, de escalonamento ou de heartbeat, e merece uma olhada nos outros casos. Uma tarefa que é pulada merece uma olhada. Uma tarefa que o despachante dela só roda quando há trabalho, como uma tarefa de notificação de proprietários, nunca é apontada como parada: o despachante dela, sim. Em uma instalação nova, ou depois de um reinício do Valkey que perdeu os dados, uma tarefa sem nenhuma execução registrada só é nomeada depois que três dos seus intervalos se passaram.
 
-Uma tarefa que parou volta a rodar assim que o agendamento dela volta: cada servidor que processa as filas recoloca os agendamentos dele ao iniciar, quando a conexão dele com o Valkey volta, e em até dois minutos depois que o Valkey perde um enquanto ele roda, por um `FLUSHALL`, por despejo quando a `maxmemory-policy` dele não é `noeviction`, ou por uma remoção no painel das filas. Ele registra cada agendamento que recoloca como um erro, com `was missing from Valkey and was added again`. Para ver por que uma tarefa falha, procure o nome dela no log desses servidores:
+Uma tarefa que parou volta a rodar assim que a próxima execução dela é enfileirada: cada servidor que processa as filas enfileira, ao iniciar, a próxima execução de cada tarefa, e enfileira de novo uma execução que sumiu em poucos segundos depois da hora dela. Ele registra cada execução que não conseguiu enfileirar como um erro, com `Could not queue the run of`. Para ver por que uma tarefa falha, procure o nome dela no log desses servidores:
 
 - **Docker Compose:** `npm run logs -- app`, ou `npm run logs -- worker` quando os contêineres `worker` processam as filas.
 - **Kubernetes:** `kubectl logs deploy/<release>-app`, ou `kubectl logs deploy/<release>-worker` quando `worker.enabled` está definido.
 
 ### Quando as tarefas em segundo plano continuam falhando
 
-Cada tarefa em segundo plano que falha de vez, depois da última tentativa, é contada no Valkey pela fila e pelo nome dela, com a primeira linha do último erro, sem os segredos. Uma tarefa que se remove ao terminar, como um acompanhamento da mudança de status de um monitor, não deixa nenhuma tarefa com falha para trás, e também é contada. Os dados de uma tarefa nunca são guardados. Uma execução que para no limite de tempo e retorna dentro da sua tolerância não é uma falha.
+Cada tarefa em segundo plano que falha de vez, depois da última tentativa, é guardada no PostgreSQL pela fila dela, com os dados dela, o último erro e as últimas linhas que ela registrou, ambos sem os segredos. Uma fila guarda as suas 100 últimas tarefas com falha, `MonitorIngest` e `TelemetryMonitorEvaluation` as 50 últimas, e o registro de auditoria mais, como descrito abaixo. Uma execução que para no limite de tempo e retorna dentro da sua tolerância não é uma falha.
 
-**Admin Dashboard > Integridade do OneUptime > Filas em segundo plano** lista, em todas as edições, as tarefas em segundo plano que falharam na última hora: quantas vezes cada uma falhou nos últimos 15 minutos e na hora, quando falhou pela primeira e pela última vez, e por que falhou pela última vez. Quando 10 ou mais tarefas de uma fila falharam nos últimos 15 minutos, o topo da **Integridade do OneUptime**, o `npm run doctor` e o `HelmChart/Public/diagnose.sh` nomeiam essa fila, a tarefa que falhou por último e o erro dela, como algo que merece uma olhada. Na Enterprise Edition, **Admin Dashboard > Integridade do OneUptime > Filas em segundo plano** mostra essa fila como com falha, e uma fila com menos falhas na última hora com quantas foram. As tarefas com falha que uma fila guarda, por mais antigas que sejam, não a deixam mais vermelha.
+**Admin Dashboard > Integridade do OneUptime > Filas em segundo plano** lista, em todas as edições, as tarefas em segundo plano que falharam na última hora: quantas vezes cada uma falhou nos últimos 15 minutos e na hora, quando falhou pela primeira e pela última vez, e por que falhou pela última vez. Só contam as tarefas com falha que a fila guarda. Quando 10 ou mais tarefas de uma fila falharam nos últimos 15 minutos, o topo da **Integridade do OneUptime**, o `npm run doctor` e o `HelmChart/Public/diagnose.sh` nomeiam essa fila, a tarefa que falhou por último e o erro dela, como algo que merece uma olhada. Na Enterprise Edition, **Admin Dashboard > Integridade do OneUptime > Filas em segundo plano** mostra essa fila como com falha, e uma fila com menos falhas na última hora com quantas foram. As tarefas com falha que uma fila guarda, por mais antigas que sejam, não a deixam mais vermelha.
 
 Para ver por que as tarefas falham, leia o erro que a lista mostra, e depois o log dos servidores que processam as filas, com os comandos acima: cada falha é registrada como `Queue job failed`, com o nome da tarefa. Corrija o que o erro nomeia, muitas vezes um servidor de e-mail, um webhook ou outro serviço que recusa o OneUptime. Quando as tarefas param de falhar, as contagens caem conforme a hora passa.
 
-Depois de corrigir, rode de novo as tarefas que falharam. Uma tarefa da lista cuja fila guarda as tarefas com falha tem **Tentar novamente**, que roda mais uma vez cada tarefa com falha dela, e **Descartar**, que as remove com os dados delas depois que você confirma. Os dois agem em todas as tarefas com falha dela que a fila guarda, por mais antigas que sejam. Uma tarefa que se remove ao terminar não guarda nenhuma tarefa com falha, então não tem nenhum dos dois. Na Enterprise Edition, **Ver falhas** ao lado de uma fila em **Filas em segundo plano** mostra as tarefas com falha dela, com **Tentar todas de novo** e **Descartar todas**. Só um administrador mestre pode usá-los, e **Admin Dashboard > Integridade do OneUptime > Registros da instância** registra cada uso: quem, qual fila e tarefa, e quantas tarefas. Você não precisa mais do painel das filas (`ENABLE_QUEUE_DASHBOARD`) para isso.
+Depois de corrigir, rode de novo as tarefas que falharam. Cada tarefa da lista tem **Tentar novamente**, que roda mais uma vez cada tarefa com falha dela, e **Descartar**, que as remove com os dados delas depois que você confirma. Os dois agem em todas as tarefas com falha dela que a fila guarda, por mais antigas que sejam. Na Enterprise Edition, **Ver falhas** ao lado de uma fila em **Filas em segundo plano** mostra as tarefas com falha dela, com **Tentar todas de novo** e **Descartar todas**. Só um administrador mestre pode usá-los, e **Admin Dashboard > Integridade do OneUptime > Registros da instância** registra cada uso: quem, qual fila e tarefa, e quantas tarefas. Você não precisa mais do painel das filas (`ENABLE_QUEUE_DASHBOARD`) para isso.
 
 ### Quando as entradas do registro de auditoria não puderam ser armazenadas
 

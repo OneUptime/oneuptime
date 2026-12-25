@@ -2221,16 +2221,17 @@ valkey:
       ports:
         valkey: "6379"
     # Off by default: Valkey keeps nothing on disk, and a restarted Valkey
-    # starts empty. That loses nothing that has to be kept: OneUptime's jobs
-    # are in PostgreSQL, and it makes the caches, rate limit counters and locks
-    # it keeps here again as it goes. Keeping them costs every install:
+    # starts empty. That loses no job: OneUptime's jobs are in PostgreSQL, and
+    # it makes the caches, rate limit counters and locks it keeps here again as
+    # it goes. The workflow approvals nobody has answered yet are lost, and when
+    # each scheduled job last ran. Keeping it all costs every install:
     #   - a slow node disk stalls Valkey's single thread on fsync, slowing
     #     every cache read with it;
     #   - rewriting the append-only file forks the server, and the fork's
     #     copy-on-write pages count against the same memory limit (maxmemory
     #     below is derived lower with persistence on, to leave room for it).
     #
-    # Turn it on for counters and caches that must survive a restart, on a
+    # Turn it on for approvals and counters that must survive a restart, on a
     # fast disk (SSD): the server then writes an append-only file
     # (appendonly yes, appendfsync everysec - at most a second of writes lost)
     # to a PersistentVolumeClaim mounted at /data. Turning it on or off on a
@@ -2826,20 +2827,19 @@ alerts:
 # alerts through their monitors.
 telemetry:
   disableIngestion: false
-  # Telemetry waits in Valkey until a worker stores it. A project with this
-  # many batches of one signal (logs, traces, metrics, profiles, security
-  # events) already waiting is answered 429 with a Retry-After for that
-  # signal alone - its senders send the batches again later - while every
-  # other project carries on. A healthy queue holds almost nothing of any
-  # project, so only a flood, or ingest stopped for long, gets here: on
-  # 2026-11-27 one project's metrics flood was 93% of a 700,000-job queue,
-  # grew Valkey to 35 GB and took the probes down with it. 0 turns it off.
+  # Telemetry waits on the disk of the pod that took it until ClickHouse has
+  # it, in a buffer of that pod's own. Once the buffer is half full, a project
+  # that holds half of it is answered 429 with a Retry-After - its senders send
+  # the batches again later - while every other project carries on, and from 85%
+  # full every project is. The releases before 18.8.0 kept telemetry in Valkey,
+  # and this many batches of one signal at most for each project: it refuses
+  # nothing any more.
   projectQueueLimit: 10000
   # Every project's logs, traces, metrics, profiles and security events are
   # answered 429 the same way while Valkey uses more than this share of its
-  # maxmemory, keeping the rest for probe check results, the Worker and
-  # Workflow queues and the caches. Needs a maxmemory (valkey.maxmemory,
-  # derived from valkey.master.resources.limits.memory). 0 turns it off.
+  # maxmemory, keeping the rest for sign-ins, locks and the caches. Needs a
+  # maxmemory (valkey.maxmemory, derived from
+  # valkey.master.resources.limits.memory). 0 turns it off.
   valkeyMemoryLimitPercent: 85
 
 # Session replay: recordings of what end users do on the pages and apps a

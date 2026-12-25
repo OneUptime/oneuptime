@@ -15,9 +15,9 @@ flowchart TB
         Probe["Sonder"]
         subgraph Data["Datalager"]
             direction LR
-            Postgres[("PostgreSQL<br/>konfiguration<br/>och tillstånd")]
+            Postgres[("PostgreSQL<br/>konfiguration,<br/>tillstånd och köer")]
             ClickHouse[("ClickHouse<br/>loggar,<br/>mätvärden,<br/>spår")]
-            Valkey[("Valkey<br/>cache och<br/>köer")]
+            Valkey[("Valkey<br/>cache, räknare<br/>och lås")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,11 +35,11 @@ flowchart TB
 ## Det här visar bilden
 
 - Personer når OneUptime genom **ingressen**, som avslutar TLS och skickar varje begäran vidare till appen: Dashboard, statussidorna, API:et och varje inmatningsslutpunkt som telemetri skickas till.
-- **Appen** läser och skriver sitt tillstånd i PostgreSQL, sparar telemetri i ClickHouse och använder Valkey (den BSD-licensierade forken av Redis 7.2) som cache och för de köer som dess bakgrundsjobb arbetar sig igenom.
+- **Appen** har sitt tillstånd och köerna för sina bakgrundsjobb i PostgreSQL, telemetrin i ClickHouse, och sin cache, sina räknare och sina lås i Valkey (den BSD-licensierade forken av Redis 7.2), som även förmedlar liveuppdateringarna.
 - **Sonder** kan köras i ditt kluster (rekommenderas) och/eller någon annanstans i ditt nätverk. De kan övervaka:
   - Interna/privata tjänster bakom din brandvägg.
   - Externa/publika resurser på internet.
-- Sondresultat skickas till appen, köas i Valkey och bearbetas av bakgrundsjobben in i dina datalager. En sond någon annanstans i ditt nätverk når appen genom ingressen, på din OneUptime-URL.
+- Sondresultat skickas till appen, köas i PostgreSQL och bearbetas av bakgrundsjobben in i dina datalager. En sond någon annanstans i ditt nätverk når appen genom ingressen, på din OneUptime-URL.
 - Telemetri (mätvärden, spår, loggar och mer) tas emot av samma app och lagras i ClickHouse.
 
 > [!NOTE]
@@ -57,9 +57,9 @@ flowchart TB
 | Sond | `probe-1` | `probes` | Kör monitorkontroller och skickar tillbaka resultaten. Varje medföljande sond är en global sond som alla projekt kan använda. |
 | Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
 | Global Runner | `global-runner` | `globalRunner` | En [global Runner](/docs/runbooks/agents#globala-runners): den kör JavaScript-stegen i alla projekt som inte väljer en egen Runner, vart och ett i en sandlåda som bara når internet, och OneUptime AI:s kodkorrigeringar i varje kodrepository som inte väljer någon. Den har sin egen nyckel och inget annat från servern. Bash-, SSH- och kubectl-steg körs på [Runners](/docs/runbooks/agents) som du installerar där de ska köras. |
-| PostgreSQL | `postgres` | `postgresql`, eller `postgresOperator.cnpg` | Projekt, monitorer, incidenter, användare och alla andra inställningar och tillstånd. |
+| PostgreSQL | `postgres` | `postgresql`, eller `postgresOperator.cnpg` | Projekt, monitorer, incidenter, användare och alla andra inställningar och tillstånd. Bakgrundsjobbens köer. |
 | ClickHouse | `clickhouse` | `clickhouse`, eller `clickhouseOperator.altinity` | Loggar, mätvärden, spår, undantag, profiler och monitorloggar. |
-| Valkey | `valkey` | `valkey` | Cachen, jobbköerna och kortlivat tillstånd som väntande push-kvitton. |
+| Valkey | `valkey` | `valkey` | Cachen, räknare, lås och kortlivat tillstånd som väntande push-kvitton. |
 | ClamAV | `clamav` | `clamav` (av som standard) | Söker igenom filerna som folk skickar efter skadlig kod innan de sparas. Körs bara när du slår på den: `COMPOSE_PROFILES=clamav` med Docker Compose, `clamav.enabled` med Helm. |
 | SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway` (av som standard) | Ringer OneUptimes telefonsamtal genom ditt eget SIP-telefonsystem, med talet skapat på servern, för en installation som inte når någon telefonileverantör (se [Air-gapped SMS och samtal](/docs/self-hosted/air-gapped-sms-and-calls)). Körs bara när du slår på den: `COMPOSE_PROFILES=sip-voice-gateway` med Docker Compose, `sipVoiceGateway.enabled` med Helm. |
 
@@ -67,7 +67,7 @@ Alla appens roller är samma image: Docker Compose kör dem i en enda `app`-cont
 
 ## Bakgrundsjobben
 
-Det mesta som OneUptime gör på egen hand körs som bakgrundsjobb, genom köer i Valkey: jourutlarmningar och eskaleringar, heartbeat-kontroller, aviseringar till prenumeranter, sondresultat, telemetri, arbetsflöden, runbooks och larmen som OneUptime skickar till sina huvudadministratörer om sig självt.
+Det mesta som OneUptime gör på egen hand körs som bakgrundsjobb, genom köer i PostgreSQL: jourutlarmningar och eskaleringar, heartbeat-kontroller, aviseringar till prenumeranter, sondresultat, arbetsflöden, runbooks och larmen som OneUptime skickar till sina huvudadministratörer om sig självt.
 
 En server arbetar med köerna om den inte körs med `DISABLE_QUEUE_WORKERS=true`:
 
@@ -80,7 +80,7 @@ I Enterprise Edition visar **Admin Dashboard > OneUptime-hälsa > Bakgrundsköer
 
 ### När ingen server arbetar med köerna
 
-När ingen server tar jobb från en kö väntar dess jobb och inget av dem körs, men kön ser ändå lugn ut: ett schemalagt jobb ligger kvar bland köns fördröjda jobb tills en arbetare ber om det, så inget räknas som väntande. Överst på **OneUptime-hälsa**, i `npm run doctor` och i `HelmChart/Public/diagnose.sh` nämns sådana köer, som något att åtgärda när jourutlarmningar eller aviseringar finns bland dem. Där står också när en kös schemalagda jobb är mer än fem minuter sena fast en arbetare är ansluten, och när OneUptimes egna kontroller, som skickar huvudadministratörerna deras larm och kapacitetsmejl, inte har körts på 15 minuter.
+När ingen server tar jobb från en kö väntar dess jobb och inget av dem körs, men kön ser ändå lugn ut: av varje schemalagt jobb väntar bara en körning där, nästa, så nästan inget räknas som väntande. Överst på **OneUptime-hälsa**, i `npm run doctor` och i `HelmChart/Public/diagnose.sh` nämns sådana köer, som något att åtgärda när jourutlarmningar eller aviseringar finns bland dem. Där står också när en kös schemalagda jobb är mer än fem minuter sena fast en arbetare är ansluten, och när OneUptimes egna kontroller, som skickar huvudadministratörerna deras larm och kapacitetsmejl, inte har körts på 15 minuter.
 
 Så får du en server att arbeta med köerna igen:
 
@@ -96,34 +96,34 @@ Så får du en server att arbeta med köerna igen:
 
 När köerna är de som `WORKER_QUEUES=-critical` lämnar åt de kritiska arbetarna (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` och `RecordCreatedFollowUp`) nämner lösningen de kritiska arbetarna i stället. På Docker Compose kontrollerar du att `COMPOSE_PROFILES` nämner `critical-worker`, kör `npm start` och läser deras logg med `npm run logs -- critical-worker`: där säger de köernas jobb varför de misslyckas. På Kubernetes ser du på samma sätt varför `<release>-critical-worker`-poddarna inte tar några jobb, och i deras logg varför de köernas jobb misslyckas; höj `criticalWorker.resources` för poddar som startar om gång på gång. När de kritiska arbetarna hamnar efter nämner OneUptime-hälsa `CRITICAL_WORKER_REPLICAS` på Docker Compose, och `criticalWorker.keda.maxReplicas` eller `criticalWorker.replicaCount` på Kubernetes.
 
-Vissa hanterade Valkey- och Redis-tjänster svarar inte på `CLIENT LIST`. Där kan OneUptime inte räkna arbetarna, och säger det i stället för att kalla köerna felfria: överst på **OneUptime-hälsa**, i `npm run doctor` och i `HelmChart/Public/diagnose.sh` nämns **Köarbetare** som en kontroll som inte kunde köras, och sidan Bakgrundsköer visar deras arbetare som okända. En kö vars schemalagda jobb är sena nämns ändå.
+OneUptime räknar arbetarna i PostgreSQL, där var och en av dem var 30:e sekund meddelar att den tar jobb från en kö. När det inte kan läsas säger OneUptime det i stället för att kalla köerna felfria: överst på **OneUptime-hälsa**, i `npm run doctor` och i `HelmChart/Public/diagnose.sh` nämns **Köarbetare** som en kontroll som inte kunde köras, och sidan Bakgrundsköer visar deras arbetare som okända.
 
 ### När ett schemalagt jobb stannar eller fortsätter att misslyckas
 
-OneUptime kör ett 280-tal schemalagda jobb på de här köerna: joureskaleringar, heartbeat-kontroller, lagringsrensning, förnyelse av certifikat och, i Enterprise Edition, säkerhetskopior. Varje körning registrerar i Valkey när den startade, hur lång tid den tog och hur den slutade, oavsett om du skickar OneUptimes egen telemetri någonstans. **Admin Dashboard > OneUptime-hälsa > Schemalagda jobb** listar varje jobb, i varje utgåva, med dess schema, dess senaste körning, hur den slutade och hur många körningar i rad som misslyckades.
+OneUptime kör ett 240-tal schemalagda jobb på de här köerna: joureskaleringar, heartbeat-kontroller, lagringsrensning, förnyelse av certifikat och, i Enterprise Edition, säkerhetskopior. Varje körning registrerar i Valkey, eller utan Valkey i PostgreSQL, när den startade, hur lång tid den tog och hur den slutade, oavsett om du skickar OneUptimes egen telemetri någonstans. **Admin Dashboard > OneUptime-hälsa > Schemalagda jobb** listar varje jobb, i varje utgåva, med dess schema, dess senaste körning, hur den slutade och hur många körningar i rad som misslyckades.
 
 Överst på **OneUptime-hälsa**, i `npm run doctor` och i `HelmChart/Public/diagnose.sh` nämns:
 
-- ett jobb som inte har startat under tre av sina intervall: dess schema kan ha försvunnit från Valkey. Ett jobb på en kö som ingen server arbetar med lämnas åt den köns fynd, ovan.
+- ett jobb som inte har startat under tre av sina intervall: dess nästa körning har kanske inte köats. Ett jobb på en kö som ingen server arbetar med lämnas åt den köns fynd, ovan.
 - ett jobb vars tre senaste körningar misslyckades eller fick slut på tid, med dess senaste fel. En körning som misslyckas körs inte igen: jobbets nästa schemalagda körning är det nya försöket.
 - ett jobb vars tre senaste körningar hoppades över eftersom dess föregående körning fortfarande pågick: en körning tar längre tid än jobbets schema tillåter, så jobbet körs mer sällan än dess schema säger.
 
 Ett jobb som inte har startat, eller som fortsätter att misslyckas, är något att åtgärda när det är ett jour-, eskalerings- eller heartbeat-jobb, och annars värt en titt. Ett jobb som hoppas över är värt en titt. Ett jobb som dess dispatcher bara kör när det finns arbete, till exempel ett jobb som aviserar ägare, rapporteras aldrig som att det inte körs: det gör dess dispatcher. På en ny installation, eller efter en omstart av Valkey som förlorade dess data, nämns ett jobb utan registrerad körning inte förrän tre av dess intervall har passerat.
 
-Ett jobb som har stannat körs igen när dess schema är tillbaka: varje server som arbetar med köerna lägger tillbaka sina scheman när den startar, när dess anslutning till Valkey kommer tillbaka, och inom två minuter efter att Valkey har förlorat ett medan servern körs, genom en `FLUSHALL`, genom att Valkey rensar ut nycklar när dess `maxmemory-policy` inte är `noeviction`, eller genom att det tagits bort i köpanelen. Servern loggar varje schema som den lägger tillbaka som ett fel, med `was missing from Valkey and was added again`. För att se varför ett jobb misslyckas letar du efter jobbets namn i loggen för de servrarna:
+Ett jobb som har stannat körs igen när dess nästa körning har köats: varje server som arbetar med köerna köar nästa körning av varje jobb när den startar, och köar en körning som har försvunnit på nytt inom några sekunder efter dess tid. Servern loggar varje körning som den inte kunde köa som ett fel, med `Could not queue the run of`. För att se varför ett jobb misslyckas letar du efter jobbets namn i loggen för de servrarna:
 
 - **Docker Compose:** `npm run logs -- app`, eller `npm run logs -- worker` när `worker`-containrarna arbetar med köerna.
 - **Kubernetes:** `kubectl logs deploy/<release>-app`, eller `kubectl logs deploy/<release>-worker` när `worker.enabled` är satt.
 
 ### När bakgrundsjobb fortsätter att misslyckas
 
-Varje bakgrundsjobb som misslyckas slutgiltigt, efter sitt sista försök, räknas i Valkey per kö och namn, med första raden av dess senaste fel, med hemligheter borttagna. Ett jobb som tar bort sig självt när det är klart, till exempel en uppföljning av en monitors statusändring, lämnar inget misslyckat jobb efter sig, och räknas också. Ett jobbs data sparas aldrig. En körning som stoppar vid sin tidsgräns och returnerar inom sin respittid är inget misslyckande.
+Varje bakgrundsjobb som misslyckas slutgiltigt, efter sitt sista försök, sparas i PostgreSQL per kö, med sina data, sitt senaste fel och de sista raderna det loggade, båda utan hemligheter. En kö behåller sina senaste 100 misslyckade jobb, `MonitorIngest` och `TelemetryMonitorEvaluation` sina senaste 50, och granskningsloggen fler, som beskrivs nedan. En körning som stoppar vid sin tidsgräns och returnerar inom sin respittid är inget misslyckande.
 
-**Admin Dashboard > OneUptime-hälsa > Bakgrundsköer** listar, i varje utgåva, de bakgrundsjobb som misslyckades den senaste timmen: hur många gånger vart och ett misslyckades de senaste 15 minuterna och under timmen, när det först och senast misslyckades, och varför det senast misslyckades. När 10 eller fler jobb i en kö har misslyckats de senaste 15 minuterna nämns den kön, jobbet som misslyckades senast och dess fel, som värt en titt, överst på **OneUptime-hälsa**, i `npm run doctor` och i `HelmChart/Public/diagnose.sh`. I Enterprise Edition visar **Admin Dashboard > OneUptime-hälsa > Bakgrundsköer** den kön som felande, och en kö med färre fel den senaste timmen med hur många. De misslyckade jobb som en kö behåller, hur gamla de än är, gör den inte längre röd.
+**Admin Dashboard > OneUptime-hälsa > Bakgrundsköer** listar, i varje utgåva, de bakgrundsjobb som misslyckades den senaste timmen: hur många gånger vart och ett misslyckades de senaste 15 minuterna och under timmen, när det först och senast misslyckades, och varför det senast misslyckades. Bara de misslyckade jobb som kön behåller räknas. När 10 eller fler jobb i en kö har misslyckats de senaste 15 minuterna nämns den kön, jobbet som misslyckades senast och dess fel, som värt en titt, överst på **OneUptime-hälsa**, i `npm run doctor` och i `HelmChart/Public/diagnose.sh`. I Enterprise Edition visar **Admin Dashboard > OneUptime-hälsa > Bakgrundsköer** den kön som felande, och en kö med färre fel den senaste timmen med hur många. De misslyckade jobb som en kö behåller, hur gamla de än är, gör den inte längre röd.
 
 För att se varför jobben misslyckas läser du felet som listan visar, och sedan loggen för servrarna som arbetar med köerna, med kommandona ovan: varje misslyckande loggas som `Queue job failed`, med jobbets namn. Åtgärda det som felet nämner, ofta en e-postserver, en webhook eller en annan tjänst som nekar OneUptime. När jobben slutar misslyckas sjunker antalen allteftersom timmen går.
 
-När du har åtgärdat det kör du de misslyckade jobben igen. Ett jobb i listan vars kö behåller sina misslyckade jobb har **Försök igen**, som kör varje misslyckat jobb av det en gång till, och **Kasta**, som tar bort dem med deras data när du har bekräftat. Båda gäller varje misslyckat jobb av det som kön behåller, hur gammalt det än är. Ett jobb som tar bort sig självt när det är klart behåller inget misslyckat jobb, så det har ingen av dem. I Enterprise Edition visar **Visa fel** bredvid en kö på **Bakgrundsköer** dess misslyckade jobb, med **Försök igen med alla** och **Kasta alla**. Bara en huvudadministratör kan använda dem, och **Admin Dashboard > OneUptime-hälsa > Instansloggar** registrerar varje användning: vem, vilken kö och vilket jobb, och hur många jobb. Du behöver inte längre köpanelen (`ENABLE_QUEUE_DASHBOARD`) för det här.
+När du har åtgärdat det kör du de misslyckade jobben igen. Varje jobb i listan har **Försök igen**, som kör varje misslyckat jobb av det en gång till, och **Kasta**, som tar bort dem med deras data när du har bekräftat. Båda gäller varje misslyckat jobb av det som kön behåller, hur gammalt det än är. I Enterprise Edition visar **Visa fel** bredvid en kö på **Bakgrundsköer** dess misslyckade jobb, med **Försök igen med alla** och **Kasta alla**. Bara en huvudadministratör kan använda dem, och **Admin Dashboard > OneUptime-hälsa > Instansloggar** registrerar varje användning: vem, vilken kö och vilket jobb, och hur många jobb. Du behöver inte längre köpanelen (`ENABLE_QUEUE_DASHBOARD`) för det här.
 
 ### När poster i granskningsloggen inte kunde sparas
 

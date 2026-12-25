@@ -365,7 +365,7 @@ Jobbene OneUptime legger i kø i PostgreSQL og kjører i bakgrunnen: telemetriin
 | `worker.job.retry.count` | Teller | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Jobber som ble startet på nytt etter et mislykket forsøk |
 | `worker.job.stalled.count` | Teller | `1` | `messaging.system`, `messaging.destination.name` | Jobber der workeren sluttet å fornye låsen deres før de var ferdige |
 | `worker.error.count` | Teller | `1` | `messaging.system`, `messaging.destination.name` | Feil i selve workeren til en kø, for eksempel en mistet tilkobling til PostgreSQL |
-| `queue.enqueue.count` | Teller | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Jobber lagt i en kø, etter `outcome`: `enqueued`, `deduplicated`, eller `error` for en som ikke kunne legges til, for eksempel en som ble avvist mens kø-Valkey er borte |
+| `queue.enqueue.count` | Teller | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Jobber lagt i en kø, etter `outcome`: `enqueued`, `deduplicated`, eller `error` for en som ikke kunne legges til, for eksempel en som PostgreSQL ikke tok imot |
 | `queue.size` | Måler | `1` | `messaging.system`, `messaging.destination.name`, `state` | Jobber i hver kø nå, etter `state`: `waiting`, `active`, `delayed`, `failed` og resten |
 
 ### Planlagte jobber
@@ -401,7 +401,7 @@ OneUptimes egne PostgreSQL, ClickHouse og Valkey. `db.system.name` navngir datab
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Teller | `1` | `redis.client` | Nye tilkoblinger til Valkey, etter `redis.client`: `primary`, `bullmq` for køene, `bullmq-fail-fast` for jobber som legges til utenfor en køjobb, og som avvises mens kø-Valkey er borte, eller `job-data` for dataene som jobber i kø leser fra en egen kø-Valkey |
+| `oneuptime.redis.reconnect.count` | Teller | `1` | `redis.client` | Nye tilkoblinger til Valkey. `redis.client` er alltid `primary` |
 | `oneuptime.redis.connected` | Måler | `1` | `redis.client` | `1` mens klienten er koblet til Valkey, `0` mens den ikke er det |
 | `oneuptime.cache.request.count` | Teller | `1` | `cache.tier`, `outcome` | Oppslag i hurtigbufferen, etter `cache.tier` og `outcome`: `hit`, `miss` eller `error` |
 | `oneuptime.cache.eviction.count` | Teller | `1` | `cache.tier`, `reason` | Oppføringer som en hurtigbuffer i minnet forkastet eller avviste, etter `reason` |

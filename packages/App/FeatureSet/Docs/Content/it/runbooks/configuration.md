@@ -87,11 +87,11 @@ Per come si combinano ruoli e autorizzazioni granulari, vedi [Utenti, team e aut
 
 ## Coda e worker
 
-Le esecuzioni dei runbook girano sulla coda BullMQ `Runbook`. Ogni processo Worker esegue fino a 25 esecuzioni contemporaneamente per impostazione predefinita; imposta `RUNBOOK_CONCURRENCY` per aumentare o diminuire il limite.
+Le esecuzioni dei runbook girano sulla coda `Runbook` in PostgreSQL. Ogni processo Worker esegue fino a 25 esecuzioni contemporaneamente per impostazione predefinita; imposta `RUNBOOK_CONCURRENCY` per aumentare o diminuire il limite.
 
 Quando un passaggio manuale viene spuntato tramite l'API, l'esecuzione viene rimessa in coda per proseguire dal passaggio successivo. Attende come `Scheduled` finché un Worker non la riprende, e un'esecuzione in coda non fallisce mai per l'attesa.
 
-Il job di un'esecuzione in coda può andare perso prima che un Worker lo prenda: Valkey si è riavviato senza conservare i suoi dati, oppure il job è fallito prima che l'esecuzione fosse segnata come Running. Ogni cinque minuti, OneUptime cerca il job di ogni esecuzione che attende da cinque minuti o più. Quando il job non c'è più, l'esecuzione viene rimessa in coda, così parte entro dieci minuti, e la sua pagina dice quando. Un'esecuzione il cui job va di nuovo perso dopo essere stata rimessa in coda tre volte, o che a quel punto aveva già atteso un giorno, viene fatta fallire con il motivo, così non blocca più la pianificazione del suo runbook. Un'esecuzione il cui job è ancora in coda viene lasciata stare, per quanto a lungo attenda.
+Il job di un'esecuzione in coda può andare perso prima che un Worker lo prenda, per esempio se il job è fallito prima che l'esecuzione fosse segnata come Running. Ogni cinque minuti, OneUptime cerca il job di ogni esecuzione che attende da cinque minuti o più. Quando il job non c'è più, l'esecuzione viene rimessa in coda, così parte entro dieci minuti, e la sua pagina dice quando. Un'esecuzione il cui job va di nuovo perso dopo essere stata rimessa in coda tre volte, o che a quel punto aveva già atteso un giorno, viene fatta fallire con il motivo, così non blocca più la pianificazione del suo runbook. Un'esecuzione il cui job è ancora in coda viene lasciata stare, per quanto a lungo attenda.
 
 ## Note di protezione
 

@@ -31,15 +31,15 @@ OneUptime 在正式環境中需要三個資料儲存。它們各自隨不同的�
 ```mermaid title="每個資料儲存隨什麼成長"
 flowchart TB
     Tel["記錄、指標、追蹤"] -->|"擷取速率<br/>× 保留期"| CH[("ClickHouse")]
-    State["監測器、<br/>事件、使用者"] -->|"實體數量和歷史"| PG[("PostgreSQL")]
-    Work["佇列、快取、<br/>工作階段"] -->|"佇列深度"| VK[("Valkey")]
+    State["監測器、<br/>事件、使用者、<br/>工作佇列"] -->|"實體數量、<br/>歷史和工作"| PG[("PostgreSQL")]
+    Work["快取、<br/>計數器、鎖定"] -->|"活動量"| VK[("Valkey")]
 ```
 
 | 資料儲存 | 儲存的內容 | 決定其大小的因素 |
 | --- | --- | --- |
 | **ClickHouse** | 所有遙測資料（記錄、指標、追蹤、例外、效能分析） | 遙測的 **擷取速率 × 保留期**。這約占您儲存空間的 95%，是最主要的成本。 |
-| **PostgreSQL** | 設定和狀態（監測器、事件、警示、使用者、團隊、專案、工作流程、狀態頁面、儀表板） | **實體數量和歷史**，而不是遙測資料量。成長緩慢。 |
-| **Valkey** | 快取、工作佇列和工作階段 | **佇列深度和使用中的工作階段**。受記憶體限制，規模不大。不是權威資料來源。 |
+| **PostgreSQL** | 設定和狀態（監測器、事件、警示、使用者、團隊、專案、工作流程、狀態頁面、儀表板）。背景工作的佇列 | **實體數量和歷史**，而不是遙測資料量。成長緩慢。寫入量隨工作成長。 |
+| **Valkey** | 快取、計數器、鎖定和即時更新 | **活動量**：同時進行的要求、登入和開啟的頁面。受記憶體限制，規模不大。不是權威資料來源。 |
 
 OneUptime 執行時從不需要物件儲存（S3、MinIO）。使用 Helm chart 時，ClickHouse 可以把較舊的遙測資料保存在您自己的 S3、GCS 或 Azure 儲存貯體中，作為其冷層：請參閱 [S3 / GCS / Azure 冷層分級](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering)。備份到物件儲存同樣需要儲存貯體：CloudNativePG 的 Barman Cloud 外掛，或 ClickHouse 的 [clickhouse-backup](https://github.com/Altinity/clickhouse-backup)。Chart 自帶的 CloudNativePG 備份（`postgresOperator.cnpg.backup`）會建立磁碟區快照，不需要物件儲存。CloudNativePG 從不刪除舊快照：請自行清理，否則它們會不斷增加。
 
@@ -84,13 +84,15 @@ ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × (retention days +
 
 PostgreSQL 儲存的是您的設定和運作狀態，而不是遙測資料，因此成長緩慢，與 ClickHouse 相比始終很小。即使是大型部署，通常也只有幾十 GB。預設的 **25 Gi** 磁碟區適合小型安裝；較大的安裝請規劃 50–100 GB，並為事件和警示歷史留出餘裕。
 
+OneUptime 背景工作的佇列也保存在 PostgreSQL 中：探測器的結果、待命呼叫、通知、工作流程和排程的工作。每個工作是一列：排入佇列時寫入，worker 接手時和工作結束時變更，之後刪除。因此 PostgreSQL 的寫入量會隨監測器執行的檢查數量成長：請把它放在 SSD 上。每台處理佇列的伺服器還會保持一個連線開啟，用來得知新工作。只要 worker 跟得上，佇列佔用的空間就很少，因為每個佇列只保留最近完成的工作。當 worker 落後，或沒有伺服器處理某個佇列時，它的工作會堆積在 PostgreSQL 的磁碟上，直到執行為止：請參閱 [沒有伺服器處理佇列時](/docs/self-hosted/architecture#沒有伺服器處理佇列時)。
+
 已解決的事件和警示會一直保留，直到每個專案選擇保留多久。要為每個專案設定上限，請在 **Admin Dashboard → 設定 → 伺服器 → 資料保留** 中設定 **最長保留時間**：請參閱 [整個伺服器的上限](/docs/incidents/settings#整個伺服器的上限)。
 
 當應用程式、worker 和探測器的複本很多時，資料庫連線可能會先於儲存空間耗盡。每個 Pod 預設最多開啟 50 個連線，而內建的 PostgreSQL 允許 500 個。Chart 正是為此提供了選用的連線集區 **PgBouncer**（`pgbouncer.enabled`）：複本很多的部署請開啟它。
 
-## Valkey：快取、佇列與工作階段
+## Valkey：快取、計數器與鎖定
 
-快取層執行 [Valkey](https://valkey.io)（Redis 7.2 的 BSD 授權分支），用作快取、工作佇列和工作階段儲存。任何支援 Redis 通訊協定的伺服器都可以取代它，下面的規模建議同樣適用。它 **受記憶體限制**，持久化 **預設關閉**：它不是權威資料來源，可以重建。請依佇列深度和同時工作階段數決定規模；大多數部署有 2–8 GB 記憶體就夠了。Chart 為它設定 4 Gi 的記憶體限制，並把它的資料上限定為其中的 75%，即 3 GiB（`valkey.maxmemory`），達到上限後它會拒絕寫入。它的逐出原則是 `noeviction`，因此在持續負載下佇列積壓時要留意它的記憶體。
+快取層執行 [Valkey](https://valkey.io)（Redis 7.2 的 BSD 授權分支），用作快取，並用於速率限制等計數器、鎖定和即時更新。任何支援 Redis 通訊協定的伺服器都可以取代它，下面的規模建議同樣適用。它 **受記憶體限制**，持久化 **預設關閉**：它不是權威資料來源，可以重建。背景工作在 PostgreSQL 中等待，因此積壓的工作不會佔滿它；大多數部署有 2–8 GB 記憶體就夠了。Chart 為它設定 4 Gi 的記憶體限制，並把它的資料上限定為其中的 75%，即 3 GiB（`valkey.maxmemory`），達到上限後它會拒絕寫入。它的逐出原則是 `noeviction`，因此要留意它的記憶體：記憶體填滿後，誰也無法登入。
 
 ## 應用程式的運算資源
 

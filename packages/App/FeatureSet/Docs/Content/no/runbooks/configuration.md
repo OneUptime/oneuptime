@@ -87,11 +87,11 @@ Hvordan roller og detaljerte tillatelser virker sammen, kan du lese under [Bruke
 
 ## Kø og worker
 
-Runbook-kjøringer går på BullMQ-køen `Runbook`. Hver Worker-prosess kjører som standard opptil 25 kjøringer samtidig; sett `RUNBOOK_CONCURRENCY` for å øke eller senke antallet.
+Runbook-kjøringer går på køen `Runbook` i PostgreSQL. Hver Worker-prosess kjører som standard opptil 25 kjøringer samtidig; sett `RUNBOOK_CONCURRENCY` for å øke eller senke antallet.
 
 Når et manuelt trinn krysses av via API-et, settes kjøringen i kø igjen for å fortsette fra neste trinn. Den venter som `Scheduled` til en Worker tar den igjen, og en kjøring i kø feiles aldri fordi den venter.
 
-Jobben til en kjøring i kø kan gå tapt før en Worker tar den: Valkey startet på nytt uten å beholde dataene sine, eller jobben feilet før kjøringen ble merket som Running. Hvert femte minutt ser OneUptime etter jobben til hver kjøring som har ventet i fem minutter eller mer. Når jobben er borte, settes kjøringen i kø igjen, så den starter innen ti minutter, og siden dens sier når. En kjøring der jobben går tapt igjen etter at den er satt i kø på nytt tre ganger, eller som da har ventet i et døgn, feiles med årsaken, så den ikke lenger holder igjen tidsplanen til runbooken sin. En kjøring der jobben fortsatt ligger i køen, får være i fred, uansett hvor lenge den venter.
+Jobben til en kjøring i kø kan gå tapt før en Worker tar den, for eksempel hvis jobben feilet før kjøringen ble merket som Running. Hvert femte minutt ser OneUptime etter jobben til hver kjøring som har ventet i fem minutter eller mer. Når jobben er borte, settes kjøringen i kø igjen, så den starter innen ti minutter, og siden dens sier når. En kjøring der jobben går tapt igjen etter at den er satt i kø på nytt tre ganger, eller som da har ventet i et døgn, feiles med årsaken, så den ikke lenger holder igjen tidsplanen til runbooken sin. En kjøring der jobben fortsatt ligger i køen, får være i fred, uansett hvor lenge den venter.
 
 ## Herdingsmerknader
 

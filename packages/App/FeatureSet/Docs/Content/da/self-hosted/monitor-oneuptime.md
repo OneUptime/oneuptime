@@ -365,7 +365,7 @@ De job, OneUptime sætter i kø i PostgreSQL og kører i baggrunden: telemetriin
 | `worker.job.retry.count` | Tæller | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Job, der blev startet igen efter et mislykket forsøg |
 | `worker.job.stalled.count` | Tæller | `1` | `messaging.system`, `messaging.destination.name` | Job, hvis worker holdt op med at forny deres lås, før de var færdige |
 | `worker.error.count` | Tæller | `1` | `messaging.system`, `messaging.destination.name` | Fejl i selve en køs worker, f.eks. en tabt forbindelse til PostgreSQL |
-| `queue.enqueue.count` | Tæller | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Job, der blev lagt i en kø, efter `outcome`: `enqueued`, `deduplicated`, eller `error` for et, der ikke kunne lægges i kø, f.eks. et, der blev afvist, mens køens Valkey er væk |
+| `queue.enqueue.count` | Tæller | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Job, der blev lagt i en kø, efter `outcome`: `enqueued`, `deduplicated`, eller `error` for et, der ikke kunne lægges i kø, f.eks. et, som PostgreSQL ikke tog imod |
 | `queue.size` | Måler | `1` | `messaging.system`, `messaging.destination.name`, `state` | Job i hver kø nu, efter `state`: `waiting`, `active`, `delayed`, `failed` og resten |
 
 ### Planlagte job
@@ -401,7 +401,7 @@ OneUptimes egen PostgreSQL, ClickHouse og Valkey. `db.system.name` nævner datab
 
 | Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Tæller | `1` | `redis.client` | Genforbindelser til Valkey, efter `redis.client`: `primary`, `bullmq` for køerne, `bullmq-fail-fast` for job, der tilføjes uden for et køjob, og som afvises, mens kø-Valkey er væk, eller `job-data` for de data, køjob læser fra en separat kø-Valkey |
+| `oneuptime.redis.reconnect.count` | Tæller | `1` | `redis.client` | Genforbindelser til Valkey. `redis.client` er altid `primary` |
 | `oneuptime.redis.connected` | Måler | `1` | `redis.client` | `1`, mens klienten er forbundet til Valkey, `0`, mens den ikke er |
 | `oneuptime.cache.request.count` | Tæller | `1` | `cache.tier`, `outcome` | Opslag i cachen, efter `cache.tier` og `outcome`: `hit`, `miss` eller `error` |
 | `oneuptime.cache.eviction.count` | Tæller | `1` | `cache.tier`, `reason` | Poster, som en cache i hukommelsen smed ud eller afviste, efter `reason` |

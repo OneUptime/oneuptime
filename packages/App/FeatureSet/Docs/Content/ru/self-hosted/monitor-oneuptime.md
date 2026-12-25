@@ -365,7 +365,7 @@ This release records the tables of HTTP requests; background jobs and queues; sc
 | `worker.job.retry.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Задания, запущенные снова после неудачной попытки |
 | `worker.job.stalled.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name` | Задания, чей воркер перестал продлевать их блокировку до их завершения |
 | `worker.error.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name` | Ошибки самого воркера очереди, например потеря подключения к PostgreSQL |
-| `queue.enqueue.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Задания, добавленные в очередь, по `outcome`: `enqueued`, `deduplicated` или `error` для задания, которое не удалось добавить, например отклонённого, пока Valkey очередей недоступен |
+| `queue.enqueue.count` | Счётчик | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Задания, добавленные в очередь, по `outcome`: `enqueued`, `deduplicated` или `error` для задания, которое не удалось добавить, например не принятого PostgreSQL |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Задания в каждой очереди сейчас, по `state`: `waiting`, `active`, `delayed`, `failed` и другие |
 
 ### Запланированные задания
@@ -401,7 +401,7 @@ This release records the tables of HTTP requests; background jobs and queues; sc
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Счётчик | `1` | `redis.client` | Повторные подключения к Valkey по `redis.client`: `primary`, `bullmq` для очередей, `bullmq-fail-fast` для заданий, добавляемых вне задания очереди, которые отклоняются, пока Valkey очередей недоступен, или `job-data` для данных, которые задания в очереди читают из отдельного Valkey очередей |
+| `oneuptime.redis.reconnect.count` | Счётчик | `1` | `redis.client` | Повторные подключения к Valkey. `redis.client` всегда равен `primary` |
 | `oneuptime.redis.connected` | Gauge | `1` | `redis.client` | `1`, пока клиент подключён к Valkey, и `0`, пока не подключён |
 | `oneuptime.cache.request.count` | Счётчик | `1` | `cache.tier`, `outcome` | Обращения к кэшу по `cache.tier` и `outcome`: `hit`, `miss` или `error` |
 | `oneuptime.cache.eviction.count` | Счётчик | `1` | `cache.tier`, `reason` | Записи, которые кэш в памяти вытеснил или не принял, по `reason` |

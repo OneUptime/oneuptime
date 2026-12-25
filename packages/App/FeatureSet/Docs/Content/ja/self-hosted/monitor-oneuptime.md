@@ -365,7 +365,7 @@ OneUptime が PostgreSQL のキューに入れ、バックグラウンドで実�
 | `worker.job.retry.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 失敗した試行の後に再び開始されたジョブ |
 | `worker.job.stalled.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name` | 終わる前にワーカーがロックの更新をやめたジョブ |
 | `worker.error.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name` | PostgreSQL への接続が切れたなど、キューのワーカー自体のエラー |
-| `queue.enqueue.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | キューに追加されたジョブ。`outcome` は `enqueued`、`deduplicated`、または追加できなかったジョブ (キュー用 Valkey がない間に拒否されたものなど) の `error` |
+| `queue.enqueue.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | キューに追加されたジョブ。`outcome` は `enqueued`、`deduplicated`、または追加できなかったジョブ (PostgreSQL が受け付けなかったものなど) の `error` |
 | `queue.size` | ゲージ | `1` | `messaging.system`, `messaging.destination.name`, `state` | 現在各キューにあるジョブ。`state` は `waiting`、`active`、`delayed`、`failed` など |
 
 ### スケジュール済みジョブ
@@ -401,7 +401,7 @@ OneUptime 自身の PostgreSQL、ClickHouse、Valkey。`db.system.name` はデ�
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | カウンター | `1` | `redis.client` | Valkey への再接続。`redis.client` は `primary`、キューの `bullmq`、キューのジョブの外で追加されるジョブ (キュー用 Valkey がない間は拒否されます) の `bullmq-fail-fast`、または別のキュー用 Valkey からキューのジョブが読むデータの `job-data` |
+| `oneuptime.redis.reconnect.count` | カウンター | `1` | `redis.client` | Valkey への再接続。`redis.client` は常に `primary` です |
 | `oneuptime.redis.connected` | ゲージ | `1` | `redis.client` | クライアントが Valkey に接続している間は `1`、接続していない間は `0` |
 | `oneuptime.cache.request.count` | カウンター | `1` | `cache.tier`, `outcome` | キャッシュの参照。`cache.tier` と `outcome` (`hit`、`miss`、`error`) ごと |
 | `oneuptime.cache.eviction.count` | カウンター | `1` | `cache.tier`, `reason` | メモリ内のキャッシュが削除した、または拒否したエントリ。`reason` ごと |

@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey svarer ikke
 
-Valkey holder OneUptimes cache, dens tællere for hastighedsgrænser og dens låse og bærer liveopdateringerne. Så længe den ikke svarer, stopper liveopdateringerne, og det samme gør det, der skal bruge en tæller eller en lås. De sædvanlige årsager: dens container eller pod er stoppet, den er løbet tør for hukommelse, eller den adgangskode, OneUptime forbinder med, er ikke Valkeys.
+Valkey holder OneUptimes cache, dens tællere for hastighedsgrænser og dens låse og bærer liveopdateringerne. Så længe den ikke svarer, stopper liveopdateringerne, og ingen kan logge ind, da forsøgene ikke kan tælles. Monitorer, vagttilkald og de andre baggrundsjob kører videre. De sædvanlige årsager: dens container eller pod er stoppet, den er løbet tør for hukommelse, eller den adgangskode, OneUptime forbinder med, er ikke Valkeys.
 
 :::tabs
 @tab Docker Compose
@@ -462,7 +462,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of Post
 
 ### Valkey-udsættelsespolitik
 
-Valkey smider nøgler ud for at skabe plads, når dens `maxmemory-policy` ikke er `noeviction`. Køerne til baggrundsjob og deres låse ligger i Valkey, så den kan smide et job eller en lås ud uden et ord.
+Valkey smider nøgler ud for at skabe plads, når dens `maxmemory-policy` ikke er `noeviction`. OneUptimes låse og tællere ligger i Valkey, så den kan smide en lås eller en tæller ud uden et ord.
 
 :::tabs
 @tab Docker Compose
@@ -481,7 +481,7 @@ Chartets Valkey starter med `noeviction`: behold den, hvis du sætter `valkey.co
 
 ### Valkey-hukommelse
 
-Valkey er tæt på sin `maxmemory` eller har ingen. Når den er fuld, afviser den skrivninger: baggrundsjob kan ikke sættes i kø, og telemetri afvises.
+Valkey er tæt på sin `maxmemory` eller har ingen. Når den er fuld, afviser den skrivninger: ingen kan logge ind, og telemetri afvises.
 
 OneUptime-tilstand bedømmer det efter én regel i sine fund, på **Tilstand > Kapacitet** og i sine e-mails og i beskederne om nedbrud. Fra 70 % af `maxmemory` er det værd at se på: Kapacitet siger, at den er tæt på sin grænse, og sender masteradministratorerne en e-mail. Fra 85 % er det noget, der skal rettes: OneUptime afviser telemetri dér (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, som er noget, der skal rettes, fra sin egen grænse, når du sætter den lavere), kapacitets-e-mailen markeres som kritisk, og der sendes en besked om nedbrud. Beskeden siger, at det er ovre, når Valkey igen er under 70 %. En Valkey uden `maxmemory` er også værd at se på: den vokser, indtil dens server løber tør for hukommelse, og bliver så dræbt.
 
@@ -491,7 +491,7 @@ OneUptime-tilstand bedømmer det efter én regel i sine fund, på **Tilstand > K
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Hæv `VALKEY_MAX_MEMORY` i `config.env` (`2gb`, når den er tom), og kør derefter `npm start`. Bliver køerne ved med at vokse, er workerne bagud: se [Når ingen server behandler køerne](/docs/self-hosted/architecture#når-ingen-server-behandler-køerne).
+Hæv `VALKEY_MAX_MEMORY` i `config.env` (`2gb`, når den er tom), og kør derefter `npm start`. OneUptime gemmer hverken telemetri eller baggrundsjob der, så find ud af, hvad der fylder den, for eksempel et andet program, der bruger den samme Valkey.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
@@ -502,7 +502,7 @@ Hæv `valkey.master.resources.limits.memory` (Valkeys `maxmemory` er en andel af
 
 ### Valkey-nøgleudsættelser
 
-Valkey har smidt nøgler ud for at skabe plads, og med dem baggrundsjob, tællere til hastighedsgrænser eller låse. Det sker, når udsættelsespolitikken ikke er `noeviction`, og hukommelsen er fuld. Ret begge dele, som i [Valkey-udsættelsespolitik](#valkey-udsættelsespolitik) og [Valkey-hukommelse](#valkey-hukommelse).
+Valkey har smidt nøgler ud for at skabe plads, og med dem tællere til hastighedsgrænser, låse eller cachede data. Det sker, når udsættelsespolitikken ikke er `noeviction`, og hukommelsen er fuld. Ret begge dele, som i [Valkey-udsættelsespolitik](#valkey-udsættelsespolitik) og [Valkey-hukommelse](#valkey-hukommelse).
 
 Valkey tæller de nøgler, den har smidt ud, fra det øjeblik, den startede. OneUptime-tilstand fortæller dig, hvor mange den har smidt ud inden for de sidste 30 minutter, sammen med antallet, siden den startede: den gemmer en aflæsning af Valkeys tællere i Valkey med få minutters mellemrum og sammenligner dem. En halv time efter den seneste udsættelse forsvinder fundet, og det gør beskeden om nedbrud også, uden at Valkey genstartes. Uden en tidligere aflæsning tæller et antal på en Valkey, der startede for mindre end en time siden, som nyligt; et antal på en Valkey, der har kørt længere, nævnes ikke, da OneUptime ikke kan vide, hvornår det skete.
 
@@ -519,7 +519,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 ### Valkey afviste forbindelser
 
-Valkey afviste forbindelser, fordi den nåede `maxclients`. Hver forbindelse fra app, worker og sonde tæller med.
+Valkey afviste forbindelser, fordi den nåede `maxclients`. Hver forbindelse fra app og worker tæller med.
 
 Som med nøgler, der er smidt ud, fortæller OneUptime-tilstand dig, hvor mange den har afvist inden for de sidste 30 minutter, og fundet forsvinder en halv time efter den seneste. Fra 100 i det tidsrum er det noget, der skal rettes.
 
@@ -733,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### Telemetri afvist
 
-OneUptime afviser telemetri, den ikke kan følge med i, og beder afsenderne om at prøve igen senere. Den afviser alle projekters telemetri, mens Valkey bruger mere end `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` af sin hukommelse, og ét projekts slags telemetri, mens mere end `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` batches af den venter. Monitorerne tjekker videre i begge tilfælde.
+OneUptime afviser telemetri, den ikke kan følge med i, og beder afsenderne om at prøve igen senere. Den afviser alle projekters telemetri, mens Valkey bruger mere end `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` af sin hukommelse. Bufferen, hvor telemetri venter på ClickHouse, har sine egne grænser: se [Telemetribuffer næsten fuld](#telemetribuffer-næsten-fuld). Monitorerne tjekker videre i begge tilfælde.
 
 :::tabs
 @tab Docker Compose
@@ -742,14 +742,14 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- app
 ```
 
-For alle projekter: giv Valkey mere hukommelse med `VALKEY_MAX_MEMORY` i `config.env`, og find derefter ud af, hvorfor køen rummer så meget: workers, der er bagud, eller ClickHouse, der afviser det, de gemmer. For ét projekt: sæt dets budgetter på dets side **Indtagelsesbudgetter**, eller hæv `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` i `config.env`. Kør derefter `npm start`.
+For alle projekter: giv Valkey mere hukommelse med `VALKEY_MAX_MEMORY` i `config.env`. OneUptime gemmer hverken telemetri eller baggrundsjob der, så find ud af, hvad der fylder den, for eksempel et andet program, der bruger den samme Valkey. For ét projekt: sæt dets budgetter på dets side **Indtagelsesbudgetter**. Kør derefter `npm start`.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-For alle projekter: hæv `valkey.master.resources.limits.memory`, og find derefter ud af, hvorfor køen rummer så meget: workers, der er bagud, eller ClickHouse, der afviser det, de gemmer. For ét projekt: sæt dets budgetter på dets side **Indtagelsesbudgetter**, eller hæv `telemetry.projectQueueLimit`. Kør derefter `helm upgrade`.
+For alle projekter: hæv `valkey.master.resources.limits.memory`. OneUptime gemmer hverken telemetri eller baggrundsjob der, så find ud af, hvad der fylder den, for eksempel et andet program, der bruger den samme Valkey. For ét projekt: sæt dets budgetter på dets side **Indtagelsesbudgetter**. Kør derefter `helm upgrade`.
 :::
 
 ### Telemetribuffer næsten fuld
