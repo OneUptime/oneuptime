@@ -666,7 +666,7 @@ pub trait SettingsStore: Send + Sync {
     ) -> Result<(u64, u64, u64), DomainError> {
         Ok((0, 0, 0))
     }
-    /// Soft-deletes `CodeRepository` rows for `installation_id` matching `full_names` (`org/repo`).
+    /// Deletes the `CodeRepository` rows for `installation_id` matching `full_names` (`org/repo`).
     async fn remove_github_repositories_for_installation(
         &self,
         _installation_id: &str,
