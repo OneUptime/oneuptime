@@ -14,6 +14,7 @@ use ou_domain_core::monitor_uptime::{
     Uptime,
 };
 use ou_tz::Tz;
+use ou_workers::uptime_precision::UptimePrecision;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
@@ -104,13 +105,10 @@ impl UptimeTotals {
 /// `UptimeUtil.roundToPrecision`: a percentage rounded down to the decimals an `UptimePrecision`
 /// names, so 99.96% is never shown as 100%. One that is none is one decimal, as pages show it.
 pub fn round_down_to_precision(percent: f64, precision: &str) -> f64 {
-    let factor = match precision {
-        "99% (No Decimal)" => 1.0,
-        "99.99% (Two Decimal)" => 100.0,
-        "99.999% (Three Decimal)" => 1000.0,
-        _ => 10.0,
-    };
-    (percent * factor).floor() / factor
+    let chosen = UptimePrecision::from_stored(Some(precision));
+    chosen
+        .unwrap_or(UptimePrecision::OneDecimal)
+        .round_down(percent)
 }
 
 /// The uptime of monitors and of monitor groups over a range.
