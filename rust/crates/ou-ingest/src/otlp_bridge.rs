@@ -567,11 +567,12 @@ pub async fn ingest_otlp_logs(
     let svc_hdr = service_name_header(headers);
     if let Some(ref svc) = state.otlp_service {
         let auth = authorized_from_policy(policy).counted(counted);
-        let stats = svc
-            .ingest_typed_logs(&auth, req, svc_hdr)
-            .await
-            .map_err(map_ingest_process_error)?;
-        return Ok(stats.accepted_rows);
+        let stored = if over_budget == OverBudget::Refused(TelemetryIngestSurface::Syslog) {
+            svc.ingest_posted_syslog(&auth, req, svc_hdr).await
+        } else {
+            svc.ingest_typed_logs(&auth, req, svc_hdr).await
+        };
+        return Ok(stored.map_err(map_ingest_process_error)?.accepted_rows);
     }
     let rows = materialize_otlp_logs_to_json(
         &policy.project_id,
