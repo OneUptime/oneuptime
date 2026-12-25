@@ -93,7 +93,7 @@ pub(super) async fn docs_sitemap(State(engine): State<Arc<DocsEngine>>) -> Respo
             (header::CONTENT_TYPE, "application/xml; charset=utf-8"),
             (header::CACHE_CONTROL, "public, max-age=600"),
         ],
-        engine.generate_sitemap_xml(),
+        engine.get_sitemap_xml().await,
     )
         .into_response()
 }
