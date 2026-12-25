@@ -58,6 +58,7 @@ pub mod read_audience_reader;
 pub mod read_narrowing;
 pub mod read_replica;
 mod record_actor;
+mod record_memory;
 pub mod record_privacy;
 pub mod rehash_on_use;
 mod related_columns;

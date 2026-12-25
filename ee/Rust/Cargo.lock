@@ -3483,6 +3483,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "flate2",
+ "futures",
  "hex",
  "log",
  "ou-cache",

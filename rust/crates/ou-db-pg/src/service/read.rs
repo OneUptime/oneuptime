@@ -16,11 +16,19 @@ use crate::query::{
     PagedFindPlan, ScopePredicate, ScopedQueryBranch, SelectPlan, SelectedRelation,
 };
 use crate::rbac::RbacEngine;
+use crate::record_memory::{bytes_of, RecordMemory};
 use crate::record_privacy::{relation_conditions, service_narrowing, ServiceRequest};
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
+
+/// What the copies of `related` take that the records naming them get, one for each of `named`.
+fn bytes_of_copies(related: &HashMap<Uuid, PgRow>, named: impl Iterator<Item = Uuid>) -> usize {
+    let bytes = related.iter().map(|(id, record)| (id, bytes_of(record)));
+    let bytes: HashMap<&Uuid, usize> = bytes.collect();
+    named.filter_map(|id| bytes.get(&id)).sum()
+}
 
 pub(super) struct ReadRowsRequest<'a> {
     pub(super) table: &'static PgTableDescriptor,
@@ -33,6 +41,8 @@ pub(super) struct ReadRowsRequest<'a> {
     pub(super) include_deleted: bool,
     pub(super) use_read_replica: bool,
     pub(super) audience_project_id: Option<Uuid>,
+    /// The room its records have in memory.
+    pub(super) memory: RecordMemory,
 }
 
 type WithheldProfilesFuture<'a> =
@@ -155,6 +165,7 @@ impl PgService {
                 use_read_replica: use_replica,
                 // Whose reader is everyone who may see what the read is for (#9934).
                 audience_project_id: props.audience().map(|audience| audience.project_id),
+                memory: RecordMemory::of(props, find_by.limit),
             })
             .await?;
 
@@ -200,6 +211,7 @@ impl PgService {
             include_deleted,
             use_read_replica,
             audience_project_id,
+            memory,
         } = req;
         let plan = compile_paged_find_with_sort_keys(
             table,
@@ -225,6 +237,7 @@ impl PgService {
                 props: props.clone(),
                 include_deleted,
                 use_read_replica,
+                memory: memory.clone(),
             })
             .await?;
         self.load_relations(
@@ -233,6 +246,7 @@ impl PgService {
             &plan.select_plan,
             props,
             audience_project_id,
+            &memory,
         )
         .await?;
         for row in &mut rows {
@@ -250,7 +264,8 @@ impl PgService {
     /// relations, loaded with the read). A related row that is deleted is left out, as
     /// TypeORM's join leaves it out, and the column holding a related row's id is only kept
     /// when the read selects it as well. A related record that is, or is a part of, a private
-    /// record `props` does not see is left out too (`seen_related`).
+    /// record `props` does not see is left out too (`seen_related`). Each record that names a
+    /// related one gets a copy of it: `memory` counts them all before the first is made.
     async fn load_relations(
         &self,
         table: &PgTableDescriptor,
@@ -258,6 +273,7 @@ impl PgService {
         plan: &SelectPlan,
         props: &InteractionProps,
         audience_project_id: Option<Uuid>,
+        memory: &RecordMemory,
     ) -> Result<(), DbError> {
         let many_to_one = plan
             .m2o_relations
@@ -266,8 +282,9 @@ impl PgService {
         for (rel, fk, target) in many_to_one {
             let fk_of = |row: &PgRow| row.get(fk).and_then(|v| extract_uuid(v).ok());
             let ids = rows.iter().filter_map(fk_of).collect();
+            let taken_before = memory.taken();
             let mut related = self
-                .read_related(target, plan, rel, ids, audience_project_id)
+                .read_related(target, plan, rel, ids, audience_project_id, memory)
                 .await?;
             self.seen_related(table, (rel, target), plan, props, &mut related)
                 .await?;
@@ -281,6 +298,8 @@ impl PgService {
             )
             .await?;
             let keep_fk = plan.select_map.contains_key(fk);
+            let copies = bytes_of_copies(&related, rows.iter().filter_map(fk_of));
+            memory.take(copies)?;
             for row in rows.iter_mut() {
                 let found = fk_of(row).and_then(|id| related.get(&id)).cloned();
                 row.insert(
@@ -291,6 +310,7 @@ impl PgService {
                     row.remove(fk);
                 }
             }
+            memory.back_to(taken_before + copies);
         }
 
         let row_ids: Vec<Uuid> = rows
@@ -313,8 +333,9 @@ impl PgService {
                 .read_m2m_pairs(join_table, &src_col, &dst_col, &row_ids)
                 .await?;
             let ids = pairs.iter().map(|(_, dst)| *dst).collect();
+            let taken_before = memory.taken();
             let mut related = self
-                .read_related(target, plan, rel, ids, audience_project_id)
+                .read_related(target, plan, rel, ids, audience_project_id, memory)
                 .await?;
             self.seen_related(table, (rel, target), plan, props, &mut related)
                 .await?;
@@ -327,6 +348,8 @@ impl PgService {
                 &mut related,
             )
             .await?;
+            let copies = bytes_of_copies(&related, pairs.iter().map(|(_, dst)| *dst));
+            memory.take(copies)?;
             let mut lists: HashMap<Uuid, Vec<Value>> = HashMap::new();
             for (src, dst) in pairs {
                 if let Some(found) = related.get(&dst) {
@@ -344,6 +367,7 @@ impl PgService {
                     .unwrap_or_default();
                 row.insert(rel.property_name.to_string(), Value::Array(list));
             }
+            memory.back_to(taken_before + copies);
         }
         Ok(())
     }
@@ -452,6 +476,7 @@ impl PgService {
                             include_deleted: false,
                             use_read_replica: false,
                             audience_project_id: None,
+                            memory: RecordMemory::of_own_work(),
                         })
                         .await?;
                     let mut pids: Vec<Uuid> =
@@ -508,6 +533,7 @@ impl PgService {
                     include_deleted: false,
                     use_read_replica: false,
                     audience_project_id: None,
+                    memory: RecordMemory::of_own_work(),
                 })
                 .await?;
 
@@ -611,6 +637,7 @@ impl PgService {
                     include_deleted: true,
                     use_read_replica: false,
                     audience_project_id: None,
+                    memory: RecordMemory::of_own_work(),
                 })
                 .await?;
             Ok(rows.iter().filter_map(|row| id_in(row, "_id")).collect())
@@ -626,6 +653,7 @@ impl PgService {
         rel: &'a SelectedRelation,
         mut ids: Vec<Uuid>,
         audience_project_id: Option<Uuid>,
+        memory: &'a RecordMemory,
     ) -> RelatedRows<'a> {
         Box::pin(async move {
             if ids.is_empty() {
@@ -662,6 +690,7 @@ impl PgService {
                     include_deleted: false,
                     use_read_replica: false,
                     audience_project_id,
+                    memory: memory.clone(),
                 })
                 .await?;
             Ok(rows
@@ -899,6 +928,7 @@ impl PgService {
                 include_deleted,
                 use_read_replica: false,
                 audience_project_id: None,
+                memory: RecordMemory::of_own_work(),
             })
             .await?;
         Ok(rows
@@ -1106,6 +1136,7 @@ impl PgService {
                 include_deleted,
                 use_read_replica: false,
                 audience_project_id: None,
+                memory: RecordMemory::of_own_work(),
             })
             .await?;
         Ok(rows)

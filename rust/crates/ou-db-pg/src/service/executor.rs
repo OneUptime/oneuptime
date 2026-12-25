@@ -13,9 +13,11 @@ use crate::query::{
 };
 use crate::query_timeout::{CancelOnTimeoutPool, TimedTransaction};
 use crate::read_replica::ReplicaReads;
+use crate::record_memory::{bytes_of, RecordMemory};
 use crate::rule_emptied_limits;
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
+use futures::TryStreamExt as _;
 use ou_runtime::app_metrics::database::DbPoolRole;
 use ou_schema_ir::PgTableDescriptor;
 use ou_wire::read_stored_json;
@@ -85,6 +87,8 @@ pub struct FindExecRequest {
     pub include_deleted: bool,
     /// Whether to route to read replica.
     pub use_read_replica: bool,
+    /// The room the records have in memory.
+    pub memory: RecordMemory,
 }
 
 /// Metadata attached to `Count` execution.
@@ -474,6 +478,93 @@ impl SqlxPgExecutor {
         record_pg_query_result("SELECT", DbPoolRole::Primary, started.elapsed(), &read);
         read
     }
+
+    /// The records the read `sql` answers, from where [`Self::fetch_rows`] reads.
+    async fn fetch_records(
+        &self,
+        sql: &str,
+        req: &FindExecRequest,
+    ) -> Result<Vec<PgRow>, sqlx::Error> {
+        let taken_before = req.memory.taken();
+        if let Some(replica) = self.replica.as_ref().filter(|_| req.use_read_replica) {
+            let reader = RecordReader::new(sql, req);
+            if let Some(records) = replica
+                .run_read(move |conn| Box::pin(reader.read(conn)))
+                .await?
+            {
+                return Ok(records);
+            }
+            req.memory.back_to(taken_before);
+        }
+        let reader = RecordReader::new(sql, req);
+        let started = std::time::Instant::now();
+        let read = self
+            .primary
+            .execute_with(move |conn| Box::pin(reader.read(conn)))
+            .await;
+        record_pg_query_result("SELECT", DbPoolRole::Primary, started.elapsed(), &read);
+        read
+    }
+}
+
+/// One read of records, as a connection makes it.
+struct RecordReader {
+    sql: String,
+    params: Vec<SqlParam>,
+    table: &'static PgTableDescriptor,
+    memory: RecordMemory,
+}
+
+impl RecordReader {
+    fn new(sql: &str, req: &FindExecRequest) -> Self {
+        Self {
+            sql: sql.to_string(),
+            params: req.compiled.params.clone(),
+            table: req.table,
+            memory: req.memory.clone(),
+        }
+    }
+
+    /// Makes each record as its row arrives, so the records are held once. The read ends where
+    /// they take more than their room: with an error after which the connection is closed, and
+    /// PostgreSQL works no further on the rest.
+    async fn read(self, conn: &mut sqlx::PgConnection) -> Result<Vec<PgRow>, sqlx::Error> {
+        let query = bind_sqlx_params(sqlx::query(compiled_sql(&self.sql)), &self.params);
+        let mut rows = query.fetch(conn);
+        let mut records = Vec::new();
+        while let Some(row) = rows.try_next().await? {
+            let Some(record) = self.record_of(&row).map_err(end_read)? else {
+                continue;
+            };
+            records.push(record);
+        }
+        Ok(records)
+    }
+
+    fn record_of(&self, row: &sqlx::postgres::PgRow) -> Result<Option<PgRow>, DbError> {
+        let Value::Object(mut record) = row_json(row)? else {
+            return Ok(None);
+        };
+        decode_bytea_row(self.table, &mut record);
+        self.memory.take(bytes_of(&record))?;
+        Ok(Some(record))
+    }
+}
+
+/// Ends a read for a `reason` that is not the database's.
+fn end_read(reason: DbError) -> sqlx::Error {
+    sqlx::Error::AnyDriverError(Box::new(reason))
+}
+
+/// Why a read of `table`'s records failed: the reason OneUptime ended it, or PostgreSQL's.
+fn failed_read(error: sqlx::Error, table: &str) -> DbError {
+    match error {
+        sqlx::Error::AnyDriverError(reason) => match reason.downcast::<DbError>() {
+            Ok(reason) => *reason,
+            Err(other) => database_error(other),
+        },
+        error => PostgresErrorTranslator::translate_sqlx(&error, Some(table)),
+    }
 }
 
 /// A failure of the database itself (no connection, no transaction), or of a step no input
@@ -711,19 +802,9 @@ impl PgExecutor for SqlxPgExecutor {
             "SELECT row_to_json(_ou_r)::text AS _row FROM ({}) AS _ou_r",
             req.compiled.sql
         );
-        let rows = self
-            .fetch_rows(&wrapped, &req.compiled.params, req.use_read_replica)
+        self.fetch_records(&wrapped, req)
             .await
-            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            let val = row_json(&row)?;
-            if let Some(mut obj) = val.as_object().cloned() {
-                decode_bytea_row(req.table, &mut obj);
-                out.push(obj);
-            }
-        }
-        Ok(out)
+            .map_err(|error| failed_read(error, req.table.table_name))
     }
 
     async fn count(&self, req: &CountExecRequest) -> Result<u64, DbError> {
@@ -757,8 +838,7 @@ impl PgExecutor for SqlxPgExecutor {
         let has_more = rows.len() > COUNT_BY_GROUP_MAX_GROUPS;
         let mut groups = Vec::with_capacity(rows.len().min(COUNT_BY_GROUP_MAX_GROUPS));
         for row in rows.into_iter().take(COUNT_BY_GROUP_MAX_GROUPS) {
-            let val = row_json(&row)?;
-            if let Some(mut obj) = val.as_object().cloned() {
+            if let Value::Object(mut obj) = row_json(&row)? {
                 let count = obj
                     .remove("_count")
                     .as_ref()
@@ -1157,8 +1237,7 @@ impl PgExecutor for SqlxPgExecutor {
         let Some(row) = row else {
             return Ok(None);
         };
-        let val = row_json(&row)?;
-        let Some(mut obj) = val.as_object().cloned() else {
+        let Value::Object(mut obj) = row_json(&row)? else {
             return Ok(None);
         };
         decode_bytea_row(table, &mut obj);
