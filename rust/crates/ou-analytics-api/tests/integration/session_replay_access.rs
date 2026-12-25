@@ -1,5 +1,6 @@
 //! Which applications' session replays a caller reaches, on every route that reads them (#16845),
-//! and who sees the names of the people in them (#16848).
+//! who sees the names of the people in them (#16848), and that nobody watches one without being in
+//! the access log (#17234).
 //!
 //! A project holds two applications, each with a label of its own, its owners and a recorded
 //! session. Every route is asked about both by callers whose permissions are limited by labels,
@@ -10,7 +11,9 @@ use crate::audit_p0_security::{
     LABEL_A, LABEL_B,
 };
 use crate::common::{ndjson, send_json, MockClickHouse, TEST_TENANT_ID};
-use axum::http::{Method, StatusCode};
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_analytics_api::caller::AuthenticatedCallers;
@@ -20,11 +23,13 @@ use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
-use ou_db_pg::{PermissionScope, PlanType, UserPermission};
+use ou_db_pg::{PermissionScope, PlanType, UserPermission, UserTenantAccessPermission};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
+use std::net::SocketAddr;
 use std::sync::Arc;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -1206,5 +1211,253 @@ async fn why_a_recording_is_gone_is_told_only_to_those_who_could_watch_it() -> T
         }
     }
     valkey.delete(&erased_key).await?;
+    Ok(())
+}
+
+/// The access log, its oldest entry first.
+async fn access_log(pool: &PgPool) -> Result<Vec<Value>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT jsonb_build_object(
+                    'id', "_id", 'application', "rumApplicationId", 'session', "sessionId",
+                    'user', "viewedByUserId", 'key', "viewedByApiKeyId", 'address', "ipAddress",
+                    'agent', "userAgent", 'reason', "accessReason", 'incident', "linkedIncidentId",
+                    'fingerprint', "linkedExceptionFingerprint")
+           FROM "RumSessionReplayView" ORDER BY "createdAt""#,
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// An incident of `project_id`.
+async fn add_incident(
+    pool: &PgPool,
+    project_id: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let id = Uuid::new_v4().to_string();
+    let mut conn = pool.acquire().await?;
+    sqlx::query("SET session_replication_role = replica")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
+             "currentIncidentStateId", "incidentSeverityId")
+           VALUES ($1::uuid, 1, $2::uuid, 'Checkout is down', $1, $3, $3)"#,
+    )
+    .bind(&id)
+    .bind(project_id)
+    .bind(Uuid::new_v4())
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("RESET session_replication_role")
+        .execute(&mut *conn)
+        .await?;
+    Ok(id)
+}
+
+/// Whatever a request says about why, its playback is in the log, or there is no playback.
+#[tokio::test]
+async fn a_recording_is_played_only_once_its_viewer_is_in_the_access_log() -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&TABLES).await?);
+    seed_labeled_project_resources(&pool, TEST_TENANT_ID).await?;
+    seed_people(&pool).await?;
+    let recorded = &RECORDED[0];
+    record_session(&clickhouse, recorded, recorded.session).await?;
+    let own = add_incident(&pool, TEST_TENANT_ID).await?;
+    let of_another_project = add_incident(&pool, &Uuid::new_v4().to_string()).await?;
+
+    let resolver = auth_resolver(TEST_TENANT_ID);
+    let router = build_live_router(clickhouse, Arc::clone(&resolver), pool.clone(), true);
+    let watches = || vec![grant("ReadRumSessionReplayPayload")];
+    let someone = add_user(&resolver, TEST_TENANT_ID, SOMEONE, watches())?;
+    let owner = add_user(&resolver, TEST_TENANT_ID, OWNER, watches())?;
+    let open = |token: &str, more: Value| {
+        let mut body = json!({ "sessionId": recorded.session });
+        if let (Some(body), Value::Object(more)) = (body.as_object_mut(), more) {
+            body.extend(more);
+        }
+        let (router, token) = (router.clone(), token.to_string());
+        async move { ask(&router, &token, "session-replay/manifest", body).await }
+    };
+
+    for (named, kept) in [
+        (Value::Null, Value::Null),
+        (json!(own), json!(own)),
+        (json!(Uuid::new_v4().to_string()), Value::Null),
+        (json!(of_another_project), Value::Null),
+        (json!("no id"), Value::Null),
+    ] {
+        let more = json!({
+            "linkedIncidentId": named,
+            "accessReason": "Seen from an incident\0",
+            "linkedExceptionFingerprint": "f".repeat(300),
+        });
+        let (status, body) = open(&someone, more).await?;
+        assert_eq!(status, StatusCode::OK, "{named}: {body}");
+        let manifest: Value = serde_json::from_str(&body)?;
+        assert_eq!(manifest["tabs"].as_array().map(Vec::len), Some(1), "{body}");
+        assert_eq!(
+            access_log(&pool).await?.last(),
+            Some(&json!({
+                "id": manifest["viewId"],
+                "application": recorded.app,
+                "session": recorded.session,
+                "user": SOMEONE,
+                "key": null,
+                "address": null,
+                "agent": null,
+                "reason": "Seen from an incident",
+                "incident": kept,
+                "fingerprint": "f".repeat(100),
+            })),
+            "{named}"
+        );
+    }
+    let log = access_log(&pool).await?;
+    assert_eq!(log.len(), 5);
+
+    // A live session is asked for every half minute, under the entry its playback began with.
+    let opened = &log[0]["id"];
+    for _ in 0..2 {
+        let (status, body) = open(&someone, json!({ "isRefresh": true, "viewId": opened })).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(&serde_json::from_str::<Value>(&body)?["viewId"], opened);
+    }
+    let not_an_id = open(&someone, json!({ "isRefresh": true, "viewId": "no id" })).await?;
+    assert_eq!(not_an_id.0, StatusCode::BAD_REQUEST, "{}", not_an_id.1);
+    assert_eq!(access_log(&pool).await?, log);
+
+    // It is nobody else's to go on under.
+    let (status, body) = open(&owner, json!({ "isRefresh": true, "viewId": opened })).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let log = access_log(&pool).await?;
+    assert_eq!(log.len(), 6);
+    assert_eq!(log[5]["user"], OWNER);
+    assert_eq!(
+        log[5]["id"],
+        serde_json::from_str::<Value>(&body)?["viewId"]
+    );
+
+    // The database takes no entry.
+    sqlx::query(
+        r#"ALTER TABLE "RumSessionReplayView" ADD CONSTRAINT "full" CHECK (FALSE) NOT VALID"#,
+    )
+    .execute(&pool)
+    .await?;
+    let (status, body) = open(&someone, json!({})).await?;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    for seen in ["tabs", "header", recorded.tab, recorded.user, "constraint"] {
+        assert!(!body.contains(seen), "{seen}: {body}");
+    }
+    assert_eq!(access_log(&pool).await?, log);
+    Ok(())
+}
+
+/// A stolen session or key is told from its owner by where it was used.
+#[tokio::test]
+async fn the_access_log_says_from_where_and_with_what_a_recording_was_watched() -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&TABLES).await?);
+    seed_labeled_project_resources(&pool, TEST_TENANT_ID).await?;
+    seed_people(&pool).await?;
+    let recorded = &RECORDED[0];
+    record_session(&clickhouse, recorded, recorded.session).await?;
+
+    let resolver = auth_resolver(TEST_TENANT_ID);
+    let watches = vec![grant("ReadRumSessionReplayPayload")];
+    let session = add_user(&resolver, TEST_TENANT_ID, SOMEONE, watches.clone())?;
+    let (key, key_id) = (Uuid::new_v4(), Uuid::new_v4().to_string());
+    resolver.add_project_api_key(
+        key,
+        TEST_TENANT_ID,
+        key_id.clone(),
+        "Reports",
+        UserTenantAccessPermission {
+            permissions: watches,
+            is_sso_sign_in_awaited: false,
+        },
+        false,
+    );
+    let key = key.to_string();
+    let router = build_live_router(clickhouse, resolver, pool.clone(), true);
+
+    let long_name = "Bröwser/1.0 (".repeat(160);
+    let shown_name: String = long_name.chars().take(500).collect();
+    assert!(long_name.chars().count() > 2_000);
+    let peer = SocketAddr::from(([198, 51, 100, 4], 50_000));
+    let user = ("authorization", session.as_str());
+    for (headers, peer, user, key, address, agent) in [
+        // The proxy in front of OneUptime adds the last address. Those before it are what the
+        // client says.
+        (
+            vec![
+                user,
+                ("x-forwarded-for", "192.0.2.66, 203.0.113.7"),
+                ("user-agent", "Browser/1.0"),
+            ],
+            Some(peer),
+            json!(SOMEONE),
+            Value::Null,
+            json!("203.0.113.7"),
+            json!("Browser/1.0"),
+        ),
+        (
+            vec![user, ("user-agent", long_name.as_str())],
+            Some(peer),
+            json!(SOMEONE),
+            Value::Null,
+            json!("198.51.100.4"),
+            json!(shown_name),
+        ),
+        (
+            vec![("apikey", key.as_str()), ("x-forwarded-for", "2001:db8::7")],
+            Some(peer),
+            Value::Null,
+            json!(key_id),
+            json!("2001:db8::7"),
+            Value::Null,
+        ),
+        // What cannot be told is left empty. The entry is written all the same.
+        (
+            vec![user, ("x-forwarded-for", "no address")],
+            None,
+            json!(SOMEONE),
+            Value::Null,
+            Value::Null,
+            Value::Null,
+        ),
+    ] {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/telemetry/rum/session-replay/manifest")
+            .header("content-type", "application/json")
+            .header("tenantid", TEST_TENANT_ID);
+        for (name, value) in &headers {
+            request = request.header(*name, value.as_bytes());
+        }
+        if let Some(peer) = peer {
+            request = request.extension(ConnectInfo(peer));
+        }
+        let body = json!({ "sessionId": recorded.session }).to_string();
+        let answer = router
+            .clone()
+            .oneshot(request.body(Body::from(body))?)
+            .await?;
+        assert_eq!(answer.status(), StatusCode::OK, "{address}");
+        let log = access_log(&pool).await?;
+        let entry = log.last().ok_or("no entry")?;
+        assert_eq!(
+            [
+                &entry["user"],
+                &entry["key"],
+                &entry["address"],
+                &entry["agent"]
+            ],
+            [&user, &key, &address, &agent]
+        );
+    }
+    assert_eq!(access_log(&pool).await?.len(), 4);
     Ok(())
 }
