@@ -600,6 +600,7 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
             metric_name: metric_names::SNMP_INTERFACE_UTILIZATION,
             entity_clauses: &entity_clauses,
             scope_clauses: &scope_clauses,
+            finished_pods: None,
             aggregation: Some("Max"),
             group_by: &series_label,
             labels: &series_label,

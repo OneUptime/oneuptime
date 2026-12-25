@@ -13,7 +13,7 @@ use super::hour_baseline::{
 };
 use super::kept_reads::KeptReads;
 use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
-use crate::infra_scoping::{ch_quote, ch_ts, distribution_metric_select};
+use crate::infra_scoping::{ch_quote, ch_ts, distribution_metric_select, FinishedPods};
 use crate::telemetry_monitor::json_f64;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
 use ou_db_ch::{ClickHouseClient, ClickHouseError};
@@ -77,6 +77,8 @@ pub(crate) struct HistoryQuery<'a> {
     pub(crate) entity_clauses: &'a [String],
     /// What else narrows it.
     pub(crate) scope_clauses: &'a [String],
+    /// The pods whose rows do not count: the rollup knows none.
+    pub(crate) finished_pods: Option<&'a FinishedPods>,
     pub(crate) aggregation: Option<&'a str>,
     /// The attributes it is split into series by, and what the labels of a series call them.
     pub(crate) group_by: &'a [String],
@@ -124,7 +126,9 @@ impl HistoryQuery<'_> {
 
     fn source(&self, is_distribution: bool) -> Source {
         let is_on_scale_of_samples = !self.is_total() && !is_distribution;
-        let is_narrowed = !self.scope_clauses.is_empty() || !self.group_by.is_empty();
+        let is_narrowed = !self.scope_clauses.is_empty()
+            || !self.group_by.is_empty()
+            || self.finished_pods.is_some();
         if is_on_scale_of_samples && !is_narrowed {
             return Source::Samples;
         }
@@ -315,7 +319,13 @@ fn rows_statement(query: &HistoryQuery<'_>, judged: JudgedHour, window: Baseline
         .collect();
     let mut clauses = query.metric_clauses();
     clauses.extend(query.scope_clauses.iter().cloned());
-    clauses.push(format!("({})", hours.join(" OR ")));
+    let in_hours = format!("({})", hours.join(" OR "));
+    clauses.extend(
+        query
+            .finished_pods
+            .map(|pods| pods.left_out_of_hours(&in_hours)),
+    );
+    clauses.push(in_hours);
     clauses.push("retentionDate >= now()".to_string());
     let data_points = distribution_metric_select(
         &clauses,

@@ -15,11 +15,11 @@ use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
 use crate::infra_scoping::{
     aggregation_bucket_seconds, build_distribution_metric_sql, build_scalar_metric_sql, ch_in_list,
     ch_quote, ch_ts, convert_value_for_legend, default_metric_lookback_seconds,
-    extract_group_by_keys, extract_lookback_seconds_with_default,
-    fetch_kubernetes_finished_pod_uids, load_metric_catalog, longest_bucket_ms,
-    metric_config_for_step, names_services, non_empty_str, of_services, resolve_infra_scope,
-    string_list, ResolvedInfraScope, DEFAULT_LLM_LOOKBACK_SECONDS,
-    DEFAULT_PROFILES_LOOKBACK_SECONDS, MAX_LLM_LOOKBACK_SECONDS, MAX_METRIC_QUERY_ROWS,
+    extract_group_by_keys, extract_lookback_seconds_with_default, load_metric_catalog,
+    longest_bucket_ms, metric_config_for_step, names_services, non_empty_str, of_services,
+    resolve_infra_scope, string_list, FinishedPods, ResolvedInfraScope,
+    DEFAULT_LLM_LOOKBACK_SECONDS, DEFAULT_PROFILES_LOOKBACK_SECONDS, MAX_LLM_LOOKBACK_SECONDS,
+    MAX_METRIC_QUERY_ROWS,
 };
 use crate::metric_formula::{evaluate_metric_formula, MetricPoint, NamedMetricSeries};
 use crate::metric_zero_fill::{is_total, MetricCatalog, ZeroFill};
@@ -164,6 +164,8 @@ struct AggregatedMetricQuery<'a> {
     bucket_secs: Option<i64>,
     /// The conditions besides the metric's name and the window.
     narrowed_by: &'a [String],
+    /// The pods whose rows do not count.
+    finished_pods: Option<&'a FinishedPods>,
     aggregation_type: Option<&'a str>,
     /// The attributes the rows are grouped by, and the label each is in a series.
     group_by: &'a [String],
@@ -601,11 +603,10 @@ impl TelemetryMonitorEvaluator {
         let is_grouped = !group_by.is_empty();
         let mut baselines = StepBaselines::default();
         let mut first_scope = resolve_infra_scope(&self.pool, project_id, mtype, cfg, None).await;
-        let mut finished_pods: Option<Vec<String>> = None;
 
         for (place, spec) in specs.iter().enumerate() {
             let read = self
-                .read_metric_query(&step_read, place, spec, &mut finished_pods, &mut baselines)
+                .read_metric_query(&step_read, place, spec, &mut baselines)
                 .await?;
             if first_scope.absence_kind.is_none() && read.scope.absence_kind.is_some() {
                 first_scope = read.scope;
@@ -737,7 +738,6 @@ impl TelemetryMonitorEvaluator {
         step: &MetricStepRead<'_>,
         place: usize,
         spec: &MetricQuerySpec<'_>,
-        finished_pods: &mut Option<Vec<String>>,
         baselines: &mut StepBaselines,
     ) -> Result<MetricQueryRead, EvaluationError> {
         let metric_name = spec.metric_name.as_deref();
@@ -770,32 +770,11 @@ impl TelemetryMonitorEvaluator {
 
         let mut narrowed_by = scope.sql_clauses.clone();
         narrowed_by.extend(spec.own_clauses(&scope.applied_attributes)?);
-        if step.mtype == monitor_type::KUBERNETES
-            && matches!(
-                name,
-                "k8s.container.cpu_request" | "k8s.container.memory_request"
-            )
-        {
-            let finished = match finished_pods {
-                Some(known) => known,
-                None => finished_pods.insert(
-                    fetch_kubernetes_finished_pod_uids(
-                        &self.clickhouse,
-                        step.project_id,
-                        scope.primary_identifier.as_deref(),
-                        step.start,
-                        step.now,
-                    )
-                    .await,
-                ),
-            };
-            if !finished.is_empty() {
-                narrowed_by.push(format!(
-                    "attributes['resource.k8s.pod.uid'] NOT IN ({})",
-                    ch_in_list(finished)
-                ));
-            }
-        }
+        let finished_pods = if step.mtype == monitor_type::KUBERNETES {
+            FinishedPods::not_counted_in(name, step.project_id, scope.primary_identifier.as_deref())
+        } else {
+            None
+        };
 
         let AggregatedMetricRead {
             mut points,
@@ -809,6 +788,7 @@ impl TelemetryMonitorEvaluator {
                 now: step.now,
                 bucket_secs: step.bucket_secs,
                 narrowed_by: &narrowed_by,
+                finished_pods: finished_pods.as_ref(),
                 aggregation_type: spec.agg_type.as_deref(),
                 group_by: &group_by,
                 labels: step.group_by,
@@ -856,6 +836,7 @@ impl TelemetryMonitorEvaluator {
                     metric_name: name,
                     entity_clauses: &entity_clauses,
                     scope_clauses: &scope_clauses,
+                    finished_pods: finished_pods.as_ref(),
                     aggregation: spec.agg_type.as_deref(),
                     group_by: &group_by,
                     labels: step.group_by,
@@ -893,17 +874,19 @@ impl TelemetryMonitorEvaluator {
             now,
             bucket_secs,
             narrowed_by,
+            finished_pods,
             aggregation_type,
             group_by,
             labels,
         } = *query;
+        let in_window = format!("time >= {} AND time < {}", ch_ts(start), ch_ts(now));
+        let of_pods = finished_pods.map(|pods| pods.left_out_of_window(&in_window));
         let metric_in_window = [
             format!("projectId = {}", ch_quote(&project_id.to_string())),
             format!("name = {}", ch_quote(metric_name)),
-            format!("time >= {}", ch_ts(start)),
-            format!("time < {}", ch_ts(now)),
+            in_window,
         ];
-        let clauses = [&metric_in_window, narrowed_by].concat();
+        let clauses = [&metric_in_window, narrowed_by, of_pods.as_slice()].concat();
 
         let dist_sql =
             build_distribution_metric_sql(&clauses, aggregation_type, group_by, bucket_secs, now);
