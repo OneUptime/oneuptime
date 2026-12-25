@@ -3,6 +3,8 @@
 //! branding, help & support, team compliance, session-length preview, audit log export,
 //! custom notification channels, and live AdminHealth cluster/query console.
 
+#[path = "support/audit_queue.rs"]
+mod audit_queue;
 #[path = "support/clickhouse.rs"]
 mod clickhouse;
 #[path = "support/identity.rs"]
@@ -10,6 +12,7 @@ mod identity;
 
 use std::sync::Arc;
 
+use audit_queue::store_queued_entries;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Request, StatusCode};
@@ -340,6 +343,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
     );
 
     // Verify ClickHouse AuditLogV2 received rows!
+    store_queued_entries(&pool, &ch).await?;
     let ch_rows: Vec<Value> = ch
         .query_json_rows(&format!(
             "SELECT resourceType, action, userEmail FROM {AUDIT_LOG_CH_TABLE} WHERE projectId = '{project_id}'"
@@ -406,6 +410,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
             )
             .await?
     );
+    store_queued_entries(&pool, &ch).await?;
     let merge_rows: Vec<Value> = ch
         .query_json_rows(&format!(
             "SELECT action, userId, changes FROM {AUDIT_LOG_CH_TABLE} WHERE projectId = '{project_id}' AND resourceId = '{exception_id}' ORDER BY createdAt, changes"
@@ -2327,6 +2332,7 @@ async fn sign_in_settings_cleared_are_recorded_in_each_of_the_persons_projects()
     let emitter: &dyn AuditEmitter = &recorder;
     emitter.record_sign_in_settings_cleared(&events).await;
 
+    store_queued_entries(&pool, &ch).await?;
     let rows: Vec<Value> = ch
         .query_json_rows(
             "SELECT toString(projectId) AS projectId, resourceType, toString(resourceId) AS resourceId, \
@@ -2379,6 +2385,7 @@ async fn sign_in_settings_cleared_are_recorded_in_each_of_the_persons_projects()
             .await?,
         0
     );
+    store_queued_entries(&pool, &ch).await?;
     let after: Vec<Value> = ch
         .query_json_rows("SELECT toString(resourceId) AS resourceId FROM AuditLogV2")
         .await?;
@@ -2474,6 +2481,7 @@ async fn failed_sign_ins_are_recorded_in_each_of_the_persons_projects() -> TestR
         .record_sign_in_failures(vec![failed(olive), failed(outsider)])
         .await;
 
+    store_queued_entries(&pool, &ch).await?;
     let rows: Vec<Value> = ch
         .query_json_rows(
             "SELECT toString(projectId) AS projectId, resourceType, toString(resourceId) AS resourceId, \
@@ -2723,6 +2731,9 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
     };
     let dead_ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
     let (_hung, hung_ch) = hung_clickhouse().await?;
+    sqlx::query(r#"DROP TABLE "ou_jobs""#)
+        .execute(&pool)
+        .await?;
     for (ch, problem) in [
         (&dead_ch, "ClickHouse HTTP error"),
         (&hung_ch, "ClickHouse did not answer in time"),
@@ -4041,6 +4052,7 @@ async fn an_audit_log_switch_is_recorded_where_the_project_has_audit_logs() -> T
     let turned_on = switched(project_id, "User", true);
     assert!(cloud.record_update_event(&turned_on, now).await?);
 
+    store_queued_entries(&pool, &ch).await?;
     let recorded = format!(
         "SELECT toString(projectId) AS project, changes FROM {AUDIT_LOG_CH_TABLE} ORDER BY _id"
     );
@@ -4071,6 +4083,7 @@ async fn an_update_without_its_earlier_values_is_recorded_with_no_changes() -> T
     recorder.emit_audit(renamed.event.clone()).await;
     recorder.record_update(renamed).await;
 
+    store_queued_entries(&pool, &ch).await?;
     let recorded =
         format!("SELECT action, resourceName, changes FROM {AUDIT_LOG_CH_TABLE} ORDER BY _id");
     let change = json!([{ "field": "name", "oldValue": "Old", "newValue": "Renamed" }]);
@@ -4287,6 +4300,7 @@ async fn an_entry_names_the_api_key_the_assistant_or_the_workflow_behind_the_cha
         service.create(labels, row, &caller, vec![]).await?;
     }
 
+    store_queued_entries(&pool, &ch).await?;
     let entries: Vec<Map<String, Value>> = ch
         .query_json_rows(&format!(
             "SELECT userType, userName, apiKeyId, apiKeyName, mcpOAuthGrantId, mcpClientName,
@@ -4371,6 +4385,7 @@ async fn a_deleted_record_is_in_the_audit_log_with_all_it_held() -> TestResult {
         assert_eq!(deleted, 1);
     }
 
+    store_queued_entries(&pool, &ch).await?;
     let entries: Vec<Value> = ch
         .query_json_rows(&format!(
             "SELECT resourceType, resourceName, rootResourceType, rootResourceId, userName, changes
@@ -4487,6 +4502,7 @@ async fn a_change_is_in_the_audit_log_with_what_it_changed() -> TestResult {
             .await?;
     }
 
+    store_queued_entries(&pool, &ch).await?;
     let entries = format!(
         "SELECT resourceType, resourceName, action, changes FROM {AUDIT_LOG_CH_TABLE} ORDER BY _id"
     );
@@ -4656,6 +4672,7 @@ async fn how_a_member_is_paged_is_in_the_audit_log_without_their_number() -> Tes
         .update_one_by_id(table, bob.rule, change, None, &by_alice)
         .await?;
 
+    store_queued_entries(&pool, &ch).await?;
     let entries: Vec<Value> = ch
         .query_json_rows(&format!("SELECT * FROM {AUDIT_LOG_CH_TABLE} ORDER BY _id"))
         .await?;
@@ -4775,6 +4792,7 @@ async fn oneuptimes_own_bookkeeping_is_left_out_of_the_audit_log() -> TestResult
     assert!(recorder.record_update_event(&stop, now).await?);
     assert!(recorder.record_event(&stop.event, now).await?);
 
+    store_queued_entries(&pool, &ch).await?;
     let entries = format!("SELECT resourceType, changes FROM {AUDIT_LOG_CH_TABLE} ORDER BY _id");
     let recorded = |of: &str, field: &str| {
         let change = json!([{ "field": field, "oldValue": null, "newValue": "new" }]);

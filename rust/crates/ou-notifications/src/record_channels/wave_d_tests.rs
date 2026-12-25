@@ -350,7 +350,8 @@ async fn record_channels_pg_held_live_record_people_lead_invite_topic_archive_an
         WorkspaceEventType::Incident,
         inc_id.to_string(),
     );
-    // Before ou_jobs table exists: SQL errors are caught and logged gracefully -> returns false
+    // Without the ou_jobs table: SQL errors are caught and logged gracefully -> returns false
+    sqlx::query("DROP TABLE ou_jobs").execute(&pool).await?;
     assert!(!held::is_waiting(&pool, &inc_rec).await);
     assert!(!held::keep(&pool, &WorkspaceMessage::new(inc_rec.clone(), "m")).await);
     // Empty record id -> follow-up key is None

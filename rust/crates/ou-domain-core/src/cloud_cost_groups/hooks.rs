@@ -236,7 +236,6 @@ impl ModelHooks for CloudCostGroupHooks {
 /// Queues the making of a view's groups (`makeGroupsSoon`): a queue that cannot be written is
 /// logged, and the hourly job catches up.
 async fn make_groups_soon(pool: &PgPool, view_id: Uuid) {
-    let queue = PgJobQueue::new(pool.clone());
     let job = EnqueueJob::new(
         WORKER_QUEUE_NAME,
         json!({
@@ -244,11 +243,7 @@ async fn make_groups_soon(pool: &PgPool, view_id: Uuid) {
             "data": { "cloudCostViewId": view_id.to_string() },
         }),
     );
-    let queued = match queue.ensure_schema().await {
-        Ok(()) => queue.enqueue(&job).await.map(|_| ()),
-        Err(error) => Err(error),
-    };
-    if let Err(error) = queued {
+    if let Err(error) = PgJobQueue::new(pool.clone()).enqueue(&job).await {
         tracing::error!(
             "Cost view {view_id}'s groups could not be made after it was saved: {error}"
         );

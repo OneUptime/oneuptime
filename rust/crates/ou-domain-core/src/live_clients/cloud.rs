@@ -9,7 +9,6 @@ pub struct LiveCloudConnectionClient {
     pub(super) clouds: Option<Clouds>,
     pub(super) encryption_secret: Option<String>,
     pub(super) previous_encryption_secret: Option<String>,
-    pub(super) schema_ready: OnceCell<()>,
 }
 
 impl LiveCloudConnectionClient {
@@ -22,7 +21,6 @@ impl LiveCloudConnectionClient {
             clouds: None,
             encryption_secret: None,
             previous_encryption_secret: None,
-            schema_ready: OnceCell::new(),
         }
     }
 
@@ -52,22 +50,6 @@ impl LiveCloudConnectionClient {
         self.encryption_secret = Some(primary.into());
         self.previous_encryption_secret = previous;
         self
-    }
-
-    pub(super) async fn ensure_jobs_schema(&self) -> Result<(), DomainError> {
-        self.schema_ready
-            .get_or_try_init(|| async {
-                PgJobQueue::new(self.pool.clone())
-                    .ensure_schema()
-                    .await
-                    .map_err(|e| {
-                        DomainError::ServiceUnavailable(format!(
-                            "Could not initialize job queue schema: {e}"
-                        ))
-                    })
-            })
-            .await
-            .copied()
     }
 
     pub(super) async fn load_saved_cloud(
@@ -1131,7 +1113,6 @@ impl CloudConnectionClient for LiveCloudConnectionClient {
             Some(true) => {}
         }
 
-        self.ensure_jobs_schema().await?;
         let queue = PgJobQueue::new(self.pool.clone());
         let job = connection_read_job(
             CLOUD_CONNECTION_READ_QUEUE,
@@ -1893,7 +1874,6 @@ mod coverage_push_tests {
         let client = LiveCloudConnectionClient::new(closed)
             .with_probe_override_url(&base)
             .with_encryption_secrets("sec", Some("prev".to_string()));
-        assert!(client.ensure_jobs_schema().await.is_err());
         assert!(client
             .load_saved_cloud(Uuid::new_v4(), None, None, None)
             .await

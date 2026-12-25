@@ -220,6 +220,9 @@ async fn workflow_backends_surface_errors_on_dead_pool_and_nonzero_health_metric
         .execute(&live_pool)
         .await?;
 
+        sqlx::query("DROP TABLE ou_jobs")
+            .execute(&live_pool)
+            .await?;
         // Enabled runbook with steps but without ou_jobs schema -> RunbookExecution created,
         // queue enqueue fails cleanly and marks the execution Failed (#16599)!
         let rb_id = Uuid::new_v4();

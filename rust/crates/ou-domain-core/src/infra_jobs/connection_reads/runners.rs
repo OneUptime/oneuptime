@@ -775,10 +775,6 @@ pub async fn enqueue_due_azure_event_hubs(
     now: DateTime<Utc>,
 ) -> Result<u64, sqlx::Error> {
     let queue = PgJobQueue::new(pool.clone());
-    if let Err(err) = queue.ensure_schema().await {
-        tracing::warn!("Could not ensure ou_jobs schema for {EVENT_HUBS_READ_ONE_JOB}: {err}");
-    }
-
     let mut cursor = Uuid::nil();
     let mut queued = 0u64;
     let minute_bucket = now.timestamp() / 60;

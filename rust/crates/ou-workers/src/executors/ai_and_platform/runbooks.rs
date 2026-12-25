@@ -485,8 +485,6 @@ pub(super) async fn requeue_lost_scheduled_runbooks(
     }
     let now = Utc::now();
     let queue = PgJobQueue::new(deps.pool.clone());
-    // The queue makes its table when it is first used, which may be here.
-    queue.ensure_schema().await.map_err(failed)?;
     let lost_runs = sqlx::query(
         r#"SELECT e."_id", e."updatedAt", COALESCE(e."requeueCount", 0) AS "requeueCount"
            FROM "RunbookExecution" e

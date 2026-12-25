@@ -45,9 +45,6 @@ pub(in super::super) async fn enqueue_run_template_changes(
         return Ok(());
     };
     let queue = PgJobQueue::new(pool.clone());
-    if let Err(err) = queue.ensure_schema().await {
-        tracing::warn!(error = %err, "MonitorTemplate:RunTemplateChanges ensure_schema failed");
-    }
     let mut job = EnqueueJob::new(
         QueueName::Worker.as_str(),
         json!({
