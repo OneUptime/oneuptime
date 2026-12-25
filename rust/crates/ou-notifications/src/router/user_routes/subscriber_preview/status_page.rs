@@ -1,34 +1,18 @@
 //! The status pages an incident's notification is sent for, read as the job that sends it reads
-//! them (`ou-workers`, `status_page_subscribers`: `resolve_resources_by_page`,
-//! `load_status_pages` and `resolve_status_page_url`).
+//! them (`ou-workers`, `status_page_subscribers/pages.rs`).
 
 use ou_db_pg::DbError;
 use ou_tz::Tz;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
 use uuid::Uuid;
 
 use super::database;
+use crate::subscriber_messages::{affected_resources, ResourcesInWords};
 
 /// What stands under a page's emails when it has no words of its own for it.
 const FOOTER: &str = "You are receiving this email because you subscribed to status updates.";
-
-/// The resources that list one of the monitors, alone or in a monitor group.
-const RESOURCES: &str = r#"SELECT DISTINCT r."statusPageId", r."_id", r."displayName"
-    FROM "StatusPageResource" r
-    WHERE r."projectId" = $1
-      AND r."deletedAt" IS NULL
-      AND (
-          r."monitorId" = ANY($2::uuid[])
-          OR r."monitorGroupId" IN (
-              SELECT mgr."monitorGroupId"
-              FROM "MonitorGroupResource" mgr
-              WHERE mgr."monitorId" = ANY($2::uuid[])
-                AND mgr."deletedAt" IS NULL
-          )
-      )"#;
 
 const PAGES: &str = r#"SELECT p."_id", p."name", p."pageTitle",
            COALESCE(p."isPublicStatusPage", TRUE) AS "isPublic",
@@ -86,8 +70,8 @@ pub(super) struct StatusPage {
     pub(super) shows_incidents: bool,
     /// It shows only the incidents that are limited to it.
     pub(super) shows_only_scoped: bool,
-    /// The names of its resources the incident affects.
-    pub(super) resources: Vec<String>,
+    /// Its resources the incident affects.
+    pub(super) resources: ResourcesInWords,
 }
 
 impl StatusPage {
@@ -99,17 +83,9 @@ impl StatusPage {
         project_id: Uuid,
         monitors: &[Uuid],
     ) -> Result<Vec<Self>, DbError> {
-        let listed: Vec<(Uuid, Uuid, Option<String>)> = sqlx::query_as(RESOURCES)
-            .bind(project_id)
-            .bind(monitors)
-            .fetch_all(pool)
+        let resources = affected_resources(pool, project_id, monitors)
             .await
             .map_err(database)?;
-        let mut resources: HashMap<Uuid, Vec<String>> = HashMap::new();
-        for (page_id, _, name) in listed {
-            let name = name.unwrap_or_else(|| "Resource".to_owned());
-            resources.entry(page_id).or_default().push(name);
-        }
         let ids: Vec<Uuid> = resources.keys().copied().collect();
         let rows = sqlx::query(PAGES)
             .bind(&ids)
@@ -120,7 +96,9 @@ impl StatusPage {
         rows.iter()
             .map(|row| {
                 let mut page = Self::read(row).map_err(database)?;
-                page.resources = resources.remove(&page.id).unwrap_or_default();
+                if let Some(resources) = resources.get(&page.id) {
+                    page.resources = ResourcesInWords::of(resources);
+                }
                 Ok(page)
             })
             .collect()
@@ -147,7 +125,7 @@ impl StatusPage {
             is_sending: row.try_get("isSending")?,
             shows_incidents: row.try_get("showsIncidents")?,
             shows_only_scoped: row.try_get("showsOnlyScoped")?,
-            resources: Vec::new(),
+            resources: ResourcesInWords::default(),
         })
     }
 

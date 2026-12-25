@@ -44,23 +44,31 @@ use crate::executors::incident_custom_fields::IncidentCustomFields;
 use chrono::{DateTime, Utc};
 use ou_cache::redis_semaphore::{HeldPermit, PermitRequest, Semaphore};
 use ou_config::EnvSource;
+use ou_i18n::ServerTranslator;
 use ou_markdown::escape::safe_html_escape;
-use ou_markdown::fit::convert_markdown_tables_for_slack;
 use ou_model_hooks::subscriber_templates::{fill_placeholders, is_custom_field_variable};
+use ou_notifications::subscriber_messages::{DefaultNames, MessageValue};
 use ou_tz::Tz;
 use rand::RngCore;
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 use uuid::Uuid;
 
 mod delivery;
+mod delivery_record;
+mod event_on_page;
 mod event_payload;
+mod feed_text;
+mod own_email;
+mod own_texts;
+mod pages;
 mod reports;
 mod rollups;
 mod skip_reasons;
 #[cfg(test)]
 mod tests;
+mod webhook_body;
 
 pub use event_payload::run_subscriber_notification_job;
 pub use reports::{
@@ -71,15 +79,6 @@ pub use reports::{
     STATUS_PAGE_GONE_MESSAGE, STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE,
 };
 pub use rollups::{build_email_rollup_template_vars, flush_due_email_rollups};
-
-use delivery::{
-    deliver_event_to_subscribers, load_custom_template, query_subscribers_batch,
-    write_subscriber_notification_feed, CustomTemplateRow, DeliveryReport,
-};
-use event_payload::{
-    load_eligible_status_pages, load_event_payload, load_status_pages, resolve_pages_for_reaches,
-    resolve_resources_by_page,
-};
 
 const BATCH_LIMIT: i64 = 100;
 const SUBSCRIBER_BATCH_SIZE: i64 = 1000;
@@ -98,8 +97,6 @@ pub const SUBSCRIBER_PROJECT_SLOT_TTL: Duration = Duration::from_secs(2 * 60);
 /// `SubscriberNotificationTiming.SEND_WINDOW_IN_MS` (20 minutes): stop starting
 /// new subscriber sends after 20 minutes so the 30-minute job settles cleanly.
 const SUBSCRIBER_SEND_WINDOW: Duration = Duration::from_secs(20 * 60);
-const WEBHOOK_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(30);
-const WEBHOOK_MAX_ATTEMPTS: usize = 3;
 const EMAIL_ROLLUP_FLUSH_AFTER_MINUTES: i64 = 5;
 const EMAIL_ROLLUP_EPOCH_MINUTES: i64 = 5;
 const EMAIL_ROLLUP_MAX_ITEMS_PER_BATCH: i64 = 500;
@@ -435,11 +432,75 @@ impl SubscriberNotificationJobKind {
     }
 }
 
-#[derive(Debug, Clone)]
+/// What a notification is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Subject {
+    Incident,
+    Episode,
+    Maintenance,
+    Announcement,
+}
+
+impl Subject {
+    /// What a page that does not show it does not show.
+    const fn in_plural(self) -> &'static str {
+        match self {
+            Self::Incident => "incidents",
+            Self::Episode => "episodes",
+            Self::Maintenance => "scheduled maintenance events",
+            Self::Announcement => "announcements",
+        }
+    }
+}
+
+impl SubscriberNotificationJobKind {
+    const fn subject(self) -> Subject {
+        match self {
+            Self::IncidentCreated
+            | Self::IncidentPostmortemPublished
+            | Self::IncidentNoteCreated
+            | Self::IncidentNoteUpdated
+            | Self::IncidentStateChanged => Subject::Incident,
+            Self::EpisodeCreated
+            | Self::EpisodeNoteCreated
+            | Self::EpisodeNoteUpdated
+            | Self::EpisodeStateChanged => Subject::Episode,
+            Self::ScheduledMaintenanceCreated
+            | Self::ScheduledMaintenanceNoteCreated
+            | Self::ScheduledMaintenanceNoteUpdated
+            | Self::ScheduledMaintenanceStateChanged => Subject::Maintenance,
+            Self::AnnouncementCreated | Self::AnnouncementUpdated => Subject::Announcement,
+        }
+    }
+
+    const fn is_state_change(self) -> bool {
+        matches!(
+            self,
+            Self::IncidentStateChanged
+                | Self::EpisodeStateChanged
+                | Self::ScheduledMaintenanceStateChanged
+        )
+    }
+
+    /// The message tells what a public note says now, after it was edited.
+    const fn is_note_update(self) -> bool {
+        matches!(
+            self,
+            Self::IncidentNoteUpdated
+                | Self::EpisodeNoteUpdated
+                | Self::ScheduledMaintenanceNoteUpdated
+        )
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 struct LoadedStatusPage {
     id: Uuid,
     project_id: Uuid,
+    /// What its visitors know it by: its title, or its name when it has none.
     name: String,
+    /// What the team knows it by: its name in the dashboard, or its title.
+    dashboard_name: String,
     is_public: bool,
     url: String,
     logo_url: String,
@@ -447,6 +508,8 @@ struct LoadedStatusPage {
     default_language: String,
     smtp_config_id: Option<Uuid>,
     call_sms_config_id: Option<Uuid>,
+    /// It shows what the notification is about, as its settings have it.
+    shows_event: bool,
     send_subscriber_notifications: bool,
     allow_choose_resources: bool,
     allow_choose_event_types: bool,
@@ -479,24 +542,30 @@ struct SubscriberBatch {
     last_id: Option<Uuid>,
 }
 
-#[derive(Debug, Clone)]
+/// What a notification tells of its event, read once for every page and subscriber.
+#[derive(Debug, Clone, Default)]
 struct EventNotificationPayload {
     project_id: Uuid,
     title: String,
-    description_markdown: String,
-    summary_markdown: String,
+    description: MessageValue,
     details_path: String,
+    /// Without the project's prefix; empty for an event that has none.
     incident_number: String,
     severity_name: Option<String>,
     severity_color: Option<String>,
+    /// The state the event is in, or the one this message tells that it moved to.
     state_name: Option<String>,
     state_color: Option<String>,
-    note_markdown: Option<String>,
+    /// The message tells of the state: it is a state change, or a note posted with one.
+    is_new_state: bool,
+    note: Option<MessageValue>,
     /// Only in the message that publishes it: see `postmortem_in`.
-    postmortem_markdown: Option<String>,
+    postmortem: Option<MessageValue>,
     posted_at: Option<DateTime<Utc>>,
     starts_at: Option<DateTime<Utc>>,
     ends_at: Option<DateTime<Utc>>,
+    /// The scheduled event was given a time to be published at.
+    has_publish_time: bool,
     incident_labels: Vec<String>,
     incident_custom_fields: IncidentCustomFields,
     /// The monitors of a scheduled event or an announcement, whose pages are
@@ -504,7 +573,7 @@ struct EventNotificationPayload {
     /// episode reaches its pages through `incident_reaches` instead.
     monitor_ids: Vec<Uuid>,
     /// Where an incident, or each incident of an episode, reaches: its
-    /// monitors and the pages it is limited to (`resolve_pages_for_reaches`).
+    /// monitors and the pages it is limited to (`pages.rs`).
     /// `None` for scheduled events and announcements.
     incident_reaches: Option<Vec<IncidentReach>>,
     explicit_page_ids: Option<Vec<Uuid>>,
@@ -518,10 +587,46 @@ struct EventNotificationPayload {
 impl EventNotificationPayload {
     /// The postmortem, for the message that publishes it. No other message about the incident
     /// may hold it: nobody has said that it may leave the team.
-    fn postmortem_in(&self, kind: SubscriberNotificationJobKind) -> Option<&str> {
-        self.postmortem_markdown
-            .as_deref()
+    fn postmortem_in(&self, kind: SubscriberNotificationJobKind) -> Option<&MessageValue> {
+        self.postmortem
+            .as_ref()
             .filter(|_| kind == SubscriberNotificationJobKind::IncidentPostmortemPublished)
+    }
+
+    /// The names OneUptime itself gives the states of what this is about.
+    const fn state_names(&self) -> DefaultNames {
+        if self.scheduled_maintenance_id.is_some() {
+            DefaultNames::MaintenanceStates
+        } else {
+            DefaultNames::IncidentStates
+        }
+    }
+
+    /// The state the event is in, in words. One it moved to and that was deleted since is
+    /// "Updated".
+    fn state(&self, translator: &ServerTranslator) -> String {
+        match &self.state_name {
+            Some(name) => self.state_names().in_language(name, translator),
+            None if self.is_new_state => translator.translate_text("Updated"),
+            None => String::new(),
+        }
+    }
+
+    /// That state, when this message tells of it.
+    fn new_state(&self, translator: &ServerTranslator) -> Option<String> {
+        self.is_new_state.then(|| self.state(translator))
+    }
+
+    /// The severity in words, `none` for an event that has none.
+    fn severity(&self, none: &str, translator: &ServerTranslator) -> String {
+        match self
+            .severity_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+        {
+            Some(name) => DefaultNames::IncidentSeverities.in_language(name, translator),
+            None => none.to_owned(),
+        }
     }
 }
 
@@ -533,61 +638,6 @@ impl EventNotificationPayload {
 struct IncidentReach {
     monitor_ids: Vec<Uuid>,
     scoped_page_ids: Option<Vec<Uuid>>,
-}
-
-/// The resources each status page lists, by page: each resource's id and the
-/// name the page shows it under.
-type ResourcesByPage = HashMap<Uuid, Vec<(Uuid, String)>>;
-
-/// The status pages a set of incidents reaches (Node's
-/// `ResolvedIncidentStatusPages`).
-#[derive(Debug, Default)]
-struct ReachedStatusPages {
-    /// The resources each reached page lists that the incidents affect, only
-    /// those their scope lets through: a page reached through one incident of
-    /// an episode lists only that incident's resources.
-    resources_by_page: ResourcesByPage,
-    /// Whether any of the incidents is limited to status pages: email and SMS
-    /// then go once per address across the pages of the send.
-    is_scoped: bool,
-}
-
-/// Computes a contrasting badge text color (`#000000` or `#ffffff`) for a hex
-/// background color, matching Node's `Color.shouldUseDarkText`.
-pub fn contrast_text_color(hex: &str) -> &'static str {
-    let clean = hex.trim().trim_start_matches('#');
-    // A color is typed: one with other letters in it is no hex color, and reads as none.
-    let clean = if clean.is_ascii() { clean } else { "" };
-    let rgb = if clean.len() == 6 {
-        let r = u8::from_str_radix(&clean[0..2], 16).ok();
-        let g = u8::from_str_radix(&clean[2..4], 16).ok();
-        let b = u8::from_str_radix(&clean[4..6], 16).ok();
-        match (r, g, b) {
-            (Some(r), Some(g), Some(b)) => Some((r, g, b)),
-            _ => None,
-        }
-    } else if clean.len() == 3 {
-        let expand = |ch: &str| u8::from_str_radix(ch, 16).ok().map(|v| v * 17);
-        match (
-            expand(&clean[0..1]),
-            expand(&clean[1..2]),
-            expand(&clean[2..3]),
-        ) {
-            (Some(r), Some(g), Some(b)) => Some((r, g, b)),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    let Some((r, g, b)) = rgb else {
-        return "#ffffff";
-    };
-    let luminance = 0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b);
-    if luminance > 186.0 {
-        "#000000"
-    } else {
-        "#ffffff"
-    }
 }
 
 /// The time zones a page's subscribers read its dates in (`StatusPage.subscriberTimezones`),
@@ -607,106 +657,6 @@ fn parse_subscriber_timezones(raw: Option<&Value>) -> Vec<String> {
     out
 }
 
-/// Converts standard Markdown to Slack `mrkdwn` syntax (bold, strikethrough,
-/// headings, links, and tables) so Slack receives readable formatting rather
-/// than raw Markdown syntax.
-pub fn markdown_to_slack_mrkdwn(markdown: &str) -> String {
-    let with_tables = convert_markdown_tables_for_slack(markdown);
-    let mut lines_out = Vec::new();
-    let mut in_code_fence = false;
-
-    for line in with_tables.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") {
-            in_code_fence = !in_code_fence;
-            lines_out.push(line.to_string());
-            continue;
-        }
-        if in_code_fence {
-            lines_out.push(line.to_string());
-            continue;
-        }
-
-        // Convert ATX headings `# Title` -> `*Title*`.
-        let hash_count = trimmed.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hash_count)
-            && trimmed
-                .as_bytes()
-                .get(hash_count)
-                .is_some_and(|&b| b == b' ')
-        {
-            let heading = trimmed[hash_count + 1..].trim();
-            let converted = convert_inline_markdown_to_slack(heading);
-            lines_out.push(format!("*{converted}*"));
-            continue;
-        }
-
-        lines_out.push(convert_inline_markdown_to_slack(line));
-    }
-
-    lines_out.join("\n")
-}
-
-fn convert_inline_markdown_to_slack(line: &str) -> String {
-    // Convert [label](url) -> <url|label>, **bold** -> *bold*, ~~strike~~ -> ~strike~.
-    let mut out = String::with_capacity(line.len() + 16);
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    let mut in_code = false;
-
-    while i < bytes.len() {
-        if bytes[i] == b'`' {
-            in_code = !in_code;
-            out.push('`');
-            i += 1;
-            continue;
-        }
-        if !in_code {
-            // Markdown link [label](url)
-            if bytes[i] == b'[' {
-                if let Some(rel_close_br) = line[i + 1..].find(']') {
-                    let close_br = i + 1 + rel_close_br;
-                    if bytes.get(close_br + 1) == Some(&b'(') {
-                        if let Some(rel_close_par) = line[close_br + 2..].find(')') {
-                            let close_par = close_br + 2 + rel_close_par;
-                            let label = &line[i + 1..close_br];
-                            let url = line[close_br + 2..close_par].trim();
-                            if url.starts_with("http://")
-                                || url.starts_with("https://")
-                                || url.starts_with("mailto:")
-                            {
-                                out.push('<');
-                                out.push_str(url);
-                                out.push('|');
-                                out.push_str(label);
-                                out.push('>');
-                                i = close_par + 1;
-                                continue;
-                            }
-                        }
-                    }
-                }
-            }
-            // **bold** -> *bold*
-            if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'*') {
-                out.push('*');
-                i += 2;
-                continue;
-            }
-            // ~~strike~~ -> ~strike~
-            if bytes[i] == b'~' && bytes.get(i + 1) == Some(&b'~') {
-                out.push('~');
-                i += 2;
-                continue;
-            }
-        }
-        let ch = line[i..].chars().next().unwrap_or(' ');
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
 /// Compiles a plain-text custom subscriber template (`{{ key }}`) without HTML escaping (Node's
 /// `SubscriberNotificationTemplateCompiler.compileTemplate`).
 pub fn compile_plain_template(template: &str, vars: &Map<String, Value>) -> String {
@@ -716,7 +666,7 @@ pub fn compile_plain_template(template: &str, vars: &Map<String, Value>) -> Stri
 /// Compiles a custom email HTML body template (`{{ key }}`), HTML-escaping plain
 /// values while inserting `safe_html_keys` verbatim (matching Node's
 /// `compileEmailBodyTemplate`). The custom fields' values are HTML already: escaped text, or the
-/// HTML a rich text field was rendered to (`CustomFieldTemplateValues::html_by_key`).
+/// HTML a rich text field was rendered to.
 pub fn compile_email_body_template(
     template: &str,
     vars: &Map<String, Value>,

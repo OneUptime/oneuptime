@@ -881,7 +881,7 @@ impl LiveNotificationDispatcher {
             DispatchChannel::Slack => (
                 "Slack",
                 format!(
-                    "🚨 *OneUptime On-Call Page* ({})\n\n{}\n\n<{short_ack}|Acknowledge> | <{short_pass}|Escalate>",
+                    "🚨 **OneUptime On-Call Page** ({})\n\n{}\n\n<{short_ack}|Acknowledge> | <{short_pass}|Escalate>",
                     ctx.content.project_name, ctx.clean_title
                 ),
             ),

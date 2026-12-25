@@ -14,14 +14,14 @@ use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use ou_db_pg::DbError;
 use ou_i18n::dates::{write_date, write_digits, Clock, DateShape};
 use ou_i18n::ServerTranslator;
-use ou_markdown::email::render_email_markdown;
-use ou_markdown::escape::safe_html_escape;
+use ou_markdown::escape::{escape_markdown_value, safe_html_escape};
 use ou_tz::Tz;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::database;
+use crate::subscriber_messages::{MessageValue, TemplateValues};
 
 /// What a Date's instant is moved by before its UTC day is read.
 const PICKED_DAY_SHIFT_HOURS: i64 = 13;
@@ -63,13 +63,6 @@ struct CustomField {
 /// An incident's custom fields, in the order its project lists them.
 #[derive(Debug, Clone, Default)]
 pub(super) struct CustomFields(Vec<CustomField>);
-
-/// The fields for a page's own template, by what each is placed by.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(super) struct TemplateValues {
-    pub(super) plain: Map<String, Value>,
-    pub(super) html: Map<String, Value>,
-}
 
 impl CustomFields {
     /// The fields of the project, each with what the incident holds for it, and by its name alone
@@ -115,48 +108,56 @@ impl CustomFields {
             .iter()
             .filter(|field| field.is_included)
             .filter_map(|field| Some((field, field.written(timezones, &english)?)))
-            .map(|(field, written)| match written.html {
-                Some(html) => json!({ "title": field.name, "renderedHtml": html }),
-                None => json!({ "title": field.name, "plainText": written.plain }),
+            .map(|(field, Written { value, is_rich })| {
+                if is_rich {
+                    json!({ "title": field.name, "renderedHtml": value.html })
+                } else {
+                    json!({ "title": field.name, "plainText": value.text })
+                }
             })
             .collect()
     }
 
-    /// Every field for a page's own template, its words and dates in `translator`'s language;
-    /// empty for one that holds no value. A field the project has takes the place of what is
-    /// stored under its name alone.
-    pub(super) fn template_values(
+    /// Sets every field in the values of a page's own template, its words and dates in
+    /// `translator`'s language; empty for one that holds no value. A field the project has takes
+    /// the place of what is stored under its name alone.
+    pub(super) fn set_in(
         &self,
+        values: &mut TemplateValues,
         timezones: &[String],
         translator: &ServerTranslator,
-    ) -> TemplateValues {
-        let mut values = TemplateValues::default();
+    ) {
         for field in &self.0 {
             let key = field.variable_key.as_ref().unwrap_or(&field.name);
-            if key.is_empty() {
-                continue;
+            if !key.is_empty() {
+                let written = field.written(timezones, translator).unwrap_or_default();
+                values.set_custom_field(key, written.value);
             }
-            let written = field.written(timezones, translator).unwrap_or_default();
-            let html = written
-                .html
-                .unwrap_or_else(|| safe_html_escape(&written.plain));
-            values.plain.insert(key.clone(), json!(written.plain));
-            values.html.insert(key.clone(), json!(html));
         }
-        values
     }
 }
 
-/// A field's value in words: as plain text, and as HTML where that is more than the text escaped.
+/// A field's value in words.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Written {
-    plain: String,
-    html: Option<String>,
+    value: MessageValue,
+    /// Its HTML is more than its text escaped.
+    is_rich: bool,
 }
 
 impl Written {
-    fn plain(plain: String) -> Self {
-        Self { plain, html: None }
+    fn plain(text: &str) -> Self {
+        Self {
+            value: MessageValue::of_words(text),
+            is_rich: false,
+        }
+    }
+
+    fn rich(value: MessageValue) -> Self {
+        Self {
+            value,
+            is_rich: true,
+        }
     }
 }
 
@@ -167,34 +168,33 @@ impl CustomField {
         let value = self.value.as_ref().filter(|value| !is_empty(value))?;
         let plain = text(value);
         Some(match self.field_type.as_deref().unwrap_or_default() {
-            "Markdown" => Written {
-                html: Some(render_email_markdown(&plain)),
-                plain,
-            },
+            "Markdown" => Written::rich(MessageValue::of_markdown(&plain)),
             "LongText" => {
                 let escaped = safe_html_escape(&plain).replace("\r\n", "\n");
-                Written {
-                    html: Some(escaped.replace(['\r', '\n'], "<br/>")),
-                    plain,
-                }
+                Written::rich(MessageValue {
+                    html: escaped.replace(['\r', '\n'], "<br/>"),
+                    markdown: escape_markdown_value(&plain, true),
+                    text: plain,
+                })
             }
-            "Boolean" => Written::plain(
-                yes_or_no(value).map_or(plain, |answer| translator.translate_text(answer)),
-            ),
-            "Date" => Written::plain(calendar_date(value)),
+            "Boolean" => match yes_or_no(value) {
+                Some(answer) => Written::plain(&translator.translate_text(answer)),
+                None => Written::plain(&plain),
+            },
+            "Date" => Written::plain(&calendar_date(value)),
             "DateTime" => match instant(value) {
                 Some(at) => {
                     let dates = dates_on_page(at, timezones, translator.language());
                     let lines: Vec<String> =
                         dates.iter().map(|date| safe_html_escape(date)).collect();
-                    Written {
-                        plain: dates.join(", "),
-                        html: Some(lines.join("<br/>")),
-                    }
+                    Written::rich(MessageValue {
+                        html: lines.join("<br/>"),
+                        ..MessageValue::of_words(&dates.join(", "))
+                    })
                 }
-                None => Written::plain(plain),
+                None => Written::plain(&plain),
             },
-            _ => Written::plain(plain),
+            _ => Written::plain(&plain),
         })
     }
 }
@@ -447,31 +447,30 @@ mod tests {
         );
 
         let german = ServerTranslator::for_reader(Some("de"));
-        let values = fields.template_values(&zones, &german);
+        let mut values = TemplateValues::default();
+        fields.set_in(&mut values, &zones, &german);
         let next = "20. Dez. 2026, 11:00 AM JST, 20. Dez. 2026, 2:00 AM UTC";
-        assert_eq!(
-            Value::Object(values.plain),
-            json!({
-                "Old": "<kept>",
-                "nextUpdate": next,
-                "foundOn": "2026-12-19",
-                "dataAtRisk": "Nein",
-                "impact": "Checkout <EU>\r\nand search",
-                "cause": "",
-                "Ticket": "4711",
-            })
-        );
-        assert_eq!(
-            Value::Object(values.html),
-            json!({
-                "Old": "&lt;kept&gt;",
-                "nextUpdate": next.replacen("JST, ", "JST<br/>", 1),
-                "foundOn": "2026-12-19",
-                "dataAtRisk": "Nein",
-                "impact": "Checkout &lt;EU&gt;<br/>and search",
-                "cause": "",
-                "Ticket": "4711",
-            })
-        );
+        let next_in_lines = next.replacen("JST, ", "JST<br/>", 1);
+        for (key, text, html) in [
+            ("nextUpdate", next, next_in_lines.as_str()),
+            ("foundOn", "2026-12-19", "2026-12-19"),
+            ("dataAtRisk", "Nein", "Nein"),
+            (
+                "impact",
+                "Checkout <EU>\r\nand search",
+                "Checkout &lt;EU&gt;<br/>and search",
+            ),
+            ("cause", "", ""),
+            ("Ticket", "4711", "4711"),
+            ("Old", "<kept>", "&lt;kept&gt;"),
+        ] {
+            for template in [
+                format!("{{{{customFields.{key}}}}}"),
+                format!("{{{{incident.customFields.{key}}}}}"),
+            ] {
+                assert_eq!(values.in_text(&template, ""), text, "{key}");
+                assert_eq!(values.in_email(&template, ""), html, "{key}");
+            }
+        }
     }
 }

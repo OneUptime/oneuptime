@@ -189,7 +189,7 @@ pub fn format_source_lines(citations: &[ChatAiCitation]) -> Vec<String> {
 /// Order matches Node verbatim:
 /// 1. `FeedMarkdown::ai_written(content)` (neutralizes mentions, images, deceptive links, HTML)
 /// 2. `stop_note_in_markdown` appended unescaped so its Dashboard settings link stays clickable
-/// 3. `*Sources*` footer from server-minted citations
+/// 3. `**Sources**` footer from server-minted citations
 pub fn format_slack_answer(answer: &ChatAiAnswer) -> String {
     let safe = FeedMarkdown::ai_written(&answer.content_in_markdown);
     let mut out = safe.as_str().to_owned();
@@ -210,7 +210,7 @@ pub fn format_slack_answer(answer: &ChatAiAnswer) -> String {
 
     if !answer.citations.is_empty() {
         let lines = format_source_lines(&answer.citations);
-        out.push_str("\n\n*Sources*\n");
+        out.push_str("\n\n**Sources**\n");
         out.push_str(&lines.join("\n"));
     }
 
@@ -762,9 +762,11 @@ mod tests {
             "{md}"
         );
         assert!(
-            md.contains("*Sources*\n• Incidents (1 row)\n• Monitors (3 rows)"),
+            md.contains("**Sources**\n• Incidents (1 row)\n• Monitors (3 rows)"),
             "{md}"
         );
+        let slack = markdown_to_slack_mrkdwn(&md);
+        assert!(slack.contains("\n*Sources*\n• Incidents"), "{slack}");
     }
 
     #[test]

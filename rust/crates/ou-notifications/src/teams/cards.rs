@@ -125,37 +125,6 @@ pub fn build_adaptive_card_v15(
     }
 }
 
-/// Default number of retries for transient Teams / Entra ID 429 / 5xx / transport failures.
-pub(super) const DEFAULT_TEAMS_RETRY_MAX_ATTEMPTS: usize = 2;
-
-/// Default base backoff delay for Teams retries.
-pub(super) const DEFAULT_TEAMS_RETRY_BASE_DELAY: Duration = Duration::from_millis(500);
-
-/// Upper bound on any single Teams retry delay (including `Retry-After`).
-pub(super) const DEFAULT_TEAMS_RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
-
-pub(super) fn is_retryable_teams_status(status: reqwest::StatusCode) -> bool {
-    let code = status.as_u16();
-    code == 408 || code == 425 || code == 429 || (500..=599).contains(&code)
-}
-
-pub(super) fn teams_retry_delay(
-    headers: Option<&reqwest::header::HeaderMap>,
-    attempt: usize,
-    base: Duration,
-    max_delay: Duration,
-) -> Duration {
-    if let Some(secs) = headers
-        .and_then(|h| h.get(reqwest::header::RETRY_AFTER))
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok())
-    {
-        return Duration::from_secs(secs).min(max_delay);
-    }
-    let factor = 1u32.checked_shl(attempt.min(10) as u32).unwrap_or(u32::MAX);
-    base.saturating_mul(factor).min(max_delay)
-}
-
 pub(super) const FULL_WIDTH_COLON: char = '\u{FF1A}';
 
 pub(super) fn is_markdown_escapable_punct(ch: char) -> bool {

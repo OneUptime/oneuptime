@@ -11,13 +11,10 @@
 //! converting to Slack `mrkdwn` so tokens like `<!channel>` never ping Slack.
 
 use chrono::{DateTime, Utc};
-use ou_markdown::{
-    convert_markdown_tables_for_slack, cut_to_length, FeedMarkdown, MarkdownArg, MarkdownText,
-    SLACK_MARKDOWN_MAX_LENGTH, SLACK_TRUNCATED_SECTION_NOTE,
-};
+use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText, SLACK_MARKDOWN_MAX_LENGTH};
 use serde_json::{Map, Value};
 
-use crate::slack::{markdown_to_slack_mrkdwn, SlackClient};
+use crate::slack::{markdown_to_webhook_text, SlackClient};
 
 const GOOGLE_ADS: &str = "Google Ads";
 
@@ -688,15 +685,7 @@ fn cut_to_utf16_prefix(text: &str, max_utf16_units: usize) -> &str {
 
 fn to_slack_text(lines: &[MarkdownText]) -> String {
     let args: Vec<MarkdownArg<'_>> = lines.iter().map(MarkdownArg::Markdown).collect();
-    let markdown = FeedMarkdown::join(&args, "\n").into_string();
-    let cut = cut_to_length(&markdown, SLACK_MARKDOWN_MAX_LENGTH);
-    let is_cut_short = cut.len() < markdown.len();
-    let converted = markdown_to_slack_mrkdwn(&convert_markdown_tables_for_slack(cut));
-    if is_cut_short {
-        format!("{}{SLACK_TRUNCATED_SECTION_NOTE}", converted.trim_end())
-    } else {
-        converted
-    }
+    markdown_to_webhook_text(FeedMarkdown::join(&args, "\n").as_str())
 }
 
 /// Formats a UTC timestamp identically to JavaScript's `Date.prototype.toUTCString()`,

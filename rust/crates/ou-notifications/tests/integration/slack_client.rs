@@ -631,7 +631,7 @@ async fn message_is_posted_with_escaped_text_and_no_link_previews() -> TestResul
         sent[0].json()?,
         json!({
             "channel": "U42",
-            "blocks": [section("Disk *full*")],
+            "blocks": [section("Disk _full_")],
             "unfurl_links": false,
             "text": "Deploy &lt;!channel&gt; &amp; &lt;@U1&gt;"
         })
