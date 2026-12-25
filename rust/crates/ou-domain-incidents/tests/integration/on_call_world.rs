@@ -51,6 +51,7 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_testkit::TestPgDatabase;
+use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -730,6 +731,25 @@ impl OnCallWorld {
             Arc::clone(&self.pager) as Arc<dyn NotificationDispatcher>,
             Arc::new(SystemClock),
         )
+    }
+
+    /// What the workers' jobs run on. Their emails are kept with those of the pages.
+    pub(crate) fn workers(&self) -> ExecutorDeps {
+        ExecutorDeps::new(
+            self.pool.clone(),
+            Arc::clone(&self.service),
+            Arc::clone(&self.cache) as Arc<dyn CacheBackend>,
+        )
+        .with_mail_service(mail_service(&self.service, &self.mail))
+    }
+
+    /// What the emails to `person` ("ada") say, as HTML.
+    pub(crate) fn letters_to(&self, person: &str) -> Vec<String> {
+        let sent = self.mail.sent.lock();
+        let theirs = sent
+            .iter()
+            .filter(|mail| mail.to.split('@').next() == Some(person));
+        theirs.map(|mail| mail.html.clone()).collect()
     }
 
     /// An on-call rule of the project: it pages `policies` about `kind`'s records of `severity`.

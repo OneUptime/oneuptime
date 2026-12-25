@@ -1,4 +1,5 @@
 use super::*;
+use crate::policy_runs::policy_notices;
 
 // ============================================================================
 // ScheduleHooks (`OnCallDutyPolicySchedule`): firstLayerUsers (#14414 F1) &
@@ -1123,8 +1124,9 @@ pub(super) struct DeletedTargetsCarryForward {
 }
 
 /// The hooks of an escalation rule's people, teams or schedules: their on-call time logs,
-/// schedule roster & `shiftConfigVersion` refresh, `OnDutyPoliciesCache` invalidation, and
-/// what their policy's feed and channels are told of them ([`rule_entries`]).
+/// schedule roster & `shiftConfigVersion` refresh, `OnDutyPoliciesCache` invalidation,
+/// what their policy's feed and channels are told of them ([`rule_entries`]), and what the people
+/// they page are ([`policy_notices`]).
 pub(super) struct EscalationRuleTargetHooks {
     pub(super) kind: RuleTargetKind,
     pub(super) postgres: Option<PgPool>,
@@ -1138,6 +1140,15 @@ pub(super) struct EscalationRuleTargetHooks {
 }
 
 impl EscalationRuleTargetHooks {
+    /// What reads who is on call in a schedule.
+    fn on_call_store(&self, pool: &PgPool) -> PgOnCallStore {
+        PgOnCallStore::new(
+            pool.clone(),
+            self.encryption_secret.clone(),
+            self.previous_encryption_secret.clone(),
+        )
+    }
+
     /// Refreshes the attached/detached schedule's persisted roster (re-resolving policy-scoped
     /// overrides via `single_attached_policy_id`) and bumps `shiftConfigVersion` (`A4-T2-08`).
     pub(super) async fn refresh_schedule_on_attachment_change(
@@ -1146,11 +1157,7 @@ impl EscalationRuleTargetHooks {
         project_id: Uuid,
         schedule_id: Uuid,
     ) {
-        let store = PgOnCallStore::new(
-            pool.clone(),
-            self.encryption_secret.clone(),
-            self.previous_encryption_secret.clone(),
-        );
+        let store = self.on_call_store(pool);
         let now = Utc::now();
         if let Some(teller) = self.teller.get() {
             teller
@@ -1412,6 +1419,13 @@ impl ModelHooks for EscalationRuleTargetHooks {
             return Ok(created);
         };
         if let Some(target) = self.read_target(ctx, &id).await {
+            if let (Some(pool), Ok(row)) = (&self.postgres, Uuid::parse_str(id.trim())) {
+                let store = self.on_call_store(pool);
+                let row = target.row(row, rule.2);
+                if let Err(err) = policy_notices::tell_added(pool, &store, &row, Utc::now()).await {
+                    error!(row_id = %row.id, error = %err, "Could not tell whoever a new row of an escalation rule pages");
+                }
+            }
             let author = target
                 .created_by_user_id
                 .clone()
@@ -1462,6 +1476,7 @@ impl ModelHooks for EscalationRuleTargetHooks {
         };
         let author = on_delete.delete_by.props.user_id.clone();
         let mut invalidated_projects: Vec<String> = Vec::new();
+        let mut removed = Vec::new();
         for row in &carried.rows {
             let Some(row_id) = row
                 .get("_id")
@@ -1491,6 +1506,7 @@ impl ModelHooks for EscalationRuleTargetHooks {
                 }
             }
             if let Some(target) = RuleTarget::of(self.kind, row) {
+                removed.push(target.row(row_id, rule.2));
                 rule_entries::tell(
                     &self.feeds,
                     ctx.service,
@@ -1502,6 +1518,13 @@ impl ModelHooks for EscalationRuleTargetHooks {
             }
         }
         invalidate_on_duty_policies_projects(self.cache.as_ref(), &invalidated_projects).await;
+        if let Some(pool) = &self.postgres {
+            let store = self.on_call_store(pool);
+            if let Err(err) = policy_notices::tell_removed(pool, &store, &removed, Utc::now()).await
+            {
+                error!(error = %err, "Could not tell whoever an escalation rule no longer pages");
+            }
+        }
         Ok(())
     }
 }
@@ -1517,8 +1540,9 @@ pub(super) async fn open_policy_time_log_if_needed(
 ) {
     // Scope explicitly on `(onCallDutyPolicyEscalationRuleId, teamId, onCallDutyPolicyScheduleId)`
     // using `IS NOT DISTINCT FROM` so direct-user, team, and schedule logs never dedup across
-    // distinct contexts (Node `OnCallDutyPolicyTimeLogService.ts:51-75`, `A4-T2-08`).
-    let exists: bool = sqlx::query_scalar(
+    // distinct contexts (Node `OnCallDutyPolicyTimeLogService.ts:51-75`, `A4-T2-08`). Nothing
+    // pages somebody who is no member of the project: they are logged once they join.
+    let needs_none: bool = sqlx::query_scalar(
         r#"SELECT EXISTS(
                SELECT 1 FROM "OnCallDutyPolicyTimeLog"
                WHERE "projectId" = $1
@@ -1529,6 +1553,10 @@ pub(super) async fn open_policy_time_log_if_needed(
                  AND "userId" = $6
                  AND "endsAt" IS NULL
                  AND "deletedAt" IS NULL
+           ) OR NOT EXISTS(
+               SELECT 1 FROM "TeamMember"
+               WHERE "projectId" = $1 AND "userId" = $6
+                 AND "hasAcceptedInvitation" = TRUE AND "deletedAt" IS NULL
            )"#,
     )
     .bind(project_id)
@@ -1540,7 +1568,7 @@ pub(super) async fn open_policy_time_log_if_needed(
     .fetch_one(pool)
     .await
     .unwrap_or(false);
-    if exists {
+    if needs_none {
         return;
     }
     if let Err(err) = sqlx::query(

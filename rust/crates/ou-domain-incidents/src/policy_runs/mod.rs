@@ -21,6 +21,9 @@
 //! ([`in_flight`]), and what they write to a run is written as Node writes it ([`runs`]), so a
 //! run either server's workers started is settled by either. The server runs them through
 //! [`register_executors`] ([`jobs`]).
+//!
+//! `policy_notices` tells people that a policy pages them from now on, or no longer does;
+//! `rule_reach` reads whom an escalation rule pages now, and through which of its rows.
 
 pub(crate) mod acknowledgement_clocks;
 pub mod ai_holds;
@@ -43,6 +46,10 @@ pub mod shift_reminders;
 pub mod stuck;
 pub mod undelivered_level;
 pub mod user_on_call_pending;
+
+// Who hears that a policy pages them from now on, or no longer does.
+pub(crate) mod policy_notices;
+pub(crate) mod rule_reach;
 
 pub use jobs::register_executors;
 pub use run_message::{OnCallWorkspaceMessaging, RunMessageRefresher};

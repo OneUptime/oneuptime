@@ -10,6 +10,9 @@
 
 use crate::policy_runs::chat_people::{name_in_feed, ChatPeople};
 use crate::policy_runs::chat_text::{self, policy_change};
+use crate::policy_runs::policy_notices::RuleRow;
+use crate::policy_runs::rule_reach::RuleIds;
+pub(super) use crate::policy_runs::rule_reach::RuleTargetKind;
 use ou_db_pg::relation_id::read as read_id;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{PgRow, PgService};
@@ -21,25 +24,6 @@ use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
-
-/// What an escalation rule pages: somebody, a team, or whoever is on call in a schedule.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RuleTargetKind {
-    User,
-    Team,
-    Schedule,
-}
-
-impl RuleTargetKind {
-    /// The column a row names what it pages by, and the relation that holds it.
-    pub(super) const fn columns(self) -> (&'static str, &'static str) {
-        match self {
-            Self::User => ("userId", "user"),
-            Self::Team => ("teamId", "team"),
-            Self::Schedule => ("onCallDutyPolicyScheduleId", "onCallDutyPolicySchedule"),
-        }
-    }
-}
 
 /// Whether what a row pages was added to its rule, or taken out of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +129,25 @@ impl RuleTarget {
                 .and_then(read_id)
                 .filter(|id| !id.is_empty()),
         })
+    }
+
+    /// The row `id` of `rule`, as whomever it pages is told of it.
+    pub(super) fn row(&self, id: Uuid, rule: Uuid) -> RuleRow {
+        RuleRow {
+            id,
+            kind: self.kind,
+            ids: RuleIds {
+                project: self.project_id,
+                policy: self.policy_id,
+                rule,
+            },
+            policy_name: self.policy_name.clone().unwrap_or_default(),
+            rule_name: self.rule_name.clone(),
+            rule_order: self.rule_order.parse().ok(),
+            target: self.target_id,
+            target_name: self.target_name.clone().unwrap_or_default(),
+            pages_next_in_rotation: self.pages_next_in_rotation,
+        }
     }
 
     /// The policy's page in the Dashboard.
