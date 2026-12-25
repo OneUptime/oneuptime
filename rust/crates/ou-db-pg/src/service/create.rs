@@ -319,9 +319,7 @@ impl PgService {
         // private record only through its owners, and under a parent its creator may read.
         let parent =
             boxed(|| self.check_created_under_private_parent(table, &create_by, None)).await?;
-        let parents =
-            boxed(|| self.check_create_parents(table, &create_by.data, &create_by.props, None))
-                .await?;
+        let parents = boxed(|| self.check_create_parents(table, &create_by, None)).await?;
         // Node's checkNamedLists: the records it names are ones its creator may read.
         let named = boxed(|| self.check_records_named_by_create(table, &create_by, None)).await?;
         boxed(|| self.refuse_archived_picks_of_create(table, &picks, &create_by)).await?;
@@ -330,6 +328,8 @@ impl PgService {
         if !create_by.props.ignore_hooks {
             boxed(|| project_references::check_create(ctx, hooks, &mut create_by)).await?;
         }
+        // And a part it names is one of the parent it names.
+        let parts = boxed(|| self.check_parts_named_by_create(table, &create_by, None)).await?;
         let on_create = match hooks.zip(checked) {
             Some((hooks, checked)) => {
                 let on_create = handed_back.insert(hooks.on_before_create(ctx, create_by).await?);
@@ -354,15 +354,9 @@ impl PgService {
             }
         };
         // Under the parent the hooks left it with, or under none. See the helper.
-        boxed(|| {
-            self.check_create_parents(
-                table,
-                &on_create.create_by.data,
-                &on_create.create_by.props,
-                Some(&parents),
-            )
-        })
-        .await?;
+        boxed(|| self.check_create_parents(table, &on_create.create_by, Some(&parents))).await?;
+        boxed(|| self.check_parts_named_by_create(table, &on_create.create_by, Some(&parts)))
+            .await?;
         // Node's checkNamedPrivateRecords and checkCreateScope, on the record as it will be
         // saved.
         boxed(|| {
@@ -722,9 +716,10 @@ impl PgService {
     /// order: the record's project and the ids its relations name, no `_id` of the caller's own,
     /// the table's create permission and its columns (`check_create_permission`), a part going
     /// on a private incident, alert or episode only through its owners, every record it names
-    /// held to its project - looked up here, as for a create that runs no hooks - and what the
-    /// caller's create permission reaches (`check_create_scope_of`). The table's own hooks, and
-    /// what they decide besides, are not asked. Throws what the create would throw.
+    /// held to its project - looked up here, as for a create that runs no hooks - and a part it
+    /// names to the parent it names, and what the caller's create permission reaches
+    /// (`check_create_scope_of`). The table's own hooks, and what they decide besides, are not
+    /// asked. Throws what the create would throw.
     pub async fn check_caller_may_create(
         &self,
         table: &'static PgTableDescriptor,
@@ -767,9 +762,7 @@ impl PgService {
         };
         self.check_created_under_private_parent(table, &create_by, None)
             .await?;
-        let parents = self
-            .check_create_parents(table, &create_by.data, props, None)
-            .await?;
+        let parents = self.check_create_parents(table, &create_by, None).await?;
         self.check_records_named_by_create(table, &create_by, None)
             .await?;
         self.check_named_private_records(table, &create_by.data, props)
@@ -779,8 +772,10 @@ impl PgService {
             table,
         };
         project_references::check_create(ctx, None, &mut create_by).await?;
+        self.check_parts_named_by_create(table, &create_by, None)
+            .await?;
         refuse_server_only_columns_sent(table, &server_only_sent, &create_by)?;
-        self.check_create_parents(table, &create_by.data, props, Some(&parents))
+        self.check_create_parents(table, &create_by, Some(&parents))
             .await?;
         self.check_create_scope_of(table, &create_by.data, props, None)
             .await
