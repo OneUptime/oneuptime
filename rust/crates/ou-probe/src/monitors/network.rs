@@ -5,6 +5,7 @@
 
 use crate::monitors::check_budget::cap_attempt_timeout;
 use crate::monitors::online_check::OnlineCheck;
+use crate::monitors::smtp_egress::SmtpEgress;
 use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
 use crate::unreadable::{self, Unreadable};
 use crate::wire::{
@@ -190,6 +191,21 @@ pub(crate) enum HostConnectError {
     Refused(Vec<ConnectAttemptError>),
     /// The deadline passed while connecting; `addrs` are the addresses there were to try.
     TimedOut { addrs: Vec<SocketAddr> },
+}
+
+impl HostConnectError {
+    /// The addresses of a host that did not answer at all; none when something else went wrong.
+    fn unanswered(&self) -> Vec<IpAddr> {
+        let went_silent =
+            |attempt: &ConnectAttemptError| attempt.error.kind() == std::io::ErrorKind::TimedOut;
+        match self {
+            Self::TimedOut { addrs } => addrs.iter().map(SocketAddr::ip).collect(),
+            Self::Refused(errors) if errors.iter().all(went_silent) => {
+                errors.iter().map(|attempt| attempt.addr.ip()).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// A connected stream and when each phase of getting it ended.
@@ -448,25 +464,25 @@ pub async fn check_port(
     .await
 }
 
-/// [`check_port`] resolving `host` through `resolver`, with the cloud SMTP fallback flag
-/// (`treat_port_25_timeout_as_online`): when a probe cannot ping (cloud provider blocking ICMP
-/// and outbound SMTP), a port-25 deadline counts as online (`PortMonitor.ts:381-545`).
+/// [`check_port`] resolving `host` through `resolver`. With `smtp`, a server that does not answer
+/// counts as online when a block by the probe's provider can be the reason
+/// (`PortMonitor.ts:381-545`).
 pub(crate) async fn check_port_with_resolver(
     resolver: &dyn HostResolver,
     host: &str,
     port: u16,
     timeout: Duration,
     retries: u32,
-    treat_port_25_timeout_as_online: bool,
+    smtp: Option<&SmtpEgress>,
 ) -> PortMonitorOutcome {
-    check_port_with_flag(
+    run_port_check(
         resolver,
         host,
         port,
         timeout,
         retries,
         SLOW_CONNECT_RETRY_AFTER,
-        treat_port_25_timeout_as_online,
+        smtp,
     )
     .await
 }
@@ -480,6 +496,8 @@ struct PortFailure {
     is_timeout: bool,
     phase: RequestFailedPhase,
     error_code: Option<String>,
+    /// The host's addresses, when none of them answered.
+    unanswered: Vec<IpAddr>,
 }
 
 impl From<Unreadable> for PortFailure {
@@ -491,6 +509,7 @@ impl From<Unreadable> for PortFailure {
             is_timeout: false,
             phase: RequestFailedPhase::Unknown,
             error_code: None,
+            unanswered: Vec::new(),
         }
     }
 }
@@ -498,6 +517,7 @@ impl From<Unreadable> for PortFailure {
 impl PortFailure {
     /// The attempt's failure for `error`, connecting to `host:port`.
     fn new(host: &str, port: u16, error: HostConnectError) -> Self {
+        let unanswered = error.unanswered();
         let timed_out = |cause: String, raw: Option<String>| Self {
             cause,
             meaning: PORT_TIMED_OUT,
@@ -505,6 +525,7 @@ impl PortFailure {
             is_timeout: true,
             phase: RequestFailedPhase::RequestTimeout,
             error_code: Some("ETIMEDOUT".to_string()),
+            unanswered: unanswered.clone(),
         };
         let dns_failure = |cause: String, raw: Option<String>, code: Option<String>| Self {
             cause,
@@ -513,6 +534,7 @@ impl PortFailure {
             is_timeout: false,
             phase: RequestFailedPhase::DnsResolution,
             error_code: code,
+            unanswered: Vec::new(),
         };
         match error {
             HostConnectError::Lookup(e) => {
@@ -556,6 +578,7 @@ impl PortFailure {
                     is_timeout: false,
                     phase: RequestFailedPhase::TcpConnection,
                     error_code: first.and_then(io_error_code),
+                    unanswered: Vec::new(),
                 }
             }
         }
@@ -579,6 +602,7 @@ async fn port_attempt(
     host: &str,
     port: u16,
     timeout: Duration,
+    smtp: Option<&SmtpEgress>,
 ) -> Result<PortMonitorTimings, PortFailure> {
     let started = Instant::now();
     let deadline = tokio::time::Instant::now() + timeout;
@@ -590,6 +614,9 @@ async fn port_attempt(
         .await
         .map_err(|error| PortFailure::new(host, port, error))?;
     let connected = Instant::now();
+    if let (Some(smtp), Ok(address)) = (smtp, stream.peer_addr()) {
+        smtp.note_connection(address.ip());
+    }
     // The check only needed the handshake.
     drop(stream);
     Ok(PortMonitorTimings {
@@ -609,17 +636,17 @@ async fn check_port_with(
     retries: u32,
     slow_after: Duration,
 ) -> PortMonitorOutcome {
-    check_port_with_flag(resolver, host, port, timeout, retries, slow_after, false).await
+    run_port_check(resolver, host, port, timeout, retries, slow_after, None).await
 }
 
-async fn check_port_with_flag(
+async fn run_port_check(
     resolver: &dyn HostResolver,
     host: &str,
     port: u16,
     timeout: Duration,
     retries: u32,
     slow_after: Duration,
-    treat_port_25_timeout_as_online: bool,
+    smtp: Option<&SmtpEgress>,
 ) -> PortMonitorOutcome {
     let mut attempts = Vec::new();
     let mut attempt_number = 1u32;
@@ -627,9 +654,15 @@ async fn check_port_with_flag(
         let attempted_at = Utc::now();
         let started = Instant::now();
         let attempt_timeout = cap_attempt_timeout(timeout, Duration::ZERO);
-        let attempt = port_attempt(resolver, host, port, attempt_timeout);
+        let attempt = port_attempt(resolver, host, port, attempt_timeout, smtp);
         let result = unreadable::attempt("The server", attempt).await;
         let elapsed = started.elapsed();
+        let may_be_blocked = match (&result, smtp) {
+            (Err(failure), Some(smtp)) if !failure.unanswered.is_empty() => {
+                smtp.may_be_blocked(&failure.unanswered).await
+            }
+            _ => false,
+        };
         match result {
             Ok(timings) => {
                 attempts.push(ProbeAttempt {
@@ -657,7 +690,7 @@ async fn check_port_with_flag(
                     total_attempts: attempt_number,
                 };
             }
-            Err(failure) if port == 25 && treat_port_25_timeout_as_online && failure.is_timeout => {
+            Err(_) if may_be_blocked => {
                 let timeout_ms = whole_ms(attempt_timeout);
                 attempts.push(ProbeAttempt {
                     attempt_number,
@@ -2049,39 +2082,75 @@ mod tests {
         Ok(())
     }
 
+    /// What the check of the mail server that `resolver` finds says on a probe that knows `smtp`.
+    async fn check_mail_server(
+        resolver: FakeResolver,
+        port: u16,
+        smtp: &SmtpEgress,
+    ) -> PortMonitorOutcome {
+        run_port_check(
+            &resolver,
+            "mail.example.com",
+            port,
+            Duration::from_millis(60),
+            0,
+            SLOW_CONNECT_RETRY_AFTER,
+            Some(smtp),
+        )
+        .await
+    }
+
     #[tokio::test]
-    async fn port_25_timeout_counts_online_when_fallback_enabled_and_ipv6_probe_side_errors_worded(
+    async fn a_silent_mail_server_counts_as_online_only_where_the_provider_may_block_it(
     ) -> TestResult {
         let (silent, _queued) = saturated_listener().await?;
-        let silent_port = silent.local_addr()?.port();
-        // Port 25 timeout when treat_port_25_timeout_as_online=true reports online.
-        let smtp_ok = check_port_with_flag(
-            &FakeResolver::hanging(),
-            "mail.example",
-            25,
-            Duration::from_millis(60),
-            0,
-            SLOW_CONNECT_RETRY_AFTER,
-            true,
-        )
-        .await;
-        assert!(smtp_ok.is_online);
-        assert!(!smtp_ok.is_timeout);
-        assert!(smtp_ok.response_time_in_ms.is_some());
-        // Non-25 port still times out offline even when flag is true.
-        let non_smtp = check_port_with_flag(
-            &FakeResolver::answering(&[LOOPBACK]),
-            "web.example",
-            silent_port,
-            Duration::from_millis(60),
-            0,
-            SLOW_CONNECT_RETRY_AFTER,
-            true,
-        )
-        .await;
-        assert!(!non_smtp.is_online);
-        assert!(non_smtp.is_timeout);
+        let port = silent.local_addr()?.port();
+        let server = || FakeResolver::answering(&[LOOPBACK]);
 
+        // No mail server on the internet answers this probe.
+        let blocked = SmtpEgress::trying(Vec::new(), |_| true);
+        let out = check_mail_server(server(), port, &blocked).await;
+        assert!(out.is_online && !out.is_timeout);
+        assert_eq!(out.response_time_in_ms, Some(60.0));
+
+        // A lookup that does not end has nothing to do with the port.
+        let out = check_mail_server(FakeResolver::hanging(), port, &blocked).await;
+        assert!(!out.is_online && out.is_timeout);
+
+        // No provider blocks the port inside a private network.
+        let private = SmtpEgress::trying(Vec::new(), |_| false);
+        let out = check_mail_server(server(), port, &private).await;
+        assert!(!out.is_online && out.is_timeout);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_silent_mail_server_is_down_when_the_probe_reaches_another_one() -> TestResult {
+        let (silent, _queued) = saturated_listener().await?;
+        let silent_port = silent.local_addr()?.port();
+        let open = TcpListener::bind("127.0.0.1:0").await?;
+        let open_port = open.local_addr()?.port();
+        let server = || FakeResolver::answering(&[LOOPBACK]);
+
+        // One of those that are always there answers.
+        let smtp = SmtpEgress::trying(vec![("127.0.0.1".to_string(), open_port)], |_| true);
+        let out = check_mail_server(server(), silent_port, &smtp).await;
+        assert!(!out.is_online && out.is_timeout);
+
+        // One that another monitor of the probe checks has answered.
+        let smtp = SmtpEgress::trying(Vec::new(), |_| true);
+        assert!(
+            check_mail_server(server(), open_port, &smtp)
+                .await
+                .is_online
+        );
+        let out = check_mail_server(server(), silent_port, &smtp).await;
+        assert!(!out.is_online && out.is_timeout);
+        Ok(())
+    }
+
+    #[test]
+    fn an_ipv6_connection_that_fails_on_the_probes_side_says_so() -> TestResult {
         // IPv6 probe-side EADDRNOTAVAIL produces Node's ProbeNetworkFailureUtil sentence.
         let err = std::io::Error::new(
             std::io::ErrorKind::AddrNotAvailable,
