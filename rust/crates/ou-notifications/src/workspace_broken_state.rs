@@ -296,16 +296,11 @@ impl std::fmt::Debug for BrokenNotice {
 }
 
 impl BrokenNotice {
-    /// The notice as the process's settings configure it: the Dashboard at `HTTP_PROTOCOL://HOST`.
-    pub fn from_settings(setting: impl Fn(&str) -> Option<String>) -> Self {
-        let host = setting("HOST").unwrap_or_default();
+    /// The notice as the server's settings configure it: the Dashboard at `HTTP_PROTOCOL://HOST`.
+    pub fn from_env(env: &EnvSource) -> Self {
+        let host = env.get("HOST").unwrap_or_default();
         let host = host.trim().trim_end_matches('/');
-        // `parseEnumEnvVar("HTTP_PROTOCOL", ["http", "https"], "http", { isExact: true })`.
-        let protocol = if setting("HTTP_PROTOCOL").as_deref() == Some("https") {
-            "https"
-        } else {
-            "http"
-        };
+        let protocol = env.http_protocol();
         Self {
             mail: None,
             dashboard_url: (!host.is_empty()).then(|| format!("{protocol}://{host}/dashboard")),
@@ -382,7 +377,7 @@ fn server_mail_service_from_env(service: Arc<PgService>, env: &EnvSource) -> Mai
         .iter()
         .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
         .collect();
-    let notice = BrokenNotice::from_settings(|name| env.get(name).map(str::to_string));
+    let notice = BrokenNotice::from_env(env);
     let admin_dashboard_url = notice
         .dashboard_url
         .as_deref()
@@ -899,15 +894,11 @@ mod tests {
     #[test]
     fn the_dashboard_is_where_the_server_says_it_is() {
         let settings = |host: Option<&'static str>, protocol: Option<&'static str>| {
-            BrokenNotice::from_settings(move |name| {
-                match name {
-                    "HOST" => host,
-                    "HTTP_PROTOCOL" => protocol,
-                    _ => None,
-                }
-                .map(str::to_string)
-            })
-            .dashboard_url
+            let set = [("HOST", host), ("HTTP_PROTOCOL", protocol)];
+            let set = set
+                .into_iter()
+                .filter_map(|(name, value)| Some((name, value?)));
+            BrokenNotice::from_env(&EnvSource::from_pairs(set)).dashboard_url
         };
         assert_eq!(
             settings(Some("ou.test"), Some("https")).as_deref(),

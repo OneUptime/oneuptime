@@ -1038,10 +1038,7 @@ fn public_url_from_env(env: &EnvSource) -> String {
     let host = env
         .get_non_empty("HOST")
         .unwrap_or_else(|| "localhost".to_string());
-    let protocol = env
-        .get_non_empty("HTTP_PROTOCOL")
-        .unwrap_or_else(|| "https".to_string());
-    format!("{}://{}", protocol.trim_end_matches("://"), host)
+    format!("{}://{host}", env.http_protocol())
 }
 
 /// Stripe, with `BILLING_PRIVATE_KEY` (Node's `BillingPrivateKey`, empty when
@@ -1100,6 +1097,25 @@ mod tests {
     use ou_cache::CacheBackend;
     use std::time::Duration;
     use uuid::Uuid;
+
+    /// The links of billing emails start with the address people reach the server at: `https`
+    /// where `HTTP_PROTOCOL` says exactly that, else `http` (#17390).
+    #[test]
+    fn a_billing_email_links_to_where_people_reach_the_server() {
+        for (protocol, link) in [
+            (None, "http://oneuptime.example.com"),
+            (Some(""), "http://oneuptime.example.com"),
+            (Some("http"), "http://oneuptime.example.com"),
+            (Some("https"), "https://oneuptime.example.com"),
+            (Some("HTTPS"), "http://oneuptime.example.com"),
+        ] {
+            let mut env = EnvSource::from_pairs([("HOST", "oneuptime.example.com")]);
+            if let Some(protocol) = protocol {
+                env.set("HTTP_PROTOCOL", protocol);
+            }
+            assert_eq!(public_url_from_env(&env), link, "{protocol:?}");
+        }
+    }
 
     #[test]
     fn what_cannot_be_built_is_nothing_and_said_in_the_log(
