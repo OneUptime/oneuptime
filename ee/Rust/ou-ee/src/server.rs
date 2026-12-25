@@ -44,6 +44,7 @@ use ou_db_pg::{AuditEmitter, HookRegistryError, PgHookRegistry, PgService};
 use ou_domain_core::billing_projects::ProjectBillingHooks as CoreProjectBillingHooks;
 use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_frontend_host::spa::ProductBranding;
+use ou_notifications::operator_slack::OperatorSlackWebhooks;
 use ou_security::CaptchaVerifier;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
@@ -82,7 +83,7 @@ use crate::pg_license::{
     PgEnterpriseLicensing, PgLicenseApiState, PgLicenseStore,
 };
 use crate::pg_marketplace::{
-    build_pg_cloud_marketplace_api_router, PgCloudMarketplaceState, PgMarketplaceStore,
+    build_pg_cloud_marketplace_api_router, NewProjects, PgCloudMarketplaceState, PgMarketplaceStore,
 };
 use crate::pg_scim::{
     build_pg_scim_api_router, build_pg_scim_identity_router, register_scim_model_hooks,
@@ -384,6 +385,8 @@ pub struct OneUptimeEnterprise {
     scim_encryption_secret: Arc<RwLock<String>>,
     /// Optional custom trusted Ed25519 license key ring (defaults to production ring).
     custom_key_ring: Option<TrustedLicenseKeyRing>,
+    /// Where Vercel's keys and its API are, when not at Vercel (tests).
+    vercel_at: Option<(String, String)>,
     /// Whether this server runs with billing (`BILLING_ENABLED=true`).
     billing_enabled: AtomicBool,
 }
@@ -410,6 +413,15 @@ impl OneUptimeEnterprise {
     pub fn with_license_key_ring(key_ring: TrustedLicenseKeyRing) -> Self {
         Self {
             custom_key_ring: Some(key_ring),
+            ..Self::default()
+        }
+    }
+
+    /// Creates an `OneUptimeEnterprise` module that reads Vercel's keys from `jwks_url` and calls
+    /// its API at `api_url` (used by integration tests with stand-ins for both).
+    pub fn with_vercel_at(jwks_url: &str, api_url: &str) -> Self {
+        Self {
+            vercel_at: Some((jwks_url.to_string(), api_url.to_string())),
             ..Self::default()
         }
     }
@@ -546,7 +558,7 @@ impl OneUptimeEnterprise {
     fn vercel_provider(&self, context: &EnterpriseContext<'_>) -> VercelProvider {
         let datastores = context.datastores;
         let plan_changes = MarketplacePlanChanges::new(Arc::clone(&self.billing_hook_runtime));
-        VercelProvider::from_env(
+        let provider = VercelProvider::from_env(
             datastores.postgres.clone(),
             context.env,
             Arc::new(Semaphore::from_backend(datastores.cache.as_deref())),
@@ -554,7 +566,11 @@ impl OneUptimeEnterprise {
         )
         .telling(self.subscription_notices(context.env, datastores))
         .telling_plan_changes(Arc::new(plan_changes), context.database.saas_analytics())
-        .with_records(context.database.service(), context.database.permissions())
+        .with_records(new_projects(context));
+        match &self.vercel_at {
+            Some((jwks_url, api_url)) => provider.with_vercel_at(jwks_url, api_url),
+            None => provider,
+        }
     }
 
     /// Who hears here that a project's subscription changed.
@@ -768,6 +784,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
         marketplace.semaphore =
             Arc::new(Semaphore::from_backend(context.datastores.cache.as_deref()));
         marketplace.cache = Some(context.datastores.cache_backend());
+        marketplace.new_projects = new_projects(context);
         let marketplace_state = Arc::new(marketplace);
 
         let mut out = Vec::new();
@@ -1050,6 +1067,17 @@ fn resolve_auth(context: &EnterpriseContext<'_>) -> Arc<dyn AuthResolver> {
             PgAuthSettings::default(),
             context.signing_key.active_key().to_string(),
         )),
+    }
+}
+
+/// What completes a project made for a marketplace purchase on this server, and who hears of it.
+fn new_projects(context: &EnterpriseContext<'_>) -> NewProjects {
+    let setting = |name: &str| context.env.get_non_empty(name);
+    NewProjects {
+        records: context.database.service(),
+        permissions: context.database.permissions(),
+        operator_slack: OperatorSlackWebhooks::from_lookup(setting),
+        analytics: context.database.saas_analytics(),
     }
 }
 

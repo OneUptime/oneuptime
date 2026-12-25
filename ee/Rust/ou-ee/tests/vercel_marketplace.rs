@@ -6,6 +6,8 @@
 
 #[path = "support/fake_marketplace.rs"]
 mod fake_marketplace;
+#[path = "support/new_project.rs"]
+mod new_project;
 
 use async_trait::async_trait;
 use aws_lc_rs::encoding::AsDer;
@@ -21,6 +23,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Utc};
 use fake_marketplace::{FakeMarketplace, Seen};
 use http_body_util::BodyExt;
+use new_project::{unlike_one_made_in_the_dashboard, Hearers};
 use ou_app::database::AppDatabase;
 use ou_app::datastores::Datastores;
 use ou_app::enterprise::{EnterpriseContext, EnterpriseModule};
@@ -40,9 +43,6 @@ use ou_db_pg::{
     PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
 };
 use ou_domain_core::billing_projects::ProjectBillingHooks;
-use ou_domain_core::saas_analytics::{
-    ProductAnalyticsClient, ProductAnalyticsConfig, SaasAnalytics,
-};
 use ou_ee::billing::BillingMailer;
 use ou_ee::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
@@ -259,13 +259,15 @@ struct Cloud {
     vercel: FakeMarketplace,
     /// The channel where the people who run the server read of subscriptions.
     slack: FakeMarketplace,
-    /// Where the product's analytics go.
-    analytics: FakeMarketplace,
+    /// Who hears of a new project, and the product's analytics.
+    hearers: Hearers,
     mailbox: Arc<Mailbox>,
     access: Arc<PgAuthResolver>,
     signer: Signer,
     router: Router,
     provider: Arc<VercelProvider>,
+    /// Where the stand-ins for Vercel's keys and its API are.
+    vercel_at: (String, String),
     semaphore: Arc<Semaphore>,
     executor: EnterpriseJobExecutor,
 }
@@ -287,7 +289,7 @@ impl Cloud {
         semaphore: Arc<Semaphore>,
         vercel_api: Option<String>,
     ) -> Fallible<Self> {
-        Self::built(pool, settings, semaphore, vercel_api, None).await
+        Self::built(pool, settings, semaphore, vercel_api, false).await
     }
 
     /// OneUptime Cloud with its records, every table's hooks and all, as a server has them:
@@ -296,12 +298,8 @@ impl Cloud {
         pool: &PgPool,
         settings: &[(&'static str, &'static str)],
     ) -> Fallible<Self> {
-        let env = EnvSource::from_pairs(settings.iter().copied());
-        let mut datastores = Datastores::connect(&env, std::time::Duration::ZERO).await?;
-        datastores.postgres = pool.clone();
-        let database = AppDatabase::new(&env, &datastores)?;
         let semaphore = Arc::new(Semaphore::in_process());
-        Self::built(pool, settings, semaphore, None, Some(database)).await
+        Self::built(pool, settings, semaphore, None, true).await
     }
 
     async fn built(
@@ -309,12 +307,14 @@ impl Cloud {
         settings: &[(&'static str, &'static str)],
         semaphore: Arc<Semaphore>,
         vercel_api: Option<String>,
-        database: Option<AppDatabase>,
+        has_records: bool,
     ) -> Fallible<Self> {
         ou_testkit::trace_everything();
         let env = EnvSource::from_pairs(settings.iter().copied());
         let signer = Signer::new()?;
         let keys = FakeMarketplace::default();
+        // Read by this server, and by one put together beside it.
+        keys.answer_json(200, signer.key_set.clone());
         keys.answer_json(200, signer.key_set.clone());
         let keys = keys.serve().await?;
         let vercel = FakeMarketplace::default();
@@ -343,11 +343,7 @@ impl Cloud {
             mailer: Some(mailbox.clone()),
             dashboard_url: "https://oneuptime.com/dashboard".to_string(),
         });
-        let analytics = FakeMarketplace::default();
-        let product_analytics = ProductAnalyticsClient::new(ProductAnalyticsConfig {
-            api_key: Some("phc_key".to_string()),
-            host: Some(analytics.serve().await?),
-        });
+        let hearers = Hearers::default();
         let provider = VercelProvider::from_env(
             pool.clone(),
             &env,
@@ -358,14 +354,12 @@ impl Cloud {
         .telling(notices)
         .telling_plan_changes(
             Arc::new(MarketplacePlanChanges::new(Arc::new(plan_changes))),
-            Arc::new(SaasAnalytics {
-                product_analytics,
-                ..SaasAnalytics::default()
-            }),
+            hearers.analytics().await?,
         );
-        let provider = match database {
-            Some(database) => provider.with_records(database.service(), database.permissions()),
-            None => provider,
+        let provider = if has_records {
+            provider.with_records(hearers.told_by(&env, pool, &access).await?)
+        } else {
+            provider
         };
         assert!(!format!("{provider:?}").contains(CLIENT_SECRET));
         let provider = Arc::new(provider);
@@ -389,17 +383,18 @@ impl Cloud {
             None,
         )
         .with_semaphore(Arc::clone(&semaphore))
-        .with_vercel_marketplace_api(VercelMarketplaceApi::new(http).with_base_url(vercel_at));
+        .with_vercel_marketplace_api(VercelMarketplaceApi::new(http).with_base_url(&vercel_at));
         Ok(Self {
             pool: pool.clone(),
             vercel,
             slack,
-            analytics,
+            hearers,
             mailbox,
             access,
             signer,
             router: build_vercel_marketplace_router(Arc::clone(&provider)),
             provider,
+            vercel_at: (keys, vercel_at),
             semaphore,
             executor: EnterpriseJobExecutor::new(Arc::new(context)),
         })
@@ -706,7 +701,7 @@ async fn only_vercel_is_answered_and_only_about_the_installation_its_token_names
         };
         assert_eq!(status, expected, "{path}");
     }
-    let kept = cloud.add("Shop", "").await?;
+    let kept = cloud.add("Another shop", "").await?;
     assert_ne!(
         kept["id"],
         json!(resource),
@@ -1094,6 +1089,89 @@ async fn a_resource_is_a_project_of_its_own_with_the_secrets_its_projects_send_w
         let (status, _) = cloud.call(&adas(), method, path, json!({})).await?;
         assert_eq!(status, StatusCode::CONFLICT);
     }
+    Ok(())
+}
+
+/// A resource's project is the one the person who adds it would have got in the Dashboard, billed
+/// by Vercel: with every setting and record it starts with, and who made it. The people who run
+/// the server and the product's analytics hear of it once, though Vercel may send the resource
+/// again. A name another project of that person has is an error of the form's field, and a
+/// resource that cannot be kept leaves no project (#17643).
+#[tokio::test]
+async fn a_resources_project_starts_as_one_made_in_the_dashboard() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let mut cloud = Cloud::with_records(&pool, &settings()).await?;
+    let server = Server::beside(&cloud).await?;
+    cloud.install().await?;
+    let shop = cloud.add("Shop", "key-1").await?;
+    assert_eq!(cloud.add("Shop", "key-1").await?["id"], shop["id"]);
+    let project = cloud.purchase(&shop).await?["projectId"].clone();
+    let bought = project.as_str().ok_or("a project")?;
+    let of_the_purchase = ["MarketplaceSubscription", "TelemetryIngestionKey"];
+    let unlike = |project: Uuid| {
+        unlike_one_made_in_the_dashboard(&server.records, &pool, project, &of_the_purchase)
+    };
+    assert_eq!(unlike(bought.parse()?).await?, Vec::<String>::new());
+    let made = format!(
+        "*Project Created:*\n*Project Name:* Shop\n*Project ID:* {bought}\n*Created By:* Ada Lovelace (ada@acme.test)\n*Plan:* Growth\n*Subscription Status:* active"
+    );
+    assert_eq!(cloud.hearers.slack.slack_texts(1).await, [made]);
+    let events = cloud.hearers.analytics.arrived(1).await;
+    assert_eq!(events.len(), 1);
+    let event = events[0].json();
+    assert_eq!(event["event"], json!("server/project_created"));
+    assert_eq!(event["distinct_id"], json!("ada@acme.test"));
+
+    // Ada has a project of that name, whatever its case. Grace has none.
+    let path = format!("installations/{INSTALLATION}/resources");
+    let asked = |name: &str, key: &str| {
+        json!({ "name": name, "productId": "iap_oneuptime", "billingPlanId": "growth",
+                "metadata": { "createStatusPage": false }, "key": key })
+    };
+    let shop_again = asked(" SHOP ", "key-2");
+    let (status, answer) = cloud.call(&adas(), Method::POST, &path, shop_again).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    let taken = "You already have a project with the same name. Choose another name.";
+    assert_eq!(
+        answer["error"]["fields"],
+        json!([{ "key": "name", "message": taken }])
+    );
+    let graces = with(adas(), "user_email", json!("grace@acme.test"));
+    let graces_shop = asked("Shop", "key-3");
+    let (status, answer) = cloud
+        .call(&graces, Method::POST, &path, graces_shop)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    // The purchase cannot be kept: neither the project nor Bo's new account is.
+    refuse(&cloud, "INSERT", "MarketplaceSubscription").await?;
+    let bos = with(adas(), "user_email", json!("bo@acme.test"));
+    let news = asked("News", "key-4");
+    let (status, answer) = cloud.call(&bos, Method::POST, &path, news).await?;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+    let no_news = cloud.row("Project", "name = 'News'").await?;
+    let no_bo = cloud.row("User", "email = 'bo@acme.test'").await?;
+    assert_eq!([no_news, no_bo], [Value::Null, Value::Null]);
+    assert_eq!(cloud.hearers.slack.slack_texts(2).await.len(), 2);
+    cloud
+        .change(r#"DROP TRIGGER refused ON "MarketplaceSubscription""#)
+        .await?;
+
+    // OneUptime Cloud's own server, put together as it is there, makes the same project, and lets
+    // Ada, whose projects it remembers, into it at once.
+    let ada = cloud.row("User", "email = 'ada@acme.test'").await?["_id"].clone();
+    let ada = ada.as_str().ok_or("Ada")?;
+    let known = server.resolver.get_user_global_permissions(ada).await?;
+    assert!(known.project_ids.iter().any(|project| project == bought));
+    cloud.router = server.router.clone();
+    let blog = cloud.add("Blog", "key-5").await?;
+    let project = cloud.purchase(&blog).await?["projectId"].clone();
+    let blog = project.as_str().ok_or("a project")?;
+    let known = server.resolver.get_user_global_permissions(ada).await?;
+    assert!(known.project_ids.iter().any(|project| project == blog));
+    assert_eq!(unlike(blog.parse()?).await?, Vec::<String>::new());
     Ok(())
 }
 
@@ -1767,9 +1845,6 @@ async fn a_plan_changed_on_vercel_is_told_as_one_changed_in_the_dashboard() -> T
     let shop = cloud.add("Shop", "").await?;
     let project = cloud.purchase(&shop).await?["projectId"].clone();
     let project_is = format!("_id = '{}'", project.as_str().ok_or("a project")?);
-    cloud
-        .change(r#"UPDATE "Project" SET "createdOwnerEmail" = 'ada@acme.test'"#)
-        .await?;
     let path = format!(
         "installations/{INSTALLATION}/resources/{}",
         shop["id"].as_str().ok_or("a resource")?
@@ -1787,7 +1862,7 @@ async fn a_plan_changed_on_vercel_is_told_as_one_changed_in_the_dashboard() -> T
     assert_eq!(status, StatusCode::OK, "{moved}");
     assert_eq!(standing(&access, &project).await?, now_on(PlanType::Scale));
     assert_eq!(cloud.slack.slack_texts(1).await.len(), 1);
-    assert_eq!(cloud.analytics.arrived(1).await.len(), 1);
+    assert_eq!(cloud.hearers.analytics.arrived(1).await.len(), 1);
     assert!(cloud.mailbox.0.lock().is_empty());
 
     // The project uses what the larger plan sells, at its price for a year. A new name, sent with
@@ -1847,7 +1922,7 @@ async fn a_plan_changed_on_vercel_is_told_as_one_changed_in_the_dashboard() -> T
     plans.sort();
     assert_eq!(plans, ["*Plan:* Free", "*Plan:* Growth", "*Plan:* Scale"]);
     let mut moves: Vec<Value> = Vec::new();
-    for seen in cloud.analytics.arrived(3).await {
+    for seen in cloud.hearers.analytics.arrived(3).await {
         assert_eq!(seen.uri, "/capture/");
         let event = seen.json();
         assert_eq!(event["event"], json!("server/subscription_plan_changed"));
@@ -1862,7 +1937,7 @@ async fn a_plan_changed_on_vercel_is_told_as_one_changed_in_the_dashboard() -> T
 
     // OneUptime Cloud's own server, put together as it is there, goes by the plan at once and
     // emails the owners too: this one has no mail server, which the project's email log says.
-    let server = Server::on(&pool).await?;
+    let server = Server::beside(&cloud).await?;
     cloud.router = server.router.clone();
     let checks = &server.resolver;
     assert_eq!(standing(checks, &project).await?, now_on(PlanType::Growth));
@@ -1945,7 +2020,7 @@ async fn an_unpaid_invoice_suspends_a_teams_projects_until_it_is_paid() -> TestR
         .await?;
     assert_eq!(cloud.purchase(&shop).await?["status"], json!("Active"));
     // OneUptime Cloud's own server, put together as it is there, goes by it too.
-    let server = Server::on(&pool).await?;
+    let server = Server::beside(&cloud).await?;
     let stand_in = std::mem::replace(&mut cloud.router, server.router.clone());
     for (event, is_unpaid) in [
         ("marketplace.invoice.overdue", true),
@@ -1991,12 +2066,16 @@ struct Server {
 }
 
 impl Server {
-    async fn on(pool: &PgPool) -> Fallible<Self> {
+    /// Put together beside `cloud`, on its database, with its stand-ins for Vercel.
+    async fn beside(cloud: &Cloud) -> Fallible<Self> {
+        let pool = &cloud.pool;
+        let (keys, api) = &cloud.vercel_at;
         let env = EnvSource::from_pairs(settings());
         let config = AppConfig::from_env(&env, Some(AppRole::All), None)?;
         let mut datastores = Datastores::connect(&env, Duration::ZERO).await?;
         datastores.postgres = pool.clone();
-        let module: Arc<dyn EnterpriseModule> = Arc::new(OneUptimeEnterprise::default());
+        let module = OneUptimeEnterprise::with_vercel_at(keys, api);
+        let module: Arc<dyn EnterpriseModule> = Arc::new(module);
         let database = AppDatabase::with_enterprise(&env, &datastores, Some(&module))?;
         let signing_key = TokenSigningKey::from_encryption_secret(Some(SECRET));
         let resolver = Arc::new(
@@ -2163,8 +2242,8 @@ async fn someone_who_leaves_the_team_is_out_of_its_projects_from_their_next_requ
         return Ok(());
     };
     PgJobQueue::new(pool.clone()).ensure_schema().await?;
-    let server = Server::on(&pool).await?;
     let mut cloud = Cloud::new(&pool).await?;
+    let server = Server::beside(&cloud).await?;
     cloud.install().await?;
 
     // Ada alone owns Shop. Grace owns Blog and Docs, and Ada owns Blog beside her. Whoever made a
@@ -3228,13 +3307,13 @@ async fn a_monitor_is_made_only_where_the_server_and_the_project_can_have_it() -
     };
     let cloud = Cloud::with_records(&pool, &settings()).await?;
     cloud.install().await?;
-    let with_page = |key| cloud.add_with("Shop", key, json!({}));
+    let with_page = |name, key| cloud.add_with(name, key, json!({}));
 
     // Monitors switched off: the connection is remembered, with no monitor.
     let mut monitors_off = settings();
     monitors_off.push(("SERVER_PRODUCTS", "status-pages"));
     let without_monitors = Cloud::with_records(&pool, &monitors_off).await?;
-    let first = with_page("key-1").await?;
+    let first = with_page("One", "key-1").await?;
     let project = cloud.purchase(&first).await?["projectId"].clone();
     connect(
         &without_monitors,
@@ -3268,7 +3347,7 @@ async fn a_monitor_is_made_only_where_the_server_and_the_project_can_have_it() -
     let mut pages_off = settings();
     pages_off.push(("SERVER_PRODUCTS", "monitors"));
     let without_pages = Cloud::with_records(&pool, &pages_off).await?;
-    let second = with_page("key-2").await?;
+    let second = with_page("Two", "key-2").await?;
     let project = cloud.purchase(&second).await?["projectId"].clone();
     connect(
         &without_pages,
@@ -3293,7 +3372,7 @@ async fn a_monitor_is_made_only_where_the_server_and_the_project_can_have_it() -
 
     // The page takes no more monitors: a monitor, on no page.
     refuse(&cloud, "INSERT", "StatusPageResource").await?;
-    let third = with_page("key-3").await?;
+    let third = with_page("Three", "key-3").await?;
     let project = cloud.purchase(&third).await?["projectId"].clone();
     connect(&cloud, &third, "prj_3", "three", Some("three.acme.test")).await?;
     assert_eq!(monitors_in(&cloud, &project).await?.len(), 1);
