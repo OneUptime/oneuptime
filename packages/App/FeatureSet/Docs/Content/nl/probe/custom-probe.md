@@ -478,7 +478,7 @@ spec:
 Wat via de proxy gaat:
 
 - **De eigen verzoeken van de sonde aan OneUptime.**
-- **De HTTP-controles van monitors**: Website-, API-, Externe statuspagina-, Custom Code-, SSL-certificaat-, synthetische en domeinmonitors. SSL-certificaat- en synthetische monitors gebruiken `HTTPS_PROXY_URL`, of `HTTP_PROXY_URL` als alleen die is ingesteld.
+- **De HTTP-controles van monitors**: Website-, API-, Externe statuspagina-, SSL-certificaat-, synthetische en domeinmonitors. SSL-certificaat- en synthetische monitors gebruiken `HTTPS_PROXY_URL`, of `HTTP_PROXY_URL` als alleen die is ingesteld. De verzoeken van Custom Code-monitors gaan rechtstreeks, zonder de proxy.
 - **Niet de andere controles.** Ping, Port, DNS, SNMP en de andere controles die geen HTTP zijn, maken rechtstreeks verbinding.
 
 Een item in `NO_PROXY` is een hostnaam (`api.internal`), een domein met een punt of `*.` ervoor voor elke naam eronder (`.internal.example.com`), elk van beide met een `:port`, een adres (`10.0.0.5`, `fd00::5`), een adresbereik (`10.0.0.0/8`, `fd00::/8`), of `*` voor alles. Een bereik komt overeen met een monitor waarvan de URL een adres in dat bereik bevat, niet met een hostnaam die naar een adres erin wordt omgezet: zet zulke namen er ook in. Elke monitor leest de lijst op dezelfde manier, en de sonde logt bij het starten een waarschuwing voor elk item dat ze niet kan lezen, en negeert dat item. De namen in kleine letters `http_proxy`, `https_proxy` en `no_proxy`, en `HTTP_PROXY` en `HTTPS_PROXY`, werken ook.
@@ -535,7 +535,7 @@ Docker Engine 27 en nieuwer kiest een IPv6-subnet voor het netwerk en maskeert h
 
 Een [netwerk-discoveryscan](/docs/monitor/network-device-monitor) met **Windows-namen opzoeken (NetBIOS)** ingeschakeld stuurt vanaf de sonde NetBIOS-naamopzoekingen (NBSTAT) naar elke host zonder SNMP-systeemnaam. Sta voor scans die dit gebruiken dit verkeer toe:
 
-- **Welke hosts worden bevraagd:** gevonden hosts die noch een SNMP-systeemnaam noch een reverse-DNS-naam (PTR) hebben, en alleen op privéadressen (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) of carrier-grade-NAT-adressen (`100.64.0.0/10`). Openbare adressen worden nooit bevraagd, en een host waarvan de reverse-DNS-opzoeking vanaf de sonde een naam opleverde, krijgt nooit een opzoeking. Een host waarvan de opzoeking mislukte, verliep of werd overgeslagen toen het tijdsbudget van de opzoekingen op was, kan nog steeds worden bevraagd, ook als hij een PTR-record heeft.
+- **Welke hosts worden bevraagd:** alle gevonden hosts zonder SNMP-systeemnaam, en alleen op privéadressen (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) of carrier-grade-NAT-adressen (`100.64.0.0/10`). Openbare adressen worden nooit bevraagd. Hosts die ook geen reverse-DNS-naam (PTR) hebben, worden eerst bevraagd, en daarna de hosts die er wel een hebben.
 - **Uitgaand:** UDP vanaf één tijdelijke (willekeurige, hoge) bronpoort op de sonde naar UDP-poort 137 op die hosts. De proxy-instellingen hierboven gelden er niet voor.
 - **Inkomend:** de antwoorden, van UDP-poort 137 op elke host terug naar die tijdelijke poort. Een stateful firewall staat ze automatisch toe. Zonder ze blijven de hosts bij hun IP-adres genoemd.
 

@@ -230,7 +230,7 @@ Ligá-la **não** abre o loopback, o link-local nem o endpoint de metadados da n
 > [!WARNING]
 > Deixe-a desligada nas sondas que você opera em nome de outras pessoas.
 
-Atrás de um proxy de saída (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), uma sonda envia por ele as requisições HTTP dos seus monitores, exceto para os hosts que o `NO_PROXY` dela nomeia, e um proxy fora da sua rede normalmente não consegue alcançar um endereço privado. Liste esses hosts no `NO_PROXY` da sonda como você os lista para o servidor: pelo nome, por um sufixo como `.corp.example` ou por uma faixa de endereços como `10.0.0.0/8`. Uma faixa corresponde a um monitor cuja URL contém um endereço dentro dela, não a um nome de host que resolve para dentro dela. Todo monitor da sonda lê a lista da mesma forma: veja [Conectar através de um proxy](/docs/probe/custom-probe#conectar-através-de-um-proxy).
+Atrás de um proxy de saída (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`), uma sonda envia por ele as requisições HTTP dos seus monitores, exceto para os hosts que o `NO_PROXY` dela nomeia, e um proxy fora da sua rede normalmente não consegue alcançar um endereço privado. Liste esses hosts no `NO_PROXY` da sonda como você os lista para o servidor: pelo nome, por um sufixo como `.corp.example` ou por uma faixa de endereços como `10.0.0.0/8`. Uma faixa corresponde a um monitor cuja URL contém um endereço dentro dela, não a um nome de host que resolve para dentro dela. Todo monitor da sonda lê a lista da mesma forma: veja [Conectar através de um proxy](/docs/probe/custom-probe#conectar-através-de-um-proxy). As requisições dos monitores Custom Code vão diretamente, sem o proxy.
 
 ## Verificando se funciona
 
