@@ -167,6 +167,7 @@ Varje rad visar vad som startade körningen, när, dess **Status** och vem som b
 Att arkivera tar en policy ur drift och behåller allt: öppna policyns **Inställningar** och klicka på **Arkivera** på dess arkiveringskort, eller markera policyer i listan och välj **Arkivera**.
 
 - En arkiverad policy larmar ingen. Incidenter och larm som använder den hoppar över den, och en körning som fortfarande eskalerar slutar vid sitt nästa steg.
+- Regler, mallar, budgetar och monitorkriterier som har den behåller den. Den kan inte läggas till i andra förrän den har avarkiverats.
 - Den lämnar listan **Jourpolicyer** för **Jour → Avancerad → Arkiverade policyer**, där **Avarkivera** sätter den i drift igen. Den behåller sitt namn: den som skapar en ny policy med det namnet uppmanas att avarkivera den här i stället.
 
 **Ta bort policy**, under **Avancerad**, tar bort policyn med dess eskaleringsregler och användaråsidosättningar. Borttagning från listan frågar först och föreslår att arkivera i stället.

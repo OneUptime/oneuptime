@@ -3,8 +3,10 @@
 //! labels, incident roles and postmortem and security case statuses and priorities. Archiving
 //! retires a value without touching a record that has it. The values OneUptime itself moves
 //! records into are never archived, and a project keeps at least one severity that is not.
-//! No database here: `archivable_value_guard` reads the rows.
+//! No database here: `ou_model_hooks::archivable_value_guard` reads the rows around a change of
+//! a value itself, and [`crate::archived_picks`] around a write of a record that picks one.
 
+use ou_config::js;
 use serde_json::{Map, Value};
 
 /// A row OneUptime relies on, by the column that marks it (`ArchivableValueProtection`): a
@@ -303,6 +305,18 @@ pub const SECURITY_CASE_PRIORITY: ArchivableValueDefinition = ArchivableValueDef
     keeps_one_live_reason: None,
 };
 
+/// On-call policies, archived like these values, under rules of their own: a record that has an
+/// archived one keeps it, and it pages nobody. So nothing that is set up to page later may be
+/// given one: a monitor's criteria, and the tables [`crate::archived_picks`] names.
+pub static ON_CALL_POLICY: ArchivableValueDefinition = ArchivableValueDefinition {
+    table: "OnCallDutyPolicy",
+    singular: "on-call policy",
+    plural: "on-call policies",
+    settings_path: "On-Call > Advanced > Archived Policies",
+    protections: &[],
+    keeps_one_live_reason: None,
+};
+
 /// Node's `ARCHIVABLE_VALUES`, every kind by its table.
 pub const ARCHIVABLE_VALUES: &[ArchivableValueDefinition] = &[
     INCIDENT_STATE,
@@ -358,7 +372,7 @@ pub fn archive_protection_reason(
 /// The name a refusal gives a row: trimmed, when it has one.
 pub fn trimmed_name(row: &Map<String, Value>) -> Option<&str> {
     match row.get("name") {
-        Some(Value::String(name)) => Some(crate::js::trim(name)).filter(|name| !name.is_empty()),
+        Some(Value::String(name)) => Some(js::trim(name)).filter(|name| !name.is_empty()),
         _ => None,
     }
 }
@@ -390,6 +404,35 @@ pub fn archive_refusal(
         .iter()
         .any(|id| !archiving.contains(&id.to_lowercase()));
     (!live_left).then(|| reason.to_string())
+}
+
+/// Node's `getArchivedValueRefusalSentence`: why the archived values of one kind called `names`
+/// can't be picked, and the two ways on.
+pub fn archived_refusal(definition: &ArchivableValueDefinition, names: &[&str]) -> String {
+    let mut quoted: Vec<String> = Vec::new();
+    for name in names.iter().map(|name| js::trim(name)) {
+        let name = format!("\"{name}\"");
+        if name.len() > 2 && !quoted.contains(&name) {
+            quoted.push(name);
+        }
+    }
+    let ArchivableValueDefinition {
+        singular,
+        plural,
+        settings_path,
+        ..
+    } = definition;
+    let subject = match quoted.as_slice() {
+        [] => format!("This {singular} is archived"),
+        [name] => format!("{name} is an archived {singular}"),
+        [first @ .., last] => {
+            return format!(
+                "{} and {last} are archived {plural} and can't be picked. Choose others, or unarchive them in {settings_path}.",
+                first.join(", ")
+            );
+        }
+    };
+    format!("{subject} and can't be picked. Choose another, or unarchive it in {settings_path}.")
 }
 
 #[cfg(test)]
@@ -439,6 +482,22 @@ mod tests {
         assert_eq!(
             (made.column, made.value, made.reason),
             ("isPrimaryRole", true, "a")
+        );
+    }
+
+    #[test]
+    fn a_refusal_names_each_value_once() {
+        assert_eq!(
+            archived_refusal(&INCIDENT_SEVERITY, &[" Critical "]),
+            "\"Critical\" is an archived incident severity and can't be picked. Choose another, or unarchive it in Incidents > Settings > Incident Severity."
+        );
+        assert_eq!(
+            archived_refusal(&LABEL, &["Old", "Beta", "Old", "Legacy"]),
+            "\"Old\", \"Beta\" and \"Legacy\" are archived labels and can't be picked. Choose others, or unarchive them in Project Settings > Labels."
+        );
+        assert_eq!(
+            archived_refusal(&LABEL, &["  "]),
+            "This label is archived and can't be picked. Choose another, or unarchive it in Project Settings > Labels."
         );
     }
 

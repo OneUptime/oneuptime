@@ -10,7 +10,7 @@
 //! steps whole.
 
 use crate::archivable_values::{
-    archivable_value_of_table, trimmed_name, ArchivableValueDefinition, ARCHIVED_COLUMN,
+    archivable_value_of_table, archived_refusal, trimmed_name, ARCHIVED_COLUMN, ON_CALL_POLICY,
 };
 use crate::js;
 use crate::monitor_steps_identity::{read_object_id, unwrap_value_obj};
@@ -368,12 +368,17 @@ impl Check<'_> {
     }
 
     /// Nobody picks an archived value for a criteria that uses it: a monitor that has one keeps
-    /// it (`refuseIntroducedArchivedValues`).
+    /// it (`refuseIntroducedArchivedValues`). Nor an archived on-call policy, which pages nobody.
     async fn archived_values(&self, introduced: &[&Reference]) -> Result<(), DbError> {
         let mut sentences: Vec<String> = Vec::new();
         let mut seen: HashSet<&str> = HashSet::new();
         for reference in introduced.iter().filter(|reference| reference.is_used) {
-            let Some(definition) = archivable_value_of_table(reference.table) else {
+            let definition = if reference.table == ON_CALL_POLICY.table {
+                Some(&ON_CALL_POLICY)
+            } else {
+                archivable_value_of_table(reference.table)
+            };
+            let Some(definition) = definition else {
                 continue;
             };
             if !seen.insert(reference.table) {
@@ -392,7 +397,8 @@ impl Check<'_> {
             });
             let archived = self.find(reference.table, query, &["_id", "name"]).await?;
             if !archived.is_empty() {
-                sentences.push(archived_values_refusal(definition, &archived));
+                let names: Vec<&str> = archived.iter().filter_map(trimmed_name).collect();
+                sentences.push(archived_refusal(definition, &names));
             }
         }
         if sentences.is_empty() {
@@ -400,32 +406,6 @@ impl Check<'_> {
         }
         Err(DbError::BadData(sentences.join(" ")))
     }
-}
-
-/// Why archived values of one kind can't be picked, and the two ways on
-/// (`getArchivedValueRefusalSentence`).
-fn archived_values_refusal(definition: &ArchivableValueDefinition, rows: &[PgRow]) -> String {
-    let mut names: Vec<String> = Vec::new();
-    for name in rows.iter().filter_map(trimmed_name) {
-        let name = format!("\"{name}\"");
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    let ArchivableValueDefinition {
-        singular,
-        plural,
-        settings_path,
-        ..
-    } = definition;
-    let subject = match names.as_slice() {
-        [] => format!("This {singular} is archived"),
-        [name] => format!("{name} is an archived {singular}"),
-        [first @ .., last] => {
-            return format!("{} and {last} are archived {plural} and can't be picked. Choose others, or unarchive them in {settings_path}.", first.join(", "));
-        }
-    };
-    format!("{subject} and can't be picked. Choose another, or unarchive it in {settings_path}.")
 }
 
 /// Refuses steps that start to name records their project `project_id` does not have

@@ -5,6 +5,8 @@
 
 pub mod access_changes;
 pub mod ai_run_privacy;
+pub mod archivable_values;
+mod archived_picks;
 pub mod baseline;
 pub mod bridge_18x;
 pub(crate) mod bridge_custom;

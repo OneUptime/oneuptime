@@ -1,6 +1,7 @@
 //! Slug generation, PostgreSQL error translation, list-change parsing, and list moves.
 
 use super::ListPlace;
+use crate::archivable_values::archivable_value_of_table;
 use crate::metadata::{list_relation_columns, ListOrderSpec};
 use crate::props::DbError;
 use crate::query::{extract_uuid, EXAMPLE_UUID};
@@ -226,22 +227,6 @@ const QUERY_CANCELED: &str = "57014";
 /// How Postgres begins the 22P02 it raises for a value it cannot read as a uuid.
 const INVALID_UUID_MESSAGE_START: &str = "invalid input syntax for type uuid";
 
-/// The values records pick from that are archived rather than deleted, with the name a
-/// person reads (`ARCHIVABLE_VALUES` in `Common/Utils/ArchivableValues.ts`).
-const ARCHIVABLE_VALUES: &[(&str, &str)] = &[
-    ("IncidentState", "incident state"),
-    ("IncidentSeverity", "incident severity"),
-    ("AlertState", "alert state"),
-    ("AlertSeverity", "alert severity"),
-    ("MonitorStatus", "monitor status"),
-    ("ScheduledMaintenanceState", "scheduled maintenance state"),
-    ("Label", "label"),
-    ("IncidentRole", "incident role"),
-    ("IncidentPostmortemStatus", "postmortem status"),
-    ("SecurityCaseStatus", "security case status"),
-    ("SecurityCasePriority", "security case priority"),
-];
-
 impl PostgresErrorTranslator {
     /// Translates `PgDriverErrorInfo` for a write or read of `table_name`'s service.
     pub fn translate(info: &PgDriverErrorInfo, table_name: Option<&str>) -> DbError {
@@ -330,9 +315,7 @@ impl PostgresErrorTranslator {
         if deleted != own_table {
             return None;
         }
-        let (_, singular) = ARCHIVABLE_VALUES
-            .iter()
-            .find(|(table, _)| *table == own_table)?;
+        let singular = archivable_value_of_table(own_table)?.singular;
         let holders = if referencing.is_empty() {
             "other records".to_string()
         } else {
