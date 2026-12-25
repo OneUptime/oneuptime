@@ -63,7 +63,6 @@ use ou_monitor::probe_store::{
 };
 use ou_monitor::snmp_trap_queue;
 use ou_monitor::telemetry_monitor::extra_ingest_jobs;
-use ou_network_events::mark_network_event;
 use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_runtime::requests::end_with_client;
@@ -73,7 +72,9 @@ use ou_security::{
     WrongKeyRefusal,
 };
 use ou_telemetry::auth::{IngestionBudgetGate, TelemetryIngestionSwitch};
-use ou_telemetry::named_logs::{named_log_retention_date, NamedLogProcessing, NamedService};
+use ou_telemetry::named_logs::{
+    complete_network_event, named_log_retention_date, NamedLogProcessing, NamedService,
+};
 use ou_telemetry::otlp_codec::LogItemV3;
 use ou_telemetry::otlp_http::OtlpIngestService;
 use ou_telemetry::pipelines::ScrubSidecars;
