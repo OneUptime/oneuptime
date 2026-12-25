@@ -681,6 +681,115 @@ async fn only_oneuptime_itself_changes_or_deletes_a_file() -> TestResult {
     Ok(())
 }
 
+/// A monitor OneUptime made for a network device goes with its device, so it keeps checking it,
+/// whoever changes it (#17539).
+#[tokio::test]
+async fn a_monitor_made_for_a_device_keeps_checking_it() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let id = |kind: u8| format!("d0000000-0000-4000-8000-0000000000{kind:02}");
+    let (device, other, template, status) = (id(1), id(2), id(3), id(4));
+    let kinds = ["Network Device", "Ping", "Website"];
+    let mut sql = format!(
+        r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname")
+           VALUES ('{device}', 1, '{PROJECT}', 'Core', 'core', '10.0.0.1'),
+                  ('{other}', 1, '{PROJECT}', 'Edge', 'edge', '10.0.0.2');
+           INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "isOfflineState", "priority")
+           VALUES ('{status}', 1, '{PROJECT}', 'Operational', 'operational', '#2ab57d', true, false, 1);
+           INSERT INTO "MonitorTemplate" ("_id", "version", "projectId", "templateName", "slug", "monitorType")
+           VALUES ('{template}', 1, '{PROJECT}', 'Devices', 'devices', 'Ping');"#
+    );
+    for (at, kind) in (10..).zip(kinds) {
+        for (monitor, made_for) in [
+            (id(at), format!("'{device}'")),
+            (id(at + 10), "NULL".into()),
+        ] {
+            sql += &format!(
+                r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "autoProvisionedNetworkDeviceId")
+                   VALUES ('{monitor}', 1, '{PROJECT}', '{monitor}', '{monitor}', '{kind}', '{status}', {made_for});"#
+            );
+        }
+    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&pool)
+        .await?;
+    let service = service(&pool)?;
+
+    let steps = |each: &[Value]| {
+        let each: Vec<Value> = each
+            .iter()
+            .map(|step| json!({ "_type": "MonitorStep", "value": step }))
+            .collect();
+        json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": each } })
+    };
+    let polls = |device: &str| json!({ "networkDeviceMonitor": { "networkDeviceId": device } });
+    let checks = |kind: &str, value: &str| json!({ "monitorDestination": { "_type": kind, "value": value } });
+    let refusals = [
+        "An auto-provisioned Network Device monitor cannot be retargeted. Delete it and create a manual monitor for a different device instead.",
+        "A Ping, IP, Port or NTP monitor made for a network device must check the device's address in every step.",
+        "A Website, API or SSL Certificate monitor made for a network device must check a URL on the device's address in every step.",
+    ];
+    let elsewhere = [
+        steps(&[polls(&device), polls(&other)]),
+        steps(&[checks("IP", "10.0.0.1"), json!({})]),
+        steps(&[checks("URL", "https:///status")]),
+    ];
+    let still_there = [
+        steps(&[polls(&device), polls("")]),
+        steps(&[checks("IP", "10.0.0.7")]),
+        steps(&[checks("URL", "https://10.0.0.1:8443/status")]),
+    ];
+    for (at, refusal) in refusals.into_iter().enumerate() {
+        let kind = kinds[at];
+        let (made, own) = (id(10 + at as u8), id(20 + at as u8));
+        let written = json!({ "monitorSteps": elsewhere[at] });
+        let answer = update(&service, "Monitor", &made, written.clone(), &owner(ADA)).await?;
+        assert_eq!(answer, Err(DbError::BadData(refusal.to_string())), "{kind}");
+        // Somebody's own monitor may check what they like.
+        let answer = update(&service, "Monitor", &own, written, &owner(ADA)).await?;
+        assert_eq!(answer, Ok(1), "{kind}");
+        for data in [
+            json!({ "monitorSteps": still_there[at] }),
+            json!({ "name": format!("Core ({kind})") }),
+        ] {
+            let answer = update(&service, "Monitor", &made, data, &owner(ADA)).await?;
+            assert_eq!(answer, Ok(1), "{kind}");
+        }
+    }
+
+    let table = ou_db_pg::metadata::find_table("Monitor").ok_or("no such table")?;
+    let root = InteractionProps::root();
+    for (template, kind, monitor_steps, refusal) in [
+        (
+            None,
+            "Ping",
+            &still_there[1],
+            "An auto-provisioned Network Device monitor must be linked to a monitor template.",
+        ),
+        (Some(&template), "Ping", &elsewhere[1], refusals[1]),
+        (
+            Some(&template),
+            "Manual",
+            &still_there[1],
+            "Only Network Device, Ping, IP, Port, NTP, Website, API and SSL Certificate monitors can carry auto-provisioning provenance.",
+        ),
+    ] {
+        let monitor = json!({
+            "projectId": PROJECT,
+            "name": "Core",
+            "monitorType": kind,
+            "monitorSteps": monitor_steps,
+            "currentMonitorStatusId": status,
+            "autoProvisionedNetworkDeviceId": other,
+            "monitorTemplateId": template,
+        });
+        let created = service
+            .create(table, object(monitor), &root, Vec::new())
+            .await;
+        assert_eq!(created.map(|_| ()), Err(DbError::BadData(refusal.to_string())));
+    }
+    Ok(())
+}
+
 /// A project's ingestion budget, or whether it publishes its usage as metrics, saved through
 /// the API applies at once to the ingest of the server that saved it
 /// (`ProjectService.onUpdateSuccess`: `clearProjectCache` and `forgetProject`), not a minute
