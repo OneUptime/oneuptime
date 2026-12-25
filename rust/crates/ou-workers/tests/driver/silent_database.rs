@@ -168,6 +168,16 @@ impl WorkerQueueBackend for SilentQueue {
         self.queue.enqueue_due_run(queue, job_name, due_at).await
     }
 
+    async fn enqueue_late_run(
+        &self,
+        queue: QueueName,
+        job_name: &str,
+        due_at: DateTime<Utc>,
+    ) -> Result<bool, WorkerError> {
+        self.reached("enqueue_late_run").await;
+        self.queue.enqueue_late_run(queue, job_name, due_at).await
+    }
+
     async fn reclaim_stalled(
         &self,
         queue: QueueName,
