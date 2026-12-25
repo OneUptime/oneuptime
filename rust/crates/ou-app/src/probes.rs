@@ -124,7 +124,8 @@ pub fn router(
         valkey,
         pending_hints,
     );
-    let work_store = PgProbeWorkStore::new(postgres.clone(), key_secrets);
+    let work_store = PgProbeWorkStore::new(postgres.clone(), key_secrets)
+        .with_billing_enabled(crate::billing_enabled(env));
     // The databases a custom probe collects for Data Observability (#17693).
     let data_observability = DataObservabilityDesk::new(
         postgres.clone(),

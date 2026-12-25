@@ -170,6 +170,7 @@ pub fn packet_capture_job(
 pub struct PgProbeWorkStore {
     pool: PgPool,
     secrets: KeySecrets,
+    is_billing_enabled: bool,
 }
 
 impl std::fmt::Debug for PgProbeWorkStore {
@@ -181,7 +182,18 @@ impl std::fmt::Debug for PgProbeWorkStore {
 impl PgProbeWorkStore {
     /// Creates a new work store over `pool` using `secrets` to reveal encrypted columns.
     pub fn new(pool: PgPool, secrets: KeySecrets) -> Self {
-        Self { pool, secrets }
+        Self {
+            pool,
+            secrets,
+            is_billing_enabled: false,
+        }
+    }
+
+    /// Whether the server bills its projects: the instance's own probes then collect with no
+    /// project's login.
+    pub fn with_billing_enabled(mut self, is_billing_enabled: bool) -> Self {
+        self.is_billing_enabled = is_billing_enabled;
+        self
     }
 
     /// Returns the underlying PostgreSQL connection pool.
