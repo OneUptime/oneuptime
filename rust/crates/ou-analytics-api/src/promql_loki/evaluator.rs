@@ -11,9 +11,8 @@ use uuid::Uuid;
 use super::label_origins::LabelOrigins;
 use super::metric_sql::{MetricSource, MetricStore};
 use super::{
-    build_prom_range_timestamps, eval_rich_prom_expr, parse_promql_rich, series_of_range,
-    EvalContext, EvalSeries, PromEvalError, RichPromExpr, StoredMetricsCache,
-    TelemetryServiceFilter,
+    build_prom_range_timestamps, parse_promql_rich, work_out, EvalSeries, Evaluation,
+    PromEvalError, RichPromExpr, SeriesBySelector, StoredMetricsCache, TelemetryServiceFilter,
 };
 use crate::kept_lists::KeptLists;
 
@@ -111,9 +110,13 @@ impl PromqlEvaluator {
             service_filter: &service_filter,
             origins: Some(&origins),
         };
-        let context = EvalContext::over(source, times.start_ms, times.end_ms);
-        let answer = eval_rich_prom_expr(&context, &expression.0, &evaluated_at).await?;
-        let series = series_of_range(answer)?;
+        let query_ms = (times.start_ms, times.end_ms);
+        let read = SeriesBySelector::read(source, &expression.0, query_ms).await?;
+        let expression = expression.0.clone();
+        let series = work_out(move |time| {
+            Evaluation::of(&expression, &read, query_ms, time).over(&evaluated_at)
+        })
+        .await?;
         Ok(PromqlAnswer { series, origins })
     }
 }

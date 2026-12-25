@@ -2,25 +2,32 @@
 //!
 //! One OpenTelemetry point becomes the samples it stands for in Prometheus: a gauge's or a sum's
 //! is one sample, a histogram's its cumulative buckets, its count and its sum, a summary's its
-//! quantiles, its count and its sum. A point with no value and no count is a marker (#11647):
-//! the series it would have given a sample to ended at its time.
+//! quantiles, its count and its sum. What was counted since the last point (a delta) is added up,
+//! so that every counter is a running total, as Prometheus' are. A point with no value and no
+//! count is a marker (#11647): the series it would have given a sample to ended at its time.
 
 use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Map, Value};
 
 use super::label_matchers::SelectorTest;
+use super::label_origins::LabelOrigins;
 use super::metric_names::{
     attributes_to_promql_labels, own_point_labels, LabelMap, MetricRequest, SeriesKind,
     METRIC_NAME_LABEL,
 };
-use super::{format_prom_value, parse_datetime_str, RawSeries, SamplePoint};
+use super::metric_sql::ReadWindow;
+use super::{
+    format_prom_value, parse_datetime_str, PromEvalError, RawSeries, SampleCount, SamplePoint,
+};
 
 /// What a point holds, by the type it is stored with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PointType {
-    /// A gauge's or a sum's, or one stored without a type: one number.
-    Number,
+    /// A gauge's, or one stored without a type: one number.
+    Gauge,
+    /// A counter's, mostly: one number too.
+    Sum,
     Histogram,
     /// A count and a sum: its buckets are not stored.
     ExponentialHistogram,
@@ -30,19 +37,28 @@ enum PointType {
 impl PointType {
     fn of(stored: &str) -> Self {
         match stored {
+            "Sum" => Self::Sum,
             "Histogram" => Self::Histogram,
             "ExponentialHistogram" => Self::ExponentialHistogram,
             "Summary" => Self::Summary,
-            _ => Self::Number,
+            _ => Self::Gauge,
         }
+    }
+
+    const fn is_number(self) -> bool {
+        matches!(self, Self::Gauge | Self::Sum)
+    }
+
+    /// Whether a point of what `kind` asks for counts what came since the last one, where its
+    /// series is sent so: a gauge is a value of its own, and so is a quantile.
+    fn is_counted(self, kind: SeriesKind) -> bool {
+        self == Self::Sum || kind != SeriesKind::Value
     }
 }
 
 /// One stored point, as a row of an answer holds it.
 #[derive(Debug)]
 struct StoredPoint {
-    point_type: PointType,
-    is_delta: bool,
     ts_ms: i64,
     value: Option<f64>,
     count: Option<f64>,
@@ -57,14 +73,10 @@ fn number(value: &Value) -> Option<f64> {
     value.as_f64().or_else(|| value.as_str()?.parse().ok())
 }
 
-fn column(row: &Value, name: &str) -> Option<f64> {
-    number(row.get(name)?)
-}
-
 /// A column of numbers. One that is none keeps its place, as a number that is not one: what
 /// follows it belongs to the bound or the quantile at its own place.
-fn list(row: &Value, name: &str) -> Vec<f64> {
-    row.get(name)
+fn numbers(column: Option<&Value>) -> Vec<f64> {
+    column
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
@@ -94,29 +106,93 @@ fn point_label(value: f64) -> String {
     format_prom_value(if value == 0.0 { 0.0 } else { value })
 }
 
-/// The one label that tells a sample's series from the others of its point.
-fn told_apart_by(label: &str, value: f64) -> LabelMap {
-    LabelMap::from([(label.to_string(), point_label(value))])
+/// The points of a row.
+enum RowPoints<'r> {
+    /// Those of a whole series: each column is a list with an entry for each of them, or empty
+    /// where none of them has one.
+    OfSeries {
+        times: &'r [Value],
+        values: &'r [Value],
+        counts: &'r [Value],
+        sums: &'r [Value],
+        bucket_counts: &'r [Value],
+        bounds: &'r [Value],
+        quantiles: &'r [Value],
+        quantile_values: &'r [Value],
+    },
+    One(&'r Value),
 }
 
-impl StoredPoint {
-    fn of(row: &Value, fallback_ms: i64) -> Self {
-        let text = |name: &str| row.get(name).and_then(Value::as_str).unwrap_or("");
-        let temporality = text("aggregationTemporality");
-        Self {
-            point_type: PointType::of(text("metricPointType")),
-            is_delta: temporality.eq_ignore_ascii_case("Delta") || temporality == "1",
-            ts_ms: timestamp_ms(row, fallback_ms),
-            value: column(row, "value"),
-            count: column(row, "histCount"),
-            sum: column(row, "histSum"),
-            bucket_counts: list(row, "bucketCounts"),
-            bounds: list(row, "explicitBounds"),
-            quantiles: list(row, "summaryQuantiles"),
-            quantile_values: list(row, "summaryValues"),
+impl<'r> RowPoints<'r> {
+    fn of(row: &'r Value) -> Self {
+        let list = |name: &str| row.get(name).and_then(Value::as_array).map(Vec::as_slice);
+        let Some(times) = list("timestampsMs") else {
+            return Self::One(row);
+        };
+        let column = |name: &str| list(name).unwrap_or_default();
+        Self::OfSeries {
+            times,
+            values: column("values"),
+            counts: column("counts"),
+            sums: column("sums"),
+            bucket_counts: column("bucketCounts"),
+            bounds: column("explicitBounds"),
+            quantiles: column("summaryQuantiles"),
+            quantile_values: column("summaryValues"),
         }
     }
 
+    fn len(&self) -> usize {
+        match self {
+            Self::OfSeries { times, .. } => times.len(),
+            Self::One(_) => 1,
+        }
+    }
+
+    /// The point at `place`, taken at `fallback_ms` if it does not say when.
+    fn at(&self, place: usize, fallback_ms: i64) -> StoredPoint {
+        match *self {
+            Self::OfSeries {
+                times,
+                values,
+                counts,
+                sums,
+                bucket_counts,
+                bounds,
+                quantiles,
+                quantile_values,
+            } => {
+                let time = times.get(place);
+                let time = time.and_then(|ms| ms.as_i64().or_else(|| ms.as_str()?.parse().ok()));
+                StoredPoint {
+                    ts_ms: time.unwrap_or(fallback_ms),
+                    value: values.get(place).and_then(number),
+                    count: counts.get(place).and_then(number),
+                    sum: sums.get(place).and_then(number),
+                    bucket_counts: numbers(bucket_counts.get(place)),
+                    bounds: numbers(bounds.get(place)),
+                    quantiles: numbers(quantiles.get(place)),
+                    quantile_values: numbers(quantile_values.get(place)),
+                }
+            }
+            Self::One(row) => {
+                let column = |name: &str| number(row.get(name)?);
+                StoredPoint {
+                    ts_ms: timestamp_ms(row, fallback_ms),
+                    value: column("value"),
+                    count: column("histCount"),
+                    sum: column("histSum"),
+                    bucket_counts: numbers(row.get("bucketCounts")),
+                    bounds: numbers(row.get("explicitBounds")),
+                    quantiles: numbers(row.get("summaryQuantiles")),
+                    quantile_values: numbers(row.get("summaryValues")),
+                }
+            }
+        }
+    }
+}
+
+impl StoredPoint {
     fn is_marker(&self) -> bool {
         self.value.is_none()
             && self.count.is_none()
@@ -126,66 +202,111 @@ impl StoredPoint {
     }
 
     /// A histogram's buckets as Prometheus counts them: up to each bound, and all of them.
-    fn buckets(&self) -> Vec<(LabelMap, f64)> {
+    fn buckets(&self) -> Vec<(f64, f64)> {
         let mut buckets = Vec::with_capacity(self.bucket_counts.len() + 1);
         let mut cumulative = 0.0;
         for (place, count) in self.bucket_counts.iter().enumerate() {
             cumulative += count;
             let bound = self.bounds.get(place).copied().unwrap_or(f64::INFINITY);
-            buckets.push((told_apart_by("le", bound), cumulative));
+            buckets.push((bound, cumulative));
         }
         // One whose counts stop short of the last bucket still has its total.
         if !buckets.is_empty() && self.bucket_counts.len() <= self.bounds.len() {
-            let total = self.count.unwrap_or(cumulative);
-            buckets.push((told_apart_by("le", f64::INFINITY), total));
+            buckets.push((f64::INFINITY, self.count.unwrap_or(cumulative)));
         }
         buckets
     }
 
-    /// The samples the point has of what `kind` asks for, each with the labels that tell its
-    /// series from the others of the point: `own`, those a number's own attributes carry, or the
-    /// `le` or `quantile` it is for.
-    fn samples(&self, kind: SeriesKind, own: &LabelMap) -> Vec<(LabelMap, f64)> {
-        let alone = |value: Option<f64>| -> Vec<(LabelMap, f64)> {
-            value
-                .map(|value| (own.clone(), value))
-                .into_iter()
-                .collect()
-        };
-        match (self.point_type, kind) {
-            (PointType::Number, SeriesKind::Value) => alone(self.value),
-            (PointType::Histogram, SeriesKind::Bucket) => self.buckets(),
-            (PointType::Summary, SeriesKind::Value) => self
-                .quantiles
-                .iter()
-                .zip(&self.quantile_values)
-                .filter(|(quantile, _)| quantile.is_finite())
-                .map(|(quantile, value)| (told_apart_by("quantile", *quantile), *value))
-                .collect(),
-            (PointType::Number, _) | (_, SeriesKind::Value | SeriesKind::Bucket) => Vec::new(),
-            (_, SeriesKind::Count) => alone(self.count),
-            (_, SeriesKind::Sum) => alone(self.sum.or(self.value)),
-        }
-    }
-
-    /// What a marker ends of what `kind` asks for: every series of the point's, one of them, or
-    /// none.
-    fn ends(&self, kind: SeriesKind) -> Option<Ended> {
-        match (self.point_type, kind) {
-            (PointType::Number, SeriesKind::Value) => Some(Ended::One),
-            (PointType::Histogram, SeriesKind::Bucket)
-            | (PointType::Summary, SeriesKind::Value) => Some(Ended::All),
-            (PointType::Number, _) | (_, SeriesKind::Value | SeriesKind::Bucket) => None,
-            (_, SeriesKind::Count | SeriesKind::Sum) => Some(Ended::One),
-        }
+    fn quantiles(&self) -> Vec<(f64, f64)> {
+        self.quantiles
+            .iter()
+            .copied()
+            .zip(self.quantile_values.iter().copied())
+            .filter(|(quantile, _)| quantile.is_finite())
+            .collect()
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Ended {
-    One,
-    /// A marker names no bucket and no quantile: all of them ended.
-    All,
+/// What a point has of what a request asks for.
+#[derive(Debug, Clone, Copy)]
+enum Part {
+    /// Its one number, its count or its sum.
+    Alone(fn(&StoredPoint) -> Option<f64>),
+    /// A sample for each bucket or quantile, whose series are told apart by this label.
+    Each {
+        label: &'static str,
+        of: fn(&StoredPoint) -> Vec<(f64, f64)>,
+    },
+}
+
+impl Part {
+    fn of(point_type: PointType, kind: SeriesKind) -> Option<Self> {
+        Some(match (point_type, kind) {
+            (PointType::Gauge | PointType::Sum, SeriesKind::Value) => {
+                Self::Alone(|point| point.value)
+            }
+            (PointType::Histogram, SeriesKind::Bucket) => Self::Each {
+                label: "le",
+                of: StoredPoint::buckets,
+            },
+            (PointType::Summary, SeriesKind::Value) => Self::Each {
+                label: "quantile",
+                of: StoredPoint::quantiles,
+            },
+            (PointType::Gauge | PointType::Sum, _)
+            | (_, SeriesKind::Value | SeriesKind::Bucket) => {
+                return None;
+            }
+            (_, SeriesKind::Count) => Self::Alone(|point| point.count),
+            (_, SeriesKind::Sum) => Self::Alone(|point| point.sum.or(point.value)),
+        })
+    }
+}
+
+/// A series as its points are gathered.
+#[derive(Debug, Default)]
+struct Gathered {
+    labels: LabelMap,
+    samples: Vec<SamplePoint>,
+    /// What was counted since the point before.
+    deltas: Vec<SamplePoint>,
+    stale_timestamps_ms: Vec<i64>,
+}
+
+impl Gathered {
+    /// The series of `window`, oldest sample first: its running total where it was sent as
+    /// deltas, which is of all that were read, those just before the window too.
+    fn finish(mut self, window: ReadWindow, ended_ms: &[i64]) -> Option<RawSeries> {
+        self.deltas.sort_by_key(|sample| sample.ts_ms);
+        let mut total = 0.0;
+        for sample in &mut self.deltas {
+            total += sample.value;
+            sample.value = total;
+        }
+        let mut samples = self.deltas;
+        samples.append(&mut self.samples);
+        samples.retain(|sample| is_in(window, sample.ts_ms));
+        samples.sort_by_key(|sample| sample.ts_ms);
+        // Two points at one time are one sample, the later row's.
+        samples.reverse();
+        samples.dedup_by_key(|sample| sample.ts_ms);
+        samples.reverse();
+        if samples.is_empty() {
+            return None;
+        }
+        self.stale_timestamps_ms.extend(ended_ms);
+        self.stale_timestamps_ms.sort_unstable();
+        Some(RawSeries {
+            labels: self.labels,
+            samples,
+            stale_timestamps_ms: self.stale_timestamps_ms,
+        })
+    }
+}
+
+/// Whether a sample may be looked at: a window is open at its start.
+const fn is_in(window: ReadWindow, ts_ms: i64) -> bool {
+    window.start_ms < ts_ms && ts_ms <= window.end_ms
 }
 
 /// The series of one name that share their attributes: a histogram's buckets, a summary's
@@ -193,34 +314,47 @@ enum Ended {
 #[derive(Debug)]
 struct Family {
     labels: LabelMap,
-    /// By the labels that tell them apart. None for one the selector leaves out.
-    series: BTreeMap<LabelMap, Option<RawSeries>>,
+    /// None for one the selector leaves out.
+    series: Vec<Option<Gathered>>,
+    /// Where each is, by the labels that tell them apart.
+    places: BTreeMap<LabelMap, usize>,
     /// When all of them ended.
     ended_ms: Vec<i64>,
 }
 
 impl Family {
-    /// The series told apart by `own`, unless the selector leaves it out.
-    fn told_apart_by(
-        &mut self,
-        own: LabelMap,
-        test: &SelectorTest,
-        is_delta: bool,
-    ) -> Option<&mut RawSeries> {
-        let shared = &self.labels;
-        self.series
-            .entry(own)
-            .or_insert_with_key(|own| {
-                let mut labels = shared.clone();
-                labels.extend(own.clone());
-                test.accepts(&labels).then(|| RawSeries {
-                    labels,
-                    samples: Vec::new(),
-                    stale_timestamps_ms: Vec::new(),
-                    is_delta,
-                })
-            })
-            .as_mut()
+    /// Where the series is that is told apart by `own`.
+    fn place_of(&mut self, own: LabelMap, test: &SelectorTest) -> usize {
+        if let Some(place) = self.places.get(&own) {
+            return *place;
+        }
+        let mut labels = self.labels.clone();
+        labels.extend(own.clone());
+        let place = self.series.len();
+        self.series.push(test.accepts(&labels).then(|| Gathered {
+            labels,
+            ..Gathered::default()
+        }));
+        self.places.insert(own, place);
+        place
+    }
+
+    fn series_at(&mut self, place: usize) -> Option<&mut Gathered> {
+        self.series.get_mut(place)?.as_mut()
+    }
+
+    /// Adds a sample to the series at `place`, and tells how many that is: none where the
+    /// selector leaves the series out.
+    fn add(&mut self, place: usize, sample: SamplePoint, is_delta: bool) -> usize {
+        let Some(series) = self.series_at(place) else {
+            return 0;
+        };
+        if is_delta {
+            series.deltas.push(sample);
+        } else {
+            series.samples.push(sample);
+        }
+        1
     }
 }
 
@@ -232,22 +366,31 @@ struct Families {
 }
 
 impl Families {
-    fn of(&mut self, labels: LabelMap) -> &mut Family {
-        let place = match self.places.get(&labels) {
-            Some(place) => *place,
-            None => {
-                let place = self.all.len();
-                self.all.push(Family {
-                    labels: labels.clone(),
-                    series: BTreeMap::new(),
-                    ended_ms: Vec::new(),
-                });
-                self.places.insert(labels, place);
-                place
-            }
-        };
-        &mut self.all[place]
+    fn place_of(&mut self, labels: LabelMap) -> usize {
+        if let Some(place) = self.places.get(&labels) {
+            return *place;
+        }
+        let place = self.all.len();
+        self.all.push(Family {
+            labels: labels.clone(),
+            series: Vec::new(),
+            places: BTreeMap::new(),
+            ended_ms: Vec::new(),
+        });
+        self.places.insert(labels, place);
+        place
     }
+}
+
+/// Where the samples go that a row's points have of what one request asks for.
+struct Target {
+    part: Part,
+    is_delta: bool,
+    family: usize,
+    /// The bounds or quantiles of the last point, and where their series are in the family: a
+    /// series' points nearly always have the same.
+    told_by: Vec<f64>,
+    places: Vec<usize>,
 }
 
 /// Gathers stored points into the series a selector asks for.
@@ -256,6 +399,9 @@ pub(in crate::promql_loki) struct SeriesGatherer<'a> {
     test: &'a SelectorTest,
     /// What is asked of each stored metric.
     requests: HashMap<&'a str, Vec<&'a MetricRequest>>,
+    window: ReadWindow,
+    /// Told what the labels of the series are made of, when someone asks for that.
+    origins: Option<&'a LabelOrigins>,
     families: Families,
 }
 
@@ -263,6 +409,8 @@ impl<'a> SeriesGatherer<'a> {
     pub(in crate::promql_loki) fn new(
         test: &'a SelectorTest,
         requests: &'a [MetricRequest],
+        window: ReadWindow,
+        origins: Option<&'a LabelOrigins>,
     ) -> Self {
         let mut by_name: HashMap<&str, Vec<&MetricRequest>> = HashMap::new();
         for request in requests {
@@ -274,84 +422,136 @@ impl<'a> SeriesGatherer<'a> {
         Self {
             test,
             requests: by_name,
+            window,
+            origins,
             families: Families::default(),
         }
     }
 
-    /// Adds a row of an answer: a point, taken at `fallback_ms` if the row does not say when.
-    /// Whether it is of a series that the selector picks.
-    pub(in crate::promql_loki) fn add(&mut self, row: &Value, fallback_ms: i64) -> bool {
-        let name = row.get("name").and_then(Value::as_str).unwrap_or("");
-        let Some(requests) = self.requests.get(name) else {
-            return false;
+    /// Adds a row of an answer, its samples counted in `counted`: how many points it has. One
+    /// that does not say when it was taken is of the end of the window.
+    pub(in crate::promql_loki) fn add(
+        &mut self,
+        row: &Value,
+        counted: &SampleCount,
+    ) -> Result<usize, PromEvalError> {
+        let points = RowPoints::of(row);
+        let text = |name: &str| row.get(name).and_then(Value::as_str).unwrap_or("");
+        let Some(requests) = self.requests.get(text("name")) else {
+            return Ok(points.len());
         };
-        let mut is_of_a_series = false;
         let nothing = Map::new();
         let attributes = row
             .get("attributes")
             .and_then(Value::as_object)
             .unwrap_or(&nothing);
-        let point = StoredPoint::of(row, fallback_ms);
+        let point_type = PointType::of(text("metricPointType"));
+        let temporality = text("aggregationTemporality");
+        let is_delta = temporality.eq_ignore_ascii_case("Delta") || temporality == "1";
         let shared = attributes_to_promql_labels(attributes);
-        let own = match point.point_type {
-            PointType::Number => own_point_labels(attributes),
-            _ => LabelMap::new(),
+        let own = if point_type.is_number() {
+            own_point_labels(attributes)
+        } else {
+            LabelMap::new()
         };
+
+        let mut targets = Vec::with_capacity(requests.len());
         for request in requests {
+            let Some(part) = Part::of(point_type, request.kind) else {
+                continue;
+            };
             let mut labels = shared.clone();
             labels.insert(METRIC_NAME_LABEL.to_string(), request.series_name.clone());
-            if point.is_marker() {
-                match point.ends(request.kind) {
-                    Some(Ended::All) => self.families.of(labels).ended_ms.push(point.ts_ms),
-                    Some(Ended::One) => {
-                        let family = self.families.of(labels);
-                        let ended = family.told_apart_by(own.clone(), self.test, point.is_delta);
-                        if let Some(series) = ended {
-                            series.stale_timestamps_ms.push(point.ts_ms);
-                        }
-                    }
-                    None => {}
-                }
-                continue;
-            }
-            let samples = point.samples(request.kind, &own);
-            if samples.is_empty() {
-                continue;
-            }
-            let family = self.families.of(labels);
-            for (own, value) in samples {
-                if let Some(series) = family.told_apart_by(own, self.test, point.is_delta) {
-                    series.samples.push(SamplePoint {
-                        ts_ms: point.ts_ms,
-                        value,
-                    });
-                    is_of_a_series = true;
-                }
+            let family = self.families.place_of(labels);
+            let places = match part {
+                Part::Alone(_) => vec![self.families.all[family].place_of(own.clone(), self.test)],
+                Part::Each { .. } => Vec::new(),
+            };
+            targets.push(Target {
+                part,
+                is_delta: is_delta && point_type.is_counted(request.kind),
+                family,
+                told_by: Vec::new(),
+                places,
+            });
+        }
+        let mut is_picked = false;
+        for place in 0..points.len() {
+            let point = points.at(place, self.window.end_ms);
+            for target in &mut targets {
+                let samples = self.add_point(&point, target);
+                is_picked |= samples > 0;
+                counted.add(samples)?;
             }
         }
-        is_of_a_series
+        if let (true, Some(origins), Some(attributes)) =
+            (is_picked, self.origins, row.get("attributes"))
+        {
+            origins.record(attributes);
+        }
+        Ok(points.len())
+    }
+
+    /// Adds the samples that `point` has for `target`, and tells how many they are.
+    fn add_point(&mut self, point: &StoredPoint, target: &mut Target) -> usize {
+        let family = &mut self.families.all[target.family];
+        let is_in_window = is_in(self.window, point.ts_ms);
+        if point.is_marker() {
+            if !is_in_window {
+                return 0;
+            }
+            match target.part {
+                Part::Alone(_) => {
+                    let ended = target.places.first();
+                    if let Some(series) = ended.and_then(|place| family.series_at(*place)) {
+                        series.stale_timestamps_ms.push(point.ts_ms);
+                    }
+                }
+                // It names no bucket and no quantile: all of them ended.
+                Part::Each { .. } => family.ended_ms.push(point.ts_ms),
+            }
+            return 0;
+        }
+        // What a delta counted before the window is in the total the window begins with.
+        if !is_in_window && !target.is_delta {
+            return 0;
+        }
+        let sample = |value: f64| SamplePoint {
+            ts_ms: point.ts_ms,
+            value,
+        };
+        match target.part {
+            Part::Alone(of) => match (of(point), target.places.first()) {
+                (Some(value), Some(place)) => family.add(*place, sample(value), target.is_delta),
+                _ => 0,
+            },
+            Part::Each { label, of } => {
+                let samples = of(point);
+                let told_by = samples.iter().map(|(told_by, _)| *told_by);
+                if !told_by.clone().eq(target.told_by.iter().copied()) {
+                    target.told_by = told_by.collect();
+                    target.places.clear();
+                    for told_by in &target.told_by {
+                        let own = LabelMap::from([(label.to_string(), point_label(*told_by))]);
+                        target.places.push(family.place_of(own, self.test));
+                    }
+                }
+                samples
+                    .iter()
+                    .zip(&target.places)
+                    .map(|((_, value), place)| family.add(*place, sample(*value), target.is_delta))
+                    .sum()
+            }
+        }
     }
 
     /// The series gathered that have a sample, by their labels, each oldest sample first.
     pub(in crate::promql_loki) fn finish(self) -> Vec<RawSeries> {
-        let mut gathered = Vec::new();
+        let window = self.window;
+        let mut gathered: Vec<RawSeries> = Vec::new();
         for family in self.families.all {
-            for mut series in family.series.into_values().flatten() {
-                if series.samples.is_empty() {
-                    continue;
-                }
-                series.samples.sort_by_key(|sample| sample.ts_ms);
-                if !series.is_delta {
-                    // Two points at one time are one sample, the later row's. What a delta
-                    // counts is counted in each of them.
-                    series.samples.reverse();
-                    series.samples.dedup_by_key(|sample| sample.ts_ms);
-                    series.samples.reverse();
-                }
-                series.stale_timestamps_ms.extend(&family.ended_ms);
-                series.stale_timestamps_ms.sort_unstable();
-                gathered.push(series);
-            }
+            let series = family.series.into_iter().flatten();
+            gathered.extend(series.filter_map(|series| series.finish(window, &family.ended_ms)));
         }
         gathered.sort_by(|a, b| a.labels.cmp(&b.labels));
         gathered
@@ -374,9 +574,70 @@ mod tests {
         }
     }
 
+    /// It begins after the first half of a second.
+    const WINDOW: ReadWindow = ReadWindow {
+        start_ms: 500,
+        end_ms: 1_000_000,
+    };
+
     /// What `selector` reads of `rows`, a line for each series: its labels, its samples as
-    /// `seconds=value`, and when it ended.
+    /// `seconds=value`, and when it ended. It is the same for a row for each point and a row for
+    /// each series.
     fn read(
+        selector: &str,
+        requests: &[MetricRequest],
+        rows: &[Value],
+    ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let read = read_rows(selector, requests, rows)?;
+        assert_eq!(read, read_rows(selector, requests, &by_series(rows))?);
+        Ok(read)
+    }
+
+    /// A row for each series of `rows`, with its points in lists, as ClickHouse answers them.
+    fn by_series(rows: &[Value]) -> Vec<Value> {
+        let own = [
+            "name",
+            "metricPointType",
+            "aggregationTemporality",
+            "attributes",
+        ];
+        let mut series: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
+        for row in rows {
+            let of = json!(own.map(|column| &row[column]));
+            series.entry(of.to_string()).or_default().push(row);
+        }
+        let series = series.into_values().map(|mut points| {
+            points.sort_by_key(|row| timestamp_ms(row, 0));
+            let mut series = Map::new();
+            for column in own {
+                series.insert(column.to_string(), points[0][column].clone());
+            }
+            let times = points.iter().map(|row| timestamp_ms(row, 0).to_string());
+            series.insert("timestampsMs".to_string(), times.collect());
+            for (list, column) in [
+                ("values", "value"),
+                ("counts", "histCount"),
+                ("sums", "histSum"),
+                ("bucketCounts", "bucketCounts"),
+                ("explicitBounds", "explicitBounds"),
+                ("summaryQuantiles", "summaryQuantiles"),
+                ("summaryValues", "summaryValues"),
+            ] {
+                let entries = points.iter().map(|row| row[column].clone());
+                // What no point has is not sent.
+                let entries: Vec<Value> = if points.iter().all(|row| row[column].is_null()) {
+                    Vec::new()
+                } else {
+                    entries.collect()
+                };
+                series.insert(list.to_string(), entries.into());
+            }
+            Value::Object(series)
+        });
+        series.collect()
+    }
+
+    fn read_rows(
         selector: &str,
         requests: &[MetricRequest],
         rows: &[Value],
@@ -385,9 +646,9 @@ mod tests {
             return Err("not a selector".into());
         };
         let test = SelectorTest::of(&selector)?;
-        let mut gatherer = SeriesGatherer::new(&test, requests);
+        let mut gatherer = SeriesGatherer::new(&test, requests, WINDOW, None);
         for row in rows {
-            gatherer.add(row, 0);
+            gatherer.add(row, &SampleCount::default())?;
         }
         Ok(gatherer
             .finish()
@@ -581,38 +842,142 @@ mod tests {
         Ok(())
     }
 
+    /// A point of the counter `x`.
+    fn counter_point(second: i64, value: f64, temporality: &str) -> Value {
+        let more = json!({ "value": value, "aggregationTemporality": temporality });
+        row("x", "Sum", second, more)
+    }
+
     #[test]
     fn two_points_at_one_time_are_one_sample_but_for_a_delta() -> TestResult {
         let requests = [request("x", SeriesKind::Value, "x")];
-        let point = |second: i64, value: f64, temporality: &str| {
+        // Out of order, as rows of one second may come.
+        let rows = [
+            counter_point(2, 5.0, "Cumulative"),
+            counter_point(1, 3.0, "Cumulative"),
+            counter_point(2, 6.0, "Cumulative"),
+        ];
+        let expected = ["__name__=x [1=3 2=6] []"];
+        assert_eq!(read("x", &requests, &rows)?, expected);
+        // Both were counted.
+        let rows = [
+            counter_point(1, 3.0, "Delta"),
+            counter_point(1, 4.0, "Delta"),
+        ];
+        assert_eq!(read("x", &requests, &rows)?, ["__name__=x [1=7] []"]);
+        Ok(())
+    }
+
+    #[test]
+    fn what_was_counted_since_the_last_point_is_added_up() -> TestResult {
+        let requests = [request("x", SeriesKind::Value, "x")];
+        for temporality in ["Delta", "DELTA", "1"] {
+            let mut rows: Vec<Value> = [4, 2, 1, 3]
+                .map(|second| counter_point(second, 5.0, temporality))
+                .into();
+            let expected = ["__name__=x [1=5 2=10 3=15 4=20] []"];
+            assert_eq!(read("x", &requests, &rows)?, expected, "{temporality}");
+            // One at the start of the window is no sample of it, but it was counted.
+            rows[3]["timeUnixNano"] = json!(500_000_000);
+            let expected = ["__name__=x [1=10 2=15 4=20] []"];
+            assert_eq!(read("x", &requests, &rows)?, expected, "{temporality}");
+        }
+
+        // The series ended, and went on from its total.
+        let ended = row("x", "Sum", 2, json!({ "aggregationTemporality": "Delta" }));
+        let rows = [
+            counter_point(1, 5.0, "Delta"),
+            ended,
+            counter_point(3, 1.0, "Delta"),
+        ];
+        assert_eq!(read("x", &requests, &rows)?, ["__name__=x [1=5 3=6] [2]"]);
+
+        // A gauge is a value of its own, whatever its points say.
+        let gauge = |second: i64| {
+            let more = json!({ "value": 5, "aggregationTemporality": "Delta" });
+            row("x", "Gauge", second, more)
+        };
+        let expected = ["__name__=x [1=5 2=5] []"];
+        assert_eq!(read("x", &requests, &[gauge(1), gauge(2)])?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn the_buckets_the_count_and_the_sum_of_deltas_are_added_up() -> TestResult {
+        let histogram = |second: i64, counts: [i64; 3], sum: f64| {
             row(
-                "x",
-                "Sum",
+                "d",
+                "Histogram",
                 second,
-                json!({ "value": value, "aggregationTemporality": temporality }),
+                json!({ "histCount": counts.iter().sum::<i64>(), "histSum": sum,
+                        "bucketCounts": counts, "explicitBounds": [0.5, 1.0],
+                        "aggregationTemporality": "Delta" }),
             )
         };
-        // Out of order, as rows of one second may come.
+        let rows = [histogram(1, [2, 3, 2], 12.5), histogram(2, [1, 0, 0], 0.25)];
+        let requests = [
+            request("d", SeriesKind::Bucket, "d_bucket"),
+            request("d", SeriesKind::Count, "d_count"),
+            request("d", SeriesKind::Sum, "d_sum"),
+        ];
         assert_eq!(
-            read(
-                "x",
-                &requests,
-                &[
-                    point(2, 5.0, "Cumulative"),
-                    point(1, 3.0, "Cumulative"),
-                    point(2, 6.0, "Cumulative"),
-                ]
-            )?,
-            ["__name__=x [1=3 2=6] []"]
+            read(r#"{__name__=~".+"}"#, &requests, &rows)?,
+            [
+                "__name__=d_bucket,le=+Inf [1=7 2=8] []",
+                "__name__=d_bucket,le=0.5 [1=2 2=3] []",
+                "__name__=d_bucket,le=1 [1=5 2=6] []",
+                "__name__=d_count [1=7 2=8] []",
+                "__name__=d_sum [1=12.5 2=12.75] []",
+            ]
         );
+
+        // The quantiles of a summary are values of their own.
+        let summary = |second: i64| {
+            row(
+                "s",
+                "Summary",
+                second,
+                json!({ "histCount": 4, "histSum": 2, "summaryQuantiles": [0.5],
+                        "summaryValues": [0.2], "aggregationTemporality": "Delta" }),
+            )
+        };
+        let requests = [
+            request("s", SeriesKind::Value, "s"),
+            request("s", SeriesKind::Count, "s_count"),
+        ];
         assert_eq!(
-            read(
-                "x",
-                &requests,
-                &[point(1, 3.0, "Delta"), point(1, 4.0, "Delta")]
-            )?,
-            ["__name__=x [1=3 1=4] []"]
+            read(r#"{__name__=~".+"}"#, &requests, &[summary(1), summary(2)])?,
+            [
+                "__name__=s,quantile=0.5 [1=0.2 2=0.2] []",
+                "__name__=s_count [1=4 2=8] []",
+            ]
         );
+        Ok(())
+    }
+
+    /// A query that needs more samples than one may have is refused while its points are read.
+    #[test]
+    fn every_sample_of_a_series_is_counted() -> TestResult {
+        let PromExpr::VectorSelector(selector) = parse_promql("d_bucket")? else {
+            return Err("not a selector".into());
+        };
+        let test = SelectorTest::of(&selector)?;
+        let requests = [request("d", SeriesKind::Bucket, "d_bucket")];
+        let bounds: Vec<i64> = (1..1_000).collect();
+        let counts = vec![1; 1_000];
+        let histogram = row(
+            "d",
+            "Histogram",
+            1,
+            json!({ "bucketCounts": counts, "explicitBounds": bounds }),
+        );
+        // Those of the other selectors of the query.
+        let counted = SampleCount::default();
+        counted.add(4_999_000)?;
+        let mut gatherer = SeriesGatherer::new(&test, &requests, WINDOW, None);
+        gatherer.add(&histogram, &counted)?;
+        let refused = gatherer.add(&histogram, &counted);
+        assert!(matches!(refused, Err(PromEvalError::Execution(_))));
         Ok(())
     }
 
