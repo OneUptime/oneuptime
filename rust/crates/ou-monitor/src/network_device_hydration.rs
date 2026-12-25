@@ -20,7 +20,7 @@ use ou_domain_core::network_parity::{
 };
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -347,6 +347,15 @@ pub async fn load_snmp_devices(
     secrets: &KeySecrets,
     ids: &[Uuid],
 ) -> Result<HashMap<Uuid, SnmpDevice>, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    read_snmp_devices(&mut conn, secrets, ids).await
+}
+
+async fn read_snmp_devices(
+    conn: &mut PgConnection,
+    secrets: &KeySecrets,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, SnmpDevice>, sqlx::Error> {
     let rows = sqlx::query(
         r#"SELECT "_id", "projectId", "hostname", "siteId", "snmpCredentialProfileId",
                   "snmpVersion", "snmpCommunityString", "snmpPort",
@@ -357,7 +366,7 @@ pub async fn load_snmp_devices(
            WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
     )
     .bind(ids)
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await?;
     rows.iter()
         .map(|row| SnmpDevice::from_row(row, secrets).map(|device| (device.id, device)))
@@ -382,11 +391,8 @@ impl InheritedSnmpCredentials {
         secrets: &KeySecrets,
         devices: impl IntoIterator<Item = &'a SnmpDevice>,
     ) -> Result<Self, sqlx::Error> {
-        let inheriting = devices
-            .into_iter()
-            .filter(|device| device.inherits_credentials());
-        let (site_ids, profile_ids) = named_by(inheriting);
-        Self::read(pool, secrets, site_ids, profile_ids).await
+        let (site_ids, profile_ids) = inherited_by(devices);
+        Self::read_from(pool, secrets, site_ids, profile_ids).await
     }
 
     /// Reads the profiles that `devices` name and those their sites name, whatever credentials
@@ -400,20 +406,33 @@ impl InheritedSnmpCredentials {
     ) -> Result<Self, sqlx::Error> {
         let (site_ids, of_devices) = named_by(devices);
         profile_ids.extend(of_devices);
-        Self::read(pool, secrets, site_ids, profile_ids).await
+        Self::read_from(pool, secrets, site_ids, profile_ids).await
+    }
+
+    async fn read_from(
+        pool: &PgPool,
+        secrets: &KeySecrets,
+        site_ids: HashSet<Uuid>,
+        profile_ids: HashSet<Uuid>,
+    ) -> Result<Self, sqlx::Error> {
+        if site_ids.is_empty() && profile_ids.is_empty() {
+            return Ok(Self::default());
+        }
+        let mut conn = pool.acquire().await?;
+        Self::read(&mut conn, secrets, site_ids, profile_ids).await
     }
 
     async fn read(
-        pool: &PgPool,
+        conn: &mut PgConnection,
         secrets: &KeySecrets,
         site_ids: HashSet<Uuid>,
         mut profile_ids: HashSet<Uuid>,
     ) -> Result<Self, sqlx::Error> {
-        let site_profiles = load_site_profiles(pool, site_ids).await?;
+        let site_profiles = load_site_profiles(&mut *conn, site_ids).await?;
         profile_ids.extend(site_profiles.values());
         Ok(Self {
             site_profiles,
-            profiles: load_snmp_profiles(pool, secrets, profile_ids).await?,
+            profiles: load_snmp_profiles(conn, secrets, profile_ids).await?,
         })
     }
 
@@ -466,6 +485,14 @@ impl InheritedSnmpCredentials {
     }
 }
 
+/// The sites and the profiles that those of `devices` name that have no credentials of their own.
+fn inherited_by<'a>(
+    devices: impl IntoIterator<Item = &'a SnmpDevice>,
+) -> (HashSet<Uuid>, HashSet<Uuid>) {
+    let devices = devices.into_iter();
+    named_by(devices.filter(|device| device.inherits_credentials()))
+}
+
 /// The sites that `devices` are on, and the profiles that they name themselves.
 fn named_by<'a>(
     devices: impl IntoIterator<Item = &'a SnmpDevice>,
@@ -481,7 +508,7 @@ fn named_by<'a>(
 
 /// Reads the default credential profiles that the network sites `ids` name, by site.
 async fn load_site_profiles(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     ids: HashSet<Uuid>,
 ) -> Result<HashMap<Uuid, Uuid>, sqlx::Error> {
     if ids.is_empty() {
@@ -495,14 +522,14 @@ async fn load_site_profiles(
              AND "deletedAt" IS NULL"#,
     )
     .bind(&ids)
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await?;
     Ok(rows.into_iter().collect())
 }
 
 /// Reads the credential profiles `ids`, each with its project.
 async fn load_snmp_profiles(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     secrets: &KeySecrets,
     ids: HashSet<Uuid>,
 ) -> Result<HashMap<Uuid, (Uuid, SnmpCredentialCarrier)>, sqlx::Error> {
@@ -518,7 +545,7 @@ async fn load_snmp_profiles(
            WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
     )
     .bind(&ids)
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await?;
     rows.iter()
         .map(|row| {
@@ -560,17 +587,36 @@ pub async fn hydrate_network_device_monitors(
     key_secrets: &KeySecrets,
     monitors: &mut [Value],
 ) -> Result<(), sqlx::Error> {
-    let device_ids: HashSet<Uuid> = monitors
+    if devices_checked_by(monitors).is_empty() {
+        return Ok(());
+    }
+    let mut conn = pool.acquire().await?;
+    hydrate_network_device_monitors_on(&mut conn, key_secrets, monitors).await
+}
+
+/// The network devices that the steps of `monitors` check.
+fn devices_checked_by(monitors: &mut [Value]) -> HashSet<Uuid> {
+    monitors
         .iter_mut()
         .flat_map(|monitor| network_device_steps(monitor).iter())
         .filter_map(device_of_step)
-        .collect();
+        .collect()
+}
+
+/// [`hydrate_network_device_monitors`] on a connection that the caller has.
+pub(crate) async fn hydrate_network_device_monitors_on(
+    conn: &mut PgConnection,
+    key_secrets: &KeySecrets,
+    monitors: &mut [Value],
+) -> Result<(), sqlx::Error> {
+    let device_ids: Vec<Uuid> = devices_checked_by(monitors).into_iter().collect();
     if device_ids.is_empty() {
         return Ok(());
     }
-    let device_ids: Vec<Uuid> = device_ids.into_iter().collect();
-    let devices = load_snmp_devices(pool, key_secrets, &device_ids).await?;
-    let inherited = InheritedSnmpCredentials::load(pool, key_secrets, devices.values()).await?;
+    let devices = read_snmp_devices(&mut *conn, key_secrets, &device_ids).await?;
+    let (site_ids, profile_ids) = inherited_by(devices.values());
+    let inherited =
+        InheritedSnmpCredentials::read(conn, key_secrets, site_ids, profile_ids).await?;
 
     for monitor in monitors.iter_mut() {
         let monitor_project_id =
