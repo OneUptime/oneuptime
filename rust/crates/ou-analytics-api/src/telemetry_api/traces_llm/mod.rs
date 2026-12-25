@@ -140,13 +140,13 @@ pub(in crate::telemetry_api) async fn traces_histogram(
     let bucket_expr = bucket_sql_expr(SIG_TRACE.ts_col, bucket_mins, tz.as_deref());
 
     let mut stmt = Statement::from_sql(format!(
-        "SELECT {bucket_expr} AS time, statusCode AS series, count() AS count FROM "
+        "SELECT {bucket_expr} AS {BUCKET}, statusCode AS series, count() AS count FROM "
     ));
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".SpanItemV3");
     append_common_where(&mut stmt, SIG_TRACE, &req)?;
     append_trace_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref())?;
-    stmt.push_sql(" GROUP BY time, series ORDER BY time ASC LIMIT 10000");
+    push_newest_points(&mut stmt, &["series"]);
 
     let rows = st
         .client
@@ -155,7 +155,7 @@ pub(in crate::telemetry_api) async fn traces_histogram(
             &QuerySettings::interactive().with_bound_scan_memory(true),
         )
         .await?;
-    let buckets: Vec<Value> = rows
+    let buckets: Vec<Value> = points_as_drawn(rows)
         .iter()
         .filter_map(Value::as_object)
         .map(|o| {
@@ -164,7 +164,7 @@ pub(in crate::telemetry_api) async fn traces_histogram(
                 .map(map_trace_status_series)
                 .unwrap_or("unset");
             json!({
-                "time": format_bucket_iso(o.get("time")),
+                "time": format_bucket_iso(o.get(BUCKET)),
                 "series": series,
                 "count": json_to_u64(o.get("count")),
             })
@@ -186,199 +186,6 @@ pub(in crate::telemetry_api) async fn traces_facets(
 ) -> Result<Response, AnalyticsApiError> {
     let defaults = build_default_facet_keys(&["primaryEntityId"], &["statusCode", "kind", "name"]);
     run_signal_facets(st, h, b, SIG_TRACE, &defaults, 1).await
-}
-
-pub(in crate::telemetry_api) async fn traces_analytics(
-    State(st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&st, &h, b, SIG_TRACE).await?;
-    let chart = ChartType::of(&req.body)?;
-    let metric_expr = span_measure(&req.body)?;
-    let group_by = chart.dimensions(&req.body)?;
-    let limit = chart_rows(&req.body);
-    let bucket_mins = chart_bucket_minutes(&req);
-    let tz = bucket_timezone_opt(&req.body, bucket_mins);
-    let append_filters = |stmt: &mut Statement| -> Result<(), AnalyticsApiError> {
-        append_common_where(stmt, SIG_TRACE, &req)?;
-        append_resource_dimension_filters(stmt, &group_by);
-        append_attribute_dimension_filters(stmt, SIG_TRACE, &group_by);
-        append_trace_filters(stmt, &req.body, req.hashed_addresses.as_ref())
-    };
-
-    match chart {
-        ChartType::TopList => {
-            let mut stmt = Statement::from_sql("SELECT ");
-            push_dimension(&mut stmt, SIG_TRACE, &group_by[0])?;
-            stmt.push_sql(&format!(
-                " AS value, {metric_expr} AS metricValue, count() AS count FROM "
-            ));
-            stmt.push_identifier(st.client.database());
-            stmt.push_sql(".SpanItemV3");
-            append_filters(&mut stmt)?;
-            stmt.push_sql(&format!(
-                " GROUP BY value HAVING value != '' ORDER BY metricValue DESC LIMIT {limit}"
-            ));
-            let rows = st
-                .client
-                .query_statement_json_values(&stmt, &QuerySettings::interactive())
-                .await?;
-            let data: Vec<Value> = rows
-                .iter()
-                .filter_map(Value::as_object)
-                .map(|o| {
-                    json!({
-                        "value": o.get("value").and_then(Value::as_str).unwrap_or(""),
-                        "metricValue": json_to_f64(o.get("metricValue")),
-                        "count": json_to_u64(o.get("count")),
-                    })
-                })
-                .collect();
-            Ok((StatusCode::OK, Json(json!({ "data": data }))).into_response())
-        }
-        ChartType::Table => {
-            let mut stmt = Statement::from_sql(
-                "SELECT count() AS count, countIf(statusCode = 2) AS errorCount, \
-                 avg(durationUnixNano) / 1e6 AS avgDurationMs, \
-                 quantile(0.50)(durationUnixNano) / 1e6 AS p50DurationMs, \
-                 quantile(0.90)(durationUnixNano) / 1e6 AS p90DurationMs, \
-                 quantile(0.95)(durationUnixNano) / 1e6 AS p95DurationMs, \
-                 quantile(0.99)(durationUnixNano) / 1e6 AS p99DurationMs, \
-                 min(durationUnixNano) / 1e6 AS minDurationMs, \
-                 max(durationUnixNano) / 1e6 AS maxDurationMs",
-            );
-            for (idx, g) in group_by.iter().enumerate() {
-                stmt.push_sql(", ");
-                push_dimension(&mut stmt, SIG_TRACE, g)?;
-                stmt.push_sql(&format!(" AS g_{idx}"));
-            }
-            stmt.push_sql(" FROM ");
-            stmt.push_identifier(st.client.database());
-            stmt.push_sql(".SpanItemV3");
-            append_filters(&mut stmt)?;
-            stmt.push_sql(" GROUP BY ");
-            for idx in 0..group_by.len() {
-                if idx > 0 {
-                    stmt.push_sql(", ");
-                }
-                stmt.push_sql(&format!("g_{idx}"));
-            }
-            let sort_col = match req
-                .body
-                .get("tableSort")
-                .and_then(|s| s.get("column"))
-                .and_then(Value::as_str)
-            {
-                Some("errorCount") => "errorCount",
-                Some("avg") => "avgDurationMs",
-                Some("p50") => "p50DurationMs",
-                Some("p90") => "p90DurationMs",
-                Some("p95") => "p95DurationMs",
-                Some("p99") => "p99DurationMs",
-                Some("min") => "minDurationMs",
-                Some("max") => "maxDurationMs",
-                Some("group") => "g_0",
-                _ => "count",
-            };
-            let sort_dir = match req
-                .body
-                .get("tableSort")
-                .and_then(|s| s.get("direction"))
-                .and_then(Value::as_str)
-            {
-                Some("asc") => "ASC",
-                _ => "DESC",
-            };
-            stmt.push_sql(&format!(" ORDER BY {sort_col} {sort_dir} LIMIT {limit}"));
-
-            let rows = st
-                .client
-                .query_statement_json_values(&stmt, &QuerySettings::interactive())
-                .await?;
-            let data: Vec<Value> = rows
-                .iter()
-                .filter_map(Value::as_object)
-                .map(|o| {
-                    let mut gv = Map::new();
-                    for (idx, g) in group_by.iter().enumerate() {
-                        gv.insert(
-                            g.clone(),
-                            json!(o
-                                .get(&format!("g_{idx}"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("")),
-                        );
-                    }
-                    json!({
-                        "groupValues": gv,
-                        "count": json_to_u64(o.get("count")),
-                        "errorCount": json_to_u64(o.get("errorCount")),
-                        "avgDurationMs": json_to_f64(o.get("avgDurationMs")),
-                        "p50DurationMs": json_to_f64(o.get("p50DurationMs")),
-                        "p90DurationMs": json_to_f64(o.get("p90DurationMs")),
-                        "p95DurationMs": json_to_f64(o.get("p95DurationMs")),
-                        "p99DurationMs": json_to_f64(o.get("p99DurationMs")),
-                        "minDurationMs": json_to_f64(o.get("minDurationMs")),
-                        "maxDurationMs": json_to_f64(o.get("maxDurationMs")),
-                    })
-                })
-                .collect();
-            Ok((StatusCode::OK, Json(json!({ "data": data }))).into_response())
-        }
-        ChartType::TimeSeries => {
-            let bucket_expr = bucket_sql_expr(SIG_TRACE.ts_col, bucket_mins, tz.as_deref());
-            let mut stmt = Statement::from_sql(format!(
-                "SELECT {bucket_expr} AS time, {metric_expr} AS value"
-            ));
-            for (idx, g) in group_by.iter().enumerate() {
-                stmt.push_sql(", ");
-                push_dimension(&mut stmt, SIG_TRACE, g)?;
-                stmt.push_sql(&format!(" AS g_{idx}"));
-            }
-            stmt.push_sql(" FROM ");
-            stmt.push_identifier(st.client.database());
-            stmt.push_sql(".SpanItemV3");
-            append_filters(&mut stmt)?;
-            stmt.push_sql(" GROUP BY time");
-            for idx in 0..group_by.len() {
-                stmt.push_sql(&format!(", g_{idx}"));
-            }
-            stmt.push_sql(" ORDER BY time ASC LIMIT 10000");
-
-            let rows = st
-                .client
-                .query_statement_json_values(&stmt, &QuerySettings::interactive())
-                .await?;
-            let data: Vec<Value> = rows
-                .iter()
-                .filter_map(Value::as_object)
-                .map(|o| {
-                    let mut gv = Map::new();
-                    for (idx, g) in group_by.iter().enumerate() {
-                        gv.insert(
-                            g.clone(),
-                            json!(o
-                                .get(&format!("g_{idx}"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("")),
-                        );
-                    }
-                    json!({
-                        "time": format_bucket_iso(o.get("time")),
-                        "value": json_to_f64(o.get("value")),
-                        "groupValues": gv,
-                    })
-                })
-                .collect();
-            let mut resp = Map::new();
-            resp.insert("data".into(), Value::Array(data));
-            if let Some(t) = tz {
-                resp.insert("bucketTimezone".into(), json!(t));
-            }
-            Ok((StatusCode::OK, Json(Value::Object(resp))).into_response())
-        }
-    }
 }
 
 pub(in crate::telemetry_api) async fn traces_session_count(

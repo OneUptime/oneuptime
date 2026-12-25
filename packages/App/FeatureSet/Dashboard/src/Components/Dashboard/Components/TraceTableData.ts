@@ -12,6 +12,7 @@ import {
 } from "./TraceChartData";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import { getSpanStatusDisplayLabelMap } from "../../../Utils/SpanStatusPresentation";
+import { isTraceEntityFacetKey } from "../../Traces/TracesEntityDisplay";
 
 /*
  * Pure, React-free data helpers for the trace table widget. Kept out of the
@@ -59,9 +60,9 @@ export interface BuildTraceTableRequestParams {
 
 /*
  * Whether a table grouped by this dimension can sort by its group column.
- * A resource dimension (a host, a cluster) is grouped by an id the server
- * names only after it has ranked the rows, so ordering by it would order
- * by ids, not by the names shown.
+ * A resource dimension (a service, a host, a cluster) is grouped by an id
+ * that gets its name only after the server has ranked the rows, so ordering
+ * by it would order by ids, not by the names shown.
  */
 export function isTraceTableGroupSortable(
   groupByAttribute: string | undefined,
@@ -72,7 +73,10 @@ export function isTraceTableGroupSortable(
     return false;
   }
 
-  return !Object.prototype.hasOwnProperty.call(getResourceFacetLabelMap(), key);
+  return (
+    !isTraceEntityFacetKey(key) &&
+    !Object.prototype.hasOwnProperty.call(getResourceFacetLabelMap(), key)
+  );
 }
 
 /*
@@ -145,9 +149,9 @@ export function buildTraceTableRequest(
  * The resource dimensions below are not offered by the widget's own split
  * picker (TraceChartQueryEditor deliberately omits opaque ids) — they arrive
  * from dashboard templates, which use them because grouping by one also
- * constrains the query to that resource type server-side. Their VALUES are
- * resolved to display names by TraceAggregationService; only the column
- * header is named here.
+ * constrains the query to that resource type server-side. Their VALUES come
+ * back as display names, except for services (UseTraceServiceLabels); only
+ * the column header is named here.
  *
  * Every resource type in ResourceFacetCatalog is named with its facet label
  * ("vCenter", "Docker Swarm Cluster", "IoT Fleet"), so a template grouping by

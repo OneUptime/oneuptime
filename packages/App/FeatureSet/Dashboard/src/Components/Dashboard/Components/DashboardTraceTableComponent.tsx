@@ -3,6 +3,7 @@ import React, {
   ReactElement,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -34,6 +35,7 @@ import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEnd
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import DashboardResourceList from "../Utils/DashboardResourceList";
+import useTraceServiceLabels from "../Utils/UseTraceServiceLabels";
 import {
   TraceTableRow,
   buildTraceTableRequest,
@@ -92,7 +94,8 @@ const METRIC_HEADERS: Array<{ key: string; label: string }> = [
 /*
  * The table's sortable columns (issue #5082): every metric column, and the
  * group column under the dimension's own name - unless the table is grouped
- * by a resource, whose ids the server names only after ranking the rows.
+ * by a resource, whose ids get their names only after the server has ranked
+ * the rows.
  */
 function getTraceTableSortColumns(
   groupByAttribute: string | undefined,
@@ -127,6 +130,18 @@ const DashboardTraceTableComponentElement: FunctionComponent<ComponentProps> = (
 
   const groupByAttribute: string | undefined =
     props.component.arguments.groupByAttribute?.trim() || undefined;
+
+  // The IDs of a table by service, and what the services are called.
+  const groupValues: Array<string> = useMemo(() => {
+    return rows.map((row: TraceTableRow): string => {
+      return (groupByAttribute && row.groupValues[groupByAttribute]) || "";
+    });
+  }, [rows, groupByAttribute]);
+  const serviceLabels: Map<string, string> = useTraceServiceLabels({
+    groupByAttribute,
+    values: groupValues,
+    translator,
+  });
 
   // What the table says while no dimension is picked, for where it is drawn.
   const setupMessage: string = getDashboardWidgetSetupLine(
@@ -349,15 +364,16 @@ const DashboardTraceTableComponentElement: FunctionComponent<ComponentProps> = (
                     {index + 1}
                   </td>
                   {groupKeys.map((key: string) => {
+                    const value: string = row.groupValues[key] || "";
+
                     return (
                       <DashboardWidgetLine
                         key={key}
                         as="td"
-                        text={displayGroupValue(
-                          key,
-                          row.groupValues[key] || "",
-                          translator,
-                        )}
+                        text={
+                          serviceLabels.get(value) ||
+                          displayGroupValue(key, value, translator)
+                        }
                         className="max-w-[280px] truncate whitespace-nowrap px-3 py-2 text-sm text-gray-700"
                       />
                     );

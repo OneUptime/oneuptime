@@ -166,9 +166,7 @@ pub(super) async fn exceptions_histogram(
     append_common_where(&mut stmt, SIG_EXCEPTION, &req)?;
     append_exception_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
     append_originals_only(&mut stmt, SIG_EXCEPTION);
-    stmt.push_sql(&format!(
-        " GROUP BY {BUCKET}, series ORDER BY {BUCKET} ASC LIMIT 10000"
-    ));
+    push_newest_points(&mut stmt, &["series"]);
 
     let rows = st
         .client
@@ -177,7 +175,7 @@ pub(super) async fn exceptions_histogram(
             &QuerySettings::interactive().with_bound_scan_memory(true),
         )
         .await?;
-    let buckets: Vec<Value> = rows
+    let buckets: Vec<Value> = points_as_drawn(rows)
         .iter()
         .filter_map(Value::as_object)
         .map(|o| {
