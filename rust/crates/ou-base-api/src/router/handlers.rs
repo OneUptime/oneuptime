@@ -295,6 +295,40 @@ async fn auth_for(
     resolve_caller(state.auth_resolver.as_ref(), &input).await
 }
 
+/// `auth_for`, for a read of `table`. One across the caller's projects is checked in each on its
+/// own plan, which is read here where a plan holds the table (Node's `CallerPlan.withPlanFor`).
+/// A project whose plan cannot be told is left out of the read.
+async fn reader_of(
+    state: &BaseApiState,
+    table: &PgTableDescriptor,
+    headers: HeaderMap,
+    query_params: HashMap<String, String>,
+    body: Map<String, Value>,
+) -> Result<InteractionProps, AuthRefusal> {
+    let mut props = auth_for(state, headers, query_params, Some(body)).await?;
+    let is_held = props.tenant_id.is_none()
+        && !props.is_master_admin
+        && (state.service.rbac()).is_held_to_a_plan(table, DatabaseRequestType::Read);
+    let projects = match &props.user_global_access_permission {
+        Some(caller) if is_held => caller.project_ids.clone(),
+        _ => Vec::new(),
+    };
+    for project in projects {
+        match state.auth_resolver.get_current_plan(&project).await {
+            Ok(Some(plan)) => {
+                props
+                    .project_plans
+                    .insert(project.to_ascii_lowercase(), plan);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "a read across projects leaves out one whose plan cannot be told");
+            }
+        }
+    }
+    Ok(props)
+}
+
 /// A list's `skip` or `limit` as `BaseAPI.getList` reads it: the query string's when it is not
 /// empty, else the body's when it is there, as `parseInt(value, 10) || fallback`. There is no
 /// `offset`.
@@ -468,7 +502,7 @@ pub(super) async fn handle_get_list(
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
-    let mut props = match auth_for(state, headers, qp.clone(), Some(body.clone())).await {
+    let mut props = match reader_of(state, table, headers, qp.clone(), body.clone()).await {
         Ok(p) => p,
         Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
@@ -592,7 +626,7 @@ pub(super) async fn handle_count(
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
-    let mut props = match auth_for(state, headers, qp, Some(body.clone())).await {
+    let mut props = match reader_of(state, table, headers, qp, body.clone()).await {
         Ok(p) => p,
         Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
@@ -625,7 +659,7 @@ pub(super) async fn handle_count_by_group(
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
-    let mut props = match auth_for(state, headers, qp, Some(body.clone())).await {
+    let mut props = match reader_of(state, table, headers, qp, body.clone()).await {
         Ok(p) => p,
         Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
@@ -698,7 +732,7 @@ pub(super) async fn handle_get_item(
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
-    let mut props = match auth_for(state, headers, qp.clone(), Some(body.clone())).await {
+    let mut props = match reader_of(state, table, headers, qp.clone(), body.clone()).await {
         Ok(p) => p,
         Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
