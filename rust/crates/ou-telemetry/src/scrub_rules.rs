@@ -6,13 +6,11 @@
 //!
 //! A project known to have no rules (no enabled row, [`ConfiguredProjects`])
 //! is not read, and has none. A project whose rules cannot be read gets what
-//! was read of them last. A project known to have rules this process never
-//! read and cannot read now is refused with [`ScrubRulesUnreadableError`]: its
-//! telemetry is not stored without them (#12550). A project whose rules
-//! cannot be read while which projects have rules was never read either
-//! (Postgres down since the process started) goes without them, as on Node:
-//! refusing every project's telemetry would lose that of the many that have
-//! no rules.
+//! was read of them last. One whose rules this process never read and cannot
+//! read now is refused with [`ScrubRulesUnreadableError`]: its telemetry is
+//! not stored without them, but sent or tried again. That is so for a project
+//! known to have some (#12550), and while nobody can say whether it has
+//! (#18869): what cannot be read is not an answer.
 
 use crate::pipelines::{
     compared_scrub_rule_key, trim_js, ScrubActionType, ScrubFieldsTarget, ScrubPatternType,
@@ -147,8 +145,7 @@ impl PgScrubRuleStore {
         project_id: &str,
     ) -> Result<Vec<ScrubRule>, ScrubRulesUnreadableError> {
         let key = project_id.trim().to_lowercase();
-        let has_some = rules.configured.has(&key).await;
-        if has_some == Some(false) {
+        if !rules.configured.may_have(&key).await {
             // What was read last is not answered once it has some again (#12532).
             rules.cache.forget(&key);
             return Ok(Vec::new());
@@ -166,7 +163,8 @@ impl PgScrubRuleStore {
         match read {
             Ok(found) => Ok(found),
             // Known to have some, never read here: not stored without them.
-            Err(err) if has_some == Some(true) => {
+            // Nor is it when nobody can say whether it has some (#18869).
+            Err(err) => {
                 self.failed_loads
                     .held_back(signal.surface(), signal.what(), project_id, &err);
                 Err(ScrubRulesUnreadableError {
@@ -174,11 +172,6 @@ impl PgScrubRuleStore {
                     signal: signal.name().to_string(),
                     reason: err.0,
                 })
-            }
-            Err(err) => {
-                self.failed_loads
-                    .without(signal.surface(), signal.what(), project_id, &err);
-                Ok(Vec::new())
             }
         }
     }

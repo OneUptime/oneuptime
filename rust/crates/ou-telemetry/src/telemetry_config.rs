@@ -1233,8 +1233,8 @@ impl FailedLoads {
         tracing::error!(error = %err, "{message}");
     }
 
-    /// A batch is not stored without its project's `what`, which it has and
-    /// this server never read, and is tried again.
+    /// A batch is not stored without its project's `what`, which this server
+    /// never read, and is tried again.
     pub fn held_back(&self, surface: &str, what: &str, project_id: &str, err: &ConfigReadError) {
         let Some(not_logged) = self.due(surface, what, "held back") else {
             return;
@@ -1245,7 +1245,7 @@ impl FailedLoads {
             String::new()
         };
         let message = format!(
-            "{surface}: could not read the {what} of project {project_id}, which has some, and this server has never read them; this batch is not stored without them, and is tried again{since}"
+            "{surface}: could not read the {what} of project {project_id}, and this server has never read them; this batch is not stored without them, and is tried again{since}"
         );
         tracing::warn!(error = %err, "{message}");
     }

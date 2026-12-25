@@ -545,8 +545,8 @@ async fn telemetry_is_not_stored_without_the_rules_its_project_is_known_to_have(
     // Said once a minute for each, as Node says a batch held back.
     let said = logged.with("this batch is not stored without them");
     let expected = [
-        format!("WARN ou_telemetry::telemetry_config: OTLP logs: could not read the log scrub rules of project {other}, which has some, and this server has never read them; this batch is not stored without them, and is tried again error="),
-        format!("WARN ou_telemetry::telemetry_config: OTLP traces: could not read the trace scrub rules of project {other}, which has some, and this server has never read them; this batch is not stored without them, and is tried again error="),
+        format!("WARN ou_telemetry::telemetry_config: OTLP logs: could not read the log scrub rules of project {other}, and this server has never read them; this batch is not stored without them, and is tried again error="),
+        format!("WARN ou_telemetry::telemetry_config: OTLP traces: could not read the trace scrub rules of project {other}, and this server has never read them; this batch is not stored without them, and is tried again error="),
     ];
     assert_eq!(said.len(), expected.len(), "{said:?}");
     for (line, expected) in said.iter().zip(&expected) {
@@ -560,44 +560,24 @@ async fn telemetry_is_not_stored_without_the_rules_its_project_is_known_to_have(
     Ok(())
 }
 
+/// What cannot be read is not an answer (#18869): PostgreSQL has not answered since the process
+/// started, so nobody can say which projects have rules.
 #[tokio::test]
-async fn a_project_goes_without_rules_no_read_ever_said_it_has() -> TestResult {
+async fn telemetry_is_not_stored_while_nobody_can_say_whether_its_project_has_rules() -> TestResult
+{
     let Some(db) = db().await? else {
         return Ok(());
     };
-    insert(
-        &db.pool,
-        "LogScrubRule",
-        &db.project_id,
-        &RuleRow::of("email", "email"),
-    )
-    .await?;
-    let clock = ManualClock::new();
-    let (store, _) = store_on(&db.pool, local(), &clock);
+    let (store, _) = store_on(&db.pool, local(), &ManualClock::new());
     db.pool.close().await;
     let (logged, _guard) = Logged::start();
-
-    // Postgres down since the process started: as on Node, refusing every
-    // project's telemetry would lose that of the many that have no rules.
-    assert_eq!(store.load_log_scrub_rules(&db.project_id).await?, []);
-    assert_eq!(store.load_log_scrub_rules(&db.project_id).await?, []);
-    clock.advance(Duration::from_secs(61));
-    assert_eq!(store.load_log_scrub_rules(&db.project_id).await?, []);
-    assert_eq!(store.load_trace_scrub_rules(&db.project_id).await?, []);
-
-    // Said once a minute for each, with how many more went without
-    // meanwhile, as Node says it.
-    let said = logged.with("this batch is ingested without them");
-    let project = &db.project_id;
-    let expected = [
-        format!("ERROR ou_telemetry::telemetry_config: OTLP logs: could not load the log scrub rules of project {project}; this batch is ingested without them error="),
-        format!("ERROR ou_telemetry::telemetry_config: OTLP logs: could not load the log scrub rules of project {project}; this batch is ingested without them (1 more batches went without their log scrub rules since the last report) error="),
-        format!("ERROR ou_telemetry::telemetry_config: OTLP traces: could not load the trace scrub rules of project {project}; this batch is ingested without them error="),
-    ];
-    assert_eq!(said.len(), expected.len(), "{said:?}");
-    for (line, expected) in said.iter().zip(&expected) {
-        assert!(line.trim_start().starts_with(expected.as_str()), "{line}");
+    for _ in 0..2 {
+        assert!(store.load_log_scrub_rules(&db.project_id).await.is_err());
+        assert!(store.load_trace_scrub_rules(&db.project_id).await.is_err());
     }
+    // Said once a minute for each.
+    let said = logged.with("this batch is not stored without them");
+    assert_eq!(said.len(), 2, "{said:?}");
 
     // No row's project is anything but an id: none read.
     assert_eq!(store.load_log_scrub_rules("not-an-id").await?, []);
@@ -843,6 +823,83 @@ async fn the_otlp_routes_scrub_with_the_rules_node_saved() -> TestResult {
     let (status, body) = post(&app, "/otlp/v1/logs", "theirs", logs).await?;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"], "scrub-rules-unavailable");
+    Ok(())
+}
+
+/// A server whose PostgreSQL did not answer yet cannot say which projects have rules (#18869). It
+/// takes no logs and no spans, so that they are sent again, and stores them once it can read the
+/// rules.
+#[tokio::test]
+async fn logs_and_spans_wait_until_it_can_be_read_whether_their_project_has_rules() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let without_rules = add_project(&db.pool).await?;
+    for table in ["LogScrubRule", "TraceScrubRule"] {
+        insert(
+            &db.pool,
+            table,
+            &db.project_id,
+            &RuleRow::of("email", "email"),
+        )
+        .await?;
+    }
+    let mut busy = db.pool.begin().await?;
+    sqlx::query(r#"LOCK TABLE "LogScrubRule", "TraceScrubRule" IN ACCESS EXCLUSIVE MODE"#)
+        .execute(&mut *busy)
+        .await?;
+    let hurried = (*db.pool.connect_options()).clone();
+    let hurried = PgPool::connect_lazy_with(hurried.options([("lock_timeout", "50ms")]));
+    let dir = tempfile::tempdir()?;
+    let (store, _) = store_on(&hurried, local(), &ManualClock::new());
+    let projects = [
+        ("mine", db.project_id.as_str()),
+        ("theirs", without_rules.as_str()),
+    ];
+    let (app, wal) = otlp(&dir, &db.pool, store, &projects)?;
+
+    let resource = json!({ "attributes": [{ "key": "service.name", "value": string("api") }] });
+    let logs = json!({ "resourceLogs": [{
+        "resource": resource,
+        "scopeLogs": [{ "logRecords": [{ "body": string("mail alice@example.com") }] }]
+    }] });
+    let traces = json!({ "resourceSpans": [{
+        "resource": resource,
+        "scopeSpans": [{ "spans": [{
+            "traceId": "11".repeat(16),
+            "spanId": "22".repeat(8),
+            "name": "mail alice@example.com",
+            "startTimeUnixNano": "100",
+            "endTimeUnixNano": "200"
+        }] }]
+    }] });
+    let sent = [("/otlp/v1/logs", logs), ("/otlp/v1/traces", traces)];
+    for token in ["mine", "theirs"] {
+        for (uri, body) in &sent {
+            let (status, answer) = post(&app, uri, token, body.clone()).await?;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {answer}");
+        }
+    }
+    assert!(wal.wal().read_pending().await?.is_empty());
+
+    busy.rollback().await?;
+    for token in ["mine", "theirs"] {
+        for (uri, body) in &sent {
+            let (status, answer) = post(&app, uri, token, body.clone()).await?;
+            assert_eq!(status, StatusCode::OK, "{uri}: {answer}");
+        }
+    }
+    let mut stored = Vec::new();
+    for record in wal.wal().read_pending().await? {
+        if [TABLE_LOG_V3, TABLE_SPAN_V3].contains(&&*record.table) {
+            let row: Value = serde_json::from_slice(&record.payload)?;
+            stored.push((row["projectId"] == without_rules.as_str(), row.to_string()));
+        }
+    }
+    assert_eq!(stored.len(), 4);
+    for (is_as_sent, row) in stored {
+        assert_eq!(row.contains("alice@example.com"), is_as_sent, "{row}");
+    }
     Ok(())
 }
 
