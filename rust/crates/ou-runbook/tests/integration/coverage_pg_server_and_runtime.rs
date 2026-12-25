@@ -300,7 +300,10 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
             runner_id,
             now,
             Some("18.8.1"),
-            Some(&json!({ "ok": true })),
+            Some(&json!({
+                "ok": true,
+                "kubernetes": { "inCluster": true, "clusterIdentifier": "eks-pg-cov" }
+            })),
             None,
         )
         .await?;

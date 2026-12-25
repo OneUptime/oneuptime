@@ -1590,7 +1590,6 @@ async fn a_step_runs_only_on_its_own_projects_runner_at_dispatch_and_at_claim() 
             false,
             &[RunnerJobOrigin::Runbook],
             &[RunbookStepType::Bash],
-            None,
             Utc::now(),
         )
     };
@@ -2336,7 +2335,6 @@ async fn a_global_runner_takes_jobs_only_of_projects_that_use_them_and_three_of_
             true,
             &[RunnerJobOrigin::Runbook],
             &[RunbookStepType::JavaScript],
-            None,
             Utc::now(),
         )
     };

@@ -25,6 +25,7 @@ use axum::{
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_crypto::timing_safe_equal;
+use ou_model_hooks::runner::reports_to_be_in;
 use ou_security::{ComponentKeyKind, WrongKeyRefusal};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -743,6 +744,36 @@ pub(super) fn needs_newer_runner(
     }
 }
 
+/// Why a claimed kubectl command must not be handed to a Runner that reports `host_info`
+/// (`RunnerIngressAPI.getInClusterKubectlRefusal`). It runs with what the Runner's pod may do,
+/// so only the in-cluster Runner of the very cluster it is for may have it: any other would run
+/// it on another cluster.
+pub(super) fn other_cluster_refusal(job: &RunnerJob, host_info: &Value) -> Option<String> {
+    if job.step_type != RunbookStepType::Kubectl {
+        return None;
+    }
+    if host_info.pointer("/kubernetes/inCluster") != Some(&Value::Bool(true)) {
+        return Some("This kubectl command can only run on the in-cluster Runner of its cluster, and this Runner is not one, so it was not run. OneUptime AI reaches a cluster through its Kubernetes AI agent, which the Kubernetes agent chart installs.".to_string());
+    }
+    let cluster = js_trim(job.cluster_identifier.as_deref().unwrap_or_default());
+    if cluster.is_empty() {
+        return Some("This kubectl command does not name the cluster it is for, so it cannot be matched to this in-cluster Runner. It was not run.".to_string());
+    }
+    if reports_to_be_in(host_info, cluster) {
+        return None;
+    }
+    let reported = host_info
+        .pointer("/kubernetes/clusterIdentifier")
+        .and_then(Value::as_str)
+        .map(js_trim)
+        .filter(|reported| !reported.is_empty());
+    let its_own = reported.map_or_else(
+        || "an unnamed cluster".to_string(),
+        |reported| format!("cluster \"{reported}\""),
+    );
+    Some(format!("This kubectl command is for cluster \"{cluster}\" but this Runner is the in-cluster Runner of {its_own}, so it was not run. Install the Kubernetes AI agent on cluster \"{cluster}\"."))
+}
+
 /// Fails a job that was already claimed (e.g. kill-switch refusal, runner too old,
 /// or forbidden credential payload), persisting to PostgreSQL when configured.
 pub(super) async fn fail_claimed_job(
@@ -858,7 +889,6 @@ async fn poll_next_runner_job(
     runner: &RegisteredRunner,
     allowed_origins: &[RunnerJobOrigin],
     allowed_step_types: &[RunbookStepType],
-    cluster_identifier: Option<&str>,
     wait_seconds: u64,
 ) -> Result<Option<(RunnerJob, ResolvedJobSecrets)>, Response> {
     let waited = wait_seconds > 0;
@@ -876,7 +906,6 @@ async fn poll_next_runner_job(
                             runner.is_global_runner,
                             allowed_origins,
                             allowed_step_types,
-                            cluster_identifier,
                             now,
                         )
                         .await
@@ -929,7 +958,6 @@ async fn poll_next_runner_job(
                     runner.is_kubernetes_agent,
                     allowed_origins,
                     allowed_step_types,
-                    cluster_identifier,
                     now,
                 )
             };
@@ -1146,11 +1174,6 @@ pub(super) async fn handle_runner_claim_next_job(
         })
         .unwrap_or_default();
 
-    let cluster_identifier = body
-        .get("clusterIdentifier")
-        .and_then(Value::as_str)
-        .or(runner.cluster_identifier.as_deref());
-
     let wait_seconds = read_claim_wait_seconds(&body);
     let waited = wait_seconds > 0;
     let claimed = match poll_next_runner_job(
@@ -1158,7 +1181,6 @@ pub(super) async fn handle_runner_claim_next_job(
         &runner,
         &allowed_origins,
         &allowed_step_types,
-        cluster_identifier,
         wait_seconds,
     )
     .await
@@ -1196,16 +1218,11 @@ pub(super) async fn handle_runner_claim_next_job(
         return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
     }
 
-    if let Some(refusal) = needs_newer_runner(&job, &runner, &features) {
-        fail_claimed_job(
-            &state,
-            &job,
-            runner.id,
-            &runner.key,
-            refusal.to_string(),
-            Utc::now(),
-        )
-        .await;
+    let refusal = needs_newer_runner(&job, &runner, &features)
+        .map(str::to_string)
+        .or_else(|| other_cluster_refusal(&job, &runner.host_info));
+    if let Some(refusal) = refusal {
+        fail_claimed_job(&state, &job, runner.id, &runner.key, refusal, Utc::now()).await;
         return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
     }
 

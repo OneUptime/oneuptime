@@ -182,7 +182,7 @@ pub struct RegisteredRunner {
     pub is_global_runner: bool,
     /// Whether this Runner is an in-cluster kubernetes-agent Runner.
     pub is_kubernetes_agent: bool,
-    /// Cluster identifier bound to an in-cluster kubernetes-agent Runner.
+    /// The cluster an in-cluster kubernetes-agent Runner says it is in.
     pub cluster_identifier: Option<String>,
     /// Server-granted capabilities (authoritative upper bound).
     pub capabilities: RunnerCapabilitySet,
