@@ -1,6 +1,6 @@
 # Microsoft Entra ID
 
-[Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) のサインイン、ディレクトリの変更、リスク検出を、OneUptime のセキュリティイベントにインポートします。必要なら、アプリがバックグラウンドで行うサインインや、[Microsoft 365 監査ログ](https://learn.microsoft.com/en-us/purview/audit-log-activities) にある Exchange、SharePoint、OneDrive、Teams のアクティビティもインポートできます。そこではログ、トレース、メトリクスと並べて検索し、他のあらゆるソースと相関付け、重要なものについてオンコールを呼び出せます。OneUptime は作成したアプリの登録で読み取り、テナントでは何も変更しません。
+[Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) のサインイン、ディレクトリの変更、リスク検出を、OneUptime のセキュリティイベントにインポートします。必要なら、アプリがバックグラウンドで行うサインインや、[Microsoft 365 監査ログ](https://learn.microsoft.com/en-us/purview/audit-log-activities) にある Exchange、SharePoint、OneDrive、Teams のアクティビティもインポートできます。そこではログ、トレース、メトリクスと並べて検索し、他のあらゆるソースと相関付け、重要なものについてオンコールを呼び出せます。OneUptime は作成したアプリの登録で読み取り、[プレイブック](/docs/telemetry/security-cases#封じ込め)によるユーザーの停止とサインアウトを許可しない限り、テナントでは何も変更しません。
 
 :::cards
 - [接続を設定する](#接続を設定する): アプリの登録、そのアクセス許可、接続のフォーム。
@@ -92,7 +92,7 @@ OneUptime は 1 分ごとに、ポーリング間隔が経過した有効な接�
 | `New-InboxRule` や `Set-Mailbox` などの Exchange コマンドレット、Outlook で作成された受信トレイのルール、他人として送信されたメール | API Activity (`6003`) | メールを転送する場合は Medium で、`microsoft365.forwardsMail` が `true` になります |
 | `Add-MailboxPermission` などで付与されたメールボックスのアクセス許可 | User Access Management (`3005`) | Low |
 | SharePoint または OneDrive で共有されたファイル | File Hosting Activity (`6006`) | ゲストや誰でも開けるリンクとの共有は Low で、`microsoft365.sharedOutside` が `true` になります |
-| 追加または削除されたサイト コレクションの管理者 | User Access Management (`3005`) | Low |
+| 追加または削除されたサイト コレクションの管理者 | User Access Management (`3005`) | 追加は Low、削除は Informational |
 | Microsoft Defender for Office 365 が見つけたマルウェアやフィッシングのメール | Detection Finding (`2004`) | マルウェアは High、フィッシングは Medium |
 | Microsoft 365 が発生させたアラート | Detection Finding (`2004`) | アラート自身の重大度 |
 | チームに追加されたアプリ、ボット、コネクタ | Application Lifecycle (`6002`) | Low |

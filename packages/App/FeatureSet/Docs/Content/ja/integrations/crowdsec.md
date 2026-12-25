@@ -276,7 +276,7 @@ CrowdSec Console は、組織が購読しているブロックリストを Raw I
 | **Sign in to the Local API** | `POST /v1/watchers/login` がマシンとそのパスワード、またはそのクライアント証明書を受け付け、サインインしたマシンを示すこと。 |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` が応答すること、および許可リストに含まれるアドレスと範囲の数。許可リストを持たない 1.6.8 より古い Local API は合格します。 |
 | **Block with CrowdSec** | **CrowdSec でアドレスをブロック** がオンの場合のみ。マシンが OneUptime の決定を読み戻せること、および有効な決定の数。何も変更しません。 |
-| **Background workers**, **Security event storage** | OneUptime 側の状態。CrowdSec が送信したものを保存する Worker キューのジョブをプロセスが取得していること、およびセキュリティイベントのストアが応答すること。 |
+| **Background workers**, **Security event storage** | OneUptime 側の状態。ブロックを CrowdSec に反映する Worker キューのジョブをプロセスが取得していること、および CrowdSec のアラートを保存するセキュリティイベントのストアが応答すること。 |
 | **Alerts received** | 保存済みの接続について、最後のアラートが届いた時刻。まだ届いていない場合は警告になり、テストアラートの送信方法が示されます。 |
 
 テストが BAN や削除を行うことはありません。**レポートをコピー** は、チェックリストをパスワードやトークンを含まない JSON としてコピーします。
@@ -317,7 +317,7 @@ CrowdSec Console は、組織が購読しているブロックリストを Raw I
 :::
 
 :::details CrowdSec はアラートを送信するが、何も保存されない
-CrowdSec が送信したものは、バックグラウンド worker が保存します。ジョブを処理する別の worker デプロイがないままアプリで `DISABLE_QUEUE_WORKERS=true` になっているセルフホスト環境では、アラートは受け付けられても保存されません。**接続をテスト** では、**Background workers** のチェックの失敗として表示されます。`false` に設定するか、worker デプロイを実行します（Helm: `worker.enabled: true`）。
+OneUptime は、CrowdSec が送信したものを、それを届けたリクエストの中で保存します。バックグラウンド worker が動いているかどうかには関係なく、後から保存されるものはありません。アラートを保存できないときは `Retry-After` 付きの `503` を返し、**接続をテスト** では **Security event storage** のチェックが失敗します。セルフホスト環境では、ClickHouse が動いていて、アプリから到達できることを確認してください。
 :::
 
 ## 次のステップ

@@ -121,7 +121,7 @@ NeuVector 연결에 **컨트롤러 URL**과 자격 증명이 구성되어 있으
 | 워크로드를 격리할 수 없다고 보고됨 | 호스트 네트워크 파드(`hostNetwork: true`)와 NeuVector 자체 시스템 컨테이너는 NeuVector에서 `cap_quarantine: false`로 되어 있어 격리할 수 없습니다. |
 
 :::details NeuVector가 경고를 보내지만 아무것도 저장되지 않음
-NeuVector가 보낸 것은 백그라운드 워커가 저장합니다. 앱에 `DISABLE_QUEUE_WORKERS=true`가 설정되어 있고 별도의 워커 배포가 없는 자체 호스팅 설치에서는 경고를 받기만 하고 저장하지 않습니다. **연결 테스트**에서는 실패한 **Background workers** 검사로 나타납니다. 이를 `false`로 설정하거나 워커 배포를 실행하세요(Helm: `worker.enabled: true`).
+OneUptime은 NeuVector가 보낸 것을 그것을 전달한 요청 안에서 저장합니다. 백그라운드 워커가 실행 중인지와는 상관없으며, 나중에 저장되는 것은 없습니다. 경고를 저장할 수 없으면 `Retry-After`와 함께 `503`으로 응답하고, **연결 테스트**에는 실패한 **Security event storage** 검사가 나타납니다. 자체 호스팅 설치에서는 ClickHouse가 실행 중이고 앱이 접근할 수 있는지 확인하세요.
 :::
 
 ## 다음 단계

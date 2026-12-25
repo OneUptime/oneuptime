@@ -102,7 +102,7 @@ Dataverse 中沒有類似 Jira 標籤的東西，因此案例和 OneUptime 記�
 | Resolve the alert when its Dynamics 365 case is resolved | 關聯的案例被解決時，解決該警示。 | 五項 Dynamics 365 設定，以及一個用於案例狀態變更的流程或 Webhook |
 | Add Dynamics 365 case notes to the alert as private notes | 把客服人員新增到關聯案例上的每條備註作為私人備註複製到警示中。 | 五項 Dynamics 365 設定，以及一個用於新備註的流程或 Webhook |
 
-除非你開啟相應開關，否則 OneUptime → Dynamics 365 範本都不會把標記為 **私人事件** 的事件或標記為 **私人警示** 的警示傳送到 Dynamics 365：記錄本身、它的狀態和備註都不會發送。請參閱 [更改範本的行為](#更改範本的行為)。
+OneUptime → Dynamics 365 範本都不會把標記為 **私人事件** 的事件或標記為 **私人警示** 的警示傳送到 Dynamics 365：記錄本身、它的狀態和備註都不會發送。請參閱 [限制](#限制)。
 
 **監測器會自行產生警示，而且可能產生很多。** **Create a Dynamics 365 case when an alert is created** 會為每一條警示建立案例。除非每條警示都值得一個案例，否則請在觸發器和工作流程的其餘部分之間放一個 **如果 / 否則** 區塊，例如基於 `{{local.components.alert-on-create-1.returnValues.model.alertSeverity.name}}` 判斷，並且只把它的 **是** 一側繼續往後連接。
 
@@ -185,7 +185,7 @@ Dynamics 365 → OneUptime 範本（3 個事件範本和 3 個警示範本）從
 每次執行的 **步驟** 都會說明範本做了什麼，因此請在 **執行記錄** 中開啟這次執行，看看它是如何結束的：
 
 - **已執行**：完成了工作，最後一步會給出案例、事件或警示。
-- **已執行**，且 **用 JavaScript 檢查** 步驟走了 **否**：有意跳過了該事件，該步驟會說明原因：案例沒有關聯到這類記錄、備註來自另一邊、記錄是私人的，或者新狀態不會關閉案例。
+- **已執行**，且 **用 JavaScript 檢查** 步驟走了 **否**：有意跳過了該事件，該步驟會說明原因：案例沒有關聯到這類記錄、備註來自另一邊，或者新狀態不會關閉案例。
 - **錯誤**：某個步驟失敗了，它在 **步驟** 中的項目會說明原因。對於 Dynamics 365 呼叫，其中包含 Dynamics 365 的回應。
 - 在 `link-case-1` 處 **錯誤**：根據案例建立記錄的範本已經建立了記錄，但 Dynamics 365 沒有接受關聯，因此其他範本暫時還找不到它。請手動在案例的欄中輸入關聯。
 
@@ -226,7 +226,6 @@ More than one Dynamics 365 case holds the link oneuptime-incident-<id> (CAS-0100
 
 | 常量 | 範本和區塊 | 控制的內容 |
 | --- | --- | --- |
-| `SYNC_PRIVATE_INCIDENTS`, `SYNC_PRIVATE_ALERTS` | 每個 OneUptime → Dynamics 365 範本 — `prepare-case-1`、`plan-case-1`、`build-note-1` | `false` 讓私人記錄不進入 Dynamics 365：不為它建立案例，不更改它的案例，也不新增它的備註。在每個應傳送它們的範本中把它設為 `true`。 |
 | `SEVERITY_TO_PRIORITY`, `DEFAULT_PRIORITY` | Create a Dynamics 365 case — `prepare-case-1` | 專案的嚴重程度按順序分配到案例優先順序上：最高的嚴重程度建立 High 案例（`1`），最低的建立 Low 案例（`3`），介於兩者之間的建立 Normal 案例（`2`）。要自己選擇優先順序，請用小寫名稱列出嚴重程度，例如 `{ 'major incident': 1 }`。`DEFAULT_PRIORITY`（`2`）用於專案清單中沒有的嚴重程度，或只有一種嚴重程度的專案。 |
 | `CASE_ORIGIN`, `CASE_TYPE` | Create a Dynamics 365 case — `prepare-case-1` | 新案例的 `caseorigincode`（`3`，Web）和 `casetypecode`（`2`，Problem）。要設定其他任何欄，請按邏輯名稱把它新增到同一指令碼的 `CASE` 中。 |
 | `MAX_TITLE_LENGTH`, `MAX_DESCRIPTION_LENGTH` | Create a Dynamics 365 case — `prepare-case-1` | Case 表自身的限制，200 和 2000 個字元。無論截掉多少，描述都會保留連結回 OneUptime 的關聯。如果你的 Case 表允許更多，可以調高它們。 |
@@ -248,7 +247,7 @@ More than one Dynamics 365 case holds the link oneuptime-incident-<id> (CAS-0100
 - **記錄和案例都不會往回走。** 重新開啟案例不會改變 OneUptime 中的任何內容，已解決的記錄也永遠不會被重新開啟。已經解決或已取消的案例永遠不會為了再次關閉而被重新開啟。
 - **備註和描述都是純文字。** 在 Dynamics 365 富文字編輯器中寫的備註會以它顯示的文字到達 OneUptime，在編輯器中寫的或取自電子郵件的案例描述也是如此：段落和換行會保留，而格式、圖片和電子郵件自身的樣式會丟失。OneUptime 備註會以原始字元到達 Dynamics 365，包括 Markdown 在內。來自 Dynamics 365 的文字（案例的標題和描述、備註，以及狀態、優先順序、客戶和人員的名稱）會按原樣讀取：在其中輸入的圖片、連結、HTML、圖表或聊天提及（例如 `<!channel>`）只會顯示為字元，不起任何作用，因為在本會觸發它的字元之後會插入一個不可見的 word joiner。複製這段文字時 word joiner 也會被保留。工作流程會保留它建立時的指令碼，因此用舊版本範本建立的工作流程會按那個版本的方式寫入文字：要獲得這種行為，請從範本重新建立它。附件保留在 Dynamics 365 中；OneUptime 中的備註會給出檔名。
 - **編輯過的備註不會被複制**，只複製新備註，除非你把 `'Update'` 新增到 `MESSAGES` 中。
-- **私人事件和警示留在 OneUptime 中**，但 Dynamics 365 → OneUptime 範本不做檢查：已關聯案例上的備註和狀態變更仍會到達私人記錄。
+- **私人事件和警示留在 OneUptime 中。** 沒有工作流程會[因它們而啟動](/docs/workflows/configuration#工作流程步驟可以做什麼)，因此它們的任何內容都不會傳送到 Dynamics 365，**執行記錄** 中也不會有相應的執行。已關聯案例上的備註和狀態變更也不會到達私人記錄。
 - **每個案例都會得到一條記錄。** 除非你在流程中進行篩選或設定了 `ONLY_PRIORITIES`，否則根據案例建立記錄的範本會為傳送給它們的每個新案例建立一個事件或警示。在繁忙的客戶服務環境中，這會是很多條。
 - **同一個事件可能到達兩次。** 當 OneUptime 回應 `502`、`503` 或 `504` 時，Dataverse Webhook 會重試一次。在第一次執行關聯了案例之後才到達的重試 **Create** 會被忽略。在第一次執行仍在進行時到達的重試可能會建立第二條記錄。
 

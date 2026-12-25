@@ -359,6 +359,8 @@ flowchart TB
 | Värde som betyder återhämtad | `resolved` | Det exakta värde som markerar att problemet är över |
 | Max antal incidenter per förfrågan | `100` (standard) | Säkerhetstak så att ett fält med många värden inte kan öppna ett obegränsat antal incidenter |
 
+**Max antal incidenter per förfrågan** begränsar hur många värden i en förfrågan som läses. När fler än 50 av dem behöver en ny incident samtidigt får de första 50 sin egen, och en incident till öppnas för resten: titeln säger hur många värden den står för, beskrivningen namnger dem, och den löses när det sista av dem har återhämtat sig. Larm fungerar på samma sätt.
+
 Grupperingen hör till det kriterium där den är påslagen. Monitorns andra kriterier grupperar inte: när ett av dem matchar en förfrågan öppnar det sin incident och sitt larm som det skulle göra på en monitor där inget kriterium grupperar.
 
 ### Syntax för sökvägar

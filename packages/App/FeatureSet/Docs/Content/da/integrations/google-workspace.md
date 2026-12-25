@@ -1,6 +1,6 @@
 # Google Workspace
 
-Importér auditlogs fra [Google Workspace](https://workspace.google.com) i OneUptimes sikkerhedsbegivenheder: logins og det, Google markerede ved dem, administratorers ændringer, apps, der fik adgang til data, single sign-on, kontiens egne sikkerhedsindstillinger og, hvis du vil, filer delt uden for organisationen eller downloadet i Google Drev. Der søger du i dem ved siden af dine logs, traces og metrikker, korrelerer dem med alle andre kilder og kalder vagten op for dem, der betyder noget. OneUptime læser dem med en tjenestekonto, der handler som en af dine administratorer, og ændrer intet i Google Workspace.
+Importér auditlogs fra [Google Workspace](https://workspace.google.com) i OneUptimes sikkerhedsbegivenheder: logins og det, Google markerede ved dem, administratorers ændringer, apps, der fik adgang til data, single sign-on, kontiens egne sikkerhedsindstillinger og, hvis du vil, filer delt uden for organisationen eller downloadet i Google Drev. Der søger du i dem ved siden af dine logs, traces og metrikker, korrelerer dem med alle andre kilder og kalder vagten op for dem, der betyder noget. OneUptime læser dem med en tjenestekonto, der handler som en af dine administratorer, og ændrer intet i Google Workspace, medmindre du lader dine [playbooks](/docs/telemetry/security-cases#inddæmning) suspendere brugere og logge dem ud der.
 
 :::cards
 - [Opsæt forbindelsen](#opsæt-forbindelsen): En tjenestekonto, domænedækkende delegering og forbindelsens formular.

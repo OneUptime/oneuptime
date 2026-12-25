@@ -186,7 +186,7 @@ Stopped after 20 alerts requests (the per-run request limit) before reading the 
 - `Microsoft Defender XDR alerts request failed (HTTP ...)`：Graph 拒绝列出警报。消息会指出 Graph 的错误代码，并给出一条提示：
   - `403` (`Authorization_RequestDenied`)：缺少 `SecurityAlert.Read.All` 或它的管理员同意，或者租户没有 Defender XDR 许可证。同意需要几分钟才能生效。
   - 令牌颁发后出现 `401` (`InvalidAuthenticationToken`)：通常是 **云** 与租户不匹配。
-  - `429` (`TooManyRequests`)：Graph 正在对应用限流，下一次轮询会再次读取同一个窗口。消息无法引用 Graph 的 `Retry-After`，因为 OneUptime 的 HTTP 客户端在出错时不保留响应头。如果反复出现，请调大 **轮询间隔（分钟）**。
+  - `429` (`TooManyRequests`)：Graph 正在对应用限流，下一次轮询会再次读取同一个窗口。如果 Graph 说明了要等待多久，消息中也会写明：`it asked to retry after ... seconds`。如果反复出现，请调大 **轮询间隔（分钟）**。
   - `5xx`：Graph 一侧的问题。下一次轮询会重试。
   - `400`：Graph 不肯运行查询，而查询是由 OneUptime 构建的，与你的设置无关。请复制消息提供给 OneUptime 支持人员。
 - `Microsoft Defender XDR alerts request returned ...`：Graph 返回了 `200`，但连接器无法使用其内容：主体不是 JSON、没有 `value` 列表，或者 `@odata.nextLink` 不是指向你所在云的 Graph 主机的 `https://` 链接。这样的链接会被拒绝，所以令牌永远不会被发送到其他地方。这种情况会被报告出来，而不是被当作空窗口，所以游标永远不会越过没人读过的警报。

@@ -239,7 +239,7 @@ OneUptime می‌تواند آنچه را می‌یابد از راه Logs Inges
   - `AADSTS90002` یا `HTTP 404`: چنین مستأجری وجود ندارد. **شناسه دایرکتوری (مستأجر)** نادرست است، یا در ابر دیگری است: **ابر** را بررسی کنید.
   - `HTTP 429` یا `HTTP 5xx`: Microsoft Entra ID در حال محدودسازی است یا در دسترس نیست. نظرسنجی بعدی دوباره تلاش می‌کند.
 - `Microsoft Sentinel token request returned ...`: Microsoft Entra ID با چیزی بی‌استفاده پاسخ داد، مانند بدنه‌ای که JSON نیست یا `access_token` ندارد. این معمولاً یک پراکسی یا دروازه در میانه است.
-- `Microsoft Sentinel token request failed:`، بدون وضعیت، یا `Microsoft Sentinel token request timed out after ... seconds with no response`: درخواست پاسخی نگرفت. DNS، TLS و HTTPS خروجی را از برنامه و کارگرهای OneUptime به `login.microsoftonline.com` بررسی کنید.
+- `Microsoft Sentinel token request did not complete: ...`: درخواست هیچ پاسخی نگرفت: پایان زمان، نامی که به نشانی تبدیل نمی‌شود، گواهی‌ای که OneUptime به آن اعتماد ندارد، یا نشانی ردشده. DNS، TLS و HTTPS خروجی را از برنامه و کارگرهای OneUptime به `login.microsoftonline.com` بررسی کنید.
 :::
 
 :::details Last Error با `Microsoft Sentinel incidents list` شروع می‌شود
@@ -250,7 +250,7 @@ OneUptime می‌تواند آنچه را می‌یابد از راه Logs Inges
   - `HTTP 429` یا `HTTP 5xx`: Azure Resource Manager در حال محدودسازی است یا در دسترس نیست. نظرسنجی بعدی دوباره تلاش می‌کند.
   - `HTTP 400`: Azure Resource Manager پرس‌وجو را رد کرد، که OneUptime آن را می‌سازد، نه تنظیمات شما. پیام را برای پشتیبانی OneUptime بفرستید.
 - `Microsoft Sentinel incidents list returned ...`: Azure با `200` پاسخ داد، اما بدون صفحهٔ خواندنی از حادثه‌ها، یا با یک `nextLink` به میزبانی دیگر، که رابط آن را رد می‌کند تا توکن هرگز از Azure Resource Manager بیرون نرود. این گزارش می‌شود به جای اینکه یک پنجرهٔ خالی به حساب آید، پس نشانگر هرگز از حادثه‌هایی که کسی نخوانده جلوتر نمی‌رود.
-- `Microsoft Sentinel incidents list failed:`، بدون وضعیت، یا `Microsoft Sentinel incidents list timed out after ... seconds with no response`: درخواست پاسخی نگرفت. HTTPS خروجی را از کارگرهای OneUptime به `management.azure.com`، یا `management.usgovcloudapi.net` بررسی کنید.
+- `Microsoft Sentinel incidents list did not complete: ...`: درخواست هیچ پاسخی نگرفت: پایان زمان، نامی که به نشانی تبدیل نمی‌شود، گواهی‌ای که OneUptime به آن اعتماد ندارد، یا نشانی ردشده. HTTPS خروجی را از کارگرهای OneUptime به `management.azure.com`، یا `management.usgovcloudapi.net` بررسی کنید.
 :::
 
 :::details Last Polled برابر Never است و Last Error خالی است

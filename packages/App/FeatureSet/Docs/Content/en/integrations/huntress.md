@@ -114,7 +114,7 @@ The trigger opens on Huntress: its URL, a check beside each setup step that is d
 
 | Value | What it holds |
 | --- | --- |
-| **Event** | `created`, `comment-added` or `closed`. A report that is already closed or dismissed is `closed`, whichever event carried it. |
+| **Event** | `created`, `comment-added` or `closed`. A comment is `comment-added` whatever the report's status. Any other event of a report that is already closed or dismissed is `closed`. |
 | **Report ID** | The report's number in Huntress. |
 | **Severity** | `critical`, `high` or `low`. |
 | **Status** | The report's status in Huntress, such as `sent`, `closed` or `dismissed`. |

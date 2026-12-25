@@ -239,7 +239,7 @@ OneUptime 也可以通过 Azure Monitor 的 Logs Ingestion API 把它发现的�
   - `AADSTS90002` 或 `HTTP 404`：没有这样的租户。**目录（租户）ID** 错误，或者它位于另一个云中：请检查 **云**。
   - `HTTP 429` 或 `HTTP 5xx`：Microsoft Entra ID 正在限流或不可用。下一次轮询会重试。
 - `Microsoft Sentinel token request returned ...`：Microsoft Entra ID 返回了无法使用的内容，例如不是 JSON 或没有 `access_token` 的主体。这通常是中间的代理或网关造成的。
-- 没有状态码的 `Microsoft Sentinel token request failed:`，或 `Microsoft Sentinel token request timed out after ... seconds with no response`：请求没有得到响应。检查 OneUptime 应用和工作进程到 `login.microsoftonline.com` 的 DNS、TLS 和出站 HTTPS。
+- `Microsoft Sentinel token request did not complete: ...`：请求没有得到响应：超时、无法解析的名称、OneUptime 不信任的证书，或者被拒绝的地址。检查 OneUptime 应用和工作进程到 `login.microsoftonline.com` 的 DNS、TLS 和出站 HTTPS。
 :::
 
 :::details Last Error 以 `Microsoft Sentinel incidents list` 开头
@@ -250,7 +250,7 @@ OneUptime 也可以通过 Azure Monitor 的 Logs Ingestion API 把它发现的�
   - `HTTP 429` 或 `HTTP 5xx`：Azure Resource Manager 正在限流或不可用。下一次轮询会重试。
   - `HTTP 400`：Azure Resource Manager 拒绝了查询，而查询是由 OneUptime 构建的，与你的设置无关。请把消息发送给 OneUptime 支持人员。
 - `Microsoft Sentinel incidents list returned ...`：Azure 返回了 `200`，但没有可读的事件页面，或者带有一个指向其他主机的 `nextLink`，连接器会拒绝这种链接，让令牌永远不离开 Azure Resource Manager。这种情况会被报告出来，而不是被当作空窗口，所以游标永远不会越过没人读过的事件。
-- 没有状态码的 `Microsoft Sentinel incidents list failed:`，或 `Microsoft Sentinel incidents list timed out after ... seconds with no response`：请求没有得到响应。检查 OneUptime 工作进程到 `management.azure.com` 或 `management.usgovcloudapi.net` 的出站 HTTPS。
+- `Microsoft Sentinel incidents list did not complete: ...`：请求没有得到响应：超时、无法解析的名称、OneUptime 不信任的证书，或者被拒绝的地址。检查 OneUptime 工作进程到 `management.azure.com` 或 `management.usgovcloudapi.net` 的出站 HTTPS。
 :::
 
 :::details Last Polled 为 Never 且 Last Error 为空

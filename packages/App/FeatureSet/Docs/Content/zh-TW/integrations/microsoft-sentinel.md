@@ -239,7 +239,7 @@ OneUptime 也可以透過 Azure Monitor 的 Logs Ingestion API 把它發現的�
   - `AADSTS90002` 或 `HTTP 404`：沒有這樣的租用戶。**目錄（租用戶）ID** 錯誤，或者它位於另一個雲端中：請檢查 **雲端**。
   - `HTTP 429` 或 `HTTP 5xx`：Microsoft Entra ID 正在節流或不可用。下一次輪詢會重試。
 - `Microsoft Sentinel token request returned ...`：Microsoft Entra ID 傳回了無法使用的內容，例如不是 JSON 或沒有 `access_token` 的內文。這通常是中間的代理或閘道器造成的。
-- 沒有狀態碼的 `Microsoft Sentinel token request failed:`，或 `Microsoft Sentinel token request timed out after ... seconds with no response`：請求沒有得到回應。檢查 OneUptime 應用程式和工作程序到 `login.microsoftonline.com` 的 DNS、TLS 和傳出 HTTPS。
+- `Microsoft Sentinel token request did not complete: ...`：請求沒有得到回應：逾時、無法解析的名稱、OneUptime 不信任的證書，或者被拒絕的位址。檢查 OneUptime 應用程式和工作程序到 `login.microsoftonline.com` 的 DNS、TLS 和傳出 HTTPS。
 :::
 
 :::details Last Error 以 `Microsoft Sentinel incidents list` 開頭
@@ -250,7 +250,7 @@ OneUptime 也可以透過 Azure Monitor 的 Logs Ingestion API 把它發現的�
   - `HTTP 429` 或 `HTTP 5xx`：Azure Resource Manager 正在節流或不可用。下一次輪詢會重試。
   - `HTTP 400`：Azure Resource Manager 拒絕了查詢，而查詢是由 OneUptime 建置的，與你的設定無關。請把訊息傳送給 OneUptime 支援人員。
 - `Microsoft Sentinel incidents list returned ...`：Azure 傳回了 `200`，但沒有可讀的事件頁面，或者帶有一個指向其他主機的 `nextLink`，連接器會拒絕這種連結，讓權杖永遠不離開 Azure Resource Manager。這種情況會被報告出來，而不是被當作空時間窗，所以游標永遠不會越過沒人讀過的事件。
-- 沒有狀態碼的 `Microsoft Sentinel incidents list failed:`，或 `Microsoft Sentinel incidents list timed out after ... seconds with no response`：請求沒有得到回應。檢查 OneUptime 工作程序到 `management.azure.com` 或 `management.usgovcloudapi.net` 的傳出 HTTPS。
+- `Microsoft Sentinel incidents list did not complete: ...`：請求沒有得到回應：逾時、無法解析的名稱、OneUptime 不信任的證書，或者被拒絕的位址。檢查 OneUptime 工作程序到 `management.azure.com` 或 `management.usgovcloudapi.net` 的傳出 HTTPS。
 :::
 
 :::details Last Polled 為 Never 且 Last Error 為空

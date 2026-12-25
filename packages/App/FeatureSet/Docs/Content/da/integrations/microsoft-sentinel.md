@@ -239,7 +239,7 @@ Forbindelsens **Seneste fejl** gemmer hele fejlmeddelelsen, med legitimationsopl
   - `AADSTS90002` eller `HTTP 404`: den lejer findes ikke. **Mappe-id (tenant)** er forkert, eller den ligger i den anden sky: tjek **Cloud**.
   - `HTTP 429` eller `HTTP 5xx`: Microsoft Entra ID begrænser anmodninger eller er utilgængelig. Den næste poll prøver igen.
 - `Microsoft Sentinel token request returned ...`: Microsoft Entra ID svarede med noget ubrugeligt, for eksempel en brødtekst, der ikke er JSON, eller uden `access_token`. Det er som regel en proxy eller gateway imellem.
-- `Microsoft Sentinel token request failed:`, uden status, eller `Microsoft Sentinel token request timed out after ... seconds with no response`: anmodningen fik intet svar. Tjek DNS, TLS og udgående HTTPS fra OneUptime-appen og -workerne til `login.microsoftonline.com`.
+- `Microsoft Sentinel token request did not complete: ...`: anmodningen fik intet svar: en timeout, et navn, der ikke kan slås op, et certifikat, OneUptime ikke har tillid til, eller en afvist adresse. Tjek DNS, TLS og udgående HTTPS fra OneUptime-appen og -workerne til `login.microsoftonline.com`.
 :::
 
 :::details Last Error starter med `Microsoft Sentinel incidents list`
@@ -250,7 +250,7 @@ Forbindelsens **Seneste fejl** gemmer hele fejlmeddelelsen, med legitimationsopl
   - `HTTP 429` eller `HTTP 5xx`: Azure Resource Manager begrænser anmodninger eller er utilgængelig. Den næste poll prøver igen.
   - `HTTP 400`: Azure Resource Manager afviste anmodningen, som OneUptime bygger, ikke dine indstillinger. Send meddelelsen til OneUptimes support.
 - `Microsoft Sentinel incidents list returned ...`: Azure svarede `200`, men uden en læsbar side med hændelser eller med et `nextLink` til en anden vært, som forbindelsen afviser, så tokenet aldrig forlader Azure Resource Manager. Det rapporteres i stedet for at blive opfattet som et tomt vindue, så markøren aldrig går forbi hændelser, som ingen har læst.
-- `Microsoft Sentinel incidents list failed:`, uden status, eller `Microsoft Sentinel incidents list timed out after ... seconds with no response`: anmodningen fik intet svar. Tjek udgående HTTPS fra OneUptime-workerne til `management.azure.com` eller `management.usgovcloudapi.net`.
+- `Microsoft Sentinel incidents list did not complete: ...`: anmodningen fik intet svar: en timeout, et navn, der ikke kan slås op, et certifikat, OneUptime ikke har tillid til, eller en afvist adresse. Tjek udgående HTTPS fra OneUptime-workerne til `management.azure.com` eller `management.usgovcloudapi.net`.
 :::
 
 :::details Last Polled er Never, og Last Error er tom

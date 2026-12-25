@@ -164,7 +164,7 @@ De **Laatste fout** van de verbinding, en elke mislukte controle, bewaren de vol
 :::details Last Error begint met `CrowdStrike Falcon alerts`
 - `CrowdStrike Falcon alerts query failed (HTTP 403)`: het token werd geaccepteerd, maar de API-client heeft geen bereik **Alerts → Read**. Zet het voor de client aan onder **API clients and keys** en sla op. Het geldt voor het volgende token, dus test na een minuut opnieuw.
 - `CrowdStrike Falcon alerts query failed (HTTP 401)`: de Alerts API weigerde het token, wat bijna altijd betekent dat **Falcon-cloud** niet de cloud is die de client heeft uitgegeven.
-- `CrowdStrike Falcon alerts query failed (HTTP 429)` of `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon beperkt de snelheid van deze API-client. De HTTP-client van OneUptime bewaart bij een fout geen antwoordheaders, dus het bericht eindigt meestal met `the X-RateLimit-RetryAfter header was not available` in plaats van hem te citeren. Geplande polls proberen het vanzelf opnieuw. Blijft het gebeuren, geef OneUptime dan een eigen API-client, in plaats van een die met andere tools wordt gedeeld.
+- `CrowdStrike Falcon alerts query failed (HTTP 429)` of `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon beperkt de snelheid van deze API-client. Het bericht eindigt met `X-RateLimit-RetryAfter: ...`, het moment, in seconden sinds 1970, vanaf wanneer Falcon weer verzoeken aanneemt, of zegt dat de header niet beschikbaar was. Geplande polls proberen het vanzelf opnieuw. Blijft het gebeuren, geef OneUptime dan een eigen API-client, in plaats van een die met andere tools wordt gedeeld.
 - `CrowdStrike Falcon alerts query failed (HTTP 400)`: Falcon weigerde de query. De verbinding stuurt een vast FQL-filter op `created_timestamp`, dus kopieer het rapport en stuur het naar de support van OneUptime.
 - `CrowdStrike Falcon alerts query returned ...` of `CrowdStrike Falcon alerts fetch returned ...`: Falcon antwoordde `200`, met een body die geen JSON is, of niet in een vorm die de verbinding kent. Dit wordt gemeld in plaats van als een leeg venster te worden opgevat, zodat de cursor nooit voorbij waarschuwingen gaat die niemand heeft gelezen.
 - `CrowdStrike Falcon alerts fetch failed (HTTP ...)`: de waarschuwingen werden getoond, maar het ophalen ervan mislukte, om dezelfde redenen als bij de query. Een `403` hier betekent dat het bereik tussen de twee aanroepen is verwijderd.
@@ -175,7 +175,7 @@ De **Laatste fout** van de verbinding, en elke mislukte controle, bewaren de vol
 :::
 
 :::details Last Error noemt een onbekende cloud
-`CrowdStrike Falcon cloud "..." is not one of us-1, us-2, eu-1, us-gov-1` betekent dat de opgeslagen cloud er niet een is die de verbinding kent. Bewerk de verbinding en kies een cloud uit de lijst.
+`Falcon cloud must be one of: us-1, us-2, eu-1, us-gov-1.` betekent dat de opgeslagen cloud er niet een is die de verbinding kent. Bewerk de verbinding en kies een cloud uit de lijst.
 :::
 
 :::details Een run is Partial

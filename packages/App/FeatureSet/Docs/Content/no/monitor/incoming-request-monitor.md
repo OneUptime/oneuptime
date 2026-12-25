@@ -359,6 +359,8 @@ flowchart TB
 | Verdi som betyr gjenopprettet | `resolved` | Den nøyaktige verdien som markerer at problemet er over |
 | Maks. hendelser per forespørsel | `100` (standard) | Sikkerhetstak slik at et felt med mange verdier ikke kan åpne et ubegrenset antall hendelser |
 
+**Maks. hendelser per forespørsel** begrenser hvor mange verdier i én forespørsel som leses. Når mer enn 50 av dem trenger en ny hendelse samtidig, får de første 50 sin egen, og én hendelse til åpnes for resten: tittelen sier hvor mange verdier den står for, beskrivelsen nevner dem, og den løses når den siste av dem er gjenopprettet. Varsler fungerer på samme måte.
+
 Grupperingen hører til kriteriet den er slått på i. Monitorens andre kriterier grupperer ikke: når ett av dem samsvarer med en forespørsel, åpner det hendelsen og varselet sitt slik det ville gjort på en monitor der ingen kriterier grupperer.
 
 ### Syntaks for stier

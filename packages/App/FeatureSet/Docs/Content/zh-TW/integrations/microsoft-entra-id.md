@@ -1,6 +1,6 @@
 # Microsoft Entra ID
 
-把 [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) 的登入、目錄變更和風險偵測匯入 OneUptime 的安全性事件；如果你願意，還可以匯入應用程式在背景進行的登入，以及 [Microsoft 365 稽核日誌](https://learn.microsoft.com/en-us/purview/audit-log-activities) 中 Exchange、SharePoint、OneDrive 和 Teams 的活動。在那裡，你可以把它們與日誌、追蹤和指標放在一起搜尋，與其他所有來源進行關聯分析，並為重要的內容呼叫待命人員。OneUptime 透過你建立的應用程式註冊讀取它們，不會變更你租用戶中的任何內容。
+把 [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) 的登入、目錄變更和風險偵測匯入 OneUptime 的安全性事件；如果你願意，還可以匯入應用程式在背景進行的登入，以及 [Microsoft 365 稽核日誌](https://learn.microsoft.com/en-us/purview/audit-log-activities) 中 Exchange、SharePoint、OneDrive 和 Teams 的活動。在那裡，你可以把它們與日誌、追蹤和指標放在一起搜尋，與其他所有來源進行關聯分析，並為重要的內容呼叫待命人員。OneUptime 透過你建立的應用程式註冊讀取它們，除非你允許[劇本](/docs/telemetry/security-cases#圍堵)在那裡停用和登出使用者，否則不會變更你租用戶中的任何內容。
 
 :::cards
 - [設定連線](#設定連線): 一個應用程式註冊、它的權限，以及連線的表單。
@@ -92,7 +92,7 @@ OneUptime 每分鐘輪詢一次已過輪詢間隔的每個已啟用連線。一�
 | Exchange cmdlet（例如 `New-InboxRule` 或 `Set-Mailbox`）、在 Outlook 中建立的收件匣規則，或以他人身分傳送的郵件 | API Activity (`6003`) | 轉寄郵件時為 Medium，並將 `microsoft365.forwardsMail` 設為 `true` |
 | 授予的信箱權限，例如 `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | 在 SharePoint 或 OneDrive 中共用的檔案 | File Hosting Activity (`6006`) | 與來賓或任何人都能開啟的連結共用時為 Low，並將 `microsoft365.sharedOutside` 設為 `true` |
-| 新增或移除的網站集合管理員 | User Access Management (`3005`) | Low |
+| 新增或移除的網站集合管理員 | User Access Management (`3005`) | 新增為 Low，移除為 Informational |
 | Microsoft Defender for Office 365 發現的惡意軟體或網路釣魚郵件 | Detection Finding (`2004`) | 惡意軟體為 High，網路釣魚為 Medium |
 | Microsoft 365 發出的警示 | Detection Finding (`2004`) | 警示本身的嚴重性 |
 | 新增到團隊的應用程式、機器人或連接器 | Application Lifecycle (`6002`) | Low |

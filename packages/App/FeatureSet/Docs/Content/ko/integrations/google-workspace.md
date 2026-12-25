@@ -1,6 +1,6 @@
 # Google Workspace
 
-[Google Workspace](https://workspace.google.com)의 감사 로그를 OneUptime의 보안 이벤트로 가져옵니다. 로그인과 그에 대해 Google이 표시한 내용, 관리자의 변경, 데이터 액세스 권한을 받은 앱, Single Sign-On, 계정 자체의 보안 설정, 그리고 원하면 조직 외부와 공유되거나 Google 드라이브에서 다운로드된 파일을 가져옵니다. 그곳에서 로그, 트레이스, 메트릭과 나란히 검색하고, 다른 모든 소스와 상관 분석하고, 중요한 것에 대해 온콜을 호출할 수 있습니다. OneUptime은 관리자 한 명으로 동작하는 서비스 계정으로 이를 읽으며, Google Workspace에서 아무것도 바꾸지 않습니다.
+[Google Workspace](https://workspace.google.com)의 감사 로그를 OneUptime의 보안 이벤트로 가져옵니다. 로그인과 그에 대해 Google이 표시한 내용, 관리자의 변경, 데이터 액세스 권한을 받은 앱, Single Sign-On, 계정 자체의 보안 설정, 그리고 원하면 조직 외부와 공유되거나 Google 드라이브에서 다운로드된 파일을 가져옵니다. 그곳에서 로그, 트레이스, 메트릭과 나란히 검색하고, 다른 모든 소스와 상관 분석하고, 중요한 것에 대해 온콜을 호출할 수 있습니다. OneUptime은 관리자 한 명으로 동작하는 서비스 계정으로 이를 읽으며, [플레이북](/docs/telemetry/security-cases#봉쇄)이 사용자를 정지하고 로그아웃하도록 허용하지 않는 한 Google Workspace에서 아무것도 바꾸지 않습니다.
 
 :::cards
 - [연결 설정](#연결-설정): 서비스 계정, 도메인 전체 위임, 그리고 연결 양식.

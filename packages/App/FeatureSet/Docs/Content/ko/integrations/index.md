@@ -53,17 +53,17 @@ Jira나 Dynamics 365 같은 양방향 통합은 두 방향을 모두 사용합�
 | [Huntress](/docs/integrations/huntress) | 인바운드 | Huntress 인시던트 보고서로 온콜을 호출하고, 보고서가 닫히면 인시던트를 해결합니다. |
 | [Google SecOps](/docs/integrations/google-secops) | 양방향 | Google SecOps 탐지와 지표를 보안 이벤트로 가져오고, OneUptime이 찾은 것을 Google SecOps로 보냅니다. |
 | [Microsoft Sentinel](/docs/integrations/microsoft-sentinel) | 양방향 | Microsoft Sentinel 인시던트를 보안 이벤트로 가져오고, OneUptime이 찾은 것을 Microsoft Sentinel로 보냅니다. |
-| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | 인바운드 | Microsoft Defender XDR 경고를 보안 이벤트로 가져옵니다. |
-| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | 인바운드 | CrowdStrike Falcon 경고를 보안 이벤트로 가져옵니다. |
+| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | 양방향 | Microsoft Defender XDR 경고를 보안 이벤트로 가져오고, 차단 목록의 도메인, 주소, 파일을 Defender에서 차단합니다. |
+| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | 양방향 | CrowdStrike Falcon 경고를 보안 이벤트로 가져오고, 차단 목록의 파일을 CrowdStrike에서 차단합니다. |
 | [Splunk Enterprise Security](/docs/integrations/splunk) | 양방향 | Splunk notable event를 보안 이벤트로 가져오고, OneUptime이 찾은 것을 Splunk로 보냅니다. |
 | [Elastic Security](/docs/integrations/elastic-security) | 양방향 | Elastic Security 탐지 경고를 보안 이벤트로 가져오고, OneUptime이 찾은 것을 Elastic Security로 보냅니다. |
 | [AWS Security Hub](/docs/integrations/aws-security-hub) | 인바운드 | AWS Security Hub 검색 결과를 보안 이벤트로 가져옵니다. |
-| [Okta System Log](/docs/integrations/okta) | 인바운드 | Okta 로그인, 계정 변경, 위협 탐지를 보안 이벤트로 가져옵니다. |
-| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | 인바운드 | Microsoft Entra ID 로그인과 디렉터리 변경, Microsoft 365 감사 로그를 보안 이벤트로 가져옵니다. |
-| [Google Workspace](/docs/integrations/google-workspace) | 인바운드 | Google Workspace 로그인, 관리자 변경, Google 자체 탐지를 보안 이벤트로 가져옵니다. |
-| [Cloudflare](/docs/integrations/cloudflare) | 인바운드 | Cloudflare 방화벽이 차단, 챌린지, 로그 기록한 것을 앱에 도달한 것과 나란히 보안 이벤트로 가져옵니다. |
-| [CrowdSec](/docs/integrations/crowdsec) | 인바운드 | CrowdSec 경고를 보안 이벤트로 가져오고, 차단한 주소를 CrowdSec에서 밴합니다. |
-| [NeuVector](/docs/integrations/neuvector) | 인바운드 | NeuVector 컨테이너 런타임 경고와 CVE 스캔 보고서를 보안 이벤트로 가져오고, 플레이북에서 침해된 컨테이너를 격리합니다. |
+| [Okta System Log](/docs/integrations/okta) | 양방향 | Okta 로그인, 계정 변경, 위협 탐지를 보안 이벤트로 가져오고, 플레이북에서 Okta 사용자를 정지합니다. |
+| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | 양방향 | Microsoft Entra ID 로그인과 디렉터리 변경, Microsoft 365 감사 로그를 보안 이벤트로 가져오고, 플레이북에서 Microsoft Entra ID 사용자를 정지합니다. |
+| [Google Workspace](/docs/integrations/google-workspace) | 양방향 | Google Workspace 로그인, 관리자 변경, Google 자체 탐지를 보안 이벤트로 가져오고, 플레이북에서 Google Workspace 사용자를 정지합니다. |
+| [Cloudflare](/docs/integrations/cloudflare) | 양방향 | Cloudflare 방화벽이 차단, 챌린지, 로그 기록한 것을 앱에 도달한 것과 나란히 보안 이벤트로 가져오고, 차단 목록의 주소를 Cloudflare에서 차단합니다. |
+| [CrowdSec](/docs/integrations/crowdsec) | 양방향 | CrowdSec 경고를 보안 이벤트로 가져오고, 차단한 주소를 CrowdSec에서 밴합니다. |
+| [NeuVector](/docs/integrations/neuvector) | 양방향 | NeuVector 컨테이너 런타임 경고와 CVE 스캔 보고서를 보안 이벤트로 가져오고, 플레이북에서 침해된 컨테이너를 격리합니다. |
 
 ### 티켓 및 IT 서비스 관리
 

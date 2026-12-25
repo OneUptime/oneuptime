@@ -359,6 +359,8 @@ flowchart TB
 | Værdi, der betyder genoprettet | `resolved` | Den nøjagtige værdi, der markerer, at problemet er ovre |
 | Maks. hændelser pr. anmodning | `100` (standard) | Sikkerhedsloft, så et felt med mange værdier ikke kan åbne et ubegrænset antal hændelser |
 
+**Maks. hændelser pr. anmodning** begrænser, hvor mange værdier i én anmodning der læses. Når mere end 50 af dem skal have en ny hændelse på én gang, får de første 50 deres egen, og der åbnes én hændelse mere for resten: titlen siger, hvor mange værdier den står for, beskrivelsen nævner dem, og den løses, når den sidste af dem er løst. Advarsler fungerer på samme måde.
+
 Grupperingen hører til det kriterium, den er slået til i. Monitorens andre kriterier grupperer ikke: når et af dem matcher en anmodning, åbner det sin hændelse og advarsel, som det ville på en monitor, hvor intet kriterium grupperer.
 
 ### Syntaks for stier

@@ -121,7 +121,7 @@ Vigtig sikkerhedsadfærd:
 | Karantæne rapporterer, at workloaden ikke kan sættes i karantæne | Host-network-pods (`hostNetwork: true`) og NeuVectors egne systemcontainere har `cap_quarantine: false` i NeuVector og kan ikke sættes i karantæne. |
 
 :::details NeuVector sender sine advarsler, men ingen gemmes
-Det, NeuVector sender, gemmes af baggrundsworkerne: På en selvhostet installation med `DISABLE_QUEUE_WORKERS=true` på appen og uden en separat worker-udrulning modtages advarslerne og gemmes aldrig. **Test forbindelse** viser det som en mislykket kontrol **Background workers**. Sæt den til `false`, eller kør worker-udrulningen (Helm: `worker.enabled: true`).
+OneUptime gemmer det, NeuVector sender, inden for den anmodning, der bringer det, uanset om der kører baggrundsworkere: intet gemmes senere. Når en advarsel ikke kan gemmes, svarer OneUptime `503` med `Retry-After`, og **Test forbindelse** viser en mislykket kontrol **Security event storage**. På en selvhostet installation skal du kontrollere, at ClickHouse kører, og at appen kan nå den.
 :::
 
 ## Næste trin

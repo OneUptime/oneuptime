@@ -276,7 +276,7 @@ CrowdSec Console은 조직이 구독하는 차단 목록을 Raw IP List 연동�
 | **Sign in to the Local API** | `POST /v1/watchers/login`이 머신과 그 비밀번호 또는 클라이언트 인증서를 받아들이고, 로그인한 머신을 알려 줍니다. |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists`가 응답하는지, 그리고 허용 목록에 주소와 범위가 몇 개 있는지. 허용 목록이 없는 1.6.8보다 오래된 Local API는 통과합니다. |
 | **Block with CrowdSec** | **CrowdSec으로 주소 차단**이 켜져 있을 때만: 머신이 OneUptime의 결정을 다시 읽을 수 있는지, 그리고 몇 개가 유효한지. 아무것도 바꾸지 않습니다. |
-| **Background workers**, **Security event storage** | OneUptime 쪽: CrowdSec이 보낸 것을 저장하는 Worker 큐의 작업을 가져가는 프로세스가 있고, 보안 이벤트 저장소가 응답하는지. |
+| **Background workers**, **Security event storage** | OneUptime 쪽: 차단을 CrowdSec에 반영하는 Worker 큐의 작업을 가져가는 프로세스가 있고, CrowdSec의 경고가 저장되는 보안 이벤트 저장소가 응답하는지. |
 | **Alerts received** | 저장된 연결의 경우: 마지막 경고가 도착한 시각. 아직 하나도 없으면 경고이며, 테스트 경고를 보내는 방법을 함께 알려 줍니다. |
 
 테스트는 아무것도 밴하거나 제거하지 않습니다. **보고서 복사**는 비밀번호나 토큰 없이 체크리스트를 JSON으로 복사합니다.
@@ -317,7 +317,7 @@ CrowdSec Console은 조직이 구독하는 차단 목록을 Raw IP List 연동�
 :::
 
 :::details CrowdSec이 경고를 보내지만 아무것도 저장되지 않음
-CrowdSec이 보낸 것은 백그라운드 워커가 저장합니다. 앱에 `DISABLE_QUEUE_WORKERS=true`가 설정되어 있고 별도의 워커 배포가 없는 자체 호스팅 설치에서는 경고를 받기만 하고 저장하지 않습니다. **연결 테스트**에서는 실패한 **Background workers** 검사로 나타납니다. 이를 `false`로 설정하거나 워커 배포를 실행하세요(Helm: `worker.enabled: true`).
+OneUptime은 CrowdSec이 보낸 것을 그것을 전달한 요청 안에서 저장합니다. 백그라운드 워커가 실행 중인지와는 상관없으며, 나중에 저장되는 것은 없습니다. 경고를 저장할 수 없으면 `Retry-After`와 함께 `503`으로 응답하고, **연결 테스트**에는 실패한 **Security event storage** 검사가 나타납니다. 자체 호스팅 설치에서는 ClickHouse가 실행 중이고 앱이 접근할 수 있는지 확인하세요.
 :::
 
 ## 다음 단계

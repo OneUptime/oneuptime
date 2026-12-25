@@ -114,7 +114,7 @@ Il trigger si apre su Huntress: il suo URL, un segno di spunta accanto a ogni pa
 
 | Valore | Cosa contiene |
 | --- | --- |
-| **Evento** | `created`, `comment-added` o `closed`. Un report già chiuso o archiviato è `closed`, qualunque evento lo abbia portato. |
+| **Evento** | `created`, `comment-added` o `closed`. Un commento è `comment-added`, qualunque sia lo stato del report. Ogni altro evento di un report già chiuso o archiviato è `closed`. |
 | **ID del report** | Il numero del report in Huntress. |
 | **Gravità** | `critical`, `high` o `low`. |
 | **Stato** | Lo stato del report in Huntress, ad esempio `sent`, `closed` o `dismissed`. |

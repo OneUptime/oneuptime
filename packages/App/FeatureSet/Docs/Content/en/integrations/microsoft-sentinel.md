@@ -239,7 +239,7 @@ The connection's **Last Error** keeps the complete error message, with credentia
   - `AADSTS90002` or `HTTP 404`: no such tenant. The **Directory (tenant) ID** is wrong, or it is in the other cloud: check **Cloud**.
   - `HTTP 429` or `HTTP 5xx`: Microsoft Entra ID is throttling or unavailable. The next poll tries again.
 - `Microsoft Sentinel token request returned ...`: Microsoft Entra ID answered with something unusable, such as a body that is not JSON or has no `access_token`. That is usually a proxy or gateway in between.
-- `Microsoft Sentinel token request failed:`, with no status, or `Microsoft Sentinel token request timed out after ... seconds with no response`: the request got no answer. Check DNS, TLS and outbound HTTPS from the OneUptime app and workers to `login.microsoftonline.com`.
+- `Microsoft Sentinel token request did not complete: ...`: the request got no answer: a timeout, a name that does not resolve, a certificate OneUptime does not trust, or a refused address. Check DNS, TLS and outbound HTTPS from the OneUptime app and workers to `login.microsoftonline.com`.
 :::
 
 :::details Last Error starts with `Microsoft Sentinel incidents list`
@@ -250,7 +250,7 @@ The connection's **Last Error** keeps the complete error message, with credentia
   - `HTTP 429` or `HTTP 5xx`: Azure Resource Manager is throttling or unavailable. The next poll tries again.
   - `HTTP 400`: Azure Resource Manager refused the query, which OneUptime builds, not your settings. Send the message to OneUptime support.
 - `Microsoft Sentinel incidents list returned ...`: Azure answered `200`, but with no readable page of incidents, or with a `nextLink` to another host, which the connector refuses so the token never leaves Azure Resource Manager. This is reported rather than taken as an empty window, so the cursor never moves past incidents nobody read.
-- `Microsoft Sentinel incidents list failed:`, with no status, or `Microsoft Sentinel incidents list timed out after ... seconds with no response`: the request got no answer. Check outbound HTTPS from the OneUptime workers to `management.azure.com`, or `management.usgovcloudapi.net`.
+- `Microsoft Sentinel incidents list did not complete: ...`: the request got no answer: a timeout, a name that does not resolve, a certificate OneUptime does not trust, or a refused address. Check outbound HTTPS from the OneUptime workers to `management.azure.com`, or `management.usgovcloudapi.net`.
 :::
 
 :::details Last Polled is Never and Last Error is empty

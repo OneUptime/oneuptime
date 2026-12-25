@@ -276,7 +276,7 @@ Listene tilhører CrowdSec: Du kan bruke dem i dine egne verktøy, men ikke gi d
 | **Sign in to the Local API** | `POST /v1/watchers/login` godtar maskinen og passordet, eller klientsertifikatet, og nevner maskinen den logget på som. |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` svarer, og hvor mange adresser og områder listene inneholder. Et Local API eldre enn 1.6.8, som ikke har noen, består. |
 | **Block with CrowdSec** | Bare med **Blokker adresser med CrowdSec** slått på: Maskinen kan lese OneUptimes beslutninger tilbake, og hvor mange som er i kraft. Kontrollen endrer ingenting. |
-| **Background workers**, **Security event storage** | OneUptimes egen side: en prosess tar jobbene fra Worker-køen, som lagrer det CrowdSec sender, og lageret for sikkerhetshendelser svarer. |
+| **Background workers**, **Security event storage** | OneUptimes egen side: en prosess tar jobbene fra Worker-køen, som legger blokkeringene dine inn i CrowdSec, og lageret for sikkerhetshendelser, der varslene fra CrowdSec lagres, svarer. |
 | **Alerts received** | For en lagret tilkobling: når det siste varselet kom frem. Ingen ennå er en advarsel, med en forklaring på hvordan du sender et testvarsel. |
 
 En test utestenger eller fjerner aldri noe. **Kopier rapport** kopierer sjekklisten som JSON, uten passordet eller tokener.
@@ -317,7 +317,7 @@ Hold musepekeren over **Håndhevet hos** for blokkeringen: Den nevner en tillate
 :::
 
 :::details CrowdSec sender varslene sine, men ingen lagres
-Det CrowdSec sender, lagres av bakgrunnsworkerne: På en selvdriftet installasjon med `DISABLE_QUEUE_WORKERS=true` på appen og uten en separat worker-utrulling tas varslene imot og lagres aldri. **Test tilkoblingen** viser det som en kontroll **Background workers** som har mislyktes. Sett den til `false`, eller kjør worker-utrullingen (Helm: `worker.enabled: true`).
+OneUptime lagrer det CrowdSec sender, innenfor forespørselen som bringer det, enten det kjører bakgrunnsworkere eller ikke: ingenting lagres senere. Når et varsel ikke kan lagres, svarer OneUptime `503` med `Retry-After`, og **Test tilkoblingen** viser en kontroll **Security event storage** som har mislyktes. På en selvdriftet installasjon kontrollerer du at ClickHouse kjører, og at appen kan nå den.
 :::
 
 ## Neste trinn

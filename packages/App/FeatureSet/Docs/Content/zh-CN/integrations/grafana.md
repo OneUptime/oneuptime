@@ -82,7 +82,7 @@ https://oneuptime.com/heartbeat/<secret key>
 自托管安装使用自己的主机来代替 `oneuptime.com`。
 :::
 
-通知中的每个警报都会打开自己的事件，数量最多为 **每个请求的最大事件数**（不修改则为 `100`），每个警报自己的 `status` 决定它的事件何时被解决。Grafana 的 `fingerprint` 通过标签来标识警报，所以它正是用来分组的值。每项设置的作用请参见 [接收来自其他系统的警报](/docs/monitor/incoming-request-monitor#接收来自其他系统的警报)。
+通知中的每个警报都会打开自己的事件，每个警报自己的 `status` 决定它的事件何时被解决。一条通知最多读取 **每个请求的最大事件数** 个警报（不修改则为 `100`）。当其中超过 50 个警报同时需要新事件时，前 50 个各自打开自己的事件，其余的共用另外打开的一个事件：它的描述中列出这些警报，并在其中最后一个解决时一起解决。Grafana 的 `fingerprint` 通过标签来标识警报，所以它正是用来分组的值。每项设置的作用请参见 [接收来自其他系统的警报](/docs/monitor/incoming-request-monitor#接收来自其他系统的警报)。
 
 > [!WARNING]
 > 不要按通知中所有警报共有的标签分组。Grafana 的默认通知策略按 `grafana_folder` 和 `alertname` 对警报分组，所以同一个通知中的每个警报都有相同的 `alertname`：按 `requestBody.alerts[*].labels.alertname` 分组会把整个通知合并成一个事件。

@@ -1,6 +1,6 @@
 # Okta-systemlog
 
-Importér [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) i OneUptimes sikkerhedsbegivenheder: logins, MFA-udfordringer, konto- og gruppeændringer og Oktas egne trusselsregistreringer. Der søger du i dem ved siden af dine logs, traces og metrikker, korrelerer dem med alle andre kilder og kalder vagten op for dem, der betyder noget. OneUptime læser dem med et API-token, du selv opretter, og ændrer intet i Okta.
+Importér [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) i OneUptimes sikkerhedsbegivenheder: logins, MFA-udfordringer, konto- og gruppeændringer og Oktas egne trusselsregistreringer. Der søger du i dem ved siden af dine logs, traces og metrikker, korrelerer dem med alle andre kilder og kalder vagten op for dem, der betyder noget. OneUptime læser dem med et API-token, du selv opretter, og ændrer intet i Okta, medmindre du lader dine [playbooks](/docs/telemetry/security-cases#inddæmning) suspendere brugere og logge dem ud der.
 
 :::cards
 - [Opsæt forbindelsen](#opsæt-forbindelsen): Et API-token og forbindelsens formular.
@@ -24,7 +24,7 @@ Hvert minut poller OneUptime hver aktiveret forbindelse, hvis pollinterval er g�
 ## Før du går i gang
 
 - I OneUptime rollen Projektejer, Projektadministrator eller Sikkerhedsadministrator. Sikkerhedsmedlem og Sikkerhedsseer kan se forbindelser og deres kørselshistorik, men ikke ændre dem.
-- En Okta-administrator, der kan se System Log, til at oprette tokenet. Et token kan det, dets administrator kan, så brug en Read-only Administrator: den læser System Log og ændrer intet. En skrivebeskyttet administrator ser også brugere, grupper, apps og indstillinger, så pas lige så godt på tokenet som på en adgangskode.
+- En Okta-administrator, der kan se System Log, til at oprette tokenet. Et token kan det, dets administrator kan, så brug en Read-only Administrator: den læser System Log og ændrer intet. En skrivebeskyttet administrator ser også brugere, grupper, apps og indstillinger, så pas lige så godt på tokenet som på en adgangskode. For at lade playbooks suspendere, ophæve suspendering af og logge brugere ud (se [Inddæmning](/docs/telemetry/security-cases#inddæmning)) skal du bruge en administrator, der administrerer de brugere.
 - Helst en tjenestekonto til den administrator. Okta deaktiverer et token, når dets administrator deaktiveres, og når det står ubrugt i 30 dage. Pollingen bruger det hvert par minutter, så det forbliver i brug, så længe forbindelsen er aktiveret.
 - Hvis din organisation kun tager imod API-kald fra en netværkszone, en zone, der indeholder de adresser, OneUptime kalder fra: på OneUptime Cloud dens udgående adresser og på en selvhostet installation den offentlige adresse på dine app- og workerværter.
 

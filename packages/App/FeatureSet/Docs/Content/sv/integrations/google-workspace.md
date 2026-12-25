@@ -1,6 +1,6 @@
 # Google Workspace
 
-Importera granskningsloggarna i [Google Workspace](https://workspace.google.com) till säkerhetshändelserna i OneUptime: inloggningar och det Google flaggade om dem, administratörers ändringar, appar som fått åtkomst till data, enkel inloggning, kontonas egna säkerhetsinställningar och, om du vill, filer som delats utanför organisationen eller laddats ned i Google Drive. Där söker du i dem bredvid dina loggar, spårningar och mätvärden, korrelerar dem med alla andra källor och larmar jouren för de som spelar roll. OneUptime läser dem med ett tjänstkonto som agerar som en av dina administratörer, och ändrar ingenting i Google Workspace.
+Importera granskningsloggarna i [Google Workspace](https://workspace.google.com) till säkerhetshändelserna i OneUptime: inloggningar och det Google flaggade om dem, administratörers ändringar, appar som fått åtkomst till data, enkel inloggning, kontonas egna säkerhetsinställningar och, om du vill, filer som delats utanför organisationen eller laddats ned i Google Drive. Där söker du i dem bredvid dina loggar, spårningar och mätvärden, korrelerar dem med alla andra källor och larmar jouren för de som spelar roll. OneUptime läser dem med ett tjänstkonto som agerar som en av dina administratörer, och ändrar ingenting i Google Workspace, om du inte låter dina [playbooks](/docs/telemetry/security-cases#begränsning) stänga av och logga ut användare där.
 
 :::cards
 - [Konfigurera anslutningen](#konfigurera-anslutningen): Ett tjänstkonto, domänomfattande delegering och anslutningens formulär.

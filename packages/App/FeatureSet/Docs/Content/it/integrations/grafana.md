@@ -82,7 +82,7 @@ https://oneuptime.com/heartbeat/<secret key>
 Un'installazione self-hosted ha il proprio host al posto di `oneuptime.com`.
 :::
 
-Ogni avviso di una notifica apre il proprio incidente, fino a **Numero massimo di incidenti per richiesta** (`100` se non lo cambi), e lo `status` di ciascun avviso decide quando il suo incidente si risolve. Il `fingerprint` di Grafana identifica un avviso dalle sue etichette, quindi è il valore per cui raggruppare. Vedi [Ricevere avvisi da un altro sistema](/docs/monitor/incoming-request-monitor#ricevere-avvisi-da-un-altro-sistema) per cosa fa ogni impostazione.
+Ogni avviso di una notifica apre il proprio incidente, e lo `status` di ciascun avviso decide quando il suo incidente si risolve. Di una notifica si leggono al massimo tanti avvisi quanti ne indica **Numero massimo di incidenti per richiesta** (`100` se non lo cambi). Quando più di 50 di loro hanno bisogno di un nuovo incidente insieme, i primi 50 ricevono il proprio, e per gli altri si apre un incidente in più: la descrizione li elenca, e si risolve con l'ultimo di loro. Il `fingerprint` di Grafana identifica un avviso dalle sue etichette, quindi è il valore per cui raggruppare. Vedi [Ricevere avvisi da un altro sistema](/docs/monitor/incoming-request-monitor#ricevere-avvisi-da-un-altro-sistema) per cosa fa ogni impostazione.
 
 > [!WARNING]
 > Non raggruppare per un'etichetta che tutti gli avvisi di una notifica condividono. La policy di notifica predefinita di Grafana raggruppa gli avvisi per `grafana_folder` e `alertname`, quindi tutti gli avvisi di una notifica hanno lo stesso `alertname`: raggruppare per `requestBody.alerts[*].labels.alertname` riunisce l'intera notifica in un solo incidente.

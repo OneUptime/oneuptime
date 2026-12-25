@@ -53,17 +53,17 @@ Beginnen Sie oben in der Tabelle: Je weiter oben ein Weg steht, desto weniger gi
 | [Huntress](/docs/integrations/huntress) | Eingehend | Alarmiert die Bereitschaft bei Huntress-Vorfallberichten und behebt den Vorfall, wenn der Bericht geschlossen wird. |
 | [Google SecOps](/docs/integrations/google-secops) | Beide | Bringt Google-SecOps-Erkennungen und -Indikatoren in die Sicherheitsereignisse und sendet dorthin, was OneUptime findet. |
 | [Microsoft Sentinel](/docs/integrations/microsoft-sentinel) | Beide | Bringt Microsoft-Sentinel-Vorfälle in die Sicherheitsereignisse und sendet dorthin, was OneUptime findet. |
-| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Eingehend | Bringt Microsoft-Defender-XDR-Warnungen in die Sicherheitsereignisse. |
-| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Eingehend | Bringt CrowdStrike-Falcon-Warnungen in die Sicherheitsereignisse. |
+| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Beide | Bringt Microsoft-Defender-XDR-Warnungen in die Sicherheitsereignisse und sperrt in Defender die Domänen, Adressen und Dateien auf Ihrer Sperrliste. |
+| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Beide | Bringt CrowdStrike-Falcon-Warnungen in die Sicherheitsereignisse und sperrt in CrowdStrike die Dateien auf Ihrer Sperrliste. |
 | [Splunk Enterprise Security](/docs/integrations/splunk) | Beide | Bringt Splunk-Notable-Events in die Sicherheitsereignisse und sendet dorthin, was OneUptime findet. |
 | [Elastic Security](/docs/integrations/elastic-security) | Beide | Bringt Erkennungsalarme von Elastic Security in die Sicherheitsereignisse und sendet dorthin, was OneUptime findet. |
 | [AWS Security Hub](/docs/integrations/aws-security-hub) | Eingehend | Bringt Befunde von AWS Security Hub in die Sicherheitsereignisse. |
-| [Okta System Log](/docs/integrations/okta) | Eingehend | Bringt Okta-Anmeldungen, Kontoänderungen und Bedrohungserkennungen in die Sicherheitsereignisse. |
-| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Eingehend | Bringt Anmeldungen und Verzeichnisänderungen aus Microsoft Entra ID sowie das Microsoft 365-Audit-Protokoll in die Sicherheitsereignisse. |
-| [Google Workspace](/docs/integrations/google-workspace) | Eingehend | Bringt Google Workspace-Anmeldungen, Admin-Änderungen und Googles eigene Erkennungen in die Sicherheitsereignisse. |
-| [Cloudflare](/docs/integrations/cloudflare) | Eingehend | Bringt, was die Firewall von Cloudflare blockiert, mit einer Challenge geprüft und protokolliert hat, in die Sicherheitsereignisse, neben das, was Ihre App erreicht hat. |
-| [CrowdSec](/docs/integrations/crowdsec) | Eingehend | Bringt CrowdSec-Warnungen in die Sicherheitsereignisse und bannt in CrowdSec die Adressen, die Sie sperren. |
-| [NeuVector](/docs/integrations/neuvector) | Eingehend | Bringt Container-Laufzeitwarnungen und CVE-Scanberichte von NeuVector in die Sicherheitsereignisse und isoliert kompromittierte Container über Playbooks. |
+| [Okta System Log](/docs/integrations/okta) | Beide | Bringt Okta-Anmeldungen, Kontoänderungen und Bedrohungserkennungen in die Sicherheitsereignisse und sperrt über Playbooks Benutzer in Okta. |
+| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Beide | Bringt Anmeldungen und Verzeichnisänderungen aus Microsoft Entra ID sowie das Microsoft 365-Audit-Protokoll in die Sicherheitsereignisse und sperrt über Playbooks Benutzer in Microsoft Entra ID. |
+| [Google Workspace](/docs/integrations/google-workspace) | Beide | Bringt Google Workspace-Anmeldungen, Admin-Änderungen und Googles eigene Erkennungen in die Sicherheitsereignisse und sperrt über Playbooks Benutzer in Google Workspace. |
+| [Cloudflare](/docs/integrations/cloudflare) | Beide | Bringt, was die Firewall von Cloudflare blockiert, mit einer Challenge geprüft und protokolliert hat, in die Sicherheitsereignisse, neben das, was Ihre App erreicht hat, und sperrt in Cloudflare die Adressen auf Ihrer Sperrliste. |
+| [CrowdSec](/docs/integrations/crowdsec) | Beide | Bringt CrowdSec-Warnungen in die Sicherheitsereignisse und bannt in CrowdSec die Adressen, die Sie sperren. |
+| [NeuVector](/docs/integrations/neuvector) | Beide | Bringt Container-Laufzeitwarnungen und CVE-Scanberichte von NeuVector in die Sicherheitsereignisse und isoliert kompromittierte Container über Playbooks. |
 
 ### Ticket- und IT-Service-Management-Werkzeuge
 

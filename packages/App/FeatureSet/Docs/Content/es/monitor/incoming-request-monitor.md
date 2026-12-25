@@ -359,6 +359,8 @@ flowchart TB
 | Valor que significa recuperado | `resolved` | El valor exacto que marca la recuperación |
 | Máximo de incidentes por solicitud | `100` (predeterminado) | Límite de seguridad para que un campo con muchos valores no pueda abrir incidentes sin límite |
 
+**Máximo de incidentes por solicitud** limita cuántos valores de una solicitud se leen. Cuando más de 50 de ellos necesitan un incidente nuevo a la vez, los 50 primeros reciben el suyo, y se abre un incidente más para el resto: su título dice por cuántos valores responde, su descripción los nombra, y se resuelve cuando se recupera el último de ellos. Con las alertas ocurre lo mismo.
+
 La agrupación pertenece al criterio en el que está activada. Los demás criterios del monitor no agrupan: cuando uno de ellos coincide con una solicitud, abre su incidente y su alerta como lo haría en un monitor en el que ningún criterio agrupa.
 
 ### Sintaxis de las rutas

@@ -53,17 +53,17 @@ flowchart TB
 | [Huntress](/docs/integrations/huntress) | 傳入 | 針對 Huntress 事件報告呼叫待命人員，並在報告關閉時解決事件。 |
 | [Google SecOps](/docs/integrations/google-secops) | 雙向 | 把 Google SecOps 偵測結果與指標匯入安全性事件，並把 OneUptime 的發現傳送給 Google SecOps。 |
 | [Microsoft Sentinel](/docs/integrations/microsoft-sentinel) | 雙向 | 把 Microsoft Sentinel 事件匯入安全性事件，並把 OneUptime 的發現傳送給 Microsoft Sentinel。 |
-| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | 傳入 | 把 Microsoft Defender XDR 警示匯入安全性事件。 |
-| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | 傳入 | 把 CrowdStrike Falcon 警示匯入安全性事件。 |
+| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | 雙向 | 把 Microsoft Defender XDR 警示匯入安全性事件，並在 Defender 中封鎖你的封鎖清單上的網域、位址和檔案。 |
+| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | 雙向 | 把 CrowdStrike Falcon 警示匯入安全性事件，並在 CrowdStrike 中封鎖你的封鎖清單上的檔案。 |
 | [Splunk Enterprise Security](/docs/integrations/splunk) | 雙向 | 把 Splunk 重要事件（notable event）匯入安全性事件，並把 OneUptime 的發現傳送給 Splunk。 |
 | [Elastic Security](/docs/integrations/elastic-security) | 雙向 | 把 Elastic Security 偵測警示匯入安全性事件，並把 OneUptime 的發現傳送給 Elastic Security。 |
 | [AWS Security Hub](/docs/integrations/aws-security-hub) | 傳入 | 把 AWS Security Hub 發現結果匯入安全性事件。 |
-| [Okta System Log](/docs/integrations/okta) | 傳入 | 把 Okta 登入、帳戶變更和威脅偵測匯入安全性事件。 |
-| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | 傳入 | 把 Microsoft Entra ID 登入和目錄變更以及 Microsoft 365 稽核日誌匯入安全性事件。 |
-| [Google Workspace](/docs/integrations/google-workspace) | 傳入 | 把 Google Workspace 登入、管理員變更和 Google 自身的偵測匯入安全性事件。 |
-| [Cloudflare](/docs/integrations/cloudflare) | 傳入 | 把 Cloudflare 防火牆封鎖、質詢和記錄的請求匯入安全性事件，與到達你的應用程式的請求並列。 |
-| [CrowdSec](/docs/integrations/crowdsec) | 傳入 | 把 CrowdSec 警示匯入安全性事件，並在 CrowdSec 中封鎖你封鎖的位址。 |
-| [NeuVector](/docs/integrations/neuvector) | 傳入 | 把 NeuVector 容器執行階段警示與 CVE 掃描報告匯入安全性事件，並透過劇本隔離受感染的容器。 |
+| [Okta System Log](/docs/integrations/okta) | 雙向 | 把 Okta 登入、帳戶變更和威脅偵測匯入安全性事件，並透過劇本停用 Okta 使用者。 |
+| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | 雙向 | 把 Microsoft Entra ID 登入和目錄變更以及 Microsoft 365 稽核日誌匯入安全性事件，並透過劇本停用 Microsoft Entra ID 使用者。 |
+| [Google Workspace](/docs/integrations/google-workspace) | 雙向 | 把 Google Workspace 登入、管理員變更和 Google 自身的偵測匯入安全性事件，並透過劇本停用 Google Workspace 使用者。 |
+| [Cloudflare](/docs/integrations/cloudflare) | 雙向 | 把 Cloudflare 防火牆封鎖、質詢和記錄的請求匯入安全性事件，與到達你的應用程式的請求並列，並在 Cloudflare 中封鎖你的封鎖清單上的位址。 |
+| [CrowdSec](/docs/integrations/crowdsec) | 雙向 | 把 CrowdSec 警示匯入安全性事件，並在 CrowdSec 中封鎖你封鎖的位址。 |
+| [NeuVector](/docs/integrations/neuvector) | 雙向 | 把 NeuVector 容器執行階段警示與 CVE 掃描報告匯入安全性事件，並透過劇本隔離受感染的容器。 |
 
 ### 工單與 IT 服務管理
 
