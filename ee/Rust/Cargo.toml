@@ -39,6 +39,7 @@ axum = { version = "0.8", features = ["macros", "ws"] }
 base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
+flate2 = "1"
 fred = { version = "10", default-features = false, features = ["enable-rustls", "i-keys", "i-pubsub", "i-scripts"] }
 futures = "0.3"
 hex = "0.4"
@@ -93,6 +94,7 @@ ou-notifications = { path = "../../rust/crates/ou-notifications" }
 ou-runtime = { path = "../../rust/crates/ou-runtime" }
 ou-schema-ir = { path = "../../rust/crates/ou-schema-ir" }
 ou-security = { path = "../../rust/crates/ou-security" }
+ou-security-connectors = { path = "../../rust/crates/ou-security-connectors" }
 sqlx = { package = "ou-sqlx", path = "../../rust/crates/ou-sqlx" }
 ou-telemetry = { path = "../../rust/crates/ou-telemetry" }
 ou-telemetry-jobs = { path = "../../rust/crates/ou-telemetry-jobs" }
