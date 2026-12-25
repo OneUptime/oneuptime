@@ -177,15 +177,36 @@ export interface PermissionScopeCell {
 export const getPermissionScopeCell: (row: {
   scope?: unknown;
   labels?: Array<Label> | undefined | null;
+  permission?: unknown;
+  isBlock?: boolean | undefined;
 }) => PermissionScopeCell = (row: {
   scope?: unknown;
   labels?: Array<Label> | undefined | null;
+  permission?: unknown;
+  isBlock?: boolean | undefined;
 }): PermissionScopeCell => {
   const scope: PermissionScope = readPermissionScope(row.scope);
   const labels: Array<Label> = row.labels || [];
 
   if (scope === PermissionScope.Owned) {
     return { title: PERMISSION_SCOPE_TITLES[PermissionScope.Owned], labels };
+  }
+
+  /*
+   * Create and Edit Runbook Execution, given: a run carries no labels,
+   * so labels saved on the row narrow nothing of it and it reaches every
+   * runbook of the project. The labels stay drawn under the title, so
+   * the row never hides what it holds; on a block they do narrow it, and
+   * the cell says so below.
+   */
+  if (
+    !row.isBlock &&
+    row.permission &&
+    PermissionScopeNarrowing.NARROWED_BY_LABELS_ONLY_ON_BLOCK.includes(
+      row.permission as Permission,
+    )
+  ) {
+    return { title: PERMISSION_SCOPE_TITLES[PermissionScope.All], labels };
   }
 
   if (labels.length === 0) {
@@ -302,10 +323,9 @@ export const getPermissionScopes: (
     return [PermissionScope.All];
   }
 
-  return withoutOwnedOnBlock(
-    PermissionScopeNarrowing.getScopes(permission as Permission),
-    options,
-  );
+  return PermissionScopeNarrowing.getScopes(permission as Permission, {
+    isBlock: options?.isBlock,
+  });
 };
 
 /*
