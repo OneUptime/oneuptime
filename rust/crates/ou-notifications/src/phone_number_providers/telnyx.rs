@@ -181,8 +181,9 @@ impl Telnyx {
 
     pub(super) async fn release(&self, id: &str) -> Result<(), PhoneNumberError> {
         let path = format!("/phone_numbers/{}", path_segment(id));
-        self.ask(Method::DELETE, &path, Sent::Nothing).await?;
-        Ok(())
+        self.api
+            .give_back(&path, |status, answer| self.refusal(status, answer))
+            .await
     }
 
     /// Has `webhook_url` answer the calls the application takes.
