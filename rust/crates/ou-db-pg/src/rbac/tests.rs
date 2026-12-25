@@ -534,13 +534,32 @@ fn a_person_reads_their_own_contact_details_whatever_else_the_read_selects(
     Ok(())
 }
 
+/// The address a monitor takes email at: read only by who may change monitors.
+const EMAIL_ADDRESS: &str = "incomingEmailCustomLocalPart";
+
+/// Monitors as if they could be read across projects: of the kinds that can be, none has a column
+/// that fewer people read than its records.
+fn monitors_across_projects() -> Result<PgTableDescriptor, &'static str> {
+    let mut monitors = *find_table("Monitor").ok_or("Monitor")?;
+    monitors.is_multi_tenant_query_allowed = true;
+    Ok(monitors)
+}
+
+/// Somebody who reads every monitor of a project, and [`EMAIL_ADDRESS`] of those carrying `label`.
+fn reads_the_address_on(label: &str) -> Vec<UserPermission> {
+    vec![
+        UserPermission::allow("Viewer"),
+        UserPermission::allow("EditProjectMonitor").with_labels([label]),
+    ]
+}
+
 /// A read across projects asks each project on its own: one that refuses is left out, and
 /// a column read only on some labels in another is withheld by those labels.
 #[test]
 fn a_read_across_projects_keeps_the_projects_that_let_it_through(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let rbac = RbacEngine::new();
-    let incident = find_table("Incident").ok_or("Incident")?;
+    let monitors = monitors_across_projects()?;
     let mut props = InteractionProps::for_user(U1, None::<&str>);
     props.is_multi_tenant_request = true;
     props.current_plan = Some(PlanType::Enterprise);
@@ -548,17 +567,16 @@ fn a_read_across_projects_keeps_the_projects_that_let_it_through(
         permissions,
         is_sso_sign_in_awaited: false,
     };
-    let labelled = UserPermission::allow("ReadProjectIncident").with_labels([L1]);
     props
         .user_tenant_access_permission
-        .insert(P1.to_string(), access(vec![labelled]));
+        .insert(P1.to_string(), access(reads_the_address_on(L1)));
     props
         .user_tenant_access_permission
         .insert(P2.to_string(), access(Vec::new()));
-    let select = object(json!({"title": true}));
+    let select = object(json!({"name": true, EMAIL_ADDRESS: true}));
     let read = DatabaseRequestType::Read;
     let result = rbac.check_query_permissions(
-        incident,
+        &monitors,
         &Map::new(),
         Some(&select),
         None,
@@ -568,22 +586,20 @@ fn a_read_across_projects_keeps_the_projects_that_let_it_through(
     )?;
     let queries: Vec<_> = result.branches.iter().map(|b| json!(b.query)).collect();
     assert_eq!(queries, vec![json!({"projectId": P1})]);
-    assert_eq!(
-        result.withholding.columns_kept_to_labels.get("title"),
-        Some(&vec![uuid(L1)?])
-    );
+    let kept = HashMap::from([(EMAIL_ADDRESS.to_string(), vec![uuid(L1)?])]);
+    assert_eq!(result.withholding.columns_kept_to_labels, kept);
     // The plan is P1's own, for P1's rows.
     assert_eq!(
         result
             .withholding_of(Some(uuid(P1)?))
-            .and_then(|plan| plan.columns_kept_to_labels.get("title")),
-        Some(&vec![uuid(L1)?])
+            .map(|plan| &plan.columns_kept_to_labels),
+        Some(&kept)
     );
     assert_eq!(result.withholding_of(Some(uuid(P2)?)), None);
     Ok(())
 }
 
-/// Someone in two projects, reading incidents in both.
+/// Someone in two projects, holding `p1` in the one and `p2` in the other.
 fn reader_in_both(p1: Vec<UserPermission>, p2: Vec<UserPermission>) -> InteractionProps {
     let mut props = InteractionProps::for_user(U1, None::<&str>);
     props.is_multi_tenant_request = true;
@@ -708,12 +724,11 @@ fn a_read_across_projects_none_lets_through_is_refused_with_why(
 fn each_project_of_a_read_across_projects_withholds_its_own_columns(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let rbac = RbacEngine::new();
-    let incident = find_table("Incident").ok_or("Incident")?;
-    let on = |label: &str| vec![UserPermission::allow("ReadProjectIncident").with_labels([label])];
-    let props = reader_in_both(on(L1), on(L2));
-    let select = object(json!({"title": true}));
+    let monitors = monitors_across_projects()?;
+    let props = reader_in_both(reads_the_address_on(L1), reads_the_address_on(L2));
+    let select = object(json!({EMAIL_ADDRESS: true}));
     let result = rbac.check_query_permissions(
-        incident,
+        &monitors,
         &Map::new(),
         Some(&select),
         None,
@@ -722,7 +737,7 @@ fn each_project_of_a_read_across_projects_withholds_its_own_columns(
         None,
     )?;
     let kept = |plan: Option<&ColumnWithholdingPlan>| {
-        plan.and_then(|plan| plan.columns_kept_to_labels.get("title").cloned())
+        plan.and_then(|plan| plan.columns_kept_to_labels.get(EMAIL_ADDRESS).cloned())
     };
     assert_eq!(
         kept(result.withholding_of(Some(uuid(P1)?))),
@@ -736,6 +751,77 @@ fn each_project_of_a_read_across_projects_withholds_its_own_columns(
         kept(result.withholding_of(None)),
         Some(vec![uuid(L1)?, uuid(L2)?])
     );
+    Ok(())
+}
+
+/// Node's `AccessControlPermission.getColumnsKeptToLabels`, which keeps no column of a model that
+/// carries no labels: with a role limited to a label, a person and an API key read each such model,
+/// a project's settings among them, as with the role over the whole project.
+#[test]
+fn a_role_limited_to_a_label_reads_every_column_of_what_carries_no_labels(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    // What every member of a project, and every key, holds beside its roles.
+    let member = |role: UserPermission| {
+        let held = ["CurrentUser", "UnAuthorizedSsoUser", "ProjectUser"].map(UserPermission::allow);
+        user_with_perms(P1, [vec![role], held.to_vec()].concat())
+    };
+    let key = |role: UserPermission| {
+        let held = ["CurrentUser", "UnAuthorizedSsoUser", "ProjectApiKey"];
+        let held = held.map(UserPermission::allow);
+        key_with_perms(P1, [held.to_vec(), vec![role]].concat())
+    };
+    let callers: [&dyn Fn(UserPermission) -> InteractionProps; 2] = [&member, &key];
+    let mut read = 0;
+    for (role, caller) in ["ProjectMember", "Viewer"]
+        .into_iter()
+        .flat_map(|role| callers.map(|caller| (role, caller)))
+    {
+        let whole = caller(UserPermission::allow(role));
+        let labelled = caller(UserPermission::allow(role).with_labels([L1]));
+        for table in ou_schema_ir::pg_tables()
+            .iter()
+            .filter(|table| table.access_control_column.is_none())
+        {
+            let every: Map<String, Value> = table
+                .columns()
+                .iter()
+                .map(|column| (column.name.to_string(), json!(true)))
+                .collect();
+            let select = rbac.without_unreadable_columns(table, &every, &whole);
+            assert_eq!(
+                rbac.without_unreadable_columns(table, &every, &labelled),
+                select,
+                "{role}: {}",
+                table.table_name
+            );
+            let withheld = |props: &InteractionProps| {
+                let read = DatabaseRequestType::Read;
+                rbac.check_query_permissions(
+                    table,
+                    &Map::new(),
+                    Some(&select),
+                    None,
+                    props,
+                    read,
+                    None,
+                )
+                .map(|result| result.withholding)
+            };
+            let of_labelled = withheld(&labelled);
+            assert_eq!(
+                of_labelled,
+                withheld(&whole),
+                "{role}: {}",
+                table.table_name
+            );
+            if let Ok(withheld) = of_labelled {
+                assert!(withheld.is_empty(), "{role}: {}", table.table_name);
+                read += 1;
+            }
+        }
+    }
+    assert!(read > 1_900, "only {read} models were read");
     Ok(())
 }
 
@@ -1629,8 +1715,6 @@ fn billing_gates_multi_tenant_withholding_create_update_and_sort(
     let mut plan = ColumnWithholdingPlan::default();
     plan.columns_kept_to_labels
         .insert("postmortemNote".to_string(), vec![validate_uuid(L1)?]);
-    plan.columns_blocked_on_labels
-        .insert("rootCause".to_string(), vec![validate_uuid(L2)?]);
     plan.columns_kept_to_owners.insert(
         "remediationNotes".to_string(),
         (Some(validate_uuid(U1)?), vec![validate_uuid(T1)?]),
@@ -1639,7 +1723,7 @@ fn billing_gates_multi_tenant_withholding_create_update_and_sort(
     let mut row = json!({
         "_id": P1,
         "postmortemNote": "secret note",
-        "rootCause": "blocked cause",
+        "rootCause": "read by everybody",
         "remediationNotes": "owner only"
     })
     .as_object()
@@ -1647,7 +1731,7 @@ fn billing_gates_multi_tenant_withholding_create_update_and_sort(
     .ok_or("obj")?;
     plan.apply_to_row(&mut row, &[validate_uuid(L2)?], &[], &[validate_uuid(T2)?]);
     assert!(!row.contains_key("postmortemNote"));
-    assert!(!row.contains_key("rootCause"));
+    assert!(row.contains_key("rootCause"));
     assert!(!row.contains_key("remediationNotes"));
 
     // OwnerOnly write targeting another user refused 422
@@ -1942,7 +2026,7 @@ fn exhaustive_rbac_security_matrix() -> Result<(), Box<dyn std::error::Error>> {
         422
     );
 
-    // 5. SelectPermission with nested relation + per-record column withholding calculation
+    // 5. SelectPermission with nested relation: every record these grants read shows its title
     let scoped_col_reader = user_with_perms(
         P1,
         vec![
@@ -1960,17 +2044,30 @@ fn exhaustive_rbac_security_matrix() -> Result<(), Box<dyn std::error::Error>> {
     let title_select = json!({"title": true, "project": {"name": true}});
     let title_select = title_select.as_object().ok_or("obj")?;
     let wh = rbac.check_select_permission(incident, title_select, &scoped_col_reader, &held_sc)?;
-    assert!(wh.columns_kept_to_labels.contains_key("title"));
-    assert!(wh.columns_kept_to_owners.contains_key("title"));
-    assert!(wh.columns_blocked_on_labels.contains_key("title"));
+    assert!(wh.is_empty());
 
-    // Per-record withholding allows column when EITHER label matches OR owner matches!
-    let mut r_owner_ok = json!({"_id": P1, "title": "kept-by-owner"})
-        .as_object()
-        .cloned()
-        .ok_or("obj")?;
-    wh.apply_to_row(&mut r_owner_ok, &[], &[validate_uuid(U1)?], &[]);
-    assert_eq!(r_owner_ok["title"], json!("kept-by-owner"));
+    // A column read on fewer of the records stays on those carrying the label OR owned.
+    let monitor = find_table("Monitor").ok_or("Monitor")?;
+    let mut rows = reads_the_address_on(L1);
+    rows.push(
+        UserPermission::allow("EditProjectMonitor")
+            .with_scope(PermissionScope::Owned)
+            .with_team(T1, Some("SRE")),
+    );
+    let address_reader = user_with_perms(P1, rows);
+    let held_address = RbacEngine::held_permissions_for(&address_reader, Some(P1));
+    let address = object(json!({"name": true, EMAIL_ADDRESS: true}));
+    let wh = rbac.check_select_permission(monitor, &address, &address_reader, &held_address)?;
+    for (labels, owners, shown) in [
+        (vec![validate_uuid(L1)?], vec![], true),
+        (vec![], vec![validate_uuid(U1)?], true),
+        (vec![validate_uuid(L2)?], vec![validate_uuid(U2)?], false),
+    ] {
+        let mut row = object(json!({"_id": P1, "name": "Checkout", EMAIL_ADDRESS: "checkout"}));
+        wh.apply_to_row(&mut row, &labels, &owners, &[]);
+        assert_eq!(row.contains_key(EMAIL_ADDRESS), shown);
+        assert_eq!(row["name"], json!("Checkout"));
+    }
 
     // without_unreadable_columns keeps relations the caller may read (including `labels`,
     // whose read list accepts ReadProjectIncident) and strips unreadable columns/relations.
