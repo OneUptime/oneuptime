@@ -24,7 +24,7 @@ use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_security::{sanitize_key_segment, RateLimitDecision};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 pub(super) async fn send_form_follow_up_email(
@@ -200,9 +200,8 @@ async fn create_structured_form_follow_up(
             answers: Value::Object(answers),
             replies: Vec::new(),
             followers,
-            stopped_emails: HashSet::new(),
         };
-        state.store.upsert_follow_up(follow_up).await?;
+        state.store.create_follow_up(follow_up).await?;
         state
             .store
             .set_follow_up_follower_token(&follower_id.to_string(), &access_token)
@@ -572,9 +571,8 @@ pub(super) async fn submit_form_core(
         answers,
         replies: Vec::new(),
         followers,
-        stopped_emails: HashSet::new(),
     };
-    state.store.upsert_follow_up(follow_up).await?;
+    state.store.create_follow_up(follow_up).await?;
 
     let follow_up_json = if let Some((follower_id, access_token, email)) = minted_follower {
         state
@@ -1092,8 +1090,8 @@ pub(super) async fn handle_public_follow_up_add_person(
         .await
         .map_err(platform_error_from_message_limit)?;
 
-    let add_result: Result<(_, String, String, Option<String>), PlatformError> = async {
-        let mut reader = find_follow_up_reader(state, form, headers, payload, page).await?;
+    let add_result: Result<_, PlatformError> = async {
+        let reader = find_follow_up_reader(state, form, headers, payload, page).await?;
         if reader
             .detail
             .record
@@ -1117,27 +1115,16 @@ pub(super) async fn handle_public_follow_up_add_person(
             .map(str::trim)
             .filter(|n| !n.is_empty())
             .map(ToString::to_string);
-        let follower_id = Uuid::new_v4().to_string();
-        let access_token = ou_crypto::generate_password_salt();
-        reader
-            .detail
-            .record
-            .followers
-            .insert(follower_id.clone(), email.clone());
-        reader.detail.record.stopped_emails.remove(&email);
+        let added = new_follower(state, email.clone(), name);
         state
             .store
-            .upsert_follow_up(reader.detail.record.clone())
+            .add_follow_up_follower(&reader.detail, &added)
             .await?;
-        state
-            .store
-            .set_follow_up_follower_token(&follower_id, &access_token)
-            .await?;
-        Ok((reader, follower_id, access_token, name))
+        Ok((reader, added))
     }
     .await;
 
-    let (mut reader, follower_id, access_token, name) = match add_result {
+    let (mut reader, added) = match add_result {
         Ok(added) => added,
         Err(err) => {
             state.message_limits.give_back(permit).await;
@@ -1163,8 +1150,8 @@ pub(super) async fn handle_public_follow_up_add_person(
         state,
         form,
         &reader.detail.submission_id,
-        &follower_id,
-        &access_token,
+        &added.id,
+        added.access_token.as_deref().unwrap_or_default(),
         reader.detail.status_page_id.as_deref(),
     )
     .await;
@@ -1187,14 +1174,7 @@ pub(super) async fn handle_public_follow_up_add_person(
     )
     .await;
 
-    reader.detail.followers.push(FormFollowerRecord {
-        id: follower_id,
-        email,
-        name,
-        is_submitter: false,
-        access_token: Some(access_token),
-        created_at: state.config.now(),
-    });
+    reader.detail.followers.push(added);
     Ok(Json(
         build_public_follow_up_view(state, form, &reader).await,
     ))
@@ -1207,19 +1187,16 @@ pub(super) async fn handle_public_follow_up_stop(
     payload: &Value,
     page: FormPage<'_>,
 ) -> Result<Json<Value>, PlatformError> {
-    let mut reader = find_follow_up_reader(state, form, headers, payload, page).await?;
-    let Some(follower) = reader.follower else {
+    let reader = find_follow_up_reader(state, form, headers, payload, page).await?;
+    let Some(follower) = &reader.follower else {
         return Err(PlatformError::NotFound(
             FORM_FOLLOW_UP_NOT_AVAILABLE.to_string(),
         ));
     };
-    reader.detail.record.followers.remove(&follower.id);
-    reader
-        .detail
-        .record
-        .stopped_emails
-        .insert(follower.email.clone());
-    state.store.upsert_follow_up(reader.detail.record).await?;
+    state
+        .store
+        .remove_follow_up_follower(&reader.detail, follower)
+        .await?;
     Ok(Json(json!({})))
 }
 

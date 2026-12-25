@@ -1565,7 +1565,7 @@ async fn pg_form_follow_ups_round_trip_with_fk_safety_and_encryption() -> TestRe
     let follower_b = id();
     let staff_user = id();
     let reply_id = id();
-    let mut rec = FormFollowUpRecord {
+    let rec = FormFollowUpRecord {
         record_id: real_inc.to_string(),
         record_type: "incident".to_string(),
         form_id: form_id.to_string(),
@@ -1582,9 +1582,8 @@ async fn pg_form_follow_ups_round_trip_with_fk_safety_and_encryption() -> TestRe
             (follower_a.clone(), "alice@example.test".to_string()),
             (follower_b.clone(), "bob@example.test".to_string()),
         ]),
-        stopped_emails: HashSet::new(),
     };
-    store.upsert_follow_up(rec.clone()).await?;
+    store.create_follow_up(rec.clone()).await?;
 
     // Verify incidentId FK was bound and follower accessToken is encrypted.
     let linked_inc: Option<Uuid> = sqlx::query_scalar(
@@ -1629,8 +1628,16 @@ async fn pg_form_follow_ups_round_trip_with_fk_safety_and_encryption() -> TestRe
     );
 
     // Removing follower_b soft-deletes it; re-adding the same email under a new ID succeeds.
-    rec.followers.remove(&follower_b);
-    store.upsert_follow_up(rec.clone()).await?;
+    let detail = store
+        .find_form_follow_up_by_id(&rec.form_id, &rec.record_id)
+        .await?
+        .ok_or("detail")?;
+    let bob = detail
+        .followers
+        .iter()
+        .find(|person| person.id == follower_b)
+        .ok_or("follower b")?;
+    store.remove_follow_up_follower(&detail, bob).await?;
     let deleted_at: Option<DateTime<Utc>> = sqlx::query_scalar(
         r#"SELECT "deletedAt" FROM "FormSubmissionFollower" WHERE "_id" = $1::uuid"#,
     )
@@ -1640,9 +1647,11 @@ async fn pg_form_follow_ups_round_trip_with_fk_safety_and_encryption() -> TestRe
     assert!(deleted_at.is_some());
 
     let follower_b2 = id();
-    rec.followers
-        .insert(follower_b2.clone(), "bob@example.test".to_string());
-    store.upsert_follow_up(rec).await?;
+    let bob_again = FormFollowerRecord {
+        id: follower_b2.clone(),
+        ..bob.clone()
+    };
+    store.add_follow_up_follower(&detail, &bob_again).await?;
     let reloaded = store
         .get_follow_up("incident", &real_inc.to_string())
         .await?
@@ -1655,7 +1664,7 @@ async fn pg_form_follow_ups_round_trip_with_fk_safety_and_encryption() -> TestRe
     // FK safety: non-existent ScheduledMaintenance UUID stores _id = record_id with NULL FK.
     let detached_sm = id();
     store
-        .upsert_follow_up(FormFollowUpRecord {
+        .create_follow_up(FormFollowUpRecord {
             record_id: detached_sm.clone(),
             record_type: "scheduled-maintenance".to_string(),
             form_id: form_id.to_string(),
@@ -1664,7 +1673,6 @@ async fn pg_form_follow_ups_round_trip_with_fk_safety_and_encryption() -> TestRe
             answers: json!({ "window": "Sunday" }),
             replies: Vec::new(),
             followers: BTreeMap::new(),
-            stopped_emails: HashSet::new(),
         })
         .await?;
     let detached = store

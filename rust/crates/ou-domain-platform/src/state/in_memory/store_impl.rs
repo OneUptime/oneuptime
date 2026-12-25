@@ -532,13 +532,47 @@ impl PlatformStore for InMemoryPlatformStore {
             .cloned())
     }
 
-    async fn upsert_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()> {
+    async fn create_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()> {
         let key = (record.record_type.clone(), record.record_id.clone());
         self.follow_up_created_at
             .write()
             .entry(key.clone())
             .or_insert_with(Utc::now);
         self.follow_ups.write().insert(key, record);
+        Ok(())
+    }
+
+    async fn add_follow_up_follower(
+        &self,
+        detail: &FormFollowUpDetail,
+        follower: &FormFollowerRecord,
+    ) -> StoreResult<()> {
+        self.change_follow_up(detail, |record| {
+            record
+                .followers
+                .insert(follower.id.clone(), follower.email.clone());
+        });
+        let token = follower.access_token.as_deref().unwrap_or_default();
+        self.set_follow_up_follower_token(&follower.id, token).await
+    }
+
+    async fn remove_follow_up_follower(
+        &self,
+        detail: &FormFollowUpDetail,
+        follower: &FormFollowerRecord,
+    ) -> StoreResult<()> {
+        self.change_follow_up(detail, |record| {
+            record.followers.remove(&follower.id);
+        });
+        Ok(())
+    }
+
+    async fn add_follow_up_message(
+        &self,
+        detail: &FormFollowUpDetail,
+        message: &Value,
+    ) -> StoreResult<()> {
+        self.change_follow_up(detail, |record| record.replies.push(message.clone()));
         Ok(())
     }
 

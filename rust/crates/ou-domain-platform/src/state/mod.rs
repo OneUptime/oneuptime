@@ -1511,8 +1511,29 @@ mod tests {
         ) -> StoreResult<Option<FormFollowUpRecord>> {
             self.inner.get_follow_up(rt, rid).await
         }
-        async fn upsert_follow_up(&self, r: FormFollowUpRecord) -> StoreResult<()> {
-            self.inner.upsert_follow_up(r).await
+        async fn create_follow_up(&self, r: FormFollowUpRecord) -> StoreResult<()> {
+            self.inner.create_follow_up(r).await
+        }
+        async fn add_follow_up_follower(
+            &self,
+            detail: &FormFollowUpDetail,
+            follower: &FormFollowerRecord,
+        ) -> StoreResult<()> {
+            self.inner.add_follow_up_follower(detail, follower).await
+        }
+        async fn remove_follow_up_follower(
+            &self,
+            detail: &FormFollowUpDetail,
+            follower: &FormFollowerRecord,
+        ) -> StoreResult<()> {
+            self.inner.remove_follow_up_follower(detail, follower).await
+        }
+        async fn add_follow_up_message(
+            &self,
+            detail: &FormFollowUpDetail,
+            message: &Value,
+        ) -> StoreResult<()> {
+            self.inner.add_follow_up_message(detail, message).await
         }
         async fn set_follow_up_follower_token(&self, id: &str, tok: &str) -> StoreResult<()> {
             self.inner.set_follow_up_follower_token(id, tok).await
@@ -2065,7 +2086,7 @@ mod tests {
         let _ = store.get_form("f1").await;
         let _ = store.get_follow_up("Incident", "i1").await;
         let _ = store
-            .upsert_follow_up(FormFollowUpRecord {
+            .create_follow_up(FormFollowUpRecord {
                 record_type: "Incident".into(),
                 record_id: "i1".into(),
                 project_id: proj_id.clone(),
@@ -2074,7 +2095,6 @@ mod tests {
                 answers: json!({}),
                 replies: Vec::new(),
                 followers: BTreeMap::new(),
-                stopped_emails: HashSet::new(),
             })
             .await;
         let _ = store.set_follow_up_follower_token("fl1", "tok").await;
