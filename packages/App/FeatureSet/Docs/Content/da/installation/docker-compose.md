@@ -47,7 +47,7 @@ flowchart TB
 | `ingress` | `oneuptime/nginx` | Modtager al trafik på port 80 og 443 og sender den videre til appen. Leverer HTTPS, når OneUptime administrerer certifikatet. |
 | `app` | `oneuptime/app` | Dashboardet, API'et, statussider, indtag af telemetri og baggrundsworkerne. |
 | `probe-1` | `oneuptime/probe` | En global sonde, der kører dine monitorers tjek. Den bruger værtens netværk. |
-| `browser-runner` | `oneuptime/browser-runner` | The browsers `probe-1` runs synthetic monitors in, Chromium and Firefox. Nothing but `probe-1` reaches it. A probe you run yourself needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). |
+| `browser-runner` | `oneuptime/browser-runner` | De browsere, som `probe-1` kører syntetiske monitorer i: Chromium og Firefox. Kun `probe-1` kan nå den. En sonde, du selv kører, skal have sin egen: se [Kør syntetiske monitorer](/docs/probe/custom-probe#run-synthetic-monitors). |
 | `global-runner` | `oneuptime/runner` | Den medfølgende globale Runner, der kører runbooks' JavaScript-trin og OneUptime AI's koderettelser for alle projekter. |
 | `postgres` | `postgres:17` | Konfiguration og tilstand: monitorer, hændelser, brugere. Gemt i volumet `postgres`. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetri: logs, metrikker, traces og exceptions. Gemt i volumet `clickhouse`. |
@@ -90,7 +90,7 @@ Du har også brug for:
 | 4317 | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | OTLP over gRPC uden TLS, fra OpenTelemetry-exportere og fra din egen proxy. Lad indstillingen være tom for at lukke den. Se [Send OTLP via gRPC](#send-otlp-via-grpc). |
 | 5400 | `postgres` | `DATABASE_PUBLISHED_PORT` | Lader `npm run backup` og `restore.sh` nå PostgreSQL fra selve serveren. Den er kun udgivet på `127.0.0.1`. |
 | 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | Sondens egen server. Intet uden for serveren har brug for den. |
-| 4100 | `browser-runner` | `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | Where `probe-1` hands it synthetic checks, on `127.0.0.1` only. When another program holds the port, `npm start` says so: set this to a free one. |
+| 4100 | `browser-runner` | `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | Her giver `probe-1` den de syntetiske tjek, kun på `127.0.0.1`. Når et andet program bruger porten, siger `npm start` det: sæt den til en ledig port. |
 | 5140, UDP og TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | Syslog fra dine netværksenheder. Se [Netværksbegivenheder](/docs/monitor/network-events). |
 | 2055, 4739 og 6343, UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`, `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | NetFlow, IPFIX og sFlow fra dine netværksenheder. Se [Netværkstrafik](/docs/monitor/network-traffic). |
 | 162, UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP-traps. Sonden har ingen rettigheder til en port under 1024, så på de fleste servere kan den ikke åbne denne: sæt en port over 1024, f.eks. `1162`, og send dine enheders traps dertil. Se [Netværksenheds-monitor](/docs/monitor/network-device-monitor). |
@@ -274,7 +274,7 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 ```
 Erstat selv pladsholderhemmelighederne før første start, som [Generér tilfældige hemmeligheder](#generér-tilfældige-hemmeligheder) viser: Kun `npm start` gør det for dig.
 
-After `oneuptime init`, `.env` links to `config.env`, so a plain `docker compose up --remove-orphans -d` reads `config.env` directly. Keep in mind that plain `docker compose` does not add the low-RAM overlay (`ONEUPTIME_COMPOSE_OVERLAY=low-ram`) automatically and prefers variables already exported in your shell over `.env`, so use `npm start` or `sh Scripts/Install/WithConfig.sh docker compose ...` when you rely on either.
+Efter `oneuptime init` er `.env` et link til `config.env`, så en almindelig `docker compose up --remove-orphans -d` læser `config.env` direkte. Husk, at en almindelig `docker compose` ikke selv tilføjer low-RAM-overlayet (`ONEUPTIME_COMPOSE_OVERLAY=low-ram`), og at variabler, der allerede er eksporteret i din shell, går forud for `.env`. Brug derfor `npm start` eller `sh Scripts/Install/WithConfig.sh docker compose ...`, når du er afhængig af en af delene.
 :::
 
 `npm start` tjekker først serveren: Docker, hukommelse, diskplads, de porte, OneUptime bruger, og `HOST`. Den stopper ved alt, der ville forhindre OneUptime i at virke, og siger, hvad du skal ændre. Derefter giver den hver pladsholderhemmelighed i `config.env` sin egen tilfældige værdi, starter OneUptime og venter, til hver del svarer. Første start tager flere minutter, mens Docker henter imagesne, og OneUptime opretter sine databaser. Den slutter med **OneUptime is up!** og den adresse, du skal åbne.
@@ -1791,7 +1791,7 @@ Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALK
 
 Ret det, linjen nævner, og kør derefter `npm start`. For i stedet at få appen til at stoppe efter et stykke tid skal du sætte `DATASTORE_BOOT_WAIT_TIMEOUT_MS` i `config.env` til den tid i millisekunder.
 
-An error that the app's code does not handle (a panic) ends the request or the job it happened in, and the app keeps running: the request is answered with an error, and the job is tried again like any job that failed. Only when it ends a part the app cannot do without, such as what takes the queued jobs, does the app finish what it can for up to 10 seconds and exit with code 1, and Docker starts it again. Its log has a line with `panicked at` that says where in the code the error happened. `npm run doctor -- --logs` shows it.
+En fejl, som appens kode ikke håndterer (en panic), afslutter den anmodning eller det job, den opstod i, og appen kører videre: anmodningen besvares med en fejl, og jobbet prøves igen som ethvert andet job, der mislykkes. Kun når fejlen afslutter en del, som appen ikke kan undvære, for eksempel den, der henter jobbene i køen, gør appen det færdigt, den kan nå på op til 10 sekunder, og afslutter med kode 1, og Docker starter den igen. Dens log har en linje med `panicked at`, som siger, hvor i koden fejlen opstod. `npm run doctor -- --logs` viser den.
 
 ## Fejlfinding
 
