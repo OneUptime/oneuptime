@@ -122,6 +122,8 @@ Varje fråga är begränsad, så att en instrumentpanel med många paneler inte 
 | Loggar som en loggfråga läser, när filter efter dess tolkar sorterar bort några | 20 000 |
 | Loggar som en mätvärdesfråga läser själv, när ClickHouse inte kan räkna dem | 100 000 |
 | Serier som en mätvärdesfråga svarar med | 500 |
+| Etiketter eller värden som en lista kan innehålla | 10 000 |
+| Loggar som en lista över etiketter, värden eller serier görs av, de nyaste först | 10 000 000 eller 2 GB |
 | Punkter i en serie i en intervallfråga | 11 000 |
 | Loggar som en läsning ger tillbaka | 64 MB |
 | Tid som en läsning får ta | 30 sekunder |

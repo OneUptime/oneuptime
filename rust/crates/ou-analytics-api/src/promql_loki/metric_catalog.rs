@@ -5,16 +5,17 @@
 //! names carry. It does not list every metric, so the names ClickHouse holds points under are
 //! asked for too, wherever a name may be one of those.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ou_db_ch::{is_mutable_metric_name, QuerySettings, Statement};
+use ou_db_ch::{is_mutable_metric_name, BudgetedRows, QuerySettings, Statement};
 use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_schema_ir::find_pg_table;
 use ou_telemetry::ttl_cache::TtlCache;
 use ou_wire::LIMIT_PER_PROJECT;
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -22,8 +23,9 @@ use super::metric_names::StoredMetric;
 use super::metric_sql::{append_names, Measurements, MetricSource, MetricStore, ReadWindow};
 use super::PromEvalError;
 use crate::audit_log_access::interaction_props_for_caller;
+use crate::kept_lists::{list_budget, whole_list, FoundList, Keep, SortedBy};
 use crate::scope::CallerContext;
-use crate::AnalyticsApiState;
+use crate::{AnalyticsApiError, AnalyticsApiState};
 
 /// How long a project's catalogue is remembered (`STORED_METRICS_CACHE_MS`).
 const REMEMBERED_FOR: Duration = Duration::from_secs(60);
@@ -170,7 +172,7 @@ pub(in crate::promql_loki) async fn listed_metrics(
 }
 
 /// A metric ClickHouse holds points of, and what they are.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(in crate::promql_loki) struct HeldMetric {
     pub(in crate::promql_loki) name: String,
     /// `Gauge`, `Sum`, `Histogram`, ...: none where they were stored without one.
@@ -223,26 +225,60 @@ pub(in crate::promql_loki) fn found_in_time<T: Default>(
     }
 }
 
+/// The budget to read the names of a project's metrics with, in lookups: of a few short columns,
+/// so many rows cost little.
+const METRIC_NAMES: u64 = 100;
+
 /// The metrics with points in `window` that the caller may read, by name, less those in
 /// `except`: once for each type of point they are stored as.
 pub(in crate::promql_loki) async fn held_metrics(
     source: &MetricSource<'_>,
     window: ReadWindow,
     except: &[StoredMetric],
-) -> Result<Vec<HeldMetric>, PromEvalError> {
+) -> Result<FoundList<HeldMetric>, PromEvalError> {
+    let window = window.widened(Keep::Values);
+    let question = json!({
+        "list": if except.is_empty() { "metrics" } else { "unlisted metrics" },
+        "window": [window.start_ms, window.end_ms],
+        "scope": source.service_filter.cache_key(),
+    });
+    let read = || read_held_metrics(source, window, except);
+    let lists = source.store.lists;
+    let mut held = lists
+        .list(Keep::Values, source.project_id, &question, read)
+        .await?;
+    // The catalogue may list more of them than when they were read.
+    let listed: BTreeSet<&str> = except.iter().map(|metric| metric.name.as_str()).collect();
+    held.entries
+        .retain(|metric| !listed.contains(metric.name.as_str()));
+    Ok(held)
+}
+
+/// [`held_metrics`] from ClickHouse. The names in `except` save it most of the reading: points
+/// are sorted by metric, and those of one name are skipped together.
+async fn read_held_metrics(
+    source: &MetricSource<'_>,
+    window: ReadWindow,
+    except: &[StoredMetric],
+) -> Result<FoundList<HeldMetric>, AnalyticsApiError> {
     let (mutable, others): (Vec<String>, Vec<String>) = except
         .iter()
         .map(|metric| metric.name.clone())
         .partition(|name| is_mutable_metric_name(name));
-    let limit = LIMIT_PER_PROJECT;
+    let limit = LIMIT_PER_PROJECT as usize;
 
-    let mut points = Statement::from_sql(
-        "SELECT name, metricPointType AS pointType, max(isMonotonic) AS monotonic FROM ",
-    );
-    source.append_points(&mut points, window);
-    append_names(&mut points, " AND name NOT IN ", &others);
+    let mut points =
+        Statement::from_sql("SELECT name, pointType, max(monotonic) AS monotonic FROM ");
+    window.append_newest_first(&mut points, SortedBy::MetricName, |points, part, _| {
+        points.push_sql(
+            "SELECT name, metricPointType AS pointType, max(isMonotonic) AS monotonic FROM ",
+        );
+        source.append_points(points, part);
+        append_names(points, " AND name NOT IN ", &others);
+        points.push_sql(" GROUP BY name, metricPointType");
+    });
     points.push_sql(&format!(
-        " GROUP BY name, metricPointType ORDER BY name LIMIT {limit}"
+        " GROUP BY name, pointType ORDER BY name LIMIT {limit}"
     ));
 
     let mut latest =
@@ -250,18 +286,23 @@ pub(in crate::promql_loki) async fn held_metrics(
     source.append_latest_points(&mut latest, window, Measurements::AllBut(&mutable));
     latest.push_sql(&format!(" ORDER BY name LIMIT {limit}"));
 
-    let settings = QuerySettings::suggestion();
+    let budget = QuerySettings {
+        max_bytes_to_read: Some(0),
+        ..list_budget(METRIC_NAMES)
+    };
+    let whole = whole_list();
+    let client = source.store.client;
     let (points, latest) = tokio::try_join!(
-        source.rows_of(&points, &settings),
-        source.rows_of(&latest, &settings)
+        client.query_statement_within_budget(&points, &budget),
+        client.query_statement_within_budget(&latest, &whole)
     )?;
     // Each table answers for its own metrics alone.
-    let held = |rows: Vec<Value>, is_mutable: bool| {
-        rows.into_iter()
-            .filter_map(|row| HeldMetric::of(&row))
-            .filter(move |metric| is_mutable_metric_name(&metric.name) == is_mutable)
+    let held = |rows: &BudgetedRows, is_mutable: bool| {
+        FoundList::of(rows, limit, |row| {
+            HeldMetric::of(row).filter(|metric| is_mutable_metric_name(&metric.name) == is_mutable)
+        })
     };
-    let mut metrics: Vec<HeldMetric> = held(points, false).chain(held(latest, true)).collect();
-    metrics.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut metrics = held(&points, false).and(held(&latest, true));
+    metrics.entries.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(metrics)
 }

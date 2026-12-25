@@ -122,6 +122,8 @@ Every query is bounded, so a dashboard of many panels cannot overload OneUptime:
 | Logs a log query reads, when filters past its parsers drop some | 20,000 |
 | Logs a metric query reads itself, when ClickHouse cannot count them | 100,000 |
 | Series a metric query answers | 500 |
+| Labels or values one list holds | 10,000 |
+| Logs a list of labels, values or series is made from, the newest first | 10,000,000, or 2 GB |
 | Points in one series of a range query | 11,000 |
 | Logs one read hands back | 64 MB |
 | Time a read may take | 30 seconds |

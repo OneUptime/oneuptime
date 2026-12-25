@@ -15,6 +15,7 @@ use super::{
     EvalContext, EvalSeries, PromEvalError, RichPromExpr, StoredMetricsCache,
     TelemetryServiceFilter,
 };
+use crate::kept_lists::KeptLists;
 
 /// Evaluates PromQL over the metrics of any project, for nobody in particular.
 #[derive(Debug, Clone)]
@@ -22,6 +23,7 @@ pub struct PromqlEvaluator {
     client: ClickHouseClient,
     pool: PgPool,
     catalogues: StoredMetricsCache,
+    lists: KeptLists,
 }
 
 /// An expression that answers a number, or one for each of its series, at any time.
@@ -77,6 +79,7 @@ impl PromqlEvaluator {
             client,
             pool,
             catalogues: StoredMetricsCache::default(),
+            lists: KeptLists::default(),
         }
     }
 
@@ -102,6 +105,7 @@ impl PromqlEvaluator {
                 client: &self.client,
                 pool: Some(&self.pool),
                 catalogues: &self.catalogues,
+                lists: &self.lists,
             },
             project_id: &project_id,
             service_filter: &service_filter,

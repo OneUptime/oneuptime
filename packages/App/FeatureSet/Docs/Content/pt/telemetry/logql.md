@@ -122,6 +122,8 @@ Toda consulta é limitada, para que um painel com muitos gráficos não possa so
 | Logs que uma consulta de logs lê, quando filtros depois dos seus parsers descartam alguns | 20.000 |
 | Logs que uma consulta de métricas lê sozinha, quando o ClickHouse não consegue contá-los | 100.000 |
 | Séries com que uma consulta de métricas responde | 500 |
+| Rótulos ou valores que uma lista pode conter | 10.000 |
+| Logs com que se monta uma lista de rótulos, valores ou séries, os mais recentes primeiro | 10.000.000 ou 2 GB |
 | Pontos em uma série de uma consulta de intervalo | 11.000 |
 | Logs que uma leitura devolve | 64 MB |
 | Tempo que uma leitura pode levar | 30 segundos |

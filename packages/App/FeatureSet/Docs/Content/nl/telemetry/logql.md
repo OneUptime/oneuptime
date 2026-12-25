@@ -122,6 +122,8 @@ Elke query is begrensd, zodat een dashboard met veel panelen OneUptime niet kan 
 | Logs die een logquery leest, als filters na zijn parsers er een paar laten vallen | 20.000 |
 | Logs die een metriekquery zelf leest, als ClickHouse ze niet kan tellen | 100.000 |
 | Reeksen waarmee een metriekquery antwoordt | 500 |
+| Labels of waarden die één lijst kan bevatten | 10.000 |
+| Logs waaruit een lijst van labels, waarden of reeksen wordt gemaakt, de nieuwste eerst | 10.000.000 of 2 GB |
 | Punten in één reeks van een bereikquery | 11.000 |
 | Logs die één leesactie teruggeeft | 64 MB |
 | Tijd die een leesactie mag duren | 30 seconden |

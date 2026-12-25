@@ -594,6 +594,16 @@ async fn whole_answer(response: reqwest::Response) -> Result<String, ClickHouseE
     Ok(answer)
 }
 
+/// What a read within a budget found
+/// ([`ClickHouseClient::query_statement_within_budget`]).
+#[derive(Debug, Clone, Default)]
+pub struct BudgetedRows {
+    /// Its rows.
+    pub rows: Vec<Value>,
+    /// Whether ClickHouse had read all there is when it answered.
+    pub is_complete: bool,
+}
+
 /// The rows of a `FORMAT JSONEachRow` answer, read as ClickHouse sends
 /// them ([`ClickHouseClient::stream_statement_json_rows`]).
 #[derive(Debug)]
@@ -1165,6 +1175,24 @@ impl ClickHouseClient {
     ) -> Result<Vec<Value>, ClickHouseError> {
         self.query_statement_rows::<Value>(statement, settings)
             .await
+    }
+
+    /// [`Self::query_statement_json_values`] for a read that stops at its
+    /// limits instead of failing there ([`QuerySettings::suggestion`]), with
+    /// whether it stopped. Its rows must be sorted or grouped: of any others
+    /// the first are answered before that is known.
+    pub async fn query_statement_within_budget(
+        &self,
+        statement: &Statement,
+        settings: &QuerySettings,
+    ) -> Result<BudgetedRows, ClickHouseError> {
+        let mut answer = self.stream_statement_json_rows(statement, settings).await?;
+        let is_complete = !answer.bounds.stopped(answer.response.headers());
+        let mut rows = Vec::new();
+        while let Some(row) = answer.next_row().outside().await? {
+            rows.push(row);
+        }
+        Ok(BudgetedRows { rows, is_complete })
     }
 
     /// [`Self::query_statement_json_values`] for a statement a job runs for a
