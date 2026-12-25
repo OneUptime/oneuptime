@@ -14,6 +14,7 @@
 //!   read the playbook could read ([`assert_webhook_certificates_parse`]).
 
 use crate::js;
+use ou_config::each_once;
 use ou_db_pg::{relation_id, DbError};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -291,14 +292,11 @@ pub(crate) fn named_ids(value: Option<&Value>) -> Result<Vec<String>, String> {
 
 /// The well-formed ids a stored list holds, each once (`readIdList`).
 pub fn read_ids(value: Option<&Value>) -> Vec<String> {
-    let mut ids: Vec<String> = Vec::new();
-    for item in value.and_then(Value::as_array).into_iter().flatten() {
-        let id = item.as_str().map(js::trim).unwrap_or_default();
-        if is_valid_uuid(id) && !ids.iter().any(|known| known == id) {
-            ids.push(id.to_string());
-        }
-    }
-    ids
+    let items = value.and_then(Value::as_array).into_iter().flatten();
+    let ids = items
+        .filter_map(|item| item.as_str().map(js::trim))
+        .filter(|id| is_valid_uuid(id));
+    each_once(ids).into_iter().map(str::to_string).collect()
 }
 
 /// An id a step cannot run without (`requireId`).
@@ -334,14 +332,11 @@ fn read_tasks(value: Option<&Value>) -> Vec<String> {
         Some(Value::String(text)) => text.split('\n').collect(),
         _ => Vec::new(),
     };
-    let mut tasks: Vec<String> = Vec::new();
-    for line in lines {
-        let task = js::trim(line);
-        if !task.is_empty() && !tasks.iter().any(|known| known == task) {
-            tasks.push(task.to_string());
-        }
-    }
-    tasks
+    let tasks = lines
+        .into_iter()
+        .map(js::trim)
+        .filter(|task| !task.is_empty());
+    each_once(tasks).into_iter().map(str::to_string).collect()
 }
 
 /// An http(s) URL with a host: what a webhook step can post to (`WEBHOOK_URL`).
@@ -808,11 +803,11 @@ fn read_run_if(value: Option<&Value>, label: &str) -> Result<Option<RunIf>, DbEr
                 conditions.push(condition);
             }
         }
-    }
-    if conditions.len() > MAX_CONDITIONS_PER_STEP {
-        return Err(bad(format!(
-            "{label}: a step waits on at most {MAX_CONDITIONS_PER_STEP} results of earlier steps."
-        )));
+        if conditions.len() > MAX_CONDITIONS_PER_STEP {
+            return Err(bad(format!(
+                "{label}: a step waits on at most {MAX_CONDITIONS_PER_STEP} results of earlier steps."
+            )));
+        }
     }
     Ok((!conditions.is_empty()).then_some(RunIf { conditions, any }))
 }
@@ -1502,5 +1497,13 @@ mod tests {
         assert_eq!(opt_steps.as_array().map(Vec::len), Some(6));
         assert!(read_ids(Some(&json!(42))).is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn many_entries_of_a_step_are_read_in_a_time_in_line_with_their_number() {
+        let ids = ou_testkit::very_many_ids();
+        let twice = json!([ids.as_slice(), &[ids[0].clone()]].concat());
+        assert_eq!(read_ids(Some(&twice)), ids);
+        assert_eq!(read_tasks(Some(&twice)), ids);
     }
 }

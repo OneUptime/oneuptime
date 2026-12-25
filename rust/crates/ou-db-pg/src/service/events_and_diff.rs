@@ -14,6 +14,7 @@ use crate::relation_id;
 use crate::rule_emptied_limits;
 use crate::stored_boolean::to_stored_boolean;
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
+use ou_config::each_once;
 use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
 use ou_wire::with_signed_year;
 use serde_json::{json, Map, Value};
@@ -1219,18 +1220,15 @@ pub(super) fn extract_m2m_writes_with_names(
                 table.singular_name
             ))
         })?;
-        let mut target_ids = Vec::with_capacity(arr.len());
-        for item in arr {
-            let uid = extract_list_entry_id(item).ok_or_else(|| {
+        let ids = arr.iter().map(|item| {
+            extract_list_entry_id(item).ok_or_else(|| {
                 DbError::BadData(format!(
                     "Invalid ID inside relation '{rname}' on {}.",
                     table.singular_name
                 ))
-            })?;
-            if !target_ids.contains(&uid) {
-                target_ids.push(uid);
-            }
-        }
+            })
+        });
+        let target_ids = each_once(ids.collect::<Result<Vec<Uuid>, DbError>>()?);
         if let Some(jt) = rel.join_table {
             let (src_col, dst_col) = join_table_columns(table, rel);
             writes.push(M2mWrite {
@@ -1717,6 +1715,18 @@ mod tests {
             .await
             .map_err(|e| e.to_string())?;
         assert!(announced.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn many_ids_of_a_relation_are_read_in_a_time_in_line_with_their_number(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let monitor = find_table("Monitor").ok_or("Monitor")?;
+        let ids = ou_testkit::very_many_ids();
+        let twice = [ids.as_slice(), &[ids[0].clone()]].concat();
+        let mut patch = obj(json!({ "labels": twice }));
+        let (writes, _) = extract_m2m_writes_with_names(monitor, &mut patch)?;
+        assert_eq!(writes[0].target_ids.len(), ids.len());
         Ok(())
     }
 }

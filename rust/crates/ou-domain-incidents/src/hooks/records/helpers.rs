@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use super::*;
+use ou_config::each_once;
 
 impl RecordHooks {
     /// `IncidentService.onBeforeUpdate` (`StatusPageVisibility.normalizeWrite` +
@@ -505,13 +506,7 @@ pub(in crate::hooks) fn status_page_ids(pages: Option<&Value>) -> Vec<String> {
         Some(Value::Array(entries)) => entries.iter().collect(),
         Some(entry) => vec![entry],
     };
-    let mut ids: Vec<String> = Vec::new();
-    for id in entries.into_iter().filter_map(status_page_id) {
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-    ids
+    each_once(entries.into_iter().filter_map(status_page_id))
 }
 
 /// `IncidentService.applyStatusPageScopeToCreate`: the status pages an incident is scoped to,
@@ -540,14 +535,7 @@ pub(super) async fn hidden_status_pages_for_update(
     held_by_incident: &[Vec<String>],
     props: &InteractionProps,
 ) -> Result<Vec<String>, DbError> {
-    let mut all_held: Vec<String> = Vec::new();
-    for held in held_by_incident {
-        for id in held {
-            if !all_held.contains(id) {
-                all_held.push(id.clone());
-            }
-        }
-    }
+    let all_held = each_once(held_by_incident.iter().flatten().cloned());
     if all_held.is_empty() {
         return Ok(Vec::new());
     }
@@ -593,12 +581,11 @@ pub(super) fn added_status_page_ids(
     after: &[String],
 ) -> Vec<String> {
     let mut added: Vec<String> = Vec::new();
+    let mut known: HashSet<&String> = HashSet::new();
     for held in held_by_incident {
-        for id in after {
-            if !held.contains(id) && !added.contains(id) {
-                added.push(id.clone());
-            }
-        }
+        let held: HashSet<&String> = held.iter().collect();
+        let not_held = after.iter().filter(|id| !held.contains(id));
+        added.extend(not_held.filter(|id| known.insert(id)).cloned());
     }
     added
 }
@@ -1372,5 +1359,19 @@ pub(super) fn timeline_starts_at(at: Option<&Value>) -> Value {
     match at.filter(|at| !js::is_falsy(Some(at))) {
         None => json!(now_text()),
         Some(at) => moment_of(at).map_or_else(|| at.clone(), |at| json!(millis_text(&at))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_status_pages_are_read_in_a_time_in_line_with_their_number() {
+        let ids = ou_testkit::very_many_ids();
+        let twice = json!([ids.as_slice(), &[ids[10].to_uppercase()]].concat());
+        assert_eq!(status_page_ids(Some(&twice)), ids);
+        let held = [ids[1..].to_vec(), ids[..1].to_vec()];
+        assert_eq!(added_status_page_ids(&held, &ids), ids);
     }
 }

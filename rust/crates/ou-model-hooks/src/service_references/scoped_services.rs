@@ -339,10 +339,11 @@ pub(super) async fn check_owner_users_are_members(
     subject: &str,
     user_ids: &[String],
 ) -> Result<(), DbError> {
+    let mut known: HashSet<String> = HashSet::new();
     let mut requested: Vec<(String, &String)> = Vec::new();
     for id in user_ids {
         let key = normalize(id);
-        if !key.is_empty() && !requested.iter().any(|(known, _)| *known == key) {
+        if !key.is_empty() && known.insert(key.clone()) {
             requested.push((key, id));
         }
     }

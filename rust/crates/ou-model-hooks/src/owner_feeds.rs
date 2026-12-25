@@ -26,6 +26,7 @@ use crate::feed::{
 };
 use crate::{DashboardUrl, ModelHookDeps};
 use async_trait::async_trait;
+use ou_config::each_once;
 use ou_db_pg::relation_id::read as read_id;
 use ou_db_pg::{
     CarryForward, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks,
@@ -798,14 +799,8 @@ impl ModelHooks for HandPickedOwnerHooks {
 /// The ids `automaticAssignments` keeps of `ids` (`normalizeAssignmentIds`): lowercase UUIDs,
 /// each once; anything else left out.
 fn assignment_ids(ids: &[&str]) -> Vec<String> {
-    let mut normalized: Vec<String> = Vec::new();
-    for id in ids {
-        let id = id.trim().to_ascii_lowercase();
-        if is_uuid(&id) && !normalized.contains(&id) {
-            normalized.push(id);
-        }
-    }
-    normalized
+    let ids = ids.iter().map(|id| id.trim().to_ascii_lowercase());
+    each_once(ids.filter(|id| is_uuid(id)))
 }
 
 /// `<Resource>Service.forgetAutomaticAssignments`: a person (re)added `ids` as the `kind`
@@ -1097,5 +1092,12 @@ mod tests {
         assert_eq!(OwnerKind::Team.removed_event_type(), "OwnerTeamRemoved");
         assert_eq!(OwnerKind::User.automatic_assignment_kind(), "ownerUserIds");
         assert_eq!(OwnerKind::Team.automatic_assignment_kind(), "ownerTeamIds");
+    }
+
+    #[test]
+    fn many_owners_are_read_in_a_time_in_line_with_their_number() {
+        let ids = ou_testkit::very_many_ids();
+        let named: Vec<&str> = ids.iter().chain(&ids[..1]).map(String::as_str).collect();
+        assert_eq!(assignment_ids(&named), ids);
     }
 }
