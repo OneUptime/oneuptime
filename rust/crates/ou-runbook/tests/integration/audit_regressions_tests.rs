@@ -33,6 +33,7 @@ use ou_runbook::{
     WorkerStepExecutor, CLAIM_NEXT_RUNNER_JOB_SQL, MAX_IDLE_POLL_INTERVAL_MS,
     MAX_INGEST_DECOMPRESSED_BODY_BYTES, MAX_POLL_BACKOFF_MS, MAX_RETRY_AFTER_MS,
 };
+use ou_runtime::app_metrics::process;
 use ou_runtime::own_telemetry::{
     NOTHING_EXPORTED_WITHOUT_A_HEADER, NOT_SERVED_WITH_TELEMETRY_OFF,
     PROFILING_MISSING_ENDPOINT_WARNING,
@@ -1844,6 +1845,13 @@ async fn runner_exports_traces_metrics_logs_and_serves_prometheus_port() -> Test
         prom_body.contains("oneuptime_runner_jobs_completed_total"),
         "expected Prometheus metrics on OPENTELEMETRY_PROMETHEUS_PORT: {prom_body}"
     );
+    for metric in process::ALL {
+        let name = metric.name.replace('.', "_");
+        assert!(
+            prom_body.contains(&format!("\n{name}")),
+            "{name}: {prom_body}"
+        );
+    }
 
     // Shutdown triggers final OTLP metrics flush!
     let _ = stop_tx.send(true);
@@ -1861,6 +1869,16 @@ async fn runner_exports_traces_metrics_logs_and_serves_prometheus_port() -> Test
     assert_eq!(cap.traces.lock()[0].0, "tok-semicolon==");
     assert_eq!(cap.logs.lock()[0].0, "tok-semicolon==");
     assert_eq!(cap.metrics.lock()[0].0, "tok-semicolon==");
+    let sent = cap
+        .metrics
+        .lock()
+        .last()
+        .map(|(_, body)| body.to_string())
+        .unwrap_or_default();
+    for metric in process::ALL {
+        let name = format!("\"{}\"", metric.name);
+        assert!(sent.contains(&name), "{name}: {sent}");
+    }
 
     // Verify OPENTELEMETRY_TRACES_SAMPLE_RATIO=0 suppresses trace export while logs still send.
     let mut zero_sample_env = EnvSource::new();

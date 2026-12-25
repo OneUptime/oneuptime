@@ -702,6 +702,7 @@ pub mod health;
 pub mod http;
 pub mod notification;
 pub mod probe;
+pub mod process;
 pub mod realtime;
 pub mod telemetry_ingest;
 pub mod worker;
@@ -1057,10 +1058,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_monitor_oneuptime_page_says_which_of_its_tables_this_release_records() {
-        let text = page_text("en");
-        let defined: BTreeSet<&str> = http::ALL
+    fn every_metric() -> Vec<&'static Metric> {
+        http::ALL
             .iter()
             .chain(worker::ALL.iter())
             .chain(cron::ALL.iter())
@@ -1073,51 +1072,175 @@ mod tests {
             .chain(realtime::ALL.iter())
             .chain(notification::ALL.iter())
             .chain(probe::ALL.iter())
+            .chain(process::ALL.iter())
+            .copied()
+            .collect()
+    }
+
+    /// Those this release records: none a table's list says it leaves out.
+    fn recorded_metrics() -> Vec<&'static Metric> {
+        let left_out: BTreeSet<&str> = cache::NO_COUNTERPART
+            .iter()
+            .chain(telemetry_ingest::NO_COUNTERPART.iter())
+            .chain(notification::NO_COUNTERPART.iter())
+            .chain(realtime::NO_COUNTERPART.iter())
             .map(|metric| metric.name)
             .collect();
-        let note = text
-            .lines()
-            .find(|line| line.starts_with("This release records the tables of"))
-            .unwrap_or_default()
-            .to_lowercase();
-        let split_at = note
-            .find("the node.js processes table is")
-            .unwrap_or(note.len());
-        let (recorded, not_recorded) = note.split_at(split_at);
-        let metrics = text
+        let mut metrics = every_metric();
+        metrics.retain(|metric| !left_out.contains(metric.name));
+        metrics
+    }
+
+    /// The metrics a PromQL query in `text` reads: each name before a `{` or a `[`, and the one
+    /// Grafana's `label_values` takes.
+    fn metrics_read_in(text: &str) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        for (at, _) in text.match_indices(['{', '[', ',']) {
+            let before = &text[..at];
+            let start = before
+                .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .map_or(0, |last| last + 1);
+            let (rest, name) = before.split_at(start);
+            if !name.contains('_')
+                || (text[at..].starts_with(',') && !rest.ends_with("label_values("))
+            {
+                continue;
+            }
+            names.insert(name.to_string());
+        }
+        names
+    }
+
+    fn repository_file(path: &str) -> String {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .join(path);
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        assert!(!text.is_empty(), "{} is not readable", file.display());
+        text
+    }
+
+    #[test]
+    fn what_the_shipped_dashboards_and_alerts_read_is_recorded() {
+        let metrics = recorded_metrics();
+        let scraped: BTreeSet<String> = metrics
+            .iter()
+            .flat_map(|metric| {
+                let name = prometheus_name(metric.name);
+                match metric.kind {
+                    MetricKind::Counter => vec![format!("{name}_total")],
+                    MetricKind::UpDownCounter | MetricKind::Gauge => vec![name],
+                    MetricKind::Histogram => ["bucket", "sum", "count"]
+                        .iter()
+                        .map(|suffix| format!("{name}_{suffix}"))
+                        .collect(),
+                }
+            })
+            .collect();
+        for (file, reads_at_least) in [
+            (
+                "HelmChart/Public/oneuptime/files/grafana-dashboard.json",
+                15,
+            ),
+            ("HelmChart/Public/oneuptime/files/prometheus-rules.yaml", 6),
+            ("rust/crates/ou-admin/src/admin_self_monitoring/setup.rs", 5),
+            (
+                "packages/App/FeatureSet/Docs/Content/en/self-hosted/monitor-oneuptime.md",
+                6,
+            ),
+        ] {
+            let queries: String = repository_file(file)
+                .lines()
+                .filter(|line| !file.ends_with(".rs") || line.contains("promql: "))
+                .map(|line| format!("{line}\n"))
+                .collect();
+            let read = metrics_read_in(&queries);
+            assert!(read.len() >= reads_at_least, "{file}: {read:?}");
+            let missing: Vec<&String> = read.difference(&scraped).collect();
+            assert!(missing.is_empty(), "{file}: {missing:?}");
+        }
+
+        // The dashboard of the project that watches this OneUptime.
+        let templates: Value = serde_json::from_str(&repository_file(
+            "rust/crates/ou-model-hooks/src/dashboard_templates.json",
+        ))
+        .unwrap_or_default();
+        let mut asked = 0;
+        for widget in templates["OneUptime"]["components"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let query = &widget["arguments"]["metricQueryConfig"]["metricQueryData"];
+            let Some(name) = query["filterData"]["metricName"].as_str() else {
+                continue;
+            };
+            asked += 1;
+            let metric = metrics.iter().find(|metric| metric.name == name);
+            assert!(metric.is_some(), "{name}: {widget}");
+            let recorded_with = metric.map(|metric| metric.attributes).unwrap_or_default();
+            let filtered = query["filterData"]["attributes"].as_object();
+            let grouped = query["groupByAttributeKeys"].as_array();
+            for key in filtered
+                .into_iter()
+                .flat_map(|filters| filters.keys().map(String::as_str))
+                .chain(grouped.into_iter().flatten().filter_map(Value::as_str))
+                .filter(|key| !key.starts_with("resource."))
+            {
+                assert!(recorded_with.contains(&key), "{name} has no {key}");
+            }
+        }
+        assert!(asked >= 15, "{asked}");
+    }
+
+    #[test]
+    fn each_process_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        assert_eq!(rows_under("### Processes"), defined_rows(&process::ALL));
+        // Each language's page names those only a Node.js server recorded, which people may watch.
+        let ended = [
+            "memory.heap.used",
+            "memory.heap.total",
+            "memory.heap.limit",
+            "memory.heap.utilization",
+            "memory.external",
+            "memory.array_buffers",
+            "gc.duration",
+            "active_resources",
+        ];
+        let first_row = format!("| `{}`", process::EVENT_LOOP_LAG.name);
+        for (language, note) in notes_before_each_table(&first_row) {
+            for name in ended {
+                let name = format!("`process.runtime.nodejs.{name}`");
+                assert!(note.contains(&name), "{language}: {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn this_release_records_each_table_of_the_monitor_oneuptime_page() {
+        let text = page_text("en");
+        let recorded: BTreeSet<&str> = recorded_metrics()
+            .iter()
+            .map(|metric| metric.name)
+            .collect();
+        let headings: Vec<&str> = text
             .split("\n## The metrics\n")
             .nth(1)
             .and_then(|after| after.split("\n## ").next())
-            .unwrap_or_default();
-        let headings: Vec<&str> = metrics
+            .unwrap_or_default()
             .lines()
             .filter(|line| line.starts_with("### "))
             .collect();
         assert!(headings.len() >= 12, "{headings:?}");
         for heading in headings {
-            let table = heading.trim_start_matches("### ").to_lowercase();
-            let records_some = rows_under(heading)
-                .iter()
-                .any(|(name, ..)| defined.contains(name.as_str()));
-            let (says_so, other) = if records_some {
-                (recorded, not_recorded)
-            } else {
-                (not_recorded, recorded)
-            };
-            assert!(says_so.contains(&table), "{table}: {note}");
-            assert!(!other.contains(&table), "{table}: {note}");
-        }
-        // And in every language, word for word until it is translated.
-        for (language, _) in notes_before_each_table("| `http.server.request.count`") {
             assert!(
-                page_text(&language).contains(
-                    text.lines()
-                        .find(|line| line.starts_with("This release records the tables of"))
-                        .unwrap_or("absent")
-                ),
-                "{language}"
+                rows_under(heading)
+                    .iter()
+                    .any(|(name, ..)| recorded.contains(name.as_str())),
+                "{heading}"
             );
         }
+        assert!(text.contains("\nThis release records all of them, "));
     }
 
     #[test]

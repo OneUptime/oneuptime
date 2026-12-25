@@ -336,7 +336,7 @@ OneUptime 記錄的每個關於自身的指標，依其衡量的內容分組。�
 
 指標在 OneUptime 第一次記錄它時才會出現：探測器的指標只出現在探測器中，工作的指標則在有工作執行後才出現。
 
-This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; databases; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records all of them, but for those the note above a table leaves out.
 
 ### HTTP 請求
 
@@ -410,24 +410,18 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指出
 | `oneuptime.semaphore.acquire.duration` | 直方圖 | `ms` | `semaphore.kind`, `semaphore.namespace`, `outcome` | 每次嘗試所花的時間 |
 | `oneuptime.semaphore.lock_lost.count` | 計數器 | `1` | `semaphore.kind`, `semaphore.namespace` | 在釋放之前就失去的鎖定和許可 |
 
-### Node.js 處理程序
+### 處理程序
 
 每個 OneUptime 處理程序都會記錄這些。在 Prometheus 格式中，`process.runtime.nodejs.eventloop.lag` 有一個 `quantile` 標籤，而不是它自己的屬性：`mean`、`p99` 或 `max`。
 
+The names are those of the Node.js releases, so dashboards and alerts made with them keep working. What only Node.js has is no longer recorded: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` and `process.runtime.nodejs.active_resources`. Watch `process.runtime.nodejs.memory.rss` against the container's memory limit instead.
+
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
-| `process.runtime.nodejs.eventloop.lag` | Gauge | `ms` | `quantile` | 自上次讀取以來，事件迴圈執行到期工作的延遲：OneUptime 變慢時第一個要看的數字 |
-| `process.runtime.nodejs.eventloop.utilization` | Gauge | `1` | — | 自上次讀取以來事件迴圈忙碌的時間比例，從 0 到 1 |
-| `process.runtime.nodejs.cpu.utilization` | Gauge | `1` | — | 自上次讀取以來處理程序使用的單一 CPU 核心比例；在多個核心上會超過 1 |
-| `process.runtime.nodejs.memory.heap.used` | Gauge | `By` | — | 使用中的 JavaScript 堆積 |
-| `process.runtime.nodejs.memory.heap.total` | Gauge | `By` | — | 已配置的 JavaScript 堆積 |
-| `process.runtime.nodejs.memory.heap.limit` | Gauge | `By` | — | 處理程序最多可使用的堆積 |
-| `process.runtime.nodejs.memory.heap.utilization` | Gauge | `1` | — | 使用中的堆積占該上限的比例，從 0 到 1 |
+| `process.runtime.nodejs.eventloop.lag` | Gauge | `ms` | `quantile` | 最近一分鐘內事件迴圈執行到期工作的延遲：OneUptime 變慢時第一個要看的數字 |
+| `process.runtime.nodejs.eventloop.utilization` | Gauge | `1` | — | 最近一分鐘內事件迴圈忙碌的時間比例，從 0 到 1 |
+| `process.runtime.nodejs.cpu.utilization` | Gauge | `1` | — | 最近一分鐘內處理程序使用的單一 CPU 核心比例；在多個核心上會超過 1 |
 | `process.runtime.nodejs.memory.rss` | Gauge | `By` | — | 處理程序持有的所有記憶體 |
-| `process.runtime.nodejs.memory.external` | Gauge | `By` | — | JavaScript 物件所持有、位於堆積之外的物件記憶體 |
-| `process.runtime.nodejs.memory.array_buffers` | Gauge | `By` | — | 緩衝區的記憶體，包括 Node.js 自己的緩衝區 |
-| `process.runtime.nodejs.gc.duration` | 直方圖 | `ms` | `gc.type` | 每次垃圾回收讓處理程序暫停了多久，依 `gc.type` 區分 |
-| `process.runtime.nodejs.active_resources` | Gauge | `1` | — | 讓處理程序持續執行的控制代碼和請求：通訊端、計時器、檔案 |
 | `process.runtime.nodejs.uptime` | Gauge | `s` | — | 處理程序已執行多久 |
 
 ### 健康檢查、日誌與錯誤

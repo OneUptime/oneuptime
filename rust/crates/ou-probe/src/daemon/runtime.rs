@@ -1,6 +1,7 @@
 //! Probe daemon runtime lifecycle, HTTP/OTLP listeners, polling loops, and passive receivers.
 
 use super::*;
+use ou_runtime::app_metrics::process;
 
 impl ProbeDaemon {
     /// Runs the full probe daemon lifecycle until `shutdown` fires, then drains cleanly.
@@ -50,6 +51,7 @@ impl ProbeDaemon {
         let runtime_state = runtime_state.with_ready_check(Arc::new(move || ready.check()));
 
         let mut bg_tasks: JoinSet<()> = JoinSet::new();
+        let _measuring = process::measure();
         let local_control_addr = self
             .spawn_http_listeners_and_telemetry(&runtime_state, &mut bg_tasks, &shutdown)
             .await?;
