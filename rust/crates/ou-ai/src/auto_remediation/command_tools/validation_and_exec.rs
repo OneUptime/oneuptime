@@ -72,15 +72,11 @@ impl RemediationCommandToolkit {
             .unwrap_or_default();
         let runner_id = Uuid::parse_str(runner_id_str)
             .map_err(|_| "runnerId must be a valid UUID for Bash commands.".to_string())?;
-        if let Some(allowed) = &self.config.allowed_runner_ids {
-            if !allowed.contains(&runner_id) {
-                return Err(format!(
-                    "Runner \"{runner_id}\" is not permitted by this remediation rule."
-                ));
-            }
+        if !self.config.allowed_runner_ids.contains(&runner_id) {
+            return Err("This rule names the Runners its commands may run on, and this runnerId is not one of them. Use list_command_targets.".to_string());
         }
         let runner_row = sqlx::query(
-            r#"SELECT "name", "connectionStatus"
+            r#"SELECT "name", "connectionStatus", "canRunAiCommands"
                  FROM "Runner"
                 WHERE "_id" = $1
                   AND "projectId" = $2
@@ -97,6 +93,12 @@ impl RemediationCommandToolkit {
                 "Runner \"{runner_id}\" was not found in this project or is a Kubernetes agent Runner."
             ));
         };
+        let takes_ai_commands: bool = runner_row
+            .try_get("canRunAiCommands")
+            .map_err(|e| format!("Could not verify Runner \"{runner_id}\": {e}"))?;
+        if !takes_ai_commands {
+            return Err("Runner not found in this project, or it does not accept AI commands. Use list_command_targets.".to_string());
+        }
         let runner_name: String = runner_row
             .try_get::<Option<String>, _>("name")
             .ok()

@@ -70,9 +70,9 @@ async fn validation_and_exec_covers_bash_kubectl_resource_refresh_revocation_and
     .execute(&pool)
     .await?;
     sqlx::query(
-        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "connectionStatus", "lastAlive")
-           VALUES ($1, 1, $2, 'ops-runner', 'ops-runner', 'key-ops', 'connected', NOW()),
-                  ($3, 1, $2, 'down-runner', 'down-runner', 'key-down', 'disconnected', NOW())"#,
+        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "connectionStatus", "lastAlive", "canRunAiCommands")
+           VALUES ($1, 1, $2, 'ops-runner', 'ops-runner', 'key-ops', 'connected', NOW(), TRUE),
+                  ($3, 1, $2, 'down-runner', 'down-runner', 'key-down', 'disconnected', NOW(), TRUE)"#,
     )
     .bind(runner_id)
     .bind(project_id)
@@ -135,7 +135,7 @@ async fn validation_and_exec_covers_bash_kubectl_resource_refresh_revocation_and
         created_at: Utc::now(),
         mode: ToolkitMode::FullAuto,
         allow_bash: true,
-        allowed_runner_ids: Some(HashSet::from([runner_id, offline_runner_id])),
+        allowed_runner_ids: HashSet::from([runner_id, offline_runner_id]),
         bash_allowlist: Vec::new(),
         clusters: vec![cluster_target],
         held_clusters: Vec::new(),
@@ -526,7 +526,7 @@ async fn acquire_slot_guards_and_record_and_run_cover_breakers_holds_missing_ids
         created_at: now,
         mode: ToolkitMode::FullAuto,
         allow_bash: true,
-        allowed_runner_ids: None,
+        allowed_runner_ids: HashSet::new(),
         bash_allowlist: Vec::new(),
         clusters: Vec::new(),
         held_clusters: Vec::new(),
