@@ -2,18 +2,12 @@
  * WHAT THE PROCESSES THAT TAKE TELEMETRY REFUSE NOW, FOR ONEUPTIME HEALTH
  * (#12764).
  *
- * Each process that takes telemetry decides for itself, every ten seconds
- * while telemetry arrives, what it refuses for the telemetry queue's sake
- * (Server/Utils/Telemetry/TelemetryIngestShedding):
+ * Each process that takes telemetry decides for itself, every ten seconds,
+ * what it refuses: every project's bulk telemetry, while Valkey uses more
+ * than TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT of its maxmemory. Its
+ * senders are answered 429 or RESOURCE_EXHAUSTED and retry later.
  *
- *   - one project's signal, once about TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT
- *     of its batches wait in the queue: that project's senders of that
- *     signal are answered 429 or RESOURCE_EXHAUSTED and retry later;
- *   - every project's bulk telemetry, while the Valkey that holds the queue
- *     uses more than TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT of its
- *     maxmemory.
- *
- * Until now the only trace of either was one error line in the log of each
+ * Until #12764 the only trace of it was one error line in the log of each
  * process that decided it. So while a process refuses anything it writes
  * what, as a TelemetryIngestRefusalsSnapshot, to Valkey, where it lasts a
  * minute - as long as the process itself goes on deciding by it - unless
@@ -21,6 +15,10 @@
  * (Server/Utils/Telemetry/TelemetryIngestRefusalsFleet). OneUptime Health
  * reads every process's and adds them up here: a project that every pod
  * refuses is one refusal, not one a pod.
+ *
+ * The Node release also refused one project's signal once too many of its
+ * batches waited in the telemetry queue. Telemetry waits in no queue any
+ * more, so that is not read here, and nothing is said of it (#17625).
  *
  * This release refuses for a reason the Node release never had, its own
  * telemetry buffer on disk (#15526), written in the same snapshot under
@@ -32,29 +30,6 @@
  *
  * Pure, with no Node or browser APIs.
  */
-
-/*
- * A signal as a refusal names it: TelemetryIngestShedding's slugs
- * (getTelemetryIngestSheddingSignalSlug; a test holds the two together).
- */
-export enum TelemetryIngestRefusalSignal {
-  Logs = "logs",
-  Traces = "traces",
-  Metrics = "metrics",
-  Profiles = "profiles",
-  SecurityEvents = "security-events",
-  SessionReplay = "session-replay",
-  ProductAnalyticsEvents = "product-analytics-events",
-  KubernetesCost = "kubernetes-cost",
-}
-
-// One project's signal one process refuses, as it writes it.
-export interface TelemetryIngestRefusedProjectSnapshot {
-  projectId: string;
-  signal: TelemetryIngestRefusalSignal;
-  // About how many of the project's batches of the signal wait in the queue.
-  estimatedQueuedBatches: number;
-}
 
 /*
  * One project one process refuses for holding most of its telemetry buffer
@@ -71,13 +46,12 @@ export interface TelemetryIngestRefusalsSnapshot {
   // Which process: its host name and process id.
   process: string;
   /*
-   * When it read the queue, by its own clock. For reading only: how long a
+   * When it decided, by its own clock. For reading only: how long a
    * snapshot counts is Valkey's expiry, so a process whose clock is off is
    * neither dropped early nor kept late.
    */
   readAt: number;
-  // The limits it decides by (0: that refusal is off).
-  projectQueueLimit: number;
+  // The share of Valkey's maxmemory it decides by (0: that refusal is off).
   valkeyMemoryLimitPercent: number;
   // Every project's bulk telemetry is refused: Valkey is over the line.
   isRefusingAll: boolean;
@@ -86,7 +60,6 @@ export interface TelemetryIngestRefusalsSnapshot {
   maxMemoryInBytes: number | null;
   // Whether that is a separate queue Valkey (VALKEY_QUEUE_HOST, valkey.queue).
   isQueueValkeySeparate: boolean;
-  projects: Array<TelemetryIngestRefusedProjectSnapshot>;
   /*
    * This release's own (#15526): the Node release had no buffer on disk, so
    * its processes write none of these, and its readers ignore them. The share of the process's telemetry buffer on
@@ -140,43 +113,25 @@ export interface TelemetryIngestWalRefusedProject {
   shareLimitPercent: number;
 }
 
-// One project's signal refused, whichever processes refuse it.
-export interface TelemetryIngestRefusedProject {
-  projectId: string;
-  // Its name, when PostgreSQL could say; null otherwise.
-  projectName: string | null;
-  signal: TelemetryIngestRefusalSignal;
-  // The most any process estimates.
-  estimatedQueuedBatches: number;
-  // The limit it is over, as the process that refuses it has it.
-  projectQueueLimit: number;
-}
-
 // What OneUptime Health reads (InstallationHealthFacts.telemetryIngestRefusals).
 export interface TelemetryIngestRefusals {
   /*
-   * The limits, as the process that reads this has them: every process
-   * reads the same settings (the Helm chart gives every pod one block, and
-   * Docker Compose one config.env).
+   * The limit, as the process that reads this has it: every process reads
+   * the same settings (the Helm chart gives every pod one block, and Docker
+   * Compose one config.env).
    */
   valkeyMemoryLimitPercent: number;
-  projectQueueLimit: number;
   /*
-   * False when what the processes wrote could not be read: then neither of
-   * the two below says anything, and Health says it could not check.
+   * False when what the processes wrote could not be read: then nothing
+   * below says anything, and Health says it could not check.
    */
   isRead: boolean;
   refusingAll: TelemetryIngestRefusingAll | null;
-  // Each project and signal refused, the most waiting first.
-  projects: Array<TelemetryIngestRefusedProject>;
   // This release's own (#15526): every project's refused for a buffer that is nearly full.
   refusingAllForWal?: TelemetryIngestRefusingAllForWal | null;
   // Each project refused for holding most of a buffer, the largest share first.
   walProjects?: Array<TelemetryIngestWalRefusedProject>;
 }
-
-// The most refusals one snapshot is read with: a sample of the queue names far fewer.
-export const TELEMETRY_INGEST_REFUSALS_MAX_PROJECTS: number = 500;
 
 /*
  * The most projects one snapshot is read with as refused for its buffer: no
@@ -281,19 +236,6 @@ const walShareOf: (snapshot: TelemetryIngestRefusalsSnapshot) => number = (
     : 0;
 };
 
-export const isTelemetryIngestRefusalSignal: (
-  value: unknown,
-) => value is TelemetryIngestRefusalSignal = (
-  value: unknown,
-): value is TelemetryIngestRefusalSignal => {
-  return (
-    typeof value === "string" &&
-    (Object.values(TelemetryIngestRefusalSignal) as Array<string>).includes(
-      value,
-    )
-  );
-};
-
 export default class TelemetryIngestRefusalsUtil {
   /*
    * A snapshot as a process wrote it, read strictly: anything else - a
@@ -329,42 +271,10 @@ export default class TelemetryIngestRefusalsUtil {
       processName.length > MAX_PROCESS_NAME_LENGTH ||
       typeof row["readAt"] !== "number" ||
       !Number.isFinite(row["readAt"]) ||
-      !isWholeCount(row["projectQueueLimit"]) ||
       !isWholeCount(row["valkeyMemoryLimitPercent"]) ||
-      typeof row["isRefusingAll"] !== "boolean" ||
-      !Array.isArray(row["projects"])
+      typeof row["isRefusingAll"] !== "boolean"
     ) {
       return null;
-    }
-
-    const projects: Array<TelemetryIngestRefusedProjectSnapshot> = [];
-
-    for (const entry of (row["projects"] as Array<unknown>).slice(
-      0,
-      TELEMETRY_INGEST_REFUSALS_MAX_PROJECTS,
-    )) {
-      const project: Record<string, unknown> | null =
-        entry && typeof entry === "object" && !Array.isArray(entry)
-          ? (entry as Record<string, unknown>)
-          : null;
-
-      if (
-        !project ||
-        typeof project["projectId"] !== "string" ||
-        !PROJECT_ID_PATTERN.test(project["projectId"]) ||
-        !isTelemetryIngestRefusalSignal(project["signal"]) ||
-        typeof project["estimatedQueuedBatches"] !== "number" ||
-        !Number.isFinite(project["estimatedQueuedBatches"]) ||
-        project["estimatedQueuedBatches"] < 0
-      ) {
-        continue;
-      }
-
-      projects.push({
-        projectId: project["projectId"].toLowerCase(),
-        signal: project["signal"],
-        estimatedQueuedBatches: Math.round(project["estimatedQueuedBatches"]),
-      });
     }
 
     const walHighWaterPercent: number = readPercent(row["walHighWaterPercent"]);
@@ -375,13 +285,11 @@ export default class TelemetryIngestRefusalsUtil {
     return {
       process: processName,
       readAt: row["readAt"] as number,
-      projectQueueLimit: row["projectQueueLimit"] as number,
       valkeyMemoryLimitPercent: row["valkeyMemoryLimitPercent"] as number,
       isRefusingAll: row["isRefusingAll"] as boolean,
       usedMemoryInBytes: readBytes(row["usedMemoryInBytes"]),
       maxMemoryInBytes: readBytes(row["maxMemoryInBytes"]),
       isQueueValkeySeparate: row["isQueueValkeySeparate"] === true,
-      projects: projects,
       walHighWaterPercent: walHighWaterPercent,
       walReleasePercent: readPercent(row["walReleasePercent"]),
       walProjectSharePercent: walProjectSharePercent,
@@ -399,7 +307,6 @@ export default class TelemetryIngestRefusalsUtil {
   ): boolean {
     return (
       snapshot.isRefusingAll ||
-      snapshot.projects.length > 0 ||
       snapshot.isRefusingAllForWal === true ||
       (snapshot.walProjects || []).length > 0
     );
@@ -407,21 +314,17 @@ export default class TelemetryIngestRefusalsUtil {
 
   /*
    * Every process's snapshot added up: every project refused while any
-   * process refuses everyone's, and each project's signal once, with the
-   * most any process estimates waiting, the most waiting first. Likewise for
-   * the buffers (#15526): every host whose process refuses everyone's for
-   * its buffer, with the fullest buffer, and each project refused for
-   * holding most of one once, with the largest share any process says.
-   * Names are left for the reader to fill in.
+   * process refuses everyone's. Likewise for the buffers (#15526): every
+   * host whose process refuses everyone's for its buffer, with the fullest
+   * buffer, and each project refused for holding most of one once, with the
+   * largest share any process says. Names are left for the reader to fill in.
    */
   public static merge(data: {
     snapshots: Array<TelemetryIngestRefusalsSnapshot>;
     valkeyMemoryLimitPercent: number;
-    projectQueueLimit: number;
   }): TelemetryIngestRefusals {
     let refusingAll: TelemetryIngestRefusingAll | null = null;
     let refusingAllShare: number = -1;
-    const projects: Map<string, TelemetryIngestRefusedProject> = new Map();
     const walHosts: Array<string> = [];
     let fullestWal: TelemetryIngestRefusalsSnapshot | null = null;
     let fullestWalShare: number = -1;
@@ -477,25 +380,6 @@ export default class TelemetryIngestRefusalsUtil {
           };
         }
       }
-
-      for (const project of snapshot.projects) {
-        const key: string = `${project.projectId}:${project.signal}`;
-        const existing: TelemetryIngestRefusedProject | undefined =
-          projects.get(key);
-
-        if (
-          !existing ||
-          project.estimatedQueuedBatches > existing.estimatedQueuedBatches
-        ) {
-          projects.set(key, {
-            projectId: project.projectId,
-            projectName: existing?.projectName || null,
-            signal: project.signal,
-            estimatedQueuedBatches: project.estimatedQueuedBatches,
-            projectQueueLimit: snapshot.projectQueueLimit,
-          });
-        }
-      }
     }
 
     // In code-unit order, as the server sorts them.
@@ -509,21 +393,8 @@ export default class TelemetryIngestRefusalsUtil {
 
     return {
       valkeyMemoryLimitPercent: data.valkeyMemoryLimitPercent,
-      projectQueueLimit: data.projectQueueLimit,
       isRead: true,
       refusingAll: refusingAll,
-      projects: Array.from(projects.values()).sort(
-        (
-          left: TelemetryIngestRefusedProject,
-          right: TelemetryIngestRefusedProject,
-        ): number => {
-          return (
-            right.estimatedQueuedBatches - left.estimatedQueuedBatches ||
-            left.projectId.localeCompare(right.projectId) ||
-            left.signal.localeCompare(right.signal)
-          );
-        },
-      ),
       refusingAllForWal: fullest
         ? {
             hosts: walHosts.sort(inOrder),
@@ -550,14 +421,11 @@ export default class TelemetryIngestRefusalsUtil {
   // What could not be read: the limits, and nothing said of the processes.
   public static unread(data: {
     valkeyMemoryLimitPercent: number;
-    projectQueueLimit: number;
   }): TelemetryIngestRefusals {
     return {
       valkeyMemoryLimitPercent: data.valkeyMemoryLimitPercent,
-      projectQueueLimit: data.projectQueueLimit,
       isRead: false,
       refusingAll: null,
-      projects: [],
       refusingAllForWal: null,
       walProjects: [],
     };

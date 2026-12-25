@@ -144,8 +144,6 @@ import {
   TELEMETRY_LOST_WORDS,
 } from "../../../Types/InstallationHealth/ReceivingHistory";
 import {
-  TELEMETRY_REFUSED_BATCHES,
-  TELEMETRY_REFUSED_LIMIT,
   TELEMETRY_REFUSED_MORE_PROJECTS,
   VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
 } from "../../../Types/InstallationHealth/TelemetryRefusals";
@@ -2406,12 +2404,6 @@ const CARD_WORDS: Array<string> = [
   NOT_RECEIVING_TIMES.other,
   // The telemetry OneUptime refuses now, and why (#12764).
   VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS,
-  ...Object.values(TELEMETRY_REFUSED_BATCHES).map(
-    (words: { one: string; other: string }): string => {
-      return words.other;
-    },
-  ),
-  TELEMETRY_REFUSED_LIMIT.other,
   TELEMETRY_REFUSED_MORE_PROJECTS.other,
   // Whether the clocks OneUptime compares agree (#12781).
   CLOCK_SKEW_BEHIND_WORDS,

@@ -65,7 +65,6 @@ ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["
 # The Postgres-backed tests use the baseline fixtures, which only the feature builds.
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
-ou-jobs.workspace = true
 ou-testkit.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers" }
 tempfile.workspace = true

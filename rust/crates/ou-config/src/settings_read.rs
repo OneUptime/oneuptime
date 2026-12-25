@@ -194,6 +194,27 @@ mod tests {
         assert!(settings_set_and_not_read(&empty).is_empty());
     }
 
+    /// How many batches a project could have waiting in the telemetry queue
+    /// (#17625): a number of one's own is named, with the rule that took its
+    /// place, and the one every release shipped is not.
+    #[test]
+    fn a_projects_queue_limit_of_ones_own_is_named_and_the_shipped_one_is_not() {
+        let said = |limit: &str| {
+            settings_set_and_not_read(&EnvSource::from_pairs([(
+                "TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT",
+                limit,
+            )]))
+        };
+        let own = said("25000");
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].key, "TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT");
+        assert_eq!(
+            own[0].message,
+            "TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT is set, and OneUptime does not read it: Telemetry waits in a buffer on the disk of the server that took it, not in a queue: once that buffer is half full, OneUptime refuses a project that holds half of it, so there is no number of batches to set. Remove it from config.env, or from the Helm chart's values and extraEnv."
+        );
+        assert!(said("10000").is_empty());
+    }
+
     /// A setting the list gives no why for still says why it does nothing.
     #[test]
     fn a_setting_without_why_says_nothing_reads_it() {

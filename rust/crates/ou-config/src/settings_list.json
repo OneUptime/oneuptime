@@ -453,7 +453,6 @@
     {"name":"DISABLE_AUTOMATIC_INCIDENT_CREATION","type":"boolean","group":"features","default":"false","owner":"oneuptime","takes":"true or false","restart":"process","helmValue":"incidents.disableAutomaticCreation"},
     {"name":"DISABLE_AUTOMATIC_ALERT_CREATION","type":"boolean","group":"features","default":"false","owner":"oneuptime","takes":"true or false","restart":"process","helmValue":"alerts.disableAutomaticCreation"},
     {"name":"DISABLE_TELEMETRY_INGESTION","type":"boolean","group":"features","default":"false","owner":"oneuptime","takes":"true or false","restart":"process","helmValue":"telemetry.disableIngestion"},
-    {"name":"TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT","type":"integer","group":"features","owner":"oneuptime","takes":"a whole number","restart":"process","helmValue":"telemetry.projectQueueLimit"},
     {"name":"TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT","type":"integer","group":"features","owner":"oneuptime","takes":"a whole number","restart":"process","helmValue":"telemetry.valkeyMemoryLimitPercent"},
     {"name":"SERVER_PRODUCTS","type":"string","group":"features","owner":"oneuptime","takes":"text","restart":"live","startingValueOf":"/admin/settings/products","helmValue":"products.onThisServer"},
     {"name":"HELP_AND_SUPPORT_SUPPORT_EMAIL","type":"string","group":"features","owner":"oneuptime","takes":"text","restart":"live","startingValueOf":"/admin/settings/help-and-support","helmValue":"helpAndSupport.supportEmail"},

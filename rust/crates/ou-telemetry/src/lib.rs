@@ -258,11 +258,10 @@ pub use validation::{
     TELEMETRY_RETENTION_MIN_DAYS,
 };
 pub use valkey_gates::{
-    budget_signal_for_job_type, is_clickhouse_pushing_back, is_retryable_clickhouse_insert_error,
-    is_valkey_over_memory_limit, parse_queued_telemetry_job_key, parse_valkey_info, rpm_rate_key,
-    QueueShedderSettings, SheddingSnapshot, TelemetryInsertBackpressure, ValkeyQueueShedder,
-    ValkeyRpmLimiter, ATOMIC_INCR_WITH_EXPIRE_LUA, BACKPRESSURE_RECORD_INTERVAL,
-    BACKPRESSURE_WINDOW, DEFAULT_PROJECT_QUEUE_LIMIT, DEFAULT_PROJECT_WAL_SHARE_PERCENT,
+    is_clickhouse_pushing_back, is_retryable_clickhouse_insert_error, is_valkey_over_memory_limit,
+    parse_valkey_info, rpm_rate_key, QueueShedderSettings, SheddingSnapshot,
+    TelemetryInsertBackpressure, ValkeyQueueShedder, ValkeyRpmLimiter, ATOMIC_INCR_WITH_EXPIRE_LUA,
+    BACKPRESSURE_RECORD_INTERVAL, BACKPRESSURE_WINDOW, DEFAULT_PROJECT_WAL_SHARE_PERCENT,
     DEFAULT_SHED_REFRESH_INTERVAL, DEFAULT_SHED_RETRY_AFTER_SECONDS, DEFAULT_SHED_STALE_AFTER,
     DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT, DEFAULT_WAL_HIGH_WATER_PERCENT, RPM_RATE_KEY_PREFIX,
     RPM_RATE_TTL_SECONDS, RPM_RETRY_AFTER_JITTER_MAX_SECONDS, SHEDDING_RELEASE_SHARE,

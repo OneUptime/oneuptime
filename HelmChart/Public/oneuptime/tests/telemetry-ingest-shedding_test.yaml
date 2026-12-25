@@ -1,18 +1,18 @@
-# When telemetry is answered 429 for the queue's sake (TelemetryIngestShedding,
-# 2026-11-27): a project with telemetry.projectQueueLimit batches of one signal
-# already waiting in Valkey, and everyone's bulk telemetry while Valkey uses
-# more than telemetry.valkeyMemoryLimitPercent of its maxmemory. Read by the
-# app as TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT and
+# When everyone's bulk telemetry is answered 429: while Valkey uses more than
+# telemetry.valkeyMemoryLimitPercent of its maxmemory. Read by the app as
 # TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT. Every pod that takes telemetry
 # decides it - the app pods, and the worker pods in split mode take the
-# MQTT and stream producers' batches through the same enqueue - so each gets
-# the same values.
+# MQTT and stream producers' batches - so each gets the same value.
+#
+# telemetry.projectQueueLimit bounded the batches one project could have
+# waiting in the telemetry queue (2026-11-27). Telemetry waits in no queue
+# any more (#17625): the chart still takes the value and gives it to no pod.
 suite: telemetry ingest shedding
 release:
   name: oneuptime
   namespace: oneuptime
 tests:
-  - it: gives the app pods the defaults when unset
+  - it: gives the app pods the default when unset
     templates:
       - templates/app.yaml
     documentSelector:
@@ -22,20 +22,15 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT
-            value: "10000"
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
             name: TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT
             value: "85"
 
-  - it: gives the worker pods the same values
+  - it: gives the worker pods the same value
     templates:
       - templates/worker.yaml
     set:
       worker.enabled: true
-      telemetry.projectQueueLimit: 50000
+      telemetry.valkeyMemoryLimitPercent: 70
     documentSelector:
       path: kind
       value: Deployment
@@ -43,19 +38,13 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT
-            value: "50000"
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
             name: TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT
-            value: "85"
+            value: "70"
 
-  - it: writes a large limit as digits, and 0 to turn either off
+  - it: writes 0 to turn it off
     templates:
       - templates/app.yaml
     set:
-      telemetry.projectQueueLimit: 10000000
       telemetry.valkeyMemoryLimitPercent: 0
     documentSelector:
       path: kind
@@ -64,20 +53,15 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT
-            value: "10000000"
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
             name: TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT
             value: "0"
 
   # A key removed from the chart's defaults (null) falls back to its default.
-  - it: falls back to the defaults for a key set to null
+  - it: falls back to the default for a key set to null
     templates:
       - templates/app.yaml
     set:
-      telemetry.projectQueueLimit: null
+      telemetry.valkeyMemoryLimitPercent: null
     documentSelector:
       path: kind
       value: Deployment
@@ -85,8 +69,8 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT
-            value: "10000"
+            name: TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT
+            value: "85"
 
   - it: refuses a share of Valkey's memory over 100
     templates:
@@ -99,3 +83,65 @@ tests:
             values don't meet the specifications of the schema(s) in the following chart(s):
             oneuptime:
             - at '/telemetry/valkeyMemoryLimitPercent': maximum: got 150, want 100
+
+  # #17625
+  - it: takes a queue limit an install set, gives it to no pod, and says that it does nothing
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      worker.enabled: true
+      telemetry.projectQueueLimit: 50000
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT
+          any: true
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT
+          any: true
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n  telemetry\.projectQueueLimit: Telemetry waits in a buffer on the disk of the server that took it, not in a queue: once that buffer is half full, OneUptime refuses a project that holds half of it, so there is no number of batches to set\.\n'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: 'setting-no-longer-read\|The values set what OneUptime no longer reads, so each does nothing: telemetry\.projectQueueLimit: '
+
+  - it: says nothing of the queue limit every release shipped
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      telemetry.projectQueueLimit: 10000
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'OneUptime no longer reads'
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.txt"]
+          pattern: 'setting-no-longer-read'
+
+  # null was how a values file asked for the chart's own limit.
+  - it: takes a queue limit set to null
+    templates:
+      - templates/NOTES.txt
+    set:
+      telemetry.projectQueueLimit: null
+    asserts:
+      - notMatchRegexRaw:
+          pattern: 'OneUptime no longer reads'

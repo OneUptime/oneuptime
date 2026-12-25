@@ -2831,10 +2831,8 @@ telemetry:
   # it, in a buffer of that pod's own. Once the buffer is half full, a project
   # that holds half of it is answered 429 with a Retry-After - its senders send
   # the batches again later - while every other project carries on, and from 85%
-  # full every project is. The releases before 18.8.0 kept telemetry in Valkey,
-  # and this many batches of one signal at most for each project: it refuses
-  # nothing any more.
-  projectQueueLimit: 10000
+  # full every project is.
+  #
   # Every project's logs, traces, metrics, profiles and security events are
   # answered 429 the same way while Valkey uses more than this share of its
   # maxmemory, keeping the rest for sign-ins, locks and the caches. Needs a

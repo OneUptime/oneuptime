@@ -3,14 +3,11 @@
 //! `TelemetryIngestRefusalsReader` and `TelemetryRefusals`, #12764).
 //!
 //! Each process that takes telemetry decides for itself, every ten seconds,
-//! what it refuses for the telemetry queue's sake (`ou-telemetry`'s
-//! `ValkeyQueueShedder`, Node's `TelemetryIngestShedding`):
-//!
-//! - one project's signal, once about `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT`
-//!   of its batches wait in the telemetry queue: its senders are answered
-//!   429 or `RESOURCE_EXHAUSTED` and retry later;
-//! - every project's bulk telemetry, while Valkey uses more than
-//!   `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` of its `maxmemory`.
+//! what it refuses (`ou-telemetry`'s `ValkeyQueueShedder`, Node's
+//! `TelemetryIngestShedding`): every project's bulk telemetry, while Valkey
+//! uses more than `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` of its
+//! `maxmemory`. Its senders are answered 429 or `RESOURCE_EXHAUSTED` and
+//! retry later.
 //!
 //! While a process refuses anything it writes what, as a snapshot, to
 //! Valkey, where it lasts a minute unless the process writes again or takes
@@ -24,14 +21,14 @@
 //!
 //! - `telemetry-refused-all`, to fix: every project's telemetry is refused,
 //!   as a process says, or as Health's own reading of Valkey's memory shows;
-//! - `telemetry-refused-project-<project>-<signal>`, worth a look: one
-//!   project's signal is refused, for the 10 projects with the most waiting,
-//!   and `telemetry-refused-more-projects` counts the rest;
 //! - `telemetry-refused-unchecked`, worth a look: what the processes wrote
 //!   could not be read.
 //!
-//! This release also refuses telemetry for a reason Node never had: its
-//! own telemetry buffer on disk (`ValkeyQueueShedder`'s WAL pressure).
+//! Node also refused one project's signal once too many of its batches
+//! waited in the telemetry queue. Telemetry waits in no queue any more, so
+//! nothing is refused for it, and nothing is said of it (#17625). This
+//! release refuses telemetry for a reason Node never had instead: its own
+//! telemetry buffer on disk (`ValkeyQueueShedder`'s WAL pressure).
 //!
 //! - every project's bulk telemetry, while the process's buffer (its
 //!   write-ahead log) is nearly full;
@@ -69,10 +66,6 @@ use crate::status_health::InstallationHealthLevel;
 pub const TELEMETRY_REFUSALS_CHECK: &str = "telemetry-refusals";
 /// Every project's telemetry refused (`TelemetryRefusedAll`).
 pub const TELEMETRY_REFUSED_ALL: &str = "telemetry-refused-all";
-/// One project's signal refused: `<this>-<project id>-<signal>` (`TelemetryRefusedProject`).
-pub const TELEMETRY_REFUSED_PROJECT: &str = "telemetry-refused-project";
-/// The refused projects not named one by one (`TelemetryRefusedMoreProjects`).
-pub const TELEMETRY_REFUSED_MORE_PROJECTS: &str = "telemetry-refused-more-projects";
 /// What the processes wrote could not be read (`TelemetryRefusedUnchecked`).
 pub const TELEMETRY_REFUSED_UNCHECKED: &str = "telemetry-refused-unchecked";
 /// Every project's telemetry refused on the processes whose telemetry buffer
@@ -85,10 +78,8 @@ pub const TELEMETRY_REFUSED_BUFFER_PROJECT: &str = "telemetry-refused-buffer-pro
 /// (`TelemetryRefusedBufferMoreProjects`).
 pub const TELEMETRY_REFUSED_BUFFER_MORE_PROJECTS: &str = "telemetry-refused-buffer-more-projects";
 /// The findings of the check.
-pub const TELEMETRY_REFUSALS_FINDINGS: [&str; 7] = [
+pub const TELEMETRY_REFUSALS_FINDINGS: [&str; 5] = [
     TELEMETRY_REFUSED_ALL,
-    TELEMETRY_REFUSED_PROJECT,
-    TELEMETRY_REFUSED_MORE_PROJECTS,
     TELEMETRY_REFUSED_UNCHECKED,
     TELEMETRY_REFUSED_BUFFER,
     TELEMETRY_REFUSED_BUFFER_PROJECT,
@@ -113,8 +104,6 @@ pub const TELEMETRY_REFUSED_LISTED_PROJECTS: usize = 10;
 pub const TELEMETRY_REFUSED_PROJECTS_PATH: &str = "/admin/projects";
 /// The most project names read: those Health names, and a few more.
 const MAX_PROJECT_NAMES: usize = TELEMETRY_REFUSED_LISTED_PROJECTS * 5;
-/// The most refusals one snapshot is read with (`TELEMETRY_INGEST_REFUSALS_MAX_PROJECTS`).
-pub const TELEMETRY_INGEST_REFUSALS_MAX_PROJECTS: usize = 500;
 /// The most projects one snapshot is read with as refused for its buffer:
 /// no more can each hold a whole percent of it.
 pub const TELEMETRY_INGEST_WAL_REFUSALS_MAX_PROJECTS: usize = 100;
@@ -122,20 +111,6 @@ const MAX_PROCESS_NAME_LENGTH: usize = 256;
 /// The most hosts a finding names; the rest are counted, "+3", as the
 /// processes' findings count theirs (`HOSTS_NAMED_AT_MOST`).
 const HOSTS_NAMED_AT_MOST: usize = 5;
-
-/// A signal as a refusal names it (`TelemetryIngestRefusalSignal`): this
-/// release's shedder refuses the first five; session replays and product
-/// analytics events are refused as logs, Kubernetes cost reports as metrics.
-pub const TELEMETRY_INGEST_REFUSAL_SIGNALS: [&str; 8] = [
-    "logs",
-    "traces",
-    "metrics",
-    "profiles",
-    "security-events",
-    "session-replay",
-    "product-analytics-events",
-    "kubernetes-cost",
-];
 
 /// Valkey, as a finding names the one that holds the telemetry queue
 /// (`TELEMETRY_QUEUE_VALKEY_NAMES`). This release keeps its queues in
@@ -147,18 +122,6 @@ const QUEUE_VALKEY_NAME: &str = "Queue Valkey";
 /// (`getTelemetryRefusedProjectPath`).
 pub fn telemetry_refused_project_path(project_id: &str) -> String {
     format!("{TELEMETRY_REFUSED_PROJECTS_PATH}/{project_id}/ingestion-budgets")
-}
-
-/// One project's signal one process refuses, as it writes it
-/// (`TelemetryIngestRefusedProjectSnapshot`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TelemetryIngestRefusedProjectSnapshot {
-    pub project_id: String,
-    /// One of [`TELEMETRY_INGEST_REFUSAL_SIGNALS`].
-    pub signal: String,
-    /// About how many of the project's batches of the signal wait in the queue.
-    pub estimated_queued_batches: u64,
 }
 
 /// One project one process refuses for holding most of its telemetry buffer
@@ -177,10 +140,9 @@ pub struct TelemetryIngestWalRefusedProjectSnapshot {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetryIngestRefusalsWrite {
-    /// When it read the queue, in ms since the epoch, by its own clock.
+    /// When it decided, in ms since the epoch, by its own clock.
     pub read_at: i64,
-    /// The limits it decides by (0: that refusal is off).
-    pub project_queue_limit: u64,
+    /// The share of Valkey's `maxmemory` it decides by (0: that refusal is off).
     pub valkey_memory_limit_percent: u64,
     /// Every project's bulk telemetry is refused: Valkey is over the line.
     pub is_refusing_all: bool,
@@ -189,7 +151,6 @@ pub struct TelemetryIngestRefusalsWrite {
     pub max_memory_in_bytes: Option<u64>,
     /// Whether that is a separate queue Valkey: never, in this release.
     pub is_queue_valkey_separate: bool,
-    pub projects: Vec<TelemetryIngestRefusedProjectSnapshot>,
     // This release's own, below: Node had no buffer on disk, and its readers
     // ignore the fields they do not know.
     /// The share of its telemetry buffer on disk from which it refuses every
@@ -214,10 +175,7 @@ impl TelemetryIngestRefusalsWrite {
     /// Whether it refuses anything: one that refuses nothing is not written
     /// (`isRefusingAnything`).
     pub fn is_refusing_anything(&self) -> bool {
-        self.is_refusing_all
-            || !self.projects.is_empty()
-            || self.is_refusing_all_for_wal
-            || !self.wal_projects.is_empty()
+        self.is_refusing_all || self.is_refusing_all_for_wal || !self.wal_projects.is_empty()
     }
 }
 
@@ -229,11 +187,29 @@ pub struct TelemetryIngestRefusalsSnapshot {
     pub write: TelemetryIngestRefusalsWrite,
 }
 
+/// A snapshot as it is written, with the two fields a Node release, which
+/// may still run beside this one while an update goes on, reads none
+/// without: the batches one project may have waiting in the telemetry queue
+/// (0: that refusal is off) and the projects past it.
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Written<'a> {
     #[serde(flatten)]
     write: &'a TelemetryIngestRefusalsWrite,
     process: &'a str,
+    project_queue_limit: u64,
+    projects: [&'a str; 0],
+}
+
+impl<'a> Written<'a> {
+    fn of(write: &'a TelemetryIngestRefusalsWrite, process: &'a str) -> Self {
+        Self {
+            write,
+            process,
+            project_queue_limit: 0,
+            projects: [],
+        }
+    }
 }
 
 /// A whole count as a process writes one: a finite whole number from 0 (`isWholeCount`).
@@ -301,7 +277,9 @@ fn wal_projects(
 /// A snapshot as a process wrote it, read strictly (`parseSnapshot`):
 /// anything else - a value in another shape, or not JSON - is none. A refusal
 /// in it that cannot be read is left out. This release's own fields may be
-/// missing, as from a Node release's process: it refuses none of those.
+/// missing, as from a Node release's process: it refuses none of those. What
+/// such a process refuses for the telemetry queue is not read: that ends with
+/// the process.
 pub fn parse_snapshot(raw: &str) -> Option<TelemetryIngestRefusalsSnapshot> {
     let row: Value = serde_json::from_str(raw).ok()?;
     let row = row.as_object()?;
@@ -313,48 +291,19 @@ pub fn parse_snapshot(raw: &str) -> Option<TelemetryIngestRefusalsSnapshot> {
     {
         return None;
     }
-    let project_queue_limit = whole_count(row.get("projectQueueLimit"))?;
     let valkey_memory_limit_percent = whole_count(row.get("valkeyMemoryLimitPercent"))?;
     let is_refusing_all = row.get("isRefusingAll").and_then(Value::as_bool)?;
-    let projects = row
-        .get("projects")
-        .and_then(Value::as_array)?
-        .iter()
-        .take(TELEMETRY_INGEST_REFUSALS_MAX_PROJECTS)
-        .filter_map(|entry| {
-            let entry = entry.as_object()?;
-            let project_id = entry
-                .get("projectId")
-                .and_then(Value::as_str)
-                .filter(|id| is_project_id(id))?;
-            let signal = entry
-                .get("signal")
-                .and_then(Value::as_str)
-                .filter(|signal| TELEMETRY_INGEST_REFUSAL_SIGNALS.contains(signal))?;
-            let batches = entry
-                .get("estimatedQueuedBatches")
-                .and_then(Value::as_f64)
-                .filter(|batches| batches.is_finite() && *batches >= 0.0)?;
-            Some(TelemetryIngestRefusedProjectSnapshot {
-                project_id: project_id.to_ascii_lowercase(),
-                signal: signal.to_string(),
-                estimated_queued_batches: batches.round() as u64,
-            })
-        })
-        .collect();
     let wal_high_water_percent = percent(row.get("walHighWaterPercent"));
     let wal_project_share_percent = percent(row.get("walProjectSharePercent"));
     Some(TelemetryIngestRefusalsSnapshot {
         process: process.to_string(),
         write: TelemetryIngestRefusalsWrite {
             read_at: read_at as i64,
-            project_queue_limit,
             valkey_memory_limit_percent,
             is_refusing_all,
             used_memory_in_bytes: bytes(row.get("usedMemoryInBytes")),
             max_memory_in_bytes: bytes(row.get("maxMemoryInBytes")),
             is_queue_valkey_separate: row.get("isQueueValkeySeparate") == Some(&Value::Bool(true)),
-            projects,
             wal_high_water_percent,
             wal_release_percent: percent(row.get("walReleasePercent")),
             wal_project_share_percent,
@@ -452,9 +401,9 @@ impl TelemetryIngestRefusalsFleet {
         &self.process
     }
 
-    /// After each read of the queue: what this process refuses, written
+    /// After each time it decides: what this process refuses, written
     /// while it refuses anything, and taken back once it refuses nothing.
-    /// Never fails: what is not written now is written at the next read, and
+    /// Never fails: what is not written now is written the next time, and
     /// what is not taken back is gone within the minute (`publish`).
     pub async fn publish(&self, write: &TelemetryIngestRefusalsWrite) {
         let is_refusing = write.is_refusing_anything();
@@ -464,11 +413,8 @@ impl TelemetryIngestRefusalsFleet {
         let key = self.keys.of_process(&self.process);
         let written: Result<(), CacheError> = async {
             if is_refusing {
-                let value = serde_json::to_string(&Written {
-                    write,
-                    process: &self.process,
-                })
-                .map_err(|err| CacheError::Backend(err.to_string()))?;
+                let value = serde_json::to_string(&Written::of(write, &self.process))
+                    .map_err(|err| CacheError::Backend(err.to_string()))?;
                 self.valkey
                     .set(&key, value, TELEMETRY_INGEST_REFUSALS_TTL)
                     .await?;
@@ -488,7 +434,7 @@ impl TelemetryIngestRefusalsFleet {
         if let Err(err) = written {
             tracing::debug!(
                 error = %err,
-                "Could not write what this process refuses of telemetry; it is written at its next read of the queue."
+                "Could not write what this process refuses of telemetry; it is written the next time it decides."
             );
         }
     }
@@ -538,20 +484,6 @@ pub struct TelemetryIngestRefusingAll {
     pub is_queue_valkey_separate: bool,
 }
 
-/// One project's signal refused, whichever processes refuse it
-/// (`TelemetryIngestRefusedProject`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TelemetryIngestRefusedProject {
-    pub project_id: String,
-    /// Its name, when PostgreSQL could say.
-    pub project_name: Option<String>,
-    pub signal: String,
-    /// The most any process estimates.
-    pub estimated_queued_batches: u64,
-    /// The limit it is over, as the process that refuses it has it.
-    pub project_queue_limit: u64,
-}
-
 /// Every project's bulk telemetry refused on the processes whose telemetry
 /// buffer on disk is nearly full, with the fullest of those buffers
 /// (`TelemetryIngestRefusingAllForWal`).
@@ -591,8 +523,6 @@ pub struct TelemetryIngestRefusals {
     /// the refusals below says anything.
     pub is_read: bool,
     pub refusing_all: Option<TelemetryIngestRefusingAll>,
-    /// Each project and signal refused, the most waiting first.
-    pub projects: Vec<TelemetryIngestRefusedProject>,
     /// Every project's refused for a buffer that is nearly full.
     pub refusing_all_for_wal: Option<TelemetryIngestRefusingAllForWal>,
     /// Each project refused for holding most of a buffer, the largest share first.
@@ -606,7 +536,6 @@ impl TelemetryIngestRefusals {
             valkey_memory_limit_percent,
             is_read: false,
             refusing_all: None,
-            projects: Vec::new(),
             refusing_all_for_wal: None,
             wal_projects: Vec::new(),
         }
@@ -627,18 +556,16 @@ fn wal_share(write: &TelemetryIngestRefusalsWrite) -> f64 {
 }
 
 /// Every process's snapshot added up (`merge`): every project refused while
-/// any process refuses everyone's, and each project's signal once, with the
-/// most any process estimates waiting, the most waiting first. Likewise for
-/// the buffers: every host whose process refuses everyone's for its buffer,
-/// with the fullest buffer, and each project refused for holding most of
-/// one once, with the largest share any process says.
+/// any process refuses everyone's. Likewise for the buffers: every host whose
+/// process refuses everyone's for its buffer, with the fullest buffer, and
+/// each project refused for holding most of one once, with the largest share
+/// any process says.
 pub fn merge(
     snapshots: &[TelemetryIngestRefusalsSnapshot],
     valkey_memory_limit_percent: u64,
 ) -> TelemetryIngestRefusals {
     let mut refusing_all: Option<TelemetryIngestRefusingAll> = None;
     let mut refusing_all_share = -1.0_f64;
-    let mut projects: HashMap<(String, String), TelemetryIngestRefusedProject> = HashMap::new();
     let mut wal_hosts: Vec<String> = Vec::new();
     let mut fullest_wal: Option<(f64, &TelemetryIngestRefusalsWrite)> = None;
     let mut wal_projects: HashMap<String, TelemetryIngestWalRefusedProject> = HashMap::new();
@@ -686,33 +613,7 @@ pub fn merge(
                 });
             }
         }
-        for project in &write.projects {
-            let key = (project.project_id.clone(), project.signal.clone());
-            let is_more = projects.get(&key).is_none_or(|existing| {
-                project.estimated_queued_batches > existing.estimated_queued_batches
-            });
-            if is_more {
-                projects.insert(
-                    key,
-                    TelemetryIngestRefusedProject {
-                        project_id: project.project_id.clone(),
-                        project_name: None,
-                        signal: project.signal.clone(),
-                        estimated_queued_batches: project.estimated_queued_batches,
-                        project_queue_limit: write.project_queue_limit,
-                    },
-                );
-            }
-        }
     }
-    let mut projects: Vec<TelemetryIngestRefusedProject> = projects.into_values().collect();
-    projects.sort_by(|left, right| {
-        right
-            .estimated_queued_batches
-            .cmp(&left.estimated_queued_batches)
-            .then_with(|| left.project_id.cmp(&right.project_id))
-            .then_with(|| left.signal.cmp(&right.signal))
-    });
     wal_hosts.sort();
     let refusing_all_for_wal = fullest_wal.map(|(_, write)| TelemetryIngestRefusingAllForWal {
         hosts: wal_hosts,
@@ -733,7 +634,6 @@ pub fn merge(
         valkey_memory_limit_percent,
         is_read: true,
         refusing_all,
-        projects,
         refusing_all_for_wal,
         wal_projects,
     }
@@ -786,19 +686,9 @@ pub async fn read_telemetry_ingest_refusals(
     })?;
     let mut refusals = merge(&snapshots, valkey_memory_limit_percent);
     let mut project_ids: Vec<String> = Vec::new();
-    let refused_ids = refusals
-        .projects
-        .iter()
-        .map(|project| &project.project_id)
-        .chain(
-            refusals
-                .wal_projects
-                .iter()
-                .map(|project| &project.project_id),
-        );
-    for project_id in refused_ids {
-        if !project_ids.contains(project_id) && project_ids.len() < MAX_PROJECT_NAMES {
-            project_ids.push(project_id.clone());
+    for project in &refusals.wal_projects {
+        if !project_ids.contains(&project.project_id) && project_ids.len() < MAX_PROJECT_NAMES {
+            project_ids.push(project.project_id.clone());
         }
     }
     let (Some(pool), false) = (pool, project_ids.is_empty()) else {
@@ -813,9 +703,6 @@ pub async fn read_telemetry_ingest_refusals(
             );
             HashMap::new()
         });
-    for project in &mut refusals.projects {
-        project.project_name = names.get(&project.project_id).cloned();
-    }
     for project in &mut refusals.wal_projects {
         project.project_name = names.get(&project.project_id).cloned();
     }
@@ -903,32 +790,6 @@ pub fn refusing_all(
     }
 }
 
-/// The refused projects' signals to name one finding each, and how many more
-/// projects are refused (`getListedProjects`): every refused signal of the
-/// projects with the most waiting.
-pub fn listed_projects(
-    refusals: &TelemetryIngestRefusals,
-) -> (Vec<&TelemetryIngestRefusedProject>, usize) {
-    let mut project_ids: Vec<&str> = Vec::new();
-    // `projects` is the most waiting first, so each project's first is its most.
-    for project in &refusals.projects {
-        if !project_ids.contains(&project.project_id.as_str()) {
-            project_ids.push(&project.project_id);
-        }
-    }
-    let listed_ids: Vec<&str> = project_ids
-        .iter()
-        .take(TELEMETRY_REFUSED_LISTED_PROJECTS)
-        .copied()
-        .collect();
-    let listed = refusals
-        .projects
-        .iter()
-        .filter(|project| listed_ids.contains(&project.project_id.as_str()))
-        .collect();
-    (listed, project_ids.len() - listed_ids.len())
-}
-
 /// Every project's telemetry refused for a buffer that is nearly full, as a
 /// finding says it (`TelemetryRefusedBufferVerdict`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1002,16 +863,13 @@ pub fn listed_wal_projects(
 }
 
 /// The telemetry OneUptime refuses now (`telemetryRefusedFindings`). Every
-/// project's, while Valkey is at the line: to fix. Then each refused
-/// project's signal, worth a look, naming the project, the signal, about how
-/// many of its batches wait and the limit, for the projects with the most
-/// waiting, and one more counting the rest. Every project's on the processes
-/// whose buffer on disk is nearly full: to fix. Each project refused for holding most of a buffer, worth a look,
-/// naming its share and the share it is refused from, and one more counting
-/// those past the named. `refusals` is none when it could not be read in
-/// time; what could not be read is said, never "nothing refused".
-/// `is_valkey_reachable`: while Valkey does not answer its own finding says
-/// why.
+/// project's, while Valkey is at the line: to fix. Every project's on the
+/// processes whose buffer on disk is nearly full: to fix. Each project
+/// refused for holding most of a buffer, worth a look, naming its share and
+/// the share it is refused from, and one more counting those past the named.
+/// `refusals` is none when it could not be read in time; what could not be
+/// read is said, never "nothing refused". `is_valkey_reachable`: while Valkey
+/// does not answer its own finding says why.
 pub fn telemetry_refused_findings(
     refusals: Option<&TelemetryIngestRefusals>,
     own: Option<TelemetryQueueValkeyMemory>,
@@ -1064,56 +922,8 @@ pub fn telemetry_refused_findings(
             .build(),
         );
     }
-    let (listed, more_projects) = listed_projects(refusals);
+    let (listed, more_projects) = listed_wal_projects(refusals);
     for project in listed {
-        let mut found = finding(
-            TELEMETRY_REFUSED_PROJECT,
-            InstallationHealthLevel::Warn,
-            install_kind,
-        )
-        .value(
-            "project",
-            project
-                .project_name
-                .clone()
-                .unwrap_or_else(|| project.project_id.clone()),
-        )
-        .plural(
-            "batches",
-            catalogue.plural(
-                &format!("telemetryRefusedBatches.{}", project.signal),
-                project.estimated_queued_batches,
-            ),
-        )
-        .plural(
-            "limit",
-            catalogue.plural("telemetryRefusedLimit", project.project_queue_limit),
-        )
-        .admin_path(&telemetry_refused_project_path(&project.project_id))
-        .build();
-        found.id = format!(
-            "{TELEMETRY_REFUSED_PROJECT}-{}-{}",
-            project.project_id, project.signal
-        );
-        findings.push(found);
-    }
-    if more_projects > 0 {
-        findings.push(
-            finding(
-                TELEMETRY_REFUSED_MORE_PROJECTS,
-                InstallationHealthLevel::Warn,
-                install_kind,
-            )
-            .plural(
-                "projects",
-                catalogue.plural("telemetryRefusedMoreProjects", more_projects as u64),
-            )
-            .admin_path(TELEMETRY_REFUSED_PROJECTS_PATH)
-            .build(),
-        );
-    }
-    let (listed_wal, more_wal_projects) = listed_wal_projects(refusals);
-    for project in listed_wal {
         let mut found = finding(
             TELEMETRY_REFUSED_BUFFER_PROJECT,
             InstallationHealthLevel::Warn,
@@ -1133,7 +943,7 @@ pub fn telemetry_refused_findings(
         found.id = format!("{TELEMETRY_REFUSED_BUFFER_PROJECT}-{}", project.project_id);
         findings.push(found);
     }
-    if more_wal_projects > 0 {
+    if more_projects > 0 {
         findings.push(
             finding(
                 TELEMETRY_REFUSED_BUFFER_MORE_PROJECTS,
@@ -1142,7 +952,7 @@ pub fn telemetry_refused_findings(
             )
             .plural(
                 "projects",
-                catalogue.plural("telemetryRefusedMoreProjects", more_wal_projects as u64),
+                catalogue.plural("telemetryRefusedMoreProjects", more_projects as u64),
             )
             .admin_path(TELEMETRY_REFUSED_PROJECTS_PATH)
             .build(),
@@ -1155,26 +965,24 @@ pub fn telemetry_refused_findings(
 mod tests {
     use super::*;
 
-    fn write(projects: &[(&str, &str, u64)]) -> TelemetryIngestRefusalsWrite {
+    fn write() -> TelemetryIngestRefusalsWrite {
         TelemetryIngestRefusalsWrite {
             read_at: 1_700_000_000_000,
-            project_queue_limit: 10_000,
             valkey_memory_limit_percent: 85,
             is_refusing_all: false,
             used_memory_in_bytes: Some(100),
             max_memory_in_bytes: Some(1000),
             is_queue_valkey_separate: false,
-            projects: projects
-                .iter()
-                .map(
-                    |(id, signal, batches)| TelemetryIngestRefusedProjectSnapshot {
-                        project_id: (*id).to_string(),
-                        signal: (*signal).to_string(),
-                        estimated_queued_batches: *batches,
-                    },
-                )
-                .collect(),
             ..TelemetryIngestRefusalsWrite::default()
+        }
+    }
+
+    /// A process that refuses every project's for Valkey's memory, `used` of the 1000 bytes it may have.
+    fn valkey_full(used: u64) -> TelemetryIngestRefusalsWrite {
+        TelemetryIngestRefusalsWrite {
+            is_refusing_all: true,
+            used_memory_in_bytes: Some(used),
+            ..write()
         }
     }
 
@@ -1183,24 +991,19 @@ mod tests {
 
     #[test]
     fn a_snapshot_is_written_in_the_node_releases_shape_and_read_back() {
-        let written = write(&[(PROJECT_A, "logs", 12_000)]);
-        let raw = serde_json::to_string(&Written {
-            write: &written,
-            process: "app-0:7",
-        })
-        .unwrap_or_default();
+        let written = valkey_full(900);
+        let raw = serde_json::to_string(&Written::of(&written, "app-0:7")).unwrap_or_default();
         let value: Value = serde_json::from_str(&raw).unwrap_or_default();
         assert_eq!(value["process"], "app-0:7");
         assert_eq!(value["readAt"], 1_700_000_000_000_i64);
-        assert_eq!(value["projectQueueLimit"], 10_000);
         assert_eq!(value["valkeyMemoryLimitPercent"], 85);
-        assert_eq!(value["isRefusingAll"], false);
-        assert_eq!(value["usedMemoryInBytes"], 100);
+        assert_eq!(value["isRefusingAll"], true);
+        assert_eq!(value["usedMemoryInBytes"], 900);
         assert_eq!(value["maxMemoryInBytes"], 1000);
         assert_eq!(value["isQueueValkeySeparate"], false);
-        assert_eq!(value["projects"][0]["projectId"], PROJECT_A);
-        assert_eq!(value["projects"][0]["signal"], "logs");
-        assert_eq!(value["projects"][0]["estimatedQueuedBatches"], 12_000);
+        // A Node release's reader takes no snapshot without these two.
+        assert_eq!(value["projectQueueLimit"], 0);
+        assert_eq!(value["projects"], serde_json::json!([]));
         assert_eq!(
             parse_snapshot(&raw),
             Some(TelemetryIngestRefusalsSnapshot {
@@ -1215,31 +1018,38 @@ mod tests {
         assert_eq!(parse_snapshot("not json"), None);
         assert_eq!(parse_snapshot("[]"), None);
         assert_eq!(parse_snapshot(r#"{"process":"p"}"#), None);
-        let node = format!(
-            r#"{{"process":"pod-1:42","readAt":1.5e12,"projectQueueLimit":10000.0,"valkeyMemoryLimitPercent":85,"isRefusingAll":true,"usedMemoryInBytes":900.0,"maxMemoryInBytes":null,"projects":[{{"projectId":"{}","signal":"session-replay","estimatedQueuedBatches":11999.6}},{{"projectId":"nope","signal":"logs","estimatedQueuedBatches":1}},{{"projectId":"{PROJECT_B}","signal":"spans","estimatedQueuedBatches":1}}]}}"#,
-            PROJECT_A.to_ascii_uppercase()
-        );
-        let parsed = parse_snapshot(&node).ok_or("a Node release's snapshot is read")?;
+        let node = r#"{"process":"pod-1:42","readAt":1.5e12,"projectQueueLimit":10000.0,"valkeyMemoryLimitPercent":85.0,"isRefusingAll":true,"usedMemoryInBytes":900.0,"maxMemoryInBytes":null,"projects":[]}"#;
+        let parsed = parse_snapshot(node).ok_or("a Node release's snapshot is read")?;
         assert_eq!(parsed.process, "pod-1:42");
         assert!(parsed.write.is_refusing_all);
-        assert_eq!(parsed.write.project_queue_limit, 10_000);
+        assert_eq!(parsed.write.valkey_memory_limit_percent, 85);
         assert_eq!(parsed.write.used_memory_in_bytes, Some(900));
         assert_eq!(parsed.write.max_memory_in_bytes, None);
         assert!(!parsed.write.is_queue_valkey_separate);
-        assert_eq!(
-            parsed.write.projects,
-            vec![TelemetryIngestRefusedProjectSnapshot {
-                project_id: PROJECT_A.to_string(),
-                signal: "session-replay".to_string(),
-                estimated_queued_batches: 12_000,
-            }]
-        );
-        // A limit that is not a whole count is not a snapshot.
+        // A share that is not a whole count is not a snapshot.
         assert_eq!(
             parse_snapshot(
-                r#"{"process":"p","readAt":1,"projectQueueLimit":1.5,"valkeyMemoryLimitPercent":85,"isRefusingAll":false,"projects":[]}"#
+                r#"{"process":"p","readAt":1,"projectQueueLimit":0,"valkeyMemoryLimitPercent":1.5,"isRefusingAll":false,"projects":[]}"#
             ),
             None
+        );
+        Ok(())
+    }
+
+    /// A project a Node release's process refuses for what waits in the
+    /// telemetry queue: that ends with the process, and nobody is told to
+    /// raise a limit that does nothing (#17625).
+    #[test]
+    fn what_a_node_release_refuses_for_the_queue_is_not_said() -> Result<(), String> {
+        let node = format!(
+            r#"{{"process":"node-app:9","readAt":1765000000000,"projectQueueLimit":10000,"valkeyMemoryLimitPercent":85,"isRefusingAll":false,"usedMemoryInBytes":100,"maxMemoryInBytes":1000,"isQueueValkeySeparate":false,"projects":[{{"projectId":"{PROJECT_A}","signal":"logs","estimatedQueuedBatches":12000}}]}}"#
+        );
+        let parsed = parse_snapshot(&node).ok_or("a Node release's snapshot is read")?;
+        assert!(!parsed.write.is_refusing_anything());
+        let merged = merge(&[parsed], 85);
+        assert!(
+            telemetry_refused_findings(Some(&merged), None, true, InstallKind::DockerCompose)
+                .is_empty()
         );
         Ok(())
     }
@@ -1255,20 +1065,13 @@ mod tests {
     }
 
     #[test]
-    fn the_processes_refusals_add_up_to_one_each_the_most_waiting_first() {
-        let mut full = write(&[(PROJECT_B, "traces", 20_000)]);
-        full.is_refusing_all = true;
-        full.used_memory_in_bytes = Some(900);
-        full.max_memory_in_bytes = Some(1000);
-        let mut fuller = write(&[(PROJECT_A, "logs", 11_000)]);
-        fuller.is_refusing_all = true;
-        fuller.used_memory_in_bytes = Some(950);
-        fuller.max_memory_in_bytes = Some(1000);
+    fn the_processes_refusals_add_up_to_one_with_the_fullest_reading_of_valkey() {
         let merged = merge(
             &[
-                snapshot("a:1", write(&[(PROJECT_A, "logs", 12_000)])),
-                snapshot("b:1", full),
-                snapshot("c:1", fuller),
+                snapshot("a:1", write()),
+                snapshot("b:1", valkey_full(900)),
+                snapshot("c:1", valkey_full(950)),
+                snapshot("d:1", valkey_full(870)),
             ],
             85,
         );
@@ -1277,21 +1080,7 @@ mod tests {
             merged.refusing_all.map(|all| all.used_memory_in_bytes),
             Some(Some(950))
         );
-        let projects: Vec<(&str, &str, u64)> = merged
-            .projects
-            .iter()
-            .map(|project| {
-                (
-                    project.project_id.as_str(),
-                    project.signal.as_str(),
-                    project.estimated_queued_batches,
-                )
-            })
-            .collect();
-        assert_eq!(
-            projects,
-            vec![(PROJECT_B, "traces", 20_000), (PROJECT_A, "logs", 12_000)]
-        );
+        assert!(merged.wal_projects.is_empty());
     }
 
     #[test]
@@ -1334,67 +1123,6 @@ mod tests {
         // Unread, Health's own reading still counts.
         let unread = TelemetryIngestRefusals::unread(85);
         assert!(refusing_all(Some(&unread), Some(at_line), false).is_some());
-    }
-
-    #[test]
-    fn the_findings_name_each_refused_project_and_count_the_rest() {
-        let mut projects: Vec<(String, &str, u64)> = (0..12)
-            .map(|n| {
-                (
-                    format!("00000000-0000-4000-8000-{n:012}"),
-                    "logs",
-                    20_000 - n,
-                )
-            })
-            .collect();
-        projects.push((PROJECT_A.to_string(), "metrics", 15_000));
-        let snapshots = [snapshot(
-            "a:1",
-            write(
-                &projects
-                    .iter()
-                    .map(|(id, signal, batches)| (id.as_str(), *signal, *batches))
-                    .collect::<Vec<_>>(),
-            ),
-        )];
-        let mut refusals = merge(&snapshots, 85);
-        for project in &mut refusals.projects {
-            if project.project_id == "00000000-0000-4000-8000-000000000000" {
-                project.project_name = Some("Payments".to_string());
-            }
-        }
-        let found =
-            telemetry_refused_findings(Some(&refusals), None, true, InstallKind::DockerCompose);
-        assert_eq!(found.len(), 11);
-        assert_eq!(
-            found[0].id,
-            "telemetry-refused-project-00000000-0000-4000-8000-000000000000-logs"
-        );
-        assert_eq!(found[0].level, InstallationHealthLevel::Warn);
-        assert_eq!(found[0].title, "A project's telemetry refused");
-        assert_eq!(
-            found[0].sentence,
-            "OneUptime is refusing telemetry from Payments: about 20000 batches of logs wait in the telemetry queue, more than the 10000 batches a project may have waiting of one kind (TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT). Only that kind is refused: its senders are told to retry later, and every other project is taken as before."
-        );
-        assert_eq!(
-            found[0].admin_path.as_deref(),
-            Some("/admin/projects/00000000-0000-4000-8000-000000000000/ingestion-budgets")
-        );
-        assert_eq!(
-            found[0].guide_path.as_deref(),
-            Some("/docs/self-hosted/oneuptime-health#telemetry-refused")
-        );
-        // Named by its id when its name could not be read.
-        assert!(found[1].sentence.starts_with(
-            "OneUptime is refusing telemetry from 00000000-0000-4000-8000-000000000001:"
-        ));
-        let more = &found[10];
-        assert_eq!(more.id, "telemetry-refused-more-projects");
-        assert_eq!(
-            more.sentence,
-            "OneUptime is also refusing telemetry from 3 more projects, each because too much of one kind of its telemetry waits in the telemetry queue."
-        );
-        assert_eq!(more.admin_path.as_deref(), Some("/admin/projects"));
     }
 
     #[test]
@@ -1447,7 +1175,7 @@ mod tests {
             is_refusing_all_for_wal: true,
             wal_used_bytes: Some(used),
             wal_max_bytes: Some(1000),
-            ..write(&[])
+            ..write()
         }
     }
 
@@ -1468,7 +1196,7 @@ mod tests {
                     },
                 )
                 .collect(),
-            ..write(&[])
+            ..write()
         }
     }
 
@@ -1476,11 +1204,7 @@ mod tests {
     fn the_buffers_refusals_are_written_under_fields_of_their_own_and_read_back() {
         let mut written = buffer_full(910);
         written.wal_projects = buffer_projects(&[(PROJECT_A, 62)]).wal_projects;
-        let raw = serde_json::to_string(&Written {
-            write: &written,
-            process: "app-0:7",
-        })
-        .unwrap_or_default();
+        let raw = serde_json::to_string(&Written::of(&written, "app-0:7")).unwrap_or_default();
         let value: Value = serde_json::from_str(&raw).unwrap_or_default();
         // Node's fields say nothing of them, so a Node release's reader sees nothing it would misread.
         assert_eq!(value["isRefusingAll"], false);
@@ -1509,7 +1233,7 @@ mod tests {
         for refusing in [buffer_full(900), buffer_projects(&[(PROJECT_A, 70)])] {
             assert!(refusing.is_refusing_anything(), "{refusing:?}");
         }
-        assert!(!write(&[]).is_refusing_anything());
+        assert!(!write().is_refusing_anything());
     }
 
     #[test]
@@ -1615,7 +1339,6 @@ mod tests {
         assert_eq!(projects, vec![(PROJECT_A, 72, 50), (PROJECT_B, 50, 50)]);
         // Node's refusals are none of these.
         assert_eq!(merged.refusing_all, None);
-        assert!(merged.projects.is_empty());
         Ok(())
     }
 
@@ -1769,7 +1492,6 @@ mod tests {
         both.is_refusing_all = true;
         both.used_memory_in_bytes = Some(900);
         both.max_memory_in_bytes = Some(1000);
-        both.projects = write(&[(PROJECT_B, "logs", 12_000)]).projects;
         let snapshots = [
             snapshot("app-0:7", both),
             snapshot("app-1:7", buffer_projects(&[(PROJECT_A, 80)])),
@@ -1786,7 +1508,6 @@ mod tests {
             vec![
                 "telemetry-refused-all".to_string(),
                 "telemetry-refused-buffer".to_string(),
-                format!("telemetry-refused-project-{PROJECT_B}-logs"),
                 format!("telemetry-refused-buffer-project-{PROJECT_A}"),
             ]
         );
