@@ -188,7 +188,7 @@ async fn a_server_wide_sign_in_leaves_whom_a_project_has_as_they_are() -> TestRe
 
 /// The server's provider, attached to [`ATTACHED`] with its [`ATTACHED_TEAM`], and the address
 /// its sign-ins are answered at.
-fn attached_global_provider(app: &App, idp: &Idp) -> (SamlServiceProvider, String) {
+pub fn attached_global_provider(app: &App, idp: &Idp) -> (SamlServiceProvider, String) {
     app.store
         .seed_project(ATTACHED, vec![ATTACHED_TEAM.to_string()], Some(10));
     let global = Uuid::new_v4().to_string();
@@ -232,10 +232,9 @@ async fn a_server_wide_sign_in_is_kept_as_a_single_sign_on() -> TestResult {
     Ok(())
 }
 
-/// The server's provider signs in no account whose address was never proved (Node's
-/// `GlobalSSO`/`GlobalOIDC`): the account is sent the link that proves it again, joins no
-/// project and gets no session.
-async fn a_server_wide_sign_in_waits_for_the_address_to_be_proved() -> TestResult {
+/// The server's provider vouches for the address of an account that waits to have it confirmed:
+/// its person is signed in at once, and in the projects the provider is attached to.
+async fn a_server_wide_sign_in_proves_the_address() -> TestResult {
     let app = App::new()?;
     let idp = Idp::new()?;
     let (sp, acs) = attached_global_provider(&app, &idp);
@@ -244,22 +243,12 @@ async fn a_server_wide_sign_in_waits_for_the_address_to_be_proved() -> TestResul
     let ada = app.store.upsert_user(unproved).await?;
 
     let response = STANDARD.encode(idp.response(&sp, "ada@example.com")?);
-    let (status, _, page) = app.post_form(&acs, &[("SAMLResponse", &response)]).await?;
-    assert_eq!(status, StatusCode::OK);
-    let page = String::from_utf8(page)?;
-    assert!(page.contains("Email not verified."), "{page}");
-    assert!(
-        page.contains("We have sent you an email with the verification link."),
-        "{page}"
-    );
-    assert!(app.store.list_user_sessions(&ada.id).await?.is_empty());
-    assert!(!app.store.user_projects(&ada.id).await?.contains(ATTACHED));
-    assert_eq!(app.refreshed.users(), Vec::<String>::new());
-    let sent = app.outbox().await?;
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0].to, "ada@example.com");
-    let link = sent[0].link.as_deref().unwrap_or_default();
-    assert!(link.contains("/accounts/verify-email/"), "{link}");
+    let (status, _, _) = app.post_form(&acs, &[("SAMLResponse", &response)]).await?;
+    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(app.store.list_user_sessions(&ada.id).await?.len(), 1);
+    assert!(app.store.user_projects(&ada.id).await?.contains(ATTACHED));
+    assert_eq!(app.refreshed.users(), [ada.id]);
+    assert!(app.account("ada@example.com").await?.is_email_verified);
     Ok(())
 }
 
@@ -269,5 +258,5 @@ ou_auth::twin_tests!(
     a_sign_in_whose_permissions_cannot_be_built_makes_no_session,
     a_server_wide_sign_in_leaves_whom_a_project_has_as_they_are,
     a_server_wide_sign_in_is_kept_as_a_single_sign_on,
-    a_server_wide_sign_in_waits_for_the_address_to_be_proved,
+    a_server_wide_sign_in_proves_the_address,
 );

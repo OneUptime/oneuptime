@@ -584,19 +584,10 @@ pub(super) async fn finish_social_provider_sign_in(
             is_blocked: u.is_blocked,
             enable_two_factor_auth: u.enable_two_factor_auth,
             is_master_admin: u.is_master_admin,
-            is_email_verified: u.is_email_verified,
         }),
     );
 
     if let ProviderSignInDecision::Refuse { title, message } = decision {
-        // The gate's "Email not verified.": that account is sent its link
-        // again, as Node's findOrCreateUser sends it.
-        let is_unverified = |u: &UserRecord| {
-            !u.is_blocked && !u.enable_two_factor_auth && !u.is_master_admin && !u.is_email_verified
-        };
-        if let Some(unverified) = existing.filter(is_unverified) {
-            send_verification_email(state, &unverified).await?;
-        }
         return Ok(provider_message(&title, &message, is_mobile));
     }
     // Past the gate, an address with an account signs in as it
@@ -623,7 +614,11 @@ pub(super) async fn finish_social_provider_sign_in(
         ));
     }
     let user = match existing {
-        Some(existing) => existing,
+        Some(mut existing) => {
+            // The provider vouches for the address, as it does for a new account's.
+            confirm_proved_address(state, &mut existing).await?;
+            existing
+        }
         None => create_sso_or_provider_user(state, email, name, attribution).await?,
     };
 
@@ -716,30 +711,24 @@ impl IdentityAppState {
     }
 
     /// The account at `email`, an address the marketplace verified (`findOrCreateUser`): one
-    /// that is blocked is refused; one whose own address was never verified is sent a
-    /// verification link first, as with every other sign-in, as it may have been registered by
-    /// someone other than the address's owner - `then` says what to do once it is verified;
+    /// that is blocked is refused; one whose own address waits to be confirmed has it confirmed
+    /// ([`confirm_proved_address`]), but for one that signs in with its password all the same;
     /// with none, a new account (its address verified, a random password) where sign-up is open
     /// and the address's domain is not refused for an account.
     pub async fn marketplace_account(
         &self,
         email: &str,
         name: Option<&str>,
-        then: &str,
     ) -> Result<MarketplaceAccount, AuthError> {
-        if let Some(existing) = self.store.find_user_by_email(email).await? {
+        if let Some(mut existing) = self.store.find_user_by_email(email).await? {
             if existing.is_blocked {
                 return Ok(MarketplaceAccount::refused(
                     "Account blocked.",
                     USER_BLOCKED_MESSAGE,
                 ));
             }
-            if !existing.is_email_verified {
-                send_verification_email(self, &existing).await?;
-                return Ok(MarketplaceAccount::refused(
-                    "Email not verified.",
-                    format!("Email is not verified. We have sent you an email with the verification link. Please do not forget to check spam. {then}"),
-                ));
+            if !self.signs_in_with_password(&existing).await? {
+                confirm_proved_address(self, &mut existing).await?;
             }
             return Ok(MarketplaceAccount::Found(Box::new(existing)));
         }
@@ -986,27 +975,35 @@ mod tests {
         store.upsert_user(blocked).await?;
         assert!(matches!(
             state
-                .marketplace_account("blk@example.com", None, "Then return.")
+                .marketplace_account("blk@example.com", None)
                 .await?,
             MarketplaceAccount::Refused { ref title, .. } if title == "Account blocked."
         ));
 
+        // The marketplace vouches for the address an account waits to have confirmed.
         let unverified = test_user("u-unv", "unv@example.com", "Unv");
         store.upsert_user(unverified).await?;
         assert!(matches!(
-            state
-                .marketplace_account("unv@example.com", None, "Then return.")
-                .await?,
-            MarketplaceAccount::Refused { ref title, .. } if title == "Email not verified."
+            state.marketplace_account("unv@example.com", None).await?,
+            MarketplaceAccount::Found(ref u) if u.id == "u-unv" && u.is_email_verified
+        ));
+        let kept = store.find_user_by_id("u-unv").await?.ok_or("account")?;
+        assert!(kept.is_email_verified && kept.password_hash.is_empty());
+        // One that signs in with its password keeps it, and confirms its address by the link.
+        let mut admin = test_user("u-adm", "adm@example.com", "Adm");
+        admin.is_master_admin = true;
+        admin.password_hash = "chosen".to_string();
+        store.upsert_user(admin).await?;
+        assert!(matches!(
+            state.marketplace_account("adm@example.com", None).await?,
+            MarketplaceAccount::Found(ref u) if u.password_hash == "chosen" && !u.is_email_verified
         ));
 
         let mut verified = test_user("u-ok", "ok@example.com", "Ok");
         verified.is_email_verified = true;
         store.upsert_user(verified.clone()).await?;
         assert!(matches!(
-            state
-                .marketplace_account("ok@example.com", None, "")
-                .await?,
+            state.marketplace_account("ok@example.com", None).await?,
             MarketplaceAccount::Found(ref u) if u.id == "u-ok"
         ));
         assert!(!state.signs_in_with_password(&verified).await?);
@@ -1020,7 +1017,7 @@ mod tests {
         });
         assert!(matches!(
             state
-                .marketplace_account("new@example.com", Some("New"), "")
+                .marketplace_account("new@example.com", Some("New"))
                 .await?,
             MarketplaceAccount::Refused { ref title, .. } if title == "Sign up is disabled."
         ));
@@ -1031,14 +1028,14 @@ mod tests {
         });
         assert!(matches!(
             state
-                .marketplace_account("new@blocked.test", Some("New"), "")
+                .marketplace_account("new@blocked.test", Some("New"))
                 .await?,
             MarketplaceAccount::Refused { ref title, .. } if title == DISPOSABLE_EMAIL_SIGN_IN_TITLE
         ));
 
         store.set_global_settings(GlobalAuthSettings::default());
         let created = state
-            .marketplace_account("brandnew@example.com", Some("Brand New"), "")
+            .marketplace_account("brandnew@example.com", Some("Brand New"))
             .await?;
         let MarketplaceAccount::Found(new_user) = created else {
             return Err("expected created user".into());

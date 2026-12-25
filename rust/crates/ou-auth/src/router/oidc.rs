@@ -783,13 +783,6 @@ pub(super) fn is_mobile_sso_callback(
         || intent_val.is_some()
 }
 
-/// What a browser is shown when the server's provider vouches for an account whose address was
-/// never proved (Node's `GlobalSSO`/`GlobalOIDC`).
-pub(super) const GLOBAL_SSO_EMAIL_NOT_VERIFIED_MESSAGE: &str = "Email is not verified. We have sent you an email with the verification link. Please do not forget to check spam.";
-
-/// The same for the phone app's sign-in.
-pub(super) const GLOBAL_SSO_EMAIL_NOT_VERIFIED_MOBILE_MESSAGE: &str = "Your email is not verified. We have sent you a verification link - please check your inbox, and your spam folder.";
-
 pub(super) fn sso_message_response(
     title: &str,
     message: &str,
@@ -1103,12 +1096,8 @@ pub(super) async fn complete_project_sso_login(
     // address with none gets one (should_provision_new_user).
     let mut newly_verified = false;
     let mut user = if let Some(mut u) = existing {
-        if !u.is_email_verified {
-            let read = u.clone();
-            u.is_email_verified = true;
-            state.store.update_user(&read, &u).await?;
-            newly_verified = true;
-        }
+        newly_verified = !u.is_email_verified;
+        confirm_proved_address(state, &mut u).await?;
         u
     } else {
         create_sso_or_provider_user(state, email, name, None).await?
@@ -1295,7 +1284,7 @@ pub(super) async fn complete_global_sso_login(
         state.record_failed_sign_in(user_id, reason, sign_in, &meta.origin);
     };
     let user = match state.store.find_user_by_email(email).await? {
-        Some(u) => {
+        Some(mut u) => {
             if u.is_blocked {
                 refused(&u.id, SignInFailureReason::AccountBlocked);
                 return Ok(sso_message_response(
@@ -1305,23 +1294,8 @@ pub(super) async fn complete_global_sso_login(
                     is_mobile,
                 ));
             }
-            // An account whose address was never proved signs in once it is (Node's
-            // `GlobalSSO`/`GlobalOIDC`): it is sent its link again, and nothing is signed in.
-            if !u.is_email_verified {
-                refused(&u.id, SignInFailureReason::EmailNotVerified);
-                send_verification_email(state, &u).await?;
-                let message = if is_mobile {
-                    GLOBAL_SSO_EMAIL_NOT_VERIFIED_MOBILE_MESSAGE
-                } else {
-                    GLOBAL_SSO_EMAIL_NOT_VERIFIED_MESSAGE
-                };
-                return Ok(sso_message_response(
-                    "Email not verified.",
-                    message,
-                    "email_not_verified",
-                    is_mobile,
-                ));
-            }
+            // The server's own provider vouches for the address, as it does for a new account's.
+            confirm_proved_address(state, &mut u).await?;
             u
         }
         None => {

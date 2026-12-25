@@ -14,7 +14,6 @@ use crate::oidc_checks::{
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use chrono::Utc;
-use ou_auth::account_mail::AccountMailKind;
 use ou_auth::message_page;
 use ou_auth::oidc::{GoogleSignInConfig, MicrosoftSignInConfig, MICROSOFT_CONSUMER_TENANT_ID};
 use ou_auth::router::{GlobalAuthSettings, IdentityStore};
@@ -26,22 +25,22 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 const GOOGLE_CALLBACK: &str = "/api/identity/google/callback";
-const MICROSOFT_CALLBACK: &str = "/api/identity/microsoft/callback";
+pub const MICROSOFT_CALLBACK: &str = "/api/identity/microsoft/callback";
 const SSO_REQUIRED: &str = "This server requires single sign-on (SSO). Sign in with SSO instead.";
 const TRY_AGAIN: &str =
     "Something went wrong. Please try again, or sign in with your email and password.";
 
 /// A server that offers both providers, whose requests to them `idp`
 /// answers with tokens `google` and `microsoft` sign.
-struct Providers {
-    app: App,
+pub struct Providers {
+    pub app: App,
     idp: Arc<Provider>,
     google: Rs256,
     microsoft: Rs256,
 }
 
 impl Providers {
-    fn new() -> Fallible<Self> {
+    pub fn new() -> Fallible<Self> {
         Self::on(false)
     }
 
@@ -94,7 +93,7 @@ impl Providers {
 
     /// Microsoft's answer to the sign-in `started`: a personal account's ID
     /// token, with `claims` over the usual ones.
-    fn microsoft_answers(&self, started: &Started, claims: Value) -> TestResult {
+    pub fn microsoft_answers(&self, started: &Started, claims: Value) -> TestResult {
         let tenant = MICROSOFT_CONSUMER_TENANT_ID;
         let mut token = json!({
             "tid": tenant,
@@ -112,7 +111,7 @@ impl Providers {
     }
 
     /// Signs in with Google as `email`, and what the browser was answered.
-    async fn google_sign_in(
+    pub async fn google_sign_in(
         &self,
         email: &str,
         claims: Value,
@@ -153,7 +152,7 @@ fn merge(token: &mut Value, claims: Value) {
     }
 }
 
-fn set_cookies(headers: &HeaderMap) -> Vec<String> {
+pub fn set_cookies(headers: &HeaderMap) -> Vec<String> {
     headers
         .get_all(header::SET_COOKIE)
         .iter()
@@ -366,8 +365,7 @@ async fn what_went_wrong_with_the_provider_is_logged_not_shown() -> TestResult {
     Ok(())
 }
 
-/// `findOrCreateUser`: an account the provider may not sign in is shown
-/// why, and one whose address is not verified is sent its link again.
+/// `findOrCreateUser`: an account the provider may not sign in is shown why.
 async fn an_account_a_provider_may_not_sign_in_is_shown_why() -> TestResult {
     let providers = Providers::new()?;
     let app = &providers.app;
@@ -377,9 +375,7 @@ async fn an_account_a_provider_may_not_sign_in_is_shown_why() -> TestResult {
     second_step.enable_two_factor_auth = true;
     let mut admin = user("admin@example.com", "Admin-Password-1")?;
     admin.is_master_admin = true;
-    let mut unverified = user("unverified@example.com", "Unverified-Password-1")?;
-    unverified.is_email_verified = false;
-    for account in [blocked, second_step, admin, unverified] {
+    for account in [blocked, second_step, admin] {
         app.store.upsert_user(account).await?;
     }
     let password_please = (
@@ -396,29 +392,12 @@ async fn an_account_a_provider_may_not_sign_in_is_shown_why() -> TestResult {
         ),
         ("second@example.com", password_please),
         ("admin@example.com", password_please),
-        (
-            "unverified@example.com",
-            (
-                "Email not verified.",
-                "Email is not verified. We have sent you an email with the verification link. Please do not forget to check spam.",
-            ),
-        ),
     ] {
         let answer = providers.google_sign_in(email, json!({})).await?;
         assert_page(&answer, title, message);
         assert_eq!(set_cookies(&answer.1), spent("google"), "{email}");
     }
-    // `AuthenticationEmail.sendVerificationEmail`.
-    let sent = app.outbox().await?;
-    let to: Vec<(&str, AccountMailKind, &str)> = sent
-        .iter()
-        .map(|mail| (mail.to.as_str(), mail.kind, mail.subject.as_str()))
-        .collect();
-    let verify = AccountMailKind::SignUpWelcome;
-    assert_eq!(
-        to,
-        [("unverified@example.com", verify, "Please verify email.")]
-    );
+    assert_eq!(app.outbox().await?.len(), 0);
 
     app.store.set_global_settings(GlobalAuthSettings {
         disable_signup: true,

@@ -773,14 +773,12 @@ pub struct ExistingProviderUser {
     pub enable_two_factor_auth: bool,
     /// Whether account is a master admin.
     pub is_master_admin: bool,
-    /// Whether email is verified.
-    pub is_email_verified: bool,
 }
 
-/// Decision produced by `ProviderSignInGate` (matches `ProviderSignIn.ts`).
+/// Decision produced by `ProviderSignInGate` (`ProviderSignIn.ts`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderSignInDecision {
-    /// Sign in the existing verified user.
+    /// Sign in the existing user, whose address the provider vouches for.
     SignInExisting,
     /// Create a new verified user and sign them in.
     CreateAndSignIn,
@@ -808,7 +806,7 @@ pub const SSO_REQUIRED_SIGN_IN_MESSAGE: &str =
 pub const SSO_REQUIRED_SIGN_UP_MESSAGE: &str = "This server requires single sign-on (SSO), so accounts are not created with a password. Sign in with SSO instead.";
 
 /// Enforces Google/Microsoft Sign-In rules: refuses blocked, 2FA, master-admin, SSO-required,
-/// unverified existing, signup-disabled, and awaiting-first-account sign-ins.
+/// signup-disabled, and awaiting-first-account sign-ins.
 pub fn evaluate_provider_sign_in_gate(
     provider_name: &str,
     server: ProviderSignInAccountCheck,
@@ -835,12 +833,6 @@ pub fn evaluate_provider_sign_in_gate(
                 message: format!(
                     "This OneUptime account signs in with its email and password, and its second factor where it has one, rather than with {provider_name}."
                 ),
-            };
-        }
-        if !u.is_email_verified {
-            return ProviderSignInDecision::Refuse {
-                title: "Email not verified.".to_string(),
-                message: "Email is not verified. We have sent you an email with the verification link. Please do not forget to check spam.".to_string(),
             };
         }
         return ProviderSignInDecision::SignInExisting;
@@ -1444,7 +1436,6 @@ mod tests {
                     is_blocked: false,
                     enable_two_factor_auth: true,
                     is_master_admin: false,
-                    is_email_verified: true,
                 })
             ),
             ProviderSignInDecision::Refuse { .. }
@@ -1457,7 +1448,6 @@ mod tests {
                     is_blocked: false,
                     enable_two_factor_auth: false,
                     is_master_admin: true,
-                    is_email_verified: true,
                 })
             ),
             ProviderSignInDecision::Refuse { .. }
@@ -1837,20 +1827,6 @@ mod tests {
                     is_blocked: true,
                     enable_two_factor_auth: false,
                     is_master_admin: false,
-                    is_email_verified: true,
-                })
-            ),
-            ProviderSignInDecision::Refuse { .. }
-        ));
-        assert!(matches!(
-            evaluate_provider_sign_in_gate(
-                "Microsoft",
-                open,
-                Some(ExistingProviderUser {
-                    is_blocked: false,
-                    enable_two_factor_auth: false,
-                    is_master_admin: false,
-                    is_email_verified: false,
                 })
             ),
             ProviderSignInDecision::Refuse { .. }
@@ -1863,7 +1839,6 @@ mod tests {
                     is_blocked: false,
                     enable_two_factor_auth: false,
                     is_master_admin: false,
-                    is_email_verified: true,
                 })
             ),
             ProviderSignInDecision::SignInExisting
