@@ -1617,7 +1617,7 @@ async fn valkey_under_pressure_is_told_to_each_destination_with_why() -> TestRes
     assert_eq!(received.len(), 1, "{received:?}");
     assert_eq!(received[0].body["findingKey"], "outage:valkeyPressure");
     assert!(received[0].body["words"].as_str().is_some_and(|words| words.starts_with(
-        "Valkey on status.example.com is under pressure (maxmemory-policy is allkeys-lru, not noeviction), risking lost background jobs and locks. See OneUptime Health"
+        "Valkey on status.example.com is under pressure (maxmemory-policy is allkeys-lru, not noeviction), risking lost locks, counts and cached data. See OneUptime Health"
     )));
     assert_eq!(
         server_alert_state(&pool).await?["valkeyPressure"]["told"],

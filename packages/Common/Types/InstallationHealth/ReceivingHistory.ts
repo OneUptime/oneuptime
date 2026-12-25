@@ -175,10 +175,8 @@ export interface NotReceivingVerdict {
  * What each reason a loss was recorded for says in a finding, and its fix:
  * `fix` for every install, and `fixOn`, where its steps differ, the words
  * of an install of its own (InstallKindWords), which getTelemetryLostFix
- * picks. The fix of the queue's Valkey names config.env, npm start and the
- * Helm values, none of which the standalone quickstart has: its Valkey
- * reads VALKEY_APPEND_ONLY from the .env beside compose.quickstart.yml and
- * keeps its file in the valkey volume, as the full install's does (#13059).
+ * picks. Only a release before 18.8.0 kept accepted telemetry in Valkey, so
+ * the fix of what was lost there is that nothing is left to do.
  */
 export const TELEMETRY_LOST_WORDS: Readonly<
   Record<
@@ -196,16 +194,11 @@ export const TELEMETRY_LOST_WORDS: Readonly<
   },
   [TelemetryIngestLossReason.QueueLost]: {
     words: translationKey(
-      "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored: the queue's Valkey lost what it held, as when it restarts without keeping its data.",
+      "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored: the release that ran then kept it in Valkey, which lost what it held, as when it restarts without keeping its data.",
     ),
     fix: translationKey(
-      "Keep Valkey's data across restarts. On Docker Compose, set VALKEY_APPEND_ONLY=yes in config.env and run npm start. On Kubernetes, set valkey.master.persistence.enabled: true and run helm upgrade. If Valkey already keeps its data, read its log for a flush or a failover.",
+      "Nothing is left to do: OneUptime now keeps telemetry in a buffer of its own until ClickHouse has it, and background jobs in PostgreSQL, so a restart of Valkey loses neither.",
     ),
-    fixOn: {
-      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
-        "Keep Valkey's data across restarts: set VALKEY_APPEND_ONLY=yes in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. If Valkey already keeps its data, read its log (docker compose -f compose.quickstart.yml logs valkey) for a flush or a failover.",
-      ),
-    },
   },
   [TelemetryIngestLossReason.BodyExpired]: {
     words: translationKey(
@@ -232,12 +225,12 @@ export const TELEMETRY_LOST_WORDS: Readonly<
 };
 
 /*
- * What a loss of the queue's Valkey says when it names the queues that held
+ * What a loss of the Valkey that held the queues says when it names those with
  * jobs then (#12773): those jobs - notifications not yet sent, workflow
  * runs, retries - were lost with the telemetry. Its fix is the reason's.
  */
 export const TELEMETRY_LOST_QUEUES_WORDS: string = translationKey(
-  "The queue's Valkey lost what it held between {{from}} and {{to}}, as when it restarts without keeping its data: the jobs waiting then were lost, by queue {{queues}}, and so was any telemetry OneUptime had accepted and not yet stored.",
+  "Valkey lost what it held between {{from}} and {{to}}, as when it restarts without keeping its data. The release that ran then kept its queues there: the jobs waiting in them were lost, by queue {{queues}}, and so was any telemetry OneUptime had accepted and not yet stored.",
 );
 
 /*

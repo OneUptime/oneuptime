@@ -479,7 +479,7 @@ export enum InstallationHealthFindingId {
   ValkeyEvictions = "valkey-evictions",
   ValkeyRejectedConnections = "valkey-rejected-connections",
   ValkeyPersistenceFailed = "valkey-persistence-failed",
-  // The Valkey that holds the queues restarted in the last day (#12773).
+  // Valkey restarted in the last day (#12773).
   ValkeyRestarted = "valkey-restarted",
   PostgresConnections = "postgres-connections",
   PostgresBlockedQueries = "postgres-blocked-queries",
@@ -1544,7 +1544,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     title: translationKey("Valkey"),
     guide: ONEUPTIME_HEALTH_GUIDES.valkey,
     words: translationKey(
-      "Valkey does not answer, so background jobs and live updates stop.",
+      "Valkey does not answer, so nobody can sign in, and open pages no longer update by themselves.",
     ),
     fix: translationKey(
       "Check that Valkey is running, and read its log for the reason.",
@@ -1554,10 +1554,10 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     title: translationKey("Queue Valkey"),
     guide: ONEUPTIME_HEALTH_GUIDES.valkey,
     words: translationKey(
-      "Queue Valkey does not answer, so background jobs, telemetry ingestion and probe updates stop.",
+      "Queue Valkey does not answer. OneUptime keeps its background jobs in PostgreSQL now, so nothing waits for it.",
     ),
     fix: translationKey(
-      "Check that the Valkey configured by VALKEY_QUEUE_HOST is running and reachable, and read its log for the reason.",
+      "Take VALKEY_QUEUE_HOST and the other VALKEY_QUEUE settings out of your configuration: OneUptime does not read them any more.",
     ),
   },
   // A datastore's version (#12893): DatastoreVersionHealth has the words.
@@ -1601,7 +1601,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     title: translationKey("Valkey memory"),
     guide: ONEUPTIME_HEALTH_GUIDES.valkeyMemory,
     words: translationKey(
-      "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}). When memory fills, writes fail and jobs stop.",
+      "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}). When memory fills, writes fail and nobody can sign in.",
     ),
     fix: translationKey("Give Valkey more memory: raise its maxmemory."),
   },
@@ -1636,32 +1636,19 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     ),
   },
   /*
-   * The Valkey that holds the queues restarted, and came back empty
-   * (ValkeyRestart, #12773); INSTALLATION_HEALTH_VALKEY_RESTARTED says it
-   * kept them. Never that the schedules stopped: they come back by
-   * themselves.
+   * Valkey restarted, and came back empty (ValkeyRestart, #12773). The
+   * background jobs are in PostgreSQL, so none of them is lost with it.
+   * INSTALLATION_HEALTH_VALKEY_RESTARTED says it kept what it held.
    */
   [InstallationHealthFindingId.ValkeyRestarted]: {
     title: translationKey("Valkey restarted"),
     guide: ONEUPTIME_HEALTH_GUIDES.valkeyRestarted,
     words: translationKey(
-      "{{instance}} restarted at {{restartedAt}} and came back empty, so the jobs queued in it then were lost, such as notifications not yet sent, workflow runs and retries. Scheduled jobs came back by themselves.",
+      "{{instance}} restarted at {{restartedAt}} and came back empty. Background jobs are kept in PostgreSQL, so none was lost, but what OneUptime kept in Valkey was: workflow approvals nobody had answered yet, the locks that stop two servers doing the same work at once, counts such as wrong two-factor codes, and caches.",
     ),
     fix: translationKey(
-      "Have Valkey keep its queued jobs across a restart: on Docker Compose, set VALKEY_APPEND_ONLY=yes in config.env and run npm start; on Kubernetes, set valkey.queue.enabled: true for a queue Valkey kept on disk, or valkey.master.persistence.enabled: true, and run helm upgrade. It then writes every change to disk, which takes disk space and a little latency. Read its log for why it restarted.",
+      "Nothing queued was lost, and OneUptime makes its locks, counts and caches again as it goes. If no one restarted it, find why it did in its log and in its container's or pod's events, such as running out of memory.",
     ),
-    fixOn: {
-      [ServerInstallKind.DockerCompose]: translationKey(
-        "Set VALKEY_APPEND_ONLY=yes in config.env and run npm start, so Valkey keeps its queued jobs across a restart. It then writes every change to a file in its volume, which takes disk space and a little latency. Read its log (npm run logs -- valkey) for why it restarted.",
-      ),
-      [ServerInstallKind.Kubernetes]: translationKey(
-        "Set valkey.queue.enabled: true for a queue Valkey kept on disk, or valkey.master.persistence.enabled: true, and run helm upgrade, so Valkey keeps its queued jobs across a restart. It then writes every change to a volume, which wants a fast disk and adds a little latency, and its memory limit is set lower. Read the Valkey pod's events and log for why it restarted.",
-      ),
-      // The quickstart's Valkey reads VALKEY_APPEND_ONLY too, and keeps its file in the valkey volume (#13059).
-      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
-        "Set VALKEY_APPEND_ONLY=yes in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, so Valkey keeps its queued jobs across a restart. It then writes every change to a file in its volume, which takes disk space and a little latency. Read its log (docker compose -f compose.quickstart.yml logs valkey) for why it restarted.",
-      ),
-    },
   },
   [InstallationHealthFindingId.PostgresConnections]: {
     title: translationKey("PostgreSQL connections"),
@@ -2304,12 +2291,11 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "OneUptime is refusing every project's logs, traces, metrics and other telemetry: {{instance}} is using {{percent}}% of its memory, and OneUptime refuses telemetry from {{limit}}% (TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT). Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking.",
     ),
     fix: translationKey(
-      "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory on Kubernetes (valkey.queue.master.resources.limits.memory for a separate queue Valkey), or the maxmemory of an external Valkey. Then find why the queue holds so much: workers that are behind, or ClickHouse refusing what they store.",
+      "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory on Kubernetes, or the maxmemory of an external Valkey. OneUptime keeps no telemetry and no background jobs there, so find what fills it, such as another program that uses the same Valkey.",
     ),
-    // The quickstart's app works the queues itself: it runs no workers (#13059).
     fixOn: {
       [ServerInstallKind.DockerComposeQuickstart]: translationKey(
-        "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, or raise the maxmemory of an external Valkey. Then find why the queue holds so much: the app, which works the queues, being behind, or ClickHouse refusing what it stores.",
+        "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, or raise the maxmemory of an external Valkey. OneUptime keeps no telemetry and no background jobs there, so find what fills it, such as another program that uses the same Valkey.",
       ),
     },
   },
@@ -5632,125 +5618,45 @@ export default class InstallationHealthUtil {
   }
 
   /*
-   * A Valkey restarted in the last day (ValkeyRestart, #12773): when, and
+   * Valkey restarted in the last day (ValkeyRestart, #12773): when, and
    * whether it kept what it held. Worth a look either way: a restart no
    * one made has a reason, such as running out of memory.
-   *
-   * Each Valkey under its own id (#13097): valkey-restarted for the main
-   * one, and valkey-restarted-queue for a queue Valkey of its own. The one
-   * that holds the queues says whether the jobs queued in it were kept.
-   * With a queue Valkey of its own, the main one holds no queued job: it
-   * says what it lost instead - push notifications whose delivery is not
-   * checked yet, locks, counts and caches - and to read its log, with no
-   * append-only advice, which keeps queued jobs.
    */
   private static valkeyRestartFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
-    const isSeparate: boolean = Boolean(facts.isQueueValkeySeparate);
-    const findings: Array<InstallationHealthFinding> = [];
-
-    const main: InstallationHealthFinding | null =
-      InstallationHealthUtil.valkeyRestartFinding({
-        facts: facts,
-        snapshot: facts.valkeyHealth,
-        id: InstallationHealthFindingId.ValkeyRestarted,
-        instance: "Valkey",
-        holds: isSeparate ? "cache" : "queues",
-      });
-
-    if (main) {
-      findings.push(main);
-    }
-
-    if (isSeparate) {
-      const queue: InstallationHealthFinding | null =
-        InstallationHealthUtil.valkeyRestartFinding({
-          facts: facts,
-          snapshot: facts.queueValkeyHealth,
-          id: `${InstallationHealthFindingId.ValkeyRestarted}-queue`,
-          instance: "Queue Valkey",
-          holds: "queues-of-its-own",
-        });
-
-      if (queue) {
-        findings.push(queue);
-      }
-    }
-
-    return findings;
-  }
-
-  /*
-   * One Valkey's restart, in the words of what it holds: the queues
-   * ("queues"), the queues on a Valkey of their own ("queues-of-its-own",
-   * whose append-only file is its own configuration's, not
-   * VALKEY_APPEND_ONLY's), or no queued job ("cache"). Null when it did not
-   * restart in the last day, or that cannot be told.
-   */
-  private static valkeyRestartFinding(data: {
-    facts: InstallationHealthFacts;
-    snapshot: InstallationHealthValkeySnapshot | null | undefined;
-    id: string;
-    instance: string;
-    holds: "queues" | "queues-of-its-own" | "cache";
-  }): InstallationHealthFinding | null {
-    const snapshot: InstallationHealthValkeySnapshot | null | undefined =
-      data.snapshot;
     const restart: ValkeyRestart | null = ValkeyRestartUtil.getRestart({
-      uptimeInSeconds: snapshot?.uptimeInSeconds,
-      isAofEnabled: snapshot?.isAofEnabled,
-      history: data.facts.receivingHistory,
-      holdsQueues: data.holds !== "cache",
+      uptimeInSeconds: facts.valkeyHealth?.uptimeInSeconds,
+      isAofEnabled: facts.valkeyHealth?.isAofEnabled,
+      history: facts.receivingHistory,
     });
 
     if (!restart) {
-      return null;
+      return [];
     }
 
+    const id: InstallationHealthFindingId =
+      InstallationHealthFindingId.ValkeyRestarted;
     const words: { title: string; words: string; fix: string } =
-      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyRestarted];
-    let sentence: string = words.words;
-    let fix: string = INSTALLATION_HEALTH_VALKEY_RESTARTED.keptFix;
+      INSTALLATION_HEALTH_WORDS[id];
 
-    if (data.holds === "cache") {
-      sentence = restart.isKept
-        ? INSTALLATION_HEALTH_VALKEY_RESTARTED.cacheKept
-        : INSTALLATION_HEALTH_VALKEY_RESTARTED.cache;
-      fix = restart.isKept
-        ? INSTALLATION_HEALTH_VALKEY_RESTARTED.keptFix
-        : INSTALLATION_HEALTH_VALKEY_RESTARTED.cacheFix;
-    } else if (restart.isKept) {
-      sentence = INSTALLATION_HEALTH_VALKEY_RESTARTED.kept;
-    } else if (snapshot?.isAofEnabled) {
-      fix = INSTALLATION_HEALTH_VALKEY_RESTARTED.withFileFix;
-    } else if (data.holds === "queues-of-its-own") {
-      fix = getInstallKindWords({
-        installKind: data.facts.installKind,
-        both: INSTALLATION_HEALTH_VALKEY_RESTARTED.queueFix,
-        byInstallKind: INSTALLATION_HEALTH_VALKEY_RESTARTED.queueFixOn,
-      });
-    } else {
-      fix = InstallationHealthUtil.getFix(
-        InstallationHealthFindingId.ValkeyRestarted,
-        data.facts.installKind,
-      );
-    }
-
-    return InstallationHealthUtil.finding({
-      id: data.id,
-      level: InstallationHealthLevel.Warn,
-      title: words.title,
-      words: sentence,
-      fix: fix,
-      values: { instance: data.instance },
-      times: { restartedAt: restart.restartedAt.toISOString() },
-      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
-      guidePath: InstallationHealthUtil.getGuide(
-        data.id,
-        data.facts.installKind,
-      ),
-    });
+    return [
+      InstallationHealthUtil.finding({
+        id: id,
+        level: InstallationHealthLevel.Warn,
+        title: words.title,
+        words: restart.isKept
+          ? INSTALLATION_HEALTH_VALKEY_RESTARTED.kept
+          : words.words,
+        fix: restart.isKept
+          ? INSTALLATION_HEALTH_VALKEY_RESTARTED.keptFix
+          : words.fix,
+        values: { instance: "Valkey" },
+        times: { restartedAt: restart.restartedAt.toISOString() },
+        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+        guidePath: InstallationHealthUtil.getGuide(id, facts.installKind),
+      }),
+    ];
   }
 
   /*

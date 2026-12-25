@@ -210,7 +210,7 @@ HashiCorp Vault では、その CSI プロバイダーを使ってください�
 
 ## 保存データを保護する
 
-OneUptime は、構成を PostgreSQL に、テレメトリを ClickHouse に、キャッシュとキューを Valkey に保持します。それらが使うボリュームは、ストレージプラットフォームで暗号化してください。バックアップを取り、復元をテストします: [バックアップ](/docs/installation/backups) にあるとおり、Enterprise Edition は PostgreSQL と ClickHouse を、自分で運用する S3 互換ストレージにバックアップします。
+OneUptime は、構成とジョブのキューを PostgreSQL に、テレメトリを ClickHouse に、キャッシュを Valkey に保持します。それらが使うボリュームは、ストレージプラットフォームで暗号化してください。バックアップを取り、復元をテストします: [バックアップ](/docs/installation/backups) にあるとおり、Enterprise Edition は PostgreSQL と ClickHouse を、自分で運用する S3 互換ストレージにバックアップします。
 
 ClickHouse は独自の記録も保持します。実行するすべてのクエリを値を埋めた状態で `system.query_log` に書き込み、`debug` と `trace` のログレベルでは、計画した条件をサーバーログと `system.text_log` に書き込みます。セキュリティスキャンは、探す語句がどのログレベルでもこれらの記録に残らないように送ります。個人の値を比較する読み取りも同じように値を送り、クラスターでは、各シャードに送られて記録されるクエリにも値が残りません: 対象は、誰かが検索したアドレスと、スクラブルールがそれを隠すトークン、セキュリティケースのメール、アドレス、URL、ハッシュ、脅威インテリジェンスで照会した値、ウォッチリストのエントリ、ネットワークトラフィックを読み取るアドレス、値を含むメトリクス名、そして独自のものを含むデータ型のパターンです。ClickHouse を古いアナライザー (`enable_analyzer = 0`) に設定すると、24.8 を含む一部のバージョンの `trace` 行には、これらの読み取りの一つがインデックスで照会した値がまだ表示されることがあります。ログ検索のテキストやフィルターに入力したアドレスなど、そのほかの読み取りは値をそのまま送ります。OneUptime 自身の ClickHouse は `warning` でログを記録し、システムログを限られた期間だけ保持します。独自の ClickHouse を動かす場合も同じようにしてください: [Clickhouse/config.d](https://github.com/OneUptime/oneuptime/tree/main/Clickhouse/config.d) のファイルと同じく、`<logger><level>warning</level></logger>` を設定し、`system.query_log` と `system.text_log` に TTL を設定します。
 

@@ -365,7 +365,7 @@ This release records the tables of HTTP requests; background jobs and queues; sc
 | `worker.job.retry.count` | काउंटर | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | विफल प्रयास के बाद फिर से शुरू किए गए जॉब |
 | `worker.job.stalled.count` | काउंटर | `1` | `messaging.system`, `messaging.destination.name` | वे जॉब जिनके worker ने उनके पूरा होने से पहले उनका लॉक रिन्यू करना बंद कर दिया |
 | `worker.error.count` | काउंटर | `1` | `messaging.system`, `messaging.destination.name` | किसी क्यू के worker की अपनी त्रुटियाँ, जैसे PostgreSQL से कनेक्शन टूट जाना |
-| `queue.enqueue.count` | काउंटर | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | क्यू में जोड़े गए जॉब, `outcome` के हिसाब से: `enqueued`, `deduplicated`, या उस जॉब के लिए `error` जिसे जोड़ा नहीं जा सका, जैसे वह जॉब जिसे क्यू वाले Valkey के उपलब्ध न रहने के दौरान अस्वीकार किया गया |
+| `queue.enqueue.count` | काउंटर | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | क्यू में जोड़े गए जॉब, `outcome` के हिसाब से: `enqueued`, `deduplicated`, या उस जॉब के लिए `error` जिसे जोड़ा नहीं जा सका, जैसे वह जॉब जिसे PostgreSQL ने नहीं लिया |
 | `queue.size` | गेज | `1` | `messaging.system`, `messaging.destination.name`, `state` | अभी हर क्यू में मौजूद जॉब, `state` के हिसाब से: `waiting`, `active`, `delayed`, `failed` और बाकी |
 
 ### शेड्यूल किए गए जॉब
@@ -401,7 +401,7 @@ OneUptime के अपने PostgreSQL, ClickHouse और Valkey। `db.system
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | काउंटर | `1` | `redis.client` | Valkey से दोबारा कनेक्शन, `redis.client` के हिसाब से: `primary`, क्यू के लिए `bullmq`, किसी क्यू जॉब के बाहर जोड़े गए जॉब के लिए `bullmq-fail-fast`, जो क्यू वाला Valkey न होने पर अस्वीकार कर दिए जाते हैं, या `job-data` उस डेटा के लिए जिसे क्यू में रखे जॉब एक अलग क्यू Valkey से पढ़ते हैं |
+| `oneuptime.redis.reconnect.count` | काउंटर | `1` | `redis.client` | Valkey से दोबारा कनेक्शन। `redis.client` हमेशा `primary` होता है |
 | `oneuptime.redis.connected` | गेज | `1` | `redis.client` | `1` जब तक क्लाइंट Valkey से कनेक्टेड है, `0` जब तक नहीं है |
 | `oneuptime.cache.request.count` | काउंटर | `1` | `cache.tier`, `outcome` | कैश लुकअप, `cache.tier` और `outcome` के हिसाब से: `hit`, `miss` या `error` |
 | `oneuptime.cache.eviction.count` | काउंटर | `1` | `cache.tier`, `reason` | वे एंट्री जिन्हें किसी इन-मेमोरी कैश ने हटा दिया या लेने से मना कर दिया, `reason` के हिसाब से |

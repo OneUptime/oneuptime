@@ -199,7 +199,7 @@ Wat zo'n verplaatsing betekent voor een upgrade, en voor teruggaan:
 
 - PostgreSQL start niet op gegevens die een andere hoofdversie heeft gemaakt, oudere of nieuwere. De hoofdversie verplaatsen vraagt een dump en een terugzetting, die geen enkele release voor u doet, dus teruggaan over zo'n verplaatsing heen vraagt de back-up van ervoor. Docker Compose draait 15 sinds 7.0.738.
 - ClickHouse leest wat een oudere ClickHouse schreef, maar een oudere leest misschien niet wat een nieuwere schreef. Teruggaan over een verplaatsing naar een nieuwere versie heen, zoals van 11.6.1 naar een release daarvóór, kan de ClickHouse-back-up van vóór de upgrade vragen. Teruggaan van `26.7.38.18` naar `26.7` blijft binnen één versie.
-- Valkey bevat wachtrijen en gecachte waarden, geen records, en start leeg wanneer zijn engine verandert, zoals [Upgraden van OneUptime 12 → 13](#upgraden-van-oneuptime-12-13) beschrijft. Teruggaan naar een oudere engine kost de taken die erin stonden, meer niet.
+- Valkey bevat gecachte waarden en, in releases vóór 18.8.0, de takenwachtrijen, geen records, en start leeg wanneer zijn engine verandert, zoals [Upgraden van OneUptime 12 → 13](#upgraden-van-oneuptime-12-13) beschrijft. Teruggaan naar een oudere engine kost de taken die erin stonden, meer niet.
 
 `npm run rollback` en `helm rollback` zetten de images van de datastores samen met de rest terug, dus teruggaan over een rij van de tabel heen start het oudere image op de gegevens die het nieuwere achterliet.
 

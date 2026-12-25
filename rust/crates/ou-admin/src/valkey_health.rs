@@ -498,18 +498,15 @@ fn restart_finding(
     if recorded_from > receiving.starts_at && recorded_from > restarted_at - RESTART_RECORD_MARGIN {
         return None;
     }
-    let catalogue = catalogue();
-    let built =
+    let mut built =
         of_valkey("valkey-restarted", false, install_kind).time("restartedAt", restarted_at);
-    Some(if info.is_aof_enabled == Some(true) {
-        built
+    if info.is_aof_enabled == Some(true) {
+        let catalogue = catalogue();
+        built = built
             .words(catalogue.sentence("valkeyRestartedKept"))
-            .fix(catalogue.sentence("valkeyRestartedKeptFix"))
-    } else {
-        built
-            .words(catalogue.sentence("valkeyRestartedEmpty"))
-            .fix(catalogue.sentence("valkeyRestartedEmptyFix"))
-    })
+            .fix(catalogue.sentence("valkeyRestartedKeptFix"));
+    }
+    Some(built)
 }
 
 #[cfg(test)]

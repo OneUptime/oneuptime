@@ -493,7 +493,7 @@ const valkeyFindings = (answer, finding) => {
       finding(
         "valkey",
         "fix",
-        "Valkey does not answer inside its container, so OneUptime cannot queue its work.",
+        "Valkey does not answer inside its container, so nobody can sign in, and open pages no longer update by themselves.",
         "Read its log with npm run logs -- valkey.",
         answer.said ? [answer.said] : [],
       ),
@@ -505,7 +505,7 @@ const valkeyFindings = (answer, finding) => {
       finding(
         "valkey-memory",
         "fix",
-        `Valkey is full: it holds ${answer.usedText} of the ${answer.maxText} it may use (VALKEY_MAX_MEMORY), so it refuses new jobs and telemetry.`,
+        `Valkey is full: it holds ${answer.usedText} of the ${answer.maxText} it may use (VALKEY_MAX_MEMORY), so OneUptime refuses telemetry, and nobody can sign in once the rest is used.`,
         `If the server has memory to spare, raise VALKEY_MAX_MEMORY in ${CONFIG_FILE}, then run npm start.`,
       ),
     ];

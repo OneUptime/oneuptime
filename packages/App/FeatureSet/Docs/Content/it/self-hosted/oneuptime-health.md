@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey non risponde
 
-Valkey contiene la cache di OneUptime, i contatori dei suoi limiti di frequenza e i suoi lock, e trasporta gli aggiornamenti in tempo reale. Finché non risponde, gli aggiornamenti in tempo reale si fermano, e così tutto ciò che ha bisogno di un contatore o di un lock. Le cause abituali: il suo container o pod si è fermato, ha esaurito la memoria, oppure la password con cui OneUptime si connette non è quella di Valkey.
+Valkey contiene la cache di OneUptime, i contatori dei suoi limiti di frequenza e i suoi lock, e trasporta gli aggiornamenti in tempo reale. Finché non risponde, gli aggiornamenti in tempo reale si fermano e nessuno può accedere, perché i tentativi non si possono contare. I monitor, gli avvisi di reperibilità e gli altri job in background continuano. Le cause abituali: il suo container o pod si è fermato, ha esaurito la memoria, oppure la password con cui OneUptime si connette non è quella di Valkey.
 
 :::tabs
 @tab Docker Compose
@@ -462,7 +462,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of Post
 
 ### Criterio di rimozione Valkey
 
-Valkey scarta chiavi per fare spazio quando il suo `maxmemory-policy` non è `noeviction`. Le code dei job in background e i loro lock risiedono in Valkey, quindi può scartare un job o un lock senza dire nulla.
+Valkey scarta chiavi per fare spazio quando il suo `maxmemory-policy` non è `noeviction`. I lock e i contatori di OneUptime risiedono in Valkey, quindi può scartare un lock o un contatore senza dire nulla.
 
 :::tabs
 @tab Docker Compose
@@ -481,7 +481,7 @@ Il Valkey del chart si avvia con `noeviction`: mantienilo se imposti `valkey.com
 
 ### Memoria Valkey
 
-Valkey è vicino al suo `maxmemory`, oppure non ne ha. Quando è pieno rifiuta le scritture: i job in background non possono essere messi in coda, e la telemetria viene rifiutata.
+Valkey è vicino al suo `maxmemory`, oppure non ne ha. Quando è pieno rifiuta le scritture: nessuno può accedere, e la telemetria viene rifiutata.
 
 Integrità di OneUptime giudica la sua memoria con un'unica regola nelle sue rilevazioni, in **Integrità > Capacità** e nelle sue email, e nelle notifiche di interruzione. Dal 70% di `maxmemory` merita un'occhiata: Capacità dice che è vicina al suo limite e invia un'email agli amministratori principali. Dall'85% è qualcosa da correggere: lì OneUptime rifiuta la telemetria (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`: quando lo imposti più basso, è qualcosa da correggere già da quel valore), l'email di Capacità è contrassegnata come critica, e parte una notifica di interruzione. La notifica dice che è finita quando Valkey torna sotto il 70%. Anche un Valkey senza `maxmemory` merita un'occhiata: cresce finché il suo server esaurisce la memoria, e viene allora ucciso.
 
@@ -491,7 +491,7 @@ Integrità di OneUptime giudica la sua memoria con un'unica regola nelle sue ril
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Aumenta `VALKEY_MAX_MEMORY` in `config.env` (`2gb` se vuoto), poi esegui `npm start`. Se le code continuano a crescere, i worker sono in ritardo: vedi [Quando nessun server elabora le code](/docs/self-hosted/architecture#quando-nessun-server-elabora-le-code).
+Aumenta `VALKEY_MAX_MEMORY` in `config.env` (`2gb` se vuoto), poi esegui `npm start`. OneUptime non vi conserva né telemetria né job in background, quindi scopri che cosa lo riempie, per esempio un altro programma che usa lo stesso Valkey.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
@@ -502,7 +502,7 @@ Aumenta `valkey.master.resources.limits.memory` (il `maxmemory` di Valkey ne è 
 
 ### Rimozioni di chiavi Valkey
 
-Valkey ha scartato chiavi per fare spazio, e con esse job in background, contatori dei limiti di frequenza o lock. Succede quando il criterio di rimozione non è `noeviction` e la memoria è piena. Sistema entrambi, come in [Criterio di rimozione Valkey](#criterio-di-rimozione-valkey) e [Memoria Valkey](#memoria-valkey).
+Valkey ha scartato chiavi per fare spazio, e con esse contatori dei limiti di frequenza, lock o dati in cache. Succede quando il criterio di rimozione non è `noeviction` e la memoria è piena. Sistema entrambi, come in [Criterio di rimozione Valkey](#criterio-di-rimozione-valkey) e [Memoria Valkey](#memoria-valkey).
 
 Valkey conta le chiavi che ha rimosso dal momento in cui si è avviato. Integrità di OneUptime ti dice quante ne ha rimosse negli ultimi 30 minuti, con il conteggio dall'avvio: ogni pochi minuti salva in Valkey una lettura dei contatori di Valkey, e le confronta. Mezz'ora dopo l'ultima rimozione la rilevazione scompare, e con lei la notifica di interruzione, senza riavviare Valkey. Senza una lettura precedente, un conteggio su un Valkey avviato da meno di un'ora conta come recente; uno su un Valkey in esecuzione da più tempo non viene riportato, perché OneUptime non può sapere quando è successo.
 
@@ -519,7 +519,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 ### Connessioni rifiutate da Valkey
 
-Valkey ha rifiutato connessioni perché ha raggiunto `maxclients`. Conta ogni connessione dell'app, dei worker e delle sonde.
+Valkey ha rifiutato connessioni perché ha raggiunto `maxclients`. Conta ogni connessione dell'app e dei worker.
 
 Come per le chiavi rimosse, Integrità di OneUptime ti dice quante ne ha rifiutate negli ultimi 30 minuti, e la rilevazione scompare mezz'ora dopo l'ultima. Da 100 in quel periodo è qualcosa da correggere.
 
@@ -733,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### Telemetria rifiutata
 
-OneUptime rifiuta la telemetria che non riesce a smaltire, e dice ai mittenti di riprovare più tardi. Rifiuta la telemetria di ogni progetto finché Valkey usa più di `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` della sua memoria, e un tipo di telemetria di un progetto finché ne attendono più di `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` batch. I monitor continuano a controllare in ogni caso.
+OneUptime rifiuta la telemetria che non riesce a smaltire, e dice ai mittenti di riprovare più tardi. Rifiuta la telemetria di ogni progetto finché Valkey usa più di `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` della sua memoria. Il buffer in cui la telemetria attende ClickHouse ha limiti propri: vedi [Buffer della telemetria quasi pieno](#buffer-della-telemetria-quasi-pieno). I monitor continuano a controllare in ogni caso.
 
 :::tabs
 @tab Docker Compose
@@ -742,14 +742,14 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- app
 ```
 
-Per ogni progetto: dai più memoria a Valkey con `VALKEY_MAX_MEMORY` in `config.env`, poi scopri perché la coda contiene così tanto: worker in ritardo, o ClickHouse che rifiuta ciò che salvano. Per un progetto: imposta i suoi budget nella sua pagina **Budget di acquisizione**, o aumenta `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` in `config.env`. Poi esegui `npm start`.
+Per ogni progetto: dai più memoria a Valkey con `VALKEY_MAX_MEMORY` in `config.env`. OneUptime non vi conserva né telemetria né job in background, quindi scopri che cosa lo riempie, per esempio un altro programma che usa lo stesso Valkey. Per un progetto: imposta i suoi budget nella sua pagina **Budget di acquisizione**. Poi esegui `npm start`.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-Per ogni progetto: aumenta `valkey.master.resources.limits.memory`, poi scopri perché la coda contiene così tanto: worker in ritardo, o ClickHouse che rifiuta ciò che salvano. Per un progetto: imposta i suoi budget nella sua pagina **Budget di acquisizione**, o aumenta `telemetry.projectQueueLimit`. Poi esegui `helm upgrade`.
+Per ogni progetto: aumenta `valkey.master.resources.limits.memory`. OneUptime non vi conserva né telemetria né job in background, quindi scopri che cosa lo riempie, per esempio un altro programma che usa lo stesso Valkey. Per un progetto: imposta i suoi budget nella sua pagina **Budget di acquisizione**. Poi esegui `helm upgrade`.
 :::
 
 ### Buffer della telemetria quasi pieno

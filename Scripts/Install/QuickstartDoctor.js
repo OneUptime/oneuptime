@@ -312,7 +312,7 @@ const datastoreFindingsOf = (stores, answers) => {
       finding(
         { id: "valkey", component: "valkey" },
         "fix",
-        `Valkey does not answer at ${where(stores.valkey)} (${reasonOf(answers.valkey.error, stores.valkey.host, stores.valkey.port)}), so background jobs and live updates stop.`,
+        `Valkey does not answer at ${where(stores.valkey)} (${reasonOf(answers.valkey.error, stores.valkey.host, stores.valkey.port)}), so nobody can sign in, and open pages no longer update by themselves.`,
         startFix("valkey", stores.valkey, "VALKEY_HOST"),
       ),
     );

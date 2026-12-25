@@ -59,7 +59,7 @@ export const QUEUE_FAILURES_COPY: {
     "Each queue with failed jobs, and the reasons its latest failed jobs gave, the most frequent first. The log of the server that ran a job has its full error.",
   ),
   notChecked: translationKey(
-    "Valkey does not answer, so the failed jobs could not be read.",
+    "PostgreSQL does not answer, so the failed jobs could not be read.",
   ),
   // What a page that is not the server's answer (a proxy's, say) is said as.
   loadError: translationKey(

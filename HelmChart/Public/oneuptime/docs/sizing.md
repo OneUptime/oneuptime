@@ -237,15 +237,16 @@ side, and OneUptime emails its master admins when one crosses its threshold:
 - **Queues fall behind.** The oldest waiting job in a queue keeps getting
   older (Health > Queues). Workers at their most pods with a growing backlog
   need a bigger profile, or KEDA to add pods sooner.
-- **Telemetry is refused.** The ingest endpoints answer 429 while Valkey is
-  near its memory cap, or ClickHouse holds inserts (Health > Telemetry,
-  Health > ClickHouse).
+- **Telemetry is refused.** The ingest endpoints answer 429 while the buffer
+  on the pods' disks is nearly full, as when ClickHouse holds inserts back, or
+  while Valkey is near its memory cap (Health > Telemetry, Health >
+  ClickHouse).
 - **Postgres connections run short.** Connections in use stay near
   `max_connections` (Health > Postgres). Behind PgBouncer (`medium` and up),
   statements wait in its pool for one instead: raise `pgbouncer.defaultPoolSize`
   with `max_connections` (Health > Capacity).
 - **Valkey's memory runs high.** It refuses new writes at its cap, by design,
-  rather than evict queued work (Health > Redis).
+  rather than evict a lock or a count (Health > Valkey).
 - **ClickHouse's disk fills.** A disk 80% used or more is near its limit,
   and so is one forecast to fill within 14 days at the telemetry it takes a
   day and keeps (Health > Capacity shows each limit's last 30 days and when

@@ -4864,7 +4864,7 @@
                 "projectQueueLimit": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "Batches of one signal a project may have waiting in the telemetry queue before more of that signal are answered 429 with a Retry-After. 0 turns it off."
+                    "description": "Refuses nothing any more: before 18.8.0, the batches of one signal a project could have waiting in the telemetry queue in Valkey."
                 },
                 "valkeyMemoryLimitPercent": {
                     "type": "integer",

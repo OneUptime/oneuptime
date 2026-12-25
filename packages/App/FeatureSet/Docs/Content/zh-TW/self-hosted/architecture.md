@@ -15,9 +15,9 @@ flowchart TB
         Probe["探測器"]
         subgraph Data["資料儲存"]
             direction LR
-            Postgres[("PostgreSQL<br/>設定<br/>與狀態")]
+            Postgres[("PostgreSQL<br/>設定、狀態<br/>與佇列")]
             ClickHouse[("ClickHouse<br/>記錄、指標、<br/>追蹤")]
-            Valkey[("Valkey<br/>快取與<br/>佇列")]
+            Valkey[("Valkey<br/>快取、計數器<br/>與鎖定")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,11 +35,11 @@ flowchart TB
 ## 圖中呈現了什麼
 
 - 使用者透過 **ingress** 存取 OneUptime。ingress 終止 TLS，並把每個請求路由到應用程式：Dashboard、狀態頁、API，以及接收遙測資料的每個擷取端點。
-- **應用程式** 在 PostgreSQL 中讀寫自己的狀態，把遙測資料保存在 ClickHouse 中，並使用 Valkey（Redis 7.2 的 BSD 授權分支）作為快取，以及承載其背景工作所處理的佇列。
+- **應用程式** 把自己的狀態和背景工作的佇列保存在 PostgreSQL 中，把遙測資料保存在 ClickHouse 中，把快取、計數器和鎖定保存在 Valkey（Redis 7.2 的 BSD 授權分支）中。Valkey 還會傳遞即時更新。
 - **探測器** 可以執行在你的叢集內（建議），也可以執行在你網路中的其他位置。它們可以監控：
   - 防火牆後方的內部/私有服務。
   - 網際網路上的外部/公開資源。
-- 探測器的結果傳送到應用程式，在 Valkey 中排入佇列，再由背景工作處理並寫入你的資料儲存。位於你網路中其他位置的探測器，會透過 ingress 以你的 OneUptime URL 連到應用程式。
+- 探測器的結果傳送到應用程式，在 PostgreSQL 中排入佇列，再由背景工作處理並寫入你的資料儲存。位於你網路中其他位置的探測器，會透過 ingress 以你的 OneUptime URL 連到應用程式。
 - 遙測資料（指標、追蹤、記錄等）由同一個應用程式擷取，並儲存在 ClickHouse 中。
 
 > [!NOTE]
@@ -57,9 +57,9 @@ flowchart TB
 | 探測器 | `probe-1` | `probes` | 執行監測器檢查並把結果傳回。每個內建探測器都是所有專案都能使用的全域探測器。 |
 | Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
 | 全域 Runner | `global-runner` | `globalRunner` | 一個[全域 Runner](/docs/runbooks/agents#全域-runner)：它會執行所有未選擇自己 Runner 的專案的 JavaScript 步驟，每個步驟都在只能存取網際網路的沙箱中執行，並在每個未選擇 Runner 的程式碼儲存庫中執行 OneUptime AI 的程式碼修正。它持有自己的金鑰，不持有伺服器的任何其他東西。Bash、SSH 與 kubectl 步驟執行在你安裝到相應位置的 [Runner](/docs/runbooks/agents) 上。 |
-| PostgreSQL | `postgres` | `postgresql`，或 `postgresOperator.cnpg` | 專案、監測器、事件、使用者以及其他所有設定與狀態。 |
+| PostgreSQL | `postgres` | `postgresql`，或 `postgresOperator.cnpg` | 專案、監測器、事件、使用者以及其他所有設定與狀態。背景工作的佇列。 |
 | ClickHouse | `clickhouse` | `clickhouse`，或 `clickhouseOperator.altinity` | 記錄、指標、追蹤、例外、效能剖析與監測器記錄。 |
-| Valkey | `valkey` | `valkey` | 快取、工作佇列，以及待處理的推播回執之類的短期狀態。 |
+| Valkey | `valkey` | `valkey` | 快取、計數器、鎖定，以及待處理的推播回執之類的短期狀態。 |
 | ClamAV | `clamav` | `clamav`（預設關閉） | 在儲存之前掃描使用者傳送的檔案是否含有惡意軟體。僅在你開啟時執行：Docker Compose 用 `COMPOSE_PROFILES=clamav`，Helm 用 `clamav.enabled`。 |
 | SIP 語音閘道 | `sip-voice-gateway` | `sipVoiceGateway`（預設關閉） | 透過你自己的 SIP 電話系統撥打 OneUptime 的電話，語音在伺服器上產生，供無法連線電話服務商的安裝使用（參見 [離線隔離網路簡訊與語音通話](/docs/self-hosted/air-gapped-sms-and-calls)）。僅在你開啟時執行：Docker Compose 用 `COMPOSE_PROFILES=sip-voice-gateway`，Helm 用 `sipVoiceGateway.enabled`。 |
 
@@ -67,7 +67,7 @@ flowchart TB
 
 ## 背景工作
 
-OneUptime 自行執行的大部分工作，都以背景工作的形式透過 Valkey 中的佇列執行：待命呼叫與上報、心跳檢查、訂閱者通知、探測器結果、遙測、工作流程、運行手冊，以及 OneUptime 傳送給其主管理員、關於自身的警示。
+OneUptime 自行執行的大部分工作，都以背景工作的形式透過 PostgreSQL 中的佇列執行：待命呼叫與上報、心跳檢查、訂閱者通知、探測器結果、工作流程、運行手冊，以及 OneUptime 傳送給其主管理員、關於自身的警示。
 
 除非伺服器以 `DISABLE_QUEUE_WORKERS=true` 執行，否則它會處理這些佇列：
 
@@ -80,7 +80,7 @@ OneUptime 自行執行的大部分工作，都以背景工作的形式透過 Val
 
 ### 沒有伺服器處理佇列時
 
-當沒有伺服器從某個佇列取得工作時，其工作會等待，沒有任何一個會執行，但佇列看起來卻很平靜：排程的工作會留在佇列的延遲集合中，直到有 worker 來索取，因此沒有任何工作算作在等待。**OneUptime 健康狀態** 的頂部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 會指出這樣的佇列；當待命呼叫或通知也在其中時，會將其列為需要修正的問題。當已有 worker 連線但某個佇列的排程工作延遲超過五分鐘，以及 OneUptime 自己的檢查（負責傳送主管理員的警示和容量電子郵件）已有 15 分鐘沒有執行時，它們也會說明。
+當沒有伺服器從某個佇列取得工作時，其工作會等待，沒有任何一個會執行，但佇列看起來卻很平靜：每個排程工作只有一次執行（也就是下一次）在那裡等待，因此幾乎沒有工作算作在等待。**OneUptime 健康狀態** 的頂部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 會指出這樣的佇列；當待命呼叫或通知也在其中時，會將其列為需要修正的問題。當已有 worker 連線但某個佇列的排程工作延遲超過五分鐘，以及 OneUptime 自己的檢查（負責傳送主管理員的警示和容量電子郵件）已有 15 分鐘沒有執行時，它們也會說明。
 
 若要讓伺服器再次處理佇列：
 
@@ -96,34 +96,34 @@ OneUptime 自行執行的大部分工作，都以背景工作的形式透過 Val
 
 當這些佇列是 `WORKER_QUEUES=-critical` 留給 critical worker 的佇列（`WorkerCritical`、`MonitorIngest`、`TelemetryMonitorEvaluation` 和 `RecordCreatedFollowUp`）時，修正方法會改為指出 critical worker。在 Docker Compose 上，請確認 `COMPOSE_PROFILES` 包含 `critical-worker`，執行 `npm start`，並以 `npm run logs -- critical-worker` 閱讀它們的記錄：這些佇列的工作會在那裡說明失敗的原因。在 Kubernetes 上，以相同的方式查看 `<release>-critical-worker` Pod 為何沒有接手任何工作，並在其記錄中查看這些佇列的工作為何失敗；對於不斷重新啟動的 Pod，請調高 `criticalWorker.resources`。當 critical worker 跟不上時，OneUptime 健康狀態會在 Docker Compose 上指出 `CRITICAL_WORKER_REPLICAS`，在 Kubernetes 上指出 `criticalWorker.keda.maxReplicas` 或 `criticalWorker.replicaCount`。
 
-有些託管的 Valkey 和 Redis 服務不會回應 `CLIENT LIST`。在那裡，OneUptime 無法計算 worker 的數量，並會如實說明，而不是聲稱佇列健康：**OneUptime 健康狀態** 的頂部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 會將 **佇列背景工作程式** 列為無法執行的檢查，背景佇列頁面則會將其 worker 顯示為未知。排程工作延遲的佇列仍會被指出。
+OneUptime 在 PostgreSQL 中計算 worker 的數量，每個 worker 每 30 秒會在那裡登記一次自己正在取得某個佇列的工作。當無法讀取這些登記時，OneUptime 會如實說明，而不是聲稱佇列健康：**OneUptime 健康狀態** 的頂部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 會將 **佇列背景工作程式** 列為無法執行的檢查，背景佇列頁面則會將其 worker 顯示為未知。
 
 ### 排程工作停止或持續失敗時
 
-OneUptime 在這些佇列上執行約 280 個排程工作：待命上報、心跳檢查、資料保留、憑證續約，以及企業版上的備份。無論你是否將 OneUptime 自己的遙測傳送到任何地方，每次執行都會在 Valkey 中記錄它的開始時間、耗時和結束方式。**Admin Dashboard > OneUptime 健康狀態 > 排程工作** 在每種版別上都會列出每個工作，以及其排程、上次執行、該次執行的結束方式，以及連續失敗了幾次。
+OneUptime 在這些佇列上執行約 240 個排程工作：待命上報、心跳檢查、資料保留、憑證續約，以及企業版上的備份。無論你是否將 OneUptime 自己的遙測傳送到任何地方，每次執行都會在 Valkey 中（沒有 Valkey 時在 PostgreSQL 中）記錄它的開始時間、耗時和結束方式。**Admin Dashboard > OneUptime 健康狀態 > 排程工作** 在每種版別上都會列出每個工作，以及其排程、上次執行、該次執行的結束方式，以及連續失敗了幾次。
 
 **OneUptime 健康狀態** 的頂部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 會指出：
 
-- 已有三個間隔沒有啟動的工作：它的排程可能已從 Valkey 中消失。位於沒有伺服器處理之佇列上的工作，交由上述該佇列的發現處理。
+- 已有三個間隔沒有啟動的工作：它的下一次執行可能沒有排入佇列。位於沒有伺服器處理之佇列上的工作，交由上述該佇列的發現處理。
 - 最近三次執行都失敗或逾時的工作，並附上其最後一個錯誤。失敗的執行不會再次執行：該工作的下一次排程執行就是重試。
 - 最近三次執行都因上一次執行仍在進行而被略過的工作：一次執行所花的時間超過該工作排程允許的時間，因此該工作的執行頻率低於其排程。
 
 當工作是待命、上報或心跳工作時，沒有啟動或持續失敗就是需要修正的問題，否則值得查看。被略過的工作值得查看。只在有工作時才由其分派器執行的工作（例如擁有者通知工作）永遠不會被說成沒有執行：會被指出的是它的分派器。在新安裝上，或在 Valkey 重新啟動而遺失資料之後，沒有執行記錄的工作要等到經過三個間隔後才會被指出。
 
-停止的工作會在其排程恢復後再次執行：每個處理佇列的伺服器都會在啟動時、在與 Valkey 的連線恢復時，以及在執行期間 Valkey 遺失某個排程後的兩分鐘內放回其排程；遺失的原因可能是 `FLUSHALL`、`maxmemory-policy` 不是 `noeviction` 時的逐出，或在佇列儀表板中被移除。它會將放回的每個排程記錄為錯誤，並附上 `was missing from Valkey and was added again`。若要查看工作失敗的原因，請在這些伺服器的記錄中搜尋該工作的名稱：
+停止的工作在其下一次執行排入佇列後會再次執行：每個處理佇列的伺服器都會在啟動時將每個工作的下一次執行排入佇列，並在消失的執行到期後的幾秒內重新排入。它會將無法排入佇列的每次執行記錄為錯誤，並附上 `Could not queue the run of`。若要查看工作失敗的原因，請在這些伺服器的記錄中搜尋該工作的名稱：
 
 - **Docker Compose:** `npm run logs -- app`，或在由 `worker` 容器處理佇列時使用 `npm run logs -- worker`。
 - **Kubernetes:** `kubectl logs deploy/<release>-app`，或在設定了 `worker.enabled` 時使用 `kubectl logs deploy/<release>-worker`。
 
 ### 背景工作持續失敗時
 
-每個在最後一次嘗試後仍最終失敗的背景工作，都會依其佇列和名稱在 Valkey 中計數，並附上其最後一個錯誤的第一行（已移除機密）。完成時會自行移除的工作（例如監測器狀態變更的後續處理）不會留下失敗的工作，也會被計數。工作的資料永遠不會被保留。在時間限制時停止、並在寬限時間內返回的執行不算失敗。
+每個在最後一次嘗試後仍最終失敗的背景工作，都會依其佇列保存在 PostgreSQL 中，並附上它的資料、最後一個錯誤和它最後記錄的行（兩者都已移除機密）。每個佇列保留其最近 100 個失敗的工作，`MonitorIngest` 和 `TelemetryMonitorEvaluation` 保留最近 50 個，稽核日誌保留得更多，見下文。在時間限制時停止、並在寬限時間內返回的執行不算失敗。
 
-**Admin Dashboard > OneUptime 健康狀態 > 背景佇列** 在每種版別上都會列出過去一小時內失敗的背景工作：每個工作在過去 15 分鐘和這一小時內各失敗了幾次、第一次和最後一次失敗的時間，以及最後一次失敗的原因。當同一個佇列在過去 15 分鐘內有 10 個以上的工作失敗時，**OneUptime 健康狀態** 的頂部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 會指出該佇列、最後失敗的工作及其錯誤，並列為值得查看。在企業版上，**Admin Dashboard > OneUptime 健康狀態 > 背景佇列** 會將該佇列顯示為失敗中，過去一小時內失敗較少的佇列則會顯示失敗了幾次。佇列保留的失敗工作，無論多舊，都不會再讓它變成紅色。
+**Admin Dashboard > OneUptime 健康狀態 > 背景佇列** 在每種版別上都會列出過去一小時內失敗的背景工作：每個工作在過去 15 分鐘和這一小時內各失敗了幾次、第一次和最後一次失敗的時間，以及最後一次失敗的原因。只計算佇列保留的失敗工作。當同一個佇列在過去 15 分鐘內有 10 個以上的工作失敗時，**OneUptime 健康狀態** 的頂部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 會指出該佇列、最後失敗的工作及其錯誤，並列為值得查看。在企業版上，**Admin Dashboard > OneUptime 健康狀態 > 背景佇列** 會將該佇列顯示為失敗中，過去一小時內失敗較少的佇列則會顯示失敗了幾次。佇列保留的失敗工作，無論多舊，都不會再讓它變成紅色。
 
 若要查看工作失敗的原因，請閱讀清單顯示的錯誤，然後以上述指令閱讀處理佇列之伺服器的記錄：每次失敗都會記錄為 `Queue job failed`，並附上工作的名稱。修正錯誤指出的問題，常見的是拒絕 OneUptime 的郵件伺服器、Webhook 或其他服務。工作不再失敗之後，計數會隨著這一小時過去而下降。
 
-修正之後，請再次執行失敗的工作。清單中，佇列會保留其失敗工作的工作會有 **重試**（將它的每個失敗工作再執行一次）和 **捨棄**（在你確認後將它們連同其資料一起移除）。兩者都會作用於佇列保留的該工作的每個失敗工作，無論多舊。完成時會自行移除的工作不會保留失敗的工作，因此兩者都沒有。在企業版上，**背景佇列** 上佇列旁的 **檢視失敗** 會顯示其失敗的工作，並提供 **全部重試** 和 **全部捨棄**。只有主管理員可以使用它們，**Admin Dashboard > OneUptime 健康狀態 > 執行個體記錄** 會記錄每次使用：誰、哪個佇列和工作，以及多少個工作。你不再需要佇列儀表板（`ENABLE_QUEUE_DASHBOARD`）來做這件事。
+修正之後，請再次執行失敗的工作。清單中的每個工作都有 **重試**（將它的每個失敗工作再執行一次）和 **捨棄**（在你確認後將它們連同其資料一起移除）。兩者都會作用於佇列保留的該工作的每個失敗工作，無論多舊。在企業版上，**背景佇列** 上佇列旁的 **檢視失敗** 會顯示其失敗的工作，並提供 **全部重試** 和 **全部捨棄**。只有主管理員可以使用它們，**Admin Dashboard > OneUptime 健康狀態 > 執行個體記錄** 會記錄每次使用：誰、哪個佇列和工作，以及多少個工作。你不再需要佇列儀表板（`ENABLE_QUEUE_DASHBOARD`）來做這件事。
 
 ### 稽核日誌項目無法儲存時
 

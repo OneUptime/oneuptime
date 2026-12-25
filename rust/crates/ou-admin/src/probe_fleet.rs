@@ -1444,7 +1444,7 @@ fn evaluate_to_json(replicas: &[ReplicaDiagnostics]) -> (Value, usize, usize, Ma
                     replica.device_batcher_dropped_count,
                     replica.device_batcher_queue_size
                 ),
-                "Check Probe-to-App connectivity, App ingest capacity, and Valkey/BullMQ queue backpressure.",
+                "Check Probe-to-App connectivity, App ingest capacity, and whether the MonitorIngest queue is behind (Admin Dashboard > Health).",
             );
         }
 

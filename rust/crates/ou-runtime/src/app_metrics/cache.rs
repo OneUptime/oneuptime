@@ -8,7 +8,7 @@ pub static REDIS_RECONNECT_COUNT: Metric = counter(
     "oneuptime.redis.reconnect.count",
     "1",
     &["redis.client"],
-    "Number of Valkey/Redis reconnect attempts, partitioned by client role (primary, bullmq, bullmq-fail-fast or job-data).",
+    "Number of Valkey/Redis reconnect attempts, partitioned by client role (primary).",
 );
 pub static REDIS_CONNECTED: Metric = gauge(
     "oneuptime.redis.connected",

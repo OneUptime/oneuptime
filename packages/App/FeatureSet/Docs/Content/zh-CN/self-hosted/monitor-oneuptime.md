@@ -365,7 +365,7 @@ OneUptime 在 PostgreSQL 中排队并在后台运行的任务：遥测摄取、�
 | `worker.job.retry.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name`、`messaging.operation.name` | 一次尝试失败后重新开始的任务 |
 | `worker.job.stalled.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name` | 在完成之前其 worker 停止续期锁的任务 |
 | `worker.error.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name` | 队列的 worker 自身的错误，例如与 PostgreSQL 的连接断开 |
-| `queue.enqueue.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name`、`outcome` | 添加到队列的任务，按 `outcome` 区分：`enqueued`、`deduplicated`，或者对于无法添加的任务为 `error`，例如在队列所用的 Valkey 不可用时被拒绝的任务 |
+| `queue.enqueue.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name`、`outcome` | 添加到队列的任务，按 `outcome` 区分：`enqueued`、`deduplicated`，或者对于无法添加的任务为 `error`，例如 PostgreSQL 没有接受的任务 |
 | `queue.size` | 仪表 | `1` | `messaging.system`、`messaging.destination.name`、`state` | 当前每个队列中的任务，按 `state` 区分：`waiting`、`active`、`delayed`、`failed` 等 |
 
 ### 计划任务
@@ -401,7 +401,7 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指明
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | 计数器 | `1` | `redis.client` | 与 Valkey 的重新连接，按 `redis.client` 区分：`primary`；队列为 `bullmq`；在队列任务之外添加的任务为 `bullmq-fail-fast`，这些任务在队列所用的 Valkey 不可用时会被拒绝；排队的任务从单独的队列 Valkey 读取的数据则为 `job-data` |
+| `oneuptime.redis.reconnect.count` | 计数器 | `1` | `redis.client` | 与 Valkey 的重新连接。`redis.client` 始终为 `primary` |
 | `oneuptime.redis.connected` | 仪表 | `1` | `redis.client` | 客户端连接到 Valkey 时为 `1`，未连接时为 `0` |
 | `oneuptime.cache.request.count` | 计数器 | `1` | `cache.tier`、`outcome` | 缓存查找，按 `cache.tier` 和 `outcome` 区分：`hit`、`miss` 或 `error` |
 | `oneuptime.cache.eviction.count` | 计数器 | `1` | `cache.tier`、`reason` | 内存缓存丢弃或拒绝的条目，按 `reason` 区分 |

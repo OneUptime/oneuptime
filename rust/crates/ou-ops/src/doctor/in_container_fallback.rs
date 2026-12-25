@@ -502,7 +502,7 @@ pub fn valkey_findings(answer: &ValkeyAnswer) -> Vec<Finding> {
         ValkeyAnswer::Failed { said } => {
             let mut entry = Finding::fix(
                 "valkey",
-                "Valkey does not answer inside its container, so OneUptime cannot queue its work.",
+                "Valkey does not answer inside its container, so nobody can sign in, and open pages no longer update by themselves.",
                 "Read its log with npm run logs -- valkey.",
             );
             if !said.is_empty() {
@@ -520,7 +520,7 @@ pub fn valkey_findings(answer: &ValkeyAnswer) -> Vec<Finding> {
                 vec![Finding::fix(
                     "valkey-memory",
                     format!(
-                        "Valkey is full: it holds {used_text} of the {max_text} it may use (VALKEY_MAX_MEMORY), so it refuses new jobs and telemetry."
+                        "Valkey is full: it holds {used_text} of the {max_text} it may use (VALKEY_MAX_MEMORY), so OneUptime refuses telemetry, and nobody can sign in once the rest is used."
                     ),
                     format!(
                         "If the server has memory to spare, raise VALKEY_MAX_MEMORY in {CONFIG_FILE}, then run npm start."

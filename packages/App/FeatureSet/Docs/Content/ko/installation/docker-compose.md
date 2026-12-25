@@ -1390,7 +1390,7 @@ DATABASE_PORT=6432
 | `telemetry-writer` | 고정 크기 ClickHouse 팬인 쓰기 계층(`TELEMETRY_WRITER_REPLICAS`, 기본값 `2`). | `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`를 설정합니다. |
 | `pgbouncer` | 내부 포트 `6432`의 PgBouncer 트랜잭션 커넥션 풀러. | `DATABASE_HOST=pgbouncer`와 `DATABASE_PORT=6432`를 설정합니다. |
 
-`config.env`가 실행되지 않을 계층에 일을 넘기고 있으면 `npm start`는 무엇이든 시작하기 전에 멈추고 무엇을 추가해야 하는지 알려 줍니다. `worker` 서비스 없이 `DISABLE_QUEUE_WORKERS=true`를 설정하면 큐를 처리할 곳이 없어 알림이 하나도 보내지지 않고 예약된 작업도 실행되지 않으며, `critical-worker` 서비스 없이 `WORKER_QUEUES=-critical`을 설정하면 온콜 호출을 처리할 곳이 없습니다. 이 서버의 Valkey를 함께 쓰는 워커처럼 계층이 다른 서버에서 실행된다면 `config.env`에 `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`처럼 지정하세요.
+`config.env`가 실행되지 않을 계층에 일을 넘기고 있으면 `npm start`는 무엇이든 시작하기 전에 멈추고 무엇을 추가해야 하는지 알려 줍니다. `worker` 서비스 없이 `DISABLE_QUEUE_WORKERS=true`를 설정하면 큐를 처리할 곳이 없어 알림이 하나도 보내지지 않고 예약된 작업도 실행되지 않으며, `critical-worker` 서비스 없이 `WORKER_QUEUES=-critical`을 설정하면 온콜 호출을 처리할 곳이 없습니다. 이 서버의 PostgreSQL에서 작업을 가져가는 워커처럼 계층이 다른 서버에서 실행된다면 `config.env`에 `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`처럼 지정하세요.
 
 `worker` 컨테이너는 큐 워커만 시작하고(`APP_ROLE=worker`), `telemetry-writer` 컨테이너는 텔레메트리 엔드포인트만 시작합니다(`APP_ROLE=telemetry-writer`). 둘 다 API, UI, 문서를 제공하지 않으며 gRPC를 통한 OTLP나 MQTT도 수신하지 않습니다. 둘 중 하나가 API, UI, 문서도 시작하게 하려면 `config.env`에 `WORKER_APP_ROLE=all` 또는 `TELEMETRY_WRITER_APP_ROLE=all`을 설정하세요. `critical-worker` 컨테이너는 `config.env`의 `WORKER_QUEUES`가 다른 컨테이너에 무엇을 주든 크리티컬 큐의 워커만 시작합니다(`APP_ROLE=critical-worker`, `WORKER_QUEUES=critical`).
 
@@ -1635,7 +1635,7 @@ docker compose -f compose.quickstart.yml up -d
 
 `npm run update`와 마찬가지로 새 릴리스의 데이터베이스 마이그레이션은 앱이 시작할 때 실행됩니다. `up -d`는 마이그레이션을 최대 20분까지 기다리며, 앱이 준비되면 `ingress`, `probe-1`, `global-runner`를 시작합니다. `docker compose -f compose.quickstart.yml logs app`이 아직 `Still applying`을 표시하는데 `dependency failed to start`로 멈추면, 마이그레이션이 끝나기를 기다린 다음 `docker compose -f compose.quickstart.yml up -d`를 다시 실행하세요.
 
-18.4.0 다음 릴리스부터 빠른 시작의 Valkey는 데이터를 `valkey` 볼륨에 보관하고, 전체 설치의 Valkey처럼 `.env`에서 `VALKEY_APPEND_ONLY`를 읽습니다. 지정하지 않으면 `no`가 적용되며, Valkey는 이전처럼 디스크에 아무것도 보관하지 않습니다. Valkey가 다시 시작되어도 실행을 기다리는 작업과 이미 받은 텔레메트리를 유지하려면 그곳에 `VALKEY_APPEND_ONLY=yes`를 설정하세요. 함께 제공되는 ClamAV는 `.env`에 `COMPOSE_PROFILES=clamav`가 있을 때만 시작되며, `CLAMAV_HOST=clamav`도 있으면 OneUptime이 업로드된 파일을 이 ClamAV로 검사합니다.
+18.4.0 다음 릴리스부터 빠른 시작의 Valkey는 데이터를 `valkey` 볼륨에 보관하고, 전체 설치의 Valkey처럼 `.env`에서 `VALKEY_APPEND_ONLY`를 읽습니다. 지정하지 않으면 `no`가 적용되며, Valkey는 이전처럼 디스크에 아무것도 보관하지 않습니다. Valkey가 다시 시작되어도 아직 아무도 답하지 않은 워크플로 승인과 요청 제한 카운터 같은 카운터를 유지하려면 그곳에 `VALKEY_APPEND_ONLY=yes`를 설정하세요. 함께 제공되는 ClamAV는 `.env`에 `COMPOSE_PROFILES=clamav`가 있을 때만 시작되며, `CLAMAV_HOST=clamav`도 있으면 OneUptime이 업로드된 파일을 이 ClamAV로 검사합니다.
 
 새 파일은 옆의 `certs` 폴더를 ingress에, `TRUSTED_CA_CERTIFICATES_FILE`이 가리키는 파일을 앱, ingress, 프로브, 글로벌 Runner, doctor에도 전체 설치와 같은 방식으로 마운트합니다. 따라서 직접 준비한 인증서와 자체 인증 기관을 `.env`에서 쓸 수 있습니다. `certs` 폴더가 없으면 Docker가 빈 폴더를 만듭니다. `.env`에 이미 `TRUSTED_CA_CERTIFICATES_FILE`을 설정해 두었다면(이전에는 어떤 컨테이너에도 전달되지 않았습니다), 업데이트하기 전에 그 파일을 제자리에 두세요. 파일이 없는 동안 `up -d`는 어떤 컨테이너도 교체하기 전에 Docker의 `bind source path does not exist`로 멈춥니다.
 
@@ -1671,7 +1671,7 @@ docker compose -f compose.quickstart.yml up -d
 npm run doctor
 ```
 
-잘못된 점을 심각한 것부터 나열하고 각 줄에 정확한 해결 방법을 보여 주며, 마지막에 **Everything looks right.** 또는 고칠 항목의 수를 표시합니다. 모든 컨테이너를 확인하고 실행 중이 아닌 컨테이너의 마지막 로그 줄을 보여 주며, `config.env`, `HOST`가 이 서버에 닿는지, 앞단의 프록시가 호스트 이름과 `X-Forwarded-Proto`를 그대로 전달하는지, `PROVISION_SSL`이 켜져 있을 때의 인증서, 남은 디스크 공간도 확인합니다. 또한 OneUptime에 스스로 보는 상태를 묻습니다. PostgreSQL, ClickHouse, Valkey, 마이그레이션, 큐, 받았다가 잃어버린 텔레메트리와 지난 하루 동안 수신하지 못한 시간, 큐에 너무 많이 쌓여 지금 거부하는 텔레메트리, PostgreSQL, ClickHouse, Valkey의 시계가 자신의 시계와 맞는지, 버전, 그리고 이메일과 프로브 같은 서버 설정 단계입니다. 실행하지 못한 OneUptime의 확인은 절대 통과로 세지 않습니다. 시간 초과된 쿼리처럼 자체 읽기에 실패한 확인은 이유와 함께 ! 표시가 붙으며, 실행하지 못한 확인이 하나라도 있으면 doctor는 **Everything looks right.** 대신 서버의 확인 중 몇 개가 아무것도 찾지 못했고 몇 개가 실행되지 못했는지로 끝납니다. 이런 확인에는 각각 몇 초가 주어지므로 OneUptime은 doctor가 기다리는 10초 안에 응답합니다. 연결은 받지만 제때 응답하지 않는 데이터베이스는 너무 느리다고 ✗ 표시가 붙고, 시간이 다 된 확인은 실행하지 못한 확인으로 ! 표시가 붙습니다. 데이터베이스가 멈춰 응답이 없을 때처럼 OneUptime이 doctor에 전혀 응답하지 않으면 그것도 앱의 로그를 보여 주는 명령과 함께 ✗로 표시됩니다. • 표시된 줄은 알아 두면 좋은 정보일 뿐 문제가 아니며 개수에도 들어가지 않습니다. 이 서버에서 꺼져 있는 제품과 그것을 어디서 정했는지, 그리고 필요한 데이터베이스가 응답하지 않아 실행하지 못한 확인입니다. OneUptime이 모르는 이름이 `SERVER_PRODUCTS`에 있으면 살펴볼 만한 것으로 ! 표시가 붙습니다. `npm start`도 같은 확인으로 끝나며 확인이 필요한 것만 알려 줍니다. doctor는 Docker가 부팅할 때 시작되지 않아 재부팅 후 OneUptime이 다시 올라오지 않을 서버에 대해서도 경고하며, 이를 알 수 없는 서버에는 • 표시를 붙입니다.
+잘못된 점을 심각한 것부터 나열하고 각 줄에 정확한 해결 방법을 보여 주며, 마지막에 **Everything looks right.** 또는 고칠 항목의 수를 표시합니다. 모든 컨테이너를 확인하고 실행 중이 아닌 컨테이너의 마지막 로그 줄을 보여 주며, `config.env`, `HOST`가 이 서버에 닿는지, 앞단의 프록시가 호스트 이름과 `X-Forwarded-Proto`를 그대로 전달하는지, `PROVISION_SSL`이 켜져 있을 때의 인증서, 남은 디스크 공간도 확인합니다. 또한 OneUptime에 스스로 보는 상태를 묻습니다. PostgreSQL, ClickHouse, Valkey, 마이그레이션, 큐, 받았다가 잃어버린 텔레메트리와 지난 하루 동안 수신하지 못한 시간, 디스크의 버퍼나 Valkey의 메모리가 거의 가득 차서 지금 거부하는 텔레메트리, PostgreSQL, ClickHouse, Valkey의 시계가 자신의 시계와 맞는지, 버전, 그리고 이메일과 프로브 같은 서버 설정 단계입니다. 실행하지 못한 OneUptime의 확인은 절대 통과로 세지 않습니다. 시간 초과된 쿼리처럼 자체 읽기에 실패한 확인은 이유와 함께 ! 표시가 붙으며, 실행하지 못한 확인이 하나라도 있으면 doctor는 **Everything looks right.** 대신 서버의 확인 중 몇 개가 아무것도 찾지 못했고 몇 개가 실행되지 못했는지로 끝납니다. 이런 확인에는 각각 몇 초가 주어지므로 OneUptime은 doctor가 기다리는 10초 안에 응답합니다. 연결은 받지만 제때 응답하지 않는 데이터베이스는 너무 느리다고 ✗ 표시가 붙고, 시간이 다 된 확인은 실행하지 못한 확인으로 ! 표시가 붙습니다. 데이터베이스가 멈춰 응답이 없을 때처럼 OneUptime이 doctor에 전혀 응답하지 않으면 그것도 앱의 로그를 보여 주는 명령과 함께 ✗로 표시됩니다. • 표시된 줄은 알아 두면 좋은 정보일 뿐 문제가 아니며 개수에도 들어가지 않습니다. 이 서버에서 꺼져 있는 제품과 그것을 어디서 정했는지, 그리고 필요한 데이터베이스가 응답하지 않아 실행하지 못한 확인입니다. OneUptime이 모르는 이름이 `SERVER_PRODUCTS`에 있으면 살펴볼 만한 것으로 ! 표시가 붙습니다. `npm start`도 같은 확인으로 끝나며 확인이 필요한 것만 알려 줍니다. doctor는 Docker가 부팅할 때 시작되지 않아 재부팅 후 OneUptime이 다시 올라오지 않을 서버에 대해서도 경고하며, 이를 알 수 없는 서버에는 • 표시를 붙입니다.
 
 Docker Compose가 컨테이너를 시작하지 못했거나 OneUptime이 제때 응답하지 않아 시작이 실패하면, `npm start`는 멈추기 전에 doctor를 실행합니다. 화면에 마지막으로 남는 것은 무엇이 잘못되었는지와 그 해결 방법입니다. 그래도 오류로 끝나므로 `npm start`를 실행하는 스크립트도 멈춥니다. `npm run update`는 `npm start`로 끝나므로 업데이트도 마찬가지입니다.
 
@@ -1774,16 +1774,16 @@ OneUptime은 이메일, 프로브, 데이터베이스가 실패하면 마스터 
 | 주소 | `200`으로 응답하는 조건 |
 | --- | --- |
 | `/status/health` | **OneUptime 상태**에 고쳐야 할 것이 없습니다. |
-| `/status/ready` | 앱이 준비되었고 PostgreSQL과 Valkey에 연결됩니다. |
+| `/status/ready` | 앱이 준비되었고 PostgreSQL에 연결됩니다. |
 | `/status/database` | PostgreSQL이 응답합니다. |
-| `/status/global-cache` | Valkey가 응답합니다. |
+| `/status/global-cache` | Valkey가 응답하거나 OneUptime이 Valkey 없이 실행됩니다. |
 | `/status/analytics-database` | ClickHouse가 응답합니다. |
 
 주소는 서버가 응답하는 동안에만 응답합니다. 서버 전체가 멈추면 하트비트가 끊기는 것만이 이를 알려 줍니다. 둘 다 사용하세요.
 
 OneUptime의 백그라운드 작업은 5분마다 OneUptime이 스스로 보는 상태를 확인하고, 찾은 것을 90일 동안 보관합니다. **OneUptime 상태**는 마지막 확인 결과를 각 문제가 언제부터 있었는지, 지난 24시간 동안 무엇이 해결되었는지와 함께 보여 주며, 그 기록 페이지는 지난 30일을 보여 줍니다. 각 문제가 언제 시작되어 언제 해결되었는지, 그리고 날마다 고칠 것을 찾지 못한 확인의 비율입니다. 기록에는 서버에서 바뀐 것도 표시됩니다. 시작된 각 `app` 또는 `worker` 프로세스와 그 버전, 각 버전 변경, 각 마이그레이션 실행, 그리고 서버 설정의 각 저장과 그 설정의 이름, 저장한 사람이며, 값은 절대 표시하지 않습니다. 버전 변경, 설정 변경, 마이그레이션 실행 후 2시간 안에 시작된 문제는 그것과 함께 표시됩니다. 마지막 확인이 15분보다 오래되었으면 두 페이지 모두 그렇게 알려 줍니다. `app` 서비스, 또는 확장 오버레이의 `worker` 서비스가 실행 중인지 확인하세요. 페이지의 다시 확인, `npm run doctor`, `diagnose.sh`는 언제나 즉시 확인합니다.
 
-앱은 시작할 때 다시 시작하는 대신 PostgreSQL, Valkey, ClickHouse가 각각 응답할 때까지 기다립니다. 다시 시도할 때마다 무엇을 기다리는지, 그 이유와 확인할 항목을 로그에 기록합니다. doctor도 같은 원인을 보여 줍니다:
+앱은 시작할 때 다시 시작하는 대신 PostgreSQL, ClickHouse, 그리고 사용하는 경우 Valkey가 각각 응답할 때까지 기다립니다. 다시 시도할 때마다 무엇을 기다리는지, 그 이유와 확인할 항목을 로그에 기록합니다. doctor도 같은 원인을 보여 줍니다:
 
 ```text
 Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.

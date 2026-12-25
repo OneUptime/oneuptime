@@ -218,7 +218,7 @@ describe("telemetry OneUptime accepted and lost", () => {
     });
   });
 
-  test("Valkey restarting without keeping its data names when, what was lost, and VALKEY_APPEND_ONLY", () => {
+  test("what an older release lost with its Valkey names when and why, and that nothing is left to do (#17287)", () => {
     const finding: InstallationHealthFinding = only(
       receiving({
         receivingHistory: history({
@@ -235,20 +235,20 @@ describe("telemetry OneUptime accepted and lost", () => {
     // Over half an hour ago: worth a look, for a day after it.
     expect(finding.level).toBe(InstallationHealthLevel.Warn);
     expect(finding.sentence).toContain(utc(-5 * HOUR));
-    expect(finding.sentence).toContain("the queue's Valkey lost what it held");
-    expect(finding.fixSentence).toContain("VALKEY_APPEND_ONLY=yes");
-    // The chart runs no queue Valkey any more (#14694): its values are not named.
-    expect(finding.fixSentence).toContain(
-      "valkey.master.persistence.enabled: true",
+    expect(finding.sentence).toContain(
+      "the release that ran then kept it in Valkey, which lost what it held",
     );
-    expect(finding.fixSentence).not.toContain("valkey.queue");
+    expect(finding.fixSentence).toContain("Nothing is left to do");
+    // No setting of Valkey's keeps telemetry or jobs any more: none is there.
+    expect(finding.fixSentence).not.toMatch(/VALKEY_|valkey\./);
     expect(finding.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.redis);
   });
 
   /*
-   * #12773: every queue lives in that Valkey, so the jobs waiting in each
-   * went with the telemetry - notifications not yet sent, workflow runs.
-   * The record names them, with the most each held, and so does the finding.
+   * #12773: a release before 18.8.0 kept every queue in Valkey, so the jobs
+   * waiting in each went with the telemetry - notifications not yet sent,
+   * workflow runs. The record names them, with the most each held, and so
+   * does the finding.
    */
   test("a queue loss that names the queues holding jobs then says which work was lost, the most jobs first", () => {
     const finding: InstallationHealthFinding = only(
@@ -276,7 +276,7 @@ describe("telemetry OneUptime accepted and lost", () => {
     expect(finding.id).toBe("telemetry-lost-queue-lost");
     expect(finding.words).toBe(TELEMETRY_LOST_QUEUES_WORDS);
     expect(finding.sentence).toBe(
-      `The queue's Valkey lost what it held between ${utc(-5 * HOUR)} and ${utc(-5 * HOUR + MINUTE + 30_000)}, as when it restarts without keeping its data: the jobs waiting then were lost, by queue WorkerNotifications (42), Workflow (3), RecordCreatedFollowUp (2), and so was any telemetry OneUptime had accepted and not yet stored.`,
+      `Valkey lost what it held between ${utc(-5 * HOUR)} and ${utc(-5 * HOUR + MINUTE + 30_000)}, as when it restarts without keeping its data. The release that ran then kept its queues there: the jobs waiting in them were lost, by queue WorkerNotifications (42), Workflow (3), RecordCreatedFollowUp (2), and so was any telemetry OneUptime had accepted and not yet stored.`,
     );
     expect(finding.fix).toBe(
       TELEMETRY_LOST_WORDS[TelemetryIngestLossReason.QueueLost].fix,
@@ -481,8 +481,10 @@ describe("npm run doctor", () => {
 
     expect(lost.level).toBe("warn");
     expect(lost.message).toContain(utc(-6 * HOUR));
-    expect(lost.message).toContain("the queue's Valkey lost what it held");
-    expect(lost.fix).toContain("VALKEY_APPEND_ONLY=yes");
+    expect(lost.message).toContain(
+      "kept it in Valkey, which lost what it held",
+    );
+    expect(lost.fix).toContain("Nothing is left to do");
     expect(lost.fix).toContain(
       `https://oneuptime.example.com${INSTALLATION_HEALTH_ADMIN_PATHS.redis}`,
     );

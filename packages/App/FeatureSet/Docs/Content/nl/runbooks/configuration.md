@@ -87,11 +87,11 @@ Hoe rollen en gedetailleerde machtigingen samengaan, leest u in [Gebruikers, tea
 
 ## Wachtrij & worker
 
-Runbook-uitvoeringen lopen op de BullMQ-wachtrij `Runbook`. Elk Worker-proces draait standaard maximaal 25 uitvoeringen tegelijk; stel `RUNBOOK_CONCURRENCY` in om dat aantal te verhogen of te verlagen.
+Runbook-uitvoeringen lopen op de wachtrij `Runbook` in PostgreSQL. Elk Worker-proces draait standaard maximaal 25 uitvoeringen tegelijk; stel `RUNBOOK_CONCURRENCY` in om dat aantal te verhogen of te verlagen.
 
 Wanneer een handmatige stap via de API wordt afgevinkt, wordt de uitvoering opnieuw in de wachtrij gezet om bij de volgende stap verder te gaan. Ze wacht als `Scheduled` tot een Worker haar weer oppakt, en een uitvoering in de wachtrij mislukt nooit door het wachten.
 
-De taak van een uitvoering in de wachtrij kan verloren gaan voordat een Worker haar oppakt: Valkey is opnieuw gestart zonder zijn gegevens te bewaren, of de taak is mislukt voordat de uitvoering als Actief werd gemarkeerd. Elke vijf minuten zoekt OneUptime de taak van elke uitvoering die vijf minuten of langer heeft gewacht. Is de taak weg, dan wordt de uitvoering opnieuw in de wachtrij gezet, zodat ze binnen tien minuten start, en haar pagina zegt wanneer. Een uitvoering waarvan de taak opnieuw verloren gaat nadat ze al drie keer opnieuw in de wachtrij is gezet, of die tegen die tijd een dag had gewacht, mislukt met de reden, zodat ze het schema van haar runbook niet langer ophoudt. Een uitvoering waarvan de taak nog in de wachtrij staat, blijft met rust gelaten, hoe lang ze ook wacht.
+De taak van een uitvoering in de wachtrij kan verloren gaan voordat een Worker haar oppakt, bijvoorbeeld als de taak is mislukt voordat de uitvoering als Actief werd gemarkeerd. Elke vijf minuten zoekt OneUptime de taak van elke uitvoering die vijf minuten of langer heeft gewacht. Is de taak weg, dan wordt de uitvoering opnieuw in de wachtrij gezet, zodat ze binnen tien minuten start, en haar pagina zegt wanneer. Een uitvoering waarvan de taak opnieuw verloren gaat nadat ze al drie keer opnieuw in de wachtrij is gezet, of die tegen die tijd een dag had gewacht, mislukt met de reden, zodat ze het schema van haar runbook niet langer ophoudt. Een uitvoering waarvan de taak nog in de wachtrij staat, blijft met rust gelaten, hoe lang ze ook wacht.
 
 ## Beveiligingsnotities
 

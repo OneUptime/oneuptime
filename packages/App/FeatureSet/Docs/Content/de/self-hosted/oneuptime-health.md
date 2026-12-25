@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey antwortet nicht
 
-Valkey enthält den Cache von OneUptime, die Zähler seiner Ratenbegrenzungen und seine Sperren und überträgt die Live-Updates. Solange es nicht antwortet, fallen die Live-Updates aus, ebenso alles, was einen Zähler oder eine Sperre braucht. Die üblichen Ursachen: Sein Container oder Pod ist angehalten, ihm ist der Arbeitsspeicher ausgegangen, oder das Passwort, mit dem sich OneUptime verbindet, ist nicht das von Valkey.
+Valkey enthält den Cache von OneUptime, die Zähler seiner Ratenbegrenzungen und seine Sperren und überträgt die Live-Updates. Solange es nicht antwortet, fallen die Live-Updates aus, und niemand kann sich anmelden, da sich die Versuche nicht zählen lassen. Monitore, Bereitschaftsalarmierungen und die übrigen Hintergrundjobs laufen weiter. Die üblichen Ursachen: Sein Container oder Pod ist angehalten, ihm ist der Arbeitsspeicher ausgegangen, oder das Passwort, mit dem sich OneUptime verbindet, ist nicht das von Valkey.
 
 :::tabs
 @tab Docker Compose
@@ -462,7 +462,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of Post
 
 ### Verdrängungsrichtlinie von Valkey
 
-Valkey verwirft Schlüssel, um Platz zu schaffen, wenn seine `maxmemory-policy` nicht `noeviction` ist. Die Warteschlangen der Hintergrundjobs und ihre Sperren liegen in Valkey, daher kann es einen Job oder eine Sperre wortlos verwerfen.
+Valkey verwirft Schlüssel, um Platz zu schaffen, wenn seine `maxmemory-policy` nicht `noeviction` ist. Die Sperren und Zähler von OneUptime liegen in Valkey, daher kann es eine Sperre oder einen Zähler wortlos verwerfen.
 
 :::tabs
 @tab Docker Compose
@@ -481,7 +481,7 @@ Das Valkey des Charts startet mit `noeviction`: Behalten Sie das bei, wenn Sie `
 
 ### Arbeitsspeicher von Valkey
 
-Valkey ist nahe an seinem `maxmemory` oder hat keins. Sobald es voll ist, lehnt es Schreibvorgänge ab: Hintergrundjobs können nicht in die Warteschlange gestellt werden, und Telemetrie wird abgewiesen.
+Valkey ist nahe an seinem `maxmemory` oder hat keins. Sobald es voll ist, lehnt es Schreibvorgänge ab: Niemand kann sich anmelden, und Telemetrie wird abgewiesen.
 
 „OneUptime-Zustand“ bewertet es überall nach derselben Regel: in seinen Befunden, auf **Zustand > Kapazität** und in dessen E-Mails sowie in den Ausfallbenachrichtigungen. Ab 70 % von `maxmemory` ist es einen Blick wert: Kapazität meldet, dass das Limit nahe ist, und schickt den Master-Admins eine E-Mail. Ab 85 % ist es zu beheben: Dort weist OneUptime Telemetrie ab (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, das ab seinem eigenen Schwellenwert zu beheben ist, wenn Sie es niedriger setzen), die E-Mail von Kapazität wird als kritisch markiert, und eine Ausfallbenachrichtigung wird verschickt. Die Benachrichtigung meldet, dass es vorbei ist, sobald Valkey wieder unter 70 % liegt. Ein Valkey ohne `maxmemory` ist ebenfalls einen Blick wert: Es wächst, bis seinem Server der Arbeitsspeicher ausgeht, und wird dann beendet.
 
@@ -491,7 +491,7 @@ Valkey ist nahe an seinem `maxmemory` oder hat keins. Sobald es voll ist, lehnt 
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Erhöhen Sie `VALKEY_MAX_MEMORY` in `config.env` (`2gb`, wenn leer) und führen Sie dann `npm start` aus. Wachsen die Warteschlangen weiter, sind die Worker im Rückstand: siehe [Wenn kein Server die Warteschlangen abarbeitet](/docs/self-hosted/architecture#wenn-kein-server-die-warteschlangen-abarbeitet).
+Erhöhen Sie `VALKEY_MAX_MEMORY` in `config.env` (`2gb`, wenn leer) und führen Sie dann `npm start` aus. OneUptime hält dort weder Telemetrie noch Hintergrundjobs. Finden Sie daher heraus, was es füllt, etwa ein anderes Programm, das dasselbe Valkey nutzt.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
@@ -502,7 +502,7 @@ Erhöhen Sie `valkey.master.resources.limits.memory` (`maxmemory` von Valkey ist
 
 ### Von Valkey verdrängte Schlüssel
 
-Valkey hat Schlüssel verworfen, um Platz zu schaffen, und mit ihnen Hintergrundjobs, Zähler von Ratenbegrenzungen oder Sperren. Das passiert, wenn die Verdrängungsrichtlinie nicht `noeviction` ist und der Arbeitsspeicher voll ist. Beheben Sie beides, wie in [Verdrängungsrichtlinie von Valkey](#verdrängungsrichtlinie-von-valkey) und [Arbeitsspeicher von Valkey](#arbeitsspeicher-von-valkey).
+Valkey hat Schlüssel verworfen, um Platz zu schaffen, und mit ihnen Zähler von Ratenbegrenzungen, Sperren oder zwischengespeicherte Daten. Das passiert, wenn die Verdrängungsrichtlinie nicht `noeviction` ist und der Arbeitsspeicher voll ist. Beheben Sie beides, wie in [Verdrängungsrichtlinie von Valkey](#verdrängungsrichtlinie-von-valkey) und [Arbeitsspeicher von Valkey](#arbeitsspeicher-von-valkey).
 
 Valkey zählt die verdrängten Schlüssel ab dem Moment seines Starts. „OneUptime-Zustand“ sagt Ihnen, wie viele es in den letzten 30 Minuten verdrängt hat, zusammen mit der Zahl seit dem Start: Es legt alle paar Minuten einen Stand der Zähler von Valkey in Valkey ab und vergleicht sie. Eine halbe Stunde nach der letzten Verdrängung verschwindet der Befund, und ebenso die Ausfallbenachrichtigung, ohne Neustart von Valkey. Ohne früheren Stand gilt eine Zahl bei einem Valkey, das vor weniger als einer Stunde gestartet ist, als aktuell; eine bei einem Valkey, das schon länger läuft, wird nicht genannt, da OneUptime nicht sagen kann, wann es passiert ist.
 
@@ -519,7 +519,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 ### Von Valkey abgelehnte Verbindungen
 
-Valkey hat Verbindungen abgelehnt, weil es `maxclients` erreicht hat. Jede Verbindung einer App, eines Workers und einer Sonde zählt.
+Valkey hat Verbindungen abgelehnt, weil es `maxclients` erreicht hat. Jede Verbindung einer App und eines Workers zählt.
 
 Wie bei verdrängten Schlüsseln sagt Ihnen „OneUptime-Zustand“, wie viele es in den letzten 30 Minuten abgelehnt hat, und der Befund verschwindet eine halbe Stunde nach der letzten. Ab 100 in dieser Zeit ist es zu beheben.
 
@@ -733,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### Abgewiesene Telemetrie
 
-OneUptime weist Telemetrie ab, mit der es nicht Schritt halten kann, und fordert die Absender auf, es später erneut zu versuchen. Es weist die Telemetrie aller Projekte ab, solange Valkey mehr als `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` seines Arbeitsspeichers belegt, und eine Art Telemetrie eines Projekts, solange mehr als `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` Batches davon warten. Monitore prüfen in beiden Fällen weiter.
+OneUptime weist Telemetrie ab, mit der es nicht Schritt halten kann, und fordert die Absender auf, es später erneut zu versuchen. Es weist die Telemetrie aller Projekte ab, solange Valkey mehr als `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` seines Arbeitsspeichers belegt. Der Puffer, in dem Telemetrie auf ClickHouse wartet, hat eigene Grenzen: siehe [Telemetriepuffer fast voll](#telemetriepuffer-fast-voll). Monitore prüfen in beiden Fällen weiter.
 
 :::tabs
 @tab Docker Compose
@@ -742,14 +742,14 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- app
 ```
 
-Für alle Projekte: Geben Sie Valkey mit `VALKEY_MAX_MEMORY` in `config.env` mehr Arbeitsspeicher, und finden Sie dann heraus, warum die Warteschlange so viel enthält: Worker im Rückstand oder ein ClickHouse, das abweist, was sie speichern. Für ein Projekt: Setzen Sie seine Budgets auf seiner Seite **Ingestion-Budgets**, oder erhöhen Sie `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` in `config.env`. Führen Sie dann `npm start` aus.
+Für alle Projekte: Geben Sie Valkey mit `VALKEY_MAX_MEMORY` in `config.env` mehr Arbeitsspeicher. OneUptime hält dort weder Telemetrie noch Hintergrundjobs. Finden Sie daher heraus, was es füllt, etwa ein anderes Programm, das dasselbe Valkey nutzt. Für ein Projekt: Setzen Sie seine Budgets auf seiner Seite **Ingestion-Budgets**. Führen Sie dann `npm start` aus.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-Für alle Projekte: Erhöhen Sie `valkey.master.resources.limits.memory`, und finden Sie dann heraus, warum die Warteschlange so viel enthält: Worker im Rückstand oder ein ClickHouse, das abweist, was sie speichern. Für ein Projekt: Setzen Sie seine Budgets auf seiner Seite **Ingestion-Budgets**, oder erhöhen Sie `telemetry.projectQueueLimit`. Führen Sie dann `helm upgrade` aus.
+Für alle Projekte: Erhöhen Sie `valkey.master.resources.limits.memory`. OneUptime hält dort weder Telemetrie noch Hintergrundjobs. Finden Sie daher heraus, was es füllt, etwa ein anderes Programm, das dasselbe Valkey nutzt. Für ein Projekt: Setzen Sie seine Budgets auf seiner Seite **Ingestion-Budgets**. Führen Sie dann `helm upgrade` aus.
 :::
 
 ### Telemetriepuffer fast voll

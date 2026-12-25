@@ -15,9 +15,9 @@ flowchart TB
         Probe["Sonde"]
         subgraph Data["Archivi di dati"]
             direction LR
-            Postgres[("PostgreSQL<br/>configurazione<br/>e stato")]
+            Postgres[("PostgreSQL<br/>configurazione,<br/>stato e code")]
             ClickHouse[("ClickHouse<br/>log, metriche,<br/>tracce")]
-            Valkey[("Valkey<br/>cache e<br/>code")]
+            Valkey[("Valkey<br/>cache, contatori<br/>e lock")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,11 +35,11 @@ flowchart TB
 ## Cosa mostra
 
 - Le persone raggiungono OneUptime attraverso l'**ingress**, che termina TLS e instrada ogni richiesta all'applicazione: la Dashboard, le pagine di stato, l'API e ogni endpoint di ingestione a cui viene inviata la telemetria.
-- L'**applicazione** legge e scrive il proprio stato in PostgreSQL, conserva la telemetria in ClickHouse e usa Valkey (il fork con licenza BSD di Redis 7.2) come cache e per le code su cui lavorano i suoi job in background.
+- L'**applicazione** conserva il proprio stato e le code dei suoi job in background in PostgreSQL, la telemetria in ClickHouse, e la sua cache, i suoi contatori e i suoi lock in Valkey (il fork con licenza BSD di Redis 7.2), che trasporta anche gli aggiornamenti in tempo reale.
 - Le **sonde** possono girare dentro il tuo cluster (consigliato) e/o altrove nella tua rete. Possono monitorare:
   - Servizi interni/privati dietro il tuo firewall.
   - Risorse esterne/pubbliche su internet.
-- I risultati delle sonde vengono inviati all'applicazione, accodati in Valkey ed elaborati dai job in background nei tuoi archivi di dati. Una sonda che si trova altrove nella tua rete raggiunge l'applicazione attraverso l'ingress, al tuo URL di OneUptime.
+- I risultati delle sonde vengono inviati all'applicazione, accodati in PostgreSQL ed elaborati dai job in background nei tuoi archivi di dati. Una sonda che si trova altrove nella tua rete raggiunge l'applicazione attraverso l'ingress, al tuo URL di OneUptime.
 - La telemetria (metriche, tracce, log e altro) viene acquisita dalla stessa applicazione e memorizzata in ClickHouse.
 
 > [!NOTE]
@@ -57,9 +57,9 @@ flowchart TB
 | Sonda | `probe-1` | `probes` | Esegue i controlli dei monitor e invia indietro i risultati. Ogni sonda inclusa è una sonda globale che tutti i progetti possono usare. |
 | Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
 | Runner globale | `global-runner` | `globalRunner` | Un [Runner globale](/docs/runbooks/agents#runner-globali): esegue i passaggi JavaScript di ogni progetto che non sceglie un Runner proprio, ciascuno in una sandbox che raggiunge solo internet, e le correzioni del codice di OneUptime AI in ogni repository di codice che non ne sceglie nessuno. Ha una propria chiave e nient'altro del server. I passaggi Bash, SSH e kubectl vengono eseguiti sui [Runner](/docs/runbooks/agents) che installi dove devono essere eseguiti. |
-| PostgreSQL | `postgres` | `postgresql`, oppure `postgresOperator.cnpg` | Progetti, monitor, incidenti, utenti e ogni altra impostazione e stato. |
+| PostgreSQL | `postgres` | `postgresql`, oppure `postgresOperator.cnpg` | Progetti, monitor, incidenti, utenti e ogni altra impostazione e stato. Le code dei job in background. |
 | ClickHouse | `clickhouse` | `clickhouse`, oppure `clickhouseOperator.altinity` | Log, metriche, tracce, eccezioni, profili e log dei monitor. |
-| Valkey | `valkey` | `valkey` | La cache, le code dei job e lo stato di breve durata, come le ricevute push in attesa. |
+| Valkey | `valkey` | `valkey` | La cache, i contatori, i lock e lo stato di breve durata, come le ricevute push in attesa. |
 | ClamAV | `clamav` | `clamav` (disattivato per impostazione predefinita) | Analizza alla ricerca di malware i file che le persone inviano, prima che vengano salvati. Viene eseguito solo se lo attivi: `COMPOSE_PROFILES=clamav` con Docker Compose, `clamav.enabled` con Helm. |
 | SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway` (disattivato per impostazione predefinita) | Effettua le chiamate telefoniche di OneUptime attraverso il tuo centralino SIP, con la voce generata sul server, per un'installazione che non può raggiungere un fornitore di telefonia (vedi [SMS e chiamate in rete isolata](/docs/self-hosted/air-gapped-sms-and-calls)). Viene eseguito solo se lo attivi: `COMPOSE_PROFILES=sip-voice-gateway` con Docker Compose, `sipVoiceGateway.enabled` con Helm. |
 
@@ -67,7 +67,7 @@ Tutti i ruoli dell'applicazione sono la stessa immagine: Docker Compose li esegu
 
 ## I job in background
 
-La maggior parte di ciò che OneUptime fa da sé viene eseguita come job in background, tramite code in Valkey: gli avvisi e le escalation di reperibilità, i controlli di heartbeat, le notifiche agli iscritti, i risultati delle sonde, la telemetria, i flussi di lavoro, i runbook e gli avvisi che OneUptime invia ai suoi amministratori principali su se stesso.
+La maggior parte di ciò che OneUptime fa da sé viene eseguita come job in background, tramite code in PostgreSQL: gli avvisi e le escalation di reperibilità, i controlli di heartbeat, le notifiche agli iscritti, i risultati delle sonde, i flussi di lavoro, i runbook e gli avvisi che OneUptime invia ai suoi amministratori principali su se stesso.
 
 Un server elabora le code a meno che non venga eseguito con `DISABLE_QUEUE_WORKERS=true`:
 
@@ -80,7 +80,7 @@ Nell'Enterprise Edition, **Admin Dashboard > Integrità di OneUptime > Code in b
 
 ### Quando nessun server elabora le code
 
-Quando nessun server prende i job da una coda, i suoi job attendono e nessuno viene eseguito, eppure la coda sembra tranquilla: un job pianificato resta nell'insieme dei job ritardati della coda finché un worker non lo chiede, quindi niente risulta in attesa. La parte alta di **Integrità di OneUptime**, `npm run doctor` e `HelmChart/Public/diagnose.sh` nominano queste code, come qualcosa da sistemare quando tra di esse ci sono gli avvisi di reperibilità o le notifiche. Dicono anche quando i job pianificati di una coda sono in ritardo di più di cinque minuti nonostante un worker sia connesso, e quando i controlli di OneUptime stesso, che inviano agli amministratori principali i loro avvisi e le email sulla capacità, non vengono eseguiti da 15 minuti.
+Quando nessun server prende i job da una coda, i suoi job attendono e nessuno viene eseguito, eppure la coda sembra tranquilla: di ogni job pianificato vi attende una sola esecuzione, la prossima, quindi quasi niente risulta in attesa. La parte alta di **Integrità di OneUptime**, `npm run doctor` e `HelmChart/Public/diagnose.sh` nominano queste code, come qualcosa da sistemare quando tra di esse ci sono gli avvisi di reperibilità o le notifiche. Dicono anche quando i job pianificati di una coda sono in ritardo di più di cinque minuti nonostante un worker sia connesso, e quando i controlli di OneUptime stesso, che inviano agli amministratori principali i loro avvisi e le email sulla capacità, non vengono eseguiti da 15 minuti.
 
 Per far elaborare di nuovo le code a un server:
 
@@ -96,34 +96,34 @@ Per far elaborare di nuovo le code a un server:
 
 Quando le code sono quelle che `WORKER_QUEUES=-critical` lascia ai critical worker (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` e `RecordCreatedFollowUp`), la soluzione nomina invece i critical worker. Su Docker Compose, controlla che `COMPOSE_PROFILES` nomini `critical-worker`, esegui `npm start` e leggi il loro log con `npm run logs -- critical-worker`: i job di quelle code dicono lì perché falliscono. Su Kubernetes, guarda allo stesso modo perché i pod `<release>-critical-worker` non prendono job, e nel loro log perché i job di quelle code falliscono; aumenta `criticalWorker.resources` per i pod che continuano a riavviarsi. Quando i critical worker restano indietro, Integrità di OneUptime nomina `CRITICAL_WORKER_REPLICAS` su Docker Compose, e `criticalWorker.keda.maxReplicas` o `criticalWorker.replicaCount` su Kubernetes.
 
-Alcuni servizi gestiti di Valkey e Redis non rispondono a `CLIENT LIST`. Lì OneUptime non può contare i worker, e lo dice invece di dichiarare sane le code: la parte alta di **Integrità di OneUptime**, `npm run doctor` e `HelmChart/Public/diagnose.sh` nominano **Worker delle code** come un controllo che non è stato possibile eseguire, e la pagina Code in background mostra i loro worker come sconosciuti. Una coda i cui job pianificati sono in ritardo viene comunque nominata.
+OneUptime conta i worker in PostgreSQL, dove ognuno segnala ogni 30 secondi che prende i job di una coda. Quando non è possibile leggerlo, OneUptime lo dice invece di dichiarare sane le code: la parte alta di **Integrità di OneUptime**, `npm run doctor` e `HelmChart/Public/diagnose.sh` nominano **Worker delle code** come un controllo che non è stato possibile eseguire, e la pagina Code in background mostra i loro worker come sconosciuti.
 
 ### Quando un job pianificato si ferma o continua a fallire
 
-OneUptime esegue circa 280 job pianificati su queste code: escalation di reperibilità, controlli di heartbeat, conservazione dei dati, rinnovo dei certificati e, nell'Enterprise Edition, backup. Ogni esecuzione registra in Valkey quando è iniziata, quanto è durata e come è finita, che tu invii o meno da qualche parte la telemetria di OneUptime stesso. **Admin Dashboard > Integrità di OneUptime > Job pianificati** elenca ogni job, in ogni edizione, con la sua pianificazione, la sua ultima esecuzione, come è finita e quante esecuzioni di fila sono fallite.
+OneUptime esegue circa 240 job pianificati su queste code: escalation di reperibilità, controlli di heartbeat, conservazione dei dati, rinnovo dei certificati e, nell'Enterprise Edition, backup. Ogni esecuzione registra in Valkey o, senza, in PostgreSQL quando è iniziata, quanto è durata e come è finita, che tu invii o meno da qualche parte la telemetria di OneUptime stesso. **Admin Dashboard > Integrità di OneUptime > Job pianificati** elenca ogni job, in ogni edizione, con la sua pianificazione, la sua ultima esecuzione, come è finita e quante esecuzioni di fila sono fallite.
 
 La parte alta di **Integrità di OneUptime**, `npm run doctor` e `HelmChart/Public/diagnose.sh` nominano:
 
-- un job che non è partito per tre dei suoi intervalli: la sua pianificazione potrebbe essere sparita da Valkey. Un job su una coda che nessun server elabora è lasciato al problema di quella coda, sopra.
+- un job che non è partito per tre dei suoi intervalli: la sua prossima esecuzione potrebbe non essere stata accodata. Un job su una coda che nessun server elabora è lasciato al problema di quella coda, sopra.
 - un job le cui ultime tre esecuzioni sono fallite o hanno superato il tempo, con il suo ultimo errore. Un'esecuzione che fallisce non viene ripetuta: il nuovo tentativo è la successiva esecuzione pianificata del job.
 - un job le cui ultime tre esecuzioni sono state saltate perché la sua esecuzione precedente era ancora in corso: un'esecuzione dura più di quanto la pianificazione del job consenta, quindi il job viene eseguito meno spesso di quanto dica la sua pianificazione.
 
 Un job che non è partito, o che continua a fallire, è qualcosa da sistemare quando è un job di reperibilità, di escalation o di heartbeat, e altrimenti merita un'occhiata. Un job che viene saltato merita un'occhiata. Di un job che il suo dispatcher esegue solo quando c'è lavoro, come un job di notifica ai proprietari, non si dice mai che non viene eseguito: lo si dice del suo dispatcher. In una nuova installazione, o dopo un riavvio di Valkey che ne ha perso i dati, un job senza esecuzioni registrate non viene nominato finché non sono passati tre dei suoi intervalli.
 
-Un job che si è fermato riparte quando la sua pianificazione torna: ogni server che elabora le code rimette le sue pianificazioni all'avvio, quando torna la sua connessione a Valkey, ed entro due minuti da quando Valkey ne perde una mentre è in esecuzione, per un `FLUSHALL`, per un'espulsione quando la sua `maxmemory-policy` non è `noeviction`, o per una rimozione nella dashboard delle code. Registra come errore ogni pianificazione che rimette, con `was missing from Valkey and was added again`. Per vedere perché un job fallisce, cerca il nome del job nel log di quei server:
+Un job che si è fermato riparte quando la sua prossima esecuzione viene accodata: ogni server che elabora le code accoda all'avvio la prossima esecuzione di ogni job, e riaccoda un'esecuzione sparita entro pochi secondi dalla sua ora. Registra come errore ogni esecuzione che non è riuscito ad accodare, con `Could not queue the run of`. Per vedere perché un job fallisce, cerca il nome del job nel log di quei server:
 
 - **Docker Compose:** `npm run logs -- app`, oppure `npm run logs -- worker` quando le code le elaborano i container `worker`.
 - **Kubernetes:** `kubectl logs deploy/<release>-app`, oppure `kubectl logs deploy/<release>-worker` quando è impostato `worker.enabled`.
 
 ### Quando i job in background continuano a fallire
 
-Ogni job in background che fallisce definitivamente, dopo il suo ultimo tentativo, viene contato in Valkey in base alla sua coda e al suo nome, con la prima riga del suo ultimo errore, senza i segreti. Un job che si rimuove da sé quando ha finito, come un'operazione che segue il cambio di stato di un monitor, non lascia dietro di sé alcun job fallito, e viene contato anch'esso. I dati di un job non vengono mai conservati. Un'esecuzione che si ferma al suo limite di tempo e ritorna entro il suo margine non è un errore.
+Ogni job in background che fallisce definitivamente, dopo il suo ultimo tentativo, viene conservato in PostgreSQL in base alla sua coda, con i suoi dati, il suo ultimo errore e le ultime righe che ha registrato, entrambi senza i segreti. Una coda conserva i suoi ultimi 100 job falliti, `MonitorIngest` e `TelemetryMonitorEvaluation` i loro ultimi 50, e il log di audit di più, come descritto più sotto. Un'esecuzione che si ferma al suo limite di tempo e ritorna entro il suo margine non è un errore.
 
-**Admin Dashboard > Integrità di OneUptime > Code in background** elenca, in ogni edizione, i job in background che sono falliti nell'ultima ora: quante volte ciascuno è fallito negli ultimi 15 minuti e nell'ora, quando è fallito la prima e l'ultima volta, e perché è fallito l'ultima volta. Quando 10 o più job di una coda sono falliti negli ultimi 15 minuti, la parte alta di **Integrità di OneUptime**, `npm run doctor` e `HelmChart/Public/diagnose.sh` nominano quella coda, il job fallito per ultimo e il suo errore, come qualcosa che merita un'occhiata. Nell'Enterprise Edition, **Admin Dashboard > Integrità di OneUptime > Code in background** mostra quella coda come in errore, e una coda con meno errori nell'ultima ora con quanti sono. I job falliti che una coda conserva, per quanto vecchi, non la rendono più rossa.
+**Admin Dashboard > Integrità di OneUptime > Code in background** elenca, in ogni edizione, i job in background che sono falliti nell'ultima ora: quante volte ciascuno è fallito negli ultimi 15 minuti e nell'ora, quando è fallito la prima e l'ultima volta, e perché è fallito l'ultima volta. Contano solo i job falliti che la coda conserva. Quando 10 o più job di una coda sono falliti negli ultimi 15 minuti, la parte alta di **Integrità di OneUptime**, `npm run doctor` e `HelmChart/Public/diagnose.sh` nominano quella coda, il job fallito per ultimo e il suo errore, come qualcosa che merita un'occhiata. Nell'Enterprise Edition, **Admin Dashboard > Integrità di OneUptime > Code in background** mostra quella coda come in errore, e una coda con meno errori nell'ultima ora con quanti sono. I job falliti che una coda conserva, per quanto vecchi, non la rendono più rossa.
 
 Per vedere perché i job falliscono, leggi l'errore che l'elenco mostra, poi il log dei server che elaborano le code, con i comandi qui sopra: ogni errore viene registrato come `Queue job failed`, con il nome del job. Correggi ciò che l'errore indica, spesso un server di posta, un webhook o un altro servizio che rifiuta OneUptime. Quando i job smettono di fallire, i conteggi scendono man mano che passa l'ora.
 
-Una volta sistemato, esegui di nuovo i job falliti. Un job dell'elenco la cui coda conserva i suoi job falliti ha **Riprova**, che esegue ancora una volta ognuno dei suoi job falliti, e **Scarta**, che li rimuove con i loro dati dopo la tua conferma. Entrambi agiscono su ogni suo job fallito che la coda conserva, per quanto vecchio. Un job che si rimuove da sé quando ha finito non conserva job falliti, quindi non ha né l'uno né l'altro. Nell'Enterprise Edition, **Vedi errori** accanto a una coda in **Code in background** mostra i suoi job falliti, con **Riprova tutti** e **Scarta tutti**. Solo un amministratore principale può usarli, e **Admin Dashboard > Integrità di OneUptime > Log dell'istanza** registra ogni uso: chi, quale coda e quale job, e quanti job. Per questo non ti serve più la dashboard delle code (`ENABLE_QUEUE_DASHBOARD`).
+Una volta sistemato, esegui di nuovo i job falliti. Ogni job dell'elenco ha **Riprova**, che esegue ancora una volta ognuno dei suoi job falliti, e **Scarta**, che li rimuove con i loro dati dopo la tua conferma. Entrambi agiscono su ogni suo job fallito che la coda conserva, per quanto vecchio. Nell'Enterprise Edition, **Vedi errori** accanto a una coda in **Code in background** mostra i suoi job falliti, con **Riprova tutti** e **Scarta tutti**. Solo un amministratore principale può usarli, e **Admin Dashboard > Integrità di OneUptime > Log dell'istanza** registra ogni uso: chi, quale coda e quale job, e quanti job. Per questo non ti serve più la dashboard delle code (`ENABLE_QUEUE_DASHBOARD`).
 
 ### Quando non è stato possibile salvare le voci del log di audit
 

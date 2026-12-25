@@ -15,9 +15,9 @@ flowchart TB
         Probe["Sondes"]
         subgraph Data["Magasins de données"]
             direction LR
-            Postgres[("PostgreSQL<br/>configuration<br/>et état")]
+            Postgres[("PostgreSQL<br/>configuration,<br/>état et files")]
             ClickHouse[("ClickHouse<br/>logs, métriques,<br/>traces")]
-            Valkey[("Valkey<br/>cache et<br/>files d'attente")]
+            Valkey[("Valkey<br/>cache, compteurs<br/>et verrous")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,11 +35,11 @@ flowchart TB
 ## Ce que cela montre
 
 - Les personnes accèdent à OneUptime par l'**ingress**, qui termine TLS et achemine chaque requête vers l'application : le Dashboard, les pages de statut, l'API et chaque point d'ingestion vers lequel la télémétrie est envoyée.
-- L'**application** lit et écrit son état dans PostgreSQL, conserve la télémétrie dans ClickHouse et utilise Valkey (le fork sous licence BSD de Redis 7.2) pour le cache et pour les files d'attente que traitent ses tâches en arrière-plan.
+- L'**application** conserve son état et les files d'attente de ses tâches en arrière-plan dans PostgreSQL, la télémétrie dans ClickHouse, et son cache, ses compteurs et ses verrous dans Valkey (le fork sous licence BSD de Redis 7.2), qui transmet aussi les mises à jour en direct.
 - Les **sondes** peuvent s'exécuter dans votre cluster (recommandé) et/ou ailleurs sur votre réseau. Elles peuvent surveiller :
   - Les services internes/privés derrière votre pare-feu.
   - Les ressources externes/publiques sur Internet.
-- Les résultats des sondes sont envoyés à l'application, mis en file d'attente dans Valkey, puis traités par les tâches en arrière-plan vers vos magasins de données. Une sonde située ailleurs sur votre réseau joint l'application par l'ingress, à votre URL OneUptime.
+- Les résultats des sondes sont envoyés à l'application, mis en file d'attente dans PostgreSQL, puis traités par les tâches en arrière-plan vers vos magasins de données. Une sonde située ailleurs sur votre réseau joint l'application par l'ingress, à votre URL OneUptime.
 - La télémétrie (métriques, traces, logs et plus) est ingérée par la même application et stockée dans ClickHouse.
 
 > [!NOTE]
@@ -57,9 +57,9 @@ flowchart TB
 | Sonde | `probe-1` | `probes` | Exécute les vérifications des moniteurs et renvoie les résultats. Chaque sonde fournie est une sonde globale que tous les projets peuvent utiliser. |
 | Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
 | Agent Runbook global | `global-runner` | `globalRunner` | Un [agent Runbook global](/docs/runbooks/agents#agents-runbook-globaux) : il exécute les étapes JavaScript de chaque projet qui ne choisit pas de Runner à lui, chacune dans un bac à sable qui n'atteint qu'internet, et les corrections de code de OneUptime AI dans chaque dépôt de code qui n'en choisit aucun. Il détient sa propre clé et rien d'autre du serveur. Les étapes Bash, SSH et kubectl s'exécutent sur les [Runners](/docs/runbooks/agents) que vous installez là où elles doivent s'exécuter. |
-| PostgreSQL | `postgres` | `postgresql`, ou `postgresOperator.cnpg` | Les projets, moniteurs, incidents, utilisateurs et tous les autres paramètres et états. |
+| PostgreSQL | `postgres` | `postgresql`, ou `postgresOperator.cnpg` | Les projets, moniteurs, incidents, utilisateurs et tous les autres paramètres et états. Les files des tâches en arrière-plan. |
 | ClickHouse | `clickhouse` | `clickhouse`, ou `clickhouseOperator.altinity` | Les logs, métriques, traces, exceptions, profils et logs de moniteurs. |
-| Valkey | `valkey` | `valkey` | Le cache, les files de tâches et l'état de courte durée, comme les accusés de push en attente. |
+| Valkey | `valkey` | `valkey` | Le cache, les compteurs, les verrous et l'état de courte durée, comme les accusés de push en attente. |
 | ClamAV | `clamav` | `clamav` (désactivé par défaut) | Analyse les fichiers que les gens envoient à la recherche de logiciels malveillants avant leur enregistrement. Ne tourne que si vous l'activez : `COMPOSE_PROFILES=clamav` avec Docker Compose, `clamav.enabled` avec Helm. |
 | SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway` (désactivé par défaut) | Passe les appels téléphoniques de OneUptime par votre propre système téléphonique SIP, avec une voix générée sur le serveur, pour une installation qui ne peut joindre aucun fournisseur de téléphonie (voir [SMS et appels en réseau isolé](/docs/self-hosted/air-gapped-sms-and-calls)). Ne tourne que si vous l'activez : `COMPOSE_PROFILES=sip-voice-gateway` avec Docker Compose, `sipVoiceGateway.enabled` avec Helm. |
 
@@ -67,7 +67,7 @@ Tous les rôles de l'application utilisent la même image : Docker Compose les e
 
 ## Les tâches en arrière-plan
 
-La plupart de ce que OneUptime fait de lui-même s'exécute en tâches en arrière-plan, par des files d'attente dans Valkey : les alertes et escalades d'astreinte, les vérifications de heartbeat, les notifications aux abonnés, les résultats des sondes, la télémétrie, les flux de travail, les runbooks, et les alertes que OneUptime envoie à ses administrateurs principaux sur lui-même.
+La plupart de ce que OneUptime fait de lui-même s'exécute en tâches en arrière-plan, par des files d'attente dans PostgreSQL : les alertes et escalades d'astreinte, les vérifications de heartbeat, les notifications aux abonnés, les résultats des sondes, les flux de travail, les runbooks, et les alertes que OneUptime envoie à ses administrateurs principaux sur lui-même.
 
 Un serveur traite les files d'attente, sauf s'il s'exécute avec `DISABLE_QUEUE_WORKERS=true` :
 
@@ -80,7 +80,7 @@ Sur l'édition Enterprise, **Admin Dashboard > Santé OneUptime > Files d'attent
 
 ### Quand aucun serveur ne traite les files d'attente
 
-Quand aucun serveur ne prend les tâches d'une file, ses tâches attendent et aucune ne s'exécute, et pourtant la file a l'air calme : une tâche planifiée reste dans l'ensemble différé de la file jusqu'à ce qu'un worker la demande, si bien que rien ne compte comme en attente. Le haut de **Santé OneUptime**, `npm run doctor` et `HelmChart/Public/diagnose.sh` nomment ces files, comme un point à corriger quand les alertes d'astreinte ou les notifications en font partie. Ils indiquent aussi quand les tâches planifiées d'une file ont plus de cinq minutes de retard alors qu'un worker est connecté, et quand les propres vérifications de OneUptime, qui envoient aux administrateurs principaux leurs alertes et leurs e-mails de capacité, ne se sont pas exécutées depuis 15 minutes.
+Quand aucun serveur ne prend les tâches d'une file, ses tâches attendent et aucune ne s'exécute, et pourtant la file a l'air calme : de chaque tâche planifiée, une seule exécution y attend, la prochaine, si bien que presque rien ne compte comme en attente. Le haut de **Santé OneUptime**, `npm run doctor` et `HelmChart/Public/diagnose.sh` nomment ces files, comme un point à corriger quand les alertes d'astreinte ou les notifications en font partie. Ils indiquent aussi quand les tâches planifiées d'une file ont plus de cinq minutes de retard alors qu'un worker est connecté, et quand les propres vérifications de OneUptime, qui envoient aux administrateurs principaux leurs alertes et leurs e-mails de capacité, ne se sont pas exécutées depuis 15 minutes.
 
 Pour qu'un serveur traite de nouveau les files d'attente :
 
@@ -96,34 +96,34 @@ Pour qu'un serveur traite de nouveau les files d'attente :
 
 Quand les files sont celles que `WORKER_QUEUES=-critical` laisse aux workers critiques (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` et `RecordCreatedFollowUp`), la correction nomme plutôt les workers critiques. Avec Docker Compose, vérifiez que `COMPOSE_PROFILES` nomme `critical-worker`, exécutez `npm start`, et lisez leur journal avec `npm run logs -- critical-worker` : les tâches de ces files y disent pourquoi elles échouent. Sur Kubernetes, voyez de la même façon pourquoi les pods `<release>-critical-worker` ne prennent aucune tâche, et dans leur journal pourquoi les tâches de ces files échouent ; augmentez `criticalWorker.resources` pour des pods qui redémarrent sans cesse. Quand les workers critiques prennent du retard, Santé OneUptime nomme `CRITICAL_WORKER_REPLICAS` avec Docker Compose, et `criticalWorker.keda.maxReplicas` ou `criticalWorker.replicaCount` sur Kubernetes.
 
-Certains services Valkey et Redis managés ne répondent pas à `CLIENT LIST`. OneUptime ne peut alors pas compter les workers, et le dit plutôt que de déclarer les files en bonne santé : le haut de **Santé OneUptime**, `npm run doctor` et `HelmChart/Public/diagnose.sh` nomment **Workers des files d'attente** comme une vérification qui n'a pas pu s'exécuter, et la page Files d'attente en arrière-plan affiche leurs workers comme inconnus. Une file dont les tâches planifiées sont en retard est quand même nommée.
+OneUptime compte les workers dans PostgreSQL, où chacun signale toutes les 30 secondes qu'il prend les tâches d'une file. Quand cela ne peut pas être lu, OneUptime le dit plutôt que de déclarer les files en bonne santé : le haut de **Santé OneUptime**, `npm run doctor` et `HelmChart/Public/diagnose.sh` nomment **Workers des files d'attente** comme une vérification qui n'a pas pu s'exécuter, et la page Files d'attente en arrière-plan affiche leurs workers comme inconnus.
 
 ### Quand une tâche planifiée s'arrête ou échoue sans cesse
 
-OneUptime exécute quelque 280 tâches planifiées sur ces files : escalades d'astreinte, vérifications de heartbeat, rétention, renouvellement des certificats et, sur l'édition Enterprise, sauvegardes. Chaque exécution enregistre dans Valkey quand elle a commencé, combien de temps elle a duré et comment elle s'est terminée, que vous envoyiez ou non la propre télémétrie de OneUptime quelque part. **Admin Dashboard > Santé OneUptime > Tâches planifiées** liste chaque tâche, sur chaque édition, avec sa planification, sa dernière exécution, la façon dont elle s'est terminée, et combien d'exécutions d'affilée ont échoué.
+OneUptime exécute quelque 240 tâches planifiées sur ces files : escalades d'astreinte, vérifications de heartbeat, rétention, renouvellement des certificats et, sur l'édition Enterprise, sauvegardes. Chaque exécution enregistre dans Valkey ou, sans lui, dans PostgreSQL quand elle a commencé, combien de temps elle a duré et comment elle s'est terminée, que vous envoyiez ou non la propre télémétrie de OneUptime quelque part. **Admin Dashboard > Santé OneUptime > Tâches planifiées** liste chaque tâche, sur chaque édition, avec sa planification, sa dernière exécution, la façon dont elle s'est terminée, et combien d'exécutions d'affilée ont échoué.
 
 Le haut de **Santé OneUptime**, `npm run doctor` et `HelmChart/Public/diagnose.sh` nomment :
 
-- une tâche qui n'a pas démarré depuis trois de ses intervalles : sa planification a peut-être disparu de Valkey. Une tâche d'une file qu'aucun serveur ne traite est laissée au constat de cette file, plus haut.
+- une tâche qui n'a pas démarré depuis trois de ses intervalles : sa prochaine exécution n'a peut-être pas été mise en file. Une tâche d'une file qu'aucun serveur ne traite est laissée au constat de cette file, plus haut.
 - une tâche dont les trois dernières exécutions ont échoué ou dépassé leur temps, avec sa dernière erreur. Une exécution qui échoue n'est pas relancée : la prochaine exécution planifiée de la tâche sert de nouvelle tentative.
 - une tâche dont les trois dernières exécutions ont été sautées parce que l'exécution précédente était encore en cours : une exécution dure plus longtemps que ne le permet la planification de la tâche, si bien que la tâche s'exécute moins souvent que ne le dit sa planification.
 
 Une tâche qui n'a pas démarré, ou qui échoue sans cesse, est un point à corriger quand c'est une tâche d'astreinte, d'escalade ou de heartbeat, et mérite un coup d'œil sinon. Une tâche sautée mérite un coup d'œil. Une tâche que son répartiteur n'exécute que quand il a du travail, comme une tâche de notification des propriétaires, n'est jamais signalée comme ne s'exécutant pas : c'est son répartiteur qui l'est. Sur une nouvelle installation, ou après un redémarrage de Valkey qui a perdu ses données, une tâche sans exécution enregistrée n'est pas nommée avant que trois de ses intervalles ne soient passés.
 
-Une tâche qui s'est arrêtée s'exécute de nouveau dès que sa planification est revenue : chaque serveur qui traite les files remet ses planifications en place à son démarrage, quand sa connexion à Valkey revient, et dans les deux minutes après que Valkey en a perdu une pendant qu'il tourne, à cause d'un `FLUSHALL`, d'une éviction quand sa `maxmemory-policy` n'est pas `noeviction`, ou d'une suppression dans le tableau de bord des files. Il journalise chaque planification qu'il remet en place comme une erreur, avec `was missing from Valkey and was added again`. Pour voir pourquoi une tâche échoue, lisez le journal de ces serveurs pour le nom de la tâche :
+Une tâche qui s'est arrêtée s'exécute de nouveau dès que sa prochaine exécution est mise en file : chaque serveur qui traite les files y met, à son démarrage, la prochaine exécution de chaque tâche, et y remet une exécution disparue dans les secondes qui suivent son heure. Il journalise chaque exécution qu'il n'a pas pu mettre en file comme une erreur, avec `Could not queue the run of`. Pour voir pourquoi une tâche échoue, lisez le journal de ces serveurs pour le nom de la tâche :
 
 - **Docker Compose :** `npm run logs -- app`, ou `npm run logs -- worker` quand les conteneurs `worker` traitent les files.
 - **Kubernetes :** `kubectl logs deploy/<release>-app`, ou `kubectl logs deploy/<release>-worker` quand `worker.enabled` est défini.
 
 ### Quand des tâches en arrière-plan échouent sans cesse
 
-Chaque tâche en arrière-plan qui échoue définitivement, après sa dernière tentative, est comptée dans Valkey par sa file et son nom, avec la première ligne de sa dernière erreur, sans les secrets. Une tâche qui se supprime elle-même une fois terminée, comme une suite d'un changement de statut d'un moniteur, ne laisse aucune tâche en échec derrière elle, et est comptée aussi. Les données d'une tâche ne sont jamais conservées. Une exécution qui s'arrête à sa limite de temps et rend la main dans son délai de grâce n'est pas un échec.
+Chaque tâche en arrière-plan qui échoue définitivement, après sa dernière tentative, est conservée dans PostgreSQL par sa file, avec ses données, sa dernière erreur et les dernières lignes qu'elle a journalisées, toutes deux sans les secrets. Une file conserve ses 100 dernières tâches en échec, `MonitorIngest` et `TelemetryMonitorEvaluation` leurs 50 dernières, et le journal d'audit davantage, comme indiqué plus bas. Une exécution qui s'arrête à sa limite de temps et rend la main dans son délai de grâce n'est pas un échec.
 
-**Admin Dashboard > Santé OneUptime > Files d'attente en arrière-plan** liste, sur chaque édition, les tâches en arrière-plan qui ont échoué au cours de la dernière heure : combien de fois chacune a échoué au cours des 15 dernières minutes et de l'heure, quand elle a échoué pour la première et la dernière fois, et pourquoi elle a échoué la dernière fois. Quand 10 tâches ou plus d'une même file ont échoué au cours des 15 dernières minutes, le haut de **Santé OneUptime**, `npm run doctor` et `HelmChart/Public/diagnose.sh` nomment cette file, la tâche qui a échoué en dernier et son erreur, comme méritant un coup d'œil. Sur l'édition Enterprise, **Admin Dashboard > Santé OneUptime > Files d'attente en arrière-plan** montre cette file en échec, et une file avec moins d'échecs au cours de la dernière heure avec leur nombre. Les tâches en échec qu'une file conserve, aussi anciennes soient-elles, ne la font plus passer au rouge.
+**Admin Dashboard > Santé OneUptime > Files d'attente en arrière-plan** liste, sur chaque édition, les tâches en arrière-plan qui ont échoué au cours de la dernière heure : combien de fois chacune a échoué au cours des 15 dernières minutes et de l'heure, quand elle a échoué pour la première et la dernière fois, et pourquoi elle a échoué la dernière fois. Seules comptent les tâches en échec que la file conserve. Quand 10 tâches ou plus d'une même file ont échoué au cours des 15 dernières minutes, le haut de **Santé OneUptime**, `npm run doctor` et `HelmChart/Public/diagnose.sh` nomment cette file, la tâche qui a échoué en dernier et son erreur, comme méritant un coup d'œil. Sur l'édition Enterprise, **Admin Dashboard > Santé OneUptime > Files d'attente en arrière-plan** montre cette file en échec, et une file avec moins d'échecs au cours de la dernière heure avec leur nombre. Les tâches en échec qu'une file conserve, aussi anciennes soient-elles, ne la font plus passer au rouge.
 
 Pour voir pourquoi les tâches échouent, lisez l'erreur qu'affiche la liste, puis le journal des serveurs qui traitent les files, avec les commandes ci-dessus : chaque échec est journalisé comme `Queue job failed`, avec le nom de la tâche. Corrigez ce que nomme l'erreur, souvent un serveur de messagerie, un webhook ou un autre service qui refuse OneUptime. Une fois que les tâches cessent d'échouer, les comptes baissent à mesure que l'heure passe.
 
-Une fois le problème corrigé, relancez les tâches en échec. Une tâche de la liste dont la file conserve ses tâches en échec a **Réessayer**, qui exécute une fois de plus chacune de ses tâches en échec, et **Abandonner**, qui les supprime avec leurs données une fois que vous avez confirmé. Les deux agissent sur toutes ses tâches en échec que la file conserve, aussi anciennes soient-elles. Une tâche qui se supprime elle-même une fois terminée ne conserve aucune tâche en échec : elle n'a donc ni l'un ni l'autre. Sur l'édition Enterprise, **Voir les échecs** à côté d'une file sur **Files d'attente en arrière-plan** affiche ses tâches en échec, avec **Tout réessayer** et **Tout abandonner**. Seul un administrateur principal peut les utiliser, et **Admin Dashboard > Santé OneUptime > Journaux de l'instance** enregistre chaque utilisation : qui, quelle file et quelle tâche, et combien de tâches. Vous n'avez plus besoin du tableau de bord des files (`ENABLE_QUEUE_DASHBOARD`) pour cela.
+Une fois le problème corrigé, relancez les tâches en échec. Chaque tâche de la liste a **Réessayer**, qui exécute une fois de plus chacune de ses tâches en échec, et **Abandonner**, qui les supprime avec leurs données une fois que vous avez confirmé. Les deux agissent sur toutes ses tâches en échec que la file conserve, aussi anciennes soient-elles. Sur l'édition Enterprise, **Voir les échecs** à côté d'une file sur **Files d'attente en arrière-plan** affiche ses tâches en échec, avec **Tout réessayer** et **Tout abandonner**. Seul un administrateur principal peut les utiliser, et **Admin Dashboard > Santé OneUptime > Journaux de l'instance** enregistre chaque utilisation : qui, quelle file et quelle tâche, et combien de tâches. Vous n'avez plus besoin du tableau de bord des files (`ENABLE_QUEUE_DASHBOARD`) pour cela.
 
 ### Quand des entrées du journal d'audit n'ont pas pu être stockées
 

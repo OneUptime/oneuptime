@@ -210,7 +210,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ## 保護靜態資料
 
-OneUptime 把設定保存在 PostgreSQL 中，把遙測資料保存在 ClickHouse 中，把快取和佇列保存在 Valkey 中。請用你的儲存平台加密它們使用的磁碟區。備份它們，並測試還原：Enterprise Edition 會把 PostgreSQL 和 ClickHouse 備份到你執行的 S3 相容儲存空間，詳見[備份](/docs/installation/backups)。
+OneUptime 把設定和工作佇列保存在 PostgreSQL 中，把遙測資料保存在 ClickHouse 中，把快取保存在 Valkey 中。請用你的儲存平台加密它們使用的磁碟區。備份它們，並測試還原：Enterprise Edition 會把 PostgreSQL 和 ClickHouse 備份到你執行的 S3 相容儲存空間，詳見[備份](/docs/installation/backups)。
 
 ClickHouse 自己也會保留紀錄。它會把執行的每個查詢連同填入的值寫入 `system.query_log`，並在 `debug` 和 `trace` 日誌層級下，把它規劃的條件寫入伺服器日誌和 `system.text_log`。安全性掃描傳送它們要尋找之字詞的方式，使這些紀錄在任何日誌層級下都不會包含這些字詞。比較某個人之值的讀取也以同樣的方式傳送這些值，而且在叢集上，這些值也不會出現在傳送給每個分片並由其記錄下來的查詢中：某人搜尋的位址以及清除規則用來隱藏它的權杖、安全案例的電子郵件、位址、URL 和雜湊、在威脅情報中查詢的值、監看清單的項目、讀取其網路流量的位址、包含某個值的指標名稱，以及資料類型的模式（包括你自己的）。如果你把 ClickHouse 設定為使用舊版分析器（`enable_analyzer = 0`），某些版本（包括 24.8）的 `trace` 行仍可能顯示這些讀取之一透過索引查詢的值。其他讀取會按原樣傳送它們的值，例如日誌搜尋的文字或在篩選器中輸入的位址。OneUptime 自帶的 ClickHouse 以 `warning` 層級記錄日誌，並且只把系統日誌保留有限的時間。如果你執行自己的 ClickHouse，也請這樣做：像 [Clickhouse/config.d](https://github.com/OneUptime/oneuptime/tree/main/Clickhouse/config.d) 中的檔案那樣，設定 `<logger><level>warning</level></logger>`，並為 `system.query_log` 和 `system.text_log` 設定 TTL。
 

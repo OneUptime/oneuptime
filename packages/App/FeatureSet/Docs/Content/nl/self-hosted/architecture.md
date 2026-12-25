@@ -15,9 +15,9 @@ flowchart TB
         Probe["Sondes"]
         subgraph Data["Gegevensopslagen"]
             direction LR
-            Postgres[("PostgreSQL<br/>configuratie<br/>en status")]
+            Postgres[("PostgreSQL<br/>configuratie,<br/>status en<br/>wachtrijen")]
             ClickHouse[("ClickHouse<br/>logs, metrics,<br/>traces")]
-            Valkey[("Valkey<br/>cache en<br/>wachtrijen")]
+            Valkey[("Valkey<br/>cache, tellers<br/>en locks")]
         end
     end
     People -->|"HTTPS"| Ingress
@@ -35,11 +35,11 @@ flowchart TB
 ## Wat dit laat zien
 
 - Mensen bereiken OneUptime via de **ingress**, die TLS afhandelt en elk verzoek naar de app stuurt: het Dashboard, statuspagina's, de API en elk ingest-eindpunt waar telemetrie naartoe wordt gestuurd.
-- De **app** leest en schrijft zijn status in PostgreSQL, bewaart telemetrie in ClickHouse en gebruikt Valkey (de BSD-gelicentieerde fork van Redis 7.2) als cache en voor de wachtrijen die zijn achtergrondtaken afwerken.
+- De **app** bewaart zijn status en de wachtrijen van zijn achtergrondtaken in PostgreSQL, telemetrie in ClickHouse, en zijn cache, tellers en locks in Valkey (de BSD-gelicentieerde fork van Redis 7.2), dat ook de live-updates doorgeeft.
 - **Sondes** kunnen binnen uw cluster draaien (aanbevolen) en/of elders in uw netwerk. Ze kunnen het volgende bewaken:
   - Interne/privé-services achter uw firewall.
   - Externe/openbare bronnen op internet.
-- Sonderesultaten worden naar de app gestuurd, in Valkey in de wachtrij gezet en door de achtergrondtaken in uw gegevensopslagen verwerkt. Een sonde elders in uw netwerk bereikt de app via de ingress, op uw OneUptime-URL.
+- Sonderesultaten worden naar de app gestuurd, in PostgreSQL in de wachtrij gezet en door de achtergrondtaken in uw gegevensopslagen verwerkt. Een sonde elders in uw netwerk bereikt de app via de ingress, op uw OneUptime-URL.
 - Telemetrie (metrics, traces, logs en meer) wordt door dezelfde app opgenomen en in ClickHouse opgeslagen.
 
 > [!NOTE]
@@ -57,9 +57,9 @@ flowchart TB
 | Probe | `probe-1` | `probes` | Voert monitorcontroles uit en stuurt de resultaten terug. Elke meegeleverde sonde is een globale sonde die alle projecten kunnen gebruiken. |
 | Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
 | Globale Runner | `global-runner` | `globalRunner` | Een [globale Runner](/docs/runbooks/agents#globale-runners): hij voert de JavaScript-stappen uit van elk project dat geen eigen Runner kiest, elk in een sandbox die alleen het internet bereikt, en de codecorrecties van OneUptime AI in elke coderepository die er geen kiest. Hij heeft een eigen sleutel en verder niets van de server. Bash-, SSH- en kubectl-stappen draaien op [Runners](/docs/runbooks/agents) die u installeert waar ze moeten draaien. |
-| PostgreSQL | `postgres` | `postgresql`, of `postgresOperator.cnpg` | Projecten, monitors, incidenten, gebruikers en elke andere instelling en status. |
+| PostgreSQL | `postgres` | `postgresql`, of `postgresOperator.cnpg` | Projecten, monitors, incidenten, gebruikers en elke andere instelling en status. De wachtrijen van de achtergrondtaken. |
 | ClickHouse | `clickhouse` | `clickhouse`, of `clickhouseOperator.altinity` | Logs, metrics, traces, exceptions, profielen en monitorlogs. |
-| Valkey | `valkey` | `valkey` | De cache, de takenwachtrijen en kortlevende status zoals openstaande push-ontvangstbewijzen. |
+| Valkey | `valkey` | `valkey` | De cache, tellers, locks en kortlevende status zoals openstaande push-ontvangstbewijzen. |
 | ClamAV | `clamav` | `clamav` (standaard uit) | Scant de bestanden die mensen sturen op malware voordat ze worden opgeslagen. Draait alleen als u het aanzet: `COMPOSE_PROFILES=clamav` met Docker Compose, `clamav.enabled` met Helm. |
 | SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway` (standaard uit) | Voert de telefoongesprekken van OneUptime via uw eigen SIP-telefooncentrale, met spraak die op de server wordt gemaakt, voor een installatie die geen telefonieprovider kan bereiken (zie [Air-gapped SMS en oproepen](/docs/self-hosted/air-gapped-sms-and-calls)). Draait alleen als u het aanzet: `COMPOSE_PROFILES=sip-voice-gateway` met Docker Compose, `sipVoiceGateway.enabled` met Helm. |
 
@@ -67,7 +67,7 @@ Alle rollen van de app zijn hetzelfde image: Docker Compose draait ze in één `
 
 ## De achtergrondtaken
 
-Het meeste wat OneUptime uit zichzelf doet, draait als achtergrondtaken, via wachtrijen in Valkey: bereikbaarheidsoproepen en escalaties, heartbeatcontroles, meldingen aan abonnees, de resultaten van sondes, telemetrie, workflows, runbooks, en de waarschuwingen die OneUptime over zichzelf naar zijn hoofdbeheerders stuurt.
+Het meeste wat OneUptime uit zichzelf doet, draait als achtergrondtaken, via wachtrijen in PostgreSQL: bereikbaarheidsoproepen en escalaties, heartbeatcontroles, meldingen aan abonnees, de resultaten van sondes, workflows, runbooks, en de waarschuwingen die OneUptime over zichzelf naar zijn hoofdbeheerders stuurt.
 
 Een server werkt de wachtrijen af, tenzij hij draait met `DISABLE_QUEUE_WORKERS=true`:
 
@@ -80,7 +80,7 @@ Bij de Enterprise Edition toont **Admin Dashboard > OneUptime-gezondheid > Achte
 
 ### Wanneer geen server de wachtrijen afwerkt
 
-Wanneer geen enkele server taken uit een wachtrij haalt, wachten de taken ervan en draait er geen, terwijl de wachtrij er rustig uitziet: een geplande taak blijft in de uitgestelde set van de wachtrij staan totdat een worker erom vraagt, dus niets telt als wachtend. Het overzicht bovenaan **OneUptime-gezondheid**, `npm run doctor` en `HelmChart/Public/diagnose.sh` noemen zulke wachtrijen, als iets om op te lossen wanneer bereikbaarheidsoproepen of meldingen erbij zijn. Ze zeggen ook wanneer de geplande taken van een wachtrij meer dan vijf minuten te laat zijn terwijl er een worker verbonden is, en wanneer de eigen controles van OneUptime, die hoofdbeheerders hun waarschuwingen en capaciteitsmails sturen, 15 minuten niet hebben gedraaid.
+Wanneer geen enkele server taken uit een wachtrij haalt, wachten de taken ervan en draait er geen, terwijl de wachtrij er rustig uitziet: van elke geplande taak wacht er maar één uitvoering, de volgende, dus bijna niets telt als wachtend. Het overzicht bovenaan **OneUptime-gezondheid**, `npm run doctor` en `HelmChart/Public/diagnose.sh` noemen zulke wachtrijen, als iets om op te lossen wanneer bereikbaarheidsoproepen of meldingen erbij zijn. Ze zeggen ook wanneer de geplande taken van een wachtrij meer dan vijf minuten te laat zijn terwijl er een worker verbonden is, en wanneer de eigen controles van OneUptime, die hoofdbeheerders hun waarschuwingen en capaciteitsmails sturen, 15 minuten niet hebben gedraaid.
 
 Zo laat u een server de wachtrijen weer afwerken:
 
@@ -96,34 +96,34 @@ Zo laat u een server de wachtrijen weer afwerken:
 
 Zijn het de wachtrijen die `WORKER_QUEUES=-critical` aan de kritieke workers overlaat (`WorkerCritical`, `MonitorIngest`, `TelemetryMonitorEvaluation` en `RecordCreatedFollowUp`), dan noemt de oplossing in plaats daarvan de kritieke workers. Controleer bij Docker Compose of `COMPOSE_PROFILES` `critical-worker` noemt, voer `npm start` uit en lees hun log met `npm run logs -- critical-worker`: de taken van die wachtrijen zeggen daar waarom ze mislukken. Kijk bij Kubernetes op dezelfde manier waarom de `<release>-critical-worker`-pods geen taken oppakken, en in hun log waarom de taken van die wachtrijen mislukken; verhoog `criticalWorker.resources` voor pods die steeds opnieuw starten. Lopen de kritieke workers achter, dan noemt OneUptime-gezondheid `CRITICAL_WORKER_REPLICAS` bij Docker Compose, en `criticalWorker.keda.maxReplicas` of `criticalWorker.replicaCount` bij Kubernetes.
 
-Sommige beheerde Valkey- en Redis-diensten beantwoorden `CLIENT LIST` niet. Daar kan OneUptime de workers niet tellen, en zegt het dat in plaats van de wachtrijen gezond te noemen: het overzicht bovenaan **OneUptime-gezondheid**, `npm run doctor` en `HelmChart/Public/diagnose.sh` noemen **Wachtrijworkers** als een controle die niet kon worden uitgevoerd, en de pagina Achtergrondwachtrijen toont hun workers als onbekend. Een wachtrij waarvan de geplande taken te laat zijn, wordt nog steeds genoemd.
+OneUptime telt de workers in PostgreSQL, waar elke worker om de 30 seconden meldt dat hij taken uit een wachtrij haalt. Kan dat niet worden gelezen, dan zegt OneUptime dat in plaats van de wachtrijen gezond te noemen: het overzicht bovenaan **OneUptime-gezondheid**, `npm run doctor` en `HelmChart/Public/diagnose.sh` noemen **Wachtrijworkers** als een controle die niet kon worden uitgevoerd, en de pagina Achtergrondwachtrijen toont hun workers als onbekend.
 
 ### Wanneer een geplande taak stopt of blijft mislukken
 
-OneUptime draait zo'n 280 geplande taken op deze wachtrijen: bereikbaarheidsescalaties, heartbeatcontroles, bewaartermijnen, het vernieuwen van certificaten en, bij de Enterprise Edition, back-ups. Elke uitvoering legt in Valkey vast wanneer ze begon, hoe lang ze duurde en hoe ze eindigde, of u de eigen telemetrie van OneUptime nu ergens naartoe stuurt of niet. **Admin Dashboard > OneUptime-gezondheid > Geplande taken** somt elke taak op, in elke editie, met haar schema, haar laatste uitvoering, hoe die eindigde en hoeveel uitvoeringen op rij mislukten.
+OneUptime draait zo'n 240 geplande taken op deze wachtrijen: bereikbaarheidsescalaties, heartbeatcontroles, bewaartermijnen, het vernieuwen van certificaten en, bij de Enterprise Edition, back-ups. Elke uitvoering legt in Valkey of, zonder Valkey, in PostgreSQL vast wanneer ze begon, hoe lang ze duurde en hoe ze eindigde, of u de eigen telemetrie van OneUptime nu ergens naartoe stuurt of niet. **Admin Dashboard > OneUptime-gezondheid > Geplande taken** somt elke taak op, in elke editie, met haar schema, haar laatste uitvoering, hoe die eindigde en hoeveel uitvoeringen op rij mislukten.
 
 Het overzicht bovenaan **OneUptime-gezondheid**, `npm run doctor` en `HelmChart/Public/diagnose.sh` noemen:
 
-- een taak die gedurende drie van haar intervallen niet is gestart: haar schema is mogelijk uit Valkey verdwenen. Een taak op een wachtrij die geen server afwerkt, wordt overgelaten aan de bevinding van die wachtrij, hierboven.
+- een taak die gedurende drie van haar intervallen niet is gestart: haar volgende uitvoering is mogelijk niet in de wachtrij gezet. Een taak op een wachtrij die geen server afwerkt, wordt overgelaten aan de bevinding van die wachtrij, hierboven.
 - een taak waarvan de laatste drie uitvoeringen mislukten of door hun tijd heen raakten, met haar laatste fout. Een uitvoering die mislukt, wordt niet opnieuw gedraaid: de volgende geplande uitvoering van de taak is de nieuwe poging.
 - een taak waarvan de laatste drie uitvoeringen werden overgeslagen omdat de vorige uitvoering nog bezig was: een uitvoering duurt langer dan het schema van de taak toelaat, dus de taak draait minder vaak dan haar schema zegt.
 
 Een taak die niet is gestart, of blijft mislukken, is iets om op te lossen wanneer het een bereikbaarheids-, escalatie- of heartbeattaak is, en anders het bekijken waard. Een taak die wordt overgeslagen, is het bekijken waard. Van een taak die haar dispatcher alleen draait wanneer er werk is, zoals een taak voor eigenaarsmeldingen, wordt nooit gezegd dat ze niet draait: van haar dispatcher wel. Op een nieuwe installatie, of na een herstart van Valkey waarbij de gegevens verloren gingen, wordt een taak zonder vastgelegde uitvoering pas genoemd wanneer drie van haar intervallen voorbij zijn.
 
-Een taak die stopte, draait weer zodra haar schema terug is: elke server die de wachtrijen afwerkt, zet zijn schema's terug wanneer hij start, wanneer zijn verbinding met Valkey terugkomt, en binnen twee minuten nadat Valkey er een verliest terwijl hij draait, door een `FLUSHALL`, door verdringing wanneer de `maxmemory-policy` ervan niet `noeviction` is, of door een verwijdering in het wachtrijdashboard. Hij logt elk schema dat hij terugzet als een fout, met `was missing from Valkey and was added again`. Om te zien waarom een taak mislukt, zoekt u in het log van die servers naar de naam van de taak:
+Een taak die stopte, draait weer zodra haar volgende uitvoering in de wachtrij staat: elke server die de wachtrijen afwerkt, zet bij zijn start de volgende uitvoering van elke taak in de wachtrij, en zet een verdwenen uitvoering er binnen enkele seconden na haar tijdstip opnieuw in. Hij logt elke uitvoering die hij niet in de wachtrij kon zetten als een fout, met `Could not queue the run of`. Om te zien waarom een taak mislukt, zoekt u in het log van die servers naar de naam van de taak:
 
 - **Docker Compose:** `npm run logs -- app`, of `npm run logs -- worker` wanneer de `worker`-containers de wachtrijen afwerken.
 - **Kubernetes:** `kubectl logs deploy/<release>-app`, of `kubectl logs deploy/<release>-worker` wanneer `worker.enabled` is ingesteld.
 
 ### Wanneer achtergrondtaken blijven mislukken
 
-Elke achtergrondtaak die definitief mislukt, na haar laatste poging, wordt in Valkey geteld per wachtrij en per naam, met de eerste regel van haar laatste fout, zonder geheimen. Een taak die zichzelf verwijdert wanneer ze klaar is, zoals een vervolgstap na een statuswijziging van een monitor, laat geen mislukte taak achter, en wordt ook geteld. De gegevens van een taak worden nooit bewaard. Een uitvoering die stopt bij haar tijdslimiet en binnen haar respijttijd afrondt, is geen mislukking.
+Elke achtergrondtaak die definitief mislukt, na haar laatste poging, wordt per wachtrij in PostgreSQL bewaard, met haar gegevens, haar laatste fout en de laatste regels die ze logde, beide zonder geheimen. Een wachtrij bewaart haar laatste 100 mislukte taken, `MonitorIngest` en `TelemetryMonitorEvaluation` hun laatste 50, en het auditlog meer, zoals hieronder beschreven. Een uitvoering die stopt bij haar tijdslimiet en binnen haar respijttijd afrondt, is geen mislukking.
 
-**Admin Dashboard > OneUptime-gezondheid > Achtergrondwachtrijen** somt, in elke editie, de achtergrondtaken op die het afgelopen uur mislukten: hoe vaak elke taak in de laatste 15 minuten en in het uur mislukte, wanneer ze voor het eerst en voor het laatst mislukte, en waarom ze het laatst mislukte. Wanneer 10 of meer taken van één wachtrij in de laatste 15 minuten mislukten, noemen het overzicht bovenaan **OneUptime-gezondheid**, `npm run doctor` en `HelmChart/Public/diagnose.sh` die wachtrij, de taak die het laatst mislukte en haar fout, als het bekijken waard. Bij de Enterprise Edition toont **Admin Dashboard > OneUptime-gezondheid > Achtergrondwachtrijen** die wachtrij als falend, en een wachtrij met minder mislukkingen in het afgelopen uur met hoeveel. De mislukte taken die een wachtrij bewaart, hoe oud ook, maken haar niet meer rood.
+**Admin Dashboard > OneUptime-gezondheid > Achtergrondwachtrijen** somt, in elke editie, de achtergrondtaken op die het afgelopen uur mislukten: hoe vaak elke taak in de laatste 15 minuten en in het uur mislukte, wanneer ze voor het eerst en voor het laatst mislukte, en waarom ze het laatst mislukte. Alleen de mislukte taken die de wachtrij bewaart, tellen mee. Wanneer 10 of meer taken van één wachtrij in de laatste 15 minuten mislukten, noemen het overzicht bovenaan **OneUptime-gezondheid**, `npm run doctor` en `HelmChart/Public/diagnose.sh` die wachtrij, de taak die het laatst mislukte en haar fout, als het bekijken waard. Bij de Enterprise Edition toont **Admin Dashboard > OneUptime-gezondheid > Achtergrondwachtrijen** die wachtrij als falend, en een wachtrij met minder mislukkingen in het afgelopen uur met hoeveel. De mislukte taken die een wachtrij bewaart, hoe oud ook, maken haar niet meer rood.
 
 Om te zien waarom de taken mislukken, leest u de fout die de lijst toont en daarna het log van de servers die de wachtrijen afwerken, met de opdrachten hierboven: elke mislukking wordt gelogd als `Queue job failed`, met de naam van de taak. Verhelp wat de fout noemt, vaak een mailserver, een webhook of een andere dienst die OneUptime weigert. Zodra de taken niet meer mislukken, dalen de aantallen naarmate het uur verstrijkt.
 
-Hebt u het verholpen, draai de mislukte taken dan opnieuw. Een taak in de lijst waarvan de wachtrij haar mislukte taken bewaart, heeft **Opnieuw proberen**, dat elke mislukte taak ervan nog één keer draait, en **Negeren**, dat ze met hun gegevens verwijdert zodra u dat bevestigt. Beide werken op elke mislukte taak ervan die de wachtrij bewaart, hoe oud ook. Een taak die zichzelf verwijdert wanneer ze klaar is, bewaart geen mislukte taak, dus heeft ze geen van beide. Bij de Enterprise Edition toont **Fouten bekijken** naast een wachtrij op **Achtergrondwachtrijen** de mislukte taken ervan, met **Alles opnieuw proberen** en **Alles negeren**. Alleen een hoofdbeheerder kan ze gebruiken, en **Admin Dashboard > OneUptime-gezondheid > Logboeken van de instantie** legt elk gebruik vast: wie, welke wachtrij en taak, en hoeveel taken. U hebt het wachtrijdashboard (`ENABLE_QUEUE_DASHBOARD`) hier niet meer voor nodig.
+Hebt u het verholpen, draai de mislukte taken dan opnieuw. Elke taak in de lijst heeft **Opnieuw proberen**, dat elke mislukte taak ervan nog één keer draait, en **Negeren**, dat ze met hun gegevens verwijdert zodra u dat bevestigt. Beide werken op elke mislukte taak ervan die de wachtrij bewaart, hoe oud ook. Bij de Enterprise Edition toont **Fouten bekijken** naast een wachtrij op **Achtergrondwachtrijen** de mislukte taken ervan, met **Alles opnieuw proberen** en **Alles negeren**. Alleen een hoofdbeheerder kan ze gebruiken, en **Admin Dashboard > OneUptime-gezondheid > Logboeken van de instantie** legt elk gebruik vast: wie, welke wachtrij en taak, en hoeveel taken. U hebt het wachtrijdashboard (`ENABLE_QUEUE_DASHBOARD`) hier niet meer voor nodig.
 
 ### Wanneer auditlogvermeldingen niet konden worden opgeslagen
 

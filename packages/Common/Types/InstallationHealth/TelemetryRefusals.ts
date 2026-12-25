@@ -133,7 +133,7 @@ export const TELEMETRY_REFUSED_MORE_PROJECTS: Readonly<{
  * there, not only from VALKEY_MEMORY_FIX_PERCENT.
  */
 export const VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS: string = translationKey(
-  "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}), and OneUptime refuses telemetry from {{limit}}%, so every project's telemetry is being refused. When memory fills, writes fail and jobs stop.",
+  "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}), and OneUptime refuses telemetry from {{limit}}%, so every project's telemetry is being refused. When memory fills, writes fail and nobody can sign in.",
 );
 
 // The Valkey that holds the telemetry queue, as a finding names it.

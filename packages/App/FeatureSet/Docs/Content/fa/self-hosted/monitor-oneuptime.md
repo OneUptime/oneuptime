@@ -365,7 +365,7 @@ This release records the tables of HTTP requests; background jobs and queues; sc
 | `worker.job.retry.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name`، `messaging.operation.name` | کارهایی که پس از تلاشی ناموفق دوباره شروع شدند |
 | `worker.job.stalled.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name` | کارهایی که کارگرشان پیش از پایان آن‌ها تمدید قفلشان را متوقف کرد |
 | `worker.error.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name` | خطاهای خود کارگر یک صف، مانند از دست رفتن اتصال به PostgreSQL |
-| `queue.enqueue.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name`، `outcome` | کارهایی که به یک صف اضافه شدند، بر اساس `outcome`: `enqueued`، `deduplicated`، یا `error` برای کاری که نتوانست اضافه شود، مانند کاری که وقتی Valkey صف‌ها در دسترس نیست رد می‌شود |
+| `queue.enqueue.count` | شمارنده | `1` | `messaging.system`، `messaging.destination.name`، `outcome` | کارهایی که به یک صف اضافه شدند، بر اساس `outcome`: `enqueued`، `deduplicated`، یا `error` برای کاری که نتوانست اضافه شود، مانند کاری که PostgreSQL آن را نپذیرفت |
 | `queue.size` | گِیج | `1` | `messaging.system`، `messaging.destination.name`، `state` | کارهایی که اکنون در هر صف هستند، بر اساس `state`: `waiting`، `active`، `delayed`، `failed` و بقیه |
 
 ### کارهای زمان‌بندی‌شده
@@ -401,7 +401,7 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | شمارنده | `1` | `redis.client` | اتصال‌های دوباره به Valkey، بر اساس `redis.client`: `primary`، `bullmq` برای صف‌ها، `bullmq-fail-fast` برای کارهایی که بیرون از یک کار صف افزوده می‌شوند و تا وقتی Valkey صف در دسترس نیست رد می‌شوند، یا `job-data` برای داده‌هایی که کارهای صف‌شده از یک Valkey صف جداگانه می‌خوانند |
+| `oneuptime.redis.reconnect.count` | شمارنده | `1` | `redis.client` | اتصال‌های دوباره به Valkey. `redis.client` همیشه `primary` است |
 | `oneuptime.redis.connected` | گِیج | `1` | `redis.client` | `1` تا وقتی کلاینت به Valkey وصل است، `0` تا وقتی وصل نیست |
 | `oneuptime.cache.request.count` | شمارنده | `1` | `cache.tier`، `outcome` | جستجوهای کش، بر اساس `cache.tier` و `outcome`: `hit`، `miss` یا `error` |
 | `oneuptime.cache.eviction.count` | شمارنده | `1` | `cache.tier`، `reason` | ورودی‌هایی که یک کش درون‌حافظه‌ای کنار گذاشت یا نپذیرفت، بر اساس `reason` |

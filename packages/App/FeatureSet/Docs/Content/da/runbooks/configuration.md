@@ -87,11 +87,11 @@ Hvordan roller og detaljerede tilladelser spiller sammen, kan du læse under [Br
 
 ## Kø og worker
 
-Runbook-kørsler kører på BullMQ-køen `Runbook`. Hver Worker-proces kører som standard op til 25 kørsler ad gangen; sæt `RUNBOOK_CONCURRENCY` for at hæve eller sænke grænsen.
+Runbook-kørsler kører på køen `Runbook` i PostgreSQL. Hver Worker-proces kører som standard op til 25 kørsler ad gangen; sæt `RUNBOOK_CONCURRENCY` for at hæve eller sænke grænsen.
 
 Når et manuelt trin afkrydses via API'et, sættes udførelsen i kø igen for at fortsætte fra næste trin. Den venter som `Scheduled`, indtil en Worker tager den igen, og en udførelse i kø fejles aldrig, fordi den venter.
 
-Jobbet for en udførelse i kø kan gå tabt, før en Worker tager det: Valkey blev genstartet uden at beholde sine data, eller jobbet fejlede, før udførelsen blev markeret som Kører. Hvert femte minut leder OneUptime efter jobbet for hver udførelse, der har ventet fem minutter eller mere. Når jobbet er væk, sættes udførelsen i kø igen, så den starter inden for ti minutter, og dens side siger hvornår. En udførelse, hvis job går tabt igen, efter at den er sat i kø igen tre gange, eller som da havde ventet et døgn, fejles med årsagen, så den ikke længere holder sin runbooks tidsplan tilbage. En udførelse, hvis job stadig er i køen, lades i fred, uanset hvor længe den venter.
+Jobbet for en udførelse i kø kan gå tabt, før en Worker tager det, f.eks. hvis jobbet fejlede, før udførelsen blev markeret som Kører. Hvert femte minut leder OneUptime efter jobbet for hver udførelse, der har ventet fem minutter eller mere. Når jobbet er væk, sættes udførelsen i kø igen, så den starter inden for ti minutter, og dens side siger hvornår. En udførelse, hvis job går tabt igen, efter at den er sat i kø igen tre gange, eller som da havde ventet et døgn, fejles med årsagen, så den ikke længere holder sin runbooks tidsplan tilbage. En udførelse, hvis job stadig er i køen, lades i fred, uanset hvor længe den venter.
 
 ## Hærdningsnoter
 

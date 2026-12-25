@@ -87,11 +87,11 @@ Para saber cómo se combinan los roles y los permisos granulares, consulta [Usua
 
 ## Cola y worker
 
-Las ejecuciones de runbooks se procesan en la cola BullMQ `Runbook`. Cada proceso Worker ejecuta hasta 25 ejecuciones a la vez por defecto; configura `RUNBOOK_CONCURRENCY` para subirlo o bajarlo.
+Las ejecuciones de runbooks se procesan en la cola `Runbook` de PostgreSQL. Cada proceso Worker ejecuta hasta 25 ejecuciones a la vez por defecto; configura `RUNBOOK_CONCURRENCY` para subirlo o bajarlo.
 
 Cuando se marca un paso manual a través de la API, la ejecución se vuelve a poner en cola para continuar desde el siguiente paso. Espera como `Scheduled` hasta que un Worker la retoma, y una ejecución en cola nunca falla por esperar.
 
-El trabajo de una ejecución en cola puede perderse antes de que un Worker lo tome: Valkey se reinició sin conservar sus datos, o el trabajo falló antes de que la ejecución se marcara como En ejecución. Cada cinco minutos, OneUptime busca el trabajo de cada ejecución que lleva cinco minutos o más esperando. Cuando el trabajo ya no está, la ejecución vuelve a la cola, así que empieza en menos de diez minutos, y su página indica cuándo. Una cuyo trabajo se pierde de nuevo después de volver a la cola tres veces, o que para entonces llevaba un día esperando, se marca como fallida con el motivo, para que deje de retrasar la programación de su runbook. Una ejecución cuyo trabajo sigue en la cola se deja como está, por mucho que espere.
+El trabajo de una ejecución en cola puede perderse antes de que un Worker lo tome, por ejemplo si el trabajo falló antes de que la ejecución se marcara como En ejecución. Cada cinco minutos, OneUptime busca el trabajo de cada ejecución que lleva cinco minutos o más esperando. Cuando el trabajo ya no está, la ejecución vuelve a la cola, así que empieza en menos de diez minutos, y su página indica cuándo. Una cuyo trabajo se pierde de nuevo después de volver a la cola tres veces, o que para entonces llevaba un día esperando, se marca como fallida con el motivo, para que deje de retrasar la programación de su runbook. Una ejecución cuyo trabajo sigue en la cola se deja como está, por mucho que espere.
 
 ## Notas de endurecimiento
 
