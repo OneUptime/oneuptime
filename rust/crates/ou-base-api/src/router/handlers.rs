@@ -28,7 +28,8 @@ pub(super) fn parse_sanitized_body(bytes: &Bytes) -> Result<Map<String, Value>, 
         .map_err(|e| DbError::BadData(format!("Invalid JSON body: {e}")))?;
     let wire = deserialize_value(&raw, false)
         .map_err(|e| DbError::BadData(format!("Invalid wire payload: {e}")))?;
-    match serialize_value(&wire) {
+    drop(raw);
+    match serialize_value(wire) {
         Value::Object(map) => Ok(map),
         Value::Null => Ok(Map::new()),
         _ => Err(DbError::BadData(

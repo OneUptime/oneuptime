@@ -1745,6 +1745,23 @@ fn parse_sanitized_body_rejects_non_object_and_error_response_maps_all_db_errors
     }
 }
 
+/// What a body holds is copied once while it is read, and not again for each level it stands in.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_nested_body_takes_as_much_memory_as_a_flat_one() -> Result<(), Box<dyn std::error::Error>> {
+    let (levels, values) = (40, vec![r#"{"b":1}"#; 20_000].join(","));
+    let (opened, closed) = (r#"{"a":"#.repeat(levels), "}".repeat(levels));
+    let body = format!("{opened}[{values}]{closed}");
+    let before = ou_testkit::most_memory_kb()?;
+
+    let read = parse_sanitized_body(&Bytes::from(body.clone()))?;
+
+    let taken = ou_testkit::most_memory_kb()? - before;
+    assert!(taken < 100_000, "{taken} kB");
+    assert_eq!(serde_json::to_string(&read)?, body);
+    Ok(())
+}
+
 /// `A4-T8-01`: `BaseApiRouter` enforces `ServerProducts` `ProductWriteRefusal` across
 /// create, update-item, delete-item, and move-item when a product is switched off, while
 /// reads (`get-list`, `count`) remain allowed.
