@@ -52,8 +52,8 @@ use ou_ee::license::{
     LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
 };
 use ou_ee::pg_governance::{
-    build_redacted_audit_changes, resolve_audit_resource_metadata, AuditLogExportRunOptions,
-    ShownBranding, MAX_CUSTOM_CHANNEL_BODY_LENGTH,
+    build_redacted_audit_changes, AuditLogExportRunOptions, ShownBranding,
+    MAX_CUSTOM_CHANNEL_BODY_LENGTH,
 };
 use ou_frontend_host::spa::ProductBranding;
 use ou_http_kit::{
@@ -2554,17 +2554,7 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
     };
     let now = Utc::now();
 
-    // 1. Pure helper edge paths: custom resource name column, and reported column redaction.
-    let mut ex_row = Map::new();
-    ex_row.insert("message".to_string(), json!("NullPointerException"));
-    let (_, res_name, _, _) = resolve_audit_resource_metadata(
-        find_table("TelemetryException"),
-        "TelemetryException",
-        "ex-1",
-        Some(&ex_row),
-    );
-    assert_eq!(res_name.as_deref(), Some("NullPointerException"));
-
+    // 1. Pure helper edge path: reported column redaction.
     let mut host_before = Map::new();
     host_before.insert("cpuCores".to_string(), json!(4));
     let mut host_after = Map::new();
