@@ -1,771 +1,1060 @@
-//! `verify-production-health` workflow step.
+//! The "Verify Production Health" step (`VerifyProductionHealth.ts`, `ProductionHealthVerifier.ts`):
+//! whether a service did well in production over the last minutes.
 //!
-//! Evaluates a service's live production health in either single-service threshold mode or
-//! baseline-vs-canary cohort mode, checking span error rate, p99 latency, exception rate,
-//! active SLO burn rates / deployment freezes, and linked monitor status.
+//! With a baseline and a canary version it goes by the scorecard of the canary release gate, which
+//! weighs the requests of both in the same window. With neither it holds the requests that reached
+//! the service to the step's limits. The service's SLOs and monitors are looked at too when the
+//! step asks for that. A [`ProductionHealthReader`] reads it all; this module reads the settings
+//! and judges.
+//!
+//! What cannot be read is never taken for missing data: the run goes on at "Regressed" with the
+//! verdict `Error`, also when the step allows missing data.
 
 use std::fmt::Debug;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use ou_config::js::{json_number, number, number_to_string, trim, utf16_len, utf16_prefix};
+use ou_db_pg::InteractionProps;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::child_workflow::is_uuid;
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::types::WorkflowError;
 
-/// Default lookback window in minutes (`DEFAULT_PRODUCTION_VERIFY_WINDOW_MINUTES`).
-pub const DEFAULT_PRODUCTION_VERIFY_WINDOW_MINUTES: u64 = 10;
-/// Minimum lookback window in minutes.
-pub const MIN_PRODUCTION_VERIFY_WINDOW_MINUTES: u64 = 1;
-/// Maximum lookback window in minutes (24 hours).
-pub const MAX_PRODUCTION_VERIFY_WINDOW_MINUTES: u64 = 1_440;
-/// Default maximum span error rate percent (`DEFAULT_PRODUCTION_VERIFY_MAX_ERROR_RATE_PERCENT`).
-pub const DEFAULT_PRODUCTION_VERIFY_MAX_ERROR_RATE_PERCENT: f64 = 5.0;
-/// Default maximum SLO burn rate (`DEFAULT_PRODUCTION_VERIFY_MAX_SLO_BURN_RATE`).
-pub const DEFAULT_PRODUCTION_VERIFY_MAX_SLO_BURN_RATE: f64 = 1.0;
+/// How many minutes back a step looks when it does not say (`DEFAULT_PRODUCTION_VERIFY_WINDOW_MINUTES`).
+const DEFAULT_WINDOW_MINUTES: f64 = 10.0;
+/// The shortest and the longest window, in minutes (`MIN_…`, `MAX_PRODUCTION_VERIFY_WINDOW_MINUTES`).
+const WINDOW_MINUTES: (f64, f64) = (1.0, 1_440.0);
+/// The part of the requests that may fail when a step does not say
+/// (`DEFAULT_PRODUCTION_VERIFY_MAX_ERROR_RATE_PERCENT`).
+const DEFAULT_MAX_ERROR_RATE_PERCENT: f64 = 5.0;
+/// How fast an SLO's budget may burn when a step does not say
+/// (`DEFAULT_PRODUCTION_VERIFY_MAX_SLO_BURN_RATE`).
+const DEFAULT_MAX_SLO_BURN_RATE: f64 = 1.0;
+/// The longest version a step takes, in UTF-16 code units (`SLO_RELEASE_CHECK_MAX_VERSION_LENGTH`).
+const LONGEST_VERSION: usize = 200;
+/// The most a failed step says, in UTF-16 code units.
+const LONGEST_FAILURE: usize = 2_000;
 
-/// Validated settings parsed from `verify-production-health` arguments.
+/// The two releases a step compares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComparedVersions {
+    /// The one that is known to work.
+    pub baseline: String,
+    /// The new one.
+    pub canary: String,
+}
+
+/// What of a service is to be read, and over which window.
 #[derive(Debug, Clone)]
 pub struct ProductionHealthQuery {
-    /// Target project ID.
+    /// The run's project.
     pub project_id: String,
-    /// Target service UUID.
-    pub service_id: String,
-    /// Lookback window in minutes (`1..=1440`).
-    pub window_minutes: u64,
-    /// Optional baseline release version (paired with `canary_version`).
-    pub baseline_version: Option<String>,
-    /// Optional canary release version (paired with `baseline_version`).
-    pub canary_version: Option<String>,
-    /// Maximum allowed span error rate percentage (`0..=100`).
-    pub max_error_rate_percent: f64,
-    /// Optional maximum p99 span latency in milliseconds.
-    pub max_p99_latency_ms: Option<f64>,
-    /// Optional maximum exception rate percentage (`0..=100`).
-    pub max_exception_rate_percent: Option<f64>,
-    /// Whether to evaluate linked SLOs.
+    /// The service.
+    pub service_id: Uuid,
+    /// When the window starts.
+    pub start: DateTime<Utc>,
+    /// The moment of the step, at which the window ends.
+    pub end: DateTime<Utc>,
+    /// The releases to compare; none when the service is checked as a whole.
+    pub versions: Option<ComparedVersions>,
+    /// Whether to read its SLOs.
     pub check_slos: bool,
-    /// Maximum allowed SLO burn rate.
-    pub max_slo_burn_rate: f64,
-    /// Whether to evaluate linked monitors.
+    /// Whether to read its monitors.
     pub check_monitors: bool,
-    /// Whether insufficient telemetry should route to `"healthy"` instead of `"regressed"`.
-    pub allow_insufficient_data: bool,
 }
 
-/// Telemetry & entity metrics for one release cohort (or the whole service).
+/// The requests that reached a service, and the exceptions it raised (`ServiceSpanHealthSnapshot`).
 #[derive(Debug, Clone, Default)]
-pub struct CohortMetrics {
-    /// Total observed spans in the window.
-    pub span_count: u64,
-    /// Span error rate percentage (`0.0..=100.0`).
-    pub error_rate_percent: f64,
-    /// P99 span duration in milliseconds.
-    pub p99_latency_ms: f64,
-    /// Exception rate percentage of spans (`0.0..=100.0`).
-    pub exception_rate_percent: f64,
+pub struct ServiceRequests {
+    /// How many there were.
+    pub total: u64,
+    /// How many of them failed.
+    pub failed: u64,
+    /// What half of them took at most, in milliseconds; none when there were no requests.
+    pub p50_ms: Option<f64>,
+    /// What 95 in a hundred took at most.
+    pub p95_ms: Option<f64>,
+    /// What 99 in a hundred took at most.
+    pub p99_ms: Option<f64>,
+    /// The exceptions, each counted once.
+    pub exceptions: u64,
 }
 
-/// SLO health status observed for the target service.
+/// What the scorecard makes of a new release (`CanaryVerdict`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseVerdict {
+    /// As good as the old one.
+    Pass,
+    /// Somewhat worse.
+    Marginal,
+    /// Worse.
+    Fail,
+    /// Too few requests to tell.
+    InsufficientData,
+}
+
+impl ReleaseVerdict {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "Pass",
+            Self::Marginal => "Marginal",
+            Self::Fail => "Fail",
+            Self::InsufficientData => "InsufficientData",
+        }
+    }
+}
+
+/// What one release had to do in the window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReleaseTraffic {
+    /// Its requests.
+    pub requests: u64,
+    /// How many of them failed.
+    pub failed: u64,
+    /// Its exceptions.
+    pub exceptions: u64,
+}
+
+/// Something the new release does worse than the old one.
+#[derive(Debug, Clone)]
+pub struct WorseMetric {
+    /// The metric's id, such as `error_rate`.
+    pub id: String,
+    /// How much worse, in words.
+    pub explanation: String,
+}
+
+/// Two releases beside each other (`CanaryEvaluationReport`).
+#[derive(Debug, Clone)]
+pub struct ReleaseComparison {
+    /// What the scorecard makes of it.
+    pub verdict: ReleaseVerdict,
+    /// From 0 to 100.
+    pub score: f64,
+    /// The lowest score that passes.
+    pub pass_threshold: f64,
+    /// The metrics that fail a release on their own, and did.
+    pub critical_failures: Vec<String>,
+    /// Those of them there was too little data for.
+    pub critical_without_data: Vec<String>,
+    /// All that got worse.
+    pub worse: Vec<WorseMetric>,
+    /// What the old release had to do.
+    pub baseline: ReleaseTraffic,
+    /// What the new one had to do.
+    pub canary: ReleaseTraffic,
+    /// The scorecard in words.
+    pub summary: String,
+}
+
+/// The requests that were read.
+#[derive(Debug, Clone)]
+pub enum ObservedRequests {
+    /// Those of the service as a whole.
+    OfService(ServiceRequests),
+    /// Those of two releases of it.
+    OfReleases(ReleaseComparison),
+}
+
+/// An SLO of the service (`ServiceSloHealthSnapshot`).
 #[derive(Debug, Clone)]
 pub struct SloObservation {
-    /// SLO name.
+    /// Its name.
     pub name: String,
-    /// Observed burn rate multiplier.
-    pub burn_rate: f64,
-    /// Whether this SLO currently freezes deployments.
-    pub deployment_frozen: bool,
+    /// Whether nothing of its error budget is left.
+    pub is_budget_exhausted: bool,
+    /// Whether its error budget policy lets the service be deployed.
+    pub are_deployments_allowed: bool,
+    /// The tier of that policy it is in.
+    pub policy_tier: Option<String>,
+    /// How fast its budget burnt in the window; none when it was never measured.
+    pub burn_rate: Option<f64>,
 }
 
-/// Monitor health observation linked to the target service.
+/// A monitor of the service (`ServiceMonitorHealthSnapshot`).
 #[derive(Debug, Clone)]
 pub struct MonitorObservation {
-    /// Monitor name.
+    /// Its name.
     pub name: String,
-    /// Current status name (e.g. `"Operational"`, `"Offline"`, `"Degraded"`).
+    /// The name of the status it is in.
     pub status_name: String,
-    /// Whether this monitor status counts as operational.
+    /// Whether that status is a good one.
     pub is_operational: bool,
 }
 
-/// Combined live telemetry, SLO, and monitor snapshot returned by a [`ProductionHealthReader`].
-#[derive(Debug, Clone, Default)]
+/// What was read of a service.
+#[derive(Debug, Clone)]
 pub struct ProductionHealthSnapshot {
-    /// Service name (for summary text).
-    pub service_name: Option<String>,
-    /// Single-service telemetry (used when not running canary mode).
-    pub service: Option<CohortMetrics>,
-    /// Baseline cohort telemetry (used in canary mode).
-    pub baseline: Option<CohortMetrics>,
-    /// Canary cohort telemetry (used in canary mode).
-    pub canary: Option<CohortMetrics>,
-    /// Active SLOs linked to the service.
+    /// The service.
+    pub service_id: Uuid,
+    /// Its name.
+    pub service_name: String,
+    /// Its requests.
+    pub requests: ObservedRequests,
+    /// Its SLOs, when they were asked for.
     pub slos: Vec<SloObservation>,
-    /// Active monitors linked to the service.
+    /// Its monitors, when they were asked for.
     pub monitors: Vec<MonitorObservation>,
 }
 
-/// Backend trait supplying live ClickHouse / Postgres telemetry for `verify-production-health`.
+/// Reads how a service does in production.
 #[async_trait]
 pub trait ProductionHealthReader: Send + Sync + Debug {
-    /// Reads telemetry, SLOs, and monitors for `query`.
+    /// What `query` asks for, as far as `caller` may read it; none when the project has no such
+    /// service, or has archived it. An error is something that could not be read, and its words are
+    /// shown to whoever looks at the run.
     async fn read_health(
         &self,
         query: &ProductionHealthQuery,
-    ) -> Result<ProductionHealthSnapshot, WorkflowError>;
+        caller: &InteractionProps,
+    ) -> Result<Option<ProductionHealthSnapshot>, WorkflowError>;
 }
 
-/// Runs `verify-production-health`.
-pub async fn run_verify_production_health(
+/// Runs the step. It fails nothing: whatever stops it goes on at "Regressed", with why.
+pub(crate) async fn run_verify_production_health(
     args: &Map<String, Value>,
     reader: Option<&dyn ProductionHealthReader>,
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
-    let query = match parse_query(args, ctx.project_id) {
-        Ok(q) => q,
-        Err(reason) => {
-            ctx.logs.push(format!(
-                "Verify Production Health validation error: {reason}"
-            ));
-            return Ok(regressed_error(reason, "single-service"));
-        }
+    let mode = mode_of(args);
+    let settings = match Settings::read(args) {
+        Ok(settings) => settings,
+        Err(refusal) => return Ok(stopped(mode, "validation_error", &refusal, ctx)),
     };
-
-    let mode = if query.baseline_version.is_some() && query.canary_version.is_some() {
-        "canary"
-    } else {
-        "single-service"
+    let window = Window {
+        start: ctx.now - Duration::minutes(settings.window_minutes),
+        end: ctx.now,
     };
-
-    let snapshot = match reader {
-        Some(live_reader) => match live_reader.read_health(&query).await {
-            Ok(snap) => snap,
-            Err(err) => {
-                let reason = format!("Could not read production health telemetry: {err}");
-                ctx.logs.push(reason.clone());
-                return Ok(regressed_error(reason, mode));
-            }
-        },
-        None => match read_snapshot_from_model_store(&query, ctx).await {
-            Ok(snap) => snap,
-            Err(reason) => {
-                ctx.logs.push(reason.clone());
-                return Ok(regressed_error(reason, mode));
-            }
-        },
+    let judgement = match read(&settings, &window, reader, ctx).await {
+        Ok(Some(snapshot)) => settings.judge(&snapshot, &window),
+        Ok(None) => settings.without_service(ctx.project_id),
+        Err(error) => return Ok(stopped(mode, "read_error", &error.to_string(), ctx)),
     };
-
-    let eval = evaluate_snapshot(&query, &snapshot);
-    ctx.logs.push(eval.summary.clone());
-
-    let port = if eval.is_healthy {
-        "healthy"
-    } else {
-        "regressed"
-    };
-    Ok(ComponentRunOutcome {
-        return_values: json!({
-            "health-score": eval.health_score,
-            "verdict": eval.verdict,
-            "summary": eval.summary,
-            "metrics": eval.metrics,
-            "mode": eval.mode,
-            "breaches": eval.breaches,
-        }),
-        execute_port: port.to_string(),
-        execute_port_reason: if eval.is_healthy {
-            None
-        } else {
-            Some(eval.summary)
-        },
-        suspend_for_ms: None,
-        reenter_current_component_on_resume: false,
-    })
+    ctx.logs.push(judgement.summary.clone());
+    Ok(judgement.into_outcome(mode))
 }
 
-fn regressed_error(reason: String, mode: &str) -> ComponentRunOutcome {
-    ComponentRunOutcome {
-        return_values: json!({
-            "health-score": 0,
-            "verdict": "Error",
-            "summary": reason,
-            "metrics": {},
-            "mode": mode,
-            "breaches": [{
-                "kind": "ValidationOrReadError",
-                "message": reason,
-            }],
-        }),
-        execute_port: "regressed".to_string(),
-        execute_port_reason: Some(reason),
-        suspend_for_ms: None,
-        reenter_current_component_on_resume: false,
-    }
-}
-
-fn parse_query(
-    args: &Map<String, Value>,
-    project_id: &str,
-) -> Result<ProductionHealthQuery, String> {
-    let service_id_raw = read_optional_str(args, "service-id", "Service ID")?;
-    if service_id_raw.is_empty() {
-        return Err("Service ID is required.".to_string());
-    }
-    let service_id = Uuid::parse_str(&service_id_raw)
-        .map(|u| u.to_string())
-        .map_err(|_| format!("Service ID \"{service_id_raw}\" is not a valid UUID."))?;
-
-    let window_minutes = read_optional_u64(
-        args,
-        "window-minutes",
-        "Window (Minutes)",
-        DEFAULT_PRODUCTION_VERIFY_WINDOW_MINUTES,
-        MIN_PRODUCTION_VERIFY_WINDOW_MINUTES,
-        MAX_PRODUCTION_VERIFY_WINDOW_MINUTES,
-    )?;
-
-    let baseline_raw = read_optional_str(args, "baseline-version", "Baseline Version")?;
-    let canary_raw = read_optional_str(args, "canary-version", "Canary Version")?;
-    let baseline_version = (!baseline_raw.is_empty()).then_some(baseline_raw);
-    let canary_version = (!canary_raw.is_empty()).then_some(canary_raw);
-
-    if baseline_version.is_some() != canary_version.is_some() {
-        return Err(
-            "Both Baseline Version and Canary Version must be provided together for canary scoring."
-                .to_string(),
-        );
-    }
-
-    let max_error_rate_percent = read_optional_f64(
-        args,
-        "max-error-rate-percent",
-        "Max Error Rate (%)",
-        Some(DEFAULT_PRODUCTION_VERIFY_MAX_ERROR_RATE_PERCENT),
-        Some(0.0),
-        Some(100.0),
-        false,
-    )?
-    .unwrap_or(DEFAULT_PRODUCTION_VERIFY_MAX_ERROR_RATE_PERCENT);
-
-    let max_p99_latency_ms = read_optional_f64(
-        args,
-        "max-p99-latency-ms",
-        "Max P99 Latency (ms)",
-        None,
-        Some(0.0),
-        None,
-        true,
-    )?;
-
-    let max_exception_rate_percent = read_optional_f64(
-        args,
-        "max-exception-rate-percent",
-        "Max Exception Rate (%)",
-        None,
-        Some(0.0),
-        Some(100.0),
-        false,
-    )?;
-
-    let check_slos = read_bool(args, "check-slos");
-    let max_slo_burn_rate = read_optional_f64(
-        args,
-        "max-slo-burn-rate",
-        "Max SLO Burn Rate",
-        Some(DEFAULT_PRODUCTION_VERIFY_MAX_SLO_BURN_RATE),
-        Some(0.0),
-        None,
-        true,
-    )?
-    .unwrap_or(DEFAULT_PRODUCTION_VERIFY_MAX_SLO_BURN_RATE);
-
-    let check_monitors = read_bool(args, "check-monitors");
-    let allow_insufficient_data = read_bool(args, "allow-insufficient-data");
-
-    Ok(ProductionHealthQuery {
-        project_id: project_id.to_string(),
-        service_id,
-        window_minutes,
-        baseline_version,
-        canary_version,
-        max_error_rate_percent,
-        max_p99_latency_ms,
-        max_exception_rate_percent,
-        check_slos,
-        max_slo_burn_rate,
-        check_monitors,
-        allow_insufficient_data,
-    })
-}
-
-fn read_optional_str(args: &Map<String, Value>, key: &str, label: &str) -> Result<String, String> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(String::new()),
-        Some(Value::String(s)) => Ok(s.trim().to_string()),
-        _ => Err(format!("{label} must be text.")),
-    }
-}
-
-fn read_bool(args: &Map<String, Value>, key: &str) -> bool {
-    match args.get(key) {
-        Some(Value::Bool(b)) => *b,
-        Some(Value::String(s)) => {
-            matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes")
-        }
-        _ => false,
-    }
-}
-
-fn read_optional_u64(
-    args: &Map<String, Value>,
-    key: &str,
-    label: &str,
-    default: u64,
-    min: u64,
-    max: u64,
-) -> Result<u64, String> {
-    let val = match args.get(key) {
-        None | Some(Value::Null) => return Ok(default),
-        Some(Value::String(s)) if s.trim().is_empty() => return Ok(default),
-        Some(Value::Number(n)) => n
-            .as_u64()
-            .ok_or_else(|| format!("{label} must be a whole number."))?,
-        Some(Value::String(s)) => s
-            .trim()
-            .parse::<u64>()
-            .map_err(|_| format!("{label} must be a whole number."))?,
-        _ => return Err(format!("{label} must be a number.")),
-    };
-    if val < min {
-        return Err(format!("{label} must be at least {min}."));
-    }
-    if val > max {
-        return Err(format!("{label} must be at most {max}."));
-    }
-    Ok(val)
-}
-
-fn read_optional_f64(
-    args: &Map<String, Value>,
-    key: &str,
-    label: &str,
-    default: Option<f64>,
-    min: Option<f64>,
-    max: Option<f64>,
-    exclusive_min: bool,
-) -> Result<Option<f64>, String> {
-    let num = match args.get(key) {
-        None | Some(Value::Null) => return Ok(default),
-        Some(Value::String(s)) if s.trim().is_empty() => return Ok(default),
-        Some(Value::Number(n)) => n
-            .as_f64()
-            .ok_or_else(|| format!("{label} must be a valid number."))?,
-        Some(Value::String(s)) => s
-            .trim()
-            .parse::<f64>()
-            .map_err(|_| format!("{label} must be a valid number."))?,
-        _ => return Err(format!("{label} must be a number.")),
-    };
-    if !num.is_finite() {
-        return Err(format!("{label} must be a finite number."));
-    }
-    if let Some(lo) = min {
-        if exclusive_min && num <= lo {
-            return Err(format!("{label} must be greater than {lo}."));
-        }
-        if !exclusive_min && num < lo {
-            return Err(format!("{label} must be at least {lo}."));
-        }
-    }
-    if let Some(hi) = max {
-        if num > hi {
-            return Err(format!("{label} must be at most {hi}."));
-        }
-    }
-    Ok(Some(num))
-}
-
-async fn read_snapshot_from_model_store(
-    query: &ProductionHealthQuery,
+async fn read(
+    settings: &Settings,
+    window: &Window,
+    reader: Option<&dyn ProductionHealthReader>,
     ctx: &ComponentRunContext<'_>,
-) -> Result<ProductionHealthSnapshot, String> {
-    let mut svc_query = Map::new();
-    svc_query.insert("_id".to_string(), Value::String(query.service_id.clone()));
-    let services = ctx
-        .model_store
-        .find_many("Service", ctx.principal, &svc_query, None, 1)
-        .await
-        .map_err(|e| format!("Could not read Service {}: {e}", query.service_id))?;
-    let Some(service) = services.first() else {
-        return Err(format!(
-            "Service {} was not found in this project.",
-            query.service_id
-        ));
+) -> Result<Option<ProductionHealthSnapshot>, WorkflowError> {
+    let reader = reader.ok_or_else(|| {
+        WorkflowError::ServiceUnavailable(
+            "This server is not set up to read how a service does in production.".to_string(),
+        )
+    })?;
+    let grant = ctx
+        .principal
+        .grant()
+        .map_err(WorkflowError::NotAuthorized)?;
+    let query = ProductionHealthQuery {
+        project_id: ctx.project_id.to_string(),
+        service_id: settings.service_id,
+        start: window.start,
+        end: window.end,
+        versions: settings.versions.clone(),
+        check_slos: settings.check_slos,
+        check_monitors: settings.check_monitors,
     };
-
-    let service_name = service
-        .get("name")
-        .and_then(Value::as_str)
-        .map(ToString::to_string);
-
-    let mut monitors = Vec::new();
-    if query.check_monitors {
-        let mut mon_query = Map::new();
-        mon_query.insert(
-            "serviceId".to_string(),
-            Value::String(query.service_id.clone()),
-        );
-        let mon_rows = ctx
-            .model_store
-            .find_many("Monitor", ctx.principal, &mon_query, None, 100)
-            .await
-            .unwrap_or_default();
-        for mon in mon_rows {
-            let name = mon
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("Monitor")
-                .to_string();
-            let status_name = mon
-                .get("currentMonitorStatus")
-                .and_then(|s| s.get("name"))
-                .and_then(Value::as_str)
-                .or_else(|| mon.get("currentMonitorStatusName").and_then(Value::as_str))
-                .unwrap_or("Operational")
-                .to_string();
-            let is_operational = mon
-                .get("currentMonitorStatus")
-                .and_then(|s| s.get("isOperationalState"))
-                .and_then(Value::as_bool)
-                .unwrap_or_else(|| status_name.eq_ignore_ascii_case("Operational"));
-            monitors.push(MonitorObservation {
-                name,
-                status_name,
-                is_operational,
-            });
-        }
-    }
-
-    let mut slos = Vec::new();
-    if query.check_slos {
-        let mut slo_query = Map::new();
-        slo_query.insert(
-            "serviceId".to_string(),
-            Value::String(query.service_id.clone()),
-        );
-        let slo_rows = ctx
-            .model_store
-            .find_many(
-                "ServiceLevelObjective",
-                ctx.principal,
-                &slo_query,
-                None,
-                100,
-            )
-            .await
-            .unwrap_or_default();
-        for slo in slo_rows {
-            let name = slo
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("SLO")
-                .to_string();
-            let burn_rate = slo
-                .get("currentBurnRate")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0);
-            let deployment_frozen = slo
-                .get("isDeploymentFrozen")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            slos.push(SloObservation {
-                name,
-                burn_rate,
-                deployment_frozen,
-            });
-        }
-    }
-
-    Ok(ProductionHealthSnapshot {
-        service_name,
-        service: None,
-        baseline: None,
-        canary: None,
-        slos,
-        monitors,
-    })
+    reader
+        .read_health(&query, &ctx.principal.props(&grant))
+        .await
 }
 
-struct EvaluationOutput {
+/// The way on for a step that could not judge: a setting was refused, or something could not be read.
+fn stopped(
+    mode: &str,
+    kind: &str,
+    reason: &str,
+    ctx: &mut ComponentRunContext<'_>,
+) -> ComponentRunOutcome {
+    let reason = utf16_prefix(reason, LONGEST_FAILURE);
+    ctx.logs
+        .push(format!("Production health verification failed: {reason}"));
+    Judgement {
+        is_healthy: false,
+        score: 0.0,
+        verdict: "Error",
+        summary: reason.to_string(),
+        breaches: vec![json!({ "kind": kind, "message": reason })],
+        metrics: json!({ "projectId": ctx.project_id }),
+    }
+    .into_outcome(mode)
+}
+
+const CANARY_MODE: &str = "canary";
+const SERVICE_MODE: &str = "single-service";
+
+/// The mode a step was set up in, whatever stops it: comparing releases as soon as it names one
+/// (`getProductionHealthMode`).
+fn mode_of(args: &Map<String, Value>) -> &'static str {
+    let is_given = |id: &str| match args.get(id) {
+        None | Some(Value::Null) => false,
+        Some(Value::String(version)) => !trim(version).is_empty(),
+        Some(_) => true,
+    };
+    if is_given("baseline-version") || is_given("canary-version") {
+        CANARY_MODE
+    } else {
+        SERVICE_MODE
+    }
+}
+
+struct Window {
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+}
+
+/// What a step checks and how (`ProductionHealthSettings`).
+struct Settings {
+    service_id: Uuid,
+    /// The service as the step names it.
+    service: String,
+    window_minutes: i64,
+    versions: Option<ComparedVersions>,
+    max_error_rate_percent: f64,
+    max_p99_ms: Option<f64>,
+    max_exception_rate_percent: Option<f64>,
+    check_slos: bool,
+    max_slo_burn_rate: f64,
+    check_monitors: bool,
+    allows_missing_data: bool,
+}
+
+/// What a number of the settings may be.
+#[derive(Clone, Copy)]
+enum Allowed {
+    /// From the one to the other.
+    Between(f64, f64),
+    /// The same, without a fraction.
+    Whole(f64, f64),
+    Above(f64),
+}
+
+/// A text of the settings, without the spaces around it (`readOptionalString`).
+fn text(args: &Map<String, Value>, id: &str, label: &str) -> Result<String, String> {
+    match args.get(id) {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(text)) => Ok(trim(text).to_string()),
+        Some(_) => Err(format!("{label} must be text.")),
+    }
+}
+
+/// A number of the settings, or none when it is left empty (`readOptionalNumber`).
+fn number_in(
+    args: &Map<String, Value>,
+    id: &str,
+    label: &str,
+    allowed: Allowed,
+) -> Result<Option<f64>, String> {
+    let value = match args.get(id) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Number(value)) => value.as_f64().unwrap_or(f64::NAN),
+        Some(Value::String(text)) if trim(text).is_empty() => return Ok(None),
+        Some(Value::String(text)) => number(trim(text)),
+        Some(_) => return Err(format!("{label} must be a number.")),
+    };
+    if !value.is_finite() {
+        return Err(format!("{label} must be a valid number."));
+    }
+    match allowed {
+        Allowed::Whole(..) if value.fract() != 0.0 => {
+            Err(format!("{label} must be a whole number."))
+        }
+        Allowed::Between(least, _) | Allowed::Whole(least, _) if value < least => Err(format!(
+            "{label} must be at least {}.",
+            number_to_string(least)
+        )),
+        Allowed::Between(_, most) | Allowed::Whole(_, most) if value > most => Err(format!(
+            "{label} must be at most {}.",
+            number_to_string(most)
+        )),
+        Allowed::Above(limit) if value <= limit => Err(format!(
+            "{label} must be greater than {}.",
+            number_to_string(limit)
+        )),
+        _ => Ok(Some(value)),
+    }
+}
+
+/// A switch of the settings, or none when it is left empty (`readOptionalBoolean`).
+fn switch(args: &Map<String, Value>, id: &str, label: &str) -> Result<Option<bool>, String> {
+    match args.get(id) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(is_on)) => Ok(Some(*is_on)),
+        Some(Value::String(text)) => match text.as_str() {
+            "" => Ok(None),
+            "true" => Ok(Some(true)),
+            "false" => Ok(Some(false)),
+            _ => Err(format!("{label} must be true or false.")),
+        },
+        Some(_) => Err(format!("{label} must be true or false.")),
+    }
+}
+
+/// The releases a step compares: both or neither, and not the same one twice (`checkSettings`).
+fn versions(baseline: String, canary: String) -> Result<Option<ComparedVersions>, String> {
+    if baseline.is_empty() != canary.is_empty() {
+        return Err("Provide both Baseline Version and Canary Version for canary cohort comparison, or leave both empty for single-service health verification.".to_string());
+    }
+    if baseline.is_empty() {
+        return Ok(None);
+    }
+    if utf16_len(&baseline) > LONGEST_VERSION || utf16_len(&canary) > LONGEST_VERSION {
+        return Err(format!(
+            "Version strings must be at most {LONGEST_VERSION} characters."
+        ));
+    }
+    if baseline == canary {
+        return Err("Baseline Version and Canary Version must be different versions.".to_string());
+    }
+    Ok(Some(ComparedVersions { baseline, canary }))
+}
+
+impl Settings {
+    /// The step's settings, or what is wrong with the first bad one.
+    fn read(args: &Map<String, Value>) -> Result<Self, String> {
+        let service = text(args, "service-id", "Service ID")?;
+        if service.is_empty() {
+            return Err("Service ID is required.".to_string());
+        }
+        let service_id = Some(&service)
+            .filter(|id| is_uuid(id))
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| format!("Service ID must be a valid service ID: \"{service}\"."))?;
+        let (shortest, longest) = WINDOW_MINUTES;
+        let window_minutes = number_in(
+            args,
+            "window-minutes",
+            "Window (Minutes)",
+            Allowed::Whole(shortest, longest),
+        )?
+        .unwrap_or(DEFAULT_WINDOW_MINUTES) as i64;
+        let baseline = text(args, "baseline-version", "Baseline Version")?;
+        let canary = text(args, "canary-version", "Canary Version")?;
+        let percent = Allowed::Between(0.0, 100.0);
+        let max_error_rate_percent = number_in(
+            args,
+            "max-error-rate-percent",
+            "Max Error Rate (%)",
+            percent,
+        )?
+        .unwrap_or(DEFAULT_MAX_ERROR_RATE_PERCENT);
+        let max_p99_ms = number_in(
+            args,
+            "max-p99-latency-ms",
+            "Max P99 Latency (ms)",
+            Allowed::Above(0.0),
+        )?;
+        let max_exception_rate_percent = number_in(
+            args,
+            "max-exception-rate-percent",
+            "Max Exception Rate (%)",
+            percent,
+        )?;
+        let check_slos = switch(args, "check-slos", "Check SLOs")?.unwrap_or(false);
+        let max_slo_burn_rate = number_in(
+            args,
+            "max-slo-burn-rate",
+            "Max SLO Burn Rate",
+            Allowed::Above(0.0),
+        )?
+        .unwrap_or(DEFAULT_MAX_SLO_BURN_RATE);
+        let check_monitors = switch(args, "check-monitors", "Check Monitors")?.unwrap_or(false);
+        let is_allowed = switch(args, "allow-insufficient-data", "Allow Insufficient Data")?;
+        // The same said the other way round, as a caller of the API may.
+        let allows_missing_data = is_allowed == Some(true)
+            || switch(
+                args,
+                "fail-on-insufficient-data",
+                "Fail on Insufficient Data",
+            )? == Some(false);
+        Ok(Self {
+            service_id,
+            service,
+            window_minutes,
+            versions: versions(baseline, canary)?,
+            max_error_rate_percent,
+            max_p99_ms,
+            max_exception_rate_percent,
+            check_slos,
+            max_slo_burn_rate,
+            check_monitors,
+            allows_missing_data,
+        })
+    }
+}
+
+/// One thing that is wrong (`ProductionHealthBreach`).
+struct Breach {
+    kind: &'static str,
+    /// What it is about: a figure, an SLO or a monitor.
+    metric: String,
+    /// What was found, and what is allowed.
+    figures: Option<(Value, Value)>,
+    message: String,
+    /// What it takes off the score.
+    penalty: f64,
+}
+
+impl Breach {
+    fn json(&self) -> Value {
+        let mut breach = json!({
+            "kind": self.kind,
+            "metric": self.metric,
+            "message": self.message,
+        });
+        if let Some((observed, threshold)) = &self.figures {
+            breach["observed"] = observed.clone();
+            breach["threshold"] = threshold.clone();
+        }
+        breach
+    }
+}
+
+fn penalty(breaches: &[Breach]) -> f64 {
+    breaches.iter().map(|breach| breach.penalty).sum()
+}
+
+fn messages(breaches: &[Breach]) -> String {
+    let messages: Vec<&str> = breaches
+        .iter()
+        .map(|breach| breach.message.as_str())
+        .collect();
+    messages.join(" ")
+}
+
+/// `Math.round`.
+fn round(value: f64) -> f64 {
+    (value + 0.5).floor()
+}
+
+fn round_to(value: f64, decimals: i32) -> f64 {
+    let factor = 10_f64.powi(decimals);
+    round(value * factor) / factor
+}
+
+/// `value` to at most `decimals` decimals, as a person reads it.
+fn figure(value: f64, decimals: i32) -> String {
+    number_to_string(round_to(value, decimals))
+}
+
+/// A score from 0 to 100 (`clampScore`).
+fn score(value: f64) -> f64 {
+    if value.is_finite() {
+        round(value).clamp(0.0, 100.0)
+    } else {
+        0.0
+    }
+}
+
+fn plural(count: usize) -> &'static str {
+    if count == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
+fn iso(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// `part` in a hundred of `whole`.
+fn percent_of(part: u64, whole: u64) -> f64 {
+    round_to(part as f64 / whole as f64 * 100.0, 4)
+}
+
+/// What the step says and where the run goes on.
+struct Judgement {
     is_healthy: bool,
-    health_score: u64,
+    score: f64,
     verdict: &'static str,
     summary: String,
-    metrics: Value,
-    mode: &'static str,
     breaches: Vec<Value>,
+    metrics: Value,
 }
 
-fn evaluate_snapshot(
-    query: &ProductionHealthQuery,
-    snapshot: &ProductionHealthSnapshot,
-) -> EvaluationOutput {
-    let is_canary = query.baseline_version.is_some() && query.canary_version.is_some();
-    let mode = if is_canary {
-        "canary"
-    } else {
-        "single-service"
-    };
-    let service_label = snapshot
-        .service_name
-        .as_deref()
-        .unwrap_or(&query.service_id);
-
-    let mut breaches: Vec<Value> = Vec::new();
-    let mut penalty: u64 = 0;
-    let mut insufficient_data = false;
-
-    if is_canary {
-        match (&snapshot.baseline, &snapshot.canary) {
-            (Some(base), Some(canary)) if base.span_count > 0 && canary.span_count > 0 => {
-                let err_delta = canary.error_rate_percent - base.error_rate_percent;
-                if canary.error_rate_percent > query.max_error_rate_percent || err_delta > 2.0 {
-                    penalty = penalty.saturating_add(40);
-                    breaches.push(json!({
-                        "kind": "CanaryErrorRateRegression",
-                        "message": format!(
-                            "Canary error rate {:.2}% exceeded baseline {:.2}% (limit {:.2}%).",
-                            canary.error_rate_percent, base.error_rate_percent, query.max_error_rate_percent
-                        ),
-                        "observed": canary.error_rate_percent,
-                        "baseline": base.error_rate_percent,
-                        "threshold": query.max_error_rate_percent,
-                    }));
-                }
-                if let Some(max_p99) = query.max_p99_latency_ms {
-                    if canary.p99_latency_ms > max_p99 {
-                        penalty = penalty.saturating_add(25);
-                        breaches.push(json!({
-                            "kind": "CanaryLatencyRegression",
-                            "message": format!(
-                                "Canary p99 latency {:.1}ms exceeded limit {:.1}ms (baseline {:.1}ms).",
-                                canary.p99_latency_ms, max_p99, base.p99_latency_ms
-                            ),
-                            "observed": canary.p99_latency_ms,
-                            "baseline": base.p99_latency_ms,
-                            "threshold": max_p99,
-                        }));
-                    }
-                } else if base.p99_latency_ms > 0.0
-                    && canary.p99_latency_ms > base.p99_latency_ms * 1.5
-                {
-                    penalty = penalty.saturating_add(25);
-                    breaches.push(json!({
-                        "kind": "CanaryLatencyRegression",
-                        "message": format!(
-                            "Canary p99 latency {:.1}ms regressed >50% over baseline {:.1}ms.",
-                            canary.p99_latency_ms, base.p99_latency_ms
-                        ),
-                        "observed": canary.p99_latency_ms,
-                        "baseline": base.p99_latency_ms,
-                    }));
-                }
-                if let Some(max_exc) = query.max_exception_rate_percent {
-                    if canary.exception_rate_percent > max_exc {
-                        penalty = penalty.saturating_add(25);
-                        breaches.push(json!({
-                            "kind": "CanaryExceptionRateRegression",
-                            "message": format!(
-                                "Canary exception rate {:.2}% exceeded limit {:.2}%.",
-                                canary.exception_rate_percent, max_exc
-                            ),
-                            "observed": canary.exception_rate_percent,
-                            "threshold": max_exc,
-                        }));
-                    }
-                }
-            }
-            _ => {
-                insufficient_data = true;
-            }
-        }
-    } else {
-        match &snapshot.service {
-            Some(svc) if svc.span_count > 0 => {
-                if svc.error_rate_percent > query.max_error_rate_percent {
-                    penalty = penalty.saturating_add(40);
-                    breaches.push(json!({
-                        "kind": "ErrorRateBreach",
-                        "message": format!(
-                            "Span error rate {:.2}% exceeded maximum {:.2}%.",
-                            svc.error_rate_percent, query.max_error_rate_percent
-                        ),
-                        "observed": svc.error_rate_percent,
-                        "threshold": query.max_error_rate_percent,
-                    }));
-                }
-                if let Some(max_p99) = query.max_p99_latency_ms {
-                    if svc.p99_latency_ms > max_p99 {
-                        penalty = penalty.saturating_add(25);
-                        breaches.push(json!({
-                            "kind": "LatencyBreach",
-                            "message": format!(
-                                "P99 latency {:.1}ms exceeded maximum {:.1}ms.",
-                                svc.p99_latency_ms, max_p99
-                            ),
-                            "observed": svc.p99_latency_ms,
-                            "threshold": max_p99,
-                        }));
-                    }
-                }
-                if let Some(max_exc) = query.max_exception_rate_percent {
-                    if svc.exception_rate_percent > max_exc {
-                        penalty = penalty.saturating_add(25);
-                        breaches.push(json!({
-                            "kind": "ExceptionRateBreach",
-                            "message": format!(
-                                "Exception rate {:.2}% exceeded maximum {:.2}%.",
-                                svc.exception_rate_percent, max_exc
-                            ),
-                            "observed": svc.exception_rate_percent,
-                            "threshold": max_exc,
-                        }));
-                    }
-                }
-            }
-            _ => {
-                if (!query.check_monitors && !query.check_slos)
-                    || (snapshot.monitors.is_empty() && snapshot.slos.is_empty())
-                {
-                    insufficient_data = true;
-                }
-            }
-        }
-    }
-
-    if query.check_slos {
-        for slo in &snapshot.slos {
-            if slo.deployment_frozen {
-                penalty = penalty.saturating_add(35);
-                breaches.push(json!({
-                    "kind": "SloDeploymentFreeze",
-                    "message": format!("SLO \"{}\" has frozen deployments.", slo.name),
-                    "slo": slo.name,
-                }));
-            } else if slo.burn_rate > query.max_slo_burn_rate {
-                penalty = penalty.saturating_add(30);
-                breaches.push(json!({
-                    "kind": "SloBurnRateBreach",
-                    "message": format!(
-                        "SLO \"{}\" burn rate {:.2} exceeded limit {:.2}.",
-                        slo.name, slo.burn_rate, query.max_slo_burn_rate
-                    ),
-                    "observed": slo.burn_rate,
-                    "threshold": query.max_slo_burn_rate,
-                }));
-            }
-        }
-    }
-
-    if query.check_monitors {
-        for mon in &snapshot.monitors {
-            if !mon.is_operational {
-                penalty = penalty.saturating_add(35);
-                breaches.push(json!({
-                    "kind": "MonitorUnhealthy",
-                    "message": format!(
-                        "Monitor \"{}\" is {} (not operational).",
-                        mon.name, mon.status_name
-                    ),
-                    "monitor": mon.name,
-                    "status": mon.status_name,
-                }));
-            }
-        }
-    }
-
-    let metrics = json!({
-        "windowMinutes": query.window_minutes,
-        "baselineVersion": query.baseline_version,
-        "canaryVersion": query.canary_version,
-        "service": snapshot.service.as_ref().map(cohort_json),
-        "baseline": snapshot.baseline.as_ref().map(cohort_json),
-        "canary": snapshot.canary.as_ref().map(cohort_json),
-        "slosChecked": snapshot.slos.len(),
-        "monitorsChecked": snapshot.monitors.len(),
-    });
-
-    if !breaches.is_empty() {
-        let health_score = 100u64.saturating_sub(penalty);
-        let summary = format!(
-            "Service {service_label} regressed with {} breach(es) over the last {} minute(s).",
-            breaches.len(),
-            query.window_minutes
-        );
-        return EvaluationOutput {
-            is_healthy: false,
-            health_score,
-            verdict: "Regressed",
-            summary,
-            metrics,
-            mode,
-            breaches,
+impl Judgement {
+    fn into_outcome(self, mode: &str) -> ComponentRunOutcome {
+        let port = if self.is_healthy {
+            "healthy"
+        } else {
+            "regressed"
         };
+        ComponentRunOutcome {
+            return_values: json!({
+                "health-score": json_number(self.score),
+                "verdict": self.verdict,
+                "summary": self.summary,
+                "metrics": self.metrics,
+                "mode": mode,
+                "breaches": self.breaches,
+            }),
+            execute_port: port.to_string(),
+            execute_port_reason: Some(self.summary),
+            suspend_for_ms: None,
+            reenter_current_component_on_resume: false,
+        }
     }
+}
 
-    if insufficient_data {
-        let summary = format!(
-            "Insufficient telemetry data for service {service_label} over the last {} minute(s).",
-            query.window_minutes
-        );
-        if query.allow_insufficient_data {
-            return EvaluationOutput {
-                is_healthy: true,
-                health_score: 100,
-                verdict: "InsufficientData",
-                summary,
-                metrics,
-                mode,
-                breaches,
+const HEALTHY: &str = "Healthy";
+const REGRESSED: &str = "Regressed";
+const INSUFFICIENT_DATA: &str = "InsufficientData";
+
+/// What is wrong with the service's SLOs (`evaluateSloSnapshots`).
+fn slo_breaches(slos: &[SloObservation], max_burn_rate: f64) -> Vec<Breach> {
+    let mut breaches = Vec::new();
+    for slo in slos {
+        let name = &slo.name;
+        let mut add = |kind, observed: Value, threshold: Value, message, penalty| {
+            breaches.push(Breach {
+                kind,
+                metric: name.clone(),
+                figures: Some((observed, threshold)),
+                message,
+                penalty,
+            });
+        };
+        if !slo.are_deployments_allowed {
+            let (observed, message) = match slo.policy_tier.as_deref().filter(|t| !t.is_empty()) {
+                Some(tier) => (
+                    tier,
+                    format!("SLO \"{name}\" froze deployments (policy tier \"{tier}\")."),
+                ),
+                None => (
+                    "frozen",
+                    format!("SLO \"{name}\" froze deployments via its error budget policy."),
+                ),
             };
+            add(
+                "slo_deployment_freeze",
+                json!(observed),
+                json!("deploymentsAllowed=true"),
+                message,
+                40.0,
+            );
         }
-        breaches.push(json!({
-            "kind": "InsufficientData",
-            "message": summary,
-        }));
-        return EvaluationOutput {
+        if slo.is_budget_exhausted {
+            add(
+                "slo_budget_exhausted",
+                json!("Budget Exhausted"),
+                json!("Healthy"),
+                format!("SLO \"{name}\" has exhausted its error budget."),
+                35.0,
+            );
+        }
+        if let Some(rate) = slo
+            .burn_rate
+            .filter(|rate| rate.is_finite() && *rate > max_burn_rate)
+        {
+            add(
+                "slo_burn_rate",
+                json_number(round_to(rate, 3)),
+                json_number(max_burn_rate),
+                format!(
+                    "SLO \"{name}\" burn rate is {}x (max allowed {}x).",
+                    figure(rate, 2),
+                    number_to_string(max_burn_rate)
+                ),
+                35.0,
+            );
+        }
+    }
+    breaches
+}
+
+/// Which of the service's monitors are in a bad status (`evaluateMonitorSnapshots`).
+fn monitor_breaches(monitors: &[MonitorObservation]) -> Vec<Breach> {
+    monitors
+        .iter()
+        .filter(|monitor| !monitor.is_operational)
+        .map(|monitor| Breach {
+            kind: "monitor_unhealthy",
+            metric: monitor.name.clone(),
+            figures: Some((json!(monitor.status_name), json!("Operational"))),
+            message: format!(
+                "Monitor \"{}\" is in non-operational state \"{}\".",
+                monitor.name, monitor.status_name
+            ),
+            penalty: 35.0,
+        })
+        .collect()
+}
+
+impl Settings {
+    /// The answer for a service the project does not have, or has archived.
+    fn without_service(&self, project_id: &str) -> Judgement {
+        let message = format!("Service {} was not found in this project.", self.service);
+        Judgement {
             is_healthy: false,
-            health_score: 0,
-            verdict: "InsufficientData",
-            summary,
-            metrics,
-            mode,
-            breaches,
-        };
+            score: 0.0,
+            verdict: "Error",
+            breaches: vec![json!({
+                "kind": "validation_error",
+                "metric": "service_id",
+                "observed": self.service,
+                "message": message,
+            })],
+            metrics: json!({
+                "projectId": project_id,
+                "serviceId": self.service,
+                "windowMinutes": self.window_minutes,
+            }),
+            summary: message,
+        }
     }
 
-    let summary = format!(
-        "Service {service_label} passed all {mode} health checks over the last {} minute(s).",
-        query.window_minutes
-    );
-    EvaluationOutput {
-        is_healthy: true,
-        health_score: 100,
-        verdict: "Healthy",
-        summary,
-        metrics,
-        mode,
-        breaches,
+    /// Judges what was read (`ProductionHealthVerifier.verify`).
+    fn judge(&self, snapshot: &ProductionHealthSnapshot, window: &Window) -> Judgement {
+        let mut of_slos_and_monitors = slo_breaches(&snapshot.slos, self.max_slo_burn_rate);
+        of_slos_and_monitors.extend(monitor_breaches(&snapshot.monitors));
+        let mut judgement = match &snapshot.requests {
+            ObservedRequests::OfReleases(comparison) => {
+                self.judge_releases(&snapshot.service_name, comparison, of_slos_and_monitors)
+            }
+            ObservedRequests::OfService(requests) => {
+                self.judge_service(snapshot, requests, of_slos_and_monitors)
+            }
+        };
+        // Both put their figures into an object, so indexing it inserts.
+        let metrics = &mut judgement.metrics;
+        metrics["serviceId"] = json!(snapshot.service_id.to_string());
+        metrics["serviceName"] = json!(snapshot.service_name);
+        metrics["windowMinutes"] = json!(self.window_minutes);
+        metrics["startTime"] = json!(iso(window.start));
+        metrics["endTime"] = json!(iso(window.end));
+        metrics["slosChecked"] = json!(snapshot.slos.len());
+        metrics["monitorsChecked"] = json!(snapshot.monitors.len());
+        judgement
+    }
+
+    /// The new release beside the old one, by the scorecard, and what else is wrong.
+    fn judge_releases(
+        &self,
+        name: &str,
+        comparison: &ReleaseComparison,
+        elsewhere: Vec<Breach>,
+    ) -> Judgement {
+        let (baseline, canary) = self.versions.as_ref().map_or(("", ""), |versions| {
+            (versions.baseline.as_str(), versions.canary.as_str())
+        });
+        let lacks_data = comparison.verdict == ReleaseVerdict::InsufficientData;
+        let is_all_else_well = elsewhere.is_empty();
+        let taken_off = penalty(&elsewhere);
+        let mut breaches = elsewhere;
+        breaches.extend(self.release_breaches(comparison, (baseline, canary)));
+
+        let base = match (lacks_data, self.allows_missing_data) {
+            (false, _) => comparison.score,
+            (true, true) => 100.0,
+            (true, false) => 0.0,
+        };
+        let score = score(base - taken_off);
+        let (verdict, is_healthy) = if lacks_data && is_all_else_well {
+            (INSUFFICIENT_DATA, self.allows_missing_data)
+        } else if breaches.is_empty() {
+            (HEALTHY, true)
+        } else {
+            (REGRESSED, false)
+        };
+        let minutes = self.window_minutes;
+        let summary = if !is_healthy {
+            format!(
+                "Service {name} failed verification ({} issue{}): {}",
+                breaches.len(),
+                plural(breaches.len()),
+                messages(&breaches)
+            )
+        } else if lacks_data {
+            format!("Insufficient canary telemetry for {name} ({baseline} vs {canary}) over the last {minutes}m; continuing as healthy because Allow Insufficient Data is enabled.")
+        } else {
+            format!("Service {name} canary {canary} passed against baseline {baseline} (score {}/100) over the last {minutes}m.", number_to_string(score))
+        };
+        let metrics = json!({
+            "canary": {
+                "baselineVersion": baseline,
+                "canaryVersion": canary,
+                "verdict": comparison.verdict.as_str(),
+                "score": json_number(comparison.score),
+                "passThreshold": json_number(comparison.pass_threshold),
+                "criticalFailures": comparison.critical_failures,
+                "insufficientCriticalMetrics": comparison.critical_without_data,
+                "cohortTraffic": {
+                    "baselineSpanCount": comparison.baseline.requests,
+                    "canarySpanCount": comparison.canary.requests,
+                    "baselineErrorSpanCount": comparison.baseline.failed,
+                    "canaryErrorSpanCount": comparison.canary.failed,
+                    "baselineExceptionCount": comparison.baseline.exceptions,
+                    "canaryExceptionCount": comparison.canary.exceptions,
+                },
+                "summary": comparison.summary,
+            },
+        });
+        Judgement {
+            is_healthy,
+            score,
+            verdict,
+            summary,
+            breaches: breaches.iter().map(Breach::json).collect(),
+            metrics,
+        }
+    }
+
+    /// What the scorecard holds against the new release.
+    fn release_breaches(
+        &self,
+        comparison: &ReleaseComparison,
+        (baseline, canary): (&str, &str),
+    ) -> Vec<Breach> {
+        let found = json_number(comparison.score);
+        let needed = json_number(comparison.pass_threshold);
+        let breach = |kind, metric: &str, figures, message| Breach {
+            kind,
+            metric: metric.to_string(),
+            figures,
+            message,
+            // The score is the scorecard's own already.
+            penalty: 0.0,
+        };
+        match comparison.verdict {
+            ReleaseVerdict::Pass => Vec::new(),
+            ReleaseVerdict::Fail if comparison.worse.is_empty() => vec![breach(
+                "canary_regression",
+                "canary_score",
+                Some((found, needed)),
+                comparison.summary.clone(),
+            )],
+            ReleaseVerdict::Fail => comparison
+                .worse
+                .iter()
+                .map(|metric| {
+                    breach(
+                        "canary_regression",
+                        &metric.id,
+                        None,
+                        metric.explanation.clone(),
+                    )
+                })
+                .collect(),
+            ReleaseVerdict::Marginal => {
+                let message = format!(
+                    "Canary score {} is marginal (below pass threshold {}). {}",
+                    number_to_string(comparison.score),
+                    number_to_string(comparison.pass_threshold),
+                    comparison.summary
+                );
+                vec![breach(
+                    "canary_marginal",
+                    "canary_score",
+                    Some((found, needed)),
+                    message,
+                )]
+            }
+            ReleaseVerdict::InsufficientData if self.allows_missing_data => Vec::new(),
+            ReleaseVerdict::InsufficientData => {
+                let message = format!(
+                    "Insufficient telemetry for canary comparison between \"{baseline}\" and \"{canary}\": {}",
+                    comparison.summary
+                );
+                vec![breach("insufficient_data", "canary_traffic", None, message)]
+            }
+        }
+    }
+
+    /// The service's requests by the step's limits, and what else is wrong.
+    fn judge_service(
+        &self,
+        snapshot: &ProductionHealthSnapshot,
+        requests: &ServiceRequests,
+        elsewhere: Vec<Breach>,
+    ) -> Judgement {
+        let was_used = requests.total > 0;
+        let error_rate = was_used.then(|| percent_of(requests.failed, requests.total));
+        let exception_rate = was_used.then(|| percent_of(requests.exceptions, requests.total));
+        let or_null = |value: Option<f64>| value.map_or(Value::Null, json_number);
+        let latency = |value: Option<f64>| or_null(value.map(|value| round_to(value, 2)));
+        let metrics = json!({
+            "totalSpans": requests.total,
+            "errorSpans": requests.failed,
+            "errorRatePercent": or_null(error_rate),
+            "p50LatencyMs": latency(requests.p50_ms),
+            "p95LatencyMs": latency(requests.p95_ms),
+            "p99LatencyMs": latency(requests.p99_ms),
+            "exceptionCount": requests.exceptions,
+            "exceptionRatePercent": or_null(exception_rate),
+        });
+        if !was_used && snapshot.slos.is_empty() && snapshot.monitors.is_empty() {
+            return self.without_anything(&snapshot.service_name, metrics);
+        }
+
+        let mut breaches = Vec::new();
+        if let (Some(error_rate), Some(exception_rate)) = (error_rate, exception_rate) {
+            breaches = self.request_breaches(requests, error_rate, exception_rate);
+        }
+        breaches.extend(elsewhere);
+        let score = score(100.0 - penalty(&breaches));
+        let is_healthy = breaches.is_empty();
+        let shown_score = number_to_string(score);
+        let (name, minutes) = (&snapshot.service_name, self.window_minutes);
+        let summary = if is_healthy {
+            let checked = healthy_details(snapshot, requests, error_rate);
+            format!("Service {name} is healthy over the last {minutes}m (score {shown_score}/100): {checked}.")
+        } else {
+            format!(
+                "Service {name} regressed over the last {minutes}m (score {shown_score}/100): {}",
+                messages(&breaches)
+            )
+        };
+        Judgement {
+            is_healthy,
+            score,
+            verdict: if is_healthy { HEALTHY } else { REGRESSED },
+            summary,
+            breaches: breaches.iter().map(Breach::json).collect(),
+            metrics,
+        }
+    }
+
+    /// The answer when nothing at all was found to judge the service by.
+    fn without_anything(&self, name: &str, metrics: Value) -> Judgement {
+        let slos = if self.check_slos { ", active SLOs" } else { "" };
+        let monitors = if self.check_monitors {
+            ", or active monitors"
+        } else {
+            ""
+        };
+        let message = format!(
+            "No span telemetry{slos}{monitors} found for service {name} in the last {}m.",
+            self.window_minutes
+        );
+        let is_healthy = self.allows_missing_data;
+        let (score, breaches, goes_on) = if is_healthy {
+            let goes_on = "Continuing on Healthy because Allow Insufficient Data is enabled.";
+            (100.0, Vec::new(), goes_on)
+        } else {
+            let breach = json!({
+                "kind": "insufficient_data",
+                "metric": "spans",
+                "observed": 0,
+                "threshold": 1,
+                "message": message,
+            });
+            (0.0, vec![breach], "Failing closed to Regressed.")
+        };
+        Judgement {
+            is_healthy,
+            score,
+            verdict: INSUFFICIENT_DATA,
+            summary: format!("{message} {goes_on}"),
+            breaches,
+            metrics,
+        }
+    }
+
+    /// Which of the step's limits the service's requests broke (`evaluateSingleServiceTelemetry`).
+    fn request_breaches(
+        &self,
+        requests: &ServiceRequests,
+        error_rate: f64,
+        exception_rate: f64,
+    ) -> Vec<Breach> {
+        let mut breaches = Vec::new();
+        let limit = self.max_error_rate_percent;
+        if error_rate > limit {
+            let excess = if limit > 0.0 {
+                (error_rate - limit) / limit
+            } else {
+                1.0
+            };
+            breaches.push(Breach {
+                kind: "error_rate",
+                metric: "error_rate_percent".to_string(),
+                figures: Some((json_number(error_rate), json_number(limit))),
+                message: format!(
+                    "Span error rate {}% exceeds maximum {}% ({}/{} spans).",
+                    figure(error_rate, 2),
+                    number_to_string(limit),
+                    requests.failed,
+                    requests.total
+                ),
+                penalty: round(35.0 + excess * 20.0).clamp(35.0, 60.0),
+            });
+        }
+        let too_slow = self
+            .max_p99_ms
+            .zip(requests.p99_ms)
+            .filter(|(limit, took)| took > limit);
+        if let Some((limit, took)) = too_slow {
+            breaches.push(Breach {
+                kind: "p99_latency",
+                metric: "p99_latency_ms".to_string(),
+                figures: Some((json_number(round_to(took, 2)), json_number(limit))),
+                message: format!(
+                    "Span p99 latency {}ms exceeds maximum {}ms.",
+                    figure(took, 2),
+                    number_to_string(limit)
+                ),
+                penalty: 30.0,
+            });
+        }
+        if let Some(limit) = self
+            .max_exception_rate_percent
+            .filter(|limit| exception_rate > *limit)
+        {
+            breaches.push(Breach {
+                kind: "exception_rate",
+                metric: "exception_rate_percent".to_string(),
+                figures: Some((json_number(exception_rate), json_number(limit))),
+                message: format!(
+                    "Exception rate {}% exceeds maximum {}% ({} exceptions across {} spans).",
+                    figure(exception_rate, 2),
+                    number_to_string(limit),
+                    requests.exceptions,
+                    requests.total
+                ),
+                penalty: 30.0,
+            });
+        }
+        breaches
     }
 }
 
-fn cohort_json(c: &CohortMetrics) -> Value {
-    json!({
-        "spanCount": c.span_count,
-        "errorRatePercent": c.error_rate_percent,
-        "p99LatencyMs": c.p99_latency_ms,
-        "exceptionRatePercent": c.exception_rate_percent,
-    })
+/// What a healthy service was found healthy by.
+fn healthy_details(
+    snapshot: &ProductionHealthSnapshot,
+    requests: &ServiceRequests,
+    error_rate: Option<f64>,
+) -> String {
+    let mut details = Vec::new();
+    if let Some(error_rate) = error_rate {
+        let latency = requests
+            .p99_ms
+            .map(|took| format!(", p99 {}ms", figure(took, 1)))
+            .unwrap_or_default();
+        details.push(format!(
+            "{} spans ({}% error rate{latency})",
+            requests.total,
+            figure(error_rate, 2)
+        ));
+    }
+    let (slos, monitors) = (snapshot.slos.len(), snapshot.monitors.len());
+    if slos > 0 {
+        details.push(format!("{slos} SLO{} healthy", plural(slos)));
+    }
+    if monitors > 0 {
+        details.push(format!(
+            "{monitors} monitor{} operational",
+            plural(monitors)
+        ));
+    }
+    details.join(", ")
 }
 
 #[cfg(test)]
@@ -773,87 +1062,226 @@ mod tests {
     use super::*;
     use crate::test_step_context::StepHarness;
 
+    /// What Node's step answered at `9d77202ce4e`, for many settings and reads: its own code and
+    /// scorecard, given what a case says was read.
+    const NODE: &str = include_str!("../tests/fixtures/node_production_health.json");
+
+    type Tested = Result<(), Box<dyn std::error::Error>>;
+
+    /// Answers what a case of the fixture says was read.
     #[derive(Debug)]
-    struct StaticReader(ProductionHealthSnapshot);
+    struct Given {
+        reads: Value,
+        /// The service every case but one has.
+        service_id: Uuid,
+    }
+
+    fn count(value: &Value) -> u64 {
+        value.as_u64().unwrap_or_default()
+    }
+
+    fn words(value: &Value) -> String {
+        value.as_str().unwrap_or_default().to_string()
+    }
+
+    fn each<T>(rows: &Value, read: impl Fn(&Value) -> T) -> Vec<T> {
+        rows.as_array().into_iter().flatten().map(read).collect()
+    }
+
+    fn comparison(read: &Value) -> ReleaseComparison {
+        let traffic = &read["cohortTraffic"];
+        let of = |release: &str| ReleaseTraffic {
+            requests: count(&traffic[format!("{release}SpanCount")]),
+            failed: count(&traffic[format!("{release}ErrorSpanCount")]),
+            exceptions: count(&traffic[format!("{release}ExceptionCount")]),
+        };
+        ReleaseComparison {
+            verdict: match read["verdict"].as_str() {
+                Some("Pass") => ReleaseVerdict::Pass,
+                Some("Marginal") => ReleaseVerdict::Marginal,
+                Some("Fail") => ReleaseVerdict::Fail,
+                _ => ReleaseVerdict::InsufficientData,
+            },
+            score: read["score"].as_f64().unwrap_or(f64::NAN),
+            pass_threshold: read["passThreshold"].as_f64().unwrap_or(f64::NAN),
+            critical_failures: each(&read["criticalFailures"], words),
+            critical_without_data: each(&read["insufficientCriticalMetrics"], words),
+            worse: each(&read["worse"], |metric| WorseMetric {
+                id: words(&metric["id"]),
+                explanation: words(&metric["explanation"]),
+            }),
+            baseline: of("baseline"),
+            canary: of("canary"),
+            summary: words(&read["summary"]),
+        }
+    }
+
+    impl Given {
+        fn requests(&self) -> ServiceRequests {
+            let spans = &self.reads["spans"];
+            ServiceRequests {
+                total: count(&spans["totalSpans"]),
+                failed: count(&spans["errorSpans"]),
+                p50_ms: spans["p50LatencyMs"].as_f64(),
+                p95_ms: spans["p95LatencyMs"].as_f64(),
+                p99_ms: spans["p99LatencyMs"].as_f64(),
+                exceptions: count(&self.reads["exceptions"]),
+            }
+        }
+
+        fn slos(&self) -> Vec<SloObservation> {
+            each(&self.reads["slos"], |slo| SloObservation {
+                name: words(&slo["name"]),
+                is_budget_exhausted: slo["sloStatus"] == "Budget Exhausted",
+                are_deployments_allowed: slo["deploymentsAllowed"] != false,
+                policy_tier: slo["errorBudgetPolicyTierName"]
+                    .as_str()
+                    .map(str::to_string),
+                burn_rate: slo["burnRate"].as_f64(),
+            })
+        }
+
+        fn monitors(&self) -> Vec<MonitorObservation> {
+            each(&self.reads["monitors"], |monitor| MonitorObservation {
+                name: words(&monitor["name"]),
+                status_name: words(&monitor["statusName"]),
+                is_operational: monitor["isOperational"] == true,
+            })
+        }
+    }
 
     #[async_trait]
-    impl ProductionHealthReader for StaticReader {
+    impl ProductionHealthReader for Given {
         async fn read_health(
             &self,
-            _query: &ProductionHealthQuery,
-        ) -> Result<ProductionHealthSnapshot, WorkflowError> {
-            Ok(self.0.clone())
+            query: &ProductionHealthQuery,
+            _caller: &InteractionProps,
+        ) -> Result<Option<ProductionHealthSnapshot>, WorkflowError> {
+            if self.reads["failing"].is_string() {
+                return Err(WorkflowError::ServiceUnavailable(
+                    "Telemetry storage is not answering right now. Try again in a few seconds."
+                        .to_string(),
+                ));
+            }
+            // A case names its service only to say that there is none.
+            if self.reads.get("service").is_some() {
+                return Ok(None);
+            }
+            Ok(Some(ProductionHealthSnapshot {
+                service_id: self.service_id,
+                service_name: "checkout".to_string(),
+                requests: match query.versions {
+                    Some(_) => ObservedRequests::OfReleases(comparison(&self.reads["comparison"])),
+                    None => ObservedRequests::OfService(self.requests()),
+                },
+                slos: if query.check_slos {
+                    self.slos()
+                } else {
+                    Vec::new()
+                },
+                monitors: if query.check_monitors {
+                    self.monitors()
+                } else {
+                    Vec::new()
+                },
+            }))
         }
     }
 
     #[tokio::test]
-    async fn routes_healthy_and_regressed_based_on_error_rate_and_monitors() {
+    async fn the_step_answers_as_nodes_does() -> Tested {
+        let node: Value = serde_json::from_str(NODE)?;
+        let project_id = words(&node["projectId"]);
+        let now: DateTime<Utc> = words(&node["now"]).parse()?;
+        let cases = node["cases"].as_array().ok_or("cases")?;
+        assert!(cases.len() > 130, "{} cases", cases.len());
+        let mut differ = Vec::new();
+        for case in cases {
+            let args = case["args"].as_object().ok_or("args")?;
+            let reader = Given {
+                reads: case["reads"].clone(),
+                service_id: Uuid::parse_str("c4000000-0000-4000-8000-000000000002")?,
+            };
+            let mut harness = StepHarness::new();
+            let mut ctx = harness.context();
+            ctx.project_id = &project_id;
+            ctx.now = now;
+            let outcome = run_verify_production_health(args, Some(&reader), &mut ctx).await?;
+            let answer = json!({
+                "port": outcome.execute_port,
+                "reason": outcome.execute_port_reason,
+                "logs": ctx.logs,
+                "returnValues": outcome.return_values,
+            });
+            if answer != case["answer"] {
+                differ.push(format!(
+                    "{}\n  Node: {}\n  Rust: {answer}",
+                    case["name"], case["answer"]
+                ));
+            }
+        }
+        assert!(
+            differ.is_empty(),
+            "{} of {} cases differ:\n{}",
+            differ.len(),
+            cases.len(),
+            differ.join("\n")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn routes_healthy_and_regressed_based_on_error_rate_and_monitors() -> Tested {
         let mut harness = StepHarness::new();
-        let service_id = Uuid::new_v4().to_string();
-
-        let healthy_reader = StaticReader(ProductionHealthSnapshot {
-            service_name: Some("checkout".to_string()),
-            service: Some(CohortMetrics {
-                span_count: 500,
-                error_rate_percent: 0.4,
-                p99_latency_ms: 120.0,
-                exception_rate_percent: 0.1,
-            }),
-            monitors: vec![MonitorObservation {
-                name: "API".to_string(),
-                status_name: "Operational".to_string(),
-                is_operational: true,
-            }],
-            ..Default::default()
-        });
-
+        let service_id = Uuid::new_v4();
         let args = json!({
             "service-id": service_id,
             "window-minutes": 15,
             "max-error-rate-percent": 2.0,
             "max-p99-latency-ms": 500,
             "check-monitors": true
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-
-        let ok_out =
-            run_verify_production_health(&args, Some(&healthy_reader), &mut harness.context())
-                .await
-                .unwrap_or_else(|e| ComponentRunOutcome::ok("err", json!({ "e": e.to_string() })));
-        assert_eq!(ok_out.execute_port, "healthy");
-        assert_eq!(ok_out.return_values["verdict"], json!("Healthy"));
-        assert_eq!(ok_out.return_values["health-score"], json!(100));
-
-        let bad_reader = StaticReader(ProductionHealthSnapshot {
-            service_name: Some("checkout".to_string()),
-            service: Some(CohortMetrics {
-                span_count: 500,
-                error_rate_percent: 8.5,
-                p99_latency_ms: 820.0,
-                exception_rate_percent: 0.1,
-            }),
-            monitors: vec![MonitorObservation {
-                name: "API".to_string(),
-                status_name: "Offline".to_string(),
-                is_operational: false,
-            }],
-            ..Default::default()
         });
+        let args = args.as_object().ok_or("args")?;
+        let read = |failed: u64, p99: f64, status: &str, is_operational: bool| Given {
+            reads: json!({
+                "spans": { "totalSpans": 1000, "errorSpans": failed, "p99LatencyMs": p99 },
+                "exceptions": 1,
+                "monitors": [
+                    { "name": "API", "statusName": status, "isOperational": is_operational }
+                ],
+            }),
+            service_id,
+        };
 
-        let reg_out =
-            run_verify_production_health(&args, Some(&bad_reader), &mut harness.context())
-                .await
-                .unwrap_or_else(|e| ComponentRunOutcome::ok("err", json!({ "e": e.to_string() })));
-        assert_eq!(reg_out.execute_port, "regressed");
-        assert_eq!(reg_out.return_values["verdict"], json!("Regressed"));
+        let good = read(4, 120.0, "Operational", true);
+        let outcome =
+            run_verify_production_health(args, Some(&good), &mut harness.context()).await?;
+        assert_eq!(outcome.execute_port, "healthy");
+        assert_eq!(outcome.return_values["verdict"], json!("Healthy"));
+        assert_eq!(outcome.return_values["health-score"], json!(100));
+
+        let bad = read(85, 820.0, "Offline", false);
+        let outcome =
+            run_verify_production_health(args, Some(&bad), &mut harness.context()).await?;
+        assert_eq!(outcome.execute_port, "regressed");
+        assert_eq!(outcome.return_values["verdict"], json!("Regressed"));
+        let breaches = outcome.return_values["breaches"].as_array().map(Vec::len);
+        assert_eq!(breaches, Some(3));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_server_that_cannot_read_health_says_so() -> Tested {
+        let mut harness = StepHarness::new();
+        let args = json!({ "service-id": Uuid::new_v4(), "allow-insufficient-data": true });
+        let args = args.as_object().ok_or("args")?;
+        let outcome = run_verify_production_health(args, None, &mut harness.context()).await?;
+        assert_eq!(outcome.execute_port, "regressed");
+        assert_eq!(outcome.return_values["verdict"], json!("Error"));
         assert_eq!(
-            reg_out.return_values["breaches"]
-                .as_array()
-                .map(Vec::len)
-                .unwrap_or(0),
-            3
+            outcome.return_values["breaches"][0]["kind"],
+            json!("read_error")
         );
+        Ok(())
     }
 }

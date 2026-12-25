@@ -19,12 +19,10 @@ use ou_ai::AiService;
 use ou_base_api::AuthResolver;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_config::{should_block_private_addresses, EnvSource};
-use ou_db_ch::{
-    format_clickhouse_datetime, ChParamType, ClickHouseClient, QuerySettings, Statement,
-};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::{find_table, InteractionProps, PgService};
 use ou_domain_incidents::policy_runs::jobs::paging_engine;
+use ou_domain_platform::production_health::LiveProductionHealth;
 use ou_http_kit::{SsrfPolicy, TrustRoots};
 use ou_jobs::PgJobQueue;
 use ou_notifications::custom_channel::webhook_ssrf_policy;
@@ -40,16 +38,13 @@ use ou_workflow::oauth2_token::{
     outbound_user_agent, PgOAuth2TokenRefresher, PinnedTokenTransport,
 };
 use ou_workflow::{
-    ApprovalStorage, ApprovalStore, BaseModelStore, CohortMetrics, IrcTlsConnector,
-    LiveIntegrationBackend, MonitorObservation, PgApprovalStorage, PgBaseModelStore,
-    PgWorkflowQueue, PgWorkflowStore, ProductionHealthQuery, ProductionHealthReader,
-    ProductionHealthSnapshot, RunbookStartBackend, RunbookStartRequest, RunbookStartResult,
-    RustlsIrcTlsConnector, SloObservation, ValkeyApprovalStorage, WorkflowEngine,
-    WorkflowEngineConfig, WorkflowEngineParts, WorkflowError, WorkflowQueue, WorkflowState,
-    WorkflowStore,
+    ApprovalStorage, ApprovalStore, BaseModelStore, IrcTlsConnector, LiveIntegrationBackend,
+    PgApprovalStorage, PgBaseModelStore, PgWorkflowQueue, PgWorkflowStore, RunbookStartBackend,
+    RunbookStartRequest, RunbookStartResult, RustlsIrcTlsConnector, ValkeyApprovalStorage,
+    WorkflowEngine, WorkflowEngineConfig, WorkflowEngineParts, WorkflowError, WorkflowQueue,
+    WorkflowState, WorkflowStore,
 };
 use parking_lot::Mutex;
-use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -191,8 +186,9 @@ fn build_parts(parts: WiringParts<'_>, ai_service: Arc<AiService>) -> WorkflowPa
         PgWorkflowRunbookBackend::new(pool.clone(), database.service())
             .with_server_products(server_products),
     );
-    let health_reader = Arc::new(PgClickHouseHealthReader::new(
+    let health_reader = Arc::new(LiveProductionHealth::new(
         pool.clone(),
+        database.service(),
         datastores.clickhouse.clone(),
     ));
     let openstack_remediation = ou_ai::auto_remediation::RemediationServices::new(
@@ -666,267 +662,17 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
     }
 }
 
-/// Live PostgreSQL + ClickHouse [`ProductionHealthReader`] for `verify-production-health`.
-struct PgClickHouseHealthReader {
-    pool: PgPool,
-    clickhouse: ClickHouseClient,
-}
-
-impl fmt::Debug for PgClickHouseHealthReader {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PgClickHouseHealthReader")
-            .finish_non_exhaustive()
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct SpanStatsRow {
-    #[serde(default)]
-    total_spans: u64,
-    #[serde(default)]
-    error_spans: u64,
-    #[serde(default)]
-    p99_ns: f64,
-}
-
-#[derive(Debug, Deserialize)]
-struct ExceptionCountRow {
-    #[serde(default)]
-    exception_count: u64,
-}
-
-impl PgClickHouseHealthReader {
-    fn new(pool: PgPool, clickhouse: ClickHouseClient) -> Self {
-        Self { pool, clickhouse }
-    }
-
-    async fn query_cohort(
-        &self,
-        project_id: &str,
-        service_id: &str,
-        since_str: &str,
-        version: Option<&str>,
-    ) -> Result<CohortMetrics, WorkflowError> {
-        let mut span_stmt = Statement::new();
-        span_stmt
-            .push_sql(
-                "SELECT count() AS total_spans, \
-                 countIf(statusCode = 2) AS error_spans, \
-                 quantileExactIf(0.99)(durationUnixNano, durationUnixNano > 0) AS p99_ns \
-                 FROM SpanItemV3 \
-                 WHERE projectId = ",
-            )
-            .push_param(ChParamType::String, project_id)
-            .push_sql(" AND primaryEntityId = ")
-            .push_param(ChParamType::String, service_id)
-            .push_sql(" AND startTime >= ")
-            .push_param(ChParamType::DateTime, since_str);
-        if let Some(ver) = version {
-            span_stmt
-                .push_sql(" AND attributes['service.version'] = ")
-                .push_param(ChParamType::String, ver);
-        }
-
-        let span_rows: Vec<SpanStatsRow> = self
-            .clickhouse
-            .query_statement_rows(&span_stmt, &QuerySettings::default())
-            .await
-            .unwrap_or_default();
-        let (total_spans, error_spans, p99_ns) = span_rows
-            .first()
-            .map(|r| (r.total_spans, r.error_spans, r.p99_ns))
-            .unwrap_or((0, 0, 0.0));
-
-        let mut exc_stmt = Statement::new();
-        exc_stmt
-            .push_sql(
-                "SELECT count() AS exception_count FROM ExceptionItemV3 \
-                 WHERE projectId = ",
-            )
-            .push_param(ChParamType::String, project_id)
-            .push_sql(" AND primaryEntityId = ")
-            .push_param(ChParamType::String, service_id)
-            .push_sql(" AND time >= ")
-            .push_param(ChParamType::DateTime, since_str);
-        if let Some(ver) = version {
-            exc_stmt
-                .push_sql(" AND attributes['service.version'] = ")
-                .push_param(ChParamType::String, ver);
-        }
-        let exc_count = self
-            .clickhouse
-            .query_statement_rows::<ExceptionCountRow>(&exc_stmt, &QuerySettings::default())
-            .await
-            .ok()
-            .and_then(|rows| rows.first().map(|r| r.exception_count))
-            .unwrap_or(0);
-
-        let error_rate_percent = if total_spans > 0 {
-            (error_spans as f64 / total_spans as f64) * 100.0
-        } else {
-            0.0
-        };
-        let exception_rate_percent = if total_spans > 0 {
-            (exc_count as f64 / total_spans as f64) * 100.0
-        } else {
-            0.0
-        };
-        let p99_latency_ms = if p99_ns.is_finite() && p99_ns > 0.0 {
-            p99_ns / 1_000_000.0
-        } else {
-            0.0
-        };
-
-        Ok(CohortMetrics {
-            span_count: total_spans,
-            error_rate_percent,
-            p99_latency_ms,
-            exception_rate_percent,
-        })
-    }
-}
-
-#[async_trait]
-impl ProductionHealthReader for PgClickHouseHealthReader {
-    async fn read_health(
-        &self,
-        query: &ProductionHealthQuery,
-    ) -> Result<ProductionHealthSnapshot, WorkflowError> {
-        let project_uuid = Uuid::parse_str(query.project_id.trim()).map_err(|_| {
-            WorkflowError::BadData(format!("Invalid projectId: {}", query.project_id))
-        })?;
-        let service_uuid = Uuid::parse_str(query.service_id.trim()).map_err(|_| {
-            WorkflowError::BadData(format!("Invalid serviceId: {}", query.service_id))
-        })?;
-
-        let service_name: Option<String> = sqlx::query_scalar(
-            "SELECT \"name\" FROM \"Service\" \
-             WHERE \"_id\" = $1 AND \"projectId\" = $2 AND \"deletedAt\" IS NULL LIMIT 1",
-        )
-        .bind(service_uuid)
-        .bind(project_uuid)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| WorkflowError::Internal(format!("Service lookup failed: {e}")))?;
-        if service_name.is_none() {
-            return Err(WorkflowError::NotFound(format!(
-                "Service {} was not found in this project.",
-                query.service_id
-            )));
-        }
-
-        let since =
-            Utc::now() - ChronoDuration::minutes(i64::try_from(query.window_minutes).unwrap_or(10));
-        let since_str = format_clickhouse_datetime(since);
-
-        let (service, baseline, canary) = if let (Some(base_ver), Some(canary_ver)) = (
-            query.baseline_version.as_deref(),
-            query.canary_version.as_deref(),
-        ) {
-            let b = self
-                .query_cohort(
-                    &query.project_id,
-                    &query.service_id,
-                    &since_str,
-                    Some(base_ver),
-                )
-                .await?;
-            let c = self
-                .query_cohort(
-                    &query.project_id,
-                    &query.service_id,
-                    &since_str,
-                    Some(canary_ver),
-                )
-                .await?;
-            (None, Some(b), Some(c))
-        } else {
-            let s = self
-                .query_cohort(&query.project_id, &query.service_id, &since_str, None)
-                .await?;
-            (Some(s), None, None)
-        };
-
-        let mut monitors = Vec::new();
-        if query.check_monitors {
-            let rows: Vec<(String, String, bool)> = sqlx::query_as(
-                "SELECT m.\"name\", COALESCE(ms.\"name\", 'Unknown'), COALESCE(ms.\"isOperationalState\", false) \
-                 FROM \"Monitor\" m \
-                 LEFT JOIN \"MonitorStatus\" ms ON ms.\"_id\" = m.\"currentMonitorStatusId\" \
-                 WHERE m.\"projectId\" = $1 AND m.\"deletedAt\" IS NULL \
-                 AND COALESCE(m.\"isArchived\", false) = false \
-                 AND COALESCE(m.\"disableActiveMonitoring\", false) = false \
-                 AND EXISTS (SELECT 1 FROM \"MonitorService\" sm \
-                             WHERE sm.\"monitorId\" = m.\"_id\" AND sm.\"serviceId\" = $2) \
-                 LIMIT 100",
-            )
-            .bind(project_uuid)
-            .bind(service_uuid)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| WorkflowError::Internal(format!("Service monitors lookup failed: {e}")))?;
-            for (name, status_name, is_operational) in rows {
-                monitors.push(MonitorObservation {
-                    name,
-                    status_name,
-                    is_operational,
-                });
-            }
-        }
-
-        let mut slos = Vec::new();
-        if query.check_slos {
-            let rows: Vec<(String, Option<f64>, bool)> = sqlx::query_as(
-                "SELECT s.\"name\", s.\"currentBurnRate\"::double precision, \
-                        NOT COALESCE(s.\"deploymentsAllowed\", true) \
-                 FROM \"ServiceLevelObjective\" s \
-                 WHERE s.\"projectId\" = $1 AND s.\"deletedAt\" IS NULL \
-                 AND COALESCE(s.\"isEnabled\", true) = true \
-                 AND COALESCE(s.\"isArchived\", false) = false \
-                 AND EXISTS (SELECT 1 FROM \"ServiceLevelObjectiveService\" slos \
-                             WHERE slos.\"serviceLevelObjectiveId\" = s.\"_id\" AND slos.\"serviceId\" = $2) \
-                 LIMIT 100",
-            )
-            .bind(project_uuid)
-            .bind(service_uuid)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| WorkflowError::Internal(format!("Service SLO lookup failed: {e}")))?;
-            for (name, burn_rate, deployment_frozen) in rows {
-                slos.push(SloObservation {
-                    name,
-                    burn_rate: burn_rate.unwrap_or(0.0),
-                    deployment_frozen,
-                });
-            }
-        }
-
-        Ok(ProductionHealthSnapshot {
-            service_name,
-            service,
-            baseline,
-            canary,
-            slos,
-            monitors,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::test_support::{seed, TestResult, ALERT, PROJECT, WORKFLOW};
     use super::{
         build_irc_tls_connector, build_smtp_ssrf_policy, webhook_ssrf_policy,
-        PgClickHouseHealthReader, PgWorkflowRunbookBackend, WorkflowEngineConfig,
+        PgWorkflowRunbookBackend, WorkflowEngineConfig,
     };
     use ou_config::EnvSource;
-    use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_http_kit::AllowlistEntry;
-    use ou_workflow::{
-        ProductionHealthQuery, ProductionHealthReader, RunbookStartBackend, RunbookStartRequest,
-        WorkflowError,
-    };
+    use ou_workflow::{RunbookStartBackend, RunbookStartRequest, WorkflowError};
     use serde_json::{json, Map, Value};
     use std::sync::Arc;
     use uuid::Uuid;
@@ -1005,7 +751,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn runbook_and_health_backends_execute_against_pg_and_clickhouse() -> TestResult {
+    async fn the_runbook_backend_executes_against_pg() -> TestResult {
         crate::test_logged();
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
@@ -1189,157 +935,6 @@ mod tests {
             .fetch_one(&pool)
             .await?;
         assert!(queued_jobs >= 1);
-
-        // 2. PgClickHouseHealthReader
-        let ch_url = std::env::var("OU_TEST_CLICKHOUSE_URL")
-            .unwrap_or_else(|_| "http://default:password@127.0.0.1:58123".to_string());
-        let parsed = url::Url::parse(&ch_url)?;
-        let mut ch_cfg = ClickHouseConfig::new(format!(
-            "{}://{}:{}",
-            parsed.scheme(),
-            parsed.host_str().unwrap_or("127.0.0.1"),
-            parsed.port_or_known_default().unwrap_or(8123)
-        ));
-        ch_cfg.username = parsed.username().to_string();
-        ch_cfg.password = parsed.password().unwrap_or_default().to_string();
-        let ch = ClickHouseClient::new(ch_cfg)?;
-        let reader = PgClickHouseHealthReader::new(pool.clone(), ch);
-        assert!(format!("{reader:?}").contains("PgClickHouseHealthReader"));
-
-        let make_hq = |project_id: &str,
-                       service_id: &str,
-                       baseline: Option<&str>,
-                       canary: Option<&str>,
-                       slos: bool,
-                       monitors: bool| ProductionHealthQuery {
-            project_id: project_id.into(),
-            service_id: service_id.into(),
-            window_minutes: 15,
-            baseline_version: baseline.map(str::to_string),
-            canary_version: canary.map(str::to_string),
-            max_error_rate_percent: 5.0,
-            max_p99_latency_ms: None,
-            max_exception_rate_percent: None,
-            check_slos: slos,
-            max_slo_burn_rate: 2.0,
-            check_monitors: monitors,
-            allow_insufficient_data: false,
-        };
-
-        assert!(matches!(
-            reader
-                .read_health(&make_hq(
-                    "bad",
-                    &Uuid::new_v4().to_string(),
-                    None,
-                    None,
-                    false,
-                    false
-                ))
-                .await,
-            Err(WorkflowError::BadData(_))
-        ));
-        assert!(matches!(
-            reader
-                .read_health(&make_hq(PROJECT, "bad", None, None, false, false))
-                .await,
-            Err(WorkflowError::BadData(_))
-        ));
-        assert!(matches!(
-            reader
-                .read_health(&make_hq(
-                    PROJECT,
-                    &Uuid::new_v4().to_string(),
-                    None,
-                    None,
-                    false,
-                    false
-                ))
-                .await,
-            Err(WorkflowError::NotFound(_))
-        ));
-
-        let svc_id = Uuid::new_v4();
-        let ms_id = Uuid::new_v4();
-        let mon_id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
-               VALUES ($1, 1, $2::uuid, 'Checkout API', 'checkout-api')"#,
-        )
-        .bind(svc_id)
-        .bind(PROJECT)
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState")
-               VALUES ($1, 1, $2::uuid, 'Operational', 'ch-op', '#22c55e', 1, true)"#,
-        )
-        .bind(ms_id)
-        .bind(PROJECT)
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "disableActiveMonitoring")
-               VALUES ($1, 1, $2::uuid, 'Checkout Health', 'chk-health', 'API', $3, false)"#,
-        )
-        .bind(mon_id)
-        .bind(PROJECT)
-        .bind(ms_id)
-        .execute(&pool)
-        .await?;
-        sqlx::query(r#"INSERT INTO "MonitorService" ("monitorId", "serviceId") VALUES ($1, $2)"#)
-            .bind(mon_id)
-            .bind(svc_id)
-            .execute(&pool)
-            .await?;
-        let slo_id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO "ServiceLevelObjective" ("_id", "version", "projectId", "name", "slug", "targetPercentage", "currentBurnRate", "deploymentsAllowed")
-               VALUES ($1, 1, $2::uuid, '99.9% Availability', 'avail-slo', 99.9, 1.5, false)"#,
-        )
-        .bind(slo_id)
-        .bind(PROJECT)
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "ServiceLevelObjectiveService" ("serviceLevelObjectiveId", "serviceId")
-               VALUES ($1, $2)"#,
-        )
-        .bind(slo_id)
-        .bind(svc_id)
-        .execute(&pool)
-        .await?;
-
-        let single = reader
-            .read_health(&make_hq(
-                PROJECT,
-                &svc_id.to_string(),
-                None,
-                None,
-                true,
-                true,
-            ))
-            .await?;
-        assert_eq!(single.service_name.as_deref(), Some("Checkout API"));
-        assert!(single.service.is_some());
-        assert_eq!(single.monitors.len(), 1);
-        assert!(single.monitors[0].is_operational);
-        assert_eq!(single.slos.len(), 1);
-        assert!(single.slos[0].deployment_frozen);
-        assert!((single.slos[0].burn_rate - 1.5).abs() < 1e-6);
-
-        let canary = reader
-            .read_health(&make_hq(
-                PROJECT,
-                &svc_id.to_string(),
-                Some("1.0.0"),
-                Some("1.1.0"),
-                false,
-                false,
-            ))
-            .await?;
-        assert!(canary.baseline.is_some());
-        assert!(canary.canary.is_some());
 
         assert!(rb_backend
             .start_runbook(RunbookStartRequest {

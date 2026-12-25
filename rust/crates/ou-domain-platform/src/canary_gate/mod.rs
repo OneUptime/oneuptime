@@ -20,8 +20,10 @@ use crate::caller_guard::{CallerGuard, Check};
 use crate::security_data_hooks::common::{select, table};
 use crate::served_route::{failed, Call};
 use crate::service_map_details::{request_id_of, server_failure, thrown, wire_answer};
+use crate::service_window::{ServiceWindow, Unread};
 use crate::state::PlatformDomainState;
 use crate::RequestHeaders;
+use analyzer::{MetricStatus, Thresholds, Verdict};
 use answer::Gate;
 use axum::body::Bytes;
 use axum::extract::{RawQuery, State};
@@ -30,10 +32,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use evaluation::{Comparison, Telemetry, READ_TIME_LIMIT_SECONDS};
-use ou_db_ch::{ClickHouseError, CLICKHOUSE_AWAY_MESSAGE, CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS};
+use evaluation::{Comparison, Telemetry};
+use ou_db_ch::{ClickHouseClient, ClickHouseError};
 use ou_db_pg::{DbError, InteractionProps};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
+use ou_workflow::{ComparedVersions, ReleaseComparison, ReleaseVerdict, WorseMetric};
 use payload::{Fields, GateRequest, Rollout};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -224,37 +227,64 @@ async fn readable_service(call: &Call, id: &str) -> Result<Uuid, DbError> {
         .ok_or_else(not_found)
 }
 
-/// A read of the telemetry that failed, as Node answers it (`ClickhouseReadResult.toReadError`):
-/// one stopped at its time limit, one that is too large, and one ClickHouse did not answer, say
-/// so; anything else is a failure the server cannot explain, kept in its log.
+/// How the new release of a service fared beside the old one in `window`, by the gate's own
+/// scorecard, for a caller that may read the service.
+pub(crate) async fn compare(
+    clickhouse: &ClickHouseClient,
+    window: ServiceWindow,
+    versions: &ComparedVersions,
+) -> Result<ReleaseComparison, ClickHouseError> {
+    let comparison = Comparison::between(window, versions);
+    let telemetry = comparison.read(clickhouse).await?;
+    let thresholds = Thresholds::default();
+    let analysis = analyzer::weigh(&comparison.metrics(&telemetry), &thresholds);
+    let [baseline, canary] = comparison.traffic(&telemetry);
+    let names = |ids: Vec<&str>| -> Vec<String> { ids.into_iter().map(str::to_string).collect() };
+    Ok(ReleaseComparison {
+        verdict: match analysis.verdict {
+            Verdict::Pass => ReleaseVerdict::Pass,
+            Verdict::Marginal => ReleaseVerdict::Marginal,
+            Verdict::Fail => ReleaseVerdict::Fail,
+            Verdict::InsufficientData => ReleaseVerdict::InsufficientData,
+        },
+        score: analysis.score,
+        pass_threshold: thresholds.pass,
+        critical_failures: names(analysis.critical_failures),
+        critical_without_data: names(analysis.critical_without_data),
+        worse: analysis
+            .findings
+            .into_iter()
+            .filter(|finding| finding.status == MetricStatus::Degraded)
+            .map(|finding| WorseMetric {
+                id: finding.id.to_string(),
+                explanation: finding.explanation,
+            })
+            .collect(),
+        baseline,
+        canary,
+        summary: analysis.summary,
+    })
+}
+
+/// A read of the telemetry that failed, with why where the server knows it; anything else is kept
+/// in its log.
 fn unread(error: &ClickHouseError, request_id: Option<&str>) -> Response {
-    let (code, message, retry_after) = match error {
-        ClickHouseError::Timeout(_) => (
-            ExceptionCode::QueryTimeoutException,
-            format!("This query took longer than {READ_TIME_LIMIT_SECONDS} seconds and was stopped before it finished. Try a shorter time range or more specific filters."),
-            None,
-        ),
-        ClickHouseError::TooLarge { message, .. } => {
-            (ExceptionCode::BadDataException, message.clone(), None)
-        }
-        ClickHouseError::Away(_) => (
-            ExceptionCode::ServiceUnavailableException,
-            CLICKHOUSE_AWAY_MESSAGE.to_string(),
-            Some(f64::from(CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS)),
-        ),
-        _ => (ExceptionCode::ServerException, String::new(), None),
-    };
+    let why = Unread::of(error).unwrap_or(Unread {
+        code: ExceptionCode::ServerException,
+        message: String::new(),
+        retry_after: None,
+    });
     tracing::error!(
         request_id = request_id.unwrap_or(""),
         error = %error,
         "a canary's telemetry could not be read"
     );
     wire_answer(build_error_response(
-        code,
-        &message,
+        why.code,
+        &why.message,
         ErrorField::Error,
         None,
         request_id,
-        retry_after,
+        why.retry_after,
     ))
 }

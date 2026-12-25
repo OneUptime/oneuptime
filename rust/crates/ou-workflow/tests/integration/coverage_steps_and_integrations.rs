@@ -14,18 +14,20 @@ use axum::routing::post;
 use axum::Router;
 use base64::Engine as _;
 use chrono::Utc;
+use ou_db_pg::InteractionProps;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_sandbox::{DnsLookup, SandboxError, SandboxRunner};
 use ou_workflow::principal::RunPrincipal;
 use ou_workflow::{
     AiGenerateTextRequest, AiGenerateTextResult, AiTextBackend, ApprovalStore, BaseModelStore,
-    ChildWorkflowInvoker, CohortMetrics, ComponentRunContext, ComponentRunOutcome,
-    InMemoryApprovalStorage, InMemoryBaseModelStore, IntegrationBackend, IrcAsyncStream,
-    IrcTlsConnector, LiveIntegrationBackend, MonitorObservation, OnCallPageBackend,
+    ChildWorkflowInvoker, ComponentRunContext, ComponentRunOutcome, InMemoryApprovalStorage,
+    InMemoryBaseModelStore, IntegrationBackend, IrcAsyncStream, IrcTlsConnector,
+    LiveIntegrationBackend, MonitorObservation, ObservedRequests, OnCallPageBackend,
     OnCallPageRequest, OnCallPageResult, OpenStackFixProposalOutcome, OpenStackFixProposalRequest,
     OpenStackFixProposer, PageTargetKind, PagedPerson, ProductionHealthQuery,
-    ProductionHealthReader, ProductionHealthSnapshot, RunbookStartBackend, RunbookStartRequest,
-    RunbookStartResult, SloObservation, WorkflowError,
+    ProductionHealthReader, ProductionHealthSnapshot, ReleaseComparison, ReleaseTraffic,
+    ReleaseVerdict, RunbookStartBackend, RunbookStartRequest, RunbookStartResult, ServiceRequests,
+    SloObservation, WorkflowError,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -446,7 +448,7 @@ async fn zabbix_update_problem_covers_all_actions_skip_and_error_paths() -> Test
 
 #[derive(Debug)]
 struct FakeHealthReader {
-    response: Mutex<Result<ProductionHealthSnapshot, String>>,
+    response: Mutex<Result<Option<ProductionHealthSnapshot>, String>>,
 }
 
 #[async_trait]
@@ -454,7 +456,8 @@ impl ProductionHealthReader for FakeHealthReader {
     async fn read_health(
         &self,
         _query: &ProductionHealthQuery,
-    ) -> Result<ProductionHealthSnapshot, WorkflowError> {
+        _caller: &InteractionProps,
+    ) -> Result<Option<ProductionHealthSnapshot>, WorkflowError> {
         self.response
             .lock()
             .clone()
@@ -462,17 +465,61 @@ impl ProductionHealthReader for FakeHealthReader {
     }
 }
 
+/// The service "checkout" with `requests`, and with neither SLOs nor monitors.
+fn checkout_with(requests: ObservedRequests) -> ProductionHealthSnapshot {
+    ProductionHealthSnapshot {
+        service_id: Uuid::new_v4(),
+        service_name: "checkout".to_string(),
+        requests,
+        slos: Vec::new(),
+        monitors: Vec::new(),
+    }
+}
+
+fn compared(verdict: ReleaseVerdict, score: f64) -> ObservedRequests {
+    let traffic = ReleaseTraffic {
+        requests: 250,
+        failed: 0,
+        exceptions: 0,
+    };
+    ObservedRequests::OfReleases(ReleaseComparison {
+        verdict,
+        score,
+        pass_threshold: 75.0,
+        critical_failures: Vec::new(),
+        critical_without_data: Vec::new(),
+        worse: Vec::new(),
+        baseline: traffic,
+        canary: traffic,
+        summary: "As the scorecard puts it.".to_string(),
+    })
+}
+
 #[tokio::test]
-async fn verify_production_health_covers_validation_single_canary_slo_monitors_and_fallback(
-) -> TestResult {
+async fn verify_production_health_covers_validation_single_canary_slo_and_monitors() -> TestResult {
     let models = Arc::new(InMemoryBaseModelStore::default());
     let project_id = Uuid::new_v4().to_string();
     let svc_id = Uuid::new_v4().to_string();
     let reader = Arc::new(FakeHealthReader {
-        response: Mutex::new(Ok(ProductionHealthSnapshot::default())),
+        response: Mutex::new(Ok(None)),
     });
     let backend = LiveIntegrationBackend::new()
         .with_production_health_reader(Arc::clone(&reader) as Arc<dyn ProductionHealthReader>);
+    let ends_at = |args: Value| {
+        let (backend, models, project_id) = (&backend, &models, &project_id);
+        async move {
+            exec_step(
+                backend,
+                "verify-production-health",
+                args,
+                models,
+                project_id,
+                30_000,
+            )
+            .await
+            .map(|(outcome, _)| outcome.execute_port)
+        }
+    };
 
     // Validation errors
     for bad in [
@@ -490,286 +537,167 @@ async fn verify_production_health_covers_validation_single_canary_slo_monitors_a
         json!({ "service-id": svc_id, "max-exception-rate-percent": "bad" }),
         json!({ "service-id": svc_id, "max-slo-burn-rate": 0.0 }),
     ] {
-        let (out, _) = exec_step(
-            &backend,
-            "verify-production-health",
-            bad,
-            &models,
-            &project_id,
-            30_000,
-        )
-        .await?;
-        assert_eq!(out.execute_port, "regressed");
+        assert_eq!(ends_at(bad.clone()).await?, "regressed", "{bad}");
     }
 
-    // Reader error
+    // No such service, and a reader that fails, whatever the step allows
+    let allowing = json!({ "service-id": svc_id, "allow-insufficient-data": true });
+    assert_eq!(ends_at(allowing.clone()).await?, "regressed");
     *reader.response.lock() = Err("clickhouse down".to_string());
-    let (out, _) = exec_step(
-        &backend,
-        "verify-production-health",
-        json!({ "service-id": svc_id }),
-        &models,
-        &project_id,
-        30_000,
-    )
-    .await?;
-    assert_eq!(out.execute_port, "regressed");
+    assert_eq!(ends_at(allowing.clone()).await?, "regressed");
 
-    // Single-service healthy
-    *reader.response.lock() = Ok(ProductionHealthSnapshot {
-        service_name: Some("checkout".to_string()),
-        service: Some(CohortMetrics {
-            span_count: 500,
-            error_rate_percent: 0.5,
-            p99_latency_ms: 120.0,
-            exception_rate_percent: 0.1,
-        }),
-        baseline: None,
-        canary: None,
+    // Single service, healthy
+    let with_everything = json!({
+        "service-id": svc_id,
+        "window-minutes": "15",
+        "max-error-rate-percent": "5",
+        "max-p99-latency-ms": 500,
+        "max-exception-rate-percent": 2.0,
+        "check-slos": "true",
+        "max-slo-burn-rate": 1.5,
+        "check-monitors": true
+    });
+    let healthy = ProductionHealthSnapshot {
         slos: vec![SloObservation {
             name: "Checkout Availability".to_string(),
-            burn_rate: 0.4,
-            deployment_frozen: false,
+            is_budget_exhausted: false,
+            are_deployments_allowed: true,
+            policy_tier: None,
+            burn_rate: Some(0.4),
         }],
         monitors: vec![MonitorObservation {
             name: "Checkout HTTP".to_string(),
             status_name: "Operational".to_string(),
             is_operational: true,
         }],
-    });
-    let (out, _) = exec_step(
-        &backend,
-        "verify-production-health",
-        json!({
-            "service-id": svc_id,
-            "window-minutes": "15",
-            "max-error-rate-percent": "5",
-            "max-p99-latency-ms": 500,
-            "max-exception-rate-percent": 2.0,
-            "check-slos": "true",
-            "max-slo-burn-rate": 1.5,
-            "check-monitors": true
-        }),
-        &models,
-        &project_id,
-        30_000,
-    )
-    .await?;
-    assert_eq!(out.execute_port, "healthy");
+        ..checkout_with(ObservedRequests::OfService(ServiceRequests {
+            total: 500,
+            failed: 2,
+            p50_ms: Some(20.0),
+            p95_ms: Some(80.0),
+            p99_ms: Some(120.0),
+            exceptions: 1,
+        }))
+    };
+    *reader.response.lock() = Ok(Some(healthy.clone()));
+    assert_eq!(ends_at(with_everything.clone()).await?, "healthy");
 
-    // Single-service regressed on all thresholds + SLO burn & freeze + degraded monitor
-    *reader.response.lock() = Ok(ProductionHealthSnapshot {
-        service_name: Some("checkout".to_string()),
-        service: Some(CohortMetrics {
-            span_count: 500,
-            error_rate_percent: 12.0,
-            p99_latency_ms: 950.0,
-            exception_rate_percent: 8.5,
-        }),
-        baseline: None,
-        canary: None,
-        slos: vec![SloObservation {
-            name: "Checkout SLO".to_string(),
-            burn_rate: 3.5,
-            deployment_frozen: true,
-        }],
-        monitors: vec![MonitorObservation {
-            name: "Checkout HTTP".to_string(),
-            status_name: "Offline".to_string(),
-            is_operational: false,
-        }],
-    });
-    let (out, _) = exec_step(
-        &backend,
-        "verify-production-health",
-        json!({
-            "service-id": svc_id,
-            "max-error-rate-percent": 5.0,
-            "max-p99-latency-ms": 500.0,
-            "max-exception-rate-percent": 2.0,
-            "check-slos": true,
-            "max-slo-burn-rate": 1.0,
-            "check-monitors": true
-        }),
-        &models,
-        &project_id,
-        30_000,
-    )
-    .await?;
-    assert_eq!(out.execute_port, "regressed");
-
-    // Single-service insufficient data (allow false -> regressed, allow true -> healthy)
-    *reader.response.lock() = Ok(ProductionHealthSnapshot {
-        service_name: Some("checkout".to_string()),
-        service: Some(CohortMetrics::default()),
-        ..ProductionHealthSnapshot::default()
-    });
-    for (allow, expected) in [(false, "regressed"), (true, "healthy")] {
-        let (out, _) = exec_step(
-            &backend,
-            "verify-production-health",
-            json!({ "service-id": svc_id, "allow-insufficient-data": allow }),
-            &models,
-            &project_id,
-            30_000,
-        )
-        .await?;
-        assert_eq!(out.execute_port, expected);
+    // The same service with one thing after the other gone wrong
+    let slow = |change: fn(&mut ServiceRequests)| {
+        let mut requests = ServiceRequests {
+            total: 500,
+            p99_ms: Some(120.0),
+            ..ServiceRequests::default()
+        };
+        change(&mut requests);
+        ObservedRequests::OfService(requests)
+    };
+    let slo = |change: fn(&mut SloObservation)| {
+        let mut slos = healthy.slos.clone();
+        slos.iter_mut().for_each(change);
+        slos
+    };
+    for (what, snapshot) in [
+        (
+            "failed requests",
+            ProductionHealthSnapshot {
+                requests: slow(|requests| requests.failed = 60),
+                ..healthy.clone()
+            },
+        ),
+        (
+            "slow requests",
+            ProductionHealthSnapshot {
+                requests: slow(|requests| requests.p99_ms = Some(950.0)),
+                ..healthy.clone()
+            },
+        ),
+        (
+            "exceptions",
+            ProductionHealthSnapshot {
+                requests: slow(|requests| requests.exceptions = 43),
+                ..healthy.clone()
+            },
+        ),
+        (
+            "a budget that burns fast",
+            ProductionHealthSnapshot {
+                slos: slo(|slo| slo.burn_rate = Some(3.5)),
+                ..healthy.clone()
+            },
+        ),
+        (
+            "a budget that is used up",
+            ProductionHealthSnapshot {
+                slos: slo(|slo| slo.is_budget_exhausted = true),
+                ..healthy.clone()
+            },
+        ),
+        (
+            "deployments held back",
+            ProductionHealthSnapshot {
+                slos: slo(|slo| slo.are_deployments_allowed = false),
+                ..healthy.clone()
+            },
+        ),
+        (
+            "a monitor that is down",
+            ProductionHealthSnapshot {
+                monitors: vec![MonitorObservation {
+                    name: "Checkout HTTP".to_string(),
+                    status_name: "Offline".to_string(),
+                    is_operational: false,
+                }],
+                ..healthy.clone()
+            },
+        ),
+    ] {
+        *reader.response.lock() = Ok(Some(snapshot));
+        assert_eq!(
+            ends_at(with_everything.clone()).await?,
+            "regressed",
+            "{what}"
+        );
     }
 
-    // Canary mode: healthy, regressed (error/p99/exception), insufficient baseline/canary
-    *reader.response.lock() = Ok(ProductionHealthSnapshot {
-        service_name: Some("checkout".to_string()),
-        baseline: Some(CohortMetrics {
-            span_count: 1_000,
-            error_rate_percent: 0.5,
-            p99_latency_ms: 100.0,
-            exception_rate_percent: 0.2,
-        }),
-        canary: Some(CohortMetrics {
-            span_count: 200,
-            error_rate_percent: 0.6,
-            p99_latency_ms: 105.0,
-            exception_rate_percent: 0.2,
-        }),
-        ..ProductionHealthSnapshot::default()
-    });
-    let (out, _) = exec_step(
-        &backend,
-        "verify-production-health",
-        json!({
+    // No requests at all: as the step allows
+    *reader.response.lock() = Ok(Some(checkout_with(ObservedRequests::OfService(
+        ServiceRequests::default(),
+    ))));
+    for (allow, expected) in [(false, "regressed"), (true, "healthy")] {
+        let args = json!({ "service-id": svc_id, "allow-insufficient-data": allow });
+        assert_eq!(ends_at(args).await?, expected);
+    }
+
+    // Two releases: by the verdict of the scorecard
+    for (verdict, score, allow, expected) in [
+        (ReleaseVerdict::Pass, 100.0, false, "healthy"),
+        (ReleaseVerdict::Marginal, 60.0, true, "regressed"),
+        (ReleaseVerdict::Fail, 0.0, true, "regressed"),
+        (ReleaseVerdict::InsufficientData, 0.0, false, "regressed"),
+        (ReleaseVerdict::InsufficientData, 0.0, true, "healthy"),
+    ] {
+        *reader.response.lock() = Ok(Some(checkout_with(compared(verdict, score))));
+        let args = json!({
             "service-id": svc_id,
             "baseline-version": "v1",
             "canary-version": "v2",
-            "max-p99-latency-ms": 200.0,
-            "max-exception-rate-percent": 2.0
-        }),
-        &models,
-        &project_id,
-        30_000,
-    )
-    .await?;
-    assert_eq!(out.execute_port, "healthy");
+            "allow-insufficient-data": allow
+        });
+        assert_eq!(ends_at(args).await?, expected, "{verdict:?}, {allow}");
+    }
 
-    *reader.response.lock() = Ok(ProductionHealthSnapshot {
-        service_name: Some("checkout".to_string()),
-        baseline: Some(CohortMetrics {
-            span_count: 1_000,
-            error_rate_percent: 0.5,
-            p99_latency_ms: 100.0,
-            exception_rate_percent: 0.1,
-        }),
-        canary: Some(CohortMetrics {
-            span_count: 200,
-            error_rate_percent: 15.0,
-            p99_latency_ms: 450.0,
-            exception_rate_percent: 9.0,
-        }),
-        ..ProductionHealthSnapshot::default()
-    });
-    let (out, _) = exec_step(
-        &backend,
+    // A server without a reader cannot tell, and says so instead of guessing
+    let (outcome, _) = exec_step(
+        &LiveIntegrationBackend::new(),
         "verify-production-health",
-        json!({
-            "service-id": svc_id,
-            "baseline-version": "v1",
-            "canary-version": "v2",
-            "max-p99-latency-ms": 200.0,
-            "max-exception-rate-percent": 2.0
-        }),
+        allowing,
         &models,
         &project_id,
         30_000,
     )
     .await?;
-    assert_eq!(out.execute_port, "regressed");
-
-    *reader.response.lock() = Ok(ProductionHealthSnapshot {
-        baseline: Some(CohortMetrics::default()),
-        canary: Some(CohortMetrics::default()),
-        ..ProductionHealthSnapshot::default()
-    });
-    let (out, _) = exec_step(
-        &backend,
-        "verify-production-health",
-        json!({
-            "service-id": svc_id,
-            "baseline-version": "v1",
-            "canary-version": "v2",
-            "allow-insufficient-data": false
-        }),
-        &models,
-        &project_id,
-        30_000,
-    )
-    .await?;
-    assert_eq!(out.execute_port, "regressed");
-
-    // Fallback without live reader (reads Service / Monitor / ServiceLevelObjective from model store)
-    let fallback_backend = LiveIntegrationBackend::new();
-    let (out_missing, _) = exec_step(
-        &fallback_backend,
-        "verify-production-health",
-        json!({ "service-id": svc_id }),
-        &models,
-        &project_id,
-        30_000,
-    )
-    .await?;
-    assert_eq!(out_missing.execute_port, "regressed");
-
-    let op_status = Uuid::new_v4().to_string();
-    let mon_id = Uuid::new_v4().to_string();
-    models.seed_record(
-        "Service",
-        &project_id,
-        &svc_id,
-        map_of(json!({ "name": "Checkout API" })),
-        false,
-    );
-    models.seed_record(
-        "MonitorStatus",
-        &project_id,
-        &op_status,
-        map_of(json!({ "name": "Operational", "isOperationalState": true })),
-        false,
-    );
-    models.seed_record(
-        "Monitor",
-        &project_id,
-        &mon_id,
-        map_of(json!({ "name": "Checkout Mon", "currentMonitorStatusId": op_status })),
-        false,
-    );
-    models.seed_record(
-        "ServiceMonitor",
-        &project_id,
-        &Uuid::new_v4().to_string(),
-        map_of(json!({ "serviceId": svc_id, "monitorId": mon_id })),
-        false,
-    );
-    models.seed_record(
-        "ServiceLevelObjective",
-        &project_id,
-        &Uuid::new_v4().to_string(),
-        map_of(json!({ "serviceId": svc_id, "name": "SLO 1", "currentBurnRate": 0.2, "isDeploymentFrozen": false })),
-        false,
-    );
-    let (out_fb, _) = exec_step(
-        &fallback_backend,
-        "verify-production-health",
-        json!({
-            "service-id": svc_id,
-            "check-monitors": true,
-            "check-slos": true,
-            "allow-insufficient-data": true
-        }),
-        &models,
-        &project_id,
-        30_000,
-    )
-    .await?;
-    assert_eq!(out_fb.execute_port, "healthy");
+    assert_eq!(outcome.execute_port, "regressed");
 
     Ok(())
 }
