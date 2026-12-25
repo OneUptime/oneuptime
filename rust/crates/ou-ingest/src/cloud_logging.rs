@@ -4,8 +4,9 @@
 
 use crate::otlp_bridge::kv_str;
 use crate::otlp_fields::{
-    drop_repeated, first_text, named_scope, normalize_hex_id, numeric_text_value, push_fields,
-    scalar_value, severity_from_word, stated_unix_nano, text_attributes, MAX_FIELD_LEVELS,
+    drop_repeated, first_text, named_scope, names_bytes, normalize_hex_id, numeric_text_value,
+    push_fields, scalar_value, severity_from_word, stated_unix_nano, text_attributes,
+    MAX_FIELD_LEVELS,
 };
 use ou_config::js_json;
 use ou_telemetry::discovery::cloud_monitored::{google_region, MonitoredResource};
@@ -13,6 +14,7 @@ use ou_telemetry::otlp_codec::{
     canonical_severity_text_for_number, AnyValue, KeyValue, OtlpLogRecord, OtlpLogsRequest,
     OtlpResource, ResourceLogs, ScopeLogs,
 };
+use ou_telemetry::unpacked::{Unpacked, UnpackedTooLarge};
 use percent_encoding::percent_decode_str;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -41,8 +43,10 @@ pub(crate) fn read_message(
     service_name: &str,
     connection_id: &str,
     now_ns: u64,
-) -> (OtlpLogsRequest, EntryOrigin) {
+) -> Result<(OtlpLogsRequest, EntryOrigin), UnpackedTooLarge> {
     let entry: Value = js_json::from_str(message.text).unwrap_or(Value::Null);
+    let payload = entry["jsonPayload"].as_object();
+    Unpacked::default().add(payload.map_or(0, names_bytes))?;
     let labels = labels_of(&entry["resource"]["labels"]);
     let origin = origin_of(text_of(&entry["logName"]), &labels);
     let kind = text_of(&entry["resource"]["type"]);
@@ -73,7 +77,7 @@ pub(crate) fn read_message(
             schema_url: String::new(),
         }],
     };
-    (logs, origin)
+    Ok((logs, origin))
 }
 
 /// The project, the region and the log of an entry with the name `log_name`
@@ -291,7 +295,7 @@ mod tests {
     use crate::node_fixtures::{assert_same_logs, cases, now, TestResult};
     use crate::otlp_bridge::datetime_to_unix_nano;
 
-    fn read(text: &str) -> (OtlpLogsRequest, EntryOrigin) {
+    fn read(text: &str) -> Result<(OtlpLogsRequest, EntryOrigin), UnpackedTooLarge> {
         let message = PushedMessage {
             text,
             attributes: HashMap::from([("team".to_string(), "data".to_string())]),
@@ -320,7 +324,7 @@ mod tests {
     #[test]
     fn an_entry_is_a_log_of_what_wrote_it_as_node_stored_it() -> TestResult {
         for case in cases(include_str!("../tests/fixtures/node_cloud_logging.json"))? {
-            let (logs, origin) = read(text_of(&case["text"]));
+            let (logs, origin) = read(text_of(&case["text"]))?;
             assert_eq!(
                 json!([origin.project, origin.region, origin.log_id]),
                 case["from"],
@@ -346,7 +350,7 @@ mod tests {
             (r#"{"severity":"ERROR","job":"backup"}"#, "Error"),
             ("", "Unspecified"),
         ] {
-            let (logs, origin) = read(text);
+            let (logs, origin) = read(text)?;
             assert!(origin.project.is_empty() && origin.log_id.is_empty());
             let (log, attributes) = log_in(logs).ok_or("a log")?;
             assert_eq!(log.body, Some(AnyValue::String(text.to_string())));
@@ -373,7 +377,7 @@ mod tests {
             "order": { "id": 7, "lines": ["a", "b"] },
         });
         let entry = json!({ "logName": "projects/acme/logs/orders", "jsonPayload": payload });
-        let (log, attributes) = log_in(read(&entry.to_string()).0).ok_or("a log")?;
+        let (log, attributes) = log_in(read(&entry.to_string())?.0).ok_or("a log")?;
         assert_eq!(log.body, Some(AnyValue::String("order failed".to_string())));
         assert_eq!(attributes["gcp.json_payload.order.id"], AnyValue::Int(7));
         assert_eq!(

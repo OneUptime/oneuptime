@@ -21,6 +21,7 @@ use http_body_util::BodyExt as _;
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_security::{is_private_network_address, ClientIpResolver};
 use ou_telemetry::decompress::{decompress_payload_with_limit, ContentEncoding, DecompressError};
+use ou_telemetry::unpacked::UnpackedTooLarge;
 use serde_json::{Map, Value};
 use sha1::Sha1;
 use std::convert::Infallible;
@@ -143,6 +144,9 @@ pub enum WireCodecError {
         /// Configured byte ceiling.
         max_bytes: usize,
     },
+    /// More than is accepted once its rows are counted.
+    #[error(transparent)]
+    UnpackedTooLarge(#[from] UnpackedTooLarge),
     /// Unsupported `Content-Encoding`.
     #[error("unsupported content encoding: {0}")]
     UnsupportedEncoding(String),
@@ -1247,6 +1251,9 @@ pub fn map_wire_codec_error(err: WireCodecError) -> Response {
             StatusCode::PAYLOAD_TOO_LARGE,
             format!("Payload exceeds maximum size of {max_bytes} bytes."),
         ),
+        WireCodecError::UnpackedTooLarge(err) => {
+            json_refusal(StatusCode::PAYLOAD_TOO_LARGE, err.to_string())
+        }
         WireCodecError::UnsupportedEncoding(enc) => json_refusal(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             format!("Unsupported Content-Encoding: {enc}."),

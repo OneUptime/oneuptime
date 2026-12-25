@@ -496,6 +496,12 @@ async fn answer_grpc_export(
         Err(IngestProcessError::Decode(err)) => {
             grpc_error_response(GRPC_STATUS_INVALID_ARGUMENT, &err.to_string(), None)
         }
+        Err(IngestProcessError::TooLarge(err)) => {
+            crate::unpacked::note_request_refused(&authorized.policy.project_id, &err);
+            // A client error (not RESOURCE_EXHAUSTED): sent again it would be refused again, so a
+            // collector does not repeat it.
+            grpc_error_response(GRPC_STATUS_INVALID_ARGUMENT, &err.to_string(), None)
+        }
         Err(IngestProcessError::ScrubUnavailable(_)) => grpc_error_response(
             GRPC_STATUS_UNAVAILABLE,
             "Telemetry scrub rules temporarily unavailable. Please retry.",

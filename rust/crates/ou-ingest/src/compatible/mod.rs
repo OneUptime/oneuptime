@@ -62,10 +62,12 @@ use ou_telemetry::service_resolution::{
 };
 use ou_telemetry::span_repair::apply_span_repairs;
 use ou_telemetry::special_logs::apply_special_log_parsers;
+use ou_telemetry::unpacked::{attributes_bytes, texts_bytes, Unpacked, UnpackedTooLarge};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
+use thiserror::Error;
 use uuid::Uuid;
 
 /// Builds the Axum router mounting all compatible observability protocols
@@ -412,6 +414,31 @@ fn basic_key(headers: &HeaderMap) -> Option<String> {
     })
 }
 
+/// Why a body is refused, in words for the one who sent it.
+#[derive(Debug, PartialEq, Eq, Error)]
+enum BodyRefusal {
+    /// It is not what the endpoint takes.
+    #[error("{0}")]
+    Unreadable(String),
+    #[error(transparent)]
+    TooLarge(#[from] UnpackedTooLarge),
+}
+
+impl From<String> for BodyRefusal {
+    fn from(problem: String) -> Self {
+        Self::Unreadable(problem)
+    }
+}
+
+impl BodyRefusal {
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::Unreadable(_) => StatusCode::BAD_REQUEST,
+            Self::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+        }
+    }
+}
+
 // ============================================================================
 // 1. Prometheus Remote Write (`POST /prometheus/api/v1/write`)
 // ============================================================================
@@ -467,10 +494,14 @@ async fn prometheus_remote_write(
     let content_type = header_str(&headers, "content-type").unwrap_or("");
     let is_v2 = is_prometheus_v2_content_type(content_type);
     let write = decode_prometheus_remote_write(&proto_bytes, is_v2).map_err(|err| {
+        let refusal = match err {
+            WireCodecError::UnpackedTooLarge(err) => BodyRefusal::TooLarge(err),
+            err => BodyRefusal::Unreadable(err.to_string()),
+        };
         (
-            StatusCode::BAD_REQUEST,
+            refusal.status(),
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-            err.to_string(),
+            refusal.to_string(),
         )
             .into_response()
     })?;
@@ -486,10 +517,13 @@ async fn prometheus_remote_write(
         )
         .await
         {
-            // Over its budget: a used-up day is final, a rate is tried again.
+            // Over its budget, where a used-up day is final and a rate is tried again, or too
+            // large, which is final.
             if matches!(
                 err_resp.status(),
-                StatusCode::TOO_MANY_REQUESTS | StatusCode::FORBIDDEN
+                StatusCode::TOO_MANY_REQUESTS
+                    | StatusCode::FORBIDDEN
+                    | StatusCode::PAYLOAD_TOO_LARGE
             ) {
                 return Err(err_resp);
             }
@@ -628,11 +662,11 @@ async fn loki_push(
     } else {
         decode_loki_json_to_otlp(&decoded, now)
     }
-    .map_err(|msg| {
+    .map_err(|refusal| {
         (
-            StatusCode::BAD_REQUEST,
+            refusal.status(),
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-            msg,
+            refusal.to_string(),
         )
             .into_response()
     })?;
@@ -742,10 +776,13 @@ fn build_loki_resource_logs(
     labels: &BTreeMap<String, String>,
     entries: Vec<LokiStreamEntry>,
     now: DateTime<Utc>,
-) -> Option<ResourceLogs> {
+    unpacked: &mut Unpacked,
+) -> Result<Option<ResourceLogs>, UnpackedTooLarge> {
     if entries.is_empty() {
-        return None;
+        return Ok(None);
     }
+    let of_an_entry = labels.iter().flat_map(|(name, value)| [name, value]);
+    unpacked.records(entries.len(), texts_bytes(of_an_entry.map(String::as_str)))?;
     let now_ns = datetime_to_unix_nano(now);
     let res_attrs: Vec<KeyValue> = [
         (
@@ -796,7 +833,7 @@ fn build_loki_resource_logs(
         });
     }
 
-    Some(ResourceLogs {
+    Ok(Some(ResourceLogs {
         resource: (!res_attrs.is_empty()).then_some(OtlpResource {
             attributes: res_attrs,
             dropped_attributes_count: 0,
@@ -810,13 +847,16 @@ fn build_loki_resource_logs(
             schema_url: String::new(),
         }],
         schema_url: String::new(),
-    })
+    }))
 }
 
 /// Decodes a JSON push as Node's `LokiPush.parseJson` reads one: supports both
 /// `streams[].values` (with optional 3rd structured-metadata object) and legacy
 /// `streams[].entries` (`{ts, line}`).
-fn decode_loki_json_to_otlp(bytes: &[u8], now: DateTime<Utc>) -> Result<OtlpLogsRequest, String> {
+fn decode_loki_json_to_otlp(
+    bytes: &[u8],
+    now: DateTime<Utc>,
+) -> Result<OtlpLogsRequest, BodyRefusal> {
     let val: Value =
         js_json::from_slice(bytes).map_err(|_| "The body is not valid JSON.".to_string())?;
     let streams = val
@@ -827,6 +867,7 @@ fn decode_loki_json_to_otlp(bytes: &[u8], now: DateTime<Utc>) -> Result<OtlpLogs
                 .to_string()
         })?;
     let mut resource_logs = Vec::new();
+    let mut unpacked = Unpacked::default();
 
     for stream in streams {
         let mut labels = BTreeMap::new();
@@ -877,9 +918,12 @@ fn decode_loki_json_to_otlp(bytes: &[u8], now: DateTime<Utc>) -> Result<OtlpLogs
                 entries.push((ts, line.to_string(), BTreeMap::new()));
             }
         }
-        if let Some(rl) = build_loki_resource_logs(&labels, entries, now) {
-            resource_logs.push(rl);
-        }
+        resource_logs.extend(build_loki_resource_logs(
+            &labels,
+            entries,
+            now,
+            &mut unpacked,
+        )?);
     }
 
     Ok(OtlpLogsRequest { resource_logs })
@@ -922,25 +966,32 @@ fn loki_entry_time(value: &Value) -> Option<DateTime<Utc>> {
 /// into canonical `LogItemV3` rows.
 pub fn decode_loki_proto(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, String> {
     let now = Utc::now();
-    let req = decode_loki_proto_to_otlp(bytes, now)?;
+    let req = decode_loki_proto_to_otlp(bytes, now).map_err(|refusal| refusal.to_string())?;
     Ok(materialize_otlp_logs_to_json(
         project_id, &req, None, None, now,
     ))
 }
 
-fn decode_loki_proto_to_otlp(bytes: &[u8], now: DateTime<Utc>) -> Result<OtlpLogsRequest, String> {
+fn decode_loki_proto_to_otlp(
+    bytes: &[u8],
+    now: DateTime<Utc>,
+) -> Result<OtlpLogsRequest, BodyRefusal> {
     let streams = read_loki_push_streams(bytes)
         .map_err(|_| "The body is not a snappy-compressed logproto.PushRequest.".to_string())?;
     let parsed_streams = streams
         .into_iter()
         .map(|(labels, entries)| Ok((parse_loki_label_set(&labels)?, entries)))
         .collect::<Result<Vec<_>, String>>()?;
-    let resource_logs = parsed_streams
-        .into_iter()
-        .filter_map(|(labels, entries)| {
-            build_loki_resource_logs(&labels.into_iter().collect(), entries, now)
-        })
-        .collect();
+    let mut unpacked = Unpacked::default();
+    let mut resource_logs = Vec::new();
+    for (labels, entries) in parsed_streams {
+        resource_logs.extend(build_loki_resource_logs(
+            &labels.into_iter().collect(),
+            entries,
+            now,
+            &mut unpacked,
+        )?);
+    }
     Ok(OtlpLogsRequest { resource_logs })
 }
 
@@ -1281,7 +1332,9 @@ mod tests {
         let push = br#"{"streams":[{"labels":"{app=web}","entries":[{"ts":"","line":"a"}]}]}"#;
         assert_eq!(
             decode_loki_json_to_otlp(push, node_fixtures::now()),
-            Err("The stream's labels are not a valid label set: {app=web}".to_string())
+            Err("The stream's labels are not a valid label set: {app=web}"
+                .to_string()
+                .into())
         );
     }
 
