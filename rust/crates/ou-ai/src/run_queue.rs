@@ -14,13 +14,14 @@
 
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::fix_rules::{
     evaluate_rules_for_alert, evaluate_rules_for_incident, RuleEvaluationOutcome,
 };
+use crate::investigation_coverage::parse_covered_alert_ids;
 use crate::remediation::enqueue_ou_job;
 use crate::run_attempts::{record_attempt_end, MAX_ATTEMPTS};
 use crate::service::ProjectLlm;
@@ -258,66 +259,51 @@ pub async fn send_to_workers(
 }
 
 /// Lets the rules that fix an incident or an alert go on once the investigation `run_id` of it
-/// is over, however it ended (`handOffSettledInvestigationToRemediation`). They did not wait
-/// for a follow-up check, nor for an investigation a rule made wait: those ran when the record
-/// was created. What the rules decided, when they were asked.
+/// is over, however it ended (`handOffSettledInvestigationToRemediation`), and those that fix
+/// the alerts it covers. They did not wait for a follow-up check, nor for an investigation a rule
+/// made wait: those ran when the record was created. An alert that joined such a run waited for
+/// it all the same. What the rules decided about the run's own record, when they were asked.
 pub async fn hand_off_settled_investigation(
     pool: &PgPool,
     run_id: Uuid,
 ) -> Option<RuleEvaluationOutcome> {
-    let run = async {
-        let row = sqlx::query(
-            r#"SELECT "projectId", "triggeredByIncidentId", "triggeredByAlertId", "coveredAlertIds"
-                 FROM "AIRun"
-                WHERE "_id" = $1 AND "runType" = 'Investigation' AND "deletedAt" IS NULL
-                  AND "followUpForAlertId" IS NULL AND COALESCE("ruleWaitMinutes", 0) <= 0"#,
-        )
-        .bind(run_id)
-        .fetch_optional(pool)
-        .await?;
-        row.map(|row| {
-            Ok::<_, sqlx::Error>((
-                row.try_get::<Uuid, _>("projectId")?,
-                row.try_get::<Option<Uuid>, _>("triggeredByIncidentId")?,
-                row.try_get::<Option<Uuid>, _>("triggeredByAlertId")?,
-                row.try_get::<Option<serde_json::Value>, _>("coveredAlertIds")?,
-            ))
-        })
-        .transpose()
+    type SettledRun = (Uuid, Option<Uuid>, Option<Uuid>, Option<Value>, bool);
+    let failed = |error: String| {
+        tracing::error!(%run_id, "AI: could not ask the rules that fix what was investigated: {error}");
     };
-    let (asked, covered_handoff) = match run.await {
-        Ok(Some((project_id, Some(incident), _, _))) => (
-            evaluate_rules_for_incident(pool, project_id, incident).await,
-            None,
-        ),
-        Ok(Some((project_id, None, Some(alert), covered_val))) => {
-            let primary = evaluate_rules_for_alert(pool, project_id, alert).await;
-            let covered_ids =
-                crate::investigation_coverage::parse_covered_alert_ids(covered_val.as_ref());
-            (primary, Some((project_id, alert, covered_ids)))
+    let run: Result<Option<SettledRun>, sqlx::Error> = sqlx::query_as(
+        r#"SELECT "projectId", "triggeredByIncidentId", "triggeredByAlertId", "coveredAlertIds",
+                  COALESCE("ruleWaitMinutes", 0) > 0
+             FROM "AIRun"
+            WHERE "_id" = $1 AND "runType" = 'Investigation' AND "deletedAt" IS NULL
+              AND "followUpForAlertId" IS NULL"#,
+    )
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await;
+    let (project_id, incident, alert, covered, has_waited) = match run {
+        Ok(run) => run?,
+        Err(error) => {
+            failed(error.to_string());
+            return None;
         }
-        Ok(_) => return None,
-        Err(error) => (Err(error.to_string()), None),
     };
-    if let Some((project_id, primary_alert_id, covered_ids)) = covered_handoff {
-        for covered_alert_id in covered_ids {
-            if covered_alert_id == primary_alert_id {
-                continue;
-            }
-            if let Err(error) = evaluate_rules_for_alert(pool, project_id, covered_alert_id).await {
-                tracing::error!(
-                    %run_id,
-                    %covered_alert_id,
-                    "AI: could not ask the rules that fix a covered alert: {error}"
-                );
-            }
+    let asked = match (incident, alert) {
+        _ if has_waited => None,
+        (Some(incident), _) => Some(evaluate_rules_for_incident(pool, project_id, incident).await),
+        (None, Some(alert)) => Some(evaluate_rules_for_alert(pool, project_id, alert).await),
+        (None, None) => None,
+    };
+    for covered_alert_id in parse_covered_alert_ids(covered.as_ref()) {
+        if let Err(error) = evaluate_rules_for_alert(pool, project_id, covered_alert_id).await {
+            tracing::error!(
+                %run_id,
+                %covered_alert_id,
+                "AI: could not ask the rules that fix a covered alert: {error}"
+            );
         }
     }
-    asked
-        .map_err(|error| {
-            tracing::error!(%run_id, "AI: could not ask the rules that fix what was investigated: {error}");
-        })
-        .ok()
+    asked?.map_err(failed).ok()
 }
 
 /// Expires the runs queued past their use, and sends every run that is due to the workers again

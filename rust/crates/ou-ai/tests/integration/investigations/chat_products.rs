@@ -40,6 +40,23 @@ pub(super) struct Posted {
     pub(super) body: String,
 }
 
+/// Where messages went: product and channel, sorted.
+pub(super) fn places(posted: &[Posted]) -> Vec<(&'static str, &str)> {
+    let mut places: Vec<_> = posted
+        .iter()
+        .map(|message| (message.product, message.channel.as_str()))
+        .collect();
+    places.sort_unstable();
+    places
+}
+
+/// The channel `name`, in every product.
+pub(super) fn in_every_product(name: &str) -> Vec<(&'static str, &str)> {
+    let mut places: Vec<_> = PRODUCTS.iter().map(|product| (*product, name)).collect();
+    places.sort_unstable();
+    places
+}
+
 type Received = Arc<Mutex<Vec<Posted>>>;
 
 /// The id by which `product` knows its channel `name`.
