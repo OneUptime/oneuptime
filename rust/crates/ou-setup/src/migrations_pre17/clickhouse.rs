@@ -1415,13 +1415,20 @@ const TELEMETRY_MILESTONE_TABLES: &[TelemetryMilestoneTable] = &[
 ];
 
 /// Whether a read of many projects at once ran into a limit that a read of each one may keep to:
-/// on its rows, its bytes, its time, its speed or its memory.
+/// on its rows, its bytes, its time, its speed or its memory. Some functions of the client tell the
+/// kind of such an error, and `execute` passes on what ClickHouse said.
 fn is_read_too_large(error: &ClickHouseError) -> bool {
     match error {
         ClickHouseError::TooLarge { .. } | ClickHouseError::Timeout(_) => true,
         other => {
             let said = other.to_string().to_ascii_lowercase();
             let limits = [
+                "code: 158",
+                "too_many_rows",
+                "code: 307",
+                "too_many_bytes",
+                "code: 159",
+                "timeout_exceeded",
                 "code: 160",
                 "too_slow",
                 "code: 241",
@@ -1774,6 +1781,9 @@ mod tests {
                 message: "This query would read more than 100 million rows.".to_string(),
             },
             ClickHouseError::Timeout("This query took longer than 30 seconds.".to_string()),
+            said("Code: 158. DB::Exception: Limit for rows exceeded. (TOO_MANY_ROWS)"),
+            said("Code: 307. DB::Exception: Limit for bytes exceeded. (TOO_MANY_BYTES)"),
+            said("Code: 159. DB::Exception: Timeout exceeded. (TIMEOUT_EXCEEDED)"),
             said("Code: 160. DB::Exception: Estimated query time is too long. (TOO_SLOW)"),
             said("Code: 241. DB::Exception: Memory limit exceeded. (MEMORY_LIMIT_EXCEEDED)"),
         ] {
