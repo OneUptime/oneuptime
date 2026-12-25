@@ -778,8 +778,14 @@ impl RemediationCommandToolkit {
             }
         };
         drop(conn);
-        let job = match wait_with_heartbeat(&self.config.pool, self.config.run_id, job_id, &dry_cmd)
-            .await
+        let job = match wait_with_heartbeat(
+            &self.config.pool,
+            self.config.run_id,
+            HEARTBEAT_TOUCH_EVERY,
+            job_id,
+            &dry_cmd,
+        )
+        .await
         {
             Ok(j) => j,
             Err(_) => {
@@ -1219,30 +1225,37 @@ impl RemediationCommandToolkit {
         }
 
         // Wait for job completion while keeping AIRun.lastHeartbeatAt alive.
-        let job =
-            match wait_with_heartbeat(&self.config.pool, self.config.run_id, job_id, &cmd).await {
-                Ok(job) => job,
-                Err(error) => {
-                    let message = format!("Lost contact while waiting for job {job_id}: {error}");
-                    {
-                        let mut state = self.state.lock().await;
-                        if let Some(entry) = state.executed_commands.get_mut(cmd_index) {
-                            if let Some(run) = entry.execution.as_mut() {
-                                run.status = CommandRunStatus::Failed;
-                                run.error_message = Some(message.clone());
-                                run.completed_at = Some(iso_time(Utc::now()));
-                            }
+        let job = match wait_with_heartbeat(
+            &self.config.pool,
+            self.config.run_id,
+            HEARTBEAT_TOUCH_EVERY,
+            job_id,
+            &cmd,
+        )
+        .await
+        {
+            Ok(job) => job,
+            Err(error) => {
+                let message = format!("Lost contact while waiting for job {job_id}: {error}");
+                {
+                    let mut state = self.state.lock().await;
+                    if let Some(entry) = state.executed_commands.get_mut(cmd_index) {
+                        if let Some(run) = entry.execution.as_mut() {
+                            run.status = CommandRunStatus::Failed;
+                            run.error_message = Some(message.clone());
+                            run.completed_at = Some(iso_time(Utc::now()));
                         }
                     }
-                    self.persist_executed_plan_logged(
-                        PlanExecutionStatus::Running,
-                        "wait_lost_contact",
-                        true,
-                    )
-                    .await;
-                    return tool_error(message);
                 }
-            };
+                self.persist_executed_plan_logged(
+                    PlanExecutionStatus::Running,
+                    "wait_lost_contact",
+                    true,
+                )
+                .await;
+                return tool_error(message);
+            }
+        };
 
         let ran = job.ran();
         let completed_at = Utc::now();
