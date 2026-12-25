@@ -188,6 +188,13 @@ impl ReplayReader {
             .and_then(|id| Uuid::parse_str(id.trim()).ok())
     }
 
+    /// The API key reading, when it is no person.
+    pub(super) fn api_key_id(&self) -> Option<Uuid> {
+        let key = self.caller.api_key.as_deref()?;
+        let key = Uuid::parse_str(key.trim()).ok()?;
+        self.user_id().is_none().then_some(key)
+    }
+
     /// The application `rum_application_id`, when `permissions` reach it. One that is not in this
     /// project is refused in the words of one out of reach, so nobody finds out which exist
     /// (`assertSessionReplayApplicationAccess`).
