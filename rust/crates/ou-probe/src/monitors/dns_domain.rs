@@ -622,7 +622,7 @@ pub(crate) async fn system_dns_servers(resolv_conf: &Path) -> Vec<SocketAddr> {
 /// `nameserver` lines hold space- or comma-separated `IP`, `IP:port` or `[IPv6]:port`
 /// entries, each optionally followed by `%interface`; `#` and `;` start comments, and
 /// entries that do not parse are skipped.
-fn resolv_conf_nameservers(contents: &str) -> Vec<SocketAddr> {
+pub(crate) fn resolv_conf_nameservers(contents: &str) -> Vec<SocketAddr> {
     contents
         .lines()
         .filter_map(|line| {
