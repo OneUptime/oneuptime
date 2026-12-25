@@ -9,6 +9,7 @@ use ou_testkit::or_skip;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
 
 type TestResult = Res<()>;
 
@@ -373,4 +374,99 @@ async fn a_provider_on_the_server_itself_is_refused() -> TestResult {
         ),
     ])
     .await
+}
+
+/// A policy of the project whose calls come in on a number of this provider.
+async fn policy_with_a_number(api: &Api, provider: Uuid) -> Res<Uuid> {
+    let policy: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "IncomingCallPolicy"
+             ("projectId", "name", "slug", "projectCallSMSConfigId", "routingPhoneNumber",
+              "callProviderPhoneNumberId", "version")
+           VALUES ($1, 'Support', 'support', $2, '+14155550101', 'PN1', 1)
+           RETURNING "_id""#,
+    )
+    .bind(api.project)
+    .bind(provider)
+    .fetch_one(&api.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncomingCallPolicyPhoneNumber"
+             ("projectId", "incomingCallPolicyId", "projectCallSMSConfigId", "phoneNumber",
+              "callProviderPhoneNumberId", "version")
+           VALUES ($1, $2, $3, '+14155550101', 'PN1', 1)"#,
+    )
+    .bind(api.project)
+    .bind(policy)
+    .bind(provider)
+    .execute(&api.pool)
+    .await?;
+    Ok(policy)
+}
+
+/// How many numbers a policy has, and what it says itself: the first one's id, and the provider.
+async fn numbers_of(api: &Api, policy: Uuid) -> Res<(i64, Option<String>, Option<Uuid>)> {
+    Ok(sqlx::query_as(
+        r#"SELECT (SELECT COUNT(*) FROM "IncomingCallPolicyPhoneNumber"
+                   WHERE "incomingCallPolicyId" = policy."_id"),
+                  policy."callProviderPhoneNumberId", policy."projectCallSMSConfigId"
+           FROM "IncomingCallPolicy" AS policy WHERE policy."_id" = $1"#,
+    )
+    .bind(policy)
+    .fetch_one(&api.pool)
+    .await?)
+}
+
+#[tokio::test]
+async fn a_provider_whose_number_cannot_be_given_back_is_not_deleted() -> TestResult {
+    let api = or_skip!(started().await?);
+    // Without its token nobody can ask Twilio to take the number back.
+    let provider: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "ProjectCallSMSConfig"
+             ("projectId", "name", "slug", "twilioAccountSID", "twilioPrimaryPhoneNumber",
+              "version")
+           VALUES ($1, 'Twilio', 'twilio', 'AC1', '+14155550100', 1)
+           RETURNING "_id""#,
+    )
+    .bind(api.project)
+    .fetch_one(&api.pool)
+    .await?;
+    let policy = policy_with_a_number(&api, provider).await?;
+
+    let (status, refused) = api.delete(PATH, &provider.to_string()).await?;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+    assert_eq!(
+        message_of(&refused),
+        "Notification service could not release the incoming-call phone number (HTTP 400)."
+    );
+    api.saved(TABLE, &provider.to_string()).await?;
+    assert_eq!(
+        numbers_of(&api, policy).await?,
+        (1, Some("PN1".to_string()), Some(provider))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_provider_that_goes_takes_its_numbers_out_of_their_policies() -> TestResult {
+    let api = or_skip!(started().await?);
+    // The numbers of a phone system in the house are nobody's to give back.
+    let created = ok(api
+        .create(
+            PATH,
+            json!({
+                "name": "Phone system",
+                "providerType": "SIP Voice Gateway",
+                "providerConfig": { "gatewayUrl": "https://sip.example.com:8443" },
+                "providerSecrets": r#"{"gatewaySecret":"gateway-secret"}"#,
+            }),
+        )
+        .await?);
+    let policy = policy_with_a_number(&api, Uuid::parse_str(&id_of(&created))?).await?;
+
+    ok(api.delete(PATH, &id_of(&created)).await?);
+
+    assert!(api.saved(TABLE, &id_of(&created)).await.is_err());
+    assert_eq!(numbers_of(&api, policy).await?, (0, None, None));
+    Ok(())
 }

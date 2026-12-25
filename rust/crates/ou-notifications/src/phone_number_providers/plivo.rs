@@ -2,6 +2,7 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use http::StatusCode;
 use reqwest::Method;
 use serde_json::{json, Value};
 
@@ -64,23 +65,28 @@ impl Plivo {
     ) -> Result<Value, PhoneNumberError> {
         self.api
             .ask(method, path, sent, |status, answer| {
-                let status = status.as_u16();
-                let said = [
-                    &answer["error"],
-                    &answer["error"]["error"],
-                    &answer["message"],
-                ]
-                .into_iter()
-                .find_map(|said| said.as_str().filter(|said| !said.trim().is_empty()));
-                match said {
-                    Some(said) => {
-                        let said = self.api.repeatable(said);
-                        format!("Plivo returned HTTP {status} ({said}).")
-                    }
-                    None => format!("Plivo returned HTTP {status}."),
-                }
+                self.refusal(status, answer)
             })
             .await
+    }
+
+    /// What Plivo says of a request it refused.
+    fn refusal(&self, status: StatusCode, answer: &Value) -> String {
+        let status = status.as_u16();
+        let said = [
+            &answer["error"],
+            &answer["error"]["error"],
+            &answer["message"],
+        ]
+        .into_iter()
+        .find_map(|said| said.as_str().filter(|said| !said.trim().is_empty()));
+        match said {
+            Some(said) => {
+                let said = self.api.repeatable(said);
+                format!("Plivo returned HTTP {status} ({said}).")
+            }
+            None => format!("Plivo returned HTTP {status}."),
+        }
     }
 
     pub(super) async fn search(
@@ -169,8 +175,9 @@ impl Plivo {
 
     pub(super) async fn release(&self, id: &str) -> Result<(), PhoneNumberError> {
         let path = format!("/Number/{}/", path_segment(&without_plus(id)));
-        self.ask(Method::DELETE, &path, Sent::Nothing).await?;
-        Ok(())
+        self.api
+            .give_back(&path, |status, answer| self.refusal(status, answer))
+            .await
     }
 
     /// Has `webhook_url` answer the calls the application takes. A number of no application is
