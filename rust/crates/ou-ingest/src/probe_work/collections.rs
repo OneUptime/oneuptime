@@ -7,6 +7,7 @@ impl PgProbeWorkStore {
     // A collection is claimed when it is due. One with no due time is claimed only while it was
     // never tried (it has no status): the rest are halted - the login was refused, and trying it
     // again could lock the account - or not a probe's any more, until an edit makes them due.
+    // An archived record is only hidden from the lists, and is collected as before.
     //
     // A connection test is handed out once, and the secrets it carried for its probe are wiped
     // from its row by the same statement, so none waits in the table for a report.
@@ -35,7 +36,6 @@ impl PgProbeWorkStore {
                      WHERE h."collectionProbeId" = $1
                        AND h."collectionMethod" = 'Probe'
                        AND (h."collectionStatus" IS NULL OR h."collectionStatus" <> ALL(ARRAY['AuthFailed', 'UntrustedIdentity', 'Paused']))
-                       AND h."isArchived" = false
                        AND h."deletedAt" IS NULL
                        AND (h."nextCollectionAt" <= $2 OR (h."nextCollectionAt" IS NULL AND h."collectionStatus" IS NULL))
                        AND NOT (h."_id" = ANY($4::uuid[]))
@@ -328,7 +328,6 @@ impl PgProbeWorkStore {
                      INNER JOIN "Project" p ON v."projectId" = p."_id"
                      WHERE v."collectionProbeId" = $1
                        AND v."collectionMethod" = 'Probe'
-                       AND v."isArchived" = false
                        AND v."deletedAt" IS NULL
                        AND (v."nextCollectionAt" <= $2 OR (v."nextCollectionAt" IS NULL AND v."collectionStatus" IS NULL))
                        AND NOT (v."_id" = ANY($4::uuid[]))
@@ -789,7 +788,6 @@ impl PgProbeWorkStore {
                      INNER JOIN "Project" p ON o."projectId" = p."_id"
                      WHERE o."collectionProbeId" = $1
                        AND o."collectionMethod" = 'Probe'
-                       AND o."isArchived" = false
                        AND o."deletedAt" IS NULL
                        AND (o."nextCollectionAt" <= $2 OR (o."nextCollectionAt" IS NULL AND o."collectionStatus" IS NULL))
                        AND NOT (o."_id" = ANY($4::uuid[]))

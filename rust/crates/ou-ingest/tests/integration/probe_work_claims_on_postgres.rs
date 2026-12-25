@@ -1197,6 +1197,55 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     Ok(())
 }
 
+/// Archiving a record hides it from the lists and stops nothing: its probe goes on collecting it
+/// (#18022).
+#[tokio::test]
+async fn an_archived_host_vcenter_or_cloud_is_collected_as_before() -> TestResult {
+    let Some((_db, pool, _state, _jobs, router)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let project_id = insert_project(&pool).await?;
+    let probe_id = insert_probe(&pool, Some(project_id), "key-of-the-probe", false).await?;
+    for (path, table, id_field, column) in [
+        ("/probe/host/work", "Host", "hostId", "hostIdentifier"),
+        (
+            "/probe/vmware/work",
+            "VMwareVCenter",
+            "vmwareVCenterId",
+            "vcenterUrl",
+        ),
+        (
+            "/probe/openstack/work",
+            "OpenStackCloud",
+            "openStackCloudId",
+            "authUrl",
+        ),
+    ] {
+        let id = Uuid::new_v4();
+        let sql = format!(
+            r#"INSERT INTO "{table}"
+                 ("_id", "version", "projectId", "name", "slug", "{column}", "collectionProbeId",
+                  "collectionMethod", "isArchived")
+               VALUES ($1, 1, $2, 'Berlin', $1::text, 'berlin.example.com', $3, 'Probe', TRUE)"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .bind(project_id)
+            .bind(probe_id)
+            .execute(&pool)
+            .await?;
+        let body = json!({ "probeId": probe_id, "probeKey": "key-of-the-probe" });
+        let (status, work) = post_json(&router, path, body).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            work["collections"][0][id_field],
+            id.to_string(),
+            "{path}: {work}"
+        );
+    }
+    Ok(())
+}
+
 /// A collection whose login was refused has no due time until somebody edits it: claiming it
 /// again would try the same password at every poll, and could lock the account. Neither is one
 /// its own agent reports now, though it still names the probe that used to collect it.
