@@ -3,8 +3,13 @@
 //! wrong, and not that what it said was kept.
 
 use super::in_cluster_runner_registration_pg_tests::{Project, Server};
+use crate::run_access_pg_tests::row;
+use crate::runs_at_work_tests;
 use axum::http::StatusCode;
-use ou_runbook::{sha256_hex, PgRunbookStore, RunbookVariableRecord};
+use chrono::Utc;
+use ou_runbook::{
+    sha256_hex, PgRunbookStore, RunbookVariableRecord, HTTP_STEP_VARIABLES_UNREAD_MESSAGE,
+};
 use serde_json::json;
 use sqlx::{AssertSqlSafe, PgPool};
 use std::error::Error;
@@ -195,13 +200,14 @@ async fn stored(pool: &PgPool, job: Uuid) -> TestResult<(String, Option<String>,
     )
 }
 
-/// A step's secrets are read when it is handed out and when its result comes. Neither goes on
-/// without them: the step would fail for a variable that is there, and the result would be
-/// stored with the secret in it.
+/// A step's secrets are read when it is handed out and when its result comes, those kept for the
+/// project's workflows as well. Neither goes on without them: the step would fail for a variable
+/// that is there, and the result would be stored with the secret in it.
 #[tokio::test]
 async fn a_step_whose_secrets_cannot_be_read_waits_for_them() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let server = Server::new(&pool);
+    // One server process hands the steps out, and another takes their results.
+    let (server, other) = (Server::new(&pool), Server::new(&pool));
     let (project, _) = project(&pool).await?;
     let runner = runner(&pool, &project).await?;
     let secret = "correct-horse-battery";
@@ -220,6 +226,10 @@ async fn a_step_whose_secrets_cannot_be_read_waits_for_them() -> TestResult {
             runner_ids: vec![runner],
         })
         .await?;
+    let shared = json!({
+        "projectId": project.id, "name": "SHARED", "content": secret, "isSecret": true,
+    });
+    row(&pool, "WorkflowVariable", shared).await?;
     let mcp_server: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "ExternalMcpServer" (version, "projectId", name, url, "isEnabled")
            VALUES (1, $1, 'Private', 'http://mcp.example.com/mcp', TRUE) RETURNING _id"#,
@@ -235,6 +245,7 @@ async fn a_step_whose_secrets_cannot_be_read_waits_for_them() -> TestResult {
     let claim = "/runner-ingest/claim-next-job";
 
     let script = "login {{global.variables.TOKEN}}";
+    let shared = "login {{global.variables.SHARED}}";
     let mcp_call = json!({
         "serverId": mcp_server,
         "transportMode": "PrivateHttp",
@@ -243,6 +254,7 @@ async fn a_step_whose_secrets_cannot_be_read_waits_for_them() -> TestResult {
     for (table, step_type, script, payload) in [
         ("ExternalMcpServer", "McpProxy", "", mcp_call),
         ("RunbookVariable", "Bash", script, json!({})),
+        ("WorkflowVariable", "Bash", shared, json!({})),
     ] {
         let job: Uuid = sqlx::query_scalar(
             r#"INSERT INTO "RunnerJob" (version, "projectId", "targetAgentId", origin, "stepId",
@@ -285,7 +297,7 @@ async fn a_step_whose_secrets_cannot_be_read_waits_for_them() -> TestResult {
         result["output"] = json!(format!("signed in with {secret}"));
         let uri = format!("/runner-ingest/job/{job}/result");
         take(&pool, &[table], true).await?;
-        let (status, _, answer) = server.post(&uri, &project, &result).await?;
+        let (status, _, answer) = other.post(&uri, &project, &result).await?;
         assert_eq!(
             status,
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -297,18 +309,69 @@ async fn a_step_whose_secrets_cannot_be_read_waits_for_them() -> TestResult {
             "{step_type}"
         );
         take(&pool, &[table], false).await?;
-        let (status, _, answer) = server.post(&uri, &project, &result).await?;
+        let (status, _, answer) = other.post(&uri, &project, &result).await?;
         assert_eq!(
             (status, &answer["accepted"]),
             (StatusCode::OK, &json!(true))
         );
         let (status, output, _) = stored(&pool, job).await?;
         assert_eq!(status, "Succeeded", "{step_type}");
-        if table == "RunbookVariable" {
+        if step_type == "Bash" {
             let output = output.unwrap_or_default();
             assert!(output.starts_with("signed in with "), "{output}");
             assert!(!output.contains(secret), "{output}");
         }
     }
+    Ok(())
+}
+
+/// Why a step that sends a request to the address in the variable `name` did not send it.
+async fn unsent(
+    server: &runs_at_work_tests::Server,
+    project: Uuid,
+    name: &str,
+) -> TestResult<String> {
+    let url = format!("{{{{global.variables.{name}}}}}");
+    let step = json!({
+        "id": "call", "order": 0, "type": "HttpRequest", "title": "Call",
+        "config": { "method": "GET", "url": url },
+    });
+    let run = server.start(project, json!([step])).await?;
+    let engine = server.state.engine();
+    let run = engine.run_execution(run, Utc::now()).await?;
+    let step = run.step_executions.first().ok_or("no step")?;
+    Ok(step.error_message.clone().ok_or("it was sent")?)
+}
+
+/// A step the server carries out itself may name a variable of the project's workflows. It says
+/// when that could not be read, and names as missing only what the database says is not there.
+#[tokio::test]
+async fn an_http_step_tells_an_unread_variable_from_a_missing_one() -> TestResult {
+    let Some((_db, pool, project)) = runs_at_work_tests::database().await? else {
+        return Ok(());
+    };
+    let server = runs_at_work_tests::Server::new(&pool, "unread").await?;
+    let shared = json!({
+        "projectId": project, "name": "SHARED", "content": "ftp://files.example.com", "isSecret": false,
+    });
+    row(&pool, "WorkflowVariable", shared).await?;
+
+    take(&pool, &["WorkflowVariable"], true).await?;
+    for name in ["SHARED", "GONE"] {
+        assert_eq!(
+            unsent(&server, project, name).await?,
+            HTTP_STEP_VARIABLES_UNREAD_MESSAGE,
+            "{name}"
+        );
+    }
+    take(&pool, &["WorkflowVariable"], false).await?;
+    assert_eq!(
+        unsent(&server, project, "SHARED").await?,
+        "Runbook HTTP step URL must use http or https (got ftp)."
+    );
+    assert_eq!(
+        unsent(&server, project, "GONE").await?,
+        "This step names variables it cannot use, so it was not run: there is no global variable named \"GONE\" (Runbooks → Settings → Global Variables)."
+    );
     Ok(())
 }

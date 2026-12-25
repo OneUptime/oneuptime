@@ -618,7 +618,7 @@ impl WorkflowStore for PgWorkflowStore {
             // (`RunWorkflow.getVariables`).
             let shared_query =
                 json!({ "runbookId": { "_type": "IsNull" }, "projectId": project_id });
-            if let Ok(rb_rows) = self
+            let rb_rows = self
                 .find_rows(
                     "RunbookVariable",
                     shared_query,
@@ -626,33 +626,31 @@ impl WorkflowStore for PgWorkflowStore {
                     None,
                     LIMIT_MAX,
                 )
-                .await
-            {
-                for row in &rb_rows {
-                    let name = text(row, "name");
-                    if name.is_empty() || !global_names.insert(name.clone()) {
-                        continue;
-                    }
-                    let is_secret = row.get("isSecret") == Some(&Value::Bool(true));
-                    let content = if is_secret {
-                        text(row, "secretValue")
-                    } else {
-                        text(row, "value")
-                    };
-                    variables.push(WorkflowVariable {
-                        id: text(row, "_id"),
-                        project_id: text(row, "projectId"),
-                        workflow_id: None,
-                        name,
-                        content,
-                        is_secret,
-                        variable_type: WorkflowVariableType::Text,
-                        oauth_access_token: None,
-                        oauth_client_secret: None,
-                        oauth_refresh_token: None,
-                        oauth_token_expires_at: None,
-                    });
+                .await?;
+            for row in &rb_rows {
+                let name = text(row, "name");
+                if name.is_empty() || !global_names.insert(name.clone()) {
+                    continue;
                 }
+                let is_secret = row.get("isSecret") == Some(&Value::Bool(true));
+                let content = if is_secret {
+                    text(row, "secretValue")
+                } else {
+                    text(row, "value")
+                };
+                variables.push(WorkflowVariable {
+                    id: text(row, "_id"),
+                    project_id: text(row, "projectId"),
+                    workflow_id: None,
+                    name,
+                    content,
+                    is_secret,
+                    variable_type: WorkflowVariableType::Text,
+                    oauth_access_token: None,
+                    oauth_client_secret: None,
+                    oauth_refresh_token: None,
+                    oauth_token_expires_at: None,
+                });
             }
         }
         Ok(variables)
