@@ -12,6 +12,7 @@ use aws_lc_rs::signature::RsaKeyPair;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use chrono::{Duration, Utc};
+use ou_cache::LocalCacheBackend;
 use ou_crypto::encrypt;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -434,6 +435,7 @@ async fn snowflake_store_collects_tables_views_column_lineage_spend_and_busy_che
     let ctx = CollectionContext {
         pool: &pool,
         service: &service,
+        cache: &LocalCacheBackend::new(16),
         writer: &writer,
         watched_tables: &NoWatchedTableLimit,
         guard: &ThisMachine,
@@ -790,6 +792,7 @@ async fn bigquery_store_collects_via_cloud_connection_cross_dataset_lineage_and_
     let ctx = CollectionContext {
         pool: &pool,
         service: &service,
+        cache: &LocalCacheBackend::new(16),
         writer: &writer,
         watched_tables: &NoWatchedTableLimit,
         guard: &ThisMachine,
@@ -964,6 +967,7 @@ async fn clickhouse_collects_with_readonly_fallback_and_against_real_local_click
     let mock_ctx = CollectionContext {
         pool: &pool,
         service: &service,
+        cache: &LocalCacheBackend::new(16),
         writer: &writer,
         watched_tables: &NoWatchedTableLimit,
         guard: &ThisMachine,
@@ -1048,6 +1052,7 @@ async fn clickhouse_collects_with_readonly_fallback_and_against_real_local_click
         let live_ctx = CollectionContext {
             pool: &pool,
             service: &service,
+            cache: &LocalCacheBackend::new(16),
             writer: &writer,
             watched_tables: &NoWatchedTableLimit,
             guard: &ThisMachine,
@@ -1252,6 +1257,7 @@ async fn databricks_store_collects_unity_catalog_lineage_and_polled_checks() -> 
     let ctx = CollectionContext {
         pool: &pool,
         service: &service,
+        cache: &LocalCacheBackend::new(16),
         writer: &writer,
         watched_tables: &NoWatchedTableLimit,
         guard: &ThisMachine,
@@ -1450,6 +1456,7 @@ async fn athena_store_collects_glue_iceberg_tables_presto_view_lineage_and_check
     let ctx = CollectionContext {
         pool: &pool,
         service: &service,
+        cache: &LocalCacheBackend::new(16),
         writer: &writer,
         watched_tables: &NoWatchedTableLimit,
         guard: &ThisMachine,
@@ -1637,6 +1644,7 @@ async fn dataverse_store_collects_persists_skipped_tables_and_forgets_unwatched_
     let ctx = CollectionContext {
         pool: &pool,
         service: &service,
+        cache: &LocalCacheBackend::new(16),
         writer: &writer,
         watched_tables: &NoWatchedTableLimit,
         guard: &ThisMachine,
@@ -1874,6 +1882,7 @@ async fn cloud_buckets_watched_paths_collect_s3_gcs_azure_and_refuse_disabled_co
     let ctx = CollectionContext {
         pool: &pool,
         service: &service,
+        cache: &LocalCacheBackend::new(16),
         writer: &writer,
         watched_tables: &NoWatchedTableLimit,
         guard: &ThisMachine,
@@ -1998,6 +2007,7 @@ async fn redshift_store_collects_over_wire_protocol_with_view_lineage_and_checks
     let ctx = CollectionContext {
         pool: &pool,
         service: &service,
+        cache: &LocalCacheBackend::new(16),
         writer: &writer,
         watched_tables: &NoWatchedTableLimit,
         guard: &ThisMachine,

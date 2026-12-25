@@ -18,6 +18,16 @@ const RUNBOOK_LOST_RUN_MAX_REQUEUES: i32 = 3;
 /// How long a run may have waited and still be queued again when its job is lost.
 const RUNBOOK_LOST_RUN_MAX_WAIT_HOURS: i64 = 24;
 
+/// The statuses of a run that is not over.
+const ACTIVE_RUNBOOK_EXECUTION_STATUSES: &[&str] = &[
+    "Scheduled",
+    "Running",
+    "WaitingForManualStep",
+    "Waiting for Manual Step",
+    "WaitingOnRunner",
+    "Waiting on Runner",
+];
+
 pub(super) const RUNBOOK_RUN_NOT_QUEUED_REASON: &str =
     "OneUptime could not queue this run, so none of its steps ran. Run the runbook again.";
 
@@ -88,17 +98,11 @@ pub(super) async fn has_active_runbook_execution(
            FROM "RunbookExecution"
            WHERE "runbookId" = $1
              AND "deletedAt" IS NULL
-             AND "status" IN (
-                 'Scheduled',
-                 'Running',
-                 'WaitingForManualStep',
-                 'Waiting for Manual Step',
-                 'WaitingOnRunner',
-                 'Waiting on Runner'
-             )
+             AND "status" = ANY($2)
            LIMIT 1"#,
     )
     .bind(runbook_id)
+    .bind(ACTIVE_RUNBOOK_EXECUTION_STATUSES)
     .fetch_optional(pool)
     .await
     .map_err(failed)?;
@@ -400,33 +404,38 @@ pub(super) async fn start_scheduled_runbooks(
         }
     }
 
-    // 3. Drain waiting RunAfter runs once no active run remains.
-    let waiting = sqlx::query(
-        r#"SELECT "_id", "projectId", "name", "steps", "scheduleQueuedRunAt"
-           FROM "Runbook"
-           WHERE "deletedAt" IS NULL
-             AND "isEnabled" = TRUE
-             AND "isScheduleEnabled" = TRUE
-             AND "scheduleQueuedRunAt" IS NOT NULL
-           ORDER BY "scheduleQueuedRunAt" ASC
-           LIMIT $1"#,
+    // 3. The runs that waited for the one before them, the longest waiting first. One whose
+    // runbook still runs is not among them, so it holds up no other.
+    let waiting: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
+        r#"SELECT r."_id", r."scheduleQueuedRunAt"
+           FROM "Runbook" r
+           WHERE r."deletedAt" IS NULL
+             AND r."isEnabled" = TRUE
+             AND r."isScheduleEnabled" = TRUE
+             AND r."scheduleQueuedRunAt" IS NOT NULL
+             AND NOT EXISTS (
+                 SELECT 1 FROM "RunbookExecution" e
+                 WHERE e."runbookId" = r."_id"
+                   AND e."deletedAt" IS NULL
+                   AND e."status" = ANY($1)
+             )
+           ORDER BY r."scheduleQueuedRunAt" ASC, r."_id" ASC"#,
     )
-    .bind(RUNBOOK_SCHEDULER_BATCH_SIZE)
+    .bind(ACTIVE_RUNBOOK_EXECUTION_STATUSES)
     .fetch_all(&deps.pool)
     .await
     .map_err(failed)?;
 
-    for row in waiting {
+    for (index, (runbook_id, queued_for)) in waiting.iter().enumerate() {
         if deadline.has_passed() {
+            tracing::warn!(
+                "Runbook:StartScheduledRuns: {} runs that waited for the one before them are left for the next minute",
+                waiting.len() - index
+            );
             return Ok(handled);
         }
-        let runbook_id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let name: String = row.try_get("name").map_err(failed)?;
-        let steps: Option<Value> = row.try_get("steps").map_err(failed)?;
-        let queued_for: DateTime<Utc> = row.try_get("scheduleQueuedRunAt").map_err(failed)?;
-
-        if has_active_runbook_execution(&deps.pool, runbook_id).await? {
+        // Another run of it may have started meanwhile.
+        if has_active_runbook_execution(&deps.pool, *runbook_id).await? {
             continue;
         }
 
@@ -436,18 +445,21 @@ pub(super) async fn start_scheduled_runbooks(
                    "updatedAt" = $3
                WHERE "_id" = $1
                  AND "scheduleQueuedRunAt" = $2
-                 AND "deletedAt" IS NULL"#,
+                 AND "deletedAt" IS NULL
+               RETURNING "projectId", "name", "steps""#,
         )
         .bind(runbook_id)
         .bind(queued_for)
         .bind(now)
-        .execute(&deps.pool)
+        .fetch_optional(&deps.pool)
         .await
         .map_err(failed)?;
-
-        if claimed.rows_affected() == 0 {
+        let Some(row) = claimed else {
             continue;
-        }
+        };
+        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+        let name: String = row.try_get("name").map_err(failed)?;
+        let steps: Option<Value> = row.try_get("steps").map_err(failed)?;
 
         let details = json!({
             "scheduledFor": queued_for.to_rfc3339_opts(SecondsFormat::Millis, true),
@@ -456,7 +468,7 @@ pub(super) async fn start_scheduled_runbooks(
         if start_scheduled_runbook_execution(
             &deps.pool,
             project_id,
-            runbook_id,
+            *runbook_id,
             &name,
             steps.as_ref(),
             details,

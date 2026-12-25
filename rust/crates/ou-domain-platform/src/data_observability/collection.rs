@@ -40,6 +40,7 @@ use crate::security_data_hooks::common::worker_job;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use hickory_resolver::Resolver;
+use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_crypto::decrypt_with_rotation;
 use ou_db_pg::data_store_kinds::{collector_engine_of_kind, DATA_OBSERVABILITY_KINDS};
@@ -791,6 +792,8 @@ pub struct CollectionContext<'a> {
     pub pool: &'a PgPool,
     /// The records' service, hooks and all.
     pub service: &'a PgService,
+    /// Where a store's collection keeps which of its tables it asked last.
+    pub cache: &'a dyn CacheBackend,
     /// Where metric rows go.
     pub writer: &'a dyn MetricRowsWriter,
     /// How many more tables a project may watch.
@@ -1082,7 +1085,7 @@ pub async fn collect_store(
 
     // The store's checks that are due run in the same session.
     let now = Utc::now();
-    let plan = plan_due_checks(ctx.pool, ctx.service, data_store_id, engine, now)
+    let plan = plan_due_checks(ctx.pool, ctx.service, ctx.cache, data_store_id, engine, now)
         .await
         .map_err(read)?;
     let exclusions: Vec<String> = row

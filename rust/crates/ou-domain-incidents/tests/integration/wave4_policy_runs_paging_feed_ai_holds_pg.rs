@@ -732,6 +732,87 @@ async fn wave4_ai_holds_review_release_and_classify_pg() -> TestResult {
     Ok(())
 }
 
+/// OneUptime AI looks into 600 alerts, and could not begin with one that is held no longer than
+/// they are: the first run hands that one to people.
+#[tokio::test]
+async fn a_held_page_is_handed_over_however_many_others_are_held() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let seed = seed_base_project(&pool).await?;
+    let service = build_pg_service(&pool)?;
+    let now = Utc::now();
+    sqlx::query(
+        r#"WITH policy AS (
+               INSERT INTO "OnCallDutyPolicy" (version, "projectId", name, slug)
+               VALUES (1, $1, 'First line', 'first-line') RETURNING "_id"
+           ), alerts AS (
+               INSERT INTO "Alert" (version, "projectId", title, "currentAlertStateId",
+                                    "alertSeverityId", "alertNumber", "createdAt")
+               SELECT 1, $1, 'Alert ' || n, $2, $3, n,
+                      $4::timestamptz - CASE n WHEN 601 THEN interval '10 minutes'
+                                               ELSE interval '1 minute' END
+               FROM generate_series(1, 601) n
+               RETURNING "_id", "alertNumber"
+           )
+           INSERT INTO "OnCallDutyPolicyExecutionLog"
+               ("_id", version, "projectId", "onCallDutyPolicyId", "triggeredByAlertId", status,
+                "statusMessage", "userNotificationEventType", "pagingStartsAt", "aiHoldOutcome",
+                "createdAt")
+           SELECT CASE "alertNumber" WHEN 601 THEN 'ffffffff-ffff-4fff-bfff-ffffffffffff'::uuid
+                                     ELSE uuid_generate_v4() END,
+                  1, $1, policy."_id", alerts."_id", 'Waiting', 'Held for AI', 'Alert Created',
+                  $4::timestamptz + interval '15 minutes', $5,
+                  $4::timestamptz - (601 - "alertNumber") * interval '1 millisecond'
+           FROM alerts, policy"#,
+    )
+    .bind(seed.project_id)
+    .bind(seed.alert_created_state_id)
+    .bind(seed.alert_sev_id)
+    .bind(now)
+    .bind(AI_HOLD_HOLDING)
+    .execute(&pool)
+    .await?;
+
+    let oncall_store: Arc<dyn OnCallStore> =
+        Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None));
+    let dispatcher: Arc<dyn NotificationDispatcher> =
+        Arc::new(RecordingNotificationDispatcher::default());
+    let run_msg_cfg = RunMessageConfig::default();
+    let deps = || ReviewAiHoldsDeps {
+        pool: &pool,
+        service: &service,
+        oncall_store: Arc::clone(&oncall_store),
+        dispatcher: Arc::clone(&dispatcher),
+        run_message_config: &run_msg_cfg,
+    };
+
+    // A run whose time is up says how many it left.
+    let log = ou_testkit::CapturedLog::default();
+    let listening = log.listen();
+    let asked = AtomicUsize::new(0);
+    let two_records = || asked.fetch_add(1, Ordering::SeqCst) > 2;
+    let review = review_ai_first_responder_holds(deps(), now, &two_records).await?;
+    assert_eq!((review.reviewed, review.handed_off), (2, 0));
+    let left = "599 records whose page is held are left for the next minute";
+    assert!(log.lines().iter().any(|line| line.contains(left)));
+    drop(listening);
+
+    let review = review_ai_first_responder_holds(deps(), now, &|| false).await?;
+    assert_eq!(
+        (review.reviewed, review.kept, review.handed_off),
+        (601, 600, 1)
+    );
+    let handed_over: Vec<i32> = sqlx::query_scalar(
+        r#"SELECT alert."alertNumber" FROM "OnCallDutyPolicyExecutionLog" run
+           JOIN "Alert" alert ON alert."_id" = run."triggeredByAlertId"
+           WHERE run."aiHoldOutcome" = $1"#,
+    )
+    .bind(AI_HOLD_HANDED_OFF)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(handed_over, [601]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn wave4_execute_pending_in_flight_deleted_policy_and_page_again_pg() -> TestResult {
     ou_testkit::trace_everything();

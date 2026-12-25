@@ -8,6 +8,7 @@
 
 use crate::execution::JobDeadline;
 use ou_cache::CacheBackend;
+use std::collections::HashSet;
 use std::time::Duration;
 
 /// The namespace of the cursors (`JOB_ROTATION_CURSOR_NAMESPACE`).
@@ -24,15 +25,15 @@ pub fn cursor_key(job_name: &str) -> String {
 /// `keyedEntries`: the items with their keys, in the order given - each key once, for the
 /// first item with it; an item with no key is left out.
 pub fn keyed_entries<T>(items: Vec<T>, key_of: impl Fn(&T) -> Option<String>) -> Vec<(String, T)> {
+    let mut seen: HashSet<String> = HashSet::with_capacity(items.len());
     let mut entries: Vec<(String, T)> = Vec::with_capacity(items.len());
     for item in items {
         let Some(key) = key_of(&item).filter(|key| !key.is_empty()) else {
             continue;
         };
-        if entries.iter().any(|(seen, _)| *seen == key) {
-            continue;
+        if seen.insert(key.clone()) {
+            entries.push((key, item));
         }
-        entries.push((key, item));
     }
     entries
 }
