@@ -9,7 +9,7 @@ use crate::file_references;
 use crate::hooks::{CreateBy, FindBy, ModelHooks, PgHookRegistry, PgHooksAsModelHooks};
 use crate::metadata::{
     find_column, find_relation, is_replaced_on_create, is_server_owned_on_create,
-    join_table_columns, OwnerTableRegistry,
+    join_table_columns, keeps_its_value_when_sent_empty, OwnerTableRegistry,
 };
 use crate::milestones::{ActivationMilestone, ProjectMilestones, ProjectMilestonesRelay};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
@@ -696,7 +696,7 @@ impl PgService {
                 // "leave the existing secret unchanged" (Node's edit-form parity, #14405):
                 // drop the column instead of wiping the stored ciphertext or nulling its lookup hash.
                 if is_update
-                    && (col.encrypted || col.hashed || col.secret || col.shown_once)
+                    && keeps_its_value_when_sent_empty(col)
                     && raw_str_opt.as_deref().is_some_and(str::is_empty)
                 {
                     row.remove(col.name);

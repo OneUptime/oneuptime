@@ -1,6 +1,7 @@
 //! Asynchronous project setting and policy validation guards.
 
 use super::*;
+use ou_db_pg::typed_values::{email, phone};
 
 /// Validates and normalizes `Project.callVoice` (including the server's
 /// `letProjectsChooseCallVoice` switch and Cloud restriction).
@@ -196,8 +197,15 @@ pub async fn apply_creator_checks_and_contact(
                 ("createdOwnerPhone", "companyPhoneNumber"),
                 ("createdOwnerCompanyName", "companyName"),
             ] {
+                // An address or a number the account got before they were checked is left out,
+                // for it would refuse the project.
+                let is_storable = |value: &&Value| match (user_col, value.as_str()) {
+                    ("email", Some(text)) => email(text).is_ok(),
+                    ("companyPhoneNumber", Some(text)) => phone(text).is_ok(),
+                    _ => !value.is_null(),
+                };
                 if data.get(project_col).is_none_or(Value::is_null) {
-                    if let Some(val) = user.get(user_col).filter(|v| !v.is_null()) {
+                    if let Some(val) = user.get(user_col).filter(is_storable) {
                         data.insert(project_col.to_string(), val.clone());
                     }
                 }
