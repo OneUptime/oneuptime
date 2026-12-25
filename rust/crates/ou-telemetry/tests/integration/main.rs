@@ -30,6 +30,7 @@ mod key_rate_limit;
 mod key_refusals_on_postgres;
 mod key_resources;
 mod kubernetes_inventory;
+mod large_requests;
 mod llm_calls;
 mod llm_cost_budgets;
 mod llm_prices;

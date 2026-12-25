@@ -55,7 +55,7 @@ TELEMETRY_BODY_STORE_COMPRESS	18.7.0	OneUptime decodes telemetry while it answer
 TELEMETRY_BODY_TTL_SECONDS	18.7.0	OneUptime decodes telemetry while it answers the request, so no request body is staged in Valkey.
 TELEMETRY_COMPATIBLE_INGEST_THREADS	18.7.0	OneUptime translates requests to its compatible endpoints on all of its runtime's threads, so there is no pool of threads to size.
 TELEMETRY_ERROR_CLASS_ENABLED	18.7.0	OneUptime logs its own errors without the Node server's classes of fault, so there is nothing to switch off.
-TELEMETRY_EXCEPTION_FLUSH_BATCH_SIZE	18.7.0	OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.
+TELEMETRY_EXCEPTION_FLUSH_BATCH_SIZE	18.7.0	OneUptime writes the rows of a request to its telemetry WAL in parts of about TELEMETRY_FANIN_MAX_BATCH_BYTES, so there is no batch size per signal. The same setting caps each insert into ClickHouse.
 TELEMETRY_EXCEPTION_UPSERT_FLUSH_MS	18.7.0	OneUptime writes each batch's exception counts to PostgreSQL as it goes, so there is no buffer to flush.
 TELEMETRY_EXCEPTION_UPSERT_MAX_PENDING	18.7.0	OneUptime writes each batch's exception counts to PostgreSQL as it goes, so there is no buffer to flush.
 TELEMETRY_FANIN_HOLD_MAX_MS	18.7.0	OneUptime keeps on disk each insert ClickHouse could not take and retries it until ClickHouse takes it, setting aside only rows ClickHouse rejects as malformed, so there is no time limit to hold it for.
@@ -63,11 +63,11 @@ TELEMETRY_FANIN_HOLD_RETRY_MAX_DELAY_MS	18.7.0	OneUptime has no separate held ph
 TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY	18.7.0	OneUptime inserts each session replay chunk as it arrives, so replay rows are never batched.	2000
 TELEMETRY_FANIN_MAX_PENDING_ROWS	18.7.0	OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows.	200000
 TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS	18.7.0	OneUptime keeps on disk each insert ClickHouse could not take and retries it until ClickHouse takes it, setting aside only rows ClickHouse rejects as malformed, so there is no limit of attempts.	6
-TELEMETRY_LOG_FLUSH_BATCH_SIZE	18.7.0	OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.
-TELEMETRY_METRIC_FLUSH_BATCH_SIZE	18.7.0	OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.
-TELEMETRY_PROFILE_FLUSH_BATCH_SIZE	18.7.0	OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.
-TELEMETRY_PROFILE_SAMPLE_FLUSH_BATCH_SIZE	18.7.0	OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.
-TELEMETRY_TRACE_FLUSH_BATCH_SIZE	18.7.0	OneUptime writes all the rows of a request to its telemetry WAL at once, so there is no batch size per signal: TELEMETRY_FANIN_MAX_BATCH_BYTES caps each insert into ClickHouse.
+TELEMETRY_LOG_FLUSH_BATCH_SIZE	18.7.0	OneUptime writes the rows of a request to its telemetry WAL in parts of about TELEMETRY_FANIN_MAX_BATCH_BYTES, so there is no batch size per signal. The same setting caps each insert into ClickHouse.
+TELEMETRY_METRIC_FLUSH_BATCH_SIZE	18.7.0	OneUptime writes the rows of a request to its telemetry WAL in parts of about TELEMETRY_FANIN_MAX_BATCH_BYTES, so there is no batch size per signal. The same setting caps each insert into ClickHouse.
+TELEMETRY_PROFILE_FLUSH_BATCH_SIZE	18.7.0	OneUptime writes the rows of a request to its telemetry WAL in parts of about TELEMETRY_FANIN_MAX_BATCH_BYTES, so there is no batch size per signal. The same setting caps each insert into ClickHouse.
+TELEMETRY_PROFILE_SAMPLE_FLUSH_BATCH_SIZE	18.7.0	OneUptime writes the rows of a request to its telemetry WAL in parts of about TELEMETRY_FANIN_MAX_BATCH_BYTES, so there is no batch size per signal. The same setting caps each insert into ClickHouse.
+TELEMETRY_TRACE_FLUSH_BATCH_SIZE	18.7.0	OneUptime writes the rows of a request to its telemetry WAL in parts of about TELEMETRY_FANIN_MAX_BATCH_BYTES, so there is no batch size per signal. The same setting caps each insert into ClickHouse.
 TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN	18.7.0	OneUptime always meters each day's usage from ClickHouse's own size of each row (byteSize), and has no switch to estimate it from row counts instead.
 TELEMETRY_USAGE_TRACKER_FLUSH_MS	18.7.0	OneUptime does not count usage as telemetry arrives yet, so there is nothing to flush (#14517).
 TELEMETRY_WRITER_NODE_MAX_HEAP_MB	18.7.0	OneUptime's services run no Node.js any more, so there is no heap to size.

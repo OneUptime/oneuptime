@@ -61,7 +61,7 @@ pub(super) use crate::openstack_log_defaults;
 pub(super) use crate::otlp_codec::{
     decode_logs_json, decode_logs_protobuf, decode_metrics_json, decode_metrics_protobuf,
     decode_profiles_json, decode_profiles_protobuf, decode_traces_json, decode_traces_protobuf,
-    format_retention_date, log_record_to_row, metric_to_rows, profile_to_rows, span_to_row,
+    format_retention_date, log_record_to_row, metric_rows, profile_to_rows, span_to_row,
     CodecError, InstrumentationScope, KeyValue, OtlpLogRecord, OtlpLogsRequest, OtlpMetricData,
     OtlpMetricsRequest, OtlpProfilesRequest, OtlpResource, OtlpTracesRequest, ResourceMetrics,
     RowMaterializeContext, TABLE_CHANGE_EVENT_V1, TABLE_EXCEPTION_V3, TABLE_LOG_V3,
@@ -90,7 +90,8 @@ pub(super) use crate::special_logs::{
     apply_special_log_parsers, is_openstack_log_record, K8sSnapshotDedupCache,
 };
 pub(super) use crate::unpacked::{
-    log_bytes, metric_bytes, shared_bytes, span_bytes, ProfileTables, Unpacked, UnpackedTooLarge,
+    log_bytes, logs_bytes, metrics_bytes, profiles_bytes, shared_bytes, span_bytes, traces_bytes,
+    UnpackedTooLarge,
 };
 pub(super) use crate::wal_writer::{WalBatchWriter, WalWriterError};
 pub(super) use axum::body::Body;
@@ -119,6 +120,7 @@ pub(super) use thiserror::Error;
 
 mod ingest;
 mod key_resources;
+mod request_rows;
 
 static LOG_EXCEPTION_EXTRACTION_ENABLED: AtomicBool = AtomicBool::new(true);
 
@@ -244,7 +246,7 @@ pub enum IngestProcessError {
     #[error("{0}")]
     Wal(#[from] WalWriterError),
     /// A resource's service could not be found or created -> HTTP 503 + Retry-After: 5 /
-    /// gRPC UNAVAILABLE: nothing is written, so a retry loses nothing.
+    /// gRPC UNAVAILABLE: nothing of it is written, so a retry loses nothing.
     #[error("{0}")]
     ServiceUnresolved(#[from] ServiceResolutionError),
     /// It would be stored as more than is accepted at once -> HTTP 413 / gRPC INVALID_ARGUMENT:
@@ -377,23 +379,6 @@ fn metric_point_count(data: &OtlpMetricData) -> usize {
         OtlpMetricData::Summary(points) => points.len(),
         OtlpMetricData::Empty => 0,
     }
-}
-
-fn push_ndjson_batch<T: Serialize>(
-    batches: &mut Vec<(String, Vec<u8>, usize)>,
-    table: &str,
-    rows: &[T],
-) -> Result<(), WalWriterError> {
-    if rows.is_empty() {
-        return Ok(());
-    }
-    let mut buf = Vec::with_capacity(rows.len().saturating_mul(128));
-    for row in rows {
-        serde_json::to_writer(&mut buf, row)?;
-        buf.push(b'\n');
-    }
-    batches.push((table.to_string(), buf, rows.len()));
-    Ok(())
 }
 
 /// The names of a resource's scopes, those that have one.

@@ -34,7 +34,6 @@ pub const DEFAULT_BATCH_MAX_BYTES: usize = 32 * 1024 * 1024;
 /// Default periodic flush interval from memory to WAL and WAL to ClickHouse.
 pub const DEFAULT_BATCH_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 /// Default total in-memory staging cap across all tables (`TELEMETRY_FANIN_MAX_PENDING_BYTES` = 128 MiB).
-/// Must exceed the 64 MiB decompressed OTLP body ceiling so a single valid request is never permanently rejected.
 pub const DEFAULT_MAX_IN_MEMORY_BYTES: usize = 128 * 1024 * 1024;
 /// Default base retry backoff delay when ClickHouse WAL drain fails transiently.
 pub const DEFAULT_DRAIN_RETRY_BASE_DELAY: Duration = Duration::from_millis(250);
@@ -460,9 +459,40 @@ impl WalBatchWriter {
         self.state.lock().in_memory_bytes.saturating_add(waiting)
     }
 
-    /// The most bytes of rows the log holds in memory at once.
-    pub(crate) fn max_in_memory_bytes(&self) -> usize {
-        self.config.max_in_memory_bytes
+    /// The most bytes of a table's rows that are written at once.
+    pub(crate) fn max_batch_bytes(&self) -> usize {
+        self.config.max_batch_bytes
+    }
+
+    /// The most bytes of rows the log holds on the disk.
+    pub(crate) fn max_disk_bytes(&self) -> usize {
+        usize::try_from(self.wal.max_total_bytes()).unwrap_or(usize::MAX)
+    }
+
+    /// Refuses a request while there is no room for it: for its first `part` in memory, for the
+    /// `whole` on the disk.
+    async fn check_room(&self, part: usize, whole: usize) -> Result<(), WalWriterError> {
+        // A request counts for at most half of the room: one that needs more would be refused
+        // however often it is sent.
+        let has_room = |held: usize, sent: usize, limit: usize| {
+            held.saturating_add(sent.min(limit / 2)) <= limit
+        };
+        let in_memory = self.in_memory_bytes();
+        let max_in_memory = self.config.max_in_memory_bytes;
+        let on_disk = usize::try_from(self.wal.buffered_bytes()).unwrap_or(usize::MAX);
+        let max_on_disk = self.max_disk_bytes();
+        let message = if !has_room(in_memory, part, max_in_memory) {
+            format!("in-memory telemetry batch buffer full: {in_memory} + {part} > {max_in_memory}")
+        } else if !has_room(on_disk, whole, max_on_disk) {
+            format!("telemetry WAL full: {on_disk} + {whole} > {max_on_disk}")
+        } else {
+            return Ok(());
+        };
+        self.record_backpressure().await;
+        Err(WalWriterError::Backpressure {
+            status_code: self.config.backpressure_status,
+            message,
+        })
     }
 
     /// Returns a point-in-time snapshot of buffered memory and WAL disk usage.
@@ -509,8 +539,8 @@ impl WalBatchWriter {
             return Ok(0);
         };
         let mut handed = 0usize;
-        for (segment, records) in self.wal.read_sealed_segments().await? {
-            let mut left = records.into_iter();
+        for segment in self.wal.sealed_segments().await? {
+            let mut left = self.wal.read_sealed_segment(segment).await?.into_iter();
             while let Some(record) = left.next() {
                 if let Err(error) = handoff.hand_off(&record, &self.handoff_id).await {
                     let kept = std::iter::once(record).chain(left).collect();
@@ -723,6 +753,20 @@ impl WalBatchWriter {
         project_id: &str,
         table_batches: Vec<(String, Vec<u8>, usize)>,
     ) -> Result<usize, WalWriterError> {
+        self.commit_request_part(project_id, table_batches, Some(0))
+            .await
+    }
+
+    /// Commits a part of a request, as [`Self::commit_request_batches_for_project`] does. The
+    /// first one says what the `whole` request comes to, and is refused while there is no room for
+    /// that. One after it is refused only when the disk does not take it, as its sender sends all
+    /// of the request again, and what is stored of it is stored twice.
+    pub(crate) async fn commit_request_part(
+        &self,
+        project_id: &str,
+        table_batches: Vec<(String, Vec<u8>, usize)>,
+        whole: Option<usize>,
+    ) -> Result<usize, WalWriterError> {
         let non_empty: Vec<(String, Vec<u8>, usize)> = table_batches
             .into_iter()
             .filter(|(_, ndjson, rows)| !ndjson.is_empty() && *rows > 0)
@@ -737,16 +781,8 @@ impl WalBatchWriter {
             .fold(0usize, |acc, n| acc.saturating_add(n));
 
         if self.config.durable_commit_on_accept {
-            let current_mem = self.in_memory_bytes();
-            if current_mem.saturating_add(total_incoming_bytes) > self.config.max_in_memory_bytes {
-                self.record_backpressure().await;
-                return Err(WalWriterError::Backpressure {
-                    status_code: self.config.backpressure_status,
-                    message: format!(
-                        "in-memory telemetry batch buffer full: {current_mem} + {total_incoming_bytes} > {}",
-                        self.config.max_in_memory_bytes
-                    ),
-                });
+            if let Some(whole) = whole {
+                self.check_room(total_incoming_bytes, whole).await?;
             }
 
             let records: Vec<WalRecord> = non_empty

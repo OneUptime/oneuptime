@@ -196,11 +196,11 @@ async fn nothing_the_log_does_holds_up_the_other_tasks() -> TestResult {
     let written = [record(4)];
     let (written, sealed) = tokio::join!(log.append_batch(&written), async {
         tokio::time::sleep(Duration::from_millis(20)).await;
-        log.read_sealed_segments().await
+        log.sealed_segments().await
     });
     written?;
     went_on("sealing");
-    let segment = sealed?.first().map(|(id, _)| *id).ok_or("none sealed")?;
+    let segment = sealed?.first().copied().ok_or("none sealed")?;
     log.rewrite_sealed_segment(segment, vec![record(3)]).await?;
     went_on("rewriting a segment");
     log.dead_letter(record(1), "refused".into()).await?;

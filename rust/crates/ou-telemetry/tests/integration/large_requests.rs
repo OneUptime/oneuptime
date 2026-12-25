@@ -1,0 +1,283 @@
+//! A request whose rows come to more than the write-ahead log holds in memory, as a scrape of a
+//! large storage array sends it: it is stored, in parts, however often it is sent alone. It used to
+//! be refused with a 503, which its sender takes for "later", until it gave up.
+
+use crate::otlp_http_grpc::{send_h2_grpc, TestHarness};
+use crate::shared_texts::{requests, TOKEN};
+use axum::body::Body;
+use http::{Method, Request, StatusCode};
+use ou_cache::LocalCacheBackend;
+use ou_db_ch::testing::wal_synced_with;
+use ou_db_ch::{IngestBuffer as _, WalConfig, WalRecord};
+use ou_telemetry::auth::{TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType};
+use ou_telemetry::otlp_codec::{
+    encode_logs_protobuf, AnyValue, KeyValue, OtlpLogRecord, OtlpLogsRequest, ResourceLogs,
+    ScopeLogs, TABLE_EXCEPTION_V3, TABLE_LOG_V3,
+};
+use ou_telemetry::otlp_grpc::{encode_grpc_frame, spawn_otlp_grpc_server};
+use ou_telemetry::otlp_http::build_otlp_http_router;
+use ou_telemetry::service_resolution::{PgTelemetryServiceStore, TelemetryServiceResolver};
+use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Notify;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+type AnyError = Box<dyn std::error::Error>;
+type TestResult = Result<(), AnyError>;
+
+const PART: usize = 64 * 1024;
+
+/// A log that takes parts of 64 KB, holds two of them in memory and `on_disk` bytes on the disk.
+fn small_log(dir: &Path, on_disk: u64) -> WalBatcherConfig {
+    let mut wal = WalConfig::new(dir.join("wal"));
+    wal.max_total_bytes = on_disk;
+    let mut config = WalBatcherConfig::new(wal);
+    config.max_batch_bytes = PART;
+    config.max_in_memory_bytes = 2 * PART;
+    config
+}
+
+fn harness(on_disk: u64) -> Result<TestHarness, AnyError> {
+    let dir = tempfile::tempdir()?;
+    let log = WalBatchWriter::open(small_log(dir.path(), on_disk))?;
+    Ok(TestHarness::with_wal(dir, Arc::new(log)))
+}
+
+async fn send(
+    harness: &TestHarness,
+    signal: &str,
+    token: &str,
+    body: Vec<u8>,
+) -> Result<StatusCode, AnyError> {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/otlp/v1/{signal}"))
+        .header(TOKEN.0, token)
+        .header("content-type", "application/x-protobuf")
+        .body(Body::from(body))?;
+    let answer = build_otlp_http_router(Arc::clone(&harness.service))
+        .oneshot(request)
+        .await?;
+    Ok(answer.status())
+}
+
+/// How many rows of each table the log holds, and what its largest write comes to.
+async fn stored(harness: &TestHarness) -> Result<(BTreeMap<String, usize>, usize), AnyError> {
+    let mut rows = BTreeMap::new();
+    let mut largest = 0;
+    for record in harness.wal.wal().read_pending().await? {
+        largest = largest.max(record.payload.len());
+        let lines = record.payload.iter().filter(|byte| **byte == b'\n').count();
+        *rows.entry(record.table).or_default() += lines;
+    }
+    Ok((rows, largest))
+}
+
+#[tokio::test]
+async fn a_request_of_more_rows_than_wait_in_memory_is_stored_in_parts() -> TestResult {
+    let text = "x".repeat(1024);
+    let tables: [&[(&str, usize)]; 6] = [
+        &[("LogItemV3", 300)],
+        // One row of 300 fields, which is more than a part by itself.
+        &[("LogItemV3", 1)],
+        &[("SpanItemV3", 300)],
+        &[("MetricItemV3", 300)],
+        &[("MetricItemV3", 300)],
+        &[
+            ("ProfileItemV3", 1),
+            ("ProfileSampleItemV3", 300),
+            ("ProfileStackV1", 1),
+        ],
+    ];
+    for ((signal, _, body), expected) in requests(&text, 300).into_iter().zip(tables) {
+        let harness = harness(512 * 1024 * 1024)?;
+        let status = send(&harness, signal, TOKEN.1, body).await?;
+        assert_eq!(status, StatusCode::OK, "{signal}: {expected:?}");
+        let (rows, largest) = stored(&harness).await?;
+        let expected: BTreeMap<String, usize> = expected
+            .iter()
+            .map(|(table, rows)| ((*table).to_string(), *rows))
+            .collect();
+        assert_eq!(rows, expected, "{signal}");
+        if expected.values().sum::<usize>() == 300 {
+            assert!(largest < 2 * PART, "{signal}: {largest} bytes in one write");
+        }
+    }
+    Ok(())
+}
+
+/// What a sender is told to send again must not be stored in part: the log on the disk has room
+/// for all of it, or takes nothing of it.
+#[tokio::test]
+async fn a_large_request_waits_until_the_log_has_room_for_all_of_it() -> TestResult {
+    let [logs, ..] = requests(&"x".repeat(1024), 300);
+    let (signal, _, body) = logs;
+    let harness = harness(2 * 1024 * 1024)?;
+    let line = format!("{{\"body\":\"{}\"}}\n", "a".repeat(1_500_000));
+    harness
+        .wal
+        .wal()
+        .append_batch(&[WalRecord {
+            table: TABLE_LOG_V3.to_string(),
+            payload: line.into_bytes(),
+        }])
+        .await?;
+
+    let status = send(&harness, signal, TOKEN.1, body.clone()).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let (rows, _) = stored(&harness).await?;
+    assert_eq!(rows, BTreeMap::from([(TABLE_LOG_V3.to_string(), 1)]));
+
+    for segment in harness.wal.wal().sealed_segments().await? {
+        assert!(harness.wal.wal().compact_sealed_segment(segment).await?);
+    }
+    let status = send(&harness, signal, TOKEN.1, body).await?;
+    assert_eq!(status, StatusCode::OK);
+    let (rows, _) = stored(&harness).await?;
+    assert_eq!(rows, BTreeMap::from([(TABLE_LOG_V3.to_string(), 300)]));
+    Ok(())
+}
+
+/// A collector gives up on a request after some seconds, and sends it again. What it sent is stored
+/// whole all the same, not up to where it gave up.
+#[tokio::test]
+async fn a_large_request_whose_sender_hangs_up_is_stored_whole() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let config = small_log(dir.path(), 512 * 1024 * 1024);
+    let begun = Arc::new(Notify::new());
+    let written = Arc::clone(&begun);
+    let slow = wal_synced_with(config.wal.clone(), move |_| {
+        written.notify_one();
+        std::thread::sleep(Duration::from_millis(50));
+        Ok(())
+    })?;
+    let harness = TestHarness::with_wal(dir, Arc::new(WalBatchWriter::with_wal(config, slow)));
+    let server =
+        spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&harness.service)).await?;
+    let [logs, ..] = requests(&"x".repeat(1024), 300);
+    let (_, path, body) = logs;
+    let frame = encode_grpc_frame(&body, false);
+    tokio::select! {
+        answer = send_h2_grpc(server.local_addr, path, &[TOKEN], frame) => {
+            return Err(format!("answered {} before it hung up", answer?.0).into());
+        }
+        () = begun.notified() => {}
+    }
+
+    let whole = BTreeMap::from([(TABLE_LOG_V3.to_string(), 300)]);
+    let all_stored = async {
+        while stored(&harness).await?.0 != whole {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok::<_, AnyError>(())
+    };
+    tokio::time::timeout(Duration::from_secs(20), all_stored).await??;
+    server.shutdown().await;
+    Ok(())
+}
+
+/// The exceptions of a request that is stored in parts belong to the issues that those of its
+/// first part made, and each is counted once.
+#[tokio::test]
+async fn the_exceptions_of_every_part_are_counted_on_their_issue() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1::uuid, 'Shop', $1, 1)"#,
+    )
+    .bind(&project_id)
+    .execute(&pool)
+    .await?;
+    let mut harness = harness(512 * 1024 * 1024)?;
+    harness._keys.insert_policy(
+        "shop-token",
+        TelemetryIngestionKeyPolicy {
+            project_id: project_id.clone(),
+            ingestion_key_id: Uuid::new_v4().to_string(),
+            key_type: TelemetryIngestionKeyType::Server,
+            is_enabled: true,
+            expires_at: None,
+            allowed_origins: vec![],
+            pinned_service_name: None,
+            requests_per_minute_limit: None,
+        },
+    );
+    Arc::get_mut(&mut harness.service)
+        .ok_or("the service is shared")?
+        .service_resolver = Arc::new(TelemetryServiceResolver::new(
+        Arc::new(PgTelemetryServiceStore::new(pool.clone())),
+        Arc::new(LocalCacheBackend::new(100)),
+    ));
+
+    let logs = (0..200).map(|number| {
+        let kind = if number % 2 == 0 { "Even" } else { "Odd" };
+        let attributes = [
+            ("exception.type", kind),
+            ("exception.message", "It broke"),
+            (
+                "exception.stacktrace",
+                "Error: It broke\n    at handler (app.js:10:5)",
+            ),
+        ];
+        OtlpLogRecord {
+            severity_number: 17,
+            attributes: attributes
+                .map(|(key, value)| KeyValue {
+                    key: key.to_string(),
+                    value: AnyValue::String(value.to_string()),
+                })
+                .to_vec(),
+            ..OtlpLogRecord::default()
+        }
+    });
+    let request = OtlpLogsRequest {
+        resource_logs: vec![ResourceLogs {
+            scope_logs: vec![ScopeLogs {
+                log_records: logs.collect(),
+                ..ScopeLogs::default()
+            }],
+            ..ResourceLogs::default()
+        }],
+    };
+    let status = send(
+        &harness,
+        "logs",
+        "shop-token",
+        encode_logs_protobuf(&request),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut writes = 0;
+    let mut fingerprints = HashSet::new();
+    for record in harness.wal.wal().read_pending().await? {
+        if record.table != TABLE_EXCEPTION_V3 {
+            continue;
+        }
+        writes += 1;
+        for row in serde_json::Deserializer::from_slice(&record.payload).into_iter::<Value>() {
+            fingerprints.insert(row?["fingerprint"].to_string());
+        }
+    }
+    assert!(writes > 1, "the request was stored in one part");
+    assert_eq!(fingerprints.len(), 2);
+    let issues: Vec<(String, i32)> = sqlx::query_as(
+        r#"SELECT "exceptionType", "occuranceCount" FROM "TelemetryException"
+           WHERE "projectId" = $1::uuid ORDER BY "exceptionType""#,
+    )
+    .bind(&project_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        issues,
+        [("Even".to_string(), 100), ("Odd".to_string(), 100)]
+    );
+    Ok(())
+}
