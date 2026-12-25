@@ -138,7 +138,7 @@ Jeder Serverprozess von OneUptime (die App und, wo sie getrennt laufen, der Work
 Der obere Bereich von **OneUptime-Zustand**, `npm run doctor` und `HelmChart/Public/diagnose.sh` melden, wenn:
 
 - ein Container oder Pod binnen einer Stunde 3-mal oder öfter neu gestartet ist, nach Läufen, die ohne sauberes Herunterfahren endeten, abstürzten oder nicht starten konnten. Ab 10-mal ist es etwas zu beheben. Ein Rolling Upgrade, ein Scale-out und `docker compose restart` zählen nicht: Sie stoppen jeden Prozess sauber oder starten neue Pods;
-- ein Prozess in jedem seiner letzten drei Berichte mehr als 90 % seines Heaps belegt hat;
+- ein Prozess einer älteren Version, die mit Node.js läuft, in jedem seiner letzten drei Berichte mehr als 90 % seines Heaps belegt hat;
 - die Event-Loop eines Prozesses in jedem seiner letzten drei Berichte eine Sekunde oder länger blockiert war;
 - sich eine Weile kein Prozess einer Rolle gemeldet hat und die letzten nicht sauber beendet wurden.
 

@@ -138,7 +138,7 @@ Hver OneUptime-serverproces (appen og, hvor de kører for sig, worker, ingest og
 Toppen af **OneUptime-tilstand**, `npm run doctor` og `HelmChart/Public/diagnose.sh` siger, når:
 
 - en container eller pod genstartede 3 gange eller mere inden for en time efter kørsler, der endte uden en ren nedlukning, crashede eller ikke kunne starte. Fra 10 gange er det noget, der skal rettes. En rullende opgradering, en udskalering og `docker compose restart` tælles ikke med: de stopper hver proces rent eller starter nye pods;
-- en proces brugte mere end 90 % af sin heap i hver af sine seneste tre rapporter;
+- en proces fra en ældre udgivelse, som kører Node.js, brugte mere end 90 % af sin heap i hver af sine seneste tre rapporter;
 - en proces' event loop var blokeret i et sekund eller mere i hver af sine seneste tre rapporter;
 - ingen proces med en rolle har rapporteret i et stykke tid, og de seneste stoppede ikke rent.
 

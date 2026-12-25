@@ -138,7 +138,7 @@ Every OneUptime server process (the app, and the worker, ingest and telemetry wr
 The top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` say when:
 
 - a container or pod restarted 3 times or more in an hour after runs that ended without a clean shutdown, crashed or failed to start. From 10 times, it is something to fix. A rolling upgrade, a scale-out and `docker compose restart` are not counted: they stop each process cleanly, or start new pods;
-- a process used more than 90% of its heap in each of its last three reports;
+- a process of an older release, which runs Node.js, used more than 90% of its heap in each of its last three reports;
 - a process's event loop was blocked for a second or more in each of its last three reports;
 - no process of a role has reported for a while, and the last ones did not stop cleanly.
 
