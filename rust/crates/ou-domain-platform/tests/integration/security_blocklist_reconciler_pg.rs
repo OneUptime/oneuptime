@@ -36,6 +36,7 @@ use ou_crypto::encrypt;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::clouds::Clouds;
+use ou_domain_platform::security_block_destinations::find_for_project;
 use ou_domain_platform::security_blocklist_reconciler::types::{
     provider_name, sweep_range, SECURITY_BLOCK_HELD_BACK_PREFIX,
 };
@@ -1994,6 +1995,186 @@ async fn microsoft_defender_crowdstrike_and_crowdsec_end_to_end() -> TestResult 
             .await?
             .map(|r| r.0),
         Some("Removed".to_string())
+    );
+    Ok(())
+}
+
+/// A connection whose settings OneUptime cannot use says so on each block, keeps what it held, and
+/// stops none of the project's other connections to the same product.
+#[tokio::test]
+async fn a_connection_that_cannot_be_used_says_why_and_the_others_go_on() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (exec_deps, rec_deps, _cache) = build_deps(&pool).await?;
+    let project_id = seed_project(&pool, "Two of each").await?;
+    let mock = spawn_endpoint_and_crowdsec_mock(Arc::default()).await?;
+    let base_transport = Arc::clone(&rec_deps.transport);
+    let rec_deps = rec_deps.with_transport(Arc::new(RewriteHostTransport::new(
+        base_transport,
+        [
+            ("https://login.microsoftonline.com", mock.base_url.as_str()),
+            ("https://api.security.microsoft.com", mock.base_url.as_str()),
+            ("https://api.crowdstrike.com", mock.base_url.as_str()),
+        ],
+    )));
+
+    let now = Utc::now();
+    let ends = Some(now + Duration::hours(2));
+    let file = "a".repeat(64);
+    let [address, file] = [
+        ("IpAddress", "198.51.100.80"),
+        ("FileSha256", file.as_str()),
+    ];
+    let block = async |(kind, value): (&str, &str)| {
+        seed_block(
+            &pool,
+            project_id,
+            None,
+            kind,
+            value,
+            "Block",
+            "Everywhere",
+            ends,
+            false,
+            now,
+        )
+        .await
+    };
+    let (address, file) = (block(address).await?, block(file).await?);
+
+    let defender = json!({ "tenantId": "tenant-1", "clientId": "client-1" });
+    let falcon = json!({ "clientId": "client-2" });
+    let elsewhere = |mut config: Value| {
+        config["cloud"] = json!("elsewhere");
+        config
+    };
+    // Of each product, first those that cannot be used, and what the block one is to hold says there.
+    let connections = [
+        (
+            provider_name::MICROSOFT_DEFENDER,
+            "Microsoft Defender (Old)",
+            elsewhere(defender.clone()),
+            Some(r#"The connection's Microsoft cloud "elsewhere" is not one OneUptime knows."#),
+        ),
+        (
+            provider_name::MICROSOFT_DEFENDER,
+            "Microsoft Defender (New)",
+            defender,
+            None,
+        ),
+        (
+            provider_name::CROWDSTRIKE,
+            "CrowdStrike Falcon (Old)",
+            elsewhere(falcon.clone()),
+            Some(r#"The connection's Falcon cloud "elsewhere" is not one OneUptime knows."#),
+        ),
+        (
+            provider_name::CROWDSTRIKE,
+            "CrowdStrike Falcon (New)",
+            falcon,
+            None,
+        ),
+        (
+            provider_name::CROWDSEC,
+            "CrowdSec (Old)",
+            json!({ "lapiUrl": "crowdsec.example.com", "machineId": "oneuptime" }),
+            Some("The Local API URL must be an address such as https://crowdsec.example.com:8080."),
+        ),
+        (
+            provider_name::CROWDSEC,
+            "CrowdSec (Without a machine)",
+            json!({ "lapiUrl": mock.base_url }),
+            Some("CrowdSec's Local API needs a machine to sign in as: a machine ID with its password, or a client certificate with its key."),
+        ),
+        (
+            provider_name::CROWDSEC,
+            "CrowdSec (New)",
+            json!({ "lapiUrl": mock.base_url, "machineId": "oneuptime" }),
+            None,
+        ),
+    ];
+    let mut expected = Vec::new();
+    for (nth, (provider, shown_as, mut config, why)) in connections.into_iter().enumerate() {
+        let (product, secrets, held) = match provider {
+            provider_name::MICROSOFT_DEFENDER => (
+                "microsoft-defender-xdr",
+                json!({ "clientSecret": "secret-1" }),
+                address,
+            ),
+            provider_name::CROWDSTRIKE => (
+                "crowdstrike-falcon",
+                json!({ "clientSecret": "secret-2" }),
+                file,
+            ),
+            _ => ("crowdsec", json!({ "password": "secret-3" }), address),
+        };
+        let connection = Uuid::new_v4();
+        let name = shown_as
+            .split_once(" (")
+            .map_or(shown_as, |(_, name)| name.trim_end_matches(')'));
+        config["blockIndicators"] = json!(true);
+        sqlx::query(
+            r#"INSERT INTO "SecurityEventConnection" (
+                   "_id", "version", "projectId", "name", "provider", "isEnabled", "config", "secrets",
+                   "createdByActorType", "createdAt", "updatedAt"
+               ) VALUES ($1, 1, $2, $3, $4, TRUE, $5, $6, 'System', $7, NOW())"#,
+        )
+        .bind(connection)
+        .bind(project_id)
+        .bind(name)
+        .bind(product)
+        .bind(config)
+        .bind(encrypt(&secrets.to_string(), TEST_SECRET))
+        .bind(now + Duration::seconds(i64::try_from(nth)?))
+        .execute(&pool)
+        .await?;
+        let key = format!("{provider}:{connection}");
+        let said = why.map(|why| format!("{shown_as} is not ready to hold blocks: {why}"));
+        expected.push((key, shown_as.to_string(), held, said));
+    }
+    // What one of them held before its settings became what they are.
+    let (without_a_machine, shown_as, held, _) = &expected[5];
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlockEnforcement" (
+               "_id", "version", "projectId", "securityBlockId", "provider", "destinationKey",
+               "destinationName", "state", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, $3, 'CrowdSec', $4, $5, 'Applied', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(held)
+    .bind(without_a_machine)
+    .bind(shown_as)
+    .execute(&pool)
+    .await?;
+
+    let pass = reconcile_project(&rec_deps, project_id, now, false).await?;
+    assert_eq!(
+        (pass.destinations, pass.failed_destinations, pass.removed),
+        (7, 4, 0)
+    );
+    for (key, shown_as, block, said) in &expected {
+        let (state, error): (String, Option<String>) = sqlx::query_as(
+            r#"SELECT "state", "error" FROM "SecurityBlockEnforcement"
+               WHERE "securityBlockId" = $1 AND "destinationKey" = $2"#,
+        )
+        .bind(block)
+        .bind(key)
+        .fetch_one(&pool)
+        .await?;
+        let holds = said.is_none() || key == without_a_machine;
+        let is_as_it_should_be = if holds { "Applied" } else { "Pending" };
+        assert_eq!(state, is_as_it_should_be, "{shown_as}: {error:?}");
+        assert_eq!(&error, said, "{shown_as}");
+    }
+
+    // The Blocklist names the same places.
+    let listed = find_for_project(&exec_deps.service, project_id).await;
+    assert!(listed.failed_providers.is_empty(), "{listed:?}");
+    let named = listed.destinations.into_iter().map(|at| (at.key, at.name));
+    let expected = expected.into_iter().map(|(key, name, ..)| (key, name));
+    assert_eq!(
+        named.collect::<HashSet<_>>(),
+        expected.collect::<HashSet<_>>()
     );
     Ok(())
 }
