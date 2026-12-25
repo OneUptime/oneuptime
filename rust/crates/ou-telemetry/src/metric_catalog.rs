@@ -6,7 +6,8 @@
 //! A fence keeps the steady state off Postgres: each metric of a batch is
 //! fingerprinted (its scalars) under a key of its project, name and the
 //! batch's services, compared and claimed in Valkey (`otel-maintenance-fence`,
-//! five minutes with jitter) behind a per-process memo. Only a metric whose
+//! five minutes with jitter) behind a per-process memo; a server without Valkey
+//! is one process, whose memo is the fence. Only a metric whose
 //! fingerprint changed is read and written: an absent value is "unknown", not
 //! "clear"; a scalar change is one hook-free `UPDATE`; a new service is an
 //! additive insert into `MetricTypeService`; a new metric is created through
@@ -185,14 +186,15 @@ fn sha1_hex(text: &str) -> String {
 }
 
 // Which candidates changed, by one pipelined compare-and-claim, the memo
-// written for every one. Without Valkey, or when it fails, every one did.
+// written for every one. What the memo of a server without Valkey does not hold
+// has changed; when Valkey fails, every one has, and none is remembered.
 async fn should_index(
     valkey: Option<&ValkeyCacheBackend>,
     candidates: &[Candidate<'_>],
 ) -> Vec<bool> {
     let claimed = match valkey {
         Some(valkey) => set_strings_if_changed(valkey.client(), candidates).await,
-        None => None,
+        None => Some(vec![true; candidates.len()]),
     };
     let Some(changed) = claimed else {
         return vec![true; candidates.len()];
