@@ -18,7 +18,7 @@ use futures::stream::{self, Stream, StreamExt, TryStreamExt};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_db_pg::announce_update;
 use ou_db_pg::heap_future::boxed;
-use ou_markdown::remove_openstack_reach_from_description;
+use ou_markdown::description_for_visitors;
 use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
@@ -672,8 +672,7 @@ async fn load_incident_event_payload(
     let incident_custom_fields =
         IncidentCustomFields::load(pool, project_id, raw_custom_fields.as_ref()).await?;
     let title: String = r.try_get("title").unwrap_or_default();
-    // What a cloud's failure reaches is for the team alone: see `OPENSTACK_REACH_HEADING`.
-    let description: String = remove_openstack_reach_from_description(
+    let description: String = description_for_visitors(
         r.try_get::<Option<String>, _>("description")
             .ok()
             .flatten()
@@ -752,7 +751,7 @@ async fn load_episode_event_payload(
         return Ok(None);
     }
     let title: String = r.try_get("title").unwrap_or_default();
-    let description: String = remove_openstack_reach_from_description(
+    let description: String = description_for_visitors(
         r.try_get::<Option<String>, _>("description")
             .ok()
             .flatten()
