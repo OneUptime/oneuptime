@@ -245,7 +245,6 @@ impl SpanProjectionRouter {
         non_time_query.remove("startTime");
         let non_time_where = gen.to_where_statement(&non_time_query, Some("s"))?;
         let end_op = MinuteRollupRange::end_operator(includes_end);
-        let limit = if req.limit == 0 { 1000 } else { req.limit };
         let settings = QuerySettings::for_aggregate().with_projections(true);
 
         let mut stmt = Statement::from_sql(format!("SELECT {agg_expr} as durationUnixNano, "));
@@ -260,10 +259,8 @@ impl SpanProjectionRouter {
             ")) AND toStartOfMinute(s.startTime) {end_op} toStartOfMinute(toDateTime("
         ));
         stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
-        stmt.push_sql(")) GROUP BY startTime ORDER BY startTime ASC LIMIT ");
-        stmt.push_param(ChParamType::Int32, limit.to_string());
-        stmt.push_sql(" OFFSET ");
-        stmt.push_param(ChParamType::Int64, req.skip.to_string());
+        stmt.push_sql(")) GROUP BY startTime");
+        push_aggregate_page(&mut stmt, req);
         stmt.push_sql(&settings.to_sql_clause());
 
         let has_hist_only_filter = req.query.contains_key("statusCode")
@@ -484,7 +481,6 @@ impl LogProjectionRouter {
         non_time_query.remove("time");
         let non_time_where = gen.to_where_statement(&non_time_query, Some("l"))?;
         let end_op = MinuteRollupRange::end_operator(includes_end);
-        let limit = if req.limit == 0 { 1000 } else { req.limit };
         let settings = QuerySettings::for_aggregate().with_projections(true);
 
         let mut stmt = Statement::from_sql("SELECT count() as ");
@@ -526,10 +522,7 @@ impl LogProjectionRouter {
         } else {
             stmt.push_sql(" HAVING count() > 0");
         }
-        stmt.push_sql(" ORDER BY time ASC LIMIT ");
-        stmt.push_param(ChParamType::Int32, limit.to_string());
-        stmt.push_sql(" OFFSET ");
-        stmt.push_param(ChParamType::Int64, req.skip.to_string());
+        push_aggregate_page(&mut stmt, req);
         stmt.push_sql(&settings.to_sql_clause());
 
         let mut columns = vec![req.aggregate_column_name.clone(), "time".to_string()];

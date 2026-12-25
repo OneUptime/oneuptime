@@ -15,15 +15,8 @@ pub async fn answer_aggregate(
     cache: &SnappedWindowCache,
     table: &'static ChTableDescriptor,
     project_id: Option<&str>,
-    mut req: AggregateRequest,
+    req: AggregateRequest,
 ) -> Result<Value, AnalyticsApiError> {
-    if req.sort.is_empty() {
-        req.sort = vec![(
-            req.aggregation_timestamp_column_name.clone(),
-            SortOrder::Desc,
-        )];
-    }
-
     // AuditLogV2 and SecurityEventItemV1 answers depend on per-reader permissions
     // or mutable watchlists and are never shared across readers in cache.
     let shares_cache = !matches!(table.table_name, "AuditLogV2" | "SecurityEventItemV1");

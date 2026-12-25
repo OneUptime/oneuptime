@@ -428,6 +428,30 @@ pub(crate) struct AggregateShape<'a> {
     pub(crate) ranks_by_column: bool,
 }
 
+/// Appends the order an aggregate's rows are answered in, and how many: sorted as `req` asks, or the
+/// newest bucket first when it does not say. An answer cut off at its limit then loses its oldest
+/// buckets, never the newest (Node's `AnalyticsDatabaseService._aggregateBy`).
+pub(crate) fn push_aggregate_page(stmt: &mut Statement, req: &AggregateRequest) {
+    stmt.push_sql(" ORDER BY ");
+    if req.sort.is_empty() {
+        stmt.push_identifier(&req.aggregation_timestamp_column_name);
+        stmt.push_sql(" DESC");
+    }
+    for (idx, (column, direction)) in req.sort.iter().enumerate() {
+        if idx > 0 {
+            stmt.push_sql(", ");
+        }
+        stmt.push_identifier(column);
+        stmt.push_sql(" ");
+        stmt.push_sql(direction.as_sql());
+    }
+    let limit = if req.limit == 0 { 1000 } else { req.limit };
+    stmt.push_sql(" LIMIT ");
+    stmt.push_param(ChParamType::Int32, limit.to_string());
+    stmt.push_sql(" OFFSET ");
+    stmt.push_param(ChParamType::Int64, req.skip.to_string());
+}
+
 /// Appends the aggregate's group terms (`req.group_by` as bound identifiers, then `__attr_grp_i`).
 fn push_group_terms(stmt: &mut Statement, req: &AggregateRequest, leading_comma: bool) {
     let mut first = !leading_comma;
