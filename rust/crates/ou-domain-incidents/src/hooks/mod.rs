@@ -102,6 +102,7 @@ pub(crate) use ou_model_hooks::network_device_status::request_site_rollups as re
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::{js, record_follow_up, DashboardUrl};
 use ou_schema_ir::PgTableDescriptor;
+use ou_wire::with_signed_year;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
@@ -610,6 +611,11 @@ pub(crate) fn moment_of(value: &Value) -> Option<DateTime<Utc>> {
     if let Ok(at) = DateTime::parse_from_rfc3339(text) {
         return Some(at.with_timezone(&Utc));
     }
+    // A year after 9999, as JavaScript writes it and as a row holds it.
+    let signed = with_signed_year(text);
+    if let Ok(at) = DateTime::parse_from_str(&signed, "%Y-%m-%dT%H:%M:%S%.f%#z") {
+        return Some(at.with_timezone(&Utc));
+    }
     [
         "%Y-%m-%d %H:%M:%S%.f",
         "%Y-%m-%dT%H:%M:%S%.f",
@@ -730,6 +736,7 @@ pub(crate) async fn request_network_site_rollups_for_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone as _;
     use serde_json::json;
 
     #[test]
@@ -770,6 +777,11 @@ mod tests {
         );
         assert_eq!(moment_of(&json!({"_type": "DateTime", "value": 5})), None);
         assert_eq!(moment_of(&json!({"_type": "DateTime"})), None);
+        // 31 December 9999, 23:59 in New York: from the Dashboard, and out of a row.
+        let far = Utc.with_ymd_and_hms(10_000, 1, 1, 4, 59, 0).single();
+        assert!(far.is_some());
+        assert_eq!(moment_of(&json!("+010000-01-01T04:59:00.000Z")), far);
+        assert_eq!(moment_of(&json!("10000-01-01T04:59:00+00:00")), far);
         assert_eq!(moment_of(&json!("soon")), None);
         assert_eq!(moment_of(&json!(5)), None);
     }

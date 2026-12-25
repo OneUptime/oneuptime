@@ -266,7 +266,13 @@ impl PgOnCallStore {
                 id,
             )
             .await?;
-        decode_all(rows)
+        let has_levels = !rows.is_empty();
+        let levels = decode_readable(rows, "level of an on-call policy");
+        if has_levels && levels.is_empty() {
+            // The policy must not look like one without levels.
+            return Err(DomainError::Internal(ROW_UNREADABLE_MESSAGE.to_string()));
+        }
+        Ok(levels)
     }
 
     pub(super) async fn upsert_escalation_rule_impl(
