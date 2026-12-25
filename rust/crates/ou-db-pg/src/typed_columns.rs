@@ -27,10 +27,13 @@ enum Kind {
     Text,
 }
 
-/// The columns declared as an address, a number or a name that Node stores as they are typed.
-const STORED_AS_TYPED: [(&str, &str); 16] = [
+/// The columns declared as an address, a number or a name that are stored as they are typed. Node
+/// checked one of them, `EmailLog.fromEmail`: the sender an email went out with, as the server's
+/// settings have it. An email that went is not said to have failed because of it.
+const STORED_AS_TYPED: [(&str, &str); 17] = [
     ("DeletedProject", "projectCreatedByUserName"),
     ("DeletedProject", "projectDeletedByUserName"),
+    ("EmailLog", "fromEmail"),
     ("ExternalMcpServer", "oauthTokenUrl"),
     ("ExternalMcpServer", "url"),
     ("GlobalConfig", "sendgridFromEmail"),
@@ -312,6 +315,18 @@ mod tests {
 
     /// Every link a page prints is one of these columns: none of them, of any table, takes an
     /// address that runs as a script.
+    /// The settings may hold one from before addresses were checked, or come from the environment.
+    #[test]
+    fn the_log_of_an_email_keeps_the_sender_it_went_out_with() -> TestResult {
+        let sender = json!("oneuptime@mailhost");
+        assert_eq!(written("EmailLog", "fromEmail", &sender)?, sender);
+        assert_eq!(
+            written("ProjectSMTPConfig", "fromEmail", &sender),
+            Err("Email oneuptime@mailhost is not in valid format.".to_string())
+        );
+        Ok(())
+    }
+
     #[test]
     fn no_link_column_takes_a_script() -> TestResult {
         let mut links = 0;
