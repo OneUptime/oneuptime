@@ -7,6 +7,7 @@
 mod builder;
 mod file_content;
 mod files;
+mod note;
 mod submission;
 mod targets;
 #[cfg(test)]
@@ -18,6 +19,10 @@ pub(crate) use files::{
     delete_stored_form_files, store_form_files, store_submission_files, FormFileToStore,
     StoredFormFile,
 };
+pub(crate) use note::{
+    build_form_follow_up_note, check_stored_title_fits, neutralize_form_answers,
+};
+pub use note::{build_form_submission_note, FormNoteAnswer, FormNoteAnswerFormat};
 pub use submission::*;
 pub(crate) use targets::{pg_create_target_internal_note, TargetInternalNoteInput};
 pub use validation::*;

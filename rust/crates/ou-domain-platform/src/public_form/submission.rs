@@ -1,4 +1,4 @@
-//! Submission note formatting, record creation, and PostgreSQL form loaders.
+//! Submission answers, record creation, and PostgreSQL form loaders.
 
 use super::builder::*;
 use super::targets::*;
@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 // ============================================================================
-// Submission Answers & Private Note Formatting
+// Submission Answers
 // ============================================================================
 
 pub(super) fn option_label(field: &PublicFormField, value: &Value) -> String {
@@ -118,8 +118,8 @@ pub struct SortedFormAnswers {
     pub submitter_name: Option<String>,
     /// Submitter email (if answered).
     pub submitter_email: Option<String>,
-    /// Form's own question answers for the private note (`(label, display_value, is_markdown)`).
-    pub note_questions: Vec<(String, String, bool)>,
+    /// The answers to the form's own questions, for the private note.
+    pub note_questions: Vec<FormNoteAnswer>,
     /// Stored `File._id` UUIDs for the form's own file questions, attached to the internal note.
     pub note_attachment_file_ids: Vec<Uuid>,
 }
@@ -189,76 +189,15 @@ pub fn sort_form_answers(
                 if matches!(field_type.as_str(), "File" | "MultipleFiles") {
                     collect_stored_file_ids(val, &mut sorted.note_attachment_file_ids);
                 }
-                let display = format_answer_display_value(field, val);
-                if !display.trim().is_empty() {
-                    let is_markdown = field_type == "Markdown";
-                    sorted
-                        .note_questions
-                        .push((label.clone(), display, is_markdown));
-                }
+                sorted.note_questions.push(FormNoteAnswer {
+                    label: label.clone(),
+                    display_value: format_answer_display_value(field, val),
+                    format: FormNoteAnswerFormat::of(field_type),
+                });
             }
         }
     }
     sorted
-}
-
-/// Renders the private internal note (`getFormSubmissionNote`).
-pub fn build_form_submission_note(
-    form_name: &str,
-    submitter_name: Option<&str>,
-    submitter_email: Option<&str>,
-    template_name: Option<&str>,
-    questions: &[(String, String, bool)],
-) -> String {
-    let clean_form_name = clean_single_line_answer(form_name);
-    let form_part = if clean_form_name.is_empty() {
-        "a form".to_string()
-    } else {
-        format!("the form **{clean_form_name}**")
-    };
-
-    let name = submitter_name
-        .map(clean_single_line_answer)
-        .filter(|s| !s.is_empty());
-    let email = submitter_email
-        .map(clean_single_line_answer)
-        .filter(|s| !s.is_empty())
-        .map(|e| {
-            if is_whole_email_address(&e) {
-                format!("<{e}>")
-            } else {
-                e
-            }
-        });
-
-    let sentence = match (name.as_deref(), email.as_deref()) {
-        (Some(n), Some(e)) => format!("Submitted through {form_part} by {n} ({e})."),
-        (Some(n), None) => format!("Submitted through {form_part} by {n}."),
-        (None, Some(e)) => format!("Submitted through {form_part} by {e}."),
-        (None, None) => format!("Submitted anonymously through {form_part}."),
-    };
-
-    let mut parts = vec![sentence];
-    if let Some(tpl) = template_name
-        .map(clean_single_line_answer)
-        .filter(|s| !s.is_empty())
-    {
-        parts.push(format!("Started from the template **{tpl}**."));
-    }
-    for (label, value, is_markdown) in questions {
-        let clean_label = clean_single_line_answer(label);
-        let heading = if clean_label.is_empty() {
-            "Question"
-        } else {
-            clean_label.as_str()
-        };
-        if *is_markdown {
-            parts.push(format!("**{heading}**\n\n{value}"));
-        } else {
-            parts.push(format!("**{heading}**  \n{value}"));
-        }
-    }
-    parts.join("\n\n")
 }
 
 // ============================================================================

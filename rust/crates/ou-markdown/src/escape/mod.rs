@@ -1042,4 +1042,5 @@ pub use template_render::{
 };
 pub use untrusted::{
     break_diagram_words, neutralize_ai_written_markdown, neutralize_untrusted_markdown,
+    neutralize_untrusted_value,
 };
