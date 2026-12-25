@@ -3,7 +3,32 @@ use crate::smtp_egress::SystemResolver;
 use crate::webhook_target::{
     allowed_webhook_target, MATRIX_HOMESERVER_ADDRESS, MATTERMOST_SERVER_ADDRESS,
 };
+use ou_http_kit::{read_answer, PinnedRequestError};
 use ou_runtime::job_places::WaitsOutside;
+
+/// How much of an answer of a project's own chat server is read, in MB.
+const MAX_ANSWER_MB: usize = 8;
+
+/// What a project's own Mattermost or Matrix server answered: its JSON, or null where the answer
+/// is none.
+///
+/// # Errors
+///
+/// That the answer was too large to read, in words for whoever asked for it.
+async fn chat_server_answer(
+    workspace_type: WorkspaceType,
+    response: reqwest::Response,
+) -> Result<Value, String> {
+    let read = read_answer(response, MAX_ANSWER_MB * 1024 * 1024);
+    match read.outside().await {
+        Ok(body) => Ok(serde_json::from_slice(&body).unwrap_or_default()),
+        Err(PinnedRequestError::TooLarge { .. }) => Err(format!(
+            "{}'s answer was larger than {MAX_ANSWER_MB}\u{a0}MB, so it was not read.",
+            workspace_display_name(workspace_type)
+        )),
+        Err(_) => Ok(Value::Null),
+    }
+}
 
 /// Executes one Mattermost or Matrix API call after validating `server_url + path` and
 /// `resolved_ips` against `ssrf_policy`, pinning DNS resolution to `resolved_ips` and
@@ -65,7 +90,9 @@ pub(super) async fn call_pinned_server(
         ))
     })?;
     let status = response.status();
-    let answer: Value = response.json().await.unwrap_or(Value::Null);
+    let answer = chat_server_answer(workspace_type, response)
+        .await
+        .map_err(refused)?;
     if status.is_success() {
         return Ok(answer);
     }

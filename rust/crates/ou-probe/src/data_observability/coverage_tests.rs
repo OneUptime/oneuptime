@@ -875,6 +875,33 @@ async fn redshift_postgres_and_mysql_collectors_cover_fallbacks_checks_and_fresh
 // ============================================================================
 
 #[tokio::test]
+async fn an_answer_of_clickhouse_is_read_up_to_a_limit() -> TestResult {
+    let app = Router::new().route(
+        "/",
+        post(|| async { format!("{}{}", " ".repeat(64 * 1024 * 1024), r#"{"data":[]}"#) }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://reader:chpass@{}/dbo", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let refused = collect_clickhouse(
+        &url,
+        &sample_work("clickhouse"),
+        &connection_secrets(&url),
+        &TrustedCas::default(),
+        &default_data_observability_ssrf_policy(),
+    )
+    .await
+    .err();
+    assert_eq!(
+        refused.as_deref(),
+        Some("ClickHouse's answer while checking the connection was larger than 64\u{a0}MB, so it was not read.")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn clickhouse_connection_parsing_and_http_collection_cover_fallbacks_and_errors() -> TestResult
 {
     assert!(is_valid_clickhouse_host("[::1]"));

@@ -2037,6 +2037,61 @@ async fn a_mattermost_message_goes_to_the_address_its_server_was_checked_at() ->
     Ok(())
 }
 
+#[tokio::test]
+async fn an_answer_of_a_mattermost_server_is_read_up_to_a_limit() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_id, _team_id) = seed_project_and_owner_member(
+        &pool,
+        "Chat",
+        "chat-owner@acme.test",
+        "Chat Owner",
+        None,
+        None,
+    )
+    .await?;
+    let answer = json!({ "id": "dm-1", "header": "x".repeat(8 * 1024 * 1024) }).to_string();
+    let (receiver, received) = start_recording_http_server(StatusCode::OK, answer.leak()).await?;
+    let connection = json!({
+        "serverUrl": receiver,
+        "accessToken": "mm-bot-token",
+        "botUserId": "bot-1",
+    });
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken"
+           (_id, version, "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData")
+           VALUES ($1, 1, $2, 'Mattermost', 'team-1', $3, '{}'::jsonb)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(connection.to_string())
+    .execute(&pool)
+    .await?;
+    let about = NotificationAbout {
+        project_id: Some(project_id),
+        user_id: Some(user_id),
+        ..NotificationAbout::default()
+    };
+    let dispatcher =
+        ChannelDispatcher::new(pool, None, &EnvSource::new(), false, "http://localhost")
+            .with_ssrf_policy(SsrfPolicy {
+                allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+                ..SsrfPolicy::default()
+            });
+    let refused = dispatcher
+        .send_workspace_dm("Mattermost", "user-7", "Incident", "Disk full", &about)
+        .await;
+    assert_eq!(
+        (refused.sent, refused.status_message.as_str()),
+        (
+            false,
+            "Mattermost's answer was larger than 8\u{a0}MB, so it was not read."
+        )
+    );
+    // The channel could not be opened, so nothing was posted.
+    assert_eq!(received.lock().len(), 1);
+    Ok(())
+}
+
 // ============================================================================
 // #15426: a status page's subscriber is texted through the page's own Call & SMS config or
 //   the server's - never through the project's default config, which on-call texts take
