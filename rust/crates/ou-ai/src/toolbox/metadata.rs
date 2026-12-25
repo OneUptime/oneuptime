@@ -1,9 +1,65 @@
 //! Complete OneUptime AI tool metadata catalog (106 catalog tools + 7 run-only tools).
 
-use super::data_security_writes::RESPONSE_ACTION_NAMES;
+use super::data_security_writes::{MAX_OWNER_CHANGES, RESPONSE_ACTION_NAMES};
 use super::*;
 use crate::llm::LLMToolDefinition;
+use crate::setup_actions::workflow::{connections_schema, steps_schema};
 use serde_json::json;
+
+/// The most resources one call links, and the kinds it may name, in Node's order
+/// (`MAX_AI_AFFECTED_RESOURCES`, `AI_AFFECTED_RESOURCE_KINDS`). Monitors are not among them: one
+/// linked to an incident that a person declares stops its checks, so that is the person's choice.
+const MAX_AFFECTED_RESOURCES: usize = 10;
+const AFFECTED_RESOURCE_KINDS: [&str; 16] = [
+    "Host",
+    "NetworkDevice",
+    "KubernetesCluster",
+    "DockerHost",
+    "PodmanHost",
+    "ProxmoxCluster",
+    "OpenStackCloud",
+    "VMwareVCenter",
+    "XcpNgPool",
+    "CephCluster",
+    "StorageArray",
+    "DockerSwarmCluster",
+    "IoTFleet",
+    "DatabaseServer",
+    "CloudResource",
+    "Service",
+];
+
+/// What an incident or alert is linked to (`AFFECTED_RESOURCES_ARGUMENT_SCHEMA`).
+fn affected_resources_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": format!("The infrastructure and services this is about, at most {MAX_AFFECTED_RESOURCES}: each {{ resourceType, resourceId }} with the resource's OneUptime ID from query_telemetry_resources (or lookup_context for a service). OneUptime AI investigates and fixes what an incident or alert is linked to."),
+        "items": {
+            "type": "object",
+            "properties": {
+                "resourceType": {"type": "string", "enum": AFFECTED_RESOURCE_KINDS},
+                "resourceId": {"type": "string", "description": "The resource's OneUptime ID (a UUID)."}
+            },
+            "required": ["resourceType", "resourceId"]
+        }
+    })
+}
+
+/// The files a commit writes (`FileChangesSchema`).
+fn file_changes_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": "The files to write. Each entry replaces that file's ENTIRE contents, so send the complete new file, not a diff or a fragment. Read the file with read_code_file first so you do not destroy code you never saw.",
+        "items": {
+            "type": "object",
+            "properties": {
+                "filePath": {"type": "string", "description": "Repository-relative path, e.g. 'src/billing/charge.ts'. A path that does not exist yet creates a new file."},
+                "content": {"type": "string", "description": "The complete new contents of the file."}
+            },
+            "required": ["filePath", "content"]
+        }
+    })
+}
 
 fn observability_and_ops_read_tools() -> Vec<AiToolMetadata> {
     vec![
@@ -420,7 +476,7 @@ fn write_and_setup_tools() -> Vec<AiToolMetadata> {
             "title": {"type": "string"},
             "description": {"type": "string"},
             "severityName": {"type": "string"},
-            "affectedResources": {"type": "array"},
+            "affectedResources": affected_resources_schema(),
             "initialState": {"type": "string"}
         }), &["title"]),
         write_tool("acknowledge_incident", "Move an incident to its Acknowledged state.", false, false, json!({"incidentId": {"type": "string"}}), &["incidentId"]),
@@ -429,18 +485,18 @@ fn write_and_setup_tools() -> Vec<AiToolMetadata> {
             "title": {"type": "string"},
             "description": {"type": "string"},
             "severityName": {"type": "string"},
-            "affectedResources": {"type": "array"},
+            "affectedResources": affected_resources_schema(),
             "initialState": {"type": "string"}
         }), &["title"]),
         write_tool("acknowledge_alert", "Move an alert to its Acknowledged state.", false, false, json!({"alertId": {"type": "string"}}), &["alertId"]),
         write_tool("resolve_alert", "Move an alert to its Resolved state.", false, false, json!({"alertId": {"type": "string"}}), &["alertId"]),
         write_tool("add_incident_affected_resources", "Attach affected monitors or services to an incident.", false, false, json!({
             "incidentId": {"type": "string"},
-            "affectedResources": {"type": "array"}
+            "affectedResources": affected_resources_schema()
         }), &["incidentId", "affectedResources"]),
         write_tool("add_alert_affected_resources", "Attach affected resources to an alert.", false, false, json!({
             "alertId": {"type": "string"},
-            "affectedResources": {"type": "array"}
+            "affectedResources": affected_resources_schema()
         }), &["alertId", "affectedResources"]),
         write_tool("page_on_call_policy", "Execute an on-call duty policy to page responders for an incident.", false, false, json!({
             "onCallDutyPolicyId": {"type": "string"},
@@ -497,8 +553,8 @@ fn write_and_setup_tools() -> Vec<AiToolMetadata> {
         }), &["dataSecurityIssueId", "change"]),
         write_tool("set_data_store_owners", "Add or remove user/team owners on a Data Security data store.", false, true, json!({
             "dataStoreId": {"type": "string"},
-            "add": {"type": "array"},
-            "remove": {"type": "array"}
+            "add": {"type": "array", "items": {"type": "string"}, "description": format!("Members (by name or email) and teams (by name) to add as owners, at most {MAX_OWNER_CHANGES}.")},
+            "remove": {"type": "array", "items": {"type": "string"}, "description": format!("Owners to remove, by name, email or team name, at most {MAX_OWNER_CHANGES}.")}
         }), &["dataStoreId"]),
         write_tool("save_data_security_rule", "Save a drafted Data Security residency, label, or owner rule.", false, true, json!({
             "kind": {"type": "string", "enum": ["residency", "owner", "label"]},
@@ -531,14 +587,14 @@ fn write_and_setup_tools() -> Vec<AiToolMetadata> {
         write_tool("open_code_pull_request", "Create a branch, commit code changes, and open a pull request on a connected repository.", false, false, json!({
             "title": {"type": "string"},
             "description": {"type": "string"},
-            "changes": {"type": "array"},
+            "changes": file_changes_schema(),
             "commitMessage": {"type": "string"},
             "repositoryId": {"type": "string"}
         }), &["title", "changes"]),
         write_tool("commit_code_to_branch", "Commit code changes to an existing non-protected branch.", false, false, json!({
             "branchName": {"type": "string"},
             "commitMessage": {"type": "string"},
-            "changes": {"type": "array"},
+            "changes": file_changes_schema(),
             "repositoryId": {"type": "string"}
         }), &["branchName", "changes"]),
         setup_tool(&crate::setup_actions::workflow::CreateWorkflow),
@@ -546,8 +602,8 @@ fn write_and_setup_tools() -> Vec<AiToolMetadata> {
             "workflowId": {"type": "string"},
             "name": {"type": "string"},
             "description": {"type": "string"},
-            "steps": {"type": "array"},
-            "connections": {"type": "array"}
+            "steps": steps_schema(),
+            "connections": connections_schema()
         }), &["workflowId"]),
         setup_tool(&crate::setup_actions::invite::InvitePeople),
         setup_tool(&crate::setup_actions::paging::SetUpPaging),

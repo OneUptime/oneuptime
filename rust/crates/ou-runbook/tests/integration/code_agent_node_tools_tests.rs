@@ -11,6 +11,7 @@ use ou_runbook::{
     OpenPullRequestRequest, ReproductionStateMachine, RunnerSandboxConfig, RunnerSandboxDriver,
     SecretRedactor, WorkspaceToolRuntime, CODE_AGENT_BEGIN,
 };
+use ou_testkit::tool_schemas::lists_without_items;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -292,6 +293,11 @@ fn the_tools_carry_nodes_descriptions_and_parameters() {
         .any(|n| n == "run_command" || n == "ask_question"));
     let with = offered(code_agent_tool_definitions(Some(600), true));
     assert_eq!(&with[11..], ["run_command", "ask_question"]);
+    // OpenAI refuses the whole task for one list that does not say what is in it.
+    for tool in code_agent_tool_definitions(Some(600), true) {
+        let refused = lists_without_items(&tool.parameters);
+        assert!(refused.is_empty(), "{}: {refused:?}", tool.name);
+    }
 }
 
 #[tokio::test]

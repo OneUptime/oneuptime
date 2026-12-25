@@ -5164,6 +5164,7 @@ dependencies = [
  "log",
  "ou-sqlx",
  "reqwest",
+ "serde_json",
  "thiserror",
  "tokio",
  "tokio-rustls",

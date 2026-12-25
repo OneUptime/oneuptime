@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
-const MAX_OWNER_CHANGES: usize = 10;
+pub(super) const MAX_OWNER_CHANGES: usize = 10;
 const MAX_REASON_LENGTH: usize = 500;
 const MAX_ACCEPTANCE_IN_DAYS: i64 = 365;
 const DEFAULT_ACCEPTANCE_IN_DAYS: i64 = 90;
