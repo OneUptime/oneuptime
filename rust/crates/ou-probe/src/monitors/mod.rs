@@ -848,9 +848,9 @@ impl MonitorExecutor {
             }
             "SQL Query" => self.execute_sql_query_step(&ctx, &mut resp).await?,
             "Database" => self.execute_database_step(&ctx, &mut resp).await?,
-            "Custom JavaScript Code" => self.execute_custom_code_step(ctx, &mut resp).await,
+            "Custom JavaScript Code" => self.execute_custom_code_step(ctx, &mut resp).await?,
             "Network Device" | "SNMP" => self.execute_snmp_step(&ctx, &mut resp).await?,
-            "Synthetic Monitor" => self.execute_synthetic_step(&ctx, &mut resp).await,
+            "Synthetic Monitor" => self.execute_synthetic_step(&ctx, &mut resp).await?,
             // A type the probe does not check (Manual, Incoming Request, Server, ...) gets
             // the bare result, as Monitor.ts gives it: no verdict for its criteria.
             _ => {}
@@ -2910,6 +2910,45 @@ mod tests {
         let tested = Box::pin(exec.execute_monitor_json(&monitor, "probe-1")).await;
         assert_eq!(tested.len(), 1);
         assert_eq!(tested[0].is_online, Some(false));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_without_its_internet_access_holds_the_failed_scripts_of_public_addresses(
+    ) -> TestResult {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let sites = vec![format!("http://{closed}/")];
+        let public = FakeResolver::answering(&[[1, 1, 1, 1].into()]);
+        let self_hosted = OnlineCheck::self_hosted_asking(sites.clone(), public);
+        self_hosted
+            .egress()
+            .record(&ReferenceSitesVerdict::ONLINE, Utc::now());
+        let self_hosted = executor()?.with_online_check(self_hosted);
+        let on_cloud = executor()?.with_online_check(OnlineCheck::asking(sites));
+        for monitor_type in ["Custom JavaScript Code", "Synthetic Monitor"] {
+            for (exec, address, is_held) in [
+                (&self_hosted, "https://www.example.com", true),
+                (&self_hosted, "https://10.0.0.5", false),
+                (&on_cloud, "https://www.example.com", true),
+            ] {
+                let monitor = json!({
+                    "_id": "mon-script",
+                    "monitorType": monitor_type,
+                    "monitorSteps": { "monitorStepsInstanceArray": [
+                        { "value": {
+                            "id": "step-script",
+                            "customCode": format!("throw new Error('{address} is down');"),
+                            "browserTypes": ["Chromium"],
+                            "screenSizeTypes": ["Desktop"],
+                        } },
+                    ] },
+                });
+                let check = Box::pin(exec.execute_monitor_json(&monitor, "probe-1"));
+                let results = probe_egress::run_scheduled(check).await;
+                assert_eq!(results.is_empty(), is_held, "{monitor_type} of {address}");
+                assert!(results.iter().all(|result| result.is_online == Some(false)));
+            }
+        }
         Ok(())
     }
 
