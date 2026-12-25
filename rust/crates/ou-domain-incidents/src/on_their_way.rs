@@ -2,6 +2,7 @@
 //! notification that is sent, and the chat message that says how far a run is. Nobody waits for
 //! them, neither the request that opens an incident nor the job that runs every minute, so a
 //! provider that does not answer holds up nobody else's page. Node never waits for one either.
+//! The alerts linked to an incident follow it here too, once somebody moved it.
 //!
 //! A server that stops waits for them ([`finish`]). A notification it cannot wait for stays
 //! "Sending", and `UserOnCallLogTimeline:SettleStuckNotifications` says that it may not have been
