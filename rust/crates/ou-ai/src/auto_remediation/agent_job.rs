@@ -37,8 +37,9 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 const MAX_COMMANDS_PER_HOUR: i64 = 30;
 /// The most of what a command printed that its plan keeps.
 const MAX_STORED_OUTPUT_CHARS: usize = 6000;
-/// Where an agent says it stopped the kubectl it had started.
-const KUBECTL_KILLED_PREFIX: &str = "Killed (timeout";
+/// Where an agent says that what it had started was stopped, at its time limit or by a signal:
+/// "Killed (timeout 60000ms)", "Killed (signal 9)".
+const KILLED_PREFIX: &str = "Killed (";
 /// What is said of a command on another host.
 pub(super) const REMOVED_SSH_COMMAND_MESSAGE: &str = "OneUptime AI no longer runs SSH commands: they reached a host with a runbook credential, and runbook credentials were removed.";
 
@@ -168,7 +169,7 @@ impl AgentJob {
         let was_stopped = self
             .error_message
             .as_deref()
-            .is_some_and(|message| message.starts_with(KUBECTL_KILLED_PREFIX));
+            .is_some_and(|message| message.starts_with(KILLED_PREFIX));
         match self.status.as_str() {
             _ if !self.has_ended() => Ran::Unknown,
             "Succeeded" => Ran::ToItsEnd,
@@ -593,11 +594,16 @@ mod tests {
             ..job("Failed")
         };
         assert_eq!(exited.ran(), Ran::ToItsEnd);
-        let stopped = AgentJob {
-            error_message: Some("Killed (timeout 60s)".to_string()),
-            ..job("Failed")
-        };
-        assert_eq!(stopped.ran(), Ran::InPart);
+        for killed in [
+            "Killed (timeout 60000ms)",
+            "Killed (signal 9): kubectl was ended",
+        ] {
+            let stopped = AgentJob {
+                error_message: Some(killed.to_string()),
+                ..job("Failed")
+            };
+            assert_eq!(stopped.ran(), Ran::InPart, "{killed}");
+        }
     }
 }
 

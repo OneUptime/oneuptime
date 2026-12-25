@@ -9,7 +9,7 @@ use super::super::breakers::{
 use super::super::command_plan::{
     CommandPlan, CommandRun, CommandRunStatus, CommandStepType, CommandTier, PlanCommand,
     PlanExecutionStatus, PolicyVerdict, DEFAULT_COMMAND_TIMEOUT_MS, MAX_COMMAND_LENGTH_CHARS,
-    MAX_COMMAND_TIMEOUT_MS, MAX_PLAN_COMMANDS, MIN_COMMAND_TIMEOUT_MS,
+    MAX_COMMAND_TIMEOUT_MS, MAX_KUBECTL_TIMEOUT_MS, MAX_PLAN_COMMANDS, MIN_COMMAND_TIMEOUT_MS,
 };
 use super::super::command_policy::{evaluate_bash_command, BashPolicyVerdict};
 use super::super::git_ops_inspector;
@@ -472,10 +472,14 @@ impl RemediationCommandToolkit {
             }
         }
 
+        let most = match step_type {
+            CommandStepType::Kubectl => MAX_KUBECTL_TIMEOUT_MS,
+            _ => MAX_COMMAND_TIMEOUT_MS,
+        };
         let timeout_in_ms = obj
             .get("timeoutInMs")
             .and_then(Value::as_i64)
-            .map(|ms| ms.clamp(MIN_COMMAND_TIMEOUT_MS, MAX_COMMAND_TIMEOUT_MS))
+            .map(|ms| ms.clamp(MIN_COMMAND_TIMEOUT_MS, most))
             .unwrap_or(DEFAULT_COMMAND_TIMEOUT_MS);
 
         let common = CommonCommandFields {
