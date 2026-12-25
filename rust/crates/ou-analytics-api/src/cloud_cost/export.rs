@@ -2,6 +2,11 @@
 //! written as ClickHouse reads it: what `POST /cloud-cost/export` and
 //! `oneuptime cloud-cost export` answer.
 //!
+//! The table keeps what each read of the bill changed, so a cost is the sum
+//! of its rows, and the file has one row for it. The sums are read a day at a
+//! time: a quarter of a large bill is never held whole, and the file goes out
+//! from its first day on.
+//!
 //! The rows are the ones the caller's read scope of `CloudCostV1` reaches,
 //! and each is named by its account: its billing account is the one its
 //! connection reads through (an AWS role's account, a GCP billing export's
@@ -15,9 +20,9 @@ use super::focus::{billing_account_id, focus_csv_header, focus_csv_line, focus_r
 use super::reader::{json_number, json_text, CloudCostReader};
 use crate::AnalyticsApiError;
 use axum::body::Bytes;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use futures::stream::{self, Stream};
-use ou_db_ch::{JsonRowStream, QuerySettings};
+use ou_db_ch::{ClickHouseClient, ClickHouseError, JsonRowStream, QuerySettings, Statement};
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_schema_ir::find_pg_table;
 use ou_wire::LIMIT_PER_PROJECT;
@@ -25,6 +30,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::vec::IntoIter;
 
 /// The most days one export covers: a quarter, as allocations read by day.
 pub const CLOUD_COST_FOCUS_MAX_DAYS: i64 = CLOUD_COST_MAX_DAYS_BY_DAY;
@@ -307,13 +313,88 @@ fn too_long() -> AnalyticsApiError {
     ))
 }
 
-/// What the export reads from: the costs as the caller may read them and
-/// the accounts that name them.
+/// What the export reads from: the costs as the caller may read them, a day
+/// at a time, and the accounts that name them.
 #[derive(Debug)]
 struct ExportState {
-    rows: JsonRowStream,
+    client: ClickHouseClient,
+    /// The reads of the days that follow.
+    days: IntoIter<Statement>,
+    /// The day being read.
+    rows: Option<JsonRowStream>,
     accounts: HashMap<String, FocusAccount>,
     is_header_written: bool,
+}
+
+impl ExportState {
+    /// Asks for the next day's costs; `false` when there is no day left.
+    async fn start_next_day(&mut self) -> Result<bool, ClickHouseError> {
+        // The day before gives its connection back first.
+        self.rows = None;
+        let Some(day) = self.days.next() else {
+            return Ok(false);
+        };
+        let settings = QuerySettings {
+            max_execution_time_secs: Some(300),
+            max_threads: Some(4),
+            ..QuerySettings::default()
+        };
+        self.rows = Some(
+            self.client
+                .stream_statement_json_rows(&day, &settings)
+                .await?,
+        );
+        Ok(true)
+    }
+
+    /// The next cost, of this day or of the first one after it that has any.
+    async fn next_cost(&mut self) -> Result<Option<Value>, ClickHouseError> {
+        loop {
+            if let Some(rows) = self.rows.as_mut() {
+                if let Some(row) = rows.next_row().await? {
+                    return Ok(Some(row));
+                }
+            }
+            if !self.start_next_day().await? {
+                return Ok(None);
+            }
+        }
+    }
+}
+
+/// The read of one day's costs, each the sum of its rows, told apart as the
+/// writer of the costs tells them apart. What is left of a cost that was
+/// taken back, as under a resource's former tags, is the rounding of sums:
+/// the writer keeps nothing under a millionth either.
+fn costs_of_day(
+    reader: &CloudCostReader<'_>,
+    query: &Map<String, Value>,
+    day: NaiveDate,
+) -> Result<Statement, AnalyticsApiError> {
+    let window = CostWindow {
+        start: day,
+        last_day: day,
+    };
+    let columns: Vec<String> = EXPORT_COLUMNS.iter().map(ToString::to_string).collect();
+    let mut statement = Statement::from_sql(
+        "SELECT toString(toDate(day)) AS focus_day, any(provider) AS focus_provider, any(accountId) AS focus_account_id, toString(cloudAccountId) AS focus_cloud_account_id, service AS focus_service, region AS focus_region, resourceId AS focus_resource_id, toString(sum(cost)) AS focus_cost, toString(sum(amortizedCost)) AS focus_amortized_cost, toString(sum(netCost)) AS focus_net_cost, currency AS focus_currency, tags AS focus_tags",
+    );
+    statement.append(&reader.scoped_statement(
+        query.clone(),
+        window.start_at(),
+        window.end_at(),
+        &columns,
+    )?);
+    statement.push_sql(
+        " GROUP BY focus_day, focus_cloud_account_id, focus_service, focus_region, focus_resource_id, focus_currency, focus_tags",
+    );
+    statement.push_sql(
+        " HAVING abs(sum(cost)) >= 0.000001 OR abs(sum(amortizedCost)) >= 0.000001 OR abs(sum(netCost)) >= 0.000001",
+    );
+    statement.push_sql(
+        " ORDER BY focus_day, focus_cloud_account_id, focus_service, focus_region, focus_resource_id, focus_currency",
+    );
+    Ok(statement)
 }
 
 /// A row ClickHouse answered, as the FOCUS rows' source.
@@ -357,9 +438,10 @@ fn to_source(row: &Value, accounts: &HashMap<String, FocusAccount>) -> FocusSour
 }
 
 /// The export's file, as it is written: its header, then its lines, a few
-/// hundred at a time. ClickHouse is asked before the file starts, so a read
-/// it refuses is answered as an error; a read that fails once the file has
-/// started ends it broken, so a half file is not passed off as whole
+/// hundred at a time. ClickHouse is asked for the first day before the file
+/// starts, so a read it refuses is answered as an error; a read that fails
+/// once the file has started ends it broken, so a half file is not passed off
+/// as whole
 /// (`CloudCostFocusExport.write` and the route's `res.destroy`).
 pub async fn start_focus_export(
     reader: &CloudCostReader<'_>,
@@ -388,34 +470,22 @@ pub async fn start_focus_export(
             },
         );
     }
-    let columns: Vec<String> = EXPORT_COLUMNS.iter().map(ToString::to_string).collect();
-    let mut statement = ou_db_ch::Statement::from_sql(
-        "SELECT toString(toDate(day)) AS focus_day, provider AS focus_provider, accountId AS focus_account_id, toString(cloudAccountId) AS focus_cloud_account_id, service AS focus_service, region AS focus_region, resourceId AS focus_resource_id, toString(cost) AS focus_cost, toString(amortizedCost) AS focus_amortized_cost, toString(netCost) AS focus_net_cost, currency AS focus_currency, tags AS focus_tags",
-    );
-    statement.append(&reader.scoped_statement(
-        query,
-        request.window.start_at(),
-        request.window.end_at(),
-        &columns,
-    )?);
-    statement.push_sql(
-        " ORDER BY focus_day, focus_cloud_account_id, focus_service, focus_region, focus_resource_id",
-    );
-    let settings = QuerySettings {
-        max_execution_time_secs: Some(300),
-        max_threads: Some(4),
-        ..QuerySettings::default()
-    };
-    let rows = reader
-        .client()
-        .stream_statement_json_rows(&statement, &settings)
-        .await?;
+    let days = request
+        .window
+        .start
+        .iter_days()
+        .take_while(|day| *day <= request.window.last_day)
+        .map(|day| costs_of_day(reader, &query, day))
+        .collect::<Result<Vec<_>, _>>()?;
 
-    let state = ExportState {
-        rows,
+    let mut state = ExportState {
+        client: reader.client().clone(),
+        days: days.into_iter(),
+        rows: None,
         accounts,
         is_header_written: false,
     };
+    state.start_next_day().await?;
     Ok(stream::unfold(Some(state), |state| async move {
         let mut state = state?;
         if !state.is_header_written {
@@ -425,7 +495,7 @@ pub async fn start_focus_export(
         let mut chunk = String::new();
         let mut lines = 0_usize;
         loop {
-            match state.rows.next_row().await {
+            match state.next_cost().await {
                 Ok(Some(row)) => {
                     for focus_row in focus_rows(&to_source(&row, &state.accounts)) {
                         chunk.push_str(&focus_csv_line(&focus_row));
