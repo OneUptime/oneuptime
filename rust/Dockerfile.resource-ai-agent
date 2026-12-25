@@ -10,6 +10,7 @@
 # override `user: root`, matching the legacy image).
 ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
 ARG DEBIAN_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
+ARG GOLANG_IMAGE=mirror.gcr.io/library/golang:1.27.5-bookworm
 
 FROM ${RUST_IMAGE} AS builder
 WORKDIR /src
@@ -18,35 +19,38 @@ WORKDIR /src/rust
 ARG APP_VERSION=unknown
 RUN APP_VERSION="${APP_VERSION}" cargo build --release --bin oneuptime-agent
 
-# Pinned govc release (version + per-arch sha256) matching the legacy
-# ResourceAIAgent Dockerfile so curl never ships in the runtime image.
-FROM ${RUST_IMAGE} AS govc
+# govc built from VMware's tagged govmomi source with a Go toolchain that
+# carries the standard library's fixes. VMware's own release binaries for the
+# newest tag are built with go1.26.10, which has 14 high CVEs (#14930), and
+# no later release exists yet. The clone must be the commit the tag named
+# when it was pinned, and go.sum checks every module the build downloads, so
+# the source cannot be swapped under the tag. It cross-compiles on the build
+# machine (no emulation), from govc's own module (./govc, which builds
+# against the govmomi beside it), and sets the version the release builds
+# set, so `govc version` still reports it.
+FROM --platform=$BUILDPLATFORM ${GOLANG_IMAGE} AS govc
 ARG TARGETARCH
 ARG GOVC_VERSION=v0.56.2
-ARG GOVC_SHA256_AMD64=12889f30e42e868487041f6628e9789606c80e13a194fb37c099abffc92d5a59
-ARG GOVC_SHA256_ARM64=9c34a018300fbb02b943e48f277b9cee8f90ab7a6e6936427ef9f48c1e93af50
+ARG GOVC_COMMIT=10a792caabf08426f90d2e58d4a3a41b0a427c0b
 RUN set -eu \
     && arch="${TARGETARCH:-amd64}" \
-    && case "${arch}" in \
-         amd64) asset=govc_Linux_x86_64.tar.gz; sha256="${GOVC_SHA256_AMD64}" ;; \
-         arm64) asset=govc_Linux_arm64.tar.gz; sha256="${GOVC_SHA256_ARM64}" ;; \
-         *) echo "unsupported TARGETARCH ${arch}" >&2; exit 1 ;; \
-       esac \
-    && curl -fsSL --retry 6 --retry-all-errors -o /tmp/govc.tar.gz \
-         "https://github.com/vmware/govmomi/releases/download/${GOVC_VERSION}/${asset}" \
-    && echo "${sha256}  /tmp/govc.tar.gz" | sha256sum -c - \
-    && tar -xzf /tmp/govc.tar.gz -C /tmp govc \
-    && install -o root -g root -m 0755 /tmp/govc /usr/bin/govc \
-    && rm -f /tmp/govc.tar.gz /tmp/govc \
-    && /usr/bin/govc version
+    && case "${arch}" in amd64|arm64) ;; *) echo "unsupported TARGETARCH ${arch}" >&2; exit 1 ;; esac \
+    && git clone --quiet --depth 1 --branch "${GOVC_VERSION}" https://github.com/vmware/govmomi.git /src/govmomi \
+    && test "$(git -C /src/govmomi rev-parse HEAD)" = "${GOVC_COMMIT}" \
+    && cd /src/govmomi/govc \
+    && CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" GOFLAGS="-trimpath -mod=readonly" \
+         go build -ldflags "-s -w -X github.com/vmware/govmomi/cli/flags.BuildVersion=${GOVC_VERSION#v} -X github.com/vmware/govmomi/cli/flags.BuildCommit=${GOVC_COMMIT}" \
+         -o /usr/bin/govc . \
+    && chmod 0755 /usr/bin/govc \
+    && go version -m /usr/bin/govc | head -n 3
 
 # Pinned static Docker CLI (version + per-arch sha256) matching the legacy
 # ResourceAIAgent Dockerfile.
 FROM ${RUST_IMAGE} AS docker-cli
 ARG TARGETARCH
-ARG DOCKER_VERSION=29.10.0
-ARG DOCKER_SHA256_AMD64=7c1ebadc65c716cdc6d35fc78759ed0e4317debf43c21dd12f066f2006999def
-ARG DOCKER_SHA256_ARM64=6e5159e8b5615e0c0c2954a2a1a2a12bc65f5d9b603595dba24a10cb367408cd
+ARG DOCKER_VERSION=29.10.2
+ARG DOCKER_SHA256_AMD64=6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9
+ARG DOCKER_SHA256_ARM64=99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f
 RUN set -eu \
     && arch="${TARGETARCH:-amd64}" \
     && case "${arch}" in \
