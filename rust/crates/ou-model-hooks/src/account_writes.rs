@@ -10,6 +10,8 @@
 //!   set up for it to ask for, and stays on while the server requires it of master admins. A
 //!   password is one the rule for new ones takes, and neither is set while single sign-on
 //!   manages how its person signs in.
+//! - A person's own new address is refused by a server that cannot send the email that confirms
+//!   it, before their session is asked to confirm anything.
 //! - A new password ends what was given under the old one: every session, and the reset and
 //!   sign-in links already sent. A blocked person's sessions end, and so do a new master
 //!   admin's signed in without the second step the server requires of them. Every server hears
@@ -19,7 +21,7 @@
 //! What OneUptime writes itself (root: a reset link, single sign-on, SCIM, the Admin
 //! Dashboard's own routes) is not asked to confirm, and ends the same sessions.
 
-use crate::deps::{HookCache, UserSeatLimitChecker};
+use crate::deps::{HookCache, ServerEmailStatus, UserSeatLimitChecker};
 use crate::js;
 use crate::resource_defaults::validate_new_password;
 use crate::user_totp_auth::{
@@ -63,6 +65,9 @@ pub const MASTER_ADMIN_TWO_FACTOR_STAYS_ON_MESSAGE: &str = "This server requires
 /// Node's `SSO_MANAGED_SIGN_IN_MESSAGE`.
 pub const SSO_MANAGED_SIGN_IN_MESSAGE: &str = "Your organization signs you in with single sign-on (SSO), so your password, passkeys and two-factor authentication are managed by your identity provider, not by OneUptime.";
 
+/// Node's `EMAIL_CHANGE_CANNOT_BE_EMAILED_MESSAGE`.
+const EMAIL_CHANGE_CANNOT_BE_EMAILED_MESSAGE: &str = "This server cannot send email yet, so it cannot confirm a new email address. Ask your server's admin to change your email address.";
+
 /// Node's `ACCOUNT_IN_A_PROJECT_MESSAGE`.
 pub const ACCOUNT_IN_A_PROJECT_MESSAGE: &str = "You cannot delete your account because you are a member of one or more projects. Please leave all projects before deleting your account.";
 
@@ -92,6 +97,7 @@ pub struct AccountWriteHooks {
     cache: Option<Arc<dyn HookCache>>,
     access_changes: AccessChangeRelay,
     seat_limit_checker: Option<Arc<dyn UserSeatLimitChecker>>,
+    server_email: Option<Arc<dyn ServerEmailStatus>>,
 }
 
 impl std::fmt::Debug for AccountWriteHooks {
@@ -99,6 +105,7 @@ impl std::fmt::Debug for AccountWriteHooks {
         f.debug_struct("AccountWriteHooks")
             .field("cache", &self.cache.is_some())
             .field("seat_limit_checker", &self.seat_limit_checker.is_some())
+            .field("server_email", &self.server_email.is_some())
             .finish()
     }
 }
@@ -110,6 +117,7 @@ impl AccountWriteHooks {
             cache,
             access_changes,
             seat_limit_checker: None,
+            server_email: None,
         }
     }
 
@@ -119,6 +127,15 @@ impl AccountWriteHooks {
         checker: Option<Arc<dyn UserSeatLimitChecker>>,
     ) -> Self {
         self.seat_limit_checker = checker;
+        self
+    }
+
+    /// The same, asking `server_email` whether the server can send email; nobody without it.
+    pub(crate) fn with_server_email(
+        mut self,
+        server_email: Option<Arc<dyn ServerEmailStatus>>,
+    ) -> Self {
+        self.server_email = server_email;
         self
     }
 
@@ -182,7 +199,9 @@ impl AccountWriteHooks {
     /// A new password or address waits until the caller's session has confirmed it's theirs:
     /// for their own account, and for anybody else's, which only a master admin writes
     /// (`UserService.assertSignInChangeIsConfirmed`). Only a change asks: the address an account
-    /// has already, which every save of the profile's form sends, does not.
+    /// has already, which every save of the profile's form sends, does not. A person's own new
+    /// address needs a server that can email it: asked first, so nobody confirms for a change
+    /// that cannot happen. A master admin's is written straight away.
     async fn assert_sign_in_change_is_confirmed(
         &self,
         props: &InteractionProps,
@@ -209,6 +228,16 @@ impl AccountWriteHooks {
                 ReauthenticationPurpose::OwnSignIn
             }
         };
+        let is_own_new_address = matches!(purpose, ReauthenticationPurpose::OwnSignIn)
+            && !props.is_master_admin
+            && rows.iter().any(|row| changes_email(row, new_email));
+        if let Some(server_email) = self.server_email.as_ref().filter(|_| is_own_new_address) {
+            if !server_email.can_send_email().await {
+                return Err(DbError::BadData(
+                    EMAIL_CHANGE_CANNOT_BE_EMAILED_MESSAGE.to_string(),
+                ));
+            }
+        }
         self.confirmed(props, purpose).await
     }
 

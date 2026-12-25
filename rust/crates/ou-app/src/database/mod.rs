@@ -116,6 +116,7 @@ use uuid::Uuid;
 use crate::datastores::Datastores;
 use crate::enterprise::{self, EnterpriseModule};
 use crate::features::WiredParts;
+use crate::identity::SignInEmailStatus;
 use crate::keys;
 use crate::licensing::{AppEditionWriteGate, EnterpriseLicensing, LicensingRelay};
 
@@ -869,9 +870,10 @@ pub(super) fn replica_router(datastores: &Datastores) -> ReadReplicaRouter {
 /// whether the server bills its projects (`BILLING_ENABLED`), the app's pool
 /// and its Valkey, where the dashboard is (`HTTP_PROTOCOL` and `HOST`), what
 /// a source map (`SOURCE_MAP_*`) and a project on the Free plan
-/// (`ALLOWED_*_IN_FREE_PLAN`) are held to, and the relay the hooks announce
-/// access changes through, which the composition fills with its session
-/// checks' resolver ([`AppDatabase::access_changes`]).
+/// (`ALLOWED_*_IN_FREE_PLAN`) are held to, whether the server can send email
+/// (never asked on OneUptime Cloud, which always can), and the relay the hooks
+/// announce access changes through, which the composition fills with its
+/// session checks' resolver ([`AppDatabase::access_changes`]).
 pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDeps {
     let mut warnings = Vec::new();
     let free_plan = ou_config::FreePlanLimits::from_env(env, &mut warnings);
@@ -882,8 +884,9 @@ pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDep
     let source_map_limits = ou_config::SourceMapLimits::from_env(env, &mut Vec::new());
     // Where the webhooks a project's team writes may be, as when a message is sent to one.
     let webhook_addresses = WebhookAddresses::new(webhook_ssrf_policy(env));
-    ModelHookDeps::new()
-        .with_billing_enabled(crate::billing_enabled(env))
+    let billing_enabled = crate::billing_enabled(env);
+    let deps = ModelHookDeps::new()
+        .with_billing_enabled(billing_enabled)
         .with_postgres(datastores.postgres.clone())
         .with_dashboard_url(DashboardUrl::from_env(env))
         .with_cache(datastores.app_cache())
@@ -894,7 +897,12 @@ pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDep
         .with_server_products(ou_db_pg::server_products::ServerProductsSource::from_env(
             env,
             &mut Vec::new(),
-        ))
+        ));
+    if billing_enabled {
+        return deps;
+    }
+    let server_email = SignInEmailStatus::new(env, datastores.postgres.clone());
+    deps.with_server_email(Arc::new(server_email))
 }
 
 /// What the workflow models' hooks need: the app's database, and notices
