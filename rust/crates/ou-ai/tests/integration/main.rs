@@ -61,6 +61,7 @@ mod llm_refusals;
 mod llm_request_bodies;
 mod llm_retries;
 mod llm_telemetry;
+mod log_patterns;
 mod lookup_context_live;
 mod own_metrics;
 mod pipelines;

@@ -12,6 +12,10 @@
 //! hex runs before numbers, and whitespace collapsed last - which also flattens a stack trace
 //! onto one groupable line. No rule masks a quoted span: in JSON and logfmt the message itself
 //! is one.
+//!
+//! A long line costs no more than a short one: a pattern is made of the beginning of its line
+//! (`LOG_ERROR_PATTERN_SOURCE_LENGTH`), which each rule reads once. The URL rule has a form of
+//! its own in ClickHouse for it (`URL_RULE_IN_CLICKHOUSE`).
 
 use ou_db_ch::{ChParamType, ParamOptions, Statement};
 
@@ -70,9 +74,22 @@ pub const LOG_ERROR_PATTERN_RULES: [LogErrorPatternRule; 8] = [
     },
 ];
 
+/// The `url` rule as ClickHouse gets it: its expression and what replaces a match. It is tried
+/// only where a run of a scheme's characters starts, so it reads each character once, and puts
+/// back what stood before the scheme: the addresses the rule as written finds, for any text.
+const URL_RULE_IN_CLICKHOUSE: (&str, &str) = (
+    r#"(^|[^a-zA-Z0-9+.-])([0-9+.-]*)[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+"#,
+    r"\1\2<url>",
+);
+
 /// The longest pattern kept, in characters (`LOG_ERROR_PATTERN_MAX_LENGTH`): an exception type
 /// and its first frames.
 pub const LOG_ERROR_PATTERN_MAX_LENGTH: usize = 300;
+
+/// How much of a line its pattern is made of, in characters: the first
+/// [`LOG_ERROR_PATTERN_MAX_LENGTH`] of the pattern are kept, and a timestamp, an ID or an
+/// address is far longer than its placeholder.
+const LOG_ERROR_PATTERN_SOURCE_LENGTH: usize = 10_000;
 
 /// A pattern's source column (`LOG_ERROR_PATTERN_SOURCE_EXPRESSION`).
 pub const LOG_ERROR_PATTERN_SOURCE_EXPRESSION: &str = "ifNull(body, '')";
@@ -85,17 +102,29 @@ pub const LOG_ERROR_PATTERN_PREFILTER_RUN_LIMIT: usize = 8;
 /// (`LOG_ERROR_PATTERN_PREFILTER_MIN_RUN_LENGTH`).
 pub const LOG_ERROR_PATTERN_PREFILTER_MIN_RUN_LENGTH: usize = 3;
 
-/// `buildLogErrorPatternExpression`: the rules as one ClickHouse expression over the line's
-/// body, every expression and replacement a parameter.
+/// `buildLogErrorPatternExpression`: the rules as one ClickHouse expression over the beginning
+/// of the line's body, every expression and replacement a parameter.
 pub fn push_pattern_expression(statement: &mut Statement) {
     statement.push_sql("trimBoth(substringUTF8(trimBoth(");
     statement.push_sql(&"replaceRegexpAll(".repeat(LOG_ERROR_PATTERN_RULES.len()));
+    statement.push_sql("substringUTF8(");
     statement.push_sql(LOG_ERROR_PATTERN_SOURCE_EXPRESSION);
+    statement.push_sql(", 1, ");
+    statement.push_param(
+        ChParamType::Int64,
+        LOG_ERROR_PATTERN_SOURCE_LENGTH.to_string(),
+    );
+    statement.push_sql(")");
     for rule in &LOG_ERROR_PATTERN_RULES {
+        let (pattern, replacement) = if rule.name == "url" {
+            URL_RULE_IN_CLICKHOUSE
+        } else {
+            (rule.pattern, rule.replacement)
+        };
         statement.push_sql(", ");
-        statement.push_param(ChParamType::String, rule.pattern);
+        statement.push_param(ChParamType::String, pattern);
         statement.push_sql(", ");
-        statement.push_param(ChParamType::String, rule.replacement);
+        statement.push_param(ChParamType::String, replacement);
         statement.push_sql(")");
     }
     statement.push_sql("), 1, ");
@@ -268,7 +297,7 @@ mod tests {
         assert!(sql.starts_with("SELECT trimBoth(substringUTF8(trimBoth(replaceRegexpAll("));
         assert_eq!(sql.matches("replaceRegexpAll(").count(), 8);
         assert!(sql.contains(LOG_ERROR_PATTERN_SOURCE_EXPRESSION));
-        assert_eq!(statement.params.len(), 8 * 2 + 1);
+        assert_eq!(statement.params.len(), 1 + 8 * 2 + 1);
     }
 
     #[test]

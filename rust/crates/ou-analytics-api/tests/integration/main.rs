@@ -12,6 +12,7 @@ mod charts;
 mod cloud_cost;
 mod created_rows;
 mod drop_filter_estimate;
+mod error_patterns;
 mod exception_ai;
 mod hashed_addresses;
 mod logql_counts;
