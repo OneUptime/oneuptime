@@ -26,6 +26,7 @@ pub use note::{build_form_submission_note, FormNoteAnswer, FormNoteAnswerFormat}
 pub use submission::*;
 pub(crate) use targets::{pg_create_target_internal_note, TargetInternalNoteInput};
 pub use validation::*;
+pub(crate) use validation::{clean_single_line_answer, is_whole_email_address};
 
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
