@@ -25,7 +25,7 @@ use crate::project_references::{self, refusal_message, resolve_reference_ids};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{extract_uuid, ScopePredicate, ScopedQueryBranch};
 use crate::rbac::RbacEngine;
-use crate::service::{ListChange, PgRow, PgService};
+use crate::service::{PgRow, PgService};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -155,32 +155,16 @@ struct ParentsOfUpdate {
     leaves_a_row_without: bool,
 }
 
-/// What an update asks, of the parents each row it writes has now (`held`): naming them whole
-/// (`named`), or adding to and taking off a row's list (`change`). Those `asked` about already,
-/// before the hooks ran, are not asked about again.
-fn parents_of_update(
-    named: &[String],
-    change: Option<&ListChange>,
-    held: &[Vec<String>],
-    asked: &[String],
-) -> ParentsOfUpdate {
-    let names: Vec<String> = match change {
-        Some(change) => change.add.iter().map(Uuid::to_string).collect(),
-        None => named.to_vec(),
-    };
-    let added = names
+/// What an update that names the parents `named` asks, of the parents each row it writes has now
+/// (`held`). Those `asked` about already, before the hooks ran, are not asked about again.
+fn parents_of_update(named: &[String], held: &[Vec<String>], asked: &[String]) -> ParentsOfUpdate {
+    let added = named
         .iter()
         .filter(|id| !holds(asked, id))
         .filter(|id| held.iter().any(|row| !holds(row, id)))
         .cloned()
         .collect();
-    let leaves_a_row_without = held.iter().any(|row| {
-        let taken_off: Vec<String> = match change {
-            Some(change) => change.remove.iter().map(Uuid::to_string).collect(),
-            None => row.clone(),
-        };
-        !row.is_empty() && names.is_empty() && row.iter().all(|id| holds(&taken_off, id))
-    });
+    let leaves_a_row_without = named.is_empty() && held.iter().any(|row| !row.is_empty());
     ParentsOfUpdate {
         added,
         leaves_a_row_without,
@@ -241,17 +225,10 @@ impl PgService {
         let Some(parent) = WriteParent::of(table) else {
             return Ok(Vec::new());
         };
-        let change = update_by
-            .list_changes
-            .as_ref()
-            .and_then(|changes| changes.get(&parent.relation));
-        if change.is_none() && !parent.is_named_in(&update_by.data) {
+        if !parent.is_named_in(&update_by.data) {
             return Ok(Vec::new());
         }
-        let named = match change {
-            Some(change) => change.add.iter().map(Uuid::to_string).collect(),
-            None => parent.named_by(&update_by.data),
-        };
+        let named = parent.named_by(&update_by.data);
         // After the hooks: what they left as it was is not read for again.
         if !asked.is_empty() && same_ids(&named, asked) {
             return Ok(named);
@@ -261,7 +238,7 @@ impl PgService {
             .await?;
         let held: Vec<Vec<String>> = rows.iter().map(|row| parent.named_by(row)).collect();
         let update = DatabaseRequestType::Update;
-        let parents = parents_of_update(&named, change, &held, asked);
+        let parents = parents_of_update(&named, &held, asked);
         if parents.leaves_a_row_without && self.is_held_to_parent(table, &parent, props, update)? {
             check_parentless_write(table, &parent, props, update)?;
         }
@@ -394,21 +371,17 @@ mod tests {
         ids.iter().map(ToString::to_string).collect()
     }
 
-    fn uuids(ids: &[&str]) -> Result<Vec<Uuid>, uuid::Error> {
-        ids.iter().map(|id| Uuid::parse_str(id)).collect()
-    }
-
     /// An update asks about the parents a row does not have yet, and about a row it leaves with
-    /// none - named whole, and by the entries it adds and takes off.
+    /// none.
     #[test]
-    fn an_update_asks_only_about_what_it_changes() -> Result<(), uuid::Error> {
+    fn an_update_asks_only_about_what_it_changes() {
         let asks = |added: &[&str], leaves_a_row_without| ParentsOfUpdate {
             added: ids(added),
             leaves_a_row_without,
         };
         let on_page = [ids(&[PAGE])];
         let whole =
-            |named: &[&str], held: &[Vec<String>]| parents_of_update(&ids(named), None, held, &[]);
+            |named: &[&str], held: &[Vec<String>]| parents_of_update(&ids(named), held, &[]);
         // The page it has, however it is written, is not asked about again.
         assert_eq!(whole(&[&PAGE.to_uppercase()], &on_page), asks(&[], false));
         assert_eq!(
@@ -424,30 +397,11 @@ mod tests {
         assert_eq!(whole(&[PAGE], &[]), asks(&[], false));
         // One asked about before the hooks is not asked about after them.
         assert_eq!(
-            parents_of_update(&ids(&[OTHER_PAGE]), None, &on_page, &ids(&[OTHER_PAGE])),
+            parents_of_update(&ids(&[OTHER_PAGE]), &on_page, &ids(&[OTHER_PAGE])),
             asks(&[], false)
         );
-
-        let change = |add: &[&str], remove: &[&str]| {
-            Ok::<_, uuid::Error>(ListChange {
-                add: uuids(add)?,
-                remove: uuids(remove)?,
-            })
-        };
-        let by_entry = |change: &ListChange, held: &[Vec<String>]| {
-            parents_of_update(&[], Some(change), held, &[])
-        };
-        assert_eq!(
-            by_entry(&change(&[PAGE, OTHER_PAGE], &[])?, &on_page),
-            asks(&[OTHER_PAGE], false)
-        );
-        assert_eq!(by_entry(&change(&[], &[PAGE])?, &on_page), asks(&[], true));
-        assert_eq!(
-            by_entry(&change(&[OTHER_PAGE], &[PAGE])?, &on_page),
-            asks(&[OTHER_PAGE], false)
-        );
+        // Taken off one of its two pages, it keeps the other.
         let on_both = [ids(&[PAGE, OTHER_PAGE])];
-        assert_eq!(by_entry(&change(&[], &[PAGE])?, &on_both), asks(&[], false));
-        Ok(())
+        assert_eq!(whole(&[OTHER_PAGE], &on_both), asks(&[], false));
     }
 }

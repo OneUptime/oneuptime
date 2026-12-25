@@ -1200,8 +1200,8 @@ async fn an_update_by_query_is_held_to_the_rows_the_caller_may_write() -> TestRe
     *hooks.query.lock() = None;
     log.take();
 
-    // A list sent whole and by its entries at once is refused, after the hooks. The label is
-    // the project's, so the check of the records it names lets it through.
+    // A list sent whole and by its entries at once is refused before the hooks. The label is
+    // the project's.
     exec.seed_row("Label", row(json!({"_id": S1, "projectId": P1})));
     let lists = ou_db_pg::parse_list_changes(
         monitor,
@@ -1216,10 +1216,7 @@ async fn an_update_by_query_is_held_to_the_rows_the_caller_may_write() -> TestRe
         service.update_by(monitor, update_by).await,
         Err(DbError::BadData(_))
     ));
-    assert_eq!(
-        log.take().last().map(String::as_str),
-        Some("update_error:around:update")
-    );
+    assert_eq!(log.take(), ["update_error:around:none"]);
     // Sent apart, they are both written.
     let lists = ou_db_pg::parse_list_changes(
         monitor,

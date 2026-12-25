@@ -2710,12 +2710,14 @@ async fn the_service_takes_each_way_through_a_write_and_a_read(
         1
     );
 
-    // A hook that sends a list the caller changes by entry. The entry is a label of the
-    // project, so the check of the records the update names lets it through.
-    exec.seed_row(
-        "Label",
-        row_of(json!({"_id": L1, "projectId": P1, "name": "Teal"})),
-    );
+    // A hook that sends a list the caller changes by entry: the hook's is the one saved. The
+    // labels are the project's, so the check of the records the update names lets them through.
+    for (id, name) in [(L1, "Teal"), (L2, "Plum")] {
+        exec.seed_row(
+            "Label",
+            row_of(json!({"_id": id, "projectId": P1, "name": name})),
+        );
+    }
     let svc = service
         .create(
             service_tbl,
@@ -2729,19 +2731,17 @@ async fn the_service_takes_each_way_through_a_write_and_a_read(
         &row_of(json!({"addToList": {"labels": [L1]}})),
         None,
     )?;
-    let both = service
-        .update_one_by_id(
-            service_tbl,
-            id_of(&svc.record)?,
-            Map::new(),
-            changes,
-            &owner,
-        )
-        .await;
-    assert_eq!(
-        both.err().map(|e| e.to_string()),
-        Some(sent_whole_and_by_entry_message("labels"))
-    );
+    let svc_id = id_of(&svc.record)?;
+    let written = service
+        .update_one_by_id(service_tbl, svc_id, Map::new(), changes, &owner)
+        .await?;
+    assert_eq!(written, 1);
+    let select = row_of(json!({"labels": true}));
+    let saved = service
+        .find_one_by_id(service_tbl, svc_id, Some(&select), &root)
+        .await?
+        .ok_or("the service")?;
+    assert_eq!(saved["labels"], json!([{"_id": L2}]));
 
     // Moves: a row that is not there, a row onto itself, and a list whose scope is a
     // column left empty.

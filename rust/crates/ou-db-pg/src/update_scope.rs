@@ -82,13 +82,6 @@ impl LabelColumns {
         for list in &self.lists {
             if let Some(value) = update_by.data.get(list) {
                 written.insert(list.clone(), json!(sorted_ids(value)));
-            } else if let Some(change) = update_by
-                .list_changes
-                .as_ref()
-                .and_then(|changes| changes.get(list))
-            {
-                let change = json!({ "add": &change.add, "remove": &change.remove });
-                written.insert(list.clone(), change);
             }
         }
         written
@@ -115,25 +108,6 @@ impl LabelColumns {
         for (column, value) in &update_by.data {
             if read.contains_key(column) {
                 after.insert(column.clone(), value.clone());
-            }
-        }
-        for list in &self.lists {
-            let change = update_by
-                .list_changes
-                .as_ref()
-                .and_then(|changes| changes.get(list));
-            if let Some(change) = change {
-                let mut ids: BTreeSet<String> = row
-                    .get(list)
-                    .map(sorted_ids)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .collect();
-                for id in &change.remove {
-                    ids.remove(&id.to_string());
-                }
-                ids.extend(change.add.iter().map(Uuid::to_string));
-                after.insert(list.clone(), json!(ids));
             }
         }
         after
