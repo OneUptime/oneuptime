@@ -4,7 +4,8 @@
 //! - Network device polling (`POST /probe/network-device/list`, `network_devices.rs`);
 //! - On-demand network device diagnostics (`POST /probe/network-device-diagnostic/list`,
 //!   `device_diagnostics.rs`);
-//! - Network discovery scans (`POST /probe/discovery-scan/list`);
+//! - Network discovery scans (`POST /probe/discovery-scan/list`, and what the probe reports of
+//!   them, `discovery_scan_reports.rs`);
 //! - Packet capture capability & claim/stop (`POST /probe/packet-capture/{capability,list}`);
 //! - SNMPv3 trap receiver user sync & report storage (`POST /probe/snmp-trap/receiver`);
 //! - Agentless collection & connection test claims:
@@ -18,6 +19,7 @@
 //!   - Data Observability (`POST /probe/data-observability/work`)
 
 use chrono::{DateTime, Utc};
+use ou_domain_core::infra_jobs::discovery_scans::DISCOVERY_SCAN_STARTED_MESSAGE;
 use ou_model_hooks::packet_capture::{
     self, CompletionRecordResult, PacketCaptureDbError, SanitizedCapability,
 };
@@ -227,7 +229,7 @@ impl PgProbeWorkStore {
                  UPDATE "NetworkDeviceDiscoveryScan" AS s
                  SET "status" = 'In Progress',
                      "startedAt" = now(),
-                     "statusMessage" = 'Discovery scan started by probe.',
+                     "statusMessage" = $3,
                      "updatedAt" = now()
                  FROM "pending"
                  WHERE s."_id" = "pending"."_id"
@@ -242,6 +244,7 @@ impl PgProbeWorkStore {
         )
         .bind(probe_uuid)
         .bind(exclude_scan_ids)
+        .bind(DISCOVERY_SCAN_STARTED_MESSAGE)
         .fetch_all(&self.pool)
         .await?;
 
@@ -495,6 +498,7 @@ impl PgProbeWorkStore {
 mod collections;
 mod data_and_snmp;
 mod device_diagnostics;
+mod discovery_scan_reports;
 mod network_devices;
 mod snmp_trap_report;
 mod snmp_trap_users;

@@ -16,6 +16,7 @@
 //!   sharedAddress}` live from current `"NetworkDevice"` inventory seen from each scan's probe.
 
 use super::*;
+use crate::infra_jobs::discovery_scans::MINIMUM_RESCAN_INTERVAL_IN_MINUTES;
 use crate::network_rules::scan_targets::{self, MAX_SCAN_HOSTS};
 use crate::probe_pending_work::{self, feature};
 use ou_cache::CacheBackend;
@@ -67,7 +68,6 @@ const DISCOVERED_HOST_REGISTRATION_FIELDS: &[&str] =
     &["isAlreadyRegistered", "registeredDeviceId", "sharedAddress"];
 
 const MAX_SCAN_NAME_LENGTH: usize = 100;
-const MINIMUM_RESCAN_INTERVAL_IN_MINUTES: i64 = 15;
 const MAX_SNMP_CONFIGS_PER_SCAN: usize = 10;
 const MAX_SNMP_CONFIG_NAME_LENGTH: usize = 100;
 const MAX_SNMP_CONFIG_SHORT_TEXT_LENGTH: usize = 100;

@@ -7,6 +7,7 @@ mod logged;
 mod aws_firehose_stream_parity;
 mod compatible_protocols;
 mod discovered_resource_rules_on_postgres;
+mod discovery_scan_reports;
 mod dsym_hooks;
 mod dsym_upload;
 mod host_collector_config_hooks;
