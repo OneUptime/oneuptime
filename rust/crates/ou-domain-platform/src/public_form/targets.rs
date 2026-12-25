@@ -2,8 +2,8 @@
 
 use super::submission::{
     answer_uuids, format_number_with_prefix, merge_uuids, pg_filter_project_ids,
-    pg_filter_project_owner_users, resolve_submission_title, resolve_template_fallback_ids,
-    slug_of, target_setting_bool, target_setting_uuid, target_setting_uuids, SortedFormAnswers,
+    pg_filter_project_owner_users, resolve_submission_title, slug_of, target_setting_bool,
+    target_setting_uuid, target_setting_uuids, SortedFormAnswers,
 };
 use super::validation::parse_datetime_answer;
 use super::*;
@@ -203,6 +203,7 @@ struct IncidentServiceCreate<'a> {
     settings: Option<&'a Value>,
     sorted: &'a SortedFormAnswers,
     tpl: &'a IncidentTemplateDefaults,
+    lists: &'a IncidentLists,
     title: &'a str,
     description: Option<&'a str>,
     state_id: Uuid,
@@ -225,6 +226,7 @@ async fn pg_create_incident_via_service(
         settings,
         sorted,
         tpl,
+        lists,
         title,
         description,
         state_id,
@@ -238,28 +240,6 @@ async fn pg_create_incident_via_service(
     } = input;
     let incident_table = find_table("Incident")
         .ok_or_else(|| PlatformError::Internal("Unknown table: Incident".to_string()))?;
-    let all_monitors = resolve_template_fallback_ids(
-        merge_uuids(
-            answer_uuids(sorted.target_fields.get("monitors")),
-            target_setting_uuids(settings, "monitorIds"),
-        ),
-        tpl.monitor_ids.clone(),
-    );
-    let monitors = pg_filter_project_ids(pool, "Monitor", project_uuid, &all_monitors).await?;
-    let all_labels = resolve_template_fallback_ids(
-        merge_uuids(
-            answer_uuids(sorted.target_fields.get("labels")),
-            target_setting_uuids(settings, "labelIds"),
-        ),
-        tpl.label_ids.clone(),
-    );
-    let labels = pg_filter_project_ids(pool, "Label", project_uuid, &all_labels).await?;
-    let all_policies = resolve_template_fallback_ids(
-        target_setting_uuids(settings, "onCallDutyPolicyIds"),
-        tpl.policy_ids.clone(),
-    );
-    let policies =
-        pg_filter_project_ids(pool, "OnCallDutyPolicy", project_uuid, &all_policies).await?;
     let hosts = pg_filter_project_ids(pool, "Host", project_uuid, &tpl.host_ids).await?;
     let k8s = pg_filter_project_ids(pool, "KubernetesCluster", project_uuid, &tpl.k8s_ids).await?;
     let docker = pg_filter_project_ids(pool, "DockerHost", project_uuid, &tpl.docker_ids).await?;
@@ -331,9 +311,9 @@ async fn pg_create_incident_via_service(
     );
     data.insert("isPrivate".to_string(), json!(false));
     data.insert("declaredAt".to_string(), json!(Utc::now().to_rfc3339()));
-    insert_non_empty_stubs(&mut data, "monitors", &monitors);
-    insert_non_empty_stubs(&mut data, "labels", &labels);
-    insert_non_empty_stubs(&mut data, "onCallDutyPolicies", &policies);
+    insert_non_empty_stubs(&mut data, "monitors", &lists.monitors);
+    insert_non_empty_stubs(&mut data, "labels", &lists.labels);
+    insert_non_empty_stubs(&mut data, "onCallDutyPolicies", &lists.policies);
     insert_non_empty_stubs(&mut data, "statusPages", final_status_pages);
     insert_non_empty_stubs(&mut data, "hosts", &hosts);
     insert_non_empty_stubs(&mut data, "kubernetesClusters", &k8s);
@@ -794,34 +774,74 @@ async fn load_incident_template_defaults(
     Ok(tpl)
 }
 
+/// What a form's incident is declared with: its monitors, its labels, and the on-call policies it
+/// runs.
+struct IncidentLists {
+    monitors: Vec<Uuid>,
+    labels: Vec<Uuid>,
+    policies: Vec<Uuid>,
+}
+
+/// The lists of a form's incident: what its submitter chose and what the form names, or, in a
+/// list where the project has none of that any more, what the form's incident template names
+/// (`IncidentFormTarget.prepare`, and the template branch of `IncidentService`).
+async fn load_incident_lists(
+    pool: &PgPool,
+    project_uuid: Uuid,
+    settings: Option<&Value>,
+    sorted: &SortedFormAnswers,
+    tpl: &IncidentTemplateDefaults,
+) -> Result<IncidentLists, PlatformError> {
+    let monitors = merge_uuids(
+        answer_uuids(sorted.target_fields.get("monitors")),
+        target_setting_uuids(settings, "monitorIds"),
+    );
+    let labels = merge_uuids(
+        answer_uuids(sorted.target_fields.get("labels")),
+        target_setting_uuids(settings, "labelIds"),
+    );
+    let policies = target_setting_uuids(settings, "onCallDutyPolicyIds");
+    Ok(IncidentLists {
+        monitors: own_or_of_template(pool, project_uuid, "Monitor", &monitors, &tpl.monitor_ids)
+            .await?,
+        labels: own_or_of_template(pool, project_uuid, "Label", &labels, &tpl.label_ids).await?,
+        policies: own_or_of_template(
+            pool,
+            project_uuid,
+            "OnCallDutyPolicy",
+            &policies,
+            &tpl.policy_ids,
+        )
+        .await?,
+    })
+}
+
+/// Those of a form's `own` rows of `table` that the project still has, and when none is left
+/// those of its template's.
+async fn own_or_of_template(
+    pool: &PgPool,
+    project_uuid: Uuid,
+    table: &str,
+    own: &[Uuid],
+    of_template: &[Uuid],
+) -> Result<Vec<Uuid>, PlatformError> {
+    let own = pg_filter_project_ids(pool, table, project_uuid, own).await?;
+    if !own.is_empty() {
+        return Ok(own);
+    }
+    pg_filter_project_ids(pool, table, project_uuid, of_template).await
+}
+
 async fn pg_attach_incident_relations(
     pool: &PgPool,
     project_uuid: Uuid,
     incident_uuid: Uuid,
     settings: Option<&Value>,
-    sorted: &SortedFormAnswers,
     tpl: &IncidentTemplateDefaults,
+    lists: &IncidentLists,
     final_status_pages: &[Uuid],
 ) -> Result<(), PlatformError> {
-    // Attach project-scoped labels, monitors, and on-call policies: the
-    // template's list applies ONLY when answers + form targetSettings yield none
-    // (`IncidentFormTarget.create` + `IncidentService.onBeforeCreate` template branch).
-    let explicit_labels = pg_filter_project_ids(
-        pool,
-        "Label",
-        project_uuid,
-        &merge_uuids(
-            answer_uuids(sorted.target_fields.get("labels")),
-            target_setting_uuids(settings, "labelIds"),
-        ),
-    )
-    .await?;
-    let template_labels = if explicit_labels.is_empty() {
-        pg_filter_project_ids(pool, "Label", project_uuid, &tpl.label_ids).await?
-    } else {
-        Vec::new()
-    };
-    for lid in resolve_template_fallback_ids(explicit_labels, template_labels) {
+    for &lid in &lists.labels {
         sqlx::query(
             r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId")
                VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
@@ -832,23 +852,7 @@ async fn pg_attach_incident_relations(
         .await
         .map_err(failed)?;
     }
-
-    let explicit_monitors = pg_filter_project_ids(
-        pool,
-        "Monitor",
-        project_uuid,
-        &merge_uuids(
-            answer_uuids(sorted.target_fields.get("monitors")),
-            target_setting_uuids(settings, "monitorIds"),
-        ),
-    )
-    .await?;
-    let template_monitors = if explicit_monitors.is_empty() {
-        pg_filter_project_ids(pool, "Monitor", project_uuid, &tpl.monitor_ids).await?
-    } else {
-        Vec::new()
-    };
-    for mid in resolve_template_fallback_ids(explicit_monitors, template_monitors) {
+    for &mid in &lists.monitors {
         sqlx::query(
             r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId")
                VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
@@ -859,20 +863,7 @@ async fn pg_attach_incident_relations(
         .await
         .map_err(failed)?;
     }
-
-    let explicit_policies = pg_filter_project_ids(
-        pool,
-        "OnCallDutyPolicy",
-        project_uuid,
-        &target_setting_uuids(settings, "onCallDutyPolicyIds"),
-    )
-    .await?;
-    let template_policies = if explicit_policies.is_empty() {
-        pg_filter_project_ids(pool, "OnCallDutyPolicy", project_uuid, &tpl.policy_ids).await?
-    } else {
-        Vec::new()
-    };
-    for pid in resolve_template_fallback_ids(explicit_policies, template_policies) {
+    for &pid in &lists.policies {
         sqlx::query(
             r#"INSERT INTO "IncidentOnCallDutyPolicy" ("incidentId", "onCallDutyPolicyId")
                VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
@@ -1129,6 +1120,7 @@ pub(super) async fn pg_create_incident(
     let final_status_pages =
         pg_filter_project_ids(pool, "StatusPage", project_uuid, &tpl.status_page_ids).await?;
     let is_scoped_to_status_pages = !final_status_pages.is_empty() || tpl.is_scoped_to_status_pages;
+    let lists = load_incident_lists(pool, project_uuid, settings, sorted, &tpl).await?;
 
     if let Some(pg_service) = service {
         return pg_create_incident_via_service(
@@ -1139,6 +1131,7 @@ pub(super) async fn pg_create_incident(
                 settings,
                 sorted,
                 tpl: &tpl,
+                lists: &lists,
                 title: &title,
                 description: description.as_deref(),
                 state_id,
@@ -1240,8 +1233,8 @@ pub(super) async fn pg_create_incident(
         project_uuid,
         incident_uuid,
         settings,
-        sorted,
         &tpl,
+        &lists,
         &final_status_pages,
     )
     .await?;
