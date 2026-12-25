@@ -47,7 +47,7 @@ flowchart TB
 | `ingress` | `oneuptime/nginx` | 接收連接埠 80 和 443 上的所有流量，並轉送到應用程式。當 OneUptime 管理憑證時提供 HTTPS。 |
 | `app` | `oneuptime/app` | 儀表板、API、狀態頁面、遙測資料接收與背景工作程序。 |
 | `probe-1` | `oneuptime/probe` | 執行監控檢查的全域探測器。它使用主機的網路。 |
-| `browser-runner` | `oneuptime/browser-runner` | The browsers `probe-1` runs synthetic monitors in, Chromium and Firefox. Nothing but `probe-1` reaches it. A probe you run yourself needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). |
+| `browser-runner` | `oneuptime/browser-runner` | `probe-1` 執行合成監測器所用的瀏覽器：Chromium 和 Firefox。只有 `probe-1` 能連到它。你自己執行的探測器需要自己的 `browser-runner`：請參閱[執行合成監測器](/docs/probe/custom-probe#run-synthetic-monitors)。 |
 | `global-runner` | `oneuptime/runner` | 內建的全域 Runner，為所有專案執行運行手冊的 JavaScript 步驟與 OneUptime AI 的程式碼修正。 |
 | `postgres` | `postgres:17` | 設定與狀態：監控、事件、使用者。儲存在 `postgres` 磁碟區中。 |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | 遙測資料：日誌、指標、追蹤與例外。儲存在 `clickhouse` 磁碟區中。 |
@@ -90,7 +90,7 @@ Docker 把 OneUptime 的資料庫放在它的資料根目錄 `/var/lib/docker` �
 | 4317 | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | 來自 OpenTelemetry 匯出器和你自己的代理、以 gRPC 傳送且不使用 TLS 的 OTLP。把這項設定留空即可關閉它。請參閱 [透過 gRPC 傳送 OTLP](#透過-grpc-傳送-otlp)。 |
 | 5400 | `postgres` | `DATABASE_PUBLISHED_PORT` | 讓 `npm run backup` 和 `restore.sh` 從伺服器本機連到 PostgreSQL。它只發布在 `127.0.0.1` 上。 |
 | 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | 探測器本身的伺服器。伺服器以外不需要連到它。 |
-| 4100 | `browser-runner` | `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | Where `probe-1` hands it synthetic checks, on `127.0.0.1` only. When another program holds the port, `npm start` says so: set this to a free one. |
+| 4100 | `browser-runner` | `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | `probe-1` 在這裡將合成檢查交給它，僅限 `127.0.0.1`。如果其他程式占用了該連接埠，`npm start` 會說明：請在此設定一個空閒的連接埠。 |
 | 5140，UDP 和 TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | 來自你的網路設備的 Syslog。請參閱 [網路事件](/docs/monitor/network-events)。 |
 | 2055、4739 和 6343，UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`、`GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`、`GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | 來自你的網路設備的 NetFlow、IPFIX 和 sFlow。請參閱 [網路流量](/docs/monitor/network-traffic)。 |
 | 162，UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP trap。探測器沒有使用 1024 以下連接埠的權限，因此在大多數伺服器上無法開啟這個連接埠：請設定一個高於 1024 的連接埠（例如 `1162`），並把你的設備的 trap 傳送到那裡。請參閱 [網路設備監控](/docs/monitor/network-device-monitor)。 |
@@ -274,7 +274,7 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 ```
 第一次啟動前，請依照 [產生隨機密鑰](#產生隨機密鑰) 中的說明自行替換預留位置密鑰：只有 `npm start` 會替你完成這一步。
 
-After `oneuptime init`, `.env` links to `config.env`, so a plain `docker compose up --remove-orphans -d` reads `config.env` directly. Keep in mind that plain `docker compose` does not add the low-RAM overlay (`ONEUPTIME_COMPOSE_OVERLAY=low-ram`) automatically and prefers variables already exported in your shell over `.env`, so use `npm start` or `sh Scripts/Install/WithConfig.sh docker compose ...` when you rely on either.
+執行 `oneuptime init` 之後，`.env` 是指向 `config.env` 的連結，因此直接執行 `docker compose up --remove-orphans -d` 也會讀取 `config.env`。請注意，直接執行 `docker compose` 不會自動加上低記憶體覆寫設定（`ONEUPTIME_COMPOSE_OVERLAY=low-ram`），而且你的 shell 中已匯出的變數優先於 `.env`。因此，如果你依賴其中任何一項，請使用 `npm start` 或 `sh Scripts/Install/WithConfig.sh docker compose ...`。
 :::
 
 `npm start` 會先檢查伺服器：Docker、記憶體、磁碟空間、OneUptime 使用的連接埠以及 `HOST`。遇到任何會讓 OneUptime 無法運作的問題，它都會停下來並說明要改什麼。接著它為 `config.env` 中的每個預留位置密鑰產生各自的隨機值，啟動 OneUptime，並等待每個部分都有回應。第一次啟動需要幾分鐘，因為 Docker 要下載映像檔，OneUptime 要建立資料庫。最後它輸出 **OneUptime is up!** 與要開啟的位址。
@@ -1791,7 +1791,7 @@ Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALK
 
 修正該行指出的問題，然後執行 `npm start`。如果希望應用程式在一段時間後停止，請在 `config.env` 中將 `DATASTORE_BOOT_WAIT_TIMEOUT_MS` 設為該時長（毫秒）。
 
-An error that the app's code does not handle (a panic) ends the request or the job it happened in, and the app keeps running: the request is answered with an error, and the job is tried again like any job that failed. Only when it ends a part the app cannot do without, such as what takes the queued jobs, does the app finish what it can for up to 10 seconds and exit with code 1, and Docker starts it again. Its log has a line with `panicked at` that says where in the code the error happened. `npm run doctor -- --logs` shows it.
+應用程式的程式碼沒有處理的錯誤（panic）只會結束發生該錯誤的請求或工作，應用程式會繼續執行：請求會得到錯誤回應，工作會像其他失敗的工作一樣重試。只有當它結束了應用程式不可或缺的部分（例如從佇列中取出工作的部分）時，應用程式才會在最多 10 秒內完成能做的事，然後以代碼 1 結束，再由 Docker 重新啟動。它的日誌中有一行包含 `panicked at`，說明錯誤發生在程式碼的哪個位置。`npm run doctor -- --logs` 會顯示這一行。
 
 ## 疑難排解
 

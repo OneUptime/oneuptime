@@ -47,7 +47,7 @@ flowchart TB
 | `ingress` | `oneuptime/nginx` | ポート 80 と 443 ですべてのトラフィックを受け、アプリにルーティングします。OneUptime が証明書を管理する場合は HTTPS を提供します。 |
 | `app` | `oneuptime/app` | ダッシュボード、API、ステータスページ、テレメトリの取り込み、バックグラウンドワーカー。 |
 | `probe-1` | `oneuptime/probe` | モニターのチェックを実行するグローバルプローブ。ホストのネットワークを使います。 |
-| `browser-runner` | `oneuptime/browser-runner` | The browsers `probe-1` runs synthetic monitors in, Chromium and Firefox. Nothing but `probe-1` reaches it. A probe you run yourself needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). |
+| `browser-runner` | `oneuptime/browser-runner` | `probe-1` が合成モニターを実行するブラウザー（Chromium と Firefox）。`probe-1` 以外からは届きません。自分で動かすプローブには、専用のものが必要です。[合成モニターを実行する](/docs/probe/custom-probe#run-synthetic-monitors) を参照してください。 |
 | `global-runner` | `oneuptime/runner` | すべてのプロジェクトの Runbook の JavaScript のステップと OneUptime AI のコード修正を実行する、同梱のグローバル Runner。 |
 | `postgres` | `postgres:17` | 設定と状態: モニター、インシデント、ユーザー。`postgres` ボリュームに保存されます。 |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | テレメトリ: ログ、メトリクス、トレース、例外。`clickhouse` ボリュームに保存されます。 |
@@ -90,7 +90,7 @@ Docker は OneUptime のデータベースをデータルート `/var/lib/docker
 | 4317 | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | OpenTelemetry のエクスポーターと独自のプロキシからの、TLS なしの gRPC 上の OTLP。閉じるには設定を空にします。[gRPC で OTLP を送る](#grpc-で-otlp-を送る) を参照してください。 |
 | 5400 | `postgres` | `DATABASE_PUBLISHED_PORT` | `npm run backup` と `restore.sh` がサーバー自身から PostgreSQL に到達するためのもの。`127.0.0.1` だけで公開されます。 |
 | 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | プローブ自身のサーバー。サーバーの外からは必要ありません。 |
-| 4100 | `browser-runner` | `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | Where `probe-1` hands it synthetic checks, on `127.0.0.1` only. When another program holds the port, `npm start` says so: set this to a free one. |
+| 4100 | `browser-runner` | `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | `probe-1` が合成チェックを渡す場所。`127.0.0.1` だけで待ち受けます。ほかのプログラムがこのポートを使っている場合は `npm start` がそう伝えるので、空いているポートを設定してください。 |
 | 5140、UDP と TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | ネットワークデバイスからの syslog。[ネットワークイベント](/docs/monitor/network-events) を参照してください。 |
 | 2055、4739、6343、UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`、`GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`、`GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | ネットワークデバイスからの NetFlow、IPFIX、sFlow。[ネットワークトラフィック](/docs/monitor/network-traffic) を参照してください。 |
 | 162、UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP トラップ。プローブには 1024 未満のポートを使う権限がないため、ほとんどのサーバーではこのポートを開けません: `1162` など 1024 より大きいポートを設定し、デバイスのトラップをそこに送ってください。[ネットワークデバイス モニター](/docs/monitor/network-device-monitor) を参照してください。 |
@@ -274,7 +274,7 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 ```
 最初の起動の前に、[ランダムなシークレットを生成する](#ランダムなシークレットを生成する) のとおりにプレースホルダーのシークレットを自分で置き換えてください。自動で置き換えるのは `npm start` だけです。
 
-After `oneuptime init`, `.env` links to `config.env`, so a plain `docker compose up --remove-orphans -d` reads `config.env` directly. Keep in mind that plain `docker compose` does not add the low-RAM overlay (`ONEUPTIME_COMPOSE_OVERLAY=low-ram`) automatically and prefers variables already exported in your shell over `.env`, so use `npm start` or `sh Scripts/Install/WithConfig.sh docker compose ...` when you rely on either.
+`oneuptime init` の後は `.env` が `config.env` へのリンクになるので、単純な `docker compose up --remove-orphans -d` でも `config.env` が直接読み込まれます。ただし、単純な `docker compose` は低 RAM オーバーレイ（`ONEUPTIME_COMPOSE_OVERLAY=low-ram`）を自動では加えず、シェルですでにエクスポートされている変数を `.env` より優先します。どちらかに頼る場合は、`npm start` か `sh Scripts/Install/WithConfig.sh docker compose ...` を使ってください。
 :::
 
 `npm start` は最初にサーバーを確認します。対象は Docker、メモリー、ディスクの空き容量、OneUptime が使うポート、そして `HOST` です。OneUptime の動作を妨げる問題があればそこで止まり、何を変えればよいかを示します。続いて `config.env` のプレースホルダーのシークレットそれぞれにランダムな値を設定し、OneUptime を起動して、すべての部分が応答するまで待ちます。最初の起動には数分かかります。Docker がイメージをダウンロードし、OneUptime がデータベースを作成するためです。最後に **OneUptime is up!** と開くアドレスを表示して終了します。
@@ -1791,7 +1791,7 @@ Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALK
 
 その行が示すものを直してから、`npm start` を実行します。一定時間後にアプリを止めたい場合は、`config.env` の `DATASTORE_BOOT_WAIT_TIMEOUT_MS` にその時間をミリ秒で設定します。
 
-An error that the app's code does not handle (a panic) ends the request or the job it happened in, and the app keeps running: the request is answered with an error, and the job is tried again like any job that failed. Only when it ends a part the app cannot do without, such as what takes the queued jobs, does the app finish what it can for up to 10 seconds and exit with code 1, and Docker starts it again. Its log has a line with `panicked at` that says where in the code the error happened. `npm run doctor -- --logs` shows it.
+アプリのコードが処理しないエラー（panic）は、それが起きたリクエストやジョブを終わらせますが、アプリは動き続けます。リクエストにはエラーが返され、ジョブは失敗したほかのジョブと同じように再試行されます。キューのジョブを取り出す部分のように、アプリに欠かせない部分が終わった場合だけ、アプリは最大 10 秒間でできることを済ませてコード 1 で終了し、Docker が再び起動します。ログには `panicked at` を含む行があり、エラーがコードのどこで起きたかを示します。`npm run doctor -- --logs` でその行を表示できます。
 
 ## トラブルシューティング
 

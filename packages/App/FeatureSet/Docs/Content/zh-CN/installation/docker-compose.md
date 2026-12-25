@@ -47,7 +47,7 @@ flowchart TB
 | `ingress` | `oneuptime/nginx` | 接收端口 80 和 443 上的所有流量，并路由到应用。当 OneUptime 管理证书时提供 HTTPS。 |
 | `app` | `oneuptime/app` | 仪表板、API、状态页面、遥测数据接收和后台任务进程。 |
 | `probe-1` | `oneuptime/probe` | 执行监视器检查的全局探测器。它使用主机网络。 |
-| `browser-runner` | `oneuptime/browser-runner` | The browsers `probe-1` runs synthetic monitors in, Chromium and Firefox. Nothing but `probe-1` reaches it. A probe you run yourself needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). |
+| `browser-runner` | `oneuptime/browser-runner` | `probe-1` 运行合成监视器所用的浏览器：Chromium 和 Firefox。只有 `probe-1` 能访问它。你自己运行的探测器需要自己的 `browser-runner`：请参阅[运行合成监视器](/docs/probe/custom-probe#run-synthetic-monitors)。 |
 | `global-runner` | `oneuptime/runner` | 内置的全局 Runner，为所有项目运行运行手册的 JavaScript 步骤和 OneUptime AI 的代码修复。 |
 | `postgres` | `postgres:17` | 配置和状态：监视器、事件、用户。保存在 `postgres` 卷中。 |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | 遥测数据：日志、指标、追踪和异常。保存在 `clickhouse` 卷中。 |
@@ -90,7 +90,7 @@ Docker 把 OneUptime 的数据库保存在它的数据根目录 `/var/lib/docker
 | 4317 | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | 基于 gRPC、不带 TLS 的 OTLP，来自 OpenTelemetry 导出器和你自己的代理。将该设置留空即可关闭此端口。请参阅[通过 gRPC 发送 OTLP](#通过-grpc-发送-otlp)。 |
 | 5400 | `postgres` | `DATABASE_PUBLISHED_PORT` | 让 `npm run backup` 和 `restore.sh` 从服务器本机访问 PostgreSQL。它只发布在 `127.0.0.1` 上。 |
 | 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | 探测器自身的服务器。服务器之外不需要访问它。 |
-| 4100 | `browser-runner` | `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | Where `probe-1` hands it synthetic checks, on `127.0.0.1` only. When another program holds the port, `npm start` says so: set this to a free one. |
+| 4100 | `browser-runner` | `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | `probe-1` 在这里把合成检查交给它，仅限 `127.0.0.1`。如果其他程序占用了该端口，`npm start` 会说明：请在此设置一个空闲端口。 |
 | 5140，UDP 和 TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | 来自你的网络设备的 syslog。请参阅[网络事件](/docs/monitor/network-events)。 |
 | 2055、4739 和 6343，UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`、`GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`、`GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | 来自你的网络设备的 NetFlow、IPFIX 和 sFlow。请参阅[网络流量](/docs/monitor/network-traffic)。 |
 | 162，UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP trap。探测器没有使用 1024 以下端口的权限，因此在大多数服务器上它无法打开这个端口：请设置一个 1024 以上的端口，例如 `1162`，并把你的设备的 trap 发送到那里。请参阅[网络设备监控](/docs/monitor/network-device-monitor)。 |
@@ -274,7 +274,7 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 ```
 首次启动前，请按 [生成随机密钥](#生成随机密钥) 中的说明自己替换占位密钥：只有 `npm start` 会替你完成这一步。
 
-After `oneuptime init`, `.env` links to `config.env`, so a plain `docker compose up --remove-orphans -d` reads `config.env` directly. Keep in mind that plain `docker compose` does not add the low-RAM overlay (`ONEUPTIME_COMPOSE_OVERLAY=low-ram`) automatically and prefers variables already exported in your shell over `.env`, so use `npm start` or `sh Scripts/Install/WithConfig.sh docker compose ...` when you rely on either.
+运行 `oneuptime init` 之后，`.env` 是指向 `config.env` 的链接，因此直接运行 `docker compose up --remove-orphans -d` 也会读取 `config.env`。请注意，直接运行 `docker compose` 不会自动加上低内存覆盖配置（`ONEUPTIME_COMPOSE_OVERLAY=low-ram`），并且你的 shell 中已导出的变量优先于 `.env`。因此，如果你依赖其中任何一项，请使用 `npm start` 或 `sh Scripts/Install/WithConfig.sh docker compose ...`。
 :::
 
 `npm start` 会先检查服务器：Docker、内存、磁盘空间、OneUptime 使用的端口以及 `HOST`。遇到任何会让 OneUptime 无法工作的问题，它都会停下来并说明要改什么。然后它为 `config.env` 中的每个占位密钥生成各自的随机值，启动 OneUptime，并等待每个部分都有响应。首次启动需要几分钟，因为 Docker 要下载镜像，OneUptime 要创建数据库。最后它输出 **OneUptime is up!** 和要打开的地址。
@@ -1791,7 +1791,7 @@ Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALK
 
 修复该行指出的问题，然后运行 `npm start`。如果希望应用在一段时间后停止，请在 `config.env` 中把 `DATASTORE_BOOT_WAIT_TIMEOUT_MS` 设为该时长（毫秒）。
 
-An error that the app's code does not handle (a panic) ends the request or the job it happened in, and the app keeps running: the request is answered with an error, and the job is tried again like any job that failed. Only when it ends a part the app cannot do without, such as what takes the queued jobs, does the app finish what it can for up to 10 seconds and exit with code 1, and Docker starts it again. Its log has a line with `panicked at` that says where in the code the error happened. `npm run doctor -- --logs` shows it.
+应用代码没有处理的错误（panic）只会结束发生该错误的请求或任务，应用会继续运行：请求会得到错误响应，任务会像其他失败的任务一样重试。只有当它结束了应用不可缺少的部分（例如从队列中取出任务的部分）时，应用才会在最多 10 秒内完成力所能及的工作，然后以代码 1 退出，再由 Docker 重新启动。它的日志中有一行包含 `panicked at`，说明错误发生在代码的什么位置。`npm run doctor -- --logs` 会显示这一行。
 
 ## 故障排除
 
