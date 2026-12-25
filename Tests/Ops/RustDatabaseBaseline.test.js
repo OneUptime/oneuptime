@@ -130,7 +130,7 @@ describe("the Rust database baseline", () => {
       "pub fn rust_schema_migrations()",
     );
     expect(read("rust/crates/ou-db-pg/src/testing.rs")).toContain(
-      "&rust_schema_migrations()",
+      "let mut schema = rust_schema_migrations();",
     );
     const migrateRs = read("rust/bins/oneuptime/src/migrate.rs");
     expect(migrateRs).toContain("let migrations = rust_schema_migrations();");

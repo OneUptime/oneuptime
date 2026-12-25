@@ -17,14 +17,12 @@
 #[cfg(any(test, feature = "testkit"))]
 use std::collections::HashMap;
 use std::fmt::Debug;
-use std::sync::Arc;
 
 use async_trait::async_trait;
 use fred::prelude::*;
 #[cfg(any(test, feature = "testkit"))]
 use parking_lot::Mutex;
 use sqlx::PgPool;
-use tokio::sync::OnceCell;
 
 use crate::approval::ApprovalRecord;
 use crate::js;
@@ -342,7 +340,6 @@ impl ApprovalStorage for InMemoryApprovalStorage {
 #[derive(Clone)]
 pub struct PgApprovalStorage {
     pool: PgPool,
-    schema_ready: Arc<OnceCell<()>>,
 }
 
 impl Debug for PgApprovalStorage {
@@ -354,41 +351,14 @@ impl Debug for PgApprovalStorage {
 impl PgApprovalStorage {
     /// Creates a PostgreSQL-backed approval storage on `pool`.
     pub fn new(pool: PgPool) -> Self {
-        Self {
-            pool,
-            schema_ready: Arc::new(OnceCell::new()),
-        }
+        Self { pool }
     }
 
     fn key(namespace: &str, key: &str) -> String {
         format!("{namespace}-{key}")
     }
 
-    async fn ensure_schema(&self) -> Result<(), WorkflowError> {
-        self.schema_ready
-            .get_or_try_init(|| async {
-                sqlx::query(
-                    "CREATE TABLE IF NOT EXISTS \"ou_workflow_approvals\" (\
-                     \"key\" TEXT PRIMARY KEY, \
-                     \"value\" TEXT NOT NULL, \
-                     \"expires_at\" TIMESTAMPTZ NOT NULL\
-                     )",
-                )
-                .execute(&self.pool)
-                .await
-                .map_err(|err| {
-                    WorkflowError::Internal(format!(
-                        "Failed to ensure workflow approvals table: {err}"
-                    ))
-                })?;
-                Ok(())
-            })
-            .await
-            .copied()
-    }
-
     async fn get_value(&self, key: &str) -> Result<Option<String>, WorkflowError> {
-        self.ensure_schema().await?;
         sqlx::query_scalar(
             "SELECT \"value\" FROM \"ou_workflow_approvals\" \
              WHERE \"key\" = $1 AND \"expires_at\" > NOW()",
@@ -408,7 +378,6 @@ impl PgApprovalStorage {
         value: &str,
         ttl_seconds: u64,
     ) -> Result<(), WorkflowError> {
-        self.ensure_schema().await?;
         let ttl = ttl_seconds.max(1) as f64;
         sqlx::query(
             "INSERT INTO \"ou_workflow_approvals\" (\"key\", \"value\", \"expires_at\") \
@@ -461,7 +430,6 @@ impl ApprovalStorage for PgApprovalStorage {
         next: &ApprovalRecord,
         ttl_seconds: u64,
     ) -> Result<bool, WorkflowError> {
-        self.ensure_schema().await?;
         let key = Self::key(CACHE_NAMESPACE, &record_key(project_id, approval_id));
         let ttl = ttl_seconds.max(1) as f64;
         let updated = sqlx::query(

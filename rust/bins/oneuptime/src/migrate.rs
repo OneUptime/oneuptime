@@ -1741,7 +1741,18 @@ mod tests {
         migrated: bool,
     ) -> Result<Option<(TestPgDatabase, TestClickHouseDatabase)>, Box<dyn std::error::Error>> {
         let pg = if migrated {
-            ou_db_pg::testing::fresh_database().await?
+            let pg = ou_db_pg::testing::fresh_database().await?;
+            if let Some(pg) = &pg {
+                let pool = pg.connect().await?;
+                // The migration makes the job queue's tables: an earlier release has none.
+                sqlx::query(
+                    "DROP TABLE ou_jobs, ou_job_dead_letters, ou_job_list_items, ou_cron_leases, ou_scheduled_job_runs",
+                )
+                .execute(&pool)
+                .await?;
+                pool.close().await;
+            }
+            pg
         } else {
             TestPgDatabase::create_empty().await?
         };

@@ -1030,6 +1030,9 @@ async fn a_run_whose_job_cannot_be_queued_is_refused() -> TestResult {
         return Ok(());
     };
     // No job queue in this database.
+    sqlx::query(r#"DROP TABLE "ou_jobs""#)
+        .execute(&pool)
+        .await?;
     let jobs = Arc::new(PgQueueBackend::new(pool.clone()));
     let app = App::wire(database, pool.clone(), PgAuthSettings::default(), jobs);
     let project = seed_project(&pool, None, None, false).await?;

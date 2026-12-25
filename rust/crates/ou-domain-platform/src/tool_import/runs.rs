@@ -473,18 +473,13 @@ async fn discard_previews_of(
 }
 
 async fn enqueue(pool: &PgPool, run_id: &str, phase: &str) -> Result<(), String> {
-    let queue = PgJobQueue::new(pool.clone());
-    queue
-        .ensure_schema()
-        .await
-        .map_err(|error| error.to_string())?;
     let mut job = EnqueueJob::new(
         WORKER_QUEUE,
         json!({ "jobName": RUN_TOOL_IMPORT_JOB, "data": { "runId": run_id } }),
     );
     job.max_attempts = 1;
     job.idempotency_key = Some(format!("{RUN_TOOL_IMPORT_JOB}:{run_id}:{phase}"));
-    queue
+    PgJobQueue::new(pool.clone())
         .enqueue(&job)
         .await
         .map_err(|error| error.to_string())?;

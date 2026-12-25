@@ -368,7 +368,6 @@ fn columns(names: impl IntoIterator<Item = &'static str>) -> Map<String, Value> 
 /// Has everybody's rules given the channel now, rather than when the job next runs by itself.
 /// Nothing is lost when it cannot be queued: that run finds the channel too.
 async fn enqueue_add_channel_to_rules(pool: &PgPool, channel_id: Uuid) {
-    let queue = PgJobQueue::new(pool.clone());
     let mut job = EnqueueJob::new(
         WORKER_QUEUE_NAME,
         json!({
@@ -380,11 +379,7 @@ async fn enqueue_add_channel_to_rules(pool: &PgPool, channel_id: Uuid) {
         "custom-channel-add-rules:{channel_id}:{}",
         Utc::now().timestamp() / 60
     ));
-    let queued = match queue.ensure_schema().await {
-        Ok(()) => queue.enqueue(&job).await.map(|_| ()),
-        Err(error) => Err(error),
-    };
-    if let Err(error) = queued {
+    if let Err(error) = PgJobQueue::new(pool.clone()).enqueue(&job).await {
         tracing::error!(
             %channel_id,
             %error,

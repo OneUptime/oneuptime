@@ -212,7 +212,6 @@ pub(super) async fn sweep_template_changes(
 
     let mut picked_up = 0_u64;
     let queue = PgJobQueue::new(deps.pool.clone());
-    let _ = queue.ensure_schema().await;
     for row in stale {
         if deadline.has_passed() {
             break;

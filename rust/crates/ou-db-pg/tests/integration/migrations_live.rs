@@ -5,9 +5,9 @@ use async_trait::async_trait;
 use ou_db_pg::baseline::inspect_database;
 use ou_db_pg::migration_lock::{acquire_advisory_lock, release_advisory_lock};
 use ou_db_pg::{
-    plan_schema_migrations, run_data_migrations, run_data_migrations_with, run_schema_migrations,
-    run_schema_migrations_with, AdvisoryLockPolicy, Baseline, BaselineStep, DatabaseState,
-    MigrationOptions, PgDataMigration, PgError, SqlMigration, StatementLockPolicy,
+    plan_schema_migrations, run_data_migrations, run_data_migrations_with, run_release_migrations,
+    run_schema_migrations, run_schema_migrations_with, AdvisoryLockPolicy, Baseline, BaselineStep,
+    DatabaseState, MigrationOptions, PgDataMigration, PgError, SqlMigration, StatementLockPolicy,
     DATA_MIGRATION_ADVISORY_LOCK_ID, SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
 };
 use ou_testkit::TestPgDatabase;
@@ -752,5 +752,32 @@ async fn a_migration_waits_for_a_lock_no_longer_than_the_lock_timeout_and_is_tri
     .await?;
     release.await??;
     assert_eq!(report.applied, vec![alter.name.clone()]);
+    Ok(())
+}
+
+/// Migrations reach a database out of the order of their times: one that was written earlier can
+/// come with a later release. A database that has those after it still gets it, and it alone.
+#[tokio::test]
+async fn a_database_with_later_migrations_still_gets_the_one_it_lacks() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    run_release_migrations(&pool).await?;
+    for statement in [
+        r#"ALTER TABLE public."Monitor" DROP COLUMN "noProbeCanCheckReason""#,
+        "DELETE FROM public.ou_schema_migrations WHERE name = 'AddMonitorNoProbeCanCheckReason'",
+    ] {
+        sqlx::query(statement).execute(&pool).await?;
+    }
+    let later = names(
+        &pool,
+        "SELECT name::text FROM public.ou_schema_migrations WHERE \"timestamp\" > 1809355169340",
+    )
+    .await?;
+    assert!(!later.is_empty());
+
+    let applied = run_release_migrations(&pool).await?;
+    assert_eq!(applied, ["AddMonitorNoProbeCanCheckReason"]);
+    sqlx::query(r#"SELECT "noProbeCanCheckReason" FROM public."Monitor""#)
+        .fetch_optional(&pool)
+        .await?;
     Ok(())
 }

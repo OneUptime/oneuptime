@@ -18,6 +18,7 @@ use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_frontend_host::spa::ProductBranding;
 use ou_jobs::EnqueueJob;
 use ou_runtime::StartupGate;
+use ou_workers::catalog::find_job_spec;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::owner_dispatch::OwnerProductGate;
@@ -198,6 +199,74 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
     let report = tokio::time::timeout(LIMIT, jobs.driver).await???;
     assert!(!report.queues.is_empty(), "{report:?}");
     assert!(report.jobs_taken >= 1, "{report:?}");
+    Ok(())
+}
+
+/// A server that runs changes no table (#17011). The jobs that look every minute for something to
+/// queue asked for the queue's tables and indexes each time, and PostgreSQL locks a table to make
+/// an index that is there already.
+#[tokio::test]
+async fn a_server_that_runs_changes_no_table() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let composition = composition(&services, &[]).await?;
+    let pool = &composition.datastores.postgres;
+    workers::ensure_queue(pool).await?;
+    let jobs = workers::start(&composition).await?;
+    for statement in [
+        "CREATE TABLE changes_noted (command text NOT NULL, statement text NOT NULL)",
+        "CREATE FUNCTION note_change() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN
+           INSERT INTO public.changes_noted VALUES (tg_tag, current_query()); END $$",
+        "CREATE EVENT TRIGGER note_change ON ddl_command_start EXECUTE FUNCTION note_change()",
+    ] {
+        sqlx::query(statement).execute(pool).await?;
+    }
+    let every_minute = [
+        "CloudConnection:ReadDueConnections",
+        "CloudStream:ReadDueEventHubs",
+        "DeviceManagementConnection:ReadDueConnections",
+        "LlmObservability:PullDueConnections",
+        "MonitorTemplate:SweepTemplateChanges",
+        "NetworkControllerConnection:ReadDueConnections",
+    ];
+    let queue = PgQueueBackend::new(pool.clone());
+    let mut queued = Vec::new();
+    for job in every_minute {
+        let spec = find_job_spec(job, false).ok_or(job)?;
+        let run = json!({ "jobName": job, "isScheduledRun": true, "data": {} });
+        let id = queue
+            .enqueue(&EnqueueJob::new(spec.queue.as_str(), run))
+            .await?;
+        queued.push(id.ok_or(job)?);
+    }
+    // These runs only: the server queues all its jobs of a minute besides.
+    tokio::time::timeout(LIMIT, async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*) FROM "ou_jobs"
+                   WHERE "id" = ANY($1) AND "status" IN ('queued', 'running')"#,
+            )
+            .bind(queued.as_slice())
+            .fetch_one(pool)
+            .await?;
+            if waiting == 0 {
+                return Ok::<_, sqlx::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
+    let noted: Vec<(String, String)> =
+        sqlx::query_as("SELECT command, statement FROM changes_noted")
+            .fetch_all(pool)
+            .await?;
+    assert!(noted.is_empty(), "{noted:?}");
+
+    composition.gate.begin_shutdown();
+    let report = tokio::time::timeout(LIMIT, jobs.driver).await???;
+    assert!(report.jobs_taken >= every_minute.len() as u64, "{report:?}");
     Ok(())
 }
 

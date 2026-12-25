@@ -327,9 +327,6 @@ pub async fn enqueue_device_management_read_now(
     }
 
     let queue = PgJobQueue::new(pool.clone());
-    queue.ensure_schema().await.map_err(|e| {
-        DomainError::ServiceUnavailable(format!("Could not initialize job queue schema: {e}"))
-    })?;
     let job = connection_read_job(
         DEVICE_MANAGEMENT_READ_QUEUE,
         "deviceManagementConnectionId",
