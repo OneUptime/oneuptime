@@ -1,5 +1,9 @@
 //! Guarded resource command execution, Proxmox API executor, and Resource/Host AI collector loops.
 
+use crate::docker_ai::OwnContainerReport;
+use crate::posture::{PostureProber, DEFAULT_PROBE_REFRESH};
+
+use super::before_change::refusal_before_change;
 use super::client_and_proxmox::*;
 use super::*;
 
@@ -213,6 +217,14 @@ pub async fn execute_resource_guarded_command(
     guarded: &GuardedCommand,
     program_override: Option<&str>,
 ) -> ResourceCommandExecutionResult {
+    if guarded.tier != ResourceCommandTier::Read {
+        if let Some(refusal) = refusal_before_change(config, env, guarded, program_override).await {
+            return never_ran(format!(
+                "{}: {refusal}",
+                refusal_prefix(Some(guarded.resource_type))
+            ));
+        }
+    }
     // A test seam: the binary each CLI executor starts in place of its own, in the same sandbox
     // and environment. Executors that speak an API run it as a host program would.
     let spawns_cli = matches!(
@@ -327,70 +339,9 @@ pub async fn execute_resource_guarded_command(
         AiResourceType::DockerHost
         | AiResourceType::PodmanHost
         | AiResourceType::DockerSwarmCluster => {
-            if guarded.resource_type == AiResourceType::DockerSwarmCluster
-                && guarded.tier != ResourceCommandTier::Read
-                && env
-                    .get_non_empty("DOCKER_SWARM_ROLE")
-                    .is_some_and(|r| r.eq_ignore_ascii_case("worker"))
-            {
-                return ResourceCommandExecutionResult {
-                    success: false,
-                    exit_code: -1,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    truncated: false,
-                    error: Some(
-                        "Refused: Docker Swarm write commands require a manager node, but this agent is on a worker node."
-                            .to_string(),
-                    ),
-                };
-            }
-            // The docker CLI's COMPLETE environment (Node's `buildDockerEnvironment`): the engine
-            // it talks to and an empty, private DOCKER_CONFIG, so no registry login or context of
-            // the agent's is ever read.
-            let docker_host = env
-                .get_non_empty("DOCKER_HOST")
-                .or_else(|| {
-                    (guarded.resource_type == AiResourceType::PodmanHost)
-                        .then(|| {
-                            env.get_non_empty("PODMAN_HOST")
-                                .or_else(|| env.get_non_empty("CONTAINER_HOST"))
-                        })
-                        .flatten()
-                })
-                .unwrap_or_else(|| {
-                    if guarded.resource_type == AiResourceType::PodmanHost {
-                        "unix:///run/podman/podman.sock".to_string()
-                    } else {
-                        "unix:///var/run/docker.sock".to_string()
-                    }
-                });
-            let api_version = env.get_non_empty("DOCKER_API_VERSION");
-            run_sandboxed(
-                guarded.resource_type,
-                &guarded.program,
-                binary,
-                &guarded.args,
-                &["docker-config"],
-                timeout,
-                |paths| {
-                    let mut docker = vec![
-                        ("PATH".to_string(), DEFAULT_SPAWN_PATH.to_string()),
-                        ("HOME".to_string(), paths.job.home().display().to_string()),
-                        ("DOCKER_HOST".to_string(), docker_host),
-                        ("DOCKER_CLI_HINTS".to_string(), "false".to_string()),
-                        ("NO_COLOR".to_string(), "1".to_string()),
-                    ];
-                    if let Some(config) = paths.private_dir("docker-config") {
-                        docker.push(("DOCKER_CONFIG".to_string(), config.display().to_string()));
-                    }
-                    if let Some(version) = api_version {
-                        docker.push(("DOCKER_API_VERSION".to_string(), version));
-                    }
-                    docker
-                },
-            )
-            .await
+            crate::docker_ai::DockerExecutor::new(guarded.resource_type, env, program_override)
+                .run(guarded)
+                .await
         }
         // Never a free-form aws, az or gcloud command: one operation of the catalog, carried
         // out as the API calls it maps to.
@@ -463,11 +414,9 @@ pub async fn handle_resource_command_job_with_env(
         job_heartbeat_interval,
     } = options;
     let checked = PrepareGuard::check(config, job, agent_resource_id, executor_protected_targets)
-        .and_then(|guarded| {
-            match executor_refusal(config, env, &guarded, executor_protected_targets) {
-                Some(refusal) => Err(refusal),
-                None => Ok(guarded),
-            }
+        .and_then(|guarded| match executor_refusal(config, env, &guarded) {
+            Some(refusal) => Err(refusal),
+            None => Ok(guarded),
         });
     let (outcome, was_stopped) = match checked {
         Ok(guarded) => {
@@ -577,13 +526,12 @@ pub async fn handle_resource_command_job_with_env(
 }
 
 /// Why the executor itself refuses a command every `PrepareGuard` check allowed, with the
-/// guard's prefix: a host's agent never changes a process that lives in a unit it protects, nor
-/// one it cannot identify (Node's `HostExecutor.getProtectedProcessRefusal`).
+/// guard's prefix, by its own settings: nothing is asked of the resource yet
+/// ([`refusal_before_change`] does that).
 pub(super) fn executor_refusal(
     config: &ResourceAiConfig,
     env: &EnvSource,
     guarded: &GuardedCommand,
-    executor_protected_targets: &[String],
 ) -> Option<String> {
     if guarded.resource_type.is_cloud() {
         return crate::cloud_ai::prepare_refusal(config, env, guarded);
@@ -591,13 +539,28 @@ pub(super) fn executor_refusal(
     if guarded.resource_type == AiResourceType::XcpNgPool {
         return crate::xcp_ng_ai::prepare_refusal(config, env, guarded);
     }
-    if guarded.resource_type != AiResourceType::Host || guarded.tier == ResourceCommandTier::Read {
-        return None;
-    }
-    let protected = merge_targets(&[&config.protected_targets, executor_protected_targets]);
-    crate::host_ai::HostProcess::system()
-        .protected_process_refusal(guarded, &protected)
-        .map(|refusal| format!("{}: {refusal}", refusal_prefix(config.resource_type)))
+    None
+}
+
+/// What the executor sees of its resource, and what its engine calls the agent's own container:
+/// asked once now, before the agent registers, then every minute on tasks of their own, so no
+/// heartbeat and no command waits for a slow resource. They end with the returned set.
+async fn start_looks(
+    prober: &PostureProber,
+    own_container: &OwnContainerReport,
+    shutdown: &watch::Receiver<bool>,
+) -> tokio::task::JoinSet<()> {
+    tokio::join!(prober.refresh(), own_container.refresh());
+    let mut looks = tokio::task::JoinSet::new();
+    let (prober, stop) = (prober.clone(), shutdown.clone());
+    looks.spawn(async move { prober.refresh_every(DEFAULT_PROBE_REFRESH, stop).await });
+    let (own_container, stop) = (own_container.clone(), shutdown.clone());
+    looks.spawn(async move {
+        own_container
+            .refresh_every(DEFAULT_PROBE_REFRESH, stop)
+            .await
+    });
+    looks
 }
 
 /// Ids of jobs already handled, so a re-delivered job is not run twice. The whole
@@ -680,19 +643,9 @@ pub(super) async fn run_resource_ai_loop(
         ),
         &crate::cloud_ai::protected_targets(&config, &ctx.env),
     ]);
-    // What the executor sees of its resource: once before the agent registers, then every
-    // minute on a task of its own, so no heartbeat and no command waits for a slow resource.
-    let prober = crate::posture::PostureProber::new(&config, &ctx.env);
-    prober.refresh().await;
-    let mut posture_refresh = tokio::task::JoinSet::new();
-    {
-        let (prober, stop) = (prober.clone(), shutdown.clone());
-        posture_refresh.spawn(async move {
-            prober
-                .refresh_every(crate::posture::DEFAULT_PROBE_REFRESH, stop)
-                .await
-        });
-    }
+    let prober = PostureProber::new(&config, &ctx.env);
+    let own_container = OwnContainerReport::new(config.resource_type, &ctx.env);
+    let _looks = start_looks(&prober, &own_container, &shutdown).await;
 
     // Build Proxmox guest power-task poller up front so it runs even while registration retries.
     let pve_poller = if config.proxmox_guest_tasks_enabled {
@@ -767,6 +720,7 @@ pub(super) async fn run_resource_ai_loop(
         }
         if registered_agent_id.is_none() {
             ctx.health.set_phase("registering");
+            let protected_targets = own_container.added_to(&protected_targets);
             let posture = config.build_posture_probed(
                 &protected_targets,
                 prober.latest().as_ref(),
@@ -848,7 +802,7 @@ pub(super) async fn run_resource_ai_loop(
             }
             _ = heartbeat_tick.tick() => {
                 let posture = config.build_posture_probed(
-                    &protected_targets,
+                    &own_container.added_to(&protected_targets),
                     prober.latest().as_ref(),
                     chrono::Utc::now(),
                 );
