@@ -28,7 +28,9 @@ use crate::refused_telemetry::{
     observe_refused_telemetry, REFUSED_TELEMETRY_OBSERVATION_RESULT_KEY,
     REFUSED_TELEMETRY_RESULT_KEY,
 };
-use crate::security_arrivals::{iso, read_page_end, ArrivalPlace, PartialWindow};
+use crate::security_arrivals::{
+    iso, read_page_end, ArrivalPlace, PartialWindow, Skipped, MAX_SCAN_BACKLOG,
+};
 use crate::security_data_arrivals::{Pipeline, AUDIT_LOG, NETWORK_FLOWS, RUM_SESSIONS, SPANS};
 use crate::security_event_dedupe::{
     find_existing_event_uids, lookup_of, DedupeSource, LookupOptions, TimeRange,
@@ -77,8 +79,6 @@ use uuid::Uuid;
 pub const TELEMETRY_SCAN_PAGE_SIZE: usize = 1000;
 /// The most records one scan of a source reads.
 pub const TELEMETRY_SCAN_MAX_RECORDS_PER_RUN: u64 = 20_000;
-/// A scan that fell further behind than this starts again from here.
-pub const TELEMETRY_SCAN_MAX_BACKLOG_IN_HOURS: i64 = 24;
 const MAX_MASS_DELETE_ACTORS: usize = 20;
 const MAX_RUM_USERS_PER_WINDOW: usize = 50;
 const MAX_RUM_SESSIONS_PER_USER: usize = 20;
@@ -703,7 +703,6 @@ async fn scan_source(
     let kind = source.kind;
     let plan = plan_of(kind);
     let until = now - plan.settle;
-    let oldest_allowed = now - Duration::hours(TELEMETRY_SCAN_MAX_BACKLOG_IN_HOURS);
     let mut cursor = source
         .cursor
         .as_deref()
@@ -715,13 +714,11 @@ async fn scan_source(
         _ => AUDIT_SCAN_ORDER_COLUMNS.len(),
     };
     let mut resume = PartialWindow::read(previous, cursor, order_columns);
-    let (mut skipped_from, mut skipped_to) = (String::new(), String::new());
-    if cursor < oldest_allowed {
-        skipped_from = iso(cursor);
-        skipped_to = iso(oldest_allowed);
-        cursor = oldest_allowed;
+    let skipped = Skipped::at(cursor, now);
+    if let Some(Skipped { from, to }) = skipped {
+        cursor = to;
         resume = PartialWindow::default();
-        tracing::warn!(project_id = %source.project_id, kind = kind.as_str(), "SecurityTelemetryScanner: the project fell more than {TELEMETRY_SCAN_MAX_BACKLOG_IN_HOURS} hours behind; what arrived between {skipped_from} and {skipped_to} was not read");
+        tracing::warn!(project_id = %source.project_id, kind = kind.as_str(), "SecurityTelemetryScanner: the project fell more than {} hours behind; what arrived between {} and {} was not read", MAX_SCAN_BACKLOG.num_hours(), iso(from), iso(to));
     }
     let scanned_from = cursor;
     let mut scan = SourceScan::default();
@@ -829,14 +826,12 @@ async fn scan_source(
         ("bySignal", json!(by_signal)),
         ("setAsideBySignal", json!(set_aside_by_signal)),
         ("windows", json!(windows)),
-        ("skippedBacklog", json!(!skipped_from.is_empty())),
-        ("skippedFrom", json!(skipped_from)),
-        ("skippedTo", json!(skipped_to)),
         ("scannedFrom", json!(iso(scanned_from))),
         ("scannedTo", json!(iso(cursor))),
     ] {
         result.insert(key.to_string(), value);
     }
+    Skipped::write(skipped, previous, now, &mut result);
     partial.write(&mut result);
     if kind == SecurityTelemetrySourceKind::Traces {
         let refused = observe_refused_telemetry(
