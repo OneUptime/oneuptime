@@ -1,8 +1,10 @@
 //! Hooks and validators for `Form` (Node's `FormService`), split into schema definitions
 //! (`schema`), field validation (`validate_fields`), target-settings/templates/IP validation
-//! (`validate_settings`), and `ModelHooks` (`hooks`).
+//! (`validate_settings`), the records a form names (`project_references`), and `ModelHooks`
+//! (`hooks`).
 
 mod hooks;
+mod project_references;
 mod schema;
 #[cfg(test)]
 mod tests;
@@ -13,7 +15,8 @@ pub use hooks::FormHooks;
 pub use schema::{assert_valid_share_key, get_default_form_fields, FormTargetType};
 pub use validate_fields::validate_form_fields;
 pub use validate_settings::{
-    validate_form_ip_allowlist, validate_form_target_settings, validate_form_templates,
+    describe_form_template, validate_form_ip_allowlist, validate_form_target_settings,
+    validate_form_templates,
 };
 
 /// Refusal when `Form.shareKey` on update is missing or not a UUID.
