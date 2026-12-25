@@ -69,12 +69,22 @@ pub(super) async fn queue_again_for_added_pages(
         .map_err(failed),
         Err(error) => Err(error),
     };
-    if let Err(error) = queued {
-        tracing::error!(
+    match queued {
+        Ok(queued) if queued.rows_affected() == 0 => {}
+        Ok(_) => {
+            let columns = [
+                "subscriberNotificationStatusOnIncidentCreated",
+                "subscriberNotificationStatusMessage",
+            ];
+            deps.service
+                .announce_update("Incident", &[incident_id], &columns)
+                .await;
+        }
+        Err(error) => tracing::error!(
             %incident_id,
             %error,
             "Status pages that were added to an incident while its subscribers were told of it may not be told"
-        );
+        ),
     }
 }
 
