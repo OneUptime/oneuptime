@@ -77,6 +77,9 @@ use super::*;
 /// The `/realtime` socket's name in the report.
 pub(super) const REALTIME_ROUTER: &str = "ou_realtime::RealtimeServer (/realtime/socket: the dashboard's live updates and the postmortems' shared documents, over Valkey pub/sub or single-node Tokio broadcast)";
 
+/// The Community Edition's answer at the Enterprise Edition's addresses, in the report.
+const ENTERPRISE_DASHBOARDS: &str = "ou_admin::enterprise_dashboards (/api/admin/health/overview, /queues, /redis, PostgreSQL's and ClickHouse's, the query console: 402 Payment Required)";
+
 /// The routes `ou_admin` serves, in the report.
 const ADMIN_ROUTER: &str = "ou_admin::build_admin_router (/api/ingress/certificates behind the cluster key, /api/status-page/custom-domain-allowed, /status/health on PgInstallationHealthFindings, /metrics/probe-scheduling, /api/admin/health, /api/admin/health/doctor, /api/admin/log-level, /api/admin/configuration, /api/admin/self-monitoring behind PgAuthResolver) on PostgreSQL, ClickHouse and AppCache";
 
@@ -243,6 +246,11 @@ pub(super) fn admin(context: &Context<'_>, builder: &mut Builder) {
     // Last, with every source above attached: `/status/health`, which an outside monitor watches,
     // then finds what OneUptime Health's page finds.
     let state = state.with_pg_installation_health(HealthThresholds::default());
+    // The addresses the Enterprise module serves: a server without it says so there.
+    if context.edition.module().is_none() {
+        let dashboards = ou_admin::enterprise_dashboards::routes(state.clone());
+        builder.mount(None, ENTERPRISE_DASHBOARDS, dashboards);
+    }
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
     builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }

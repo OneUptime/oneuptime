@@ -449,7 +449,8 @@ async fn the_role_mounts_the_module_routers_of_its_feature_sets() -> TestResult 
     let answer = send(&router, request(Method::GET, "/api/ee-test-api", &[])?).await?;
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
     // A module with no routers adds nothing to what the role mounts; and
-    // without a module, nothing of a module is mounted.
+    // without a module, nothing of a module is mounted: only the router that
+    // says at some of its addresses that they are the Enterprise Edition's.
     let (_, with_bare) = mounted(AppRole::All, Some(Arc::new(Bare)))?;
     let (_, community) = mounted(AppRole::All, None)?;
     let (on, off) = names(&with_bare);
@@ -457,7 +458,12 @@ async fn the_role_mounts_the_module_routers_of_its_feature_sets() -> TestResult 
         .iter()
         .chain(off.iter().map(|(name, _)| name))
         .any(|name| name.starts_with("test ")));
-    assert_eq!(names(&community), (on, off));
+    let (says_so, on_without): (Vec<&str>, Vec<&str>) = names(&community)
+        .0
+        .into_iter()
+        .partition(|name| name.starts_with("ou_admin::enterprise_dashboards "));
+    assert_eq!(says_so.len(), 1, "{says_so:?}");
+    assert_eq!((on_without, names(&community).1), (on, off));
     Ok(())
 }
 
