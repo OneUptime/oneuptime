@@ -568,7 +568,7 @@ impl ExternalMcpToolExecutor for EngineTools {
 }
 
 /// A time as the server writes it (`OneUptimeDate.getDateAsFormattedString`).
-fn formatted_date(at: DateTime<Utc>) -> String {
+pub(crate) fn formatted_date(at: DateTime<Utc>) -> String {
     at.format("%b %-d, %Y, %H:%M UTC").to_string()
 }
 
