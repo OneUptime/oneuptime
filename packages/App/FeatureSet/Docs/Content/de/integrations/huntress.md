@@ -114,7 +114,7 @@ Der Trigger öffnet sich mit Huntress: seiner URL, einem Haken neben jedem erled
 
 | Wert | Was er enthält |
 | --- | --- |
-| **Ereignis** | `created`, `comment-added` oder `closed`. Eine Meldung, die schon geschlossen oder verworfen ist, ist `closed`, gleich welches Ereignis sie brachte. |
+| **Ereignis** | `created`, `comment-added` oder `closed`. Ein Kommentar ist `comment-added`, gleich welchen Status die Meldung hat. Jedes andere Ereignis einer Meldung, die schon geschlossen oder verworfen ist, ist `closed`. |
 | **Berichts-ID** | Die Nummer der Meldung in Huntress. |
 | **Schweregrad** | `critical`, `high` oder `low`. |
 | **Status** | Der Status der Meldung in Huntress, etwa `sent`, `closed` oder `dismissed`. |

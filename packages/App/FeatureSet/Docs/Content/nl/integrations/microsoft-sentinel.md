@@ -239,7 +239,7 @@ De **Laatste fout** van de verbinding bewaart de volledige foutmelding, met refe
   - `AADSTS90002` of `HTTP 404`: die tenant bestaat niet. De **Directory-ID (tenant)** is verkeerd, of hij staat in de andere cloud: controleer **Cloud**.
   - `HTTP 429` of `HTTP 5xx`: Microsoft Entra ID beperkt verzoeken of is niet beschikbaar. De volgende poll probeert het opnieuw.
 - `Microsoft Sentinel token request returned ...`: Microsoft Entra ID antwoordde met iets onbruikbaars, bijvoorbeeld een body die geen JSON is of geen `access_token` heeft. Dat is meestal een proxy of gateway ertussen.
-- `Microsoft Sentinel token request failed:`, zonder status, of `Microsoft Sentinel token request timed out after ... seconds with no response`: het verzoek kreeg geen antwoord. Controleer DNS, TLS en uitgaand HTTPS van de OneUptime-app en -workers naar `login.microsoftonline.com`.
+- `Microsoft Sentinel token request did not complete: ...`: het verzoek kreeg geen antwoord: een time-out, een naam die niet wordt omgezet, een certificaat dat OneUptime niet vertrouwt, of een geweigerd adres. Controleer DNS, TLS en uitgaand HTTPS van de OneUptime-app en -workers naar `login.microsoftonline.com`.
 :::
 
 :::details Last Error begint met `Microsoft Sentinel incidents list`
@@ -250,7 +250,7 @@ De **Laatste fout** van de verbinding bewaart de volledige foutmelding, met refe
   - `HTTP 429` of `HTTP 5xx`: Azure Resource Manager beperkt verzoeken of is niet beschikbaar. De volgende poll probeert het opnieuw.
   - `HTTP 400`: Azure Resource Manager weigerde het verzoek, dat OneUptime opbouwt en niet je instellingen. Stuur het bericht naar de support van OneUptime.
 - `Microsoft Sentinel incidents list returned ...`: Azure antwoordde `200`, maar zonder leesbare pagina met incidenten, of met een `nextLink` naar een andere host, die de verbinding weigert zodat het token Azure Resource Manager nooit verlaat. Dit wordt gemeld in plaats van als een leeg venster te worden opgevat, zodat de cursor nooit voorbij incidenten gaat die niemand heeft gelezen.
-- `Microsoft Sentinel incidents list failed:`, zonder status, of `Microsoft Sentinel incidents list timed out after ... seconds with no response`: het verzoek kreeg geen antwoord. Controleer uitgaand HTTPS van de OneUptime-workers naar `management.azure.com`, of `management.usgovcloudapi.net`.
+- `Microsoft Sentinel incidents list did not complete: ...`: het verzoek kreeg geen antwoord: een time-out, een naam die niet wordt omgezet, een certificaat dat OneUptime niet vertrouwt, of een geweigerd adres. Controleer uitgaand HTTPS van de OneUptime-workers naar `management.azure.com`, of `management.usgovcloudapi.net`.
 :::
 
 :::details Last Polled is Never en Last Error is leeg

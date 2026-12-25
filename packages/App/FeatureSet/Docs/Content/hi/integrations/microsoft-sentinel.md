@@ -239,7 +239,7 @@ Azure पोर्टल में वर्कस्पेस का **Tables �
   - `AADSTS90002` या `HTTP 404`: ऐसा कोई टेनेंट नहीं है। **डायरेक्टरी (टेनेंट) ID** गलत है, या यह दूसरे क्लाउड में है: **क्लाउड** जांचें।
   - `HTTP 429` या `HTTP 5xx`: Microsoft Entra ID थ्रॉटल कर रहा है या उपलब्ध नहीं है। अगला पोल फिर से कोशिश करता है।
 - `Microsoft Sentinel token request returned ...`: Microsoft Entra ID ने कुछ अनुपयोगी लौटाया, जैसे ऐसी बॉडी जो JSON नहीं है या जिसमें `access_token` नहीं है। आमतौर पर यह बीच में मौजूद कोई प्रॉक्सी या गेटवे होता है।
-- बिना स्टेटस के `Microsoft Sentinel token request failed:`, या `Microsoft Sentinel token request timed out after ... seconds with no response`: अनुरोध को कोई जवाब नहीं मिला। OneUptime ऐप और वर्कर से `login.microsoftonline.com` तक DNS, TLS और आउटबाउंड HTTPS जांचें।
+- `Microsoft Sentinel token request did not complete: ...`: अनुरोध को कोई जवाब नहीं मिला: टाइम आउट, ऐसा नाम जो रिज़ॉल्व नहीं होता, ऐसा सर्टिफ़िकेट जिस पर OneUptime भरोसा नहीं करता, या अस्वीकार किया गया पता। OneUptime ऐप और वर्कर से `login.microsoftonline.com` तक DNS, TLS और आउटबाउंड HTTPS जांचें।
 :::
 
 :::details Last Error `Microsoft Sentinel incidents list` से शुरू होता है
@@ -250,7 +250,7 @@ Azure पोर्टल में वर्कस्पेस का **Tables �
   - `HTTP 429` या `HTTP 5xx`: Azure Resource Manager थ्रॉटल कर रहा है या उपलब्ध नहीं है। अगला पोल फिर से कोशिश करता है।
   - `HTTP 400`: Azure Resource Manager ने क्वेरी अस्वीकार की, जिसे OneUptime बनाता है, आपकी सेटिंग्स नहीं। संदेश OneUptime सपोर्ट को भेजें।
 - `Microsoft Sentinel incidents list returned ...`: Azure ने `200` लौटाया, पर घटनाओं का कोई पढ़ने योग्य पेज नहीं, या किसी दूसरे होस्ट का `nextLink`, जिसे कनेक्टर अस्वीकार करता है ताकि टोकन कभी Azure Resource Manager से बाहर न जाए। इसे खाली विंडो मानने के बजाय रिपोर्ट किया जाता है, ताकि कर्सर कभी उन घटनाओं से आगे न बढ़े जिन्हें किसी ने नहीं पढ़ा।
-- बिना स्टेटस के `Microsoft Sentinel incidents list failed:`, या `Microsoft Sentinel incidents list timed out after ... seconds with no response`: अनुरोध को कोई जवाब नहीं मिला। OneUptime वर्कर से `management.azure.com`, या `management.usgovcloudapi.net` तक आउटबाउंड HTTPS जांचें।
+- `Microsoft Sentinel incidents list did not complete: ...`: अनुरोध को कोई जवाब नहीं मिला: टाइम आउट, ऐसा नाम जो रिज़ॉल्व नहीं होता, ऐसा सर्टिफ़िकेट जिस पर OneUptime भरोसा नहीं करता, या अस्वीकार किया गया पता। OneUptime वर्कर से `management.azure.com`, या `management.usgovcloudapi.net` तक आउटबाउंड HTTPS जांचें।
 :::
 
 :::details Last Polled Never है और Last Error खाली है

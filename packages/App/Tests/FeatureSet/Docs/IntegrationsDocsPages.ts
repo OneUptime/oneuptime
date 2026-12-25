@@ -1149,7 +1149,7 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Every alert gets an issue.",
     "The first few seconds can miss the issue.",
     "Private and public mean different things in Jira.",
-    "Edit comments follow saves, not changes.",
+    "Edit comments say how the record stands, not what changed.",
     "Formatting does not cross over.",
     "Workflows created before the Jira Site URL link the issue at the site the event names.",
     "A bad or expired token rarely says so.",

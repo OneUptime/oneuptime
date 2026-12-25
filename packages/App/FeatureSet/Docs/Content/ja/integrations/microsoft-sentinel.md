@@ -239,7 +239,7 @@ Azure portal で、ワークスペースの **Tables → Create → New custom l
   - `AADSTS90002` または `HTTP 404`: そのテナントは存在しません。**ディレクトリ (テナント) ID** が誤っているか、もう一方のクラウドにあります。**クラウド** を確認します。
   - `HTTP 429` または `HTTP 5xx`: Microsoft Entra ID がリクエストを制限しているか、利用できません。次のポーリングで再試行されます。
 - `Microsoft Sentinel token request returned ...`: Microsoft Entra ID が、JSON でない本文や `access_token` のない本文など、使えない応答を返しました。通常は間にあるプロキシやゲートウェイが原因です。
-- ステータスのない `Microsoft Sentinel token request failed:`、または `Microsoft Sentinel token request timed out after ... seconds with no response`: リクエストに応答がありませんでした。OneUptime のアプリと worker から `login.microsoftonline.com` への DNS、TLS、送信 HTTPS を確認します。
+- `Microsoft Sentinel token request did not complete: ...`: リクエストに応答がありませんでした。タイムアウト、解決できない名前、OneUptime が信頼しない証明書、または拒否されたアドレスです。OneUptime のアプリと worker から `login.microsoftonline.com` への DNS、TLS、送信 HTTPS を確認します。
 :::
 
 :::details 最終エラーが `Microsoft Sentinel incidents list` で始まる
@@ -250,7 +250,7 @@ Azure portal で、ワークスペースの **Tables → Create → New custom l
   - `HTTP 429` または `HTTP 5xx`: Azure Resource Manager がリクエストを制限しているか、利用できません。次のポーリングで再試行されます。
   - `HTTP 400`: Azure Resource Manager がリクエストを拒否しました。リクエストを組み立てているのはあなたの設定ではなく OneUptime です。メッセージを OneUptime サポートに送ってください。
 - `Microsoft Sentinel incidents list returned ...`: Azure は `200` を返しましたが、読み取れるインシデントのページがないか、別のホストへの `nextLink` が含まれていました。接続はこのリンクを拒否し、トークンが Azure Resource Manager の外に出ないようにします。誰も読んでいないインシデントをカーソルが飛び越えないよう、空の時間枠とは見なさずに報告します。
-- ステータスのない `Microsoft Sentinel incidents list failed:`、または `Microsoft Sentinel incidents list timed out after ... seconds with no response`: リクエストに応答がありませんでした。OneUptime の worker から `management.azure.com` または `management.usgovcloudapi.net` への送信 HTTPS を確認します。
+- `Microsoft Sentinel incidents list did not complete: ...`: リクエストに応答がありませんでした。タイムアウト、解決できない名前、OneUptime が信頼しない証明書、または拒否されたアドレスです。OneUptime の worker から `management.azure.com` または `management.usgovcloudapi.net` への送信 HTTPS を確認します。
 :::
 
 :::details 最終ポーリングが Never で、最終エラーが空

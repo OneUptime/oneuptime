@@ -359,6 +359,8 @@ flowchart TB
 | Wert, der „wiederhergestellt“ bedeutet | `resolved` | Der genaue Wert, der die Erholung kennzeichnet |
 | Max. Vorfälle pro Anfrage | `100` (Standard) | Sicherheitsgrenze, damit ein Feld mit vielen Werten keine unbegrenzte Zahl von Vorfällen eröffnet |
 
+**Max. Vorfälle pro Anfrage** begrenzt, wie viele Werte einer Anfrage gelesen werden. Brauchen mehr als 50 davon auf einmal einen neuen Vorfall, erhalten die ersten 50 ihren eigenen, und für den Rest wird ein weiterer Vorfall eröffnet: Sein Titel nennt, für wie viele Werte er steht, seine Beschreibung zählt sie auf, und er wird behoben, sobald der letzte von ihnen behoben ist. Für Warnungen gilt dasselbe.
+
 Die Gruppierung gehört zu dem Kriterium, in dem sie eingeschaltet ist. Die anderen Kriterien des Monitors gruppieren nicht: Trifft eines von ihnen auf eine Anfrage zu, eröffnet es seinen Vorfall und seine Warnung wie auf einem Monitor, bei dem kein Kriterium gruppiert.
 
 ### Pfadsyntax

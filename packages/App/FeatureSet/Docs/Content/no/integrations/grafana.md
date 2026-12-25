@@ -82,7 +82,7 @@ https://oneuptime.com/heartbeat/<secret key>
 En selvdriftet installasjon har sin egen vert i stedet for `oneuptime.com`.
 :::
 
-Hvert varsel i en varsling åpner sin egen hendelse, opptil **Maks. hendelser per forespørsel** (`100` med mindre du endrer det), og hvert varsels egen `status` avgjør når hendelsen løses. Grafanas `fingerprint` identifiserer et varsel ut fra etikettene, så det er verdien du skal gruppere etter. Se [Motta varsler fra et annet system](/docs/monitor/incoming-request-monitor#motta-varsler-fra-et-annet-system) for hva hver innstilling gjør.
+Hvert varsel i en varsling åpner sin egen hendelse, og hvert varsels egen `status` avgjør når hendelsen løses. Høyst **Maks. hendelser per forespørsel** varsler fra én varsling leses (`100` med mindre du endrer det). Når mer enn 50 av dem trenger en ny hendelse samtidig, får de første 50 sin egen, og én hendelse til åpnes for resten: beskrivelsen nevner dem, og den løses sammen med det siste av dem. Grafanas `fingerprint` identifiserer et varsel ut fra etikettene, så det er verdien du skal gruppere etter. Se [Motta varsler fra et annet system](/docs/monitor/incoming-request-monitor#motta-varsler-fra-et-annet-system) for hva hver innstilling gjør.
 
 > [!WARNING]
 > Ikke grupper etter en etikett som alle varslene i en varsling deler. Grafanas standard varslingspolicy grupperer varsler etter `grafana_folder` og `alertname`, så alle varslene i én varsling har samme `alertname`: gruppering etter `requestBody.alerts[*].labels.alertname` slår sammen hele varslingen til én hendelse.

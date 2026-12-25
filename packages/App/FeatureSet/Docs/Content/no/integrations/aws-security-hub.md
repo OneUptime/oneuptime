@@ -182,9 +182,9 @@ AWS avviste forespørselen. Meldingen siterer feilkoden fra AWS, eller AWS' egne
 - `HTTP 400`: Security Hub avviste spørringen, som OneUptime bygger, ikke innstillingene dine. Send meldingen til OneUptimes brukerstøtte.
 :::
 
-:::details Last Error sier `returned`, `timed out` eller `Could not reach data source`
+:::details Last Error sier `returned` eller `did not complete`
 - `returned a non-JSON body` eller `returned an unrecognized response shape`: noe annet enn Security Hub svarte, for eksempel påloggingssiden til en proxy eller en gateway som skriver om svar. Det rapporteres i stedet for å bli tatt som et tomt vindu, slik at markøren aldri flytter seg forbi funn som ingen har lest.
-- `timed out after 60 seconds with no response`, eller `failed: Could not reach data source`: forespørselen fikk ikke noe svar. Endepunktene til Security Hub er offentlige, så kontroller DNS, brannmurer og proxyer mellom OneUptime-appen og -workerne og `securityhub.<region>.amazonaws.com`.
+- `did not complete`: forespørselen fikk ikke noe svar: et tidsavbrudd, et navn som ikke kan slås opp, et sertifikat OneUptime ikke stoler på, eller en avvist adresse. Endepunktene til Security Hub er offentlige, så kontroller DNS, brannmurer og proxyer mellom OneUptime-appen og -workerne og `securityhub.<region>.amazonaws.com`.
 :::
 
 :::details Last Polled er Never og Last Error er tom

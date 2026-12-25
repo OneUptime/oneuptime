@@ -276,7 +276,7 @@ CrowdSec Console 以 Raw IP List 整合的形式提供你的組織訂閱的封�
 | **Sign in to the Local API** | `POST /v1/watchers/login` 接受該機器及其密碼，或其用戶端憑證，並指明它以哪台機器的身分登入。 |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` 有回應，以及允許清單中有多少位址和範圍。早於 1.6.8 的 Local API 沒有允許清單，會通過此檢查。 |
 | **Block with CrowdSec** | 僅在開啟 **使用 CrowdSec 封鎖位址** 時：該機器能讀回 OneUptime 的決策，以及有多少個正在生效。它不變更任何內容。 |
-| **Background workers**、**Security event storage** | OneUptime 自身的一側：有程序在處理 Worker 佇列的作業（這些作業儲存 CrowdSec 傳送的內容），安全性事件儲存能夠回應。 |
+| **Background workers**、**Security event storage** | OneUptime 自身的一側：有程序在處理 Worker 佇列的作業（這些作業把你的封鎖寫入 CrowdSec），存放 CrowdSec 警示的安全性事件儲存能夠回應。 |
 | **Alerts received** | 針對已儲存的連線：最後一個警示何時到達。尚無警示時為警告，並說明如何傳送測試警示。 |
 
 測試從不封鎖或移除任何內容。**複製報告** 會把檢查清單複製為 JSON，不包含密碼或權杖。
@@ -317,7 +317,7 @@ CrowdSec Console 以 Raw IP List 整合的形式提供你的組織訂閱的封�
 :::
 
 :::details CrowdSec 傳送了警示，但沒有儲存任何警示
-CrowdSec 傳送的內容由背景工作程序儲存：在應用程式上設定了 `DISABLE_QUEUE_WORKERS=true` 且沒有單獨工作程序部署的自行託管安裝中，警示會被接收，卻永遠不會被儲存。**測試連線** 會把它顯示為失敗的 **Background workers** 檢查。把它設為 `false`，或執行工作程序部署（Helm：`worker.enabled: true`）。
+OneUptime 在送來內容的那個請求之內就儲存 CrowdSec 傳送的內容，無論背景工作程序是否在執行：之後不會再儲存任何內容。當警示無法儲存時，它會傳回帶有 `Retry-After` 的 `503`，**測試連線** 會顯示失敗的 **Security event storage** 檢查。在自行託管安裝中，請檢查 ClickHouse 是否在執行，以及應用程式能否存取它。
 :::
 
 ## 後續步驟

@@ -359,6 +359,8 @@ flowchart TB
 | Waarde die hersteld betekent | `resolved` | De exacte waarde die het herstel markeert |
 | Max. incidenten per verzoek | `100` (standaard) | Veiligheidsgrens, zodat een veld met veel waarden geen onbegrensd aantal incidenten kan openen |
 
+**Max. incidenten per verzoek** begrenst hoeveel waarden van één verzoek worden gelezen. Wanneer er meer dan 50 tegelijk een nieuw incident nodig hebben, krijgen de eerste 50 hun eigen, en opent er voor de rest nog één incident: de titel zegt voor hoeveel waarden het staat, de beschrijving noemt ze, en het wordt opgelost zodra de laatste ervan is hersteld. Voor waarschuwingen geldt hetzelfde.
+
 Groepering hoort bij het criterium waarin ze is ingeschakeld. De andere criteria van de monitor groeperen niet: als een ervan overeenkomt met een verzoek, opent het zijn incident en waarschuwing zoals op een monitor waarop geen enkel criterium groepeert.
 
 ### Syntaxis van paden

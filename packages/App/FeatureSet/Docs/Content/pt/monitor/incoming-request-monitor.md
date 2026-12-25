@@ -359,6 +359,8 @@ flowchart TB
 | Valor que significa recuperado | `resolved` | O valor exato que marca a recuperação |
 | Máximo de incidentes por requisição | `100` (padrão) | Limite de segurança para que um campo com muitos valores não abra incidentes sem limite |
 
+**Máximo de incidentes por requisição** limita quantos valores de uma requisição são lidos. Quando mais de 50 deles precisam de um incidente novo ao mesmo tempo, os 50 primeiros recebem o seu, e mais um incidente é aberto para o restante: o título diz por quantos valores ele responde, a descrição os nomeia, e ele se resolve quando o último deles se recupera. Com os alertas é igual.
+
 O agrupamento pertence ao critério em que está ligado. Os outros critérios do monitor não agrupam: quando um deles corresponde a uma solicitação, abre o seu incidente e o seu alerta como faria em um monitor em que nenhum critério agrupa.
 
 ### Sintaxe dos caminhos

@@ -1,6 +1,6 @@
 # Log di sistema Okta
 
-Importa l'[Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) negli eventi di sicurezza di OneUptime: accessi, verifiche MFA, modifiche ad account e gruppi, e i rilevamenti di minacce di Okta stesso. Lì li cerchi accanto a log, trace e metriche, li correli con ogni altra fonte e chiami la reperibilità per quelli che contano. OneUptime li legge con un token API che crei tu, e non modifica nulla in Okta.
+Importa l'[Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) negli eventi di sicurezza di OneUptime: accessi, verifiche MFA, modifiche ad account e gruppi, e i rilevamenti di minacce di Okta stesso. Lì li cerchi accanto a log, trace e metriche, li correli con ogni altra fonte e chiami la reperibilità per quelli che contano. OneUptime li legge con un token API che crei tu, e non modifica nulla in Okta, a meno che tu non permetta ai tuoi [playbook](/docs/telemetry/security-cases#contenimento) di sospendere e disconnettere utenti lì.
 
 :::cards
 - [Configurare la connessione](#configurare-la-connessione): Un token API e il modulo della connessione.
@@ -24,7 +24,7 @@ Ogni minuto, OneUptime interroga ogni connessione abilitata il cui intervallo di
 ## Prima di iniziare
 
 - In OneUptime, il ruolo Proprietario del progetto, Amministratore del progetto o Amministratore della sicurezza. I ruoli Membro della sicurezza e Visualizzatore della sicurezza vedono le connessioni e la cronologia delle loro esecuzioni, ma non possono modificarle.
-- Un amministratore Okta che possa vedere il System Log, per creare il token. Un token può fare ciò che può il suo amministratore, quindi usa un Read-only Administrator: legge il System Log e non modifica nulla. Un amministratore in sola lettura vede anche utenti, gruppi, app e impostazioni, quindi custodisci il token come una password.
+- Un amministratore Okta che possa vedere il System Log, per creare il token. Un token può fare ciò che può il suo amministratore, quindi usa un Read-only Administrator: legge il System Log e non modifica nulla. Un amministratore in sola lettura vede anche utenti, gruppi, app e impostazioni, quindi custodisci il token come una password. Perché i playbook possano sospendere, riattivare e disconnettere utenti (vedi [Contenimento](/docs/telemetry/security-cases#contenimento)), usa un amministratore che gestisce quegli utenti.
 - Idealmente, un account di servizio per quell'amministratore. Okta disattiva un token quando il suo amministratore viene disattivato, e quando resta inutilizzato per 30 giorni. Il polling lo usa ogni pochi minuti, quindi resta in uso finché la connessione è abilitata.
 - Se la tua organizzazione accetta chiamate API solo da una zona di rete, una zona che contenga gli indirizzi da cui chiama OneUptime: su OneUptime Cloud, i suoi indirizzi in uscita, e su un'installazione self-hosted, l'indirizzo pubblico dei tuoi host dell'app e dei worker.
 

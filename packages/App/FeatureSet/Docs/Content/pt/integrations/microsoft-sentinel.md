@@ -239,7 +239,7 @@ O **Último erro** da conexão guarda a mensagem de erro completa, com as creden
   - `AADSTS90002` ou `HTTP 404`: esse locatário não existe. O **ID do diretório (tenant)** está errado, ou ele está na outra nuvem: verifique **Nuvem**.
   - `HTTP 429` ou `HTTP 5xx`: o Microsoft Entra ID está limitando as requisições ou está indisponível. A consulta seguinte tenta de novo.
 - `Microsoft Sentinel token request returned ...`: o Microsoft Entra ID respondeu com algo inutilizável, por exemplo um corpo que não é JSON ou sem `access_token`. Normalmente é um proxy ou um gateway no meio.
-- `Microsoft Sentinel token request failed:`, sem status, ou `Microsoft Sentinel token request timed out after ... seconds with no response`: a requisição não teve resposta. Verifique o DNS, o TLS e o HTTPS de saída do aplicativo e dos workers do OneUptime para `login.microsoftonline.com`.
+- `Microsoft Sentinel token request did not complete: ...`: a requisição não recebeu resposta: um tempo limite esgotado, um nome que não resolve, um certificado em que o OneUptime não confia, ou um endereço recusado. Verifique o DNS, o TLS e o HTTPS de saída do aplicativo e dos workers do OneUptime para `login.microsoftonline.com`.
 :::
 
 :::details Last Error começa com `Microsoft Sentinel incidents list`
@@ -250,7 +250,7 @@ O **Último erro** da conexão guarda a mensagem de erro completa, com as creden
   - `HTTP 429` ou `HTTP 5xx`: o Azure Resource Manager está limitando as requisições ou está indisponível. A consulta seguinte tenta de novo.
   - `HTTP 400`: o Azure Resource Manager recusou a requisição, que o OneUptime monta, e não as suas configurações. Envie a mensagem para o suporte do OneUptime.
 - `Microsoft Sentinel incidents list returned ...`: o Azure respondeu `200`, mas sem uma página de incidentes legível, ou com um `nextLink` para outro host, que a conexão recusa para que o token nunca saia do Azure Resource Manager. Isso é relatado em vez de tratado como uma janela vazia, para que o cursor nunca passe de incidentes que ninguém leu.
-- `Microsoft Sentinel incidents list failed:`, sem status, ou `Microsoft Sentinel incidents list timed out after ... seconds with no response`: a requisição não teve resposta. Verifique o HTTPS de saída dos workers do OneUptime para `management.azure.com`, ou `management.usgovcloudapi.net`.
+- `Microsoft Sentinel incidents list did not complete: ...`: a requisição não recebeu resposta: um tempo limite esgotado, um nome que não resolve, um certificado em que o OneUptime não confia, ou um endereço recusado. Verifique o HTTPS de saída dos workers do OneUptime para `management.azure.com`, ou `management.usgovcloudapi.net`.
 :::
 
 :::details Last Polled é Never e Last Error está vazio

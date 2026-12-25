@@ -114,7 +114,7 @@ Huntress는 각 인시던트 보고서에 세 가지 심각도 중 하나를 붙
 
 | 값 | 담긴 내용 |
 | --- | --- |
-| **이벤트** | `created`, `comment-added`, `closed` 중 하나. 이미 닫혔거나 기각된 보고서는 어떤 이벤트로 왔든 `closed`입니다. |
+| **이벤트** | `created`, `comment-added`, `closed` 중 하나. 댓글은 보고서의 상태와 상관없이 `comment-added`입니다. 이미 닫혔거나 기각된 보고서의 다른 이벤트는 모두 `closed`입니다. |
 | **보고서 ID** | Huntress에서의 보고서 번호. |
 | **심각도** | `critical`, `high`, `low` 중 하나. |
 | **상태** | Huntress에서의 보고서 상태(예: `sent`, `closed`, `dismissed`). |

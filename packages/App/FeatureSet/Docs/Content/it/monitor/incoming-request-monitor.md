@@ -359,6 +359,8 @@ flowchart TB
 | Valore che indica il ripristino | `resolved` | Il valore esatto che segnala il ripristino |
 | Numero massimo di incidenti per richiesta | `100` (predefinito) | Limite di sicurezza, perché un campo con molti valori non possa aprire incidenti senza limiti |
 
+**Numero massimo di incidenti per richiesta** limita quanti valori di una richiesta vengono letti. Quando più di 50 di loro hanno bisogno di un nuovo incidente insieme, i primi 50 ricevono il proprio, e per gli altri si apre un incidente in più: il titolo dice per quanti valori vale, la descrizione li elenca, e si risolve quando l'ultimo di loro è rientrato. Per gli avvisi vale lo stesso.
+
 Il raggruppamento appartiene al criterio in cui è attivato. Gli altri criteri del monitor non raggruppano: quando uno di essi corrisponde a una richiesta, apre il suo incidente e il suo avviso come farebbe su un monitor in cui nessun criterio raggruppa.
 
 ### Sintassi dei percorsi

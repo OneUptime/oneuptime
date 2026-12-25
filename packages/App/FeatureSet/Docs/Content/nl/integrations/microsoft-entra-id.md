@@ -1,6 +1,6 @@
 # Microsoft Entra ID
 
-Importeer de aanmeldingen, directorywijzigingen en risicodetecties van [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) in de beveiligingsgebeurtenissen van OneUptime en, als je wilt, de aanmeldingen die apps op de achtergrond doen en de activiteit van Exchange, SharePoint, OneDrive en Teams uit het [Microsoft 365-auditlogboek](https://learn.microsoft.com/en-us/purview/audit-log-activities). Daar doorzoek je ze naast je logs, traces en metrics, correleer je ze met elke andere bron en roep je de dienst op voor wat ertoe doet. OneUptime leest ze met een app-registratie die jij maakt, en verandert niets in je tenant.
+Importeer de aanmeldingen, directorywijzigingen en risicodetecties van [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) in de beveiligingsgebeurtenissen van OneUptime en, als je wilt, de aanmeldingen die apps op de achtergrond doen en de activiteit van Exchange, SharePoint, OneDrive en Teams uit het [Microsoft 365-auditlogboek](https://learn.microsoft.com/en-us/purview/audit-log-activities). Daar doorzoek je ze naast je logs, traces en metrics, correleer je ze met elke andere bron en roep je de dienst op voor wat ertoe doet. OneUptime leest ze met een app-registratie die jij maakt, en verandert niets in je tenant, tenzij je je [playbooks](/docs/telemetry/security-cases#inperking) daar gebruikers laat opschorten en afmelden.
 
 :::cards
 - [De verbinding instellen](#de-verbinding-instellen): Een app-registratie, haar machtigingen en het formulier van de verbinding.
@@ -92,7 +92,7 @@ Met **Microsoft 365-auditlogboek** aan worden de records waarop een beveiligings
 | Een Exchange-cmdlet, zoals `New-InboxRule` of `Set-Mailbox`, een regel voor het Postvak IN die in Outlook is gemaakt, of e-mail die als iemand anders is verzonden | API Activity (`6003`) | Medium als ze e-mail doorstuurt, met `microsoft365.forwardsMail` op `true` |
 | Een toegekende postvakmachtiging, zoals `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | Een bestand dat in SharePoint of OneDrive is gedeeld | File Hosting Activity (`6006`) | Low met een gast of een link die iedereen kan openen, met `microsoft365.sharedOutside` op `true` |
-| Een sitecollectiebeheerder toegevoegd of verwijderd | User Access Management (`3005`) | Low |
+| Een sitecollectiebeheerder toegevoegd of verwijderd | User Access Management (`3005`) | Low bij toevoegen, Informational bij verwijderen |
 | Malware- of phishingmail gevonden door Microsoft Defender for Office 365 | Detection Finding (`2004`) | High voor malware, Medium voor phishing |
 | Een waarschuwing die Microsoft 365 gaf | Detection Finding (`2004`) | Die van de waarschuwing zelf |
 | Een app, bot of connector die aan een team is toegevoegd | Application Lifecycle (`6002`) | Low |

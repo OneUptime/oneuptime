@@ -1,6 +1,6 @@
 # Microsoft Entra ID
 
-Importe os logins, as mudanças de diretório e as detecções de risco do [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) para os eventos de segurança do OneUptime e, se quiser, os logins que os aplicativos fazem em segundo plano e a atividade do Exchange, do SharePoint, do OneDrive e do Teams do [log de auditoria do Microsoft 365](https://learn.microsoft.com/en-us/purview/audit-log-activities). Lá você os pesquisa ao lado dos seus logs, traces e métricas, correlaciona-os com todas as outras fontes e aciona o plantão para os que importam. O OneUptime os lê com um registro de aplicativo que você cria, e não muda nada no seu locatário.
+Importe os logins, as mudanças de diretório e as detecções de risco do [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) para os eventos de segurança do OneUptime e, se quiser, os logins que os aplicativos fazem em segundo plano e a atividade do Exchange, do SharePoint, do OneDrive e do Teams do [log de auditoria do Microsoft 365](https://learn.microsoft.com/en-us/purview/audit-log-activities). Lá você os pesquisa ao lado dos seus logs, traces e métricas, correlaciona-os com todas as outras fontes e aciona o plantão para os que importam. O OneUptime os lê com um registro de aplicativo que você cria, e não muda nada no seu locatário, a menos que você deixe seus [playbooks](/docs/telemetry/security-cases#contenção) suspenderem e desconectarem usuários lá.
 
 :::cards
 - [Configurar a conexão](#configurar-a-conexão): Um registro de aplicativo, as permissões dele e o formulário da conexão.
@@ -92,7 +92,7 @@ Com **Log de auditoria do Microsoft 365** ativado, os registros sobre os quais u
 | Um cmdlet do Exchange, como `New-InboxRule` ou `Set-Mailbox`, uma regra de caixa de entrada criada no Outlook, ou e-mail enviado como outra pessoa | API Activity (`6003`) | Medium quando encaminha e-mail, com `microsoft365.forwardsMail` definido como `true` |
 | Uma permissão de caixa de correio concedida, como `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | Um arquivo compartilhado no SharePoint ou no OneDrive | File Hosting Activity (`6006`) | Low com um convidado ou um link que qualquer pessoa pode abrir, com `microsoft365.sharedOutside` definido como `true` |
-| Um administrador de conjunto de sites adicionado ou removido | User Access Management (`3005`) | Low |
+| Um administrador de conjunto de sites adicionado ou removido | User Access Management (`3005`) | Low ao adicionar, Informational ao remover |
 | E-mail com malware ou phishing encontrado pelo Microsoft Defender for Office 365 | Detection Finding (`2004`) | High para malware, Medium para phishing |
 | Um alerta que o Microsoft 365 gerou | Detection Finding (`2004`) | A do próprio alerta |
 | Um aplicativo, um bot ou um conector adicionado a uma equipe | Application Lifecycle (`6002`) | Low |

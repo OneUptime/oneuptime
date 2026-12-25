@@ -114,7 +114,7 @@ De trigger opent op Huntress: zijn URL, een vinkje naast elke afgeronde stap van
 
 | Waarde | Wat ze bevat |
 | --- | --- |
-| **Gebeurtenis** | `created`, `comment-added` of `closed`. Een melding die al gesloten of afgewezen is, is `closed`, welke gebeurtenis haar ook bracht. |
+| **Gebeurtenis** | `created`, `comment-added` of `closed`. Een opmerking is `comment-added`, welke status de melding ook heeft. Elke andere gebeurtenis van een melding die al gesloten of afgewezen is, is `closed`. |
 | **Rapport-ID** | Het nummer van de melding in Huntress. |
 | **Ernst** | `critical`, `high` of `low`. |
 | **Status** | De status van de melding in Huntress, zoals `sent`, `closed` of `dismissed`. |

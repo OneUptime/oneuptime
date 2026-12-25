@@ -182,9 +182,9 @@ AWS 拒絕了請求。訊息會引用 AWS 的錯誤代碼，如果 AWS 沒有傳
 - `HTTP 400`：Security Hub 拒絕了查詢，而查詢是由 OneUptime 建置的，與你的設定無關。請把訊息傳送給 OneUptime 支援團隊。
 :::
 
-:::details Last Error 顯示 `returned`、`timed out` 或 `Could not reach data source`
+:::details Last Error 顯示 `returned` 或 `did not complete`
 - `returned a non-JSON body` 或 `returned an unrecognized response shape`：回應的不是 Security Hub，而是其他東西，例如代理的登入頁面或會改寫回應的閘道器。這會被報告出來，而不是當作空時間窗處理，所以游標永遠不會越過沒人讀過的發現結果。
-- `timed out after 60 seconds with no response`，或 `failed: Could not reach data source`：請求沒有得到回應。Security Hub 的端點是公開的，所以請檢查 OneUptime 應用程式和工作程序與 `securityhub.<region>.amazonaws.com` 之間的 DNS、防火牆和代理。
+- `did not complete`：請求沒有得到回應：逾時、無法解析的名稱、OneUptime 不信任的證書，或者被拒絕的位址。Security Hub 的端點是公開的，所以請檢查 OneUptime 應用程式和工作程序與 `securityhub.<region>.amazonaws.com` 之間的 DNS、防火牆和代理。
 :::
 
 :::details Last Polled 為 Never 且 Last Error 為空

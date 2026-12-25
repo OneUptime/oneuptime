@@ -239,7 +239,7 @@ Azure Portal에서 작업 영역의 **Tables → Create → New custom log (DCR-
   - `AADSTS90002` 또는 `HTTP 404`: 그런 테넌트가 없습니다. **디렉터리(테넌트) ID**가 틀렸거나 다른 클라우드에 있습니다. **클라우드**를 확인합니다.
   - `HTTP 429` 또는 `HTTP 5xx`: Microsoft Entra ID가 요청을 제한하고 있거나 사용할 수 없습니다. 다음 폴링이 다시 시도합니다.
 - `Microsoft Sentinel token request returned ...`: Microsoft Entra ID가 JSON이 아니거나 `access_token`이 없는 본문처럼 쓸 수 없는 응답을 보냈습니다. 대개 중간에 있는 프록시나 게이트웨이 때문입니다.
-- 상태 없이 `Microsoft Sentinel token request failed:`, 또는 `Microsoft Sentinel token request timed out after ... seconds with no response`: 요청에 응답이 없었습니다. OneUptime 앱과 워커에서 `login.microsoftonline.com`으로의 DNS, TLS, 아웃바운드 HTTPS를 확인합니다.
+- `Microsoft Sentinel token request did not complete: ...`: 요청이 응답을 받지 못했습니다. 시간 초과, 확인할 수 없는 이름, OneUptime이 신뢰하지 않는 인증서, 또는 거부된 주소입니다. OneUptime 앱과 워커에서 `login.microsoftonline.com`으로의 DNS, TLS, 아웃바운드 HTTPS를 확인합니다.
 :::
 
 :::details Last Error가 `Microsoft Sentinel incidents list`로 시작함
@@ -250,7 +250,7 @@ Azure Portal에서 작업 영역의 **Tables → Create → New custom log (DCR-
   - `HTTP 429` 또는 `HTTP 5xx`: Azure Resource Manager가 요청을 제한하고 있거나 사용할 수 없습니다. 다음 폴링이 다시 시도합니다.
   - `HTTP 400`: Azure Resource Manager가 쿼리를 거부했습니다. 그 쿼리는 설정이 아니라 OneUptime이 만듭니다. 메시지를 OneUptime 지원팀에 보내세요.
 - `Microsoft Sentinel incidents list returned ...`: Azure가 `200`으로 응답했지만 읽을 수 있는 인시던트 페이지가 없거나, 다른 호스트로 가는 `nextLink`가 있었습니다. 커넥터는 토큰이 Azure Resource Manager를 벗어나지 않도록 그런 링크를 거부합니다. 이는 빈 구간으로 간주되지 않고 보고되므로, 커서가 아무도 읽지 않은 인시던트를 건너뛰는 일은 없습니다.
-- 상태 없이 `Microsoft Sentinel incidents list failed:`, 또는 `Microsoft Sentinel incidents list timed out after ... seconds with no response`: 요청에 응답이 없었습니다. OneUptime 워커에서 `management.azure.com` 또는 `management.usgovcloudapi.net`으로의 아웃바운드 HTTPS를 확인합니다.
+- `Microsoft Sentinel incidents list did not complete: ...`: 요청이 응답을 받지 못했습니다. 시간 초과, 확인할 수 없는 이름, OneUptime이 신뢰하지 않는 인증서, 또는 거부된 주소입니다. OneUptime 워커에서 `management.azure.com` 또는 `management.usgovcloudapi.net`으로의 아웃바운드 HTTPS를 확인합니다.
 :::
 
 :::details Last Polled가 Never이고 Last Error가 비어 있음

@@ -182,9 +182,9 @@ AWS がリクエストを拒否しました。メッセージには AWS のエ�
 - `HTTP 400`: Security Hub がクエリを拒否しました。クエリは設定ではなく OneUptime が組み立てるものです。メッセージを OneUptime のサポートに送ってください。
 :::
 
-:::details 最終エラーに `returned`、`timed out`、`Could not reach data source` と表示される
+:::details 最終エラーに `returned` または `did not complete` と表示される
 - `returned a non-JSON body` または `returned an unrecognized response shape`: プロキシのサインインページや応答を書き換えるゲートウェイなど、Security Hub 以外のものが応答しました。空の時間枠として扱わずに報告されるため、誰も読んでいない検出結果をカーソルが飛ばすことはありません。
-- `timed out after 60 seconds with no response` または `failed: Could not reach data source`: リクエストに応答がありませんでした。Security Hub のエンドポイントはパブリックなので、OneUptime のアプリおよび worker と `securityhub.<region>.amazonaws.com` の間の DNS、ファイアウォール、プロキシを確認してください。
+- `did not complete`: リクエストに応答がありませんでした。タイムアウト、解決できない名前、OneUptime が信頼しない証明書、または拒否されたアドレスです。Security Hub のエンドポイントはパブリックなので、OneUptime のアプリおよび worker と `securityhub.<region>.amazonaws.com` の間の DNS、ファイアウォール、プロキシを確認してください。
 :::
 
 :::details 最終ポーリングが Never で、最終エラーが空

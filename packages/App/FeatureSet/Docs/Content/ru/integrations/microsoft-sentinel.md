@@ -239,7 +239,7 @@ OneUptime также может отправлять то, что находит
   - `AADSTS90002` или `HTTP 404`: такого тенанта нет. **Идентификатор каталога (клиента)** неверен или относится к другому облаку: проверьте **Облако**.
   - `HTTP 429` или `HTTP 5xx`: Microsoft Entra ID ограничивает запросы или недоступен. Следующий опрос повторит попытку.
 - `Microsoft Sentinel token request returned ...`: Microsoft Entra ID ответил чем-то непригодным, например телом не в формате JSON или без `access_token`. Обычно это прокси или шлюз посередине.
-- `Microsoft Sentinel token request failed:` без статуса или `Microsoft Sentinel token request timed out after ... seconds with no response`: на запрос не пришёл ответ. Проверьте DNS, TLS и исходящий HTTPS от приложения и worker OneUptime к `login.microsoftonline.com`.
+- `Microsoft Sentinel token request did not complete: ...`: запрос не получил ответа: истекло время ожидания, имя не разрешается, OneUptime не доверяет сертификату или адрес отклонён. Проверьте DNS, TLS и исходящий HTTPS от приложения и worker OneUptime к `login.microsoftonline.com`.
 :::
 
 :::details Last Error начинается с `Microsoft Sentinel incidents list`
@@ -250,7 +250,7 @@ OneUptime также может отправлять то, что находит
   - `HTTP 429` или `HTTP 5xx`: Azure Resource Manager ограничивает запросы или недоступен. Следующий опрос повторит попытку.
   - `HTTP 400`: Azure Resource Manager отклонил запрос, который формирует OneUptime, а не ваши параметры. Отправьте сообщение в поддержку OneUptime.
 - `Microsoft Sentinel incidents list returned ...`: Azure ответил `200`, но без читаемой страницы инцидентов или со ссылкой `nextLink` на другой хост, которую подключение отклоняет, чтобы токен никогда не покидал Azure Resource Manager. Об этом сообщается, а не считается пустым окном, чтобы курсор никогда не проходил мимо инцидентов, которые никто не прочитал.
-- `Microsoft Sentinel incidents list failed:` без статуса или `Microsoft Sentinel incidents list timed out after ... seconds with no response`: на запрос не пришёл ответ. Проверьте исходящий HTTPS от worker OneUptime к `management.azure.com` или `management.usgovcloudapi.net`.
+- `Microsoft Sentinel incidents list did not complete: ...`: запрос не получил ответа: истекло время ожидания, имя не разрешается, OneUptime не доверяет сертификату или адрес отклонён. Проверьте исходящий HTTPS от worker OneUptime к `management.azure.com` или `management.usgovcloudapi.net`.
 :::
 
 :::details Last Polled — Never, а Last Error пуст

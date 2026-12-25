@@ -182,9 +182,9 @@ AWS отклонил запрос. Сообщение цитирует код о
 - `HTTP 400`: Security Hub отклонил запрос, который строит OneUptime, а не ваши настройки. Отправьте сообщение в поддержку OneUptime.
 :::
 
-:::details Last Error сообщает `returned`, `timed out` или `Could not reach data source`
+:::details Last Error сообщает `returned` или `did not complete`
 - `returned a non-JSON body` или `returned an unrecognized response shape`: ответил не Security Hub, а что-то другое, например страница входа прокси или шлюз, который переписывает ответы. Об этом сообщается, а не считается пустым окном, чтобы курсор никогда не проходил мимо находок, которые никто не прочитал.
-- `timed out after 60 seconds with no response` или `failed: Could not reach data source`: запрос не получил ответа. Конечные точки Security Hub публичные, поэтому проверьте DNS, межсетевые экраны и прокси между приложением и worker OneUptime и `securityhub.<region>.amazonaws.com`.
+- `did not complete`: запрос не получил ответа: истекло время ожидания, имя не разрешается, OneUptime не доверяет сертификату или адрес отклонён. Конечные точки Security Hub публичные, поэтому проверьте DNS, межсетевые экраны и прокси между приложением и worker OneUptime и `securityhub.<region>.amazonaws.com`.
 :::
 
 :::details Last Polled — Never, а Last Error пуст

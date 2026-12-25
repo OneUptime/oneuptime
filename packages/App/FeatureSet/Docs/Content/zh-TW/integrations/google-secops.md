@@ -305,6 +305,7 @@ OneUptime 也可以把找到的內容傳送到 Google SecOps，讓您的團隊�
 - `Google SecOps alerts fetch returned ...`：Chronicle 傳回了 `200`，但內文不是可讀的偵測警示流：為空、不是 JSON，或是解析器無法識別的結構。它被特意報告出來，而不是被算作空時間窗：把無法讀取的內文當作「沒有警示」，會讓游標越過遺漏的內容。
 - `Google SecOps alerts query was rejected by Chronicle on an HTTP 200`：Chronicle 接受了請求並執行了它，然後在傳回的內文中拒絕了查詢（`validSnapshotQuery` 或 `validBaselineQuery` 為 false，或存在 `queryValidationErrors`）。這是 Google 的拒絕，其中任何地方都沒有 HTTP 狀態碼。
 - `timed out after 60 seconds with no response`：在用戶端放棄之前，Google 的 OAuth 端點和 Chronicle 都沒有回應（連線測試對每個請求使用 20 秒期限，並用這個數字報告同樣的措辭）。沒有任何內容傳回，所以訊息不歸咎於任何一方；請檢查 OneUptime 工作程序的傳出流量以及租用戶。
+- `Google SecOps detections search did not complete: Could not reach data source: ...`，或者 `token exchange` 等其他步驟的同樣訊息：請求沒有得到回應：無法解析的名稱、OneUptime 不信任的證書，或者被拒絕的位址。沒有偵測到達。請檢查 OneUptime 應用程式和工作程序能否透過 HTTPS（經由你使用的任何代理）存取 `oauth2.googleapis.com` 和你所在區域的 Chronicle 主機，例如 `us-chronicle.googleapis.com`。
 - 與以上都不符合的訊息並非來自 Google。以欄位名稱（`Region`、`Instance resource name` 或 `Service account JSON`）開頭的訊息，表示儲存的設定未通過驗證：請編輯連線，或用 **更新憑證** 替換金鑰。從早期 Google SecOps 連接器移轉過來、儲存的設定已無法通過當前規則的連線，在被編輯之前都會落在這裡。否則，失敗發生在 OneUptime 一側：通常是偵測已經到達，而把它們寫入遙測儲存時失敗了。
 :::
 

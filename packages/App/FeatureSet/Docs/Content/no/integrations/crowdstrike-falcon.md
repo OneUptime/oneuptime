@@ -164,7 +164,7 @@ Hver forespørsel i en test har en frist på 20 sekunder. En test importerer ald
 :::details Last Error starter med `CrowdStrike Falcon alerts`
 - `CrowdStrike Falcon alerts query failed (HTTP 403)`: tokenet ble godtatt, men API-klienten har ikke omfanget **Alerts → Read**. Slå det på for klienten under **API clients and keys**, og lagre. Det gjelder for det neste tokenet, så test igjen etter et minutt.
 - `CrowdStrike Falcon alerts query failed (HTTP 401)`: Alerts API avviste tokenet, noe som nesten alltid betyr at **Falcon-sky** ikke er skyen som utstedte klienten.
-- `CrowdStrike Falcon alerts query failed (HTTP 429)` eller `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon begrenser hastigheten for denne API-klienten. HTTP-klienten i OneUptime beholder ikke svarhoder ved en feil, så meldingen slutter vanligvis med `the X-RateLimit-RetryAfter header was not available` i stedet for å sitere den. Planlagte poller prøver igjen av seg selv. Hvis det fortsetter, gir du OneUptime en egen API-klient i stedet for en som deles med andre verktøy.
+- `CrowdStrike Falcon alerts query failed (HTTP 429)` eller `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon begrenser hastigheten for denne API-klienten. Meldingen slutter med `X-RateLimit-RetryAfter: ...`, tidspunktet i sekunder siden 1970 da Falcon tar imot forespørsler igjen, eller sier at svarhodet ikke var tilgjengelig. Planlagte poller prøver igjen av seg selv. Hvis det fortsetter, gir du OneUptime en egen API-klient i stedet for en som deles med andre verktøy.
 - `CrowdStrike Falcon alerts query failed (HTTP 400)`: Falcon avviste spørringen. Tilkoblingen sender et fast FQL-filter på `created_timestamp`, så kopier rapporten og send den til OneUptimes brukerstøtte.
 - `CrowdStrike Falcon alerts query returned ...` eller `CrowdStrike Falcon alerts fetch returned ...`: Falcon svarte `200`, med et innhold som ikke er JSON, eller som ikke har en form tilkoblingen kjenner. Det rapporteres i stedet for å bli tatt som et tomt vindu, slik at markøren aldri går forbi varsler som ingen har lest.
 - `CrowdStrike Falcon alerts fetch failed (HTTP ...)`: varslene ble vist, men hentingen av dem mislyktes, av de samme grunnene som spørringen. En `403` her betyr at omfanget ble fjernet mellom de to kallene.
@@ -175,7 +175,7 @@ Hver forespørsel i en test har en frist på 20 sekunder. En test importerer ald
 :::
 
 :::details Last Error navngir en ukjent sky
-`CrowdStrike Falcon cloud "..." is not one of us-1, us-2, eu-1, us-gov-1` betyr at den lagrede skyen ikke er en som tilkoblingen kjenner. Rediger tilkoblingen, og velg en sky fra listen.
+`Falcon cloud must be one of: us-1, us-2, eu-1, us-gov-1.` betyr at den lagrede skyen ikke er en som tilkoblingen kjenner. Rediger tilkoblingen, og velg en sky fra listen.
 :::
 
 :::details En kjøring er Partial

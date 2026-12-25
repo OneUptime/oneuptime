@@ -780,9 +780,8 @@ export const JIRA_ALERT_LABEL_PREFIX: string = "oneuptime-alert-";
  * Everything that differs between the incident and the alert version of a
  * Jira or Dynamics 365 template. The two records are alike in every way the
  * templates rely on — the same kinds of states and severities, private
- * notes, a Private flag, custom fields, a numbered prefix — and differ in
- * names, in whether they reach a status page, and in the words used for
- * making one.
+ * notes, custom fields, a numbered prefix — and differ in names, in whether
+ * they reach a status page, and in the words used for making one.
  */
 interface TemplateRecordKind {
   /** "incident" or "alert": the record's name in ids, arguments and text. */
@@ -792,7 +791,6 @@ interface TemplateRecordKind {
   Plural: string;
   /** Upper case, for the constants in the scripts: INCIDENT_LABEL_PREFIX. */
   upper: string;
-  pluralUpper: string;
   /**
    * Followed by the record's id: the label a linked Jira issue carries, and
    * the value a linked Dynamics 365 case holds in its link column.
@@ -848,7 +846,6 @@ const INCIDENT_KIND: TemplateRecordKind = {
   plural: "incidents",
   Plural: "Incidents",
   upper: "INCIDENT",
-  pluralUpper: "INCIDENTS",
   labelPrefix: JIRA_INCIDENT_LABEL_PREFIX,
   numberField: "incidentNumberWithPrefix",
   severityRelation: "incidentSeverity",
@@ -889,7 +886,6 @@ const ALERT_KIND: TemplateRecordKind = {
   plural: "alerts",
   Plural: "Alerts",
   upper: "ALERT",
-  pluralUpper: "ALERTS",
   labelPrefix: JIRA_ALERT_LABEL_PREFIX,
   numberField: "alertNumberWithPrefix",
   severityRelation: "alertSeverity",
@@ -1449,8 +1445,6 @@ const jiraPrepareIssueScript: JiraKindScriptFunction = (
     String.raw`
 // Turns the new ${r} into the Jira issue's summary and description.
 // Edit the wording here. The issue's other fields are in the "Create Jira issue" step.
-// Private ${kind.plural} stay in OneUptime. Set this to true to file them in Jira anyway.
-const SYNC_PRIVATE_${kind.pluralUpper} = false;
 
 const ${r} = readJson(args.${r}) || {};
 const customFields = ${r}.customFields || {};
@@ -1458,10 +1452,6 @@ const number = numbered(${r}.${kind.numberField}) || 'The ${r}';
 
 // The label is the only link between the two, so there is no issue without an id.
 if (!UUID.test(asText(${r}._id))) return skip('The trigger did not hand over an ${r} id.');
-
-if (${r}.isPrivate === true && !SYNC_PRIVATE_${kind.pluralUpper}) {
-  return skip(number + ' is a private ${r}, so no Jira issue was created.');
-}
 
 // ${kind.Created} from a Jira issue: it already has one, and opening another would loop.
 if (asText(customFields.jiraIssueKey)) {
@@ -1516,8 +1506,6 @@ const jiraPlanTransitionScript: JiraKindScriptFunction = (
 // A workflow with several Done statuses, such as Jira Service Management's Resolved,
 // Canceled and Closed, needs the one to use named here.
 const STATE_TO_JIRA_STATUS = {};
-// Private ${kind.plural} stay in OneUptime. Set this to true to sync them anyway.
-const SYNC_PRIVATE_${kind.pluralUpper} = false;
 // Going by meaning, a status with one of these names wins, and a status matching
 // NEVER_GUESS is only ever used when STATE_TO_JIRA_STATUS names it.
 const PREFERRED_STATUS = { done: /^(done|resolved|closed|complete|completed|fixed)$/i, indeterminate: /^(in progress|work in progress)$/i };
@@ -1530,10 +1518,6 @@ const search = readJson(args.search) || {};
 const state = ${r}.${kind.stateRelation} || {};
 const stateName = oneLine(state.name);
 const number = numbered(${r}.${kind.numberField}) || 'The ${r}';
-
-if (${r}.isPrivate === true && !SYNC_PRIVATE_${kind.pluralUpper}) {
-  return skip(number + ' is a private ${r}, so its Jira issue was not moved.');
-}
 
 const wantedName = oneLine(STATE_TO_JIRA_STATUS[stateName]);
 const wantedCategory = wantedName ? '' : state.isResolvedState === true ? 'done' : state.isAcknowledgedState === true ? 'indeterminate' : '';
@@ -1630,16 +1614,11 @@ const jiraNoteCommentScript: JiraNoteCommentScriptFunction = (
     String.raw`
 // Writes the Jira comment for a new ${noteKind}.
 const NOTE_KIND = ${JSON.stringify(noteKind)};
-// Notes on private ${kind.plural} stay in OneUptime. Set this to true to post them anyway.
-const SYNC_PRIVATE_${kind.pluralUpper} = false;
 
 const note = readJson(args.note) || {};
 const search = readJson(args.search) || {};
 const text = clean(note.note).trim();
 const number = (note.${r} && numbered(note.${r}.${kind.numberField})) || 'the ${r}';
-if (note.${r} && note.${r}.isPrivate === true && !SYNC_PRIVATE_${kind.pluralUpper}) {
-  return skip('The note is on ' + number + ', a private ${r}, so it was not posted to Jira.');
-}
 if (!text) return skip('The note is empty, so there is nothing to post.');
 
 // Notes copied in from Jira carry this marker. Posting them back would loop.
@@ -1677,16 +1656,10 @@ const jiraUpdateCommentScript: JiraKindScriptFunction = (
     kind,
     String.raw`
 // Writes a Jira comment describing the ${r} as it now stands.
-// Private ${kind.plural} stay in OneUptime. Set this to true to post their changes anyway.
-const SYNC_PRIVATE_${kind.pluralUpper} = false;
 
 const ${r} = readJson(args.${r}) || {};
 const search = readJson(args.search) || {};
 const number = numbered(${r}.${kind.numberField}) || 'The ${r}';
-
-if (${r}.isPrivate === true && !SYNC_PRIVATE_${kind.pluralUpper}) {
-  return skip(number + ' is a private ${r}, so its changes were not posted to Jira.');
-}
 
 const found = linkedIssue(search, asText(${r}._id));
 if (!found.issue) return skip(found.reason);
@@ -2041,7 +2014,6 @@ const jiraCreateIssueTemplate: JiraTemplateFunction = (
             title: true,
             description: true,
             [kind.numberField]: true,
-            isPrivate: true,
             customFields: true,
             rootCause: true,
             remediationNotes: true,
@@ -2125,7 +2097,6 @@ const jiraTransitionIssueTemplate: JiraTemplateFunction = (
           select: {
             _id: true,
             [kind.numberField]: true,
-            isPrivate: true,
             [kind.stateRelation]: {
               name: true,
               isAcknowledgedState: true,
@@ -2248,7 +2219,7 @@ const jiraNoteToCommentTemplate: JiraNoteToCommentTemplateFunction = (props: {
             _id: true,
             note: true,
             [kind.idColumn]: true,
-            [r]: { [kind.numberField]: true, isPrivate: true },
+            [r]: { [kind.numberField]: true },
             createdByUser: { name: true },
           },
         },
@@ -2340,7 +2311,7 @@ const jiraUpdateCommentTemplate: JiraTemplateFunction = (
     category: WorkflowTemplateCategory.Jira,
     icon: IconProp.PencilSquare,
     workflowName: `Comment on Jira when ${r} changes`,
-    workflowDescription: `When the ${r}'s ${kind.editedFieldsText} are edited, posts how the ${r} now stands to its linked Jira issue. Saving the ${r}'s details form counts, even when it only changed labels or the Private setting. State changes are left to the transition template.`,
+    workflowDescription: `When the ${r}'s ${kind.editedFieldsText} are edited, posts how the ${r} now stands to its linked Jira issue. A save that changes none of them posts nothing. State changes are left to the transition template.`,
     variables: [JIRA_BASE_URL, JIRA_BASIC_AUTH_TOKEN],
     graph: columnGraph([
       {
@@ -2359,7 +2330,6 @@ const jiraUpdateCommentTemplate: JiraTemplateFunction = (
             title: true,
             description: true,
             [kind.numberField]: true,
-            isPrivate: true,
             rootCause: true,
             remediationNotes: true,
             [kind.severityRelation]: { name: true },
@@ -3276,8 +3246,6 @@ const dynamicsPrepareCaseScript: DynamicsKindScriptFunction = (
 // Turns the new ${r} into the columns of a Dynamics 365 case.
 // Edit the wording here, and add any other column the case needs to CASE below, under its
 // logical name: for example CASE.casetypecode = 3 files every case as a Request.
-// Private ${kind.plural} stay in OneUptime. Set this to true to open cases for them anyway.
-const SYNC_PRIVATE_${kind.pluralUpper} = false;
 // OneUptime severity to case priority. The project's severities are spread across the three
 // priorities by their order: the most severe opens a High case (1), the least severe a Low one
 // (3), and the ones between Normal cases (2). To choose a priority by name instead, list the
@@ -3312,10 +3280,6 @@ const ${r}Id = guidOf(${r}._id);
 
 // The link column holds the ${r}'s id, so there is no case without one.
 if (!${r}Id) return skip('The trigger did not hand over an ${r} id.');
-
-if (${r}.isPrivate === true && !SYNC_PRIVATE_${kind.pluralUpper}) {
-  return skip(number + ' is a private ${r}, so no Dynamics 365 case was opened.');
-}
 
 // ${kind.Created} from a Dynamics 365 case: it already has one, and opening another would loop.
 if (asText(customFields.dynamicsCaseId)) {
@@ -3439,8 +3403,6 @@ const RESOLVED_CASE_STATUS = 5;
 // To close the case with another resolved status at a resolved state of your own, list the state
 // here by name, with the status's value: for example { Closed: 1000 } for Information Provided.
 const STATE_TO_CASE_STATUS = {};
-// Private ${kind.plural} stay in OneUptime. Set this to true to sync them anyway.
-const SYNC_PRIVATE_${kind.pluralUpper} = false;
 // The Case Resolution's own limit on its subject.
 const MAX_SUBJECT_LENGTH = 200;
 
@@ -3449,10 +3411,6 @@ const search = readJson(args.search) || {};
 const state = ${r}.${kind.stateRelation} || {};
 const stateName = oneLine(state.name);
 const number = numbered(${r}.${kind.numberField}) || 'The ${r}';
-
-if (${r}.isPrivate === true && !SYNC_PRIVATE_${kind.pluralUpper}) {
-  return skip(number + ' is a private ${r}, so its Dynamics 365 case was not changed.');
-}
 
 if (state.isResolvedState !== true) {
   return skip(number + ' moved to ' + (stateName || 'a new state') + ': only resolving the ${r} closes its Dynamics 365 case.');
@@ -3509,8 +3467,6 @@ const dynamicsNoteToCaseScript: DynamicsNoteScriptFunction = (
     String.raw`
 // Writes the Dynamics 365 case note for a new ${noteKind}.
 const NOTE_KIND = ${JSON.stringify(noteKind)};
-// Notes on private ${kind.plural} stay in OneUptime. Set this to true to post them anyway.
-const SYNC_PRIVATE_${kind.pluralUpper} = false;
 // A note's own limits on its title and its text.
 const MAX_SUBJECT_LENGTH = 500;
 const MAX_NOTE_LENGTH = 100000;
@@ -3519,9 +3475,6 @@ const note = readJson(args.note) || {};
 const search = readJson(args.search) || {};
 const text = clean(note.note).trim();
 const number = (note.${r} && numbered(note.${r}.${kind.numberField})) || 'the ${r}';
-if (note.${r} && note.${r}.isPrivate === true && !SYNC_PRIVATE_${kind.pluralUpper}) {
-  return skip('The note is on ' + number + ', a private ${r}, so it was not posted to Dynamics 365.');
-}
 if (!text) return skip('The note is empty, so there is nothing to post.');
 
 // Notes copied in from Dynamics 365 carry this marker. Posting them back would loop.
@@ -4234,7 +4187,6 @@ const dynamicsCreateCaseTemplate: DynamicsTemplateFunction = (
             title: true,
             description: true,
             [kind.numberField]: true,
-            isPrivate: true,
             customFields: true,
             rootCause: true,
             remediationNotes: true,
@@ -4326,7 +4278,6 @@ const dynamicsUpdateCaseTemplate: DynamicsTemplateFunction = (
           select: {
             _id: true,
             [kind.numberField]: true,
-            isPrivate: true,
             [kind.stateRelation]: {
               name: true,
               isAcknowledgedState: true,
@@ -4434,7 +4385,7 @@ const dynamicsNoteToCaseTemplate: DynamicsNoteToCaseTemplateFunction = (props: {
             _id: true,
             note: true,
             [kind.idColumn]: true,
-            [r]: { [kind.numberField]: true, isPrivate: true },
+            [r]: { [kind.numberField]: true },
             createdByUser: { name: true },
           },
         },
@@ -5517,7 +5468,7 @@ return event({
  * OneUptime -> Zabbix: what the record's new state means in Zabbix, before
  * Update Zabbix Problem reads the problem and sends it: an acknowledged
  * record acknowledges its problem, a resolved one closes it - only for a
- * record opened for a Zabbix problem, and not for a private one.
+ * record opened for a Zabbix problem.
  */
 const zabbixPlanStateScript: ZabbixKindScriptFunction = (
   kind: TemplateRecordKind,
@@ -5530,14 +5481,9 @@ const zabbixPlanStateScript: ZabbixKindScriptFunction = (
 // Plans what the ${r}'s new state means in Zabbix: an acknowledged ${r} acknowledges its
 // problem, and a resolved one closes it. The next step reads the problem first, so a problem
 // Zabbix already acknowledged or resolved is left as it is.
-// Private ${kind.plural} stay in OneUptime. Set this to true to update Zabbix for them too.
-const SYNC_PRIVATE_${kind.pluralUpper} = false;
 
 const record = readJson(args.${r}) || {};
 const number = numbered(record.${kind.numberField}) || 'The ${r}';
-if (record.isPrivate === true && !SYNC_PRIVATE_${kind.pluralUpper}) {
-  return skip(number + ' is a private ${r}, so Zabbix was not updated.');
-}
 
 const eventId = eventIdOf(record);
 if (!eventId) return skip(number + ' was not ${kind.created} for a Zabbix problem, so there is nothing to update in Zabbix.');
@@ -5570,17 +5516,12 @@ const zabbixNoteMessageScript: ZabbixKindScriptFunction = (
     kind,
     String.raw`
 // Writes the Zabbix message for a new private note on an ${r} ${kind.created} for a Zabbix problem.
-// Notes on private ${kind.plural} stay in OneUptime. Set this to true to post them anyway.
-const SYNC_PRIVATE_${kind.pluralUpper} = false;
 // Zabbix keeps at most this many characters of a message.
 const MESSAGE_LENGTH = ${ZABBIX_MESSAGE_MAX_LENGTH};
 
 const note = readJson(args.note) || {};
 const record = readJson(args.${r}) || {};
 const number = numbered(record.${kind.numberField}) || 'the ${r}';
-if (record.isPrivate === true && !SYNC_PRIVATE_${kind.pluralUpper}) {
-  return skip('The note is on ' + number + ', a private ${r}, so it was not posted to Zabbix.');
-}
 
 const eventId = eventIdOf(record);
 if (!eventId) return skip('The note is on ' + number + ', which was not ${kind.created} for a Zabbix problem, so it was not posted to Zabbix.');
@@ -5796,7 +5737,6 @@ const zabbixStateTemplate: ZabbixTemplateFunction = (
         select: {
           _id: true,
           [kind.numberField]: true,
-          isPrivate: true,
           customFields: true,
           [kind.stateRelation]: {
             name: true,
@@ -5851,8 +5791,8 @@ const zabbixStateTemplate: ZabbixTemplateFunction = (
 
 /*
  * Four steps: a new private note, the record it is on (read by itself: a
- * step may not read whether a record is private, or its custom fields,
- * through the note), the message, and Update Zabbix Problem adding it.
+ * step may not read its custom fields through the note), the message, and
+ * Update Zabbix Problem adding it.
  */
 const zabbixNoteTemplate: ZabbixTemplateFunction = (
   kind: TemplateRecordKind,
@@ -5888,7 +5828,6 @@ const zabbixNoteTemplate: ZabbixTemplateFunction = (
         select: {
           _id: true,
           [kind.numberField]: true,
-          isPrivate: true,
           customFields: true,
         },
       },

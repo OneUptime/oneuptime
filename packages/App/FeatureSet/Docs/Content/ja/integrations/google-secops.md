@@ -305,6 +305,7 @@ Google Cloud で、SecOps インスタンスが紐づくプロジェクトにサ
 - `Google SecOps alerts fetch returned ...`: Chronicle は `200` を返しましたが、本文が空、JSON でない、またはパーサーが認識しない形式で、読み取れる検出アラートのストリームではありませんでした。意図的に空の時間枠とは数えずに報告します。読み取れなかった本文を「アラートなし」として扱うと、カーソルが見落としたものすべてを越えて進んでしまうからです。
 - `Google SecOps alerts query was rejected by Chronicle on an HTTP 200`: Chronicle はリクエストを受け付けて実行しましたが、返した本文の中でクエリを拒否しました（`validSnapshotQuery` または `validBaselineQuery` が false、または `queryValidationErrors`）。これは Google による拒否で、HTTP ステータスはどこにも含まれません。
 - `timed out after 60 seconds with no response`: クライアントがあきらめる前に、Google の OAuth エンドポイントも Chronicle も応答しませんでした（接続テストはリクエストごとに 20 秒の期限を使い、その数値で同じ文言を報告します）。何も返ってこなかったため、メッセージはどちら側の問題とも判断しません。テナントだけでなく、OneUptime の worker からの送信も確認してください。
+- `Google SecOps detections search did not complete: Could not reach data source: ...`、または `token exchange` などの別のステップでの同じメッセージ: リクエストに応答がありませんでした。解決できない名前、OneUptime が信頼しない証明書、または拒否されたアドレスです。検出は届いていません。OneUptime のアプリと worker が、使用しているプロキシを経由して HTTPS で `oauth2.googleapis.com` と、`us-chronicle.googleapis.com` のようなリージョンの Chronicle ホストに到達できることを確認してください。
 - 上記のいずれにも当てはまらないメッセージは Google からのものではありません。フィールド名 `Region`、`Instance resource name`、`Service account JSON` で始まるメッセージは、保存された設定が検証を通らないことを意味します。接続を編集するか、**認証情報を更新** でキーを置き換えます。以前の Google SecOps コネクターから移行された接続で、保存された設定が現在のルールを満たさなくなったものは、編集されるまでここに該当します。それ以外の場合、失敗は OneUptime 側にあります。通常は検出は届いていて、テレメトリストアへの書き込みが失敗しています。
 :::
 

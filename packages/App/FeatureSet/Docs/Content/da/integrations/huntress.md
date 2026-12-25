@@ -114,7 +114,7 @@ Triggeren åbner på Huntress: dens URL, et flueben ved hvert opsætningstrin, d
 
 | Værdi | Hvad den indeholder |
 | --- | --- |
-| **Begivenhed** | `created`, `comment-added` eller `closed`. En rapport, der allerede er lukket eller afvist, er `closed`, uanset hvilken begivenhed der bragte den. |
+| **Begivenhed** | `created`, `comment-added` eller `closed`. En kommentar er `comment-added`, uanset rapportens status. Enhver anden begivenhed om en rapport, der allerede er lukket eller afvist, er `closed`. |
 | **Rapport-ID** | Rapportens nummer i Huntress. |
 | **Alvorlighed** | `critical`, `high` eller `low`. |
 | **Status** | Rapportens status i Huntress, f.eks. `sent`, `closed` eller `dismissed`. |

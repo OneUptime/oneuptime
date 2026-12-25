@@ -121,7 +121,7 @@ Comportements de sécurité importants :
 | La quarantaine signale que le workload ne peut pas être mis en quarantaine | Les pods en réseau hôte (`hostNetwork: true`) et les propres conteneurs système de NeuVector ont `cap_quarantine: false` dans NeuVector et ne peuvent pas être mis en quarantaine. |
 
 :::details NeuVector envoie ses alertes, mais aucune n'est stockée
-Ce qu'envoie NeuVector est stocké par les workers d'arrière-plan : sur une installation auto-hébergée avec `DISABLE_QUEUE_WORKERS=true` sur l'application et sans déploiement de workers séparé, les alertes sont reçues et jamais stockées. **Tester la connexion** le montre comme une vérification **Background workers** en échec. Réglez-le sur `false`, ou lancez le déploiement des workers (Helm : `worker.enabled: true`).
+OneUptime stocke ce qu'envoie NeuVector dans la requête même qui l'apporte, que des workers d'arrière-plan tournent ou non : rien n'est stocké plus tard. Quand il ne peut pas stocker une alerte, il répond `503` avec `Retry-After`, et **Tester la connexion** montre une vérification **Security event storage** en échec. Sur une installation auto-hébergée, vérifiez que ClickHouse tourne et que l'application peut le joindre.
 :::
 
 ## Étapes suivantes

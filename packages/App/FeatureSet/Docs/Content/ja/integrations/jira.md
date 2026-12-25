@@ -71,7 +71,7 @@ flowchart TB
 | Add Jira comments to the alert as private notes | リンクされた課題の各コメントを、非公開メモとしてアラートにコピーします。 | Site URL、API URL、API token と **Comment created** 用の Jira の Webhook |
 | Add Jira issue changes to the alert as private notes | 優先度、担当者、要約など、リンクされた課題の各編集を、非公開メモとしてアラートに記録します。ステータスの変更は上のテンプレートに任せます。 | Site URL と **Issue updated** 用の Jira の Webhook |
 
-OneUptime → Jira のテンプレートは、[**プライベートインシデント**](/docs/incidents/declaring-incidents#ステップ-1-インシデントの詳細) が付いたインシデントや **プライベートアラート** が付いたアラートを Jira に送りません。レコードも、その状態も、メモも、編集も、オンにしない限り送られません。[制限事項](#制限事項) を参照してください。
+OneUptime → Jira のテンプレートは、[**プライベートインシデント**](/docs/incidents/declaring-incidents#ステップ-1-インシデントの詳細) が付いたインシデントや **プライベートアラート** が付いたアラートを Jira に送りません。レコードも、その状態も、メモも、編集も送られません。[制限事項](#制限事項) を参照してください。
 
 ### アラートでの違い
 
@@ -82,7 +82,7 @@ OneUptime → Jira のテンプレートは、[**プライベートインシデ�
 - **重大度は 2 つなので、Medium は Low になります。** 新しいプロジェクトには、インシデントの重大度が 3 つあるのに対し、アラートの重大度は High と Low の 2 つです。作成テンプレートは、Jira の優先度をプロジェクトにある重大度に割り振ります。既定の 2 つの場合、Highest、High、Critical、Blocker は High になり、Medium と Major を含むそれ以外の優先度はすべて Low になります。Medium を High に送るには、`prepare-alert-1` スクリプトの `PRIORITY_RANK` にある `medium: 1` を `medium: 0` に変更します。
 - **アラートのリンクとラベル。** 課題は `/dashboard/<project id>/alerts/<alert id>` にリンクし、`oneuptime-alert-<alert id>` のラベルが付きます。
 - **番号は何の番号かを示します。** 既定の接頭辞 `#` では、アラートとインシデントのどちらも `#12` になりうるため、テンプレートは `Alert #12` や `Incident #12` と書きます。`ALT-12` のように独自の接頭辞を持つ番号はそのまま書かれます。
-- **プライベートアラート。** 手動またはアラートのプライバシールールで **プライベートアラート** が付いたアラートは、`SYNC_PRIVATE_ALERTS` を `true` にしない限り Jira に送られません。
+- **プライベートアラート。** 手動またはアラートのプライバシールールで **プライベートアラート** が付いたアラートは、Jira に送られません。
 
 **モニターは自動でアラートを発生させ、その数は多くなることがあります。** **Create a Jira issue when an alert is created** は、そのすべてに課題を作成します。すべてのアラートにチケットが必要なわけではないなら、Jira のステップの前に条件を置きます。High のアラートだけに課題を作成するには:
 
@@ -183,7 +183,7 @@ project = OPS AND issuetype = Alert AND (labels is EMPTY OR labels != oneuptime)
 各実行の **ステップ** にはテンプレートが何をしたかが示されるので、 **実行履歴** で実行を開き、どう終わったかを見てください:
 
 - **実行済み**: 処理を完了しました。最後のステップに課題、インシデント、またはアラートが示されます。
-- **実行済み** で、 **JavaScript でチェック** ステップが **いいえ** に進んだ: 意図的にイベントをスキップしました。そのステップに理由が示されます。課題がこの種類のレコードにリンクされていない、メモが Jira から来た、レコードがプライベートである、新しい状態に対応する Jira のステータスがない、のいずれかです。
+- **実行済み** で、 **JavaScript でチェック** ステップが **いいえ** に進んだ: 意図的にイベントをスキップしました。そのステップに理由が示されます。課題がこの種類のレコードにリンクされていない、メモが Jira から来た、新しい状態に対応する Jira のステータスがない、のいずれかです。
 - **エラー**: ステップが失敗しました。 **ステップ** にあるその項目に理由が示されます。Jira への呼び出しの場合は、Jira の応答も含まれます。
 - `link-issue-1` で **エラー**: Jira の課題からレコードを作成するテンプレートがレコードを作成したものの、Jira がリンク用のラベルを受け付けなかったため、ほかのテンプレートがまだ見つけられません。ラベルを手動で追加してください。
 
@@ -255,8 +255,6 @@ const STATE_TO_JIRA_STATUS = {
 | --- | --- | --- |
 | `STATE_TO_JIRA_STATUS` | Move the Jira issue when the incident (or alert) is acknowledged or resolved — `plan-transition-1` | `{ Resolved: 'Resolved', Acknowledged: 'In Progress' }` のように、OneUptime の状態名を Jira のステータス名に対応付けます。一覧にない状態は意味で判断されます。確認されると課題は In Progress のステータスへ、解決されると Done のステータスへ移り、それ以外の状態はスキップされます。実行ログで求められたら、ここにステータスを指定してください。[遷移のテンプレートがステータスを選ぶ仕組み](#遷移のテンプレートがステータスを選ぶ仕組み) を参照してください。 |
 | `PREFERRED_STATUS`, `NEVER_GUESS` | Move the Jira issue when the incident (or alert) is acknowledged or resolved — `plan-transition-1` | テンプレートが意味で判断するときに優先するステータス名と、`STATE_TO_JIRA_STATUS` で指定しない限り選ばないステータス名。どちらも、大文字と小文字を区別せずにステータス名と照合される正規表現です。 |
-| `SYNC_PRIVATE_INCIDENTS` | OneUptime → Jira のすべてのインシデント用テンプレート — `prepare-issue-1`、`plan-transition-1`、`build-comment-1` | `false` は、**プライベートインシデント** が付いたインシデントを Jira に送りません。課題は作成されず、その課題は進まず、メモも編集も投稿されません。それでも送るには `true` にします。テンプレートごとに個別のコピーがあるため、送るべきすべてのテンプレートで設定してください。 |
-| `SYNC_PRIVATE_ALERTS` | OneUptime → Jira のすべてのアラート用テンプレート — `prepare-issue-1`、`plan-transition-1`、`build-comment-1` | **プライベートアラート** が付いたアラートについて同じことを行います。`false` は同じように Jira に送らず、`true` はそれでも送ります。送るべきすべてのアラート用テンプレートで設定してください。 |
 | `JIRA_STATUS_TO_STATE` | Acknowledge or resolve the incident (or alert) when its Jira issue moves — `read-event-1` | `{ 'In Review': 'Monitoring' }` のように、Jira のステータス名を OneUptime の状態名に対応付けます。一覧にないステータスは Jira のステータスカテゴリで判断されます。In Progress はインシデントやアラートを確認し、Done は解決し、To Do は何にも対応しません。 |
 | `PRIORITY_RANK` | Declare an incident when a Jira issue is created — `prepare-incident-1`; Create an alert when a Jira issue is created — `prepare-alert-1` | 小文字で書いた Jira の優先度を、`0` (最も重大な重大度)、`1`、`2` (最も軽い重大度) に対応付け、その間の重大度は範囲内に割り振ります。一覧にない優先度は中央になります。新しいプロジェクトにある二つのアラートの重大度では、`0` が High、`1` と `2` はどちらも Low なので、`medium: 0` に変更しない限り Medium は Low になります。 |
 | `EVENTS` | Add Jira comments to the incident (or alert) as private notes — `read-comment-1` | メモになるコメントのイベント。編集もコピーするには `'comment_updated'` を追加し (編集はそれぞれ新しいメモになります)、Jira の Webhook で **Comment updated** にもチェックを入れます。 |
@@ -272,12 +270,12 @@ const STATE_TO_JIRA_STATUS = {
 
 - **Jira Cloud のみ。** テンプレートは Basic 認証で Jira Cloud の REST API v3 を呼び出します。Data Center には v3 がなく、個人用アクセストークンを `Bearer` として受け付けるため、すべての API ブロックに [Jira Data Center](#jira-data-center) の変更が必要です。`/rest/api/2/...` のパス、Atlassian Document Format の本文の代わりの単純な文字列、そしてヘッダーです。最も大きく変わるのは `find-issue-1` ブロックです。Data Center には `/search/jql` がないため、代わりに `/rest/api/2/search` に `POST` する必要があります。
 - **Jira から宣言されたインシデントは公開されません。** 課題のテキストは顧客向けに書かれたものではないため、ステータスページから非表示の状態で、ステータスページの購読者に通知せずに作成されます。表示するには、インシデントの **設定** ページで **ステータスページに表示** をオンにするか ([インシデントをステータスページに表示しない](/docs/incidents/states-and-severities#インシデントをステータスページに出さない) を参照)、テンプレートの `incident-from-another-tool-1` ブロックで、 **その他の項目** の下にある **ステータスページに表示** をオンにします。
-- **プライベートなインシデントとアラートは OneUptime に留まります。** OneUptime → Jira のテンプレートはそれらをスキップし、スキップのたびに **実行履歴** にその旨が記録されます。それでも送るには、`SYNC_PRIVATE_INCIDENTS` または `SYNC_PRIVATE_ALERTS` を `true` にします。後からレコードをプライベートにすると、その時点から同期は止まりますが、Jira にすでにあるものは取り消されません。Jira → OneUptime のテンプレートはこれを確認しないため、リンクされた課題のコメント、編集、ステータスの変更は、プライベートなレコードにも届きます。
+- **プライベートなインシデントとアラートは OneUptime に留まります。** それらに対して[ワークフローは開始されない](/docs/workflows/configuration#ワークフローのステップができること)ため、その内容が Jira に送られることはなく、**実行履歴** にも実行は残りません。後からレコードをプライベートにすると、その時点から同期は止まりますが、Jira にすでにあるものは取り消されません。リンクされた課題のコメント、編集、ステータスの変更も、プライベートなレコードには届きません。
 - **何も後ろに戻りません。** Jira の課題を再オープンしても OneUptime では何も変わらず、To Do カテゴリのステータスはどの状態にも対応しません。[順序は実際の制約です](/docs/incidents/states-and-severities#順序は表示上の好みではなく実際の制約) を参照してください。遷移のテンプレートも、課題を前のステータスカテゴリに移しません。
 - **すべてのアラートに課題が作成されます。** プライベートアラートを除き、課題を作成するアラート用テンプレートは、モニターが発生させるものを含め、すべてのアラートに課題を作成します。条件を追加する方法は [アラートでの違い](#アラートでの違い) にあります。
 - **最初の数秒は課題を見逃すことがあります。** Jira の検索は課題の変更に少し遅れて追いつくため、レコードの作成直後の数秒間に行われたメモ、状態変更、編集は新しい課題を見つけられず、`No Jira issue is labelled …` のスキップで終わることがあります。その実行は再試行されません。Jira からレコードが作成された直後も、ラベルが追加されるまでは同様です。
 - **Jira では非公開と公開の意味が異なります。** Jira Service Management のプロジェクトでは、根本原因と修復を含む非公開メモと編集のコメントは内部コメントになり、インシデントの公開メモは顧客が見られるコメントになります。それ以外の種類のプロジェクトでは、どれも課題を見られる人なら誰でも読める通常のコメントです。
-- **編集のコメントは、変更ではなく保存に反応します。** インシデントとアラートの詳細フォームは、保存のたびにタイトルと重大度を送信するため、ラベルやプライベート設定だけを変えて保存しても、前回と同じ値のコメントが投稿されます。トリガーがワークフローに渡すのは、何が変わったかではなく、現在のレコードです。
+- **編集のコメントが示すのは、何が変わったかではなく、レコードの現在の内容です。** トリガーがワークフローに渡すのは現在のレコードなので、どのフィールドが編集されたかはコメントに書かれません。ラベルだけを変えた場合など、タイトル、重大度、説明、根本原因、修復メモが変わらない保存では、コメントは投稿されません。
 - **書式は引き継がれません。** メモはプレーンテキストとして Jira に投稿されるため、Markdown は生の文字のまま届きます。Jira のリッチテキストは、Jira の Webhook が送る `*bold*` のような Wiki 記法として OneUptime に届き、書かれたとおりに読めます。課題、コメント、ステータス、名前に入力された画像、リンク、HTML、図、`<!channel>` のようなチャットのメンションは、それらを開始する文字の後に見えない word joiner が入るため、文字として表示されるだけで何もしません。テキストをコピーしても word joiner は残ります。課題へのリンクは、ワークフローの **Jira Site URL** が示すサイトを指します。ワークフローは作成時のスクリプトを保持するため、古いバージョンのテンプレートから作成したワークフローは、そのバージョンのとおりにテキストを書きます。この動作にするには、テンプレートから作成し直してください。
 - **Jira Site URL より前に作成されたワークフローは、イベントが示すサイトで課題にリンクします。** ワークフローは作成時のスクリプトと設定を保持するため、テンプレートが **Jira Site URL** を尋ねるようになる前に作成された、課題からの作成、コメント、課題の変更のワークフローは、課題へのリンクのサイトを引き続きイベント内の課題のアドレスから取ります。自分のサイトにリンクするには、**Jira Site URL** を尋ねるテンプレートからワークフローを作成し直します。新しいワークフローをオンにし、その Webhook URL を古いものの代わりに Jira の Webhook に貼り付けてから (ワークフローごとに URL は異なります)、古いワークフローを削除します。
 - **間違ったトークンや期限切れのトークンは、それとわかりにくいです。** サイトの URL では、Jira は認証できない呼び出しに `401` ではなく、匿名の訪問者と同じように応答します。そのため、間違ったトークンや期限切れのトークンは、作成テンプレートの `The target project doesn't exist or you don't have permission to create issues in it` (`400`)、`Issue does not exist or you do not have permission to see it` (`404`)、またはスキップの `No Jira issue is labelled oneuptime-incident-<id>, or the Jira credentials cannot see it.` として現れます。単純な `401` を返すのは主に `api.atlassian.com` のアドレスです。値をテストするには `/rest/api/3/myself` に送信します。値が有効ならアカウントの名前とメールアドレスが、無効なら `401` が返ります。

@@ -1,6 +1,6 @@
 # Okta 系統日誌
 
-把 [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) 匯入 OneUptime 的安全性事件：登入、MFA 質詢、帳戶和群組的變更，以及 Okta 自己的威脅偵測。在那裡，你可以把它們與日誌、追蹤和指標放在一起搜尋，與其他所有來源進行關聯分析，並為重要的事件呼叫待命人員。OneUptime 使用你建立的 API 權杖讀取它們，不會在 Okta 中更改任何內容。
+把 [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) 匯入 OneUptime 的安全性事件：登入、MFA 質詢、帳戶和群組的變更，以及 Okta 自己的威脅偵測。在那裡，你可以把它們與日誌、追蹤和指標放在一起搜尋，與其他所有來源進行關聯分析，並為重要的事件呼叫待命人員。OneUptime 使用你建立的 API 權杖讀取它們，除非你允許[劇本](/docs/telemetry/security-cases#圍堵)在那裡停用和登出使用者，否則不會在 Okta 中更改任何內容。
 
 :::cards
 - [設定連線](#設定連線): 一個 API 權杖，以及連線的表單。
@@ -24,7 +24,7 @@ OneUptime 每分鐘輪詢一次已過輪詢間隔的每個已啟用連線。一�
 ## 開始之前
 
 - 在 OneUptime 中擁有專案擁有者、專案管理員或安全性管理員角色。安全性成員和安全性檢視者可以檢視連線及其執行歷史，但不能更改它們。
-- 一個能檢視 System Log 的 Okta 管理員，用來建立權杖。權杖能做它的管理員能做的事，所以請使用 Read-only Administrator：它讀取 System Log，不更改任何內容。只讀管理員也能看到使用者、群組、應用程式和設定，所以請像保管密碼一樣保管權杖。
+- 一個能檢視 System Log 的 Okta 管理員，用來建立權杖。權杖能做它的管理員能做的事，所以請使用 Read-only Administrator：它讀取 System Log，不更改任何內容。只讀管理員也能看到使用者、群組、應用程式和設定，所以請像保管密碼一樣保管權杖。若要讓劇本停用、解除停用和登出使用者（請參閱 [圍堵](/docs/telemetry/security-cases#圍堵)），請使用管理這些使用者的管理員。
 - 最好為該管理員使用一個服務帳戶。當權杖的管理員被停用，或者權杖 30 天未被使用時，Okta 會停用該權杖。輪詢每隔幾分鐘就會使用它，所以只要連線處於啟用狀態，權杖就一直在使用中。
 - 如果你的組織只接受來自某個網路地區的 API 呼叫，就需要一個包含 OneUptime 呼叫來源位址的地區：在 OneUptime Cloud 上是它的傳出位址，在自行託管安裝中是你的應用程式和工作程序主機的公開位址。
 

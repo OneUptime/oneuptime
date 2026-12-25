@@ -182,9 +182,9 @@ AWS rechazó la solicitud. El mensaje cita el código de error de AWS, o las pro
 - `HTTP 400`: Security Hub rechazó la consulta, que construye OneUptime, no tus ajustes. Envía el mensaje al soporte de OneUptime.
 :::
 
-:::details Último error dice `returned`, `timed out` o `Could not reach data source`
+:::details Último error dice `returned` o `did not complete`
 - `returned a non-JSON body` o `returned an unrecognized response shape`: respondió algo distinto de Security Hub, por ejemplo la página de inicio de sesión de un proxy o una pasarela que reescribe las respuestas. Se notifica en lugar de tomarse como una ventana vacía, para que el cursor nunca pase de largo hallazgos que nadie leyó.
-- `timed out after 60 seconds with no response`, o `failed: Could not reach data source`: la solicitud no obtuvo respuesta. Los endpoints de Security Hub son públicos, así que revisa el DNS, los cortafuegos y los proxies entre la aplicación y los workers de OneUptime y `securityhub.<region>.amazonaws.com`.
+- `did not complete`: la solicitud no obtuvo respuesta: un tiempo de espera agotado, un nombre que no se resuelve, un certificado en el que OneUptime no confía, o una dirección rechazada. Los endpoints de Security Hub son públicos, así que revisa el DNS, los cortafuegos y los proxies entre la aplicación y los workers de OneUptime y `securityhub.<region>.amazonaws.com`.
 :::
 
 :::details Último sondeo indica Never y Último error está vacío
