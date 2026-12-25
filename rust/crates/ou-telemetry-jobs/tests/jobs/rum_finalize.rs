@@ -84,6 +84,7 @@ async fn record(
         row.extend(extra.clone());
     }
     insert(ch, "RumSessionV1", &[row]).await?;
+    let at = |ms: i32| ch_time(started + Duration::milliseconds(ms.into()));
     let rows: Vec<Value> = chunks
         .iter()
         .map(|(tab, index, is_final)| {
@@ -100,7 +101,8 @@ async fn record(
                 "eventCount": 3,
                 "chunkStartOffsetMs": index * 1000,
                 "chunkEndOffsetMs": index * 1000 + 900,
-                "chunkStartTime": ch_time(started),
+                "chunkStartTime": at(index * 1000),
+                "chunkEndTime": at(index * 1000 + 900),
                 "createdAt": stored.format("%Y-%m-%d %H:%M:%S").to_string(),
                 "url": "https://shop.example/cart",
                 "retentionDate": RETENTION_DATE,
