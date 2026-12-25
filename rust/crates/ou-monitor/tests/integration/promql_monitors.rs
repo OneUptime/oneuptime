@@ -13,6 +13,7 @@ use ou_db_ch::ClickHouseClient;
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::monitor_log::ClickHouseMonitorLogWriter;
 use ou_monitor::telemetry_monitor::{TelemetryMonitorEvaluationJob, TelemetryMonitorEvaluator};
+use ou_testkit::block_on_a_server_thread;
 use ou_workers::cron::{WorkerJobContext, WorkerJobHandler};
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
@@ -562,4 +563,35 @@ async fn an_expression_that_is_not_answered_is_told_in_the_log_of_its_monitor() 
     let told: Vec<Value> = project.clickhouse.query_json_rows(&checks).await?;
     assert_eq!(told[0]["checks"].to_string().trim_matches('"'), "1");
     Ok(())
+}
+
+/// Each level of an expression is a step of the stack, and a check stands deeper in it than a
+/// request of the PromQL tab. One that runs out of it ends the server with all its monitors.
+#[test]
+fn the_deepest_expressions_that_are_read_are_judged() -> TestResult {
+    block_on_a_server_thread(|| async {
+        let Some(project) = Project::open().await? else {
+            return Ok(());
+        };
+        let up = gauge(&project, Uuid::new_v4(), "up", 2.5, json!({ "job": "api" }));
+        project.insert("MetricItemV3", &[up]).await?;
+        for (before, after) in [
+            ("(", ")"),
+            ("-", ""),
+            ("", " + up"),
+            ("", " * 2"),
+            ("1 ^ ", ""),
+            ("abs(", ")"),
+            ("sum(", ")"),
+        ] {
+            let nested = |levels| format!("{}up{}", before.repeat(levels), after.repeat(levels));
+            let is_read = |written: &String| written.parse::<PromqlExpression>().is_ok();
+            let deepest = (1..200).rev().map(nested).find(is_read);
+            let deepest = deepest.ok_or("an expression that is read")?;
+            let monitor = monitor_of(&project, &deepest, -1_000.0, &[]).await?;
+            let judged = project.judge(monitor, project.now).await?;
+            assert_eq!(judged.incidents_opened.len(), 1, "{deepest}");
+        }
+        Ok::<(), TestError>(())
+    })?
 }
