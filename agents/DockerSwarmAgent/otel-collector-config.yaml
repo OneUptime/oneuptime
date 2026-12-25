@@ -9,7 +9,7 @@ receivers:
     # Docker Engine API version the receiver speaks, from DOCKER_API_VERSION.
     # Empty by default (docker-compose.yml), and empty means NEGOTIATE.
     #
-    # Verified against otel/opentelemetry-collector-contrib:0.166.0:
+    # Verified against otel/opentelemetry-collector-contrib:0.167.0:
     #   * empty makes the receiver let the Docker SDK negotiate (one HEAD
     #     /_ping, then the daemon's own maximum, down to API 1.40), which
     #     works against any daemon this agent supports: Docker Engine 20.10
@@ -45,7 +45,7 @@ receivers:
         enabled: true
     # Copy the labels Swarm puts on every task container onto the metrics of
     # that container, as `container.label.<key>` RESOURCE attributes (verified
-    # against otel/opentelemetry-collector-contrib:0.166.0; a container that is
+    # against otel/opentelemetry-collector-contrib:0.167.0; a container that is
     # not a task lacks the labels, and the attributes are simply absent).
     # transform/swarm-task-labels below renames them onto
     # docker.swarm.service.name and docker.swarm.node.id (the same resource
