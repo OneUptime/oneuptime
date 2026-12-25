@@ -13,10 +13,10 @@
 use crate::claimed_monitor::{monitor_for_probe, read_test_steps, ClaimedMonitorRow};
 use crate::criteria::stored_id;
 use crate::monitor_keys::KeySecrets;
-use crate::network_device_hydration::hydrate_network_device_monitors;
+use crate::network_device_hydration::hydrate_network_device_monitors_on;
 use crate::probe_extras::{pending_work_feature, ProbeAuthCache, ProbePendingWorkHints};
 use crate::probe_secrets::{
-    load_secrets_for_monitors, populate_secrets_in_monitor_steps, steps_reference_secrets,
+    load_secrets_for_monitors_on, populate_secrets_in_monitor_steps, steps_reference_secrets,
     MonitorSecretCache,
 };
 use crate::probe_step_gate::{
@@ -33,7 +33,7 @@ use ou_wire::{ErrorField, WireErrorResponse};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
@@ -41,6 +41,9 @@ use uuid::Uuid;
 
 mod no_browser;
 mod tests_and_scheduling;
+
+/// The probe steps made for a monitor, and the version of its row they were made from.
+type StepsMade = (Uuid, String, Value);
 
 pub use no_browser::{checked_again_job, no_probe_can_check_job, NO_BROWSER_AFTER_MINUTES};
 
@@ -1210,6 +1213,8 @@ impl PgProbeStore {
     /// read and skipped when another claim holds it. Each claimed row's
     /// `lastPingAt` becomes now and its `nextPingAt` the next run of its
     /// monitor's schedule (a minute from now when it has none that can be read).
+    /// That is written once all is read that the probe gets with them: when
+    /// PostgreSQL fails in between, they are still due.
     pub async fn claim_monitors(
         &self,
         probe_id: &str,
@@ -1285,7 +1290,10 @@ impl PgProbeStore {
         if let Some(limit) = synthetic {
             query = query.bind(limit).bind(SYNTHETIC_MONITOR);
         }
-        let rows = query.fetch_all(&self.pool).await?;
+        // Every read of the claim is made on its own connection: one that waited for a second one
+        // would hold its rows meanwhile, and whoever has the connections may wait for these rows.
+        let mut claiming = self.pool.begin().await?;
+        let rows = query.fetch_all(&mut *claiming).await?;
 
         let stepped_over_flag = rows.iter().any(|row| {
             row.try_get::<Option<bool>, _>("steppedOver")
@@ -1293,11 +1301,35 @@ impl PgProbeStore {
                 .flatten()
                 .unwrap_or(false)
         });
-        let claimed = claimed_rows(&rows)?;
+        let claimed = match claimed_rows(&rows) {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                // The claim stands: see `is_unreadable`.
+                claiming.commit().await?;
+                return Err(error.into());
+            }
+        };
+        let handed_out = self
+            .hand_out(
+                &mut claiming,
+                &claimed,
+                now,
+                fallback,
+                hand_secret_values_to_hide,
+            )
+            .await;
+        match &handed_out {
+            // They are due again at once, as PostgreSQL makes them itself when it is out of reach.
+            Err(error) if !is_unreadable(error) => {
+                if let Err(error) = claiming.rollback().await {
+                    tracing::debug!(%error, "A claim of monitors was not taken back by name.");
+                }
+            }
+            _ => claiming.commit().await?,
+        }
+        let (claim, steps_made) = handed_out?;
 
-        let steps = self.monitor_steps_of(&claimed).await?;
-        self.schedule_new_intervals(&claimed, now, fallback).await?;
-
+        self.keep_steps_made(&steps_made).await;
         if (claimed.len() as i64) < claim_limit && stepped_over_flag {
             let due_before = claimed
                 .first()
@@ -1306,8 +1338,36 @@ impl PgProbeStore {
             self.set_aside_unprobeable(probe, now, due_before).await;
         }
 
+        if let Some(hints) = &self.pending_work_hints {
+            hints
+                .record_poll_outcome(
+                    probe_id,
+                    pending_work_feature::MONITORS,
+                    !claim.monitors.is_empty(),
+                    Some(now),
+                    None,
+                )
+                .await;
+        }
+
+        Ok(claim)
+    }
+
+    /// The `claimed` monitors as their probe gets them, and the probe steps made for them that
+    /// are to be kept.
+    async fn hand_out(
+        &self,
+        claiming: &mut PgConnection,
+        claimed: &[ClaimedRow],
+        now: DateTime<Utc>,
+        fallback: DateTime<Utc>,
+        hand_secret_values_to_hide: bool,
+    ) -> Result<(MonitorClaim, Vec<StepsMade>), ProbeStoreError> {
+        let (steps, steps_made) = self.monitor_steps_of(claiming, claimed).await?;
+        self.schedule_new_intervals(claiming, claimed, now, fallback)
+            .await?;
         let mut claim = MonitorClaim::default();
-        for row in &claimed {
+        for row in claimed {
             let monitor = ClaimedMonitorRow {
                 monitor_id: row.monitor_id.to_string(),
                 project_id: row.project_id.map(|id| id.to_string()),
@@ -1333,22 +1393,13 @@ impl PgProbeStore {
 
         // Hydrate Network Device SNMP credentials and substitute `{{monitorSecrets.*}}`
         // + attach TOTP parameters before handing monitors to probes (#14055).
-        self.hydrate_and_populate_monitors(&mut claim.monitors, hand_secret_values_to_hide)
-            .await?;
-
-        if let Some(hints) = &self.pending_work_hints {
-            hints
-                .record_poll_outcome(
-                    probe_id,
-                    pending_work_feature::MONITORS,
-                    !claim.monitors.is_empty(),
-                    Some(now),
-                    None,
-                )
-                .await;
-        }
-
-        Ok(claim)
+        self.hydrate_and_populate_monitors(
+            claiming,
+            &mut claim.monitors,
+            hand_secret_values_to_hide,
+        )
+        .await?;
+        Ok((claim, steps_made))
     }
 
     /// Hydrates Network Device credentials and substitutes `{{monitorSecrets.*}}`
@@ -1356,13 +1407,14 @@ impl PgProbeStore {
     /// when no monitor references secrets or network devices).
     async fn hydrate_and_populate_monitors(
         &self,
+        claiming: &mut PgConnection,
         monitors: &mut [Value],
         hand_secret_values_to_hide: bool,
     ) -> Result<(), ProbeStoreError> {
         if monitors.is_empty() {
             return Ok(());
         }
-        hydrate_network_device_monitors(&self.pool, &self.secrets, monitors).await?;
+        hydrate_network_device_monitors_on(claiming, &self.secrets, monitors).await?;
 
         let mut monitor_ids_needing_secrets: Vec<Uuid> = Vec::new();
         for m in monitors.iter() {
@@ -1381,12 +1433,11 @@ impl PgProbeStore {
             return Ok(());
         }
 
-        let secrets_by_monitor = load_secrets_for_monitors(
-            &self.pool,
+        let secrets_by_monitor = load_secrets_for_monitors_on(
+            claiming,
             &self.secrets,
-            Some(&self.secret_cache),
+            &self.secret_cache,
             &monitor_ids_needing_secrets,
-            None,
         )
         .await?;
 
@@ -1449,8 +1500,15 @@ fn pick_probe_to_take_over(candidates: &[TakeoverCandidate], presented_key: &str
         .map(|candidate| candidate.id)
 }
 
-/// A claimed row of the claim's answer, or `None` for the row it answers
-/// when nothing was claimed.
+/// Whether `error` is a row that cannot be read next time either. What was claimed with it then
+/// waits for its next turn, so that it does not hold up the other monitors of the probe for good.
+fn is_unreadable(error: &ProbeStoreError) -> bool {
+    matches!(
+        error,
+        ProbeStoreError::Database(sqlx::Error::ColumnDecode { .. } | sqlx::Error::Decode(_))
+    )
+}
+
 /// The claimed rows a claim's answer holds, in its order.
 fn claimed_rows(rows: &[PgRow]) -> Result<Vec<ClaimedRow>, sqlx::Error> {
     rows.iter()
@@ -1463,6 +1521,8 @@ fn optional_text(column: &str, value: Option<&str>) -> Option<(String, Value)> {
     value.map(|value| (column.to_string(), Value::String(value.to_string())))
 }
 
+/// A claimed row of the claim's answer, or `None` for the row it answers
+/// when nothing was claimed.
 fn claimed_row(row: &PgRow) -> Result<Option<ClaimedRow>, sqlx::Error> {
     let Some(id) = row.try_get::<Option<Uuid>, _>("_id")? else {
         return Ok(None);
