@@ -157,8 +157,8 @@ fn text_in<'a>(data: &'a Value, name: &str) -> Option<&'a str> {
 ///
 /// Unwraps both single-wrapped (`{ secretKey, serverMonitorResponse: { ... } }`)
 /// and double-wrapped (`{ secretKey, serverMonitorResponse: { serverMonitorResponse: { ... } } }`)
-/// envelopes, strips agent credentials (`strip_agent_credentials`), stamps
-/// `requestReceivedAt`/`timeNow`, and runs evaluation inside
+/// envelopes, strips agent credentials (`strip_agent_credentials`), notes when the
+/// report was received, and runs evaluation inside
 /// [`OnCallPageTiming::run_with_check_received_at`].
 #[derive(Debug, Clone)]
 pub struct ServerMonitorIngestJob {
@@ -179,15 +179,14 @@ impl ServerMonitorIngestJob {
             .find_monitor(MonitorKeyColumn::ServerMonitor, key, monitor_type::SERVER)
             .await
     }
-}
 
-#[async_trait]
-impl IngestJob for ServerMonitorIngestJob {
-    fn job_name(&self) -> &'static str {
-        extra_ingest_jobs::SERVER_MONITOR_INGEST
-    }
-
-    async fn apply(&self, data: &Value) -> Result<Option<Evaluation>, IngestError> {
+    /// Judges a report as received at `now`. The time that the agent writes into it does not count:
+    /// the clock of its server may be wrong.
+    pub async fn apply_at(
+        &self,
+        data: &Value,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Evaluation>, IngestError> {
         let secret_key = text_in(data, "secretKey")
             .ok_or_else(|| IngestError::Dropped(refusals::MONITOR_NOT_FOUND.to_string()))?;
         let found = self
@@ -195,7 +194,6 @@ impl IngestJob for ServerMonitorIngestJob {
             .await
             .map_err(|e| IngestError::Retry(e.to_string()))?
             .ok_or_else(|| IngestError::Dropped(refusals::MONITOR_NOT_FOUND.to_string()))?;
-        let now = Utc::now();
         let unwrapped = unwrap_server_monitor_payload(data);
         let mut payload = strip_agent_credentials(&unwrapped);
         if let Some(obj) = payload.as_object_mut() {
@@ -207,10 +205,9 @@ impl IngestJob for ServerMonitorIngestJob {
                 "projectId".to_string(),
                 Value::String(found.project_id.to_string()),
             );
-            obj.entry("requestReceivedAt".to_string())
-                .or_insert_with(|| Value::String(now.to_rfc3339()));
-            obj.entry("timeNow".to_string())
-                .or_insert_with(|| Value::String(now.to_rfc3339()));
+            for time in ["requestReceivedAt", "timeNow"] {
+                obj.insert(time.to_string(), Value::String(iso_time(now)));
+            }
         }
         if let Some(reason) = found.pause_reason {
             self.evaluator
@@ -246,6 +243,17 @@ impl IngestJob for ServerMonitorIngestJob {
         )
         .await;
         settle(eval_res)
+    }
+}
+
+#[async_trait]
+impl IngestJob for ServerMonitorIngestJob {
+    fn job_name(&self) -> &'static str {
+        extra_ingest_jobs::SERVER_MONITOR_INGEST
+    }
+
+    async fn apply(&self, data: &Value) -> Result<Option<Evaluation>, IngestError> {
+        self.apply_at(data, Utc::now()).await
     }
 
     async fn give_up(&self, data: &Value, error: &str) {
