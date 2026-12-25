@@ -55,6 +55,8 @@ pub const LEGACY_REDIRECTS: &[(&str, &str)] = &[
         "/product/docker-container-security",
         "/product/security-events",
     ),
+    ("/product/mcp", "/tool/mcp-server"),
+    ("/contact", "/legal/contact"),
     ("/table/pagerduty", "/compare/pagerduty"),
     ("/table/pingdom", "/compare/pingdom"),
     ("/table/statuspage.io", "/compare/statuspage.io"),
@@ -138,7 +140,7 @@ mod tests {
     fn explicit_and_legacy_redirects_preserve_query_and_case_insensitivity(
     ) -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(EXPLICIT_REDIRECTS.len(), 29);
-        assert_eq!(LEGACY_REDIRECTS.len(), 21);
+        assert_eq!(LEGACY_REDIRECTS.len(), 23);
         assert!(is_explicit_redirect_path("/demo"));
         assert!(is_explicit_redirect_path("/DEMO/"));
         assert!(!is_explicit_redirect_path("/pricing"));
@@ -147,6 +149,11 @@ mod tests {
             legacy_redirect_target("/product/public-StatusPage"),
             Some("/product/status-page")
         );
+        assert_eq!(
+            legacy_redirect_target("/product/mcp"),
+            Some("/tool/mcp-server")
+        );
+        assert_eq!(legacy_redirect_target("/contact"), Some("/legal/contact"));
         assert_eq!(
             legacy_redirect_target("/files/soc-3.pdf/"),
             Some("/legal/soc-3")

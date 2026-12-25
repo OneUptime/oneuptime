@@ -875,6 +875,25 @@ pub async fn notify_indexnow_to_endpoint(
 // robots.txt (`Routes.ts`)
 // ============================================================================
 
+/// Non-HTML internal, API, webhook, ingest, and search endpoints disallowed in `robots.txt`.
+const ROBOTS_DISALLOW_PATHS: &[&str] = &[
+    "/api/",
+    "/status-page-api/",
+    "/otlp/",
+    "/telemetry/",
+    "/security-events/",
+    "/identity/",
+    "/dsyms/",
+    "/source-maps/",
+    "/workflow/",
+    "/runbook/webhook/",
+    "/docs/feedback",
+    "/docs/search/",
+    "/docs/search-index/",
+    "/reference/search-index/",
+    "/cdn-cgi/",
+];
+
 /// Generates dynamic `robots.txt`, disallowing crawling off `oneuptime.com`.
 pub fn generate_robots_txt(host: &str, home_url: &str) -> String {
     if host != "oneuptime.com" {
@@ -882,6 +901,10 @@ pub fn generate_robots_txt(host: &str, home_url: &str) -> String {
             .to_string();
     }
     let base = home_url.trim_end_matches('/');
+    let disallow_rules = ROBOTS_DISALLOW_PATHS
+        .iter()
+        .map(|path| format!("Disallow: {path}\n"))
+        .collect::<String>();
     format!(
         "# LLM-friendly content index: {base}/llms.txt\n\
          \n\
@@ -898,12 +921,12 @@ pub fn generate_robots_txt(host: &str, home_url: &str) -> String {
          User-agent: meta-externalagent\n\
          Allow: /\n\
          Allow: /api/openapi\n\
-         Disallow: /api/\n\
+         {disallow_rules}\
          \n\
          User-agent: *\n\
          Allow: /\n\
          Allow: /api/openapi\n\
-         Disallow: /api/\n\
+         {disallow_rules}\
          \n\
          Sitemap: {base}/sitemap.xml\n"
     )
@@ -1165,14 +1188,20 @@ mod tests {
             Some(0)
         );
 
-        assert!(
-            generate_robots_txt("oneuptime.com", "https://oneuptime.com")
-                .contains("Sitemap: https://oneuptime.com/sitemap.xml")
-        );
-        assert!(
-            generate_robots_txt("staging.example", "https://staging.example")
-                .contains("Disallow: /")
-        );
+        let prod_robots = generate_robots_txt("oneuptime.com", "https://oneuptime.com");
+        assert!(prod_robots.contains("Allow: /api/openapi"));
+        assert!(prod_robots.contains("Sitemap: https://oneuptime.com/sitemap.xml"));
+        for path in ROBOTS_DISALLOW_PATHS {
+            let directive = format!("Disallow: {path}\n");
+            assert_eq!(
+                prod_robots.matches(&directive).count(),
+                2,
+                "expected {path} disallowed for both AI crawlers and *"
+            );
+        }
+        let staging_robots = generate_robots_txt("staging.example", "https://staging.example");
+        assert!(staging_robots.contains("Disallow: /"));
+        assert!(!staging_robots.contains("Allow: /"));
         Ok(())
     }
 

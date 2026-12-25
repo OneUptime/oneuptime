@@ -1392,7 +1392,8 @@ async fn a_page_is_drawn_in_its_language_with_the_english_copy_where_none() -> T
         .await
         .is_none());
 
-    // The sitemap lists each nav page at its English address, and no link off the site.
+    // The sitemap lists each existing nav page in English and every language with a real
+    // translation, skipping missing pages, English fallbacks, and links off the site.
     let app = router(engine);
     let sitemap = get(&app, "/docs/sitemap.xml").await?;
     assert_eq!(sitemap.status, StatusCode::OK);
@@ -1400,10 +1401,24 @@ async fn a_page_is_drawn_in_its_language_with_the_english_copy_where_none() -> T
         sitemap.header("content-type"),
         Some("application/xml; charset=utf-8")
     );
+    assert!(sitemap.body.contains(
+        "<url><loc>https://oneuptime.test/docs/en/introduction/getting-started</loc></url>"
+    ));
+    assert!(sitemap.body.contains(
+        "<url><loc>https://oneuptime.test/docs/de/introduction/getting-started</loc></url>"
+    ));
     assert!(sitemap
         .body
-        .contains("<url><loc>https://oneuptime.test/docs/en/monitor/ping-monitor</loc></url>"));
+        .contains("<url><loc>https://oneuptime.test/docs/en/monitor/api-monitor</loc></url>"));
+    assert!(!sitemap.body.contains("/docs/fa/monitor/api-monitor"));
+    assert!(!sitemap.body.contains("/docs/de/monitor/api-monitor"));
+    assert!(!sitemap.body.contains("/monitor/ping-monitor"));
     assert!(!sitemap.body.contains("github.com"));
+
+    // Second request hits the cache and returns identical XML.
+    let cached_sitemap = get(&app, "/docs/sitemap.xml").await?;
+    assert_eq!(cached_sitemap.status, StatusCode::OK);
+    assert_eq!(cached_sitemap.body, sitemap.body);
     Ok(())
 }
 
