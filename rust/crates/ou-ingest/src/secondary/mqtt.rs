@@ -2,18 +2,26 @@
 
 mod client_sessions;
 mod last_will;
+mod lines_per_minute;
 mod places;
 mod readings;
 
 use super::*;
+use crate::auth::TelemetryKeyPolicy;
 use axum::serve::Listener;
 use client_sessions::{turns_true, ClientKey, ClientSession, ClientSessions};
 use last_will::{LastWill, SignIn};
+use lines_per_minute::LinesPerMinute;
 use ou_cache::{LocalCacheBackend, ServerCache};
 use ou_runtime::listen::listen;
+use ou_telemetry::auth::{
+    browser_key_surface_refusal_message, mobile_key_surface_refusal_message,
+    DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE,
+};
 use places::{Place, Places};
-use readings::{read_publish, Device};
+use readings::{read_publish, Device, MAX_PAYLOAD_BYTES};
 use socket2::SockRef;
+use std::fmt::Arguments;
 use std::future::{pending, Future};
 use tokio::sync::watch;
 
@@ -23,6 +31,8 @@ use tokio::sync::watch;
 
 /// MQTT v3.1.1 CONNACK return code: connection accepted.
 pub const MQTT_CONNACK_ACCEPTED: u8 = 0;
+/// MQTT v3.1.1 CONNACK return code: unacceptable protocol version.
+pub const MQTT_CONNACK_OTHER_VERSION: u8 = 1;
 /// MQTT v3.1.1 CONNACK return code: server unavailable / max connections.
 pub const MQTT_CONNACK_UNAVAILABLE: u8 = 3;
 /// MQTT v3.1.1 CONNACK return code: bad username or password.
@@ -30,6 +40,8 @@ pub const MQTT_CONNACK_BAD_CREDENTIALS: u8 = 4;
 /// MQTT v3.1.1 SUBACK failure code: subscription denied.
 pub const MQTT_SUBACK_FAILURE: u8 = 0x80;
 
+/// How large a packet may be: a publish of the largest payload, with its topic.
+pub const MQTT_MAX_PACKET_BYTES: usize = MAX_PAYLOAD_BYTES + 8 * 1024;
 /// Default TCP port for the MQTT v3.1.1 broker (`MQTT_INGEST_PORT`).
 pub const DEFAULT_MQTT_INGEST_PORT: u16 = 1883;
 /// How long a client has to sign in, in all.
@@ -124,6 +136,26 @@ impl MqttTcpServerHandle {
             .map_err(|e| std::io::Error::other(e.to_string()))?
     }
 }
+
+/// Why the next packet of a client is not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum MqttReadError {
+    /// The rest of it is still to come.
+    #[error("the packet is not all there yet")]
+    Incomplete,
+    /// It is not as MQTT says.
+    #[error("what it sent is not MQTT 3.1.1: {0}")]
+    Malformed(&'static str),
+    /// It says that it is larger than a packet may be.
+    #[error("a packet of {0} bytes exceeds the limit of {max}", max = MQTT_MAX_PACKET_BYTES)]
+    TooLarge(usize),
+    /// The client speaks another version of MQTT, which has this protocol level.
+    #[error("it speaks another version of MQTT than 3.1.1 (its protocol level is {0})")]
+    OtherVersion(u8),
+}
+
+/// A packet ends before what it says is in it.
+const CUT_SHORT: MqttReadError = MqttReadError::Malformed("a packet ends too early");
 
 /// Decoded MQTT v3.1.1 control packet.
 #[derive(Clone, PartialEq, Eq)]
@@ -225,7 +257,8 @@ impl std::fmt::Debug for MqttPacket {
             } => f
                 .debug_struct("Connect")
                 .field("client_id", client_id)
-                .field("username", username)
+                // A client may give its ingestion key as its user name.
+                .field("username", &username.as_ref().map(|_| "[REDACTED]"))
                 .field("password", &password.as_ref().map(|_| "[REDACTED]"))
                 .field("will", will)
                 .field("keep_alive", keep_alive)
@@ -407,9 +440,10 @@ impl MqttPacket {
     }
 
     /// Decodes a single MQTT v3.1.1 packet from `bytes`, returning `(packet, bytes_consumed)`.
-    pub fn decode(bytes: &[u8]) -> Result<(Self, usize), String> {
+    pub fn decode(bytes: &[u8]) -> Result<(Self, usize), MqttReadError> {
+        use MqttReadError::{Incomplete, Malformed, OtherVersion, TooLarge};
         if bytes.len() < 2 {
-            return Err("truncated mqtt packet".to_string());
+            return Err(Incomplete);
         }
         let header = bytes[0];
         let packet_type = header >> 4;
@@ -421,7 +455,7 @@ impl MqttPacket {
         let mut pos: usize = 1;
         loop {
             let Some(&b) = bytes.get(pos) else {
-                return Err("truncated remaining length".to_string());
+                return Err(Incomplete);
             };
             pos += 1;
             rem_len = rem_len.saturating_add(usize::from(b & 0x7f).saturating_mul(multiplier));
@@ -430,16 +464,16 @@ impl MqttPacket {
             }
             multiplier = multiplier.saturating_mul(128);
             if pos > 4 || multiplier > 128 * 128 * 128 {
-                return Err("malformed mqtt remaining length".to_string());
+                return Err(Malformed("its length has more than four bytes"));
             }
         }
 
         if rem_len > MQTT_MAX_PACKET_BYTES {
-            return Err("mqtt packet exceeds maximum size".to_string());
+            return Err(TooLarge(rem_len));
         }
         let total = pos.saturating_add(rem_len);
         if total > bytes.len() {
-            return Err("incomplete mqtt packet body".to_string());
+            return Err(Incomplete);
         }
         let body = &bytes[pos..total];
 
@@ -448,12 +482,16 @@ impl MqttPacket {
                 let mut c = 0;
                 let proto = mqtt_read_str(body, &mut c)?;
                 if proto != "MQTT" && proto != "MQIsdp" {
-                    return Err(format!("unsupported protocol {proto}"));
+                    return Err(Malformed("a CONNECT names another protocol"));
                 }
-                let _level = *body.get(c).ok_or("missing proto level")?;
-                let conn_flags = *body.get(c + 1).ok_or("missing connect flags")?;
-                let ka_hi = *body.get(c + 2).ok_or("missing keepalive")?;
-                let ka_lo = *body.get(c + 3).ok_or("missing keepalive")?;
+                let Some(&[level, conn_flags, ka_hi, ka_lo]) = body.get(c..c + 4) else {
+                    return Err(CUT_SHORT);
+                };
+                // A bridge says that it is one with the topmost bit.
+                let level = level & 0x7f;
+                if !matches!(level, 3 | 4) {
+                    return Err(OtherVersion(level));
+                }
                 let keep_alive = u16::from_be_bytes([ka_hi, ka_lo]);
                 c += 4;
                 let client_id = mqtt_read_str(body, &mut c)?;
@@ -483,23 +521,21 @@ impl MqttPacket {
                 }
             }
             2 => {
-                if body.len() < 2 {
-                    return Err("truncated CONNACK".to_string());
-                }
+                let [flags, return_code] = mqtt_read_id(body, 0)?.to_be_bytes();
                 Self::ConnAck {
-                    session_present: (body[0] & 0x01) != 0,
-                    return_code: body[1],
+                    session_present: (flags & 0x01) != 0,
+                    return_code,
                 }
             }
             3 => {
                 let qos = (flags >> 1) & 0x03;
+                if qos > 2 {
+                    return Err(Malformed("a PUBLISH has the quality of service 3"));
+                }
                 let mut c = 0;
                 let topic = mqtt_read_str(body, &mut c)?;
                 let packet_id = if qos > 0 {
-                    if c + 2 > body.len() {
-                        return Err("missing PUBLISH packet_id".to_string());
-                    }
-                    let id = u16::from_be_bytes([body[c], body[c + 1]]);
+                    let id = mqtt_read_id(body, c)?;
                     c += 2;
                     Some(id)
                 } else {
@@ -513,69 +549,38 @@ impl MqttPacket {
                     payload,
                 }
             }
-            4 => {
-                if body.len() < 2 {
-                    return Err("truncated PUBACK".to_string());
-                }
-                Self::PubAck {
-                    packet_id: u16::from_be_bytes([body[0], body[1]]),
-                }
-            }
-            5 => {
-                if body.len() < 2 {
-                    return Err("truncated PUBREC".to_string());
-                }
-                Self::PubRec {
-                    packet_id: u16::from_be_bytes([body[0], body[1]]),
-                }
-            }
-            6 => {
-                if body.len() < 2 {
-                    return Err("truncated PUBREL".to_string());
-                }
-                Self::PubRel {
-                    packet_id: u16::from_be_bytes([body[0], body[1]]),
-                }
-            }
-            7 => {
-                if body.len() < 2 {
-                    return Err("truncated PUBCOMP".to_string());
-                }
-                Self::PubComp {
-                    packet_id: u16::from_be_bytes([body[0], body[1]]),
-                }
-            }
+            4 => Self::PubAck {
+                packet_id: mqtt_read_id(body, 0)?,
+            },
+            5 => Self::PubRec {
+                packet_id: mqtt_read_id(body, 0)?,
+            },
+            6 => Self::PubRel {
+                packet_id: mqtt_read_id(body, 0)?,
+            },
+            7 => Self::PubComp {
+                packet_id: mqtt_read_id(body, 0)?,
+            },
             8 => {
-                if body.len() < 2 {
-                    return Err("truncated SUBSCRIBE".to_string());
-                }
-                let packet_id = u16::from_be_bytes([body[0], body[1]]);
+                let packet_id = mqtt_read_id(body, 0)?;
                 let mut c = 2;
                 let mut topics = Vec::new();
                 while c < body.len() {
                     let filter = mqtt_read_str(body, &mut c)?;
                     if c >= body.len() {
-                        return Err("missing SUBSCRIBE QoS byte".to_string());
+                        return Err(CUT_SHORT);
                     }
                     c += 1; // requested QoS
                     topics.push(filter);
                 }
                 Self::Subscribe { packet_id, topics }
             }
-            9 => {
-                if body.len() < 2 {
-                    return Err("truncated SUBACK".to_string());
-                }
-                Self::SubAck {
-                    packet_id: u16::from_be_bytes([body[0], body[1]]),
-                    return_codes: body[2..].to_vec(),
-                }
-            }
+            9 => Self::SubAck {
+                packet_id: mqtt_read_id(body, 0)?,
+                return_codes: body[2..].to_vec(),
+            },
             10 => {
-                if body.len() < 2 {
-                    return Err("truncated UNSUBSCRIBE".to_string());
-                }
-                let packet_id = u16::from_be_bytes([body[0], body[1]]);
+                let packet_id = mqtt_read_id(body, 0)?;
                 let mut c = 2;
                 let mut topics = Vec::new();
                 while c < body.len() {
@@ -583,18 +588,13 @@ impl MqttPacket {
                 }
                 Self::Unsubscribe { packet_id, topics }
             }
-            11 => {
-                if body.len() < 2 {
-                    return Err("truncated UNSUBACK".to_string());
-                }
-                Self::UnsubAck {
-                    packet_id: u16::from_be_bytes([body[0], body[1]]),
-                }
-            }
+            11 => Self::UnsubAck {
+                packet_id: mqtt_read_id(body, 0)?,
+            },
             12 => Self::PingReq,
             13 => Self::PingResp,
             14 => Self::Disconnect,
-            other => return Err(format!("unsupported mqtt packet type {other}")),
+            _ => return Err(Malformed("MQTT 3.1.1 has no such packet")),
         };
         Ok((pkt, total))
     }
@@ -625,23 +625,25 @@ pub(super) fn mqtt_write_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(bytes);
 }
 
-pub(super) fn mqtt_read_bin(body: &[u8], cursor: &mut usize) -> Result<Vec<u8>, String> {
-    if *cursor + 2 > body.len() {
-        return Err("truncated mqtt binary length".to_string());
+/// The number of two bytes that `body` has at `at`.
+fn mqtt_read_id(body: &[u8], at: usize) -> Result<u16, MqttReadError> {
+    match body.get(at..at + 2) {
+        Some(&[high, low]) => Ok(u16::from_be_bytes([high, low])),
+        _ => Err(CUT_SHORT),
     }
-    let len = usize::from(u16::from_be_bytes([body[*cursor], body[*cursor + 1]]));
-    *cursor += 2;
-    if *cursor + len > body.len() {
-        return Err("truncated mqtt binary payload".to_string());
-    }
-    let slice = body[*cursor..*cursor + len].to_vec();
-    *cursor += len;
-    Ok(slice)
+}
+
+fn mqtt_read_bin(body: &[u8], cursor: &mut usize) -> Result<Vec<u8>, MqttReadError> {
+    let start = *cursor + 2;
+    let end = start + usize::from(mqtt_read_id(body, *cursor)?);
+    let read = body.get(start..end).ok_or(CUT_SHORT)?;
+    *cursor = end;
+    Ok(read.to_vec())
 }
 
 /// A byte that is no UTF-8 is read as U+FFFD, as aedes read one: a topic or a client's name with
 /// one is not worth the connection, on which other devices may send too.
-pub(super) fn mqtt_read_str(body: &[u8], cursor: &mut usize) -> Result<String, String> {
+fn mqtt_read_str(body: &[u8], cursor: &mut usize) -> Result<String, MqttReadError> {
     let bin = mqtt_read_bin(body, cursor)?;
     Ok(String::from_utf8_lossy(&bin).into_owned())
 }
@@ -734,6 +736,8 @@ pub struct MqttBroker {
     cache: Arc<dyn ServerCache>,
     /// Turns true once the server stops. Every connection watches it until it has ended.
     stopping: watch::Sender<bool>,
+    /// The log's lines on clients that are turned away.
+    turned_away: LinesPerMinute,
 }
 
 impl std::fmt::Debug for MqttBroker {
@@ -746,27 +750,65 @@ impl std::fmt::Debug for MqttBroker {
     }
 }
 
-/// Whether the key `policy` may not send over MQTT, counted against it when it may not
-/// (`isIngestionKeyRefused`, `TelemetryIngestionKeyGuard.getRefusal`): switched off, past its
-/// date, or no server key.
-pub(super) fn is_refused_for_mqtt(policy: &crate::auth::TelemetryKeyPolicy) -> bool {
-    let reason = if !policy.enabled {
-        TelemetryIngestRefusalReason::KeyDisabled
+/// Why a client may not send. MQTT 3.1.1 answers with a number alone, so the log says it.
+#[derive(Debug, thiserror::Error)]
+enum Refusal {
+    /// What it signed in with is wrong or no longer stands, or its project may not send.
+    #[error("{0}")]
+    NotAllowed(String),
+    /// Whether it may cannot be told now.
+    #[error("its credentials cannot be checked now.")]
+    Unavailable,
+}
+
+impl Refusal {
+    /// The answer to a CONNECT that is refused so.
+    fn return_code(&self) -> u8 {
+        match self {
+            Self::NotAllowed(_) => MQTT_CONNACK_BAD_CREDENTIALS,
+            Self::Unavailable => MQTT_CONNACK_UNAVAILABLE,
+        }
+    }
+}
+
+impl From<IngestionKeyError> for Refusal {
+    fn from(error: IngestionKeyError) -> Self {
+        match error {
+            IngestionKeyError::ProjectBlocked(why) | IngestionKeyError::PaymentRequired(why) => {
+                Self::NotAllowed(why)
+            }
+            IngestionKeyError::Unavailable(_) => Self::Unavailable,
+        }
+    }
+}
+
+/// Refuses a key that may not send over MQTT, and counts that against it
+/// (`isIngestionKeyRefused`, `TelemetryIngestionKeyGuard.getRefusal`): one that is switched off,
+/// past its date, or no server key.
+fn check_key_type_and_state(policy: &TelemetryKeyPolicy) -> Result<(), Refusal> {
+    const MQTT: TelemetryIngestSurface = TelemetryIngestSurface::Mqtt;
+    let (reason, why) = if !policy.enabled {
+        let why = DISABLED_INGESTION_KEY_MESSAGE.to_string();
+        (TelemetryIngestRefusalReason::KeyDisabled, why)
     } else if policy.expired {
-        TelemetryIngestRefusalReason::KeyExpired
+        let why = EXPIRED_INGESTION_KEY_MESSAGE.to_string();
+        (TelemetryIngestRefusalReason::KeyExpired, why)
     } else {
         match policy.key_type {
-            KeyType::Server => return false,
-            KeyType::Browser => TelemetryIngestRefusalReason::BrowserKeyNotAllowedHere,
-            KeyType::Mobile => TelemetryIngestRefusalReason::MobileKeyNotAllowedHere,
+            KeyType::Server => return Ok(()),
+            KeyType::Browser => (
+                TelemetryIngestRefusalReason::BrowserKeyNotAllowedHere,
+                browser_key_surface_refusal_message(MQTT),
+            ),
+            KeyType::Mobile => (
+                TelemetryIngestRefusalReason::MobileKeyNotAllowedHere,
+                mobile_key_surface_refusal_message(Some(MQTT)),
+            ),
         }
     };
-    count_key_refusal(
-        Some(refused_key(policy)),
-        TelemetryIngestSurface::Mqtt,
-        reason,
-    );
-    true
+    count_key_refusal(Some(refused_key(policy)), MQTT, reason);
+    let id = &policy.id;
+    Err(Refusal::NotAllowed(format!("{why} (ingestion key {id})")))
 }
 
 /// What became of a PUBLISH the broker read.
@@ -824,6 +866,7 @@ impl MqttBroker {
             client_sessions: Arc::default(),
             cache: Arc::new(LocalCacheBackend::new(SIGN_INS_KEPT_WITHOUT_CACHE)),
             stopping: watch::Sender::new(false),
+            turned_away: LinesPerMinute::default(),
         }
     }
 
@@ -924,16 +967,29 @@ impl MqttBroker {
         self.over_tcp.count_signed_in() + self.over_websocket.count_signed_in()
     }
 
+    /// Logs `line` about a client that is turned away. Whoever reaches the server can be turned
+    /// away, as often as they like, so a minute has only so many of these lines.
+    fn log_turned_away(&self, line: Arguments<'_>) {
+        const A_MINUTE: u32 = 60;
+        match self.turned_away.count_one() {
+            1..=A_MINUTE => tracing::warn!("{line}"),
+            count if count == A_MINUTE + 1 => tracing::warn!(
+                "MQTT: more clients are turned away. The log names {A_MINUTE} of them a minute."
+            ),
+            _ => {}
+        }
+    }
+
     /// The session a CONNECT opens, as Node's `resolveAuthContext` finds it:
     /// a device's credential (user name the credential's id, password its
     /// secret), else a server ingestion key (the password, or the user name
-    /// when there is none). What the key store throws is Node's: a project
-    /// that may not send, and a datastore that cannot be read.
-    pub(super) async fn authenticate_connect(
+    /// when there is none).
+    async fn authenticate_connect(
         &self,
         username: Option<&str>,
         password: Option<&[u8]>,
-    ) -> Result<Option<MqttSessionAuth>, IngestionKeyError> {
+    ) -> Result<MqttSessionAuth, Refusal> {
+        let wrong = || Refusal::NotAllowed("missing or invalid credentials.".to_string());
         let user_text = username.map(str::trim).unwrap_or("");
         let pass_text = password
             .map(|p| String::from_utf8_lossy(p).trim().to_string())
@@ -943,18 +999,18 @@ impl MqttBroker {
             if let Some(cred) = self.key_store.find_iot_device(user_text).await? {
                 let digest = secret_digest(&pass_text);
                 if !is_uuid(&pass_text) || !secret_digests_match(&digest, &cred.secret_digest) {
-                    return Ok(None);
+                    return Err(wrong());
                 }
                 self.key_store.admit_project(&cred.project_id).await?;
                 let (store, credential_id) = (self.key_store.clone(), cred.credential_id.clone());
                 tokio::spawn(async move { store.mark_device_connected(&credential_id).await });
-                return Ok(Some(MqttSessionAuth::Device {
+                return Ok(MqttSessionAuth::Device {
                     project_id: cred.project_id,
                     credential_id: cred.credential_id,
                     fleet_name: cred.fleet_name,
                     external_id: cred.external_id,
                     secret_digest: digest,
-                }));
+                });
             }
         }
 
@@ -964,7 +1020,7 @@ impl MqttBroker {
             pass_text.as_str()
         };
         if !is_uuid(candidate) {
-            return Ok(None);
+            return Err(wrong());
         }
         let found = match self.key_store.find_key_by_secret(candidate).await {
             Ok(found) => found,
@@ -989,51 +1045,40 @@ impl MqttBroker {
                         });
                     count_key_refusal(key, TelemetryIngestSurface::Mqtt, reason);
                 }
-                return Err(err);
+                return Err(err.into());
             }
         };
-        let Some(policy) = found else {
-            return Ok(None);
-        };
-        if is_refused_for_mqtt(&policy) {
-            return Ok(None);
-        }
+        let policy = found.ok_or_else(wrong)?;
+        check_key_type_and_state(&policy)?;
         let digest = secret_digest(candidate);
-        if !self
-            .is_current_key(&policy.project_id, &policy.id, &digest)
-            .await?
-        {
-            return Ok(None);
-        }
-        Ok(Some(MqttSessionAuth::ServerKey {
+        self.check_key(&policy.project_id, &policy.id, &digest)
+            .await?;
+        Ok(MqttSessionAuth::ServerKey {
             project_id: policy.project_id,
             key_id: policy.id,
             secret_digest: digest,
-        }))
+        })
     }
 
-    /// Whether the key `key_id` of `project_id` can still send with the
+    /// Checks that the key `key_id` of `project_id` can still send with the
     /// secret whose digest is `digest` (`getCurrentIngestionKeyPolicy`).
-    pub(super) async fn is_current_key(
-        &self,
-        project_id: &str,
-        key_id: &str,
-        digest: &str,
-    ) -> Result<bool, IngestionKeyError> {
+    async fn check_key(&self, project_id: &str, key_id: &str, digest: &str) -> Result<(), Refusal> {
         let current = self.key_store.current_key(key_id, digest).await?;
-        Ok(current.is_some_and(|current| {
-            current.project_id.eq_ignore_ascii_case(project_id) && !is_refused_for_mqtt(&current)
-        }))
+        let Some(current) =
+            current.filter(|current| current.project_id.eq_ignore_ascii_case(project_id))
+        else {
+            return Err(Refusal::NotAllowed(format!(
+                "ingestion key {key_id} was deleted, or its secret was reset."
+            )));
+        };
+        check_key_type_and_state(&current)
     }
 
-    /// Whether the open session can still send, checked before each PUBLISH
-    /// as Node's `handleAuthorizePublish` checks it: the credential or key
-    /// as it now stands, then the project's admission.
-    pub(super) async fn revalidate_session(
-        &self,
-        auth: &MqttSessionAuth,
-    ) -> Result<bool, IngestionKeyError> {
-        let (project_id, live) = match auth {
+    /// Checks that the open session can still send, before each PUBLISH as
+    /// Node's `handleAuthorizePublish` checks it: the credential or key as it
+    /// now stands, then the project's admission.
+    async fn check_session(&self, auth: &MqttSessionAuth) -> Result<(), Refusal> {
+        let project_id = match auth {
             MqttSessionAuth::Device {
                 project_id,
                 credential_id,
@@ -1041,32 +1086,34 @@ impl MqttBroker {
                 ..
             } => {
                 let live = self.key_store.find_iot_device(credential_id).await?;
-                let live = live.is_some_and(|live| {
+                let is_same = live.is_some_and(|live| {
                     live.project_id.eq_ignore_ascii_case(project_id)
                         && secret_digests_match(&live.secret_digest, secret_digest)
                 });
-                (project_id, live)
+                if !is_same {
+                    return Err(Refusal::NotAllowed(format!(
+                        "device credential {credential_id} was revoked or deleted, or its secret was reset."
+                    )));
+                }
+                project_id
             }
             MqttSessionAuth::ServerKey {
                 project_id,
                 key_id,
                 secret_digest,
-            } => (
-                project_id,
-                self.is_current_key(project_id, key_id, secret_digest)
-                    .await?,
-            ),
+            } => {
+                self.check_key(project_id, key_id, secret_digest).await?;
+                project_id
+            }
         };
-        if live {
-            self.key_store.admit_project(project_id).await?;
-        }
-        Ok(live)
+        Ok(self.key_store.admit_project(project_id).await?)
     }
 
-    /// Takes one PUBLISH, or a session's Last Will, and says what became of it.
-    pub(super) async fn ingest_publish(
+    /// Takes one PUBLISH of `client`, or its Last Will, and says what became of it.
+    async fn ingest_publish(
         &self,
         auth: &MqttSessionAuth,
+        client: &str,
         topic: &str,
         payload: &[u8],
         is_last_will: bool,
@@ -1080,18 +1127,17 @@ impl MqttBroker {
                 payload.len() as u64,
             );
         };
-        match self.revalidate_session(auth).await {
-            Ok(true) => {}
-            Ok(false)
-            | Err(IngestionKeyError::ProjectBlocked(_) | IngestionKeyError::PaymentRequired(_)) => {
-                return PublishOutcome::Revoked
-            }
-            Err(IngestionKeyError::Unavailable(_)) => {
-                // Transient key-store outage: refuse the publish without suppressing the
-                // session's Last Will so the client reconnects and retries once available.
-                counted("error");
-                return PublishOutcome::Refused;
-            }
+        if let Err(refusal) = self.check_session(auth).await {
+            self.log_turned_away(format_args!("MQTT: closing client {client}: {refusal}"));
+            return match refusal {
+                Refusal::NotAllowed(_) => PublishOutcome::Revoked,
+                Refusal::Unavailable => {
+                    // Transient key-store outage: refuse the publish without suppressing the
+                    // session's Last Will so the client reconnects and retries once available.
+                    counted("error");
+                    PublishOutcome::Refused
+                }
+            };
         }
 
         let (project_id, source_id, own_device) = match auth {
@@ -1153,6 +1199,12 @@ impl MqttBroker {
             payload.len() as u64,
         )
         .await
+        .inspect_err(|error| {
+            let why = "what it sent cannot be taken now";
+            self.log_turned_away(format_args!(
+                "MQTT: closing client {client}: {why}: {error}"
+            ));
+        })
         .is_ok();
         counted(if taken { "accepted" } else { "error" });
         // A publish taken with a key is a use of the key, as Node stamps it
@@ -1176,6 +1228,8 @@ pub(super) struct MqttSessionState {
     place: Option<Place>,
     /// Its place among the open sessions, for a client that named itself.
     client: Option<ClientSession>,
+    /// The name it gave itself, as it is put in the log.
+    name: String,
     will: Option<LastWill>,
     /// Its sign-in, when its Last Will says that a device is offline.
     sign_in: Option<SignIn>,
@@ -1227,6 +1281,14 @@ impl MqttLink for WebSocket {
         WebSocket::send(self, WsMessage::Binary(packet.encode().into()))
             .await
             .is_ok()
+    }
+}
+
+/// The answer to a CONNECT.
+fn connack(return_code: u8) -> MqttPacket {
+    MqttPacket::ConnAck {
+        session_present: false,
+        return_code,
     }
 }
 
@@ -1307,16 +1369,42 @@ impl MqttBroker {
         session.older_ones_ended().await
     }
 
+    /// Logs why what the client of `session` sent ends its connection, and gives the answer when
+    /// MQTT has one: to a client that speaks another version.
+    fn refuse_packet(
+        &self,
+        session: &MqttSessionState,
+        error: MqttReadError,
+    ) -> Option<MqttPacket> {
+        if session.auth.is_some() {
+            let client = &session.name;
+            self.log_turned_away(format_args!("MQTT: closing client {client}: {error}."));
+            return None;
+        }
+        self.log_turned_away(format_args!("MQTT: a client cannot connect: {error}."));
+        matches!(error, MqttReadError::OtherVersion(_)).then(|| connack(MQTT_CONNACK_OTHER_VERSION))
+    }
+
     async fn process_session_packet(
         &self,
         pkt: MqttPacket,
         places: &Places,
         session: &mut MqttSessionState,
     ) -> (Option<MqttPacket>, bool) {
+        let is_connect = matches!(pkt, MqttPacket::Connect { .. });
+        if is_connect == session.auth.is_some() {
+            let out_of_order = MqttReadError::Malformed(if is_connect {
+                "it sent a second CONNECT"
+            } else {
+                "it sent another packet before its CONNECT"
+            });
+            return (self.refuse_packet(session, out_of_order), true);
+        }
         let MqttSessionState {
             auth,
             place,
             client,
+            name,
             will,
             sign_in,
             suppress_will,
@@ -1332,60 +1420,33 @@ impl MqttBroker {
                 will: w,
                 keep_alive,
             } => {
-                if auth.is_some() {
+                *name = for_log(&client_id);
+                let allowed = self
+                    .authenticate_connect(username.as_deref(), password.as_deref())
+                    .await;
+                let ctx = match allowed {
+                    Ok(ctx) => ctx,
+                    Err(refusal) => {
+                        self.log_turned_away(format_args!(
+                            "MQTT: CONNECT rejected for client {name}: {refusal}"
+                        ));
+                        return (Some(connack(refusal.return_code())), true);
+                    }
+                };
+                let replaces = self.has_older_session(&ctx, &client_id);
+                let Some(signed_in) = places.signed_in(replaces) else {
+                    return (Some(connack(MQTT_CONNACK_UNAVAILABLE)), true);
+                };
+                *place = Some(signed_in);
+                // Before the older sessions end, so that none says that the device is gone.
+                *sign_in = self.note_sign_in(&ctx, w.as_ref(), *last_heard).await;
+                if !self.replace_older_sessions(&ctx, &client_id, client).await {
                     return (None, true);
                 }
-                match self
-                    .authenticate_connect(username.as_deref(), password.as_deref())
-                    .await
-                {
-                    Ok(Some(ctx)) => {
-                        let replaces = self.has_older_session(&ctx, &client_id);
-                        let Some(signed_in) = places.signed_in(replaces) else {
-                            return (
-                                Some(MqttPacket::ConnAck {
-                                    session_present: false,
-                                    return_code: MQTT_CONNACK_UNAVAILABLE,
-                                }),
-                                true,
-                            );
-                        };
-                        *place = Some(signed_in);
-                        // Before the older sessions end, so that none says that the device is gone.
-                        *sign_in = self.note_sign_in(&ctx, w.as_ref(), *last_heard).await;
-                        if !self.replace_older_sessions(&ctx, &client_id, client).await {
-                            return (None, true);
-                        }
-                        *auth = Some(ctx);
-                        *will = w;
-                        *keep_alive_secs = keep_alive;
-                        (
-                            Some(MqttPacket::ConnAck {
-                                session_present: false,
-                                return_code: MQTT_CONNACK_ACCEPTED,
-                            }),
-                            false,
-                        )
-                    }
-                    Ok(None)
-                    | Err(
-                        IngestionKeyError::ProjectBlocked(_)
-                        | IngestionKeyError::PaymentRequired(_),
-                    ) => (
-                        Some(MqttPacket::ConnAck {
-                            session_present: false,
-                            return_code: MQTT_CONNACK_BAD_CREDENTIALS,
-                        }),
-                        true,
-                    ),
-                    Err(IngestionKeyError::Unavailable(_)) => (
-                        Some(MqttPacket::ConnAck {
-                            session_present: false,
-                            return_code: MQTT_CONNACK_UNAVAILABLE,
-                        }),
-                        true,
-                    ),
-                }
+                *auth = Some(ctx);
+                *will = w;
+                *keep_alive_secs = keep_alive;
+                (Some(connack(MQTT_CONNACK_ACCEPTED)), false)
             }
             MqttPacket::Publish {
                 topic,
@@ -1402,7 +1463,9 @@ impl MqttBroker {
                     };
                     // Exactly-once delivery: ingest only on first receipt of packet_id
                     if qos2_inflight.insert(pid) {
-                        let outcome = self.ingest_publish(ctx, &topic, &payload, false).await;
+                        let outcome = self
+                            .ingest_publish(ctx, name, &topic, &payload, false)
+                            .await;
                         if outcome != PublishOutcome::Taken {
                             qos2_inflight.remove(&pid);
                             return (None, outcome.ends_session(suppress_will));
@@ -1410,7 +1473,9 @@ impl MqttBroker {
                     }
                     return (Some(MqttPacket::PubRec { packet_id: pid }), false);
                 }
-                let outcome = self.ingest_publish(ctx, &topic, &payload, false).await;
+                let outcome = self
+                    .ingest_publish(ctx, name, &topic, &payload, false)
+                    .await;
                 if outcome != PublishOutcome::Taken {
                     return (None, outcome.ends_session(suppress_will));
                 }
@@ -1422,37 +1487,21 @@ impl MqttBroker {
                 (ack, false)
             }
             MqttPacket::PubRel { packet_id } => {
-                if auth.is_none() {
-                    return (None, true);
-                }
                 qos2_inflight.remove(&packet_id);
                 (Some(MqttPacket::PubComp { packet_id }), false)
             }
-            MqttPacket::Subscribe { packet_id, topics } => {
-                if auth.is_none() {
-                    return (None, true);
-                }
-                (
-                    Some(MqttPacket::SubAck {
-                        packet_id,
-                        return_codes: vec![MQTT_SUBACK_FAILURE; topics.len()],
-                    }),
-                    false,
-                )
-            }
+            MqttPacket::Subscribe { packet_id, topics } => (
+                Some(MqttPacket::SubAck {
+                    packet_id,
+                    return_codes: vec![MQTT_SUBACK_FAILURE; topics.len()],
+                }),
+                false,
+            ),
             // A Mosquitto bridge takes its subscriptions back each time it signs in.
             MqttPacket::Unsubscribe { packet_id, .. } => {
-                if auth.is_none() {
-                    return (None, true);
-                }
                 (Some(MqttPacket::UnsubAck { packet_id }), false)
             }
-            MqttPacket::PingReq => {
-                if auth.is_none() {
-                    return (None, true);
-                }
-                (Some(MqttPacket::PingResp), false)
-            }
+            MqttPacket::PingReq => (Some(MqttPacket::PingResp), false),
             MqttPacket::Disconnect => {
                 if let Some(sign_in) = sign_in {
                     self.forget_sign_in(sign_in).await;
@@ -1460,7 +1509,7 @@ impl MqttBroker {
                 *suppress_will = true;
                 (None, true)
             }
-            _ => (None, auth.is_none()),
+            _ => (None, false),
         }
     }
 
@@ -1499,34 +1548,33 @@ impl MqttBroker {
                 }
                 received = within(limit, link.receive(&mut buf)) => received.unwrap_or(false),
             };
-            if !received || buf.len() > MQTT_MAX_PACKET_BYTES {
+            if !received {
                 break;
             }
             session.last_heard = Utc::now().timestamp_micros();
             loop {
-                match MqttPacket::decode(&buf) {
+                let (reply, should_close) = match MqttPacket::decode(&buf) {
                     Ok((pkt, used)) => {
                         buf.drain(..used);
-                        let (reply, should_close) =
-                            self.process_session_packet(pkt, places, &mut session).await;
-                        if let Some(out) = reply.filter(|_| can_answer) {
-                            let sent = tokio::select! {
-                                biased;
-                                () = is_replaced(&mut session.client) => Some(false),
-                                sent = within(limit, link.send(&out)) => sent,
-                                () = turns_true(&mut stopping) => Some(false),
-                            };
-                            let Some(sent) = sent else {
-                                break 'session;
-                            };
-                            can_answer = sent;
-                        }
-                        if should_close {
-                            break 'session;
-                        }
+                        self.process_session_packet(pkt, places, &mut session).await
                     }
-                    Err(msg) if msg.contains("incomplete") || msg.contains("truncated") => break,
-                    Err(_) => break 'session,
+                    Err(MqttReadError::Incomplete) => break,
+                    Err(error) => (self.refuse_packet(&session, error), true),
+                };
+                if let Some(out) = reply.filter(|_| can_answer) {
+                    let sent = tokio::select! {
+                        biased;
+                        () = is_replaced(&mut session.client) => Some(false),
+                        sent = within(limit, link.send(&out)) => sent,
+                        () = turns_true(&mut stopping) => Some(false),
+                    };
+                    let Some(sent) = sent else {
+                        break 'session;
+                    };
+                    can_answer = sent;
+                }
+                if should_close {
+                    break 'session;
                 }
             }
         }
@@ -1572,8 +1620,16 @@ pub(super) async fn mqtt_ws_upgrade(
         let why = "Too many clients are signing in. Please try again later.";
         return json_refusal_with_retry_after(StatusCode::SERVICE_UNAVAILABLE, why, 5);
     };
-    ws.protocols(["mqtt"])
-        .max_message_size(MQTT_MAX_PACKET_BYTES)
+    // A client offers `mqtt`, or a name of its own such as `mqttv3.1`, and a browser hangs up
+    // unless its name is taken up.
+    let mut ws = ws.protocols(["mqtt"]);
+    if ws.selected_protocol().is_none() {
+        let offered = ws.requested_protocols().find(|name| !name.is_empty());
+        if let Some(offered) = offered.cloned() {
+            ws.set_selected_protocol(offered);
+        }
+    }
+    ws.max_message_size(MQTT_MAX_PACKET_BYTES)
         .max_frame_size(MQTT_MAX_PACKET_BYTES)
         .on_upgrade(move |socket| async move { broker.handle_websocket(socket, place).await })
 }

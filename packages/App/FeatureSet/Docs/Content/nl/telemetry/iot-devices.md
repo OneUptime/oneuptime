@@ -195,7 +195,7 @@ Een telemetriepayload kan ook `"attributes"` bevatten, een map met strings die o
 
 ### Offline-detectie met Last Will
 
-Registreer een MQTT Last Will op `oneuptime/<fleet>/<device>/status` met de payload `offline`. Als het apparaat uitvalt of van het netwerk verdwijnt, publiceert OneUptime er `iot_device_up = 0` voor op het moment dat zijn sessie eindigt, waardoor het meegeleverde waarschuwingssjabloon Device Offline afgaat en het apparaat in de inventaris als down wordt gemarkeerd, zonder polling. Publiceer na het verbinden `online` op hetzelfde topic, zodat het apparaat weer als up wordt weergegeven. Elke meting die het apparaat publiceert telt ook als beschikbaar, dus een apparaat dat metingen blijft sturen, blijft beschikbaar zonder zijn status opnieuw te publiceren.
+Registreer een MQTT Last Will op `oneuptime/<fleet>/<device>/status` met de payload `offline`. Als het apparaat uitvalt of van het netwerk verdwijnt, publiceert OneUptime er `iot_device_up = 0` voor op het moment dat zijn sessie eindigt, waardoor het meegeleverde waarschuwingssjabloon Device Offline afgaat en het apparaat in de inventaris als down wordt gemarkeerd, zonder polling. Als het apparaat tegen die tijd opnieuw verbinding heeft gemaakt, met deze Last Will, wordt het niet als offline gemeld. Publiceer na het verbinden `online` op hetzelfde topic, zodat het apparaat weer als up wordt weergegeven. Elke meting die het apparaat publiceert telt ook als beschikbaar, dus een apparaat dat metingen blijft sturen, blijft beschikbaar zonder zijn status opnieuw te publiceren.
 
 ### Voorbeelden
 
@@ -265,6 +265,8 @@ client.publish(
 ### Limieten en aflevering
 
 - Het endpoint neemt alleen metingen aan: abonnementen worden geweigerd (een SUBACK-fout), en retained messages worden niet bewaard.
+- Het endpoint spreekt MQTT 3.1 en 3.1.1. Een client die op MQTT 5 is ingesteld, wordt bij CONNECT geweigerd met returncode 1 (unacceptable protocol version).
+- Geef elke client een eigen client-ID: als een client verbinding maakt, wordt een oudere verbinding met dezelfde ID gesloten.
 - Ingestie is at-least-once. Gebruik QoS 1 om OneUptime elke publicatie te laten bevestigen; een herhaalde verzending met QoS 1 of 2 na een verloren bevestiging kan dubbele datapunten opleveren.
 - Een publicatie van meer dan 128 KB, of met meer dan 100 metrics, wordt weggelaten, en een pakket dat meer aangeeft, sluit de verbinding.
 - Een publicatie buiten deze topics, of met een onjuist gevormde payload, wordt geaccepteerd en weggelaten, omdat MQTT 3.1.1 geen fout per bericht kent. OneUptime logt een waarschuwing met de reden (`MQTT: dropped publish to …`).
@@ -332,7 +334,7 @@ Maak voor MQTT verbinding met `wss://your-oneuptime-host.example.com/mqtt`, of s
 :::
 
 :::details De MQTT-verbinding wordt geweigerd met "bad username or password"
-OneUptime weigert onjuiste inloggegevens bij CONNECT met returncode 4. Controleer of het wachtwoord een geldige ingestiesleutel is die niet is uitgeschakeld of verlopen, of, voor een geregistreerd apparaat, het secret van de inloggegevens met de **MQTT Username** ervan als gebruikersnaam. Browsersleutels worden via MQTT geweigerd.
+OneUptime weigert onjuiste inloggegevens bij CONNECT met returncode 4. Controleer of het wachtwoord een geldige ingestiesleutel is die niet is uitgeschakeld of verlopen, of, voor een geregistreerd apparaat, het secret van de inloggegevens met de **MQTT Username** ervan als gebruikersnaam. Browsersleutels worden via MQTT geweigerd. Op een zelf-gehoste instantie noemt het log van OneUptime de client en de reden (`MQTT: CONNECT rejected for client …`).
 :::
 
 :::details Apparaten springen op offline terwijl ze draaien

@@ -195,7 +195,7 @@ En telemetri-payload kan også bære `"attributes"`, et map af strenge, der stem
 
 ### Offline-registrering med Last Will
 
-Registrer en MQTT Last Will på `oneuptime/<fleet>/<device>/status` med payloaden `offline`. Hvis enheden dør eller falder af netværket, publicerer OneUptime `iot_device_up = 0` for den i det øjeblik, dens session slutter, hvilket udløser den medfølgende advarselsskabelon Device Offline og markerer enheden som nede i inventaret, uden polling. Publicer `online` til det samme topic efter forbindelsen, så enheden vises som oppe igen. Enhver måling, enheden publicerer, tæller også som oppe, så en enhed, der bliver ved med at sende målinger, forbliver oppe uden at publicere sin status igen.
+Registrer en MQTT Last Will på `oneuptime/<fleet>/<device>/status` med payloaden `offline`. Hvis enheden dør eller falder af netværket, publicerer OneUptime `iot_device_up = 0` for den i det øjeblik, dens session slutter, hvilket udløser den medfølgende advarselsskabelon Device Offline og markerer enheden som nede i inventaret, uden polling. Har enheden allerede forbundet sig igen på det tidspunkt, med denne Last Will, meldes den ikke offline. Publicer `online` til det samme topic efter forbindelsen, så enheden vises som oppe igen. Enhver måling, enheden publicerer, tæller også som oppe, så en enhed, der bliver ved med at sende målinger, forbliver oppe uden at publicere sin status igen.
 
 ### Eksempler
 
@@ -265,6 +265,8 @@ client.publish(
 ### Grænser og levering
 
 - Endpointet tager kun imod målinger: abonnementer afvises (en SUBACK-fejl), og retained messages gemmes ikke.
+- Endpointet taler MQTT 3.1 og 3.1.1. En klient, der er sat til MQTT 5, afvises ved CONNECT med returkode 1 (unacceptable protocol version).
+- Giv hver klient sit eget klient-ID: Når en klient opretter forbindelse, lukkes en ældre forbindelse med samme ID.
 - Indtagelsen sker mindst én gang. Brug QoS 1 for at få OneUptime til at bekræfte hver publicering; en gensendelse med QoS 1 eller 2 efter en tabt bekræftelse kan give dublerede datapunkter.
 - En publicering over 128 KB eller med mere end 100 metrikker droppes, og en pakke, der angiver mere end det, lukker forbindelsen.
 - En publicering uden for disse topics, eller med en fejlformet payload, accepteres og droppes, fordi MQTT 3.1.1 ikke har nogen fejl pr. besked. OneUptime logger en advarsel med årsagen (`MQTT: dropped publish to …`).
@@ -332,7 +334,7 @@ For MQTT skal du forbinde til `wss://your-oneuptime-host.example.com/mqtt` eller
 :::
 
 :::details MQTT-forbindelsen afvises med "bad username or password"
-OneUptime afviser forkerte legitimationsoplysninger ved CONNECT med returkode 4. Kontrollér, at adgangskoden er en gyldig indtagelsesnøgle, der ikke er deaktiveret eller udløbet, eller, for en registreret enhed, legitimationsoplysningernes secret med dens **MQTT Username** som brugernavn. Browsernøgler afvises over MQTT.
+OneUptime afviser forkerte legitimationsoplysninger ved CONNECT med returkode 4. Kontrollér, at adgangskoden er en gyldig indtagelsesnøgle, der ikke er deaktiveret eller udløbet, eller, for en registreret enhed, legitimationsoplysningernes secret med dens **MQTT Username** som brugernavn. Browsernøgler afvises over MQTT. På en selvhostet instans nævner OneUptimes log klienten og årsagen (`MQTT: CONNECT rejected for client …`).
 :::
 
 :::details Enheder skifter til offline, mens de kører

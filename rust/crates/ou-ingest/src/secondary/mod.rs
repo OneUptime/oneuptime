@@ -161,8 +161,6 @@ pub const PUBSUB_MAX_DATA_BYTES: usize = 512 * 1024;
 pub const OPAMP_MAX_BYTES: usize = 1024 * 1024;
 /// Maximum Kubernetes cost allocation rows per request (`MAX_KUBERNETES_COST_ALLOCATIONS_PER_REQUEST`).
 pub const MAX_K8S_COST_ALLOCATIONS: usize = 5_000;
-/// Maximum single MQTT packet size (256 KiB payload + 8 KiB header headroom).
-pub const MQTT_MAX_PACKET_BYTES: usize = 256 * 1024 + 8 * 1024;
 /// How many clients can be connected over TCP, and over WebSocket, without a setting
 /// (`MQTT_MAX_CONNECTIONS`).
 pub const DEFAULT_MQTT_MAX_CONNECTIONS: usize = 5_000;
