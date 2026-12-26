@@ -116,16 +116,67 @@ pub fn id_or_none(text: &[char], start: usize) -> Option<usize> {
     {
         return Some(end);
     }
-    let end = start + 4;
-    let is_none = text
-        .get(start..end)
-        .is_some_and(|word| word.iter().map(char::to_ascii_lowercase).eq("none".chars()));
-    (is_none && is_word_boundary(text, end)).then_some(end)
+    one_of(text, start, &["none"])
+}
+
+/// `/(<word>|<word>...)\b/iy`: where one of `words` (lower case ASCII, none the start of another)
+/// ends that is written at `start` in any case.
+pub fn one_of(text: &[char], start: usize, words: &[&str]) -> Option<usize> {
+    words.iter().find_map(|word| {
+        let end = start + word.len();
+        let is_written = text.get(start..end).is_some_and(|written| {
+            written
+                .iter()
+                .map(char::to_ascii_lowercase)
+                .eq(word.chars())
+        });
+        (is_written && is_word_boundary(text, end)).then_some(end)
+    })
+}
+
+/// `/(none|<a UUID>)\b/iy`: a record's id as OneUptime writes one, or the word none.
+pub fn uuid_or_none(text: &[char], start: usize) -> Option<usize> {
+    if let Some(end) = one_of(text, start, &["none"]) {
+        return Some(end);
+    }
+    let end = start + 36;
+    let is_uuid = text.get(start..end).is_some_and(|written| {
+        written.iter().enumerate().all(|(at, ch)| match at {
+            8 | 13 | 18 | 23 => *ch == '-',
+            _ => ch.is_ascii_hexdigit(),
+        })
+    });
+    (is_uuid && is_word_boundary(text, end)).then_some(end)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_is_one_of_those_offered_and_ends_where_it_ends() {
+        fn level(text: &[char], start: usize) -> Option<usize> {
+            one_of(text, start, &["high", "low"])
+        }
+        let read = |text: &str| find_labelled_values(text, "priority", level);
+        assert_eq!(read("Priority: HIGH\n**Priority** = low."), ["HIGH", "low"]);
+        assert!(read("Priority: highest\nPriority: medium\nPriority:").is_empty());
+    }
+
+    #[test]
+    fn a_record_is_named_by_its_whole_id_or_by_none() {
+        let read = |text: &str| find_labelled_values(text, "playbook", uuid_or_none);
+        let id = "0f1e2d3c-4b5a-4678-9abc-def012345678";
+        assert_eq!(read(&format!("Playbook: {id}")), [id]);
+        assert_eq!(
+            read(&format!("Playbook: **{}**", id.to_uppercase())),
+            [id.to_uppercase()]
+        );
+        assert_eq!(read("Playbook: None."), ["None"]);
+        assert!(read(&format!("Playbook: {id}9")).is_empty());
+        assert!(read(&format!("Playbook: {}", &id[..35])).is_empty());
+        assert!(read("Playbook: nonetheless").is_empty());
+    }
 
     fn selected(text: &str) -> Vec<String> {
         find_labelled_values(text, "selectedrunbook", id_or_none)

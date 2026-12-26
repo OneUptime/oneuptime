@@ -50,6 +50,7 @@ use ou_domain_platform::data_observability::metric_rows::{
 use ou_domain_platform::data_observability::pipeline_schedule_check::check_all_pipelines;
 use ou_domain_platform::data_observability::product_check::check_all_products;
 use ou_domain_platform::data_observability::reconciliation_compare::compare_all_reconciliations;
+use ou_domain_platform::security_case_ai_runs::CaseRunServices;
 use ou_domain_platform::security_case_pull_request_follower::{
     SecurityCasePullRequestFollower, FOLLOW_LINKED_PULL_REQUESTS_JOB,
 };
@@ -850,20 +851,24 @@ pub(crate) async fn start_with(
     .with_external_mcp(Some(external_mcp.clone()));
     register_live_ai_investigation_consumer(
         &runtime,
-        QueuedRunServices {
-            pool: pool.clone(),
-            clickhouse: ai_clickhouse,
-            project_llm: Arc::clone(&shared.ai.ai_service) as Arc<dyn ProjectLlm>,
-            run_limits: Arc::new(
-                ou_ai::PgAiRunLimitsReader::new(pool.clone()).with_dashboard_url(Some(format!(
-                    "{}/dashboard",
-                    composition.config.base_url()
-                ))),
-            ),
-            external_mcp: Some(external_mcp),
-            model_service: Some(composition.database.service()),
-            remediation: Some(remediation),
-            recording_sample_percent: composition.config.ai_investigation_recording_sample_percent,
+        CaseRunServices {
+            runs: QueuedRunServices {
+                pool: pool.clone(),
+                clickhouse: ai_clickhouse,
+                project_llm: Arc::clone(&shared.ai.ai_service) as Arc<dyn ProjectLlm>,
+                run_limits: Arc::new(
+                    ou_ai::PgAiRunLimitsReader::new(pool.clone()).with_dashboard_url(Some(
+                        format!("{}/dashboard", composition.config.base_url()),
+                    )),
+                ),
+                external_mcp: Some(external_mcp),
+                model_service: Some(composition.database.service()),
+                remediation: Some(remediation),
+                recording_sample_percent: composition
+                    .config
+                    .ai_investigation_recording_sample_percent,
+            },
+            deps: deps.clone(),
         },
         Some(server_products),
     );

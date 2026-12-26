@@ -78,6 +78,8 @@ mod security_case_pull_request_hooks;
 mod security_case_record_hooks;
 mod security_case_repeated_detections_pg;
 mod security_case_step_checks_pg_ch;
+mod security_case_triage_pg;
+mod security_case_triage_readers_pg;
 mod security_case_writes;
 mod security_cloud_waf_edges;
 mod security_cloud_waf_pg;

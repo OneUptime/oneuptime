@@ -7,6 +7,7 @@
 //! PostgreSQL as the rows Node's services write for them.
 
 mod platform_store;
+pub mod security_case_ai_project;
 mod seeding;
 
 pub use seeding::ensure_project;

@@ -275,14 +275,16 @@ async fn record_project_detections(
     screen(deps, project_id, &recorded).await;
     // Playbooks and AI triage start once the lock is given back, as Node starts them.
     for launch in launches {
-        launch_playbooks_for_case_scoped(
+        launch_playbooks(
             &deps.service,
             &deps.pool,
-            project_id,
-            launch.case_id,
-            launch.trigger,
-            Some((&launch.source, launch.detection_rule_id)),
-            launch.only_playbooks_that_stay_inside,
+            PlaybookLaunch {
+                project_id,
+                case_id: launch.case_id,
+                trigger: launch.trigger,
+                detections: &[(launch.source.as_str(), launch.detection_rule_id)],
+                only_playbooks_that_stay_inside: launch.only_playbooks_that_stay_inside,
+            },
         )
         .await;
         if launch.triage_with_ai {
@@ -1018,33 +1020,83 @@ pub fn do_steps_stay_inside_oneuptime(steps: Option<&Value>) -> bool {
     })
 }
 
-/// Starts the project's enabled playbooks of `trigger` that `case` and `detection` meet - their
-/// minimum priority, detection source and rules - as runs of the case, through the run's hooks
-/// that queue them (`SecurityPlaybookLauncher.launchForCase` with `doesPlaybookMatch`). Never
-/// fails what started it; returns how many runs started.
-pub async fn launch_playbooks_for_case(
-    service: &PgService,
-    pool: &PgPool,
-    project_id: Uuid,
-    case_id: Uuid,
-    trigger: &str,
+/// The trigger of a playbook that runs when OneUptime AI's triage reads a case as Likely Malicious
+/// (`SecurityPlaybookTrigger.TriagedAsLikelyMalicious`).
+pub(crate) const TRIAGED_AS_LIKELY_MALICIOUS: &str = "Triaged as Likely Malicious";
+
+/// What starts playbooks on a case (`SecurityPlaybookLauncher.launchForCase`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PlaybookLaunch<'a> {
+    /// The case's project.
+    pub(crate) project_id: Uuid,
+    /// The case.
+    pub(crate) case_id: Uuid,
+    /// The event, as a playbook's trigger names it.
+    pub(crate) trigger: &'a str,
+    /// The detections it is about, each its source and its rule: the one behind the event or, for
+    /// an event about the whole case, each of the case's, any of which may meet a playbook's
+    /// conditions. None for a case opened by hand.
+    pub(crate) detections: &'a [(&'a str, Option<Uuid>)],
+    /// Only the playbooks whose every step stays inside OneUptime: for the setup test's case, so
+    /// a test never tells, pages, escalates or contains anything.
+    pub(crate) only_playbooks_that_stay_inside: bool,
+}
+
+/// Whether a playbook limited to a detection source and to detection rules is for `detection`;
+/// none of either is for every one, a case opened by hand included (`doesPlaybookMatch`).
+fn is_for_detection(
+    wanted_source: Option<&str>,
+    rule_ids: &[String],
     detection: Option<(&str, Option<Uuid>)>,
-) -> u64 {
-    launch_playbooks_for_case_scoped(
-        service, pool, project_id, case_id, trigger, detection, false,
+) -> bool {
+    let is_from_source =
+        wanted_source.is_none_or(|wanted| detection.is_some_and(|(source, _)| source == wanted));
+    // A playbook that was saved with its rule's ID in capitals is for that rule too.
+    let is_by_rule = rule_ids.is_empty()
+        || detection.and_then(|(_, rule)| rule).is_some_and(|rule| {
+            let rule = rule.to_string();
+            rule_ids.iter().any(|id| id.eq_ignore_ascii_case(&rule))
+        });
+    is_from_source && is_by_rule
+}
+
+/// Whether the playbook already ran on the case for this trigger (`hasRunOnCase`).
+async fn has_run_on_case(
+    pool: &PgPool,
+    launch: PlaybookLaunch<'_>,
+    playbook_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "SecurityPlaybookRun"
+               WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "securityPlaybookId" = $3
+                 AND "trigger" = $4 AND "deletedAt" IS NULL
+           )"#,
     )
+    .bind(launch.project_id)
+    .bind(launch.case_id)
+    .bind(playbook_id)
+    .bind(launch.trigger)
+    .fetch_one(pool)
     .await
 }
 
-async fn launch_playbooks_for_case_scoped(
+/// Starts the project's enabled playbooks of the event that the case and one of its detections
+/// meet - their minimum priority, detection source and rules - as runs of the case, through the
+/// run's hooks that queue them. The case's triage starts each playbook once per case: one triaged
+/// again never runs it a second time. Never fails what started it; returns how many runs started.
+pub(crate) async fn launch_playbooks(
     service: &PgService,
     pool: &PgPool,
-    project_id: Uuid,
-    case_id: Uuid,
-    trigger: &str,
-    detection: Option<(&str, Option<Uuid>)>,
-    only_playbooks_that_stay_inside: bool,
+    launch: PlaybookLaunch<'_>,
 ) -> u64 {
+    let PlaybookLaunch {
+        project_id,
+        case_id,
+        trigger,
+        detections,
+        only_playbooks_that_stay_inside,
+    } = launch;
     let playbooks = sqlx::query(
         r#"SELECT "_id", "minimumSecurityCasePriorityId", "detectionSource", "detectionRuleIds", "steps"
            FROM "SecurityPlaybook"
@@ -1101,27 +1153,34 @@ async fn launch_playbooks_for_case_scoped(
             continue;
         }
         let wanted_source: Option<String> = playbook.try_get("detectionSource").ok().flatten();
-        if let Some(wanted) = wanted_source.filter(|s| !s.is_empty()) {
-            if detection.is_none_or(|(source, _)| source != wanted) {
-                continue;
-            }
-        }
+        let wanted_source = wanted_source.filter(|source| !source.is_empty());
         let rule_ids: Vec<String> = text_list(playbook.try_get("detectionRuleIds").ok().flatten())
             .into_iter()
             .filter(|id| !id.is_empty())
             .collect();
-        if !rule_ids.is_empty() {
-            // A playbook that was saved with its rule's ID in capitals is for that rule too.
-            let rule = detection.and_then(|(_, rule)| rule).map(|r| r.to_string());
-            let is_for = |rule: &str| rule_ids.iter().any(|id| id.eq_ignore_ascii_case(rule));
-            if rule.is_none_or(|rule| !is_for(&rule)) {
-                continue;
-            }
+        let is_for = |detection| is_for_detection(wanted_source.as_deref(), &rule_ids, detection);
+        let is_for_one = if detections.is_empty() {
+            is_for(None)
+        } else {
+            detections.iter().any(|detection| is_for(Some(*detection)))
+        };
+        if !is_for_one {
+            continue;
         }
         if only_playbooks_that_stay_inside {
             let steps: Option<Value> = playbook.try_get("steps").ok().flatten();
             if !do_steps_stay_inside_oneuptime(steps.as_ref()) {
                 continue;
+            }
+        }
+        if trigger == TRIAGED_AS_LIKELY_MALICIOUS {
+            match has_run_on_case(pool, launch, playbook_id).await {
+                Ok(false) => {}
+                Ok(true) => continue,
+                Err(error) => {
+                    tracing::error!(%case_id, %playbook_id, error = %error, "SecurityPlaybookLauncher: whether the playbook ran on the case could not be read, so it was not started");
+                    continue;
+                }
             }
         }
         let mut data: PgRow = Map::new();

@@ -24,7 +24,7 @@ use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_markdown::FeedMarkdown;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
-use sqlx::Row;
+use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
@@ -58,11 +58,37 @@ pub struct RiskFinding {
 
 /// The project's say in its risk (`SecurityEntityRiskSettings`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RiskSettings {
+pub(crate) struct RiskSettings {
     /// Whether risk opens cases.
-    pub is_risk_case_enabled: bool,
+    pub(crate) is_risk_case_enabled: bool,
     /// At what.
-    pub threshold: i64,
+    pub(crate) threshold: i64,
+}
+
+/// `getSettings`: whether the project opens cases from risk, and at what.
+pub(crate) async fn risk_settings(pool: &PgPool, project_id: Uuid) -> RiskSettings {
+    let row = sqlx::query(
+        r#"SELECT "enableSecurityRiskCases", "securityRiskCaseThreshold" FROM "Project" WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let enabled = row.as_ref().and_then(|row| {
+        row.try_get::<Option<bool>, _>("enableSecurityRiskCases")
+            .ok()
+            .flatten()
+    });
+    let threshold = row.as_ref().and_then(|row| {
+        row.try_get::<Option<i32>, _>("securityRiskCaseThreshold")
+            .ok()
+            .flatten()
+    });
+    RiskSettings {
+        is_risk_case_enabled: enabled == Some(true),
+        threshold: read_risk_case_threshold(threshold.map(|t| json!(t)).as_ref()),
+    }
 }
 
 /// What a call did (`SecurityEntityRiskRecordResult`).
@@ -263,32 +289,6 @@ impl EntityRisk {
         Self { deps }
     }
 
-    /// `getSettings`: whether the project opens cases from risk, and at what.
-    pub async fn settings(&self, project_id: Uuid) -> RiskSettings {
-        let row = sqlx::query(
-            r#"SELECT "enableSecurityRiskCases", "securityRiskCaseThreshold" FROM "Project" WHERE "_id" = $1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(&self.deps.pool)
-        .await
-        .ok()
-        .flatten();
-        let enabled = row.as_ref().and_then(|row| {
-            row.try_get::<Option<bool>, _>("enableSecurityRiskCases")
-                .ok()
-                .flatten()
-        });
-        let threshold = row.as_ref().and_then(|row| {
-            row.try_get::<Option<i32>, _>("securityRiskCaseThreshold")
-                .ok()
-                .flatten()
-        });
-        RiskSettings {
-            is_risk_case_enabled: enabled == Some(true),
-            threshold: read_risk_case_threshold(threshold.map(|t| json!(t)).as_ref()),
-        }
-    }
-
     /// `SecurityEntityCriticalityService.getRules`: the project's list, as the score reads it - an
     /// entry for a kind that carries no risk names nobody. Of a list too long to be read whole,
     /// what somebody wrote comes first, before what OneUptime keeps in it.
@@ -382,7 +382,7 @@ impl EntityRisk {
         let mut signals: Vec<SecurityDetectionSignal> = Vec::new();
         let mut updated = 0;
         let now = crate::security_data_hooks::common::now();
-        let settings = self.settings(project_id).await;
+        let settings = risk_settings(&self.deps.pool, project_id).await;
         let rules = self.criticality_rules(project_id).await;
         // Each entity's observations, at most ENTITIES_PER_CALL entities, in the order named.
         let mut keys: Vec<String> = Vec::new();
@@ -627,7 +627,7 @@ impl EntityRisk {
             return 0;
         };
         let now = crate::security_data_hooks::common::now();
-        let settings = self.settings(project_id).await;
+        let settings = risk_settings(&self.deps.pool, project_id).await;
         let rules = self.criticality_rules(project_id).await;
         let condition = if whole {
             ""
