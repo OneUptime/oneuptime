@@ -22,6 +22,7 @@ use ou_domain_core::{build_router_without_webauthn, PgCoreStore, ServerSettings}
 use ou_frontend_host::acme::{AcmeOrderExecutor, PgAcmeStorage};
 use ou_frontend_host::dns01;
 use ou_frontend_host::tls::{AcmeChallengeStore, AcmeConfig, TlsError, DEFAULT_ACME_DIRECTORY_URL};
+use ou_notifications::paging_methods::PagingMethods;
 use sqlx::PgPool;
 
 use crate::custom_domain_certificates::CertificateParts;
@@ -316,12 +317,13 @@ pub fn router<C>(context: &Context<'_>, auth: Arc<dyn AuthResolver>, cache: Arc<
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
-    router_with_providers(context, auth, cache, None, None, None).0
+    router_with_providers(context, auth, cache, None, None, None, None).0
 }
 
 /// Builds `ou-domain-core`'s Axum router wired with optional live
-/// [`BillingProvider`] (`#13892`), [`AiService`] (`#14036`) and Code's tasks, which a
-/// saving's pull request starts (#14929), and says what its state was built with
+/// [`BillingProvider`] (`#13892`), [`AiService`] (`#14036`), Code's tasks, which a
+/// saving's pull request starts (#14929), and On-Call Readiness, which says whether somebody
+/// can still be paged without a method of theirs, and says what its state was built with
 /// ([`CoreDomainState::wiring`]).
 pub fn router_with_providers<C>(
     context: &Context<'_>,
@@ -330,6 +332,7 @@ pub fn router_with_providers<C>(
     billing_provider: Option<Arc<dyn BillingProvider>>,
     ai_service: Option<Arc<AiService>>,
     code_tasks: Option<Arc<ou_ai::code_task::CodeTaskApiState>>,
+    paging_methods: Option<Arc<dyn PagingMethods>>,
 ) -> (Router, WiredParts)
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
@@ -353,6 +356,7 @@ where
         Arc::new(crate::savings_code_tasks::SavingsCode(code))
             as Arc<dyn ou_domain_core::cloud_savings::code_fix::SavingsCodeTasks>
     });
+    state.paging_methods = paging_methods;
     let state = Arc::new(state);
     let wiring = state.wiring();
     (build_router_without_webauthn(state), wiring)

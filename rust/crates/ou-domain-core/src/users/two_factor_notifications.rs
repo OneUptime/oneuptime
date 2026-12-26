@@ -7,6 +7,7 @@ use ou_db_pg::{find_table, AuditEvent, DeleteBy, UpdateBy};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::paging_methods::Reachability;
 use ou_workers::user_notifications::DeliveryChannel;
 
 // ============================================================================
@@ -347,20 +348,6 @@ const LIST_EXTRA_ADMIN_METHODS_SQL: &str = r#"
     ORDER BY "createdAt" ASC
 "#;
 
-const REMAINING_METHODS_SQL: &str = r#"
-    SELECT
-        (SELECT COUNT(*)::bigint FROM "UserEmail" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND "isVerified" = true AND ($3 <> 'UserEmail' OR "_id" <> $4))
-        + (SELECT COUNT(*)::bigint FROM "UserPush" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND "isVerified" = true AND ($3 <> 'UserPush' OR "_id" <> $4))
-        + (SELECT COUNT(*)::bigint FROM "UserSlack" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND "isVerified" = true AND ($3 <> 'UserSlack' OR "_id" <> $4))
-        + (SELECT COUNT(*)::bigint FROM "UserMicrosoftTeams" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND "isVerified" = true AND ($3 <> 'UserMicrosoftTeams' OR "_id" <> $4))
-        + (SELECT COUNT(*)::bigint FROM "UserMattermost" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND "isVerified" = true AND ($3 <> 'UserMattermost' OR "_id" <> $4))
-        + (SELECT COUNT(*)::bigint FROM "UserWebhook" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND ($3 <> 'UserWebhook' OR "_id" <> $4)) AS "freeCount",
-        (SELECT COUNT(*)::bigint FROM "UserSMS" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND ("isVerified" = true OR ($5 AND COALESCE("isAddedByAdmin", false) = true)) AND ($3 <> 'UserSMS' OR "_id" <> $4))
-        + (SELECT COUNT(*)::bigint FROM "UserCall" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND ("isVerified" = true OR ($5 AND COALESCE("isAddedByAdmin", false) = true)) AND ($3 <> 'UserCall' OR "_id" <> $4))
-        + (SELECT COUNT(*)::bigint FROM "UserWhatsApp" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND "isVerified" = true AND ($3 <> 'UserWhatsApp' OR "_id" <> $4))
-        + (SELECT COUNT(*)::bigint FROM "UserTelegram" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL AND "isVerified" = true AND ($3 <> 'UserTelegram' OR "_id" <> $4)) AS "otherCount"
-"#;
-
 const TARGET_NOT_PROJECT_MEMBER_MESSAGE: &str =
     "This user is not a member of this project, so their notification methods cannot be managed here.";
 const ADMIN_ADDABLE_ONLY_MESSAGE: &str = "A Project Admin can only add Email, SMS, Call and WhatsApp notification methods for another user. Push, Telegram, Slack, Microsoft Teams, Mattermost and webhook methods have to be added by the person who owns the device or account.";
@@ -673,8 +660,9 @@ async fn find_owned_pg_extra_method(
         }))
 }
 
-/// Computes deletion impact for any of the 10 notification method tables against PostgreSQL,
-/// excluding `(kind, method_id)` from remaining reachable methods.
+/// What the removal of a method costs its person, on any of the 10 notification method tables of
+/// PostgreSQL: the rules that go with it, and whether On-Call Readiness says that a page still
+/// reaches them.
 async fn pg_deletion_impact_all_channels(
     pool: &PgPool,
     state: &CoreDomainState,
@@ -763,29 +751,19 @@ async fn pg_deletion_impact_all_channels(
         .filter(|cell| !surviving_cells.contains(*cell))
         .count();
 
-    let allow_unverified = allow_unverified_admin_phone_for_server(state).await;
-    let (free_count, other_count): (i64, i64) = sqlx::query_as(REMAINING_METHODS_SQL)
-        .bind(pid)
-        .bind(uid)
-        .bind(meta.table)
-        .bind(mid)
-        .bind(allow_unverified)
-        .fetch_one(pool)
-        .await
-        .map_err(|err| DomainError::Internal(err.to_string()))?;
-    let remaining_verified =
-        u32::try_from(free_count.saturating_add(other_count).max(0)).unwrap_or(u32::MAX);
-    let reachability = if remaining_verified == 0 {
-        "NotReachable"
-    } else if free_count > 0 {
-        "Reachable"
-    } else {
-        "DependsOnProjectSettings"
+    let left = match &state.paging_methods {
+        Some(methods) => methods
+            .left_without(pid, uid, mid)
+            .await
+            .map_err(DomainError::from)?,
+        None => None,
     };
+    let reachability = left.map_or(Reachability::Unknown, |left| left.reachability);
     Ok(json!({
         "rulesDeletedCount": rules_deleted_count,
         "coverageLostCount": u32::try_from(coverage_lost_count).unwrap_or(u32::MAX),
-        "verifiedMethodCountAfterDeletion": remaining_verified,
+        // Null when nothing can say: none left is not to be read there then.
+        "verifiedMethodCountAfterDeletion": left.map(|left| left.count),
         "reachability": reachability,
         "isFallbackEnabled": is_fallback_enabled,
         "isTruncated": is_truncated,

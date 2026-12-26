@@ -317,7 +317,7 @@ async fn probe_routes_read_capacity_self_checks_refusal_and_problems_from_valkey
         pg_store,
     )
     .with_atomic_cache(Arc::clone(&valkey));
-    assert_eq!(state.wiring(), vec![("probe_status_in_valkey", true)]);
+    assert!(state.wiring().contains(&("probe_status_in_valkey", true)));
     let app = build_router(Arc::new(state));
 
     // 1. /probe/work-status -> isKnown=true, refusedSince=null
