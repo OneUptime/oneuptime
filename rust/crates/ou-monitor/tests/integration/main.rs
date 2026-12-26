@@ -58,6 +58,7 @@ mod records;
 mod records_in_the_log;
 mod renamed_resources;
 mod resource_parts;
+mod scraped_histograms;
 mod security_events;
 mod series_records;
 mod server_reports;

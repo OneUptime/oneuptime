@@ -73,9 +73,10 @@ pub use rollup::{
     key_for_host, key_for_k8s_cluster, key_for_service, percentile_sample_fanout_expression,
     rollup_aggregation_expression, LogProjectionRouter, LogProjectionTarget, LogQueryPlan,
     MetricAggregatePlan, MetricRollupRouter, MetricRouteTarget, MetricRoutingHints,
-    MinuteRollupEdge, MinuteRollupRange, MinuteRollupSplit, RollupWindowPlan, SpanProjectionRouter,
-    SpanProjectionTarget, SpanQueryPlan, DISTRIBUTION_POINT_TYPES, METRIC_ROLLUP_STATE_COLUMNS,
-    METRIC_ROLLUP_VALUE_EXPR, METRIC_ROW_HAS_RECORDED_VALUE_SQL, MIN_WINDOW_TO_SPLIT_MS,
+    MinuteRollupEdge, MinuteRollupRange, MinuteRollupSplit, PercentileSamples, RollupWindowPlan,
+    SpanProjectionRouter, SpanProjectionTarget, SpanQueryPlan, DISTRIBUTION_POINT_TYPES,
+    METRIC_ROLLUP_STATE_COLUMNS, METRIC_ROLLUP_VALUE_EXPR, METRIC_ROW_HAS_RECORDED_VALUE_SQL,
+    MIN_WINDOW_TO_SPLIT_MS,
 };
 pub use schema::{
     apply_clickhouse_baseline, apply_clickhouse_migrations, builtin_clickhouse_migrations,
