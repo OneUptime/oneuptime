@@ -762,21 +762,21 @@ Ouvrez `https://oneuptime.example.com`. Vous devriez voir la page de connexion d
 > [!NOTE]
 > L'OTLP sur HTTP (`/otlp`) atteint OneUptime à travers votre proxy tel quel. Pour l'OTLP sur gRPC, faites-le transmettre par votre proxy au port 4317 : voir [Via votre propre proxy](#via-votre-propre-proxy).
 
-### Let probes, agents and the CLI through a firewall
+### Laisser passer les sondes, les agents et la CLI à travers un pare-feu
 
-A web application firewall in front of OneUptime, such as Cloudflare's or AWS WAF, can turn away requests that do not come from a browser. OneUptime's programs name themselves in the `User-Agent` header of every request, so you can write a rule that lets them through:
+Un pare-feu applicatif web devant OneUptime, comme celui de Cloudflare ou AWS WAF, peut refuser les requêtes qui ne viennent pas d'un navigateur. Les programmes de OneUptime donnent leur nom dans l'en-tête `User-Agent` de chaque requête : vous pouvez donc écrire une règle qui les laisse passer :
 
-| Program | `User-Agent` |
+| Programme | `User-Agent` |
 | --- | --- |
-| [Probes](/docs/probe/custom-probe) | `OneUptime-Probe/19.0.0` |
-| Agents on your [servers](/docs/monitor/server-monitor), [Docker hosts](/docs/telemetry/docker-host) and [Kubernetes clusters](/docs/telemetry/kubernetes-agent) | `OneUptime-Agent/19.0.0` |
-| The Kubernetes AI agent | `oneuptime-kubernetes-ai-agent/19.0.0` |
-| The other [infrastructure AI agents](/docs/ai/infrastructure-ai-agents) | `oneuptime-resource-ai-agent/19.0.0` |
+| [Sondes](/docs/probe/custom-probe) | `OneUptime-Probe/19.0.0` |
+| Agents sur vos [serveurs](/docs/monitor/server-monitor), [hôtes Docker](/docs/telemetry/docker-host) et [clusters Kubernetes](/docs/telemetry/kubernetes-agent) | `OneUptime-Agent/19.0.0` |
+| L'agent IA pour Kubernetes | `oneuptime-kubernetes-ai-agent/19.0.0` |
+| Les autres [agents IA pour l'infrastructure](/docs/ai/infrastructure-ai-agents) | `oneuptime-resource-ai-agent/19.0.0` |
 | [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
-| The [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
-| The [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| La [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
+| Le [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
 
-Match each name up to its slash: the version after it changes with every release. Anyone can send these names, so let the rule skip only the checks for bots and browsers; OneUptime checks each program's key itself. OpenTelemetry Collectors and SDKs send names of their own, and what a probe [passes on for other systems](/docs/probe/incoming-request-ingress) keeps the `User-Agent` of its sender.
+Comparez chaque nom jusqu'à sa barre oblique : la version qui la suit change à chaque publication. N'importe qui peut envoyer ces noms : que la règle n'évite donc que les contrôles de robots et de navigateurs ; OneUptime vérifie lui-même la clé de chaque programme. Les OpenTelemetry Collectors et les SDK envoient leurs propres noms, et ce qu'une sonde [transmet pour d'autres systèmes](/docs/probe/incoming-request-ingress) garde le `User-Agent` de son expéditeur.
 
 ### Domaines personnalisés derrière votre propre proxy
 

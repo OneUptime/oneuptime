@@ -158,7 +158,7 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 Kubernetes Deployment 还设置了 `enableServiceLinks: false`。否则 Kubernetes 会为其命名空间中的每个 Service 给探测器一个变量，名为 `redis`、`database` 或 `clickhouse` 的 Service 会以某个 OneUptime 设置的名称给它一个诸如 `REDIS_PORT=tcp://10.96.12.7:6379` 的值：探测器会忽略它，并在日志中说明。当 `/status/live` 停止响应时，Kubernetes 会重启探测器；当 `/status/ready` 表示它已连接到 OneUptime 时，才认为它已就绪。
 
-这种方式可以运行除合成监视器以外的所有类型的监视器。合成监视器需要探测器旁边有一个 `browser-runner`，安装脚本也会启动它：请参阅[运行合成监视器](#run-synthetic-monitors)。
+这种方式可以运行除合成监视器以外的所有类型的监视器。合成监视器需要探测器旁边有一个 `browser-runner`，安装脚本也会启动它：请参阅[运行合成监视器](#运行合成监视器)。
 
 ### 检查它是否连接
 
@@ -331,7 +331,7 @@ volumes:
 
 跟随稳定通道的服务器的探测器可以改为运行最新的稳定版本 `oneuptime/probe:stable`：请参阅[发布通道](/docs/installation/upgrading#发布通道)。
 
-探测器旁边的 [`browser-runner`](#run-synthetic-monitors) 来自同一个版本：请用同样的方式把 `oneuptime/browser-runner` 和探测器一起更新。`update.sh` 会同时更新两者。
+探测器旁边的 [`browser-runner`](#运行合成监视器) 来自同一个版本：请用同样的方式把 `oneuptime/browser-runner` 和探测器一起更新。`update.sh` 会同时更新两者。
 
 :::tabs
 @tab Docker
@@ -375,7 +375,7 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{P
 
 探测器发送的每个请求都带有它的 ID 和密钥、它运行的版本以及它能做什么；它每分钟上报一次，附上它所知道的自身地址，以及自上次上报以来它出现的问题。除了检查结果以及其警告和错误的内容之外，不会发送关于你网络的其他任何信息。
 
-Each request also names the probe and its release in the `User-Agent` header, such as `OneUptime-Probe/19.0.0`. A firewall in front of a self-hosted OneUptime can let probes through by that name: see [Let probes, agents and the CLI through a firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+每个请求还会在 `User-Agent` 标头中写明探测器及其版本，例如 `OneUptime-Probe/19.0.0`。自托管 OneUptime 前面的防火墙可以凭这个名称让探测器通过：请参阅[让探测器、代理和 CLI 通过防火墙](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall)。
 
 | 字段 | 发送时机 | OneUptime 如何使用 |
 | --- | --- | --- |
@@ -575,7 +575,7 @@ Docker Engine 27 及更高版本会为该网络选择一个 IPv6 子网，并把
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | 监视器检查首次失败后的重试次数，在步骤没有设置自己的重试次数时使用，因此最多尝试 4 次。`0` 关闭重试。 |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | 检查一个监视器的期限。到期仍未完成的检查即为失败，监视器会在下一个周期再次检查。提高合成脚本超时时，默认值也会随之增大，因此脚本永远不会被中途截断。 |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | 合成监视器脚本的超时时间，单位为毫秒。 |
-| `PROBE_BROWSER_RUNNER_URL` | 无 | 探测器的 `browser-runner` 应答的地址，例如 `http://127.0.0.1:4100`。没有它，探测器不会运行合成监视器。请参阅[运行合成监视器](#run-synthetic-monitors)。 |
+| `PROBE_BROWSER_RUNNER_URL` | 无 | 探测器的 `browser-runner` 应答的地址，例如 `http://127.0.0.1:4100`。没有它，探测器不会运行合成监视器。请参阅[运行合成监视器](#运行合成监视器)。 |
 | `PROBE_BROWSER_RUNNER_KEY_FILE` | 无 | `browser-runner` 写入其密钥的文件。探测器在每次检查时都会发送该密钥。 |
 | `PROBE_BROWSER_RUNNER_KEY` | 无 | 密钥本身，用于没有共享文件夹的探测器和 `browser-runner`：请在两者上设置相同的密钥。 |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | 这是 `browser-runner` 的设置：在那里设为 `true` 后，合成监视器中的 Chromium 会在它自己的沙箱中运行。只有在它的容器使用允许沙箱的 seccomp 配置文件（例如 Playwright 的配置文件）运行时才开启它：没有这样的配置文件，Chromium 无法启动。关闭时，`browser-runner` 会在启动时记录一条警告。 |
