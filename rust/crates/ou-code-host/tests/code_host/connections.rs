@@ -14,6 +14,7 @@ use ou_db_pg::{
 };
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 use crate::support::{table, Db, Logged, RefusedWrites, TestResult, OTHER_PROJECT, PROJECT};
@@ -434,5 +435,57 @@ async fn a_repository_connected_meanwhile_keeps_its_connection() -> TestResult {
     .fetch_one(&db.pool)
     .await?;
     assert_eq!(connected_with, Some(connection));
+    Ok(())
+}
+
+/// Waits until a statement of another connection waits for a row that is locked.
+async fn until_a_statement_waits(db: &Db) -> TestResult {
+    for _ in 0..600 {
+        let waiting: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM pg_stat_activity
+               WHERE datname = current_database() AND wait_event_type = 'Lock'"#,
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        if waiting > 0 {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err("nothing waited for the row".into())
+}
+
+/// A repository that is being saved with a connection found unused is waited for, and keeps it.
+#[tokio::test]
+async fn a_repository_saved_in_the_same_moment_keeps_its_connection() -> TestResult {
+    let Some(db) = Db::fresh(PgHookRegistry::new()).await? else {
+        return Ok(());
+    };
+    db.add_project(PROJECT, None).await?;
+    let connection = db.add_connection(PROJECT, &token()).await?;
+    let mut save = db.pool.begin().await?;
+    sqlx::query(
+        r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug", "repositoryHostedAt", "organizationName", "repositoryName", "codeRepositoryConnectionId") VALUES (gen_random_uuid(), 1, $1, 'App', 'app', 'GitLab', 'acme', 'app', $2)"#,
+    )
+    .bind(PROJECT)
+    .bind(connection)
+    .execute(&mut *save)
+    .await?;
+
+    let delete = delete_unused_code_connections(&db.service, PROJECT);
+    let store = async {
+        until_a_statement_waits(&db).await?;
+        save.commit().await?;
+        TestResult::Ok(())
+    };
+    let (deleted, stored) = tokio::join!(delete, store);
+    stored?;
+    assert_eq!(deleted?, 0);
+    let connected_with: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "codeRepositoryConnectionId" FROM "CodeRepository""#)
+            .fetch_one(&db.pool)
+            .await?;
+    assert_eq!(connected_with, Some(connection));
+    assert!(db.connection_row(connection).await?.is_some());
     Ok(())
 }
