@@ -2,8 +2,8 @@
 //! TLS with the web PKI's roots and your own certificate authorities.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::pin::pin;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use rustls::pki_types::pem::PemObject;
@@ -12,12 +12,14 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{broadcast, Mutex};
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use ou_http_kit::{CertificateCheck, TrustRoots};
 
 use crate::js;
 use crate::sip_message::{extract_sip_stream_messages, parse_sip_message, SipMessage};
 use crate::srtp::SipSrtpMode;
+use crate::transaction::{Repeats, SipTimers};
 use crate::GatewayError;
 
 /// How SIP reaches the PBX.
@@ -75,6 +77,7 @@ pub struct SipEndpointConfig {
     pub rtp_port_min: Option<f64>,
     pub rtp_port_max: Option<f64>,
     pub srtp_mode: Option<SipSrtpMode>,
+    pub timers: SipTimers,
 }
 
 impl SipEndpointConfig {
@@ -220,11 +223,10 @@ enum Sender {
         socket: Arc<UdpSocket>,
         host: String,
         port: f64,
+        /// What `host` was found to be: a call stays with the PBX it began with.
+        address: OnceLock<SocketAddr>,
     },
-    Stream {
-        writer: Mutex<tokio::io::WriteHalf<Box<dyn Stream>>>,
-        closed: Arc<AtomicBool>,
-    },
+    Stream(Mutex<tokio::io::WriteHalf<Box<dyn Stream>>>),
 }
 
 /// An open SIP transport to one PBX (`SipTransportHandle`): what it
@@ -237,6 +239,8 @@ pub struct SipTransport {
     sender: Sender,
     messages: broadcast::Sender<Arc<SipMessage>>,
     reader: JoinHandle<()>,
+    /// Cancelled once nothing more can be sent or received.
+    closed: CancellationToken,
 }
 
 impl std::fmt::Debug for SipTransport {
@@ -258,14 +262,24 @@ impl SipTransport {
     /// Sends one message's bytes.
     pub async fn send(&self, buf: &[u8]) -> Result<(), GatewayError> {
         match &self.sender {
-            Sender::Udp { socket, host, port } => {
-                let port = socket_port(*port, true)?;
-                let addr = resolve_host_ipv4(host, port).await?;
-                socket.send_to(buf, addr).await?;
+            Sender::Udp {
+                socket,
+                host,
+                port,
+                address,
+            } => {
+                let to = match address.get() {
+                    Some(address) => *address,
+                    None => {
+                        let found = resolve_host_ipv4(host, socket_port(*port, true)?).await?;
+                        *address.get_or_init(|| found)
+                    }
+                };
+                socket.send_to(buf, to).await?;
                 Ok(())
             }
-            Sender::Stream { writer, closed } => {
-                if closed.load(Ordering::SeqCst) {
+            Sender::Stream(writer) => {
+                if self.closed.is_cancelled() {
                     return Err(GatewayError::Message("SIP socket closed.".to_string()));
                 }
                 let mut writer = writer.lock().await;
@@ -276,12 +290,46 @@ impl SipTransport {
         }
     }
 
+    /// Whether messages can be lost on the way, and are therefore sent again.
+    pub(crate) fn is_udp(&self) -> bool {
+        matches!(self.sender, Sender::Udp { .. })
+    }
+
+    /// Waits until the connection is lost or closed.
+    pub(crate) async fn closed(&self) {
+        self.closed.cancelled().await;
+    }
+
+    /// Sends `request` and waits up to `limit` for the message `is_answer` takes. Over UDP the
+    /// request is sent again until then.
+    pub(crate) async fn ask(
+        &self,
+        request: &[u8],
+        timers: &SipTimers,
+        limit: Duration,
+        is_answer: impl FnMut(&SipMessage) -> bool,
+    ) -> Result<Option<Arc<SipMessage>>, GatewayError> {
+        let mut messages = self.subscribe();
+        self.send(request).await?;
+        let mut repeats = Repeats::of_message(timers, self.is_udp());
+        let mut answer = pin!(wait_for_message(&mut messages, limit, is_answer));
+        loop {
+            tokio::select! {
+                // An answer that came before the connection was closed counts.
+                biased;
+                answer = &mut answer => return Ok(answer),
+                () = self.closed() => return Ok(None),
+                () = repeats.due() => {
+                    let _ = self.send(request).await;
+                }
+            }
+        }
+    }
+
     /// Closes the transport (`close`).
     pub fn close(&self) {
         self.reader.abort();
-        if let Sender::Stream { closed, .. } = &self.sender {
-            closed.store(true, Ordering::SeqCst);
-        }
+        self.closed.cancel();
     }
 }
 
@@ -322,6 +370,7 @@ pub async fn open_sip_transport(
     connect_timeout_ms: u64,
 ) -> Result<SipTransport, GatewayError> {
     let (messages, _) = broadcast::channel(MESSAGE_BACKLOG);
+    let closed = CancellationToken::new();
 
     if config.transport == SipTransportKind::Udp {
         let bind_ip = if config.pbx_host == "127.0.0.1" {
@@ -360,9 +409,11 @@ pub async fn open_sip_transport(
                 socket,
                 host: config.pbx_host.clone(),
                 port: config.pbx_port,
+                address: OnceLock::new(),
             },
             messages,
             reader,
+            closed,
         });
     }
 
@@ -441,8 +492,7 @@ pub async fn open_sip_transport(
     };
 
     let (mut read_half, write_half) = tokio::io::split(stream);
-    let closed = Arc::new(AtomicBool::new(false));
-    let reader_closed = Arc::clone(&closed);
+    let is_over = closed.clone();
     let sink = messages.clone();
     let reader = tokio::spawn(async move {
         let mut stream_buf: Vec<u8> = Vec::new();
@@ -472,19 +522,17 @@ pub async fn open_sip_transport(
                 }
             }
         }
-        reader_closed.store(true, Ordering::SeqCst);
+        is_over.cancel();
     });
 
     Ok(SipTransport {
         local_address: advertised,
         local_port,
         transport_name: config.transport.via_name(),
-        sender: Sender::Stream {
-            writer: Mutex::new(write_half),
-            closed,
-        },
+        sender: Sender::Stream(Mutex::new(write_half)),
         messages,
         reader,
+        closed,
     })
 }
 
