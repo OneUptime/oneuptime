@@ -16,8 +16,9 @@
 
 use super::{
     find_table, json, pg_service_for_monitors, CoreDomainState, DateTime, HashMap, HashSet,
-    InteractionProps, Map, PgPool, PgService, UpdateBy, Uuid, Value,
+    InteractionProps, Map, PgPool, PgService, Serialize, UpdateBy, Uuid, Value,
 };
+use crate::monitors_parity::{DEVICE_ADDRESS_MONITOR_TYPES, DEVICE_URL_MONITOR_TYPES};
 use chrono::Utc;
 use ou_config::EnvSource;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
@@ -26,14 +27,6 @@ use ou_model_hooks::monitor_owner_feeds::MONITOR_FEED;
 use ou_model_hooks::probe_flags::{refresh_monitors_of_probe, tell_owners_of_given_monitors};
 use ou_model_hooks::DashboardUrl;
 use sqlx::Row as _;
-
-/// Address-checking monitor types whose `monitorDestination` names a host/IP directly
-/// (`DEVICE_ADDRESS_MONITOR_TYPES`).
-const DEVICE_ADDRESS_MONITOR_TYPES: &[&str] = &["Ping", "IP", "Port", "NTP"];
-
-/// URL-checking monitor types whose `monitorDestination` is a URL on a host
-/// (`DEVICE_URL_MONITOR_TYPES`).
-const DEVICE_URL_MONITOR_TYPES: &[&str] = &["Website", "API", "SSL Certificate"];
 
 /// What `Monitor.networkDeviceTieSource` holds for a tie that OneUptime made or took off.
 pub(crate) const AUTOMATIC_TIE: &str = "Automatic";
@@ -200,10 +193,7 @@ pub(crate) async fn tie_after_address_change(
         return Ok(Some(None));
     };
     let seen = see_device_at(pool, monitor.project, monitor.id, &host).await?;
-    Ok(Some(match seen {
-        SeenFromProbes::Device(device) => Some(device),
-        SeenFromProbes::Ambiguous | SeenFromProbes::None => None,
-    }))
+    Ok(Some(seen.device()))
 }
 
 fn log_tie_not_worked_out(monitor: Uuid, error: &(dyn std::error::Error + Send + Sync)) {
@@ -213,18 +203,47 @@ fn log_tie_not_worked_out(monitor: Uuid, error: &(dyn std::error::Error + Send +
     );
 }
 
+/// A device at the address a monitor checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct CandidateDevice {
-    id: Uuid,
+pub(crate) struct CandidateDevice {
+    pub(crate) id: Uuid,
     site_id: Option<Uuid>,
     probe_id: Option<Uuid>,
 }
 
+/// What a monitor's probes see at the address it checks (`DeviceSeenFrom`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum SeenFromProbes {
+pub(crate) enum SeenFromProbes {
+    /// This device.
     Device(Uuid),
-    Ambiguous,
+    /// These devices, which they cannot tell apart.
+    Ambiguous(Vec<Uuid>, AmbiguousAddress),
+    /// Nothing says where they look, and this device, the only one at the address, is in a site:
+    /// it may be the one, but no monitor is tied to a site's device on a guess.
+    MaybeOneInASite(Uuid),
+    /// None of the project's devices: another network's host.
     None,
+}
+
+impl SeenFromProbes {
+    /// The device, when they see one.
+    fn device(&self) -> Option<Uuid> {
+        match self {
+            Self::Device(id) => Some(*id),
+            Self::Ambiguous(..) | Self::MaybeOneInASite(_) | Self::None => None,
+        }
+    }
+}
+
+/// Why probes cannot tell the devices at an address apart (`AmbiguousAddressReason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) enum AmbiguousAddress {
+    /// They poll several of them.
+    PollSeveral,
+    /// Several of them are in sites the probes look into.
+    SeveralInTheirSites,
+    /// Nothing says where the probes look.
+    ReachUnknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -300,7 +319,7 @@ fn decide_tie_after_probe_change(
 }
 
 /// Strips IPv6 brackets or `:port` from a host string (`DeviceWebUiUtil.getHost`).
-fn bare_host(address: &str) -> String {
+pub(crate) fn bare_host(address: &str) -> String {
     let trimmed = address.trim();
     if let Some(rest) = trimmed.strip_prefix('[') {
         return match rest.find(']') {
@@ -375,7 +394,10 @@ fn read_step_host(destination: &Value, is_url_type: bool) -> Option<String> {
 /// Extracts the single host checked by every step of `monitor_steps`, or `None` when the monitor
 /// type does not check a host, checks none, uses a variable, or checks more than one host
 /// (`MonitorCheckedHost.getMonitorCheckedHost`).
-fn monitor_checked_host(monitor_type: &str, monitor_steps: Option<&Value>) -> Option<String> {
+pub(crate) fn monitor_checked_host(
+    monitor_type: &str,
+    monitor_steps: Option<&Value>,
+) -> Option<String> {
     let is_addr = DEVICE_ADDRESS_MONITOR_TYPES.contains(&monitor_type);
     let is_url = DEVICE_URL_MONITOR_TYPES.contains(&monitor_type);
     if !is_addr && !is_url {
@@ -424,7 +446,7 @@ fn pick_device_seen_from_probes(
         .collect();
     match polled.as_slice() {
         [only] => return SeenFromProbes::Device(*only),
-        [_, _, ..] => return SeenFromProbes::Ambiguous,
+        [_, _, ..] => return SeenFromProbes::Ambiguous(polled, AmbiguousAddress::PollSeveral),
         [] => {}
     }
 
@@ -437,21 +459,23 @@ fn pick_device_seen_from_probes(
             .collect();
         return match in_reach.as_slice() {
             [only] => SeenFromProbes::Device(*only),
-            [_, _, ..] => SeenFromProbes::Ambiguous,
+            [_, _, ..] => {
+                SeenFromProbes::Ambiguous(in_reach, AmbiguousAddress::SeveralInTheirSites)
+            }
             [] => SeenFromProbes::None,
         };
     }
 
     // 3. When reach is unknown (`WhenReachUnknown.OnlyDeviceInNoSite`): only tie when a single
     //    unplaced (`siteId IS NULL`) device exists at the address.
-    if candidates.len() > 1 {
-        return SeenFromProbes::Ambiguous;
+    match candidates {
+        [only] if only.site_id.is_some() => SeenFromProbes::MaybeOneInASite(only.id),
+        [only] => SeenFromProbes::Device(only.id),
+        several => SeenFromProbes::Ambiguous(
+            several.iter().map(|device| device.id).collect(),
+            AmbiguousAddress::ReachUnknown,
+        ),
     }
-    let only = &candidates[0];
-    if only.site_id.is_some() {
-        return SeenFromProbes::None;
-    }
-    SeenFromProbes::Device(only.id)
 }
 
 /// Multi-probe reach query matching `NetworkDeviceService.readProbeReach` + `toProbeReach`.
@@ -557,16 +581,11 @@ async fn work_out_tie(
         Some(h) => see_device_at(pool, project_id, monitor_id, h).await?,
         None => SeenFromProbes::None,
     };
-    let seen_device_id = match seen {
-        SeenFromProbes::Device(id) => Some(id),
-        SeenFromProbes::Ambiguous | SeenFromProbes::None => None,
-    };
-
     let Some(change) = decide_tie_after_probe_change(
         linked_device_id,
         tie_source.as_deref(),
         auto_prov_id,
-        seen_device_id,
+        seen.device(),
     ) else {
         return Ok(WorkedOut::Stays);
     };
@@ -618,17 +637,17 @@ async fn work_out_tie(
     }))
 }
 
-async fn see_device_at(
+/// The project's devices at `host`, whatever the case of its name, and with the brackets of an
+/// IPv6 address or without.
+pub(crate) async fn devices_at(
     pool: &PgPool,
     project_id: Uuid,
-    monitor_id: Uuid,
     host: &str,
-) -> Result<SeenFromProbes, sqlx::Error> {
+) -> Result<Vec<CandidateDevice>, sqlx::Error> {
     let bare_lower = bare_host(host).to_ascii_lowercase();
     if bare_lower.is_empty() {
-        return Ok(SeenFromProbes::None);
+        return Ok(Vec::new());
     }
-
     let rows = sqlx::query(
         r#"SELECT "_id", "siteId", "probeId"
            FROM "NetworkDevice"
@@ -644,35 +663,63 @@ async fn see_device_at(
     .bind(&bare_lower)
     .fetch_all(pool)
     .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(CandidateDevice {
+                id: row.try_get("_id")?,
+                site_id: row.try_get("siteId")?,
+                probe_id: row.try_get("probeId")?,
+            })
+        })
+        .collect()
+}
 
-    if rows.is_empty() {
-        return Ok(SeenFromProbes::None);
-    }
-
-    let mut candidates = Vec::with_capacity(rows.len());
-    for row in rows {
-        candidates.push(CandidateDevice {
-            id: row.try_get("_id")?,
-            site_id: row.try_get("siteId")?,
-            probe_id: row.try_get("probeId")?,
-        });
-    }
-
-    // All its probes: one that is switched off is the monitor's still.
-    let probe_ids_vec: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT DISTINCT "probeId"
+/// The probes of each of `monitors`, each once and in the same order. One that is switched off is
+/// its monitor's still.
+pub(crate) async fn probes_of(
+    pool: &PgPool,
+    project_id: Uuid,
+    monitors: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<Uuid>>, sqlx::Error> {
+    let rows: Vec<(Uuid, Vec<Uuid>)> = sqlx::query_as(
+        r#"SELECT "monitorId", array_agg(DISTINCT "probeId" ORDER BY "probeId")
            FROM "MonitorProbe"
            WHERE "projectId" = $1
-             AND "monitorId" = $2
+             AND "monitorId" = ANY($2)
              AND "deletedAt" IS NULL
-             AND "probeId" IS NOT NULL"#,
+             AND "probeId" IS NOT NULL
+           GROUP BY "monitorId""#,
     )
     .bind(project_id)
-    .bind(monitor_id)
+    .bind(monitors)
     .fetch_all(pool)
     .await?;
+    Ok(rows.into_iter().collect())
+}
 
-    let probe_id_set: HashSet<Uuid> = probe_ids_vec.iter().copied().collect();
+async fn see_device_at(
+    pool: &PgPool,
+    project_id: Uuid,
+    monitor_id: Uuid,
+    host: &str,
+) -> Result<SeenFromProbes, sqlx::Error> {
+    let candidates = devices_at(pool, project_id, host).await?;
+    if candidates.is_empty() {
+        return Ok(SeenFromProbes::None);
+    }
+    let probes = probes_of(pool, project_id, &[monitor_id]).await?;
+    let probes = probes.get(&monitor_id).map(Vec::as_slice);
+    seen_from_probes(pool, project_id, &candidates, probes.unwrap_or_default()).await
+}
+
+/// Which of `candidates`, the devices at one address, `probes` see there.
+pub(crate) async fn seen_from_probes(
+    pool: &PgPool,
+    project_id: Uuid,
+    candidates: &[CandidateDevice],
+    probes: &[Uuid],
+) -> Result<SeenFromProbes, sqlx::Error> {
+    let probe_id_set: HashSet<Uuid> = probes.iter().copied().collect();
     let decided_by_polled = candidates
         .iter()
         .any(|d| d.probe_id.is_some_and(|pid| probe_id_set.contains(&pid)));
@@ -685,11 +732,11 @@ async fn see_device_at(
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
-        probe_reach_multi(pool, project_id, &probe_ids_vec, &candidate_sites).await?
+        probe_reach_multi(pool, project_id, probes, &candidate_sites).await?
     };
 
     Ok(pick_device_seen_from_probes(
-        &candidates,
+        candidates,
         &probe_id_set,
         &reach,
     ))
@@ -797,7 +844,7 @@ async fn record_tie_change_on_feed(service: &PgService, pool: &PgPool, tie: &Cha
                     ],
                     &[MarkdownArg::Markdown(&from)],
                 )
-            } else if *seen == SeenFromProbes::Ambiguous {
+            } else if matches!(seen, SeenFromProbes::Ambiguous(..)) {
                 FeedMarkdown::template(
                     &[
                         "🔗 Untied this monitor from network device ",
@@ -988,14 +1035,14 @@ mod tests {
             SeenFromProbes::Device(d_b.id)
         );
 
-        // 2. Unknown reach + placed device -> None (`OnlyDeviceInNoSite`)
+        // 2. Unknown reach + placed device -> not tied (`OnlyDeviceInNoSite`)
         assert_eq!(
             pick_device_seen_from_probes(
                 std::slice::from_ref(&d_a),
                 &HashSet::new(),
                 &MultiProbeReach::default(),
             ),
-            SeenFromProbes::None
+            SeenFromProbes::MaybeOneInASite(d_a.id)
         );
 
         // 3. Unknown reach + sole unplaced device -> tied!
@@ -1013,9 +1060,39 @@ mod tests {
             sites: HashSet::from([Some(s_a)]),
             is_known: true,
         };
+        let both = [d_a.clone(), d_b.clone()];
         assert_eq!(
-            pick_device_seen_from_probes(&[d_a.clone(), d_b], &HashSet::new(), &reach),
+            pick_device_seen_from_probes(&both, &HashSet::new(), &reach),
             SeenFromProbes::Device(d_a.id)
         );
+
+        // 5. Several fit alike -> none is picked, and it says which and why
+        let ids = vec![d_a.id, d_b.id];
+        let both_sites = MultiProbeReach {
+            sites: HashSet::from([Some(s_a), Some(s_b)]),
+            is_known: true,
+        };
+        for (probes, reach, reason) in [
+            (
+                HashSet::from([p_a, p_b]),
+                &both_sites,
+                AmbiguousAddress::PollSeveral,
+            ),
+            (
+                HashSet::new(),
+                &both_sites,
+                AmbiguousAddress::SeveralInTheirSites,
+            ),
+            (
+                HashSet::new(),
+                &MultiProbeReach::default(),
+                AmbiguousAddress::ReachUnknown,
+            ),
+        ] {
+            assert_eq!(
+                pick_device_seen_from_probes(&both, &probes, reach),
+                SeenFromProbes::Ambiguous(ids.clone(), reason)
+            );
+        }
     }
 }
