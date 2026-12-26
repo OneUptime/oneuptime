@@ -273,6 +273,17 @@ describe("a destination's health", () => {
       Yellow,
     ],
     [
+      "events were stored too late to be sent, and nobody could count them",
+      {
+        isEnabled: true,
+        lastError: "Not sent: events that arrived",
+        lastSentAt: new Date(),
+        lastSendResult: { failure: "", notSent: 0 },
+      },
+      SecurityEventDestinationHealth.Partial,
+      Yellow,
+    ],
+    [
       "events reached it",
       { isEnabled: true, lastSentAt: new Date(), lastAttemptAt: new Date() },
       SecurityEventDestinationHealth.Sending,

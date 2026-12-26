@@ -361,6 +361,50 @@ async fn an_event_splunk_refuses_is_said_and_sent_again_until_it_is_taken() -> T
     Ok(())
 }
 
+/// The only event of a quiet project is refused for what it is: the destination names it, and
+/// nobody is told that Splunk takes none until it has refused several.
+#[tokio::test]
+async fn one_refused_event_of_a_quiet_project_does_not_fail_the_destination() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["SecurityEventItemV1"]).await?);
+    let world = World::new(pool, ch).await?;
+    world.arrive(0..1).await?;
+    let splunk = Splunk::that(Mood::Refuses(|_| true));
+    assert_eq!(world.run(&splunk).await?, (0, 1, false));
+    let (said, result) = world.says().await?;
+    assert!(said.starts_with("Splunk refused 1 event at "), "{said}");
+    assert!(
+        said.contains(r#"for up to 7 days. It is "0", which arrived at "#),
+        "{said}"
+    );
+    assert_eq!(
+        (&result["failure"], &result["notSent"]),
+        (&json!(""), &json!(1))
+    );
+    for _ in 0..2 {
+        world.two_hours_pass().await?;
+        assert_eq!(world.run(&splunk).await?, (0, 1, false));
+    }
+    assert_eq!(world.mailbox.0.lock().len(), 0);
+
+    let later = world.cursor + Duration::minutes(1);
+    world.sent_up_to(later, Utc::now()).await?;
+    world
+        .arrive_from(later + Duration::seconds(5), 1..5)
+        .await?;
+    assert_eq!(world.run(&splunk).await?, (0, 4, true));
+    let (said, _) = world.says().await?;
+    assert!(
+        said.starts_with("Splunk has refused every event since "),
+        "{said}"
+    );
+    world.two_hours_pass().await?;
+    assert_eq!(world.run(&splunk).await?, (0, 5, true));
+    assert_eq!(world.mailbox.0.lock().len(), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_splunk_that_refuses_every_event_gets_them_all_once_it_takes_them() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
