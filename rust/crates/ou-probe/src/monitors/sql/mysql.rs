@@ -8,11 +8,13 @@ use crate::monitors::sql::{
 };
 use chrono::{NaiveDate, NaiveDateTime};
 use futures::TryStreamExt;
+use ou_http_kit::{behind_a_port, AnswerSize};
 use serde_json::Value;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
 use sqlx::{Column, ConnectOptions, Connection, Executor, Row, TypeInfo};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
+use tokio::net::TcpStream;
 
 /// How long the TS probe waited for the rollback and the connection's end.
 const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -20,6 +22,7 @@ const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// An open connection, `None` once it was destroyed (timed out, or read to its limit).
 pub(crate) struct MySqlSession {
     connection: Option<MySqlConnection>,
+    size: AnswerSize,
     host: String,
     port: u16,
 }
@@ -63,9 +66,27 @@ fn connect_options(
     options
 }
 
+/// Connects to the server at `ip`, or to the one that the host's name leads to.
+async fn open(
+    config: &SqlConnectionConfig,
+    port: u16,
+    ip: Option<IpAddr>,
+    size: &AnswerSize,
+) -> Result<MySqlConnection, sqlx::Error> {
+    let server = match ip {
+        Some(ip) => TcpStream::connect((ip, port)).await?,
+        None => TcpStream::connect((config.host.trim_matches(['[', ']']), port)).await?,
+    };
+    let _ = server.set_nodelay(true);
+    let port = behind_a_port(server, size.clone()).await?;
+    let here = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    connect_options(config, port, here).connect().await
+}
+
 /// Opens a session as mysql2's `createConnection` did.
 pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MySqlSession, DbError> {
     let port = config.port()?;
+    let size = AnswerSize::of_a_row();
     let timeout = config.connection_timeout();
     let connection = match config.pinned_ips.as_deref().filter(|ips| !ips.is_empty()) {
         Some(ips) => {
@@ -77,8 +98,8 @@ pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MySqlSession
                 if remaining.is_zero() {
                     return Err(DbError::coded("connect ETIMEDOUT", "ETIMEDOUT"));
                 }
-                let options = connect_options(config, port, Some(ip));
-                match tokio::time::timeout(remaining, options.connect()).await {
+                let connect = open(config, port, Some(ip), &size);
+                match tokio::time::timeout(remaining, connect).await {
                     Ok(Ok(conn)) => {
                         established = Some(conn);
                         break;
@@ -99,16 +120,14 @@ pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MySqlSession
                 }
             }
         }
-        None => {
-            let options = connect_options(config, port, None);
-            tokio::time::timeout(timeout, options.connect())
-                .await
-                .map_err(|_| DbError::coded("connect ETIMEDOUT", "ETIMEDOUT"))?
-                .map_err(|error| mysql_error(error, &config.host, port))?
-        }
+        None => tokio::time::timeout(timeout, open(config, port, None, &size))
+            .await
+            .map_err(|_| DbError::coded("connect ETIMEDOUT", "ETIMEDOUT"))?
+            .map_err(|error| mysql_error(error, &config.host, port))?,
     };
     Ok(MySqlSession {
         connection: Some(connection),
+        size,
         host: config.host.clone(),
         port,
     })
@@ -159,9 +178,11 @@ impl MySqlSession {
         mut rows: RowsRead,
     ) -> Result<Vec<JsRow>, DbError> {
         let connection = self.connection.as_mut().ok_or_else(closed)?;
+        let size = &self.size;
         let read = async {
             let mut stream = connection.fetch(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)));
             while let Some(row) = stream.try_next().await? {
+                size.row_is_read();
                 match rows.push(|| mysql_row(&row)) {
                     Ok(read) if read < limit => {}
                     stopped => return Ok::<_, sqlx::Error>(Some(stopped)),
@@ -176,7 +197,10 @@ impl MySqlSession {
                 self.connection = None;
                 stopped.map(|_| rows.into_rows())
             }
-            Ok(Err(error)) => Err(mysql_error(error, &self.host, self.port)),
+            Ok(Err(error)) => Err(match size.refusal() {
+                Some(refusal) => DbError::new(refusal),
+                None => mysql_error(error, &self.host, self.port),
+            }),
             Err(_) => {
                 self.connection = None;
                 Err(DbError::new("SQL query timed out."))

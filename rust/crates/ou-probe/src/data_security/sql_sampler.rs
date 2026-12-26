@@ -1,6 +1,7 @@
 //! Read-only SQL database sampler for Data Security (`DatabaseSampler.ts`).
 
 use super::*;
+use ou_http_kit::{AnswerSize, CountedAnswers};
 
 // ============================================================================
 // SQL Database Sampler (`DatabaseSampler.ts`)
@@ -75,7 +76,7 @@ pub(super) fn is_sql_column_excluded(
 pub(super) enum SqlSamplerSession {
     Postgres(PgConnection),
     Mysql(MySqlConnection),
-    SqlServer(Box<TdsClient<tokio_util::compat::Compat<TcpStream>>>),
+    SqlServer(Box<TdsClient<tokio_util::compat::Compat<CountedAnswers<TcpStream>>>>),
 }
 
 impl SqlSamplerSession {
@@ -181,6 +182,7 @@ impl SqlSamplerSession {
                         .await
                         .map_err(|e| e.to_string())?;
                     let _ = tcp.set_nodelay(true);
+                    let tcp = CountedAnswers::new(tcp, AnswerSize::of_an_answer());
                     TdsClient::connect(cfg, tcp.compat_write())
                         .await
                         .map_err(|e| e.to_string())
@@ -662,7 +664,7 @@ pub(super) fn mysql_text_col(row: &MySqlRow, index: usize) -> Option<String> {
 }
 
 pub(super) async fn tds_query(
-    client: &mut TdsClient<tokio_util::compat::Compat<TcpStream>>,
+    client: &mut TdsClient<tokio_util::compat::Compat<CountedAnswers<TcpStream>>>,
     timeout: Duration,
     sql: &str,
     params: &[SqlParam],
