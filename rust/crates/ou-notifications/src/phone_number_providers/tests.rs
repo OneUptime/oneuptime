@@ -769,7 +769,7 @@ async fn a_busy_or_failing_provider_is_asked_three_times() -> TestResult {
     let telnyx = provider(&telnyx_account(), Some(&format!("http://{unused}")))?;
     assert_eq!(
         refusal(telnyx.owned().await),
-        "Telnyx: request failed (it could not be connected to)."
+        "Telnyx: request failed (the connection was refused)."
     );
     Ok(())
 }

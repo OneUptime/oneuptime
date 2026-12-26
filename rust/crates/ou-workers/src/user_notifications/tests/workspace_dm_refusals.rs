@@ -257,7 +257,7 @@ async fn a_page_slack_refuses_says_why_and_who_can_fix_it() -> TestResult {
     let away = on_call.dispatcher(NOBODY);
     assert_eq!(
         on_call.told_by(&away, "Slack", ACCOUNT).await?,
-        "Again: Slack could not answer just now. Try again in a few minutes. Slack said: no_answer."
+        "Again: Slack could not be reached: the connection was refused."
     );
     Ok(())
 }
@@ -296,17 +296,22 @@ async fn a_page_microsoft_teams_refuses_says_why_and_who_can_fix_it() -> TestRes
     }
 
     // Neither Microsoft's sign-in answers, nor the address of its service.
-    let no_answer = "Again: Microsoft Teams could not answer just now. Try again in a few minutes. Microsoft Teams said: REQUEST_SEND_ERROR.";
     let away = on_call.dispatcher(NOBODY);
     let told = on_call.told_by(&away, "MicrosoftTeams", ACCOUNT).await?;
-    assert_eq!(told, no_answer);
+    assert_eq!(
+        told,
+        "Again: Microsoft Entra ID could not be reached: the connection was refused."
+    );
     let elsewhere = json!({ "serviceUrl": NOBODY, "tenantId": "tenant-1" });
     on_call
         .connects("MicrosoftTeams", BOT_TOKEN, elsewhere)
         .await?;
     let there = on_call.dispatcher(&on_call.chat.url);
     let told = on_call.told_by(&there, "MicrosoftTeams", ACCOUNT).await?;
-    assert_eq!(told, no_answer);
+    assert_eq!(
+        told,
+        "Again: Microsoft Teams could not be reached: the connection was refused."
+    );
     Ok(())
 }
 
@@ -351,9 +356,9 @@ async fn a_page_mattermost_refuses_says_why_and_who_can_fix_it() -> TestResult {
         .connects("Mattermost", &connection(NOBODY), bot)
         .await?;
     let told = on_call.told_by(&dispatcher, "Mattermost", ACCOUNT).await?;
-    assert!(
-        told.starts_with("Again: The Mattermost server did not answer: "),
-        "{told}"
+    assert_eq!(
+        told,
+        "Again: The Mattermost server could not be reached: the connection was refused."
     );
 
     // Whose chat it is, is asked when the connection does not say; the message goes nowhere else

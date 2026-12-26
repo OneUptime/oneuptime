@@ -1,6 +1,7 @@
 //! One-time repairs of what an earlier build of this server stored wrongly
 //! (`ou_setup::data_migrations::REPAIRS`). The Node release has none of them.
 
+mod device_addresses;
 mod first_metrics;
 mod record_actors;
 mod rum_recordings;
@@ -57,6 +58,7 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
                 );
             }))
         }
+        "Repair:LogsWithoutTheAddressesOfDevices" => Some(device_addresses::mask(deps).await),
         _ => None,
     }
 }

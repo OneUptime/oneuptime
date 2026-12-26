@@ -37,6 +37,7 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use crate::no_answer::not_reached;
 use crate::slack::{markdown_to_slack_mrkdwn, SlackClient};
 use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsServiceUrl, TeamsCardButton};
 use crate::workspace_messaging::{DecryptedWorkspaceAuth, LiveWorkspaceMessaging};
@@ -1047,7 +1048,7 @@ impl WorkspaceAskToConnect {
                 .send()
                 .outside()
                 .await
-                .map_err(|err| err.without_url().to_string())?;
+                .map_err(|err| not_reached("Microsoft Teams", err))?;
             let status = response.status();
             let body: Value = response.json().await.unwrap_or(Value::Null);
             if !status.is_success() {
@@ -1153,7 +1154,7 @@ impl WorkspaceAskToConnect {
                     .send()
                     .outside()
                     .await
-                    .map_err(|err| err.without_url().to_string())?;
+                    .map_err(|err| not_reached("Slack", err))?;
                 let answer: Value = response.json().await.unwrap_or(Value::Null);
                 if answer.get("ok").and_then(Value::as_bool) == Some(true) {
                     Ok(())

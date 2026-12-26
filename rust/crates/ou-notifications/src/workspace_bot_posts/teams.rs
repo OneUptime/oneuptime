@@ -1,4 +1,5 @@
 use super::*;
+use crate::no_answer::not_reached;
 use crate::tries::WayOut;
 
 impl WorkspaceBotPosts {
@@ -150,7 +151,7 @@ impl WorkspaceBotPosts {
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
             })
             .await
-            .map_err(|err| TeamsError::Transport(err.without_url().to_string()))?;
+            .map_err(|err| TeamsError::Transport(not_reached("Microsoft Graph", err)))?;
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
         let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);

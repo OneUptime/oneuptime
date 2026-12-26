@@ -248,7 +248,7 @@ impl StepContext<'_> {
             Err(error) => Some(error.clone()),
             Ok(checked) if checked.delivery.delivered => None,
             Ok(checked) => Some(
-                match (&checked.certificate_refusal, checked.delivery.status_code) {
+                match (checked.certificate_refusal(), checked.delivery.status_code) {
                     (Some(refusal), _) => certificate_refusal_message(
                         refusal.clone(),
                         host.as_deref().unwrap_or(&masked_url),
