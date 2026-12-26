@@ -24,7 +24,7 @@ async fn runtime(dir: &Path) -> Result<WorkspaceToolRuntime, CodeAgentError> {
 }
 
 async fn call(runtime: &mut WorkspaceToolRuntime, name: &str, args: Value) -> (String, bool) {
-    let mut repro = ReproductionStateMachine::new(false, None);
+    let mut repro = ReproductionStateMachine::new(false);
     runtime.execute_tool(name, &args, false, &mut repro).await
 }
 

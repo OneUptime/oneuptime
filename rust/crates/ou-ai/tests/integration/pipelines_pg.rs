@@ -2389,6 +2389,13 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     // repository of the run's project, with what the worker said of its build and tests -
     // once, however often the worker asks (Node's `CodeFixPullRequestRecord`).
     let repository_id = seed_repository(&pool, project_id, None, "GitLab").await?;
+    let reproduction = json!({
+        "status": "VerifiedRedToGreen",
+        "reproductionTestFile": "tests/total.test.ts",
+        "reproductionCommand": "npx jest tests/total.test.ts",
+        "redPhase": { "confirmed": true, "exitCode": 1, "summary": "1 failed", "ranOnBaseCode": true },
+        "greenPhase": { "confirmed": true, "exitCode": 0, "summary": "1 passed" },
+    });
     let record = json!({
         "taskId": task_id,
         "codeRepositoryId": repository_id.to_string(),
@@ -2400,7 +2407,8 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         "headRefName": "oneuptime/fix-0f8fad5b",
         "baseRefName": "main",
         "runnerVerificationStatus": "Passed",
-        "runnerVerificationSummary": "Setup, build and test all passed."
+        "runnerVerificationSummary": "Setup, build and test all passed.",
+        "reproductionEvidence": reproduction,
     });
     let (st, first) = send_json(
         &app,
@@ -2442,6 +2450,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
                   'baseRefName', "baseRefName",
                   'runnerVerificationStatus', "runnerVerificationStatus",
                   'runnerVerificationSummary', "runnerVerificationSummary",
+                  'productionBaseline', "productionBaseline",
                   'title', "title")
            FROM "AIAgentTaskPullRequest"
            WHERE "projectId" = $1 AND "codeRepositoryId" = $2 AND "aiRunId" = $3"#,
@@ -2464,6 +2473,8 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
             "baseRefName": "main",
             "runnerVerificationStatus": "Passed",
             "runnerVerificationSummary": "Setup, build and test all passed.",
+            // Where Node keeps it, and the watch of the fix finds it.
+            "productionBaseline": { "reproduction": reproduction },
             "title": "Fix nil pointer",
         })
     );

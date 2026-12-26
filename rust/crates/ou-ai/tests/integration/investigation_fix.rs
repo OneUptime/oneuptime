@@ -24,6 +24,8 @@ use ou_ai::code_fix::fix_from_incident::{
 use ou_ai::code_fix::fix_performance::{
     PERFORMANCE_FIX_ALREADY_DONE_MESSAGE, TRACE_NOT_WORTH_FIXING_MESSAGE,
 };
+use ou_ai::code_fix::lessons::model::{LessonCandidate, LessonCategory, LessonSource};
+use ou_ai::code_fix::lessons::store::LessonStore;
 use ou_ai::code_fix::start_gate::{
     NO_REPOSITORY_YOU_MAY_USE_MESSAGE, PICKED_REPOSITORY_NOT_ASKABLE_MESSAGE,
     PICKED_REPOSITORY_NOT_FOUND_MESSAGE,
@@ -79,6 +81,10 @@ const ENCRYPTION_SECRET: &str = "investigation-fix-live-encryption";
 const RUNNER_KEY: &str = "investigation-fix-runner-key-0123456789";
 /// The token of the owner's MCP client, which they connected for reading only.
 const READING_CLIENT: &str = "investigation-fix-reading-client";
+/// What a merged fix taught in the checkout repository.
+const LESSON: &str = "Release the connection in a finally block";
+/// What the team wrote about a service that the incident's monitor watches.
+const TEAM_NOTE: &str = "Refunds go through the ledger queue.";
 const REPORT: &str = "## OneUptime AI root cause\n\nThe checkout pool leaks a connection on every failed payment [C1].";
 
 /// The traces a person reads: the slow one and the fast one, to everyone.
@@ -259,6 +265,26 @@ async fn investigate(
     Ok(())
 }
 
+/// The lessons kept of the checkout repository.
+async fn learned() -> LessonStore {
+    let lessons = LessonStore::new(Arc::new(LocalCacheBackend::new(16)));
+    let lesson = LessonCandidate {
+        source: LessonSource::HumanMergedEdit,
+        category: LessonCategory::CodingConvention,
+        summary: LESSON.to_string(),
+        guidance: "Reviewers moved every release into a finally block.".to_string(),
+        file_patterns: Vec::new(),
+        pull_request_number: Some(12),
+        pull_request_url: None,
+        confidence: Some(0.8),
+        human_confirmed: true,
+    };
+    lessons
+        .record(PROJ, REPO_CHECKOUT, &[lesson], Utc::now())
+        .await;
+    lessons
+}
+
 async fn harness() -> Result<Option<Harness>, Failure> {
     let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
@@ -374,7 +400,8 @@ async fn harness() -> Result<Option<Harness>, Failure> {
         )
         .with_auth_resolver(auth)
         .with_server_products(ServerProducts::new(Arc::clone(&service), "", false))
-        .with_suggested_fixes(SuggestedFixes::new(code, readiness)),
+        .with_suggested_fixes(SuggestedFixes::new(code, readiness))
+        .with_lesson_store(learned().await),
     ));
     Ok(Some(Harness {
         _db: db,
@@ -493,6 +520,22 @@ impl Harness {
                 .to_string(),
             ))?;
         send(&self.app, request).await
+    }
+
+    /// Has the Runner work on the run `run_id`, and answers what it is told of it.
+    async fn details_of_claimed(&self, run_id: &str) -> Result<Value, Failure> {
+        sqlx::query(
+            r#"UPDATE "AIRun" SET "status" = 'Running', "aiAgentId" = $2::uuid WHERE "_id" = $1::uuid"#,
+        )
+        .bind(run_id)
+        .bind(RUNNER)
+        .execute(&self.pool)
+        .await?;
+        let (status, details) = self
+            .details(run_id, json!(["keepsPrivateRecordsOutOfPullRequests"]))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{details}");
+        Ok(details)
     }
 
     /// The fix runs of the incident: their status, who asked, the repository, the context
@@ -1194,5 +1237,133 @@ async fn a_change_freeze_holds_a_performance_fix_and_not_an_incidents_fix() -> T
     assert_eq!(h.trace_suggestion(SLOW_TRACE).await?["offer"], json!("Act"));
     let (status, body) = h.fix_trace(SLOW_TRACE).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(())
+}
+
+/// What the brief of a task says OneUptime learned.
+fn brief(details: &Value) -> &str {
+    details["memoryBrief"].as_str().unwrap_or_default()
+}
+
+/// What was learned in a repository goes with a fix from an investigation and of a slow
+/// trace. The services of an incident add what their team wrote - never those of a private
+/// one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fix_is_told_what_was_learned_in_its_repository() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ('f1a00000-0000-4000-8000-0000000000e3', 1, '{PROJ}', 'ledger', 'ledger-service-fix');
+           INSERT INTO "MonitorService" ("monitorId", "serviceId")
+           VALUES ('{MONITOR}', 'f1a00000-0000-4000-8000-0000000000e3');
+           INSERT INTO "ServiceAINote" ("projectId", "serviceId", "note", "version")
+           VALUES ('{PROJ}', 'f1a00000-0000-4000-8000-0000000000e3', '{TEAM_NOTE}', 1);"#
+    )))
+    .execute(&h.pool)
+    .await?;
+
+    let (status, body) = h.fix_trace(SLOW_TRACE).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run_id = body["aiRunId"].as_str().ok_or("aiRunId")?.to_string();
+    let details = h.details_of_claimed(&run_id).await?;
+    assert_eq!(details["subjectType"], json!("trace"));
+    assert_eq!(details["repositories"][0]["id"], json!(REPO_CHECKOUT));
+    assert!(brief(&details).contains(LESSON), "{details}");
+
+    let (status, body) = h.open_fix(&h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run_id = body["aiRunId"].as_str().ok_or("aiRunId")?.to_string();
+    let details = h.details_of_claimed(&run_id).await?;
+    assert_eq!(details["subjectType"], json!("incident"));
+    assert!(brief(&details).contains(LESSON), "{details}");
+    assert!(brief(&details).contains(TEAM_NOTE), "{details}");
+
+    sqlx::query(r#"UPDATE "Incident" SET "isPrivate" = TRUE WHERE "_id" = $1::uuid"#)
+        .bind(INCIDENT)
+        .execute(&h.pool)
+        .await?;
+    let details = h.details_of_claimed(&run_id).await?;
+    assert_eq!(details["subjectIsPrivate"], json!(true));
+    assert!(brief(&details).contains(LESSON), "{details}");
+    assert!(!brief(&details).contains(TEAM_NOTE), "{details}");
+    Ok(())
+}
+
+/// A fix of Data Security is told the request a person confirmed as its task, the folder to
+/// start in and what was learned in its repository; without its repository, how to go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fix_of_data_security_gets_its_request_and_where_to_start() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let started = async |task_type: &str, context: &Value, repository: Option<&str>| {
+        let run_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "codeFixTaskType", "codeRepositoryId", "taskContext")
+               VALUES ($1::uuid, 1, $2::uuid, 'CodeFix', 'Queued', $3, $4::uuid, $5)"#,
+        )
+        .bind(&run_id)
+        .bind(PROJ)
+        .bind(task_type)
+        .bind(repository)
+        .bind(context)
+        .execute(&h.pool)
+        .await?;
+        h.details_of_claimed(&run_id).await
+    };
+    let infrastructure = json!({ "infrastructureFix": {
+        "groupId": "group-1", "checkId": "encrypted-at-rest", "title": "Encrypt the buckets",
+        "cause": "module storage", "request": "Turn on encryption in the storage module.",
+        "paths": ["infra/storage/main.tf", "infra/storage/logs/bucket.tf"],
+        "stores": [], "storeCount": 2,
+    } });
+    let leaks = json!({ "telemetryLeakFix": {
+        "serviceId": SERVICE, "serviceName": "checkout", "title": "Stop writing card numbers",
+        "request": "Card numbers are written by charge().", "strategy": "CallSites",
+        "folder": "services/checkout", "leaks": [], "issues": [], "hasSecrets": false,
+    } });
+    for (task_type, field, context, subject_type, title, request, folder) in [
+        (
+            "FixInfrastructureCode",
+            "infrastructureFix",
+            &infrastructure,
+            "infrastructure",
+            "Encrypt the buckets",
+            "Turn on encryption in the storage module.",
+            "infra/storage",
+        ),
+        (
+            "FixSensitiveDataInTelemetry",
+            "telemetryLeakFix",
+            &leaks,
+            "service",
+            "Stop writing card numbers",
+            "Card numbers are written by charge().",
+            "services/checkout",
+        ),
+    ] {
+        let details = started(task_type, context, Some(REPO_CHECKOUT)).await?;
+        assert_eq!(details["subjectType"], json!(subject_type), "{details}");
+        assert_eq!(details["subjectTitle"], json!(title));
+        assert_eq!(details["analysisMarkdown"], json!(request));
+        assert_eq!(details[field], context[field]);
+        let repository = &details["repositories"][0];
+        assert_eq!(repository["id"], json!(REPO_CHECKOUT));
+        assert_eq!(repository["servicePathInRepository"], json!(folder));
+        assert_eq!(repository["setupCommand"], json!("npm ci"));
+        assert!(brief(&details).contains(LESSON), "{details}");
+
+        let details = started(task_type, context, None).await?;
+        assert_eq!(details["repositories"], json!([]));
+        assert!(
+            details["resolutionError"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("The repository this fix was asked in is no longer connected"),
+            "{details}"
+        );
+    }
     Ok(())
 }
