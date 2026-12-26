@@ -28,8 +28,7 @@ const NOT_USABLE: &str =
 impl Pinged {
     /// What the probe reports of it.
     fn reported(self) -> Value {
-        let is_online = self == Answered;
-        let mut ping = json!({ "isOnline": is_online, "avgRttMs": null, "packetLossPercent": 100 });
+        let mut ping = json!({ "isOnline": false, "avgRttMs": null, "packetLossPercent": 100 });
         let cause = match self {
             Answered => "",
             Silent => "connect ETIMEDOUT 10.20.0.1:80",
@@ -40,6 +39,12 @@ impl Pinged {
             }
         };
         ping["failureCause"] = json!(cause);
+        if self == Answered {
+            // As an older release has it: the time of the connection, and that it was made.
+            ping["isOnline"] = json!(true);
+            ping["avgRttMs"] = json!(4.5);
+            ping["packetLossPercent"] = json!(0);
+        }
         if matches!(self, Answered | Silent) {
             ping["pingFallback"] = json!({
                 "port": 80, "cause": "no-icmp-on-probe", "reason": "It has no CAP_NET_RAW.",
@@ -171,8 +176,9 @@ async fn a_device_that_nobody_pinged_is_not_offline() -> TestResult {
         // Its polls come, so it is not taken for a device that nobody polls any more.
         assert_eq!(network.looks_for_silent(&told).await?, 0, "{ping:?}");
         assert_eq!(network.opened(monitor).await?.len(), opened, "{ping:?}");
+        let has_figures = !network.ping_metrics(device).await?.is_empty();
+        assert_eq!(has_figures, ping == Lost, "{ping:?}");
         if matches!(ping, Silent | NotSent) {
-            assert!(network.ping_metrics(device).await?.is_empty(), "{ping:?}");
             let cause = &ping.reported()["failureCause"];
             assert_eq!(json!(network.logged_cause(monitor).await?), *cause);
             // One whose polls stop is.
@@ -210,6 +216,53 @@ async fn a_device_that_answered_a_connection_and_falls_silent_is_offline() -> Te
         assert_eq!(network.open_now().await?, open, "{ping:?}");
     }
     assert_eq!(network.opened(monitor).await?.len(), 1);
+    Ok(())
+}
+
+/// Issue #18715: a connection that is made in place of a ping says whether the device answers.
+/// How long the round trip of a ping takes and how many are lost, it does not say.
+#[tokio::test]
+async fn a_connection_in_place_of_a_ping_has_no_round_trip_and_no_loss() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let network = network.with_cache();
+    let device = network.device().await?;
+    let mut watching = Vec::new();
+    for (check_on, filter_type, value, incidents) in [
+        ("Device Is Reachable (ICMP)", "False", Value::Null, 1),
+        ("ICMP Response Time (in ms)", "Greater Than", json!(1), 0),
+        ("ICMP Packet Loss (in %)", "Less Than", json!(1), 0),
+        ("ICMP Packet Loss (in %)", "Greater Than", json!(50), 0),
+    ] {
+        let filter = json!({ "checkOn": check_on, "filterType": filter_type, "value": value });
+        let monitor = network.watched_for(device, filter.clone()).await?;
+        watching.push((monitor, filter, incidents));
+    }
+    // It answers, then falls silent: to a probe of an older release and to one of this.
+    for ping in [Answered, Silent] {
+        let mut without_figures = ping.reported();
+        without_figures["avgRttMs"] = Value::Null;
+        without_figures["packetLossPercent"] = Value::Null;
+        for report in [ping.reported(), without_figures] {
+            network.heard(device, pinged(&report)).await?;
+            let is_reachable = network.shown(device).await?.0;
+            assert_eq!(is_reachable, Some(ping == Answered), "{report}");
+        }
+    }
+    let charted = network.ping_metrics(device).await?;
+    assert!(charted.is_empty(), "{charted:?}");
+    for (monitor, filter, incidents) in watching {
+        let opened = network.opened(monitor).await?;
+        assert_eq!(opened.len(), incidents, "{filter}: {opened:?}");
+        for (_, cause) in opened {
+            assert!(cause.contains("ICMP Reachability: Unreachable"), "{cause}");
+            assert!(!cause.contains("Packet Loss"), "{cause}");
+        }
+        let recorded = network.ping_metrics(monitor).await?;
+        let names: Vec<&str> = recorded.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["reachable"; 4], "{filter}");
+    }
     Ok(())
 }
 

@@ -4,21 +4,25 @@ use serde_json::{json, Map, Value};
 
 /// Names a probe's ping of a network device as a Ping monitor's answer is named
 /// (`NetworkDeviceWalkUtil.toPingMonitorResponse`). A loss the probe did not measure follows
-/// from whether the ping was answered: a probe that could not ping at all lost everything.
-pub(crate) fn ping_for_monitors(ping: &Value) -> Value {
+/// from whether the ping was answered: a probe that could not ping at all lost everything. When
+/// it connected to a port instead (`is_without_ping`), only whether the device answered is
+/// known: figures that a probe of an older release has for that connection are not a ping's.
+pub(crate) fn ping_for_monitors(ping: &Value, is_without_ping: bool) -> Value {
     let number = |key: &str| ping.get(key).filter(|value| value.is_number()).cloned();
     let is_reachable = ping.get("isOnline") == Some(&Value::Bool(true));
     let mut named = Map::new();
-    for key in ["packetsSent", "packetsReceived"] {
-        named.insert(key.to_string(), number(key).unwrap_or_else(|| json!(0)));
-    }
-    let implied_loss = if is_reachable { 0 } else { 100 };
-    named.insert(
-        "packetLossPercent".to_string(),
-        number("packetLossPercent").unwrap_or_else(|| json!(implied_loss)),
-    );
-    if let Some(round_trip) = number("avgRttMs") {
-        named.insert("avgRoundTripTimeInMs".to_string(), round_trip);
+    if !is_without_ping {
+        for key in ["packetsSent", "packetsReceived"] {
+            named.insert(key.to_string(), number(key).unwrap_or_else(|| json!(0)));
+        }
+        let implied_loss = if is_reachable { 0 } else { 100 };
+        named.insert(
+            "packetLossPercent".to_string(),
+            number("packetLossPercent").unwrap_or_else(|| json!(implied_loss)),
+        );
+        if let Some(round_trip) = number("avgRttMs") {
+            named.insert("avgRoundTripTimeInMs".to_string(), round_trip);
+        }
     }
     named.insert("isReachable".to_string(), json!(is_reachable));
     let cause = ping
@@ -74,7 +78,30 @@ mod tests {
                         "packetsReceived": 0, "failureCause": "spawn ping ENOENT" }),
             ),
         ] {
-            assert_eq!(ping_for_monitors(&reported), named, "{reported}");
+            assert_eq!(ping_for_monitors(&reported, false), named, "{reported}");
+        }
+    }
+
+    /// Issue #18715: a probe of an older release has figures for the connection it made.
+    #[test]
+    fn a_connection_made_in_place_of_a_ping_measures_none_of_its_figures() {
+        for (reported, named) in [
+            (
+                json!({ "isOnline": true, "avgRttMs": 4.5, "packetLossPercent": 0,
+                        "packetsSent": 1, "packetsReceived": 1 }),
+                json!({ "isReachable": true }),
+            ),
+            (
+                json!({ "isOnline": false, "avgRttMs": null, "packetLossPercent": 100,
+                        "packetsSent": 1, "packetsReceived": 0, "failureCause": "it timed out" }),
+                json!({ "isReachable": false, "failureCause": "it timed out" }),
+            ),
+            (
+                json!({ "isOnline": true, "avgRttMs": null, "packetLossPercent": null }),
+                json!({ "isReachable": true }),
+            ),
+        ] {
+            assert_eq!(ping_for_monitors(&reported, true), named, "{reported}");
         }
     }
 
