@@ -122,6 +122,161 @@ mod tests {
     }
 
     #[test]
+    fn a_line_is_made_of_texts_of_its_labels_and_of_itself(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let labels = [("level", "error"), ("http_method", "GET")];
+        let labels: LabelMap = labels
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .into();
+        for (template, made) in [
+            (
+                r#"{"level":"{{.level}}"} {{ .http_method }}"#,
+                r#"{"level":"error"} GET"#,
+            ),
+            ("{{__line__}}, {{ __line__ }}", "a line, a line"),
+            ("a {text} }} alone", "a {text} }} alone"),
+            // As in Loki, a label that a line does not have is empty.
+            ("[{{.user}}]", "[]"),
+            ("", ""),
+        ] {
+            let query = format!("{{env=\"prod\"}} | line_format `{template}`");
+            let LogQLAst::Logs(sel) = parse_logql_ast(&query)? else {
+                return Err("expected Logs".into());
+            };
+            let line = "a line".to_string();
+            let line = run_rich_pipeline(&sel.stages, line, labels.clone(), &room_for_lines());
+            let line = line.map(|line| line.map(|(line, _)| line));
+            assert_eq!(line, Ok(Some(made.to_string())), "{template}");
+        }
+        Ok(())
+    }
+
+    /// Whatever the documentation lists as not available is refused by its name, with what to
+    /// write instead: a query that is read without it answers something else.
+    #[test]
+    fn a_part_of_a_query_that_is_not_read_is_named() {
+        let template = |part: &str| {
+            format!(
+                "line_format reads {{{{.label}}}} and {{{{__line__}}}} only, and {part:?} is \
+                 neither: write each label as {{{{.name}}}}."
+            )
+        };
+        let every_field = |parser: &str, more: &str| {
+            format!(
+                "| {parser} with {more} is not supported yet: use | {parser}, which extracts \
+                 every field."
+            )
+        };
+        let names_only = |stage: &str| {
+            format!(
+                "| {stage} with a value is not supported yet: name the labels only, and write a \
+                 line filter before | {stage}."
+            )
+        };
+        let no_stage = |stage: &str| {
+            format!(
+                "| {stage} is not supported yet: use | json or | logfmt to extract labels, and \
+                 | line_format \"{{{{.label}}}}\" to rewrite a line."
+            )
+        };
+        let in_lines = "ip() line filters are not supported yet: search for the text of the \
+                        addresses, such as |= \"10.0.0.\" for 10.0.0.0/24.";
+        let in_labels = "ip() label filters are not supported yet: compare the label with the \
+                         text of the addresses, such as addr=~\"10[.]0[.]0[.].+\" for \
+                         10.0.0.0/24.";
+        // A stage, and where in it the refusal points.
+        for (stage, place, refusal) in [
+            (
+                "| line_format `{{.level | ToUpper}} {{.msg}}`",
+                "`{{",
+                template("{{.level | ToUpper}}"),
+            ),
+            (
+                "| line_format `{{.msg}} {{ if .error }}failed{{ end }}`",
+                "`{{",
+                template("{{ if .error }}"),
+            ),
+            (
+                "| line_format `{{.level }}{{- .msg }}`",
+                "`{{",
+                template("{{- .msg }}"),
+            ),
+            ("| line_format `{{level}}`", "`{{", template("{{level}}")),
+            (
+                "| line_format `{{.http.method}}`",
+                "`{{",
+                template("{{.http.method}}"),
+            ),
+            ("| line_format `{{}}`", "`{{", template("{{}}")),
+            (
+                "| line_format `took {{.duration`",
+                "`took",
+                "line_format's template has a {{ with no }}: \"{{.duration\".".to_string(),
+            ),
+            (
+                r#"| json status="response.status""#,
+                "status=",
+                every_field("json", "named fields"),
+            ),
+            (
+                r#"| logfmt status, took="duration""#,
+                "status,",
+                every_field("logfmt", "named fields"),
+            ),
+            (
+                "| logfmt --strict",
+                "--strict",
+                every_field("logfmt", "flags"),
+            ),
+            (r#"| drop level="debug""#, "=\"debug", names_only("drop")),
+            (
+                r#"| drop user, level=~"debug|info""#,
+                "=~",
+                names_only("drop"),
+            ),
+            // Loki reads this as a value too, and not as a line filter.
+            (r#"| keep level != "debug""#, "!=", names_only("keep")),
+            (r#"|= ip("10.0.0.0/8")"#, "ip(", in_lines.to_string()),
+            (
+                r#"!= "health" or ip("10.0.0.0/8")"#,
+                "ip(",
+                in_lines.to_string(),
+            ),
+            (r#"| addr = ip("10.0.0.0/8")"#, "ip(", in_labels.to_string()),
+            (
+                r#"| level="error" or addr != ip("10.0.0.0/8")"#,
+                "ip(",
+                in_labels.to_string(),
+            ),
+            ("| pattern `<addr> <_>`", "pattern", no_stage("pattern")),
+            ("| regexp `(?P<addr>.+)`", "regexp", no_stage("regexp")),
+            ("| unpack", "unpack", no_stage("unpack")),
+            (
+                "| label_format severity=level",
+                "label_format",
+                no_stage("label_format"),
+            ),
+        ] {
+            for query in [
+                format!(r#"{{env="prod"}} {stage}"#),
+                format!(r#"sum(count_over_time({{env="prod"}} {stage} [5m]))"#),
+            ] {
+                let column = query.find(place).map_or(0, |at| at + 1);
+                let refusal = format!("parse error at line 1, col {column}: {refusal}");
+                assert_eq!(parse_logql_ast(&query).err(), Some(refusal), "{query}");
+            }
+        }
+
+        for query in [
+            r#"{env="prod"} != "health" | json | drop user, level |= "error" or "fatal""#,
+            r#"rate({env="prod"}[5m] | json offset 5m)"#,
+            r#"rate({env="prod"} | logfmt | ip="10.0.0.1" [5m])"#,
+        ] {
+            assert!(parse_logql_ast(query).is_ok(), "{query}");
+        }
+    }
+
+    #[test]
     fn the_labels_a_query_keeps_share_the_room_of_its_lines() {
         let labels = |series: usize| -> LabelMap {
             let label = |n| (format!("label{n}"), series.to_string());

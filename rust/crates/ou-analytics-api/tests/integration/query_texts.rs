@@ -308,6 +308,16 @@ async fn a_logql_query_has_its_texts_in_quotes_and_asks_for_a_value() -> TestRes
              large together. Use fewer or shorter ones, or = where a label has to have one value."
                 .to_string(),
         ),
+        (
+            r#"{service_name=~".+"} | line_format "{{.service_name}}: {{__line__}}""#,
+            "api: took dms, web: took 12ms".to_string(),
+        ),
+        (
+            r#"{service_name=~".+"} | line_format "{{.service_name | ToUpper}}""#,
+            "400 parse error at line 1, col 36: line_format reads {{.label}} and {{__line__}} \
+             only, and \"{{.service_name | ToUpper}}\" is neither: write each label as {{.name}}."
+                .to_string(),
+        ),
         // A name in quotes is PromQL's.
         (
             r#"{"service_name"="web"}"#,

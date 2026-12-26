@@ -21,6 +21,9 @@ const MAX_COUNTS: usize = 200_000;
 /// The most logs one range aggregation reads, where ClickHouse cannot count them.
 const MAX_LINES: usize = 100_000;
 
+/// The most series a metric query answers, as in Loki.
+const MAX_SERIES: usize = 500;
+
 /// Whether ClickHouse can count the logs of `range`: their pipeline is line filters, `drop` and
 /// `keep`, nothing it would have to run itself.
 fn is_counted_at_source(range: &LogQLRangeAgg) -> bool {
@@ -469,8 +472,10 @@ pub(super) async fn answer_logql_metric(
         let last_ms = times_ms.last().copied().unwrap_or(first_ms);
         // Each series has a sample at each time and none between, so the expression reads the one
         // at its time, never an earlier one: it looks back 1 ms.
-        let evaluation = Evaluation::of(&query.expr, &series, (first_ms, last_ms), time);
-        answer_of(evaluation.looking_back(1), &times_ms)
+        let evaluation = Evaluation::of(&query.expr, &series, (first_ms, last_ms), time)
+            .looking_back(1)
+            .answering_at_most(MAX_SERIES);
+        answer_of(evaluation, &times_ms)
     })
     .await
 }
