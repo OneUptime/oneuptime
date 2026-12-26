@@ -278,6 +278,29 @@ impl Setup {
         Ok(())
     }
 
+    /// The attributes of each point that counts for `record`, by the name of its metric.
+    async fn told_of(&self, record: Uuid) -> TestResult<Vec<(String, Vec<String>)>> {
+        let sql = format!(
+            "SELECT name, arraySort(mapKeys(attributes)) AS told
+             FROM (SELECT name, argMax(attributes, version) AS attributes,
+                          argMax(isDeleted, version) AS isDeleted
+                   FROM MutableMetricItem WHERE primaryEntityId = '{record}'
+                   GROUP BY name, metricPointId)
+             WHERE NOT isDeleted ORDER BY name"
+        );
+        let points: Vec<(String, Vec<String>)> = self
+            .clickhouse
+            .query_json_rows::<Value>(&sql)
+            .await?
+            .into_iter()
+            .map(|point| {
+                let name = point["name"].as_str().unwrap_or_default().to_string();
+                Ok((name, serde_json::from_value(point["told"].clone())?))
+            })
+            .collect::<Result<_, serde_json::Error>>()?;
+        Ok(points)
+    }
+
     async fn finished(&self) -> TestResult {
         Ok(tokio::time::timeout(Duration::from_secs(60), self.metrics.finish()).await?)
     }
@@ -456,6 +479,91 @@ async fn each_metric_of_a_record_says_its_labels_and_custom_fields() -> TestResu
     );
     let owners: Vec<Value> = setup.clickhouse.query_json_rows(&owners).await?;
     assert_eq!(owners, [json!({ "owner": owner, "called": "" })]);
+    Ok(())
+}
+
+/// Whoever may read a project's metrics reads those of its private incidents and alerts, and may
+/// not be allowed to read the records: they say what counts and times are read by, and no owner,
+/// label or custom field. What a record had measured before it was made private is written again
+/// that way, also the points that no refresh works out again (#18807).
+#[tokio::test]
+async fn the_metrics_of_a_private_record_say_none_of_its_fields() -> TestResult {
+    let setup = ou_testkit::or_skip!(set_up(Duration::from_secs(30)).await?);
+    let project = setup.project;
+    let incident = setup.open_incident().await?;
+    let [alert, state, severity, owner] = std::array::from_fn(|_| Uuid::new_v4());
+    let records = [("Incident", incident), ("Alert", alert)];
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r##"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState")
+            VALUES ('{state}', 1, '{project}', 'Created', '#ef4444', 1, true);
+            INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+            VALUES ('{severity}', 1, '{project}', 'High', 'high', '#f59e0b', 1);
+            INSERT INTO "Alert" ("_id", "version", "projectId", "title", "currentAlertStateId", "alertSeverityId")
+            VALUES ('{alert}', 1, '{project}', 'Queue grows', '{state}', '{severity}');
+            INSERT INTO "User" ("_id", "version", "email", "slug") VALUES ('{owner}', 1, 'owner@example.com', 'owner');
+            INSERT INTO "IncidentOwnerUser" ("version", "projectId", "userId", "incidentId")
+            VALUES (1, '{project}', '{owner}', '{incident}');"##
+    )))
+    .execute(&setup.pool)
+    .await?;
+    for (table, record) in records {
+        let of_record = format!("{}{}Id", table[..1].to_lowercase(), &table[1..]);
+        let label = Uuid::new_v4();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r##"UPDATE "{table}" SET "customFields" = '{{ "Cost Center": 4200.0 }}' WHERE "_id" = '{record}';
+                INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+                VALUES ('{label}', 1, '{project}', 'Product: Checkout', '{label}', '#22c55e');
+                INSERT INTO "{table}Label" ("{of_record}", "labelId") VALUES ('{record}', '{label}');"##
+        )))
+        .execute(&setup.pool)
+        .await?;
+    }
+    setup.worsen(incident).await?;
+    setup.resolve(incident).await?;
+    setup.finished().await?;
+
+    let mut names_at_first = Vec::new();
+    for (round, is_private) in [false, true, false].into_iter().enumerate() {
+        for (table, record) in records {
+            let of = find_table(table).ok_or("the table is missing")?;
+            let written = row(json!({ "isPrivate": is_private }));
+            let one = row(json!({ "_id": record }));
+            let by = InteractionProps::root();
+            setup.service.update_one_by(of, one, written, &by).await?;
+        }
+        setup.finished().await?;
+        let mut names = Vec::new();
+        for (table, record) in records {
+            let severity = format!("{}SeverityName", table.to_lowercase());
+            for (name, told) in setup.told_of(record).await? {
+                assert!(told.contains(&severity), "{name}: {told:?}");
+                if is_private {
+                    let others: Vec<&String> = told
+                        .iter()
+                        .filter(|key| !ou_model_hooks::told_to_others::is_told_in_metrics(key))
+                        .collect();
+                    assert!(others.is_empty(), "{name}: {others:?}");
+                } else if round == 0 || name != INCIDENT_SEVERITY_CHANGE {
+                    for field in [
+                        "oneuptime.label.product",
+                        "oneuptime.customField.cost_center",
+                    ] {
+                        assert!(told.iter().any(|key| key == field), "{name}: {told:?}");
+                    }
+                }
+                names.push(name);
+            }
+        }
+        if round == 0 {
+            // The last one is a measurement of the project's own.
+            for name in [INCIDENT_SEVERITY_CHANGE, "oneuptime.incident.open-for"] {
+                assert!(names.iter().any(|written| written == name), "{names:?}");
+            }
+            names_at_first = names;
+        } else {
+            assert_eq!(names, names_at_first, "it is measured as before");
+        }
+    }
     Ok(())
 }
 

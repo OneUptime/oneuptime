@@ -15,6 +15,7 @@
 //! runbook with it.
 
 use ou_model_hooks::js;
+use ou_model_hooks::told_to_others::ToldRecord;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -66,6 +67,15 @@ pub struct SubjectText {
     pub handle: String,
     /// Its title; empty when it has none.
     pub title: String,
+    /// Whether it is private: people who may not read it read the runbook, which then names it
+    /// by its number alone.
+    pub is_private: bool,
+}
+
+impl SubjectText {
+    fn as_told(&self) -> ToldRecord {
+        ToldRecord::new(self.kind, js::trim(&self.handle), self.is_private)
+    }
 }
 
 /// What the runbook is written from: the fix, and the incident or alert it fixed
@@ -163,10 +173,13 @@ pub fn refusal(input: &Input<'_>) -> Option<Refusal> {
     (!ran_something).then_some(Refusal::NothingRan)
 }
 
-/// "incident #42", or "the incident" when it has no handle.
+/// "incident #42", or "the incident" when it has no handle; "private incident #42" for a private
+/// one.
 fn name_subject(subject: &SubjectText) -> String {
     let handle = js::trim(&subject.handle);
-    if handle.is_empty() {
+    if let Some(private) = subject.as_told().instead_of_title() {
+        private
+    } else if handle.is_empty() {
         format!("the {}", subject.kind)
     } else {
         format!("{} {handle}", subject.kind)
@@ -303,12 +316,17 @@ pub fn build(input: &Input<'_>) -> Draft {
     } else {
         Vec::new()
     };
-    let title = js::trim(&input.subject.title);
+    let subject = input.subject.as_told();
+    let title = subject
+        .field(Some(js::trim(&input.subject.title)))
+        .filter(|title| !title.is_empty());
+    let called = subject
+        .instead_of_title()
+        .or_else(|| title.map(str::to_string));
     let name = cut(
-        &if title.is_empty() {
-            "Verified fix".to_string()
-        } else {
-            format!("Fix: {title}")
+        &match called {
+            Some(called) => format!("Fix: {called}"),
+            None => "Verified fix".to_string(),
         },
         MAX_RUNBOOK_NAME_LENGTH,
     );
@@ -316,11 +334,7 @@ pub fn build(input: &Input<'_>) -> Draft {
         &format!(
             "Written from the fix OneUptime AI ran for {}{}, which was verified when it recovered. Turned off until someone reviews each step and turns it on.",
             name_subject(input.subject),
-            if title.is_empty() {
-                String::new()
-            } else {
-                format!(" ({title})")
-            }
+            title.map(|title| format!(" ({title})")).unwrap_or_default()
         ),
         MAX_RUNBOOK_DESCRIPTION_LENGTH,
     );
@@ -393,6 +407,43 @@ mod tests {
             kind: "incident",
             handle: "#42".to_string(),
             title: "  Checkout is down ".to_string(),
+            is_private: false,
+        }
+    }
+
+    /// Whoever reads the project's runbooks reads this one, and may not be allowed to read a
+    /// private incident or alert.
+    #[test]
+    fn the_fix_of_a_private_record_is_named_by_its_number_alone() {
+        let commands = plan(json!([ran(1, json!({"stepType": "Bash"}), "Succeeded")]));
+        let draft_of = |kind: &'static str, handle: &str| {
+            let subject = SubjectText {
+                kind,
+                handle: handle.to_string(),
+                is_private: true,
+                ..subject()
+            };
+            build(&Input {
+                suggestion_type: Some(SuggestionType::CommandPlan),
+                verification_status: Some(VerificationStatus::Verified),
+                command_plan: commands.as_ref(),
+                mcp_plan: None,
+                saved_as_runbook_id: None,
+                subject: &subject,
+            })
+        };
+        for (kind, handle, named) in [
+            ("incident", "INC-42", "private incident INC-42"),
+            ("alert", "#7", "private alert #7"),
+            ("incident", "", "private incident"),
+        ] {
+            let draft = draft_of(kind, handle);
+            assert_eq!(draft.name, format!("Fix: {named}"));
+            assert_eq!(
+                draft.description,
+                format!("Written from the fix OneUptime AI ran for {named}, which was verified when it recovered. Turned off until someone reviews each step and turns it on.")
+            );
+            assert_eq!(draft.steps.len(), 1);
         }
     }
 

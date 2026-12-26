@@ -546,6 +546,68 @@ async fn save_as_runbook_writes_a_turned_off_runbook_of_what_worked_once() -> Te
     Ok(())
 }
 
+/// Whoever reads the project's runbooks reads the saved one: a private incident or alert is named
+/// in it by its number (#18807).
+#[tokio::test]
+async fn the_fix_of_a_private_record_is_saved_by_its_number_alone() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let server = Server::new(&world)?;
+    let owner = server
+        .member(vec![UserPermission::allow("ProjectOwner")])
+        .await?;
+    sqlx::query(
+        r#"UPDATE "Incident" SET "isPrivate" = TRUE, "incidentNumber" = 7,
+                                 "incidentNumberWithPrefix" = 'INC-7'
+           WHERE "_id" = $1"#,
+    )
+    .bind(world.incident_id)
+    .execute(&world.pool)
+    .await?;
+    sqlx::query(r#"UPDATE "Alert" SET "isPrivate" = TRUE, "alertNumber" = 8 WHERE "_id" = $1"#)
+        .bind(world.alert_id)
+        .execute(&world.pool)
+        .await?;
+    let ran = || {
+        json!([bash(
+            1,
+            Uuid::new_v4(),
+            "systemctl restart nginx",
+            "Succeeded"
+        )])
+    };
+    let of_incident = fix(&world, "Approved", ran(), true).await?;
+    let of_alert = fix(&world, "Approved", ran(), true).await?;
+    sqlx::query(
+        r#"UPDATE "AutoRemediationSuggestion" SET "incidentId" = NULL, "alertId" = $2
+           WHERE "_id" = $1"#,
+    )
+    .bind(of_alert)
+    .bind(world.alert_id)
+    .execute(&world.pool)
+    .await?;
+    for (fix, named) in [
+        (of_incident, "private incident INC-7"),
+        (of_alert, "private alert #8"),
+    ] {
+        let (status, answer) = server.press("save-as-runbook", fix, &owner).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["runbookName"], json!(format!("Fix: {named}")));
+        let runbook = Uuid::parse_str(answer["runbookId"].as_str().unwrap_or_default())?;
+        let (name, slug, description): (String, String, String) =
+            sqlx::query_as(r#"SELECT name, slug, description FROM "Runbook" WHERE "_id" = $1"#)
+                .bind(runbook)
+                .fetch_one(&world.pool)
+                .await?;
+        assert_eq!(name, format!("Fix: {named}"));
+        assert!(!slug.contains("checkout"), "{slug}");
+        assert_eq!(
+            description,
+            format!("Written from the fix OneUptime AI ran for {named}, which was verified when it recovered. Turned off until someone reviews each step and turns it on.")
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn save_as_runbook_refuses_a_fix_that_was_not_verified_and_who_may_not_make_runbooks(
 ) -> TestResult {

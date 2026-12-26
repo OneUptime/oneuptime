@@ -1080,7 +1080,8 @@ pub(super) async fn save_verified_fix_as_runbook(
                   s."savedAsRunbookId",
                   i.title AS "incidentTitle", i."incidentNumber",
                   i."incidentNumberWithPrefix",
-                  a.title AS "alertTitle", a."alertNumber", a."alertNumberWithPrefix"
+                  a.title AS "alertTitle", a."alertNumber", a."alertNumberWithPrefix",
+                  COALESCE(i."isPrivate", a."isPrivate", FALSE) AS "isPrivate"
            FROM "AutoRemediationSuggestion" s
            LEFT JOIN "Incident" i ON i."_id" = s."incidentId"
            LEFT JOIN "Alert" a ON a."_id" = s."alertId"
@@ -1107,6 +1108,7 @@ pub(super) async fn save_verified_fix_as_runbook(
             .or_else(|| number.map(|number| format!("#{number}")))
             .unwrap_or_default()
     };
+    let is_private: bool = row.try_get("isPrivate").map_err(read)?;
     let subject = if incident_id.is_some() {
         SubjectText {
             kind: "incident",
@@ -1115,6 +1117,7 @@ pub(super) async fn save_verified_fix_as_runbook(
                 row.try_get("incidentNumber").map_err(read)?,
             ),
             title: text("incidentTitle")?.unwrap_or_default(),
+            is_private,
         }
     } else if alert_id.is_some() {
         SubjectText {
@@ -1124,6 +1127,7 @@ pub(super) async fn save_verified_fix_as_runbook(
                 row.try_get("alertNumber").map_err(read)?,
             ),
             title: text("alertTitle")?.unwrap_or_default(),
+            is_private,
         }
     } else {
         SubjectText {

@@ -573,6 +573,57 @@ async fn an_incident_moves_its_monitors_and_gives_them_back() -> TestResult {
     Ok(())
 }
 
+/// Whoever reads a monitor reads why its status changed. A private incident says its number there
+/// and nothing of its own, also when it has a root cause; another says the root cause it has
+/// (#18807).
+#[tokio::test]
+async fn a_private_incident_says_only_its_number_on_its_monitors() -> TestResult {
+    const ROOT_CAUSE: &str = "A customer's card data was read";
+    let Some(world) = World::start().await? else {
+        return Ok(());
+    };
+    let log = json!({ "monitorResponse": "example" });
+    for (name, is_private, root_cause) in [
+        ("API", true, Some(ROOT_CAUSE)),
+        ("Web", true, None),
+        ("Mail", false, Some(ROOT_CAUSE)),
+    ] {
+        let monitor = world.monitor(name, world.operational).await?;
+        let more = json!({
+            "changeMonitorStatusToId": world.down,
+            "isPrivate": is_private,
+            "rootCause": root_cause,
+            "createdStateLog": log,
+        });
+        // As the check that found it declares one.
+        let by = InteractionProps::root();
+        let incident = world.declare(&by, &[monitor], more).await?;
+        let number: i32 =
+            sqlx::query_scalar(r#"SELECT "incidentNumber" FROM "Incident" WHERE "_id" = $1"#)
+                .bind(incident)
+                .fetch_one(&world.pool)
+                .await?;
+        let event = world.last_event(monitor).await?;
+        assert_eq!(event.status, world.down);
+        let kept_log: Option<Value> = sqlx::query_scalar(
+            r#"SELECT "statusChangeLog" FROM "MonitorStatusTimeline"
+               WHERE "monitorId" = $1 ORDER BY "startsAt" DESC LIMIT 1"#,
+        )
+        .bind(monitor)
+        .fetch_one(&world.pool)
+        .await?;
+        if is_private {
+            let created = format!("Status was changed because Incident #{number} was created.");
+            assert_eq!(event.cause, Some(created), "{name}");
+            assert_eq!(kept_log, None, "{name}");
+        } else {
+            assert_eq!(event.cause.as_deref(), root_cause);
+            assert_eq!(kept_log.as_ref(), Some(&log));
+        }
+    }
+    Ok(())
+}
+
 /// A monitor two incidents hold is in the more severe status, whichever came last, and goes to
 /// the other's once that one lets go (#11432).
 #[tokio::test]

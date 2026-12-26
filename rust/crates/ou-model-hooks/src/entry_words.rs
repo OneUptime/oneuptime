@@ -137,7 +137,7 @@ pub fn mention(label: &str, number_column: &str, row: &PgRow) -> Mention {
     };
     let named = format!("{label} {number}");
     if row.get("isPrivate") == Some(&json!(true)) {
-        let private = format!("** (private {})", label.to_lowercase());
+        let private = format!("** {}", crate::told_to_others::private_note(label));
         return Mention {
             subject: FeedMarkdown::template(&["**", &private], &[MarkdownArg::Text(&named)]),
             title_suffix: FeedMarkdown::as_markdown(""),
@@ -253,7 +253,7 @@ pub fn linked_mention(
         &[MarkdownArg::Text(label), MarkdownArg::Text(link)],
     );
     if let Some(noun) = private_noun {
-        let private = format!(" (private {noun})");
+        let private = format!(" {}", crate::told_to_others::private_note(noun));
         return Mention {
             subject: FeedMarkdown::template(&["", &private], &[MarkdownArg::Markdown(&subject)]),
             title_suffix: FeedMarkdown::as_markdown(""),
