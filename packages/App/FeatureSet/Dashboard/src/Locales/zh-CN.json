@@ -13033,7 +13033,7 @@
   "Database size on disk and work that spilled to temporary files.": "Database size on disk and work that spilled to temporary files.",
   "Database size, temporary spill, and log or tempdb space.": "数据库大小、临时溢出以及日志或 tempdb 空间。",
   "Database telemetry": "数据库遥测",
-  "Database to connect to.": "Database to connect to.",
+  "Database to connect to. Leave empty on PostgreSQL to use its postgres database.": "要连接的数据库。对于 PostgreSQL，留空则使用其 postgres 数据库。",
   "Database to map": "要绘制地图的数据库",
   "Database views": "数据库视图",
   "Databases": "数据库",

@@ -58,7 +58,7 @@ In **Informazioni di base**, dalle un **Nome**, come "Prometheus di produzione",
 
 ### Indicare dove si trova
 
-In **Connessione**, una fonte HTTP riceve l'**URL** a cui risponde. Un database riceve il suo **Host del database**, la sua **Porta del database** (lasciala vuota per 5432, 3306, 1433 o 8123) e il suo **Nome del database**.
+In **Connessione**, una fonte HTTP riceve l'**URL** a cui risponde. Un database riceve il suo **Host del database**, la sua **Porta del database** (lasciala vuota per 5432, 3306, 1433 o 8123) e il suo **Nome del database** (senza, PostgreSQL legge `postgres`).
 
 ### Indicare come accedere
 

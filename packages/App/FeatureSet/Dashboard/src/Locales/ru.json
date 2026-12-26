@@ -13033,7 +13033,7 @@
   "Database size on disk and work that spilled to temporary files.": "Database size on disk and work that spilled to temporary files.",
   "Database size, temporary spill, and log or tempdb space.": "Размер базы данных, временные сбросы и место под журнал или tempdb.",
   "Database telemetry": "Телеметрия баз данных",
-  "Database to connect to.": "Database to connect to.",
+  "Database to connect to. Leave empty on PostgreSQL to use its postgres database.": "База данных, к которой нужно подключиться. Для PostgreSQL оставьте пустым, чтобы использовать его базу данных postgres.",
   "Database to map": "База данных для карты",
   "Database views": "Представления базы данных",
   "Databases": "Базы данных",

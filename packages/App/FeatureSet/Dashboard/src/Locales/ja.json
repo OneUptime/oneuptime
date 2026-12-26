@@ -13033,7 +13033,7 @@
   "Database size on disk and work that spilled to temporary files.": "ディスク上のデータベースサイズと、一時ファイルにあふれた処理。",
   "Database size, temporary spill, and log or tempdb space.": "データベースのサイズ、一時的なスピル、ログまたは tempdb の領域です。",
   "Database telemetry": "データベースのテレメトリ",
-  "Database to connect to.": "接続先のデータベース。",
+  "Database to connect to. Leave empty on PostgreSQL to use its postgres database.": "接続先のデータベース。PostgreSQL の postgres データベースを使う場合は空欄のままにしてください。",
   "Database to map": "マップにするデータベース",
   "Database views": "データベースビュー",
   "Databases": "データベース",

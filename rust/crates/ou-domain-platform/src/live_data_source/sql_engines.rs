@@ -493,10 +493,9 @@ impl LiveDataSourceExecutor {
     ) -> Result<DataSourceQueryResult, String> {
         let sql = apply_sql_time_macros(req.query, req.start_date, req.end_date);
         validate_read_only_sql_for_dialect(&sql, SqlReadOnlyDialect::ClickHouse)?;
-        let sql_clean = sql.trim().trim_end_matches(';');
         let max_rows = self.most_rows(req);
         let rows = self
-            .ask_clickhouse(source, sql_clean, max_rows, self.query_timeout)
+            .ask_clickhouse(source, &sql, max_rows, self.query_timeout)
             .await?;
         answer_of_rows(req, rows)
     }
@@ -514,11 +513,13 @@ impl LiveDataSourceExecutor {
         let ch_headers = self.clickhouse_auth_headers(source);
         let header_refs: Vec<(&str, &str)> =
             ch_headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let query_body = Bytes::from(format!("{sql} FORMAT JSONEachRow"));
+        let query_body = Bytes::copy_from_slice(sql.as_bytes());
         let until = Instant::now() + timeout;
         let mut session = ClickHouseSession::ASKED_FIRST;
         let body = loop {
             let mut params = session.settings(self.query_timeout, max_rows);
+            // Written behind the query, it would be part of a comment that the query ends with.
+            params.push(("default_format", "JSONEachRow".to_string()));
             if let Some(ref db) = source.database_name {
                 if !db.trim().is_empty() {
                     params.push(("database", db.trim().to_string()));
@@ -549,17 +550,18 @@ impl LiveDataSourceExecutor {
         };
         let text = String::from_utf8_lossy(&body);
         let mut rows = RowsRead::up_to(max_rows);
-        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let row: JsValue = js_json::from_str(line)
-                .map_err(|err| format!("ClickHouse returned invalid JSONEachRow line: {err}"))?;
-            let JsValue::Object(row) = row else {
-                return Err("ClickHouse returned a line that is no row.".to_string());
+        let mut rest = text.trim_start();
+        while !rest.is_empty() {
+            let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+            let Ok(JsValue::Object(row)) = js_json::from_str(line) else {
+                return Err(no_row_of_clickhouse(source, rest));
             };
             let cells = row.into_iter();
             let cells = cells.map(|(name, value)| (name, Cell::Json(value)));
             if !rows.keep(cells.collect()) {
                 break;
             }
+            rest = after.trim_start();
         }
         rows.into_rows()
     }
@@ -577,6 +579,10 @@ impl LiveDataSourceExecutor {
         }
         let ssl_mode = postgres_ssl_mode(source.additional_options.as_ref());
 
+        // Without a name PostgreSQL would look for a database that is called as the login.
+        let database = source.database_name.as_deref().map(str::trim);
+        let database = database.filter(|name| !name.is_empty());
+
         // Dialed only at an address the egress guard approved (`hostaddr`), never by the host
         // name again: a name that resolves public for the check and internal a moment later
         // (DNS rebinding) is never reached. The name is still the one a checked certificate
@@ -584,17 +590,13 @@ impl LiveDataSourceExecutor {
         let mut opts = PgConnectOptions::new()
             .host(&host)
             .port(port)
+            .database(database.unwrap_or("postgres"))
             .ssl_mode(ssl_mode)
             .statement_cache_capacity(0)
             .options([
                 ("default_transaction_read_only", "on"),
                 ("statement_timeout", "30000"),
             ]);
-        if let Some(ref db) = source.database_name {
-            if !db.trim().is_empty() {
-                opts = opts.database(db.trim());
-            }
-        }
         if let Some(ref user) = source.username {
             if !user.is_empty() {
                 opts = opts.username(user);
@@ -1070,6 +1072,21 @@ async fn read_postgres(
     Ok(rows)
 }
 
+/// What `rest`, of an answer of ClickHouse and no row, says. An error that ends an answer after
+/// it began stands behind the rows.
+fn no_row_of_clickhouse(source: &DataSourceRecord, rest: &str) -> String {
+    let error = rest.find("Code: ").and_then(|at| rest[at..].lines().next());
+    match error {
+        Some(error) => format!(
+            "ClickHouse stopped before the end of its answer: {}",
+            start_of_answer(source, error.as_bytes(), ERROR_TEXT_MAX_CHARS)
+        ),
+        None => "ClickHouse did not answer with rows in JSONEachRow. If the query names a \
+                 FORMAT, leave it out."
+            .to_string(),
+    }
+}
+
 /// Builds `MySqlConnectOptions` preserving `host` for TLS SNI and certificate
 /// identity verification (`VerifyIdentity`) while letting callers dial each
 /// SSRF-validated IP directly via `.host(&ip.to_string())`.
@@ -1167,8 +1184,8 @@ mod tests {
     use chrono::{DateTime, TimeZone as _, Utc};
     use ou_http_kit::SsrfPolicy;
     use ou_testkit::{
-        or_skip, run_detached, unique_name, CancelledOrders, ClickHouseServer, FreshMySql,
-        MySqlLogin, TestMySqlDatabase, TestkitError,
+        or_skip, run_detached, service_url, unique_name, CancelledOrders, ClickHouseServer,
+        FreshMySql, MySqlLogin, TestMySqlDatabase, TestPgRole, TestkitError, PG_URL_VAR,
     };
     use ou_tls::testing::{Certificate, Server, Speaks, Wanted};
     use serde_json::json;
@@ -1550,6 +1567,86 @@ mod tests {
         let given_up = permissive_executor(1_000);
         let given_up = given_up.query_clickhouse(&login.source(), &slow).await;
         assert!(given_up.is_err(), "{given_up:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_clickhouse_query_that_ends_with_a_comment_is_answered_as_without_it() -> TestResult {
+        let server = or_skip!(ClickHouseServer::from_env()?);
+        let source = DataSourceRecord {
+            username: Some(server.username.clone()),
+            password: Some(server.password.clone()),
+            ..base_source("ClickHouse", &server.base_url)
+        };
+        let end = Utc::now();
+        let exec = permissive_executor(15_000);
+        for query in [
+            "SELECT 1 AS value",
+            "SELECT 1 AS value;",
+            "SELECT 1 AS value -- by the minute",
+            "SELECT 1 AS value\n-- by the minute; or by the hour",
+            "SELECT 1 AS value; -- by the minute\n",
+            "SELECT 1 AS value # by the minute",
+            "-- by the minute\nSELECT 1 AS value /* and no more */",
+        ] {
+            let request = query_req(query, "Table", end, end);
+            let table = exec.query_clickhouse(&source, &request).await?;
+            assert_eq!(table.result["rows"], json!([{ "value": 1 }]), "{query}");
+        }
+        Ok(())
+    }
+
+    /// As ClickHouse 26 writes them.
+    #[tokio::test]
+    async fn an_answer_of_clickhouse_that_breaks_off_says_why() -> TestResult {
+        let broken_off = "{\"value\":1}\n\r\n__exception__\r\noaljvrxehxolhsla\r\nCode: 159. \
+            DB::Exception: Timeout exceeded: maximum: 30 seconds. (TIMEOUT_EXCEEDED)\n\
+            76 oaljvrxehxolhsla\r\n__exception__\r\n";
+        let app = Router::new()
+            .route("/late/", post(move || async move { broken_off }))
+            .route("/tsv/", post(|| async { "1\n" }));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let end = Utc::now();
+        let request = query_req("SELECT 1 AS value", "Table", end, end);
+        let exec = permissive_executor(15_000);
+        for (path, said) in [
+            (
+                "late",
+                "ClickHouse stopped before the end of its answer: Code: 159. DB::Exception: \
+                 Timeout exceeded: maximum: 30 seconds. (TIMEOUT_EXCEEDED)",
+            ),
+            (
+                "tsv",
+                "ClickHouse did not answer with rows in JSONEachRow. If the query names a \
+                 FORMAT, leave it out.",
+            ),
+        ] {
+            let source = base_source("ClickHouse", &format!("{base}/{path}"));
+            let answer = exec.query_clickhouse(&source, &request).await;
+            assert_eq!(answer.err().as_deref(), Some(said));
+        }
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_postgresql_data_source_without_a_database_name_reads_postgres() -> TestResult {
+        let login = or_skip!(TestPgRole::create("reader").await?);
+        let url = or_skip!(service_url(PG_URL_VAR)?);
+        let mut source = source_at("PostgreSQL", &url::Url::parse(&url)?);
+        source.username = Some(login.name().to_string());
+        source.password = Some("reader".to_string());
+        let end = Utc::now();
+        let request = query_req("SELECT current_database() AS name", "Table", end, end);
+        let exec = permissive_executor(15_000);
+        for name in [None, Some(" ".to_string())] {
+            source.database_name = name;
+            exec.test_connection(&source).await?;
+            let table = exec.query_postgres(&source, &request).await?;
+            assert_eq!(table.result["rows"], json!([{ "name": "postgres" }]));
+        }
         Ok(())
     }
 

@@ -58,7 +58,7 @@ Under **Grunnleggende informasjon** gir du den et **Navn**, for eksempel "Produk
 
 ### Angi hvor den er
 
-Under **Tilkobling** får en HTTP-kilde **URL** den svarer på. En database får sin **Databasevert**, sin **Databaseport** (la den stå tom for 5432, 3306, 1433 eller 8123) og sitt **Databasenavn**.
+Under **Tilkobling** får en HTTP-kilde **URL** den svarer på. En database får sin **Databasevert**, sin **Databaseport** (la den stå tom for 5432, 3306, 1433 eller 8123) og sitt **Databasenavn** (uten det leser PostgreSQL `postgres`).
 
 ### Angi hvordan du logger på
 

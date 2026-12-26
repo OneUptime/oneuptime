@@ -58,7 +58,7 @@ Em **Informações básicas**, dê a ela um **Nome**, como "Prometheus de produ�
 
 ### Diga onde ela está
 
-Em **Conexão**, uma fonte HTTP recebe a **URL** em que responde. Um banco de dados recebe o seu **Host do banco de dados**, a sua **Porta do banco de dados** (deixe vazia para 5432, 3306, 1433 ou 8123) e o seu **Nome do Banco de Dados**.
+Em **Conexão**, uma fonte HTTP recebe a **URL** em que responde. Um banco de dados recebe o seu **Host do banco de dados**, a sua **Porta do banco de dados** (deixe vazia para 5432, 3306, 1433 ou 8123) e o seu **Nome do Banco de Dados** (sem ele, o PostgreSQL lê `postgres`).
 
 ### Diga como entrar
 

@@ -58,7 +58,7 @@ Under **Grundlæggende oplysninger** giver du den et **Navn**, for eksempel "Pro
 
 ### Angiv, hvor den er
 
-Under **Forbindelse** får en HTTP-kilde den **URL**, den svarer på. En database får sin **Databasevært**, sin **Databaseport** (lad den være tom for 5432, 3306, 1433 eller 8123) og sit **Databasenavn**.
+Under **Forbindelse** får en HTTP-kilde den **URL**, den svarer på. En database får sin **Databasevært**, sin **Databaseport** (lad den være tom for 5432, 3306, 1433 eller 8123) og sit **Databasenavn** (uden det læser PostgreSQL `postgres`).
 
 ### Angiv, hvordan der logges ind
 

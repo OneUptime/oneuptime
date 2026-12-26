@@ -58,7 +58,7 @@ Under **Grundläggande information** ger du den ett **Namn**, till exempel "Prod
 
 ### Ange var den finns
 
-Under **Anslutning** får en HTTP-källa den **URL** som den svarar på. En databas får sin **Databasvärd**, sin **Databasport** (lämna den tom för 5432, 3306, 1433 eller 8123) och sitt **Databasnamn**.
+Under **Anslutning** får en HTTP-källa den **URL** som den svarar på. En databas får sin **Databasvärd**, sin **Databasport** (lämna den tom för 5432, 3306, 1433 eller 8123) och sitt **Databasnamn** (utan det läser PostgreSQL `postgres`).
 
 ### Ange hur man loggar in
 

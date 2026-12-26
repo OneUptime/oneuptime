@@ -58,7 +58,7 @@ Geben Sie ihr unter **Grundinformationen** einen **Name**, etwa „Production Pr
 
 ### Angeben, wo sie liegt
 
-Unter **Verbindung** nimmt eine HTTP-Quelle die **URL**, unter der sie antwortet. Eine Datenbank nimmt ihren **Datenbank-Host**, ihren **Datenbank-Port** (leer lassen für 5432, 3306, 1433 oder 8123) und ihren **Datenbankname**.
+Unter **Verbindung** nimmt eine HTTP-Quelle die **URL**, unter der sie antwortet. Eine Datenbank nimmt ihren **Datenbank-Host**, ihren **Datenbank-Port** (leer lassen für 5432, 3306, 1433 oder 8123) und ihren **Datenbankname** (ohne ihn liest PostgreSQL `postgres`).
 
 ### Angeben, wie man sich anmeldet
 
