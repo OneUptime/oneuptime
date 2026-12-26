@@ -12,6 +12,8 @@
 //! pull request proposed as it ran ([`super::lasting_fix`]).
 //!
 //! A change on a cloud account gets its undo here, from the value its agent says it replaced.
+//! The rollback of a rollout runs only while that rollout is the last of its Deployment
+//! ([`super::rollout_undo`]).
 
 use chrono::Utc;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
@@ -29,6 +31,7 @@ use super::feed::{say, FixNote};
 use super::git_ops_inspector::{inspect, Inspection};
 use super::lasting_fix::{for_temporary_mutation, is_temporary_git_ops_mutation};
 use super::resource_type::AiResourceType;
+use super::rollout_undo::{rollout_to_undo, NotUndone};
 use super::stored_plan::{change, hold, write, Held};
 use super::suggestion::{Suggestion, SuggestionType};
 use super::target_access::get_status_for_resource;
@@ -171,21 +174,25 @@ async fn hand_over_next(
     fix: &Suggestion,
     command: &PlanCommand,
 ) -> Result<Step, sqlx::Error> {
-    // The plan was judged when it was composed: the rules, and what its place allows, may have
-    // changed since.
-    let why_not = match denied(command, &command.command) {
-        Some(reason) => Some(format!(
+    // The plan was judged when it was composed: the rules, what its place allows, and what runs
+    // there may have changed since.
+    let why_not = if let Some(reason) = denied(command, &command.command) {
+        Some(format!(
             "Refused by the remediation command policy at execution time: {}.",
             without_closing_full_stop(&reason)
-        )),
-        None => refusal(&services.pool, fix, command, &command.command, Purpose::Fix)
-            .await
-            .map(|reason| {
-                format!(
-                    "Refused at execution time: {}.",
-                    without_closing_full_stop(&reason)
-                )
-            }),
+        ))
+    } else {
+        let not_there = refusal(&services.pool, fix, command, &command.command, Purpose::Fix).await;
+        let refused = match not_there {
+            Some(reason) => Some(reason),
+            None => outdated_rollback(services, fix, command).await,
+        };
+        refused.map(|reason| {
+            format!(
+                "Refused at execution time: {}.",
+                without_closing_full_stop(&reason)
+            )
+        })
     };
     let mut transaction = services.pool.begin().await?;
     let Some(Held {
@@ -226,6 +233,20 @@ async fn hand_over_next(
     write(&mut transaction, fix.id, &plan).await?;
     transaction.commit().await?;
     Ok(step)
+}
+
+/// Why the rollback `command` would undo another rollout than the one it was approved for, or
+/// that cannot be told; none for any other command.
+async fn outdated_rollback(
+    services: &RemediationServices,
+    fix: &Suggestion,
+    command: &PlanCommand,
+) -> Option<String> {
+    let change_id = command.rolled_back_change_id.as_deref()?;
+    rollout_to_undo(services.clickhouse.as_deref(), fix.project_id, change_id)
+        .await
+        .err()
+        .map(NotUndone::why)
 }
 
 fn with_sequence(plan: &mut CommandPlan, sequence: i64) -> Option<&mut PlanCommand> {
