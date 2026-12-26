@@ -1117,23 +1117,23 @@ async fn a_workflow_s_texts_and_calls_are_held_to_its_project_and_paid_for() -> 
     let off = project(false, false, 100).await?;
     assert!(
         refusal(backend.execute_integration("send-sms", &off, &sms).await)
-            .contains("SMS not sent: SMS notifications are not enabled for this project.")
+            .contains("SMS not sent: SMS is off in this project. A Project Owner, ")
     );
     assert!(
         refusal(backend.execute_integration("make-call", &off, &call).await)
-            .contains("Call not placed: Call notifications are not enabled for this project.")
+            .contains("Call not placed: Phone calls are off in this project. A Project Owner, ")
     );
     let empty = project(false, true, 0).await?;
     assert!(
         refusal(backend.execute_integration("send-sms", &empty, &sms).await)
-            .contains("SMS not sent: Cannot send SMS because of low balance.")
+            .contains("SMS not sent: This project's balance is used up. A Project Owner ")
     );
     assert!(refusal(
         backend
             .execute_integration("make-call", &empty, &call)
             .await
     )
-    .contains("Call not placed: Cannot make a call because of low balance."));
+    .contains("Call not placed: This project's balance is used up. A Project Owner "));
     assert!(twilio_requests.lock().is_empty(), "nothing went out");
     assert_eq!(balance_of(blocked).await?, 100);
     assert_eq!(balance_of(off).await?, 100);
@@ -1238,7 +1238,7 @@ async fn a_billed_workflow_sms_or_call_with_zero_cost_is_held_back_on_zero_balan
         .map(|e| e.to_string())
         .unwrap_or_default();
     assert!(
-        sms_err.contains("SMS not sent: Cannot send SMS because of low balance."),
+        sms_err.contains("SMS not sent: This project's balance is used up. A Project Owner "),
         "{sms_err}"
     );
     let call_err = backend
@@ -1248,7 +1248,7 @@ async fn a_billed_workflow_sms_or_call_with_zero_cost_is_held_back_on_zero_balan
         .map(|e| e.to_string())
         .unwrap_or_default();
     assert!(
-        call_err.contains("Call not placed: Cannot make a call because of low balance."),
+        call_err.contains("Call not placed: This project's balance is used up. A Project Owner "),
         "{call_err}"
     );
     assert!(twilio_requests.lock().is_empty());

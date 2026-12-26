@@ -18,20 +18,24 @@ use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use async_trait::async_trait;
-use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use self::owners_notice::{HeldFor, OwnersNotice};
 use crate::blocked_projects::{not_sent_reason, refusal, BlockedProjectCache};
-use crate::email_log::EmailAbout;
-use crate::email_service::{EmailSendOptions, MailService, OutgoingEmail};
-use crate::email_templates::EmailEnvelope;
+use crate::email_service::MailService;
 use crate::notification_records::NotificationRecords;
 use crate::sms_or_call_auto_recharge::AutoRechargeSettings;
 use crate::telephony_config::{
     count_sms_segments, is_high_risk_phone_number, ServerTelephonyConfig,
 };
 use crate::voice_sms::Sender;
+
+mod owners_notice;
+
+/// The page of the Dashboard that has the channels' switches, the balance that pays for them and
+/// its Auto Recharge.
+const CHANNELS_PAGE: &str = "Project Settings > Notifications > Notification Channels";
 
 /// Per-channel messaging costs in integer US cents, as the server is configured with them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -148,14 +152,62 @@ impl PaidMessagingChannel {
         }
     }
 
-    /// Why a message on this channel was not sent for want of balance, as its log says it.
-    pub fn low_balance_message(self) -> &'static str {
-        match self {
-            Self::Sms => "Cannot send SMS because of low balance.",
-            Self::Call => "Cannot make a call because of low balance.",
-            Self::WhatsApp => "Cannot send WhatsApp message because of low balance.",
-            Self::Telegram => "Cannot send Telegram message because of low balance.",
+    /// Why a message on this channel costing `cost_cents` was not sent on a balance of
+    /// `balance_cents`, as its log and the page it is of say it: how much is left, then who can
+    /// add to it and where (`getProjectBalanceMessageNotSentReason`). The Dashboard reads it back
+    /// to say it in the reader's language (`readOnCallTestPageDeliveryLine`).
+    pub fn low_balance_message(self, balance_cents: i32, cost_cents: i32) -> String {
+        format!(
+            "{} {}",
+            self.balance_shortfall(balance_cents, cost_cents),
+            CannotSend::BalanceTooLow.who_can_help("it")
+        )
+    }
+
+    /// What is left of a project's balance beside what a message on this channel costs
+    /// (`getProjectBalanceShortfallSentence`).
+    fn balance_shortfall(self, balance_cents: i32, cost_cents: i32) -> String {
+        if balance_cents <= 0 {
+            return "This project's balance is used up.".to_owned();
         }
+        let message = match self {
+            Self::Sms => "this SMS",
+            Self::Call => "this call",
+            Self::WhatsApp => "this WhatsApp message",
+            Self::Telegram => "this Telegram message",
+        };
+        // Held to its unit by a space that does not break.
+        let usd = |cents: i32| format!("{:.2}\u{A0}USD", f64::from(cents) / 100.0);
+        format!(
+            "This project's balance ({}) is less than {message} costs ({}).",
+            usd(balance_cents),
+            usd(cost_cents)
+        )
+    }
+}
+
+/// A message about to go out for a project: what the project has to have for it, and what the
+/// project's owners are told when it does not go out.
+#[derive(Debug, Clone, Copy)]
+pub struct MessageForProject<'a> {
+    /// What it goes out through.
+    pub channel: PaidMessagingChannel,
+    /// What it costs, in US cents.
+    pub cost_cents: i32,
+    /// Whether the project's balance pays for it.
+    pub should_charge: bool,
+    /// The number, or the chat, it goes to.
+    pub to: &'a str,
+    /// What it says, as its log keeps it: without a code or a link that is a secret. `None` for
+    /// a call, and where the owners are not to read it.
+    pub said: Option<&'a str>,
+}
+
+impl MessageForProject<'_> {
+    /// Why it is not sent on a balance of `balance_cents`.
+    fn shortfall(&self, balance_cents: i32) -> String {
+        self.channel
+            .balance_shortfall(balance_cents, self.cost_cents)
     }
 }
 
@@ -205,9 +257,9 @@ impl CannotSend {
 
     fn who_can_help(self, it: &str) -> String {
         match self {
-            Self::ChannelOff => format!("A Project Owner, a Billing Admin or someone with Manage Billing can turn {it} on in Project Settings > Notifications > Notification Channels."),
-            Self::BalanceTooLow => "A Project Owner or someone with Manage Billing can add balance in Project Settings > Notifications > Notification Channels.".to_owned(),
-            Self::NoAccount => "The OneUptime server's administrator can add one in Admin Dashboard > Settings > Call and SMS, or a Project Owner, a Project Admin or someone with Create Call and SMS can add this project's own in Project Settings > Notifications > Notification Channels.".to_owned(),
+            Self::ChannelOff => format!("A Project Owner, a Billing Admin or someone with Manage Billing can turn {it} on in {CHANNELS_PAGE}."),
+            Self::BalanceTooLow => format!("A Project Owner or someone with Manage Billing can add balance in {CHANNELS_PAGE}."),
+            Self::NoAccount => format!("The OneUptime server's administrator can add one in Admin Dashboard > Settings > Call and SMS, or a Project Owner, a Project Admin or someone with Create Call and SMS can add this project's own in {CHANNELS_PAGE}."),
         }
     }
 }
@@ -261,24 +313,26 @@ fn registered_auto_recharge_handler() -> Option<Arc<dyn AutoRechargeHandler>> {
         .clone()
 }
 
-/// Whether a message on `channel` costing `cost_cents` may go out for `project_id`: not for a
-/// project a master admin blocked, nor on a channel the project turned off, nor - when
-/// `should_charge` - on a balance of `0` or below, or below `cost_cents`. Where the project turned Auto Recharge on,
-/// a balance below the balance it recharges at is recharged first, as Node's senders asked
+/// Whether `message` may go out for `project_id`: not for a project a master admin blocked, nor on
+/// a channel the project turned off, nor - when the balance pays for it - on a balance of `0` or
+/// below, or below what it costs. Where the project turned Auto Recharge on, a balance below the
+/// balance it recharges at is recharged first, as Node's senders asked
 /// `NotificationService.rechargeIfBalanceIsLow` (a recharge that fails is logged, and the message
 /// goes on with the balance there is). The owners are told once a channel off or a balance used
-/// up holds a message back: emailed BEFORE `notEnabledSmsOrCallNotificationSentToOwners` or
-/// `lowCallAndSMSBalanceNotificationSentToOwners` stays `TRUE` (reset to `FALSE` when no email
-/// went, so a transient mail failure does not silence them).
+/// up holds a message back, which one, and where to put it right (`owners_notice`).
 pub async fn check_project_channel_gate_with_notice(
     pool: &PgPool,
     project_id: Uuid,
-    channel: PaidMessagingChannel,
-    cost_cents: i32,
-    should_charge: bool,
+    message: &MessageForProject<'_>,
     mail_service: Option<&Arc<MailService>>,
     public_base_url: &str,
 ) -> Result<ChannelGateOutcome, sqlx::Error> {
+    let MessageForProject {
+        channel,
+        cost_cents,
+        should_charge,
+        ..
+    } = *message;
     let col = channel.project_flag_column();
     let sql = format!(
         r#"SELECT "name",
@@ -311,60 +365,21 @@ pub async fn check_project_channel_gate_with_notice(
         return Ok(ChannelGateOutcome::ProjectBlocked);
     }
 
+    let held_back = |held_for: HeldFor| OwnersNotice {
+        project_id,
+        project_name: &project_name,
+        message,
+        held_for,
+        public_base_url,
+    };
     let enabled: bool = row.try_get("enabled").unwrap_or(false);
     if !enabled {
-        let claimed: Option<Uuid> = sqlx::query_scalar(
-            r#"UPDATE "Project"
-               SET "notEnabledSmsOrCallNotificationSentToOwners" = TRUE,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1 AND "deletedAt" IS NULL
-                 AND COALESCE("notEnabledSmsOrCallNotificationSentToOwners", FALSE) = FALSE
-               RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await?;
-
-        if claimed.is_some() {
-            if let Some(mailer) = mail_service {
-                let sent_any = email_project_owners_billing_notice(
-                    pool,
-                    mailer,
-                    project_id,
-                    &project_name,
-                    public_base_url,
-                    &format!("Action Required: {} notifications are not enabled", channel.label()),
-                    &format!(
-                        "{} notifications could not be sent for project \"{project_name}\" because {} notifications are currently disabled. Enable them in Project Settings > Usage & Notification Settings.",
-                        channel.label(),
-                        channel.label()
-                    ),
-                )
-                .await;
-                if !sent_any {
-                    if let Err(err) = sqlx::query(
-                        r#"UPDATE "Project"
-                           SET "notEnabledSmsOrCallNotificationSentToOwners" = FALSE,
-                               "updatedAt" = NOW()
-                           WHERE "_id" = $1"#,
-                    )
-                    .bind(project_id)
-                    .execute(pool)
-                    .await
-                    {
-                        tracing::warn!(
-                            error = %err,
-                            %project_id,
-                            "Failed resetting notEnabledSmsOrCallNotificationSentToOwners flag after unsent owner notice"
-                        );
-                    }
-                }
-            }
-        }
-        return Ok(ChannelGateOutcome::ChannelDisabled(format!(
-            "{} notifications are not enabled for this project.",
-            channel.label()
-        )));
+        held_back(HeldFor::ChannelOff)
+            .tell_once(pool, mail_service)
+            .await?;
+        return Ok(ChannelGateOutcome::ChannelDisabled(
+            CannotSend::ChannelOff.message(channel),
+        ));
     }
 
     if should_charge {
@@ -391,54 +406,9 @@ pub async fn check_project_channel_gate_with_notice(
         }
 
         if balance <= 0 || balance < cost_cents {
-            let claimed: Option<Uuid> = sqlx::query_scalar(
-                r#"UPDATE "Project"
-                   SET "lowCallAndSMSBalanceNotificationSentToOwners" = TRUE,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL
-                     AND COALESCE("lowCallAndSMSBalanceNotificationSentToOwners", FALSE) = FALSE
-                   RETURNING "_id""#,
-            )
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await?;
-
-            if claimed.is_some() {
-                if let Some(mailer) = mail_service {
-                    let balance_usd = format!("${:.2}", f64::from(balance) / 100.0);
-                    let sent_any = email_project_owners_billing_notice(
-                        pool,
-                        mailer,
-                        project_id,
-                        &project_name,
-                        public_base_url,
-                        "Action Required: Low SMS & Call Balance",
-                        &format!(
-                            "Your OneUptime project \"{project_name}\" has a low messaging balance ({balance_usd}), so {} notifications cannot be sent. Add funds or configure auto-recharge in Project Settings.",
-                            channel.label()
-                        ),
-                    )
-                    .await;
-                    if !sent_any {
-                        if let Err(err) = sqlx::query(
-                            r#"UPDATE "Project"
-                               SET "lowCallAndSMSBalanceNotificationSentToOwners" = FALSE,
-                                   "updatedAt" = NOW()
-                               WHERE "_id" = $1"#,
-                        )
-                        .bind(project_id)
-                        .execute(pool)
-                        .await
-                        {
-                            tracing::warn!(
-                                error = %err,
-                                %project_id,
-                                "Failed resetting lowCallAndSMSBalanceNotificationSentToOwners flag after unsent owner notice"
-                            );
-                        }
-                    }
-                }
-            }
+            held_back(HeldFor::Balance(balance))
+                .tell_once(pool, mail_service)
+                .await?;
             return Ok(ChannelGateOutcome::LowBalance {
                 current_cents: balance,
                 required_cents: cost_cents,
@@ -447,83 +417,6 @@ pub async fn check_project_channel_gate_with_notice(
     }
 
     Ok(ChannelGateOutcome::Allowed)
-}
-
-async fn email_project_owners_billing_notice(
-    pool: &PgPool,
-    mail_service: &Arc<MailService>,
-    project_id: Uuid,
-    project_name: &str,
-    public_base_url: &str,
-    subject: &str,
-    message: &str,
-) -> bool {
-    let owner_emails: Vec<String> = sqlx::query_scalar(
-        r#"SELECT DISTINCT u."email"
-           FROM "TeamMember" tm
-           JOIN "TeamPermission" tp ON tp."teamId" = tm."teamId" AND tp."deletedAt" IS NULL
-           JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
-           WHERE tm."projectId" = $1
-             AND tm."deletedAt" IS NULL
-             AND COALESCE(tm."hasAcceptedInvitation", FALSE) = TRUE
-             AND tp."permission" = 'ProjectOwner'
-             AND u."email" IS NOT NULL"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    if owner_emails.is_empty() {
-        return false;
-    }
-
-    let settings_url = if public_base_url.is_empty() {
-        format!("/dashboard/{project_id}/settings/usage-history")
-    } else {
-        format!(
-            "{}/dashboard/{project_id}/settings/usage-history",
-            public_base_url.trim_end_matches('/')
-        )
-    };
-    let mut sent_any = false;
-    for email in owner_emails {
-        let mut vars = Map::new();
-        vars.insert("subject".to_owned(), Value::String(subject.to_owned()));
-        vars.insert("title".to_owned(), Value::String(subject.to_owned()));
-        vars.insert("message".to_owned(), Value::String(message.to_owned()));
-        vars.insert(
-            "projectName".to_owned(),
-            Value::String(project_name.to_owned()),
-        );
-        vars.insert("ctaUrl".to_owned(), Value::String(settings_url.clone()));
-        vars.insert(
-            "ctaText".to_owned(),
-            Value::String("Manage Notification Settings".to_owned()),
-        );
-        let envelope = EmailEnvelope {
-            subject: subject.to_owned(),
-            is_subject_literal: true,
-            template_type: Some("SimpleMessage.hbs".to_owned()),
-            vars,
-            body: None,
-            language: None,
-        };
-        let outgoing = OutgoingEmail {
-            to_email: email.clone(),
-            envelope,
-            ..OutgoingEmail::default()
-        };
-        let options = EmailSendOptions {
-            project_id: Some(project_id.to_string()),
-            about: EmailAbout::default(),
-            ..EmailSendOptions::default()
-        };
-        if mail_service.send(&outgoing, &options).await.is_ok() {
-            sent_any = true;
-        }
-    }
-    sent_any
 }
 
 /// What a project is called, which a gateway is told with the project's messages.
@@ -690,18 +583,17 @@ impl ProjectSendChecks {
         .await
     }
 
-    /// Why a message on `channel` costing `cost_cents` may not go out for `project_id`: the
-    /// project blocked, the channel turned off, its balance - when `should_charge` - too low,
-    /// or the project not there; the owners told once, and the on-call page's notification
-    /// `user_on_call_log_timeline_id` told why. `None` when it may go out.
+    /// Why `message` may not go out for `project_id`: the project blocked, the channel turned
+    /// off, its balance - when that pays for it - too low, or the project not there; the owners
+    /// told once, and the on-call page's notification `user_on_call_log_timeline_id` told why.
+    /// `None` when it may go out.
     pub async fn hold(
         &self,
         project_id: &str,
         user_on_call_log_timeline_id: Option<&str>,
-        channel: PaidMessagingChannel,
-        cost_cents: i32,
-        should_charge: bool,
+        message: &MessageForProject<'_>,
     ) -> Option<SendHeld> {
+        let channel = message.channel;
         let held = match Uuid::try_parse(project_id.trim()) {
             Err(_) => SendHeld::NotSent {
                 log_status: "Error",
@@ -710,9 +602,7 @@ impl ProjectSendChecks {
             Ok(project) => match check_project_channel_gate_with_notice(
                 &self.pool,
                 project,
-                channel,
-                cost_cents,
-                should_charge,
+                message,
                 self.mail_service.as_ref(),
                 &self.public_base_url,
             )
@@ -726,9 +616,12 @@ impl ProjectSendChecks {
                     log_status: "Error",
                     reason,
                 },
-                Ok(ChannelGateOutcome::LowBalance { .. }) => SendHeld::NotSent {
+                Ok(ChannelGateOutcome::LowBalance {
+                    current_cents,
+                    required_cents,
+                }) => SendHeld::NotSent {
                     log_status: "Low Balance",
-                    reason: channel.low_balance_message().to_string(),
+                    reason: channel.low_balance_message(current_cents, required_cents),
                 },
                 Err(err) => SendHeld::Unchecked(format!(
                     "Could not verify project {} settings: {err}",
@@ -773,7 +666,52 @@ impl ProjectSendChecks {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{json, Map, Value};
+
     use super::*;
+
+    /// A message on `channel` that costs 5 cents of the project's balance.
+    fn message(channel: PaidMessagingChannel) -> MessageForProject<'static> {
+        MessageForProject {
+            channel,
+            cost_cents: 5,
+            should_charge: true,
+            to: "+14155550100",
+            said: None,
+        }
+    }
+
+    /// `tests/fixtures/held_message_reasons.json` has the sentences as they are written here, and
+    /// the Dashboard's own readers read them there (`RustHeldMessageReasons.test.ts`).
+    #[test]
+    fn a_message_held_back_says_why_in_words_the_dashboard_reads() -> Result<(), serde_json::Error>
+    {
+        let mut reasons = Map::new();
+        for channel in [
+            PaidMessagingChannel::Sms,
+            PaidMessagingChannel::Call,
+            PaidMessagingChannel::WhatsApp,
+            PaidMessagingChannel::Telegram,
+        ] {
+            reasons.insert(
+                channel.label().to_owned(),
+                json!({
+                    "off": CannotSend::ChannelOff.message(channel),
+                    "usedUp": channel.low_balance_message(0, 10),
+                    "tooLow": channel.low_balance_message(5, 10),
+                }),
+            );
+        }
+        let read: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/held_message_reasons.json"))?;
+        assert_eq!(Value::Object(reasons), read);
+        // A balance below nothing is used up too.
+        assert_eq!(
+            PaidMessagingChannel::Sms.low_balance_message(-5, 0),
+            PaidMessagingChannel::Sms.low_balance_message(0, 10)
+        );
+        Ok(())
+    }
 
     #[test]
     fn costs_are_read_in_whole_cents_and_never_below_nothing() {
@@ -881,9 +819,7 @@ mod tests {
             check_project_channel_gate_with_notice(
                 &pool,
                 missing_pid,
-                PaidMessagingChannel::Sms,
-                5,
-                true,
+                &message(PaidMessagingChannel::Sms),
                 None,
                 "https://app.test",
             )
@@ -895,16 +831,14 @@ mod tests {
                 .hold(
                     &missing_pid.to_string(),
                     None,
-                    PaidMessagingChannel::Sms,
-                    5,
-                    true,
+                    &message(PaidMessagingChannel::Sms),
                 )
                 .await,
             Some(SendHeld::NotSent { .. })
         ));
         assert!(matches!(
             checks
-                .hold("not-a-uuid", None, PaidMessagingChannel::Sms, 5, true)
+                .hold("not-a-uuid", None, &message(PaidMessagingChannel::Sms))
                 .await,
             Some(SendHeld::NotSent { .. })
         ));
@@ -923,9 +857,7 @@ mod tests {
             check_project_channel_gate_with_notice(
                 &pool,
                 blocked_pid,
-                PaidMessagingChannel::Call,
-                5,
-                true,
+                &message(PaidMessagingChannel::Call),
                 None,
                 "https://app.test",
             )
@@ -937,9 +869,7 @@ mod tests {
                 .hold(
                     &blocked_pid.to_string(),
                     None,
-                    PaidMessagingChannel::Call,
-                    5,
-                    true,
+                    &message(PaidMessagingChannel::Call),
                 )
                 .await,
             Some(SendHeld::Blocked(_))
@@ -952,9 +882,7 @@ mod tests {
                 .hold(
                     &blocked_pid.to_string(),
                     None,
-                    PaidMessagingChannel::Sms,
-                    5,
-                    true,
+                    &message(PaidMessagingChannel::Sms),
                 )
                 .await,
             Some(SendHeld::Unchecked(_))

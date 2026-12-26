@@ -22,8 +22,8 @@ use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient};
 use ou_notifications::project_messaging::{
-    check_project_channel_gate_with_notice, ChannelGateOutcome, MessagingCostConfig,
-    PaidMessagingChannel, ProjectSendChecks,
+    check_project_channel_gate_with_notice, ChannelGateOutcome, MessageForProject,
+    MessagingCostConfig, PaidMessagingChannel, ProjectSendChecks,
 };
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::slack::SlackClient;
@@ -44,6 +44,10 @@ type TestResult = Result<(), BoxError>;
 const ACCOUNT_SID: &str = concat!("AC", "0123456789abcdef0123456789abcdef");
 const TO: &str = "+15557654321";
 const BLOCKED: &str = "This project has been blocked. Please contact your administrator.";
+/// Why a message on a channel that is off, or on a balance that is used up, was not sent.
+const SMS_OFF: &str = "SMS is off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels.";
+const CALLS_OFF: &str = "Phone calls are off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings > Notifications > Notification Channels.";
+const USED_UP: &str = "This project's balance is used up. A Project Owner or someone with Manage Billing can add balance in Project Settings > Notifications > Notification Channels.";
 
 /// What each message costs on these tests' billed server.
 fn costs() -> MessagingCostConfig {
@@ -121,6 +125,7 @@ struct Server {
     project_id: String,
     providers: Providers,
     mail: Arc<RecordingMailTransport>,
+    mail_service: Arc<MailService>,
 }
 
 #[derive(Debug)]
@@ -215,7 +220,7 @@ impl Server {
             billing_enabled,
             cost_config,
         )
-        .with_mail_service(mail_service, "https://oneuptime.example.com");
+        .with_mail_service(Arc::clone(&mail_service), "https://oneuptime.example.com");
         let state = NotificationRouterState {
             twilio_public_base_url: "https://oneuptime.example.com".to_owned(),
             twilio_client: Some(Arc::new(TwilioClient::new(
@@ -269,6 +274,7 @@ impl Server {
             project_id,
             providers,
             mail,
+            mail_service,
         }))
     }
 
@@ -542,16 +548,13 @@ async fn a_channel_the_project_turned_off_sends_nothing() -> TestResult {
         .sms(json!({ "to": TO, "message": "Checkout API is down", "failIfNotSent": true }))
         .await?;
     assert_eq!(told.0, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        error_of(&told.1),
-        "SMS not sent: SMS notifications are not enabled for this project."
-    );
+    assert_eq!(error_of(&told.1), format!("SMS not sent: {SMS_OFF}"));
     assert_eq!(server.call().await?, (StatusCode::OK, json!({})));
     assert_eq!(server.whatsapp().await?, (StatusCode::OK, json!({})));
     assert_eq!(server.telegram().await?, (StatusCode::OK, json!({})));
 
     assert_eq!(server.providers.reached(), 0, "nothing reached a provider");
-    let off = Some("SMS notifications are not enabled for this project.".to_string());
+    let off = Some(SMS_OFF.to_string());
     assert_eq!(
         server.sms_logs().await?,
         vec![
@@ -561,11 +564,7 @@ async fn a_channel_the_project_turned_off_sends_nothing() -> TestResult {
     );
     assert_eq!(
         server.call_logs().await?,
-        vec![(
-            "Error".to_string(),
-            Some("Call notifications are not enabled for this project.".to_string()),
-            Some(0)
-        )]
+        vec![("Error".to_string(), Some(CALLS_OFF.to_string()), Some(0))]
     );
     // The WhatsApp and Telegram messages are logged too, with why (Node's services).
     for (logs, channel) in [
@@ -578,7 +577,7 @@ async fn a_channel_the_project_turned_off_sends_nothing() -> TestResult {
             logs[0]
                 .1
                 .as_deref()
-                .is_some_and(|why| why.contains("not enabled")),
+                .is_some_and(|why| why.starts_with(&format!("{channel} is off in this project."))),
             "{channel}: {logs:?}"
         );
         assert_eq!(logs[0].2, Some(0), "{channel}");
@@ -645,7 +644,7 @@ async fn an_empty_balance_sends_nothing_on_the_server_s_account() -> TestResult 
     assert_eq!(server.providers.project_twilio.requests().len(), 1);
     assert_eq!(server.providers.twilio.requests().len(), 0);
 
-    let low = Some("Cannot send SMS because of low balance.".to_string());
+    let low = Some(USED_UP.to_string());
     assert_eq!(
         server.sms_logs().await?,
         vec![
@@ -657,7 +656,7 @@ async fn an_empty_balance_sends_nothing_on_the_server_s_account() -> TestResult 
         server.call_logs().await?,
         vec![(
             "Low Balance".to_string(),
-            Some("Cannot make a call because of low balance.".to_string()),
+            Some(USED_UP.to_string()),
             Some(0)
         )]
     );
@@ -680,6 +679,7 @@ async fn an_empty_balance_sends_nothing_on_the_server_s_account() -> TestResult 
     ] {
         assert_eq!(logs.len(), 1, "{channel}: {logs:?}");
         assert_eq!(logs[0].0, "Low Balance", "{channel}");
+        assert_eq!(logs[0].1.as_deref(), Some(USED_UP), "{channel}");
         assert_eq!(logs[0].2, Some(0), "{channel}");
     }
     Ok(())
@@ -935,7 +935,7 @@ async fn a_billed_zero_cost_message_on_empty_or_negative_balance_is_held_back() 
         server.sms_logs().await?,
         vec![(
             "Low Balance".to_string(),
-            Some("Cannot send SMS because of low balance.".to_string()),
+            Some(USED_UP.to_string()),
             Some(0),
         )]
     );
@@ -943,7 +943,7 @@ async fn a_billed_zero_cost_message_on_empty_or_negative_balance_is_held_back() 
         server.call_logs().await?,
         vec![(
             "Low Balance".to_string(),
-            Some("Cannot make a call because of low balance.".to_string()),
+            Some(USED_UP.to_string()),
             Some(0),
         )]
     );
@@ -959,10 +959,7 @@ async fn a_billed_zero_cost_message_on_empty_or_negative_balance_is_held_back() 
         "owners emailed once: {owner_emails:?}"
     );
     assert_eq!(owner_emails[0].to, "owner@acme.test");
-    assert_eq!(
-        owner_emails[0].subject,
-        "Action Required: Low SMS & Call Balance"
-    );
+    assert_eq!(owner_emails[0].subject, "Low SMS and Call Balance for Acme");
     let notified: bool = sqlx::query_scalar(
         r#"SELECT "lowCallAndSMSBalanceNotificationSentToOwners" FROM "Project" WHERE "_id" = $1::uuid"#,
     )
@@ -986,12 +983,17 @@ async fn a_billed_zero_cost_message_on_empty_or_negative_balance_is_held_back() 
         PaidMessagingChannel::WhatsApp,
         PaidMessagingChannel::Telegram,
     ] {
+        let message = MessageForProject {
+            channel,
+            cost_cents: 0,
+            should_charge: true,
+            to: TO,
+            said: None,
+        };
         let outcome = check_project_channel_gate_with_notice(
             &server.pool,
             project_uuid,
-            channel,
-            0,
-            true,
+            &message,
             None,
             "https://oneuptime.example.com",
         )
@@ -1022,5 +1024,181 @@ async fn a_billed_zero_cost_message_on_empty_or_negative_balance_is_held_back() 
     assert_eq!(server.providers.twilio.requests().len(), 2);
     assert_eq!(server.providers.meta.requests().len(), 1);
     assert_eq!(server.balance().await?, 1);
+    Ok(())
+}
+
+impl Server {
+    /// The owners' next email about a message that is not sent, past the one they got already:
+    /// they are told once until something changes.
+    async fn tell_owners_again(&self) -> Result<(), BoxError> {
+        sqlx::query(
+            r#"UPDATE "Project"
+               SET "notEnabledSmsOrCallNotificationSentToOwners" = FALSE,
+                   "lowCallAndSMSBalanceNotificationSentToOwners" = FALSE
+               WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&self.project_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The last email that went out, as it was written: its subject and its HTML.
+    fn last_email(&self) -> Result<(String, String), BoxError> {
+        let sent = self.mail.sent();
+        let email = sent.last().ok_or("no email went out")?;
+        Ok((email.subject.clone(), email.html.clone()))
+    }
+
+    /// The page the owners are sent to.
+    fn channels_page(&self) -> String {
+        let project = &self.project_id;
+        format!("https://oneuptime.example.com/dashboard/{project}/settings/notification-settings")
+    }
+}
+
+/// The owners of a project with a channel off are told once which message was not sent - to
+/// whom, and what it said, as text whatever is in it - and where to turn the channel on, with a
+/// link to that page. A code stays out of the email as it stays out of the log, a call is told
+/// by whom it was to reach, and a Telegram message by neither its chat nor its text.
+#[tokio::test]
+async fn owners_are_told_which_message_a_channel_that_is_off_held_back() -> TestResult {
+    let settings = ProjectSettings {
+        is_blocked: false,
+        channels_on: false,
+        balance_cents: 500,
+    };
+    let Some(server) = Server::start(false, settings).await? else {
+        return Ok(());
+    };
+    server.seed_owner("owner@acme.example.com").await?;
+    sqlx::query(r#"UPDATE "Project" SET "name" = 'Acme <b>Ops</b> & Co' WHERE "_id" = $1::uuid"#)
+        .bind(&server.project_id)
+        .execute(&server.pool)
+        .await?;
+
+    for _ in 0..2 {
+        server
+            .sms(json!({ "to": TO, "message": "Checkout is <i>down</i> & slow" }))
+            .await?;
+    }
+    assert_eq!(server.mail.sent().len(), 1, "told once");
+    let (subject, html) = server.last_email()?;
+    assert_eq!(
+        subject,
+        "SMS notifications not enabled for Acme <b>Ops</b> & Co"
+    );
+    let page = server.channels_page();
+    for said in [
+        "SMS notifications not enabled for Acme &lt;b&gt;Ops&lt;/b&gt; &amp; Co",
+        "We tried to send an SMS to +15557654321 with message:",
+        "Checkout is &lt;i&gt;down&lt;/i&gt; &amp; slow",
+        "This SMS was not sent. SMS is off in this project. If it should be on, turn it on in Project Settings &gt; Notifications &gt; Notification Channels.",
+        &format!(r#"<a href="{page}">{page}</a>"#),
+    ] {
+        assert!(html.contains(said), "{said} is missing in {html}");
+    }
+    assert!(!html.contains("<b>Ops</b>") && !html.contains("<i>down</i>"));
+
+    server.tell_owners_again().await?;
+    server
+        .sms(json!({ "to": TO, "message": "Your code is 482913", "isSensitive": true }))
+        .await?;
+    let (_, html) = server.last_email()?;
+    assert!(html.contains("This message is sensitive and is not logged"));
+    assert!(!html.contains("482913"), "{html}");
+
+    server.tell_owners_again().await?;
+    server.call().await?;
+    let (_, html) = server.last_email()?;
+    for said in [
+        "We tried to make a call to +15557654321.",
+        "This call was not made. Phone calls are off in this project. If they should be on, turn them on in Project Settings &gt; Notifications &gt; Notification Channels.",
+        &page,
+    ] {
+        assert!(html.contains(said), "{said} is missing in {html}");
+    }
+    assert!(!html.contains("Checkout API"), "{html}");
+
+    server.tell_owners_again().await?;
+    server.whatsapp().await?;
+    let (_, html) = server.last_email()?;
+    for said in [
+        "We tried to send a WhatsApp message to +15557654321 with message:",
+        "This WhatsApp message was not sent. WhatsApp is off in this project.",
+    ] {
+        assert!(html.contains(said), "{said} is missing in {html}");
+    }
+
+    server.tell_owners_again().await?;
+    server.telegram().await?;
+    let (subject, html) = server.last_email()?;
+    assert!(subject.starts_with("Telegram notifications not enabled for "));
+    assert!(html.contains("A Telegram notification was not sent. Telegram is off in this project."));
+    assert!(!html.contains("Checkout API") && !html.contains("-1001"));
+    assert_eq!(server.mail.sent().len(), 5);
+    Ok(())
+}
+
+/// Where the server bills, the owners of a project whose balance does not pay for a message are
+/// told how much is left beside what it costs, or that nothing is, and where to add to it - by
+/// its name alone from a server that has no address to link to. The log says the same, and who
+/// can add to it.
+#[tokio::test]
+async fn owners_are_told_what_the_balance_lacks_and_where_to_add_to_it() -> TestResult {
+    let settings = ProjectSettings {
+        is_blocked: false,
+        channels_on: true,
+        balance_cents: 3,
+    };
+    let Some(server) = Server::start(true, settings).await? else {
+        return Ok(());
+    };
+    server.seed_owner("owner@acme.example.com").await?;
+
+    server
+        .sms(json!({ "to": TO, "message": "Checkout API is down" }))
+        .await?;
+    let (subject, html) = server.last_email()?;
+    assert_eq!(subject, "Low SMS and Call Balance for Acme");
+    let page = server.channels_page();
+    let add = "Add balance in Project Settings &gt; Notifications &gt; Notification Channels, or turn on Auto Recharge there so it does not run out.";
+    for said in [
+        "We tried to send an SMS to +15557654321 with message:",
+        "Checkout API is down",
+        &format!("This SMS was not sent. This project&#x27;s balance (0.03\u{A0}USD) is less than this SMS costs (0.05\u{A0}USD). {add}"),
+        &format!(r#"<a href="{page}">{page}</a>"#),
+    ] {
+        assert!(html.contains(said), "{said} is missing in {html}");
+    }
+    let logs = server.sms_logs().await?;
+    assert_eq!(logs.len(), 1);
+    assert_eq!(
+        logs[0].1.as_deref(),
+        Some("This project's balance (0.03\u{A0}USD) is less than this SMS costs (0.05\u{A0}USD). A Project Owner or someone with Manage Billing can add balance in Project Settings > Notifications > Notification Channels.")
+    );
+
+    sqlx::query(r#"UPDATE "Project" SET "smsOrCallCurrentBalanceInUSDCents" = 0"#)
+        .execute(&server.pool)
+        .await?;
+    server.tell_owners_again().await?;
+    let message = MessageForProject {
+        channel: PaidMessagingChannel::WhatsApp,
+        cost_cents: 3,
+        should_charge: true,
+        to: TO,
+        said: Some("Checkout API is down"),
+    };
+    let project = Uuid::parse_str(&server.project_id)?;
+    let mail = Some(&server.mail_service);
+    check_project_channel_gate_with_notice(&server.pool, project, &message, mail, "").await?;
+    let (subject, html) = server.last_email()?;
+    assert_eq!(subject, "Low WhatsApp message balance for Acme");
+    let said = format!(
+        "This WhatsApp message was not sent. This project&#x27;s balance is used up. {add}"
+    );
+    assert!(html.contains(&said), "{said} is missing in {html}");
+    assert!(!html.contains("settings/notification-settings"), "{html}");
+    assert_eq!(server.mail.sent().len(), 2);
     Ok(())
 }

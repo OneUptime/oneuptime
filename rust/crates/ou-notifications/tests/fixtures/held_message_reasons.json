@@ -1,0 +1,22 @@
+{
+  "SMS": {
+    "off": "SMS is off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels.",
+    "usedUp": "This project's balance is used up. A Project Owner or someone with Manage Billing can add balance in Project Settings > Notifications > Notification Channels.",
+    "tooLow": "This project's balance (0.05 USD) is less than this SMS costs (0.10 USD). A Project Owner or someone with Manage Billing can add balance in Project Settings > Notifications > Notification Channels."
+  },
+  "Call": {
+    "off": "Phone calls are off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings > Notifications > Notification Channels.",
+    "usedUp": "This project's balance is used up. A Project Owner or someone with Manage Billing can add balance in Project Settings > Notifications > Notification Channels.",
+    "tooLow": "This project's balance (0.05 USD) is less than this call costs (0.10 USD). A Project Owner or someone with Manage Billing can add balance in Project Settings > Notifications > Notification Channels."
+  },
+  "WhatsApp": {
+    "off": "WhatsApp is off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels.",
+    "usedUp": "This project's balance is used up. A Project Owner or someone with Manage Billing can add balance in Project Settings > Notifications > Notification Channels.",
+    "tooLow": "This project's balance (0.05 USD) is less than this WhatsApp message costs (0.10 USD). A Project Owner or someone with Manage Billing can add balance in Project Settings > Notifications > Notification Channels."
+  },
+  "Telegram": {
+    "off": "Telegram is off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels.",
+    "usedUp": "This project's balance is used up. A Project Owner or someone with Manage Billing can add balance in Project Settings > Notifications > Notification Channels.",
+    "tooLow": "This project's balance (0.05 USD) is less than this Telegram message costs (0.10 USD). A Project Owner or someone with Manage Billing can add balance in Project Settings > Notifications > Notification Channels."
+  }
+}

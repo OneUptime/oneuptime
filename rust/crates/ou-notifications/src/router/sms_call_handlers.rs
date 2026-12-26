@@ -3,6 +3,7 @@
 use super::message_senders::{self, NoSender};
 use super::*;
 use crate::installation_brand::installation_brand;
+use crate::project_messaging::MessageForProject;
 use crate::project_messaging::{PaidMessagingChannel, SendHeld};
 use crate::secret_messages::MESSAGE_NOT_LOGGED;
 use crate::voice_sms::{
@@ -348,15 +349,14 @@ async fn dispatch_alternative_sms(
     } else {
         0
     };
-    if let Some(held) = send_checks::held_for_project(
-        state,
-        input.body,
-        PaidMessagingChannel::Sms,
+    let outgoing = MessageForProject {
+        channel: PaidMessagingChannel::Sms,
         cost_cents,
         should_charge,
-    )
-    .await
-    {
+        to: input.to,
+        said: Some(&input.logged_text),
+    };
+    if let Some(held) = send_checks::held_for_project(state, input.body, &outgoing).await {
         return sms_held(
             state,
             input.body,
@@ -501,15 +501,14 @@ async fn dispatch_twilio_sms(
     } else {
         0
     };
-    if let Some(held) = send_checks::held_for_project(
-        state,
-        input.body,
-        PaidMessagingChannel::Sms,
+    let outgoing = MessageForProject {
+        channel: PaidMessagingChannel::Sms,
         cost_cents,
         should_charge,
-    )
-    .await
-    {
+        to: input.to,
+        said: Some(&input.logged_text),
+    };
+    if let Some(held) = send_checks::held_for_project(state, input.body, &outgoing).await {
         return sms_held(
             state,
             input.body,
@@ -696,7 +695,8 @@ pub(super) async fn handle_sms_send(
     let logged_text = if is_sensitive(&body) {
         "This message is sensitive and is not logged.".to_owned()
     } else {
-        message.clone()
+        // Nor is what lets whoever reads the log cancel somebody's subscription.
+        crate::email_log::redact_subscription_credentials(&message)
     };
 
     let input = SmsSendInput {
@@ -997,15 +997,14 @@ async fn dispatch_alternative_call(
     } else {
         0
     };
-    if let Some(held) = send_checks::held_for_project(
-        state,
-        input.body,
-        PaidMessagingChannel::Call,
+    let outgoing = MessageForProject {
+        channel: PaidMessagingChannel::Call,
         cost_cents,
         should_charge,
-    )
-    .await
-    {
+        to: input.to,
+        said: None,
+    };
+    if let Some(held) = send_checks::held_for_project(state, input.body, &outgoing).await {
         return call_held(
             state,
             input.body,
@@ -1194,15 +1193,14 @@ async fn dispatch_twilio_call(
     } else {
         0
     };
-    if let Some(held) = send_checks::held_for_project(
-        state,
-        input.body,
-        PaidMessagingChannel::Call,
+    let outgoing = MessageForProject {
+        channel: PaidMessagingChannel::Call,
         cost_cents,
         should_charge,
-    )
-    .await
-    {
+        to: input.to,
+        said: None,
+    };
+    if let Some(held) = send_checks::held_for_project(state, input.body, &outgoing).await {
         return call_held(
             state,
             input.body,
