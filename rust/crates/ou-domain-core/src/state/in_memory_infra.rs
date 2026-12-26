@@ -208,11 +208,11 @@ impl MonitorStore for InMemoryCoreStore {
             .cloned())
     }
 
-    async fn list_monitors_for_auto_import_rule(
+    async fn list_monitor_ids_of_auto_import_rule(
         &self,
         project_id: &str,
         rule_id: &str,
-    ) -> Result<Vec<MonitorRecord>, DomainError> {
+    ) -> Result<Vec<String>, DomainError> {
         let guard = self.inner.read();
         let Some(rule) = guard
             .auto_import_rules
@@ -224,7 +224,8 @@ impl MonitorStore for InMemoryCoreStore {
         Ok(rule
             .monitor_ids
             .iter()
-            .filter_map(|mid| guard.monitors.get(&mid.to_ascii_lowercase()).cloned())
+            .filter(|mid| guard.monitors.contains_key(&mid.to_ascii_lowercase()))
+            .cloned()
             .collect())
     }
 

@@ -99,6 +99,25 @@ async fn filter_monitor_ids_for_caller(
     }
 }
 
+/// The monitors that a move of the rule would move: as many of its devices' monitors as the
+/// caller may see and one change takes (`readAutoImportRuleMonitorIds`).
+async fn rule_monitor_ids_for_caller(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    rule_id: &str,
+) -> Result<Vec<String>, DomainError> {
+    let ids = state
+        .store
+        .list_monitor_ids_of_auto_import_rule(project_id, rule_id)
+        .await?;
+    let mut ids =
+        filter_monitor_ids_for_caller(state, props, project_id, DatabaseRequestType::Read, ids)
+            .await?;
+    ids.truncate(MAX_MONITORS_PER_TEMPLATE_CHANGE);
+    Ok(ids)
+}
+
 async fn template_is_readable_or_deleted(
     state: &CoreDomainState,
     props: &InteractionProps,
@@ -323,19 +342,7 @@ pub(in super::super) async fn template_change_start(
                         .to_string(),
                 ));
         }
-        let rule_monitors = state
-            .store
-            .list_monitors_for_auto_import_rule(&project_id, &rid)
-            .await?;
-        let raw_ids: Vec<String> = rule_monitors.into_iter().map(|m| m.id).collect();
-        let ids = filter_monitor_ids_for_caller(
-            &state,
-            &props,
-            &project_id,
-            DatabaseRequestType::Read,
-            raw_ids,
-        )
-        .await?;
+        let ids = rule_monitor_ids_for_caller(&state, &props, &project_id, &rid).await?;
         (ids, Some(rule.id), Some(rule.name))
     } else {
         let ids: Vec<String> = if payload
@@ -578,20 +585,11 @@ pub(in super::super) async fn template_change_auto_import_monitors(
             "isMoveRunning": is_move_running,
         })));
     }
-    let monitors = state
-        .store
-        .list_monitors_for_auto_import_rule(&project_id, &rid)
-        .await?;
-    let visible_ids = filter_monitor_ids_for_caller(
-        &state,
-        &props,
-        &project_id,
-        DatabaseRequestType::Read,
-        monitors.into_iter().map(|m| m.id).collect(),
-    )
-    .await?;
+    let count = rule_monitor_ids_for_caller(&state, &props, &project_id, &rid)
+        .await?
+        .len();
     let mut out = Map::new();
-    out.insert("count".to_string(), json!(visible_ids.len()));
+    out.insert("count".to_string(), json!(count));
     if let Some(tid) = rule.monitor_template_id {
         out.insert("monitorTemplateId".to_string(), Value::String(tid));
     }

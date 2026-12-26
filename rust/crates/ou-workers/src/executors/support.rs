@@ -77,6 +77,17 @@ pub trait RecordOnCallPolicyStarter: Send + Sync {
         -> Result<(), String>;
 }
 
+/// Which monitors an auto import rule's devices have from the template the rule uses: a change
+/// that gives the rule another template moves them along.
+///
+/// Kept as a trait in `ou-workers` so `ou-app` can wire `ou-domain-core`'s rules without
+/// creating a circular crate edge.
+#[async_trait]
+pub trait AutoImportRuleMonitors: Send + Sync + fmt::Debug {
+    /// Their ids, whoever may see them.
+    async fn of_rule(&self, project_id: Uuid, rule_id: Uuid) -> Result<Vec<Uuid>, String>;
+}
+
 /// Where `InstanceHealth:RecordFindings` reads what OneUptime Health finds:
 /// one check of it, now - the evaluator the Admin Dashboard's page answers
 /// from ([`PgInstallationHealthFindings`]), built with the server's settings.
@@ -234,6 +245,9 @@ pub struct ExecutorDeps {
     /// What stores the batches a Node.js server had accepted and not yet stored, which the server
     /// sets where it has the Valkey they wait in.
     pub accepted_batches: Option<Arc<dyn AcceptedBatchIngest>>,
+    /// Which monitors a project's auto import rule gave its devices: the server's rules, which
+    /// the server sets. Where it set none, a change that moves them fails and says so.
+    pub auto_import_rules: Option<Arc<dyn AutoImportRuleMonitors>>,
     /// Optional explicit [`BlobStore`] (e.g. injected in tests or server bootstrap). When
     /// `None`, [`Self::effective_blob_store`] resolves from `BLOB_STORE_BACKEND` /
     /// `BLOB_STORE_LOCAL_DIR` in [`Self::env`] if explicitly configured.
@@ -271,6 +285,7 @@ impl fmt::Debug for ExecutorDeps {
             .field("has_claims", &self.claims.is_some())
             .field("telemetry_importer", &self.telemetry_importer)
             .field("accepted_batches", &self.accepted_batches)
+            .field("auto_import_rules", &self.auto_import_rules)
             .field("has_blob_store", &self.blob_store.is_some())
             .finish_non_exhaustive()
     }
@@ -303,6 +318,7 @@ impl ExecutorDeps {
             trial_gate: Arc::new(NothingHeldBack),
             telemetry_importer: None,
             accepted_batches: None,
+            auto_import_rules: None,
             blob_store: None,
         }
     }
@@ -344,6 +360,13 @@ impl ExecutorDeps {
     #[must_use]
     pub fn with_accepted_batches(mut self, ingest: Arc<dyn AcceptedBatchIngest>) -> Self {
         self.accepted_batches = Some(ingest);
+        self
+    }
+
+    /// The same stores, asking `rules` which monitors an auto import rule gave its devices.
+    #[must_use]
+    pub fn with_auto_import_rules(mut self, rules: Arc<dyn AutoImportRuleMonitors>) -> Self {
+        self.auto_import_rules = Some(rules);
         self
     }
 

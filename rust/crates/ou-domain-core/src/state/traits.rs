@@ -782,12 +782,13 @@ pub trait MonitorStore: Send + Sync {
         let _ = (project_id, rule_id);
         Ok(None)
     }
-    /// Lists monitors belonging to `rule_id` in `project_id`.
-    async fn list_monitors_for_auto_import_rule(
+    /// The IDs of the monitors that the devices of `rule_id` in `project_id` have from the
+    /// template it uses.
+    async fn list_monitor_ids_of_auto_import_rule(
         &self,
         project_id: &str,
         rule_id: &str,
-    ) -> Result<Vec<MonitorRecord>, DomainError> {
+    ) -> Result<Vec<String>, DomainError> {
         let _ = (project_id, rule_id);
         Ok(Vec::new())
     }
@@ -1452,7 +1453,7 @@ mod coverage_push_tests {
         );
         assert!(store.get_auto_import_rule(pid, "r1").await?.is_none());
         assert!(store
-            .list_monitors_for_auto_import_rule(pid, "r1")
+            .list_monitor_ids_of_auto_import_rule(pid, "r1")
             .await?
             .is_empty());
 
@@ -2192,7 +2193,7 @@ mod coverage_push_tests {
         );
         assert!(bare.get_auto_import_rule(pid, "r1").await?.is_none());
         assert!(bare
-            .list_monitors_for_auto_import_rule(pid, "r1")
+            .list_monitor_ids_of_auto_import_rule(pid, "r1")
             .await?
             .is_empty());
         assert_eq!(bare.get_probe_device_poll_demand("p1").await?, (0, 0.0));

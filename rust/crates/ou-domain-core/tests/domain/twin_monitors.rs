@@ -705,18 +705,18 @@ impl MonitorStore for TwinStore {
         pg.get_auto_import_rule(project_id, rule_id).await
     }
 
-    async fn list_monitors_for_auto_import_rule(
+    async fn list_monitor_ids_of_auto_import_rule(
         &self,
         project_id: &str,
         rule_id: &str,
-    ) -> Result<Vec<MonitorRecord>, DomainError> {
+    ) -> Result<Vec<String>, DomainError> {
         let Some(pg) = self.pg().await? else {
             return self
                 .memory
-                .list_monitors_for_auto_import_rule(project_id, rule_id)
+                .list_monitor_ids_of_auto_import_rule(project_id, rule_id)
                 .await;
         };
-        pg.list_monitors_for_auto_import_rule(project_id, rule_id)
+        pg.list_monitor_ids_of_auto_import_rule(project_id, rule_id)
             .await
     }
 

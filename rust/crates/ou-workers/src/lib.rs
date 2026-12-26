@@ -116,8 +116,8 @@ pub use crate::cron::{
 };
 pub use crate::driver::{DriverSettings, StalledJob, WorkerRunReport};
 pub use crate::executors::support::{
-    BrandingSource, ExecutorDeps, InstallationHealthSource, OneUptimeBranding,
-    RecordOnCallPolicyStarter, TelemetryImporter,
+    AutoImportRuleMonitors, BrandingSource, ExecutorDeps, InstallationHealthSource,
+    OneUptimeBranding, RecordOnCallPolicyStarter, TelemetryImporter,
 };
 pub use crate::process_registry::PgProcessRegistry;
 pub use crate::run_history::PgRunRecorder;

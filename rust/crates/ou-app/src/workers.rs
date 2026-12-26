@@ -1062,6 +1062,11 @@ fn executor_deps_watching(
     )))
     .with_workspace_messaging(Arc::new(composition.database.workspace_messaging()))
     .with_trial_gate(composition.database.trial_gate())
+    .with_auto_import_rules(Arc::new(
+        ou_domain_core::network_import::rule_monitors::RuleMonitors::new(
+            composition.datastores.postgres.clone(),
+        ),
+    ))
     // What a cloud connection's read reads of its cloud's metrics goes through the process's
     // own ingest (#14927), as what a probe collects (#18216).
     .with_telemetry_importer(Arc::new(
