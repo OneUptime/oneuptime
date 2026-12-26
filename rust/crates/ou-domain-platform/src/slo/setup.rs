@@ -1,6 +1,6 @@
 //! What an SLO measures as it is set up now, and what it lacks to be measured.
 
-use super::{validate_metric_query_config, validate_target_percentage};
+use super::{metric_problem, validate_target_percentage};
 use crate::pg_store::{failed, id_of};
 use crate::slo_evaluator::event_accumulation_fingerprint;
 use crate::state::{SliType, SloRecord};
@@ -14,12 +14,13 @@ use uuid::Uuid;
 pub(super) type Span = (DateTime<Utc>, DateTime<Utc>);
 
 /// Why an SLO cannot be measured (`SloMonthlyReportUnavailableReason`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Unmeasurable {
     NoMonitors,
     NoServices,
     NoServicesForMetric,
-    NoMetric,
+    /// With what the metric lacks for its events to be counted.
+    NoMetric(String),
     NoLatencyThreshold,
     NotMeasured,
     TargetOutOfRange,
@@ -27,12 +28,12 @@ pub(super) enum Unmeasurable {
 
 impl Unmeasurable {
     /// The reason as the API names it.
-    pub(super) const fn name(self) -> &'static str {
+    pub(super) const fn name(&self) -> &'static str {
         match self {
             Self::NoMonitors => "NoMonitors",
             Self::NoServices => "NoServices",
             Self::NoServicesForMetric => "NoServicesForMetric",
-            Self::NoMetric => "NoMetric",
+            Self::NoMetric(_) => "NoMetric",
             Self::NoLatencyThreshold => "NoLatencyThreshold",
             Self::NotMeasured => "NotMeasured",
             Self::TargetOutOfRange => "TargetOutOfRange",
@@ -41,15 +42,29 @@ impl Unmeasurable {
 
     /// What a monthly report says instead of its months: what is missing, and what to do about
     /// it.
-    pub(super) const fn report_message(self) -> &'static str {
+    pub(super) const fn report_message(&self) -> &'static str {
         match self {
             Self::NoMonitors => "No monitors are attached to this SLO, so there is nothing to report. Attach monitors, or add a monitor rule, first.",
             Self::NoServices => "This SLO measures requests, but no services are chosen, so there is nothing to report. Choose the services whose requests it measures first.",
             Self::NoServicesForMetric => "This SLO measures a metric, but no services are chosen, so there is nothing to report. Choose the services whose metric it measures first.",
-            Self::NoMetric => "This Metric SLO has no metric it can count, so there is nothing to report. Choose its metric, and how its good events are told apart, first.",
+            Self::NoMetric(_) => "This Metric SLO has no metric it can count, so there is nothing to report. Choose its metric, and how its good events are told apart, first.",
             Self::NoLatencyThreshold => "This Request Latency SLO has no latency threshold, so no request can be counted as fast enough. Set its latency threshold first.",
             Self::NotMeasured => "OneUptime does not measure this SLO's SLI type, so there is nothing to report. Choose Monitor Uptime, Request Success, Request Latency or Metric.",
             Self::TargetOutOfRange => "This SLO's target is outside the valid range - it must be greater than 0 and below 100 - so no month can be judged against it. Set a target such as 99.9 first.",
+        }
+    }
+
+    /// What a release check is refused with (`SLO_RELEASE_CHECK_MEASUREMENT_ERRORS`), so that a
+    /// rollout tool stops on a clear error and not on a guess.
+    pub(super) fn check_message(&self) -> &str {
+        match self {
+            Self::NoMonitors => "No monitors are attached to this SLO, so there is nothing to check. Attach monitors, or add a monitor rule, first.",
+            Self::NoServices => "This SLO measures requests, but no services are chosen, so there are no requests to check. Choose the services whose requests it measures first.",
+            Self::NoServicesForMetric => "This SLO measures a metric, but no services are chosen, so there are no events to check. Choose the services whose metric it measures first.",
+            Self::NoMetric(problem) => problem,
+            Self::NoLatencyThreshold => "This Request Latency SLO has no latency threshold, so no request can be checked as fast enough. Set its latency threshold first.",
+            Self::NotMeasured => "This SLO's SLI type is not one OneUptime measures, so there is nothing to check. Choose Monitor Uptime, Request Success, Request Latency or Metric.",
+            Self::TargetOutOfRange => "This SLO's target is outside the valid range - it must be greater than 0 and below 100 - so its burn rate cannot be measured. Set a target such as 99.9 first.",
         }
     }
 }
@@ -57,30 +72,33 @@ impl Unmeasurable {
 /// Why `slo` cannot be measured, if it cannot: as its row and its services say, and without a
 /// database as the record alone says.
 pub(super) fn unmeasurable(setup: Option<&SloSetup>, slo: &SloRecord) -> Option<Unmeasurable> {
-    let metric = slo.metric_query_config.as_ref();
     if let Some(reason) = setup.and_then(SloSetup::lacks) {
-        Some(reason)
-    } else if slo.sli_type == SliType::Metric
-        && metric.is_none_or(|metric| validate_metric_query_config(metric).is_err())
-    {
-        Some(Unmeasurable::NoMetric)
-    } else if !slo.sli_type.is_event_sli() && slo.monitor_ids.is_empty() {
-        Some(Unmeasurable::NoMonitors)
-    } else {
-        validate_target_percentage(slo.target_percentage)
-            .is_err()
-            .then_some(Unmeasurable::TargetOutOfRange)
+        return Some(reason);
     }
+    if slo.sli_type == SliType::Metric {
+        if let Some(problem) = metric_problem(slo.metric_query_config.as_ref()) {
+            return Some(Unmeasurable::NoMetric(problem));
+        }
+    }
+    if !slo.sli_type.is_event_sli() && slo.monitor_ids.is_empty() {
+        return Some(Unmeasurable::NoMonitors);
+    }
+    validate_target_percentage(slo.target_percentage)
+        .is_err()
+        .then_some(Unmeasurable::TargetOutOfRange)
 }
 
 /// What an SLO measures, and which time was counted for it, as its row and its services say.
 #[derive(Debug)]
-pub(super) struct SloSetup {
+pub(crate) struct SloSetup {
     /// The SLI type as the SLO names it, which may be one this server does not measure.
     pub(super) sli_type: String,
-    services: Vec<String>,
-    latency_threshold_ms: Option<f64>,
-    request_filter: Option<String>,
+    /// The IDs of the services whose requests or metric it counts.
+    pub(crate) services: Vec<String>,
+    /// How many milliseconds a request of a Request Latency SLO may take.
+    pub(crate) latency_threshold_ms: Option<f64>,
+    /// Which requests it counts, when it does not count them all.
+    pub(crate) request_filter: Option<String>,
     metric: Option<Value>,
     first_counted: Option<DateTime<Utc>>,
     counted_until: Option<DateTime<Utc>>,
