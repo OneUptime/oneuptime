@@ -60,7 +60,7 @@ OneUptime의 SMPP v3.4 트랜시버 클라이언트를 사용해 내부 엔터�
 독립형 **SIP Voice Gateway**(`rust/crates/ou-sip-gateway`)는 클라우드 TTS나 CPaaS 호출 없이 모든 온프레미스 SIP PBX(Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio)를 완전한 대화형 OneUptime 음성 공급자로 바꿔 줍니다.
 
 - **신호:** RFC 2617 MD5 및 RFC 7616 SHA-256 다이제스트 인증을 지원하는 UDP, TCP 또는 TLS 기반 RFC 3261 SIP.
-- **미디어:** RFC 3550 8 kHz G.711 PCMU(`PT 0`) 및 PCMA(`PT 8`) RTP 스트리밍.
+- **미디어:** RFC 3550 8 kHz G.711 PCMU(`PT 0`) 및 PCMA(`PT 8`) RTP 스트리밍. 게이트웨이는 G.711만 사용하므로 PBX가 두 형식 중 하나를 제안해야 합니다. 둘 다 없는 통화는 거부하며, 제안된 형식은 로그에 남습니다.
 - **벨 울림 시간:** 호출된 사람의 전화는 30초 동안 울립니다. 그동안 아무도 받지 않으면 게이트웨이가 벨을 멈추고 아무도 응답하지 않았다고 OneUptime에 알립니다.
 - **대화형 DTMF:** RFC 4733 `telephone-event` 패킷과 인밴드 Goertzel 오디오 톤을 모두 감지하며 재생 중 즉시 인터럽트(바지인)를 지원합니다(`1` 인지, `2` 에스컬레이션, `3` 해결).
 - **오프라인 음성 합성:** `/voices`에 마운트된 로컬 Piper ONNX 뉴럴 음성 모델이 있으면 이를 사용하고, 없으면 내장된 eSpeak-NG 다국어 음성 합성으로 자동 폴백합니다.

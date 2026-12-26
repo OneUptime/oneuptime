@@ -60,7 +60,7 @@ Per ospedali, stabilimenti produttivi e impianti di servizi pubblici che utilizz
 Il contenitore autonomo **SIP Voice Gateway** (`rust/crates/ou-sip-gateway`) trasforma qualsiasi PBX SIP on-premises (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) in un provider vocale OneUptime completamente interattivo senza chiamate TTS cloud né CPaaS:
 
 - **Segnalazione:** SIP RFC 3261 su UDP, TCP o TLS con autenticazione Digest MD5 RFC 2617 e SHA-256 RFC 7616.
-- **Media:** streaming RTP RFC 3550 a 8 kHz G.711 PCMU (`PT 0`) e PCMA (`PT 8`).
+- **Media:** streaming RTP RFC 3550 a 8 kHz G.711 PCMU (`PT 0`) e PCMA (`PT 8`). Il gateway parla solo G.711, quindi il PBX deve offrire uno dei due formati. Rifiuta una chiamata che non ha nessuno dei due, e il suo log indica i formati offerti.
 - **Durata dello squillo:** il telefono della persona avvisata squilla per 30 secondi. Se nessuno risponde in questo tempo, il gateway interrompe lo squillo e comunica a OneUptime che nessuno ha risposto.
 - **DTMF interattivo:** acquisisce sia pacchetti `telephone-event` RFC 4733 sia toni audio in banda tramite algoritmo di Goertzel con interruzione immediata della riproduzione (`1` Riconosci, `2` Escala, `3` Risolvi).
 - **Sintesi vocale offline:** utilizza modelli vocali neurali Piper ONNX locali montati in `/voices` quando disponibili, passando automaticamente alla sintesi multilingue integrata eSpeak-NG come fallback.
