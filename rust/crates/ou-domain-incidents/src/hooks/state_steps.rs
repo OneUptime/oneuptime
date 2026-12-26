@@ -113,7 +113,11 @@ pub(super) fn job_of_line(timeline: &str, line_id: Uuid, create_by: &CreateBy) -
         misc_data_props,
         handed_on: json!(handed_on),
     };
-    let mut data = json!({ "timeline": timeline, "lineId": line_id });
+    let mut data = json!({
+        "timeline": timeline,
+        "lineId": line_id,
+        "projectId": create_by.data.get("projectId"),
+    });
     data[CREATE_TO_GO_ON_WITH] = json!(create);
     let key = format!("record-state-change-steps:{line_id}");
     JobWithRecord {

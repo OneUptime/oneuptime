@@ -406,7 +406,7 @@ impl QueueName {
                 retention: standard_retention,
                 never_stagger: false,
                 data_carrying: false,
-                priority_queue: false,
+                priority_queue: true,
             },
             Self::AuditLogWrite => QueuePolicy {
                 queue: self,

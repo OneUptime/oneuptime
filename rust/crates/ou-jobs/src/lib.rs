@@ -562,6 +562,14 @@ const JOB_INDEXES: &[(&str, &str)] = &[
         ON "ou_jobs" ("queue", "waiting_dedup_key")
         WHERE "waiting_dedup_key" IS NOT NULL AND "status" = 'running'"#,
     ),
+    // The last follow-up job of a project's records, after which its next one takes its turn
+    // (`ou_db_pg::job_with_record`).
+    (
+        "idx_ou_jobs_follow_up_turns",
+        r#"CREATE INDEX IF NOT EXISTS idx_ou_jobs_follow_up_turns
+        ON "ou_jobs" (lower("payload" #>> '{data,projectId}'), "id" DESC)
+        WHERE "queue" = 'RecordCreatedFollowUp' AND "status" IN ('queued', 'running')"#,
+    ),
     lists::INDEX,
 ];
 

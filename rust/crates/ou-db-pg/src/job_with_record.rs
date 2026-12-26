@@ -8,6 +8,8 @@ use sqlx::{PgConnection, PgExecutor, PgPool};
 use std::borrow::Cow;
 use std::time::Duration;
 
+mod turns;
+
 /// Where the payload of a job that gathers says its name ([`JobWithRecord::gather_on`]).
 const GATHERS_AS: &str = "gathersAs";
 
@@ -33,8 +35,8 @@ impl JobWithRecord {
             return Ok(());
         }
         self.insert(
-            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
-               VALUES ($1, $2, 'queued', $3, NOW() + make_interval(secs => $4))
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at", "priority")
+               VALUES ($1, $2, 'queued', $3, NOW() + make_interval(secs => $4), $5)
                ON CONFLICT DO NOTHING"#,
             conn,
         )
@@ -57,8 +59,8 @@ impl JobWithRecord {
         .execute(&mut *conn)
         .await?;
         self.insert(
-            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "waiting_dedup_key", "available_at")
-               VALUES ($1, $2, 'queued', $3, NOW() + make_interval(secs => $4))"#,
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "waiting_dedup_key", "available_at", "priority")
+               VALUES ($1, $2, 'queued', $3, NOW() + make_interval(secs => $4), $5)"#,
             conn,
         )
         .await
@@ -131,12 +133,13 @@ impl JobWithRecord {
         list: &[&str],
         most: i32,
     ) -> Result<bool, sqlx::Error> {
+        let turn = turns::next_turn(conn, self.queue, &self.payload).await?;
         loop {
             // One that runs and still goes by the name has not taken what it gathered yet.
             let is_new: Option<bool> = sqlx::query_scalar(
-                r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
+                r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at", "priority")
                    VALUES ($1, $2::jsonb || jsonb_build_object($7::text, $3::text), 'queued', $3,
-                           NOW() + make_interval(secs => $4))
+                           NOW() + make_interval(secs => $4), $8)
                    ON CONFLICT ("queue", "idempotency_key")
                    WHERE "idempotency_key" IS NOT NULL AND "status" IN ('queued', 'running')
                    DO UPDATE SET
@@ -154,6 +157,7 @@ impl JobWithRecord {
             .bind(list)
             .bind(most)
             .bind(GATHERS_AS)
+            .bind(turn)
             .fetch_optional(&mut *conn)
             .await?;
             if let Some(is_new) = is_new {
@@ -177,19 +181,26 @@ impl JobWithRecord {
         Ok(has_queue)
     }
 
-    /// Runs `insert`, which is given the queue, the payload, the job's name and how long it waits.
+    /// Runs `insert`, which is given the queue, the payload, the job's name, how long it waits and
+    /// its turn.
     async fn insert(
         &self,
         insert: &'static str,
         conn: &mut PgConnection,
     ) -> Result<(), sqlx::Error> {
-        let queued = sqlx::query(insert)
-            .bind(self.queue)
-            .bind(&*with_queueing_trace(Cow::Borrowed(&self.payload)))
-            .bind(&self.idempotency_key)
-            .bind(self.held_for.as_secs_f64())
-            .execute(conn)
-            .await;
+        let queued = match turns::next_turn(conn, self.queue, &self.payload).await {
+            Ok(turn) => {
+                sqlx::query(insert)
+                    .bind(self.queue)
+                    .bind(&*with_queueing_trace(Cow::Borrowed(&self.payload)))
+                    .bind(&self.idempotency_key)
+                    .bind(self.held_for.as_secs_f64())
+                    .bind(turn)
+                    .execute(conn)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
         count_enqueue(
             self.queue,
             Enqueued::of_insert(&queued.as_ref().map(|done| done.rows_affected())),
