@@ -1256,10 +1256,6 @@ rust/crates/ou-domain-core/src/product_feedback/rate_limit.rs
 rust/crates/ou-domain-core/src/product_feedback/rules.rs
   GiveFeedbackCategory::needs_attention - leftover
 
-rust/crates/ou-domain-core/src/project_defaults/leave_project.rs
-  LeaveProjectReport - leftover
-  leave_project - leftover
-
 rust/crates/ou-domain-core/src/project_defaults/settings_rules.rs
   LAST_INCOMING_REQUEST_SECRET_MESSAGE - leftover
 
@@ -1324,6 +1320,9 @@ rust/crates/ou-domain-incidents/src/live_notifications.rs
   LiveNotificationDispatcher::with_calendar_ssrf_policy - leftover
   LiveNotificationDispatcher::with_webhook_ssrf_policy - leftover
 
+rust/crates/ou-domain-incidents/src/live_notifications/calendar.rs
+  parse_ics_holidays - leftover
+
 rust/crates/ou-domain-incidents/src/oncall_api/keypad_ladder_holidays.rs
   mobile_oncall_contract_routes - leftover
 
@@ -1344,6 +1343,7 @@ rust/crates/ou-domain-incidents/src/record_on_call/mod.rs
   schedule_on_call_policies_for_record_at - leftover
 
 rust/crates/ou-domain-incidents/src/schedule_math/mod.rs
+  HolidayDates::new - leftover
   is_within_working_hours - leftover
 
 rust/crates/ou-domain-incidents/src/schedule_math/resolution.rs
@@ -1380,6 +1380,7 @@ rust/crates/ou-domain-incidents/src/state/oncall_store.rs
 rust/crates/ou-domain-incidents/src/state/providers.rs
   CODE_TASK_NO_LLM_PROVIDER_MESSAGE - leftover
   DraftKind::note_type - leftover
+  HOLIDAY_CALENDAR_UNREACHABLE - leftover
   NO_LLM_PROVIDER_MESSAGE - leftover
   RecordingNotificationDispatcher::paging_through - leftover
   RecordingNotificationDispatcher::set_holiday_refresh - leftover
@@ -2594,9 +2595,6 @@ rust/crates/ou-monitor-text/src/evidence_redaction.rs
 
 rust/crates/ou-monitor-text/src/json.rs
   wrapped - leftover
-
-rust/crates/ou-monitor-text/src/record_text/storage_map.rs
-  storage_map - leftover
 
 rust/crates/ou-monitor-text/src/subscription_confirmation.rs
   find - leftover
