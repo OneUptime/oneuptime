@@ -460,6 +460,54 @@ impl IncidentSlaEngine {
             })
     }
 
+    /// The status of an open SLA by its deadlines alone, whatever it says so far, and the deadline
+    /// it has missed: what [`Self::evaluate_breach_check`] finds for one that is on track. One that
+    /// was responded to late has missed its response deadline too.
+    pub fn status_by_deadlines(
+        sla: &IncidentSlaRecord,
+        at_risk_threshold_in_percentage: Option<i32>,
+        now: DateTime<Utc>,
+    ) -> IncidentSlaBreachCheck {
+        let on_track = IncidentSlaRecord {
+            status: IncidentSlaStatus::OnTrack,
+            ..sla.clone()
+        };
+        let check = Self::evaluate_breach_check(&on_track, at_risk_threshold_in_percentage, now)
+            .unwrap_or(IncidentSlaBreachCheck {
+                new_status: IncidentSlaStatus::OnTrack,
+                breach_type: None,
+            });
+        let was_late = (sla.responded_at.zip(sla.response_deadline))
+            .is_some_and(|(responded_at, deadline)| is_after(responded_at, deadline));
+        if was_late && check.breach_type.is_none() {
+            return IncidentSlaBreachCheck {
+                new_status: IncidentSlaStatus::ResponseBreached,
+                breach_type: Some(IncidentSlaBreachType::Response),
+            };
+        }
+        check
+    }
+
+    /// Whether the incident's owners were told already that the SLA missed its deadline of this
+    /// kind. Its status says which it missed last. Before a missed resolution deadline they were
+    /// told of the response deadline if they were first told of one before the other had passed.
+    pub fn was_told_of(
+        sla: &IncidentSlaRecord,
+        missed: IncidentSlaBreachType,
+        first_told_at: Option<DateTime<Utc>>,
+    ) -> bool {
+        match (sla.status, missed) {
+            (IncidentSlaStatus::ResponseBreached, IncidentSlaBreachType::Response)
+            | (IncidentSlaStatus::ResolutionBreached, IncidentSlaBreachType::Resolution) => true,
+            (IncidentSlaStatus::ResolutionBreached, IncidentSlaBreachType::Response) => {
+                sla.response_deadline.is_some()
+                    && (first_told_at.zip(sla.resolution_deadline))
+                        .is_some_and(|(told_at, deadline)| told_at < deadline)
+            }
+            _ => false,
+        }
+    }
+
     /// SQL-prefilter equivalent of `IncidentSlaDue.getBreachCheckStatement`:
     /// filters open SLAs (`resolved_at.is_none() && deleted_at.is_none() && status in {OnTrack, AtRisk}`),
     /// applies `100 * elapsed_sec >= threshold * (deadline_sec - 60)` prefilter, orders by `_id ASC`

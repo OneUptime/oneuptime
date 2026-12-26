@@ -17,6 +17,7 @@ use ou_db_pg::{
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::node_dates::server_date;
+use ou_domain_incidents::rules::recalculate_sla_for_incident;
 use ou_domain_incidents::sla_breach_notice::TELL_OWNERS_OF_BREACH_JOB;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -282,6 +283,38 @@ async fn member(pool: &PgPool, project: Uuid, team: Uuid, name: &str) -> TestRes
 /// Makes `person` an owner of the incident.
 async fn own(pool: &PgPool, project: Uuid, incident: Uuid, person: Uuid) -> TestResult {
     exec(pool, r#"INSERT INTO "IncidentOwnerUser" ("projectId", "incidentId", "userId", "isOwnerNotified", "createdAt", "updatedAt", "version") VALUES ($1, $2, $3, TRUE, NOW(), NOW(), 1)"#, &[project, incident, person]).await
+}
+
+/// A severity of the project beside the critical one, whose SLA rule asks for an answer within so
+/// many minutes and for a resolution within so many: the severity's id and the rule's.
+async fn minor(pool: &PgPool, project: Uuid, minutes: (i32, i32)) -> TestResult<(Uuid, Uuid)> {
+    let (severity, rule) = (Uuid::new_v4(), Uuid::new_v4());
+    exec(pool, r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'Minor', 'minor', '#facc15', 2, NOW(), NOW(), 1)"#, &[severity, project]).await?;
+    let (response, resolution) = minutes;
+    exec(pool, &format!(r#"INSERT INTO "IncidentSlaRule" ("_id", "version", "projectId", "name", "order", "isEnabled", "responseTimeInMinutes", "resolutionTimeInMinutes", "createdAt", "updatedAt") VALUES ($1, 1, $2, 'Minor SLA', 2, TRUE, {response}, {resolution}, NOW(), NOW())"#), &[rule, project]).await?;
+    exec(pool, r#"INSERT INTO "IncidentSlaRuleIncidentSeverity" ("incidentSlaRuleId", "incidentSeverityId") VALUES ($1, $2)"#, &[rule, severity]).await?;
+    Ok((severity, rule))
+}
+
+/// Gives the incident another severity, and moves its SLA to the rule for that one.
+async fn give_severity(pool: &PgPool, project: Uuid, incident: Uuid, severity: Uuid) -> TestResult {
+    let sql = r#"UPDATE "Incident" SET "incidentSeverityId" = $2 WHERE "_id" = $1"#;
+    exec(pool, sql, &[incident, severity]).await?;
+    recalculate_sla_for_incident(pool, &service(pool)?, project, incident).await?;
+    Ok(())
+}
+
+/// Ends once a statement waits for another transaction.
+async fn one_waits(pool: &PgPool) -> TestResult {
+    let waits = r#"SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                   WHERE datname = current_database() AND wait_event_type = 'Lock')"#;
+    for _ in 0..1_000 {
+        if sqlx::query_scalar(waits).fetch_one(pool).await? {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Err("nothing waited".into())
 }
 
 /// What [`seed`] made.
@@ -689,6 +722,213 @@ async fn an_incident_that_is_opened_again_is_told_of_when_it_takes_too_long() ->
             "open for {minutes_open} minutes: {sent:?}"
         );
     }
+    Ok(())
+}
+
+/// A critical incident that missed both of its deadlines turns out to be a minor one, which has
+/// more time. It is on track again, and Ana is told when it misses those deadlines too.
+#[tokio::test]
+async fn an_incident_that_gets_more_time_is_told_of_when_that_is_over_too() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let Seed {
+        project, incident, ..
+    } = seed(pool, json!({})).await?;
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(pool, &mailbox)?;
+    let (severity, _) = minor(pool, project, (240, 1440)).await?;
+
+    for minutes_ago in [5, 3] {
+        run(&deps, JOB).await?;
+        assert_eq!(sla(pool, incident).await?.0, "On Track");
+        assert_eq!(tell_owners(&deps).await?, (0, vec![]));
+        for (deadline, status, missed) in [
+            ("responseDeadline", "Response Breached", "response"),
+            ("resolutionDeadline", "Resolution Breached", "resolution"),
+        ] {
+            let sql = format!(
+                r#"UPDATE "IncidentSla" SET "{deadline}" = NOW() - INTERVAL '{minutes_ago} minutes'
+                   WHERE "incidentId" = $1"#
+            );
+            exec(pool, &sql, &[incident]).await?;
+            run(&deps, JOB).await?;
+            assert_eq!(sla(pool, incident).await?.0, status, "{minutes_ago}");
+            assert_eq!(tell_owners(&deps).await?, (1, vec![]), "{minutes_ago}");
+            let emails = std::mem::take(&mut *mailbox.sent.lock());
+            assert_eq!(emails.len(), 1, "{emails:?}");
+            let words = format!("missed its {missed} deadline");
+            assert!(emails[0].subject.contains(&words), "{}", emails[0].subject);
+        }
+        give_severity(pool, project, incident, severity).await?;
+    }
+    // It had that severity, whose rule it has already: everything stays.
+    assert_eq!(sla(pool, incident).await?.0, "Resolution Breached");
+    Ok(())
+}
+
+/// What an SLA says at once when its incident gets another severity, and which missed deadline
+/// Ana is told of then: one that she was not told of already, once.
+#[tokio::test]
+async fn an_sla_that_moves_to_another_rule_says_what_its_new_deadlines_do() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let Seed {
+        project,
+        rule: critical_rule,
+        incident,
+        ..
+    } = seed(pool, json!({})).await?;
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(pool, &mailbox)?;
+    let (severity, minor_rule) = minor(pool, project, (1, 1)).await?;
+
+    let (fine, risk) = ("On Track", "At Risk");
+    let (late, over) = ("Response Breached", "Resolution Breached");
+    // For how many minutes the incident is open, after how many it was answered and Ana first told
+    // of a deadline, and what its SLA says, which asks for an answer within 10 minutes and a
+    // resolution within 60. Then the minutes the new rule gives for both, what the SLA says by
+    // those, and what Ana is told that it missed.
+    for (open_for, (answered, first_told), said, minutes, says, told) in [
+        (120, (None, Some(11)), over, (240, 1440), fine, ""),
+        (120, (None, Some(11)), over, (240, 130), risk, ""),
+        (30, (None, Some(11)), late, (60, 240), fine, ""),
+        (50, (None, Some(11)), late, (60, 240), risk, ""),
+        (50, (Some(5), None), risk, (10, 240), fine, ""),
+        // Answered in time by the new rule, and too late by it.
+        (30, (Some(20), Some(11)), late, (25, 240), fine, ""),
+        (30, (Some(5), None), fine, (3, 240), late, "response"),
+        // Missed by the new rule as well, and told of already, or not.
+        (30, (None, Some(11)), late, (20, 240), late, ""),
+        (120, (None, Some(11)), over, (30, 1440), late, ""),
+        (120, (None, Some(61)), over, (30, 1440), late, "response"),
+        (120, (Some(5), Some(61)), over, (240, 90), over, ""),
+        // Missed by the new rule alone.
+        (30, (Some(5), None), fine, (10, 20), over, "resolution"),
+        (30, (None, Some(11)), late, (10, 20), over, "resolution"),
+    ] {
+        let case = format!("{said} after {open_for} minutes, now {minutes:?}");
+        exec(pool, r#"DELETE FROM "OwnerNotificationDelivery""#, &[]).await?;
+        let sql = format!(
+            r#"UPDATE "IncidentSlaRule" SET "responseTimeInMinutes" = {}, "resolutionTimeInMinutes" = {}
+               WHERE "_id" = $1"#,
+            minutes.0, minutes.1
+        );
+        exec(pool, &sql, &[minor_rule]).await?;
+        let started = Utc::now() - ChronoDuration::minutes(open_for) - ChronoDuration::seconds(5);
+        let after = |minutes: i64| started + ChronoDuration::minutes(minutes);
+        sqlx::query(
+            r#"UPDATE "IncidentSla"
+               SET "incidentSlaRuleId" = $2, "status" = $3, "slaStartedAt" = $4,
+                   "responseDeadline" = $5, "resolutionDeadline" = $6, "respondedAt" = $7,
+                   "breachNotificationSentAt" = $8
+               WHERE "incidentId" = $1"#,
+        )
+        .bind(incident)
+        .bind(critical_rule)
+        .bind(said)
+        .bind(started)
+        .bind(after(10))
+        .bind(after(60))
+        .bind(answered.map(after))
+        .bind(first_told.map(after))
+        .execute(pool)
+        .await?;
+
+        give_severity(pool, project, incident, severity).await?;
+        let moved: (String, Uuid, i64, i64) = sqlx::query_as(
+            r#"SELECT "status", "incidentSlaRuleId",
+                      (EXTRACT(EPOCH FROM "responseDeadline" - "slaStartedAt") / 60)::int8,
+                      (EXTRACT(EPOCH FROM "resolutionDeadline" - "slaStartedAt") / 60)::int8
+               FROM "IncidentSla" WHERE "incidentId" = $1"#,
+        )
+        .bind(incident)
+        .fetch_one(pool)
+        .await?;
+        let expected = (says.to_owned(), minor_rule, minutes.0, minutes.1);
+        assert_eq!(moved, expected, "{case}");
+
+        // The check of the next minute leaves it at that.
+        run(&deps, JOB).await?;
+        assert_eq!(sla(pool, incident).await?.0, says, "{case}");
+        let owners = u64::from(!told.is_empty());
+        assert_eq!(tell_owners(&deps).await?, (owners, vec![]), "{case}");
+        let emails = std::mem::take(&mut *mailbox.sent.lock());
+        assert_eq!(emails.len() as u64, owners, "{case}");
+        for email in emails {
+            let words = format!("missed its {told} deadline");
+            assert!(email.subject.contains(&words), "{case}: {}", email.subject);
+            assert!(email.html.contains("Minor SLA"), "{case}");
+        }
+    }
+    Ok(())
+}
+
+/// An SLA that moves while the check for missed deadlines looks at it, and one that the check
+/// marks while it is to move: neither is left with what its former deadlines said.
+#[tokio::test]
+async fn a_deadline_missed_as_the_sla_moves_leaves_the_new_ones_right() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let Seed {
+        project,
+        rule: critical_rule,
+        incident,
+        ..
+    } = seed(pool, json!({})).await?;
+    let deps = deps(pool, &Arc::new(Mailbox::default()))?;
+    let (severity, minor_rule) = minor(pool, project, (240, 1440)).await?;
+
+    miss(pool, incident, "resolutionDeadline").await?;
+    let mut moves = pool.begin().await?;
+    sqlx::query(
+        r#"UPDATE "IncidentSla"
+           SET "incidentSlaRuleId" = $2, "resolutionDeadline" = NOW() + INTERVAL '1 day',
+               "version" = "version" + 1
+           WHERE "incidentId" = $1"#,
+    )
+    .bind(incident)
+    .bind(minor_rule)
+    .execute(&mut *moves)
+    .await?;
+    let (checked, moved) = tokio::join!(run(&deps, JOB), async {
+        one_waits(pool).await?;
+        moves.commit().await?;
+        TestResult::Ok(())
+    });
+    checked?;
+    moved?;
+    assert_eq!(sla(pool, incident).await?.0, "On Track");
+    assert!(waiting_notices(pool).await?.is_empty());
+
+    let back = r#"UPDATE "IncidentSla" SET "incidentSlaRuleId" = $2 WHERE "incidentId" = $1"#;
+    exec(pool, back, &[incident, critical_rule]).await?;
+    miss(pool, incident, "resolutionDeadline").await?;
+    let mut marks = pool.begin().await?;
+    sqlx::query(
+        r#"UPDATE "IncidentSla" SET "status" = 'Resolution Breached', "version" = "version" + 1
+           WHERE "incidentId" = $1"#,
+    )
+    .bind(incident)
+    .execute(&mut *marks)
+    .await?;
+    let (given, marked) = tokio::join!(give_severity(pool, project, incident, severity), async {
+        one_waits(pool).await?;
+        marks.commit().await?;
+        TestResult::Ok(())
+    });
+    given?;
+    marked?;
+    assert_eq!(sla(pool, incident).await?.0, "On Track");
+    let rule: Uuid = sqlx::query_scalar(
+        r#"SELECT "incidentSlaRuleId" FROM "IncidentSla" WHERE "incidentId" = $1"#,
+    )
+    .bind(incident)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(rule, minor_rule);
     Ok(())
 }
 

@@ -1,8 +1,9 @@
 //! Incident SLA rules and unresolved reminder rules.
 
 use super::*;
+use crate::sla_breach_notice::MissedDeadline;
 use futures::{stream, StreamExt};
-use ou_db_pg::announce_update;
+use ou_db_pg::{announce_update, UpdateBy};
 use ou_workers::execution::JobDeadline;
 use serde::{Deserialize, Serialize};
 
@@ -458,18 +459,43 @@ pub async fn on_incident_state_changed_sla(
     Ok(())
 }
 
+/// How often an incident's SLA is read anew when something else changed it as it was to move to
+/// another rule.
+const SLA_MOVE_TRIES: usize = 5;
+
 /// Moves an incident's open SLA to the rule that matches it now that its severity is another, its
-/// deadlines counted from when the SLA started (`IncidentSlaService.recalculateDeadlines`). Only
-/// a new incident, or one that is open again, starts an SLA.
+/// deadlines counted from when the SLA started (`IncidentSlaService.recalculateDeadlines`), and
+/// its status worked out from them. Node left the status as it was. Only a new incident, or one
+/// that is open again, starts an SLA.
 pub async fn recalculate_sla_for_incident(
     pool: &PgPool,
     service: &PgService,
     project_id: Uuid,
     incident_id: Uuid,
 ) -> Result<(), DomainError> {
+    for _ in 0..SLA_MOVE_TRIES {
+        if move_open_slas(pool, service, project_id, incident_id).await? {
+            return Ok(());
+        }
+    }
+    Err(DomainError::Internal(format!(
+        "The SLA of incident {incident_id} was changed each time it was to move to another rule."
+    )))
+}
+
+/// Moves the open SLAs of [`recalculate_sla_for_incident`]. `false` when one of them, which stays
+/// as it is, was changed since it was read: the check for missed deadlines was quicker, or
+/// somebody acknowledged or resolved the incident.
+async fn move_open_slas(
+    pool: &PgPool,
+    service: &PgService,
+    project_id: Uuid,
+    incident_id: Uuid,
+) -> Result<bool, DomainError> {
     let open_slas = sqlx::query(
-        r#"SELECT "_id", "incidentSlaRuleId", "slaStartedAt",
-                  "responseDeadline", "resolutionDeadline", "respondedAt", "status"
+        r#"SELECT "_id", "version", "incidentSlaRuleId", "slaStartedAt",
+                  "responseDeadline", "resolutionDeadline", "respondedAt", "status",
+                  "breachNotificationSentAt"
            FROM "IncidentSla"
            WHERE "projectId" = $1
              AND "incidentId" = $2
@@ -483,12 +509,14 @@ pub async fn recalculate_sla_for_incident(
     .map_err(|e| pg_failed("IncidentSla.recalc_load", e))?;
 
     if open_slas.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
 
     let Some(matched) = find_matching_sla_rule(pool, project_id, incident_id).await? else {
-        return Ok(());
+        return Ok(true);
     };
+    let table = find_table("IncidentSla")
+        .ok_or_else(|| DomainError::Internal("There is no table of SLAs.".to_string()))?;
     let rule_rec = IncidentSlaRuleRecord {
         id: matched.id.to_string(),
         project_id: project_id.to_string(),
@@ -521,19 +549,27 @@ pub async fn recalculate_sla_for_incident(
         public_note_reminder_interval_in_minutes: matched.public_note_reminder_interval_in_minutes,
     };
 
+    let mut is_done = true;
     for row in open_slas {
         let sla_id: Uuid = row
             .try_get("_id")
             .map_err(|e| pg_failed("IncidentSla.recalc._id", e))?;
+        let version: i32 = row
+            .try_get("version")
+            .map_err(|e| pg_failed("IncidentSla.recalc.version", e))?;
         let current_rule_id: Uuid = row
             .try_get("incidentSlaRuleId")
             .map_err(|e| pg_failed("IncidentSla.recalc.rule_id", e))?;
+        let now = Utc::now();
         let sla_started_at: DateTime<Utc> = row
             .try_get::<Option<DateTime<Utc>>, _>("slaStartedAt")
             .ok()
             .flatten()
-            .unwrap_or_else(Utc::now);
-        let mut sla = IncidentSlaRecord {
+            .unwrap_or(now);
+        let status: Option<String> = row.try_get("status").ok().flatten();
+        let first_told_at: Option<DateTime<Utc>> =
+            row.try_get("breachNotificationSentAt").ok().flatten();
+        let before = IncidentSlaRecord {
             id: sla_id.to_string(),
             project_id: project_id.to_string(),
             incident_id: incident_id.to_string(),
@@ -543,23 +579,47 @@ pub async fn recalculate_sla_for_incident(
             resolution_deadline: row.try_get("resolutionDeadline").ok().flatten(),
             responded_at: row.try_get("respondedAt").ok().flatten(),
             resolved_at: None,
-            status: IncidentSlaStatus::OnTrack,
+            status: serde_json::from_value(json!(status)).unwrap_or(IncidentSlaStatus::OnTrack),
             last_internal_note_reminder_sent_at: None,
             last_public_note_reminder_sent_at: None,
             deleted_at: None,
         };
-        if IncidentSlaEngine::recalculate_deadlines(&mut sla, &rule_rec) {
-            let columns = [
-                ("incidentSlaRuleId", json!(matched.id)),
-                ("responseDeadline", json!(sla.response_deadline)),
-                ("resolutionDeadline", json!(sla.resolution_deadline)),
-            ];
-            service
-                .write_columns("IncidentSla", sla_id, columns)
-                .await?;
+        let mut sla = before.clone();
+        if !IncidentSlaEngine::recalculate_deadlines(&mut sla, &rule_rec) {
+            continue;
         }
+        let at_risk = rule_rec.at_risk_threshold_in_percentage;
+        let check = IncidentSlaEngine::status_by_deadlines(&sla, at_risk, now);
+        // The owners are told of a deadline that has passed by now, unless they were told that the
+        // SLA missed the one it had.
+        let missed = check
+            .breach_type
+            .filter(|missed| !IncidentSlaEngine::was_told_of(&before, *missed, first_told_at));
+        let missed = missed.map(|missed| MissedDeadline::new(sla_id, &sla, missed, now));
+
+        let mut columns = Map::from_iter([
+            ("incidentSlaRuleId".to_string(), json!(matched.id)),
+            ("responseDeadline".to_string(), json!(sla.response_deadline)),
+            (
+                "resolutionDeadline".to_string(),
+                json!(sla.resolution_deadline),
+            ),
+        ]);
+        if check.new_status != before.status {
+            columns.insert("status".to_string(), json!(check.new_status));
+        }
+        let as_it_was = Map::from_iter([
+            ("_id".to_string(), json!(sla_id)),
+            ("version".to_string(), json!(version)),
+        ]);
+        let mut write = UpdateBy::new(as_it_was, columns, InteractionProps::root_no_hooks());
+        write.limit = 1;
+        write
+            .jobs
+            .extend(missed.map(|missed| (sla_id, missed.job())));
+        is_done &= service.update_by(table, write).await? > 0;
     }
-    Ok(())
+    Ok(is_done)
 }
 
 // ============================================================================

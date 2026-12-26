@@ -9,14 +9,14 @@ import path from "path";
  * The docs against what an update sets off.
  *
  * A severity change runs its side effects - the feed entry, the SLA
- * deadlines, the reminder rule and the severity-change metric - whichever
- * name it is written under, and writing back the severity a record holds
- * runs none of them. "Notify status page subscribers" is chosen when a record
- * is created: no project role may change it afterwards, and a write that a
- * workflow or a master admin still can make only stores it - it never sends
- * the 'created' message again, and turned off before that message has gone
- * out, the message is skipped. Markdown is not compiled, so these tests are
- * what notices when the pages and the server part ways.
+ * deadlines and status, the reminder rule and the severity-change metric -
+ * whichever name it is written under, and writing back the severity a record
+ * holds runs none of them. "Notify status page subscribers" is chosen when a
+ * record is created: no project role may change it afterwards, and a write
+ * that a workflow or a master admin still can make only stores it - it never
+ * sends the 'created' message again, and turned off before that message has
+ * gone out, the message is skipped. Markdown is not compiled, so these tests
+ * are what notices when the pages and the server part ways.
  */
 
 const CONTENT_DIR: string = path.resolve(
@@ -61,7 +61,9 @@ describe("changing an incident's severity", () => {
     expect(page).toContain(
       "the incident feed gets an **Incident updated** entry that names the new severity",
     );
-    expect(page).toContain("the incident's SLA deadlines are worked out again");
+    expect(page).toContain(
+      "the incident's SLA deadlines and status are worked out again",
+    );
     expect(page).toContain("its reminder rule is matched again");
     expect(page).toContain("the incident metrics count one severity change");
   });
