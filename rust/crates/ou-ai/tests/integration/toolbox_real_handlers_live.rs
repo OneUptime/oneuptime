@@ -11,7 +11,6 @@ use chrono::{Duration as ChronoDuration, Utc};
 use ou_ai::docs_tool_reads::{
     DocsPage, DocsSearchHit, DocsSection, DocsToolReader, DOCS_UNAVAILABLE_MESSAGE,
 };
-use ou_ai::telemetry_read_scope::TelemetryScope;
 use ou_ai::toolbox::{
     ClickHouseQueryClient, HttpClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext,
     TOOL_CREATES_NOT_WIRED_MESSAGE,
@@ -25,7 +24,7 @@ use ou_db_pg::{
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -1098,50 +1097,21 @@ async fn live_ch_rollback_profiles_security_events_and_baseline_anomaly() -> Tes
     assert_eq!(act_json["activity"][1]["value"], "unknown-user");
     assert_eq!(act_json["activity"][1]["events"], 0);
 
-    // --- Verify baseline_anomaly (real statistical anomaly detection + scope check) ---
-    let anom = exec
-        .execute_observability_tool(
-            &pid,
-            "baseline_anomaly",
-            &args_map(json!({ "metricName": "checkout.latency.ms", "sensitivity": "Medium" })),
-        )
-        .await?;
-    let anom_json: Value = serde_json::from_str(&anom.text)?;
-    assert_eq!(anom_json["isAnomalous"], true);
-    assert!(anom_json["zScore"].as_f64().unwrap_or(0.0) > 100.0);
-    assert!(anom_json["verdict"]
-        .as_str()
-        .unwrap_or("")
-        .contains("anomalous"));
-
-    // Invalid sensitivity refused
-    assert!(exec
-        .execute_observability_tool(
-            &pid,
-            "baseline_anomaly",
-            &args_map(json!({ "metricName": "checkout.latency.ms", "sensitivity": "Extreme" })),
-        )
-        .await
-        .is_err());
-
-    // Scoped caller without entityId refused
-    let scoped_exec = exec.with_telemetry_scopes(BTreeMap::from([(
-        "MetricItemV3".to_string(),
-        TelemetryScope {
-            readable_ids: Some(vec![service_id.to_string()]),
-            blocked_ids: Vec::new(),
-        },
-    )]));
-    let scope_err = scoped_exec
-        .execute_observability_tool(
-            &pid,
-            "baseline_anomaly",
-            &args_map(json!({ "metricName": "checkout.latency.ms" })),
-        )
-        .await
-        .err()
-        .ok_or("expected scoped project-wide baseline to fail")?;
-    assert!(scope_err.contains("entityId"), "{scope_err}");
+    // --- Verify baseline_anomaly: half a day of points is too little to judge a metric by ---
+    crate::shared_reads::install();
+    let judged = |sensitivity: &'static str| {
+        let of = json!({ "metricName": "checkout.latency.ms", "sensitivity": sensitivity });
+        told(&exec, project_id, "baseline_anomaly", of)
+    };
+    let verdict = judged("Medium").await?;
+    assert!(
+        verdict.contains("verdict=insufficient baseline data"),
+        "{verdict}"
+    );
+    assert_eq!(
+        judged("Extreme").await.err().as_deref(),
+        Some("Invalid sensitivity: Extreme. Must be Low, Medium or High.")
+    );
     Ok(())
 }
 

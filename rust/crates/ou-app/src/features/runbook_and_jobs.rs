@@ -10,7 +10,7 @@ use ou_ai::agentic::{
     ToolCallInterruption, ToolExecutionOutcome, UnavailableObservabilityExecutor,
 };
 use ou_ai::external_mcp::toolkit::{
-    ExternalMcpAccess, McpPurpose, McpRunToolkit, McpServerAllowance, CALL_MCP_TOOL, LIST_MCP_TOOLS,
+    ExternalMcpAccess, McpPurpose, McpRunToolkit, McpServerAllowance,
 };
 use ou_ai::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 use ou_ai::run_readers::RunReaders;
@@ -372,7 +372,7 @@ impl AiBackedRunbookStepExecutor {
 
         let mcp_extra_tools = mcp_toolkit
             .as_ref()
-            .map(|_| build_read_only_mcp_extra_tools())
+            .map(|toolkit| read_only_mcp_tools(toolkit))
             .unwrap_or_default();
         let mcp_instructions = mcp_toolkit.as_ref().map(|tk| tk.addendum());
 
@@ -545,13 +545,16 @@ fn read_raw_output_schema(payload: &Value) -> Option<Value> {
     }
 }
 
-fn build_read_only_mcp_extra_tools() -> Vec<ExternalReadOnlyMcpTool> {
-    build_full_toolbox_definitions(false, true)
+/// The tools a step reads the project's MCP servers with, which name the servers.
+fn read_only_mcp_tools(toolkit: &McpRunToolkit) -> Vec<ExternalReadOnlyMcpTool> {
+    // The tools of the servers, and what reads on in their long answers.
+    let reader = build_full_toolbox_definitions(false, true)
         .into_iter()
-        .filter(|def| {
-            // The tools of the servers, and what reads on in their long answers.
-            [LIST_MCP_TOOLS, CALL_MCP_TOOL, READ_TOOL_OUTPUT_TOOL_NAME].contains(&def.name.as_str())
-        })
+        .filter(|tool| tool.name == READ_TOOL_OUTPUT_TOOL_NAME);
+    toolkit
+        .tools()
+        .into_iter()
+        .chain(reader)
         .map(|definition| ExternalReadOnlyMcpTool {
             definition,
             is_read_only: true,

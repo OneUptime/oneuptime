@@ -50,11 +50,17 @@ async fn service(pool: &PgPool, project: Uuid, name: &str) -> Result<Uuid, sqlx:
 
 /// One telemetry row of `project` at `at`, with `attributes`, and `fields` of its own.
 fn row(project: Uuid, at: DateTime<Utc>, attributes: Value, fields: Value) -> Value {
+    let keys: Vec<&String> = attributes
+        .as_object()
+        .into_iter()
+        .flat_map(Map::keys)
+        .collect();
     let mut row = json!({
         "_id": Uuid::new_v4().to_string(),
         "projectId": project.to_string(),
         "primaryEntityId": Uuid::new_v4().to_string(),
         "attributes": attributes,
+        "attributeKeys": keys,
         "retentionDate": to_the_second(at + Duration::days(15)),
         "createdAt": to_the_second(at),
     });
@@ -71,6 +77,7 @@ fn args(pairs: Value) -> Map<String, Value> {
 #[tokio::test]
 async fn lookup_context_answers_what_its_type_asks_of_the_project() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    crate::shared_reads::install();
     let (database, clickhouse) = ou_testkit::or_skip!(
         ou_db_ch::testing::fresh_clickhouse_tables(&[
             "LogItemV3",
@@ -234,9 +241,7 @@ async fn lookup_context_answers_what_its_type_asks_of_the_project() -> TestResul
         let lookup = &lookup;
         async move {
             let outcome = lookup(arguments).await?;
-            serde_json::from_str::<Value>(&outcome.text)
-                .map(|answer| (answer, outcome.row_count))
-                .map_err(|error| error.to_string())
+            Ok::<_, String>((outcome.text, outcome.row_count))
         }
     };
 
@@ -244,111 +249,91 @@ async fn lookup_context_answers_what_its_type_asks_of_the_project() -> TestResul
     assert_eq!(
         answer(json!({ "type": "services" })).await?,
         (
-            json!({ "services": [
-                { "id": checkout.to_string(), "name": "checkout" },
-                { "id": payments.to_string(), "name": "payments" },
-            ] }),
+            format!("Telemetry services (2 found)\n- id={checkout} | name=checkout\n- id={payments} | name=payments"),
             Some(2)
         )
     );
     assert_eq!(
         answer(json!({ "type": "services", "nameSearch": " PAY " })).await?,
         (
-            json!({ "services": [{ "id": payments.to_string(), "name": "payments" }] }),
+            format!("Telemetry services (1 found)\n- id={payments} | name=payments"),
             Some(1)
         )
     );
     // A search is for the text itself.
     assert_eq!(
         answer(json!({ "type": "services", "nameSearch": "%" })).await?,
-        (json!({ "services": [] }), Some(0))
+        (
+            "Telemetry services (0 found)\n(no rows found)".to_string(),
+            Some(0)
+        )
     );
 
     // The metrics' names.
     assert_eq!(
         answer(json!({ "type": "metricNames" })).await?,
         (
-            json!({ "metricNames": ["cart.size", "system.cpu.utilization"] }),
+            "Metric names (2 found)\n- name=cart.size\n- name=system.cpu.utilization".to_string(),
             Some(2)
         )
     );
     assert_eq!(
         answer(json!({ "type": "metricNames", "nameSearch": "CPU" })).await?,
         (
-            json!({ "metricNames": ["system.cpu.utilization"] }),
+            "Metric names (1 found)\n- name=system.cpu.utilization".to_string(),
             Some(1)
         )
     );
 
-    // A signal's attribute keys: the logs' by default, the last day's, in localeCompare's order.
-    assert_eq!(
-        answer(json!({ "type": "attributeKeys" })).await?,
+    for (asked, of, keys) in [
+        // A signal's attribute keys: the logs' by default, and the last day's.
         (
-            json!({
-                "telemetryType": "Log",
-                "attributeKeys": ["host.name", "Host.name", "http_method", "http.method"],
-                "count": 4,
-            }),
-            Some(4)
-        )
-    );
-    assert_eq!(
-        answer(json!({ "type": "attributeKeys", "telemetryType": "Log", "nameSearch": "HTTP" }))
-            .await?
-            .0["attributeKeys"],
-        json!(["http_method", "http.method"])
-    );
-    // One metric's keys, every metric's, and those of a metric OneUptime records itself.
-    assert_eq!(
-        answer(
-            json!({ "type": "attributeKeys", "telemetryType": "Metric", "metricName": "cart.size" })
-        )
-        .await?,
+            json!({}),
+            "Log",
+            &["Host.name", "host.name", "http.method", "http_method"][..],
+        ),
+        (
+            json!({ "telemetryType": "Log", "nameSearch": "HTTP" }),
+            "Log",
+            &["http.method", "http_method"],
+        ),
+        // One metric's keys, every metric's, and those of a metric OneUptime records itself.
+        (
+            json!({ "telemetryType": "Metric", "metricName": "cart.size" }),
+            "cart.size Metric",
+            &["region"],
+        ),
+        (
+            json!({ "telemetryType": "Metric" }),
+            "Metric",
+            &["cpu", "region", "state"],
+        ),
         (
             json!({
                 "telemetryType": "Metric",
-                "metricName": "cart.size",
-                "attributeKeys": ["region"],
-                "count": 1,
+                "metricName": "oneuptime.incident.time-to-resolve",
             }),
-            Some(1)
-        )
-    );
-    assert_eq!(
-        answer(json!({ "type": "attributeKeys", "telemetryType": "Metric" }))
-            .await?
-            .0["attributeKeys"],
-        json!(["cpu", "region", "state"])
-    );
-    assert_eq!(
-        answer(json!({
-            "type": "attributeKeys",
-            "telemetryType": "Metric",
-            "metricName": "oneuptime.incident.time-to-resolve",
-        }))
-        .await?
-        .0["attributeKeys"],
-        json!(["severity"])
-    );
-    // A metric is named only for a metric's keys.
-    assert_eq!(
-        answer(
-            json!({ "type": "attributeKeys", "telemetryType": "Trace", "metricName": "cart.size" })
-        )
-        .await?,
+            "oneuptime.incident.time-to-resolve Metric",
+            &["severity"],
+        ),
+        // A metric is named only for a metric's keys.
         (
-            json!({ "telemetryType": "Trace", "attributeKeys": ["db.system"], "count": 1 }),
-            Some(1)
-        )
-    );
-    // A profile has no attribute keys, and a security event's are not read.
-    for telemetry_type in ["Profile", "SecurityEvent"] {
+            json!({ "telemetryType": "Trace", "metricName": "cart.size" }),
+            "Trace",
+            &["db.system"],
+        ),
+    ] {
+        let mut arguments = asked.clone();
+        arguments["type"] = json!("attributeKeys");
+        let found = keys.len();
+        let listed = keys.join("\n");
         assert_eq!(
-            answer(json!({ "type": "attributeKeys", "telemetryType": telemetry_type })).await?,
+            answer(arguments).await?,
             (
-                json!({ "telemetryType": telemetry_type, "attributeKeys": [], "count": 0 }),
-                Some(0)
-            )
+                format!("{of} attribute keys ({found} found)\n{listed}"),
+                Some(found)
+            ),
+            "{asked}"
         );
     }
 

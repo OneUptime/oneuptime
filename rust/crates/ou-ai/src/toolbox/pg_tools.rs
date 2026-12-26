@@ -5,31 +5,6 @@ use crate::agentic::ToolExecutionOutcome;
 use serde_json::Value;
 
 impl PgClickHouseToolExecutor {
-    /// `lookup_context`: the project's services, its metrics' names or a signal's attribute keys,
-    /// as `type` asks ([`crate::lookup_context`]), held to any viewer RBAC, telemetry scopes, and
-    /// company AI chat privacy on this executor.
-    pub(super) async fn tool_lookup_context(
-        &self,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let viewer = self
-            .viewer_resource_access
-            .as_ref()
-            .map(|(service, props)| (service.as_ref(), props));
-        crate::lookup_context::lookup_context(
-            &self.pool,
-            self.clickhouse.as_deref(),
-            self.caller.project_id,
-            args,
-            crate::lookup_context::LookupContextAccess {
-                viewer,
-                telemetry_scopes: self.telemetry_scopes.as_ref(),
-                reads_company_ai_chats: self.reads_company_ai_chats,
-            },
-        )
-        .await
-    }
-
     /// `who_is_told` and `get_setup_health`: who a monitor tells when it goes down, and the
     /// project's Setup Health, read as the viewer when `viewer_resource_access` is set, or as
     /// OneUptime for autonomous runs ([`crate::incidents_tool_reads`]).

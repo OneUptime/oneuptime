@@ -80,16 +80,10 @@ pub(super) async fn query_feature_flag_impact(
 
     // The services whose spans the caller may read, of them the one asked about; and the RUM
     // applications' sessions only when the caller may read those too.
-    let analytics = read.analytics()?;
-    let (project_id, span_scope) = analytics
-        .read_scope_of(read.credential()?, "SpanItemV3")
-        .await?;
+    let (project_id, span_scope) = read.telemetry_scope("SpanItemV3").await?;
     let requested = service_id.map(|id| vec![id.to_owned()]);
     let spans = filter_of(span_scope.to_service_filter(requested.as_deref(), None));
-    let rum = match analytics
-        .read_scope_of(read.credential()?, "RumSessionV1")
-        .await
-    {
+    let rum = match read.telemetry_scope("RumSessionV1").await {
         Ok((_, scope)) => Some(filter_of(
             scope.to_service_filter(requested.as_deref(), None),
         )),
@@ -97,7 +91,7 @@ pub(super) async fn query_feature_flag_impact(
     };
 
     let cohorts = cohorts::read(
-        &analytics.client,
+        &read.analytics()?.client,
         &Request {
             project_id: &project_id,
             start: window.start,
