@@ -11,7 +11,7 @@ use axum::http::Method;
 use chrono::Utc;
 use ou_db_pg::InteractionProps;
 use ou_domain_incidents::escalation::{
-    DirectPageAbout, DirectPageRequest, DirectPageTargets, PassOnRefusal,
+    DirectPageAbout, DirectPageAsk, DirectPageRequest, DirectPageTargets, PassOnRefusal,
 };
 use ou_domain_incidents::link_pages::render_acknowledge_page;
 use ou_domain_incidents::page_links::sign_page_link_token;
@@ -238,6 +238,7 @@ async fn whoever_a_person_paged_is_told_until_they_answer() -> TestResult {
                 user_ids: vec![ADA.to_string()],
                 ..DirectPageTargets::default()
             },
+            asked: DirectPageAsk::default(),
             workflow: None,
             is_observer_page: false,
         })

@@ -199,6 +199,9 @@ pub struct NotificationRouterState {
     /// Relays on-call run endings written directly by notification keypad stores into
     /// `ou-domain-incidents`' record feed (`OnCallDutyPolicyExecutionLogService.addRunStatusToFeed`).
     pub run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay,
+    /// The incidents domain's pages, once the server fills it: what "page @nawaz" in a chat
+    /// pages people with.
+    pub on_call_pages: crate::on_call_pages::OnCallPagesRelay,
     /// Optional AWS account root ARN for `GET /smtp-config/aws-role-setup`.
     pub server_aws_trusted_principal_arn: Option<String>,
     pub gateway_client: Option<Arc<CallAndSmsGatewayClient>>,
@@ -400,6 +403,7 @@ impl NotificationRouterState {
             keypad_answers: crate::on_call_answers::OnCallKeypadAnswersRelay::default(),
             on_call_duty: crate::on_call_duty::OnCallDutyRelay::default(),
             run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay::default(),
+            on_call_pages: crate::on_call_pages::OnCallPagesRelay::default(),
             server_aws_trusted_principal_arn: None,
             gateway_client: None,
             alternative_dispatcher: Arc::new(AlternativeTelephonyDispatcher::new()),

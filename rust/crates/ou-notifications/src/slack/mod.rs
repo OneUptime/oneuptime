@@ -30,6 +30,7 @@ pub(super) use crate::workspace_messaging::{ChannelMessage, MAX_CHANNEL_HISTORY_
 
 mod channel_names;
 mod client;
+pub(crate) mod typed_text;
 
 pub use channel_names::{NamedSlackChannel, SlackChannelNames};
 pub use client::*;

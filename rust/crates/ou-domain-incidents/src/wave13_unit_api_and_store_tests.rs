@@ -2,9 +2,9 @@
 //! link_pages + paging_feed::run_text sweep for `#16204`.
 
 use crate::escalation::{
-    DirectPageAbout, DirectPageRequest, DirectPageTargets, EscalationEngine, ExecutionLogRecord,
-    ExecutionLogTimelineRecord, NotDeliveredLevel, OnCallDutyPolicyStatus, RunPlace,
-    TriggeredRecordKind, UserOnCallLogRecord, UserOnCallLogTimelineRecord,
+    DirectPageAbout, DirectPageAsk, DirectPageRequest, DirectPageTargets, EscalationEngine,
+    ExecutionLogRecord, ExecutionLogTimelineRecord, NotDeliveredLevel, OnCallDutyPolicyStatus,
+    RunPlace, TriggeredRecordKind, UserOnCallLogRecord, UserOnCallLogTimelineRecord,
     RUN_WENT_THROUGH_EVERY_RULE_MESSAGE,
 };
 use crate::fire_drill::{build_who_is_told_from_monitor, MonitorWhoIsToldContext};
@@ -688,6 +688,7 @@ async fn wave13_escalation_direct_page_default_store_and_pure_helpers() -> TestR
                 team_ids: vec![Uuid::new_v4().to_string()],
                 schedule_ids: Vec::new(),
             },
+            asked: DirectPageAsk::default(),
             workflow: None,
             is_observer_page: false,
         })
@@ -708,6 +709,7 @@ async fn wave13_escalation_direct_page_default_store_and_pure_helpers() -> TestR
                 team_ids: Vec::new(),
                 schedule_ids: Vec::new(),
             },
+            asked: DirectPageAsk::default(),
             workflow: None,
             is_observer_page: false,
         })

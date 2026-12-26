@@ -168,7 +168,6 @@ impl WorkspaceMessaging for RecordingChannels {
     async fn archive_record_channels(&self, _record: &WorkspaceRecord, _markdown: &str) {}
     async fn refresh_channel_topic(&self, _record: &WorkspaceRecord) {}
     async fn refresh_announcement_card(&self, _record: &WorkspaceRecord) {}
-    fn refresh_on_call_policy_run_message(&self, _execution_log_id: &str) {}
     async fn post_playbook_approval(&self, _approval: &PlaybookApproval) -> usize {
         0
     }

@@ -38,7 +38,6 @@ ou-frontend-host = { version = "18.8.0", path = "../ou-frontend-host" }
 ou-http-kit.workspace = true
 ou-ingest = { version = "18.8.0", path = "../ou-ingest" }
 ou-jobs.workspace = true
-ou-markdown.workspace = true
 ou-mcp.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-monitor.workspace = true

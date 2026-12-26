@@ -1232,6 +1232,7 @@ async fn finish_slack_connect_request(
                     &request.workspace_user_id,
                     &answer_text,
                     None,
+                    request.slack.as_ref().and_then(|s| s.thread_ts.as_deref()),
                 )
                 .await
                 .is_ok();
