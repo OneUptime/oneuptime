@@ -4,13 +4,14 @@
 //! An answer offers a test page on one of its cards (a `ResourceCard` widget's
 //! `data.testPage`): the on-call policy's, or one to the person themselves. Once one is sent,
 //! its run is recorded on that card (`sent`), so the Dashboard draws what became of it after a
-//! reload. This server writes no such card itself (its answers have no cards yet), but an
-//! answer written before keeps its offer, and recording a test page on it works as in Node.
+//! reload, and the model is told of it when the conversation goes on (`test_page_notes`).
 
+use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use super::page_context::is_uuid_text;
+use crate::tool_serialize::parse_js_date;
 
 /// Who a test page was for (`OnCallTestPageKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,6 +152,27 @@ pub fn sent_of(execution_log_id: Uuid, sent_at: &str) -> Value {
     json!({ "executionLogId": execution_log_id.to_string(), "sentAt": sent_at })
 }
 
+/// A test page that was sent from an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SentTestPage {
+    /// Its run.
+    pub(super) execution_log_id: Uuid,
+    /// When it was sent.
+    pub(super) sent_at: DateTime<Utc>,
+}
+
+/// The test page that was sent from an answer, as the card that offers it keeps it
+/// (`getAnswerTestPageSent`); none for a card whose record names no run or no time.
+pub(super) fn test_page_sent(widgets: &[Value]) -> Option<SentTestPage> {
+    let offer = offer_on_card(widgets)?.offer;
+    let sent = offer.get("sent")?;
+    let run = sent.get("executionLogId")?.as_str()?;
+    Some(SentTestPage {
+        execution_log_id: is_uuid_text(run).then(|| Uuid::parse_str(run).ok())??,
+        sent_at: parse_js_date(sent.get("sentAt")?.as_str()?)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +222,31 @@ mod tests {
             ])
         );
         Ok(())
+    }
+
+    #[test]
+    fn the_test_page_that_was_sent_is_read_from_the_offering_card() {
+        const RUN: &str = "5f0e4a51-6a5b-4d7c-9f10-c0b1a2d3e4f5";
+        let sent = |sent: Value| {
+            let policy = json!({ "kind": "policy", "policyId": POLICY, "sent": sent });
+            test_page_sent(&[card(json!({ "kind": "self" })), card(policy)])
+        };
+        let read = sent(json!({ "executionLogId": RUN, "sentAt": "2026-11-19T10:15:00.000Z" }));
+        assert_eq!(
+            read.map(|sent| (sent.execution_log_id.to_string(), sent.sent_at.to_rfc3339())),
+            Some((RUN.to_string(), "2026-11-19T10:15:00+00:00".to_string()))
+        );
+        // Nothing was sent, or what is kept of it names no run or no time.
+        for kept in [
+            Value::Null,
+            json!({ "executionLogId": RUN }),
+            json!({ "executionLogId": RUN, "sentAt": "soon" }),
+            json!({ "executionLogId": "a run", "sentAt": "2026-11-19T10:15:00.000Z" }),
+        ] {
+            assert_eq!(sent(kept.clone()), None, "{kept}");
+        }
+        assert_eq!(test_page_sent(&[card(json!({ "kind": "self" }))]), None);
+        assert_eq!(test_page_sent(&[]), None);
     }
 
     #[test]
