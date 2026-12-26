@@ -44,7 +44,7 @@ pub(super) async fn check_status_page_rule(
     else {
         return Ok(());
     };
-    if row_text(&found, "statusPageId") != Some(page) {
+    if row_text(&found, "statusPageId") != Some(normalize(page).as_str()) {
         return Err(DbError::BadData(other_page.to_string()));
     }
     Ok(())
@@ -183,7 +183,8 @@ pub async fn check_template_read_by_caller(
 ) -> Result<(), DbError> {
     let query = json!({ "_id": id });
     let template = find_one(service, target, query, &["_id", "projectId"], props).await?;
-    if template.is_some_and(|template| row_text(&template, "projectId") == Some(project)) {
+    let project = normalize(project);
+    if template.is_some_and(|template| row_text(&template, "projectId") == Some(project.as_str())) {
         return Ok(());
     }
     Err(DbError::BadData(refusal.to_string()))
