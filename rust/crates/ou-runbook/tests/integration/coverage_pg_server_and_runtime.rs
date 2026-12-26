@@ -2344,8 +2344,8 @@ async fn runner_otlp_exporter_and_legacy_k8s_registration_cover_all_signals_and_
 }
 
 // ============================================================================
-// 4. `RunnerRuntime::run_until` covering Prometheus, OTLP, profiling warning,
-//    heartbeat/claim error -> recovery, job span/log export, & legacy k8s mode
+// 4. `RunnerRuntime::run_until` covering Prometheus, OTLP, heartbeat/claim
+//    error -> recovery, job span/log export, & legacy k8s mode
 // ============================================================================
 
 #[tokio::test]
@@ -2575,7 +2575,7 @@ async fn runner_runtime_covers_prometheus_otlp_recovery_job_export_and_legacy_k8
         let _ = axum::serve(listener, app).await;
     });
 
-    // Run 1: Static runner with Prometheus + OTLP + collector + profiling warning + heartbeat/claim recovery + job OTLP spans
+    // Run 1: Static runner with Prometheus + OTLP + collector + heartbeat/claim recovery + job OTLP spans
     let tmp = TempDir::new()?;
     let metrics_port = free_port()?;
     let prom_port = free_port()?;
@@ -2602,8 +2602,6 @@ async fn runner_runtime_covers_prometheus_otlp_recovery_job_export_and_legacy_k8
     cfg.heartbeat_interval_ms = 60;
     cfg.poll_interval_ms = 100;
     cfg.otlp_metric_export_interval_ms = 100;
-    cfg.profiling.enabled = true;
-    cfg.profiling.server_address = Some("http://pyroscope.internal:4040".to_string());
 
     let collector = OwnTelemetryCollector::new();
     collector.configure(true, true, false, 1.0);

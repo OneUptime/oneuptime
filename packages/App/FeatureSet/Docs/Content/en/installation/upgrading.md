@@ -3637,7 +3637,6 @@ below. The renames, if you manage `config.env` or overrides by hand:
 | `AI_AGENT_ONEUPTIME_URL`         | `ONEUPTIME_RUNNER_ONEUPTIME_URL`   |
 | `AI_AGENT_PORT`                  | `ONEUPTIME_RUNNER_PORT`            |
 | `DISABLE_TELEMETRY_FOR_AI_AGENT` | `DISABLE_TELEMETRY_FOR_RUNNER`     |
-| `ENABLE_PROFILING_FOR_AI_AGENT`  | `ENABLE_PROFILING_FOR_RUNNER`      |
 
 The old `AI_AGENT_*` lines can stay in `config.env`; nothing reads them
 anymore.

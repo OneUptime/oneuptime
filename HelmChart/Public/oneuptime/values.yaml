@@ -3348,7 +3348,6 @@ probes:
     #     - "1.1.1.1"
     # dnsPolicy: ClusterFirst
     disableTelemetryCollection: false
-    enableProfiling: false
     disableAutoscaler: false
     # Per-service autoscaling (HorizontalPodAutoscaler) override. Any key omitted
     # here inherits the global `autoscaling:` block. Only takes effect when the
@@ -4156,7 +4155,6 @@ home:
   enabled: false
   replicaCount: 1
   disableTelemetryCollection: false
-  enableProfiling: false
   disableAutoscaler: false
   # Per-service autoscaling (HorizontalPodAutoscaler) override. Any key omitted
   # here inherits the global `autoscaling:` block. Only takes effect when the
@@ -4270,7 +4268,6 @@ app:
   clickhouseMaxOpenConnections: 100
   clickhouseIngestMaxOpenConnections:
   disableTelemetryCollection: false
-  enableProfiling: false
   disableAutoscaler: false
   # Per-service autoscaling (HorizontalPodAutoscaler) override. Any key omitted
   # here inherits the global `autoscaling:` block. Only takes effect when the
@@ -4429,7 +4426,6 @@ worker:
   clickhouseMaxOpenConnections: 100
   clickhouseIngestMaxOpenConnections:
   disableTelemetryCollection: false
-  enableProfiling: false
   disableAutoscaler: false
   # Per-service autoscaling (HorizontalPodAutoscaler) override. Any key omitted
   # here inherits the global `autoscaling:` block. Only takes effect when the
@@ -4545,7 +4541,6 @@ criticalWorker:
   # and kept, ahead of the others when the nodes run short. Empty: none.
   priorityClassName: ""
   disableTelemetryCollection: false
-  enableProfiling: false
   disableAutoscaler: false
   # Per-service autoscaling (HorizontalPodAutoscaler) override, as
   # worker.autoscaling, while KEDA does not scale these pods.
@@ -4664,7 +4659,6 @@ telemetryWriter:
   clickhouseMaxOpenConnections: 100
   clickhouseIngestMaxOpenConnections:
   disableTelemetryCollection: false
-  enableProfiling: false
   # OPT-IN CPU/memory HPA. Unlike other services, the global `autoscaling:`
   # block never applies to this tier — only this explicit enable does.
   # Since inserts are fire-and-forget (query slots free almost instantly),
@@ -4760,7 +4754,6 @@ ingest:
   # Override the per-pod Postgres pool ceiling (DATABASE_MAX_OPEN_CONNECTIONS).
   databaseMaxOpenConnections:
   disableTelemetryCollection: false
-  enableProfiling: false
   disableAutoscaler: false
   # Per-service autoscaling (HorizontalPodAutoscaler) override.
   # autoscaling:
@@ -4847,7 +4840,6 @@ globalRunner:
   # unchanged. (The name is from before GitLab's short-lived tokens.)
   codeFixGitHubOnly: false
   disableTelemetryCollection: false
-  enableProfiling: false
   # The global Runner's key (optional — generated and kept in the release
   # secrets when not provided). The server and the global Runner both read it.
   key:

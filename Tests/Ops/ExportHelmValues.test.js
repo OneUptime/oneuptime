@@ -1517,15 +1517,6 @@ const WHERE = {
   OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY: {
     env: "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
   },
-  ENABLE_PROFILING_FOR_APP: { env: "ENABLE_PROFILING", workload: "app" },
-  ENABLE_PROFILING_FOR_PROBE: {
-    env: "ENABLE_PROFILING",
-    workload: "probe-one",
-  },
-  ENABLE_PROFILING_FOR_RUNNER: {
-    env: "ENABLE_PROFILING",
-    workload: "global-runner",
-  },
   // The chart writes it only for a Valkey reached through Sentinel, which
   // config.env has no settings for: it is checked in the values.
   VALKEY_TLS_SENTINEL_MODE: { values: "externalValkey.tls.sentinelMode" },

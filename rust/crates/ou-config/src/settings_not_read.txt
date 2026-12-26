@@ -23,6 +23,10 @@ DATABASE_MIGRATIONS_HOST	18.7.0	The commands that wrote a database migration fro
 DATABASE_MIGRATIONS_PORT	18.7.0	The commands that wrote a database migration from the models are gone: a migration is an SQL file in the repository.	5400
 DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS	18.7.0	A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both.
 DISABLE_TELEMETRY_FOR_TEST_SERVER	18.7.0	The test server sends no telemetry of its own, so there is nothing to turn off.	true	false
+ENABLE_PROFILING	18.7.0	OneUptime's services have no profiler, so there is nothing to turn on.	false
+ENABLE_PROFILING_FOR_APP	18.7.0	OneUptime's services have no profiler, so there is nothing to turn on.	false
+ENABLE_PROFILING_FOR_PROBE	18.7.0	OneUptime's services have no profiler, so there is nothing to turn on.	false
+ENABLE_PROFILING_FOR_RUNNER	18.7.0	OneUptime's services have no profiler, so there is nothing to turn on.	false
 ENABLE_PROFILING_FOR_TEST_SERVER	18.7.0	The test server has no profiler, so there is nothing to turn on.	false
 ERROR_STACK_TRACE_LIMIT	18.7.0	OneUptime's server is written in Rust, and the scripts it runs report errors without a stack trace, so there is no stack trace depth to set.
 EXIT_ON_UNCAUGHT_EXCEPTION	18.7.0	OneUptime's server is written in Rust, not run by Node.js: a panic, the only error its code does not handle, ends the request or the job it happened in, and the server keeps running.

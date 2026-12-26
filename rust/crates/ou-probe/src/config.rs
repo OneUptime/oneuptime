@@ -15,10 +15,9 @@ use ou_http_kit::program_user_agent;
 use ou_runtime::own_telemetry::{
     describe_signals_exported_without_a_header, describe_unreadable_otlp_headers,
     exports_otlp_signal, read_bounded_ms, read_k8s_service_account_namespace, read_otlp_headers,
-    read_prometheus_port, read_standard_otlp_headers, resolve_otlp_signal_headers,
-    service_resource_attributes, OtlpResourceAttribute, OtlpSignal, ProfilingConfig, TracesSampler,
-    NOT_SERVED_WITH_TELEMETRY_OFF, OTLP_ENDPOINT_SETTING, OTLP_HEADERS_SETTING, OTLP_SIGNALS,
-    PROFILING_MISSING_ENDPOINT_WARNING, PROMETHEUS_PORT_SETTING,
+    read_prometheus_port, resolve_otlp_signal_headers, service_resource_attributes,
+    OtlpResourceAttribute, OtlpSignal, TracesSampler, NOT_SERVED_WITH_TELEMETRY_OFF,
+    OTLP_ENDPOINT_SETTING, OTLP_HEADERS_SETTING, OTLP_SIGNALS, PROMETHEUS_PORT_SETTING,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -272,8 +271,6 @@ pub struct ProbeConfig {
     pub json_logs: bool,
     /// Disables probe self-telemetry exports (`DISABLE_TELEMETRY`, default `false`).
     pub disable_telemetry: bool,
-    /// Enables continuous profiling flag (`ENABLE_PROFILING`, default `false`).
-    pub enable_profiling: bool,
     /// Optional OTLP HTTP exporter endpoint (`OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT`).
     pub otlp_endpoint: Option<String>,
     /// Optional OTLP HTTP exporter headers (`OPENTELEMETRY_EXPORTER_OTLP_HEADERS`, parsed via
@@ -312,9 +309,6 @@ pub struct ProbeConfig {
     /// OpenTelemetry resource attributes (service + Kubernetes/host identity).
     #[serde(skip)]
     pub telemetry_resource: Vec<OtlpResourceAttribute>,
-    /// Profiling configuration derived from `ENABLE_PROFILING` and OTLP settings (`Profiling.ts`).
-    #[serde(skip)]
-    pub profiling: ProfilingConfig,
     /// The certificate authorities of your own in the file `NODE_EXTRA_CA_CERTS` names,
     /// trusted beside the public ones in every TLS connection the probe makes.
     #[serde(skip)]
@@ -769,7 +763,6 @@ fn parse_passive_receiver_settings(
 
 struct SelfTelemetrySettings {
     disable_telemetry: bool,
-    enable_profiling: bool,
     otlp_endpoint: Option<String>,
     otlp_headers: BTreeMap<String, String>,
     otlp_traces_headers: BTreeMap<String, String>,
@@ -785,7 +778,6 @@ struct SelfTelemetrySettings {
     prometheus_port: Option<u16>,
     prometheus_host: String,
     telemetry_resource: Vec<OtlpResourceAttribute>,
-    profiling: ProfilingConfig,
 }
 
 fn parse_self_telemetry_settings(
@@ -796,7 +788,6 @@ fn parse_self_telemetry_settings(
     warnings: &mut Vec<ConfigWarning>,
 ) -> SelfTelemetrySettings {
     let disable_telemetry = env.parse_switch("DISABLE_TELEMETRY", false, false, warnings);
-    let enable_profiling = env.parse_switch("ENABLE_PROFILING", false, false, warnings);
     let otlp_endpoint = env
         .get_non_empty(OTLP_ENDPOINT_SETTING)
         .map(|s| s.trim_end_matches('/').to_string());
@@ -899,22 +890,9 @@ fn parse_self_telemetry_settings(
         &|key| env.get(key).map(ToString::to_string),
         &read_k8s_service_account_namespace,
     );
-    let profiling = ProfilingConfig::build(
-        enable_profiling,
-        otlp_endpoint.as_deref(),
-        &otlp_headers,
-        &read_standard_otlp_headers(standard_common),
-    );
-    if profiling.enabled && profiling.server_address.is_none() {
-        warnings.push(ConfigWarning {
-            key: "ENABLE_PROFILING".to_string(),
-            message: PROFILING_MISSING_ENDPOINT_WARNING.to_string(),
-        });
-    }
 
     SelfTelemetrySettings {
         disable_telemetry,
-        enable_profiling,
         otlp_endpoint,
         otlp_headers,
         otlp_traces_headers,
@@ -932,7 +910,6 @@ fn parse_self_telemetry_settings(
         prometheus_port,
         prometheus_host,
         telemetry_resource,
-        profiling,
     }
 }
 
@@ -1166,7 +1143,6 @@ impl ProbeConfig {
             probe_version,
             json_logs: log_format == "json",
             disable_telemetry: telemetry.disable_telemetry,
-            enable_profiling: telemetry.enable_profiling,
             otlp_endpoint: telemetry.otlp_endpoint,
             otlp_headers: telemetry.otlp_headers,
             otlp_traces_headers: telemetry.otlp_traces_headers,
@@ -1182,7 +1158,6 @@ impl ProbeConfig {
             prometheus_port: telemetry.prometheus_port,
             prometheus_host: telemetry.prometheus_host,
             telemetry_resource: telemetry.telemetry_resource,
-            profiling: telemetry.profiling,
             trusted_cas,
             proxy,
             warnings,
@@ -1299,7 +1274,6 @@ impl ProbeConfig {
             "discoveryReverseDnsBudgetMs": self.discovery_reverse_dns_budget_ms,
             "discoveryNetbiosMaxHosts": self.discovery_netbios_max_hosts,
             "disableTelemetry": self.disable_telemetry,
-            "enableProfiling": self.enable_profiling,
             "otlpEndpointConfigured": self.otlp_endpoint.is_some(),
             "prometheusPort": self.prometheus_port,
         })
@@ -1965,7 +1939,6 @@ mod tests {
             ("PROBE_KEY", "a-strong-random-key-for-telemetry"),
             ("PROBE_SNMP_GET_CHUNK_SIZE", "8"),
             ("DISABLE_TELEMETRY", "true"),
-            ("ENABLE_PROFILING", "true"),
             (
                 "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
                 "https://otel.example.com/",
@@ -1984,7 +1957,6 @@ mod tests {
         let cfg = ProbeConfig::from_env(&env, None)?;
         assert_eq!(cfg.snmp_get_chunk_size, 8);
         assert!(cfg.disable_telemetry);
-        assert!(cfg.enable_profiling);
         assert_eq!(
             cfg.otlp_endpoint.as_deref(),
             Some("https://otel.example.com")
@@ -2023,7 +1995,7 @@ mod tests {
     }
 
     #[test]
-    fn otlp_headers_intervals_prometheus_and_profiling_follow_node_rules(
+    fn otlp_headers_intervals_and_prometheus_follow_node_rules(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let base = [
             ("ONEUPTIME_URL", "https://oneuptime.example.com"),
@@ -2046,7 +2018,6 @@ mod tests {
             ("OTEL_METRIC_EXPORT_INTERVAL", "15000"),
             ("OTEL_METRIC_EXPORT_TIMEOUT", "45000"),
             ("OPENTELEMETRY_PROMETHEUS_PORT", "not-a-port"),
-            ("ENABLE_PROFILING", "true"),
         ]));
         let cfg = ProbeConfig::from_env(&env_semi, None)?;
         assert_eq!(
@@ -2079,13 +2050,8 @@ mod tests {
             .warnings
             .iter()
             .any(|w| w.key == PROMETHEUS_PORT_SETTING && w.message.contains("1 to 65535")));
-        assert_eq!(
-            cfg.profiling.server_address.as_deref(),
-            Some("https://oneuptime.example.com/pyroscope")
-        );
-        assert_eq!(cfg.profiling.auth_token.as_deref(), Some("abc=="));
 
-        // Endpoint without any header warns; ENABLE_PROFILING without endpoint warns.
+        // Endpoint without any header warns.
         let env_missing = EnvSource::from_pairs(base.into_iter().chain([(
             "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
             "http://collector:4318",
@@ -2094,13 +2060,6 @@ mod tests {
         assert!(cfg_missing.warnings.iter().any(|w| {
             w.key == OTLP_HEADERS_SETTING
                 && w.message == ou_runtime::own_telemetry::NOTHING_EXPORTED_WITHOUT_A_HEADER
-        }));
-
-        let env_prof_no_ep =
-            EnvSource::from_pairs(base.into_iter().chain([("ENABLE_PROFILING", "true")]));
-        let cfg_prof = ProbeConfig::from_env(&env_prof_no_ep, None)?;
-        assert!(cfg_prof.warnings.iter().any(|w| {
-            w.key == "ENABLE_PROFILING" && w.message == PROFILING_MISSING_ENDPOINT_WARNING
         }));
         Ok(())
     }

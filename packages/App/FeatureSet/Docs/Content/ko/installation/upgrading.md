@@ -1090,7 +1090,6 @@ Compose 서비스 `ai-agent` 는 이제 `runner` 입니다. 일반적인 `npm ru
 | `AI_AGENT_ONEUPTIME_URL` | `ONEUPTIME_RUNNER_ONEUPTIME_URL` |
 | `AI_AGENT_PORT` | `ONEUPTIME_RUNNER_PORT` |
 | `DISABLE_TELEMETRY_FOR_AI_AGENT` | `DISABLE_TELEMETRY_FOR_RUNNER` |
-| `ENABLE_PROFILING_FOR_AI_AGENT` | `ENABLE_PROFILING_FOR_RUNNER` |
 
 기존 `AI_AGENT_*` 줄은 `config.env` 에 남겨 두어도 됩니다. 이제 아무것도 그것을 읽지 않습니다.
 
