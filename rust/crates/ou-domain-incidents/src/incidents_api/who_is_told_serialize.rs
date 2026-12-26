@@ -2,7 +2,7 @@
 //! cards (`#16606`).
 
 use super::who_is_told_pg::{
-    match_event_workspace_rules, match_monitor_workspace_rules, LoadedDependency,
+    match_event_workspace_rules, match_monitor_workspace_rules, FirstStates, LoadedDependency,
     LoadedMaintenanceWindow, LoadedStatusPage, LoadedWorkflow, LoadedWorkspaceRule,
 };
 use super::*;
@@ -252,6 +252,9 @@ pub(super) struct SerializeCtx<'a> {
     pub(super) project_owners: &'a [(String, String)],
     /// The people who own the monitor, by name: themselves, or as members of a team that does.
     pub(super) monitor_owners: &'a [String],
+    /// Whom the monitor's lists of owners name, by id: the people, then the teams.
+    pub(super) monitor_owner_ids: &'a [String],
+    pub(super) first_states: &'a FirstStates,
     pub(super) user_names: &'a HashMap<String, String>,
     pub(super) team_names: &'a HashMap<String, String>,
     pub(super) status_pages: &'a [LoadedStatusPage],
@@ -286,6 +289,7 @@ pub(super) fn serialize_criteria(
             let status_ws_rules = match_monitor_workspace_rules(
                 ctx.workspace_rules,
                 ctx.monitor,
+                ctx.monitor_owner_ids,
                 st_id,
                 ctx.readable,
             );
@@ -688,7 +692,13 @@ fn serialize_event(
         }
     }
 
-    let ws_rules = match_event_workspace_rules(ctx.workspace_rules, ctx.monitor, ev, ctx.readable);
+    let ws_rules = match_event_workspace_rules(
+        ctx.workspace_rules,
+        ctx.monitor,
+        ctx.first_states,
+        ev,
+        ctx.readable,
+    );
     for wr in &ws_rules {
         if let Some(id) = wr.get("id").and_then(Value::as_str) {
             acc.workspace_rule_ids.insert(id.to_lowercase());

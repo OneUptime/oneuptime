@@ -27,6 +27,7 @@ use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_notifications::workspace_user_groups::TeamsAppCredentials;
+use ou_notifications::ComingRecord;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{AssertSqlSafe, PgPool, Row};
@@ -324,14 +325,19 @@ impl World {
     }
 
     async fn rule(&self, workspace: &str, rule: Value) -> TestResult<Uuid> {
+        self.rule_about("Incident", workspace, rule).await
+    }
+
+    async fn rule_about(&self, event_type: &str, workspace: &str, rule: Value) -> TestResult<Uuid> {
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "WorkspaceNotificationRule" ("_id", "version", "projectId", "name",
                    "eventType", "workspaceType", "notificationRule")
-               VALUES ($1, 1, $2, 'War room', 'Incident', $3, $4)"#,
+               VALUES ($1, 1, $2, 'War room', $3, $4, $5)"#,
         )
         .bind(id)
         .bind(self.project)
+        .bind(event_type)
         .bind(workspace)
         .bind(rule)
         .execute(&self.pool)
@@ -1688,5 +1694,290 @@ async fn a_run_s_message_is_where_somebody_paged_from_too() -> TestResult {
     world.forget_calls();
     world.draw(id, &run).await?;
     assert_eq!(world.call_count(), 0);
+    Ok(())
+}
+
+/// A condition of a rule: what it checks, how, a value that holds and one that does not.
+type Condition = (&'static str, &'static str, Value, Value);
+
+/// What a monitor would open is on the card "When this goes down" before it happens, with the
+/// rules that will post about it. Whatever a rule checks, it answers for a [`ComingRecord`] as it
+/// does for the record once that is there: an incident, an alert, a monitor with its status
+/// changed.
+#[tokio::test]
+async fn a_rule_says_beforehand_whether_it_will_post() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    let ada = world.person("Ada", "ada@acme.test", None).await?;
+    let incident = world.incident("Checkout is down").await?;
+    let (project, incident_id) = (world.project, &incident.id);
+    let [team, shop, urgent, offline, monitor, open, slow, alert, other] =
+        std::array::from_fn(|_| Uuid::new_v4());
+    for sql in [
+        format!(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+               VALUES ('{team}', 1, '{project}', 'Shop', 'shop')"#
+        ),
+        format!(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+               VALUES ('{shop}', 1, '{project}', 'shop', 'shop', '#22c55e'),
+                      ('{urgent}', 1, '{project}', 'urgent', 'urgent', '#ef4444')"#
+        ),
+        format!(
+            r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color",
+                   "priority")
+               VALUES ('{offline}', 1, '{project}', 'Offline', 'offline', '#dc2626', 2)"#
+        ),
+        format!(
+            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug",
+                   "monitorType", "currentMonitorStatusId")
+               VALUES ('{monitor}', 1, '{project}', 'Checkout', 'checkout', 'Website', '{offline}')"#
+        ),
+        format!(
+            r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ('{monitor}', '{shop}')"#
+        ),
+        format!(
+            r#"INSERT INTO "MonitorOwnerUser" ("version", "projectId", "monitorId", "userId")
+               VALUES (1, '{project}', '{monitor}', '{ada}')"#
+        ),
+        format!(
+            r#"UPDATE "Incident" SET "description" = 'Cards are refused.'
+               WHERE "_id" = '{incident_id}'"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId")
+               VALUES ('{incident_id}', '{monitor}')"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId")
+               VALUES ('{incident_id}', '{urgent}')"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentOwnerTeam" ("version", "projectId", "incidentId", "teamId")
+               VALUES (1, '{project}', '{incident_id}', '{team}')"#
+        ),
+        format!(
+            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order",
+                   "isCreatedState")
+               VALUES ('{open}', 1, '{project}', 'Open', '#dc2626', 1, TRUE)"#
+        ),
+        format!(
+            r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color",
+                   "order")
+               VALUES ('{slow}', 1, '{project}', 'Slow', 'slow', '#f59e0b', 1)"#
+        ),
+        format!(
+            r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "description",
+                   "alertNumber", "currentAlertStateId", "alertSeverityId", "monitorId")
+               VALUES ('{alert}', 1, '{project}', 'Checkout is slow', 'It answers late.', 7,
+                   '{open}', '{slow}', '{monitor}')"#
+        ),
+        format!(
+            r#"INSERT INTO "AlertLabel" ("alertId", "labelId") VALUES ('{alert}', '{urgent}')"#
+        ),
+        format!(
+            r#"INSERT INTO "AlertOwnerUser" ("version", "projectId", "alertId", "userId")
+               VALUES (1, '{project}', '{alert}', '{ada}')"#
+        ),
+    ] {
+        world.execute(sql).await?;
+    }
+    let text = |id: Uuid| Some(id.to_string());
+    let numbered = |number| WorkspaceChannelNameSource::Numbered {
+        number,
+        number_with_prefix: None,
+    };
+    let about = |event_type, id: Uuid| {
+        WorkspaceRecord::new(project.to_string(), event_type, id.to_string())
+    };
+    let of_monitor = ComingRecord {
+        monitor_id: monitor.to_string(),
+        monitor_label_ids: vec![shop.to_string()],
+        label_ids: vec![urgent.to_string()],
+        ..ComingRecord::default()
+    };
+    let monitors: [Condition; 2] = [
+        ("Monitors", "Contains Any", json!([monitor]), json!([other])),
+        (
+            "Monitor Labels",
+            "Contains Any",
+            json!([shop]),
+            json!([urgent]),
+        ),
+    ];
+    let (created, later) = (world.states[0].1, world.states[1].1);
+    let cases: [(
+        WorkspaceRecord,
+        WorkspaceChannelNameSource,
+        ComingRecord,
+        Vec<Condition>,
+    ); 3] = [
+        (
+            incident.clone(),
+            numbered(42),
+            ComingRecord {
+                title: "Checkout is down".to_string(),
+                description: "Cards are refused.".to_string(),
+                state_id: text(created),
+                severity_id: text(world.severity),
+                owner_ids: vec![team.to_string()],
+                ..of_monitor.clone()
+            },
+            vec![
+                ("Incident Title", "Contains", json!("down"), json!("slow")),
+                (
+                    "Incident Description",
+                    "Contains",
+                    json!("refused"),
+                    json!("late"),
+                ),
+                (
+                    "Incident State",
+                    "Contains Any",
+                    json!([created]),
+                    json!([later]),
+                ),
+                (
+                    "Incident Severity",
+                    "Contains Any",
+                    json!([world.severity]),
+                    json!([slow]),
+                ),
+                (
+                    "Incident Labels",
+                    "Contains Any",
+                    json!([urgent]),
+                    json!([shop]),
+                ),
+                (
+                    "Incident Owner",
+                    "Contains Any",
+                    json!([other, team]),
+                    json!([ada]),
+                ),
+                monitors[0].clone(),
+                monitors[1].clone(),
+            ],
+        ),
+        (
+            about(WorkspaceEventType::Alert, alert),
+            numbered(7),
+            ComingRecord {
+                title: "Checkout is slow".to_string(),
+                description: "It answers late.".to_string(),
+                state_id: text(open),
+                severity_id: text(slow),
+                owner_ids: vec![ada.to_string()],
+                ..of_monitor
+            },
+            vec![
+                ("Alert Title", "Contains", json!("slow"), json!("down")),
+                (
+                    "Alert Description",
+                    "Contains",
+                    json!("late"),
+                    json!("refused"),
+                ),
+                (
+                    "Alert State",
+                    "Contains Any",
+                    json!([open]),
+                    json!([created]),
+                ),
+                (
+                    "Alert Severity",
+                    "Contains Any",
+                    json!([slow]),
+                    json!([world.severity]),
+                ),
+                (
+                    "Alert Labels",
+                    "Contains Any",
+                    json!([urgent]),
+                    json!([shop]),
+                ),
+                ("Alert Owner", "Contains Any", json!([ada]), json!([team])),
+                monitors[0].clone(),
+                monitors[1].clone(),
+            ],
+        ),
+        (
+            about(WorkspaceEventType::Monitor, monitor),
+            WorkspaceChannelNameSource::Named {
+                name: "Checkout".to_string(),
+            },
+            ComingRecord {
+                title: "Checkout".to_string(),
+                label_ids: vec![shop.to_string()],
+                monitor_id: monitor.to_string(),
+                monitor_type: Some("Website".to_string()),
+                monitor_status_id: text(offline),
+                owner_ids: vec![ada.to_string()],
+                ..ComingRecord::default()
+            },
+            vec![
+                (
+                    "Monitor Name",
+                    "Starts With",
+                    json!("Check"),
+                    json!("Search"),
+                ),
+                (
+                    "Monitor Type",
+                    "Contains Any",
+                    json!(["Website"]),
+                    json!(["Ping"]),
+                ),
+                (
+                    "Monitor Status",
+                    "Contains Any",
+                    json!([offline]),
+                    json!([other]),
+                ),
+                ("Monitor Owner", "Contains Any", json!([ada]), json!([team])),
+                monitors[0].clone(),
+                monitors[1].clone(),
+            ],
+        ),
+    ];
+    for (record, name, coming, conditions) in cases {
+        let will_post = coming.rule_matcher(record.event_type);
+        let rule = |how: &Value, check_on: &str, condition: &str, value: &Value| {
+            json!({
+                "shouldCreateNewChannel": true, "filterCondition": how,
+                "filters": [{ "checkOn": check_on, "conditionType": condition, "value": value }],
+            })
+        };
+        let mut asked = Vec::new();
+        for (check_on, condition, holds, fails) in &conditions {
+            asked.push((rule(&json!("All"), check_on, condition, holds), true));
+            asked.push((rule(&json!("Any"), check_on, condition, fails), false));
+        }
+        // No form makes these: a rule that says neither "All" nor "Any" posts nothing, and a
+        // condition that does not say how it compares is none.
+        let (check_on, condition, holds, _) = &conditions[0];
+        asked.push((rule(&Value::Null, check_on, condition, holds), false));
+        asked.push((rule(&json!("All"), check_on, "", holds), true));
+        let mut rules = Vec::new();
+        for (rule, is_matched) in asked {
+            assert_eq!(will_post(&rule), is_matched, "{rule}");
+            let id = world
+                .rule_about(record.event_type.as_str(), "Slack", rule.clone())
+                .await?;
+            rules.push((id.to_string(), rule, is_matched));
+        }
+        // Every rule that matches opens the one channel, which names them all.
+        let opened = world
+            .engine
+            .open_record_channels(&record, &name, false)
+            .await;
+        assert_eq!(opened.channels.len(), 1);
+        let posting = &opened.channels[0].notification_rule_ids;
+        for (id, rule, is_matched) in rules {
+            assert_eq!(posting.contains(&id), is_matched, "{rule}");
+        }
+    }
     Ok(())
 }
