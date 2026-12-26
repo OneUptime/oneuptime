@@ -33,7 +33,7 @@ pub(super) async fn validate_totp(
         .get("id")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let (mut user, app) = state
+    let (user, app) = state
         .store
         .find_totp_authenticator(app_id)
         .await?
@@ -63,19 +63,25 @@ pub(super) async fn validate_totp(
     if let Some(refusal) = refusal {
         return Err(DomainError::BadData(refusal.to_string()));
     }
-    let apps = user.totp_authenticators.iter_mut();
-    apps.filter(|row| row.id == app.id)
-        .for_each(|row| row.is_verified = true);
-    let mut backup_codes = Vec::new();
-    if user.backup_code_hashes.is_empty() {
-        let generated = generate_backup_codes(&user.id, &state.config.encryption_secret);
-        let (shown, hashes): (Vec<String>, Vec<String>) = generated.into_iter().unzip();
-        user.backup_codes_total_count = hashes.len();
-        user.backup_code_hashes = hashes;
-        user.backup_codes_generated_at_ms = Some(state.now_ms());
-        backup_codes = shown;
+    // Codes that are there stay: they are on a list the person printed.
+    let generated = if user.backup_code_hashes.is_empty() {
+        generate_backup_codes(&user.id, &state.config.encryption_secret)
+    } else {
+        Vec::new()
+    };
+    let (backup_codes, hashes): (Vec<String>, Vec<String>) = generated.into_iter().unzip();
+    let confirmed = AccountChange::AuthenticatorConfirmed {
+        app_id: &app.id,
+        first_codes: BackupCodeSet {
+            hashes: &hashes,
+            made_at_ms: state.now_ms(),
+        },
+    };
+    if !state.store.change_account(&user.id, confirmed).await? {
+        return Err(DomainError::BadData(
+            TOTP_AUTH_NOT_FOUND_MESSAGE.to_string(),
+        ));
     }
-    state.store.upsert_user(user.clone()).await?;
     if !backup_codes.is_empty() {
         let count = backup_codes.len();
         let origin = state.request_origins.read(&headers, peer);
@@ -112,7 +118,7 @@ pub(super) async fn generate_user_backup_codes(
 ) -> Result<Response, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let uid = assert_backup_code_session(&props)?;
-    let mut user = require_user(&state, &uid).await?;
+    let user = require_user(&state, &uid).await?;
     assert_may_change_local_sign_in(&state, &user).await?;
     // Node requires reauthentication only when replacing existing unused backup codes.
     if !user.backup_code_hashes.is_empty() {
@@ -123,11 +129,12 @@ pub(super) async fn generate_user_backup_codes(
         .backup_codes_total_count
         .max(user.backup_code_hashes.len());
     let generated = generate_backup_codes(&user.id, &state.config.encryption_secret);
-    let plain_codes: Vec<String> = generated.iter().map(|(plain, _)| plain.clone()).collect();
-    user.backup_code_hashes = generated.into_iter().map(|(_, h)| h).collect();
-    user.backup_codes_total_count = user.backup_code_hashes.len();
-    user.backup_codes_generated_at_ms = Some(state.now_ms());
-    state.store.upsert_user(user.clone()).await?;
+    let (plain_codes, hashes): (Vec<String>, Vec<String>) = generated.into_iter().unzip();
+    let codes = AccountChange::BackupCodes(BackupCodeSet {
+        hashes: &hashes,
+        made_at_ms: state.now_ms(),
+    });
+    change_account(&state, &user.id, codes).await?;
     let count = plain_codes.len();
     let origin = state.request_origins.read(&headers, peer);
     let event = AccountSecurityEvent::BackupCodesReplaced { count };

@@ -16,6 +16,11 @@
 //! explicit `end_sessions_without_sso` and `end_user_sessions_without_sso`
 //! calls revoke them without touching `User` or `File` rows, whereas
 //! `upsert_user` never implicitly revokes sessions.
+//!
+//! What one action changes of an account is written by `change_account`
+//! (`account_changes`): the columns and rows the action is about, as somebody
+//! else may have changed the rest since the account was read. `upsert_user`
+//! writes the whole account.
 //! Whether a user can sign in on their own is whether they have a password, a
 //! passkey or security key, or an authenticator app. Not in Node's tables, so
 //! answered as `UserRecord::new` holds it and never written: whether an
@@ -29,7 +34,7 @@
 
 use super::{at, failed, flag, id_of, ms_of, nonempty, text, uuid_text, PgCoreStore, SYSTEM_ACTOR};
 use crate::state::{
-    ApiKeyRecord, PasswordRehash, UserRecord, UserStore, UserTotpAuthenticator,
+    AccountChange, ApiKeyRecord, PasswordRehash, UserRecord, UserStore, UserTotpAuthenticator,
     UserWebAuthnCredential,
 };
 use crate::DomainError;
@@ -39,10 +44,12 @@ use ou_auth::crypto_tokens::totp_otp_url;
 use ou_auth::session_audit::{SessionAudit, SessionKind};
 use ou_db_pg::{AccessChange, SignInSettingsClearedAudit, Slug};
 use sqlx::postgres::PgRow;
-use sqlx::Row;
+use sqlx::{PgExecutor, Row};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
+
+mod account_changes;
 
 /// What `revokedReason` holds for a session ended because it was signed in
 /// without SSO (`SESSION_END_REVOKED_REASONS[SignedInWithoutSso]`).
@@ -193,6 +200,30 @@ fn api_key_from(row: &PgRow) -> Result<ApiKeyRecord, sqlx::Error> {
         api_key_hint: text(row, "apiKeyHint")?,
         expires_at_ms: ms_of(row, "expiresAt")?.filter(|ms| *ms < API_KEY_WITHOUT_END_MS),
     })
+}
+
+/// Ends every live session of `user`, saying `reason`: which ones, newest first.
+async fn end_all_sessions(
+    executor: impl PgExecutor<'_>,
+    user: Uuid,
+    reason: &str,
+) -> Result<Vec<String>, DomainError> {
+    sqlx::query_scalar(
+        r#"WITH ended AS (
+             UPDATE "UserSession" s
+             SET "isRevoked" = true, "revokedAt" = now(), "revokedReason" = $2,
+                 "version" = s."version" + 1, "updatedAt" = now()
+             WHERE s."userId" = $1 AND s."isRevoked" = false
+               AND s."refreshTokenExpiresAt" > now() AND s."deletedAt" IS NULL
+             RETURNING s."_id", s."createdAt"
+           )
+           SELECT "_id"::text FROM ended ORDER BY "createdAt" DESC, "_id" ASC"#,
+    )
+    .bind(user)
+    .bind(reason)
+    .fetch_all(executor)
+    .await
+    .map_err(failed)
 }
 
 impl PgCoreStore {
@@ -624,20 +655,27 @@ impl UserStore for PgCoreStore {
         Ok(())
     }
 
-    async fn end_waiting_email_change(&self, user_id: &str) -> Result<(), DomainError> {
+    async fn change_account(
+        &self,
+        user_id: &str,
+        change: AccountChange<'_>,
+    ) -> Result<bool, DomainError> {
         let Some(id) = id_of(user_id) else {
-            return Ok(());
+            return Ok(false);
         };
-        sqlx::query(
-            r#"UPDATE "User" SET "newUnverifiedTemporaryEmail" = NULL,
-               "newUnverifiedTemporaryEmailExpires" = NULL
-               WHERE "_id" = $1 AND "newUnverifiedTemporaryEmail" IS NOT NULL"#,
-        )
-        .bind(id)
-        .execute(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(())
+        let mut write = self.pool.begin().await.map_err(failed)?;
+        if !account_changes::write(&mut write, id, change).await? {
+            return Ok(false);
+        }
+        let ended = match change {
+            AccountChange::Password { reason, .. } => {
+                end_all_sessions(&mut *write, id, reason).await?
+            }
+            _ => Vec::new(),
+        };
+        write.commit().await.map_err(failed)?;
+        self.announce_sessions_ended(ended).await;
+        Ok(true)
     }
 
     async fn find_totp_authenticator(
@@ -957,22 +995,7 @@ impl UserStore for PgCoreStore {
         let Some(user) = id_of(user_id) else {
             return Ok(0);
         };
-        let ended: Vec<String> = sqlx::query_scalar(
-            r#"WITH ended AS (
-                 UPDATE "UserSession" s
-                 SET "isRevoked" = true, "revokedAt" = now(), "revokedReason" = $2,
-                     "version" = s."version" + 1, "updatedAt" = now()
-                 WHERE s."userId" = $1 AND s."isRevoked" = false
-                   AND s."refreshTokenExpiresAt" > now() AND s."deletedAt" IS NULL
-                 RETURNING s."_id", s."createdAt"
-               )
-               SELECT "_id"::text FROM ended ORDER BY "createdAt" DESC, "_id" ASC"#,
-        )
-        .bind(user)
-        .bind(reason)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
+        let ended = end_all_sessions(&self.pool, user, reason).await?;
         let count = u32::try_from(ended.len()).unwrap_or(u32::MAX);
         self.announce_sessions_ended(ended).await;
         Ok(count)

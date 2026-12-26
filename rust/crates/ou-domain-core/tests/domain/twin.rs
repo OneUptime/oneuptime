@@ -28,9 +28,9 @@
 use ou_db_pg::product_usage::ProductUsage;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
-    ApiKeyRecord, CoreDomainConfig, DomainError, GlobalConfigState, GlobalConfigStore,
-    InMemoryCoreStore, LegacyChecklistCounts, MemberOnboardingState, PasswordRehash,
-    ProjectPlanLimits, ProjectRecord, ProjectStore, ProjectWelcomeChecklistRow,
+    AccountChange, ApiKeyRecord, CoreDomainConfig, DomainError, GlobalConfigState,
+    GlobalConfigStore, InMemoryCoreStore, LegacyChecklistCounts, MemberOnboardingState,
+    PasswordRehash, ProjectPlanLimits, ProjectRecord, ProjectStore, ProjectWelcomeChecklistRow,
     ServerEmailLogEntry, TeamMemberRecord, TeamRecord, UserRecord, UserStore,
     UserTotpAuthenticator, WelcomeChecklistMutation,
 };
@@ -1541,11 +1541,29 @@ impl UserStore for TwinStore {
         seed_sessions(pg.pool(), &id, sessions).await
     }
 
-    async fn end_waiting_email_change(&self, user_id: &str) -> Result<(), DomainError> {
-        match self.pg().await? {
-            Some(pg) => pg.end_waiting_email_change(user_id).await,
-            None => self.memory.end_waiting_email_change(user_id).await,
+    async fn change_account(
+        &self,
+        user_id: &str,
+        change: AccountChange<'_>,
+    ) -> Result<bool, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.change_account(user_id, change).await;
+        };
+        // Whether they can sign in on their own is kept here ([`Self::overlay_user`]).
+        let has_local_sign_in = match change {
+            AccountChange::Password { .. } => Some(true),
+            AccountChange::SavedSettingsCleared { .. } => Some(false),
+            _ => None,
+        };
+        let is_changed = pg.change_account(user_id, change).await?;
+        if let (true, Some(has), Some(mut written)) =
+            (is_changed, has_local_sign_in, self.written())
+        {
+            if let Some(seeded) = written.users.get_mut(&key(user_id)) {
+                seeded.has_local_sign_in = has;
+            }
         }
+        Ok(is_changed)
     }
 
     async fn find_totp_authenticator(

@@ -20,6 +20,18 @@ pub(crate) async fn require_user(
         .ok_or_else(|| DomainError::NotFound("User not found.".to_string()))
 }
 
+/// Changes what `change` is about of an account that was there a moment ago.
+pub(super) async fn change_account(
+    state: &CoreDomainState,
+    user_id: &str,
+    change: AccountChange<'_>,
+) -> Result<(), DomainError> {
+    if state.store.change_account(user_id, change).await? {
+        return Ok(());
+    }
+    Err(DomainError::NotFound("User not found.".to_string()))
+}
+
 pub(super) async fn is_two_factor_required_for(
     state: &CoreDomainState,
     user: &UserRecord,
@@ -1253,27 +1265,19 @@ pub(super) async fn admin_set_password(
     if let Some(refusal) = password_validation_error(password) {
         return Err(DomainError::BadData(refusal.to_string()));
     }
-    let mut user = require_user(&state, &target_uid).await?;
+    let user = require_user(&state, &target_uid).await?;
     let had_password = user
         .password_hash
         .as_deref()
         .is_some_and(|hash| !hash.is_empty());
     let salt = generate_password_salt();
     let hashed = hash_password(password, &salt, &state.config.encryption_secret)?;
-    user.password_salt = Some(salt);
-    user.password_hash = Some(hashed);
-    user.is_password_generated = false;
-    user.has_local_sign_in = true;
-    user.reset_password_token_hash = None;
-    user.reset_password_expires_at_ms = None;
-    user.magic_link_token_hash = None;
-    user.magic_link_expires_at_ms = None;
-    state.store.end_waiting_email_change(&target_uid).await?;
-    state.store.upsert_user(user.clone()).await?;
-    state
-        .store
-        .revoke_all_user_sessions(&target_uid, "Password changed")
-        .await?;
+    let new_password = AccountChange::Password {
+        hash: &hashed,
+        salt: &salt,
+        reason: "Password changed",
+    };
+    change_account(&state, &target_uid, new_password).await?;
     // A first password changes nothing; and where a server admin set it from is not said.
     if had_password {
         tell_owner(&state, &user, AccountSecurityEvent::PasswordChanged, None);
@@ -1284,7 +1288,8 @@ pub(super) async fn admin_set_password(
 /// A master admin emails somebody a link to choose their own password
 /// (Node's `UserService.sendPasswordResetLink`, #13890): checks that email is
 /// configured before minting a token, sends fallibly via `AccountMailer::try_send`,
-/// and rolls back the stored reset token if delivery fails.
+/// and takes the link back when it could not be sent: the link alone, as the account
+/// can have changed in the minute an email server takes to refuse.
 pub(super) async fn admin_send_password_reset_link(
     State(state): State<Arc<CoreDomainState>>,
     Path(user_id): Path<String>,
@@ -1294,7 +1299,7 @@ pub(super) async fn admin_send_password_reset_link(
     let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
-    let mut user = require_user(&state, &target_uid).await?;
+    let user = require_user(&state, &target_uid).await?;
     if user.email.trim().is_empty() {
         return Err(DomainError::BadData(
             "This user has no email address, so a password link cannot be sent to them."
@@ -1337,29 +1342,26 @@ pub(super) async fn admin_send_password_reset_link(
             format!("Set Your Password for {PRODUCT_NAME}"),
         )
     };
-    let prev_reset_hash = user.reset_password_token_hash.clone();
-    let prev_reset_expires = user.reset_password_expires_at_ms;
-    let link = mint_password_link(&state, &mut user, kind);
-    state.store.upsert_user(user.clone()).await?;
+    let link = mint_password_link(&state, kind);
+    change_account(&state, &target_uid, link.as_kept()).await?;
     if let Err(mail_err) = state
         .account_mailer
         .try_send(AccountMail {
             kind: mail_kind,
             to: user.email.clone(),
             subject,
-            link: Some(link),
+            link: Some(link.url),
         })
         .await
     {
-        // Best-effort rollback so no dangling reset token remains after delivery failure.
-        user.reset_password_token_hash = prev_reset_hash;
-        user.reset_password_expires_at_ms = prev_reset_expires;
-        if let Err(rollback_err) = state.store.upsert_user(user).await {
-            tracing::warn!(
-                error = %rollback_err,
-                user_id = %target_uid,
-                "Failed to roll back password reset token after email delivery failure"
-            );
+        // Best-effort: nobody has the link, and it ends on its own.
+        let former_hash = user.reset_password_token_hash.as_deref();
+        let not_sent = AccountChange::PasswordLinkTakenBack {
+            token_hash: &link.token_hash,
+            former: former_hash.zip(user.reset_password_expires_at_ms),
+        };
+        if let Err(error) = state.store.change_account(&target_uid, not_sent).await {
+            tracing::warn!(%error, user_id = %target_uid, "A password link that was not sent stays");
         }
         let message = match mail_err {
             AccountMailError::NotConfigured => not_configured_message.to_string(),
@@ -1387,7 +1389,7 @@ pub(super) async fn admin_set_password_link(
     assert_master_admin(&props)?;
     // The link signs its holder in to the account: theirs to confirm.
     reauthentication::assert_session_confirmed(&state, &props).await?;
-    let mut user = require_user(&state, &target_uid).await?;
+    let user = require_user(&state, &target_uid).await?;
     if user
         .password_hash
         .as_deref()
@@ -1403,11 +1405,11 @@ pub(super) async fn admin_set_password_link(
                 .to_string(),
         ));
     }
-    let link = mint_password_link(&state, &mut user, PasswordLink::SetFirstPassword);
-    state.store.upsert_user(user.clone()).await?;
+    let link = mint_password_link(&state, PasswordLink::SetFirstPassword);
+    change_account(&state, &target_uid, link.as_kept()).await?;
     Ok(no_store_json(
         StatusCode::OK,
-        json!({ "link": link, "email": user.email }),
+        json!({ "link": link.url, "email": user.email }),
     ))
 }
 
@@ -1420,28 +1422,44 @@ pub(super) enum PasswordLink {
     ResetPassword,
 }
 
+/// A password link just made.
+struct MintedLink {
+    /// What its holder opens. Only they have the token in it.
+    url: String,
+    /// The hash of that token.
+    token_hash: String,
+    /// When it stops working, epoch ms.
+    expires_at_ms: i64,
+}
+
+impl MintedLink {
+    /// What the account keeps of it, as the accounts' reset page reads it.
+    fn as_kept(&self) -> AccountChange<'_> {
+        AccountChange::PasswordLink {
+            token_hash: &self.token_hash,
+            expires_at_ms: self.expires_at_ms,
+        }
+    }
+}
+
 /// Mints the link a password link carries (Node's
-/// `UserService.mintPasswordLink`): a fresh random token, of which `user`
-/// keeps only the hash and when it stops working - as the accounts' reset
-/// page reads them - on this server's own address, its configured protocol
-/// and host.
-pub(super) fn mint_password_link(
-    state: &CoreDomainState,
-    user: &mut UserRecord,
-    kind: PasswordLink,
-) -> String {
+/// `UserService.mintPasswordLink`): a fresh random token, on this server's
+/// own address, its configured protocol and host.
+fn mint_password_link(state: &CoreDomainState, kind: PasswordLink) -> MintedLink {
     let token = generate_random_secret_uuid();
     let (route, days) = match kind {
         PasswordLink::SetFirstPassword => ("set-password", SET_PASSWORD_LINK_EXPIRY_DAYS),
         PasswordLink::ResetPassword => ("reset-password", RESET_PASSWORD_LINK_EXPIRY_DAYS),
     };
-    user.reset_password_token_hash = Some(hash_link_token(&token, &state.config.encryption_secret));
-    user.reset_password_expires_at_ms = Some(state.now_ms() + days * 24 * 60 * 60 * 1000);
-    format!(
-        "{}{}/accounts/{route}/{token}",
-        state.config.http_protocol.as_prefix(),
-        state.config.host
-    )
+    MintedLink {
+        url: format!(
+            "{}{}/accounts/{route}/{token}",
+            state.config.http_protocol.as_prefix(),
+            state.config.host
+        ),
+        token_hash: hash_link_token(&token, &state.config.encryption_secret),
+        expires_at_ms: state.now_ms() + days * 24 * 60 * 60 * 1000,
+    }
 }
 
 pub(super) async fn admin_set_two_factor_auth_required(
@@ -1466,7 +1484,7 @@ pub(super) async fn admin_set_two_factor_auth_required(
     if !required {
         reauthentication::assert_session_confirmed(&state, &props).await?;
     }
-    let mut user = require_user(&state, &target_uid).await?;
+    let user = require_user(&state, &target_uid).await?;
     let stays_required = TwoFactorRequirementAccount {
         enable_two_factor_auth: false,
         ..two_factor_account(&user)
@@ -1476,8 +1494,7 @@ pub(super) async fn admin_set_two_factor_auth_required(
             MASTER_ADMIN_TWO_FACTOR_STAYS_REQUIRED_MESSAGE.to_string(),
         ));
     }
-    user.enable_two_factor_auth = required;
-    state.store.upsert_user(user).await?;
+    change_account(&state, &target_uid, AccountChange::TwoFactorAuth(required)).await?;
     if required {
         state
             .store
@@ -1497,14 +1514,8 @@ pub(super) async fn admin_reset_two_factor_auth(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
     reauthentication::assert_session_confirmed(&state, &props).await?;
-    let mut user = require_user(&state, &target_uid).await?;
-    // Node leaves `enableTwoFactorAuth` unchanged while deleting all 2FA credentials.
-    user.totp_authenticators.clear();
-    user.backup_code_hashes.clear();
-    user.backup_codes_total_count = 0;
-    user.backup_codes_generated_at_ms = None;
-    user.webauthn_credentials.clear();
-    state.store.upsert_user(user).await?;
+    // Whether they are asked for a second step stays as it is: they set up a new one.
+    change_account(&state, &target_uid, AccountChange::SecondStepsRemoved).await?;
     state
         .store
         .revoke_all_user_sessions(&target_uid, "Two factor auth reset by admin")
