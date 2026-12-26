@@ -37,12 +37,14 @@ use ou_config::{AppConfig, EnvSource, FeatureSet};
 use ou_ingest::rum_metrics::RumMetrics;
 use ou_mcp::event_broadcaster::McpEventBroadcaster;
 use ou_mcp::{PgMcpAuditStore, RouterApiClient};
+use ou_monitor::history::MONITOR_METRIC_TABLE;
 use ou_monitor::incoming_jobs::{queue_jobs_of_left_waiting, PgMonitorIngestQueueSink};
 use ou_notifications::router::EmailEventSecrets;
 use ou_notifications::sending_health::forget_what_other_settings_showed;
 use ou_runtime::log_level::services_of;
 use ou_runtime::{GracefulShutdownBudget, StartupGate};
 use ou_telemetry::{OtlpIngestService, ProductionOtlpRuntime};
+use ou_workers::waiting_telemetry::Telling;
 use ou_workers::{
     build_metrics_router, PgQueueBackend, QueueBacklogProvider, WorkerConfig, WorkerError,
     WorkerQueueBacklog, WorkerRunReport, WorkerRuntime,
@@ -154,6 +156,9 @@ const MQTT_CLOSE_BUDGET: Duration = Duration::from_secs(2);
 /// to ClickHouse after queue workers finish draining (`#14396`).
 const OTLP_FLUSH_RESERVE: Duration = Duration::from_secs(5);
 
+/// The time a server that stops has for telling the others of what it leaves to be stored.
+const TOLD_WITHIN: Duration = Duration::from_secs(2);
+
 /// Outcome of draining background worker and OTLP tasks during graceful shutdown (`#14396`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BackgroundDrainReport {
@@ -180,6 +185,10 @@ struct BackgroundHandles {
     log_level_refresh: Option<JoinHandle<()>>,
     /// What is written to ClickHouse behind the requests and checks that made it.
     written_behind: Option<WrittenBehind>,
+    /// Tells the other servers how long telemetry waits in this one's log, and what its checks
+    /// measured (#18654).
+    log_telling: Option<Telling>,
+    checks_telling: Option<Telling>,
     /// The copy of what a server without Valkey counts, written last.
     cache_copy: Option<CacheCopy>,
     /// The copy of what a server with a Valkey counts there.
@@ -377,6 +386,11 @@ impl Composition {
                     arrivals: self.database.security_data_arrivals(),
                     postgres: self.datastores.postgres.clone(),
                 });
+                background.checks_telling = Some(Telling::of_checks(
+                    self.datastores.postgres.clone(),
+                    self.datastores.clickhouse.clone(),
+                    MONITOR_METRIC_TABLE,
+                ));
                 controller
             })
             .await;
@@ -569,6 +583,7 @@ impl Composition {
         let mut background = self.started.background.lock().await;
         background.otlp_shutdown = Some(shutdown_tx);
         background.otlp_tasks = handles;
+        background.log_telling = Some(ingest::tell_of_log(&self.datastores.postgres, &runtime));
         Ok(runtime)
     }
 
@@ -988,6 +1003,19 @@ pub fn swappable_router(fallback: Router, active: watch::Receiver<Option<Router>
         .method_not_allowed_fallback(forward)
 }
 
+/// Has the servers that go on know what this one leaves to be stored, as it stops.
+async fn finish_telling(telling: Option<Telling>) {
+    let Some(telling) = telling else {
+        return;
+    };
+    let told = tokio::time::timeout(TOLD_WITHIN, telling.finish()).await;
+    if told.is_err() {
+        tracing::warn!(
+            "graceful shutdown: the other servers were not told in time what this one leaves to be stored"
+        );
+    }
+}
+
 async fn drain_handles(
     background: &Mutex<BackgroundHandles>,
     budget: Duration,
@@ -1006,6 +1034,10 @@ async fn drain_handles(
             bg.cache_copy.take(),
             bg.valkey_copy.take(),
         )
+    };
+    let (log_telling, checks_telling) = {
+        let mut bg = background.lock().await;
+        (bg.log_telling.take(), bg.checks_telling.take())
     };
     // Handing on what ClickHouse does not take comes last, and needs its time even when the rest
     // has used up its own.
@@ -1101,6 +1133,7 @@ async fn drain_handles(
             tracing::info!("graceful shutdown: OTLP telemetry WAL flusher and shedder stopped");
         }
     }
+    finish_telling(log_telling).await;
 
     // The telemetry lost since the last write (`TelemetryIngestLoss.flush`).
     if let Some(ledger) = ou_monitor::ingest_loss::installed() {
@@ -1164,6 +1197,7 @@ async fn drain_handles(
     if let Some(behind) = written_behind {
         behind.finish(shutdown_budget.remaining(), to_hand_on).await;
     }
+    finish_telling(checks_telling).await;
 
     report
 }

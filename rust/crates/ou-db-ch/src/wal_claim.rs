@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 const CLAIMS_LOCK_FILE: &str = ".claims.lock";
 /// The file of a directory that its process holds for as long as its log is open.
 const OWNER_LOCK_FILE: &str = ".owner.lock";
+/// The file of a directory with the name that other servers know its log by.
+const NAME_FILE: &str = ".log-name";
 /// What each process's directory of the root is named, before its number.
 pub const WAL_REPLICA_DIR_PREFIX: &str = "replica-";
 
@@ -32,6 +34,7 @@ pub const WAL_REPLICA_DIR_PREFIX: &str = "replica-";
 pub struct WalDirClaim {
     dir: PathBuf,
     taken_over_segments: usize,
+    taken_over_logs: Vec<String>,
     _lock: File,
 }
 
@@ -45,6 +48,34 @@ impl WalDirClaim {
     pub fn taken_over_segments(&self) -> usize {
         self.taken_over_segments
     }
+
+    /// What other servers knew the logs by that it took over ([`log_name`]).
+    pub fn taken_over_logs(&self) -> &[String] {
+        &self.taken_over_logs
+    }
+}
+
+/// The name that other servers know the log in `dir` by, when it was given one. It stays with the
+/// directory: whichever process opens the log next goes by it too.
+pub(crate) fn log_name(dir: &Path) -> std::io::Result<Option<String>> {
+    match fs::read_to_string(dir.join(NAME_FILE)) {
+        Ok(name) => Ok(Some(name.trim().to_string()).filter(|name| !name.is_empty())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn name_log(dir: &Path, name: &str) -> std::io::Result<()> {
+    fs::write(dir.join(NAME_FILE), name)
+}
+
+/// Takes its name from a log that is empty now, and answers it.
+fn unname_log(dir: &Path) -> std::io::Result<Option<String>> {
+    let name = log_name(dir)?;
+    if name.is_some() {
+        fs::remove_file(dir.join(NAME_FILE))?;
+    }
+    Ok(name)
 }
 
 fn lock_file(path: &Path) -> Result<File, ClickHouseError> {
@@ -143,10 +174,12 @@ pub fn claim_wal_dir(root: &Path) -> Result<WalDirClaim, ClickHouseError> {
         .collect();
     // A log an earlier release kept in the root itself.
     sources.push((root.to_path_buf(), None));
+    let mut taken_over_logs = Vec::new();
     for (source, _) in &sources {
         rename_earlier_segments(source)?;
         let before = next;
         next = take_over_segments(source, &dir, next)?;
+        taken_over_logs.extend(unname_log(source)?);
         if next > before {
             tracing::info!(
                 from = %source.display(),
@@ -164,6 +197,7 @@ pub fn claim_wal_dir(root: &Path) -> Result<WalDirClaim, ClickHouseError> {
     Ok(WalDirClaim {
         dir,
         taken_over_segments,
+        taken_over_logs,
         _lock: lock,
     })
 }
@@ -260,6 +294,28 @@ mod tests {
         let next = claim_wal_dir(root.path())?;
         assert_eq!(next.dir(), root.path().join("replica-2"));
         assert!(list_segment_files(next.dir())?.is_empty());
+        Ok(())
+    }
+
+    /// Other servers know a log by its name. It stays with the directory, and is gone from one whose
+    /// rows another log has.
+    #[test]
+    fn a_log_keeps_its_name_until_another_takes_it_over() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let first = LocalDiskWal::open(shared(root.path()))?;
+        let second = LocalDiskWal::open(shared(root.path()))?;
+        assert_eq!(first.named("a")?, "a");
+        assert_eq!(first.named("another")?, "a");
+        assert_eq!(second.named("b")?, "b");
+        assert!(first.taken_over_logs().is_empty());
+        drop((first, second));
+
+        let started = LocalDiskWal::open(shared(root.path()))?;
+        assert_eq!(started.named("c")?, "a");
+        assert_eq!(started.taken_over_logs(), ["b"]);
+        let next = LocalDiskWal::open(shared(root.path()))?;
+        assert_eq!(next.named("d")?, "d");
+        assert!(next.taken_over_logs().is_empty());
         Ok(())
     }
 
