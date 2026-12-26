@@ -35,6 +35,7 @@ mod request_proxy;
 mod result_limits;
 mod runtime_isolation;
 mod sandbox_suite;
+mod script_patterns;
 mod script_time;
 mod shared_memory;
 mod statements;
