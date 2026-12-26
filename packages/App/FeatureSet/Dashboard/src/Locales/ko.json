@@ -13033,7 +13033,7 @@
   "Database size on disk and work that spilled to temporary files.": "Database size on disk and work that spilled to temporary files.",
   "Database size, temporary spill, and log or tempdb space.": "데이터베이스 크기, 임시 스필, 로그 또는 tempdb 공간입니다.",
   "Database telemetry": "데이터베이스 텔레메트리",
-  "Database to connect to.": "Database to connect to.",
+  "Database to connect to. Leave empty on PostgreSQL to use its postgres database.": "연결할 데이터베이스입니다. PostgreSQL의 postgres 데이터베이스를 사용하려면 비워 두세요.",
   "Database to map": "지도로 볼 데이터베이스",
   "Database views": "데이터베이스 보기",
   "Databases": "데이터베이스",

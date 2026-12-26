@@ -58,7 +58,7 @@ En **Información básica**, dale un **Nombre**, como "Prometheus de producción
 
 ### Indicar dónde está
 
-En **Conexión**, una fuente HTTP recibe la **URL** en la que responde. Una base de datos recibe su **Host de la base de datos**, su **Puerto de la base de datos** (déjalo vacío para 5432, 3306, 1433 u 8123) y su **Nombre de la base de datos**.
+En **Conexión**, una fuente HTTP recibe la **URL** en la que responde. Una base de datos recibe su **Host de la base de datos**, su **Puerto de la base de datos** (déjalo vacío para 5432, 3306, 1433 u 8123) y su **Nombre de la base de datos** (sin él, PostgreSQL lee `postgres`).
 
 ### Indicar cómo iniciar sesión
 

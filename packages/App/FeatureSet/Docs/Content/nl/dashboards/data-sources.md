@@ -58,7 +58,7 @@ Geef haar onder **Basisinformatie** een **Naam**, zoals "Productie-Prometheus", 
 
 ### Geef aan waar ze staat
 
-Onder **Verbinding** krijgt een HTTP-bron de **URL** waarop ze antwoordt. Een database krijgt haar **Databasehost**, haar **Databasepoort** (laat leeg voor 5432, 3306, 1433 of 8123) en haar **Databasenaam**.
+Onder **Verbinding** krijgt een HTTP-bron de **URL** waarop ze antwoordt. Een database krijgt haar **Databasehost**, haar **Databasepoort** (laat leeg voor 5432, 3306, 1433 of 8123) en haar **Databasenaam** (zonder die leest PostgreSQL `postgres`).
 
 ### Geef aan hoe je je aanmeldt
 

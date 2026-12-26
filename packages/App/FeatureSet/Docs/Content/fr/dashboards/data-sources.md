@@ -58,7 +58,7 @@ Sous **Informations de base**, donnez-lui un **Nom**, comme « Production Promet
 
 ### Indiquer où elle se trouve
 
-Sous **Connexion**, une source HTTP prend l'**URL** à laquelle elle répond. Une base de données prend son **Hôte de la base de données**, son **Port de la base de données** (laissez-le vide pour 5432, 3306, 1433 ou 8123) et son **Nom de la base de données**.
+Sous **Connexion**, une source HTTP prend l'**URL** à laquelle elle répond. Une base de données prend son **Hôte de la base de données**, son **Port de la base de données** (laissez-le vide pour 5432, 3306, 1433 ou 8123) et son **Nom de la base de données** (sans lui, PostgreSQL lit `postgres`).
 
 ### Indiquer comment se connecter
 

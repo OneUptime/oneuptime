@@ -13033,7 +13033,7 @@
   "Database size on disk and work that spilled to temporary files.": "اندازه پایگاه داده روی دیسک و کارهایی که به فایل‌های موقت سرریز شدند.",
   "Database size, temporary spill, and log or tempdb space.": "اندازهٔ پایگاه داده، ریزش موقت، و فضای log یا tempdb.",
   "Database telemetry": "تله‌متری پایگاه داده",
-  "Database to connect to.": "پایگاه داده‌ای که باید به آن متصل شد.",
+  "Database to connect to. Leave empty on PostgreSQL to use its postgres database.": "پایگاه داده‌ای که باید به آن متصل شد. برای PostgreSQL خالی بگذارید تا از پایگاه دادهٔ postgres آن استفاده شود.",
   "Database to map": "پایگاه دادهٔ نقشه",
   "Database views": "نماهای پایگاه داده",
   "Databases": "پایگاه‌های داده",

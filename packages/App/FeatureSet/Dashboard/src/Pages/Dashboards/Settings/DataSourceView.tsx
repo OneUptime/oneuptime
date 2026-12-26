@@ -247,7 +247,8 @@ const DataSourceView: FunctionComponent<PageComponentProps> = (
             fieldType: FormFieldSchemaType.Text,
             required: false,
             placeholder: "analytics",
-            description: "Database to connect to.",
+            description:
+              "Database to connect to. Leave empty on PostgreSQL to use its postgres database.",
           },
           /*
            * The credentials are replaced with Update Credentials below. At

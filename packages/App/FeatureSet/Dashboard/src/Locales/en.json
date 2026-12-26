@@ -13033,7 +13033,7 @@
   "Database size on disk and work that spilled to temporary files.": "Database size on disk and work that spilled to temporary files.",
   "Database size, temporary spill, and log or tempdb space.": "Database size, temporary spill, and log or tempdb space.",
   "Database telemetry": "Database telemetry",
-  "Database to connect to.": "Database to connect to.",
+  "Database to connect to. Leave empty on PostgreSQL to use its postgres database.": "Database to connect to. Leave empty on PostgreSQL to use its postgres database.",
   "Database to map": "Database to map",
   "Database views": "Database views",
   "Databases": "Databases",
