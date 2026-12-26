@@ -4,7 +4,9 @@
 //! (90, 30 and 7 by default), the nearest one passed - unless it renews itself or a renewal is
 //! queued; and when it was used less than the project's threshold over its last week. Each
 //! account's coverage alerts when it drops below the project's threshold. An alert whose
-//! reason is gone is resolved, saying why.
+//! reason is gone is resolved, saying why. What it said is then to be told again: once the alerts
+//! are on again, a renewal is taken back or a coverage drops again, there is an alert again. One
+//! that a person resolved stays resolved.
 //!
 //! The commitments' state is written as the clouds write it, in lower case (`active`).
 
@@ -130,14 +132,15 @@ pub fn read_percent_threshold(value: Option<f64>, fallback: Option<f64>) -> Opti
     }
 }
 
-/// What a commitment remembers of its alerts (`CloudCommitmentAlertState`).
+/// What a commitment remembers of its alerts (`CloudCommitmentAlertState`): of each, until
+/// OneUptime resolves it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CommitmentAlertState {
-    /// The days before its end it alerted at.
+    /// The days before its end that its alert of its end told.
     pub expiry_thresholds: Vec<f64>,
-    /// Its open alert of its end.
+    /// Its alert of its end.
     pub expiry_alert_id: Option<String>,
-    /// Its open alert of its use.
+    /// Its alert of its use.
     pub under_use_alert_id: Option<String>,
 }
 
@@ -171,6 +174,12 @@ impl CommitmentAlertState {
         }
     }
 
+    /// The nearest day before its end that it has an alert of.
+    fn nearest_told(&self) -> Option<f64> {
+        self.expiry_alert_id.as_ref()?;
+        self.expiry_thresholds.iter().copied().reduce(f64::min)
+    }
+
     /// The state as Node writes it: an id that is not there, left out.
     pub fn to_json(&self) -> Value {
         let mut record = Map::new();
@@ -200,6 +209,8 @@ pub enum Resolution {
     Superseded,
     /// It ended.
     Ended,
+    /// It ends later than it did.
+    Extended,
     /// It renews.
     Renewed,
     /// Its cloud no longer lists it.
@@ -216,6 +227,7 @@ impl Resolution {
         match self {
             Self::Superseded => "Resolved by OneUptime: a nearer alert for this commitment's end took over.",
             Self::Ended => "Resolved by OneUptime: the commitment has ended, or there is nothing left for it to cover.",
+            Self::Extended => "Resolved by OneUptime: the commitment ends later than it did.",
             Self::Renewed => "Resolved by OneUptime: the commitment renews itself, or a renewal starts when it ends.",
             Self::Gone => "Resolved by OneUptime: the cloud no longer lists the commitment.",
             Self::Recovered => "Resolved by OneUptime: it is back at or above the threshold.",
@@ -272,6 +284,46 @@ pub struct CommitmentDecision {
     pub state: CommitmentAlertState,
 }
 
+impl CommitmentDecision {
+    /// Its alert of its end is over for `reason`, and the days that it told are to be told again.
+    fn end_expiry(&mut self, reason: Resolution) {
+        self.state.expiry_thresholds.clear();
+        if let Some(id) = self.state.expiry_alert_id.take() {
+            self.resolve.push((id, reason));
+        }
+    }
+
+    /// Its alert of its use is over for `reason`.
+    fn end_under_use(&mut self, reason: Resolution) {
+        if let Some(id) = self.state.under_use_alert_id.take() {
+            self.resolve.push((id, reason));
+        }
+    }
+
+    /// Its end, `days_left` days away, is told at the nearest of `expiry_days` it has reached,
+    /// unless its alert tells that day or a nearer one.
+    fn judge_expiry(&mut self, days_left: i64, expiry_days: &[f64]) {
+        let left = days_left as f64;
+        if self.state.nearest_told().is_some_and(|day| left > day) {
+            self.end_expiry(Resolution::Extended);
+        }
+        let mut reached: Vec<f64> = expiry_days
+            .iter()
+            .copied()
+            .filter(|day| left <= *day)
+            .collect();
+        reached.sort_by(|a, b| b.total_cmp(a));
+        let Some(nearest) = reached.last().copied() else {
+            return;
+        };
+        if self.state.nearest_told().is_none_or(|day| nearest < day) {
+            self.end_expiry(Resolution::Superseded);
+            self.raise_expiry = Some((nearest, days_left));
+            self.state.expiry_thresholds = reached;
+        }
+    }
+}
+
 /// `getCloudCommitmentDaysLeft`: the whole days to its end.
 pub fn days_left(ends_at: DateTime<Utc>, now: DateTime<Utc>) -> i64 {
     (ends_at - now)
@@ -292,16 +344,6 @@ pub fn decide_commitment(
         resolve: Vec::new(),
         state: previous.clone(),
     };
-    let resolve_expiry = |decision: &mut CommitmentDecision, reason: Resolution| {
-        if let Some(id) = decision.state.expiry_alert_id.take() {
-            decision.resolve.push((id, reason));
-        }
-    };
-    let resolve_under_use = |decision: &mut CommitmentDecision, reason: Resolution| {
-        if let Some(id) = decision.state.under_use_alert_id.take() {
-            decision.resolve.push((id, reason));
-        }
-    };
     let has_ended = matches!(
         facts.state,
         CommitmentState::Expired | CommitmentState::Retired
@@ -312,50 +354,28 @@ pub fn decide_commitment(
         } else {
             Resolution::Gone
         };
-        resolve_expiry(&mut decision, reason);
-        resolve_under_use(&mut decision, reason);
+        decision.end_expiry(reason);
+        decision.end_under_use(reason);
         return decision;
     }
     if !settings.is_enabled {
-        resolve_expiry(&mut decision, Resolution::TurnedOff);
-        resolve_under_use(&mut decision, Resolution::TurnedOff);
+        decision.end_expiry(Resolution::TurnedOff);
+        decision.end_under_use(Resolution::TurnedOff);
         return decision;
     }
     if facts.state != CommitmentState::Active {
         return decision;
     }
     if facts.is_auto_renew || facts.has_queued_renewal {
-        resolve_expiry(&mut decision, Resolution::Renewed);
+        decision.end_expiry(Resolution::Renewed);
     } else if let Some(ends_at) = facts.ends_at {
-        let days_left = days_left(ends_at, now);
-        let left = days_left as f64;
-        let mut passed: Vec<f64> = settings
-            .expiry_days
-            .iter()
-            .copied()
-            .filter(|threshold| left <= *threshold)
-            .collect();
-        passed.sort_by(f64::total_cmp);
-        if let Some(most_urgent) = passed.first().copied() {
-            if !decision.state.expiry_thresholds.contains(&most_urgent) {
-                resolve_expiry(&mut decision, Resolution::Superseded);
-                decision.raise_expiry = Some((most_urgent, days_left));
-            }
-        }
-        let mut thresholds: Vec<f64> = Vec::new();
-        for threshold in decision.state.expiry_thresholds.iter().chain(passed.iter()) {
-            if !thresholds.contains(threshold) {
-                thresholds.push(*threshold);
-            }
-        }
-        thresholds.sort_by(|a, b| b.total_cmp(a));
-        decision.state.expiry_thresholds = thresholds;
+        decision.judge_expiry(days_left(ends_at, now), &settings.expiry_days);
     }
     let has_run_a_week = facts
         .starts_at
         .is_none_or(|starts_at| now - starts_at >= Duration::days(UNDER_USE_DAYS));
     match settings.utilization_threshold {
-        None => resolve_under_use(&mut decision, Resolution::TurnedOff),
+        None => decision.end_under_use(Resolution::TurnedOff),
         Some(threshold) => {
             if let (Some(used), true) = (facts.week_utilization_percent, has_run_a_week) {
                 if used < threshold {
@@ -363,7 +383,7 @@ pub fn decide_commitment(
                         decision.raise_under_use = Some(used);
                     }
                 } else {
-                    resolve_under_use(&mut decision, Resolution::Recovered);
+                    decision.end_under_use(Resolution::Recovered);
                 }
             }
         }
@@ -371,13 +391,32 @@ pub fn decide_commitment(
     decision
 }
 
+/// A fall of an account's coverage below the threshold that it has not come back from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoverageFall {
+    /// No alert says so: the alerts are off, or were when it fell.
+    Untold,
+    /// The alert that says so, open or resolved by a person.
+    Told(String),
+}
+
 /// An account's coverage of one kind, as last read (`CloudCoverageAlertEntry`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CoverageEntry {
     /// Its percent, when there was anything to cover.
     pub percent: Option<f64>,
-    /// Its open alert.
-    pub alert_id: Option<String>,
+    /// Its fall, while it is below the threshold and was not always.
+    pub fall: Option<CoverageFall>,
+}
+
+impl CoverageEntry {
+    /// Its fall is over, and so is the alert that told it.
+    fn end_fall(&mut self) -> Option<String> {
+        match self.fall.take() {
+            Some(CoverageFall::Told(alert_id)) => Some(alert_id),
+            _ => None,
+        }
+    }
 }
 
 /// The coverage of each account and kind, by `"<account row id>|<kind>"`
@@ -402,18 +441,16 @@ pub fn read_coverage_state(value: Option<&Value>) -> CoverageState {
             None | Some(Value::Null) => None,
             Some(value) => Some(js::to_number(value)).filter(|p| p.is_finite()),
         };
-        state.insert(
-            key.clone(),
-            CoverageEntry {
-                percent,
-                alert_id: read_alert_id(record.get("alertId")),
-            },
-        );
+        let is_untold = record.get("hasFallen") == Some(&Value::Bool(true));
+        let fall = read_alert_id(record.get("alertId"))
+            .map(CoverageFall::Told)
+            .or_else(|| is_untold.then_some(CoverageFall::Untold));
+        state.insert(key.clone(), CoverageEntry { percent, fall });
     }
     state
 }
 
-/// The coverage state as Node writes it in the settings: `{"coverage": {...}}`.
+/// The coverage state as it is kept in the settings: `{"coverage": {...}}`.
 pub fn coverage_state_json(state: &CoverageState) -> Value {
     let mut coverage = Map::new();
     for (key, entry) in state {
@@ -422,27 +459,44 @@ pub fn coverage_state_json(state: &CoverageState) -> Value {
             "percent".to_string(),
             entry.percent.map_or(Value::Null, js::number_value),
         );
-        if let Some(id) = &entry.alert_id {
-            record.insert("alertId".to_string(), json!(id));
+        match &entry.fall {
+            Some(CoverageFall::Told(id)) => {
+                record.insert("alertId".to_string(), json!(id));
+            }
+            Some(CoverageFall::Untold) => {
+                record.insert("hasFallen".to_string(), json!(true));
+            }
+            None => {}
         }
         coverage.insert(key.clone(), Value::Object(record));
     }
     json!({ "coverage": coverage })
 }
 
+/// A fall of an account's coverage to tell.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoverageAlert {
+    /// The account and kind, as the state keys them.
+    pub key: String,
+    /// Its percent.
+    pub percent: f64,
+    /// The one before, when it fell just now.
+    pub percent_before: Option<f64>,
+}
+
 /// What the coverage's check decides (`CloudCoverageAlertDecision`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CoverageDecision {
-    /// The alerts to raise: the key, the percent and the one before.
-    pub raise: Vec<(String, f64, f64)>,
+    /// The alerts to raise.
+    pub raise: Vec<CoverageAlert>,
     /// The alerts to resolve: the key, the alert and why.
     pub resolve: Vec<(String, String, Resolution)>,
     /// What is remembered from now on.
     pub state: CoverageState,
 }
 
-/// `decideCloudCoverageAlerts`: an account's kind alerts once when its coverage drops below
-/// the threshold from at or above it.
+/// `decideCloudCoverageAlerts`: an account's kind alerts once for each fall of its coverage below
+/// the threshold, as it falls or, where the alerts were off then or since, once they are on.
 pub fn decide_coverage(
     readings: &[(String, Option<f64>)],
     previous: &CoverageState,
@@ -453,45 +507,41 @@ pub fn decide_coverage(
         state: previous.clone(),
         ..CoverageDecision::default()
     };
-    let threshold = threshold.filter(|_| is_enabled);
     for (key, percent) in readings {
-        let before = previous.get(key);
-        let mut entry = CoverageEntry {
-            percent: *percent,
-            alert_id: before.and_then(|b| b.alert_id.clone()),
+        let entry = decision.state.entry(key.clone()).or_default();
+        let before = std::mem::replace(&mut entry.percent, *percent);
+        let over = match (*percent, threshold) {
+            (None, _) => Resolution::Ended,
+            (Some(percent), Some(threshold)) if percent >= threshold => Resolution::Recovered,
+            (Some(percent), Some(threshold)) => {
+                let percent_before = before.filter(|before| *before >= threshold);
+                if percent_before.is_some() && entry.fall.is_none() {
+                    entry.fall = Some(CoverageFall::Untold);
+                }
+                if is_enabled && entry.fall == Some(CoverageFall::Untold) {
+                    decision.raise.push(CoverageAlert {
+                        key: key.clone(),
+                        percent,
+                        percent_before,
+                    });
+                }
+                continue;
+            }
+            (Some(_), None) => continue,
         };
-        match (threshold, percent) {
-            (None, _) => {
-                if let Some(id) = entry.alert_id.take() {
-                    decision
-                        .resolve
-                        .push((key.clone(), id, Resolution::TurnedOff));
-                }
-            }
-            (Some(_), None) => {
-                if let Some(id) = entry.alert_id.take() {
-                    decision.resolve.push((key.clone(), id, Resolution::Ended));
-                }
-            }
-            (Some(threshold), Some(percent)) if *percent < threshold => {
-                let previous_percent = before.and_then(|b| b.percent);
-                if let (None, Some(previous_percent)) = (&entry.alert_id, previous_percent) {
-                    if previous_percent >= threshold {
-                        decision
-                            .raise
-                            .push((key.clone(), *percent, previous_percent));
-                    }
-                }
-            }
-            (Some(_), Some(_)) => {
-                if let Some(id) = entry.alert_id.take() {
-                    decision
-                        .resolve
-                        .push((key.clone(), id, Resolution::Recovered));
-                }
-            }
+        if let Some(id) = entry.end_fall() {
+            decision.resolve.push((key.clone(), id, over));
         }
-        decision.state.insert(key.clone(), entry);
+    }
+    if is_enabled && threshold.is_some() {
+        return decision;
+    }
+    for (key, entry) in &mut decision.state {
+        if let Some(CoverageFall::Told(id)) = &entry.fall {
+            let alert = (key.clone(), id.clone(), Resolution::TurnedOff);
+            decision.resolve.push(alert);
+            entry.fall = Some(CoverageFall::Untold);
+        }
     }
     decision
 }
@@ -753,25 +803,27 @@ impl Commitment {
     }
 }
 
-/// `describeCoverage`.
+/// `describeCoverage`. What it fell from is said where it fell just now.
 #[allow(clippy::too_many_arguments)]
 pub fn describe_coverage(
     provider: &str,
     kind: &str,
     account_scope: &str,
     percent: f64,
-    previous_percent: f64,
+    percent_before: Option<f64>,
     threshold: f64,
     on_demand_spend: f64,
     currency: &str,
 ) -> CommitmentWords {
     let label = kind_label(provider, kind);
     let percent = number_text(js::round(percent));
+    let down_from = percent_before
+        .map(|before| format!(", down from {}%", number_text(js::round(before))))
+        .unwrap_or_default();
     CommitmentWords {
         title: format!("{label} cover {percent}% of {account_scope}'s eligible spend"),
         description: format!(
-            "Over the last 30 days, {label} covered {percent}% of the spend in {account_scope} they could cover, down from {}%, under the {}% commitments alert at. {} ran at on-demand rates. A commitment may have ended: Cloud > Spend > Commitments says what to renew or buy.",
-            number_text(js::round(previous_percent)),
+            "Over the last 30 days, {label} covered {percent}% of the spend in {account_scope} they could cover{down_from}, under the {}% commitments alert at. {} ran at on-demand rates. A commitment may have ended: Cloud > Spend > Commitments says what to renew or buy.",
             number_text(threshold),
             format_amount(on_demand_spend, currency)
         ),
@@ -1243,9 +1295,10 @@ impl<'a> CommitmentEvaluator<'a> {
             .iter()
             .filter_map(|(_, alert_id, reason)| reason.ends(project_id, alert_id))
             .collect();
-        for (key, percent, previous_percent) in decision.raise.clone() {
+        for alert in &decision.raise {
+            let key = &alert.key;
             let (Some((account, figures, currency)), Some(threshold)) =
-                (facts.get(&key), configuration.coverage_threshold)
+                (facts.get(key), configuration.coverage_threshold)
             else {
                 continue;
             };
@@ -1253,8 +1306,8 @@ impl<'a> CommitmentEvaluator<'a> {
                 &account.provider,
                 &figures.kind,
                 &account.scope,
-                percent,
-                previous_percent,
+                alert.percent,
+                alert.percent_before,
                 threshold,
                 figures.on_demand_spend,
                 currency,
@@ -1264,8 +1317,8 @@ impl<'a> CommitmentEvaluator<'a> {
                 .raise(project_id, fingerprint, words, configuration)
                 .await?
             {
-                if let Some(entry) = decision.state.get_mut(&key) {
-                    entry.alert_id = Some(alert_id.to_string());
+                if let Some(entry) = decision.state.get_mut(key) {
+                    entry.fall = Some(CoverageFall::Told(alert_id.to_string()));
                 }
             }
         }
@@ -1508,6 +1561,99 @@ mod tests {
         Ok(())
     }
 
+    /// What a commitment remembers that `days` were told of, by the alert `a1`.
+    fn told(days: &[f64]) -> CommitmentAlertState {
+        CommitmentAlertState {
+            expiry_thresholds: days.to_vec(),
+            expiry_alert_id: Some("a1".to_string()),
+            under_use_alert_id: None,
+        }
+    }
+
+    #[test]
+    fn an_end_is_told_again_once_the_alerts_are_on_again_or_its_renewal_is_taken_back() -> TestResult
+    {
+        let now = at(2026, 11, 20)?;
+        let ending = facts(now + Duration::days(25));
+        let (mut off, mut renewing, mut queued) = (settings(), ending.clone(), ending.clone());
+        off.is_enabled = false;
+        renewing.is_auto_renew = true;
+        queued.has_queued_renewal = true;
+        for (without, settings_then, reason) in [
+            (&ending, &off, Resolution::TurnedOff),
+            (&renewing, &settings(), Resolution::Renewed),
+            (&queued, &settings(), Resolution::Renewed),
+        ] {
+            let ended = decide_commitment(without, &told(&[90.0, 30.0]), settings_then, now);
+            assert_eq!(ended.resolve, vec![("a1".to_string(), reason)]);
+            assert_eq!(ended.state, CommitmentAlertState::default());
+            let quiet = decide_commitment(without, &ended.state, settings_then, now);
+            assert_eq!((quiet.raise_expiry, quiet.resolve), (None, Vec::new()));
+
+            let again = decide_commitment(&ending, &ended.state, &settings(), now);
+            assert_eq!(again.raise_expiry, Some((30.0, 25)));
+            assert_eq!(again.state.expiry_thresholds, vec![90.0, 30.0]);
+        }
+        // As the versions before left it: the days are told, and no alert tells them.
+        let left = CommitmentAlertState {
+            expiry_alert_id: None,
+            ..told(&[90.0, 30.0])
+        };
+        let again = decide_commitment(&ending, &left, &settings(), now);
+        assert_eq!(again.raise_expiry, Some((30.0, 25)));
+        assert!(again.resolve.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn other_days_alone_tell_an_end_again_only_when_one_is_nearer() -> TestResult {
+        let now = at(2026, 11, 20)?;
+        let ending = facts(now + Duration::days(25));
+        for (days, raised) in [
+            (vec![60.0], None),
+            (vec![60.0, 40.0, 10.0], None),
+            (vec![90.0, 28.0], Some((28.0, 25))),
+        ] {
+            let mut other = settings();
+            other.expiry_days = days;
+            let decision = decide_commitment(&ending, &told(&[90.0, 30.0]), &other, now);
+            assert_eq!(decision.raise_expiry, raised, "{:?}", other.expiry_days);
+            assert_eq!(decision.resolve.len(), usize::from(raised.is_some()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_end_that_moves_away_is_told_again_as_it_nears() -> TestResult {
+        let now = at(2026, 11, 20)?;
+        let extended = decide_commitment(
+            &facts(now + Duration::days(200)),
+            &told(&[90.0, 30.0]),
+            &settings(),
+            now,
+        );
+        assert_eq!(
+            extended.resolve,
+            vec![("a1".to_string(), Resolution::Extended)]
+        );
+        assert_eq!(extended.raise_expiry, None);
+        assert_eq!(extended.state, CommitmentAlertState::default());
+
+        // By less, it is told at once of the day that it still has reached.
+        let by_less = decide_commitment(
+            &facts(now + Duration::days(60)),
+            &told(&[90.0, 30.0]),
+            &settings(),
+            now,
+        );
+        assert_eq!(by_less.raise_expiry, Some((90.0, 60)));
+        assert_eq!(
+            by_less.resolve,
+            vec![("a1".to_string(), Resolution::Extended)]
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_renewal_or_an_end_resolves_the_alert() -> TestResult {
         let now = at(2026, 11, 20)?;
@@ -1569,7 +1715,7 @@ mod tests {
             "acc|savings-plans".to_string(),
             CoverageEntry {
                 percent: Some(75.0),
-                alert_id: None,
+                fall: None,
             },
         )]);
         let readings = vec![
@@ -1579,7 +1725,11 @@ mod tests {
         let decision = decide_coverage(&readings, &previous, Some(60.0), true);
         assert_eq!(
             decision.raise,
-            vec![("acc|savings-plans".to_string(), 40.0, 75.0)]
+            vec![CoverageAlert {
+                key: "acc|savings-plans".to_string(),
+                percent: 40.0,
+                percent_before: Some(75.0),
+            }]
         );
         assert_eq!(
             decision.state.get("acc|reservations").map(|e| e.percent),
@@ -1587,8 +1737,64 @@ mod tests {
         );
         assert_eq!(
             coverage_state_json(&decision.state),
-            json!({"coverage": {"acc|reservations": {"percent": 10}, "acc|savings-plans": {"percent": 40}}})
+            json!({"coverage": {
+                "acc|reservations": {"percent": 10},
+                "acc|savings-plans": {"percent": 40, "hasFallen": true},
+            }})
         );
+    }
+
+    #[test]
+    fn a_fall_of_the_coverage_is_told_once_the_alerts_are_on() {
+        let key = "acc|savings-plans".to_string();
+        let check = |state: &CoverageState, percent: f64, threshold, is_enabled| {
+            decide_coverage(
+                &[(key.clone(), Some(percent))],
+                state,
+                threshold,
+                is_enabled,
+            )
+        };
+        let resolved = |reason| vec![(key.clone(), "a1".to_string(), reason)];
+        let on = Some(60.0);
+        let told = read_coverage_state(Some(
+            &json!({"coverage": {key.clone(): {"percent": 40, "alertId": "a1"}}}),
+        ));
+        // It is told once, whoever resolves its alert.
+        let quiet = check(&told, 35.0, on, true);
+        assert_eq!((quiet.raise.len(), quiet.resolve.len()), (0, 0));
+
+        // Turned off by the switch, or by no threshold, and on again.
+        for (threshold, is_enabled) in [(on, false), (None, true)] {
+            let off = check(&told, 40.0, threshold, is_enabled);
+            assert_eq!(off.resolve, resolved(Resolution::TurnedOff));
+            let kept = read_coverage_state(Some(&coverage_state_json(&off.state)));
+            assert_eq!(kept, off.state);
+            let still_off = check(&kept, 38.0, threshold, is_enabled);
+            assert_eq!((still_off.raise.len(), still_off.resolve.len()), (0, 0));
+            let again = check(&still_off.state, 38.0, on, true);
+            assert_eq!(
+                again.raise,
+                vec![CoverageAlert {
+                    key: key.clone(),
+                    percent: 38.0,
+                    percent_before: None,
+                }]
+            );
+        }
+
+        // What falls while the alerts are off is told once they are on, unless it is back by then.
+        let above = check(&CoverageState::new(), 75.0, on, false);
+        let fallen = check(&above.state, 40.0, on, false);
+        assert!(fallen.raise.is_empty());
+        assert_eq!(check(&fallen.state, 40.0, on, true).raise.len(), 1);
+        let back = check(&fallen.state, 61.0, on, false);
+        assert!(check(&back.state, 61.0, on, true).raise.is_empty());
+        assert_eq!(check(&back.state, 50.0, on, true).raise.len(), 1);
+
+        // What was never above the threshold has not fallen.
+        let low = check(&CoverageState::new(), 10.0, on, true);
+        assert!(check(&low.state, 9.0, on, true).raise.is_empty());
     }
 
     #[test]
@@ -1626,7 +1832,7 @@ mod tests {
             "savings-plans",
             "the x account (Azure 1)",
             40.2,
-            75.0,
+            Some(75.0),
             60.0,
             1234.5,
             "USD",
@@ -1634,6 +1840,24 @@ mod tests {
         assert_eq!(
             coverage.title,
             "Savings plans cover 40% of the x account (Azure 1)'s eligible spend"
+        );
+        assert_eq!(
+            coverage.description,
+            "Over the last 30 days, Savings plans covered 40% of the spend in the x account (Azure 1) they could cover, down from 75%, under the 60% commitments alert at. $1,234.50 ran at on-demand rates. A commitment may have ended: Cloud > Spend > Commitments says what to renew or buy."
+        );
+        let still_low = describe_coverage(
+            "azure",
+            "savings-plans",
+            "the x account (Azure 1)",
+            40.2,
+            None,
+            60.0,
+            1234.5,
+            "USD",
+        );
+        assert_eq!(
+            still_low.description,
+            coverage.description.replace(", down from 75%", "")
         );
         Ok(())
     }
@@ -1730,34 +1954,38 @@ mod tests {
                 "k-off".to_string(),
                 CoverageEntry {
                     percent: Some(50.0),
-                    alert_id: Some("a-1".into()),
+                    fall: Some(CoverageFall::Told("a-1".into())),
                 },
             ),
             (
                 "k-end".to_string(),
                 CoverageEntry {
                     percent: Some(50.0),
-                    alert_id: Some("a-2".into()),
+                    fall: Some(CoverageFall::Told("a-2".into())),
                 },
             ),
             (
                 "k-drop".to_string(),
                 CoverageEntry {
                     percent: Some(85.0),
-                    alert_id: None,
+                    fall: None,
                 },
             ),
             (
                 "k-rec".to_string(),
                 CoverageEntry {
                     percent: Some(60.0),
-                    alert_id: Some("a-3".into()),
+                    fall: Some(CoverageFall::Told("a-3".into())),
                 },
             ),
         ]);
+        // Turned off, the alerts of those that could not be read are over as well.
         let off = decide_coverage(&[("k-off".into(), Some(40.0))], &prev, Some(70.0), false);
-        assert_eq!(off.resolve.len(), 1);
-        assert_eq!(off.resolve[0].2, Resolution::TurnedOff);
+        assert_eq!(off.resolve.len(), 3);
+        assert!(off
+            .resolve
+            .iter()
+            .all(|(_, _, reason)| *reason == Resolution::TurnedOff));
 
         let mixed = decide_coverage(
             &[
@@ -1770,7 +1998,7 @@ mod tests {
             true,
         );
         assert_eq!(mixed.raise.len(), 1);
-        assert_eq!(mixed.raise[0].0, "k-drop");
+        assert_eq!(mixed.raise[0].key, "k-drop");
         assert_eq!(mixed.resolve.len(), 2);
 
         // commitment_run_result ok & err
@@ -1809,6 +2037,7 @@ mod tests {
         for res in [
             Resolution::Superseded,
             Resolution::Ended,
+            Resolution::Extended,
             Resolution::Renewed,
             Resolution::Gone,
             Resolution::Recovered,
@@ -1839,8 +2068,7 @@ mod tests {
         // utilization_threshold None -> resolves under_use with TurnedOff
         let mut no_util = settings();
         no_util.utilization_threshold = None;
-        let no_util_dec =
-            decide_commitment(&facts(now + Duration::days(200)), &prev, &no_util, now);
+        let no_util_dec = decide_commitment(&facts(now + Duration::days(20)), &prev, &no_util, now);
         assert_eq!(
             no_util_dec.resolve,
             vec![("u1".to_string(), Resolution::TurnedOff)]

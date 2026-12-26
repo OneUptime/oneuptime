@@ -725,6 +725,63 @@ async fn a_budget_alerts_once_a_month_on_the_cloud_and_resolves_when_it_is_over(
     Ok(())
 }
 
+/// What a budget told is of its amount then: once it is raised, what is not so of it any more is over,
+/// and passing the new amount is told as passing the first one was.
+#[tokio::test]
+async fn a_budget_that_is_raised_alerts_again_in_the_same_month() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let deps = deps_for(&pool).await?;
+    let start = Utc
+        .with_ymd_and_hms(2026, 11, 30, 23, 0, 0)
+        .single()
+        .ok_or("a time")?;
+    let prices = json!({ "vcpuHour": 0.1, "memoryGbHour": 0.01, "volumeGbHour": 0.001, "floatingIpHour": 0.01 });
+    let cloud = seed_cloud(&pool, "east", "connected", prices).await?;
+    seed_inventory(&pool, cloud, start).await?;
+    let web = seed_budget(&pool, cloud, "Web", Some("p1"), 0.1).await?;
+    // How many alerts of each kind are open, and how many are resolved as the budget was changed.
+    let alerts = || async {
+        let counted: Vec<(String, i64, i64)> = sqlx::query_as(
+            r#"SELECT a."seriesFingerprint",
+                      COUNT(*) FILTER (WHERE a."currentAlertStateId" <> $2),
+                      COUNT(*) FILTER (WHERE EXISTS (
+                          SELECT 1 FROM "AlertStateTimeline" t
+                          WHERE t."alertId" = a."_id" AND t."alertStateId" = $2
+                            AND t."rootCause" LIKE '%the budget was changed%'))
+               FROM "Alert" a WHERE a."projectId" = $1 AND a."deletedAt" IS NULL
+               GROUP BY a."seriesFingerprint" ORDER BY a."seriesFingerprint""#,
+        )
+        .bind(cloud.project_id)
+        .bind(cloud.resolved_state)
+        .fetch_all(&pool)
+        .await?;
+        Ok::<_, sqlx::Error>(counted)
+    };
+    let told = |projection: (i64, i64), passed: (i64, i64)| {
+        let name = |kind: &str| format!("openstack-budget:{web}:2026-11:{kind}");
+        vec![
+            (name("projection"), projection.0, projection.1),
+            (name("threshold-100"), passed.0, passed.1),
+        ]
+    };
+
+    run_at(&deps, start).await?;
+    run_at(&deps, start + Duration::minutes(15)).await?;
+    assert_eq!(alerts().await?, told((1, 0), (1, 0)));
+
+    // $0.29 of $0.40 are used at the next reading, and the month is on course for $0.58 still.
+    sqlx::query(r#"UPDATE "OpenStackBudget" SET "monthlyAmount" = 0.4 WHERE "_id" = $1"#)
+        .bind(web)
+        .execute(&pool)
+        .await?;
+    run_at(&deps, start + Duration::minutes(30)).await?;
+    assert_eq!(alerts().await?, told((1, 0), (0, 1)));
+
+    run_at(&deps, start + Duration::minutes(45)).await?;
+    assert_eq!(alerts().await?, told((1, 0), (1, 1)));
+    Ok(())
+}
+
 /// No reading comes to a budget that is deleted or turned off, so the run resolves what it raised.
 #[tokio::test]
 async fn the_alerts_of_a_budget_that_is_deleted_or_turned_off_are_resolved() -> TestResult {

@@ -611,7 +611,7 @@ Hvis clouden kører [CloudKitty](https://github.com/openstack/cloudkitty), ersta
 
 ### Budgetter
 
-Et budget siger, hvad et projekt, eller en hel cloud, må løbe op i på en måned, i valutaen for dine priser. Som med [en forbundet clouds budgetter](/docs/telemetry/cloud-costs) rejser det en advarsel første gang i en måned, estimatet passerer hver andel af det (80 % og 100 %, medmindre du siger andet), og en, når det, der holdes nu, ville passere det, før måneden er omme. En ny måned starter fra ingenting, og sidste måneds advarsler løses. At slå et budget fra eller slette det løser også dets advarsler. Et budget advarer kun: det stopper intet. Uden priser eller CloudKitty er der intet at sammenligne, så det forholder sig stille, og dets række siger, at det ikke er blevet tjekket.
+Et budget siger, hvad et projekt, eller en hel cloud, må løbe op i på en måned, i valutaen for dine priser. Som med [en forbundet clouds budgetter](/docs/telemetry/cloud-costs) rejser det en advarsel første gang i en måned, estimatet passerer hver andel af det (80 % og 100 %, medmindre du siger andet), og en, når det, der holdes nu, ville passere det, før måneden er omme. En ny måned starter fra ingenting, og sidste måneds advarsler løses. At slå et budget fra eller slette det løser også dets advarsler. Ændrer du dets beløb i løbet af måneden, går den næste aflæsning efter det nye: en advarsel, der ikke længere gælder, løses, og når en andel af det nye beløb passeres, rejses der en advarsel igen. Et budget advarer kun: det stopper intet. Uden priser eller CloudKitty er der intet at sammenligne, så det forholder sig stille, og dets række siger, at det ikke er blevet tjekket.
 
 ### Hvad der kunne frigives
 

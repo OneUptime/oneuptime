@@ -611,7 +611,7 @@ Si la nube ejecuta [CloudKitty](https://github.com/openstack/cloudkitty), lo que
 
 ### Presupuestos
 
-Un presupuesto dice a cuánto puede ascender un proyecto, o una nube entera, en un mes, en la moneda de tus precios. Igual que con [los presupuestos de una nube conectada](/docs/telemetry/cloud-costs), genera una alerta la primera vez en un mes que la estimación supera cada porción (80 % y 100 % salvo que digas otra cosa), y otra cuando mantener lo que se mantiene ahora lo superaría antes de que acabe el mes. Un mes nuevo empieza desde cero, y las alertas del mes pasado se resuelven. Desactivar o eliminar un presupuesto también resuelve sus alertas. Un presupuesto solo alerta: no detiene nada. Sin precios ni CloudKitty no hay nada que comparar, así que se queda callado y su fila dice que no se ha comprobado.
+Un presupuesto dice a cuánto puede ascender un proyecto, o una nube entera, en un mes, en la moneda de tus precios. Igual que con [los presupuestos de una nube conectada](/docs/telemetry/cloud-costs), genera una alerta la primera vez en un mes que la estimación supera cada porción (80 % y 100 % salvo que digas otra cosa), y otra cuando mantener lo que se mantiene ahora lo superaría antes de que acabe el mes. Un mes nuevo empieza desde cero, y las alertas del mes pasado se resuelven. Desactivar o eliminar un presupuesto también resuelve sus alertas. Si cambias su importe dentro del mes, la lectura siguiente se rige por el nuevo: una alerta que ya no corresponde se resuelve, y superar una porción del nuevo importe vuelve a generar una alerta. Un presupuesto solo alerta: no detiene nada. Sin precios ni CloudKitty no hay nada que comparar, así que se queda callado y su fila dice que no se ha comprobado.
 
 ### Qué se podría recuperar
 

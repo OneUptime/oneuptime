@@ -6,8 +6,11 @@
 //! What names an alert forgets it once it is over, so the job that resolves it is queued with that
 //! write ([`write_and_resolve`]), and comes again until the alert is resolved. The alerts of a
 //! budget that is deleted or turned off, which no check of it resolves, are looked for by what they
-//! are known by ([`Budgets::resolve_unchecked_alerts`]).
+//! are known by ([`Budgets::resolve_unchecked_alerts`]), and so are those that a budget that was
+//! changed takes back ([`Budgets::decide`]).
 
+use super::decide::{decide, take_back, AlertKind, DecideInput, Decision, TakenBack};
+use super::notices::{occurrence, NOTICE_KIND};
 use async_trait::async_trait;
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
@@ -23,6 +26,7 @@ use serde_json::{json, Map, Value};
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
 use sqlx::{PgPool, Postgres, Row};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -337,12 +341,13 @@ const BUDGET_TURNED_OFF: &str =
     "Resolved by OneUptime: the budget that raised this alert was turned off.";
 const COST_GROUP_DELETED: &str =
     "Resolved by OneUptime: the cost group that this alert's budget counted was deleted.";
+const BUDGET_CHANGED: &str = "Resolved by OneUptime: the budget was changed, or what it counts was, and this alert no longer applies to it.";
 
 /// Budgets of one kind: their table, and what their alerts' fingerprints begin with.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Budgets {
     table: &'static str,
-    fingerprint: &'static str,
+    prefix: &'static str,
     /// Whether the budget `b` has nothing left to count, in SQL.
     counts_nothing: &'static str,
 }
@@ -350,22 +355,90 @@ pub(crate) struct Budgets {
 /// The budgets of connected clouds. One of a cost group stays when the group is deleted.
 pub(crate) const CLOUD_BUDGETS: Budgets = Budgets {
     table: "CloudBudget",
-    fingerprint: "cloud-budget",
+    prefix: "cloud-budget",
     counts_nothing: r#"b."scope" = 'costGroup' AND b."cloudCostGroupId" IS NULL"#,
 };
 
 /// The budgets of OpenStack clouds and their projects.
 pub(crate) const OPENSTACK_BUDGETS: Budgets = Budgets {
     table: "OpenStackBudget",
-    fingerprint: "openstack-budget",
+    prefix: "openstack-budget",
     counts_nothing: "FALSE",
 };
 
 impl Budgets {
+    /// What an alert of a budget's window is known by, so it is raised once.
+    pub(crate) fn fingerprint(
+        self,
+        budget_id: Uuid,
+        window_key: &str,
+        alert: &AlertKind,
+    ) -> String {
+        format!("{}:{budget_id}:{window_key}:{}", self.prefix, alert.key())
+    }
+
+    /// What a check of the budget decides ([`decide`]), once what is not so of it any more, as it
+    /// was changed, is taken back ([`take_back`]): those alerts are resolved, and whom a notice told
+    /// of a threshold is told again when it is passed again.
+    pub(crate) async fn decide(
+        self,
+        deps: &ExecutorDeps,
+        project_id: Uuid,
+        budget_id: Uuid,
+        input: DecideInput<'_>,
+    ) -> Result<Decision, DbError> {
+        let Some(taken_back) = take_back(&input) else {
+            return Ok(decide(&input));
+        };
+        let TakenBack {
+            window_key,
+            alerts,
+            alert_ids,
+            mut state,
+        } = taken_back;
+        let mut over: BTreeSet<String> = alert_ids.into_iter().collect();
+        let mut occurrences = Vec::new();
+        for alert in &alerts {
+            let fingerprint = self.fingerprint(budget_id, &window_key, alert);
+            let open = open_alert(&deps.pool, project_id, &fingerprint).await?;
+            over.extend(open.map(|alert_id| alert_id.to_string()));
+            if let AlertKind::Threshold(threshold) = alert {
+                occurrences.push(occurrence(&window_key, *threshold));
+            }
+        }
+        state.alert_ids.retain(|alert_id| !over.contains(alert_id));
+        let over: Vec<OverAlert> = over
+            .iter()
+            .filter_map(|alert_id| OverAlert::named(project_id, alert_id, BUDGET_CHANGED))
+            .collect();
+        let write = format!(
+            r#"WITH "told" AS (
+                   DELETE FROM "OwnerNotificationDelivery"
+                   WHERE "kind" = $3 AND "eventId" = $1 AND "occurrence" = ANY($4)
+               )
+               UPDATE "{}"
+               SET "alertState" = $2, "updatedAt" = NOW(), "version" = "version" + 1
+               WHERE "_id" = $1"#,
+            self.table
+        );
+        let write = sqlx::query(sqlx::AssertSqlSafe(write))
+            .bind(budget_id)
+            .bind(state.to_json())
+            .bind(NOTICE_KIND)
+            .bind(occurrences);
+        write_and_resolve(deps, write, &over)
+            .await
+            .map_err(|err| DbError::Database(err.to_string()))?;
+        Ok(decide(&DecideInput {
+            state: Some(&state),
+            ..input
+        }))
+    }
+
     /// Resolves the open alerts of the budgets that are not checked any more, as they are deleted,
     /// turned off or have nothing left to count: of all of them, or of `budget_id`. Such a budget
-    /// forgets what it told, so it starts anew once it is checked again. What fails is logged; the
-    /// next run finds the alert again, as it is still open then.
+    /// forgets what it told, and whom, so it starts anew once it is checked again. What fails is
+    /// logged; the next run finds the alert again, as it is still open then.
     pub(crate) async fn resolve_unchecked_alerts(
         self,
         deps: &ExecutorDeps,
@@ -384,17 +457,23 @@ impl Budgets {
     ) -> Result<(), sqlx::Error> {
         let Self {
             table,
-            fingerprint,
+            prefix,
             counts_nothing,
         } = self;
         let forget = format!(
-            r#"UPDATE "{table}" b
-               SET "alertState" = NULL, "updatedAt" = NOW(), "version" = b."version" + 1
-               WHERE b."alertState" IS NOT NULL AND (NOT b."isEnabled" OR ({counts_nothing}))
-                 AND ($1::uuid IS NULL OR b."_id" = $1)"#
+            r#"WITH "unchecked" AS (
+                   UPDATE "{table}" b
+                   SET "alertState" = NULL, "updatedAt" = NOW(), "version" = b."version" + 1
+                   WHERE b."alertState" IS NOT NULL AND (NOT b."isEnabled" OR ({counts_nothing}))
+                     AND ($1::uuid IS NULL OR b."_id" = $1)
+                   RETURNING b."_id"
+               )
+               DELETE FROM "OwnerNotificationDelivery"
+               WHERE "kind" = $2 AND "eventId" IN (SELECT "_id" FROM "unchecked")"#
         );
         sqlx::query(sqlx::AssertSqlSafe(forget))
             .bind(budget_id)
+            .bind(NOTICE_KIND)
             .execute(&deps.pool)
             .await?;
         let unchecked = format!(
@@ -411,7 +490,7 @@ impl Budgets {
         );
         let unchecked: Vec<(Uuid, Uuid, bool, bool)> =
             sqlx::query_as(sqlx::AssertSqlSafe(unchecked))
-                .bind(fingerprint)
+                .bind(prefix)
                 .bind(budget_id.map(|id| id.to_string()))
                 .fetch_all(&deps.pool)
                 .await?;
@@ -522,6 +601,37 @@ pub(crate) async fn try_resolve_alert(
         Ok(_) => Ok(()),
         Err(DbError::BadData(message)) if message == SAME_STATE => Ok(()),
         Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloud_budgets::decide::AnomalyDay;
+
+    #[test]
+    fn an_alert_is_known_by_its_budget_its_window_and_what_it_says() {
+        let id = Uuid::nil();
+        let day = AnomalyDay {
+            account_row_id: "scope".to_string(),
+            account_scope: "the costs its filter counts".to_string(),
+            day: "2026-11-19".to_string(),
+            anomalies: Vec::new(),
+        };
+        for (alert, key) in [
+            (AlertKind::Threshold(80.0), "threshold-80"),
+            (AlertKind::Projection, "projection"),
+            (AlertKind::Anomaly(day), "anomaly-scope-2026-11-19"),
+        ] {
+            assert_eq!(
+                CLOUD_BUDGETS.fingerprint(id, "2026-10/3", &alert),
+                format!("cloud-budget:{id}:2026-10/3:{key}")
+            );
+            assert_eq!(
+                OPENSTACK_BUDGETS.fingerprint(id, "2026-11", &alert),
+                format!("openstack-budget:{id}:2026-11:{key}")
+            );
+        }
     }
 }
 
