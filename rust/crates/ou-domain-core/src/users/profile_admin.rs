@@ -443,7 +443,8 @@ pub(super) async fn bulk_update_profiles(
             continue;
         }
         if let Some(ref tz) = row.timezone {
-            if Tz::from_str(tz.trim()).is_err() {
+            // As spelled in the list a person's zone is chosen from (`validTimezones`).
+            if !Tz::from_str(tz.trim()).is_ok_and(|zone| zone.name() == tz.trim()) {
                 outcome.push_error(
                     &row,
                     format!(
