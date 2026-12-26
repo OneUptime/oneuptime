@@ -637,7 +637,7 @@ pub(super) async fn handle_get_list(
         )
     };
 
-    let list = match list_res {
+    let mut list = match list_res {
         Ok(l) => l,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
@@ -645,6 +645,7 @@ pub(super) async fn handle_get_list(
         Ok(c) => c,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
+    state.before_send(table, &mut list.rows).await;
 
     if qp.get("output-type").is_some_and(|v| v == "csv") {
         return csv_response(render_rows_as_csv(&list.rows));
@@ -801,6 +802,9 @@ pub(super) async fn handle_get_item(
         .await
     {
         Ok(Some(item)) => {
+            let mut read = [item];
+            state.before_send(table, &mut read).await;
+            let [item] = read;
             let item = Value::Object(encode_row_for_wire(table, item));
             json_response(StatusCode::OK, AsSent(&item), Vec::new())
         }
