@@ -386,8 +386,9 @@ impl SaasAnalytics {
     ) -> bool {
         let inserted: Option<Uuid> = sqlx::query_scalar(
             r#"INSERT INTO "ProjectMilestone"
-                 ("_id", "version", "projectId", "milestone", "reachedAt", "wasBackfilled", "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, $3, $4, false, now(), now())
+                 ("_id", "version", "projectId", "milestone", "reachedAt", "wasBackfilled", "createdAt", "updatedAt",
+                   "createdByActorType")
+               VALUES ($1, 1, $2, $3, $4, false, now(), now(), 'System')
                ON CONFLICT ("projectId", "milestone") DO NOTHING
                RETURNING "_id""#,
         )

@@ -823,8 +823,9 @@ pub(super) async fn record_open_source_deployment_pg(
     } else {
         sqlx::query(
             r#"INSERT INTO "OpenSourceDeployment"
-               ("_id", "createdAt", "updatedAt", version, email, name, "companyName", "companyPhoneNumber", "oneuptimeVersion", "instanceUrl", "lastSeenAt")
-               VALUES ($1, now(), now(), 1, $2, $3, $4, $5, $6, $7, now())"#,
+               ("_id", "createdAt", "updatedAt", version, email, name, "companyName", "companyPhoneNumber", "oneuptimeVersion", "instanceUrl", "lastSeenAt",
+                   "createdByActorType")
+               VALUES ($1, now(), now(), 1, $2, $3, $4, $5, $6, $7, now(), 'System')"#,
         )
         .bind(Uuid::new_v4())
         .bind(email.map(|s| s.chars().take(100).collect::<String>()))

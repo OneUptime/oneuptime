@@ -33,8 +33,9 @@ pub async fn token_signing_key(
 /// key, and whatever the row then holds is the key, if it is 64 lower-case hex digits.
 pub async fn installation_key(pool: &PgPool) -> Result<String, DbError> {
     sqlx::query(
-        r#"INSERT INTO "InstanceTokenSigningKey" ("_id", "signingKey", "version")
-        VALUES ($1::uuid, $2, 1)
+        r#"INSERT INTO "InstanceTokenSigningKey" ("_id", "signingKey", "version",
+            "createdByActorType")
+        VALUES ($1::uuid, $2, 1, 'System')
         ON CONFLICT ("_id") DO NOTHING"#,
     )
     .bind(INSTANCE_TOKEN_SIGNING_KEY_ROW_ID)

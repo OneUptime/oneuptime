@@ -155,9 +155,9 @@ impl RunActivity {
         let written = sqlx::query(
             r#"INSERT INTO "AIRunEvent" (
                    "_id", "version", "projectId", "aiRunId", "sequence", "eventType", "toolName",
-                   "toolArguments", "resultSummary", "citationId"
+                   "toolArguments", "resultSummary", "citationId", "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, 'System')"#,
         )
         .bind(Uuid::new_v4())
         .bind(self.project_id)

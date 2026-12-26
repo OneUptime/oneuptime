@@ -538,8 +538,8 @@ impl TableUsageDiscovery {
             })
             .collect();
         sqlx::query(
-            r#"INSERT INTO "DataAssetUsage" AS "usage" ("projectId", "dataAssetId", "dataStoreId", "serviceId", "serviceName", "accessKind", "usageKey", "operations", "callCount", "errorCount", "firstSeenAt", "lastSeenAt", "isAiApp", "endpoints", "version")
-               SELECT $1::uuid, "draft"."dataAssetId", "draft"."dataStoreId", "draft"."serviceId", "draft"."serviceName", "draft"."accessKind", "draft"."serviceId"::text || ':' || "draft"."accessKind", "draft"."operations"::jsonb, "draft"."callCount", "draft"."errorCount", "draft"."lastSeenAt", "draft"."lastSeenAt", "draft"."isAiApp", "draft"."endpoints"::jsonb, 1
+            r#"INSERT INTO "DataAssetUsage" AS "usage" ("projectId", "dataAssetId", "dataStoreId", "serviceId", "serviceName", "accessKind", "usageKey", "operations", "callCount", "errorCount", "firstSeenAt", "lastSeenAt", "isAiApp", "endpoints", "version", "createdByActorType")
+               SELECT $1::uuid, "draft"."dataAssetId", "draft"."dataStoreId", "draft"."serviceId", "draft"."serviceName", "draft"."accessKind", "draft"."serviceId"::text || ':' || "draft"."accessKind", "draft"."operations"::jsonb, "draft"."callCount", "draft"."errorCount", "draft"."lastSeenAt", "draft"."lastSeenAt", "draft"."isAiApp", "draft"."endpoints"::jsonb, 1, 'System'
                FROM unnest($2::uuid[], $3::uuid[], $4::uuid[], $5::text[], $6::text[], $7::text[], $8::integer[], $9::integer[], $10::timestamptz[], $11::boolean[], $12::text[])
                  AS "draft"("dataAssetId", "dataStoreId", "serviceId", "serviceName", "accessKind", "operations", "callCount", "errorCount", "lastSeenAt", "isAiApp", "endpoints")
                ON CONFLICT ("dataAssetId", "usageKey") DO UPDATE SET

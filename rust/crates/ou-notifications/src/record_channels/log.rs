@@ -147,9 +147,9 @@ async fn insert(pool: &PgPool, row: Row<'_>) -> Result<(), sqlx::Error> {
                 "message", "status", "statusMessage", "actionType", "userId",
                 "incidentId", "alertId", "incidentEpisodeId", "alertEpisodeId",
                 "scheduledMaintenanceId", "monitorId", "onCallDutyPolicyId",
-                "createdAt", "updatedAt", "version")
+                "createdAt", "updatedAt", "version", "createdByActorType")
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-                   NOW(), NOW(), 1)"#,
+                   NOW(), NOW(), 1, 'System')"#,
     )
     .bind(log_id)
     .bind(row.project_id)

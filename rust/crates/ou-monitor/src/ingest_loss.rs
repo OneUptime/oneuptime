@@ -242,8 +242,9 @@ pub async fn record_ingest_loss(
           WHERE "period"."_id" = "fresh"."_id"
           RETURNING "period"."_id"
         ), "started" AS (
-          INSERT INTO "InstanceIngestLossPeriod" ("startedAt", "lastLostAt", "lostBatches", "reasons", "version")
-          SELECT LEAST($1::timestamptz, now()), now(), $3::bigint, $4::jsonb, 1
+          INSERT INTO "InstanceIngestLossPeriod" ("startedAt", "lastLostAt", "lostBatches", "reasons", "version",
+              "createdByActorType")
+          SELECT LEAST($1::timestamptz, now()), now(), $3::bigint, $4::jsonb, 1, 'System'
           WHERE NOT EXISTS (SELECT 1 FROM "extended")
           RETURNING "_id"
         )

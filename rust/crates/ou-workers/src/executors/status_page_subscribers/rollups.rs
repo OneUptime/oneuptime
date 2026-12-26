@@ -171,8 +171,9 @@ async fn send_held_back(
                "_id", "createdAt", "updatedAt", "version",
                "projectId", "userId", "toEmail",
                "claimEpochStartsAt", "claimedAt", "itemCount",
-               "status", "statusMessage"
-           ) VALUES ($1, $2, $2, 1, $3, $4, $5, $6, $2, 0, 'Claimed', 'Claimed for flush.')
+               "status", "statusMessage", "createdByActorType"
+           ) VALUES ($1, $2, $2, 1, $3, $4, $5, $6, $2, 0, 'Claimed', 'Claimed for flush.',
+               'System')
            ON CONFLICT DO NOTHING"#,
     )
     .bind(batch_id)

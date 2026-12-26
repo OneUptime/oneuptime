@@ -775,8 +775,8 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
             {
                 let _ = sqlx::query(
                     r#"INSERT INTO "AIRunEvent"
-                       ("_id", "version", "projectId", "aiRunId", "eventType")
-                       VALUES ($1, 1, $2, $3, 'RunStarted')"#,
+                       ("_id", "version", "projectId", "aiRunId", "eventType", "createdByActorType")
+                       VALUES ($1, 1, $2, $3, 'RunStarted', 'System')"#,
                 )
                 .bind(Uuid::new_v4())
                 .bind(run.project_id)

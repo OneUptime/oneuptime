@@ -748,8 +748,9 @@ pub async fn save_reading(
         .collect::<Vec<_>>()
         .join(", ");
     let insert = format!(
-        r#"INSERT INTO "OpenStackProjectUsage" ("projectId", "openStackCloudId", "version", {names})
-           SELECT $1::uuid, $2::uuid, 1, {names}
+        r#"INSERT INTO "OpenStackProjectUsage" ("projectId", "openStackCloudId", "version", {names},
+               "createdByActorType")
+           SELECT $1::uuid, $2::uuid, 1, {names}, 'System'
            FROM jsonb_to_recordset($3::jsonb) AS row({types})
            ON CONFLICT ("projectId", "openStackCloudId", "period", "openStackProjectId")
            DO UPDATE SET {updates}, "updatedAt" = now()"#,

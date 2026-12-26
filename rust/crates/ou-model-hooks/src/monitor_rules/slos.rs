@@ -828,8 +828,9 @@ async fn adopt(
     let adopted: Vec<Uuid> = sqlx::query_scalar(
         r#"WITH adopted AS (
                INSERT INTO "ServiceLevelObjectiveMonitorRule"
-                   ("_id", "version", "projectId", "serviceLevelObjectiveId", "name", "description", "isEnabled")
-               SELECT uuid_generate_v4(), 1, slo."projectId", slo."_id", $3, $4, true
+                   ("_id", "version", "projectId", "serviceLevelObjectiveId", "name", "description", "isEnabled",
+                   "createdByActorType")
+               SELECT uuid_generate_v4(), 1, slo."projectId", slo."_id", $3, $4, true, 'System'
                FROM "ServiceLevelObjective" slo
                WHERE slo."_id" = ANY($1) AND slo."projectId" = $2 AND slo."deletedAt" IS NULL
                  AND EXISTS (SELECT 1 FROM "ServiceLevelObjectiveMonitorLabel" l

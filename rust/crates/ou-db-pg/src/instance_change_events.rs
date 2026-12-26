@@ -17,8 +17,9 @@ pub const SHORT_TEXT: usize = 100;
 pub const LONG_TEXT: usize = 500;
 
 const WRITE_QUERY: &str = r#"INSERT INTO "InstanceChangeEvent" ("_id", "kind", "occurredAt",
-    "appVersion", "actorUserId", "summary", "metadata", "dedupeKey", "version")
-  VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, 1)
+    "appVersion", "actorUserId", "summary", "metadata", "dedupeKey", "version",
+    "createdByActorType")
+  VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, 1, 'System')
   ON CONFLICT ("dedupeKey") WHERE "dedupeKey" IS NOT NULL
     DO NOTHING
   RETURNING "_id""#;

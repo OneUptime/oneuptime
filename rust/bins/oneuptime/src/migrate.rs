@@ -2096,6 +2096,12 @@ mod tests {
             if table == "InstanceChangeEvent" {
                 left = left.iter().map(with_this_releases_own_migrations).collect();
             }
+            // Node's release did not say that OneUptime made these.
+            if matches!(table, "InstanceChangeEvent" | "ClickhouseSchemaSync") {
+                for row in &mut left {
+                    row["createdByActorType"] = json!("System");
+                }
+            }
             assert_eq!(written.len(), left.len(), "{table} after run {run}");
             for (rust, node) in written.iter().zip(&left) {
                 compare(rust, node, secret, &OWN);

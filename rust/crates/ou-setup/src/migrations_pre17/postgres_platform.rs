@@ -1024,8 +1024,9 @@ pub(super) async fn backfill_project_milestones(pool: &PgPool) -> Result<(), Str
         for &(milestone, source_sql) in simple_sources {
             let sql = format!(
                 r#"WITH "reached" AS ({source_sql})
-                   INSERT INTO "ProjectMilestone" ("projectId", "milestone", "reachedAt", "wasBackfilled", "version")
-                   SELECT "projectId", $2::varchar, "reachedAt", true, 1
+                   INSERT INTO "ProjectMilestone" ("projectId", "milestone", "reachedAt", "wasBackfilled", "version",
+                       "createdByActorType")
+                   SELECT "projectId", $2::varchar, "reachedAt", true, 1, 'System'
                    FROM "reached"
                    WHERE "projectId" IS NOT NULL AND "reachedAt" IS NOT NULL
                    ON CONFLICT ("projectId", "milestone") DO NOTHING"#
@@ -1048,8 +1049,9 @@ pub(super) async fn backfill_project_milestones(pool: &PgPool) -> Result<(), Str
                      AND "status" = ANY($2::text[])
                    GROUP BY "projectId"
                )
-               INSERT INTO "ProjectMilestone" ("projectId", "milestone", "reachedAt", "wasBackfilled", "version")
-               SELECT "projectId", $3::varchar, "reachedAt", true, 1
+               INSERT INTO "ProjectMilestone" ("projectId", "milestone", "reachedAt", "wasBackfilled", "version",
+                   "createdByActorType")
+               SELECT "projectId", $3::varchar, "reachedAt", true, 1, 'System'
                FROM "reached"
                WHERE "projectId" IS NOT NULL AND "reachedAt" IS NOT NULL
                ON CONFLICT ("projectId", "milestone") DO NOTHING"#,
@@ -1072,8 +1074,9 @@ pub(super) async fn backfill_project_milestones(pool: &PgPool) -> Result<(), Str
                      AND "statusMessage" IS DISTINCT FROM $2
                    GROUP BY "projectId"
                )
-               INSERT INTO "ProjectMilestone" ("projectId", "milestone", "reachedAt", "wasBackfilled", "version")
-               SELECT "projectId", $3::varchar, "reachedAt", true, 1
+               INSERT INTO "ProjectMilestone" ("projectId", "milestone", "reachedAt", "wasBackfilled", "version",
+                   "createdByActorType")
+               SELECT "projectId", $3::varchar, "reachedAt", true, 1, 'System'
                FROM "reached"
                WHERE "projectId" IS NOT NULL AND "reachedAt" IS NOT NULL
                ON CONFLICT ("projectId", "milestone") DO NOTHING"#,

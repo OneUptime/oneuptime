@@ -1468,8 +1468,9 @@ pub async fn execute_queued_ai_run(
 async fn post_internal_note(pool: &PgPool, project_id: Uuid, incident_id: Uuid, markdown: &str) {
     let note_id = Uuid::new_v4();
     let posted = sqlx::query(
-        r#"INSERT INTO "IncidentInternalNote" ("_id", "version", "projectId", "incidentId", "note", "isOwnerNotified")
-           VALUES ($1, 1, $2, $3, $4, TRUE)"#,
+        r#"INSERT INTO "IncidentInternalNote" ("_id", "version", "projectId", "incidentId", "note", "isOwnerNotified",
+               "createdByActorType")
+           VALUES ($1, 1, $2, $3, $4, TRUE, 'System')"#,
     )
     .bind(note_id)
     .bind(project_id)

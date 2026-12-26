@@ -196,8 +196,9 @@ async fn write_stored_settings(
     } else {
         sqlx::query(
             r#"
-            INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version", "selfMonitoring")
-            VALUES ($1, NOW(), NOW(), 1, $2)
+            INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version", "selfMonitoring",
+                "createdByActorType")
+            VALUES ($1, NOW(), NOW(), 1, $2, 'System')
             "#,
         )
         .bind(Uuid::new_v4())

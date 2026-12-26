@@ -307,7 +307,7 @@ pub async fn restore_missing_status_timelines(
                  "isMonitoringOff",
                  "rootCause",
                  "startsAt",
-                 "version"
+                 "version", "createdByActorType"
                )
                SELECT missing."projectId",
                       missing."monitorId",
@@ -328,7 +328,7 @@ pub async fn restore_missing_status_timelines(
                         ),
                         $5::timestamptz
                       ),
-                      1
+                      1, 'System'
                FROM missing
                RETURNING "monitorId""#,
         )

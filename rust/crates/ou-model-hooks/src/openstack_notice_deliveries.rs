@@ -72,12 +72,13 @@ pub async fn record_if_new(pool: &PgPool, rows: &[DeliveryToRecord]) -> Result<u
     let inserted = sqlx::query(
         r#"INSERT INTO "OpenStackProjectNoticeDelivery" (
              "projectId", "openStackCloudId", "openStackProjectNoticeId", "openStackProjectId", "event",
-             "dedupeKey", "partKey", "incidentId", "scheduledMaintenanceId", "facts", "status", "attempts", "version"
+             "dedupeKey", "partKey", "incidentId", "scheduledMaintenanceId", "facts", "status", "attempts", "version",
+             "createdByActorType"
            )
            SELECT row."projectId"::uuid, row."openStackCloudId"::uuid, row."openStackProjectNoticeId"::uuid,
                   row."openStackProjectId", row."event", row."dedupeKey", row."partKey",
                   row."incidentId"::uuid, row."scheduledMaintenanceId"::uuid, row."facts",
-                  'Pending', 0, 1
+                  'Pending', 0, 1, 'System'
            FROM jsonb_to_recordset($1::jsonb) AS row(
              "projectId" text, "openStackCloudId" text, "openStackProjectNoticeId" text,
              "openStackProjectId" text, "event" text, "dedupeKey" text, "partKey" text,

@@ -464,9 +464,9 @@ impl ProductionReviewQueue {
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "codeFixTaskType",
                  "status", "codeRepositoryId", "title", "taskContext", "taskNumber", "userId",
-                 "attemptCount", "createdAt", "updatedAt")
+                 "attemptCount", "createdAt", "updatedAt", "createdByActorType")
                VALUES ($1, 1, $2, 'CodeFix', '{PRODUCTION_REVIEW_TASK_TYPE}', 'Queued', $3, $4,
-                 $5, $6, $7, 0, now(), now())
+                 $5, $6, $7, 0, now(), now(), 'System')
                RETURNING {RUN_COLUMNS}"#
         )))
         .bind(id)

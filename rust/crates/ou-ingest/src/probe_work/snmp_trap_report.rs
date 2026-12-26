@@ -480,8 +480,9 @@ impl PgProbeWorkStore {
                  DELETE FROM "GlobalProbeSnmpTrapReport"
                  WHERE "probeId" = $1 AND "projectId" <> ALL($2)
                )
-               INSERT INTO "GlobalProbeSnmpTrapReport" ("projectId", "probeId", "refusals", "version")
-               SELECT "share"."projectId", $1, "share"."refusals", 0
+               INSERT INTO "GlobalProbeSnmpTrapReport" ("projectId", "probeId", "refusals", "version",
+                   "createdByActorType")
+               SELECT "share"."projectId", $1, "share"."refusals", 0, 'System'
                FROM UNNEST($2::uuid[], $3::jsonb[]) AS "share"("projectId", "refusals")
                ON CONFLICT ("projectId", "probeId") DO UPDATE
                SET "refusals" = EXCLUDED."refusals", "updatedAt" = now(),

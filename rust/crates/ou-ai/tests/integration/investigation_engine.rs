@@ -517,6 +517,18 @@ async fn an_investigation_is_shown_as_it_works_and_posts_its_report() -> TestRes
     .await?;
     assert_eq!(notes.len(), 2);
     assert_eq!(notes[1], (report.clone(), true));
+    // The note and the steps say that OneUptime made them.
+    let made_by: Vec<Option<String>> = sqlx::query_scalar(
+        r#"SELECT DISTINCT "createdByActorType" FROM "AIRunEvent" WHERE "aiRunId" = $1
+           UNION ALL
+           SELECT "createdByActorType" FROM "IncidentInternalNote" WHERE note = $2"#,
+    )
+    .bind(f.run)
+    .bind(report)
+    .fetch_all(&f.pool)
+    .await?;
+    let oneuptime = Some("System".to_string());
+    assert_eq!(made_by, [oneuptime.clone(), oneuptime]);
 
     let run = sqlx::query(
         r#"SELECT status, "analysisTldr", "modelName", "llmProviderType", "llmCallCount", "toolCallCount", "codeFixRecommendation", "taskContext" FROM "AIRun" WHERE "_id" = $1"#,
@@ -808,6 +820,14 @@ async fn an_investigation_that_blames_the_code_keeps_its_analysis_and_opens_the_
     assert_eq!((*user, *queued_on), (None, Some(repository)));
     assert_eq!(fix_context, &snapshot);
     assert!(number.is_some(), "{number:?}");
+    let made_by: Option<String> = sqlx::query_scalar(
+        r#"SELECT "createdByActorType" FROM "AIRun"
+           WHERE "triggeredByIncidentId" = $1 AND "runType" = 'CodeFix'"#,
+    )
+    .bind(f.incident)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(made_by.as_deref(), Some("System"));
     Ok(())
 }
 

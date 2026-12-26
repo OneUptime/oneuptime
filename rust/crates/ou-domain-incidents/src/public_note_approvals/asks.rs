@@ -471,8 +471,9 @@ impl PublicNoteAsks {
     ) -> Result<(), AskError> {
         sqlx::query(
             r#"INSERT INTO "UserNotificationSetting"
-                   ("projectId", "userId", "eventType", "alertByEmail", "alertByPush", "version")
-               SELECT $1, $2, event."type", TRUE, event."isPushOn", 1
+                   ("projectId", "userId", "eventType", "alertByEmail", "alertByPush", "version",
+                   "createdByActorType")
+               SELECT $1, $2, event."type", TRUE, event."isPushOn", 1, 'System'
                FROM (VALUES ($3::text, TRUE), ($4::text, FALSE)) AS event("type", "isPushOn")
                WHERE NOT EXISTS (
                    SELECT 1 FROM "UserNotificationSetting" setting

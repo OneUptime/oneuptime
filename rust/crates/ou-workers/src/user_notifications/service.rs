@@ -181,14 +181,14 @@ impl UserNotificationService {
                    "alertByEmail", "alertBySMS", "alertByCall", "alertByPush",
                    "alertByWhatsApp", "alertByTelegram", "alertByWebhook",
                    "alertBySlack", "alertByMicrosoftTeams", "alertByMattermost",
-                   "alertByCustomChannel"
+                   "alertByCustomChannel", "createdByActorType"
                ) VALUES (
                    $1, NOW(), NOW(), 1,
                    $2, $3, $4,
                    TRUE, $5, $6, $7,
                    $8, $9, $10,
                    $11, $12, $13,
-                   $14
+                   $14, 'System'
                )"#,
         )
         .bind(Uuid::new_v4())
@@ -225,14 +225,14 @@ impl UserNotificationService {
                    "alertByEmail", "alertBySMS", "alertByCall", "alertByPush",
                    "alertByWhatsApp", "alertByTelegram", "alertByWebhook",
                    "alertBySlack", "alertByMicrosoftTeams", "alertByMattermost",
-                   "alertByCustomChannel"
+                   "alertByCustomChannel", "createdByActorType"
                )
                SELECT $1, NOW(), NOW(), 1,
                       $2, $3, $4,
                       TRUE, FALSE, FALSE, TRUE,
                       FALSE, FALSE, FALSE,
                       FALSE, FALSE, FALSE,
-                      FALSE
+                      FALSE, 'System'
                WHERE NOT EXISTS (
                    SELECT 1 FROM "UserNotificationSetting"
                    WHERE "projectId" = $2 AND "userId" = $3 AND "eventType" = $4
@@ -367,14 +367,14 @@ impl UserNotificationService {
                    "alertByEmail", "alertBySMS", "alertByCall", "alertByPush",
                    "alertByWhatsApp", "alertByTelegram", "alertByWebhook",
                    "alertBySlack", "alertByMicrosoftTeams", "alertByMattermost",
-                   "alertByCustomChannel"
+                   "alertByCustomChannel", "createdByActorType"
                )
                SELECT $1, NOW(), NOW(), 1,
                       $2, $3, $4,
                       TRUE, FALSE, FALSE, FALSE,
                       FALSE, FALSE, FALSE,
                       FALSE, FALSE, FALSE,
-                      FALSE
+                      FALSE, 'System'
                WHERE NOT EXISTS (
                    SELECT 1 FROM "UserNotificationSetting"
                    WHERE "projectId" = $2 AND "userId" = $3 AND "eventType" = $4

@@ -160,8 +160,10 @@ pub(crate) async fn write_finished_backup(
     sqlx::query(
         r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status, "includesPostgres",
                "includesClickhouse", name, location, "destinationType", "destinationFingerprint",
-               "startedAt", "finishedAt", "postgresSizeInBytes", "clickhouseSizeInBytes", manifest)
-           VALUES ($1, 1, 'backup', $2, 'succeeded', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+               "startedAt", "finishedAt", "postgresSizeInBytes", "clickhouseSizeInBytes", manifest,
+               "createdByActorType")
+           VALUES ($1, 1, 'backup', $2, 'succeeded', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                   'System')
            ON CONFLICT (_id) DO UPDATE
            SET status = 'succeeded', "includesPostgres" = EXCLUDED."includesPostgres",
                "includesClickhouse" = EXCLUDED."includesClickhouse", name = EXCLUDED.name,

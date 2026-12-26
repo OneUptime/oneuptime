@@ -926,9 +926,10 @@ async fn insert_pruning_health_log(
         r#"INSERT INTO "InstanceHealthLog"
            ("_id", "createdAt", "updatedAt", "version", "eventType", "status", "message",
             "completedAt", "nextCheckAt", "capacityBeforePercent", "capacityAfterPercent",
-            "thresholdPercent", "targetPercent", "estimatedFreedBytes", "metadata")
+            "thresholdPercent", "targetPercent", "estimatedFreedBytes", "metadata",
+            "createdByActorType")
            VALUES ($1, $2, $2, 1, 'ClickHouseDataPruning', $3, $4, $5, $6,
-                   $7::float8::numeric, $8::float8::numeric, $9, $10, $11, $12)"#,
+                   $7::float8::numeric, $8::float8::numeric, $9, $10, $11, $12, 'System')"#,
     )
     .bind(id)
     .bind(entry.now)

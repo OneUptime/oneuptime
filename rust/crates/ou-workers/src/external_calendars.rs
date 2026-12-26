@@ -634,9 +634,9 @@ impl ExternalCalendarReader {
             sqlx::query(
                 r#"INSERT INTO "ScheduledMaintenanceExternalCalendarEvent"
                      ("projectId", "scheduledMaintenanceExternalCalendarId",
-                      "title", "startsAt", "endsAt", "isAllDay", "version")
+                      "title", "startsAt", "endsAt", "isAllDay", "version", "createdByActorType")
                    SELECT $1, $2, "event"."title", "event"."startsAt", "event"."endsAt",
-                          "event"."isAllDay", 1
+                          "event"."isAllDay", 1, 'System'
                    FROM unnest($3::text[], $4::timestamptz[], $5::timestamptz[], $6::boolean[])
                      AS "event"("title", "startsAt", "endsAt", "isAllDay")"#,
             )

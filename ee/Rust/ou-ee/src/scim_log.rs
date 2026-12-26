@@ -195,8 +195,8 @@ impl PgScimStore {
                    (_id, version, "projectId", "statusPageScimId",
                     "operationType", status, "statusMessage", "logBody",
                     "httpMethod", "requestPath", "httpStatusCode",
-                    "affectedUserEmail", "statusPageId")
-                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"#,
+                    "affectedUserEmail", "statusPageId", "createdByActorType")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'System')"#,
             )
             .bind(Uuid::new_v4())
             .bind(conn.project_id)
@@ -216,8 +216,8 @@ impl PgScimStore {
                    (_id, version, "projectId", "projectScimId",
                     "operationType", status, "statusMessage", "logBody",
                     "httpMethod", "requestPath", "httpStatusCode",
-                    "affectedUserEmail", "affectedGroupName")
-                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"#,
+                    "affectedUserEmail", "affectedGroupName", "createdByActorType")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'System')"#,
             )
             .bind(Uuid::new_v4())
             .bind(conn.project_id)

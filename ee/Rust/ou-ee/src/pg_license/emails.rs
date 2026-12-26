@@ -177,8 +177,9 @@ impl PgLicenseStore {
         let claimed: Option<Uuid> = sqlx::query_scalar(
             r#"INSERT INTO "EnterpriseLicenseActivity"
                (_id, version, "enterpriseLicenseId", "activityType", "reminderStage",
-                "dedupKey", recipients, "licenseExpiresAt", "deliveryStatus", "actorEmail")
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9)
+                "dedupKey", recipients, "licenseExpiresAt", "deliveryStatus", "actorEmail",
+                "createdByActorType")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, 'System')
                ON CONFLICT ("enterpriseLicenseId", "dedupKey") DO NOTHING
                RETURNING _id"#,
         )

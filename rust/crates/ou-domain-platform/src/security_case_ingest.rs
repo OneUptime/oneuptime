@@ -49,6 +49,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ou_ai::ProjectLlm;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore, SemaphoreError};
 use ou_db_pg::writes_with_record::WritesWithRecord;
+use ou_db_pg::RecordActorType;
 use ou_db_pg::{CreateBy, DbError, InteractionProps, PgRow, PgService, PostgresErrorTranslator};
 use ou_markdown::FeedMarkdown;
 use ou_security::mitre::{normalize_mitre_ids, MitreIdKind};
@@ -885,6 +886,10 @@ impl NewDetection {
         row.insert("fireCount".into(), json!(1));
         row.insert("firstSeenAt".into(), json!(iso(signal.seen_at)));
         row.insert("lastSeenAt".into(), json!(iso(signal.seen_at)));
+        row.insert(
+            "createdByActorType".into(),
+            json!(RecordActorType::System.as_str()),
+        );
         if let Some(rule_name) = signal.rule_name.as_deref().filter(|n| !n.is_empty()) {
             row.insert(
                 "ruleName".into(),

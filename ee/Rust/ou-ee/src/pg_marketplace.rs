@@ -374,9 +374,11 @@ impl PgMarketplaceStore {
                    "version", "marketplace", "externalSubscriptionId", "status",
                    "isUsageMetered", "isFreeTrial", "lastSyncedAt", "externalCustomerId",
                    "externalEntitlementId", "externalOfferId", "externalPlanId", "quantity",
-                   "usageReportingId", "purchaserEmail", "externalState", "details"
+                   "usageReportingId", "purchaserEmail", "externalState", "details",
+                   "createdByActorType"
                )
-               VALUES (1, $1, $2, $3, true, $4, NOW(), $5, $6, $7, $8, $9, $10, $11, $12, $13)
+               VALUES (1, $1, $2, $3, true, $4, NOW(), $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                       'System')
                ON CONFLICT ("marketplace", "externalSubscriptionId") DO NOTHING
                RETURNING "_id""#,
         )
@@ -761,9 +763,10 @@ impl PgMarketplaceStore {
             sqlx::query(
                 r#"INSERT INTO "MarketplaceCharge" (
                        "version", "marketplaceSubscriptionId", "projectId",
-                       "marketplace", "balanceType", "amountInUSD", "isAutomatic"
+                       "marketplace", "balanceType", "amountInUSD", "isAutomatic",
+                       "createdByActorType"
                    )
-                   VALUES (1, $1, $2, $3, $4, ($5::float8)::numeric, $6)"#,
+                   VALUES (1, $1, $2, $3, $4, ($5::float8)::numeric, $6, 'System')"#,
             )
             .bind(purchase.id)
             .bind(project_id)

@@ -603,7 +603,7 @@ pub async fn upsert_host_resources(
     let rows = sanitized_resources(resources);
     for chunk in rows.chunks(UPSERT_BATCH_SIZE) {
         let mut query = QueryBuilder::<Postgres>::new(format!(
-            r#"INSERT INTO "{table}" ("projectId", "{host_column}", "kind", "name", "containerId", "imageName", "state", "labels", "resourceCreationTimestamp", "lastSeenAt", "version") "#,
+            r#"INSERT INTO "{table}" ("projectId", "{host_column}", "kind", "name", "containerId", "imageName", "state", "labels", "resourceCreationTimestamp", "lastSeenAt", "version", "createdByActorType") "#,
             host_column = runtime.host_column,
         ));
         query.push_values(chunk, |mut row, resource| {
@@ -623,7 +623,8 @@ pub async fn upsert_host_resources(
                 .push_unseparated("::jsonb")
                 .push_bind(resource.created_at)
                 .push_bind(resource.last_seen_at)
-                .push_bind(0_i32);
+                .push_bind(0_i32)
+                .push("'System'");
         });
         query.push(format!(
             r#" ON CONFLICT ("projectId", "{host_column}", "kind", "name") DO UPDATE SET
@@ -677,7 +678,7 @@ pub async fn upsert_containers(
     let table = runtime.resource_table;
     for chunk in readings.chunks(UPSERT_BATCH_SIZE) {
         let mut query = QueryBuilder::<Postgres>::new(format!(
-            r#"INSERT INTO "{table}" ("projectId", "{host_column}", "kind", "name", "containerId", "imageName", "state", "latestCpuPercent", "latestMemoryBytes", "metricsUpdatedAt", "lastSeenAt", "version", "labels", "resourceCreationTimestamp") "#,
+            r#"INSERT INTO "{table}" ("projectId", "{host_column}", "kind", "name", "containerId", "imageName", "state", "latestCpuPercent", "latestMemoryBytes", "metricsUpdatedAt", "lastSeenAt", "version", "labels", "resourceCreationTimestamp", "createdByActorType") "#,
             host_column = runtime.host_column,
         ));
         query.push_values(chunk, |mut row, reading| {
@@ -702,7 +703,8 @@ pub async fn upsert_containers(
                 .push_bind(0_i32)
                 .push_bind(labels)
                 .push_unseparated("::jsonb")
-                .push_bind(reading.started_at);
+                .push_bind(reading.started_at)
+                .push("'System'");
         });
         query.push(format!(
             r#" ON CONFLICT ("projectId", "{host_column}", "kind", "name") DO UPDATE SET

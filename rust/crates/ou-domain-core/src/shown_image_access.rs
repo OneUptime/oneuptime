@@ -193,8 +193,10 @@ pub async fn record_shown_images(
         return Ok(());
     }
     sqlx::query(
-        r#"INSERT INTO "ShownImage" ("projectId", "fileId", "recordTableName", "recordId", "version")
-           SELECT DISTINCT "record"."projectId", "file"."_id", $1::text, "record"."recordId", 1
+        r#"INSERT INTO "ShownImage" ("projectId", "fileId", "recordTableName", "recordId", "version",
+               "createdByActorType")
+           SELECT DISTINCT "record"."projectId", "file"."_id", $1::text, "record"."recordId", 1,
+                  'System'
            FROM unnest($2::uuid[], $3::uuid[]) AS "record"("recordId", "projectId")
            INNER JOIN "File" AS "file"
              ON "file"."projectId" = "record"."projectId"

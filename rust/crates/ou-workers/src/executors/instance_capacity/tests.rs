@@ -209,6 +209,12 @@ async fn live_pg_instance_capacity_warns_escalates_resolves_records_and_prunes(
     .fetch_one(&pool)
     .await?;
     assert!(!old_exists);
+    // What is there now was measured by this run.
+    let made_by: Vec<Option<String>> =
+        sqlx::query_scalar(r#"SELECT DISTINCT "createdByActorType" FROM "InstanceCapacitySample""#)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(made_by, [Some("System".to_string())]);
 
     {
         let emails = sent.lock().await;

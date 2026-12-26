@@ -397,11 +397,12 @@ async fn insert_health_log_with_words(
            ("_id", "createdAt", "updatedAt", "version", "eventType", "status", "message",
             "messageTemplate", "messageValues",
             "completedAt", "nextCheckAt",
-            "capacityBeforePercent", "capacityAfterPercent", "thresholdPercent", "metadata")
+            "capacityBeforePercent", "capacityAfterPercent", "thresholdPercent", "metadata",
+            "createdByActorType")
            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4,
                    $5, $6,
                    $7, $8,
-                   $9::float8::numeric, $10::float8::numeric, $11, $12)"#,
+                   $9::float8::numeric, $10::float8::numeric, $11, $12, 'System')"#,
     )
     .bind(id)
     .bind(entry.event_type)
@@ -610,8 +611,10 @@ pub(super) async fn record_and_prune_samples(
         }
         sqlx::query(
             r#"INSERT INTO "InstanceCapacitySample"
-               ("_id", "createdAt", "updatedAt", "version", "check", "scope", "value", "limit", "sampledAt")
-               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4::float8::numeric, $5::float8::numeric, $6)"#,
+               ("_id", "createdAt", "updatedAt", "version", "check", "scope", "value", "limit", "sampledAt",
+                   "createdByActorType")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4::float8::numeric, $5::float8::numeric, $6,
+                       'System')"#,
         )
         .bind(Uuid::new_v4())
         .bind(sample.check)

@@ -459,8 +459,9 @@ pub(super) async fn confirm_destination(
     .map_err(|e| format!("Failed to clear unconfirmed SecurityBlockEnforcement rows: {e}"))?;
 
     sqlx::query(
-        r#"INSERT INTO "SecurityBlockDestinationConfirmation" ("projectId", "destinationKey", "confirmedAt", "version")
-           VALUES ($1, $2, $3, 1)
+        r#"INSERT INTO "SecurityBlockDestinationConfirmation" ("projectId", "destinationKey", "confirmedAt", "version",
+               "createdByActorType")
+           VALUES ($1, $2, $3, 1, 'System')
            ON CONFLICT ("projectId", "destinationKey") DO UPDATE
              SET "confirmedAt" = EXCLUDED."confirmedAt",
                  "updatedAt" = now(),

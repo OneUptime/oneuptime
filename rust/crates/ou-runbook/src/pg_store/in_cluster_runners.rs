@@ -211,9 +211,10 @@ impl PgRunbookStore {
             INSERT INTO "Runner" (
                 "_id", "version", "projectId", "name", "slug", "description", "key",
                 "agentVersion", "lastAlive", "connectionStatus", "hostInfo",
-                "canRunRunbooks", "canRunAiCommands", "canRunCodeFixes"
+                "canRunRunbooks", "canRunAiCommands", "canRunCodeFixes", "createdByActorType"
             )
-            VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, 'connected', $9, FALSE, TRUE, FALSE)
+            VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, 'connected', $9, FALSE, TRUE, FALSE,
+                    'System')
             "#,
         )
         .bind(id)

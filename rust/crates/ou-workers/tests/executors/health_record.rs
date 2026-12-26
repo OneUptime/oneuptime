@@ -178,6 +178,15 @@ async fn each_check_opens_sees_and_closes_the_periods_of_what_it_finds() -> Test
             .fetch_one(&pool)
             .await?;
     assert_eq!((fix_count, warn_count), (2, 1));
+    let made_by: Vec<Option<String>> = sqlx::query_scalar(
+        r#"SELECT DISTINCT "createdByActorType" FROM "InstanceHealthFindingPeriod"
+           UNION ALL
+           SELECT DISTINCT "createdByActorType" FROM "InstanceHealthCheckRun""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    let oneuptime = Some("System".to_string());
+    assert_eq!(made_by, [oneuptime.clone(), oneuptime]);
 
     // The next check no longer finds the self-heartbeat, and could not ask
     // the queues whether jobs fail: that period is not counted towards closing.
@@ -704,7 +713,8 @@ async fn an_upgrade_that_settled_is_reported_once_in_the_log_and_to_master_admin
         ou_workers::executors::upgrade_reports::record_upgrade_reports(&deps, now).await?;
     assert_eq!(written, 1);
     let (status, message, metadata): (String, String, Value) = sqlx::query_as(
-        r#"SELECT "status", "message", "metadata" FROM "InstanceHealthLog" WHERE "eventType" = 'Upgrade'"#,
+        r#"SELECT "status", "message", "metadata" FROM "InstanceHealthLog"
+           WHERE "eventType" = 'Upgrade' AND "createdByActorType" = 'System'"#,
     )
     .fetch_one(&pool)
     .await?;

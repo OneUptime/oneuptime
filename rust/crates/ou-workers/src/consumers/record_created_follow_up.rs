@@ -725,8 +725,9 @@ impl RecordCreatedFollowUpConsumer {
             let state_row = Uuid::new_v4();
             sqlx::query(AssertSqlSafe(format!(
                 r#"INSERT INTO "{table}" ("_id", "version", "projectId", "{record_column}",
-                       "{state_column}", "startsAt", "isOwnerNotified"{columns})
-                   VALUES ($1, 1, $2, $3, $4, $5, FALSE{values})"#
+                       "{state_column}", "startsAt", "isOwnerNotified",
+                       "createdByActorType"{columns})
+                   VALUES ($1, 1, $2, $3, $4, $5, FALSE, 'System'{values})"#
             )))
             .bind(state_row)
             .bind(project_id)

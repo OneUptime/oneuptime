@@ -706,9 +706,10 @@ pub async fn apply(
             "status", "origin", "environment", "resourceId", "resourceName", "resourceType",
             "region", "fromConfiguration", "toConfiguration", "finalSnapshot", "undo",
             "monthlySavings", "currency", "target", "progress", "undoProgress",
-            "requestedByUserId")
+            "requestedByUserId", "createdByActorType")
            VALUES ($1, 1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-                   $16, $17, $18, $19, $20, $21, $22, $23, '{}'::jsonb, '{}'::jsonb, $24)"#,
+                   $16, $17, $18, $19, $20, $21, $22, $23, '{}'::jsonb, '{}'::jsonb, $24,
+                   'System')"#,
     )
     .bind(id)
     .bind(ask.now)
@@ -1018,10 +1019,11 @@ async fn insert_rule_action(
             "status", "origin", "environment", "resourceId", "resourceName", "resourceType",
             "region", "fromConfiguration", "toConfiguration", "finalSnapshot", "undo",
             "monthlySavings", "currency", "target", "progress", "undoProgress",
-            "summary", "nextStepAt", "autoRemediationRuleId", "autoRemediationRuleName")
+            "summary", "nextStepAt", "autoRemediationRuleId", "autoRemediationRuleName",
+            "createdByActorType")
            VALUES ($1, 1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
                    $16, $17, $18, $19, $20, $21, $22, $23, '{}'::jsonb, '{}'::jsonb,
-                   $24, $25, $26, $27)"#,
+                   $24, $25, $26, $27, 'System')"#,
     )
     .bind(id)
     .bind(now)

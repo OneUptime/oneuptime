@@ -1018,8 +1018,8 @@ pub(super) async fn file_status_change_feed_item_here(
         r#"INSERT INTO "MonitorFeed" (
                "_id", "projectId", "monitorId", "feedInfoInMarkdown",
                "moreInformationInMarkdown", "monitorFeedEventType", "displayColor",
-               "userId", "postedAt", "version", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, NOW(), NOW())"#,
+               "userId", "postedAt", "version", "createdAt", "updatedAt", "createdByActorType"
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, NOW(), NOW(), 'System')"#,
     )
     .bind(feed_id)
     .bind(project_id)

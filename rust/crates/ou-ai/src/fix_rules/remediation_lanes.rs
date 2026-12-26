@@ -264,9 +264,10 @@ impl Subject<'_> {
             r#"INSERT INTO "AutoRemediationSuggestion" (
                    "_id", "version", "projectId", "autoRemediationRuleId", "ruleNameSnapshot",
                    "incidentId", "alertId", "status", "executionMode", "suggestionType",
-                   "verificationWindowMinutes", "autoResolveOnRecovery"
+                   "verificationWindowMinutes", "autoResolveOnRecovery", "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, 'Planning', $7, 'CommandPlan', $8, $9)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, 'Planning', $7, 'CommandPlan', $8, $9,
+                       'System')"#,
         )
         .bind(suggestion_id)
         .bind(self.project_id)
@@ -510,9 +511,10 @@ impl Subject<'_> {
             r#"INSERT INTO "AutoRemediationSuggestion" (
                    "_id", "version", "projectId", "autoRemediationRuleId", "ruleNameSnapshot",
                    "incidentId", "alertId", "status", "executionMode", "suggestionType",
-                   "verificationWindowMinutes", "autoResolveOnRecovery"
+                   "verificationWindowMinutes", "autoResolveOnRecovery", "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, 'Planning', $7, 'McpToolCalls', $8, $9)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, 'Planning', $7, 'McpToolCalls', $8, $9,
+                       'System')"#,
         )
         .bind(suggestion_id)
         .bind(self.project_id)
@@ -560,9 +562,10 @@ impl Subject<'_> {
             r#"INSERT INTO "AIRun" (
                    "_id", "version", "projectId", "runType", "status", "attemptCount",
                    "handedBackCount", "codeFixRecommendation", "triggeredByIncidentId",
-                   "triggeredByAlertId", "triggeredByAutoRemediationSuggestionId", "llmProviderId"
+                   "triggeredByAlertId", "triggeredByAutoRemediationSuggestionId", "llmProviderId",
+                   "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, 'Queued', 0, 0, 'NotRecommended', $4, $5, $6, $7)"#,
+               VALUES ($1, 1, $2, $3, 'Queued', 0, 0, 'NotRecommended', $4, $5, $6, $7, 'System')"#,
         )
         .bind(run_id)
         .bind(self.project_id)
@@ -646,9 +649,9 @@ impl Subject<'_> {
             r#"INSERT INTO "AutoRemediationSuggestion" (
                    "_id", "version", "projectId", "autoRemediationRuleId", "ruleNameSnapshot",
                    "incidentId", "alertId", "status", "executionMode", "suggestionType",
-                   "verificationWindowMinutes", "autoResolveOnRecovery"
+                   "verificationWindowMinutes", "autoResolveOnRecovery", "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, 'Planning', $7, 'Runbook', $8, $9)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, 'Planning', $7, 'Runbook', $8, $9, 'System')"#,
         )
         .bind(suggestion_id)
         .bind(self.project_id)

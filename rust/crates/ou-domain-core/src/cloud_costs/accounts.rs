@@ -143,8 +143,9 @@ async fn write_created_feed(
     let written = sqlx::query(
         r#"INSERT INTO "CloudAccountFeed"
            ("_id", "version", "projectId", "cloudAccountId", "feedInfoInMarkdown",
-            "cloudAccountFeedEventType", "displayColor", "postedAt", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, $4, 'CloudAccountCreated', $5, $6, $6, $6)"#,
+            "cloudAccountFeedEventType", "displayColor", "postedAt", "createdAt", "updatedAt",
+            "createdByActorType")
+           VALUES ($1, 1, $2, $3, $4, 'CloudAccountCreated', $5, $6, $6, $6, 'System')"#,
     )
     .bind(Uuid::new_v4())
     .bind(finder.project_id)
@@ -213,8 +214,8 @@ async fn record_account_seen(
                 r#"INSERT INTO "CloudAccount"
                    ("_id", "version", "projectId", "provider", "accountId", "name",
                     "cloudConnectionId", "providerAccountName", "lastSeenAt",
-                    "inventoryListedAt", "createdAt", "updatedAt")
-                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $8, $8)
+                    "inventoryListedAt", "createdAt", "updatedAt", "createdByActorType")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $8, $8, 'System')
                    ON CONFLICT DO NOTHING
                    RETURNING "_id""#,
             )

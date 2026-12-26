@@ -780,11 +780,11 @@ impl PgRunbookStore {
                 "runbookNameSnapshot", "status", "stepExecutions", "triggeredByUserId",
                 "startedAt", "completedAt", "failureReason", "incidentId", "alertId",
                 "scheduledMaintenanceId", "triggerType", "triggerDetails", "inputs",
-                "stuckAfter"
+                "stuckAfter", "createdByActorType"
             )
             VALUES (
                 $1, $2, NOW(), $3, $4, $5, $6, $7, $8, $9,
-                $10, $11, $12, $13, $14, $15, $16, $17, $18, $19
+                $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, 'System'
             )
             ON CONFLICT ("_id") DO UPDATE SET
                 "updatedAt" = NOW(),

@@ -335,8 +335,8 @@ pub(crate) async fn email_owners(
             r#"INSERT INTO "OwnerNotificationDelivery"
                ("_id", "version", "projectId", "kind", "resourceId", "eventId", "occurrence",
                 "userId", "isProjectOwner", "status", "attempts", "attemptedAt",
-                "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, $10, $10)
+                "createdAt", "updatedAt", "createdByActorType")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, $10, $10, 'System')
                ON CONFLICT ("kind", "eventId", "occurrence", "userId") DO UPDATE
                SET "status" = EXCLUDED."status",
                    "attempts" = "OwnerNotificationDelivery"."attempts" + 1,

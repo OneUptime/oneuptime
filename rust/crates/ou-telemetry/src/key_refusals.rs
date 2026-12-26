@@ -409,8 +409,10 @@ pub fn refusal_upsert_sql(rows: usize) -> String {
         REFUSAL_STRETCH_GAP.num_milliseconds()
     );
     format!(
-        r#"INSERT INTO "TelemetryIngestionKeyRefusal" ("projectId", "telemetryIngestionKeyId", "reason", "surface", "refusedCount", "firstRefusedAt", "lastRefusedAt", "version")
-     SELECT refused."projectId", refused."telemetryIngestionKeyId", refused."reason", refused."surface", refused."refusedCount", refused."firstRefusedAt", refused."lastRefusedAt", 1
+        r#"INSERT INTO "TelemetryIngestionKeyRefusal" ("projectId", "telemetryIngestionKeyId", "reason", "surface", "refusedCount", "firstRefusedAt", "lastRefusedAt", "version",
+         "createdByActorType")
+     SELECT refused."projectId", refused."telemetryIngestionKeyId", refused."reason", refused."surface", refused."refusedCount", refused."firstRefusedAt", refused."lastRefusedAt", 1,
+            'System'
      FROM (VALUES {values}) AS refused ("projectId", "telemetryIngestionKeyId", "reason", "surface", "refusedCount", "firstRefusedAt", "lastRefusedAt")
      WHERE EXISTS (SELECT 1 FROM "TelemetryIngestionKey" AS ingestionKey WHERE ingestionKey."_id" = refused."telemetryIngestionKeyId" AND ingestionKey."projectId" = refused."projectId")
      ON CONFLICT ("telemetryIngestionKeyId", "reason", "surface") DO UPDATE SET

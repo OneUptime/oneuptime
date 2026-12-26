@@ -531,9 +531,9 @@ async fn hand_over(
         r#"INSERT INTO "RunnerJob" ("_id", "createdAt", "updatedAt", "version", "projectId",
                "stepId", "runsOnGlobalRunner", "status", "stepType", "origin", "script",
                "payload", "timeoutInMs", "claimDeadlineAt", "autoRemediationSuggestionId",
-               "resourceType", "resourceId", "targetResourceAiAgentId")
+               "resourceType", "resourceId", "targetResourceAiAgentId", "createdByActorType")
            VALUES ($1, $2, $2, 1, $3, $4, FALSE, 'Pending', 'ResourceCommand', 'AiRemediation', '',
-                   $5, $6, $7, $8, $9, $10, $11)"#,
+                   $5, $6, $7, $8, $9, $10, $11, 'System')"#,
     )
     .bind(job)
     .bind(now)

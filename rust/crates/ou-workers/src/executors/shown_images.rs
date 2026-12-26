@@ -283,7 +283,9 @@ pub fn record_missed_sql(source: &SourceRead) -> String {
             .join(", ")
     );
     format!(
-        r#"WITH "recorded" AS (INSERT INTO "ShownImage" ("projectId", "fileId", "recordTableName", "recordId", "version") SELECT DISTINCT "shown"."projectId", "file"."_id", "shown"."recordTableName", "shown"."recordId", 1 FROM (SELECT "{tenant}" AS "projectId", '{table}'::text AS "recordTableName", "_id" AS "recordId", (regexp_matches({text}, '{SHOWN_IMAGE_TOKEN_PATTERN}', 'g'))[1] AS "token" FROM "{table}" WHERE "deletedAt" IS NULL AND "updatedAt" >= $1::timestamptz AND {text} LIKE '%/file/image/access-token/%') AS "shown" INNER JOIN "File" AS "file" ON "file"."imageAccessToken" = "shown"."token" AND "file"."projectId" = "shown"."projectId" AND "file"."deletedAt" IS NULL WHERE "shown"."projectId" IS NOT NULL ON CONFLICT ("fileId", "recordTableName", "recordId") DO NOTHING RETURNING 1) SELECT count(*)::int AS "recorded" FROM "recorded""#
+        r#"WITH "recorded" AS (INSERT INTO "ShownImage" ("projectId", "fileId", "recordTableName", "recordId", "version",
+            "createdByActorType") SELECT DISTINCT "shown"."projectId", "file"."_id", "shown"."recordTableName", "shown"."recordId", 1,
+        'System' FROM (SELECT "{tenant}" AS "projectId", '{table}'::text AS "recordTableName", "_id" AS "recordId", (regexp_matches({text}, '{SHOWN_IMAGE_TOKEN_PATTERN}', 'g'))[1] AS "token" FROM "{table}" WHERE "deletedAt" IS NULL AND "updatedAt" >= $1::timestamptz AND {text} LIKE '%/file/image/access-token/%') AS "shown" INNER JOIN "File" AS "file" ON "file"."imageAccessToken" = "shown"."token" AND "file"."projectId" = "shown"."projectId" AND "file"."deletedAt" IS NULL WHERE "shown"."projectId" IS NOT NULL ON CONFLICT ("fileId", "recordTableName", "recordId") DO NOTHING RETURNING 1) SELECT count(*)::int AS "recorded" FROM "recorded""#
     )
 }
 

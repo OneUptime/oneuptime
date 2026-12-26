@@ -1613,8 +1613,9 @@ impl AiDraftProvider for LiveAiDraftProvider {
                    "_id", "projectId", "runType", "status", "codeFixTaskType",
                    "codeRepositoryId", "triggeredByIncidentId", "userId",
                    "carriedIncidentIds", "taskNumber", "title", "taskContext",
-                   "version", "createdAt", "updatedAt"
-               ) VALUES ($1, $2, 'CodeFix', 'Queued', 'CodeRequest', $3, $4, $5, $6, $7, $8, $9, 1, now(), now())"#,
+                   "version", "createdAt", "updatedAt", "createdByActorType"
+               ) VALUES ($1, $2, 'CodeFix', 'Queued', 'CodeRequest', $3, $4, $5, $6, $7, $8, $9, 1, now(), now(),
+            'System')"#,
         )
         .bind(run_id)
         .bind(project_uuid)
@@ -1653,8 +1654,9 @@ impl AiDraftProvider for LiveAiDraftProvider {
             r#"INSERT INTO "IncidentFeed" (
                    "_id", "projectId", "incidentId", "incidentFeedEventType",
                    "feedInfoInMarkdown", "displayColor", "userId", "postedAt",
-                   "version", "createdAt", "updatedAt"
-               ) VALUES ($1, $2, $3, 'PostmortemNote', $4, '#6b7280', $5, now(), 1, now(), now())"#,
+                   "version", "createdAt", "updatedAt", "createdByActorType"
+               ) VALUES ($1, $2, $3, 'PostmortemNote', $4, '#6b7280', $5, now(), 1, now(), now(),
+            'System')"#,
         )
         .bind(feed_id)
         .bind(project_uuid)

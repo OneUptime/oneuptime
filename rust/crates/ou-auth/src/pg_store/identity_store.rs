@@ -90,8 +90,9 @@ impl IdentityStore for PgIdentityStore {
         // same moment comes away with the same key pair.
         let made = SamlSigningKey::generate(SAML_SIGNING_CERTIFICATE_COMMON_NAME)?;
         sqlx::query(
-            r#"INSERT INTO "InstanceSamlSigningKey" ("_id", "privateKey", "certificate", "version")
-               VALUES ($1, $2, $3, 1)
+            r#"INSERT INTO "InstanceSamlSigningKey" ("_id", "privateKey", "certificate", "version",
+                   "createdByActorType")
+               VALUES ($1, $2, $3, 1, 'System')
                ON CONFLICT ("_id") DO NOTHING"#,
         )
         .bind(Uuid::nil())

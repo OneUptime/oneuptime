@@ -605,8 +605,9 @@ async fn write_owners_to_tell(
     sqlx::query(
         r#"INSERT INTO "OwnerNotificationDelivery"
                ("projectId", "kind", "resourceId", "eventId", "occurrence", "userId",
-                "isProjectOwner", "status", "attempts", "attemptedAt", "feedStatus", "version")
-           SELECT $1, $2, $3, $3, $4, owner, $5, 'Pending', 1, $6, NULL, 1
+                "isProjectOwner", "status", "attempts", "attemptedAt", "feedStatus", "version",
+                "createdByActorType")
+           SELECT $1, $2, $3, $3, $4, owner, $5, 'Pending', 1, $6, NULL, 1, 'System'
            FROM UNNEST($7::uuid[]) AS owner
            ORDER BY owner
            ON CONFLICT ("kind", "eventId", "occurrence", "userId") DO NOTHING"#,

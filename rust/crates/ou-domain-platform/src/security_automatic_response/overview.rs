@@ -342,8 +342,8 @@ async fn ensure_ready_policies(pool: &PgPool, project_id: Uuid) {
         let made = sqlx::query(
             r#"INSERT INTO "SecurityAutomaticResponsePolicy" ("_id", "version", "projectId", "kind",
                    "name", "description", "mode", "blockAction", "duration", "matchConditions",
-                   "createdAt", "updatedAt")
-               SELECT $1, 1, $2, $3, $4, $5, 'Off', $6, $7, $8, NOW(), NOW()
+                   "createdAt", "updatedAt", "createdByActorType")
+               SELECT $1, 1, $2, $3, $4, $5, 'Off', $6, $7, $8, NOW(), NOW(), 'System'
                WHERE NOT EXISTS (SELECT 1 FROM "SecurityAutomaticResponsePolicy"
                                  WHERE "projectId" = $2 AND "kind" = $3 AND "deletedAt" IS NULL)
                ON CONFLICT DO NOTHING"#,

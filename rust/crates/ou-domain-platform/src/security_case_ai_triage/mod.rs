@@ -272,8 +272,8 @@ impl Triaged {
             r#"INSERT INTO "SecurityCaseFeed" (
                    "_id", "version", "projectId", "securityCaseId", "feedInfoInMarkdown",
                    "moreInformationInMarkdown", "securityCaseFeedEventType", "displayColor",
-                   "postedAt", "createdAt", "updatedAt"
-               ) VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $8, $8)"#,
+                   "postedAt", "createdAt", "updatedAt", "createdByActorType"
+               ) VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $8, $8, 'System')"#,
         )
         .bind(entry_id)
         .bind(run.project_id)

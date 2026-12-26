@@ -769,7 +769,7 @@ async fn upsert_resources(
               "projectId", "vmwareVCenterId", "kind", "externalId",
               "name", "datacenterName", "clusterName", "hostName",
               "resourcePoolName", "resourcePoolPath", "virtualAppName", "vmInstanceUuid",
-              "isTemplate", "isPoweredOn", "lastSeenAt", "version") "#,
+              "isTemplate", "isPoweredOn", "lastSeenAt", "version", "createdByActorType") "#,
         );
         query.push_values(chunk, |mut row, entry| {
             let identity = &entry.identity;
@@ -789,7 +789,8 @@ async fn upsert_resources(
                 .push_bind(identity.is_template)
                 .push_bind(entry.is_powered_on())
                 .push_bind(entry.observed_at)
-                .push_bind(0_i32);
+                .push_bind(0_i32)
+                .push("'System'");
         });
         query.push(format!(
             r#" ON CONFLICT ("projectId", "vmwareVCenterId", "kind", "externalId") DO UPDATE SET
