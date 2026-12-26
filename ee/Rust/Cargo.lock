@@ -5050,6 +5050,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "regex-automata",
+ "regex-syntax",
  "rustls",
  "serde",
  "serde_json",

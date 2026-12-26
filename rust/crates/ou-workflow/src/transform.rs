@@ -16,8 +16,9 @@
 
 use ou_config::js_json::{self, JsObject, JsValue};
 use ou_config::{TextRoom, TextTooLong};
-use regex_automata::meta::{BuildError, Regex};
+use regex_automata::meta::Regex;
 use regex_automata::Input;
+use regex_syntax::hir::{Capture, Hir, HirKind};
 
 use crate::components::{
     ComponentRunOutcome, MAX_MADE_MB, TRANSFORM_MAX_REGEX_INPUT_LEN,
@@ -317,29 +318,69 @@ fn format_date_value(ms: i64, format: &str) -> JsValue {
     }
 }
 
-/// What is wrong with a pattern, in the shape of JavaScript's message
-/// (`Invalid regular expression: /(/: ...`), the reason in the words of
-/// the regex parser here.
-fn pattern_problem(pattern: &str, flags: &str, err: &BuildError) -> String {
-    let Some(syntax) = err.syntax_error() else {
-        // Node's engine refuses a pattern that would take too many steps;
-        // this one refuses a pattern too big to build.
-        return format!("The pattern is too large: {err}.");
-    };
-    let text = syntax.to_string();
-    let last = text.lines().last().unwrap_or_default();
-    let reason = last.strip_prefix("error: ").unwrap_or(last);
-    format!("Invalid regular expression: /{pattern}/{flags}: {reason}")
+/// Reads a pattern. One that is none fails the step as Node's does when its engine throws: logged,
+/// and on the error port. What is wrong with it is said in the shape of JavaScript's message
+/// (`Invalid regular expression: /(/: ...`), the reason in the words of the regex parser here.
+fn read_pattern(
+    pattern: &str,
+    flags: &str,
+    logs: &mut StepLog,
+) -> Result<Hir, ComponentRunOutcome> {
+    regex_syntax::parse(pattern).map_err(|err| {
+        let text = err.to_string();
+        let last = text.lines().last().unwrap_or_default();
+        let reason = last.strip_prefix("error: ").unwrap_or(last);
+        let problem = format!("Invalid regular expression: /{pattern}/{flags}: {reason}");
+        pattern_failure(problem, logs)
+    })
 }
 
-/// Compiles a pattern. A pattern that does not compile fails the step as
-/// Node's does when its engine throws: logged, and on the error port.
-fn compile(pattern: &str, flags: &str, logs: &mut StepLog) -> Result<Regex, ComponentRunOutcome> {
-    Regex::new(pattern).map_err(|err| {
-        let message = pattern_problem(pattern, flags, &err);
-        logs.push(format!("Transform Data failed: {message}"));
-        failure("", message)
-    })
+/// Compiles a pattern with the one group that `group` says, as its first, and none for 0: for
+/// each group a pattern has, matching it can take memory for every one of its steps.
+fn compile(pattern: Hir, group: usize, logs: &mut StepLog) -> Result<Regex, ComponentRunOutcome> {
+    Regex::builder()
+        .build_from_hir(&with_group(pattern, group))
+        // Node's engine refuses a pattern that would take too many steps; this one refuses a
+        // pattern too big to build.
+        .map_err(|err| pattern_failure(format!("The pattern is too large: {err}."), logs))
+}
+
+fn pattern_failure(problem: String, logs: &mut StepLog) -> ComponentRunOutcome {
+    logs.push(format!("Transform Data failed: {problem}"));
+    failure("", problem)
+}
+
+/// The pattern with that one of its groups as its first, and without the others.
+fn with_group(pattern: Hir, group: usize) -> Hir {
+    let all = |parts: Vec<Hir>| -> Vec<Hir> {
+        let parts = parts.into_iter().map(|part| with_group(part, group));
+        parts.collect()
+    };
+    match pattern.into_kind() {
+        HirKind::Empty => Hir::empty(),
+        HirKind::Literal(literal) => Hir::literal(literal.0),
+        HirKind::Class(class) => Hir::class(class),
+        HirKind::Look(look) => Hir::look(look),
+        HirKind::Repetition(mut repetition) => {
+            repetition.sub = Box::new(with_group(*repetition.sub, group));
+            Hir::repetition(repetition)
+        }
+        HirKind::Capture(capture) => {
+            let is_asked_for = capture.index as usize == group;
+            let sub = with_group(*capture.sub, group);
+            if is_asked_for {
+                Hir::capture(Capture {
+                    index: 1,
+                    name: None,
+                    sub: Box::new(sub),
+                })
+            } else {
+                sub
+            }
+        }
+        HirKind::Concat(parts) => Hir::concat(all(parts)),
+        HirKind::Alternation(parts) => Hir::alternation(all(parts)),
+    }
 }
 
 /// Replaces every match, as JavaScript's global replace finds them: after
@@ -392,7 +433,22 @@ fn regex_extract(
             format!("Input Value cannot exceed {TRANSFORM_MAX_REGEX_INPUT_LEN} characters for regex extraction."),
         );
     }
-    let regex = match compile(&pattern, "", logs) {
+    let pattern = match read_pattern(&pattern, "", logs) {
+        Ok(pattern) => pattern,
+        Err(failed) => return failed,
+    };
+    // `Number(group)` when one is given; a whole number of 0 or more picks
+    // that group, anything else the first group if there is one.
+    let requested = args
+        .get("group")
+        .filter(|group| !group.is_null() && !js::js_trim(&js::value_to_string(group)).is_empty())
+        .map(js::value_to_number)
+        .filter(|group| group.fract() == 0.0 && *group >= 0.0);
+    let group = match requested {
+        Some(group) => group as usize,
+        None => pattern.properties().explicit_captures_len().min(1),
+    };
+    let regex = match compile(pattern, group, logs) {
         Ok(regex) => regex,
         Err(failed) => return failed,
     };
@@ -401,21 +457,8 @@ fn regex_extract(
     if !captures.is_match() {
         return success("", false);
     }
-    let groups: Vec<Option<&str>> = (0..captures.group_len())
-        .map(|group| captures.get_group(group).map(|span| &text[span.range()]))
-        .collect();
-    // `Number(group)` when one is given; a whole number of 0 or more picks
-    // that group, anything else the first group if there is one.
-    let requested = args
-        .get("group")
-        .filter(|group| !group.is_null() && !js::js_trim(&js::value_to_string(group)).is_empty())
-        .map(js::value_to_number)
-        .filter(|group| group.fract() == 0.0 && *group >= 0.0);
-    let index = match requested {
-        Some(group) => group as usize,
-        None => usize::from(groups.len() > 1),
-    };
-    let result = groups.get(index).copied().flatten().unwrap_or("");
+    let found = captures.get_group(group.min(1));
+    let result = found.map_or("", |span| &text[span.range()]);
     success(result, true)
 }
 
@@ -450,7 +493,7 @@ fn replace(
             format!("Input Value cannot exceed {TRANSFORM_MAX_REGEX_INPUT_LEN} characters for regex replace."),
         ));
     }
-    let regex = match compile(&search, "g", logs) {
+    let regex = match read_pattern(&search, "g", logs).and_then(|read| compile(read, 0, logs)) {
         Ok(regex) => regex,
         Err(failed) => return Ok(failed),
     };
@@ -1012,6 +1055,33 @@ mod tests {
     }
 
     #[test]
+    fn an_extraction_takes_memory_for_one_group_of_its_pattern() -> Result<(), String> {
+        let columns: Vec<String> = (0..40).map(|n| format!("é{n}")).collect();
+        let line = columns.join(",") + ",";
+        let pattern = "(\\w+),".repeat(40);
+        let column = |group: usize| json!({ "operation": "regex-extract", "input": line, "pattern": pattern, "group": group });
+        check_results(&[
+            (column(1), json!("é0"), true),
+            (column(17), json!("é16"), true),
+            (column(40), json!("é39"), true),
+            (column(41), json!(""), true),
+        ]);
+
+        let mut logs = StepLog::default();
+        let compiled = read_pattern(&pattern, "", &mut logs)
+            .and_then(|pattern| compile(pattern, 40, &mut logs));
+        let regex = compiled.map_err(|_| format!("{:?}", logs.to_vec()))?;
+        let mut cache = regex.create_cache();
+        let mut captures = regex.create_captures();
+        regex.search_captures_with(&mut cache, &Input::new(&line), &mut captures);
+        assert!(captures.is_match());
+        // All forty groups would take several times as much.
+        let taken = cache.memory_usage();
+        assert!(taken < 16 * 1024 * 1024, "{taken}");
+        Ok(())
+    }
+
+    #[test]
     fn regex_extract_takes_a_group_of_the_first_match() {
         let extract = |input: Value, pattern: &str, group: Option<Value>| {
             let mut args =
@@ -1054,6 +1124,15 @@ mod tests {
             ),
             (extract(ab(), "(a)-(b)", Some(json!(7))), json!(""), true),
             (extract(ab(), "(a)|(b)", Some(json!(2))), json!(""), true),
+            (
+                extract(
+                    json!("ab, cd; ef"),
+                    "((\\w)\\w)(?:[,;] ((\\w)(\\w)))+",
+                    Some(json!(4)),
+                ),
+                json!("e"),
+                true,
+            ),
             (extract(json!("xyz"), "(\\d+)", None), json!(""), false),
             (extract(json!(12345.0), "\\d{3}", None), json!("123"), true),
             (
