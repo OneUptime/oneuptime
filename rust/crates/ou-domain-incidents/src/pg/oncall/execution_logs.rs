@@ -168,7 +168,7 @@ impl PgOnCallStore {
             } else {
                 log.record_kind
             }))
-            .bind(log.last_executed_escalation_rule_order)
+            .bind(log.level_order())
             .bind(optional_id(
                 log.last_executed_escalation_rule_id.as_deref(),
             )?)
@@ -400,7 +400,7 @@ impl PgOnCallStore {
         .bind(id)
         .bind(&status)
         .bind(fit(&log.status_message, 500))
-        .bind(log.last_executed_escalation_rule_order)
+        .bind(log.level_order())
         .bind(optional_id(
             log.last_executed_escalation_rule_id.as_deref(),
         )?)

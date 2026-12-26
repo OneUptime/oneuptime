@@ -195,7 +195,7 @@ impl PagingFeed {
 
     /// The run `run_id` was written with status `after`, having had `before` (none: it was
     /// created): a run that waited started paging, or how a run ended, told in its record's
-    /// feed ([`super::runs::news_of_status_change`]).
+    /// feed ([`super::runs::news_of_status_change`]). Its chat message follows every change.
     pub async fn run_status_written(
         &self,
         run_id: Uuid,
@@ -204,6 +204,8 @@ impl PagingFeed {
     ) {
         if let Some(news) = news_of_status_change(before, after) {
             tell_run(self.deps(), run_id, news).await;
+        } else if before.is_some() && before != after {
+            refresh_run_message(self.deps(), Some(run_id));
         }
     }
 

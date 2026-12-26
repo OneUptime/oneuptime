@@ -577,8 +577,9 @@ async fn on_call_says_who_is_paged_and_who_was() -> TestResult {
     )
     .await?;
     for more in [
+        // An older version of this server wrote 0 for a run that was on no level.
         json!({
-            "triggeredByWorkflowName": "Night shift",
+            "triggeredByWorkflowName": "Night shift", "lastExecutedEscalationRuleOrder": 0,
             "createdAt": iso(now - Duration::hours(2)),
         }),
         json!({ "userNotificationEventType": "Test Page", "onCallDutyPolicyId": policy }),
@@ -662,6 +663,7 @@ async fn on_call_says_who_is_paged_and_who_was() -> TestResult {
     );
     assert_eq!(field(&rows, "trigger"), ["Manually triggered by Bo Berg"]);
     assert_eq!(field(&rows, "startedBy"), ["Workflow: Night shift"]);
+    assert_eq!(field(&rows, "escalatedToRuleOrder"), ["2"]);
     assert_eq!(field(&rows, "acknowledgedBy"), ["Ana Silva"]);
     assert_eq!(
         pages["citation"]["label"],
