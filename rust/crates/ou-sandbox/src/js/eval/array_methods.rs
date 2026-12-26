@@ -23,8 +23,8 @@ impl Evaluator {
                 self.call_array_mutator_method(cell, method, args, depth, callee)
                     .await
             }
-            "at" | "toString" | "join" | "includes" | "indexOf" | "lastIndexOf" | "slice"
-            | "concat" | "flat" | "entries" | "keys" | "values" => {
+            "at" | "toString" | "toLocaleString" | "join" | "includes" | "indexOf"
+            | "lastIndexOf" | "slice" | "concat" | "flat" | "entries" | "keys" | "values" => {
                 self.call_array_search_method(cell, method, args, callee)
                     .await
             }
@@ -248,6 +248,11 @@ impl Evaluator {
                     Ok(JsValue::Undefined)
                 }
             }
+            "toLocaleString" => Ok(JsValue::string(self.locale_array(
+                &cell.snapshot(),
+                &args,
+                0,
+            )?)),
             "toString" => {
                 let mut out = String::new();
                 arr_val.write_js_string(&mut out, self.host.memory.room())?;

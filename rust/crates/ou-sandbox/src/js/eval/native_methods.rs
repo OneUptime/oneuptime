@@ -594,7 +594,8 @@ impl Evaluator {
                 match obj {
                     JsValue::Null | JsValue::Undefined => Err(not_an_object()),
                     JsValue::Object(cell) => {
-                        let keys = cell.lock().all_own_keys_cloned();
+                        let mut keys = cell.lock().all_own_keys_cloned();
+                        keys.retain(|key| private_name(key).is_none());
                         let mut out = JsObjectData::new();
                         for k in keys {
                             out.insert(k.clone(), build_property_descriptor(obj, &k));

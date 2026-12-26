@@ -495,8 +495,6 @@ async fn url_search_params_intl_constructors_prototypes_and_tags() {
             new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Tokyo" }).format(ts),
             new Intl.DateTimeFormat("en-US", { timeZone: "Australia/Sydney" }).format(ts),
             new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Singapore" }).format(ts),
-            new Intl.DateTimeFormat("en-US", { timeZone: "EDT" }).format(ts),
-            new Intl.DateTimeFormat("en-US", { timeZone: "Unknown/Zone" }).format(ts),
             new Intl.DateTimeFormat("en-US", {
                 weekday: "long", month: "long", day: "2-digit", year: "2-digit",
                 hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true,
@@ -512,6 +510,13 @@ async fn url_search_params_intl_constructors_prototypes_and_tags() {
                 hour: "2-digit", minute: "2-digit", hourCycle: "h23",
             }).format(ts),
         ];
+        const unknownZones = ["EDT", "Unknown/Zone"].map((timeZone) => {
+            try {
+                return new Intl.DateTimeFormat("en-US", { timeZone }).format(ts);
+            } catch (e) {
+                return String(e);
+            }
+        });
         const dtfResolved = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London" }).resolvedOptions();
         let dtfErr = "";
         try { new Intl.DateTimeFormat("en-US").format(NaN); } catch (e) { dtfErr = e.name; }
@@ -609,7 +614,7 @@ async fn url_search_params_intl_constructors_prototypes_and_tags() {
                 keys: sp1.keys(), vals: sp1.values(), entries: sp1.entries(), str: sp1.toString(),
             },
             spObjStr: spObj.toString(), spArrStr: spArr.toString(), spEmptyStr: spEmpty.toString(),
-            dtfCount: dtfStyles.length, dtfFull: dtfStyles[0], dtfResolved, dtfErr,
+            dtfStyles, unknownZones, dtfResolved, dtfErr,
             nfOut, nfResolved, tags, ctorsOk, protosOk,
             aggInfo: [agg.name, agg.message, agg.errors.length, agg.cause],
             errCause: [errCause.name, errCause.message, errCause.cause],
@@ -628,8 +633,47 @@ async fn url_search_params_intl_constructors_prototypes_and_tags() {
     assert_eq!(v["sp1"]["a"], json!("9"));
     assert_eq!(v["sp1"]["hasC"], json!(true));
     assert_eq!(v["sp1"]["hasB"], json!(false));
+    assert_eq!(
+        v["dtfStyles"],
+        json!([
+            "Saturday, March 15, 2025 at 2:05:09 PM Coordinated Universal Time",
+            "March 15, 2025 at 10:05:09 AM",
+            "Mar 15, 2025, 7:35 PM",
+            "3/15/25",
+            "3/15/2025",
+            "3/15/2025",
+            "3/15/2025",
+            "3/15/2025",
+            "3/15/2025",
+            "3/15/2025",
+            "3/16/2025",
+            "3/15/2025",
+            "Saturday, March 15, 25 at 02:05:09 PM",
+            "S, M 15, 2025, 14:05",
+            "Sat, 03/15/25",
+            "14:05",
+        ])
+    );
+    assert_eq!(
+        v["unknownZones"],
+        json!([
+            "RangeError: Invalid time zone specified: EDT",
+            "RangeError: Invalid time zone specified: Unknown/Zone",
+        ])
+    );
     assert_eq!(v["dtfErr"], json!("RangeError"));
-    assert_eq!(v["dtfResolved"]["timeZone"], json!("Europe/London"));
+    assert_eq!(
+        v["dtfResolved"],
+        json!({
+            "locale": "en-GB",
+            "calendar": "gregory",
+            "numberingSystem": "latn",
+            "timeZone": "Europe/London",
+            "year": "numeric",
+            "month": "2-digit",
+            "day": "2-digit",
+        })
+    );
     assert_eq!(v["nfOut"][0], json!("1,234,567.89"));
     assert_eq!(v["nfOut"][1], json!("12345.6"));
     assert_eq!(v["nfOut"][2], json!("$42.50"));
