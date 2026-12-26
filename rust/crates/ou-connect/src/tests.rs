@@ -374,3 +374,49 @@ async fn a_resolver_answers_all_addresses_to_anyone_else() -> TestResult {
     assert!(addresses_for(Whose::Server, not_found).await.is_err());
     Ok(())
 }
+
+/// What is told of a connection that begins with `sent` and on which `pieces` come in.
+fn told_of(sent: &[u8], pieces: &[&[u8]]) -> Option<String> {
+    let mut tunnel = Tunnel::default();
+    tunnel.sending(sent);
+    let error = pieces.iter().find_map(|piece| tunnel.received(piece).err());
+    let refused = error
+        .as_ref()
+        .and_then(|error| TunnelRefused::inside(error));
+    refused.map(ToString::to_string)
+}
+
+#[test]
+fn what_a_proxy_answers_that_opens_no_connection_is_told() {
+    let asked = b"CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\n\r\n";
+    for (pieces, answer) in [
+        (
+            &[&b"HTTP/1.1 403 Forbidden\r\n\r\n"[..]][..],
+            "403 Forbidden",
+        ),
+        // It comes in as the network has it. The proxy's own words are not told.
+        (
+            &[b"HTTP/1.0 50", b"2 proxy.internal is", b" busy\r\n\r\n"],
+            "502 Bad Gateway",
+        ),
+        (&[b"HTTP/1.1 460 Blocked\r\n\r\n"], "460"),
+    ] {
+        let told = Some(format!("the outbound proxy answered {answer}"));
+        assert_eq!(told_of(asked, pieces), told);
+    }
+    // The library tells of these by itself.
+    for answer in [
+        &b"HTTP/1.1 200 Connection established\r\n\r\n"[..],
+        b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n",
+        b"SSH-2.0-OpenSSH_9.6\r\n",
+        b"HTTP/1.1 4",
+        b"",
+    ] {
+        assert_eq!(told_of(asked, &[answer]), None);
+    }
+    // A server's answer to a request is for whoever sent that.
+    let forbidden = b"HTTP/1.1 403 Forbidden\r\n\r\n";
+    let request = b"GET / HTTP/1.1\r\nHost: api.example.com\r\n\r\n";
+    assert_eq!(told_of(request, &[forbidden]), None);
+    assert_eq!(told_of(b"", &[forbidden]), None);
+}

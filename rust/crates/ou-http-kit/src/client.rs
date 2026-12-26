@@ -6,7 +6,8 @@ use crate::connect::{connecting_within, HTTP_ADDRESS_TIME};
 use crate::proxy::{client_through, ProxyConfig};
 use crate::ssrf::{pinned_client_direct, SsrfError, SsrfPolicy};
 use crate::step_failure::{
-    no_tls_with_the_proxy, proxy_not_reached, proxy_refused, proxy_wants_a_login,
+    no_tls_with_the_proxy, proxy_not_reached, proxy_opened_no_connection, proxy_refused,
+    proxy_wants_a_login,
 };
 use crate::tls::{
     self, node_tls_config_with_options, trusting_process_roots, CertificateCheck,
@@ -17,7 +18,9 @@ use chrono::{DateTime, Utc};
 use http::header::HeaderValue;
 use http::{HeaderMap, Method, StatusCode};
 use ou_config::TextRoom;
-use ou_connect::{ending_before, in_nodes_order, time_left, NotConnected, Unreached};
+use ou_connect::{
+    ending_before, in_nodes_order, time_left, NotConnected, TunnelRefused, Unreached,
+};
 use ou_runtime::job_places::WaitsOutside;
 use reqwest::{redirect, Client};
 use rustls::pki_types::ServerName;
@@ -900,10 +903,19 @@ fn unanswered(error: &reqwest::Error, dialled: &[SocketAddr]) -> Unanswered {
         .unwrap_or_else(|| Unanswered::Other(chain_words(error)))
 }
 
+/// What the outbound proxy answered that opened no connection for the request which failed with
+/// `error`. `None` when that was not the reason or its status is not known, and for `407`.
+pub fn refused_tunnel(error: &reqwest::Error) -> Option<TunnelRefused> {
+    causes(error).find_map(TunnelRefused::inside).copied()
+}
+
 /// Why a request to `url` that went through the outbound proxy got no response.
 fn unanswered_through_a_proxy(error: &reqwest::Error, url: &url::Url) -> Unanswered {
     if let Some(failure) = causes(error).find_map(Failure::of_a_proxy) {
         return Unanswered::NotSent(no_tls_with_the_proxy(&failure, url));
+    }
+    if let Some(refused) = refused_tunnel(error) {
+        return Unanswered::NotSent(proxy_opened_no_connection(Some(refused), url));
     }
     // Nobody but the proxy was dialled, and over http it is the only one to connect to.
     let is_http = url.scheme() == "http";

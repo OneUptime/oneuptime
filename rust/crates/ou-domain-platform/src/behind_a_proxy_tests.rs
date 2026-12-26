@@ -50,7 +50,7 @@ fn own_network_allowed() -> SsrfPolicy {
 
 /// What is said of a request over https: the test's proxy opens no connection for one.
 fn refused() -> String {
-    format!("HTTP request failed: The outbound proxy did not open a connection to {OUTSIDE}:443, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.")
+    format!("HTTP request failed: The outbound proxy did not open a connection to {OUTSIDE}:443: it answered 502 Bad Gateway. The request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.")
 }
 
 #[tokio::test]
