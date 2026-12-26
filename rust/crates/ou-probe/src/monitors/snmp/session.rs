@@ -1113,14 +1113,17 @@ impl SnmpSession {
         }
     }
 
-    async fn discover_v3_engine_if_needed(&mut self, timeout: Duration) {
+    /// Asks the device for its engine ID, which every SNMPv3 request names (RFC 3414 §4), for
+    /// all security levels. A device that does not answer this one answers no other either.
+    async fn discover_v3_engine_if_needed(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<(), (String, bool)> {
         if self.version != SnmpVersion::V3 || !self.v3_engine_id.is_empty() {
-            return;
+            return Ok(());
         }
-        // RFC 3414 §4: discover authoritative engine ID for ALL SNMPv3 security levels,
-        // including noAuthNoPriv.
         let req_id = rand::thread_rng().gen_range(1..=i64::from(i32::MAX));
-        if let Ok(probe_pkt) = encode_snmp_v3_pdu_message(
+        let probe_pkt = encode_snmp_v3_pdu_message(
             req_id,
             SnmpV3SecurityContext {
                 engine_id: &[],
@@ -1138,27 +1141,15 @@ impl SnmpSession {
                 error_index_or_max_rep: 0,
                 varbinds: &[],
             },
-        ) {
-            if let Ok(report) = exchange_snmp_request_with_security(
-                self.target,
-                &probe_pkt,
-                req_id,
-                timeout,
-                None,
-                None,
-                None,
-            )
-            .await
-            {
-                if let Some(ref v3) = report.v3 {
-                    if !v3.engine_id.is_empty() {
-                        self.v3_engine_id = v3.engine_id.clone();
-                        self.v3_engine_boots = v3.engine_boots;
-                        self.v3_engine_time = v3.engine_time;
-                    }
-                }
-            }
+        )
+        .map_err(|e| (e.to_string(), false))?;
+        let report = exchange_snmp_request(self.target, &probe_pkt, req_id, timeout).await?;
+        if let Some(v3) = report.v3.filter(|v3| !v3.engine_id.is_empty()) {
+            self.v3_engine_id = v3.engine_id;
+            self.v3_engine_boots = v3.engine_boots;
+            self.v3_engine_time = v3.engine_time;
         }
+        Ok(())
     }
 
     async fn ask(
@@ -1169,7 +1160,7 @@ impl SnmpSession {
         oids: &[String],
         timeout: Duration,
     ) -> Result<SnmpMessage, (String, bool)> {
-        self.discover_v3_engine_if_needed(timeout).await;
+        self.discover_v3_engine_if_needed(timeout).await?;
         let varbinds: Vec<SnmpVarbind> = oids
             .iter()
             .map(|oid| SnmpVarbind {
@@ -1455,7 +1446,8 @@ pub(super) fn is_refusal(cause: &str) -> bool {
 }
 
 pub(super) fn is_non_retryable_snmp_error(cause: &str) -> bool {
-    cause.contains("SNMPv3 Report PDU")
+    USM_OBJECTIONS.iter().any(|(_, words, _)| *words == cause)
+        || cause.contains("SNMPv3 Report PDU")
         || cause.contains("HMAC verification failed")
         || cause.contains("decryption failed")
         || cause.contains("replied without authentication")
