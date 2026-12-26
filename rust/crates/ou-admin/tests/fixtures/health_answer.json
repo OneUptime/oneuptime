@@ -246,6 +246,7 @@
     }
   ],
   "installKind": "docker-compose",
+  "leftInValkey": [],
   "products": {
     "isTelemetryIngestionStopped": false,
     "offByIngestion": [],

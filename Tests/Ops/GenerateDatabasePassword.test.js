@@ -1465,6 +1465,8 @@ describe("wiring", () => {
         // npm start records the release the app container runs (RunningVersion.js).
         ...RECORD_RUNNING_VERSION_CALLS,
         "status-check",
+        // The bundled Valkey goes once OneUptime runs without it (#18704).
+        ...STOP_TURNED_OFF_SERVICES_CALLS,
       ]);
     },
   );
@@ -1504,6 +1506,7 @@ describe("wiring", () => {
       "compose up --remove-orphans -d",
       ...RECORD_RUNNING_VERSION_CALLS,
       "status-check",
+      ...STOP_TURNED_OFF_SERVICES_CALLS,
     ]);
   });
 

@@ -905,6 +905,11 @@ pub(crate) async fn start_with(
         settings,
         shutting_down(composition.gate.clone()),
     );
+    let left_running = composition.datastores.left_in_valkey.as_ref();
+    let deps = match left_running.and_then(|left| left.found_running()) {
+        Some(valkey) => deps.with_valkey(valkey),
+        None => deps,
+    };
     tokio::spawn(ou_workers::bullmq_cutover::finish_node_work(
         deps,
         queue,

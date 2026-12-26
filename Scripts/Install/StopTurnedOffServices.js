@@ -1,6 +1,6 @@
-// Before Compose starts OneUptime, npm start stops and removes the
-// containers of the services config.env turns off, such as the global
-// Runner the low-RAM overlay turns off: Compose leaves them running.
+// npm start stops and removes the containers of the services config.env turns
+// off, such as the global Runner the low-RAM overlay turns off: Compose leaves
+// them running. The bundled Valkey's goes last, once OneUptime runs without it.
 
 const fs = require("fs");
 const path = require("path");
@@ -8,6 +8,7 @@ const { spawnSync } = require("child_process");
 const { readSettings } = require("./ReplacePlaceholderSecrets");
 const { composeEnvOf } = require("./RunningVersion");
 const { renderedComposeConfig } = require("./Preflight");
+const { askTheApp } = require("./DoctorInContainers");
 const { ok, warn, listed } = require("./StartOutput");
 
 /*
@@ -37,7 +38,12 @@ const { ok, warn, listed } = require("./StartOutput");
  * its own process, so Compose starts the valkey service only with the ha
  * profile on, or the scale overlay with a profile, and npm run update
  * empties VALKEY_HOST (ChangedDefaults.js). The valkey container a release
- * before left running goes then, as nothing uses it any more (#14400). Not
+ * before left running goes then, as nothing uses it any more (#14400) - but
+ * only after OneUptime has started without it (--after-start), as it takes
+ * over what only that Valkey holds: open approvals, webhooks, marks of what
+ * was deleted, queued jobs. OneUptime says once it has (leftInValkey, in its
+ * answer to npm run doctor), and until then, or while it does not answer,
+ * the container stays and npm start says why (#18704). Nor does it go
  * while a service Compose starts still reaches it - its VALKEY_HOST, or
  * REDIS_HOST when that is empty, as OneUptime reads them, naming the valkey
  * service or its network alias (docker-compose.base.yml): the app would be
@@ -75,6 +81,12 @@ const CONTAINER_ID = /^[0-9a-f]{12,64}$/;
 // service's, and its network alias for a config.env from before the rename.
 const VALKEY_SERVICE = "valkey";
 const BUNDLED_VALKEY_HOSTS = ["valkey", "redis"];
+
+// What each kind of OneUptime's leftInValkey is.
+const LEFT_IN_VALKEY = {
+  values: "records such as approvals and webhooks",
+  queues: "queued jobs",
+};
 
 const succeeded = (result) => {
   return Boolean(result) && !result.error && result.status === 0;
@@ -208,20 +220,6 @@ const valkeySettingOf = (composeEnv) => {
   return null;
 };
 
-/*
- * Pure: the containers of `turnedOff` npm start leaves running, as a service
- * `config` starts still uses them: the bundled Valkey's, while one reaches it.
- */
-const keptRunningOf = (turnedOff, config) => {
-  if (bundledValkeyUsersOf(config).length === 0) {
-    return [];
-  }
-
-  return turnedOff.filter((container) => {
-    return container.service === VALKEY_SERVICE;
-  });
-};
-
 // The services of `containers`, each once, in order of name.
 const servicesOf = (containers) => {
   const names = [];
@@ -233,6 +231,22 @@ const servicesOf = (containers) => {
   }
 
   return names.sort();
+};
+
+// Pure: whether the container is the bundled Valkey's.
+const isValkey = (container) => {
+  return container.service === VALKEY_SERVICE;
+};
+
+/*
+ * Pure: what only the Valkey of the release before may still hold, by the
+ * app's own answer (askTheApp): "values" and "queues". Null when it did not
+ * answer, or did not say: a release before 18.8.0 does not.
+ */
+const leftInValkeyOf = (answer) => {
+  const left = answer && answer.json && answer.json.leftInValkey;
+
+  return Array.isArray(left) ? left : null;
 };
 
 // "the global-runner container", "the clamav and global-runner containers".
@@ -248,6 +262,39 @@ const describeRemoved = (containers) => {
 
   return ok(
     `Stopped and removed ${containersNamed(containers)}: with config.env's settings, Compose no longer starts ${servicesOf(containers).length === 1 ? "that service" : "those services"}, and would have left ${one ? "it" : "them"} running. ${one ? "Its" : "Their"} volumes stay.`,
+  );
+};
+
+// The line npm start says for the bundled Valkey's containers it removed.
+const describeRemovedValkey = (containers) => {
+  const one = containers.length === 1;
+
+  return ok(
+    `Stopped and removed ${containersNamed(containers)}: OneUptime runs without Valkey now, and has taken over what ${one ? "it" : "they"} held. ${one ? "Its" : "Their"} volumes stay.`,
+  );
+};
+
+/*
+ * The line npm start says for the bundled Valkey's containers it leaves, as
+ * OneUptime has not taken over all they hold: `left`, or null when it did
+ * not say (leftInValkeyOf).
+ */
+const describeNotTakenOver = (containers, left) => {
+  const one = containers.length === 1;
+  const it = one ? "it" : "them";
+  const held = one ? "it holds" : "they hold";
+  const kinds = (left || [])
+    .map((kind) => {
+      return LEFT_IN_VALKEY[kind];
+    })
+    .filter(Boolean);
+  const why =
+    left === null
+      ? `did not say whether it has taken over what ${held}`
+      : `has not taken over all ${held} yet${kinds.length > 0 ? ` (${kinds.join(", and ")})` : ""}`;
+
+  return warn(
+    `Left ${containersNamed(containers)} as ${one ? "it is" : "they are"}: OneUptime runs without Valkey now, but ${why}. Do not remove ${it}: run npm start again in a few minutes, which removes ${it} once OneUptime has.`,
   );
 };
 
@@ -279,7 +326,7 @@ const describeKeptRunning = (containers, users, setting) => {
   }
 
   const runWithout = setting
-    ? ` To run without Valkey, as OneUptime then keeps its cache in its own process, empty ${setting} in config.env: npm start removes ${it} once no service reaches ${it}.`
+    ? ` To run without Valkey, as OneUptime then keeps its cache in its own process, empty ${setting} in config.env: npm start removes ${it} once OneUptime runs without ${it}.`
     : "";
 
   return warn(
@@ -288,21 +335,15 @@ const describeKeptRunning = (containers, users, setting) => {
 };
 
 /*
- * Stops and removes the containers of this install's services that
- * config.env turns off (see WHY). `options` replaces the folder, the
- * environment, the file system, the output and the commands, for the
- * tests. Never throws. Returns { removed, failed, kept }: the containers
- * ({ id, service }) it removed, could not remove, and left running as
- * OneUptime still uses them.
+ * What Docker and Compose say of this install: { run, composeEnv, config,
+ * turnedOff }, where turnedOff are the containers of the services config.env
+ * turns off. Null when they do not say.
  */
-const stopTurnedOffServices = (options) => {
-  const given = options || {};
+const lookedUp = (given) => {
   const cwd = given.cwd || process.cwd();
   const fileSystem = given.fileSystem || fs;
   const env = given.env !== undefined ? given.env : process.env;
-  const log = given.log || console.log;
   const runCommand = given.runCommand || defaultRunCommand;
-  const result = { removed: [], failed: [], kept: [] };
   // Compose run as WithConfig.sh runs it: config.env's settings, and its files.
   const composeEnv = composeEnvOf(
     env,
@@ -323,7 +364,7 @@ const stopTurnedOffServices = (options) => {
     config && typeof config.name === "string" ? config.name.trim() : "";
 
   if (!project) {
-    return result;
+    return null;
   }
 
   const containers = run("docker", [
@@ -339,57 +380,110 @@ const stopTurnedOffServices = (options) => {
   ]);
 
   if (!succeeded(containers)) {
-    return result;
+    return null;
   }
 
-  const turnedOff = turnedOffContainersOf(linesOf(containers.stdout), config);
-  const kept = keptRunningOf(turnedOff, config);
-  const goes = turnedOff.filter((container) => {
-    return kept.indexOf(container) === -1;
+  return {
+    run: run,
+    composeEnv: composeEnv,
+    config: config,
+    turnedOff: turnedOffContainersOf(linesOf(containers.stdout), config),
+  };
+};
+
+/*
+ * Stops and removes `containers`, and says so with `describe`:
+ * { removed, failed, kept }.
+ */
+const removeAll = (run, containers, log, describe) => {
+  const ids = containers.map((container) => {
+    return container.id;
+  });
+  const stopped = run("docker", ["stop"].concat(ids), {
+    timeout: STOP_TIMEOUT_MS,
+  });
+  const removed = succeeded(stopped)
+    ? run("docker", ["rm"].concat(ids))
+    : stopped;
+
+  if (succeeded(removed)) {
+    log(describe(containers));
+    return { removed: containers, failed: [], kept: [] };
+  }
+
+  log(describeNotRemoved(containers, reasonOf(removed)));
+  return { removed: [], failed: containers, kept: [] };
+};
+
+const NOTHING_DONE = { removed: [], failed: [], kept: [] };
+
+/*
+ * Stops and removes the containers of this install's services that
+ * config.env turns off (see WHY), but for the bundled Valkey's. `options`
+ * replaces the folder, the environment, the file system, the output and the
+ * commands, for the tests. Never throws. Returns { removed, failed, kept }:
+ * the containers ({ id, service }) it removed, could not remove, and left
+ * running as OneUptime still needs them.
+ */
+const stopTurnedOffServices = (options) => {
+  const given = options || {};
+  const log = given.log || console.log;
+  const found = lookedUp(given);
+  const goes = ((found && found.turnedOff) || []).filter((container) => {
+    return !isValkey(container);
   });
 
-  if (goes.length > 0) {
-    const ids = goes.map((container) => {
-      return container.id;
-    });
-    const stopped = run("docker", ["stop"].concat(ids), {
-      timeout: STOP_TIMEOUT_MS,
-    });
-    const removed = succeeded(stopped)
-      ? run("docker", ["rm"].concat(ids))
-      : stopped;
+  return goes.length > 0
+    ? removeAll(found.run, goes, log, describeRemoved)
+    : NOTHING_DONE;
+};
 
-    if (succeeded(removed)) {
-      result.removed = goes;
-      log(describeRemoved(goes));
-    } else {
-      result.failed = goes;
-      log(describeNotRemoved(goes, reasonOf(removed)));
-    }
+/*
+ * Once OneUptime has started: stops and removes the bundled Valkey's
+ * container when config.env turns it off, no service reaches it, and
+ * OneUptime has taken over what it holds (see WHY). As
+ * stopTurnedOffServices otherwise.
+ */
+const stopTurnedOffValkey = (options) => {
+  const given = options || {};
+  const log = given.log || console.log;
+  const found = lookedUp(given);
+  const valkeys = ((found && found.turnedOff) || []).filter(isValkey);
+
+  if (valkeys.length === 0) {
+    return NOTHING_DONE;
   }
 
-  if (kept.length > 0) {
-    result.kept = kept;
-    log(
-      describeKeptRunning(
-        kept,
-        bundledValkeyUsersOf(config),
-        valkeySettingOf(composeEnv),
-      ),
-    );
+  const users = bundledValkeyUsersOf(found.config);
+
+  if (users.length > 0) {
+    log(describeKeptRunning(valkeys, users, valkeySettingOf(found.composeEnv)));
+    return { removed: [], failed: [], kept: valkeys };
   }
 
-  return result;
+  const left = leftInValkeyOf(askTheApp(found.run));
+
+  if (left === null || left.length > 0) {
+    log(describeNotTakenOver(valkeys, left));
+    return { removed: [], failed: [], kept: valkeys };
+  }
+
+  return removeAll(found.run, valkeys, log, describeRemovedValkey);
 };
 
 /*
  * Run as a script (`node ./Scripts/Install/StopTurnedOffServices.js` from
- * the repository root) by npm start, before Compose starts OneUptime.
- * Requiring it, as the tests do, only exports the functions.
+ * the repository root) by npm start, before Compose starts OneUptime, and
+ * with --after-start once it has. Requiring it, as the tests do, only
+ * exports the functions.
  */
 if (require.main === module) {
   try {
-    stopTurnedOffServices();
+    if (process.argv.indexOf("--after-start") === -1) {
+      stopTurnedOffServices();
+    } else {
+      stopTurnedOffValkey();
+    }
   } catch (error) {
     // eslint-disable-next-line no-console
     console.log(
@@ -411,9 +505,12 @@ module.exports = {
   turnedOffContainersOf,
   bundledValkeyUsersOf,
   valkeySettingOf,
-  keptRunningOf,
+  leftInValkeyOf,
   describeRemoved,
+  describeRemovedValkey,
   describeNotRemoved,
   describeKeptRunning,
+  describeNotTakenOver,
   stopTurnedOffServices,
+  stopTurnedOffValkey,
 };

@@ -817,6 +817,7 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     assert_eq!(ah_body["installKind"], "unknown");
     assert!(ah_body["products"]["switchableCount"].as_u64().unwrap_or(0) > 0);
     assert_eq!(ah_body["areScheduledBackupsOn"], false);
+    assert_eq!(ah_body["leftInValkey"], json!([]));
 
     // 2. The workers are behind on two queues: each is a finding of its own, by how long its
     // oldest job has waited, the parts of MonitorIngest as that queue (worth a look). Jobs that
