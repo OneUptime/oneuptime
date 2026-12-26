@@ -338,7 +338,9 @@ impl BillingProvider for StubBillingProvider {
     }
 }
 
-async fn read_marketing_jobs(pool: &PgPool) -> Result<Vec<(String, Value, i32)>, sqlx::Error> {
+pub(super) async fn read_marketing_jobs(
+    pool: &PgPool,
+) -> Result<Vec<(String, Value, i32)>, sqlx::Error> {
     let rows = sqlx::query(
         r#"SELECT idempotency_key, payload, max_attempts
            FROM ou_jobs
