@@ -8,7 +8,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use ou_db_pg::testing::fresh_pool;
-use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    find_table, InteractionProps, PermissionScope, PgService, PgServiceConfig, SqlxPgExecutor,
+    UserPermission,
+};
 use ou_testkit::TestPgDatabase;
 use ou_workflow::components::IntegrationBackend;
 use ou_workflow::engine::{enqueue_workflow_run, EnqueuedWorkflowRun, WorkflowStore};
@@ -280,6 +283,21 @@ async fn a_workflow_is_read_as_nodes_runner_reads_it() -> TestResult {
         .execute(pool)
         .await?;
     }
+    let label = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO \"Label\" (\"_id\", version, \"projectId\", name, slug, color) VALUES ($1::uuid, 1, $2::uuid, 'production', 'production', '#ffffff')",
+    )
+    .bind(&label)
+    .bind(&project)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO \"CustomRolePermissionLabel\" (\"customRolePermissionId\", \"labelId\") SELECT \"_id\", $1::uuid FROM \"CustomRolePermission\" WHERE \"customRoleId\" = $2::uuid AND permission = 'EditIncident'",
+    )
+    .bind(&label)
+    .bind(&role)
+    .execute(pool)
+    .await?;
     let cases = [
         (
             json!({ "runAs": "ProjectOwner" }),
@@ -291,7 +309,13 @@ async fn a_workflow_is_read_as_nodes_runner_reads_it() -> TestResult {
             WorkflowRunAs::CustomRole {
                 role_id: role.clone(),
                 role_name: Some("Responders".to_string()),
-                permissions: ["CreateIncident", "EditIncident"].map(String::from).into(),
+                // Each with the records it is for: every one, or those of its labels.
+                permissions: vec![
+                    UserPermission::allow("CreateIncident"),
+                    UserPermission::allow("EditIncident")
+                        .with_labels([label.as_str()])
+                        .with_scope(PermissionScope::Labels),
+                ],
             },
         ),
         (
@@ -299,7 +323,7 @@ async fn a_workflow_is_read_as_nodes_runner_reads_it() -> TestResult {
             WorkflowRunAs::CustomRole {
                 role_id: String::new(),
                 role_name: None,
-                permissions: BTreeSet::new(),
+                permissions: Vec::new(),
             },
         ),
         (
@@ -307,7 +331,7 @@ async fn a_workflow_is_read_as_nodes_runner_reads_it() -> TestResult {
             WorkflowRunAs::CustomRole {
                 role_id: String::new(),
                 role_name: None,
-                permissions: BTreeSet::new(),
+                permissions: Vec::new(),
             },
         ),
         (
@@ -315,7 +339,7 @@ async fn a_workflow_is_read_as_nodes_runner_reads_it() -> TestResult {
             WorkflowRunAs::CustomRole {
                 role_id: String::new(),
                 role_name: None,
-                permissions: BTreeSet::new(),
+                permissions: Vec::new(),
             },
         ),
     ];
@@ -332,12 +356,16 @@ async fn a_workflow_is_read_as_nodes_runner_reads_it() -> TestResult {
             ) => WorkflowRunAs::CustomRole {
                 role_id: gone.as_str().unwrap_or_default().to_string(),
                 role_name: None,
-                permissions: BTreeSet::new(),
+                permissions: Vec::new(),
             },
             _ => expected,
         };
-        assert_eq!(read.run_as, expected, "{columns}");
         assert!(read.graph.nodes.is_empty());
+        let mut run_as = read.run_as;
+        if let WorkflowRunAs::CustomRole { permissions, .. } = &mut run_as {
+            permissions.sort_by(|one, other| one.permission.cmp(&other.permission));
+        }
+        assert_eq!(run_as, expected, "{columns}");
     }
 
     let deleted = seed_workflow(
@@ -663,7 +691,7 @@ async fn a_run_is_written_where_nodes_dashboard_reads_it() -> TestResult {
     log.run_as = WorkflowRunAs::CustomRole {
         role_id: Uuid::new_v4().to_string(),
         role_name: Some("Responders".to_string()),
-        permissions: BTreeSet::new(),
+        permissions: Vec::new(),
     };
     store.store.save_log(log.clone()).await?;
     let (can_run_again, kept, run_as, role): (bool, Option<String>, String, Option<String>) = sqlx::query_as(
@@ -694,7 +722,7 @@ async fn a_run_is_written_where_nodes_dashboard_reads_it() -> TestResult {
         WorkflowRunAs::CustomRole {
             role_id: String::new(),
             role_name: Some("Responders".to_string()),
-            permissions: BTreeSet::new(),
+            permissions: Vec::new(),
         }
     );
 
@@ -1140,7 +1168,7 @@ async fn save_log_persists_run_as_and_giver_audit_columns_on_update() -> TestRes
     rec.run_as = WorkflowRunAs::CustomRole {
         role_id: Uuid::new_v4().to_string(),
         role_name: Some("Incident Responder".to_string()),
-        permissions: BTreeSet::new(),
+        permissions: Vec::new(),
     };
     rec.run_as_given_by_user_id = Some(giver_user_id.clone());
     rec.run_as_given_by_api_key_id = None;
@@ -1157,7 +1185,7 @@ async fn save_log_persists_run_as_and_giver_audit_columns_on_update() -> TestRes
         WorkflowRunAs::CustomRole {
             role_id: String::new(),
             role_name: Some("Incident Responder".to_string()),
-            permissions: BTreeSet::new(),
+            permissions: Vec::new(),
         }
     );
     assert_eq!(
