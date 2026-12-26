@@ -1,0 +1,41 @@
+name: Lane test
+on:
+  push:
+    branches: ["lane-test/w2-windows-idle"]
+permissions:
+  contents: read
+concurrency:
+  group: lane-test-w2-windows-idle
+  cancel-in-progress: true
+jobs:
+  idle:
+    name: idle ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025, windows-11-arm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: lane
+      - name: Idle
+        shell: powershell
+        run: .\lane\idle.ps1
+  events:
+    name: events windows-2022
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: lane
+      - name: Events
+        shell: powershell
+        run: .\lane\events.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: events
+          path: C:\evidence
