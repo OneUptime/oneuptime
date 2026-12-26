@@ -105,7 +105,7 @@ OpenTelemetry Android registrerer alt dette af sig selv. De enhedsattributter, d
 | Sessioner | `session.id` på hvert span og hver log, og hændelserne `session.start` og `session.end` | **Spor** og **Protokoller**, søgt med `@session.id:` |
 | Netværksændringer | En `network.change`-hændelse, og `network.connection.type` på hvert span og hver log | **Protokoller** |
 
-Nedbrud og ANR'er når **Undtagelser** som ikke-håndterede, grupperet efter deres stack traces, med den session, de skete i. Agenten gemmer et nedbrud på disk, mens appen dør, og sender det derfra, så et nedbrud, der sker offline, stadig kommer frem, når appen kører igen med netværk.
+Nedbrud og ANR'er når **Undtagelser** som ikke-håndterede, grupperet efter deres stack traces, med den session, de skete i. Agenten gemmer et nedbrud på disk, mens appen dør, og sender det derfra, så et nedbrud, der sker offline, stadig kommer frem, når appen kører igen med netværk. En [undtagelse-monitor](/docs/monitor/exceptions-monitor) tæller et nedbrud eller en ANR, når det ankommer, medmindre det skete mere end en dag før, og advarslen siger, hvornår det skete.
 
 Applikationens side **Oversigt** læser dem for dig: **Sessioner**, **Sessioner uden nedbrud**, **Nedbrud**, **ANR'er**, **Appstarter**, **Koldstart (p95)** og **Frosne frames**, og hvert felt åbner de undtagelser, spans eller hændelser, det tæller. Indtil appen sender appstarter eller frames, fortæller de tilhørende diagrammer, hvordan du slår dem til. Siden **Anbefalinger** tilbyder monitorer for nedbrud, ANR'er, langsomme koldstarter, frosne frames og en app eller en af dens enheder, der holder op med at rapportere.
 

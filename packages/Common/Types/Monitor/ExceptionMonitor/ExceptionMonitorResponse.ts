@@ -33,11 +33,21 @@ export default interface ExceptionMonitorResponse {
   monitorId: ObjectID;
   evaluationSummary?: MonitorEvaluationSummary | undefined;
   /*
+   * A mobile app's crash, ANR or hang counts when it arrives. Said only when
+   * some that count here happened before the window: how many, when the first
+   * of them happened, and the fingerprints of all that was counted, unless
+   * they are many. The page an alert opens shows these exceptions since then.
+   */
+  lateExceptionCount?: number | undefined;
+  firstLateExceptionAt?: string | undefined;
+  countedFingerprints?: Array<string> | undefined;
+  /*
    * Read only when a criteria of the monitor asks for them
    * (ExceptionMonitorEvaluation.getNeeds), so a plain count costs nothing
    * more:
    *
-   * - newExceptionCount: matching exception groups first seen in the window;
+   * - newExceptionCount: matching exception groups first seen in the window,
+   *   or first reported in it by a mobile app;
    * - regressedExceptionCount: matching groups that came back after they
    *   were resolved, in the window, and are still open;
    * - exceptionCountBaseline: the usual count per window - the matching

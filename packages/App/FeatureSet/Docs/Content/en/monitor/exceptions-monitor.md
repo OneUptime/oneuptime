@@ -120,6 +120,7 @@ Through the API, **Only Unhandled Exceptions** is `unhandledOnly` and **Leave Ou
 
 - **Every minute.** An Exceptions monitor is not checked by probes, so it has no interval to set and no **Probes & Interval** page.
 - **Occurrences, not exception types.** The monitor counts every time a matching exception occurred within the **Time window**. One exception thrown 40 times counts 40.
+- **A mobile app's crash counts when it arrives.** An app that crashes sends the crash when it is next opened, often hours later, with the time it happened. So its crashes, ANRs and hangs count in the window they arrive in, each once, for **New Exceptions** and the shares of sessions and installs too, and the alert says when they happened. What arrives more than a day after it happened is not counted, so a drawer of old devices that are switched on alerts nobody.
 - **Resolved and archived exceptions are left out.** Unless you turn on **Include Resolved Exceptions** or **Include Archived Exceptions**, the occurrences of an exception you marked resolved or archived do not count. Marking an exception resolved can therefore close the incident it opened. When a resolved exception occurs again, it is un-resolved automatically and counted again.
 - **No exceptions is a count of 0.**
 - **OneUptime's own downtime is not silence.** While the time window holds time OneUptime itself was not receiving data — it was restarting, being upgraded or catching up — the check waits: the status does not change, and no incident or alert is opened or resolved. See [When OneUptime Is Not Receiving Data](/docs/monitor/when-oneuptime-is-not-receiving).
@@ -170,7 +171,7 @@ Besides how many exceptions happened, an Exceptions monitor can alert on what an
 | --- | --- |
 | **New Exceptions** | Matching exceptions seen for the first time that are not resolved or archived. |
 | **Regressed Exceptions** | Matching exceptions you resolved that came back, and are still open. |
-| **Exception Increase (in %)** | How far the number of matching exceptions is above the usual one: the day before the window, per window of its length, taken as at least one. Ten exceptions after a quiet day read 900%. An exception that reaches OneUptime more than ten minutes after it happened, such as a crash an app sends when it is next opened, counts toward the usual one within the hour. |
+| **Exception Increase (in %)** | How far the number of matching exceptions is above the usual one: the day before the window, per window of its length, taken as at least one. Ten exceptions after a quiet day read 900%. |
 
 New and regressed exceptions are matched by service, exception type, environment and message, and by the infrastructure entity filter too: an exception counts when one of its occurrences in the window came from one of the chosen entities.
 

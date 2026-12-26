@@ -120,6 +120,7 @@ Tramite l'API, **Solo eccezioni non gestite** è `unhandledOnly` e **Escludi tip
 
 - **Ogni minuto.** Un monitor eccezioni non viene controllato da sonde, quindi non ha un intervallo da impostare né una pagina **Sonde e intervallo**.
 - **Occorrenze, non tipi di eccezione.** Il monitor conta ogni volta che un'eccezione corrispondente si è verificata entro la **Finestra temporale**. Un'eccezione lanciata 40 volte conta 40.
+- **Il crash di un'app mobile conta quando arriva.** Un'app che va in crash invia il crash alla successiva apertura, spesso ore dopo, con l'ora in cui è avvenuto. Perciò i suoi crash, ANR e blocchi contano nella finestra in cui arrivano, ciascuno una volta, anche per **Nuove eccezioni** e per le quote di sessioni e di installazioni, e l'avviso dice quando sono avvenuti. Ciò che arriva più di un giorno dopo che è avvenuto non viene contato, quindi un cassetto di vecchi dispositivi che vengono accesi non avvisa nessuno.
 - **Le eccezioni risolte e archiviate vengono escluse.** A meno che non attiviate **Includi eccezioni risolte** o **Includi eccezioni archiviate**, le occorrenze di un'eccezione che avete contrassegnato come risolta o archiviato non contano. Contrassegnare un'eccezione come risolta può quindi chiudere l'incidente che ha aperto. Quando un'eccezione risolta si ripresenta, torna automaticamente non risolta e viene contata di nuovo.
 - **Nessuna eccezione significa un conteggio di 0.**
 - **L'interruzione di OneUptime stesso non è silenzio.** Finché la finestra di tempo contiene un periodo in cui OneUptime stesso non riceveva dati (si stava riavviando, veniva aggiornato o recuperava un arretrato), il controllo attende: lo stato non cambia e nessun incidente o avviso viene aperto o risolto. Vedete [Quando OneUptime non riceve dati](/docs/monitor/when-oneuptime-is-not-receiving).
@@ -170,7 +171,7 @@ Oltre al numero di eccezioni, un monitor eccezioni può avvisare su ciò che un 
 | --- | --- |
 | **Nuove eccezioni** | Le eccezioni corrispondenti viste per la prima volta, né risolte né archiviate. |
 | **Eccezioni in regressione** | Le eccezioni corrispondenti che avete risolto, tornate e ancora aperte. |
-| **Aumento delle eccezioni (in %)** | Di quanto il numero di eccezioni corrispondenti supera il solito: il giorno prima della finestra, per finestra della stessa durata, almeno una. Dieci eccezioni dopo un giorno tranquillo danno 900%. Un'eccezione che raggiunge OneUptime più di dieci minuti dopo essersi verificata, come un crash che un'app invia alla successiva apertura, rientra nel solito entro un'ora. |
+| **Aumento delle eccezioni (in %)** | Di quanto il numero di eccezioni corrispondenti supera il solito: il giorno prima della finestra, per finestra della stessa durata, almeno una. Dieci eccezioni dopo un giorno tranquillo danno 900%. |
 
 Le eccezioni nuove e tornate sono filtrate per servizio, tipo di eccezione, ambiente e messaggio, e anche per entità di infrastruttura: un'eccezione conta quando una delle sue occorrenze nella finestra è arrivata da una delle entità scelte.
 

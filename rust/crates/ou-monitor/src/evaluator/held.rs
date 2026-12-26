@@ -5,6 +5,7 @@ use crate::criteria_types::is_only_missed;
 use crate::evaluation_events::probe_agreement;
 use crate::incoming_request::iso_time;
 use crate::probe_agreement::{left_out_event, take_out_late, AssignedProbeRow};
+use crate::telemetry_monitor::exceptions::window_with_late_ones;
 use ou_model_hooks::probe_disagreement::{self, ProbeCheck};
 
 /// How long the cache may take to count a check among those of the other probes.
@@ -1082,7 +1083,7 @@ impl PgMonitorEvaluator {
         let (mut verdict, mut summary) = judge_step_async(&async_ctx, step, response).await?;
         let window = judged_window.as_ref();
         if let Some(window) = window.and_then(MonitorEvaluationWindow::in_words) {
-            verdict.name_window(&window);
+            verdict.name_window(&window_with_late_ones(window, response));
         }
         summary.judged_window = judged_window;
         if let Some(note) = skipped {

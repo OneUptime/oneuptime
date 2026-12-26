@@ -101,6 +101,13 @@ const MOBILE_APP_FAULT_EVENT_NAMES: &[(MobileAppFaultKind, &[&str])] = &[
     (MobileAppFaultKind::Hang, &[METRICKIT_HANG_EVENT_NAME]),
 ];
 
+/// Every name a mobile app's crash, ANR or hang is reported under, whatever it is. An occurrence
+/// of one keeps it in its [`LOG_EVENT_NAME_ATTRIBUTE`].
+pub fn mobile_app_fault_event_names() -> impl Iterator<Item = &'static str> {
+    let of_kinds = MOBILE_APP_FAULT_EVENT_NAMES.iter();
+    of_kinds.flat_map(|(_, names)| names.iter().copied())
+}
+
 /// The MetricKit diagnostic a record's `name` attribute names: a name in the
 /// `metrickit.diagnostic.` namespace, the only `name` values read as an event's, since a `name`
 /// attribute can mean anything elsewhere (Node's `readMetricKitDiagnosticName`).

@@ -246,13 +246,13 @@ Each binary is kept by its UUID for 400 days, so a release still on people's pho
 :::
 
 > [!NOTE]
-> Apple hands MetricKit's diagnostics to the app on a later launch, at once on iOS 15 and later and once a day before, so a crash or a hang can arrive minutes or a day after it happened, and is counted when it arrives. "0 crashes in the past hour" on an iOS app's Overview is not yet good news. A diagnostic carries the session that reported it, not the one it ended.
+> Apple hands MetricKit's diagnostics to the app on a later launch, at once on iOS 15 and later and once a day before, so a crash or a hang can arrive minutes or a day after it happened. An [Exceptions monitor](/docs/monitor/exceptions-monitor) counts it when it arrives, unless it happened more than a day before, and the alert says when it happened. "0 crashes in the past hour" on an iOS app's Overview is not yet good news. A diagnostic carries the session that reported it, not the one it ended.
 
 opentelemetry-swift records no span when the app starts, so the **App starts** and **Cold start (p95)** tiles stay empty until your app records one: a span named `AppStart`, with `start.type` set to `cold`, `warm` or `hot`, from the process starting to the first screen being ready.
 
 ### When KSCrash reports a crash too
 
-opentelemetry-swift can also report crashes through KSCrash, which sends its report as a `device.crash` log record when the app is next opened, with the time the app crashed. An app that registers both reports each crash twice: KSCrash on the next launch, MetricKit on the next launch or up to a day later. OneUptime counts such a crash once: the first report to arrive is the occurrence, and the second is kept beside it, in the same exception, as evidence of the same crash, counted in no tile, chart or monitor. In the exception's **Occurrences**, the occurrence reads **Reported twice**.
+opentelemetry-swift can also report crashes through KSCrash, which sends its report as a `device.crash` log record when the app is next opened, with the time the app crashed. A monitor counts the crash when it arrives. An app that registers both reports each crash twice: KSCrash on the next launch, MetricKit on the next launch or up to a day later. OneUptime counts such a crash once: the first report to arrive is the occurrence, and the second is kept beside it, in the same exception, as evidence of the same crash, counted in no tile, chart or monitor. In the exception's **Occurrences**, the occurrence reads **Reported twice**.
 
 Two reports are taken for one crash only when all of these hold:
 
