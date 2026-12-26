@@ -213,7 +213,7 @@ Laat de array weg of zet hem op `[]` om elke ondersteunde stapinstelling te sync
 | Logboeken, Beveiligingsgebeurtenissen, Traces, AI / LLM, Metrieken, Uitzonderingen, Profielen | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor` (de hele configuratie van de monitor) |
 | Sondestatus | `probeStatusMonitor.probeIds` |
 
-Infrastructuurmonitoren (Kubernetes, Docker-container, Host, Podman-container, Proxmox, Docker Swarm, Ceph, Opslagarray, IoT-apparaat) bieden hun resourceselector, filters (alle behalve Host), metriekquery's en het tijdvenster van de query. Hun namen staan onder **Instellingen voor sjabloonsynchronisatie** op een sjabloon van dat type.
+Infrastructuurmonitoren (Kubernetes, Docker-container, Host, Podman-container, Proxmox, OpenStack, XCP-ng, Docker Swarm, Ceph, Opslagarray, IoT-apparaat) bieden hun resourceselector, filters (alle behalve Host), metriekquery's en het tijdvenster van de query. Hun namen staan onder **Instellingen voor sjabloonsynchronisatie** op een sjabloon van dat type.
 :::
 
 ## Problemen oplossen

@@ -184,8 +184,8 @@ Feed-URL's sturen nooit door. Ze antwoorden `200` op welk schema OneUptime ook b
 Agenda-apps bezorgen geen alarmen uit geabonneerde feeds — Google laat ze vallen, Apple verwijdert ze standaard, Outlook vlakt ze af — dus OneUptime stuurt zijn eigen.
 
 :::steps
-1. Open **Gebruikersinstellingen** > **Profiel en agenda** > **Agendafeed**.
-2. Kies op de kaart **Herinner mij vóór diensten** hoe lang van tevoren: **1 week**, **1 dag**, **1 uur**, **15 min** of, met **Aangepast**, een eigen waarde tussen 15 minuten en 14 dagen. Je kunt er meerdere tegelijk kiezen.
+1. Open **Gebruikersinstellingen** > **Meldingsinstellingen** (tabblad Bereikbaarheid) onder **Voordat mijn oproepdienst begint**, of **Gebruikersinstellingen** > **Profiel en agenda** > **Agendafeed** op de kaart **Herinner mij vóór diensten**.
+2. Kies hoe lang van tevoren: **1 week**, **1 dag** (standaard aan), **1 uur**, **15 min** of, met **Aangepast**, een eigen waarde tussen 15 minuten en 14 dagen. Je kunt er meerdere tegelijk kiezen.
 3. Kies hoe herinneringen je bereiken onder **Voordat mijn oproepdienst begint** op **Gebruikersinstellingen** > **Meldingsinstellingen** (tabblad Bereikbaarheid). E-mail en push staan standaard aan.
 :::
 

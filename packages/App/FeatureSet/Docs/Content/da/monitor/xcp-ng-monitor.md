@@ -4,7 +4,7 @@ En XCP-ng-monitor overvåger én XCP-ng-pool – dens værter, VM'er, lagerdepot
 
 :::cards
 - [Opret monitoren](#opret-en-xcp-ng-monitor): Seks trin i dashboardet.
-- [Skabeloner](#færdige-advarselsskabeloner): Ti færdige advarsler, én hændelse pr. vært, VM eller lagerdepot.
+- [Skabeloner](#færdige-advarselsskabeloner): Tolv færdige advarsler, én hændelse pr. vært, VM eller lagerdepot.
 - [Ressourceidentitet](#ressourceidentitet): Sådan rammer du én vært, VM eller ét lagerdepot.
 - [Metrikker](#indsamlede-metrikker): Hver serie, monitoren kan advare på.
 :::

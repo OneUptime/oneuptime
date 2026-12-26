@@ -213,7 +213,7 @@ Omettez le tableau ou mettez-le à `[]` pour synchroniser chaque réglage d'éta
 | Journaux, Événements de sécurité, Traces, IA / LLM, Métriques, Exceptions, Profils | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor` (toute la configuration du moniteur) |
 | Statut de la sonde | `probeStatusMonitor.probeIds` |
 
-Les moniteurs d'infrastructure (Kubernetes, Conteneur Docker, Hôte, Conteneur Podman, Proxmox, Docker Swarm, Ceph, Baie de stockage, Appareil IoT) proposent leur sélecteur de ressources, leurs filtres (tous sauf Hôte), leurs requêtes de métriques et leur fenêtre de requête. Leurs noms sont listés dans **Paramètres de synchronisation du modèle** sur un modèle de ce type.
+Les moniteurs d'infrastructure (Kubernetes, Conteneur Docker, Hôte, Conteneur Podman, Proxmox, OpenStack, XCP-ng, Docker Swarm, Ceph, Baie de stockage, Appareil IoT) proposent leur sélecteur de ressources, leurs filtres (tous sauf Hôte), leurs requêtes de métriques et leur fenêtre de requête. Leurs noms sont listés dans **Paramètres de synchronisation du modèle** sur un modèle de ce type.
 :::
 
 ## Dépannage

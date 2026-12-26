@@ -157,7 +157,7 @@ CPU 스로틀링 템플릿은 없습니다. 에이전트가 수집하는 스로�
 | `container.restarts.increase` | 에이전트가 해당 컨테이너를 이전에 샘플링한 이후의 재시작 횟수로, 샘플마다 보냅니다. 기간 동안의 합계가 그 기간의 재시작 횟수이므로, 누계 대신 이 메트릭으로 경고를 설정하세요. |
 | `container.pids.count` | 컨테이너 안의 작업 수. cgroup의 pids 컨트롤러는 프로세스뿐 아니라 스레드도 셉니다. |
 
-`container.cpu.throttling_data.throttled_periods`는 목록에 없으므로 **고급** 에서 조회하세요.
+`container.cpu.throttling_data.throttled_periods`는 **Podman Metric** 목록에 없으므로 **고급** 에서 조회하세요.
 
 ## 모니터링 기준
 

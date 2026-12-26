@@ -10,8 +10,8 @@ Hver rolle og hver tillatelse har en rad med disse kolonnene:
 
 - **Rolle** eller **Tillatelse**: navnet som dashbordet viser.
 - **Tillatelsesnøkkel**: verdien du bruker med [API-et](/docs/api-reference/api-reference), [CLI-en](/docs/cli/index) og [Terraform-leverandøren](/docs/terraform/index).
-- **Omfang** (bare roller): `Alle, Eide eller Etiketter` betyr at du velger hvor langt rollen rekker når du gir den. `Bare hele prosjektet` betyr at rollen alltid gjelder i hele prosjektet.
-- **Begrens etter etiketter** (bare tillatelser): `Ja` betyr at en tildeling av tillatelsen kan begrenses til ressurser med bestemte etiketter.
+- **Omfang** (bare roller): «Alle, Eide eller Etiketter» betyr at du velger hvor langt rollen rekker når du gir den. «Bare hele prosjektet» betyr at rollen alltid gjelder i hele prosjektet.
+- **Begrens etter etiketter** (bare tillatelser): «Ja» betyr at en tildeling av tillatelsen kan begrenses til ressurser med bestemte etiketter.
 - **Beskrivelse**: hva rollen eller tillatelsen gir lov til.
 
 > [!TIP]

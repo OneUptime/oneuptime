@@ -161,7 +161,7 @@ Der Agent verwendet den OpenTelemetry-Receiver `docker_stats` am Docker-Socket, 
 | `container.restarts.increase` | Neustarts seit dem vorigen Messwert des Agents für den Container, mit jedem Messwert gesendet. Ihre Summe über ein Zeitfenster sind die Neustarts darin, warnen Sie daher auf diese statt auf den Zähler über die gesamte Lebensdauer. |
 | `container.pids.count` | Tasks im Container. Der pids-Controller der cgroup zählt Threads ebenso wie Prozesse. |
 
-`container.cpu.throttling_data.throttled_periods` steht nicht in der Liste; fragen Sie sie über **Erweitert** ab.
+`container.cpu.throttling_data.throttled_periods` steht nicht in der Liste **Docker-Metrik**; fragen Sie sie über **Erweitert** ab.
 
 ## Überwachungskriterien
 

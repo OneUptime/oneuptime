@@ -423,7 +423,7 @@ Il permesso di ogni team raggiunge le regole che appartengono a quel team. Chi f
 Quando l'accesso non è quello che vi aspettate:
 
 :::details Qualcuno non vede o non può modificare qualcosa che dovrebbe
-Verificate che abbia accettato l'invito: un membro del team in attesa non ha autorizzazioni. Poi aprite ciascuno dei suoi team: un blocco senza etichette su qualsiasi team toglie la capacità, e un ambito Possedute o per etichette raggiunge solo le risorse possedute o etichettate. Un pulsante bloccato nomina l'autorizzazione che richiede, o il blocco che lo rifiuta. Su un incidente, un avviso o un episodio privato contano solo le autorizzazioni dei team che ne sono proprietari e quelle delle persone indicate come suoi proprietari: vedete [Incidenti, avvisi ed episodi privati](/docs/permissions/index#incidenti-avvisi-ed-episodi-privati).
+Verificate che abbia accettato l'invito: un membro del team in attesa non ha autorizzazioni. Poi aprite ciascuno dei suoi team: un blocco senza etichette su qualsiasi team toglie la capacità, e un ambito **Possedute** o per etichette raggiunge solo le risorse possedute o etichettate. Un pulsante bloccato nomina l'autorizzazione che richiede, o il blocco che lo rifiuta. Su un incidente, un avviso o un episodio privato contano solo le autorizzazioni dei team che ne sono proprietari e quelle delle persone indicate come suoi proprietari: vedete [Incidenti, avvisi ed episodi privati](/docs/permissions/index#incidenti-avvisi-ed-episodi-privati).
 :::
 
 :::details Qualcuno può fare più del previsto

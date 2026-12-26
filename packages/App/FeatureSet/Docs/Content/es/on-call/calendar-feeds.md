@@ -184,8 +184,8 @@ Las URL de los feeds nunca redirigen. Responden `200` con cualquier esquema que 
 Las aplicaciones de calendario no entregan las alarmas de los feeds suscritos —Google las descarta, Apple las elimina por defecto, Outlook las aplana—, así que OneUptime envía las suyas.
 
 :::steps
-1. Abre **Ajustes de usuario** > **Perfil y calendario** > **Feed de calendario**.
-2. En la tarjeta **Recordarme antes de los turnos**, elige antelaciones: **1 semana**, **1 día**, **1 hora**, **15 min** o, con **Personalizado**, un valor propio de entre 15 minutos y 14 días. Puedes elegir varias a la vez.
+1. Abre **Ajustes de usuario** > **Ajustes de notificaciones** (pestaña Guardia) en **Antes de que empiece mi turno de guardia**, o **Ajustes de usuario** > **Perfil y calendario** > **Feed de calendario** en la tarjeta **Recordarme antes de los turnos**.
+2. Elige antelaciones: **1 semana**, **1 día** (activado de forma predeterminada), **1 hora**, **15 min** o, con **Personalizado**, un valor propio de entre 15 minutos y 14 días. Puedes elegir varias a la vez.
 3. Elige cómo te llegan los recordatorios en **Antes de que empiece mi turno de guardia**, en **Ajustes de usuario** > **Ajustes de notificaciones** (pestaña Guardia). El correo y el push están activados por defecto.
 :::
 

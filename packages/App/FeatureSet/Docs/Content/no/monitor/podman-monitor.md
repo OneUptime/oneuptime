@@ -157,7 +157,7 @@ Agenten bruker OpenTelemetry-mottakeren `docker_stats`, rettet mot Podmans Docke
 | `container.restarts.increase` | Omstarter siden agentens forrige måling av containeren, sendt med hver måling. Summen over et vindu er omstartene i det, så varsle på denne i stedet for den løpende totalen. |
 | `container.pids.count` | Oppgaver i containeren. Cgroup-ens pids-kontroller teller tråder så vel som prosesser. |
 
-`container.cpu.throttling_data.throttled_periods` står ikke i listen; spør etter den fra **Avansert**.
+`container.cpu.throttling_data.throttled_periods` står ikke i listen **Podman Metric**; spør etter den fra **Avansert**.
 
 ## Overvåkingskriterier
 

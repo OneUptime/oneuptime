@@ -184,8 +184,8 @@ Flödes-URL:er omdirigerar aldrig. De svarar `200` på det schema som når OneUp
 Kalenderappar levererar inte alarm från prenumererade flöden — Google slänger dem, Apple tar bort dem som standard, Outlook plattar till dem — så OneUptime skickar sina egna.
 
 :::steps
-1. Öppna **Användarinställningar** > **Profil och kalender** > **Kalenderflöde**.
-2. Välj på kortet **Påminn mig före pass** hur lång tid i förväg: **1 vecka**, **1 dag**, **1 timme**, **15 min** eller, med **Anpassad**, ett eget värde mellan 15 minuter och 14 dagar. Du kan välja flera samtidigt.
+1. Öppna **Användarinställningar** > **Aviseringsinställningar** (fliken Jour) under **Innan mitt jourpass börjar**, eller **Användarinställningar** > **Profil och kalender** > **Kalenderflöde** på kortet **Påminn mig före pass**.
+2. Välj hur lång tid i förväg: **1 vecka**, **1 dag** (på som standard), **1 timme**, **15 min** eller, med **Anpassad**, ett eget värde mellan 15 minuter och 14 dagar. Du kan välja flera samtidigt.
 3. Välj hur påminnelser når dig under **Innan mitt jourpass börjar** på **Användarinställningar** > **Aviseringsinställningar** (fliken Jour). E-post och push är påslagna som standard.
 :::
 

@@ -4,7 +4,7 @@ Un monitor de XCP-ng vigila un pool de XCP-ng – sus hosts, VM, repositorios de
 
 :::cards
 - [Crear el monitor](#crear-un-monitor-de-xcp-ng): Seis pasos en el panel.
-- [Plantillas](#plantillas-de-alerta-listas-para-usar): Diez alertas listas para usar, un incidente por host, VM o repositorio de almacenamiento.
+- [Plantillas](#plantillas-de-alerta-listas-para-usar): Doce alertas listas para usar, un incidente por host, VM o repositorio de almacenamiento.
 - [Identidad de los recursos](#identidad-de-los-recursos): Cómo apuntar a un solo host, VM o repositorio de almacenamiento.
 - [Métricas](#métricas-recopiladas): Cada serie sobre la que el monitor puede alertar.
 :::

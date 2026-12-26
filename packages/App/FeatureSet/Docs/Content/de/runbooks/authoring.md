@@ -29,7 +29,7 @@ Klicken Sie auf **Runbook erstellen**, geben Sie einen **Name** und optional ein
 
 ### Schritte hinzufügen
 
-Unter **Ihr Runbook beginnen** wählen Sie den Typ des ersten Schritts; unter dem letzten Schritt bietet **Weiteren Schritt hinzufügen** dieselben sieben Typen an. Jeder Schritt öffnet sich mit seinem **Titel** und dem, was sein Typ braucht; der Rest, etwa seine **Beschreibung** und die Timeouts, ist unter **Weitere Felder** eingeklappt. Sobald das Runbook einen Schritt hat, fügt **Schritt hinzufügen** oben auf der Karte einen Manual-Schritt hinzu.
+Unter **Ihr Runbook beginnen** wählen Sie den Typ des ersten Schritts. Sobald das Runbook einen Schritt hat, öffnet **Schritt hinzufügen** unter dem letzten Schritt dieselben sieben Typen, jeden mit dem, was er tut: Wählen Sie einen, um ihn am Ende hinzuzufügen. Jeder Schritt öffnet sich mit seinem **Titel** und dem, was sein Typ braucht; der Rest, etwa seine **Beschreibung** und die Timeouts, ist unter **Weitere Felder** eingeklappt.
 
 ### Die Schritte ordnen
 

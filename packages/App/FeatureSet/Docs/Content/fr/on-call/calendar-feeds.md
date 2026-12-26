@@ -184,8 +184,8 @@ Les URL de flux ne redirigent jamais. Elles répondent `200` quel que soit le sc
 Les applications de calendrier ne délivrent pas les alarmes des flux abonnés — Google les supprime, Apple les retire par défaut, Outlook les aplatit — ; OneUptime envoie donc les siennes.
 
 :::steps
-1. Ouvrez **Paramètres utilisateur** > **Profil et calendrier** > **Flux de calendrier**.
-2. Sur la carte **Me rappeler avant les permanences**, choisissez des délais : **1 semaine**, **1 jour**, **1 heure**, **15 min** ou, avec **Personnalisé**, une valeur personnalisée entre 15 minutes et 14 jours. Vous pouvez en choisir plusieurs à la fois.
+1. Ouvrez **Paramètres utilisateur** > **Paramètres de notification** (onglet Astreinte) sous **Avant le début de ma permanence d'astreinte**, ou **Paramètres utilisateur** > **Profil et calendrier** > **Flux de calendrier** sur la carte **Me rappeler avant les permanences**.
+2. Choisissez des délais : **1 semaine**, **1 jour** (activé par défaut), **1 heure**, **15 min** ou, avec **Personnalisé**, une valeur personnalisée entre 15 minutes et 14 jours. Vous pouvez en choisir plusieurs à la fois.
 3. Choisissez comment les rappels vous parviennent sous **Avant le début de ma permanence d'astreinte** dans **Paramètres utilisateur** > **Paramètres de notification** (onglet Astreinte). L'e-mail et le push sont activés par défaut.
 :::
 

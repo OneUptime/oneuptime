@@ -423,7 +423,7 @@ A permissão de cada equipe alcança as regras que pertencem a essa equipe. Quem
 Quando o acesso não é o que você espera:
 
 :::details Alguém não consegue ver ou alterar algo que deveria
-Verifique se a pessoa aceitou o convite: um membro de equipe pendente não tem permissões. Depois abra cada uma das equipes dela: um bloqueio sem rótulos em qualquer equipe retira a capacidade, e um escopo Próprios ou por rótulos só alcança recursos próprios ou rotulados. Um botão bloqueado nomeia a permissão de que precisa, ou o bloqueio que o recusa. Em um incidente, um alerta ou um episódio privado, só contam as permissões das equipes que são suas proprietárias e as das pessoas indicadas como seus proprietários: veja [Incidentes, alertas e episódios privados](/docs/permissions/index#incidentes-alertas-e-episódios-privados).
+Verifique se a pessoa aceitou o convite: um membro de equipe pendente não tem permissões. Depois abra cada uma das equipes dela: um bloqueio sem rótulos em qualquer equipe retira a capacidade, e um escopo **Próprios** ou por rótulos só alcança recursos próprios ou rotulados. Um botão bloqueado nomeia a permissão de que precisa, ou o bloqueio que o recusa. Em um incidente, um alerta ou um episódio privado, só contam as permissões das equipes que são suas proprietárias e as das pessoas indicadas como seus proprietários: veja [Incidentes, alertas e episódios privados](/docs/permissions/index#incidentes-alertas-e-episódios-privados).
 :::
 
 :::details Alguém pode fazer mais do que você espera

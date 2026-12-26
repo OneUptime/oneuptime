@@ -53,7 +53,7 @@ I **Hvad der sker** vælger du **Opret en advarsel**, **Erklær en hændelse** e
 
 ### Opret monitoren
 
-Klik på **Opret monitor**. Monitoren åbner på sin side **Oversigt**, og dens første evaluering kører inden for et minut.
+Klik på **Opret monitor**. Monitoren åbner på sin side **Oversigt**, og dens første evaluering kører inden for et minut. Kortet øverst på siden viser det, monitoren tjekker, som den læser det, over de seneste tre timer: hvert kriteriums værdi er en linje hen over den forespørgsel eller formel, det sammenligner med, siden, der udløser en advarsel, er skraveret, og monitorens statusændringer samt de hændelser og advarsler, den opretter, er markeret på tidslinjen, så du kan se, hvor tæt metrikken er på at udløse en advarsel. Vælg et andet tidsinterval, træk hen over et diagram for at zoome ind, eller skift og tilføj metrikker direkte der; en værdi på en sum eller et antal tegnes på intervaller, hvis punkter er et minut lange, sådan som monitoren tæller dem.
 :::
 
 ## Hvad den forespørger

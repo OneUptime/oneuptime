@@ -1,6 +1,6 @@
 # Runners
 
-**Runbook 代理** 在仪表板中称为 **Runner** ，是一个小型的自托管进程，它 **在你自己的基础设施中** 运行 Runbook 的 JavaScript、Bash、SSH 和 kubectl 步骤。OneUptime Worker 从不运行你的脚本：它把脚本放入队列，由步骤作者选择的 Runner 领取每个作业、运行它并发回结果。本页面向安装和运维 Runner 的人员。 未选择 Runner 的步骤在你设置的 [项目默认 Runner](#项目默认-runner) 上运行；如果没有设置，JavaScript 步骤会在 [全局 Runner](#全局-runner) 上运行，即 OneUptime 为所有项目运行的 Runner。
+**Runner** 也称为 Runbook 代理，是一个小型的自托管进程，它 **在你自己的基础设施中** 运行 Runbook 的 JavaScript、Bash、SSH 和 kubectl 步骤。OneUptime Worker 从不运行你的脚本：它把脚本放入队列，由步骤作者选择的 Runner 领取每个作业、运行它并发回结果。本页面向安装和运维 Runner 的人员。 未选择 Runner 的步骤在你设置的 [项目默认 Runner](#项目默认-runner) 上运行；如果没有设置，JavaScript 步骤会在 [全局 Runner](#全局-runner) 上运行，即 OneUptime 为所有项目运行的 Runner。
 
 :::cards
 - [安装 Runner](#安装-runner): 五步完成，从仪表板到已连接的容器。
@@ -189,7 +189,7 @@ Bash 通过 `bash -c` 运行。JavaScript 在 Runner 自己的 JavaScript 沙箱
 
 项目可以把自己的某个 Runner 设为默认，就像把某个 Twilio 配置设为默认一样。之后，所有未选择 Runner 的运行手册步骤都会在它上面运行：Bash、SSH 和 kubectl 步骤，以及原本会在全局 Runner 上运行的 JavaScript 步骤。在代码的设置中没有选择 Runner 的代码存储库，其中的 AI 也在它上面工作。
 
-要把某个 Runner 设为默认，请前往 **运行手册 → Runbook 代理** ，打开该 Runner 所在行的 **⋯** 菜单，点击 **设为项目默认** ，然后在对话框中确认。也可以打开该 Runner，在它的 **项目默认值** 卡片上打开 **用作项目默认** 。列表会在默认 Runner 的名称旁标出 **项目默认** ，步骤的 **Runner** 下拉列表也会在第一个选项上这样标出。一个项目只有一个默认 Runner：把另一个 Runner 设为默认会替换它。同一菜单中的 **不再用作项目默认** ，或 Runner 页面上的开关，可以停止使用它。
+要把某个 Runner 设为默认，请前往 **运行手册 → Runbook 代理** ，打开该 Runner 所在行的 **⋯** 菜单，点击 **设为项目默认** ，然后在对话框中用 **设为项目默认** 确认。也可以打开该 Runner，在它的 **项目默认值** 卡片上打开 **用作项目默认** 。列表会在默认 Runner 的名称旁标出 **项目默认** ，步骤的 **Runner** 下拉列表也会在第一个选项上这样标出。一个项目只有一个默认 Runner：把另一个 Runner 设为默认会替换它。同一菜单中的 **不再用作项目默认** ，或 Runner 页面上的开关，可以停止使用它。
 
 未选择 Runner 的步骤在哪里运行：
 

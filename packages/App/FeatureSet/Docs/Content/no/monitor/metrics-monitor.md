@@ -53,7 +53,7 @@ I **Hva som skjer** velger du **Opprett et varsel**, **Erklær en hendelse** ell
 
 ### Opprett monitoren
 
-Klikk på **Opprett monitor**. Monitoren åpnes på siden **Oversikt**, og den første evalueringen kjøres innen ett minutt.
+Klikk på **Opprett monitor**. Monitoren åpnes på siden **Oversikt**, og den første evalueringen kjøres innen ett minutt. Kortet øverst på siden viser det monitoren sjekker, slik den leser det, over de siste tre timene: verdien til hvert kriterium er en linje over spørringen eller formelen det sammenligner, siden som varsler er skyggelagt, og monitorens statusendringer og hendelsene og varslene den åpner er markert på tidslinjen, så du ser hvor nær metrikken er å varsle. Velg et annet tidsrom, dra over et diagram for å zoome inn, eller endre og legg til metrikker rett der; en verdi på en sum eller et antall tegnes på tidsrom der punktene er ett minutt lange, slik monitoren teller dem.
 :::
 
 ## Hva den spør etter

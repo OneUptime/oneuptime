@@ -213,7 +213,7 @@ Lassen Sie das Array weg oder setzen Sie es auf `[]`, um jede unterstützte Schr
 | Protokolle, Sicherheitsereignisse, Traces, KI / LLM, Metriken, Ausnahmen, Profile | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor` (die gesamte Konfiguration des Monitors) |
 | Sondenstatus | `probeStatusMonitor.probeIds` |
 
-Infrastruktur-Monitore (Kubernetes, Docker-Container, Host, Podman-Container, Proxmox, Docker Swarm, Ceph, Speicher-Array, IoT-Gerät) bieten ihren Ressourcen-Selektor, Filter (alle außer Host), Metrikabfragen und das Abfragezeitfenster an. Ihre Namen stehen unter **Einstellungen für die Vorlagensynchronisierung** in einer Vorlage dieses Typs.
+Infrastruktur-Monitore (Kubernetes, Docker-Container, Host, Podman-Container, Proxmox, OpenStack, XCP-ng, Docker Swarm, Ceph, Speicher-Array, IoT-Gerät) bieten ihren Ressourcen-Selektor, Filter (alle außer Host), Metrikabfragen und das Abfragezeitfenster an. Ihre Namen stehen unter **Einstellungen für die Vorlagensynchronisierung** in einer Vorlage dieses Typs.
 :::
 
 ## Fehlerbehebung

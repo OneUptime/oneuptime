@@ -213,7 +213,7 @@ Utelat matrisen, eller sett den til `[]`, for å synkronisere alle støttede tri
 | Logger, Sikkerhetshendelser, Spor, AI / LLM, Målinger, Unntak, Profiler | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor` (hele monitorens konfigurasjon) |
 | Sondestatus | `probeStatusMonitor.probeIds` |
 
-Infrastrukturmonitorer (Kubernetes, Docker-container, Vert, Podman-container, Proxmox, Docker Swarm, Ceph, Lagringsarray, IoT-enhet) tilbyr ressursvelgeren, filtre (alle unntatt Vert), målingsspørringer og spørringens tidsvindu. Navnene deres står under **Innstillinger for malsynkronisering** på en mal av den typen.
+Infrastrukturmonitorer (Kubernetes, Docker-container, Vert, Podman-container, Proxmox, OpenStack, XCP-ng, Docker Swarm, Ceph, Lagringsarray, IoT-enhet) tilbyr ressursvelgeren, filtre (alle unntatt Vert), målingsspørringer og spørringens tidsvindu. Navnene deres står under **Innstillinger for malsynkronisering** på en mal av den typen.
 :::
 
 ## Feilsøking

@@ -148,7 +148,7 @@ Rellena **Host o red**, **Puerto** y **Protocolo** para acotar la captura, o dé
 
 ### Revisa los límites
 
-**Más campos** contiene **Duración**, **Límite de paquetes** y **Límite de tamaño del archivo (MB)**. Su resumen dice cuándo se detiene la captura: `Se detiene tras 1 minuto, 100.000 paquetes o 10 MB, lo que ocurra primero.`
+**Más campos** contiene **Duración**, **Límite de paquetes** y **Límite de tamaño del archivo (MB)**. Su resumen dice cuándo se detiene la captura: «Se detiene tras 1 minuto, 100.000 paquetes o 10 MB, lo que ocurra primero.»
 
 ### Haz clic en Iniciar captura
 

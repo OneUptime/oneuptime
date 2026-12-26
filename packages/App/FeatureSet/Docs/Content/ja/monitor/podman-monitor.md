@@ -157,7 +157,7 @@ CPU スロットリングのテンプレートはありません。エージェ�
 | `container.restarts.increase` | エージェントによるそのコンテナの前回のサンプル以降の再起動回数。サンプルのたびに送信されます。ウィンドウ内の合計がそのウィンドウでの再起動回数なので、累計ではなくこちらでアラートを設定してください。 |
 | `container.pids.count` | コンテナ内のタスク数。cgroup の pids コントローラーはプロセスだけでなくスレッドも数えます。 |
 
-`container.cpu.throttling_data.throttled_periods` は一覧にないので、**詳細** から照会します。
+`container.cpu.throttling_data.throttled_periods` は **Podman メトリクス** の一覧にないので、**詳細** から照会します。
 
 ## 監視条件
 

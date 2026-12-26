@@ -161,7 +161,7 @@ El agente usa el receptor `docker_stats` de OpenTelemetry contra el socket de Do
 | `container.restarts.increase` | Reinicios desde la muestra anterior del agente para el contenedor, enviados con cada muestra. Su suma en una ventana son los reinicios de esa ventana, así que alerte sobre esta y no sobre el contador de toda la vida útil. |
 | `container.pids.count` | Tareas del contenedor. El controlador pids del cgroup cuenta los hilos además de los procesos. |
 
-`container.cpu.throttling_data.throttled_periods` no está en la lista; consúltela desde **Avanzado**.
+`container.cpu.throttling_data.throttled_periods` no está en la lista **Métrica de Docker**; consúltela desde **Avanzado**.
 
 ## Criterios de monitoreo
 

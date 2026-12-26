@@ -148,7 +148,7 @@ Remplissez **Hôte ou réseau**, **Port** et **Protocole** pour cibler la captur
 
 ### Vérifier les limites
 
-**Plus de champs** contient **Durée**, **Limite de paquets** et **Limite de taille du fichier (Mo)**. Son résumé dit quand la capture s'arrête : `S'arrête après 1 minute, 100 000 paquets ou 10 Mo, selon ce qui arrive en premier.`
+**Plus de champs** contient **Durée**, **Limite de paquets** et **Limite de taille du fichier (Mo)**. Son résumé dit quand la capture s'arrête : « S'arrête après 1 minute, 100 000 paquets ou 10 Mo, selon ce qui arrive en premier. »
 
 ### Cliquer sur Démarrer la capture
 

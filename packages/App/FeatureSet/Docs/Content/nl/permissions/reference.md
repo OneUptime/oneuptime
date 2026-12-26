@@ -10,8 +10,8 @@ Elke rol en elke machtiging heeft een rij met deze kolommen:
 
 - **Rol** of **Machtiging**: de naam die het dashboard toont.
 - **Machtigingssleutel**: de waarde voor de [API](/docs/api-reference/api-reference), de [CLI](/docs/cli/index) en de [Terraform-provider](/docs/terraform/index).
-- **Bereik** (alleen rollen): `Alle, Eigen of Labels` betekent dat u bij het toekennen kiest hoe ver de rol reikt. `Alleen projectbreed` betekent dat de rol altijd voor het hele project geldt.
-- **Beperken met labels** (alleen machtigingen): `Ja` betekent dat een toekenning van deze machtiging beperkt kan worden tot resources met bepaalde labels.
+- **Bereik** (alleen rollen): "Alle, Eigen of Labels" betekent dat u bij het toekennen kiest hoe ver de rol reikt. "Alleen projectbreed" betekent dat de rol altijd voor het hele project geldt.
+- **Beperken met labels** (alleen machtigingen): "Ja" betekent dat een toekenning van deze machtiging beperkt kan worden tot resources met bepaalde labels.
 - **Beschrijving**: wat de rol of machtiging toestaat.
 
 > [!TIP]

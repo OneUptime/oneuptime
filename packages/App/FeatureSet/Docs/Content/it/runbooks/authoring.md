@@ -29,7 +29,7 @@ Fai clic su **Crea: Runbook**, inserisci un **Nome** e, se vuoi, una **Descrizio
 
 ### Aggiungi i passaggi
 
-In **Inizia il tuo runbook**, scegli il tipo del primo passaggio; sotto l'ultimo passaggio, **Aggiungi un altro passaggio** offre gli stessi sette tipi. Ogni passaggio si apre con il suo **Titolo** e ciò che serve al suo tipo; il resto, come la sua **Descrizione** e i timeout, è raccolto in **Altri campi**. Quando il runbook ha almeno un passaggio, **Aggiungi passaggio**, in alto nella scheda, aggiunge un passaggio Manual.
+In **Inizia il tuo runbook**, scegli il tipo del primo passaggio. Quando il runbook ha almeno un passaggio, **Aggiungi passaggio**, sotto l'ultimo, apre gli stessi sette tipi, ciascuno con ciò che fa: scegline uno per aggiungerlo alla fine. Ogni passaggio si apre con il suo **Titolo** e ciò che serve al suo tipo; il resto, come la sua **Descrizione** e i timeout, è raccolto in **Altri campi**.
 
 ### Metti in ordine i passaggi
 

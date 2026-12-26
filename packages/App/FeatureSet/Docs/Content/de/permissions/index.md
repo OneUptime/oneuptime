@@ -423,7 +423,7 @@ Die Berechtigung eines Teams reicht bis zu den Regeln, die diesem Team gehören.
 Wenn der Zugriff nicht so ist wie erwartet:
 
 :::details Jemand kann etwas nicht sehen oder ändern, was er sollte
-Prüfen Sie, ob er die Einladung angenommen hat: Ein ausstehendes Teammitglied hat keine Berechtigungen. Öffnen Sie dann jedes seiner Teams: Eine Sperre ohne Labels in irgendeinem Team entzieht die Fähigkeit, und ein Geltungsbereich „Eigene" oder mit Labels erreicht nur eigene oder gelabelte Ressourcen. Eine gesperrte Schaltfläche nennt die Berechtigung, die sie braucht, oder die Sperre, die sie verweigert. Bei einem privaten Vorfall, einer privaten Warnung oder einer privaten Episode zählen nur die Berechtigungen der Teams, denen der Datensatz gehört, und die der Personen, die als seine Eigentümer genannt sind: siehe [Private Vorfälle, Warnungen und Episoden](/docs/permissions/index#private-vorfälle-warnungen-und-episoden).
+Prüfen Sie, ob er die Einladung angenommen hat: Ein ausstehendes Teammitglied hat keine Berechtigungen. Öffnen Sie dann jedes seiner Teams: Eine Sperre ohne Labels in irgendeinem Team entzieht die Fähigkeit, und ein Geltungsbereich **Eigene** oder mit Labels erreicht nur eigene oder gelabelte Ressourcen. Eine gesperrte Schaltfläche nennt die Berechtigung, die sie braucht, oder die Sperre, die sie verweigert. Bei einem privaten Vorfall, einer privaten Warnung oder einer privaten Episode zählen nur die Berechtigungen der Teams, denen der Datensatz gehört, und die der Personen, die als seine Eigentümer genannt sind: siehe [Private Vorfälle, Warnungen und Episoden](/docs/permissions/index#private-vorfälle-warnungen-und-episoden).
 :::
 
 :::details Jemand darf mehr als erwartet

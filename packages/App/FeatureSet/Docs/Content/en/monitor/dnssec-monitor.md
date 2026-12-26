@@ -97,7 +97,7 @@ Criteria decide when the zone counts as online, degraded or offline, and whether
 | **DNSSEC Resolver Consensus (AD Flag)** | **True**, **False** | Every resolver in **Resolvers** returns the AD flag. |
 | **DNSSEC Nameservers Are Consistent** | **True**, **False** | Every authoritative nameserver answers with the same SOA serial. Always **True** while **Check Nameserver Consistency** is off. |
 
-A check that fails, such as one that runs out of time, has not read the zone. **DNSSEC Chain Is Valid** is then **False**, and the incident says why the check failed; the other filters match neither way.
+A check that fails, such as one that runs out of time, has not read the zone. **DNSSEC Chain Is Valid** is then **False**, and the incident says why the check failed; the other filters match neither **True** nor **False**.
 
 With two or more filters, **Match Condition** decides whether **All** of them or **Any** one must match. A criteria's **Actions** decide what it does: change the monitor status, create an alert, declare an incident, or any of these.
 

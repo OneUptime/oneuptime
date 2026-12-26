@@ -148,7 +148,7 @@ Vul **Host of netwerk**, **Poort** en **Protocol** in om de capture te beperken,
 
 ### Controleer de limieten
 
-**Meer velden** bevat **Duur**, **Pakketlimiet** en **Limiet bestandsgrootte (MB)**. De samenvatting zegt wanneer de capture stopt: `Stopt na 1 minuut, 100.000 pakketten of 10 MB, wat het eerst komt.`
+**Meer velden** bevat **Duur**, **Pakketlimiet** en **Limiet bestandsgrootte (MB)**. De samenvatting zegt wanneer de capture stopt: "Stopt na 1 minuut, 100.000 pakketten of 10 MB, wat het eerst komt."
 
 ### Klik op Capture starten
 

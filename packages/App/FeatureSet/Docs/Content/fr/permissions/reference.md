@@ -10,8 +10,8 @@ Chaque rôle et chaque autorisation occupe une ligne avec ces colonnes :
 
 - **Rôle** ou **Autorisation** : le nom affiché par le tableau de bord.
 - **Clé d'autorisation** : la valeur à utiliser avec l'[API](/docs/api-reference/api-reference), la [CLI](/docs/cli/index) et le [fournisseur Terraform](/docs/terraform/index).
-- **Portée** (rôles uniquement) : `Toutes, Possédées ou Étiquettes` signifie que vous choisissez jusqu'où le rôle s'étend quand vous l'accordez. `Projet entier uniquement` signifie que le rôle s'applique toujours à tout le projet.
-- **Restriction par étiquettes** (autorisations uniquement) : `Oui` signifie qu'une attribution de cette autorisation peut être limitée aux ressources portant certaines étiquettes.
+- **Portée** (rôles uniquement) : « Toutes, Possédées ou Étiquettes » signifie que vous choisissez jusqu'où le rôle s'étend quand vous l'accordez. « Projet entier uniquement » signifie que le rôle s'applique toujours à tout le projet.
+- **Restriction par étiquettes** (autorisations uniquement) : « Oui » signifie qu'une attribution de cette autorisation peut être limitée aux ressources portant certaines étiquettes.
 - **Description** : ce que le rôle ou l'autorisation permet.
 
 > [!TIP]

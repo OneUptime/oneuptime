@@ -4,7 +4,7 @@ En XCP-ng-monitor overvåker én XCP-ng-pool – vertene, VM-ene, lagringsreposi
 
 :::cards
 - [Opprett monitoren](#opprett-en-xcp-ng-monitor): Seks trinn i dashbordet.
-- [Maler](#ferdige-varslingsmaler): Ti ferdige varsler, én hendelse per vert, VM eller lagringsrepositorium.
+- [Maler](#ferdige-varslingsmaler): Tolv ferdige varsler, én hendelse per vert, VM eller lagringsrepositorium.
 - [Ressursidentitet](#ressursidentitet): Slik treffer du én vert, VM eller ett lagringsrepositorium.
 - [Målinger](#innsamlede-målinger): Hver serie monitoren kan varsle på.
 :::

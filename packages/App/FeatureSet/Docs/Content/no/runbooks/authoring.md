@@ -29,7 +29,7 @@ Klikk **Opprett Runbook**, skriv inn et **Navn** og eventuelt en **Beskrivelse**
 
 ### Legg til trinn
 
-Under **Kom i gang med runbooken din** velger du typen for det første trinnet; under det siste trinnet tilbyr **Legg til et trinn til** de samme sju typene. Hvert trinn åpnes med **Tittel** og det typen trenger; resten, som **Beskrivelse** og tidsavbrudd, er brettet sammen under **Flere felt**. Når runbooket har et trinn, legger **Legg til trinn** øverst på kortet til et Manual-trinn.
+Under **Kom i gang med runbooken din** velger du typen for det første trinnet. Når runbooket har et trinn, åpner **Legg til trinn** under det siste trinnet de samme sju typene, hver med hva den gjør: velg en for å legge den til på slutten. Hvert trinn åpnes med **Tittel** og det typen trenger; resten, som **Beskrivelse** og tidsavbrudd, er brettet sammen under **Flere felt**.
 
 ### Sett trinnene i rekkefølge
 

@@ -49,7 +49,7 @@ I **NTP-server** anger du serverns värdnamn eller IP-adress, till exempel `time
 
 ### Ge den ett namn
 
-**Namn** fylls i utifrån det du angav, som `time.example.com`. Behåll det eller ange ett eget, som `GPS-tidsserver`, och klicka sedan på **Nästa**.
+**Namn** fylls i utifrån det du angav, som `time.example.com`. Behåll det eller ange ett eget, som `GPS time server`, och klicka sedan på **Nästa**.
 
 ### Testa den
 

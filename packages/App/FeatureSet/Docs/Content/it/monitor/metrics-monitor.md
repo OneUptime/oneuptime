@@ -53,7 +53,7 @@ In **Cosa succede**, scegliete **Crea un avviso**, **Dichiara un incidente** o *
 
 ### Creare il monitor
 
-Fate clic su **Crea monitor**. Il monitor si apre sulla sua pagina **Panoramica**, e la sua prima valutazione avviene entro un minuto.
+Fate clic su **Crea monitor**. Il monitor si apre sulla sua pagina **Panoramica**, e la sua prima valutazione avviene entro un minuto. La scheda in alto nella pagina mostra ciò che il monitor controlla, così come lo legge, nelle ultime tre ore: il valore di ogni criterio è una linea sulla query o sulla formula che confronta, con il lato che avvisa ombreggiato, e i cambi di stato del monitor e gli incidenti e gli avvisi che apre sono segnati sulla sequenza temporale, così vedete quanto la metrica è vicina a un avviso. Scegliete un altro intervallo di tempo, trascinate su un grafico per ingrandire, oppure cambiate e aggiungete metriche direttamente lì; un valore su una somma o un conteggio è disegnato sugli intervalli i cui punti durano un minuto, così come li conta il monitor.
 :::
 
 ## Cosa interroga

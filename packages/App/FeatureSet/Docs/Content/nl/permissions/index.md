@@ -423,7 +423,7 @@ Het recht van elk team reikt tot de regels die bij dat team horen. Iemand in twe
 Als de toegang niet is wat u verwacht:
 
 :::details Iemand kan iets niet zien of wijzigen wat hij zou moeten kunnen
-Controleer of hij de uitnodiging heeft geaccepteerd: een openstaand teamlid heeft geen machtigingen. Open daarna elk van zijn teams: een blokkade zonder labels in welk team ook neemt het vermogen weg, en een bereik Eigen of met labels bereikt alleen eigen of gelabelde resources. Een vergrendelde knop noemt de machtiging die hij nodig heeft, of de blokkade die hem weigert. Bij een privé-incident, -waarschuwing of -episode tellen alleen de machtigingen van de teams die eigenaar ervan zijn en die van de personen die als eigenaar zijn genoemd: zie [Privé-incidenten, -waarschuwingen en -episodes](/docs/permissions/index#privé-incidenten-waarschuwingen-en-episodes).
+Controleer of hij de uitnodiging heeft geaccepteerd: een openstaand teamlid heeft geen machtigingen. Open daarna elk van zijn teams: een blokkade zonder labels in welk team ook neemt het vermogen weg, en een bereik **Eigen** of met labels bereikt alleen eigen of gelabelde resources. Een vergrendelde knop noemt de machtiging die hij nodig heeft, of de blokkade die hem weigert. Bij een privé-incident, -waarschuwing of -episode tellen alleen de machtigingen van de teams die eigenaar ervan zijn en die van de personen die als eigenaar zijn genoemd: zie [Privé-incidenten, -waarschuwingen en -episodes](/docs/permissions/index#privé-incidenten-waarschuwingen-en-episodes).
 :::
 
 :::details Iemand mag meer dan u verwacht
