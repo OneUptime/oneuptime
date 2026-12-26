@@ -820,7 +820,7 @@ async fn readable_accounts(
     let rows = sqlx::query(
         r#"SELECT "_id", "name", "provider", "accountId", "costSummary" FROM "CloudAccount"
            WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC, "_id" ASC"#,
+           ORDER BY "createdAt" DESC, "_id" ASC"#,
     )
     .bind(project_id)
     .bind(&ids)

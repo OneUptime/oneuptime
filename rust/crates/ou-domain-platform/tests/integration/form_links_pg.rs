@@ -1,10 +1,11 @@
 //! The link in the emails about a request that was sent through a form, on PostgreSQL (#18598): it
-//! names a domain of the form that is live, or the form's link on OneUptime.
+//! names a domain of the form that is live, or the form's link on OneUptime. And the forms that a
+//! status page lists.
 
 use crate::common::mailbox::Mailbox;
-use crate::common::{router, TestResult};
+use crate::common::{router, send, TestResult};
 use crate::form_ways_in::{FormProject, Target, TestForm, WayIn};
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::Router;
 use ou_domain_platform::status_page_subscribers::LiveSubscriberNotifier;
 use serde_json::json;
@@ -24,6 +25,38 @@ async fn linked_address(form: &TestForm, router: &Router, mailbox: &Mailbox) -> 
         .find_map(|link| link.split_once("?followUp"))
         .ok_or("the email has no link to the request")?;
     Ok(address.to_string())
+}
+
+/// A page lists its forms in the order they were made, whichever was put on it first.
+#[tokio::test]
+async fn a_status_page_lists_its_forms_in_the_order_they_were_made() -> TestResult {
+    let project = ou_testkit::or_skip!(FormProject::start().await?);
+    let router = router(Arc::new(project.platform()?));
+    let names = ["Ask us", "Members", "Seen by all", "Report a fault", "Beta"];
+    let mut forms = Vec::new();
+    for name in names {
+        forms.push(
+            project
+                .add_form(name, Target::Incident, &[], json!({}))
+                .await?,
+        );
+    }
+    let page = forms[0].status_page_id;
+    for form in forms[1..].iter().rev() {
+        sqlx::query(r#"INSERT INTO "StatusPageForm" ("statusPageId", "formId") VALUES ($1, $2)"#)
+            .bind(page)
+            .bind(form.id)
+            .execute(&project.pool)
+            .await?;
+    }
+    let address = format!("/api/status-page/forms/{page}");
+    let answer = send(&router, Method::GET, &address, &[], None).await?;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text()?);
+    let answer = answer.json()?;
+    let listed = answer["forms"].as_array().ok_or("no list of forms")?;
+    let listed: Vec<_> = listed.iter().map(|form| &form["name"]).collect();
+    assert_eq!(listed, names);
+    Ok(())
 }
 
 #[tokio::test]

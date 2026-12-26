@@ -1201,7 +1201,9 @@ async fn the_coverage_route_answers_what_cloud_tags_reads_as_the_reader_may() ->
     assert_eq!(coverage["currency"], json!("USD"));
     assert_eq!(coverage["periodDays"], json!(30));
     let accounts = coverage["accounts"].as_array().ok_or("accounts")?;
-    assert_eq!(accounts.len(), 2, "{coverage}");
+    // As every list without an order of its own: what was added last comes first.
+    let listed: Vec<_> = accounts.iter().map(|it| &it["cloudAccountId"]).collect();
+    assert_eq!(listed, [&json!(data.to_string()), &json!(prod.to_string())]);
     let of = |id: Uuid| {
         accounts
             .iter()
