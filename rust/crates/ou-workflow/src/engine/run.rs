@@ -224,10 +224,12 @@ impl WorkflowEngine {
         .map(str::to_string);
 
         // Only a person's test run starts a workflow that is turned off
-        // (QueueWorkflow refuses everything else before a run exists).
+        // (QueueWorkflow refuses everything else before a run exists). A run
+        // with a row was let in while its workflow was on, and runs.
         // Checked before blocked-project and trial gates so an archived or
         // turned-off workflow gives its own answer first (RunWorkflow.ts).
-        if cancellation.is_none() && !workflow.is_enabled && !req.is_test_run && !is_resume {
+        let is_let_in = existing_log.is_some() || req.is_test_run || is_resume;
+        if cancellation.is_none() && !workflow.is_enabled && !is_let_in {
             return Err(WorkflowError::BadData(
                 WORKFLOW_TURNED_OFF_MESSAGE.to_string(),
             ));

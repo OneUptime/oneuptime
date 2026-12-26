@@ -55,6 +55,8 @@
 
 تا وقتی گردش کاری خاموش است چیزی زمان‌بندی نمی‌شود. زمان‌بندی‌ای که **متغیر** دارد یک متغیر گردش کاری یا سراسری را می‌خواند، مانند `{{local.variables.schedule}}`. مقدار تازه‌ای که در متغیر ذخیره شود، زمان‌بندی را بی‌درنگ تغییر می‌دهد، بی‌آنکه گردش کاری ذخیره شود. اگر به یک عبارت cron معتبر تبدیل نشود، گردش کاری زمان‌بندی قبلی‌اش را نگه می‌دارد و یک ردیف **زمان‌بندی‌نشده** در فهرست اجراهایش دلیلش را می‌گوید. متغیری که حذف شود زمان‌بندی را همان‌طور که هست باقی می‌گذارد.
 
+A scheduled time that comes while OneUptime is down, or while its queue is full, isn't lost: the workflow runs once as soon as it can, however many of its times passed. A workflow that was off at that time, or had another schedule, doesn't run for it.
+
 برای آزمایش گردش کاری بدون انتظار برای زمان‌بندی، در **سازنده** روی **اجرای گردش کاری** کلیک کنید: بی‌درنگ یک اجرا شروع می‌شود.
 
 ## Webhook

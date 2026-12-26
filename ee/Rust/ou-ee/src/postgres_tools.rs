@@ -32,10 +32,10 @@ const SEARCHED_MAJORS: std::ops::RangeInclusive<u32> = 12..=22;
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What OneUptime's own queue holds is not restored with a backup, nor the incoming requests that
-/// wait for a job of it, nor what a server without Valkey keeps in its place, such as the pages
-/// under way: it has run since the backup was made, and would run again. (Node kept it in Valkey,
-/// which a backup never held.)
-const DUMP_WITHOUT_DATA_OF: [&str; 9] = [
+/// wait for a job of it, nor when each workflow with a schedule runs next, nor what a server
+/// without Valkey keeps in its place, such as the pages under way: it has run since the backup was
+/// made, and would run again. (Node kept it in Valkey, which a backup never held.)
+const DUMP_WITHOUT_DATA_OF: [&str; 10] = [
     "--exclude-table-data=public.ou_jobs",
     "--exclude-table-data=public.ou_job_dead_letters",
     "--exclude-table-data=public.ou_job_list_items",
@@ -45,6 +45,7 @@ const DUMP_WITHOUT_DATA_OF: [&str; 9] = [
     "--exclude-table-data=public.ou_kept_values",
     "--exclude-table-data=public.ou_kept_members",
     "--exclude-table-data=public.ou_copied_values",
+    "--exclude-table-data=public.ou_workflow_schedules",
 ];
 
 /// `pg_dump` and `pg_restore` of one version (`PostgresToolSet`).

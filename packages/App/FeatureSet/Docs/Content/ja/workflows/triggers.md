@@ -55,6 +55,8 @@
 
 ワークフローがオフのあいだは何もスケジュールされません。**変数** を使ったスケジュールは、`{{local.variables.schedule}}` のようなワークフロー変数またはグローバル変数を読みます。変数に新しい値を保存すると、ワークフローを保存しなくてもスケジュールがすぐに変わります。それが有効な cron 式にならない場合、ワークフローは以前のスケジュールを保ち、実行履歴の **スケジュールなし** の行に理由が示されます。変数を削除しても、スケジュールはそのまま残ります。
 
+A scheduled time that comes while OneUptime is down, or while its queue is full, isn't lost: the workflow runs once as soon as it can, however many of its times passed. A workflow that was off at that time, or had another schedule, doesn't run for it.
+
 スケジュールを待たずにワークフローをテストするには、**ビルダー** で **ワークフローを実行** をクリックします。すぐに実行が始まります。
 
 ## Webhook
