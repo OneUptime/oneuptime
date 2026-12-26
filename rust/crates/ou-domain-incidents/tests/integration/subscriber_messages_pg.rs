@@ -79,6 +79,16 @@ struct Page {
     posted: Arc<Mutex<Vec<String>>>,
 }
 
+/// What the project's records name.
+struct Shop {
+    severity: Uuid,
+    monitor: Uuid,
+    status_page: Uuid,
+    /// The states that a record moves into after its first.
+    acknowledged: Uuid,
+    ongoing: Uuid,
+}
+
 impl Page {
     async fn new() -> TestResult<Option<Self>> {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
@@ -160,6 +170,55 @@ impl Page {
         Ok(id)
     }
 
+    /// A project with its states, a monitor on one status page, and a subscriber to that page.
+    async fn seed(&self) -> TestResult<Shop> {
+        let project = json!({ "_id": self.project, "name": "Shop" });
+        self.row("Project", project).await?;
+        let state = |table: &'static str, name: &str, order: i32, flag: &str| {
+            let state = json!({ "name": name, "color": "#2563eb", "order": order, flag: true });
+            self.row(table, state)
+        };
+        state("IncidentState", "Identified", 1, "isCreatedState").await?;
+        let acknowledged = state("IncidentState", "Acknowledged", 2, "isAcknowledgedState").await?;
+        state("IncidentState", "Resolved", 3, "isResolvedState").await?;
+        let maintenance = "ScheduledMaintenanceState";
+        state(maintenance, "Scheduled", 1, "isScheduledState").await?;
+        let ongoing = state(maintenance, "Ongoing", 2, "isOngoingState").await?;
+        state(maintenance, "Ended", 3, "isEndedState").await?;
+        state(maintenance, "Completed", 4, "isResolvedState").await?;
+        let severity = json!({ "name": "Major", "color": "#dc2626", "order": 1 });
+        let severity = self.row("IncidentSeverity", severity).await?;
+        let status = json!({ "name": "Operational", "color": "#10b981", "priority": 1, "isOperationalState": true });
+        let status = self.row("MonitorStatus", status).await?;
+        let monitor = json!({ "name": "Checkout", "monitorType": "Website", "currentMonitorStatusId": status });
+        let monitor = self.row("Monitor", monitor).await?;
+        let status_page = json!({
+            "name": "Shop status",
+            "isPublicStatusPage": true,
+            "sendSubscriberNotifications": true,
+            "enableWebhookSubscribers": true,
+        });
+        let status_page = self.row("StatusPage", status_page).await?;
+        let resource = json!({ "statusPageId": status_page, "monitorId": monitor, "displayName": "Checkout", "order": 1 });
+        self.row("StatusPageResource", resource).await?;
+        let subscriber = json!({
+            "statusPageId": status_page,
+            "subscriberWebhook": self.webhook().await?,
+            "isAddedByTeam": true,
+            "isSubscribedToAllResources": true,
+            "isSubscribedToAllEventTypes": true,
+            "isSubscriptionConfirmed": true,
+        });
+        self.row("StatusPageSubscriber", subscriber).await?;
+        Ok(Shop {
+            severity,
+            monitor,
+            status_page,
+            acknowledged,
+            ongoing,
+        })
+    }
+
     /// Creates a record as the Dashboard and the API do.
     async fn create(&self, table: &str, record: Value, misc: Value) -> TestResult<Uuid> {
         let mut record = object(record);
@@ -191,45 +250,13 @@ fn a_new_record_and_its_next_state_reach_a_subscriber_once_each() -> TestResult 
         let Some(page) = Page::new().await? else {
             return Ok(());
         };
-        let project = json!({ "_id": page.project, "name": "Shop" });
-        page.row("Project", project).await?;
-        let state = |table: &'static str, name: &str, order: i32, flag: &str| {
-            let state = json!({ "name": name, "color": "#2563eb", "order": order, flag: true });
-            page.row(table, state)
-        };
-        state("IncidentState", "Identified", 1, "isCreatedState").await?;
-        let acknowledged = state("IncidentState", "Acknowledged", 2, "isAcknowledgedState").await?;
-        state("IncidentState", "Resolved", 3, "isResolvedState").await?;
-        let maintenance = "ScheduledMaintenanceState";
-        state(maintenance, "Scheduled", 1, "isScheduledState").await?;
-        let ongoing = state(maintenance, "Ongoing", 2, "isOngoingState").await?;
-        state(maintenance, "Ended", 3, "isEndedState").await?;
-        state(maintenance, "Completed", 4, "isResolvedState").await?;
-        let severity = json!({ "name": "Major", "color": "#dc2626", "order": 1 });
-        let severity = page.row("IncidentSeverity", severity).await?;
-        let status = json!({ "name": "Operational", "color": "#10b981", "priority": 1, "isOperationalState": true });
-        let status = page.row("MonitorStatus", status).await?;
-        let monitor = json!({ "name": "Checkout", "monitorType": "Website", "currentMonitorStatusId": status });
-        let monitor = page.row("Monitor", monitor).await?;
-        let status_page = json!({
-            "name": "Shop status",
-            "isPublicStatusPage": true,
-            "sendSubscriberNotifications": true,
-            "enableWebhookSubscribers": true,
-        });
-        let status_page = page.row("StatusPage", status_page).await?;
-        let resource = json!({ "statusPageId": status_page, "monitorId": monitor, "displayName": "Checkout", "order": 1 });
-        page.row("StatusPageResource", resource).await?;
-        let subscriber = json!({
-            "statusPageId": status_page,
-            "subscriberWebhook": page.webhook().await?,
-            "isAddedByTeam": true,
-            "isSubscribedToAllResources": true,
-            "isSubscribedToAllEventTypes": true,
-            "isSubscriptionConfirmed": true,
-        });
-        page.row("StatusPageSubscriber", subscriber).await?;
-
+        let Shop {
+            severity,
+            monitor,
+            status_page,
+            acknowledged,
+            ongoing,
+        } = page.seed().await?;
         let incident = json!({
             "title": "Checkout is down",
             "incidentSeverityId": severity,
@@ -287,6 +314,64 @@ fn a_new_record_and_its_next_state_reach_a_subscriber_once_each() -> TestResult 
             page.create(timeline, moved, json!({})).await?;
             assert_eq!(page.told().await?, [state]);
             assert_eq!(page.told().await?, Vec::<String>::new());
+        }
+        Ok(())
+    })
+}
+
+/// Of each incident of an episode whether it is private and whether status pages may show it, and what subscribers are told.
+type PrivateCase = (&'static [(bool, bool)], &'static [&'static str]);
+
+/// An episode reaches the subscribers of a status page through an incident in it that is not
+/// private, also when that one is hidden from status pages. One that holds only private incidents
+/// is the project's own.
+#[test]
+fn a_private_incident_brings_no_episode_to_subscribers() -> TestResult {
+    on_a_deep_stack(|| async {
+        let Some(page) = Page::new().await? else {
+            return Ok(());
+        };
+        let shop = page.seed().await?;
+        // Of each incident: whether it is private, and whether status pages may show it.
+        let cases: [PrivateCase; 2] = [
+            (&[(true, true)], &[]),
+            (
+                &[(true, true), (false, false)],
+                &["EpisodeCreated", "EpisodeStateChanged"],
+            ),
+        ];
+        for (incidents, told) in cases {
+            let mut members = Vec::new();
+            for (is_private, is_visible) in incidents {
+                let incident = json!({
+                    "title": "Checkout is down",
+                    "incidentSeverityId": shop.severity,
+                    "monitors": [{ "_id": shop.monitor }],
+                    "isPrivate": is_private,
+                    "isVisibleOnStatusPage": is_visible,
+                });
+                members.push(page.create("Incident", incident, json!({})).await?);
+            }
+            let episode = json!({
+                "title": "Private incident on Checkout",
+                "incidentSeverityId": shop.severity,
+                "isVisibleOnStatusPage": true,
+                "shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated": true,
+            });
+            let members = json!({ "incidentIdsToAdd": members });
+            let episode = page.create("IncidentEpisode", episode, members).await?;
+            let mut sent = page.told().await?;
+            let moved = json!({
+                "incidentEpisodeId": episode,
+                "incidentStateId": shop.acknowledged,
+                "shouldStatusPageSubscribersBeNotified": true,
+            });
+            let timeline = "IncidentEpisodeStateTimeline";
+            page.create(timeline, moved, json!({})).await?;
+            sent.extend(page.told().await?);
+            // Its incidents have messages of their own.
+            sent.retain(|kind| kind.starts_with("Episode"));
+            assert_eq!(sent, told, "{incidents:?}");
         }
         Ok(())
     })

@@ -472,6 +472,8 @@
   "Preserve the evidence": "Preserve the evidence",
   "Press {{acknowledgeKey}} to acknowledge, or {{escalateKey}} to escalate.": "Нажмите {{acknowledgeKey}}, чтобы подтвердить, или {{escalateKey}}, чтобы эскалировать.",
   "Press {{acknowledgeKey}} to acknowledge, {{escalateKey}} to escalate, or {{resolveKey}} to resolve.": "Нажмите {{acknowledgeKey}}, чтобы подтвердить, {{escalateKey}}, чтобы эскалировать, или {{resolveKey}}, если проблема устранена.",
+  "Private alert": "Приватное оповещение",
+  "Private incident": "Приватный инцидент",
   "Probe behind: {{behindProbeNames}}": "Зонд отстаёт: {{behindProbeNames}}",
   "Probe disconnected: {{disconnectedProbeNames}}": "Зонд отключён: {{disconnectedProbeNames}}",
   "Quarantine the container in NeuVector": "Поместить контейнер в карантин в NeuVector",

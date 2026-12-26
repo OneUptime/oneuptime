@@ -37,6 +37,8 @@ pub(crate) struct EpisodeMember {
     /// "INC-42", or "#42" where the project has no prefix.
     pub(crate) number: String,
     pub(crate) title: String,
+    /// Its title is for its owners only: the list says that it is private instead.
+    pub(crate) is_private: bool,
     /// The record in the Dashboard.
     pub(crate) link: String,
     /// The names of the monitors it came from.
@@ -200,6 +202,11 @@ fn member_row(
         ("left", "right")
     };
     let title = match member.title.trim() {
+        _ if member.is_private => translator.translate_text(if is_incident {
+            "Private incident"
+        } else {
+            "Private alert"
+        }),
         "" => translator.translate_text(if is_incident {
             "Untitled Incident"
         } else {
