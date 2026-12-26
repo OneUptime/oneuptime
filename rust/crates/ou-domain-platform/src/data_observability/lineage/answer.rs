@@ -794,6 +794,9 @@ fn describe_freshness(table: &AnswerTable) -> String {
         ),
         "Fresh" => "fresh".to_string(),
         "Not Applicable" => "a view".to_string(),
+        "Not Watched" => {
+            "freshness not known, as its database is not watched or was not read since".to_string()
+        }
         _ => "freshness not known yet".to_string(),
     }
 }

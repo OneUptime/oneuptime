@@ -96,6 +96,7 @@ const TableOverviewPage: FunctionComponent<
           note={
             <FreshnessPill
               kind={dataAsset.assetKind}
+              lastCollectedAt={dataAsset.lastCollectedAt}
               lastChangedAt={dataAsset.lastChangedAt}
               updateIntervalInSeconds={dataAsset.updateIntervalInSeconds}
             />

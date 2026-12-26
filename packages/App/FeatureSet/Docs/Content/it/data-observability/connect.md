@@ -191,7 +191,7 @@ Ogni database ha una pagina **Impostazioni**: scegli **Impostazioni** sulla sua 
 
 - **Modifica dettagli** lo rinomina. Sicurezza dei dati mostra lo stesso nome.
 - **Modifica connessione** gli assegna un nuovo utente, un'altra sonda o un Database Agent. Una stringa di connessione salvata non viene mai più mostrata: lascia vuoto il campo per mantenerla. Passare un database a un Database Agent elimina la sua stringa di connessione salvata, a meno che Sicurezza dei dati non la usi per campionare il contenuto del database.
-- **Interrompi il monitoraggio**, nella sua **Panoramica**, smette di leggerlo per un po' e ne mantiene le tabelle e la loro cronologia. **Monitora di nuovo** riprende.
+- **Interrompi il monitoraggio**, nella sua **Panoramica**, smette di leggerlo per un po' e ne mantiene le tabelle e la loro cronologia. **Monitora di nuovo** riprende. Finché non viene letto di nuovo, le sue tabelle mostrano **Non monitorata** al posto della loro freschezza: nessuna è detta in ritardo, e un prodotto di dati è giudicato dalle altre sue tabelle.
 - **Rimuovi dall'Osservabilità dei dati** smette di leggerlo e dimentica le sue tabelle, i loro controlli e la loro cronologia. Sicurezza dei dati conserva il database, la sua connessione e ciò che hanno trovato le sue scansioni, e il database viene proposto di nuovo in **Database che potresti collegare**.
 - **Elimina database** lo elimina da OneUptime, insieme a ciò che Osservabilità dei dati e Sicurezza dei dati ne conservano. La conferma elenca prima ciò che se ne va.
 

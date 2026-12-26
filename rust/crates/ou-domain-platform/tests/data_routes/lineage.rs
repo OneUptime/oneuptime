@@ -62,19 +62,20 @@ async fn seed(platform: &Platform) -> TestResult<Seeded> {
             ),
             &format!(
                 r#"INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "dataStoreName", "assetKey",
-                                            "schemaName", "name", "assetKind", "lastChangedAt", "updateIntervalInSeconds",
+                                            "schemaName", "name", "assetKind", "lastCollectedAt", "lastChangedAt",
+                                            "updateIntervalInSeconds",
                                             "isDropped", "columns", "deletedAt")
                    VALUES ('{raw}', 1, '{{project}}', '{store}', 'Shop', 'raw.orders', 'raw', 'orders', 'Table',
-                           now() - interval '30 minutes', 3600, false, NULL, NULL),
+                           now(), now() - interval '30 minutes', 3600, false, NULL, NULL),
                           ('{orders}', 1, '{{project}}', '{store}', 'Shop', 'public.orders', 'public', 'orders', 'Table',
-                           now() - interval '30 minutes', 3600, false,
+                           now(), now() - interval '30 minutes', 3600, false,
                            '[{{"name": "id", "type": "uuid"}}, {{"name": "amount", "type": "numeric"}}]', NULL),
                           ('{revenue}', 1, '{{project}}', '{store}', 'Shop', 'public.revenue', 'public', 'revenue', 'Table',
-                           now() - interval '1 day', 3600, false, NULL, NULL),
+                           now(), now() - interval '1 day', 3600, false, NULL, NULL),
                           ('{report}', 1, '{{project}}', '{store}', 'Shop', 'public.report', 'public', 'report', 'View',
-                           NULL, NULL, false, NULL, NULL),
+                           now(), NULL, NULL, false, NULL, NULL),
                           ('{gone}', 1, '{{project}}', '{store}', 'Shop', 'public.gone', 'public', 'gone', 'Table',
-                           now(), 3600, false, NULL, now())"#
+                           now(), now(), 3600, false, NULL, now())"#
             ),
             &format!(
                 r#"INSERT INTO "DataPipeline" ("_id", "version", "projectId", "jobNamespace", "jobName", "pipelineKey",

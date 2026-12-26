@@ -191,7 +191,7 @@ Cada banco de dados tem uma página **Configurações**: escolha **Configuraçõ
 
 - **Editar detalhes** o renomeia. A Segurança de dados mostra o mesmo nome.
 - **Alterar conexão** dá a ele um novo login, outra sonda ou um Database Agent. Uma string de conexão salva nunca mais é exibida: deixe o campo vazio para mantê-la. Passar um banco de dados para um Database Agent exclui a string de conexão salva dele, a menos que a Segurança de dados amostre o conteúdo do banco de dados com ela.
-- **Parar de monitorar**, na **Visão geral** dele, deixa de lê-lo por um tempo e mantém as tabelas e o histórico delas. **Monitorar novamente** recomeça.
+- **Parar de monitorar**, na **Visão geral** dele, deixa de lê-lo por um tempo e mantém as tabelas e o histórico delas. **Monitorar novamente** recomeça. Até ser lido de novo, as tabelas dele mostram **Não monitorada** no lugar da atualidade delas: nenhuma é dada como atrasada, e um produto de dados é julgado pelas suas outras tabelas.
 - **Remover da Observabilidade de dados** deixa de lê-lo e esquece as tabelas dele, as verificações delas e o histórico delas. A Segurança de dados mantém o banco de dados, a conexão dele e o que as varreduras encontraram, e ele volta a ser oferecido em **Bancos de dados que você pode conectar**.
 - **Excluir banco de dados** o exclui do OneUptime, com o que a Observabilidade de dados e a Segurança de dados guardam dele. A confirmação lista antes o que será excluído.
 

@@ -191,7 +191,7 @@ Each database has a **Settings** page: choose **Settings** on its row under **Da
 
 - **Edit Details** renames it. Data Security shows the same name.
 - **Change Connection** gives it a new login, another probe, or a Database Agent. A saved connection string is never shown again: leave the field empty to keep it. Moving a database to a Database Agent deletes its saved connection string, unless Data Security samples the database's content with it.
-- **Stop Watching**, on its **Overview**, stops reading it for a while and keeps its tables and their history. **Watch Again** starts again.
+- **Stop Watching**, on its **Overview**, stops reading it for a while and keeps its tables and their history. **Watch Again** starts again. Until it is read again, its tables show **Not watched** in place of their freshness: none of them is called late, and a data product is judged by its other tables.
 - **Remove from Data Observability** stops reading it and forgets its tables, their checks and their history. Data Security keeps the database, its connection and what its scans found, and it is offered again under **Databases You Could Connect**.
 - **Delete Database** deletes it from OneUptime, with what Data Observability and Data Security keep of it. The confirmation lists what goes first.
 

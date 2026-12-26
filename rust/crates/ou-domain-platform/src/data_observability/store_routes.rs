@@ -40,7 +40,7 @@ use crate::data_observability::table_health_ingest::{
 use crate::data_observability::table_reads::{
     late_tables_of_ai_apps, spend_summary, table_dashboards, table_errors, table_sensitivity,
 };
-use crate::data_observability::watched_tables::WatchedTableLimit;
+use crate::data_observability::watched_tables::{stop_judging_tables, WatchedTableLimit};
 use crate::security_data::{DO_CONNECT, DO_OPERATE, DO_OPERATE_BY_KEY, DO_READ, DO_READ_BY_KEY};
 use crate::security_data_hooks::data_store::normalized_watched_paths;
 use crate::served_route::{failed, route, Call};
@@ -339,6 +339,9 @@ route!(
         call.service
             .update_columns_as_change_by(table("DataStore")?, store, data, &[], &call.props)
             .await?;
+        if !is_watched {
+            stop_judging_tables(&call.pool, &[id]).await.map_err(db)?;
+        }
         Ok(json!({}))
     }
 );

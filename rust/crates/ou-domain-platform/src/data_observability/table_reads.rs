@@ -591,6 +591,7 @@ pub async fn late_tables_of_ai_apps(
            INNER JOIN "DataAsset" a ON a."_id" = u."dataAssetId" AND a."deletedAt" IS NULL
            WHERE u."projectId" = $1 AND u."isAiApp" = true AND u."accessKind" = 'Read'
              AND u."deletedAt" IS NULL AND a."isDropped" = false
+             AND a."lastCollectedAt" IS NOT NULL
            ORDER BY u."createdAt" DESC, u."_id" ASC
            LIMIT $2"#,
     )

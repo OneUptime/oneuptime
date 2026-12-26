@@ -191,7 +191,7 @@ Elke database heeft een pagina **Instellingen**: kies **Instellingen** in de rij
 
 - **Details bewerken** geeft hem een andere naam. Gegevensbeveiliging toont dezelfde naam.
 - **Verbinding wijzigen** geeft hem een nieuwe login, een andere sonde of een Database Agent. Een opgeslagen verbindingsreeks wordt nooit meer getoond: laat het veld leeg om hem te behouden. Wanneer je een database naar een Database Agent overzet, wordt de opgeslagen verbindingsreeks gewist, tenzij Gegevensbeveiliging er steekproeven van de inhoud van de database mee neemt.
-- **Stoppen met bewaken**, op het **Overzicht** ervan, stopt een tijd met lezen en behoudt de tabellen en hun geschiedenis. **Opnieuw bewaken** begint weer.
+- **Stoppen met bewaken**, op het **Overzicht** ervan, stopt een tijd met lezen en behoudt de tabellen en hun geschiedenis. **Opnieuw bewaken** begint weer. Tot die weer is gelezen, tonen de tabellen **Niet bewaakt** in plaats van hoe vers ze zijn: geen ervan heet te laat, en een dataproduct wordt beoordeeld op de andere tabellen ervan.
 - **Verwijderen uit Data Observability** stopt met lezen en vergeet de tabellen, hun controles en hun geschiedenis. Gegevensbeveiliging behoudt de database, de verbinding ervan en wat de scans hebben gevonden, en hij wordt opnieuw aangeboden onder **Databases die u kunt koppelen**.
 - **Database verwijderen** verwijdert hem uit OneUptime, samen met wat Data Observability en Gegevensbeveiliging ervan bewaren. De bevestiging somt eerst op wat er verdwijnt.
 

@@ -12,9 +12,9 @@
 //! are: the tables are judged page after page, and the database names the checks that may be
 //! failing, so those that pass never stand in front of one that fails.
 
+use crate::data_observability::asset_facts::data_asset_freshness;
 use crate::data_observability::attention::{
-    check_health, checks_that_can_need_someone, columns, find, late_by_seconds,
-    CHECK_HEALTH_COLUMNS,
+    check_health, checks_that_can_need_someone, columns, find, CHECK_HEALTH_COLUMNS,
 };
 use crate::data_observability::js::js_trim;
 use crate::data_observability::metric_rows::{write_metric_rows, MetricRowsWriter};
@@ -642,6 +642,7 @@ impl CircuitBreaker<'_> {
                 "assetKey",
                 "dataStoreName",
                 "assetKind",
+                "lastCollectedAt",
                 "lastChangedAt",
                 "updateIntervalInSeconds",
             ]),
@@ -660,24 +661,19 @@ impl CircuitBreaker<'_> {
             .iter()
             .filter_map(|asset| {
                 let id = row::id(asset, "_id")?;
-                let kind = row::text(asset, "assetKind");
-                let changed_at = row::time(asset, "lastChangedAt");
-                let interval = row::int(asset, "updateIntervalInSeconds");
-                let late = late_by_seconds(kind, changed_at, interval, self.now);
-                let freshness = match late {
-                    _ if kind == Some("View") => "Not Applicable",
-                    Some(_) => "Late",
-                    None if changed_at.is_some() && interval.is_some_and(|every| every > 0) => {
-                        "Fresh"
-                    }
-                    None => "Unknown",
-                };
+                let (freshness, late_by_seconds) = data_asset_freshness(
+                    row::text(asset, "assetKind").unwrap_or_default(),
+                    row::time(asset, "lastCollectedAt"),
+                    row::time(asset, "lastChangedAt"),
+                    row::int(asset, "updateIntervalInSeconds"),
+                    self.now,
+                );
                 Some(Input {
                     data_asset_id: id,
                     table: row::text(asset, "assetKey").unwrap_or_default().to_string(),
                     database: row::text(asset, "dataStoreName").map(str::to_string),
-                    freshness,
-                    late_by_seconds: late.unwrap_or(0),
+                    freshness: freshness.as_str(),
+                    late_by_seconds,
                     check_count: check_counts.get(&id).copied().unwrap_or(0),
                     failing_checks: failing_checks.remove(&id).unwrap_or_default(),
                 })

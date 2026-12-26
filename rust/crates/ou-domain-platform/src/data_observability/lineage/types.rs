@@ -247,7 +247,7 @@ pub enum NodeDetail {
         database: Option<String>,
         /// What kind of table it is.
         asset_kind: Option<String>,
-        /// Fresh, Late, Unknown or Not Applicable.
+        /// Fresh, Late, Unknown, Not Watched or Not Applicable.
         freshness: &'static str,
         /// How long it has been late; 0 when it is not.
         late_by_seconds: i64,
