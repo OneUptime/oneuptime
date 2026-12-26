@@ -16,6 +16,7 @@ use crate::backup_runner::{
 use crate::backup_storage::BackupStorage;
 use crate::instance_health::{HealthCheck, HealthNotification, HealthNotifier};
 use crate::pg_governance::PgGovernanceStore;
+use crate::restore_preview::BackupRow;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
 use ou_http_kit::{ProxyConfig, SsrfPolicy};
@@ -478,8 +479,9 @@ impl PgGovernanceStore {
     /// The scheduled backup, once it is due: queued, and the next one moved on (Node's
     /// `queueScheduledBackup`). It is due at the schedule's time, or at the retry of one a
     /// restart cut short; a run going on does not skip it - it waits behind it - and a backup
-    /// already waiting to start stands for it. Nothing happens while backups are off, or while
-    /// the license does not include them. Returns the run it queued.
+    /// already waiting to start stands for it. The schedule moves on in the statement that queues
+    /// the run: until that is done, the backup is still due. Nothing happens while backups are
+    /// off, or while the license does not include them. Returns the run it queued.
     pub async fn queue_scheduled_backup(
         &self,
         is_backups_active: bool,
@@ -518,14 +520,13 @@ impl PgGovernanceStore {
         }
         // The schedule moves on, and a retry waiting is done with: this backup is it.
         let next = if is_schedule_due { next } else { due_at };
-        self.write_backup_settings(
-            settings.id,
-            json!({ "nextBackupAt": next, "retryBackupAt": null }),
-        )
-        .await?;
         let run_id = Uuid::new_v4();
         let queued = sqlx::query(
-            r#"INSERT INTO "BackupRun"
+            r#"WITH moved AS (
+                   UPDATE "BackupSetting" SET "nextBackupAt" = $5, "retryBackupAt" = NULL
+                   WHERE _id = $4
+               )
+               INSERT INTO "BackupRun"
                (_id, version, kind, trigger, status, "includesPostgres", "includesClickhouse", "runnerState")
                SELECT $1, 1, 'backup', 'scheduled', 'queued', true, $2, $3
                WHERE NOT EXISTS (SELECT 1 FROM "BackupRun"
@@ -535,6 +536,8 @@ impl PgGovernanceStore {
         .bind(settings.includes_clickhouse)
         // A retry runs once: cut short again, it waits for the schedule.
         .bind((!is_schedule_due).then(|| json!({ SCHEDULED_RETRY_STATE_KEY: true })))
+        .bind(settings.id)
+        .bind(next)
         .execute(self.pool())
         .await?;
         if queued.rows_affected() == 0 {
@@ -545,11 +548,12 @@ impl PgGovernanceStore {
         Ok(Some(run_id))
     }
 
-    /// The weekly restore drill, once it is due: queued, and the next one moved a week on (Node's
-    /// `queueScheduledDrill`). It waits while any run is queued or running, so it follows the
-    /// backup made at the same time; nothing happens while drills or backups are off, or while
-    /// the license does not include backups, and the next drill's time is forgotten then. A
-    /// week with no backup at the destination to restore is skipped. Returns the run it queued.
+    /// The weekly restore drill, once it is due: queued, and the next one moved a week on in the
+    /// same statement (Node's `queueScheduledDrill`). It waits while any run is queued or running,
+    /// so it follows the backup made at the same time; nothing happens while drills or backups are
+    /// off, or while the license does not include backups, and the next drill's time is forgotten
+    /// then. A week with no backup at the destination to restore is skipped. Returns the run it
+    /// queued.
     pub async fn queue_scheduled_drill(
         &self,
         is_backups_active: bool,
@@ -574,36 +578,57 @@ impl PgGovernanceStore {
         if is_due && self.is_backup_run_active().await? {
             return Ok(None);
         }
-        self.write_backup_settings(settings.id, json!({ "nextDrillAt": next }))
-            .await?;
-        if !is_due {
-            return Ok(None);
-        }
-        let env = self.backup_env();
-        let runner = BackupRunner::new(self, &env);
-        let backup = match runner.destination("drill").await {
-            Ok(destination) => runner.backup_to_drill(&destination).await?,
-            Err(err) => {
-                tracing::warn!("Backups: the weekly restore drill is due, and the destination cannot be reached: {err} The next drill is in a week.");
-                return Ok(None);
-            }
+        let backup = match is_due {
+            true => self.backup_to_drill_now(&settings).await?,
+            false => None,
         };
         let Some(backup) = backup else {
-            let message = "Backups: the weekly restore drill is due, and there is no backup at the destination to restore yet; the next drill is in a week.";
-            tracing::info!("{message}");
+            self.write_backup_settings(settings.id, json!({ "nextDrillAt": next }))
+                .await?;
             return Ok(None);
         };
         let run_id = Uuid::new_v4();
         sqlx::query(
-            r#"INSERT INTO "BackupRun"
+            r#"WITH moved AS (UPDATE "BackupSetting" SET "nextDrillAt" = $4 WHERE _id = $3)
+               INSERT INTO "BackupRun"
                (_id, version, kind, trigger, status, "includesPostgres", "includesClickhouse")
                VALUES ($1, 1, 'drill', 'scheduled', 'queued', true, $2)"#,
         )
         .bind(run_id)
         .bind(backup.includes_clickhouse)
+        .bind(settings.id)
+        .bind(next)
         .execute(self.pool())
         .await?;
         Ok(Some(run_id))
+    }
+
+    /// The backup that the drill which is due restores. `None`, and the log says why, when there
+    /// is none, or when the settings do not lead to the destination. A database that does not
+    /// answer is an error: the drill is still due then.
+    async fn backup_to_drill_now(
+        &self,
+        settings: &BackupSettings,
+    ) -> Result<Option<BackupRow>, sqlx::Error> {
+        let config = settings.config.clone().unwrap_or_default();
+        let destination = self.backup_secrets(settings).and_then(|secrets| {
+            self.backup_destination(&settings.destination_type, config, secrets)
+        });
+        let destination = match destination {
+            Ok(destination) => destination,
+            Err(err) => {
+                tracing::warn!("Backups: the weekly restore drill is due, and the destination cannot be reached: {err} The next drill is in a week.");
+                return Ok(None);
+            }
+        };
+        let env = self.backup_env();
+        let runner = BackupRunner::new(self, &env);
+        let backup = runner.backup_to_drill(&destination).await?;
+        if backup.is_none() {
+            let message = "Backups: the weekly restore drill is due, and there is no backup at the destination to restore yet; the next drill is in a week.";
+            tracing::info!("{message}");
+        }
+        Ok(backup)
     }
 
     /// Whether any run is queued or running.
