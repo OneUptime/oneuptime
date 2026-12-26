@@ -16,6 +16,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ou_markdown::{FeedMarkdown, MarkdownText};
 use ou_notifications::chat_members::{read_as_member, write_refusal, ChatMember, ChatRefusal};
+use ou_notifications::installation_brand;
 use ou_notifications::public_note_approval::{
     PublicNoteApprovalPresses, PublicNoteApprovalValue, PublicNoteKind, PublicNotePress,
     PublicNotePressed, GONE_PUBLIC_NOTE_APPROVAL_MESSAGE,
@@ -109,7 +110,8 @@ impl PublicNoteApprovalPresses for PublicNoteAsks {
 }
 
 fn gone() -> PublicNotePressed {
-    PublicNotePressed::Answer(FeedMarkdown::as_markdown(GONE_PUBLIC_NOTE_APPROVAL_MESSAGE))
+    let said = installation_brand().text(GONE_PUBLIC_NOTE_APPROVAL_MESSAGE);
+    PublicNotePressed::Answer(FeedMarkdown::builder().text(&said).build())
 }
 
 /// What a member is told when `error` kept their `action` from being done: the engine's own

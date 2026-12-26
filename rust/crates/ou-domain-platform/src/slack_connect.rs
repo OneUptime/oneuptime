@@ -30,7 +30,7 @@ use ou_config::EnvSource;
 use ou_crypto::encrypt as encrypt_secret;
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_http_kit::ssrf::SsrfPolicy;
-use ou_notifications::email_templates::ONEUPTIME_PRODUCT_NAME;
+use ou_notifications::installation_brand;
 use ou_notifications::slack::SlackClient;
 use ou_notifications::slack_home::{refresh_after_connect, SlackHomeRefreshContext};
 use ou_notifications::voice_sms::provider_error_text;
@@ -1255,7 +1255,7 @@ fn refresh_home_after_connect(
         service,
         auth_resolver: state.auth_resolver.clone(),
         slack,
-        product_name: ONEUPTIME_PRODUCT_NAME.to_owned(),
+        product_name: installation_brand().name().to_owned(),
         dashboard_url: Some(oauth_state::dashboard_client_url(&state.config)),
     };
     ou_runtime::requests::spawn(async move {
