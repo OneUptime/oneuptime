@@ -540,6 +540,31 @@ impl ProbeResponseBatcher {
             }
         }
     }
+
+    /// Sends the `result` of a monitor's test, for which somebody waits, and sends it again when
+    /// OneUptime does not take it. No later result makes up for a lost one, as with a check: so it
+    /// is sent once more than that of a check, after longer waits, in which OneUptime may restart.
+    pub(crate) async fn send_test_result(
+        &self,
+        test_id: &str,
+        result: &ProbeMonitorResponse,
+    ) -> Result<(), ProbeClientError> {
+        let mut attempt = 0;
+        loop {
+            let sent = self.client.ingest_monitor_test_response(test_id, result);
+            match sent.await {
+                Err(err)
+                    if is_retryable_client_error(&err) && attempt <= self.config.max_retries =>
+                {
+                    let retry_after = retry_after_of(&err);
+                    let delay = compute_retry_delay(&self.config, attempt + 2, retry_after);
+                    tokio::time::sleep(delay).await;
+                    attempt += 1;
+                }
+                ended => return ended,
+            }
+        }
+    }
 }
 
 /// Returns `true` for transient errors that merit retry (`408`, `429`, `503`, `5xx`, transport).
@@ -634,6 +659,10 @@ mod tests {
                     post(scripted_batch),
                 )
                 .route("/probe-ingest/probe/response/ingest", post(scripted_single))
+                .route(
+                    "/probe-ingest/probe/response/monitor-test-ingest/{test_id}",
+                    post(scripted_single),
+                )
                 .with_state(self.clone());
             probe_client(&format!("http://{}", serve(app).await?))
         }
@@ -691,6 +720,26 @@ mod tests {
 
     fn response(step_id: &str) -> ProbeMonitorResponse {
         ProbeMonitorResponse::new("p1", "m1", step_id, "probe-test")
+    }
+
+    /// Issue #18142: a test whose result was lost read "The test did not finish in time".
+    #[tokio::test]
+    async fn the_result_of_a_test_is_sent_again_when_it_was_not_taken() -> TestResult {
+        let busy = StatusCode::SERVICE_UNAVAILABLE;
+        for (answers, times_sent, is_taken) in [
+            (vec![busy, StatusCode::TOO_MANY_REQUESTS], 3, true),
+            (vec![busy; 5], 5, false),
+            // Nobody waits for it any more.
+            (vec![StatusCode::NOT_FOUND], 1, false),
+        ] {
+            let ingest = ScriptedIngest::new(&[], &answers);
+            let batcher = ProbeResponseBatcher::new(ingest.start().await?, quick_config());
+            let sent = batcher.send_test_result("test-1", &response("s1")).await;
+            assert_eq!(sent.is_ok(), is_taken, "{answers:?}: {sent:?}");
+            let times = ingest.single_calls.load(Ordering::SeqCst);
+            assert_eq!(times, times_sent, "{answers:?}");
+        }
+        Ok(())
     }
 
     #[derive(Clone, Default)]

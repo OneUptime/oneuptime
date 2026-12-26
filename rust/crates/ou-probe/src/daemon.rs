@@ -14,6 +14,7 @@
 //!   says it (#12835)
 //! - Clean graceful drain via `ou_runtime::ShutdownSignal`.
 
+mod asked_for;
 mod device_polls;
 mod runtime;
 
@@ -40,10 +41,7 @@ use crate::monitors::check_budget::{self, CheckLimit};
 use crate::monitors::icmp_capability::ICMP_RECHECK_INTERVAL;
 use crate::monitors::probe_egress::{self, PROBE_EGRESS_CHECK_INTERVAL};
 use crate::monitors::{secret_values_in, MonitorExecutor};
-use crate::network_device::{
-    run_network_device_diagnostic, unread_diagnostic, NetworkDeviceBatcherConfig,
-    NetworkDeviceResponseBatcher, DIAGNOSTIC_CONCURRENCY, NETWORK_DEVICE_DIAGNOSTIC_CLAIM_LIMIT,
-};
+use crate::network_device::{NetworkDeviceBatcherConfig, NetworkDeviceResponseBatcher};
 use crate::packet_capture::describe_packet_capture_settings;
 use crate::pending_work::{AnswerDueHint, ProbePendingWorkFeature, ProbePendingWorkGate};
 use crate::receivers::closed_ports::{ClosedPorts, Receiver, ReceiverPort};
@@ -68,7 +66,6 @@ use crate::unreadable;
 use axum::routing::get as axum_get;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::future::join_all;
-use futures::stream::{self, StreamExt};
 use http::{header, HeaderName, HeaderValue, StatusCode};
 use ou_runtime::faults::{self, Panicked};
 use ou_runtime::hidden_values::keep_out_of_logs;
@@ -96,6 +93,7 @@ struct DaemonWakeups {
     monitor_tests: Arc<Notify>,
     network_devices: Arc<Notify>,
     discovery_scans: Arc<Notify>,
+    diagnostics: Arc<Notify>,
     fast_aux: Arc<Notify>,
     slow_aux: Arc<Notify>,
     packet_captures: Arc<Notify>,
@@ -133,8 +131,8 @@ impl DaemonWakeups {
                 ProbePendingWorkFeature::NetworkDevices => self.network_devices.notify_one(),
                 ProbePendingWorkFeature::DiscoveryScans => self.discovery_scans.notify_one(),
                 ProbePendingWorkFeature::PacketCaptures => self.packet_captures.notify_one(),
-                ProbePendingWorkFeature::NetworkDeviceDiagnostics
-                | ProbePendingWorkFeature::HostCollection
+                ProbePendingWorkFeature::NetworkDeviceDiagnostics => self.diagnostics.notify_one(),
+                ProbePendingWorkFeature::HostCollection
                 | ProbePendingWorkFeature::VMware
                 | ProbePendingWorkFeature::XcpNg
                 | ProbePendingWorkFeature::StorageArray
@@ -943,66 +941,6 @@ impl ProbeDaemon {
         Ok((count, hint))
     }
 
-    /// Polls `/monitor-test/list` once and posts each result to `/probe/response/monitor-test-ingest/:testId`.
-    /// Respects [`ProbePendingWorkGate`] and HTTP 429 [`ServerBusyTracker`] backoff.
-    pub async fn poll_and_execute_monitor_tests_once(&self) -> Result<usize, ProbeClientError> {
-        let now_ms = now_epoch_ms();
-        if !self.pending_work.should_poll(
-            ProbePendingWorkFeature::MonitorTests,
-            false,
-            None,
-            now_ms,
-        ) {
-            return Ok(0);
-        }
-        if self.server_busy.is_backing_off(WORK_MONITOR_TESTS) {
-            return Ok(0);
-        }
-        let probe_id = self
-            .client
-            .probe_id()
-            .ok_or_else(|| ProbeClientError::Config("probe not registered".to_string()))?;
-        self.pending_work
-            .mark_polled(ProbePendingWorkFeature::MonitorTests, now_ms);
-        let resp = match self.client.fetch_monitor_test_list(10).await {
-            Ok(resp) => resp,
-            Err(err) if ServerBusyTracker::is_busy_error(&err) => {
-                self.server_busy.note(WORK_MONITOR_TESTS, &err);
-                return Ok(0);
-            }
-            Err(err) => return Err(err),
-        };
-        let count = resp.list.data.len();
-
-        for test_item in resp.list.data {
-            let test_id = test_item
-                .get("_id")
-                .or_else(|| test_item.get("id"))
-                .and_then(|v| {
-                    v.as_str()
-                        .or_else(|| v.get("value").and_then(Value::as_str))
-                })
-                .unwrap_or("unknown-test")
-                .to_string();
-
-            let _kept_out = keep_out_of_logs(secret_values_in(&test_item));
-            let results = self
-                .executor
-                .execute_monitor_json(&test_item, &probe_id)
-                .await;
-            for result in results {
-                if let Err(err) = self
-                    .client
-                    .ingest_monitor_test_response(&test_id, &result)
-                    .await
-                {
-                    tracing::warn!(test_id, error = %err, "failed to report monitor test result");
-                }
-            }
-        }
-        Ok(count)
-    }
-
     /// Refreshes pending-work hints (`POST /probe/pending-work`), stopping on HTTP 404 until
     /// `/alive` re-advertises `pendingWorkRefreshInMs`, and waking newly active features.
     pub async fn refresh_pending_work_once(
@@ -1034,64 +972,6 @@ impl ProbeDaemon {
             }
             Err(err) => Err(err),
         }
-    }
-
-    /// Claims pending on-demand network device diagnostics (`Ping`, `Traceroute`, `SNMP Walk`),
-    /// executes up to [`DIAGNOSTIC_CONCURRENCY`] in parallel, and posts each report back.
-    pub async fn poll_and_execute_network_device_diagnostics_once(
-        &self,
-    ) -> Result<usize, ProbeClientError> {
-        let now_ms = now_epoch_ms();
-        if !self.pending_work.should_poll(
-            ProbePendingWorkFeature::NetworkDeviceDiagnostics,
-            false,
-            None,
-            now_ms,
-        ) {
-            return Ok(0);
-        }
-        if self
-            .server_busy
-            .is_backing_off(WORK_NETWORK_DEVICE_DIAGNOSTICS)
-        {
-            return Ok(0);
-        }
-        self.pending_work
-            .mark_polled(ProbePendingWorkFeature::NetworkDeviceDiagnostics, now_ms);
-
-        let body = match self
-            .client
-            .fetch_network_device_diagnostics(NETWORK_DEVICE_DIAGNOSTIC_CLAIM_LIMIT)
-            .await
-        {
-            Ok(b) => b,
-            Err(err) if ServerBusyTracker::is_busy_error(&err) => {
-                self.server_busy.note(WORK_NETWORK_DEVICE_DIAGNOSTICS, &err);
-                return Ok(0);
-            }
-            Err(err) => return Err(err),
-        };
-        let jobs = body
-            .get("diagnostics")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let count = jobs.len();
-        stream::iter(jobs)
-            .for_each_concurrent(DIAGNOSTIC_CONCURRENCY, |job| async move {
-                let diagnostic = run_network_device_diagnostic(&self.executor, &job);
-                let ran = unreadable::checking(
-                    "A network device diagnostic".to_string(),
-                    unreadable::part(diagnostic),
-                );
-                if let Some(report) = ran.await.unwrap_or_else(|| unread_diagnostic(&job)) {
-                    if let Err(err) = self.client.ingest_network_device_diagnostic(report).await {
-                        tracing::warn!(error = %err, "failed to report network device diagnostic");
-                    }
-                }
-            })
-            .await;
-        Ok(count)
     }
 
     async fn wake_features(&self, woken: &[ProbePendingWorkFeature]) {
@@ -1194,12 +1074,6 @@ impl ProbeDaemon {
             wakeups.notify_features(&woken);
             wakeups.arm_due_wakes(&self.pending_work, now_epoch_ms());
         }
-        let _ = cron_runs::counted_carrying_on(
-            true,
-            cron_runs::NETWORK_DEVICE_DIAGNOSTICS,
-            Box::pin(self.poll_and_execute_network_device_diagnostics_once()),
-        )
-        .await;
         let collects = self.agentless.is_agentless_allowed();
         let _ = cron_runs::counted_carrying_on(
             collects,
@@ -1438,6 +1312,7 @@ fn trap_receiver_sync_problem(error: &ProbeClientError) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod asked_for;
     mod browser_slots;
     mod device_polls;
     mod first_checks;
@@ -2526,7 +2401,7 @@ mod tests {
                         let refused = test_id == "unknown-test";
                         reported.lock().push(test_id);
                         if refused {
-                            StatusCode::INTERNAL_SERVER_ERROR
+                            StatusCode::NOT_FOUND
                         } else {
                             StatusCode::OK
                         }
@@ -2538,10 +2413,8 @@ mod tests {
         let daemon = ProbeDaemon::new(daemon_config(&base, &[])?)?;
         let (logs, _guard) = capture_logs();
         assert_eq!(daemon.poll_and_execute_monitor_tests_once().await?, 3);
-        assert_eq!(
-            *reported.lock(),
-            vec!["t-wrapped", "t-plain", "unknown-test"]
-        );
+        reported.lock().sort();
+        assert_eq!(*reported.lock(), ["t-plain", "t-wrapped", "unknown-test"]);
         assert_eq!(logs.count("failed to report monitor test result"), 1);
         assert_eq!(logs.count("test_id=\"unknown-test\""), 1);
         Ok(())
