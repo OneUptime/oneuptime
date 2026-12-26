@@ -226,7 +226,7 @@ Sete alertas que a maioria das instalações quer, com os limites que a Promethe
 
 Num projeto do OneUptime, crie um [monitor de métricas](/docs/monitor/metrics-monitor) que acompanhe a expressão, sem o seletor, e com a comparação dela movida para **Quando alertar**.
 
-A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+Um projeto do OneUptime não tem o rótulo `pod`. Onde uma expressão agrupa por ele, escreva `resource_k8s_pod_name` no lugar, ou `resource_host_name` fora do Kubernetes, e cada processo recebe um alerta próprio.
 
 ### OneUptimeCriticalJobFailing
 

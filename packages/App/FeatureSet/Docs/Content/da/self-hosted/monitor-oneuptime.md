@@ -226,7 +226,7 @@ Syv advarsler, som de fleste installationer vil have, med de tærskler, Helm-cha
 
 I et OneUptime-projekt skal du oprette en [metrik-monitor](/docs/monitor/metrics-monitor), der overvåger udtrykket, uden selectoren og med dens sammenligning flyttet til **Hvornår der advares**.
 
-A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+Et OneUptime-projekt har ingen label `pod`. Hvor et udtryk grupperer efter den, skriver du `resource_k8s_pod_name` i stedet, eller `resource_host_name` uden for Kubernetes, og hver proces får sin egen advarsel.
 
 ### OneUptimeCriticalJobFailing
 

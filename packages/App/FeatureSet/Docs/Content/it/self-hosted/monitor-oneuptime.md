@@ -226,7 +226,7 @@ Sette avvisi che servono alla maggior parte delle installazioni, con le soglie u
 
 In un progetto OneUptime, crea un [monitor metriche](/docs/monitor/metrics-monitor) che sorvegli l'espressione, senza il selettore, e con il suo confronto spostato in **Quando avvisare**.
 
-A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+Un progetto OneUptime non ha un'etichetta `pod`. Dove un'espressione raggruppa in base a essa, scrivi al suo posto `resource_k8s_pod_name`, oppure `resource_host_name` fuori da Kubernetes, e ogni processo riceve un proprio avviso.
 
 ### OneUptimeCriticalJobFailing
 

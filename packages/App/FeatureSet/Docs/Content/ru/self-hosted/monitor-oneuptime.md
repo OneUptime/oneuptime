@@ -226,7 +226,7 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 
 В проекте OneUptime создайте [монитор метрик](/docs/monitor/metrics-monitor), который следит за этим выражением без селектора, а сравнение из выражения перенесите в **Когда оповещать**.
 
-A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+В проекте OneUptime нет метки `pod`. Там, где выражение группирует по ней, напишите вместо неё `resource_k8s_pod_name`, а вне Kubernetes — `resource_host_name`, и каждый процесс получит собственное оповещение.
 
 ### OneUptimeCriticalJobFailing
 
