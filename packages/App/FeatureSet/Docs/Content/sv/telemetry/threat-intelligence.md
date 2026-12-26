@@ -87,7 +87,7 @@ Varje hämtning ber om objekten som lagts till sedan den föregående, via TAXII
 
 Hämtningarna presenterar sig med användaragenten `OneUptime/<version> (+https://oneuptime.com)`. Om leverantörens brandvägg svarar `403`, be dem att tillåta den: många brandväggar blockerar begäranden som ser ut som ett namnlöst skript.
 
-Ett inaktiverat flöde varken hämtas eller matchas. Indikatorerna som det redan har fortsätter att märka nya händelser tills de löper ut.
+Ett inaktiverat flöde varken hämtas eller matchas. Indikatorerna som det redan har fortsätter att märka nya händelser tills de löper ut. När du tar bort ett flöde slutar även dess indikatorer att träffa.
 
 ### Så läses en lista
 
@@ -154,6 +154,7 @@ En indikator kan ange ett intervall av IPv4- eller IPv6-adresser: en listas `198
 
 - En indikator träffar från sin `valid_from` till sin `valid_until`. Utan `valid_until` är den aktiv i 365 dagar från `valid_from`, och en ny hämtning förlänger inte det.
 - En återkallad indikator, eller en som uppdaterats med en `valid_until` i det förflutna, slutar träffa så snart uppdateringen har hämtats. Detsamma gäller ett värde som leverantören tar bort från ett uppdaterat mönster.
+- När du ändrar ett flödes **Lägsta konfidens** eller **Konfidens** läser det sin källa igen från början, och det nya värdet gäller alla dess indikatorer. De som ligger under det nya minimumet slutar träffa.
 - Värden lagras med gemener och träffar oavsett versaler och gemener.
 
 Tabellen **Indikatorer** listar indikatorerna som de är lagrade, med en **Status** som är **Aktiv**, **Utgången** eller **Återkallad**. En indikator som hämtats på nytt kan visas två gånger en stund, och en utgången eller återkallad rad ligger kvar i listan tills lagringsrensningen tar bort den, upp till ungefär en månad efter att den löpt ut. Matchningen kontrollerar alltid giltighet och återkallelse, så en sådan rad träffar aldrig.

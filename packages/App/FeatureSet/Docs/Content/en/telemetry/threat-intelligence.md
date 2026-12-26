@@ -87,7 +87,7 @@ Each poll asks for the objects added since the previous one, through TAXII's `ad
 
 Polls name themselves with the user agent `OneUptime/<version> (+https://oneuptime.com)`. If the provider's firewall answers `403`, ask them to allow it: many firewalls block requests that look like an unnamed script.
 
-A disabled feed is neither polled nor matched. The indicators it already has keep tagging new events until they expire.
+A disabled feed is neither polled nor matched. The indicators it already has keep tagging new events until they expire. When you delete a feed, its indicators stop matching too.
 
 ### How a list is read
 
@@ -154,6 +154,7 @@ An indicator can name a range of IPv4 or IPv6 addresses: a list's `198.51.100.0/
 
 - An indicator matches from its `valid_from` until its `valid_until`. With no `valid_until`, it stays active for 365 days from `valid_from`, and polling it again doesn't extend that.
 - A revoked indicator, or one updated with a `valid_until` in the past, stops matching as soon as the update is polled. So does a value the provider drops from an updated pattern.
+- When you change a feed's **Minimum Confidence** or **Confidence**, it reads its source again from the start, and the new value applies to all its indicators. Those below the new minimum stop matching.
 - Values are stored in lowercase and matched whatever their case.
 
 The **Indicators** table lists indicators as they are stored, with a **Status** of **Active**, **Expired** or **Revoked**. A re-polled indicator can show twice for a while, and an expired or revoked row stays listed until storage cleanup removes it, up to about a month after it expires. Matching always checks validity and revocation, so such a row never matches.
