@@ -1,19 +1,14 @@
 //! What a command does with a cloud: a read, a change and what it touches, and the dry run that
 //! says so without making it.
 
+use super::answer::{describe_answer, describe_refusal};
 use super::connection::{
     resolve_openstack_read_connection, resolve_openstack_write_connection, OpenStackConnection,
 };
-use super::session::{
-    CloudSession, NoAnswer, OpenStackRuntime, OpenStackServiceCall, ServiceResponse, TimeLimit,
-    MAX_OPENSTACK_RESPONSE_BYTES,
-};
+use super::session::{CloudSession, NoAnswer, OpenStackRuntime, OpenStackServiceCall, TimeLimit};
 use super::*;
 use ou_resource_policy::openstack::OpenStackChangeReach;
 use tokio::time::Instant;
-
-/// How much of a service's own words about a refusal is said.
-const MAX_API_MESSAGE_CHARS: usize = 500;
 
 /// The text `key` of `row`, where it has one.
 pub(super) fn text_of(row: &Value, key: &str) -> Option<String> {
@@ -97,7 +92,7 @@ impl ChangeReader<'_> {
             "not JSON"
         };
         answer
-            .json
+            .json()
             .ok_or_else(|| format!("{name}'s answer to GET {path} is {problem}."))
     }
 
@@ -515,7 +510,7 @@ async fn execute_openstack_dry_run(run: ChangeRun<'_>) -> ResourceCommandExecuti
 
 /// A command that did not run: the server reads a result without an exit code and without output
 /// as one that changed nothing.
-fn never_ran(error: String) -> ResourceCommandExecutionResult {
+pub(super) fn never_ran(error: String) -> ResourceCommandExecutionResult {
     ResourceCommandExecutionResult {
         success: false,
         exit_code: -1,
@@ -671,64 +666,6 @@ async fn make_change(
     made
 }
 
-/// Why a service did not do what it was asked, in its own words, and what to do about it
-/// (`describeHttpFailure`).
-fn describe_refusal(
-    service: OpenStackApiService,
-    method: &str,
-    path: &str,
-    answer: &ServiceResponse,
-) -> String {
-    let service = service.display_name();
-    let is_change = method != "GET";
-    let advice = match answer.status {
-        401 => format!(" {service} did not accept the token of the {} credential. Check that {service}'s keystonemiddleware can validate tokens, and that the credential's access rules, where it has any, name this path.", if is_change { "write" } else { "read" }),
-        403 if is_change => " The write credential may not make this change. The OpenStack agent's README says how to give it the least it needs, on each way of deploying a cloud.".to_string(),
-        403 => " The read credential may not read this. The OpenStack agent's README says what each level of access sees.".to_string(),
-        404 => format!(" This cloud has no such thing, or {service} here does not have this API."),
-        409 if is_change => format!(" {service} will not do this while the thing it names is in the state it is in: read it again before trying anything else."),
-        300 | 406 => format!(" This {service} does not speak the API version the agent asked for."),
-        500.. => format!(" {service} is failing, or something in front of it is: this is itself a finding."),
-        _ => String::new(),
-    };
-    let said = answer
-        .json
-        .as_ref()
-        .and_then(read_api_error_message)
-        .map(|said| format!(" ({said})"))
-        .unwrap_or_default();
-    format!(
-        "{service} answered {method} {path} with HTTP {}{said}.{advice}",
-        answer.status
-    )
-}
-
-/// What a service's error answer says (`readApiErrorMessage`): Nova and Cinder wrap it in the
-/// error's own name, Neutron in NeutronError, Keystone in error and Placement in errors.
-pub(super) fn read_api_error_message(body: &Value) -> Option<String> {
-    let said = |of: &Value, key: &str| of.get(key).and_then(Value::as_str).map(str::to_string);
-    let text = match body.pointer("/errors/0") {
-        Some(first) => [said(first, "title"), said(first, "detail")]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(": "),
-        None => body
-            .as_object()?
-            .values()
-            .find_map(|value| said(value, "message"))
-            .or_else(|| said(body, "message"))?,
-    };
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.is_empty() {
-        return None;
-    }
-    Some(match flat.char_indices().nth(MAX_API_MESSAGE_CHARS) {
-        Some((end, _)) => format!("{}...", &flat[..end]),
-        None => flat,
-    })
-}
-
 async fn execute_openstack_read_route(
     cloud: &CloudSession<'_>,
     parsed: &OpenStackApiRequest,
@@ -743,8 +680,8 @@ async fn execute_openstack_read_route(
         microversion: parsed.microversion.as_deref(),
         body: None,
     };
-    let resp = match cloud.call(&call, time).await {
-        Ok(answer) => answer,
+    match cloud.call(&call, time).await {
+        Ok(answer) => describe_answer(parsed, &answer),
         Err(NoAnswer {
             message,
             may_have_been_sent,
@@ -753,80 +690,11 @@ async fn execute_openstack_read_route(
             // The cloud was asked, which the output says: a result without any reads as a
             // command that never ran.
             let stderr = result.error.clone().filter(|_| may_have_been_sent);
-            return ResourceCommandExecutionResult {
+            ResourceCommandExecutionResult {
                 stderr: stderr.unwrap_or_default(),
                 ..result
-            };
-        }
-    };
-    if resp.is_cut {
-        let service = parsed.service.display_name();
-        let limit = MAX_OPENSTACK_RESPONSE_BYTES / (1024 * 1024);
-        let message = format!("{service}'s answer is longer than the {limit} MiB the agent reads. Ask for less, e.g. with --limit.");
-        return ResourceCommandExecutionResult {
-            success: false,
-            exit_code: 1,
-            stdout: String::new(),
-            stderr: message.clone(),
-            truncated: false,
-            error: Some(format!("Exit code 1: {message}")),
-        };
-    }
-
-    if !(200..300).contains(&resp.status) {
-        let msg = format!(
-            "{} returned HTTP {}: {}",
-            parsed.service.display_name(),
-            resp.status,
-            redact_openstack_text(resp.body_text.trim())
-        );
-        return ResourceCommandExecutionResult {
-            success: false,
-            exit_code: 1,
-            stdout: String::new(),
-            stderr: msg.clone(),
-            truncated: false,
-            error: Some(msg),
-        };
-    }
-
-    let rendered = if let Some(json_body) = resp.json {
-        let masked_body = mask_secret_fields(&json_body, 0);
-        if let Some(list_key) = &parsed.list_key {
-            let rows = masked_body
-                .as_array()
-                .cloned()
-                .or_else(|| masked_body.get(list_key).and_then(Value::as_array).cloned())
-                .unwrap_or_default();
-            let projected = project_list_rows(&parsed.route, &rows);
-            let masked_projected = mask_secret_fields(&Value::Array(projected), 0);
-            match parsed.format {
-                OpenStackOutputFormat::Json => {
-                    serde_json::to_string_pretty(&masked_projected).unwrap_or_default()
-                }
-                OpenStackOutputFormat::Table => {
-                    let arr = masked_projected.as_array().cloned().unwrap_or_default();
-                    render_table(&arr)
-                }
             }
-        } else {
-            let unwrapped = unwrap_object_answer(&masked_body);
-            let masked_unwrapped = mask_secret_fields(&unwrapped, 0);
-            serde_json::to_string_pretty(&masked_unwrapped).unwrap_or_default()
         }
-    } else {
-        resp.body_text
-    };
-
-    let redacted = redact_openstack_text(&rendered);
-    let (capped, truncated) = cap_output_bytes(&redacted, MAX_RESOURCE_OUTPUT_BYTES);
-    ResourceCommandExecutionResult {
-        success: true,
-        exit_code: 0,
-        stdout: capped,
-        stderr: String::new(),
-        truncated,
-        error: None,
     }
 }
 
