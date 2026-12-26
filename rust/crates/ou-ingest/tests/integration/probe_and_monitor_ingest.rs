@@ -6,6 +6,8 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use http_body_util::BodyExt;
 use ou_blob::{BlobBackendConfig, BlobStore};
+use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_domain_core::probe_valkey::read_probe_key_refusal;
 use ou_http_kit::{sign_oneuptime_webhook, sign_timestamped_v1};
 use ou_ingest::auth::TelemetryState;
 use ou_ingest::build_combined_router;
@@ -15,6 +17,7 @@ use ou_ingest::monitor_ingest::{
     INCOMING_REQUEST_SECRET_MISSING_MESSAGE, INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE,
     INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE, REDACTED_VALUE,
 };
+use ou_ingest::probe_heartbeat::ProbeHeartbeatStores;
 use ou_ingest::probe_ingest::{
     self, parse_probe_report_opening, read_probe_key_headers, ProbeIngestState, ProbeRecord,
     ProbeSchedulingLane, ProbeSchedulingLimiter, INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE,
@@ -27,6 +30,7 @@ use ou_ingest::session_replay::{SessionReplayChunkStorage, SessionReplayState};
 use ou_ingest::source_maps::SourceMapState;
 use ou_ingest::wire::hmac_sha256_hex;
 use ou_ingest::wire::sha256_hex;
+use ou_model_hooks::resource_defaults::probe_key_reset_cache_key;
 use ou_monitor::criteria::judge_incoming_request_filter;
 use ou_monitor::incoming_request::IncomingRequestJobData;
 use ou_monitor::probe_extras::ProbeSchedulingMetrics;
@@ -2400,6 +2404,80 @@ fn probe_post(uri: &str, body: Value) -> Result<Request<Body>, axum::http::Error
         .uri(uri)
         .header("content-type", "application/json")
         .body(Body::from(body.to_string()))
+}
+
+/// What the page of `probe` shows of a refusal, which is noted after the request is answered.
+async fn shown_refusal(cache: &Arc<dyn CacheBackend>, probe: &str) -> Option<Value> {
+    for _ in 0..300 {
+        let shown = read_probe_key_refusal(Some(cache), probe).await;
+        if shown.is_some() {
+            return shown;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    None
+}
+
+#[tokio::test]
+async fn a_probes_page_shows_that_its_key_was_refused() -> TestResult {
+    let (state, _jobs, _buf) = ProbeIngestState::in_memory();
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
+    let state = state.with_heartbeat_stores(ProbeHeartbeatStores {
+        cache: Some(Arc::clone(&cache)),
+        ..ProbeHeartbeatStores::default()
+    });
+    edge_probe(&state);
+    state.register_probe(ProbeRecord {
+        id: "p-2".to_string(),
+        key: "new-key-2".to_string(),
+        project_id: Some("proj-1".to_string()),
+        name: "Reset".to_string(),
+        description: None,
+        is_global_probe: false,
+        last_alive: None,
+    });
+    let reset = json!({
+        "previousKeyHash": sha256_hex(b"old-key-2"),
+        "resetAt": "2026-03-01T10:00:00Z",
+    });
+    cache
+        .set(
+            &probe_key_reset_cache_key("p-2"),
+            reset.to_string(),
+            Duration::from_secs(60),
+        )
+        .await?;
+    let app = probe_ingest::router(state);
+
+    let with_key = |id: &str, key: &str, version: Value| {
+        let body = json!({ "probeId": id, "probeKey": key, "probeVersion": version });
+        Request::post("/alive")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+    };
+    // A probe that no page shows, one with a key it never had, and one with the key from before
+    // its reset, which says no release.
+    for (id, key, version) in [
+        ("p-9", "a-key", json!("18.8.0")),
+        ("P-1", "another-key", json!("v18.8.0")),
+        ("p-2", "old-key-2", json!({ "of": "mine" })),
+    ] {
+        let (status, _, answer) = send(&app, with_key(id, key, version)?).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id}");
+        let answer: Value = serde_json::from_slice(&answer)?;
+        assert_eq!(answer["message"], WRONG_PROBE_ID_OR_KEY_MESSAGE, "{id}");
+    }
+
+    let wrong = shown_refusal(&cache, "p-1").await.ok_or("not shown")?;
+    assert_eq!(wrong["reason"], "wrongKey");
+    assert_eq!(wrong["sentVersion"], "18.8.0");
+    assert_eq!(wrong["keyResetAt"], Value::Null);
+    let old = shown_refusal(&cache, "p-2").await.ok_or("not shown")?;
+    assert_eq!(old["reason"], "keyReset");
+    assert_eq!(old["sentVersion"], Value::Null);
+    assert_eq!(old["keyResetAt"], "2026-03-01T10:00:00Z");
+    assert_eq!(read_probe_key_refusal(Some(&cache), "p-9").await, None);
+    Ok(())
 }
 
 #[tokio::test]

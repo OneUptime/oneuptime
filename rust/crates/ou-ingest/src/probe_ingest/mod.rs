@@ -38,6 +38,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use collection_reports::CollectionReport;
 use http_body_util::BodyExt as _;
+use key_refusals::KeyRefusals;
 use ou_cache::CacheBackend;
 use ou_config::{js_json, ConfigWarning, EnvSource};
 use ou_db_ch::{ClickHouseClient, IngestBuffer};
@@ -92,6 +93,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 mod collection_reports;
+mod key_refusals;
 
 /// Maximum opening bytes inspected for Mode 3 streaming probe credentials.
 pub const MAX_REPORT_OPENING_BYTES: usize = 4096;
@@ -247,6 +249,13 @@ impl NamedProbe {
         let or_none = |_| js_json::from_slice::<IgnoredAny>(report).map(|_| Self::default());
         named.or_else(or_none).ok()
     }
+}
+
+/// The release that a report says its probe runs.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NamedVersion {
+    probe_version: Option<String>,
 }
 
 struct OpeningJsonReader<'a> {
@@ -432,6 +441,8 @@ pub struct ProbeIngestState {
     /// The different wrong probe keys and registration keys each client sent
     /// (`WrongComponentKeyLimit`): in the counter every server shares, in production.
     pub wrong_keys: Arc<WrongComponentKeyLimit>,
+    /// The probes whose wrong keys were noted for their pages lately.
+    key_refusals: Arc<KeyRefusals>,
     /// Who a wrong key is counted for (`TRUSTED_PROXY_HOPS`).
     pub client_ip: ClientIpResolver,
     /// Last-alive throttle tracker (`probe_id -> Instant` of last stamp).
@@ -569,6 +580,7 @@ impl ProbeIngestState {
             scheduling_limiter,
             scheduling_reconnect: Arc::new(ProbeSchedulingReconnect::default()),
             wrong_keys: Arc::new(WrongComponentKeyLimit::in_memory()),
+            key_refusals: Arc::default(),
             client_ip: ClientIpResolver::default(),
             last_alive_stamps: Arc::new(Mutex::new(HashMap::new())),
             last_alive_write_count: Arc::new(Mutex::new(HashMap::new())),
@@ -816,13 +828,15 @@ impl ProbeIngestState {
     }
 
     /// Core constant-time probe authentication with placeholder rejection,
-    /// brute-force rate limiting and anti-enumeration 400s.
+    /// brute-force rate limiting and anti-enumeration 400s. `version` is the release that the
+    /// request says the probe runs, asked for when the key is wrong.
     async fn verify_credentials(
         &self,
         headers: &HeaderMap,
         peer: Option<IpAddr>,
         probe_id: Option<&str>,
         probe_key: Option<&str>,
+        version: impl FnOnce() -> Option<String> + Send,
     ) -> Result<ProbeRecord, Response> {
         let id_raw = probe_id.map(str::trim).unwrap_or("");
         let key_raw = probe_key.map(str::trim).unwrap_or("");
@@ -875,7 +889,12 @@ impl ProbeIngestState {
         if let Some(refusal) = refusal {
             return Err(wrong_probe_keys_refusal(&refusal));
         }
-        found.ok_or_else(|| json_error(StatusCode::BAD_REQUEST, WRONG_PROBE_ID_OR_KEY_MESSAGE))
+        found.ok_or_else(|| {
+            let key = probe_key.unwrap_or_default().to_string();
+            let address = self.client_ip.resolve(headers, peer);
+            self.note_refused_key(probe_id_norm, key, address, version);
+            json_error(StatusCode::BAD_REQUEST, WRONG_PROBE_ID_OR_KEY_MESSAGE)
+        })
     }
 
     /// Whether a probe of this id exists (`ProbeService.hasProbeWithId`); a probe that
@@ -897,7 +916,7 @@ impl ProbeIngestState {
         // Mode 2: Check headers BEFORE parsing body if headers are present
         let header_probe = if let Some((hid, hkey)) = read_probe_key_headers(headers) {
             Some(
-                self.verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref())
+                self.verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref(), || None)
                     .await?,
             )
         } else {
@@ -926,7 +945,13 @@ impl ProbeIngestState {
             // Mode 1: Body `probeId` + `probeKey`, checked before the rest of it is read.
             let named = NamedProbe::of(&decoded).ok_or_else(not_json)?;
             let (id, key) = (named.probe_id.as_deref(), named.probe_key.as_deref());
-            self.verify_credentials(headers, peer, id, key).await?
+            let version = || {
+                js_json::from_slice::<NamedVersion>(&decoded)
+                    .ok()?
+                    .probe_version
+            };
+            self.verify_credentials(headers, peer, id, key, version)
+                .await?
         };
         let mut json_body: Value = js_json::from_slice(&decoded).map_err(|_| not_json())?;
         // The release is in the body, also of a probe that sends its key in the headers.
@@ -951,7 +976,7 @@ impl ProbeIngestState {
     ) -> Result<(ProbeRecord, Map<String, Value>), Response> {
         let (probe, read_so_far) = if let Some((hid, hkey)) = read_probe_key_headers(headers) {
             let probe = self
-                .verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref())
+                .verify_credentials(headers, peer, hid.as_deref(), hkey.as_deref(), || None)
                 .await?;
             (probe, Vec::new())
         } else {
@@ -965,6 +990,7 @@ impl ProbeIngestState {
                     peer,
                     Some(&credentials.probe_id),
                     Some(&credentials.probe_key),
+                    || None,
                 )
                 .await?;
             (probe, opening.sent)
