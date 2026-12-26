@@ -21,6 +21,7 @@ use ou_http_kit::{
     outbound_user_agent, BoundedResponse, CertificateCheck, PinnedRequest, RetryConfig, SsrfPolicy,
     TlsOptions,
 };
+use ou_markdown::{fit_text_to_length, TRUNCATED_TEXT_NOTE};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::email::{EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
@@ -29,7 +30,7 @@ use ou_notifications::messaging_push::{
     send_signed_webhook, TelegramClient, TelegramMessage, WEBHOOK_RETRY_DELAYS,
 };
 use ou_notifications::project_messaging::{PaidMessagingChannel, ProjectSendChecks, SendHeld};
-use ou_notifications::slack::{SlackClient, SlackPostResult};
+use ou_notifications::slack::{incoming_webhook_sections, SlackClient, SlackPostResult};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::tries::{Tries, WayOut};
 use ou_notifications::voice_sms::{
@@ -48,12 +49,12 @@ use sqlx::PgPool;
 use url::Url;
 use uuid::Uuid;
 
+pub use crate::approval_cards::build_teams_workflow_adaptive_card;
 use crate::approval_cards::{
     build_approval_email_body, build_mattermost_approval_card, build_slack_approval_card,
     build_teams_approval_card, parse_mattermost_credentials, resolve_teams_channel_id,
     resolve_teams_service_url, WorkflowApprovalCardInput,
 };
-pub use crate::approval_cards::{build_teams_workflow_adaptive_card, fit_text_to_length};
 
 use crate::chat_webhook::{clean_reason, refused, NoAnswer, WebhookPost};
 use crate::components::{
@@ -987,7 +988,7 @@ impl LiveIntegrationBackend {
             }
             StepMessage::Teams(message) => self.send_to_teams(project_id, message, time_left).await,
             StepMessage::Discord { text, webhook_url } => {
-                let text = fit_text_to_length(text, DISCORD_MAX_MESSAGE_CHARS);
+                let text = fit_text_to_length(text, DISCORD_MAX_MESSAGE_CHARS, TRUNCATED_TEXT_NOTE);
                 let message = json!({ "content": text });
                 self.post_to_chat_webhook("Discord", webhook_url, &message, time_left)
                     .await
@@ -1022,7 +1023,8 @@ impl LiveIntegrationBackend {
                 }))
             }
             ChatTarget::Webhook(url) => {
-                self.post_to_chat_webhook("Slack", url, &json!({ "text": text }), time_left)
+                let message = json!({ "blocks": incoming_webhook_sections(text) });
+                self.post_to_chat_webhook("Slack", url, &message, time_left)
                     .await
             }
         }
@@ -1534,7 +1536,7 @@ impl LiveIntegrationBackend {
             access_token: &access_token,
         };
         let mut card = json!({
-            "message": fit_text_to_length(text, MATTERMOST_MAX_MESSAGE_CHARS),
+            "message": fit_text_to_length(text, MATTERMOST_MAX_MESSAGE_CHARS, TRUNCATED_TEXT_NOTE),
             "props": props,
         });
         let not_posted = |refusal: ServerError| WorkflowError::ServiceUnavailable(refusal.message);

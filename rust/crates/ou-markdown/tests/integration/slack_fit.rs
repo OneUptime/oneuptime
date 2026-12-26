@@ -2,7 +2,8 @@
 //! `split_slack_section_text` and `convert_markdown_tables_for_slack`. The
 //! section texts are what Node's `SlackUtil.splitSectionText`
 //! (Server/Utils/Workspace/Slack/Slack.ts) returns for the same text with the
-//! same section length, `maxSections` and `isCutShort`.
+//! same section length, `maxSections` and `isCutShort`, but that Node cuts a
+//! link and marked text apart at a space.
 
 use ou_markdown::{
     chunk_slack_section_text, convert_markdown_tables_for_slack, split_slack_section_text,
@@ -66,6 +67,42 @@ fn line_is_cut_after_its_last_space_in_the_second_half() {
     assert_eq!(
         chunk_slack_section_text("ab cdefghijklmnopqrstuvwxyz", 10),
         strings(&["ab cdefghi", "jklmnopqrs", "tuvwxyz"])
+    );
+}
+
+// #18660
+#[test]
+fn a_link_and_marked_text_are_not_cut_apart() {
+    for (words, whole) in [
+        (2, "<https://example.com/42|two words>"),
+        (2, "*<https://example.com/42|two words>*"),
+        (1, "https://example.com/incidents/abcdefgh"),
+        (5, "*some bold words*"),
+        (5, "_words in italic_"),
+        (5, "~words not true~"),
+        (5, "`words of a code`"),
+    ] {
+        // It begins in the first section's 40 characters, and ends after them.
+        let before = "word ".repeat(words);
+        let after = format!("{whole} and more words after it");
+        let sections = chunk_slack_section_text(&format!("{before}{after}"), 40);
+        assert_eq!(sections.first(), Some(&before), "{whole}");
+        assert_eq!(sections[1..].concat(), after);
+        assert!(sections[1].starts_with(whole), "{sections:?}");
+    }
+    // One that no section holds is cut like any other text.
+    assert_eq!(
+        chunk_slack_section_text(&format!("*{}*", "word ".repeat(10)), 22),
+        strings(&[
+            "*word word word word ",
+            "word word word word ",
+            "word word *"
+        ])
+    );
+    // A mark on its own marks nothing.
+    assert_eq!(
+        chunk_slack_section_text("2 * 3 * 4 and a_b_c and 5 < 6 or so", 20),
+        strings(&["2 * 3 * 4 and a_b_c ", "and 5 < 6 or so"])
     );
 }
 

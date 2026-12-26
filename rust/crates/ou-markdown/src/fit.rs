@@ -570,7 +570,8 @@ const SLACK_CODE_FENCE_REOPEN: &str = "```\n";
 /// units, as Node's `SlackUtil.splitSectionText` (Server/Utils/Workspace/
 /// Slack/Slack.ts) does with `max_len` as its section length: between
 /// paragraphs where it can, else between groups of indented lines, else
-/// between lines, else in a line at its last space in the second half. A
+/// between lines, else in a line at its last space in the second half, but
+/// not within a link or marked text (`*bold*`) that fits in a section. A
 /// ``` code block that a section boundary cuts through is closed and opened
 /// again. Text that needs more than [`SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK`]
 /// sections keeps that many, the last ending with
@@ -752,39 +753,113 @@ fn group_indented_slack_lines(paragraph: &str) -> Vec<String> {
     groups
 }
 
-/// Node's `hardCutLine`: cuts a line into pieces of at most `max_len` UTF-16
-/// units, after its last space when that is in the second half, else between
-/// whole characters. A character wider than `max_len` is taken whole, so
-/// every cut moves on.
+/// Cuts a line into pieces of at most `max_len` UTF-16 units, as Node's `hardCutLine` does, but
+/// where it would cut a link or marked text apart ([`slack_cut_at`]).
 fn hard_cut_slack_line(line: &str, max_len: usize) -> Vec<String> {
     let mut pieces = Vec::new();
     let mut rest = line;
 
     while utf16_len(rest) > max_len {
-        let mut units = 0usize;
-        let mut cut = 0usize;
-        let mut after_last_space = None;
-        for (idx, ch) in rest.char_indices() {
-            if units + ch.len_utf16() > max_len {
-                break;
-            }
-            units += ch.len_utf16();
-            cut = idx + ch.len_utf8();
-            if ch == ' ' {
-                after_last_space = Some((cut, units));
-            }
-        }
-        let cut = match after_last_space {
-            Some((space_cut, space_units)) if space_units >= max_len.div_ceil(2) => space_cut,
-            _ if cut == 0 => rest.chars().next().map_or(rest.len(), char::len_utf8),
-            _ => cut,
-        };
-        pieces.push(rest[..cut].to_owned());
-        rest = &rest[cut..];
+        let (piece, after) = rest.split_at(slack_cut_at(rest, max_len));
+        pieces.push(piece.to_owned());
+        rest = after;
     }
 
     pieces.push(rest.to_owned());
     pieces
+}
+
+/// Where to cut the first piece off a line of more than `max_len` UTF-16 units: after its last
+/// space when that is in the second half, else between whole characters, and before what Slack
+/// reads as one ([`slack_spans`]) where that fits in the next piece. A character wider than
+/// `max_len` is taken whole, so every cut moves on.
+fn slack_cut_at(line: &str, max_len: usize) -> usize {
+    let mut units = 0usize;
+    let mut longest = 0usize;
+    // How far what begins in this piece may go on: one that fits in a piece ends before.
+    let mut reach = line.len();
+    let mut spaces = Vec::new();
+    for (at, ch) in line.char_indices() {
+        units += ch.len_utf16();
+        let end = at + ch.len_utf8();
+        if units <= max_len {
+            longest = end;
+            if ch == ' ' && units >= max_len.div_ceil(2) {
+                spaces.push(end);
+            }
+        } else if units > max_len.saturating_mul(2) {
+            reach = at;
+            break;
+        }
+    }
+    if longest == 0 {
+        return line.chars().next().map_or(line.len(), char::len_utf8);
+    }
+
+    let mut spans = slack_spans(&line[..reach]);
+    spans.retain(|&(start, end)| utf16_len(&line[start..end]) <= max_len);
+    spans.sort_unstable();
+    // Those that overlap are one.
+    spans.dedup_by(|next, span| {
+        let overlaps = next.0 < span.1;
+        if overlaps {
+            span.1 = span.1.max(next.1);
+        }
+        overlaps
+    });
+    // Where the one that goes on past `at` begins.
+    let cut_apart = |at: usize| {
+        let before = spans.partition_point(|&(start, _)| start < at);
+        let (start, end) = spans[..before].last()?;
+        (at < *end).then_some(*start)
+    };
+
+    let last_space = spaces.iter().rfind(|&&space| cut_apart(space).is_none());
+    match (last_space, cut_apart(longest)) {
+        (Some(&space), _) => space,
+        (None, None) => longest,
+        (None, Some(start)) if start > 0 => start,
+        // Nothing but parts that overlap: one of them has to be cut.
+        (None, Some(_)) => spaces.last().copied().unwrap_or(longest),
+    }
+}
+
+/// What Slack reads as one in a line of its `mrkdwn`: a link or a mention (`<...>`), an address
+/// on its own, and what stands between two marks (`*bold*`, `_italic_`, `~strike~`, `` `code` ``).
+/// Each is where it begins, and where the text after it does.
+fn slack_spans(line: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut start = 0usize;
+    for word in line.split_inclusive(' ') {
+        if word.contains("://") {
+            spans.push((start, start + word.trim_end().len()));
+        }
+        start += word.len();
+    }
+
+    let mut link = None;
+    let mut marks = [('*', None), ('_', None), ('~', None), ('`', None)];
+    let mut before = ' ';
+    let mut chars = line.char_indices().peekable();
+    while let Some((at, ch)) = chars.next() {
+        let after = chars.peek().map_or(' ', |(_, next)| *next);
+        let end = at + ch.len_utf8();
+        if ch == '<' {
+            link = Some(at);
+        } else if ch == '>' {
+            spans.extend(link.take().map(|start| (start, end)));
+        } else if let Some((_, open)) = marks.iter_mut().find(|(mark, _)| *mark == ch) {
+            let ends = !before.is_whitespace() && !after.is_alphanumeric();
+            let begins = !before.is_alphanumeric() && !after.is_whitespace();
+            if let Some(start) = open.take_if(|_| ends) {
+                spans.push((start, end));
+            } else if begins {
+                *open = Some(at);
+            }
+        }
+        before = ch;
+    }
+    spans
 }
 
 // ============================================================================
