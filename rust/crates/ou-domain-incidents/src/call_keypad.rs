@@ -16,7 +16,7 @@
 
 use crate::custom_channel_actions::resolve_record_of;
 use crate::escalation::{
-    ExecutionLogRecord, PassOnOutcomeKind, PassOnRefusal, PassOnResult, PassOnRuleInfo,
+    pass_on_refusal, ExecutionLogRecord, PassOnReader, PassOnRefusal, PassOnResult, PassOnWords,
     TriggeredRecordKind, UserOnCallLogTimelineRecord,
 };
 use crate::page_links::{decode_signed_claims, is_valid_page_link_token, PAGE_LINK_TOKEN_PARAM};
@@ -29,7 +29,7 @@ use crate::twilio::{
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use chrono::{DateTime, Timelike, Utc};
+use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
 use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
 use ou_notifications::chat_members::{ChatMember, ChatRecordKind};
@@ -588,163 +588,14 @@ pub fn call_answer_not_acknowledged(translator: &ServerTranslator) -> String {
     translator.translate_text(CALL_NOT_ACKNOWLEDGED_SENTENCE)
 }
 
-/// Joins 1, 2, 3, or more responder names in `translator`'s language (`joinOnCallPassOnNames`).
-fn join_pass_on_names(names: &[String], translator: &ServerTranslator) -> String {
-    match names {
-        [] => String::new(),
-        [only] => only.clone(),
-        [first, second] => translator.translate_template(
-            "{{first}} and {{second}}",
-            &[("first", first), ("second", second)],
-        ),
-        [first, second, third] => translator.translate_template(
-            "{{first}}, {{second}} and {{third}}",
-            &[("first", first), ("second", second), ("third", third)],
-        ),
-        many => {
-            let split = many.len() - 2;
-            let head = many[..split].join(", ");
-            translator.translate_template(
-                "{{first}}, {{second}} and {{third}}",
-                &[
-                    ("first", &head),
-                    ("second", &many[split]),
-                    ("third", &many[split + 1]),
-                ],
-            )
-        }
-    }
-}
-
-/// Formats an escalation level label as Node does (`getOnCallPassOnLevelLabelInLanguage`):
-/// `"Platform leads (Level 2 of 3)"` or `"Level 2 of 3"`.
-fn format_pass_on_level(
-    rule: Option<&PassOnRuleInfo>,
-    rule_count: usize,
-    translator: &ServerTranslator,
-) -> Option<String> {
-    let rule = rule?;
-    if rule.order <= 0 {
-        return None;
-    }
-    let count = rule_count.max(rule.order as usize);
-    let order_s = rule.order.to_string();
-    let count_s = count.to_string();
-    let name = rule.name.trim();
-    let is_generic = name.is_empty() || name.eq_ignore_ascii_case(&format!("Level {}", rule.order));
-    if is_generic {
-        Some(translator.translate_template(
-            "Level {{order}} of {{count}}",
-            &[("order", &order_s), ("count", &count_s)],
-        ))
-    } else {
-        Some(translator.translate_template(
-            "{{name}} (Level {{order}} of {{count}})",
-            &[("name", name), ("order", &order_s), ("count", &count_s)],
-        ))
-    }
-}
-
-/// Formats a UTC timestamp in spoken clock form (`"5:28 AM UTC"`), matching Node's English call
-/// time formatting.
-fn format_pass_on_time(at: DateTime<Utc>) -> String {
-    let (is_pm, hour12) = at.hour12();
-    let am_pm = if is_pm { "PM" } else { "AM" };
-    format!("{hour12}:{:02} {am_pm} UTC", at.minute())
-}
-
-/// What escalating came to, as the call says it (`getOnCallPassOnSentence` and
-/// `describeOnCallPassOnResultInLanguage`, `#13929`): names the target level, who is paged next,
-/// who is still paged, and when the policy moves on next.
-pub fn pass_on_result_sentence(result: &PassOnResult, translator: &ServerTranslator) -> String {
-    let level = format_pass_on_level(result.rule.as_ref(), result.rule_count, translator);
-    match result.outcome {
-        PassOnOutcomeKind::NextRulePaged => match level {
-            None => translator.translate_text("The policy is now paging the next level."),
-            Some(lvl) if !result.paged_names.is_empty() => {
-                let names = join_pass_on_names(&result.paged_names, translator);
-                translator.translate_template(
-                    "The policy is now paging {{level}}: {{names}}.",
-                    &[("level", &lvl), ("names", &names)],
-                )
-            }
-            Some(lvl) => translator.translate_template(
-                "The policy is now paging {{level}}.",
-                &[("level", &lvl)],
-            ),
-        },
-        PassOnOutcomeKind::PolicyStartedAgain => match level {
-            Some(lvl) => translator.translate_template(
-                "There was no level after yours, so the policy started over and is paging {{level}} again.",
-                &[("level", &lvl)],
-            ),
-            None => translator.translate_text(
-                "There was no level after yours, so the policy started over and is paging the first level again.",
-            ),
-        },
-        PassOnOutcomeKind::OthersStillPaged => {
-            let still = if result.still_paged_names.is_empty() {
-                if translator.language() == DEFAULT_LANGUAGE {
-                    "Somebody else is still being paged.".to_string()
-                } else {
-                    translator.translate_plural(
-                        "{{names}} is still being paged.",
-                        "{{names}} are still being paged.",
-                        1,
-                        &[("names", &translator.translate_text("Someone"))],
-                    )
-                }
-            } else {
-                let names = join_pass_on_names(&result.still_paged_names, translator);
-                translator.translate_plural(
-                    "{{names}} is still being paged.",
-                    "{{names}} are still being paged.",
-                    result.still_paged_names.len() as i64,
-                    &[("names", &names)],
-                )
-            };
-            if result.is_direct_page {
-                return still;
-            }
-            let Some(next_at) = result.next_step_at else {
-                return still;
-            };
-            let time = format_pass_on_time(next_at);
-            let next_lvl =
-                format_pass_on_level(result.next_rule.as_ref(), result.rule_count, translator);
-            let then = match next_lvl {
-                Some(lvl) => translator.translate_template(
-                    "If nobody acknowledges by {{time}}, the policy pages {{level}} next.",
-                    &[("time", &time), ("level", &lvl)],
-                ),
-                None => translator.translate_template(
-                    "If nobody acknowledges by {{time}}, the policy moves on.",
-                    &[("time", &time)],
-                ),
-            };
-            format!("{still} {then}")
-        }
-        PassOnOutcomeKind::AlreadyEscalated => match level {
-            Some(lvl) => translator.translate_template(
-                "The policy has moved on already and is paging {{level}} now.",
-                &[("level", &lvl)],
-            ),
-            None => translator
-                .translate_text("The policy has moved on already and is paging a later level now."),
-        },
-        PassOnOutcomeKind::PagingStopped => translator.translate_text(
-            "Nobody else is left to page, so paging stopped. Somebody needs to take it.",
-        ),
-    }
-}
-
 /// What the call says when 2 escalated the page (`getCallAnswerEscalated`): that the person
 /// escalated the `noun` ("incident", "alert episode" - or "page"), what came of it, and good
-/// bye, in the call's language.
+/// bye, in the call's language. A time is on the person's own clock.
 pub fn call_answer_escalated(
     translator: &ServerTranslator,
     noun: &str,
     result: &PassOnResult,
+    reader: PassOnReader<'_>,
 ) -> String {
     let escalated = match noun {
         "incident" | "alert" | "incident episode" | "alert episode" => {
@@ -755,7 +606,7 @@ pub fn call_answer_escalated(
     format!(
         "{} {} {}",
         translator.translate_text(&escalated),
-        pass_on_result_sentence(result, translator),
+        PassOnWords::spoken(*translator, reader).sentence(result),
         translator.translate_text("Good bye.")
     )
 }
@@ -765,17 +616,15 @@ pub fn call_answer_escalated(
 pub fn call_answer_not_escalated(
     translator: &ServerTranslator,
     refusal: PassOnRefusal,
+    acknowledged_by: Option<&str>,
     noun: &str,
 ) -> String {
-    let sentence = match (refusal, translator.language() == DEFAULT_LANGUAGE) {
-        (PassOnRefusal::RecordAcknowledged, true) => {
-            format!("This {noun} is already acknowledged, so there is nothing to escalate.")
-        }
-        (PassOnRefusal::RecordAcknowledged, false) => translator
-            .translate_text("Somebody acknowledged it already, so there is nothing to escalate."),
-        (other, _) => translator.translate_text(other.sentence()),
-    };
-    format!("{sentence} {}", translator.translate_text("Good bye."))
+    let record = format!("This {noun}");
+    format!(
+        "{} {}",
+        pass_on_refusal(translator, refusal, acknowledged_by, Some(&record)),
+        translator.translate_text("Good bye.")
+    )
 }
 
 /// Escalates the page from its call, and says what came of it (`passOnFromCall`).
@@ -789,15 +638,21 @@ async fn pass_on_from_call(
         .get_execution_log(&item.execution_log_id)
         .await?
         .map_or("page", |run| record_noun(run.record_kind));
+    let timezone = state.oncall_store.timezone_of(&item.user_id).await?;
     let outcome = state
         .escalation_engine
         .pass_on_execution(&item.execution_log_id, &item.user_id, None)
         .await?;
+    let reader = PassOnReader {
+        timezone: timezone.as_deref(),
+        now: state.clock.now(),
+    };
     Ok(match outcome.result.filter(|_| outcome.passed_on) {
-        Some(result) => call_answer_escalated(translator, noun, &result),
+        Some(result) => call_answer_escalated(translator, noun, &result, reader),
         None => call_answer_not_escalated(
             translator,
             outcome.refusal.unwrap_or(PassOnRefusal::NotPaged),
+            outcome.acknowledged_by_name.as_deref(),
             noun,
         ),
     })

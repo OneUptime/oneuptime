@@ -6,58 +6,66 @@ use super::*;
 // 5. OnCallPagePassOnAPI (`pass-on`, `acknowledge`, `seen`)
 // ============================================================================
 
-#[derive(Debug, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct PassOnRequest {
-    /// Dashboard/mobile map from `executionLogId -> escalationRuleId`
-    /// (`ON_CALL_PAGE_PASS_ON_ESCALATE_TO_FIELD`, `#14416`).
-    #[serde(default)]
-    escalate_to: HashMap<String, String>,
-    /// Legacy single target escalation rule ID.
-    #[serde(default)]
-    target_escalation_rule_id: Option<String>,
-    /// Legacy single execution log ID filter.
-    #[serde(default)]
-    execution_log_id: Option<String>,
+/// Why a level picked for a page cannot be read (`readEscalateTo`).
+const ESCALATE_TO_UNREADABLE_MESSAGE: &str = "escalateTo must map each page's execution log id to the escalation rule id of the level to page.";
+
+/// The levels picked to page, by the run of the page. One that is no id refuses them all:
+/// whoever picked it would find another level paged.
+fn read_escalate_to(body: &Value) -> Result<HashMap<String, String>, DomainError> {
+    let id = |raw: &str| parse_uuid(raw, ESCALATE_TO_UNREADABLE_MESSAGE);
+    match body.get("escalateTo") {
+        None | Some(Value::Null) => Ok(HashMap::new()),
+        Some(Value::Object(picks)) => picks
+            .iter()
+            .map(|(run, level)| Ok((id(run)?, id(level.as_str().unwrap_or_default())?)))
+            .collect(),
+        Some(_) => Err(DomainError::BadData(
+            ESCALATE_TO_UNREADABLE_MESSAGE.to_string(),
+        )),
+    }
 }
 
-/// The runs about a record that may still have a page of the caller's, newest first: the
-/// record's runs still paging, and the runs of the caller's own pages still going out
-/// (`OnCallPagePassOn.getRunIdsForRecord`).
-pub(super) async fn runs_paging_caller(
+/// The runs that paged a person about a record, the latest first.
+#[derive(Debug, Default)]
+struct RunsOfPerson {
+    /// Still paging, or the person's own page still goes out
+    /// (`OnCallPagePassOn.getRunIdsForRecord`).
+    open: Vec<ExecutionLogRecord>,
+    /// The others.
+    over: Vec<ExecutionLogRecord>,
+}
+
+async fn runs_of_person(
     state: &IncidentsDomainState,
     project_id: &str,
     record_kind: TriggeredRecordKind,
     record_id: &str,
     user_id: &str,
-) -> Result<Vec<String>, DomainError> {
-    let mut run_ids: Vec<String> = state
-        .oncall_store
-        .list_execution_logs(project_id)
-        .await?
-        .into_iter()
-        .filter(|run| {
-            run.record_kind == record_kind
-                && run.record_id.eq_ignore_ascii_case(record_id)
-                && run.status.is_paging()
-        })
-        .map(|run| run.id)
-        .collect();
-    for page in state
-        .oncall_store
-        .list_user_on_call_logs(project_id)
-        .await?
-    {
-        if page.user_id.eq_ignore_ascii_case(user_id)
-            && page.record_kind == record_kind
-            && page.record_id.eq_ignore_ascii_case(record_id)
-            && page.status.is_sending()
-            && !run_ids.contains(&page.execution_log_id)
-        {
-            run_ids.push(page.execution_log_id);
+) -> Result<RunsOfPerson, DomainError> {
+    let store = &state.oncall_store;
+    let pages = store
+        .list_pages_of_person_about(project_id, record_kind, record_id, user_id)
+        .await?;
+    let mut runs = RunsOfPerson::default();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for page in pages.iter().rev() {
+        let run_id = page.execution_log_id.as_str();
+        if !seen.insert(run_id) {
+            continue;
+        }
+        let Some(run) = store.get_execution_log(run_id).await? else {
+            continue;
+        };
+        let goes_out = pages
+            .iter()
+            .any(|page| page.execution_log_id == run_id && page.status.is_sending());
+        if run.status.is_paging() || goes_out {
+            runs.open.push(run);
+        } else {
+            runs.over.push(run);
         }
     }
-    Ok(run_ids)
+    Ok(runs)
 }
 
 /// The signed-in member asking about their pages, and the record the route names, read as
@@ -103,43 +111,42 @@ pub(super) async fn get_pass_on_options(
 ) -> Result<Response, DomainError> {
     let (project_id, user_id, kind, rid) =
         page_caller(&state, &headers, &record_type, &record_id).await?;
+    let runs = runs_of_person(&state, &project_id, kind, &rid, &user_id).await?;
+    let timezone = state.oncall_store.timezone_of(&user_id).await?;
+    let words = PassOnWords::on_screen(PassOnReader {
+        timezone: timezone.as_deref(),
+        now: state.clock.now(),
+    });
     let mut pages = Vec::new();
-    for run_id in runs_paging_caller(&state, &project_id, kind, &rid, &user_id).await? {
-        if let Some(preview) = state
-            .escalation_engine
-            .pass_on_preview(&run_id, &user_id)
-            .await?
-        {
-            let run = state.oncall_store.get_execution_log(&run_id).await?;
-            let sentence = pass_on_result_sentence(&preview);
-            let mut page = serde_json::Map::new();
-            page.insert("executionLogId".to_string(), json!(run_id));
-            page.insert("preview".to_string(), json!(preview));
-            page.insert("sentence".to_string(), json!(sentence));
-            if let Some(ref run_rec) = run {
-                if run_rec.is_observer_page {
-                    page.insert("isObserverPage".to_string(), json!(true));
-                }
-                // A page again, whose record was acknowledged all along, and what a person
-                // started, once its record is acknowledged: "Acknowledge again" answers it, as
-                // the record's own Acknowledge is gone. A page of a resolved record is over, and
-                // is not here.
-                let is_page_again = run_rec.page_again_number > 0;
-                let is_answered_as_a_page = is_page_again
-                    || (run_rec.is_answered_as_a_page()
-                        && state
-                            .oncall_store
-                            .is_triggered_record_taken(&project_id, kind, &rid, false)
-                            .await?);
-                if is_answered_as_a_page {
-                    page.insert("isPageAgain".to_string(), json!(true));
-                }
-                if is_answered_as_a_page && !is_page_again {
-                    page.insert("isAskedFor".to_string(), json!(true));
-                }
-            }
-            pages.push(Value::Object(page));
+    for run in runs.open {
+        let engine = &state.escalation_engine;
+        let Some(preview) = engine.pass_on_preview(&run.id, &user_id).await? else {
+            continue;
+        };
+        let mut page = serde_json::Map::new();
+        page.insert("executionLogId".to_string(), json!(run.id));
+        page.insert("preview".to_string(), json!(preview));
+        page.insert("sentence".to_string(), json!(words.sentence(&preview)));
+        if run.is_observer_page {
+            page.insert("isObserverPage".to_string(), json!(true));
         }
+        // A page again, whose record was acknowledged all along, and what a person started, once
+        // its record is acknowledged: "Acknowledge again" answers it, as the record's own
+        // Acknowledge is gone. A page of a resolved record is over, and is not here.
+        let is_page_again = run.page_again_number > 0;
+        let is_answered_as_a_page = is_page_again
+            || (run.is_answered_as_a_page()
+                && state
+                    .oncall_store
+                    .is_triggered_record_taken(&project_id, kind, &rid, false)
+                    .await?);
+        if is_answered_as_a_page {
+            page.insert("isPageAgain".to_string(), json!(true));
+        }
+        if is_answered_as_a_page && !is_page_again {
+            page.insert("isAskedFor".to_string(), json!(true));
+        }
+        pages.push(Value::Object(page));
     }
     Ok(json_no_cache(&json!({ "pages": pages })))
 }
@@ -151,38 +158,44 @@ pub(super) async fn post_pass_on(
     State(state): State<Arc<IncidentsDomainState>>,
     Path((record_type, record_id)): Path<(String, String)>,
     headers: HeaderMap,
-    body: Option<Json<PassOnRequest>>,
+    body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
     let (project_id, user_id, kind, rid) =
         page_write_caller(&state, &headers, &record_type, &record_id).await?;
-    let req = body.map(|b| b.0).unwrap_or_default();
-    let escalate_to_lower: HashMap<String, String> = req
-        .escalate_to
-        .iter()
-        .map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string()))
-        .filter(|(k, v)| !k.is_empty() && !v.is_empty())
-        .collect();
-    let mut run_ids = runs_paging_caller(&state, &project_id, kind, &rid, &user_id).await?;
-    if let Some(raw) = req.execution_log_id.as_deref() {
+    let body = body.map(|Json(body)| body).unwrap_or_default();
+    let escalate_to = read_escalate_to(&body)?;
+    let text_of = |field: &str| body.get(field).and_then(Value::as_str);
+    let timezone = state.oncall_store.timezone_of(&user_id).await?;
+    let mut runs = runs_of_person(&state, &project_id, kind, &rid, &user_id).await?;
+    if let Some(raw) = text_of("executionLogId") {
         let named = parse_uuid(raw, "Invalid execution log ID.")?;
-        run_ids.retain(|id| id.eq_ignore_ascii_case(&named));
+        runs.open.retain(|run| run.id.eq_ignore_ascii_case(&named));
+        runs.over.retain(|run| run.id.eq_ignore_ascii_case(&named));
     }
 
+    let engine = &state.escalation_engine;
     let mut answers = Vec::new();
     let mut refusals = Vec::new();
-    for run_id in run_ids {
-        let target_rule = escalate_to_lower
-            .get(&run_id.to_lowercase())
+    for run in runs.open {
+        let picked = escalate_to
+            .get(&run.id.to_lowercase())
             .map(String::as_str)
-            .or(req.target_escalation_rule_id.as_deref());
-        let answer = state
-            .escalation_engine
-            .pass_on_execution(&run_id, &user_id, target_rule)
-            .await?;
+            .or(text_of("targetEscalationRuleId"));
+        let answer = engine.pass_on_execution(&run.id, &user_id, picked).await?;
         if answer.passed_on {
             answers.push(answer);
         } else if answer.refusal != Some(PassOnRefusal::NotPaged) {
             refusals.push(answer);
+        }
+    }
+    // Nothing of theirs goes out any more. When a colleague took the record, that is why.
+    if answers.is_empty() && refusals.is_empty() {
+        for run in runs.over {
+            let answer = engine.pass_on_preview_outcome(&run.id, &user_id).await?;
+            if answer.refusal == Some(PassOnRefusal::RecordAcknowledged) {
+                refusals.push(answer);
+                break;
+            }
         }
     }
     // A level picked that was not there is told beside what was passed on; with nothing
@@ -201,6 +214,13 @@ pub(super) async fn post_pass_on(
     } else {
         answers.extend(not_available);
     }
+    let words = PassOnWords::on_screen(PassOnReader {
+        timezone: timezone.as_deref(),
+        now: state.clock.now(),
+    });
+    for answer in &mut answers {
+        answer.sentence = Some(words.answer(answer, None));
+    }
     Ok(json_no_cache(&json!({ "answers": answers })))
 }
 
@@ -216,22 +236,13 @@ pub(super) async fn post_acknowledge_page(
 ) -> Result<Response, DomainError> {
     let (project_id, user_id, kind, rid) =
         page_write_caller(&state, &headers, &record_type, &record_id).await?;
-    let open_pages: Vec<UserOnCallLogRecord> = state
-        .oncall_store
-        .list_user_on_call_logs(&project_id)
-        .await?
-        .into_iter()
-        .filter(|page| {
-            page.user_id.eq_ignore_ascii_case(&user_id)
-                && page.record_kind == kind
-                && page.record_id.eq_ignore_ascii_case(&rid)
-                && page.acknowledged_at.is_none()
-                && page.status.is_open(true)
-        })
-        .collect();
+    let store = &state.oncall_store;
+    let mut open_pages = store
+        .list_pages_of_person_about(&project_id, kind, &rid, &user_id)
+        .await?;
+    open_pages.retain(|page| page.acknowledged_at.is_none() && page.status.is_open(true));
     let mut acknowledged = 0_usize;
     let mut answered_runs: HashSet<String> = HashSet::new();
-    let store = &state.oncall_store;
     let is_over = open_pages.is_empty()
         || store
             .is_triggered_record_taken(&project_id, kind, &rid, true)
@@ -272,19 +283,13 @@ pub(super) async fn get_seen_status(
 
     let logs = state
         .oncall_store
-        .list_user_on_call_logs(&project_id)
+        .list_pages_of_person_about(&project_id, kind, &rid, &user_id)
         .await?;
     let mut seen_at: Option<DateTime<Utc>> = None;
     let mut open_observer_pages: Vec<Value> = Vec::new();
     let mut listed_run_ids: HashSet<String> = HashSet::new();
 
     for l in logs {
-        if l.record_kind != kind
-            || !l.record_id.eq_ignore_ascii_case(&rid)
-            || !l.user_id.eq_ignore_ascii_case(&user_id)
-        {
-            continue;
-        }
         if l.seen_at.is_some() && seen_at.is_none() {
             seen_at = l.seen_at;
         }
