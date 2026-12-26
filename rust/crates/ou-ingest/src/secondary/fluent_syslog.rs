@@ -517,10 +517,11 @@ pub(super) async fn syslog_http_ingest(
 
     // Each message with the network device of the project it names, if the project has it.
     let project_id = Uuid::parse_str(policy.project_id.trim()).ok();
+    let named_service = service_name_header(&headers);
     for parsed in &messages {
         let reading = read_syslog_message(state.pg_pool.as_ref(), project_id, parsed).await;
         let (svc, host, rec) =
-            syslog_to_otlp_record(parsed, &reading, service_name_header(&headers), now_ns);
+            syslog_to_otlp_record(parsed, &reading, named_service.as_deref(), now_ns);
         grouped.entry((svc, host)).or_default().push(rec);
     }
 

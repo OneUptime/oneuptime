@@ -545,7 +545,7 @@ pub(super) async fn change_events_ingest(
         ));
     }
 
-    let header_service = header_str(&headers, "x-oneuptime-service-name");
+    let header_service = service_name_header(&headers);
     let now = Utc::now();
     let mut rows = Vec::new();
     let mut skipped = 0usize;
@@ -560,7 +560,7 @@ pub(super) async fn change_events_ingest(
         };
         let service_name = resolve_change_event_service_name(
             ev,
-            header_service,
+            header_service.as_deref(),
             policy.pinned_service_name.as_deref(),
         );
         let (entity, retention_days) = if service_name.is_empty() {

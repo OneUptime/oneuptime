@@ -118,7 +118,9 @@ pub(super) async fn security_events_ingest(
     let stored = match events.first() {
         None => Ok(Vec::new()),
         Some(first) => {
-            let service_name = service_name_header(&headers)
+            let named_service = service_name_header(&headers);
+            let service_name = named_service
+                .as_deref()
                 .into_iter()
                 .chain([first.product_name.as_str(), first.vendor_name.as_str()])
                 .find(|name| !name.is_empty())

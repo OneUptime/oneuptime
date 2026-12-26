@@ -13,13 +13,12 @@
 //!    `entityKeys`, `attributeKeys`) even in lightweight/in-memory setups.
 
 use crate::auth::{KeyType, TelemetryKeyPolicy, TelemetryState};
-use crate::wire::{
-    header_str, json_error_with_retry_after, write_ch_rows, write_rows_http, WireCodecError,
-};
+use crate::wire::{json_error_with_retry_after, write_ch_rows, write_rows_http, WireCodecError};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use ou_config::js;
 use ou_db_ch::IngestBuffer;
 use ou_telemetry::auth::{
     AuthorizedIngest, BatchCount, BudgetRefusal, BudgetRefusalKind, BudgetSignal,
@@ -50,9 +49,6 @@ use std::collections::BTreeMap;
 pub const DEFAULT_TELEMETRY_RETENTION_DAYS: i64 = 15;
 /// Default fallback service name when no `service.name` resource attribute is provided.
 pub const UNKNOWN_SERVICE_NAME: &str = "Unknown Service";
-
-/// Header used by OneUptime clients and compatible protocols to override `service.name`.
-pub const HEADER_SERVICE_NAME: &str = "x-oneuptime-service-name";
 
 /// Converts a `KeyValue` string attribute cleanly.
 pub fn kv_str(key: impl Into<String>, value: impl Into<String>) -> KeyValue {
@@ -114,11 +110,30 @@ pub fn format_ch_retention_date(base: DateTime<Utc>, days: i64) -> String {
     format_ch_datetime(base + ChronoDuration::days(clamped))
 }
 
-/// Reads optional trimmed `x-oneuptime-service-name` header.
-pub fn service_name_header(headers: &HeaderMap) -> Option<&str> {
-    header_str(headers, HEADER_SERVICE_NAME)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+/// The service a request's `x-oneuptime-service-name` header names, read as the OpenTelemetry
+/// endpoints read it: none when the header is missing or blank.
+pub fn service_name_header(headers: &HeaderMap) -> Option<String> {
+    let name = ou_telemetry::service_name_header(headers)?;
+    stated(Some(&name)).map(str::to_string)
+}
+
+/// `name` without the space around it, if it names anything.
+fn stated(name: Option<&str>) -> Option<&str> {
+    name.map(js::trim).filter(|name| !name.is_empty())
+}
+
+/// `policy` for a request whose `x-oneuptime-service-name` header names the service of everything
+/// in it, as the guides of Fluentd and of the compatible endpoints say: it is filed as with a key
+/// pinned to that service, whatever its records say. A key pinned to a service keeps to that one,
+/// and without the header a record is of the service it names, or of the endpoint's own.
+pub(crate) fn pinned_by_header(
+    mut policy: TelemetryKeyPolicy,
+    headers: &HeaderMap,
+) -> TelemetryKeyPolicy {
+    if stated(policy.pinned_service_name.as_deref()).is_none() {
+        policy.pinned_service_name = service_name_header(headers);
+    }
+    policy
 }
 
 /// Builds an `AuthorizedIngest` bridge struct from `ou-ingest`'s [`TelemetryKeyPolicy`].
@@ -320,18 +335,9 @@ fn map_ingest_process_error(err: IngestProcessError) -> Response {
 fn build_standalone_context(
     project_id: &str,
     resource: Option<&OtlpResource>,
-    pinned_service: Option<&str>,
-    header_service: Option<&str>,
     now: DateTime<Utc>,
 ) -> RowMaterializeContext {
-    let mut texts = attribute_texts(resource.map_or(&[][..], |res| &res.attributes));
-    if let Some(svc) = pinned_service
-        .or(header_service)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        texts.insert("service.name".to_string(), svc.to_string());
-    }
+    let texts = attribute_texts(resource.map_or(&[][..], |res| &res.attributes));
     let service_name = texts
         .get("service.name")
         .cloned()
@@ -352,16 +358,19 @@ fn build_standalone_context(
     }
 }
 
-fn ensure_service_resource(
+/// `resource` with the service it is filed under, chosen as the telemetry service chooses it: the
+/// one the key is pinned to, else its own, else the one the request's header names.
+pub(crate) fn ensure_service_resource(
     resource: Option<&OtlpResource>,
     pinned_service: Option<&str>,
     header_service: Option<&str>,
 ) -> Option<OtlpResource> {
-    let override_svc = pinned_service
-        .or(header_service)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    match (resource, override_svc) {
+    let names_a_service = |kv: &KeyValue| {
+        kv.key == "service.name" && matches!(&kv.value, AnyValue::String(name) if !name.is_empty())
+    };
+    let has_its_own = resource.is_some_and(|res| res.attributes.iter().any(names_a_service));
+    let of_the_header = stated(header_service).filter(|_| !has_its_own);
+    match (resource, stated(pinned_service).or(of_the_header)) {
         (Some(res), None) => Some(res.clone()),
         (Some(res), Some(svc)) => {
             let mut out = res.clone();
@@ -390,13 +399,7 @@ pub fn materialize_otlp_logs_to_json(
     for rl in &req.resource_logs {
         let effective_res =
             ensure_service_resource(rl.resource.as_ref(), pinned_service, header_service);
-        let ctx = build_standalone_context(
-            project_id,
-            effective_res.as_ref(),
-            pinned_service,
-            header_service,
-            now,
-        );
+        let ctx = build_standalone_context(project_id, effective_res.as_ref(), now);
         for sl in &rl.scope_logs {
             for record in &sl.log_records {
                 let mut row =
@@ -425,13 +428,7 @@ pub fn materialize_otlp_traces_to_json(
     for rs in &req.resource_spans {
         let effective_res =
             ensure_service_resource(rs.resource.as_ref(), pinned_service, header_service);
-        let ctx = build_standalone_context(
-            project_id,
-            effective_res.as_ref(),
-            pinned_service,
-            header_service,
-            now,
-        );
+        let ctx = build_standalone_context(project_id, effective_res.as_ref(), now);
         for ss in &rs.scope_spans {
             for span in &ss.spans {
                 let mut row = span_to_row(span, effective_res.as_ref(), ss.scope.as_ref(), &ctx);
@@ -467,13 +464,7 @@ pub fn materialize_otlp_metrics_to_json(
     for rm in &req.resource_metrics {
         let effective_res =
             ensure_service_resource(rm.resource.as_ref(), pinned_service, header_service);
-        let ctx = build_standalone_context(
-            project_id,
-            effective_res.as_ref(),
-            pinned_service,
-            header_service,
-            now,
-        );
+        let ctx = build_standalone_context(project_id, effective_res.as_ref(), now);
         for sm in &rm.scope_metrics {
             for metric in &sm.metrics {
                 if is_reserved_metric_name(&metric.name) {
@@ -505,13 +496,7 @@ pub fn materialize_otlp_profiles_to_json(
     for rp in &req.resource_profiles {
         let effective_res =
             ensure_service_resource(rp.resource.as_ref(), pinned_service, header_service);
-        let ctx = build_standalone_context(
-            project_id,
-            effective_res.as_ref(),
-            pinned_service,
-            header_service,
-            now,
-        );
+        let ctx = build_standalone_context(project_id, effective_res.as_ref(), now);
         for sp in &rp.scope_profiles {
             for prof in &sp.profiles {
                 let (p_row, s_rows, st_rows) = profile_to_rows(
@@ -562,7 +547,8 @@ pub async fn ingest_otlp_logs(
     else {
         return Ok(0);
     };
-    let svc_hdr = service_name_header(headers);
+    let named = service_name_header(headers);
+    let svc_hdr = named.as_deref();
     if let Some(ref svc) = state.otlp_service {
         let auth = authorized_from_policy(policy).counted(counted);
         let stored = if over_budget == OverBudget::Refused(TelemetryIngestSurface::Syslog) {
@@ -684,7 +670,8 @@ pub async fn ingest_otlp_traces(
     else {
         return Ok(0);
     };
-    let svc_hdr = service_name_header(headers);
+    let named = service_name_header(headers);
+    let svc_hdr = named.as_deref();
     if let Some(ref svc) = state.otlp_service {
         let auth = authorized_from_policy(policy).counted(counted);
         let stats = svc
@@ -728,7 +715,8 @@ pub async fn ingest_otlp_metrics(
     else {
         return Ok(0);
     };
-    let svc_hdr = service_name_header(headers);
+    let named = service_name_header(headers);
+    let svc_hdr = named.as_deref();
     if let Some(ref svc) = state.otlp_service {
         let auth = authorized_from_policy(policy).counted(counted);
         let stats = svc
@@ -809,7 +797,8 @@ pub async fn ingest_otlp_profiles(
     else {
         return Ok(0);
     };
-    let svc_hdr = service_name_header(headers);
+    let named = service_name_header(headers);
+    let svc_hdr = named.as_deref();
     if let Some(ref svc) = state.otlp_service {
         let auth = authorized_from_policy(policy).counted(counted);
         let stats = svc
@@ -842,6 +831,7 @@ mod tests {
     use super::*;
     use crate::auth::MemoryIngestBuffer;
     use async_trait::async_trait;
+    use axum::http::header::{HeaderName, InvalidHeaderValue};
     use ou_telemetry::auth::{BudgetCharge, BudgetScope};
     use ou_telemetry::otlp_codec::{
         CodecError, InstrumentationScope, OtlpProfile, OtlpProfileSample, ProfilesDictionary,
@@ -1024,15 +1014,29 @@ mod tests {
             StatusCode::SERVICE_UNAVAILABLE
         );
 
-        // ensure_service_resource all 4 branches
+        // Its key's service comes first, then its own, then its request's, as the telemetry
+        // service has it.
         let base_res = OtlpResource {
             attributes: vec![kv_str("service.name", "old")],
             dropped_attributes_count: 0,
         };
-        assert!(ensure_service_resource(None, None, None).is_none());
-        assert!(ensure_service_resource(None, None, Some("hdr")).is_some());
-        assert!(ensure_service_resource(Some(&base_res), None, None).is_some());
-        assert!(ensure_service_resource(Some(&base_res), Some("pinned"), None).is_some());
+        let own = Some(&base_res);
+        for (resource, pinned, header, service) in [
+            (None, None, None, None),
+            (None, None, Some("hdr"), Some("hdr")),
+            (own, None, None, Some("old")),
+            (own, None, Some("hdr"), Some("old")),
+            (own, Some(" "), Some("hdr"), Some("old")),
+            (own, Some("pinned"), Some("hdr"), Some("pinned")),
+        ] {
+            let named = ensure_service_resource(resource, pinned, header);
+            let expected = service.map(|name| vec![kv_str("service.name", name)]);
+            assert_eq!(
+                named.map(|res| res.attributes),
+                expected,
+                "{pinned:?} {header:?}"
+            );
+        }
 
         // profiles materializer
         let preq = OtlpProfilesRequest {
@@ -1061,6 +1065,36 @@ mod tests {
             materialize_otlp_profiles_to_json("p1", &preq, None, None, now);
         assert_eq!(profs.len(), 1);
         assert_eq!(samps.len(), 1);
+    }
+
+    #[test]
+    fn a_header_names_the_service_of_a_request_whose_key_names_none(
+    ) -> Result<(), InvalidHeaderValue> {
+        let named = HeaderValue::from_static;
+        for (pinned, header, service) in [
+            (None, Some(named(" checkout ")), Some("checkout")),
+            // Read as the OpenTelemetry endpoints read it: each byte a character.
+            (
+                None,
+                Some(HeaderValue::from_bytes(b"caf\xe9")?),
+                Some("caf\u{e9}"),
+            ),
+            (None, Some(named("  ")), None),
+            (None, None, None),
+            (Some("only-me"), Some(named("checkout")), Some("only-me")),
+            (Some("only-me"), None, Some("only-me")),
+            (Some(" "), Some(named("checkout")), Some("checkout")),
+        ] {
+            let mut key = TelemetryKeyPolicy::server("k-1", "p-1", "secret");
+            key.pinned_service_name = pinned.map(str::to_string);
+            let said = format!("{pinned:?} {header:?}");
+            let headers = HeaderMap::from_iter(
+                header.map(|name| (HeaderName::from_static("x-oneuptime-service-name"), name)),
+            );
+            let filed = pinned_by_header(key, &headers).pinned_service_name;
+            assert_eq!(filed.as_deref(), service, "{said}");
+        }
+        Ok(())
     }
 
     #[tokio::test]
