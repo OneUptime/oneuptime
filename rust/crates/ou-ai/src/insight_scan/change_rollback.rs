@@ -298,6 +298,9 @@ pub fn find_later_change_of_deployment<'a>(
         .min_by_key(|change| change.time)
 }
 
+/// What OneUptime AI can do once the Deployment changed again after the rollout to undo.
+pub(crate) const UNDO_BY_REVISION: &str = "Read the rollout history with run_kubectl and, if a rollback is still the fix, propose the revision to go back to.";
+
 /// Why a rollout is not undone any more once its Deployment changed again.
 pub(crate) fn changed_again(target: &KubernetesRollbackTarget, later: &RecordedChange) -> String {
     let title = if later.title.trim().is_empty() {
@@ -306,7 +309,7 @@ pub(crate) fn changed_again(target: &KubernetesRollbackTarget, later: &RecordedC
         later.title.as_str()
     };
     format!(
-        "Deployment {}/{} changed again after this change: {} at {}. kubectl rollout undo goes back one revision, so it would now undo that change, not this one. Read the rollout history with run_kubectl and, if a rollback is still the fix, propose the revision to go back to.",
+        "Deployment {}/{} changed again after this change: {} at {}. kubectl rollout undo goes back one revision, so it would now undo that change, not this one.",
         target.namespace,
         target.deployment_name,
         quoted_untrusted_line(title, MAX_QUOTED_TEXT_LENGTH),
@@ -941,7 +944,7 @@ async fn resolve_kubernetes_target_detailed(
     if let Some(later) = find_later_change_of_deployment(&target, &later_changes) {
         return Ok(DetailedTarget::Refused {
             is_not_kubernetes_rollout: false,
-            refusal: changed_again(&target, later),
+            refusal: format!("{} {UNDO_BY_REVISION}", changed_again(&target, later)),
         });
     }
 

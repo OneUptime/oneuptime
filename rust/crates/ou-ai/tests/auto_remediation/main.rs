@@ -6,6 +6,7 @@
 
 mod ai_logs;
 mod approval;
+mod approved_rollback;
 mod autonomy;
 mod chat_approvals;
 mod cloud_rounds;
