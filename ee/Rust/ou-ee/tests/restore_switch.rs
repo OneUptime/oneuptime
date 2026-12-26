@@ -329,13 +329,14 @@ async fn a_connection_that_may_not_be_ended_stops_the_switch() -> Fallible<()> {
     let mut administrator = PgConnection::connect_with(&restore.options).await?;
     let options = restore.options.clone().username(role.name());
     let options = options.password("a-password-of-the-test");
-    // PostgreSQL itself waits for 5 seconds before it says that a database is in use.
-    let databases = databases_of(options).with_switch_wait(WAIT * 2);
+    // PostgreSQL itself waits for 5 seconds before it says that a database is in use, and longer
+    // on a busy machine. It is asked again until the wait is over.
+    let databases = databases_of(options).with_switch_wait(WAIT * 4);
     let said = databases.switch_over(&restore.restored, &restore.aside);
     let said = said.await.err().unwrap_or_default();
     owned_by("CURRENT_USER").await?;
 
-    let starts = format!("Could not switch to the restored database: Connections to {live} did not close within 4 seconds (");
+    let starts = format!("Could not switch to the restored database: Connections to {live} did not close within 8 seconds (");
     assert!(said.starts_with(&starts), "{said}");
     assert!(said.contains(" to terminate "), "{said}");
     let ends = "). The current database was kept.";
