@@ -3,7 +3,7 @@
 Gereedheid beantwoordt een vraag voordat een incident dat doet: als er nu iets afging, zou dan iedereen die je bereikbaarheidsbeleid oproept echt worden bereikt? De pagina toont elke responder in het project, zegt wie gereed is en wie niet, en laat je mensen eraan herinneren hun instellingen af te ronden. Het rapport **Bereikbaarheidstijd gebruiker** toont daarna hoe lang elke persoon dienst had.
 
 :::cards
-- [Hoe een status wordt bepaald](#hoe-een-status-wordt-bepaald): Gereed, Needs setup of Unreachable, en waarom.
+- [Hoe een status wordt bepaald](#hoe-een-status-wordt-bepaald): Gereed, Moet worden ingesteld of Onbereikbaar, en waarom.
 - [De pagina Gereedheid](#de-pagina-gereedheid): Elke responder in het project, in één lijst.
 - [Mensen herinneren hun instellingen af te ronden](#mensen-herinneren-hun-instellingen-af-te-ronden): Een e-mail die zegt wat er ontbreekt.
 - [De standaardreeks toepassen](#de-standaardreeks-toepassen): De standaardreeks van het project, voor de mensen die je kiest.
@@ -15,14 +15,14 @@ Gereedheid beantwoordt een vraag voordat een incident dat doet: als er nu iets a
 ```mermaid title="Hoe de status van een responder wordt bepaald"
 flowchart TB
     who["Iemand die een beleid<br/>kan oproepen"] --> member{"Lid van<br/>het project?"}
-    member -->|"Nee"| unreachable["Unreachable"]
+    member -->|"Nee"| unreachable["Onbereikbaar"]
     member -->|"Ja"| usable{"Geverifieerde methode<br/>op een actief kanaal?"}
     usable -->|"Nee"| unreachable
     usable -->|"Ja"| delivered{"Zijn de laatste oproepen<br/>afgeleverd?"}
     delivered -->|"Op geen enkele methode"| unreachable
     delivered -->|"Op één methode niet"| setup
     delivered -->|"Ja"| rules{"Een werkende regel<br/>voor elke ernst?"}
-    rules -->|"Nee"| setup["Needs setup"]
+    rules -->|"Nee"| setup["Moet worden ingesteld"]
     rules -->|"Ja"| ready["Gereed"]
 ```
 

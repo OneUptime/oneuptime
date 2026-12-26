@@ -3,7 +3,7 @@
 Parathed besvarer et spørgsmål, før en hændelse gør det: hvis noget gik i gang lige nu, ville alle, dine vagtpolitikker tilkalder, så faktisk blive nået? Siden viser hver modtager i projektet, siger, hvem der er klar, og hvem der ikke er, og lader dig minde folk om at gøre deres opsætning færdig. Rapporten **Brugerens vagttid** viser derefter, hvor længe hver person havde vagt.
 
 :::cards
-- [Sådan fastlægges en status](#sådan-fastlægges-en-status): Klar, Needs setup eller Unreachable, og hvorfor.
+- [Sådan fastlægges en status](#sådan-fastlægges-en-status): Klar, Kræver opsætning eller Utilgængelig, og hvorfor.
 - [Siden Parathed](#siden-parathed): Hver modtager i projektet, i én liste.
 - [Mind folk om at gøre opsætningen færdig](#mind-folk-om-at-gøre-opsætningen-færdig): En e-mail, der nævner, hvad der mangler.
 - [Anvend standardrækkefølgen](#anvend-standardrækkefølgen): Projektets standardrækkefølge, for de personer, du vælger.
@@ -15,14 +15,14 @@ Parathed besvarer et spørgsmål, før en hændelse gør det: hvis noget gik i g
 ```mermaid title="Sådan fastlægges en modtagers status"
 flowchart TB
     who["En person, en politik<br/>kan tilkalde"] --> member{"Medlem af<br/>projektet?"}
-    member -->|"Nej"| unreachable["Unreachable"]
+    member -->|"Nej"| unreachable["Utilgængelig"]
     member -->|"Ja"| usable{"En bekræftet metode<br/>på en aktiv kanal?"}
     usable -->|"Nej"| unreachable
     usable -->|"Ja"| delivered{"Blev de seneste tilkald<br/>leveret?"}
     delivered -->|"Ikke på nogen metode"| unreachable
     delivered -->|"Ikke på én metode"| setup
     delivered -->|"Ja"| rules{"En virkende regel for<br/>hver alvorlighed?"}
-    rules -->|"Nej"| setup["Needs setup"]
+    rules -->|"Nej"| setup["Kræver opsætning"]
     rules -->|"Ja"| ready["Klar"]
 ```
 
