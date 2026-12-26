@@ -9,7 +9,7 @@ use super::monitor_lifecycle_helpers::{
     validate_incoming_email_custom_local_part_update, NextCheck, MONITOR_TEMPLATE_RELATION_KEYS,
 };
 use super::written_with_monitor::{
-    announce_probes, first_status_starts_at, first_status_to_write, misses_its_probes,
+    announce_probes, first_status_starts_at, first_status_to_write, is_quiet, misses_its_probes,
     write_with_monitor,
 };
 use super::*;
@@ -985,7 +985,7 @@ impl ModelHooks for MonitorHooks {
         let record = WorkspaceRecord::new(&project_id, WorkspaceEventType::Monitor, &monitor_id);
         on_create.carry_forward = CarryForward::new(record_follow_up::StepsDone {
             kept: record_follow_up::keep(self.postgres.as_ref(), &record),
-            is_quiet: false,
+            is_quiet: is_quiet(on_create),
         });
         announce_probes(ctx, on_create).await;
         self.after_create(ctx, on_create, &created, (&project_id, &monitor_id))

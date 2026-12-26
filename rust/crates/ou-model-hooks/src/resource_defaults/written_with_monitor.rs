@@ -16,6 +16,10 @@ const FIRST_STATUS: &str = "firstStatusId";
 /// A monitor's status history.
 const STATUS_HISTORY: &str = "MonitorStatusTimeline";
 
+/// What the status says that OneUptime recorded again for a monitor without any history
+/// (`Monitor:KeepCurrentStateConsistent`). It is not the monitor's first one.
+const RECORDED_AGAIN: &str = "This monitor's status history had been deleted";
+
 /// What the create of a monitor's probe carries when it is made with the monitor.
 const CREATED_WITH_ITS_MONITOR: &str = "createdWithItsMonitor";
 
@@ -101,14 +105,18 @@ pub(super) async fn misses_its_probes(
     monitor: &PgRow,
     monitor_id: &str,
 ) -> bool {
-    if on_create.resumed != Some(Value::Null)
+    let kept = on_create.resumed.as_ref();
+    let were_written_with_it = kept.is_none_or(|kept| kept.get(FIRST_STATUS).is_some());
+    if were_written_with_it
         || monitor.get("isNoProbeEnabledOnThisMonitor") == Some(&Value::Bool(true))
     {
         return false;
     }
+    let of_its_own = json!({ "_type": "NotContains", "value": RECORDED_AGAIN });
+    let of_its_own = Some(("rootCause", of_its_own));
     let came_further = async {
         Ok::<_, DbError>(
-            has_row(ctx, STATUS_HISTORY, monitor_id, None).await?
+            has_row(ctx, STATUS_HISTORY, monitor_id, of_its_own).await?
                 || has_row(ctx, "MonitorProbe", monitor_id, None).await?,
         )
     };
@@ -117,6 +125,13 @@ pub(super) async fn misses_its_probes(
         true,
         "Whether a new monitor was given its probes could not be read",
     )
+}
+
+/// Whether no channel hears that the monitor was created: where the create that goes on is one of
+/// long ago.
+pub(super) fn is_quiet(on_create: &OnCreate) -> bool {
+    let kept = on_create.resumed.as_ref();
+    kept.and_then(|kept| kept.get(record_follow_up::IS_QUIET)) == Some(&Value::Bool(true))
 }
 
 /// The status a new monitor's history is to begin with; none when that is in it already. A create

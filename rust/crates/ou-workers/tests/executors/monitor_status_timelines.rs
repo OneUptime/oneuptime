@@ -4,7 +4,9 @@
 
 use crate::fixtures::{deps, run_job, TestResult};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_jobs::PgJobQueue;
 use ou_workers::execution::JobDeadline;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -272,5 +274,77 @@ async fn a_monitor_with_no_status_timeline_left_gets_its_current_status_back() -
 
     let again = run_job(&deps, JOB, JobDeadline::none()).await?;
     assert_eq!(again.records_processed, 0, "{}", again.summary);
+    Ok(())
+}
+
+/// That a monitor was created is said in its feed at the end of its create. Where that is missing
+/// the rest of the create is queued, unless the feed would not say so any more: the monitor is
+/// older than every feed, or its entry was due to be deleted by its age.
+#[tokio::test]
+async fn the_rest_of_a_create_that_came_to_no_end_is_queued() -> TestResult {
+    const DAY: i64 = 24 * 60;
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, _cache) = deps(&pool, Vec::new());
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let project = project(&pool).await?;
+    let mut monitors = Vec::new();
+    for (minutes_ago, is_said) in [
+        (700 * DAY, false),
+        (600 * DAY, true),
+        (500 * DAY, false),
+        (3 * DAY, false),
+        (2 * DAY, true),
+        (5, false),
+    ] {
+        let created_at = at(minutes_ago);
+        let monitor = monitor(&pool, &project, project.operational, created_at, false).await?;
+        monitors.push(monitor);
+        if is_said {
+            sqlx::query(
+                r#"INSERT INTO "MonitorFeed"
+                     (version, "projectId", "monitorId", "feedInfoInMarkdown",
+                      "monitorFeedEventType", "displayColor", "postedAt", "createdAt")
+                   VALUES (1, $1, $2, 'Monitor Created', 'MonitorCreated', '#00ff00', $3, $3)"#,
+            )
+            .bind(project.id)
+            .bind(monitor)
+            .bind(created_at)
+            .execute(&pool)
+            .await?;
+        }
+    }
+    let [_, _, old, recent, _, _] = monitors[..] else {
+        return Err("six monitors".into());
+    };
+
+    for (kept_for_days, expected) in [(0, vec![old, recent]), (400, vec![recent])] {
+        sqlx::query(
+            r#"INSERT INTO "GlobalConfig" ("_id", "version", "monitorStatusHistoryRetentionInDays")
+               VALUES ($1, 1, $2)
+               ON CONFLICT ("_id") DO UPDATE
+               SET "monitorStatusHistoryRetentionInDays" = EXCLUDED."monitorStatusHistoryRetentionInDays""#,
+        )
+        .bind(Uuid::nil())
+        .bind(kept_for_days)
+        .execute(&pool)
+        .await?;
+        run_job(&deps, JOB, JobDeadline::none()).await?;
+        let mut queued: Vec<Value> =
+            sqlx::query_scalar(r#"DELETE FROM "ou_jobs" RETURNING "payload""#)
+                .fetch_all(&pool)
+                .await?;
+        queued.sort_by_key(|job| {
+            expected
+                .iter()
+                .position(|monitor| job["data"]["recordId"] == json!(monitor))
+        });
+        assert_eq!(queued.len(), expected.len(), "{queued:?}");
+        for (job, monitor) in queued.iter().zip(expected) {
+            assert_eq!(job["jobName"], "RecordCreatedFollowUp");
+            assert_eq!(job["data"]["recordType"], "Monitor");
+            assert_eq!(job["data"]["recordId"], json!(monitor));
+            assert_eq!(job["data"]["isQuiet"], json!(true));
+        }
+    }
     Ok(())
 }

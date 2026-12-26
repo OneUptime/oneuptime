@@ -5,10 +5,21 @@
 use super::cut_creates_pg::{assert_none, differences, service_on, Acme, Server};
 use super::failed_starts_pg::looking_away_first;
 use super::quiet_alerts_pg::{on_a_deep_stack, TestResult};
+use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::testing::RecordedChannels;
 use ou_db_pg::{CreateBy, DeleteBy, InteractionProps, PgRow};
+use ou_workers::consumers::record_created_follow_up::{
+    FollowUpHandlerKind, RecordCreatedFollowUpConsumer,
+};
+use ou_workers::cron::{WorkerJobContext, WorkerJobHandler};
+use ou_workers::execution::JobDeadline;
+use ou_workers::executors::monitor_status_timelines::keep_current_state_consistent;
+use ou_workers::queues::QueueName;
+use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// What every new monitor is called.
@@ -361,6 +372,90 @@ fn a_create_that_a_server_before_left_is_finished_too() -> TestResult {
                 assert_eq!(differences, "");
                 assert_eq!(probes_of(&server, monitor).await?, ["Oslo"]);
             }
+        }
+        Ok(())
+    })
+}
+
+/// A monitor that such a server left without its job stood half made until now. The daily look finds
+/// it by its feed, which does not say that it was created. The rest is done without a word in the
+/// channels, and once.
+#[test]
+fn a_monitor_left_half_made_long_ago_is_finished() -> TestResult {
+    on_a_deep_stack(|| async {
+        let server = ou_testkit::or_skip!(Server::start().await?);
+        let (_, expected) = after_a_whole(&server, plain).await?;
+        let channels = Arc::new(RecordedChannels::default());
+        let cache = Arc::new(LocalCacheBackend::new(100));
+        let deps = ExecutorDeps::new(server.pool.clone(), Arc::clone(&server.service), cache)
+            .with_workspace_messaging(channels.clone());
+        let consumer =
+            RecordCreatedFollowUpConsumer::new(deps.clone(), FollowUpHandlerKind::RecordCreated);
+        let ctx =
+            |queue, payload| WorkerJobContext::new("a job", queue, payload, JobDeadline::none());
+        // Its history was given back, and begins with the status that OneUptime recorded again.
+        let but_its_history = |mut contents: Vec<String>| {
+            contents.retain(|line| !line.starts_with("MonitorStatusTimeline"));
+            contents
+        };
+        let expected = but_its_history(expected);
+
+        for were_taken_off in [false, true] {
+            let acme = project(&server.pool).await?;
+            server
+                .stop_over(&acme, "Monitor", picked(&acme), "MonitorStatusTimeline")
+                .await?;
+            let monitor = monitor_of(&server, &acme).await?.ok_or("no monitor")?;
+            for sql in [
+                r#"DELETE FROM "ou_jobs" WHERE $1::uuid IS NOT NULL"#,
+                r#"DELETE FROM "MonitorProbe" WHERE "monitorId" = $1"#,
+                r#"UPDATE "Monitor" SET "createdAt" = NOW() - INTERVAL '3 days' WHERE "_id" = $1"#,
+                r#"UPDATE "MonitorFeed" SET "createdAt" = NOW() - INTERVAL '9 days' WHERE "monitorId" <> $1"#,
+            ] {
+                sqlx::query(sql).bind(monitor).execute(&server.pool).await?;
+            }
+            sqlx::query(
+                r#"UPDATE "Monitor" SET "isNoProbeEnabledOnThisMonitor" = $2 WHERE "_id" = $1"#,
+            )
+            .bind(monitor)
+            .bind(were_taken_off)
+            .execute(&server.pool)
+            .await?;
+
+            let looks = ctx(QueueName::Worker, json!({}));
+            keep_current_state_consistent(&deps, &looks)
+                .await
+                .map_err(|error| error.to_string())?;
+            // Told again what it was told once it is done: it has nothing to do then.
+            for is_left in [true, false] {
+                let jobs = server.waiting_jobs().await?;
+                let [job] = jobs.as_slice() else {
+                    return Err(format!("{jobs:?}").into());
+                };
+                let data = &job["data"];
+                assert_eq!(data["recordId"], json!(monitor));
+                assert_eq!(data["isQuiet"], json!(true));
+                assert_eq!(data.get("create").is_some(), is_left, "{data}");
+                consumer
+                    .run(ctx(QueueName::RecordCreatedFollowUp, job.clone()))
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let probes: &[&str] = if were_taken_off { &[] } else { &["Oslo"] };
+                assert_eq!(probes_of(&server, monitor).await?, probes);
+                if !were_taken_off {
+                    let contents = but_its_history(server.contents(&acme).await?);
+                    assert_eq!(differences(&expected, &contents), "");
+                }
+            }
+            assert!(channels.take().is_empty());
+
+            sqlx::query(r#"DELETE FROM "ou_jobs""#)
+                .execute(&server.pool)
+                .await?;
+            keep_current_state_consistent(&deps, &looks)
+                .await
+                .map_err(|error| error.to_string())?;
+            assert!(server.waiting_jobs().await?.is_empty());
         }
         Ok(())
     })
