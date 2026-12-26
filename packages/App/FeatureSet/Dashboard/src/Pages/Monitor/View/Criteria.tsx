@@ -2,6 +2,7 @@ import MonitorStepsForm from "../../../Components/Form/Monitor/MonitorSteps";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import DisabledWarning from "../../../Components/Monitor/DisabledWarning";
 import MonitorStepsViewer from "../../../Components/Monitor/MonitorSteps/MonitorSteps";
+import MonitorConditionWithoutQueryNotice from "../../../Components/Monitor/MonitorConditionWithoutQueryNotice";
 import VMwareLegacySwapMonitorNotice from "../../../Components/Monitor/VMwareLegacySwapMonitorNotice";
 import MonitorWhoIsToldCard, {
   WhoIsToldPlace,
@@ -214,6 +215,10 @@ const MonitorCriteria: FunctionComponent<
         ) : (
           <></>
         )}
+        <MonitorConditionWithoutQueryNotice
+          monitorType={monitorType}
+          monitorSteps={monitorSteps}
+        />
         {getCriteriaCard()}
         {/*
          * Who the criteria tell, under them (#7055): the overview's card,

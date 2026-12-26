@@ -67,7 +67,7 @@ Klicken Sie auf **Monitor erstellen**. Der Monitor öffnet sich auf seiner Seite
 | **Nach Attributen filtern** (unter **Filter & Gruppierung**) | Nur Reihen, deren Attribute zu diesen Bedingungen passen. | Kein Filter |
 | **Gruppieren nach** (unter **Filter & Gruppierung**) | Eine Reihe pro eindeutigem Wert dieser Attribute – siehe [Warnungen pro Reihe](#warnungen-pro-reihe-group-by). | Eine Reihe |
 
-Jede Abfrage und jede Formel erhält eine Variable – `a`, `b`, `c` und so weiter – in der Reihenfolge, in der Sie sie hinzufügen.
+Jede Abfrage und jede Formel erhält eine Variable – `a`, `b`, `c` und so weiter – in der Reihenfolge, in der Sie sie hinzufügen. Ein Kriterium nennt die Abfrage oder Formel, die es vergleicht, mit dieser Variablen und wird nicht gespeichert, wenn der Monitor keine mit diesem Namen hat. Ein Monitor, der gespeichert wurde, bevor OneUptime das prüfte, kann noch ein solches Kriterium haben: Es wird stattdessen nach der ersten Abfrage beurteilt, und die Seite des Monitors und das Protokoll seiner Prüfungen sagen das, bis Sie eine andere auswählen.
 
 ### Formeln
 

@@ -67,7 +67,7 @@ Click **Create Monitor**. The monitor opens on its **Overview** page, and its fi
 | **Filter by attributes** (under **Filters & grouping**) | Only series whose attributes match these conditions. | No filter |
 | **Group by** (under **Filters & grouping**) | One series per unique value of these attributes — see [Per-Series Alerting](#per-series-alerting-group-by). | One series |
 
-Each query and formula gets a variable — `a`, `b`, `c` and so on — in the order you add them.
+Each query and formula gets a variable — `a`, `b`, `c` and so on — in the order you add them. A criteria names the query or formula it compares by that variable, and is not saved when the monitor has none of that name. A monitor saved before OneUptime checked this can still hold one: it is judged by the first query instead, and the monitor's page and the log of its checks say so until you choose another one.
 
 ### Formulas
 

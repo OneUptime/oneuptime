@@ -7,6 +7,7 @@
 //! the API, Terraform, a workflow, an assistant, an import rule or a template's changes.
 
 mod addresses;
+pub mod metric_names;
 mod references;
 mod request_body;
 mod rolling_time;
@@ -15,11 +16,13 @@ mod windows;
 
 use crate::js;
 use crate::service_references::{create_project, project_to_check_row_in};
-use ou_db_pg::{CreateBy, DbError, PgRow, PgService, UpdateBy};
+use ou_db_pg::{relation_id, CreateBy, DbError, PgRow, PgService, UpdateBy};
 use serde_json::{Map, Value};
 
 const STEPS: &str = "monitorSteps";
 const TYPE: &str = "monitorType";
+/// Where a write names the template of a monitor.
+const TEMPLATE_KEYS: [&str; 2] = ["monitorTemplateId", "monitorTemplate"];
 /// The columns of each record that [`check_update`] judges an update by.
 pub const JUDGED_COLUMNS: [&str; 3] = ["projectId", TYPE, STEPS];
 
@@ -214,6 +217,12 @@ pub fn read_written_steps(data: &mut PgRow) -> Result<(), DbError> {
     }
 }
 
+/// The template a monitor is made from or follows.
+fn template_of(monitor: &PgRow) -> Option<String> {
+    let mut named = TEMPLATE_KEYS.iter().filter_map(|key| monitor.get(*key));
+    named.find_map(relation_id::read)
+}
+
 /// Reads and judges the steps a new monitor or template comes with.
 pub async fn check_create(service: &PgService, create_by: &mut CreateBy) -> Result<(), DbError> {
     read_written_steps(&mut create_by.data)?;
@@ -225,6 +234,16 @@ pub async fn check_create(service: &PgService, create_by: &mut CreateBy) -> Resu
     if let Some(problem) = unreadable_value(monitor_type, steps) {
         return Err(refused(problem));
     }
+    let (template, props) = (template_of(&create_by.data), &create_by.props);
+    metric_names::check(
+        service,
+        monitor_type,
+        steps,
+        None,
+        template.as_deref(),
+        props,
+    )
+    .await?;
     let project_id = create_project(create_by);
     references::check(
         service,
@@ -243,7 +262,8 @@ pub fn judges_update(data: &PgRow) -> bool {
 }
 
 /// Judges the steps an update leaves each of the `records` it writes with, once they are read
-/// ([`read_written_steps`]). The records hold their [`JUDGED_COLUMNS`].
+/// ([`read_written_steps`]). The records hold their [`JUDGED_COLUMNS`], and those of monitors
+/// their template.
 pub async fn check_update(
     service: &PgService,
     update_by: &UpdateBy,
@@ -267,6 +287,10 @@ pub async fn check_update(
         if let Some(problem) = unreadable_value(monitor_type, steps) {
             return Err(refused(problem));
         }
+        let names_template = TEMPLATE_KEYS.iter().any(|key| data.contains_key(*key));
+        let template = template_of(if names_template { data } else { record });
+        let (template, props) = (template.as_deref(), &update_by.props);
+        metric_names::check(service, monitor_type, steps, stored, template, props).await?;
         let project_id = project_to_check_row_in(&update_by.props, record);
         references::check(
             service,

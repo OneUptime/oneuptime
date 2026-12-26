@@ -286,14 +286,16 @@ impl ComparedMetric {
         let given = config
             .into_iter()
             .flat_map(|config| [alias_data(config, "legend"), alias_data(config, "title")]);
-        let is_more = |name: &&str| !name.eq_ignore_ascii_case(alias.unwrap_or_default());
+        let judged_by = unknown_query_of(check, condition).map(|query| query.judged_by);
+        let alias = judged_by.as_deref().or(alias).unwrap_or_default();
+        let is_more = |name: &&str| !name.eq_ignore_ascii_case(alias);
         let query = config.filter(|_| !meta.is_formula);
         let window = condition.get("evaluateOverTimeOptions");
         let minutes = option_number(window.and_then(|window| window.get("timeValueInMinutes")));
 
         let mut compared = Self {
             name: name.unwrap_or("Metric").to_string(),
-            alias: alias.unwrap_or_default().to_string(),
+            alias: alias.to_string(),
             title: given.flatten().find(is_more).map(str::to_string),
             unit: meta.legend_unit.clone().or(meta.native_unit.clone()),
             native_unit: meta.native_unit.clone(),

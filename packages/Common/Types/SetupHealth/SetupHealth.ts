@@ -130,6 +130,8 @@ export enum SetupHealthCheck {
   ScheduleHasNobodyOnCall = "schedule_has_nobody_on_call",
   LowBalance = "low_balance",
   MonitorNotChecked = "monitor_not_checked",
+  // A condition of a monitor names a query it does not have (#20119).
+  MonitorConditionWithoutQuery = "monitor_condition_without_query",
   MonitorOffForLong = "monitor_off_for_long",
   StatusPageShowsNoMonitor = "status_page_shows_no_monitor",
   StatusPageDomainNotVerified = "status_page_domain_not_verified",
@@ -206,6 +208,7 @@ export const SETUP_HEALTH_CHECK_ORDER: ReadonlyArray<SetupHealthCheck> = [
   SetupHealthCheck.ScheduleHasNobodyOnCall,
   SetupHealthCheck.LowBalance,
   SetupHealthCheck.MonitorNotChecked,
+  SetupHealthCheck.MonitorConditionWithoutQuery,
   SetupHealthCheck.ProbeDisconnected,
   SetupHealthCheck.RunnerDisconnected,
   SetupHealthCheck.HostDisconnected,
@@ -559,6 +562,7 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   scheduleHasNobodyOnCall: Readonly<Record<SetupHealthScheduleReason, string>>;
   lowBalance: string;
   monitorNotChecked: Readonly<Record<SetupHealthMonitorReason, string>>;
+  monitorConditionWithoutQuery: string;
   monitorOffForLong: string;
   statusPageShowsNoMonitor: string;
   statusPageDomainNotVerified: string;
@@ -760,6 +764,9 @@ export const SETUP_HEALTH_WORDS: Readonly<{
       "{{monitor}} is not checked right now: every probe it uses is disconnected.",
     ),
   },
+  monitorConditionWithoutQuery: translationKey(
+    '{{monitor}} has no query or formula "{{name}}", which its criteria "{{criteria}}" compares. It is judged by "{{judgedBy}}" instead.',
+  ),
   monitorOffForLong: translationKey(
     "{{monitor}} has been turned off for more than 30 days.",
   ),
@@ -1118,6 +1125,16 @@ export interface SetupHealthBalanceFact {
   lowBalanceInUSDCents: number;
 }
 
+// A condition that names a query or formula its monitor does not have.
+export interface SetupHealthConditionWithoutQuery {
+  // The name of its criteria.
+  criteria: string;
+  // What it names.
+  name: string;
+  // The query it is judged by instead.
+  judgedBy: string;
+}
+
 export interface SetupHealthMonitorFact {
   id: string;
   name: string;
@@ -1131,6 +1148,8 @@ export interface SetupHealthMonitorFact {
   areAllProbesDisconnected: boolean;
   // A Logs, Metrics, Traces or Exceptions monitor (MonitorTypeHelper.isTelemetryMonitor).
   isTelemetryMonitor: boolean;
+  // The first condition that names a query or formula it does not have.
+  conditionWithoutQuery?: SetupHealthConditionWithoutQuery | null | undefined;
   /*
    * The hosts, clusters or Docker hosts a Host, Kubernetes or Docker
    * monitor watches, a step at a time (#12553). Empty or left out for any
@@ -2348,6 +2367,42 @@ export function getMonitorNotCheckedFindings(
         fixRecordId: monitor.id,
         words: SETUP_HEALTH_WORDS.monitorNotChecked[reason],
         values: { monitor: monitor.name },
+      }),
+    );
+  }
+
+  return findings;
+}
+
+/*
+ * A monitor with a condition that names a query or formula it does not have
+ * (#20119): it was deleted while the condition still compared it. The first
+ * query is compared with a number that was meant for another.
+ */
+export function getMonitorConditionWithoutQueryFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const findings: Array<SetupHealthFinding> = [];
+
+  for (const monitor of facts.monitors) {
+    if (monitor.isTurnedOff || !monitor.conditionWithoutQuery) {
+      continue;
+    }
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.MonitorConditionWithoutQuery,
+        level: SetupHealthLevel.WorthFixing,
+        record: monitorFactRecord(monitor),
+        fix: SetupHealthFix.MonitorCriteria,
+        fixRecordId: monitor.id,
+        words: SETUP_HEALTH_WORDS.monitorConditionWithoutQuery,
+        values: {
+          monitor: monitor.name,
+          name: monitor.conditionWithoutQuery.name,
+          criteria: monitor.conditionWithoutQuery.criteria,
+          judgedBy: monitor.conditionWithoutQuery.judgedBy,
+        },
       }),
     );
   }
@@ -3627,6 +3682,7 @@ export const SETUP_HEALTH_RULES: ReadonlyArray<
   getScheduleFindings,
   getLowBalanceFindings,
   getMonitorNotCheckedFindings,
+  getMonitorConditionWithoutQueryFindings,
   getMonitorOffForLongFindings,
   getStatusPageFindings,
   getStatusPageDomainFindings,

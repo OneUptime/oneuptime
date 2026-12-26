@@ -67,7 +67,7 @@ Clique em **Criar monitor**. O monitor abre na sua página **Visão geral**, e s
 | **Filtrar por atributos** (em **Filtros e agrupamento**) | Somente as séries cujos atributos atendem a estas condições. | Nenhum filtro |
 | **Agrupar por** (em **Filtros e agrupamento**) | Uma série por valor único destes atributos (veja [Alertas por série](#alertas-por-série-group-by)). | Uma só série |
 
-Cada consulta e cada fórmula recebe uma variável (`a`, `b`, `c` e assim por diante), na ordem em que você as adiciona.
+Cada consulta e cada fórmula recebe uma variável (`a`, `b`, `c` e assim por diante), na ordem em que você as adiciona. Um critério indica por essa variável a consulta ou a fórmula que compara, e não é salvo quando o monitor não tem nenhuma com esse nome. Um monitor salvo antes de o OneUptime verificar isso ainda pode ter um critério assim: em vez disso, ele é avaliado pela primeira consulta, e a página do monitor e o log das verificações dizem isso até você escolher outra.
 
 ### Fórmulas
 

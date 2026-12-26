@@ -323,7 +323,7 @@ fn no_group_result(
 
 /// What the Series card shows of each series of a metric query: the query or formula the first
 /// criteria that sets a problem status compares, else the first one that any of them does. While
-/// none names one it is the last result of the series, a formula's when there is one
+/// none compares a metric it is the last result of the series, a formula's when there is one
 /// (`MonitorSeriesTable.getComparedResult`).
 fn result_on_the_card(input: &PerSeriesStepInput<'_>, check: GroupedCheck) -> ComparedResult {
     if check != GroupedCheck::Metric {

@@ -112,6 +112,8 @@ string_enum! {
         LowBalance => "low_balance",
         /// A monitor no probe checks.
         MonitorNotChecked => "monitor_not_checked",
+        /// A condition of a monitor names a query it does not have.
+        MonitorConditionWithoutQuery => "monitor_condition_without_query",
         /// A monitor turned off for long.
         MonitorOffForLong => "monitor_off_for_long",
         /// A status page shows no monitor.
@@ -199,6 +201,7 @@ pub const CHECK_ORDER: &[Check] = &[
     Check::ScheduleHasNobodyOnCall,
     Check::LowBalance,
     Check::MonitorNotChecked,
+    Check::MonitorConditionWithoutQuery,
     Check::ProbeDisconnected,
     Check::RunnerDisconnected,
     Check::HostDisconnected,
@@ -749,6 +752,10 @@ pub fn words_monitor_not_checked(reason: MonitorReason) -> &'static str {
     }
 }
 
+/// `monitorConditionWithoutQuery`.
+pub const WORDS_MONITOR_CONDITION_WITHOUT_QUERY: &str =
+    "{{monitor}} has no query or formula \"{{name}}\", which its criteria \"{{criteria}}\" compares. It is judged by \"{{judgedBy}}\" instead.";
+
 /// `statusPageDomainCertificateEnding[reason]`.
 pub fn words_status_page_domain_certificate_ending(
     reason: CertificateEndingReason,
@@ -1220,6 +1227,18 @@ pub struct MonitorWatch {
     pub identifier: String,
 }
 
+/// A condition that names a query or formula its monitor does not have
+/// (`SetupHealthConditionWithoutQuery`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConditionWithoutQueryFact {
+    /// The name of its criteria.
+    pub criteria: String,
+    /// What it names.
+    pub name: String,
+    /// The query it is judged by instead.
+    pub judged_by: String,
+}
+
 /// A monitor (`SetupHealthMonitorFact`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorFact {
@@ -1239,6 +1258,8 @@ pub struct MonitorFact {
     pub are_all_probes_disconnected: bool,
     /// Whether it watches telemetry.
     pub is_telemetry_monitor: bool,
+    /// The first condition that names a query or formula it does not have.
+    pub condition_without_query: Option<ConditionWithoutQueryFact>,
     /// The collectors' records it watches.
     pub watches: Vec<MonitorWatch>,
 }
@@ -1572,12 +1593,12 @@ use findings::*;
 pub use findings::{
     does_watch_cover, domain_certificate_findings, domain_certificate_reason,
     domain_not_verified_findings, fleet_findings, ingestion_key_findings, is_agent_outdated,
-    is_ingestion_key_never_used, low_balance_findings, monitor_not_checked_findings,
-    monitor_off_for_long_findings, outdated_probe_server_release, owner_findings,
-    policy_not_run_findings, project_sender_findings, resource_not_watched_findings,
-    responder_findings, responder_phone_findings, schedule_findings, server_findings,
-    status_page_domain_certificate_ending_findings, status_page_findings, telemetry_findings,
-    twilio_words, workspace_broken_findings, workspace_findings,
+    is_ingestion_key_never_used, low_balance_findings, monitor_condition_without_query_findings,
+    monitor_not_checked_findings, monitor_off_for_long_findings, outdated_probe_server_release,
+    owner_findings, policy_not_run_findings, project_sender_findings,
+    resource_not_watched_findings, responder_findings, responder_phone_findings, schedule_findings,
+    server_findings, status_page_domain_certificate_ending_findings, status_page_findings,
+    telemetry_findings, twilio_words, workspace_broken_findings, workspace_findings,
     FIRST_PROBE_VERSION_THAT_SAYS_ITS_RELEASE,
 };
 

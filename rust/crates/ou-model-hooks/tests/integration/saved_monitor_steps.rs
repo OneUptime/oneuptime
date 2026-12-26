@@ -1,9 +1,11 @@
 //! What the save of a monitor completes in its steps, whoever sends them: the resource a step
 //! watches (#17367), how a metric that is the sum of its parts is read, and the days of the
-//! hours a criteria is judged in (#17369).
+//! hours a criteria is judged in (#17369). And that each condition on a metric names a query
+//! its step has (#20119).
 
 use crate::support::{refusal, TestResult, World};
 use ou_db_pg::DbError;
+use ou_model_hooks::monitor_steps::metric_names::conditions_without_query;
 use ou_monitor_text::infrastructure::{InfrastructureType, INFRASTRUCTURE_TYPES, RESOURCE_ID};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -266,5 +268,93 @@ async fn a_criterias_active_hours_are_on_the_days_they_name() -> TestResult {
         .update("Monitor", &[held, monitor], update, &key)
         .await;
     assert_eq!(refusal(written), refused);
+    Ok(())
+}
+
+/// The steps of a Metrics monitor with these queries, and a criteria for each query and number
+/// that it compares.
+fn comparing(queries: &[&str], criteria: &[(&str, i32)]) -> Value {
+    let queries: Vec<Value> = queries
+        .iter()
+        .map(|name| json!({"metricAliasData": {"metricVariable": name}}))
+        .collect();
+    let criteria: Vec<Value> = criteria
+        .iter()
+        .map(|(name, limit)| {
+            json!({"_type": "MonitorCriteriaInstance", "value": {
+                "name": format!("Above {limit}"), "filterCondition": "All", "filters": [{
+                    "checkOn": "Metric Value", "filterType": "Greater Than", "value": limit,
+                    "metricMonitorOptions": {"metricAlias": name},
+                }],
+            }})
+        })
+        .collect();
+    let view = json!({"queryConfigs": queries, "formulaConfigs": []});
+    step_with_criteria(
+        json!({"metricMonitor": {"metricViewConfig": view}}),
+        &criteria,
+    )
+}
+
+/// The criteria of a monitor whose condition names no query, as its page says it.
+async fn without_query(world: &World, monitor: Uuid) -> TestResult<Vec<String>> {
+    let steps = world.stored("Monitor", "monitorSteps", &[monitor]).await?;
+    let found = conditions_without_query(Some("Metrics"), &steps[0]);
+    Ok(found.into_iter().map(|one| one.criteria).collect())
+}
+
+/// Terraform, the API and the workflow blocks send all steps with every update.
+#[tokio::test]
+async fn a_query_that_is_gone_is_compared_by_no_new_condition() -> TestResult {
+    let world = ou_testkit::or_skip!(World::with_monitors().await?);
+    let key = world.as_api_key();
+    let root = ou_db_pg::InteractionProps::root_no_hooks();
+    let steps = |queries: &[&str], criteria: &[(&str, i32)]| json!({"monitorSteps": comparing(queries, criteria)});
+    let refused = "Criteria \"Above 5\" compares \"b\", but its step has no query or formula of that name. Choose \"a\".";
+    let gone = steps(&["a"], &[("b", 5)]);
+    let made = world
+        .make_monitor("Metrics", gone["monitorSteps"].clone())
+        .await;
+    assert_eq!(refusal(made), refused);
+
+    // The query is deleted while a condition compares it.
+    let monitor = comparing(&["a", "b"], &[("b", 5)]);
+    let monitor = world.make_monitor("Metrics", monitor).await?;
+    let monitors = [monitor];
+    let write = |data: Value| world.update("Monitor", &monitors, data, &key);
+    assert_eq!(refusal(write(gone.clone()).await), refused);
+    assert!(without_query(&world, monitor).await?.is_empty());
+
+    // It was deleted before that was refused. Everything else of the monitor can be changed.
+    world
+        .update("Monitor", &monitors, gone.clone(), &root)
+        .await?;
+    let mut unrelated = gone;
+    unrelated["name"] = json!("Checkout");
+    unrelated["description"] = json!("Sent with all of its steps");
+    write(unrelated).await?;
+    write(steps(&["a"], &[("a", 9), ("b", 5)])).await?;
+    let names = world.stored("Monitor", "name", &monitors).await?;
+    assert_eq!(names, [json!("Checkout")]);
+    assert_eq!(without_query(&world, monitor).await?, ["Above 5"]);
+
+    let changed = write(steps(&["a"], &[("a", 9), ("b", 6)])).await;
+    assert_eq!(refusal(changed), refused.replace("Above 5", "Above 6"));
+    // And it can be corrected.
+    write(steps(&["a"], &[("a", 9), ("a", 5)])).await?;
+    assert!(without_query(&world, monitor).await?.is_empty());
+
+    // A monitor made from a template takes what that holds.
+    let mut template = steps(&["a"], &[("b", 5)]);
+    template["templateName"] = json!("Checkout");
+    template["slug"] = json!("checkout");
+    template["monitorType"] = json!("Metrics");
+    let template = world.insert("MonitorTemplate", template).await?;
+    let mut from_template = steps(&["a"], &[("b", 5)]);
+    from_template["name"] = json!("Checkout in Oslo");
+    from_template["monitorType"] = json!("Metrics");
+    from_template["monitorTemplateId"] = json!(template);
+    let made = world.create("Monitor", from_template, &key).await?;
+    assert_eq!(without_query(&world, made).await?, ["Above 5"]);
     Ok(())
 }

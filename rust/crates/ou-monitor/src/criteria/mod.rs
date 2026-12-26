@@ -1492,6 +1492,7 @@ mod left_open;
 pub(crate) mod nearness;
 mod over_time;
 mod per_series;
+mod query_gone;
 mod silence;
 mod time_server;
 pub(crate) mod words;
