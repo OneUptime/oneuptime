@@ -20,7 +20,7 @@
 //! A route that changes an account without that hook tells its person with
 //! [`change_account_and_tell`].
 
-use crate::hooks::{build_hook_mail_service, hook_home_url};
+use crate::hooks::{hook_home_url, HookMail};
 use crate::set_up_with_record::VerifiedAddressSetUp;
 use crate::state::{AccountChange, CoreDomainState, UserRecord};
 use crate::DomainError;
@@ -64,7 +64,7 @@ const PROFILE_FIELDS: [(&str, &str); 4] = [
 /// The emails of the changes to `User`, and operator Slack notice on creation (#14691).
 #[derive(Debug, Clone, Default)]
 pub struct AccountEmailHooks {
-    mail: Option<Arc<MailService>>,
+    mail: HookMail,
     operator_slack: OperatorSlackWebhooks,
 }
 
@@ -72,9 +72,15 @@ impl AccountEmailHooks {
     /// The hooks, sending with `mail` instead of with the server's own settings.
     pub fn with_mail_service(mail: Arc<MailService>) -> Self {
         Self {
-            mail: Some(mail),
+            mail: HookMail::given(mail),
             operator_slack: OperatorSlackWebhooks::default(),
         }
+    }
+
+    /// Sends the emails with what `mail` names.
+    pub(crate) fn with_hook_mail(mut self, mail: HookMail) -> Self {
+        self.mail = mail;
+        self
     }
 
     /// Wires operator Slack webhooks (`NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER`, #14691).
@@ -392,16 +398,10 @@ impl Sender {
     fn of(hooks: &AccountEmailHooks, service: &PgService) -> Option<Self> {
         let env = EnvSource::from_process_env().unwrap_or_default();
         let home_url = hook_home_url(&env);
-        let mail = match &hooks.mail {
-            Some(mail) => mail.clone(),
-            None => build_hook_mail_service(
-                service.primary_pool()?,
-                service.encryption_secret(),
-                service.rbac().is_billing_enabled,
-                &env,
-                &home_url,
-            ),
-        };
+        let is_billing_enabled = service.rbac().is_billing_enabled;
+        let mail = hooks
+            .mail
+            .service(service, is_billing_enabled, &env, &home_url)?;
         Some(Self { mail, home_url })
     }
 

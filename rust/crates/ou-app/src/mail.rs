@@ -6,24 +6,19 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ou_auth::account_mail::AccountMailer;
-use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_config::{should_block_private_addresses, AppConfig, EnvSource};
+use ou_cache::CacheBackend;
+use ou_config::{AppConfig, EnvSource};
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_db_pg::PgService;
-use ou_notifications::email_service::{MailService, ProviderMailTransports};
+use ou_notifications::email_service::MailService;
 use ou_notifications::email_settings::{
     read_server_email_environment, ServerEmailEnvironmentReading,
     SERVER_EMAIL_ENVIRONMENT_VARIABLES,
 };
-use ou_notifications::email_store::PgEmailStore;
-use ou_notifications::email_templates::EmailRenderSettings;
-use ou_notifications::smtp_egress::EgressPolicy;
+use ou_notifications::server_mail::ServerMail;
 use ou_notifications::NotificationAccountMailer;
 
 use crate::database::AppDatabase;
-
-/// Maximum OAuth tokens kept in memory when no shared cache is passed.
-const LOCAL_OAUTH_CACHE_CAPACITY: u64 = 256;
 
 /// Reads Node's `GLOBAL_EMAIL_*` variables from `env`.
 pub fn server_email_environment(env: &EnvSource) -> ServerEmailEnvironmentReading {
@@ -40,7 +35,7 @@ pub fn server_email_environment(env: &EnvSource) -> ServerEmailEnvironmentReadin
 
 /// Builds Node's `MailService` over PostgreSQL (`PgEmailStore`) and the live
 /// mail transports (`ProviderMailTransports`), caching SMTP/Graph OAuth tokens
-/// in `cache` (Valkey in HA mode, or [`LocalCacheBackend`] in single-node mode).
+/// in `cache` (Valkey in HA mode, or `LocalCacheBackend` in single-node mode).
 pub fn mail_service_from_parts(
     env: &EnvSource,
     pg_service: Arc<PgService>,
@@ -65,39 +60,27 @@ pub fn mail_service_from_parts_with_features(
     public_base_url: &str,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
 ) -> MailService {
-    let billing_enabled = crate::billing_enabled(env);
     let mut warnings = Vec::new();
-    let block_private = should_block_private_addresses(env, billing_enabled, &mut warnings);
+    let mail = ServerMail {
+        service: pg_service,
+        env,
+        is_billing_enabled: crate::billing_enabled(env),
+        enterprise_features: Some(enterprise_features),
+        cache,
+        home_url: public_base_url,
+    }
+    .build(&mut warnings);
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
-    let cache: Arc<dyn CacheBackend> =
-        cache.unwrap_or_else(|| Arc::new(LocalCacheBackend::new(LOCAL_OAUTH_CACHE_CAPACITY)));
-    let store =
-        Arc::new(PgEmailStore::new(pg_service).with_enterprise_features(enterprise_features));
-    let transports = Arc::new(ProviderMailTransports::new(
-        cache,
-        EgressPolicy::new(block_private),
-    ));
-    let render_settings = EmailRenderSettings {
-        branding: None,
-        is_billing_enabled: billing_enabled,
-        server_support_email: None,
-        year: None,
-    };
-    let admin_dashboard_url = format!("{public_base_url}/admin");
-    MailService::new(
-        store,
-        transports,
-        server_email_environment(env),
-        render_settings,
-        admin_dashboard_url,
-    )
+    // Says in the log what is wrong with the `GLOBAL_EMAIL_` variables.
+    server_email_environment(env);
+    mail
 }
 
 /// Builds Node's `MailService` over PostgreSQL (`PgEmailStore`) and the live
 /// mail transports (`ProviderMailTransports`), caching SMTP/Graph OAuth tokens
-/// in `cache` (Valkey in HA mode, or [`LocalCacheBackend`] in single-node mode).
+/// in `cache` (Valkey in HA mode, or `LocalCacheBackend` in single-node mode).
 pub fn mail_service(
     config: &AppConfig,
     env: &EnvSource,

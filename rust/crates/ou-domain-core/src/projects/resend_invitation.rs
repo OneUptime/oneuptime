@@ -3,8 +3,8 @@
 //! The answer waits for the mail server, and says why nothing went.
 
 use super::*;
-use crate::hooks::build_hook_mail_service;
 use crate::invitation_email::{Invitation, InvitationMailer, InvitationNotSent};
+use crate::users::build_live_mail_service;
 use ou_auth::invitation_email_window::{
     InvitationEmailWindow, DEFAULT_INVITATION_EMAIL_WINDOW_SECONDS,
 };
@@ -163,8 +163,7 @@ fn invitation_mailer(
     let server = state.config.server();
     let mail = state.mail.clone().unwrap_or_else(|| {
         let env = EnvSource::from_process_env().unwrap_or_default();
-        let (secret, address) = (&state.config.encryption_secret, server.server_address());
-        build_hook_mail_service(pool, secret, server.is_billing_enabled, &env, &address)
+        build_live_mail_service(state, pool, &env, &server.server_address())
     });
     Ok(InvitationMailer {
         mail,
