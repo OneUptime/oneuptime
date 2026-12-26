@@ -101,6 +101,9 @@ jobs:
       - name: Check that answers keep to the read permissions of a table's columns
         run: python3 rust/scripts/check_narrow_columns.py --self-test
 
+      - name: Check that plain SQL writes start the workflows that wait for them
+        run: python3 rust/scripts/check_workflow_writes.py --self-test
+
       - name: Clippy check
         working-directory: rust
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
