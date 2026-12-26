@@ -2,8 +2,8 @@
 //! (`UserNotificationRuleService.resolveReachability`): what an administrator reads before
 //! removing it. It is worked out from their readiness, so that the two never disagree.
 
-use super::{assess, is_channel_on, Methods, ReadinessFacts, Status};
-use crate::state::{DomainError, OnCallStore, ProjectReadinessSettings};
+use super::{assess, Methods, ReadinessFacts, Status};
+use crate::state::{DomainError, OnCallStore, ProjectReadinessSettings, ReadinessMethodRecord};
 use async_trait::async_trait;
 use ou_db_pg::DbError;
 use ou_notifications::paging_methods::{MethodsLeft, PagingMethods, Reachability};
@@ -72,27 +72,34 @@ fn left_without(
         .profile
         .methods
         .retain(|method| method.method_id != removed);
-    let left = Methods::of(&person, settings).verified;
+    let left = Methods::of(&person, settings);
     // One whose last pages did not arrive reaches nobody, whichever channel it is on. Node took
     // an address that bounces for one that no setting turns off.
-    let arriving: Vec<&str> = left
+    let arrives =
+        |method: &&ReadinessMethodRecord| !person.undelivered.contains_key(&method.method_id);
+    let reaching: Vec<&str> = left
+        .usable
         .iter()
-        .filter(|method| !person.undelivered.contains_key(&method.method_id))
+        .copied()
+        .filter(arrives)
         .map(|method| method.method_type.as_str())
         .collect();
-    let is_always_on =
-        |channel: &&str| !PROJECT_CHANNELS.contains(channel) && is_channel_on(channel, settings);
     let reachability = if !was_reachable {
         Reachability::AlreadyNotReachable
-    } else if arriving.is_empty() {
-        Reachability::NotReachable
-    } else if arriving.iter().any(is_always_on) {
+    } else if reaching
+        .iter()
+        .any(|channel| !PROJECT_CHANNELS.contains(channel))
+    {
         Reachability::Reachable
-    } else {
+    } else if !reaching.is_empty() {
         Reachability::DependsOnProjectSettings
+    } else if left.verified.iter().any(arrives) {
+        Reachability::ChannelsSwitchedOff
+    } else {
+        Reachability::NotReachable
     };
     MethodsLeft {
-        count: left.len(),
+        count: left.verified.len(),
         reachability,
     }
 }
@@ -100,8 +107,10 @@ fn left_without(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{ReadinessMethodRecord, UserReadinessProfile};
-    use Reachability::{AlreadyNotReachable, DependsOnProjectSettings, NotReachable, Reachable};
+    use crate::state::UserReadinessProfile;
+    use Reachability::{
+        AlreadyNotReachable, ChannelsSwitchedOff, DependsOnProjectSettings, NotReachable, Reachable,
+    };
 
     /// A member with a method on each of these channels, whose name is its id: verified, but for
     /// one marked `?`, and with its last pages not delivered when it is marked `!`.
@@ -141,7 +150,7 @@ mod tests {
             enable_call_notifications: false,
             ..on
         };
-        let cases: [(&ProjectReadinessSettings, &[&str], usize, Reachability); 12] = [
+        let cases: [(&ProjectReadinessSettings, &[&str], usize, Reachability); 15] = [
             // The first method is the one that is removed.
             (&on, &["Email"], 0, NotReachable),
             (&on, &["Email", "SMS?"], 0, NotReachable),
@@ -152,19 +161,22 @@ mod tests {
             (&on, &["Email", "Custom Channel"], 1, Reachable),
             (&on, &["SMS?", "Webhook"], 1, Reachable),
             (&on, &["SMS!", "Email!"], 1, AlreadyNotReachable),
-            // What is off reaches nobody now.
+            // What is off reaches nobody.
+            (&without_push, &["Email", "Push"], 1, ChannelsSwitchedOff),
+            (&without_calls, &["Email", "Call"], 1, ChannelsSwitchedOff),
             (
-                &without_push,
-                &["Email", "Push"],
-                1,
-                DependsOnProjectSettings,
+                &without_calls,
+                &["Email", "Call", "SMS!"],
+                2,
+                ChannelsSwitchedOff,
             ),
             (
                 &without_calls,
-                &["Email", "Call"],
-                1,
+                &["Email", "Call", "SMS"],
+                2,
                 DependsOnProjectSettings,
             ),
+            (&without_calls, &["Email", "Call!"], 1, NotReachable),
             (&without_calls, &["Call", "Email!"], 1, AlreadyNotReachable),
         ];
         for (settings, methods, count, reachability) in cases {

@@ -51363,6 +51363,7 @@
   "The on-call rules, monitors and templates that page this policy. It pages nobody until one of them does.": "قواعد المناوبة والمراقبات والقوالب التي تشغّل هذه السياسة. لا تستدعي أحدًا حتى يشغّلها أحدها.",
   "The one device at this address": "الجهاز الوحيد بهذا العنوان",
   "The ones you may add user overrides on. Untick any it should leave alone.": "السياسات التي يمكنك إضافة تجاوزات مستخدمين إليها. ألغِ تحديد أي سياسة يجب ألا يمسها.",
+  "The only methods left that could reach {{name}} will be on channels that are switched off, so pages will not reach them until a channel is switched on or they add another method.": "الطرق المتبقية الوحيدة التي قد تصل إلى {{name}} ستكون على قنوات متوقفة، لذا لن تصله الاستدعاءات حتى تُشغَّل إحدى القنوات أو يضيف طريقة أخرى.",
   "The only methods {{name}} will have left are ones whose last pages were not delivered, so pages may not reach them until they add another method.": "لن يبقى لدى {{name}} سوى طرق لم تُسلَّم آخر الاستدعاءات المرسلة إليها، لذا قد لا تصله الاستدعاءات حتى يضيف طريقة أخرى.",
   "The only one there is": "الوحيدة الموجودة",
   "The only repository AI can work in.": "المستودع الوحيد الذي يمكن للذكاء الاصطناعي العمل فيه.",

@@ -51363,6 +51363,7 @@
   "The on-call rules, monitors and templates that page this policy. It pages nobody until one of them does.": "De vagtregler, monitorer og skabeloner, der udløser denne politik. Den tilkalder ingen, før en af dem udløser den.",
   "The one device at this address": "Den eneste enhed på denne adresse",
   "The ones you may add user overrides on. Untick any it should leave alone.": "Dem, du må tilføje brugertilsidesættelser på. Fjern markeringen ved dem, det skal lade være.",
+  "The only methods left that could reach {{name}} will be on channels that are switched off, so pages will not reach them until a channel is switched on or they add another method.": "De eneste metoder, der så kunne nå {{name}}, bruger kanaler, der er slået fra, så tilkald når ikke frem til vedkommende, før en kanal er slået til, eller der er tilføjet en anden metode.",
   "The only methods {{name}} will have left are ones whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} har så kun metoder tilbage, hvor de seneste tilkald ikke blev leveret, så tilkald når måske ikke frem til vedkommende, før der er tilføjet en anden metode.",
   "The only one there is": "Den eneste, der findes",
   "The only repository AI can work in.": "Det eneste repository, AI kan arbejde i.",
