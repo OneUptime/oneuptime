@@ -10,6 +10,7 @@ use crate::auth::{
 use crate::js::{
     is_js_whitespace, is_safe_integer, js_number, js_number_to_string, js_parse_int, js_string,
 };
+use crate::markdown_files::{read_record_files, record_not_found, MarkdownFilesResolver};
 use crate::record_ownership::read_record_ownership;
 use crate::wire_response::encode_row_for_wire;
 use async_trait::async_trait;
@@ -21,10 +22,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::Router;
 use ou_auth::request_origin::{RequestOrigin, RequestOriginReader};
-use ou_crypto::extract_inline_image_tokens;
 use ou_db_pg::rbac::answer_of_create;
 use ou_db_pg::{
-    has_markdown_columns, is_retired_column, list_order_spec, parse_list_changes, validate_uuid,
+    can_show_markdown_files, is_retired_column, list_order_spec, parse_list_changes, validate_uuid,
     CreateBy, DatabaseRequestType, DbError, DeleteBy, FindBy, InteractionProps, OwnerTableRegistry,
     PgExecutor, PgHooks, PgService, PgServiceConfig, ReadReplicaRouter, UpdateBy,
 };
@@ -74,49 +74,6 @@ pub fn model_named_with_capitals(lower: &str) -> Option<&'static str> {
     MODELS_NAMED_WITH_CAPITALS.get(lower).copied()
 }
 
-/// Descriptor of an inline Markdown file returned by `GET|POST /<path>/:id/markdown-files`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MarkdownFileEntry {
-    /// Inline image access token.
-    pub token: String,
-    /// Original file name.
-    pub name: String,
-    /// MIME content type.
-    pub content_type: String,
-    /// Base64-encoded file bytes.
-    pub data_base64: String,
-}
-
-/// Pluggable inline Markdown file reader backing `GET|POST /<path>/:id/markdown-files`.
-#[async_trait]
-pub trait MarkdownFilesResolver: Send + Sync {
-    /// Resolves inline image tokens extracted from a caller-readable record.
-    /// Returns `(files_found, left_out_tokens)`.
-    async fn resolve_tokens(
-        &self,
-        tokens: &[String],
-        props: &InteractionProps,
-    ) -> Result<(Vec<MarkdownFileEntry>, Vec<String>), DbError>;
-}
-
-/// Test `MarkdownFilesResolver` returning tokens as `leftOut` when no blob store is wired.
-#[cfg(any(test, feature = "testkit"))]
-#[derive(Debug, Default)]
-pub struct NoopMarkdownFilesResolver;
-
-#[cfg(any(test, feature = "testkit"))]
-#[async_trait]
-impl MarkdownFilesResolver for NoopMarkdownFilesResolver {
-    async fn resolve_tokens(
-        &self,
-        tokens: &[String],
-        _props: &InteractionProps,
-    ) -> Result<(Vec<MarkdownFileEntry>, Vec<String>), DbError> {
-        Ok((Vec::new(), tokens.to_vec()))
-    }
-}
-
 /// Configuration for building a `BaseApiRouter`.
 pub struct BaseApiConfig {
     /// Underlying Postgres executor (`SqlxPgExecutor` or `InMemoryPgExecutor`).
@@ -127,7 +84,7 @@ pub struct BaseApiConfig {
     pub service_config: PgServiceConfig,
     /// Optional per-model `PgHooks` overrides keyed by exact Postgres table name.
     pub hooks: HashMap<&'static str, Arc<dyn PgHooks>>,
-    /// Optional inline Markdown file resolver for `/:id/markdown-files`.
+    /// Reads the pictures records show in Markdown. Without it `/:id/markdown-files` is not served.
     pub markdown_files_resolver: Option<Arc<dyn MarkdownFilesResolver>>,
     /// Optional URL mount prefix (e.g. `""` or `"/api"`).
     pub mount_prefix: String,
@@ -196,7 +153,8 @@ impl BaseApiState {
         }
     }
 
-    /// Reads the images of a record's Markdown with `resolver`.
+    /// Reads the pictures records show in Markdown with `resolver`. Without one
+    /// `/:id/markdown-files` is not served.
     pub fn with_markdown_files(mut self, resolver: Arc<dyn MarkdownFilesResolver>) -> Self {
         self.markdown_resolver = Some(resolver);
         self
@@ -479,28 +437,18 @@ impl BaseApiRouter {
             );
 
             // Conditional: GET|POST <path>/{id}/markdown-files
-            if has_markdown_columns(table) {
+            let files = state.markdown_resolver.clone();
+            if let Some(files) = files.filter(|_| can_show_markdown_files(table)) {
                 summary.markdown_files_models += 1;
                 let md_path = format!("{base}/{{id}}/markdown-files");
-                router = router.route(
-                    &md_path,
-                    get(
-                        move |State(st): State<BaseApiState>,
-                              Path(id): Path<String>,
-                              headers: HeaderMap,
-                              Query(qp): Query<HashMap<String, String>>| async move {
-                            handle_markdown_files(&st, table, id, headers, qp).await
-                        },
-                    )
-                    .post(
-                        move |State(st): State<BaseApiState>,
-                              Path(id): Path<String>,
-                              headers: HeaderMap,
-                              Query(qp): Query<HashMap<String, String>>| async move {
-                            handle_markdown_files(&st, table, id, headers, qp).await
-                        },
-                    ),
-                );
+                let answer =
+                    move |State(st): State<BaseApiState>,
+                          Path(id): Path<String>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>| async move {
+                        handle_markdown_files(&st, files.as_ref(), table, id, headers, qp).await
+                    };
+                router = router.route(&md_path, get(answer.clone()).post(answer));
             }
 
             // Conditional: POST <path>/record-ownership

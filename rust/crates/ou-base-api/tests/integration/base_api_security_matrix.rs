@@ -638,7 +638,7 @@ fn router_over(exec: &Arc<InMemoryPgExecutor>, resolver: Arc<dyn AuthResolver>) 
         auth_resolver: resolver,
         service_config: PgServiceConfig::default(),
         hooks: HashMap::new(),
-        markdown_files_resolver: None,
+        markdown_files_resolver: Some(Arc::new(FailingMarkdownResolver)),
         mount_prefix: "/api".to_string(),
     })
 }
@@ -1058,19 +1058,27 @@ async fn req_raw(
     Ok((status, hdrs, String::from_utf8(bytes.to_vec())?))
 }
 
+/// Hands out no picture: each read of one fails.
 #[derive(Debug)]
-struct FailingMarkdownResolver;
+pub(crate) struct FailingMarkdownResolver;
 
 #[async_trait::async_trait]
 impl ou_base_api::MarkdownFilesResolver for FailingMarkdownResolver {
-    async fn resolve_tokens(
+    async fn markdown_custom_fields(
         &self,
-        _tokens: &[String],
+        _definitions: &'static str,
+        _project_id: Uuid,
+    ) -> Result<Vec<String>, DbError> {
+        Err(DbError::TooManyRequests("rate limited".to_string()))
+    }
+
+    async fn hand_out(
+        &self,
+        _references: Vec<ou_base_api::MarkdownFileReference>,
+        _project_id: Uuid,
         _props: &ou_db_pg::InteractionProps,
-    ) -> Result<(Vec<ou_base_api::MarkdownFileEntry>, Vec<String>), ou_db_pg::DbError> {
-        Err(ou_db_pg::DbError::TooManyRequests(
-            "rate limited".to_string(),
-        ))
+    ) -> Result<ou_base_api::MarkdownFiles, DbError> {
+        Err(DbError::TooManyRequests("rate limited".to_string()))
     }
 }
 
@@ -1316,17 +1324,6 @@ async fn router_edges(ids: &dyn Identities) -> Result<(), Box<dyn std::error::Er
         .add_api_key(P1, "Viewer", vec![UserPermission::allow("Viewer")])
         .await?;
 
-    // Test NoopMarkdownFilesResolver directly too
-    let def_md = ou_base_api::NoopMarkdownFilesResolver;
-    let (def_files, def_left) = ou_base_api::MarkdownFilesResolver::resolve_tokens(
-        &def_md,
-        &["tok1".to_string()],
-        &ou_db_pg::InteractionProps::root(),
-    )
-    .await?;
-    assert!(def_files.is_empty());
-    assert_eq!(def_left, vec!["tok1".to_string()]);
-
     let app = BaseApiRouter::build(BaseApiConfig {
         executor: executor.clone(),
         auth_resolver: ids.resolver(true),
@@ -1339,7 +1336,7 @@ async fn router_edges(ids: &dyn Identities) -> Result<(), Box<dyn std::error::Er
         mount_prefix: "/api".to_string(),
     });
 
-    // Seed an Incident with duplicate inline markdown tokens!
+    // An incident that shows the same picture twice.
     let (st, created) = req_json(
         &app,
         Method::POST,
@@ -1348,7 +1345,7 @@ async fn router_edges(ids: &dyn Identities) -> Result<(), Box<dyn std::error::Er
         Some(json!({
             "data": {
                 "title": "Comma, \"Quoted\"\nIncident",
-                "description": "See ![a](/file/tok-dup) and again ![b](/file/tok-dup)"
+                "description": "See ![a](/file/image/access-token/ab12) and again ![b](/file/image/access-token/ab12)"
             }
         })),
     )
@@ -1594,12 +1591,12 @@ async fn base_api_mounts_all_654_crud_models_and_conditional_routes(
         auth_resolver: Arc::new(InMemoryAuthResolver::new("s")),
         service_config: PgServiceConfig::default(),
         hooks: HashMap::new(),
-        markdown_files_resolver: None,
+        markdown_files_resolver: Some(Arc::new(FailingMarkdownResolver)),
         mount_prefix: "/api".into(),
     });
     assert_eq!(summary.total_pg_models, 707);
     assert_eq!(summary.mounted_crud_models, 654);
-    assert_eq!(summary.markdown_files_models, 73);
+    assert_eq!(summary.markdown_files_models, 80);
     assert_eq!(summary.record_ownership_models, 44);
     assert_eq!(summary.move_in_list_models, 45);
 
