@@ -401,6 +401,12 @@ pub trait AccountMailer: Send + Sync + std::fmt::Debug {
         );
     }
 
+    /// The job that sends `mail`, as [`AccountMailer::job_of`] gives one. `None` where there is no
+    /// queue: [`AccountMailer::send_extended`] sends it then.
+    fn job_of_extended(&self, _mail: &ExtendedAccountMail) -> Option<JobWithRecord> {
+        None
+    }
+
     /// [`AccountMailer::send`] of a link somebody asked for by typing the
     /// address, which says when, from where and on which device: anybody who
     /// knows an address can ask, and so its owner tells a stranger's request
@@ -421,6 +427,12 @@ pub trait AccountMailer: Send + Sync + std::fmt::Debug {
     /// that cannot says so in the log.
     async fn send_page_address_changed(&self, mail: PageAddressChangedMail) {
         tracing::warn!(private_user_id = %mail.private_user_id, "{NOT_SENT}");
+    }
+
+    /// The job that sends `mail`, as [`AccountMailer::job_of`] gives one. `None` where there is no
+    /// queue: [`AccountMailer::send_page_address_changed`] sends it then.
+    fn job_of_page_address_changed(&self, _mail: &PageAddressChangedMail) -> Option<JobWithRecord> {
+        None
     }
 }
 

@@ -31,6 +31,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::owed_emails::send_queued_emails;
 use ou_notifications::NotificationAccountMailer;
 use ou_testkit::{or_skip, TestPgDatabase};
 use parking_lot::Mutex;
@@ -89,6 +90,7 @@ struct Page {
     connection: Uuid,
     scim: Router,
     identity: Arc<IdentityAppState>,
+    mail: MailService,
     outbox: Outbox,
 }
 
@@ -151,7 +153,7 @@ impl Page {
             Arc::new(fetcher),
         )?
         .with_mailer(Arc::new(NotificationAccountMailer::new(
-            mail,
+            mail.clone(),
             "https://oneuptime.test",
         )));
         invitations.fill(Arc::new(IdentityPrivateUserInvitations::new(
@@ -182,6 +184,7 @@ impl Page {
             connection,
             scim: build_pg_scim_identity_router(Arc::new(scim)),
             identity: Arc::new(identity),
+            mail,
             outbox,
         }))
     }
@@ -219,15 +222,10 @@ impl Page {
         answer(build_identity_router(Arc::clone(&self.identity)), request).await
     }
 
-    /// The emails that were sent, by whom they go to, once there are `count`: a request does not
-    /// wait for its email.
-    async fn emails(&self, count: usize) -> TestResult<Vec<EmailMessage>> {
-        let sent = async {
-            while self.outbox.0.lock().len() < count {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(20), sent).await?;
+    /// The emails that were sent, by whom they go to, those included that wait in the queue: each
+    /// was written there together with its reader.
+    async fn emails(&self) -> TestResult<Vec<EmailMessage>> {
+        send_queued_emails(&self.pool, &self.mail).await?;
         let mut emails = self.outbox.0.lock().clone();
         emails.sort_by(|one, other| one.to.cmp(&other.to));
         Ok(emails)
@@ -271,7 +269,7 @@ async fn a_reader_sets_their_password_by_the_link_of_their_invitation() -> TestR
     let (_, answer) = page.ask(Method::POST, "Bulk", &bulk).await?;
     assert_eq!(answer["Operations"][0]["status"], "201", "{answer}");
 
-    let emails = page.emails(2).await?;
+    let emails = page.emails().await?;
     assert_eq!(emails.len(), 2);
     for (email, reader) in emails.iter().zip(["ada@acme.test", "bob@acme.test"]) {
         assert_eq!(email.to, reader);
@@ -355,7 +353,7 @@ async fn an_invitation_is_counted_as_one_the_team_sends() -> TestResult {
         .await?;
     assert_eq!(page.add("cat@acme.test").await?.0, StatusCode::CREATED);
     assert_eq!(page.has_link("cat@acme.test").await?, [false]);
-    let sent = page.emails(1).await?;
+    let sent = page.emails().await?;
     let to: Vec<&str> = sent.iter().map(|email| email.to.as_str()).collect();
     assert_eq!(to, ["ada@acme.test"]);
     Ok(())

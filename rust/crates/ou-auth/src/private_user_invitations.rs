@@ -16,6 +16,9 @@
 //! The address a status page's private user had is told in the same way that it was changed, in the
 //! page's language (`PrivateUserEmailAddressChangedNotice`, #10156): it names only a part of the
 //! new address, and holds no link, as somebody else may read the old mailbox.
+//!
+//! Each is a job of the queue where the mailer has one, which the hooks write together with the
+//! private user or their new address.
 
 use crate::account_mail::StatusPageEmailDelivery;
 use crate::account_mail::{mask_email_address, PageAddressChangedMail};
@@ -30,6 +33,7 @@ use crate::store::{IdentityStore, PrivateResourceKind};
 use crate::AuthError;
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::private_user_invitations::{
     InvitationCount, InvitationDecision, PrivateUserAddressChange, PrivateUserInvitation,
     PrivateUserInvitations, PrivateUserResource,
@@ -75,6 +79,92 @@ impl IdentityPrivateUserInvitations {
             limits,
         }
     }
+
+    /// The email of `invitation`, or `None` when its resource is gone.
+    async fn invitation_mail(
+        &self,
+        invitation: &PrivateUserInvitation,
+    ) -> Result<Option<ExtendedAccountMail>, AuthError> {
+        let kind = resource_kind(invitation.kind);
+        let read = self
+            .store
+            .find_private_resource_details(kind, &invitation.resource_id);
+        let Some(details) = read.await? else {
+            return Ok(None);
+        };
+        let resource = details.config;
+        let name = match (invitation.kind, resource.name.trim()) {
+            (PrivateUserResource::Dashboard, "") => "Dashboard".to_string(),
+            (PrivateUserResource::Form, "") => "Form".to_string(),
+            (_, name) => name.to_string(),
+        };
+        let mail_kind = match invitation.kind {
+            PrivateUserResource::StatusPage => ExtendedAccountMailKind::StatusPageInvitation,
+            PrivateUserResource::Dashboard | PrivateUserResource::Form => {
+                ExtendedAccountMailKind::PrivateUserInvitation
+            }
+        };
+        let link = invitation_link(invitation.kind, &resource.public_url, &invitation.token);
+        let is_of_a_page = invitation.kind == PrivateUserResource::StatusPage;
+        let page = StatusPageEmailDelivery {
+            status_page_id: resource.resource_id,
+            logo_url: details.logo_url,
+            smtp_config_id: details.smtp_config_id,
+        };
+        Ok(Some(ExtendedAccountMail {
+            kind: mail_kind,
+            to: invitation.email.clone(),
+            subject: format!("You have been invited to {name}"),
+            link: Some(link),
+            home_url: Some(resource.public_url),
+            resource_name: Some(name),
+            project_id: Some(resource.project_id),
+            origin: None,
+            status_page_delivery: is_of_a_page.then_some(page),
+            sso_projects: Vec::new(),
+            has_more_sso_projects: false,
+            language: None,
+        }))
+    }
+
+    /// The email that tells of `change`, or `None` when its status page is gone.
+    async fn address_changed_mail(
+        &self,
+        change: &PrivateUserAddressChange,
+    ) -> Result<Option<PageAddressChangedMail>, AuthError> {
+        let kind = PrivateResourceKind::StatusPage;
+        let read = self
+            .store
+            .find_private_resource_details(kind, &change.status_page_id);
+        let Some(details) = read.await? else {
+            return Ok(None);
+        };
+        let page = details.config;
+        let language = change.language.as_deref().and_then(to_supported_language);
+        let language = language.filter(|language| *language != DEFAULT_LANGUAGE);
+        let reader = EmailReader {
+            timezone: None,
+            clock_format: None,
+            language,
+        };
+        let changed_at = RequestOriginEmailVars::written_for(reader, None, Utc::now()).requested_at;
+        Ok(Some(PageAddressChangedMail {
+            to: change.previous_email.clone(),
+            private_user_id: change.private_user_id.clone(),
+            page_name: page.name.trim().to_string(),
+            page_url: page.public_url,
+            project_id: page.project_id,
+            delivery: StatusPageEmailDelivery {
+                status_page_id: page.resource_id,
+                logo_url: details.logo_url,
+                smtp_config_id: details.smtp_config_id,
+            },
+            masked_address: mask_email_address(&change.new_email),
+            changed_by: change.changed_by,
+            changed_at,
+            language: language.map(str::to_string),
+        }))
+    }
 }
 
 /// The resource as the identity routes name it.
@@ -86,12 +176,13 @@ const fn resource_kind(resource: PrivateUserResource) -> PrivateResourceKind {
     }
 }
 
-/// A refusal of the counts, as the create answers it.
+/// A refusal of the counts, or of the store, as the write answers it.
 fn refused(error: AuthError) -> DbError {
     match error {
         AuthError::Thrown { error, .. } => refused(*error),
         AuthError::TooManyRequests(message) => DbError::TooManyRequests(message),
         AuthError::ServiceUnavailable(message) => DbError::ServiceUnavailable(message),
+        AuthError::Internal(message) => DbError::Database(message),
         other => DbError::BadData(other.to_string()),
     }
 }
@@ -199,102 +290,41 @@ impl PrivateUserInvitations for IdentityPrivateUserInvitations {
         }
     }
 
+    async fn job_of(
+        &self,
+        invitation: &PrivateUserInvitation,
+    ) -> Result<Option<JobWithRecord>, DbError> {
+        let mail = self.invitation_mail(invitation).await.map_err(refused)?;
+        Ok(mail.and_then(|mail| self.mailer.job_of_extended(&mail)))
+    }
+
     async fn send(&self, invitation: PrivateUserInvitation) {
-        let kind = resource_kind(invitation.kind);
-        let details = match self
-            .store
-            .find_private_resource_details(kind, &invitation.resource_id)
-            .await
-        {
-            Ok(Some(details)) => details,
-            Ok(None) => return,
+        match self.invitation_mail(&invitation).await {
+            Ok(Some(mail)) => self.mailer.send_extended(mail).await,
+            Ok(None) => {}
             Err(error) => {
                 tracing::error!(%error, "A private user's invitation was not sent: its resource could not be read.");
-                return;
             }
-        };
-        let resource = &details.config;
-        let name = match (invitation.kind, resource.name.trim()) {
-            (PrivateUserResource::Dashboard, "") => "Dashboard".to_string(),
-            (PrivateUserResource::Form, "") => "Form".to_string(),
-            (_, name) => name.to_string(),
-        };
-        let mail_kind = match invitation.kind {
-            PrivateUserResource::StatusPage => ExtendedAccountMailKind::StatusPageInvitation,
-            PrivateUserResource::Dashboard | PrivateUserResource::Form => {
-                ExtendedAccountMailKind::PrivateUserInvitation
-            }
-        };
-        let status_page_delivery =
-            (invitation.kind == PrivateUserResource::StatusPage).then(|| StatusPageEmailDelivery {
-                status_page_id: resource.resource_id.clone(),
-                logo_url: details.logo_url.clone(),
-                smtp_config_id: details.smtp_config_id.clone(),
-            });
-        self.mailer
-            .send_extended(ExtendedAccountMail {
-                kind: mail_kind,
-                to: invitation.email,
-                subject: format!("You have been invited to {name}"),
-                link: Some(invitation_link(
-                    invitation.kind,
-                    &resource.public_url,
-                    &invitation.token,
-                )),
-                home_url: Some(resource.public_url.clone()),
-                resource_name: Some(name),
-                project_id: Some(resource.project_id.clone()),
-                origin: None,
-                status_page_delivery,
-                sso_projects: Vec::new(),
-                has_more_sso_projects: false,
-                language: None,
-            })
-            .await;
+        }
+    }
+
+    async fn job_of_address_change(
+        &self,
+        change: &PrivateUserAddressChange,
+    ) -> Result<Option<JobWithRecord>, DbError> {
+        let mail = self.address_changed_mail(change).await.map_err(refused)?;
+        Ok(mail.and_then(|mail| self.mailer.job_of_page_address_changed(&mail)))
     }
 
     async fn tell_previous_address(&self, change: PrivateUserAddressChange) {
-        let private_user_id = change.private_user_id;
-        let kind = PrivateResourceKind::StatusPage;
-        let read = self
-            .store
-            .find_private_resource_details(kind, &change.status_page_id)
-            .await;
-        let details = match read {
-            Ok(Some(details)) => details,
-            Ok(None) => return,
+        match self.address_changed_mail(&change).await {
+            Ok(Some(mail)) => self.mailer.send_page_address_changed(mail).await,
+            Ok(None) => {}
             Err(error) => {
+                let private_user_id = &change.private_user_id;
                 tracing::error!(%private_user_id, %error, "A status page's private user was not told that their address was changed: the page could not be read.");
-                return;
             }
-        };
-        let page = details.config;
-        let language = change.language.as_deref().and_then(to_supported_language);
-        let language = language.filter(|language| *language != DEFAULT_LANGUAGE);
-        let reader = EmailReader {
-            timezone: None,
-            clock_format: None,
-            language,
-        };
-        let changed_at = RequestOriginEmailVars::written_for(reader, None, Utc::now()).requested_at;
-        self.mailer
-            .send_page_address_changed(PageAddressChangedMail {
-                to: change.previous_email,
-                private_user_id,
-                page_name: page.name.trim().to_string(),
-                page_url: page.public_url,
-                project_id: page.project_id,
-                delivery: StatusPageEmailDelivery {
-                    status_page_id: page.resource_id,
-                    logo_url: details.logo_url,
-                    smtp_config_id: details.smtp_config_id,
-                },
-                masked_address: mask_email_address(&change.new_email),
-                changed_by: change.changed_by,
-                changed_at,
-                language: language.map(str::to_string),
-            })
-            .await;
+        }
     }
 }
 

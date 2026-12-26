@@ -23,6 +23,8 @@ pub(crate) struct InvitationCarry {
     pub resource_id: String,
     /// Set as the create succeeds: from then on the invitation may have gone out.
     pub is_sending: bool,
+    /// The invitation, where no job sends it: it is sent as the create succeeds.
+    pub unsent: Option<PrivateUserInvitation>,
 }
 
 /// Who changes the addresses `update_by` writes (`getPrivateUserEmailAddressChanger`): a request's
