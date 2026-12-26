@@ -647,7 +647,12 @@ async fn private_sso_session_binding_enforces_provider_lifecycle_and_sso_only_in
         .await?;
     assert!(
         store
-            .renew_private_session(kind, &saml_sess2.id, &PrivateSessionClient::default())
+            .renew_private_session(
+                kind,
+                &saml_sess2.id,
+                &saml_sess2.refresh_token,
+                &PrivateSessionClient::default()
+            )
             .await?
             .is_none(),
         "disabled SAML provider must reject renewal"
@@ -782,11 +787,26 @@ async fn a_readers_session_lasts_no_longer_than_its_page_says() -> TestResult {
         .create_private_session(kind, &sp_id, &reader.id)
         .await?;
     assert!(session.expires_at <= in_an_hour, "{}", session.expires_at);
+    let token = &session.refresh_token;
     let renewed = store
-        .renew_private_session(kind, &session.id, &PrivateSessionClient::default())
+        .renew_private_session(kind, &session.id, token, &PrivateSessionClient::default())
         .await?
         .ok_or("renewed")?;
     assert!(renewed.expires_at <= in_an_hour, "{}", renewed.expires_at);
+
+    // The token that was replaced names the session for a day at most.
+    let again = store.find_live_private_session(kind, token).await?;
+    assert_eq!(again.map(|again| again.id), Some(session.id.clone()));
+    sqlx::query(
+        r#"UPDATE "StatusPagePrivateUserSession" SET "updatedAt" = now() - interval '25 hours'
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&session.id)?)
+    .execute(&pool)
+    .await?;
+    let again = store.find_live_private_session(kind, token).await?;
+    assert!(again.is_none());
+    let token = &renewed.refresh_token;
 
     // Signed in two hours ago: past the page's hour, so it ends instead of renewing.
     sqlx::query(
@@ -797,7 +817,7 @@ async fn a_readers_session_lasts_no_longer_than_its_page_says() -> TestResult {
     .execute(&pool)
     .await?;
     assert!(store
-        .renew_private_session(kind, &session.id, &PrivateSessionClient::default())
+        .renew_private_session(kind, &session.id, token, &PrivateSessionClient::default())
         .await?
         .is_none());
     let (revoked, reason): (bool, Option<String>) = sqlx::query_as(

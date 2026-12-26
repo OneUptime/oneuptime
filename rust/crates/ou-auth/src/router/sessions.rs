@@ -12,6 +12,10 @@ use std::collections::HashSet;
 /// and refused in Node's words for why (`SessionEndedException`); its
 /// renewal keeps when its person was last active, as the refresh reports
 /// it, and gives an access token that lives no longer than the session.
+/// A renewal made again with the same token - by a second tab at the same
+/// moment, or by a phone that never got the first answer - is given the
+/// same refresh token as the first: refused, it took the first one's
+/// cookies away too, and the person was signed out in every tab.
 pub(super) async fn handle_refresh_token(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
@@ -92,7 +96,10 @@ pub(super) async fn handle_refresh_token(
         device_os: device.device_os,
         device_browser: device.device_browser,
     };
-    let Some(session) = store.renew_session(&session.id, &renewal).await? else {
+    let renewed = store
+        .renew_session(&session.id, refresh_token, &renewal)
+        .await?;
+    let Some(session) = renewed else {
         return refuse(ended_session_refusal(&state, refresh_token).await?);
     };
 

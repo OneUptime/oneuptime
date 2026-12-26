@@ -311,6 +311,56 @@ async fn a_renewal_keeps_the_reported_activity() -> TestResult {
     Ok(())
 }
 
+/// A token sent twice - by two tabs at the same moment, or by a phone that
+/// never got the first answer - is given the same session each time, by the
+/// same new token. Before, the second was refused, and the refusal took away
+/// the cookies the first had just been given. Once the new token has been
+/// renewed itself, the old one is spent; and a sign-out with a token that
+/// was replaced ends the session for the one that replaced it too.
+async fn a_token_sent_twice_is_given_the_same_session() -> TestResult {
+    let app = app(None)?;
+    account(&app).await?;
+    let (token, session) = sign_in(&app).await?;
+    let body = json!({ "refreshToken": token });
+    let (first, second) = tokio::join!(
+        refresh(&app, None, body.clone()),
+        refresh(&app, None, body.clone()),
+    );
+    let later = refresh(&app, None, body.clone()).await;
+    let mut given = Vec::new();
+    for answered in [first, second, later] {
+        let (status, _, answer) = answered?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        given.push(answer["refreshToken"].clone());
+    }
+    let renewed = given.first().and_then(Value::as_str);
+    let renewed = renewed.ok_or("no refresh token")?;
+    assert_ne!(renewed, token);
+    assert!(given.iter().all(|one| one == renewed), "{given:?}");
+    let live = app
+        .store
+        .find_live_session_by_refresh_token(renewed)
+        .await?;
+    assert_eq!(live.ok_or("not renewed")?.id, session);
+
+    let (status, _, answer) = refresh(&app, None, json!({ "refreshToken": renewed })).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let newest = answer["refreshToken"].as_str().ok_or("no refresh token")?;
+    let (status, _, answer) = refresh(&app, None, body).await?;
+    assert_eq!((status, answer), refused(EXPIRED));
+    let live = app.store.find_live_session_by_refresh_token(newest).await?;
+    assert_eq!(live.ok_or("ended by a spent token")?.id, session);
+
+    let sign_out = json!({ "refreshToken": renewed });
+    let (status, _, answer) = app.post("/api/identity/logout", sign_out).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    for ended in [renewed, newest] {
+        let (status, _, answer) = refresh(&app, None, json!({ "refreshToken": ended })).await?;
+        assert_eq!((status, answer), refused(EXPIRED));
+    }
+    Ok(())
+}
+
 /// Each refusal ends the session it names, for Node's reason; a session
 /// ended as it was renewed is refused for why it ended. Session lengths
 /// that cannot be read renew nothing.
@@ -467,6 +517,7 @@ ou_auth::twin_tests!(
     a_refused_refresh_takes_every_cookie_away_as_nodes_does,
     a_session_the_lengths_ended_is_refused_in_nodes_words,
     a_renewal_keeps_the_reported_activity,
+    a_token_sent_twice_is_given_the_same_session,
     refused_sessions_are_ended_for_nodes_reasons,
     an_sso_sign_in_lives_no_longer_than_the_sso_length,
     sign_in_checks_session_lengths_before_creating_session_and_caps_access_token_ttl,

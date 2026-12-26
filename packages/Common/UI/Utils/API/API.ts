@@ -717,13 +717,13 @@ class BaseAPI extends API {
    * realtime socket's handshake. Those call it before (or after) and carry on.
    *
    * Concurrent callers share one refresh, in this tab and across tabs. The
-   * server rotates the refresh token on every use, and a token that has
-   * already been rotated no longer matches a session: that refresh gets a 401
-   * and a response that clears every session cookie, including the ones the
-   * winning refresh just set. So two tabs that both notice an expired session
-   * and both refresh would log each other out. The refresh therefore runs
-   * under a cross-tab lock, and a tab that gets the lock just after another
-   * tab refreshed reuses that result instead of spending the stale token.
+   * server rotates the refresh token on every use. Refreshes with the same
+   * token are given the same new one, but a token whose successor has been
+   * used no longer matches a session: that refresh gets a 401 and a response
+   * that clears every session cookie, which signs the person out in every
+   * tab. The refresh therefore runs under a cross-tab lock, and a tab that
+   * gets the lock just after another tab refreshed reuses that result instead
+   * of refreshing again.
    */
   public static async refreshSession(): Promise<boolean> {
     try {
@@ -860,9 +860,10 @@ class BaseAPI extends API {
   }
 
   /*
-   * Web Locks serialise the refresh across every tab of this origin. Where
-   * they are unavailable the refresh simply runs, which is what happened
-   * before this lock existed.
+   * Web Locks serialise the refresh across every tab of this origin. A
+   * browser has them only over HTTPS and on localhost. Elsewhere the refresh
+   * simply runs, beside those of other tabs, and the server gives them all
+   * the same session.
    */
   private static async runWithSessionLock(
     sessionName: string,

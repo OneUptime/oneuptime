@@ -29,6 +29,7 @@ use helpers::*;
 
 use crate::account_links::hash_link_token;
 use crate::attribution::{SignUpAttribution, UtmAttribution};
+use crate::crypto_tokens::{successor_of_refresh_token, REPLACED_REFRESH_TOKEN_HOURS};
 use crate::first_admin::FIRST_ACCOUNT_LOCK_SQL;
 use crate::identity_provider_sign_out::OidcSessionSignIn;
 use crate::passkeys::StoredWebAuthnCredential;
@@ -333,6 +334,11 @@ impl PgIdentityStore {
 
     fn hash(&self, token: &str) -> String {
         hash_link_token(token, &self.encryption_secret)
+    }
+
+    /// The refresh token that a renewal gives for `refresh_token`.
+    fn successor(&self, refresh_token: &str) -> String {
+        successor_of_refresh_token(refresh_token, &self.encryption_secret)
     }
 
     /// `value` as Node reads an encrypted column: decrypted when it is

@@ -12,7 +12,9 @@ pub use trait_def::{IdentityStore, SessionRenewal};
 use in_memory::{insert_account, write_account, InMemoryInvitationMeta};
 
 use crate::attribution::SignUpAttribution;
-use crate::crypto_tokens::generate_opaque_token;
+use crate::crypto_tokens::{
+    generate_opaque_token, successor_of_refresh_token, REPLACED_REFRESH_TOKEN_HOURS,
+};
 use crate::identity_provider_sign_out::{is_usable_saml_sign_out_value, OidcSessionSignIn};
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::request_origin::{
