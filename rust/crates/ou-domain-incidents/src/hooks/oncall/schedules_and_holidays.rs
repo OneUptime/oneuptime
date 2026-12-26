@@ -2,6 +2,7 @@ use super::already_paged::Responder;
 use super::*;
 use crate::policy_runs::policy_notices::{RowAdded, RowsBeingRemoved, RuleRow};
 use crate::policy_runs::schedule_handoff::ServerUrl;
+use crate::policy_runs::shift_reminders::renew_calendar_feeds;
 use ou_model_hooks::schedules_due::{leave_due, BY_ID, OFF_ON_CALENDARS};
 
 // ============================================================================
@@ -385,15 +386,20 @@ impl ModelHooks for ScheduleHooks {
         ))
     }
 
-    /// The layers of a schedule in another time zone move with it: a 09:00 hand-off stays at
-    /// 09:00. Once all of them have, who is on call is worked out, and whoever comes or goes is
-    /// told; the hand-off job makes up for a server that stops before it.
+    /// A new name is in the calendars that show the schedule from their next fetch on. The layers
+    /// of a schedule in another time zone move with it: a 09:00 hand-off stays at 09:00. Once all
+    /// of them have, who is on call is worked out, and whoever comes or goes is told; the hand-off
+    /// job makes up for a server that stops before it.
     async fn on_update_success(
         &self,
         ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        let is_renamed = on_update.update_by.data.contains_key("name");
+        if let Some(pool) = self.postgres.as_ref().filter(|_| is_renamed) {
+            renew_calendar_feeds(pool, updated_ids).await;
+        }
         let Some(TimezoneMoves(moves)) = on_update.carry_forward.take::<TimezoneMoves>() else {
             return Ok(());
         };

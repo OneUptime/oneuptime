@@ -256,7 +256,7 @@ rust/crates/ou-domain-incidents/src/policy_runs/schedule_roster.rs
   run_tell_layer_changes: UPDATE OnCallDutyPolicySchedule - Node: ScheduleLayerChanges.tell, without hooks
 
 rust/crates/ou-domain-incidents/src/policy_runs/shift_reminders.rs
-  propagate_shift_config_change: UPDATE OnCallDutyPolicySchedule - Node: OnCallDutyPolicyScheduleService.bumpShiftConfigVersion, without hooks
+  renew_calendar_feeds: UPDATE OnCallDutyPolicySchedule - Node: OnCallDutyPolicyScheduleService.bumpShiftConfigVersion, without hooks
 
 rust/crates/ou-domain-incidents/src/postmortem_drafts.rs
   write_one: UPDATE Incident - Node: IncidentService.endPostmortemDraftWait, raw SQL

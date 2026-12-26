@@ -1644,14 +1644,33 @@ async fn send_reassigned_notices(
     Ok(())
 }
 
+/// Moves the shift version of `schedule_ids` on (Node's `bumpShiftConfigVersion`), which renews
+/// the on-call calendar feeds: a feed's body is kept for 300 s, and each schedule's shifts over
+/// a feed's window for an hour, under the schedule's `shiftConfigVersion`, so the next poll of
+/// every feed showing the schedule renders it again and works its shifts out anew, and a
+/// calendar app sees by the version that the events changed. Nothing kept needs clearing. Never
+/// fails: what goes wrong is logged.
+pub(crate) async fn renew_calendar_feeds(pool: &PgPool, schedule_ids: &[Uuid]) {
+    if schedule_ids.is_empty() {
+        return;
+    }
+    if let Err(err) = sqlx::query(
+        r#"UPDATE "OnCallDutyPolicySchedule"
+           SET "shiftConfigVersion" = COALESCE("shiftConfigVersion", 0) + 1
+           WHERE "_id" = ANY($1)"#,
+    )
+    .bind(schedule_ids)
+    .execute(pool)
+    .await
+    {
+        tracing::error!(error = %err, "Could not move on the shift version of on-call schedules (best-effort)");
+    }
+}
+
 /// What a change of who is on call tells besides the roster (Node's
-/// `propagateShiftConfigChange`): the schedules' shift version moves on, and the reminders
-/// look again at their people and at `user_ids` ([`run_change_pass`]). Moving the version on
-/// is also what renews the on-call calendar feeds: a feed's body is kept for 300 s, and each
-/// schedule's shifts over a feed's window for an hour, under the schedule's
-/// `shiftConfigVersion`, so the next poll of every feed showing the schedule renders it again
-/// and works its shifts out anew. Nothing kept needs clearing. Never fails: what goes wrong
-/// is logged.
+/// `propagateShiftConfigChange`): the calendar feeds that show the schedules are made again
+/// (`renew_calendar_feeds`), and the reminders look again at their people and at `user_ids`
+/// ([`run_change_pass`]). Never fails: what goes wrong is logged.
 pub async fn propagate_shift_config_change(
     deps: &ShiftReminderDeps<'_>,
     schedule_ids: &[Uuid],
@@ -1660,19 +1679,7 @@ pub async fn propagate_shift_config_change(
     now: DateTime<Utc>,
 ) -> ChangePassStats {
     let schedule_ids = dedupe(schedule_ids.iter().copied());
-    if !schedule_ids.is_empty() {
-        if let Err(err) = sqlx::query(
-            r#"UPDATE "OnCallDutyPolicySchedule"
-               SET "shiftConfigVersion" = COALESCE("shiftConfigVersion", 0) + 1
-               WHERE "_id" = ANY($1)"#,
-        )
-        .bind(&schedule_ids)
-        .execute(deps.pool)
-        .await
-        {
-            tracing::error!(error = %err, "Could not move on the shift version of on-call schedules (best-effort)");
-        }
-    }
+    renew_calendar_feeds(deps.pool, &schedule_ids).await;
     let mut people = user_ids.to_vec();
     if !schedule_ids.is_empty() {
         match sqlx::query_scalar::<_, Uuid>(
