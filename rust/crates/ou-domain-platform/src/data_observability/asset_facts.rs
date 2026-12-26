@@ -5,6 +5,7 @@
 //! `DataAlertFeedback.ts`, `Common/Types/DataObservability` at `9d77202ce4e`).
 
 use crate::data_observability::metric_rows::MetricDefinition;
+use crate::data_observability::own_reads::OwnReads;
 use chrono::{DateTime, Duration, Utc};
 pub use ou_database_agent::check_types::asset_kind;
 use ou_database_agent::js::utf16_prefix;
@@ -278,12 +279,14 @@ pub fn note_observed_read(state: ReadState, read_at: DateTime<Utc>) -> (ReadStat
 }
 
 /// `trackDataAssetReads`: what a collection's read counter, or the engine's last read, says of
-/// a table's reads; whether its row must be written to keep it.
+/// a table's reads; whether its row must be written to keep it. A read of OneUptime's `own` is
+/// none.
 pub fn track_data_asset_reads(
     previous: Option<ReadState>,
     read_count: Option<u64>,
     seconds_since_read: Option<u64>,
     seconds_since_stats_reset: Option<u64>,
+    own: &OwnReads,
     collected_at: DateTime<Utc>,
 ) -> (ReadState, bool) {
     let previous = previous.unwrap_or_default();
@@ -291,11 +294,21 @@ pub fn track_data_asset_reads(
     let mut state = previous;
     if let Some(since) = seconds_since_read {
         // The engine's own time of the last read: no counter to keep.
-        state = note_observed_read(state, collected_at - seconds(since)).0;
+        let read_at = collected_at - seconds(since);
+        if own.include(read_at) {
+            // Nobody has read it since. Who did before is not known.
+            state.unread_since = state.unread_since.or(Some(read_at));
+        } else {
+            state = note_observed_read(state, read_at).0;
+        }
     } else if let Some(count) = read_count {
         let is_first_count = previous.read_count.is_none();
         let was_reset = previous.read_count.is_some_and(|known| count < known);
-        if !is_first_count && !was_reset && previous.read_count.is_some_and(|known| count > known) {
+        let has_moved = !was_reset && previous.read_count.is_some_and(|known| count > known);
+        if has_moved && own.moved_a_counter(collected_at) {
+            // Somebody else's next read moves it again.
+            state.read_count = Some(count);
+        } else if has_moved {
             // Read between the two collections; within the hour of the last read kept, the
             // counter waits with it.
             let (read, kept) = note_observed_read(state, collected_at);
@@ -581,13 +594,16 @@ mod tests {
     fn reads_are_tracked_to_the_hour() -> Result<(), chrono::ParseError> {
         let at = |text: &str| DateTime::parse_from_rfc3339(text).map(|t| t.to_utc());
         let first = at("2026-01-01T00:00:00Z")?;
+        let none = OwnReads::default();
         // A first count of 0: unread since the counters started.
-        let (state, changed) = track_data_asset_reads(None, Some(0), None, Some(3600), first);
+        let (state, changed) =
+            track_data_asset_reads(None, Some(0), None, Some(3600), &none, first);
         assert!(changed);
         assert_eq!(state.unread_since, Some(at("2025-12-31T23:00:00Z")?));
         // The counter moved: read now.
         let later_at = at("2026-01-01T02:00:00Z")?;
-        let (state, changed) = track_data_asset_reads(Some(state), Some(3), None, None, later_at);
+        let (state, changed) =
+            track_data_asset_reads(Some(state), Some(3), None, None, &none, later_at);
         assert!(changed);
         assert_eq!(
             (state.read_count, state.last_read_at),
@@ -599,10 +615,59 @@ mod tests {
             Some(5),
             None,
             None,
+            &none,
             at("2026-01-01T02:30:00Z")?,
         );
         assert!(!changed);
         assert_eq!(waited.read_count, Some(3));
+        Ok(())
+    }
+
+    #[test]
+    fn what_oneuptime_reads_itself_is_no_read_of_a_table() -> Result<(), chrono::ParseError> {
+        let at = |text: &str| DateTime::parse_from_rfc3339(text).map(|t| t.to_utc());
+        let scan = (at("2026-01-09T09:30:00Z")?, at("2026-01-09T09:32:00Z")?);
+        let after = |last: DateTime<Utc>| OwnReads::new(Some(last), None, vec![scan]);
+        let last_read = at("2026-01-01T07:00:00Z")?;
+        let known = ReadState {
+            read_count: Some(3),
+            last_read_at: Some(last_read),
+            unread_since: Some(last_read),
+        };
+        let (before, now) = (at("2026-01-09T09:30:00Z")?, at("2026-01-09T09:35:00Z")?);
+        // The scan moved the counter: the next collection compares with what it says now.
+        let (state, changed) =
+            track_data_asset_reads(Some(known), Some(4), None, None, &after(before), now);
+        assert!(changed);
+        assert_eq!(
+            state,
+            ReadState {
+                read_count: Some(4),
+                ..known
+            }
+        );
+        // Moved once more, and no scan ran: somebody read it.
+        let then = at("2026-01-09T09:40:00Z")?;
+        let (state, _) =
+            track_data_asset_reads(Some(state), Some(5), None, None, &after(now), then);
+        assert_eq!(
+            (state.read_count, state.last_read_at),
+            (Some(5), Some(then))
+        );
+
+        // An engine that says when it was read last says when the scan read it.
+        let by_time = |state: ReadState, ago: u64| {
+            track_data_asset_reads(Some(state), None, Some(ago), None, &after(before), now).0
+        };
+        assert_eq!(by_time(known, 240), known);
+        assert_eq!(
+            by_time(ReadState::default(), 240).unread_since,
+            Some(at("2026-01-09T09:31:00Z")?)
+        );
+        assert_eq!(
+            by_time(known, 30).last_read_at,
+            Some(at("2026-01-09T09:34:30Z")?)
+        );
         Ok(())
     }
 

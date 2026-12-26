@@ -48,6 +48,8 @@ impl PgProbeWorkStore {
                "claimed" AS (
                  UPDATE "DataStore" AS ds
                  SET "nextContentScanAt" = $2 + INTERVAL '60 minutes',
+                     "contentScanState" = COALESCE(ds."contentScanState", '{}')
+                       || jsonb_build_object('claimedAt', $2::timestamptz),
                      "updatedAt" = CURRENT_TIMESTAMP
                  FROM "due"
                  WHERE ds."_id" = "due"."_id"

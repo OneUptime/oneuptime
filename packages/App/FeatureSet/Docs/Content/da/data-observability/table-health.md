@@ -63,7 +63,7 @@ Hver række bærer `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneu
 
 ## Ubrugte tabeller
 
-Hver motor, der tæller læsninger, viser, hvornår hver tabel sidst blev læst: PostgreSQL's scanninger, MySQL's performance_schema, SQL Servers seeks, scans og lookups og forespørgselshistorikken i Redshift, ClickHouse og Databricks. En læsning, der ses i dine tjenesters databasespans, tæller også.
+Hver motor, der tæller læsninger, viser, hvornår hver tabel sidst blev læst: PostgreSQL's scanninger, MySQL's performance_schema, SQL Servers seeks, scans og lookups og forespørgselshistorikken i Redshift, ClickHouse og Databricks. En læsning, der ses i dine tjenesters databasespans, tæller også. De prøver, som Datasikkerhed tager af en tabel, tæller ikke.
 
 **Ubrugte tabeller** viser de tabeller, ingen har læst i 90 dage, de største først, med hvornår der sidst blev skrevet til hver: en tabel, der stadig skrives til, men aldrig læses, koster sine skrivninger og sin lagerplads. En tæller på 0 ved en tabels første indsamling betyder, at den ikke er blevet læst, siden motorens statistik startede, så en ubrugt tabel vises som ubrugt fra starten.
 

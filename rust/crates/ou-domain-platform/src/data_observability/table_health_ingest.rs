@@ -49,6 +49,7 @@ use crate::data_observability::lineage::columns::{
 use crate::data_observability::metric_rows::{
     build_metric_row, write_metric_rows, MetricRowsWriter, MetricValue, METRIC_ROWS_PER_INSERT,
 };
+use crate::data_observability::own_reads::OwnReads;
 use crate::data_observability::personal_data_columns::{
     find_new_personal_data_columns, merge_new_personal_data_columns, NewPersonalDataColumn,
 };
@@ -265,6 +266,7 @@ pub fn plan_asset_update(
     table: &CollectedTable,
     collected_at: DateTime<Utc>,
     seconds_since_stats_reset: Option<u64>,
+    own_reads: &OwnReads,
     is_left_out: bool,
 ) -> AssetPlan {
     let change_at = detect_change_time(previous, table, collected_at);
@@ -292,6 +294,7 @@ pub fn plan_asset_update(
         table.read_count,
         table.seconds_since_read,
         seconds_since_stats_reset,
+        own_reads,
         collected_at,
     );
     let columns_known = table.columns.is_some()
@@ -975,6 +978,15 @@ async fn find_tables<'a>(
     } else {
         None
     };
+    let own_reads = OwnReads::of_store(ctx.pool, store.id)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(
+                "Data Observability: could not read when Data Security read store {}: {error}",
+                store.id
+            );
+            OwnReads::default()
+        });
     let mut found = FoundTables::default();
     for table in tables {
         let key = data_table_key(&table.schema, &table.name);
@@ -989,6 +1001,7 @@ async fn find_tables<'a>(
             table,
             collected_at,
             seconds_since_stats_reset,
+            &own_reads,
             is_only_named(table) && refused.contains(table.name.as_str()),
         );
         let asset_id = match previous {
@@ -1345,21 +1358,23 @@ mod tests {
             None
         );
         // The interval learned is the time between the two changes.
-        let plan = plan_asset_update(Some(&known), &table(Some(10), Some(7)), now, None, false);
+        let own = OwnReads::default();
+        let moved = table(Some(10), Some(7));
+        let plan = plan_asset_update(Some(&known), &moved, now, None, &own, false);
         assert_eq!(
             (plan.last_changed_at, plan.update_interval_in_seconds),
             (Some(now), Some(3600))
         );
         assert!(plan.needs_write);
-        let still = plan_asset_update(Some(&known), &table(Some(10), Some(5)), now, None, false);
+        let same = table(Some(10), Some(5));
+        let still = plan_asset_update(Some(&known), &same, now, None, &own, false);
         assert!(!still.needs_write);
         // Nothing moved, but its database had not read it since it is watched again.
         let watched_again = PreviousAssetState {
             is_judged: false,
             ..known
         };
-        let same = table(Some(10), Some(5));
-        let again = plan_asset_update(Some(&watched_again), &same, now, None, false);
+        let again = plan_asset_update(Some(&watched_again), &same, now, None, &own, false);
         assert!(again.needs_write);
         Ok(())
     }
@@ -1371,6 +1386,7 @@ mod tests {
     ) -> Result<(), chrono::ParseError> {
         let now = DateTime::parse_from_rfc3339("2026-01-01T01:00:00Z")?.to_utc();
         let same = table(Some(10), Some(5));
+        let own = OwnReads::default();
         for (was_left_out, is_left_out) in
             [(false, false), (false, true), (true, true), (true, false)]
         {
@@ -1378,7 +1394,7 @@ mod tests {
                 is_left_out: was_left_out,
                 ..previous(Some(10), Some(5), Some(now))
             };
-            let plan = plan_asset_update(Some(&known), &same, now, None, is_left_out);
+            let plan = plan_asset_update(Some(&known), &same, now, None, &own, is_left_out);
             assert_eq!(plan.needs_write, was_left_out != is_left_out);
             assert_eq!(
                 plan.collection_state.get(LEFT_OUT),
@@ -1391,7 +1407,8 @@ mod tests {
     #[test]
     fn the_metrics_of_a_table_leave_out_what_is_not_known() -> Result<(), chrono::ParseError> {
         let now = DateTime::parse_from_rfc3339("2026-01-01T01:00:00Z")?.to_utc();
-        let plan = plan_asset_update(None, &table(Some(2000), Some(1)), now, None, false);
+        let own = OwnReads::default();
+        let plan = plan_asset_update(None, &table(Some(2000), Some(1)), now, None, &own, false);
         let names: Vec<&str> =
             table_metric_values(&table(Some(2000), Some(1)), &plan, now, None, None)
                 .iter()

@@ -63,7 +63,7 @@ Cada fila lleva `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneupti
 
 ## Tablas sin uso
 
-Cada motor que cuenta lecturas dice cuándo se leyó por última vez cada tabla: los escaneos de PostgreSQL, el performance_schema de MySQL, las búsquedas, escaneos y lookups de SQL Server, y el historial de consultas de Redshift, ClickHouse y Databricks. También cuenta una lectura vista en los spans de base de datos de tus servicios.
+Cada motor que cuenta lecturas dice cuándo se leyó por última vez cada tabla: los escaneos de PostgreSQL, el performance_schema de MySQL, las búsquedas, escaneos y lookups de SQL Server, y el historial de consultas de Redshift, ClickHouse y Databricks. También cuenta una lectura vista en los spans de base de datos de tus servicios. Las muestras que Seguridad de datos toma de una tabla no cuentan.
 
 **Tablas sin uso** enumera las tablas que nadie ha leído en 90 días, de la más grande a la más pequeña, con la última vez que se escribió cada una: una tabla que se sigue escribiendo pero nunca se lee cuesta sus escrituras y su almacenamiento. Un contador a 0 en la primera recopilación de una tabla significa que no se ha leído desde que empezaron las estadísticas del motor, así que una tabla sin uso aparece como sin uso desde el principio.
 

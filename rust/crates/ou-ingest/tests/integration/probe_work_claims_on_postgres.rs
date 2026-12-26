@@ -2588,6 +2588,14 @@ async fn data_security_work_claim_enriches_settings_custom_types_shadow_drafts_a
     assert_eq!(pg_work["allowedValues"], json!(["test@example.com"]));
     assert_eq!(pg_work["findNamesAndAddresses"], json!(false));
     assert_eq!(pg_work["modelResumeAt"], json!("public.customers"));
+    // Data Observability tells the probe's reads from other people's by when it began.
+    let state: Value =
+        sqlx::query_scalar(r#"SELECT "contentScanState" FROM "DataStore" WHERE "_id" = $1"#)
+            .bind(pg_store_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(state["model"]["resumeAt"], "public.customers");
+    assert!(state["claimedAt"].is_string(), "{state}");
     let fp_key = pg_work["fingerprintKey"]
         .as_str()
         .ok_or("missing fingerprintKey")?;

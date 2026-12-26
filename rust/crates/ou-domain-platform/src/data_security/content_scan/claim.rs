@@ -12,7 +12,10 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 /// How long a claimed store is held for the worker that took it.
-const CLAIM_IN_HOURS: i64 = 1;
+pub(crate) const CLAIM_IN_HOURS: i64 = 1;
+/// When a store was last claimed, in its `contentScanState`: the scan reads it from then on. A
+/// probe's claim notes it too.
+pub(crate) const CLAIMED_AT: &str = "claimedAt";
 /// The most stores one run of the schedule claims.
 pub const STORES_CLAIMED_PER_RUN: i64 = 50;
 /// The subscription statuses of a served project.
@@ -134,7 +137,9 @@ pub async fn claim_due_stores(
 ),
 "claimed" AS (
   UPDATE "DataStore" AS ds
-  SET "nextContentScanAt" = $5::timestamptz
+  SET "nextContentScanAt" = $5::timestamptz,
+      "contentScanState" = COALESCE(ds."contentScanState", '{{}}')
+        || jsonb_build_object('{CLAIMED_AT}', $3::timestamptz)
   FROM "due"
   WHERE ds."_id" = "due"."_id"
   RETURNING ds."_id"
