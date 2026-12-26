@@ -44,7 +44,6 @@ use crate::llm::{
 use crate::project_llm_backend::{
     completion_response_of, llm_error_of, ProjectLlmBackend, ProjectLlmCallContext,
 };
-use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::run_limits::AiRunLimitsSource;
 use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use crate::setup_actions::workflow::{
@@ -886,7 +885,7 @@ impl TurnTools {
                     .await
             }
         };
-        Some(toolbox_result_for_model(outcome))
+        Some(toolbox_result_for_model(&call.name, outcome))
     }
 
     /// Runs one of the turn's actions (`executeToolCall` of a mutation): made as the person,
@@ -971,10 +970,7 @@ impl TurnTools {
             };
         };
         let label = result.citation.english();
-        let redacted = ToolResultSerializer::redact_and_omit_embedded_data(
-            &result.text_for_llm,
-            RedactionOptions::default(),
-        );
+        let redacted = redact_tool_answer(tool_name, &result.text_for_llm);
         let row_count = result.row_count;
         let record_seen = match &result.record_seen {
             Some(seen) => serde_json::to_value(seen).ok(),

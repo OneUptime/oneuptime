@@ -657,16 +657,13 @@ pub(super) fn cap_tool_result_text(text: String) -> String {
 /// What the model is shown of a toolbox tool's outcome, as a step's loop shows it: a result
 /// redacted, capped and framed as data; a failure's words redacted and capped. For a call run
 /// outside the loop - an action a person approved, run as the paused step resumes.
-pub(crate) fn toolbox_result_for_model(outcome: ToolExecutionOutcome) -> String {
+pub(crate) fn toolbox_result_for_model(tool_name: &str, outcome: ToolExecutionOutcome) -> String {
     if !outcome.success {
         let redacted =
             ToolResultSerializer::redact_and_omit_embedded_data(&outcome.text, CREDENTIALS_ONLY);
         return cap_tool_result_text(redacted.text);
     }
-    let redacted = ToolResultSerializer::redact_and_omit_embedded_data(
-        &outcome.text,
-        RedactionOptions::default(),
-    );
+    let redacted = redact_tool_answer(tool_name, &outcome.text);
     frame_untrusted_tool_result(
         "observability_tool_result",
         &cap_tool_result_text(redacted.text),
