@@ -183,8 +183,8 @@ async fn a_level_whose_others_cannot_be_reached_is_left_within_a_minute() -> Tes
     Ok(())
 }
 
-/// The database fails after Ada's escalation is written, as the run is to move on. Ada gets an
-/// error, and the job of the next minute pages the next level, once.
+/// The database fails after Ada's escalation is written, as the run is to move on. Her page is
+/// escalated all the same, and the job of the next minute pages the next level, once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_escalation_that_stopped_half_way_pages_the_next_level_within_a_minute() -> TestResult {
     let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
@@ -197,8 +197,8 @@ async fn an_escalation_that_stopped_half_way_pages_the_next_level_within_a_minut
         assert_eq!(paged(&w, kind, record, 1).await?, ["Ada"], "{kind:?}");
         w.settle().await;
         fail_next(&w).await?;
-        let ada = escalate(&w, kind, record, ADA).await;
-        assert!(ada.is_err(), "{kind:?}: {ada:?}");
+        let ada = escalate(&w, kind, record, ADA).await?;
+        assert_eq!(ada.outcome, PassOnOutcomeKind::NextRulePaged, "{kind:?}");
         assert!(w.people_notified(kind, record).await?.is_empty());
 
         for _ in 0..2 {
