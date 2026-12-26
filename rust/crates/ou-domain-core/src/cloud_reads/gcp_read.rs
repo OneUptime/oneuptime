@@ -50,8 +50,9 @@ use crate::cloud_costs::gcp::{
 use crate::cloud_costs::records::{organization_limit_warning, ReadBudget, ReadError};
 use crate::cloud_parity::CloudAddedMetric;
 use crate::cloud_parity::CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES;
-use crate::cloud_savings::cloud::scrub;
-use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
+use crate::cloud_savings::cloud::{
+    answer_to, json_answer, scrub, Answer, CloudError, ConnectionSettings, FailureKind,
+};
 use crate::cloud_savings::clouds::Clouds;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
@@ -403,7 +404,7 @@ impl Monitoring<'_> {
         );
         let time = format!("{}", at.timestamp_millis() as f64 / 1000.0);
         let form = format!("query={}&time={}", encode(query), encode(&time));
-        let response = self
+        let request = self
             .clouds
             .http
             .post(&url)
@@ -413,12 +414,10 @@ impl Monitoring<'_> {
                 reqwest::header::CONTENT_TYPE,
                 "application/x-www-form-urlencoded",
             )
-            .body(form)
-            .send()
+            .body(form);
+        let Answer { status, text, .. } = answer_to(request)
             .await
             .map_err(|error| CloudError::unreachable("Google Cloud Monitoring", step, &error))?;
-        let status = response.status().as_u16();
-        let text = response.text().await.unwrap_or_default();
         if !(200..300).contains(&status) {
             let error = CloudError::from_status(
                 scrub(
@@ -433,7 +432,7 @@ impl Monitoring<'_> {
             );
             return Err(classify(error, MONITORING_API).into());
         }
-        let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let answer = json_answer("Google Cloud Monitoring", step, text.as_bytes())?;
         Ok(read_promql_vector(&answer, step)?)
     }
 

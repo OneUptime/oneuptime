@@ -25,7 +25,9 @@ use super::records::{
 };
 use crate::cloud_budgets::costs::{add_days, is_usd, start_of_month, CostBasis};
 use crate::cloud_budgets::words::to_day;
-use crate::cloud_savings::cloud::{split_list, CloudError, ConnectionSettings, FailureKind};
+use crate::cloud_savings::cloud::{
+    answer_to, json_answer, split_list, Answer, CloudError, ConnectionSettings, FailureKind,
+};
 use crate::cloud_savings::clouds::Clouds;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, SecondsFormat, TimeZone, Utc};
 use serde_json::{json, Map, Value};
@@ -988,16 +990,14 @@ async fn list_subscriptions(
         if budget.spend().is_err() {
             break;
         }
-        let response = clouds
+        let request = clouds
             .http
             .get(&url)
             .bearer_auth(&management.token)
-            .header(reqwest::header::ACCEPT, "application/json")
-            .send()
+            .header(reqwest::header::ACCEPT, "application/json");
+        let Answer { status, text, .. } = answer_to(request)
             .await
             .map_err(|e| CloudError::unreachable("Azure", "subscriptions request", &e))?;
-        let status = response.status().as_u16();
-        let text = response.text().await.unwrap_or_default();
         if !(200..300).contains(&status) {
             return Err(CloudError::from_status(
                 format!("Azure subscriptions request failed with HTTP {status}."),
@@ -1005,7 +1005,7 @@ async fn list_subscriptions(
                 crate::cloud_savings::cloud::scrub(&text, &[&management.token, &management.secret]),
             ));
         }
-        let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let answer = json_answer("Azure", "subscriptions request", text.as_bytes())?;
         for subscription in answer
             .get("value")
             .and_then(Value::as_array)

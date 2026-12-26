@@ -11,6 +11,8 @@
 
 use crate::live_clients::decrypt_secrets_text;
 use ou_notifications::WhyNoAnswer;
+use reqwest::header::HeaderMap;
+use reqwest::RequestBuilder;
 use serde_json::{json, Map, Value};
 use std::fmt;
 use std::time::Duration;
@@ -281,6 +283,84 @@ impl CloudError {
             body: String::new(),
         }
     }
+}
+
+/// What a cloud answered a call.
+pub(crate) struct Answer {
+    pub status: u16,
+    pub headers: HeaderMap,
+    pub text: String,
+}
+
+/// The same, as it came.
+pub(crate) struct RawAnswer {
+    pub status: u16,
+    pub headers: HeaderMap,
+    pub bytes: Vec<u8>,
+}
+
+/// Sends `request` and reads all of its answer, or its first `limit` bytes where it was accepted.
+/// One that breaks off before is none, though the call was accepted: what it did not get to say is
+/// not known. Of a refusal there is what came.
+pub(crate) async fn raw_answer_to(
+    request: RequestBuilder,
+    limit: Option<usize>,
+) -> Result<RawAnswer, reqwest::Error> {
+    let mut response = request.send().await?;
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
+    let is_accepted = (200..300).contains(&status);
+    let limit = limit.filter(|_| is_accepted).unwrap_or(usize::MAX);
+    let mut bytes: Vec<u8> = Vec::new();
+    while bytes.len() < limit {
+        let chunk = match response.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Err(error) if is_accepted => return Err(error.with_url(response.url().clone())),
+            Ok(None) | Err(_) => break,
+        };
+        let take = chunk.len().min(limit.saturating_sub(bytes.len()));
+        bytes.extend_from_slice(&chunk[..take]);
+    }
+    Ok(RawAnswer {
+        status,
+        headers,
+        bytes,
+    })
+}
+
+/// Sends `request` and reads all of its answer, which is text ([`raw_answer_to`]).
+pub(crate) async fn answer_to(request: RequestBuilder) -> Result<Answer, reqwest::Error> {
+    let RawAnswer {
+        status,
+        headers,
+        bytes,
+    } = raw_answer_to(request, None).await?;
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(Answer {
+        status,
+        headers,
+        text: text.trim_start_matches('\u{feff}').to_string(),
+    })
+}
+
+/// The JSON object in the answer to a call that was accepted, empty where the cloud said nothing.
+/// Anything else, a proxy's page say, does not tell what was asked for.
+pub(crate) fn json_answer(
+    provider_title: &str,
+    step: &str,
+    body: &[u8],
+) -> Result<Value, CloudError> {
+    if body.trim_ascii().is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .filter(Value::is_object)
+        .ok_or_else(|| {
+            CloudError::not_now(format!(
+                "{provider_title} {step} returned a response that is not a JSON object."
+            ))
+        })
 }
 
 impl fmt::Display for CloudError {

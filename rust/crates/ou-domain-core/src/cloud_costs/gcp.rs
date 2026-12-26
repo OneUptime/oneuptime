@@ -18,7 +18,9 @@ use super::records::{
 };
 use crate::cloud_budgets::costs::is_usd;
 use crate::cloud_budgets::words::to_day;
-use crate::cloud_savings::cloud::{scrub, split_list, CloudError, ConnectionSettings, FailureKind};
+use crate::cloud_savings::cloud::{
+    answer_to, scrub, split_list, Answer, CloudError, ConnectionSettings, FailureKind,
+};
 use crate::cloud_savings::clouds::Clouds;
 use crate::live_clients::sign_gcp_service_account_jwt;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
@@ -338,19 +340,19 @@ pub(crate) async fn sign_in(
         "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion={}",
         utf8_percent_encode(&assertion, NON_ALPHANUMERIC)
     );
-    let response = clouds
+    let request = clouds
         .http
         .post(clouds.endpoints.gcp_token(&key.token_uri))
         .header(
             reqwest::header::CONTENT_TYPE,
             "application/x-www-form-urlencoded",
         )
-        .body(form)
-        .send()
+        .body(form);
+    let Answer {
+        status, text: body, ..
+    } = answer_to(request)
         .await
         .map_err(|e| CloudError::unreachable(PROVIDER_TITLE, "token request", &e))?;
-    let status = response.status().as_u16();
-    let body = response.text().await.unwrap_or_default();
     let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     if !(200..300).contains(&status) {
         let description = text_of(
