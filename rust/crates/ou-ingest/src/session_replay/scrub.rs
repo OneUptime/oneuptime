@@ -948,10 +948,7 @@ mod tests {
         const NUMBER: [bool; 3] = [true, true, true];
         const SECRET: [bool; 3] = [false, false, false];
         const MODES: [&str; 3] = ["MaskSensitiveInputsOnly", "MaskInputsOnly", "MaskAllText"];
-        assert_eq!(
-            MODES.map(|mode| parse_masking_mode(Some(&json!(mode)))),
-            MODES
-        );
+        assert_eq!(MODES.map(|mode| parse_masking_mode(Some(mode))), MODES);
         for (tag, input_type, kept) in [
             ("input", None, TYPED),
             ("INPUT", Some("text"), TYPED),

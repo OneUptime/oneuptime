@@ -1,8 +1,12 @@
 import SessionReplayMaskingMode from "Common/Types/Rum/SessionReplayMaskingMode";
+import { SESSION_REPLAY_NO_PAGE_RECORDED } from "Common/Types/Rum/SessionReplayPageRules";
 import { SessionReplayConfigResponse } from "Common/Types/Rum/SessionReplay";
+import { LoaderConfig } from "./Config";
+import { debugWarn } from "./Debug";
 
 /*
- * What the PAGE asks of masking, on top of the application's policy.
+ * What the PAGE asks of masking, on top of the application's policy, and
+ * what this browser can do with the selectors of both.
  *
  * The policy (the RUM application's settings, served as the replay config)
  * decides how much is masked. A page can ask for more, never for less:
@@ -34,20 +38,6 @@ export const MAX_PAGE_BLOCK_SELECTOR_LENGTH: number = 200;
 export interface PageMaskingOptions {
   maskAllText: boolean;
   blockSelectors: Array<string>;
-}
-
-/*
- * A selector the browser can parse, or false. rrweb receives every block
- * selector joined into one, so a single bad entry would make the whole list
- * fail to match - or throw inside rrweb's serializer on the host page.
- */
-function isUsableSelector(selector: string): boolean {
-  try {
-    document.createDocumentFragment().querySelector(selector);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export function readPageMaskingOptions(
@@ -87,8 +77,7 @@ export function readPageMaskingOptions(
       if (
         typeof selector === "string" &&
         selector.trim() &&
-        selector.length <= MAX_PAGE_BLOCK_SELECTOR_LENGTH &&
-        isUsableSelector(selector.trim())
+        selector.length <= MAX_PAGE_BLOCK_SELECTOR_LENGTH
       ) {
         options.blockSelectors.push(selector.trim());
       }
@@ -126,4 +115,75 @@ export function applyPageMasking<TConfig extends SessionReplayConfigResponse>(
       : config.maskingMode,
     blockSelectors: blockSelectors,
   };
+}
+
+/*
+ * Whether this browser can use the selector in a list. rrweb gets every
+ * selector of a list joined with commas, so one that cannot be parsed takes
+ * the others with it, and so does one with an open bracket or quote: what
+ * follows it ends up inside. Asked of an element that no selector names.
+ */
+function isUsableSelector(selector: string): boolean {
+  try {
+    const page: DocumentFragment = document.createDocumentFragment();
+    const element: Element = page.appendChild(document.createElement("x"));
+
+    return page.querySelector(`${selector},*`) === element;
+  } catch {
+    return false;
+  }
+}
+
+/*
+ * The config without the selectors this browser cannot use: a typo saved
+ * before the server refused one, or CSS the browser is too old for. The
+ * others go on hiding what they name. What a lost one was to hide cannot be
+ * told, so all it could have meant is hidden: every text for a mask
+ * selector, every page for a block selector.
+ */
+export function applyUsableSelectors<TConfig extends LoaderConfig>(
+  config: TConfig,
+): TConfig {
+  const isUnusable: (selector: string) => boolean = (
+    selector: string,
+  ): boolean => {
+    return !isUsableSelector(selector);
+  };
+  const lostMasks: Array<string> = config.maskSelectors.filter(isUnusable);
+  const lostBlocks: Array<string> = config.blockSelectors.filter(isUnusable);
+  const applied: TConfig = { ...config };
+
+  for (const selector of lostMasks) {
+    debugWarn(
+      "mask-selector-unreadable",
+      "This browser cannot read a mask selector, so all text is masked.",
+      { selector: selector },
+    );
+  }
+
+  for (const selector of lostBlocks) {
+    debugWarn(
+      "block-selector-unreadable",
+      "This browser cannot read a block selector, so no page is recorded.",
+      { selector: selector },
+    );
+  }
+
+  if (lostMasks.length > 0) {
+    applied.maskingMode = SessionReplayMaskingMode.MaskAllText;
+    // Text the page reveals is masked too, as by any mask selector inside it.
+    applied.maskSelectors = ["*"];
+  }
+
+  if (lostBlocks.length > 0) {
+    applied.blockSelectors = config.blockSelectors.filter(isUsableSelector);
+    applied.pageRules = SESSION_REPLAY_NO_PAGE_RECORDED;
+
+    // ExtendedConfig reads the rules here when the config came with it.
+    if (config.raw) {
+      applied.raw = { ...config.raw, pageRules: applied.pageRules };
+    }
+  }
+
+  return applied;
 }
