@@ -741,7 +741,6 @@ impl EscalationEngine {
                 target,
                 rule: Some(rule),
                 level_started_at: Some(level_started_at),
-                may_merge: !log.is_test_page,
             };
             match self.page_person(log, person, at).await? {
                 PersonPaged::Reached => paging.paged_user_ids.push(uid.clone()),
@@ -819,7 +818,7 @@ impl EscalationEngine {
     /// naming that line), and only then is the page handed to the dispatcher, which finds it
     /// and runs the person's notification rules that are due: each rule claims its run on the
     /// page and writes its own notification. Their open page about the same record from another
-    /// run stands for it when it may (`person.may_merge`): both say which run is paging them
+    /// run stands for it when it may ([`Self::cover_of`]): both say which run is paging them
     /// already, and nothing is sent. A page that reaches nobody ends in error with its line,
     /// saying so (`isOnCallPageLineReached`); one whose start failed stays open and is started
     /// again, so the level is paging the person.
@@ -884,24 +883,17 @@ impl EscalationEngine {
         if is_paged_by_level {
             return Ok(PageWritten::Settled(PersonPaged::Reached));
         }
-        let cover = if person.may_merge {
-            self.page_standing_for(log, uid, &pages).await?
-        } else {
-            None
-        };
-        // What the line and the page say: a merged page says, on both, which policy is
-        // paging the person already (`recordMergedPage`); any other is sending, and
-        // scheduled (`startUserNotificationRulesExecution`).
+        let cover = self.cover_of(log, uid, &pages).await;
+        // What the line and the page say: a merged page says, on both, what is paging the
+        // person already (`recordMergedPage`); any other is sending, and scheduled
+        // (`startUserNotificationRulesExecution`).
         let (status, page_message, line_status, line_message) = match &cover {
-            Some((_, of_run)) => {
-                let merged = self.merged_line_of(of_run.as_ref()).await?;
-                (
-                    UserNotificationExecutionStatus::AlreadyPaged,
-                    merged.clone(),
-                    "Already Paged",
-                    merged,
-                )
-            }
+            Some(cover) => (
+                UserNotificationExecutionStatus::AlreadyPaged,
+                cover.message.clone(),
+                "Already Paged",
+                cover.message.clone(),
+            ),
             None => (
                 UserNotificationExecutionStatus::Scheduled,
                 PAGE_SCHEDULED_MESSAGE.to_string(),
@@ -958,7 +950,7 @@ impl EscalationEngine {
                 status,
                 merged_into_user_on_call_log_id: cover
                     .as_ref()
-                    .map(|(primary, _)| primary.id.clone()),
+                    .map(|cover| cover.user_on_call_log_id.clone()),
                 status_message: Some(page_message),
                 seen_at: None,
                 acknowledged_at: None,
@@ -967,8 +959,8 @@ impl EscalationEngine {
             })
             .await?;
         Ok(match cover {
-            Some((primary, _)) => PageWritten::Settled(PersonPaged::Merged {
-                cover_execution_log_id: primary.execution_log_id.clone(),
+            Some(cover) => PageWritten::Settled(PersonPaged::Merged {
+                cover_execution_log_id: cover.execution_log_id,
             }),
             None => PageWritten::ToSend { page_id, line_id },
         })
@@ -1055,57 +1047,6 @@ impl EscalationEngine {
                 .await?;
         }
         Ok(())
-    }
-
-    /// The person's open page about the run's record from another run that stands for a page of
-    /// theirs in `log`, the first written, and the run it is of. Never an observer's or a
-    /// test's: whoever they reach is not asked to answer.
-    async fn page_standing_for<'a>(
-        &self,
-        log: &ExecutionLogRecord,
-        user_id: &str,
-        pages: &'a [UserOnCallLogRecord],
-    ) -> Result<Option<(&'a UserOnCallLogRecord, Option<ExecutionLogRecord>)>, DomainError> {
-        for page in open_pages_about_run_record(log, user_id, pages) {
-            let run = self
-                .oncall_store
-                .get_execution_log(&page.execution_log_id)
-                .await?;
-            if run
-                .as_ref()
-                .is_none_or(|run| !run.is_observer_page && !run.is_test_page)
-            {
-                return Ok(Some((page, run)));
-            }
-        }
-        Ok(None)
-    }
-
-    /// The line of a page merged into one of `run`, naming who is paging the person already
-    /// (`getOnCallPageMergedLine`): the policy whose run it is, or the workflow whose step paged
-    /// them directly.
-    async fn merged_line_of(
-        &self,
-        run: Option<&ExecutionLogRecord>,
-    ) -> Result<String, DomainError> {
-        let workflow_name = run
-            .filter(|run| run.on_call_duty_policy_id.trim().is_empty())
-            .and_then(|run| run.triggered_by_workflow_name.as_deref())
-            .map(str::trim)
-            .filter(|name| !name.is_empty());
-        if let Some(name) = workflow_name {
-            return Ok(get_on_call_page_merged_line(&OnCallPageCoverName {
-                kind: OnCallPageCoverKind::WorkflowPage,
-                name: Some(name.to_string()),
-            }));
-        }
-        let policy_id = run
-            .map(|run| run.on_call_duty_policy_id.as_str())
-            .unwrap_or_default();
-        let policy = self.oncall_store.get_policy(policy_id).await?;
-        Ok(merged_page_message(
-            policy.as_ref().map(|policy| policy.name.as_str()),
-        ))
     }
 
     /// Ends a page the dispatcher could not send, when the dispatcher wrote nothing about it -
