@@ -132,14 +132,18 @@ impl MailTransports for Outbox {
 /// What sends the emails of a server that has a mail server, and the emails it was handed.
 pub(super) fn mail_service() -> (Arc<MailService>, Sent) {
     let sent = Sent::default();
-    let mail = MailService::new(
+    (mail_through(Outbox(sent.clone())), sent)
+}
+
+/// What sends the emails of a server whose mail server is `transports`.
+pub(super) fn mail_through(transports: impl MailTransports + 'static) -> Arc<MailService> {
+    Arc::new(MailService::new(
         Arc::new(Settings),
-        Arc::new(Outbox(sent.clone())),
+        Arc::new(transports),
         ServerEmailEnvironmentReading::default(),
         EmailRenderSettings::default(),
         "https://oneuptime.example.com/admin".to_string(),
-    );
-    (Arc::new(mail), sent)
+    ))
 }
 
 /// The `emails` a change sends, in order of whom they go to. One more than that would be handed

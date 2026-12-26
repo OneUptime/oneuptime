@@ -59,6 +59,7 @@ mod github_repositories_pg;
 mod guided_setup_run_pg;
 mod hosts_needing_attention_pg;
 mod infra_inventory_pg;
+mod invitation_emails_pg;
 mod invited_phone_pg;
 mod leaving_a_project_cleanup_pg;
 mod leaving_a_project_pg;
@@ -102,6 +103,7 @@ mod r3_t2_server_products_pg;
 mod reauthentication_cache;
 #[path = "../domain/recorded_recharges.rs"]
 mod recorded_recharges;
+mod resend_invitation_pg;
 mod retired_cloud_metrics_pg_ch;
 mod saas_analytics;
 mod server_alert_destinations_pg;

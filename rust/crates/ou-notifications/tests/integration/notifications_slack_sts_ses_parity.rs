@@ -16,7 +16,6 @@ use ou_db_pg::workspace_messaging::{
 };
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::aws_sts::{is_valid_aws_iam_role_arn, AwsCredentials, AwsStsClient};
-use ou_notifications::email_senders::{send_team_member_invitation, TeamInvitationEmail};
 use ou_notifications::email_service::{
     EmailSendOptions, MailService, MailTransports, OutgoingEmail, ProviderMailTransports,
 };
@@ -29,6 +28,9 @@ use ou_notifications::model_hooks::register_model_hooks;
 use ou_notifications::router::user_routes::aws_ses_external_id_for_project;
 use ou_notifications::slack::{markdown_to_slack_mrkdwn, SlackClient};
 use ou_notifications::smtp_egress::EgressPolicy;
+use ou_notifications::team_invitation_email::{
+    send_team_member_invitation, InvitationAction, InvitationInviter, TeamInvitationEmail,
+};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -493,9 +495,14 @@ async fn live_workspace_messaging_and_enterprise_email_branding_on_pg() -> TestR
         &TeamInvitationEmail {
             to_email: "newbie@acme.example",
             project_name: "Wave4 Proj",
-            register_link: "https://oneuptime.test/accounts/register?email=newbie%40acme.example",
+            inviter: InvitationInviter::new("Alice", "alice@acme.example", None).as_ref(),
+            language: None,
+            is_accepted: false,
+            action: InvitationAction::CreateAccount(
+                "https://oneuptime.test/accounts/register?email=newbie%40acme.example",
+            ),
             home_url: "https://oneuptime.test",
-            invited_by_name: Some("Alice"),
+            is_self_hosted: true,
         },
         &opts,
     )

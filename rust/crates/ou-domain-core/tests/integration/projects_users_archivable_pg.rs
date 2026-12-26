@@ -43,7 +43,7 @@ use ou_notifications::notification_records::NotificationRecords;
 use ou_testkit::or_skip;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row as _};
+use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -1533,55 +1533,54 @@ impl MailTransports for CapturingInviteTransports {
     }
 }
 
+/// On a server that cannot send email an invitation is made all the same. Its email is in the
+/// project's Email Log as one that failed, which Settings > Users says of whoever is invited, and
+/// Resend Invitation says why it sends none.
 #[tokio::test]
-async fn team_member_invitation_hook_and_resend_report_truthful_delivery_result() -> TestResult {
+async fn an_invitation_on_a_server_without_email_is_listed_as_not_sent() -> TestResult {
     let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let h = seed_and_build(&pool, None).await?;
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("TeamMember", Arc::new(TeamMemberHooks::default()))?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            encryption_secret: ENCRYPTION_SECRET.to_string(),
+            ..PgServiceConfig::default()
+        },
+    );
+    let membership = json!({ "projectId": PROJECT_A, "teamId": TEAM_ALPHA });
+    let membership = membership.as_object().cloned().unwrap_or_default();
+    let mut create = CreateBy::new(membership, InteractionProps::root());
+    create
+        .misc_data_props
+        .insert("email".to_string(), json!("pending@acme.test"));
+    let table = find_table("TeamMember").ok_or("TeamMember table")?;
+    let invited = service.create_with(table, create).await?.record;
+    assert_eq!(invited["userId"], json!(PENDING_USER));
 
-    // 1. Seed a pending TeamMember row in PROJECT_A for PENDING_USER.
-    let pending_tm_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "TeamMember"
-           ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "inviteeEmail", "version")
-           VALUES ($1, $2, $3, $4, false, 'pending@acme.test', 1)"#,
-    )
-    .bind(pending_tm_id)
-    .bind(parse_id(PROJECT_A)?)
-    .bind(parse_id(TEAM_ALPHA)?)
-    .bind(parse_id(PENDING_USER)?)
-    .execute(&pool)
-    .await?;
-
-    // 2. Resending invitation on live PG without configured SMTP must truthfully return sent=false
-    //    and log the InviteMember.hbs failure in EmailLog so invitation-emails-not-sent surfaces it.
-    let (st, resend_body) = send_json(
-        &h.app,
-        Method::POST,
-        &format!("/api/team-member/{pending_tm_id}/resend-invitation"),
-        Some(&h.owner_jwt),
-        Some(PROJECT_A),
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "resend failed: {resend_body}");
-    assert_eq!(resend_body["sent"], json!(false));
-    assert_eq!(resend_body["email"], json!("pending@acme.test"));
-
-    let email_log_row = sqlx::query(
-        r#"SELECT "templateType", "status"
-           FROM "EmailLog"
-           WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC LIMIT 1"#,
-    )
-    .bind(parse_id(PROJECT_A)?)
-    .bind(parse_id(PENDING_USER)?)
-    .fetch_one(&pool)
-    .await?;
-    let template_type: Option<String> = email_log_row.try_get("templateType")?;
-    let log_status: Option<String> = email_log_row.try_get("status")?;
-    assert_eq!(template_type.as_deref(), Some("InviteMember.hbs"));
-    assert_eq!(log_status.as_deref(), Some("Error"));
-
+    // The email is tried once the invitation is made.
+    let mut logged: Option<(Option<String>, Option<String>)> = None;
+    for _ in 0..200 {
+        logged = sqlx::query_as(
+            r#"SELECT "templateType", "status" FROM "EmailLog"
+               WHERE "projectId" = $1 AND "userId" = $2"#,
+        )
+        .bind(parse_id(PROJECT_A)?)
+        .bind(parse_id(PENDING_USER)?)
+        .fetch_optional(&pool)
+        .await?;
+        if logged.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let failed = ["InviteMember.hbs", "Error"].map(|text| Some(text.to_string()));
+    assert_eq!(
+        logged.map(|(template, status)| [template, status]),
+        Some(failed)
+    );
     let (st, not_sent) = send_json(
         &h.app,
         Method::POST,
@@ -1592,86 +1591,22 @@ async fn team_member_invitation_hook_and_resend_report_truthful_delivery_result(
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "not-sent failed: {not_sent}");
-    assert_eq!(
-        not_sent["people"].as_array().map(Vec::len),
-        Some(1),
-        "failed InviteMember.hbs email must be surfaced by invitation-emails-not-sent: {not_sent}"
-    );
+    let people = not_sent["people"].as_array().map(Vec::len);
+    assert_eq!(people, Some(1), "{not_sent}");
 
-    // 3. TeamMemberHooks::on_create_success with a live capturing MailService renders InviteMember.hbs
-    //    and sets invitationEmailSent = true; without configured SMTP on live PG it sets false.
-    let store = Arc::new(StubInviteEmailStore::default());
-    let transports = Arc::new(CapturingInviteTransports::default());
-    let mail = Arc::new(MailService::new(
-        store.clone(),
-        transports.clone(),
-        ServerEmailEnvironmentReading::default(),
-        EmailRenderSettings::default(),
-        "https://oneuptime.test/admin".to_string(),
-    ));
-    let mut hooks = PgHookRegistry::new();
-    hooks.register(
-        "TeamMember",
-        Arc::new(TeamMemberHooks::default().with_mail_service(mail)),
-    )?;
-    let cfg = PgServiceConfig {
-        hooks,
-        encryption_secret: ENCRYPTION_SECRET.to_string(),
-        ..PgServiceConfig::default()
-    };
-    let svc = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), cfg);
-    let tm_table = find_table("TeamMember").ok_or("TeamMember table")?;
-
-    let mut data = Map::new();
-    data.insert("projectId".to_string(), json!(PROJECT_A));
-    data.insert("teamId".to_string(), json!(TEAM_BETA));
-    data.insert("hasAcceptedInvitation".to_string(), json!(false));
-    let mut create_by = CreateBy::new(data, InteractionProps::root());
-    create_by
-        .misc_data_props
-        .insert("email".to_string(), json!("newinvitee@acme.test"));
-    let created = svc.create_with(tm_table, create_by).await?.record;
-    assert_eq!(created.get("invitationEmailSent"), Some(&json!(true)));
-
-    {
-        let sent_msgs = transports.sent.lock();
-        assert_eq!(sent_msgs.len(), 1);
-        assert_eq!(sent_msgs[0].0, "newinvitee@acme.test");
-        assert!(sent_msgs[0].1.contains("Alpha Project"));
-        assert!(
-            sent_msgs[0]
-                .2
-                .contains("http://localhost/accounts/register?email&#x3D;")
-                || sent_msgs[0]
-                    .2
-                    .contains("http://localhost/accounts/register?email="),
-            "expected registration link in rendered InviteMember.hbs email"
-        );
-        assert!(sent_msgs[0].2.contains("Create Your Account"));
-    }
-
-    // And with default live PG TeamMemberHooks (no SMTP configured), invitationEmailSent is truthfully false.
-    let mut hooks_no_smtp = PgHookRegistry::new();
-    hooks_no_smtp.register("TeamMember", Arc::new(TeamMemberHooks::default()))?;
-    let cfg_no_smtp = PgServiceConfig {
-        hooks: hooks_no_smtp,
-        encryption_secret: ENCRYPTION_SECRET.to_string(),
-        ..PgServiceConfig::default()
-    };
-    let svc_no_smtp = PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        cfg_no_smtp,
-    );
-    let mut data2 = Map::new();
-    data2.insert("projectId".to_string(), json!(PROJECT_A));
-    data2.insert("teamId".to_string(), json!(TEAM_BETA));
-    data2.insert("hasAcceptedInvitation".to_string(), json!(false));
-    let mut create_by2 = CreateBy::new(data2, InteractionProps::root());
-    create_by2
-        .misc_data_props
-        .insert("email".to_string(), json!("nosmtp@acme.test"));
-    let created2 = svc_no_smtp.create_with(tm_table, create_by2).await?.record;
-    assert_eq!(created2.get("invitationEmailSent"), Some(&json!(false)));
+    let invitation = invited["_id"].as_str().ok_or("no invitation")?;
+    let (st, answer) = send_json(
+        &h.app,
+        Method::POST,
+        &format!("/api/team-member/{invitation}/resend-invitation"),
+        Some(&h.owner_jwt),
+        Some(PROJECT_A),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{answer}");
+    let no_email = "This server cannot send email yet, so their invitation cannot be sent again. Ask your server's admin to set up email.";
+    assert_eq!(answer["message"], json!(no_email));
     Ok(())
 }
 

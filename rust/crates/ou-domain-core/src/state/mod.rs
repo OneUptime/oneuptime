@@ -209,6 +209,15 @@ impl CoreDomainConfig {
         )
         .filter(|read| !read.trim().is_empty())
     }
+
+    /// This server, as its accounts are kept and its links to them lead.
+    pub(crate) fn server(&self) -> AuthConfig {
+        let host = self.host.trim_end_matches('/');
+        let mut server = AuthConfig::new(host, self.http_protocol, self.encryption_secret.clone());
+        server.previous_encryption_secret = self.previous_encryption_secret.clone();
+        server.is_billing_enabled = self.billing_enabled;
+        server
+    }
 }
 
 impl std::fmt::Debug for CoreDomainConfig {
@@ -507,16 +516,17 @@ pub struct CoreDomainState {
     pub(crate) server_impact: crate::projects::server_impact::ServerImpactCache,
 }
 
-/// The accounts and sign-in providers of `store`'s database; none where it has none.
+/// The accounts and sign-in providers of `store`'s database; none where it has none. `env` says
+/// how the server sends email, where its settings do not.
 fn identities_of(
     store: &dyn CoreStore,
     config: &CoreDomainConfig,
+    env: &EnvSource,
 ) -> Option<Arc<dyn IdentityStore>> {
     let pool = store.pg_pool()?;
-    let secret = config.encryption_secret.clone();
-    let mut auth = AuthConfig::new(config.host.clone(), config.http_protocol, secret);
-    auth.previous_encryption_secret = config.previous_encryption_secret.clone();
-    Some(Arc::new(PgIdentityStore::new(pool.clone(), &auth)))
+    let mut server = config.server();
+    server.environment = env.clone();
+    Some(Arc::new(PgIdentityStore::new(pool.clone(), &server)))
 }
 
 impl std::fmt::Debug for CoreDomainState {
@@ -539,7 +549,7 @@ impl CoreDomainState {
     ) -> Self {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let local_cache = Arc::new(LocalCacheBackend::new(MONITOR_LOCKS_KEPT));
-        let identities = identities_of(store.as_ref(), &config);
+        let identities = identities_of(store.as_ref(), &config, &EnvSource::new());
         let default_plans = SubscriptionPlans::from_env([
             (
                 "SUBSCRIPTION_PLAN_FREE",
@@ -682,7 +692,7 @@ impl CoreDomainState {
             crate::monitors_parity::StoreMonitorRefresher::new(Arc::clone(&store)),
         );
         let clickhouse = crate::network_parity::clickhouse_client_from_env(env).map(Arc::new);
-        let identities = identities_of(store.as_ref(), &config);
+        let identities = identities_of(store.as_ref(), &config, env);
         let clouds = match crate::cloud_savings::clouds::Clouds::new(Arc::new(env.clone())) {
             Ok(clouds) => Some(clouds.with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>)),
             Err(error) => {
