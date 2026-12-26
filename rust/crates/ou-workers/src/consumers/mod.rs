@@ -144,7 +144,7 @@ pub fn register_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
         PROBE_OFFLINE_REPORT_QUEUE,
     );
 
-    // 8. All 17 remaining probe diagnostics, discovery, packet-capture, agentless,
-    //    OpenStack-check, data-security, and data-observability raw queues (#14020)
+    // 8. The remaining probe diagnostics, discovery, packet-capture, agentless, and
+    //    OpenStack-check raw queues (#14020)
     register_probe_ingest_queue_consumers(runtime, deps);
 }
