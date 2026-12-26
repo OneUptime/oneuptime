@@ -56,7 +56,7 @@ Hver af disse rettigheder kan også tildeles for sig, fra at oprette en sag til 
 
 Alle kilder åbner sager som standard, undtagen entitetsrisiko i projekter, der blev oprettet, før det fandtes: slå først **Risikosager** til dér ([Entitetsrisiko](/docs/telemetry/security-entity-risk)). En forbindelse åbner sager for **Høj og højere**, medmindre du vælger et andet niveau; advarslerne under det importeres stadig som begivenheder. **Dine logs** gør det samme for truslerne i dine logs.
 
-Når der kommer flere trusler på én gang, end der straks kan åbnes sager for, åbner de alvorligste deres først, og de andre venter. OneUptime går dem igennem minut for minut, og **Forbindelser** viser, hvor mange der stadig venter og siden hvornår, under et produkts **Sundhed** eller på **Dine logs**. Højst 10.000 venter for én forbindelse eller for **Dine logs**: de mindst alvorlige derudover åbner ingen sag og gemmes kun som begivenheder. Af de advarsler, som et produkt allerede havde, da du forbandt det, åbner kun de 200 alvorligste sager.
+Når der kommer flere trusler på én gang, end der straks kan åbnes sager for, åbner de alvorligste deres først, og de andre venter. OneUptime går dem igennem minut for minut, og **Forbindelser** viser, hvor mange der stadig venter og siden hvornår, under et produkts **Sundhed** eller på **Dine logs**. Højst 10.000 venter for én forbindelse eller for **Dine logs**: de mindst alvorlige derudover åbner ingen sag og gemmes kun som begivenheder. Af de advarsler, som et produkt allerede havde, da du forbandt det, åbner kun de 200 alvorligste sager. På en aktiveret forbindelse åbner **Importér dette tidsinterval** sager for de advarsler, som ingen poll har læst endnu; ældre gemmes kun som begivenheder.
 
 ### Sådan grupperes detektioner
 
