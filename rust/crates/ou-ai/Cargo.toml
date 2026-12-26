@@ -85,6 +85,8 @@ uuid.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 # The tests' GitHub App signs with an RSA key made when they run: no key is committed.
 aws-lc-rs.workspace = true
+# A cluster's own agent runs what OneUptime AI hands it (tests only).
+ou-agent.workspace = true
 ou-ai = { path = ".", features = ["testkit"] }
 futures.workspace = true
 # The tests reach a Git server on this machine, which the egress guard never lets them.
