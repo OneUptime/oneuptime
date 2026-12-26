@@ -1377,7 +1377,8 @@ pub async fn find_telemetry_finding_occurrences(
         });
     }
 
-    let caps = TelemetrySampleCaps::for_source(plan.source, None);
+    let caps =
+        TelemetrySampleCaps::for_source(plan.source, Some(setup.limits.max_bytes_per_object));
     let limit = get_occurrence_read_limit(plan, &search.records);
     let prefilter = if model.is_some()
         || (search.source == OccurrencesSource::SampledRecords

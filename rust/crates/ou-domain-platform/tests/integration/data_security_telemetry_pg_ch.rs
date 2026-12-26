@@ -14,6 +14,7 @@ use ou_db_pg::trial_features::NothingHeldBack;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::data_security::executor::{DataSecurityExecutor, SCAN_TELEMETRY_JOB};
 use ou_domain_platform::data_security::jobs::SCAN_PROJECT_TELEMETRY_JOB;
+use ou_domain_platform::data_security::kinds::{kind, telemetry_store_key};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::state::{
@@ -740,6 +741,109 @@ async fn scan_telemetry_queues_and_scans_all_clickhouse_signals_and_tracks_state
         "expected log email findings marked isScrubbed = true, got {scrubbed_log_findings}"
     );
 
+    Ok(())
+}
+
+/// What a telemetry store's **Scan Exclusions** name is not scanned until it is taken off them,
+/// and the scan's record names the service it read.
+#[tokio::test]
+async fn a_telemetry_scan_leaves_out_what_its_store_excludes() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let (_service, deps) = build_service_and_deps(&pool, ch.clone()).await?;
+    let (project_id, checkout) = (Uuid::new_v4(), Uuid::new_v4());
+    let (project, service) = (project_id.to_string(), checkout.to_string());
+    let now = Utc::now();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "isBlocked")
+           VALUES ($1, 1, 'Acme Shop', 'acme-shop', false)"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "lastSeenAt")
+           VALUES ($1, 1, $2, 'checkout', 'checkout', now())"#,
+    )
+    .bind(checkout)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let logs_store = Uuid::new_v4();
+    for (id, store_kind, exclusions) in [
+        (logs_store, kind::TELEMETRY_LOGS, json!(["user.email"])),
+        (Uuid::new_v4(), kind::TELEMETRY_TRACES, json!([])),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                   "serviceId", "isContentScanEnabled", "scanExclusions", "isArchived")
+               VALUES ($1, 1, $2, $4, $3, $4, $5, true, $6, false)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(telemetry_store_key(&service, store_kind))
+        .bind(store_kind)
+        .bind(checkout)
+        .bind(exclusions)
+        .execute(&pool)
+        .await?;
+    }
+    let attributes =
+        json!({ "user.email": "ada@acme-corp.io", "contact.email": "bob@acme-corp.io" });
+    let at = now - Duration::minutes(5);
+    let log = log_row(&project, &service, "Order shipped", attributes.clone(), at);
+    let span = span_row(&project, &service, "POST /pay", attributes, false, at);
+    store_ch_rows(&ch, "LogItemV3Local", &[log]).await?;
+    store_ch_rows(&ch, "SpanItemV3Local", &[span]).await?;
+
+    let scanned = || async {
+        let data = json!({ "projectId": project });
+        run_job(&deps, SCAN_PROJECT_TELEMETRY_JOB, data).await?;
+        let found: Vec<(String, String)> = sqlx::query_as(
+            r#"SELECT s."kind", f."location" FROM "DataStoreFinding" f
+               JOIN "DataStore" s ON s."_id" = f."dataStoreId"
+               WHERE f."projectId" = $1 AND f."dataTypeId" = 'email-address'
+               ORDER BY 1, 2"#,
+        )
+        .bind(project_id)
+        .fetch_all(&pool)
+        .await?;
+        TestResult::Ok(found)
+    };
+    let found = |kind: &str, place: &str| (kind.to_string(), format!("attributes.{place}"));
+    assert_eq!(
+        scanned().await?,
+        [
+            found("Logs", "contact.email"),
+            found("Traces", "contact.email"),
+            found("Traces", "user.email"),
+        ],
+    );
+
+    let read_log: Value =
+        sqlx::query_scalar(r#"SELECT "readLog" FROM "DataSecurityScan" WHERE "dataStoreId" = $1"#)
+            .bind(logs_store)
+            .fetch_one(&pool)
+            .await?;
+    let line = read_log[0].as_str().unwrap_or_default();
+    let read = format!(
+        "service \"checkout\" ({service}): read the 1 newest logs of the 1 written between "
+    );
+    assert!(line.starts_with(&read), "{read_log}");
+    // Its spans hold the same addresses, and are no copy of its logs.
+    let (fingerprints, records): (Value, Option<i64>) = sqlx::query_as(
+        r#"SELECT "fingerprints", "estimatedRecords"::int8 FROM "DataStore" WHERE "_id" = $1"#,
+    )
+    .bind(logs_store)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((fingerprints, records), (json!({}), None));
+
+    sqlx::query(r#"UPDATE "DataStore" SET "scanExclusions" = NULL WHERE "_id" = $1"#)
+        .bind(logs_store)
+        .execute(&pool)
+        .await?;
+    assert!(scanned().await?.contains(&found("Logs", "user.email")));
     Ok(())
 }
 

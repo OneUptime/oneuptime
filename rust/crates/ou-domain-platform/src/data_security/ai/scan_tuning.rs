@@ -486,7 +486,8 @@ async fn get_or_create_setting(
     Ok((id, Vec::new()))
 }
 
-fn read_string_list(value: Option<&Value>) -> Vec<String> {
+/// The texts of a list that a column holds.
+pub(crate) fn read_string_list(value: Option<&Value>) -> Vec<String> {
     value
         .and_then(Value::as_array)
         .map(|items| {

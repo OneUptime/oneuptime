@@ -1,14 +1,33 @@
-use super::finalize::finalize_sample;
-use super::sampling::StoreSample;
+use super::finalize::{finalize_sample, leave_out, order_for_model, recognize_samples};
+use super::sampling::{SourceRead, StoreSample};
 use super::statements::*;
 use super::*;
 use crate::data_security::content_scan::model_files::test_helpers::{
     synthetic_test_model_context, synthetic_test_scan_setup,
 };
+use crate::data_security::content_scan::sampler::ContentScanResult;
+use crate::data_security::content_scan::setup::ScanSetup;
 use chrono::Duration;
 use std::collections::HashMap;
 
 mod left_out;
+mod results;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// What a scan of the last hour says of the store that `sample` was taken of.
+async fn finished(sample: StoreSample, setup: &ScanSetup) -> ContentScanResult {
+    let until = Utc::now();
+    let window = TelemetryReadWindow {
+        project_id: Uuid::nil(),
+        since: until - Duration::hours(1),
+        until,
+    };
+    let samples = [sample];
+    let recognized = recognize_samples(&samples, setup, until).await.pop();
+    let [sample] = samples;
+    finalize_sample(sample, None, window, setup, recognized.flatten(), &[])
+}
 
 #[test]
 fn attribute_keys_fold_numeric_segments_into_brackets() {
@@ -148,8 +167,7 @@ fn telemetry_statements_use_exact_clickhouse_tables_and_conditions() {
 }
 
 #[tokio::test]
-async fn finalize_sample_runs_synthetic_onnx_model_on_log_body_only(
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn finalize_sample_runs_synthetic_onnx_model_on_log_body_only() -> TestResult {
     let model = synthetic_test_model_context(60_000.0, 60_000.0)?;
     let setup = synthetic_test_scan_setup(Some(model));
     let mut sample = StoreSample::new(
@@ -176,7 +194,7 @@ async fn finalize_sample_runs_synthetic_onnx_model_on_log_body_only(
         None,
     );
 
-    let result = finalize_sample(sample, &setup, &[]).await;
+    let result = finished(sample, &setup).await;
     assert!(
         result.warnings.is_empty(),
         "warnings: {:?}",
