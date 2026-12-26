@@ -1226,6 +1226,7 @@ const SESSION_REPLAY_REFUSAL_REASONS: &[&str] = &[
 /// Drop reasons queried on zero-Valkey single-node `LocalCacheBackend` installs
 /// (Valkey installs read every field dynamically via `HGETALL`).
 const SESSION_REPLAY_KNOWN_DROP_REASONS: &[&str] = &[
+    "chunk-offset-out-of-bounds",
     "session-erased",
     "scrub-incomplete",
     "past-retention",

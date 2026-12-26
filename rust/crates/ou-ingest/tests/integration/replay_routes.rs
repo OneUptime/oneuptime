@@ -34,7 +34,7 @@ use ou_ingest::replay_valkey::{
 };
 use ou_ingest::session_replay::{
     self, SessionReplayChunkStorage, SessionReplaySettings, SessionReplayState,
-    SESSION_REPLAY_CONFIG_VARY,
+    MAX_SESSION_REPLAY_CHUNK_OFFSET_MS, SESSION_REPLAY_CONFIG_VARY,
 };
 use ou_telemetry::decode_budget;
 use ou_telemetry::ttl_cache::SystemClock;
@@ -124,6 +124,8 @@ struct Replay {
     app: axum::Router,
     buffer: Arc<MemoryIngestBuffer>,
     valkey: Option<Arc<ValkeyCacheBackend>>,
+    /// What a case without a Valkey keeps where one would.
+    kept: Arc<InMemoryReplayValkey>,
     _dist: tempfile::TempDir,
 }
 
@@ -237,12 +239,13 @@ async fn build(backend: Backend, options: Options) -> Result<Option<Replay>, Fai
             false,
         ),
     };
+    let kept = Arc::new(InMemoryReplayValkey::default());
     let state = SessionReplayState::new(
         keys,
         storage,
         SessionReplayGate::new(source, replay_valkey.clone(), Arc::new(SystemClock)),
         liveness,
-        replay_valkey.or_else(|| Some(Arc::new(InMemoryReplayValkey::default()))),
+        replay_valkey.or_else(|| Some(kept.clone())),
         RecorderArtifacts::new(dist.path()),
         options.settings,
     );
@@ -252,6 +255,7 @@ async fn build(backend: Backend, options: Options) -> Result<Option<Replay>, Fai
         app: session_replay::router(state),
         buffer,
         valkey,
+        kept,
         _dist: dist,
     }))
 }
@@ -2065,6 +2069,53 @@ async fn a_chunk_request_is_counted_by_the_replays_own_outcomes() -> TestResult 
         counted("refused", "not-enabled", Some("project-not-allowed")),
         1.0
     );
+    Ok(())
+}
+
+/// A request may hold a chunk that says it lies days after its session began, beside others that
+/// can be kept: they are, and the recorder is told that all went well. The application's Health
+/// page and the server's own metrics count the one that is left out, with why. A request that the
+/// application refuses, or that the recorder sends again, counts none (#19466).
+#[tokio::test]
+async fn a_chunk_that_is_left_out_for_its_place_in_time_is_counted() -> TestResult {
+    use ou_runtime::app_metrics::telemetry_ingest::REQUEST_COUNT;
+    const REASON: &str = "chunk-offset-out-of-bounds";
+    let Some(replay) = build(Backend::Memory, Options::default()).await? else {
+        return Ok(());
+    };
+    let needs_consent = json!({ "sessionReplayConsentMode": "RequireExplicit" });
+    replay.put_app("shop", &needs_consent, 42).await?;
+    let headers = for_app("shop");
+    let drops = drop_counter_key(&replay.project_id, "shop", Utc::now());
+    for (consent, backpressure, status, stored, counted) in [
+        ("Unknown", None, StatusCode::NO_CONTENT, 0, 0),
+        ("Granted", Some(503), StatusCode::SERVICE_UNAVAILABLE, 0, 0),
+        ("Granted", None, StatusCode::ACCEPTED, 1, 1),
+    ] {
+        replay.buffer.set_backpressure(backpressure);
+        let mut body = chunk("shop", "s", 0, json!({ "consentState": consent }));
+        body.extend(chunk(
+            "shop",
+            "s",
+            1,
+            json!({
+                "consentState": consent,
+                "chunkEndOffsetMs": MAX_SESSION_REPLAY_CHUNK_OFFSET_MS + 1,
+            }),
+        ));
+        let answer = send(&replay.app, post(CHUNK, &borrowed(&headers), body)?).await?;
+        assert_eq!(answer.status, status);
+        let chunks = replay.buffer.rows_for_table("RumSessionChunkV1");
+        assert_eq!(chunks.len(), stored, "{status}");
+        let on_the_page = replay.kept.hash_entries(&drops).get(REASON).copied();
+        assert_eq!(on_the_page.unwrap_or(0), counted, "{status}");
+        let of_the_server = REQUEST_COUNT.sum_of(&[
+            ("telemetry.signal", "session-replay"),
+            ("outcome", "dropped"),
+            ("drop.reason", REASON),
+        ]);
+        assert_eq!(of_the_server, counted as f64, "{status}");
+    }
     Ok(())
 }
 
