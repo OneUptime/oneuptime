@@ -17,10 +17,12 @@ use crate::scim::{
     scim_resource_types_json, scim_schemas_json, scim_service_provider_config_json,
     scim_unauthorized, sign_scim_access_token, status_page_reader_address,
     token_client_credentials, token_response, ScimBearerVerifyOutcome, ScimConnectionConfig,
-    ScimConnectionType, ScimFailure, ScimFilterTerm, ScimUserRecord, ACCESS_TOKEN_SECRET_ENDED,
-    BEARER_REQUIRED, INVALID_CLIENT, NO_CONNECTION_TAKES_THEM, SCIM_MAX_BODY_BYTES,
-    SCIM_UNAVAILABLE_MESSAGE, SCIM_USER_SCHEMA, SERVER_ERROR,
+    ScimConnectionType, ScimFailure, ScimFilterTerm, ScimUserRecord, TokenRefusal,
+    ACCESS_TOKEN_SECRET_ENDED, BEARER_REQUIRED, INVALID_CLIENT, NO_CONNECTION_TAKES_THEM,
+    SCIM_MAX_BODY_BYTES, SCIM_OAUTH_TOKEN_TTL_SECS, SCIM_UNAVAILABLE_MESSAGE, SCIM_USER_SCHEMA,
+    SERVER_ERROR,
 };
+use crate::scim_log::{client_secret_refusal, ScimLogEntry, ScimSteps, REMOVES_NOBODY_STEP};
 use crate::scim_people::{table, write_fail};
 use crate::scim_routes;
 use async_trait::async_trait;
@@ -101,6 +103,8 @@ pub struct PgScimConnection {
     pub enable_push_groups: bool,
     /// Default team IDs linked via `"ProjectScimTeam"` (used when `!enable_push_groups`).
     pub default_team_ids: Vec<Uuid>,
+    /// What the request it was read for did, for its log. Read anew for every request.
+    pub(crate) steps: ScimSteps,
 }
 
 /// PostgreSQL store for Project SCIM and StatusPage SCIM provisioning.
@@ -158,56 +162,6 @@ type StatusPageScimConnRow = (
     Option<bool>,
     Option<String>,
 );
-
-/// Sanitized SCIM log entry persisted to `"ProjectSCIMLog"` or `"StatusPageSCIMLog"`.
-#[derive(Debug)]
-pub(crate) struct ScimLogEntry<'a> {
-    pub(crate) operation_type: &'a str,
-    pub(crate) status: &'a str,
-    pub(crate) status_message: &'a str,
-    pub(crate) http_method: &'a str,
-    pub(crate) request_path: String,
-    pub(crate) http_status_code: i32,
-    pub(crate) affected_user_email: Option<String>,
-    pub(crate) affected_group_name: Option<String>,
-    pub(crate) request_body: Option<&'a Value>,
-    pub(crate) response_body: Option<&'a Value>,
-}
-
-fn is_sensitive_scim_log_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    [
-        "password",
-        "bearertoken",
-        "bearer_token",
-        "authorization",
-        "token",
-        "secret",
-        "apikey",
-        "api_key",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
-}
-
-/// Redacts sensitive credential keys inside SCIM log JSON (`SCIMLogger.ts`).
-pub(crate) fn sanitize_scim_log_value(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(k, v)| {
-                    if is_sensitive_scim_log_key(k) {
-                        (k.clone(), Value::String("[REDACTED]".to_string()))
-                    } else {
-                        (k.clone(), sanitize_scim_log_value(v))
-                    }
-                })
-                .collect(),
-        ),
-        Value::Array(items) => Value::Array(items.iter().map(sanitize_scim_log_value).collect()),
-        other => other.clone(),
-    }
-}
 
 fn extract_bearer_token_input(value: &Value) -> Option<String> {
     match value {
@@ -553,6 +507,7 @@ impl PgScimStore {
             auto_deprovision_users: auto_deprovision.unwrap_or(false),
             enable_push_groups: enable_push_groups.unwrap_or(false),
             default_team_ids,
+            steps: ScimSteps::default(),
         }))
     }
 
@@ -607,6 +562,7 @@ impl PgScimStore {
                 auto_deprovision_users: auto_deprovision.unwrap_or(false),
                 enable_push_groups: false,
                 default_team_ids: Vec::new(),
+                steps: ScimSteps::default(),
             },
         ))
     }
@@ -730,70 +686,6 @@ impl PgScimStore {
             .await
             .map_err(db_fail)?;
         refusal.map_or(Ok(()), |words| Err(ScimFailure::bad_request(&words)))
-    }
-
-    /// Best-effort insert into `"ProjectSCIMLog"` or `"StatusPageSCIMLog"` (`SCIMLogger.ts`).
-    pub(crate) async fn record_scim_log(&self, conn: &PgScimConnection, entry: ScimLogEntry<'_>) {
-        let now_iso = Utc::now().to_rfc3339();
-        let mut payload = Map::new();
-        payload.insert("timestamp".into(), Value::String(now_iso.clone()));
-        payload.insert("executedAt".into(), Value::String(now_iso));
-        if let Some(req) = entry.request_body {
-            payload.insert("request".into(), sanitize_scim_log_value(req));
-        }
-        if let Some(resp) = entry.response_body {
-            payload.insert("response".into(), sanitize_scim_log_value(resp));
-        }
-        let log_body = Value::Object(payload).to_string();
-        let result = if let Some(status_page_id) = conn.status_page_id {
-            sqlx::query(
-                r#"INSERT INTO "StatusPageSCIMLog"
-                   (_id, version, "projectId", "statusPageId", "statusPageScimId",
-                    "operationType", status, "statusMessage", "logBody",
-                    "httpMethod", "requestPath", "httpStatusCode", "affectedUserEmail")
-                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(conn.project_id)
-            .bind(status_page_id)
-            .bind(conn.config.id)
-            .bind(entry.operation_type)
-            .bind(entry.status)
-            .bind(entry.status_message)
-            .bind(&log_body)
-            .bind(entry.http_method)
-            .bind(&entry.request_path)
-            .bind(entry.http_status_code)
-            .bind(entry.affected_user_email.as_deref())
-            .execute(&self.pool)
-            .await
-        } else {
-            sqlx::query(
-                r#"INSERT INTO "ProjectSCIMLog"
-                   (_id, version, "projectId", "projectScimId",
-                    "operationType", status, "statusMessage", "logBody",
-                    "httpMethod", "requestPath", "httpStatusCode",
-                    "affectedUserEmail", "affectedGroupName")
-                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(conn.project_id)
-            .bind(conn.config.id)
-            .bind(entry.operation_type)
-            .bind(entry.status)
-            .bind(entry.status_message)
-            .bind(&log_body)
-            .bind(entry.http_method)
-            .bind(&entry.request_path)
-            .bind(entry.http_status_code)
-            .bind(entry.affected_user_email.as_deref())
-            .bind(entry.affected_group_name.as_deref())
-            .execute(&self.pool)
-            .await
-        };
-        if let Err(err) = result {
-            tracing::warn!("SCIM log persistence failed: {err}");
-        }
     }
 
     /// Renders a status page's reader as an RFC 7643 SCIM User with its metadata (`#14489` #12).
@@ -941,7 +833,10 @@ impl PgScimStore {
         .await
         .map_err(db_fail)?;
         let reader = match reader {
-            Some(reader) => reader,
+            Some(reader) => {
+                conn.note(format!("{email} is a user of the status page already."));
+                reader
+            }
             None => {
                 // As the team adds one: the service counts the invitation and emails it, and its
                 // link sets their password. They get none here, or they would be listed as joined.
@@ -950,7 +845,9 @@ impl PgScimStore {
                     "statusPageId": status_page_id,
                     "email": email,
                 });
-                self.create("StatusPagePrivateUser", reader).await?
+                let reader = self.create("StatusPagePrivateUser", reader).await?;
+                conn.note(format!("Added {email} to the status page."));
+                reader
             }
         };
         self.get_status_page_user(conn, &reader.to_string()).await
@@ -971,6 +868,8 @@ impl PgScimStore {
         if requested_user_active(body, is_put) == Some(false) {
             if conn.auto_deprovision_users {
                 self.delete_status_page_user(conn, user_id_raw).await?;
+            } else {
+                conn.note(REMOVES_NOBODY_STEP);
             }
             user.record.active = false;
             return Ok(Self::render_user_view(base_url, &user));
@@ -996,20 +895,28 @@ impl PgScimStore {
                 .update_by(table("StatusPagePrivateUser")?, update)
                 .await
                 .map_err(write_fail)?;
+            conn.note(format!(
+                "The user's address was {}, and is {address} now.",
+                user.email
+            ));
             user.record.user_name = address.clone();
             user.record.display_name = address.clone();
             user.email = address;
+        } else {
+            conn.note(
+                "The request changes nothing: of a status page's user, only the address is kept.",
+            );
         }
         Ok(Self::render_user_view(base_url, &user))
     }
 
     /// Hard-deletes a `"StatusPagePrivateUser"` (cascading its sessions so address and password
-    /// hash do not linger, `#14489` #11).
+    /// hash do not linger, `#14489` #11), and answers the address they had.
     pub(crate) async fn delete_status_page_user(
         &self,
         conn: &PgScimConnection,
         user_id_raw: &str,
-    ) -> Result<(), ScimFailure> {
+    ) -> Result<String, ScimFailure> {
         if !conn.auto_deprovision_users {
             return Err(ScimFailure::bad_request(
                 STATUS_PAGE_AUTO_DEPROVISION_DISABLED,
@@ -1017,23 +924,23 @@ impl PgScimStore {
         }
         let status_page_id = conn.status_page_id.unwrap_or_default();
         let user_id = parse_uuid_or_not_found(user_id_raw, "User not found")?;
-        let res = sqlx::query(
+        let deleted: Option<Option<String>> = sqlx::query_scalar(
             r#"DELETE FROM "StatusPagePrivateUser"
-               WHERE _id = $1 AND "projectId" = $2 AND "statusPageId" = $3 AND "deletedAt" IS NULL"#,
+               WHERE _id = $1 AND "projectId" = $2 AND "statusPageId" = $3 AND "deletedAt" IS NULL
+               RETURNING email"#,
         )
         .bind(user_id)
         .bind(conn.project_id)
         .bind(status_page_id)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await
         .map_err(db_fail)?;
-        if res.rows_affected() == 0 {
-            return Err(ScimFailure::not_found("User not found"));
-        }
+        let email = deleted.ok_or_else(|| ScimFailure::not_found("User not found"))?;
         (self.service)
             .announce_delete("StatusPagePrivateUser", &[user_id], conn.project_id)
             .await;
-        Ok(())
+        conn.note("The user may not read the status page any more, and is signed out of it.");
+        Ok(email.unwrap_or_default())
     }
 }
 
@@ -1207,6 +1114,50 @@ pub(crate) fn scim_base_url(state: &PgScimApiState, scim_id: &str, is_status_pag
     }
 }
 
+/// What became of a client's request for an access token, or its refusal, with whether the client
+/// authenticated with HTTP Basic.
+type AccessToken = Result<String, (TokenRefusal, bool)>;
+
+/// The access token for the connection a client names, or why it gets none (RFC 6749, section 4.4).
+fn access_token_for(
+    state: &PgScimApiState,
+    grant_type: Option<&str>,
+    client: &Result<(String, String, bool), TokenRefusal>,
+    found: &Result<Option<(ScimConnectionType, PgScimConnection)>, sqlx::Error>,
+    now: DateTime<Utc>,
+) -> AccessToken {
+    let refused = |error, description| Err((bad_token_request(error, description), false));
+    match grant_type {
+        None | Some("") => {
+            return refused(
+                "invalid_request",
+                "grant_type is required: client_credentials.",
+            )
+        }
+        Some("client_credentials") => {}
+        Some(_) => {
+            return refused(
+                "unsupported_grant_type",
+                "SCIM connections take the client_credentials grant only.",
+            )
+        }
+    }
+    let (_, secret, via_basic) = client.as_ref().map_err(|refusal| (*refusal, false))?;
+    let found = found.as_ref().map_err(|_| (SERVER_ERROR, false))?;
+    let Some((kind, conn, hash)) = found.as_ref().and_then(|(kind, conn)| {
+        let hash = conn.config.match_oauth_client_secret(secret, now)?;
+        Some((*kind, conn, hash))
+    }) else {
+        return Err((INVALID_CLIENT, *via_basic));
+    };
+    let id = conn.config.id.to_string();
+    sign_scim_access_token(&state.token_signing_key, &id, kind, &hash, now)
+        .or(Err((SERVER_ERROR, false)))
+}
+
+/// Gives a connection's client an access token, or refuses it. Either is in the connection's log
+/// when the client is one OneUptime knows: a secret that expired stops provisioning, and its
+/// administrators look there for why.
 async fn pg_scim_oauth_token(
     State(state): State<Arc<PgScimApiState>>,
     headers: HeaderMap,
@@ -1217,55 +1168,46 @@ async fn pg_scim_oauth_token(
         return refusal;
     }
     let params = parse_oauth_token_params(&body);
-    let outcome = async {
-        match params.get("grant_type").map(String::as_str) {
-            None | Some("") => {
-                return Err((
-                    bad_token_request(
-                        "invalid_request",
-                        "grant_type is required: client_credentials.",
-                    ),
-                    false,
-                ));
+    let client = token_client_credentials(&headers, &params);
+    let id = client
+        .as_ref()
+        .ok()
+        .and_then(|(id, ..)| hyphenated_uuid(id));
+    let found = match id {
+        Some(id) => state.store.find_any_connection(id).await,
+        None => Ok(None),
+    };
+    let grant_type = params.get("grant_type").map(String::as_str);
+    let token = access_token_for(&state, grant_type, &client, &found, now);
+    if let (Ok((_, secret, _)), Ok(Some((_, conn)))) = (&client, &found) {
+        let (status, http_status_code, said) = match &token {
+            Ok(_) => {
+                let minutes = SCIM_OAUTH_TOKEN_TTL_SECS / 60;
+                let said = format!("Issued an access token for {minutes} minutes.");
+                ("Success", StatusCode::OK, said)
             }
-            Some("client_credentials") => {}
-            Some(_) => {
-                return Err((
-                    bad_token_request(
-                        "unsupported_grant_type",
-                        "SCIM connections take the client_credentials grant only.",
-                    ),
-                    false,
-                ));
+            Err((refusal, _)) => {
+                let why = if refusal.status == StatusCode::UNAUTHORIZED {
+                    client_secret_refusal(&conn.config, secret)
+                } else {
+                    refusal.description.to_string()
+                };
+                ("Error", refusal.status, format!("Refused: {why}"))
             }
-        }
-        let (client_id, client_secret, via_basic) =
-            token_client_credentials(&headers, &params).map_err(|r| (r, false))?;
-        let Some(id) = hyphenated_uuid(&client_id) else {
-            return Err((INVALID_CLIENT, via_basic));
         };
-        let found = state
-            .store
-            .find_any_connection(id)
-            .await
-            .map_err(|_| (SERVER_ERROR, false))?;
-        let Some((conn_type, conn, secret_hash)) = found.and_then(|(ct, c)| {
-            let hash = c.config.match_oauth_client_secret(&client_secret, now)?;
-            Some((ct, c, hash))
-        }) else {
-            return Err((INVALID_CLIENT, via_basic));
+        conn.note(said.as_str());
+        let entry = ScimLogEntry {
+            operation_type: "IssueAccessToken",
+            status,
+            status_message: &said,
+            http_method: "POST",
+            request_path: "/scim/oauth/token",
+            http_status_code,
+            ..ScimLogEntry::default()
         };
-        sign_scim_access_token(
-            &state.token_signing_key,
-            &conn.config.id.to_string(),
-            conn_type,
-            &secret_hash,
-            now,
-        )
-        .or(Err((SERVER_ERROR, false)))
+        state.store.record_scim_log(conn, entry).await;
     }
-    .await;
-    token_response(outcome)
+    token_response(token)
 }
 
 async fn pg_spc(state: &PgScimApiState, scim_id: &str, headers: &HeaderMap, sp: bool) -> Response {
