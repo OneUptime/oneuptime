@@ -666,6 +666,20 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         self.create_private_session(kind, resource_id, user_id)
             .await
     }
+    /// Creates a private session that keeps how and from where its person signed in, as the
+    /// audit log says it.
+    async fn create_private_session_with_options(
+        &self,
+        input: CreatePrivateSessionInput,
+    ) -> Result<PrivateSessionRecord, AuthError> {
+        self.create_private_session_with_sso(
+            input.kind,
+            &input.resource_id,
+            &input.user_id,
+            input.sso_binding,
+        )
+        .await
+    }
     /// Whether a private-resource sign-in or login code issued at `issued_at`
     /// with `sso_binding` is still accepted by its resource and SSO provider
     /// (`StatusPagePrivateUserSessionService.doesSignInStillCount`).
@@ -686,11 +700,13 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         refresh_token: &str,
     ) -> Result<Option<PrivateSessionRecord>, AuthError>;
     /// Renews live private session `session_id` of `kind`: a new refresh
-    /// token, live for 30 days from now. `None` when it is no longer live.
+    /// token, live for 30 days from now, used from `client` last. `None`
+    /// when it is no longer live.
     async fn renew_private_session(
         &self,
         kind: PrivateResourceKind,
         session_id: &str,
+        client: &PrivateSessionClient,
     ) -> Result<Option<PrivateSessionRecord>, AuthError>;
     /// Ends private session `session_id` of `kind` for `reason`
     /// (`revokeSessionById`).
@@ -700,9 +716,13 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         session_id: &str,
         reason: &str,
     ) -> Result<(), AuthError>;
-    /// Ends live private session `session_id`, as a sign-out ends it;
-    /// `false` when there was no such live session.
-    async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError>;
+    /// Ends live private session `session_id`, as a sign-out asked for from the address
+    /// `signed_out_from` ends it; `false` when there was no such live session.
+    async fn revoke_private_session(
+        &self,
+        session_id: &str,
+        signed_out_from: Option<&str>,
+    ) -> Result<bool, AuthError>;
 }
 
 /// What renewing a session writes with its new refresh token.

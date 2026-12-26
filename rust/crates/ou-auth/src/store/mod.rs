@@ -760,6 +760,37 @@ pub struct PrivateSsoBinding {
     pub provider_id: String,
 }
 
+/// From where somebody uses a private status page, dashboard or form, as their session keeps it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrivateSessionClient {
+    /// Resolved client IP address.
+    pub ip_address: Option<String>,
+    /// Raw `User-Agent` header.
+    pub user_agent: Option<String>,
+    /// Explicit device metadata extracted from headers/body.
+    pub device: RequestDeviceInfo,
+}
+
+/// Full input for creating the session of a private status page's, dashboard's or form's user:
+/// who signed in, how and from where (Node's `CreateSessionOptions`).
+#[derive(Debug, Clone)]
+pub struct CreatePrivateSessionInput {
+    /// Resource kind.
+    pub kind: PrivateResourceKind,
+    /// Resource UUID.
+    pub resource_id: String,
+    /// Private user UUID.
+    pub user_id: String,
+    /// The SAML or OpenID Connect provider that signed them in, when one did.
+    pub sso_binding: Option<PrivateSsoBinding>,
+    /// How they signed in (`additionalInfo`).
+    pub sign_in: Option<SessionSignIn>,
+    /// Request origin (`signInDevice` / `signInLocation` in `additionalInfo`).
+    pub origin: Option<RequestOrigin>,
+    /// The address, browser and device they signed in with.
+    pub client: PrivateSessionClient,
+}
+
 /// Active private user session (StatusPage, Dashboard, or Form).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PrivateSessionRecord {

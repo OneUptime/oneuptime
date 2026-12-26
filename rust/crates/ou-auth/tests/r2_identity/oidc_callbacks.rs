@@ -127,7 +127,7 @@ impl Callback {
 
 /// Provider `id` of `owner`, set up with the identity provider at
 /// `DISCOVERY`.
-fn provider(id: &str, owner: Option<&str>) -> OidcProviderConfig {
+pub(crate) fn provider(id: &str, owner: Option<&str>) -> OidcProviderConfig {
     OidcProviderConfig {
         id: id.to_string(),
         owner_id: owner.map(str::to_string),

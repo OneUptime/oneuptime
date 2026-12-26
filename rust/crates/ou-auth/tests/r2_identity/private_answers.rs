@@ -18,10 +18,10 @@ use ou_auth::HttpProtocol;
 use serde_json::{json, Value};
 
 const ADA: &str = "ada@example.com";
-const PRIVATE_USER: &str = "6f1b8c2e-4d3a-4b5c-9d8e-7f6a5b4c3d2e";
-const STATUS_PAGE: &str = "7a2c9d3f-1e2b-4c3d-8e9f-0a1b2c3d4e5f";
-const DASHBOARD: &str = "8b3d0e4a-2f3c-4d4e-9f0a-1b2c3d4e5f60";
-const FORM: &str = "9c4e1f5b-3a4d-4e5f-8a1b-2c3d4e5f6071";
+pub(crate) const PRIVATE_USER: &str = "6f1b8c2e-4d3a-4b5c-9d8e-7f6a5b4c3d2e";
+pub(crate) const STATUS_PAGE: &str = "7a2c9d3f-1e2b-4c3d-8e9f-0a1b2c3d4e5f";
+pub(crate) const DASHBOARD: &str = "8b3d0e4a-2f3c-4d4e-9f0a-1b2c3d4e5f60";
+pub(crate) const FORM: &str = "9c4e1f5b-3a4d-4e5f-8a1b-2c3d4e5f6071";
 const PAGE_PROJECT: &str = "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e";
 
 /// What `BaseModel.toJSON` gave for the status page's private user at
@@ -48,7 +48,7 @@ fn provider_of(resource_id: &str) -> String {
 /// `kind`'s `resource_id` in `PAGE_PROJECT`, which signs its visitors in
 /// with a password or through its own SAML provider, and its private user
 /// at `ADA`.
-async fn seed(
+pub(crate) async fn seed(
     app: &App,
     idp: &Idp,
     kind: PrivateResourceKind,
@@ -87,7 +87,7 @@ async fn seed(
 }
 
 /// Where `kind`'s route `name` is, for `resource_id`.
-fn route(kind: PrivateResourceKind, name: &str, resource_id: &str) -> String {
+pub(crate) fn route(kind: PrivateResourceKind, name: &str, resource_id: &str) -> String {
     match (kind, name) {
         (PrivateResourceKind::StatusPage, "login") => "/status-page/login".to_string(),
         (PrivateResourceKind::StatusPage, _) => format!("/status-page/{name}/{resource_id}"),
@@ -99,7 +99,7 @@ fn route(kind: PrivateResourceKind, name: &str, resource_id: &str) -> String {
 }
 
 /// The `Cookie` header a browser sends back from `headers`' cookies.
-fn cookies_of(headers: &HeaderMap) -> String {
+pub(crate) fn cookies_of(headers: &HeaderMap) -> String {
     headers
         .get_all(header::SET_COOKIE)
         .iter()
@@ -122,7 +122,7 @@ fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 /// Signs in to `kind`'s `resource_id` with the password.
-async fn sign_in(
+pub(crate) async fn sign_in(
     app: &App,
     kind: PrivateResourceKind,
     resource_id: &str,
@@ -136,7 +136,7 @@ async fn sign_in(
 }
 
 /// Renews the session `cookies` hold on `kind`'s `resource_id`.
-async fn refresh(
+pub(crate) async fn refresh(
     app: &App,
     kind: PrivateResourceKind,
     resource_id: &str,
@@ -154,7 +154,7 @@ async fn refresh(
 
 /// Signs in through the page's SAML provider and exchanges the code it
 /// hands back.
-async fn exchange_code(
+pub(crate) async fn exchange_code(
     app: &App,
     idp: &Idp,
     kind: PrivateResourceKind,

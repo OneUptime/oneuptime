@@ -8,8 +8,8 @@ use ou_auth::identity_provider_sign_out::OidcSessionSignIn;
 use ou_auth::pg_store::{PgIdentityStore, IDENTITY_STORE_UNAVAILABLE_MESSAGE};
 use ou_auth::router::{
     CreateSessionInput, IdentityStore, OidcProviderConfig, PrivateResourceConfig,
-    PrivateResourceKind, PrivateSsoBinding, PrivateSsoMethod, PrivateUserRecord,
-    SamlProviderConfig, SamlSessionSignIn, UserRecord,
+    PrivateResourceKind, PrivateSessionClient, PrivateSsoBinding, PrivateSsoMethod,
+    PrivateUserRecord, SamlProviderConfig, SamlSessionSignIn, UserRecord,
 };
 use ou_auth::saml::{GlobalSsoAttachment, SamlNameId};
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
@@ -647,7 +647,7 @@ async fn private_sso_session_binding_enforces_provider_lifecycle_and_sso_only_in
         .await?;
     assert!(
         store
-            .renew_private_session(kind, &saml_sess2.id)
+            .renew_private_session(kind, &saml_sess2.id, &PrivateSessionClient::default())
             .await?
             .is_none(),
         "disabled SAML provider must reject renewal"
@@ -783,7 +783,7 @@ async fn a_readers_session_lasts_no_longer_than_its_page_says() -> TestResult {
         .await?;
     assert!(session.expires_at <= in_an_hour, "{}", session.expires_at);
     let renewed = store
-        .renew_private_session(kind, &session.id)
+        .renew_private_session(kind, &session.id, &PrivateSessionClient::default())
         .await?
         .ok_or("renewed")?;
     assert!(renewed.expires_at <= in_an_hour, "{}", renewed.expires_at);
@@ -797,7 +797,7 @@ async fn a_readers_session_lasts_no_longer_than_its_page_says() -> TestResult {
     .execute(&pool)
     .await?;
     assert!(store
-        .renew_private_session(kind, &session.id)
+        .renew_private_session(kind, &session.id, &PrivateSessionClient::default())
         .await?
         .is_none());
     let (revoked, reason): (bool, Option<String>) = sqlx::query_as(

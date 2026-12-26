@@ -11,8 +11,8 @@ use ou_auth::request_origin::{
 };
 use ou_auth::session_audit::register_session_audit_hooks;
 use ou_auth::store::{
-    CreateSessionInput, IdentityStore, PrivateResourceKind, PrivateSsoBinding, PrivateSsoMethod,
-    PrivateUserLink,
+    CreatePrivateSessionInput, CreateSessionInput, IdentityStore, PrivateResourceKind,
+    PrivateSessionClient, PrivateSsoBinding, PrivateSsoMethod, PrivateUserLink,
 };
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_db_pg::session_audit::{SessionAuditAction, SessionAuditEvent, SessionOwner};
@@ -317,17 +317,13 @@ async fn a_status_page_readers_sessions_are_recorded_in_its_project(world: &Worl
     .await?;
     let kind = PrivateResourceKind::StatusPage;
     let (page_id, reader_id) = (page.to_string(), reader.to_string());
+    let through_okta = PrivateSsoBinding {
+        method: PrivateSsoMethod::Saml,
+        provider_id: provider.to_string(),
+    };
     let session = world
         .store
-        .create_private_session_with_sso(
-            kind,
-            &page_id,
-            &reader_id,
-            Some(PrivateSsoBinding {
-                method: PrivateSsoMethod::Saml,
-                provider_id: provider.to_string(),
-            }),
-        )
+        .create_private_session_with_sso(kind, &page_id, &reader_id, Some(through_okta.clone()))
         .await?;
     let signed_in = world.last()?;
     assert_eq!(signed_in.action, SessionAuditAction::SignIn);
@@ -345,12 +341,45 @@ async fn a_status_page_readers_sessions_are_recorded_in_its_project(world: &Worl
     );
     assert_eq!(signed_in.sso_provider.as_deref(), Some("Okta"));
 
-    assert!(world.store.revoke_private_session(&session.id).await?);
+    let from = Some("198.51.100.9");
+    assert!(
+        world
+            .store
+            .revoke_private_session(&session.id, from)
+            .await?
+    );
     let signed_out = world.last()?;
     assert_eq!(
         (signed_out.action, signed_out.reason.as_deref()),
         (SessionAuditAction::SignOut, Some("Signed out"))
     );
+    assert_eq!(signed_out.ip_address.as_deref(), from);
+
+    // One that keeps how its reader signed in, and not the provider's name, still names it.
+    world
+        .store
+        .create_private_session_with_options(CreatePrivateSessionInput {
+            kind,
+            resource_id: page_id.clone(),
+            user_id: reader_id.clone(),
+            sso_binding: Some(through_okta),
+            sign_in: Some(SessionSignIn::simple(SignInMethod::Saml)),
+            origin: None,
+            client: PrivateSessionClient {
+                ip_address: from.map(str::to_string),
+                user_agent: Some(CHROME_ON_MACOS.to_string()),
+                device: RequestDeviceInfo::default(),
+            },
+        })
+        .await?;
+    let signed_in = world.last()?;
+    assert_eq!(
+        signed_in.sign_in_method.as_deref(),
+        Some("SAML single sign-on")
+    );
+    assert_eq!(signed_in.sso_provider.as_deref(), Some("Okta"));
+    assert_eq!(signed_in.device.as_deref(), Some("Chrome 130 on macOS"));
+    assert_eq!(signed_in.ip_address.as_deref(), from);
     world
         .store
         .create_private_session(kind, &page_id, &reader_id)

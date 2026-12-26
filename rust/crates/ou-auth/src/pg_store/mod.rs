@@ -33,8 +33,8 @@ use crate::first_admin::FIRST_ACCOUNT_LOCK_SQL;
 use crate::identity_provider_sign_out::OidcSessionSignIn;
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::request_origin::{
-    build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
-    RequestDeviceInfo, SHORT_TEXT_LIMIT,
+    build_session_additional_info, read_sign_in_again_reauthenticated_at, session_sign_in_info,
+    truncate_short_text, RequestDeviceInfo, SHORT_TEXT_LIMIT,
 };
 use crate::saml::{
     filter_project_teams, GlobalSsoAttachment, SamlNameId, SamlSigningKey,
@@ -47,13 +47,13 @@ use crate::server_sending::{
 };
 use crate::session_audit::{SessionAudit, SessionKind};
 use crate::store::{
-    ConfirmedEmailChange, CreateSessionInput, DiscoveredProtocol, DiscoveredProvider,
-    EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InvitationRecord,
-    OidcProviderConfig, PrivateResourceConfig, PrivateResourceDetails, PrivateResourceKind,
-    PrivateSessionRecord, PrivateSsoBinding, PrivateSsoMethod, PrivateUserLink, PrivateUserRecord,
-    ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal,
-    SignUpInvitationDetails, SignUpProfile, TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
-    UserSsoProject,
+    ConfirmedEmailChange, CreatePrivateSessionInput, CreateSessionInput, DiscoveredProtocol,
+    DiscoveredProvider, EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore,
+    InvitationRecord, OidcProviderConfig, PrivateResourceConfig, PrivateResourceDetails,
+    PrivateResourceKind, PrivateSessionClient, PrivateSessionRecord, PrivateSsoBinding,
+    PrivateSsoMethod, PrivateUserLink, PrivateUserRecord, ProjectSignInRule, ResellerRecord,
+    SamlProviderConfig, SamlSessionSignIn, SessionRenewal, SignUpInvitationDetails, SignUpProfile,
+    TotpAuthenticatorRecord, UserRecord, UserSessionRecord, UserSsoProject,
 };
 use crate::{AuthConfig, AuthError, HttpProtocol};
 use async_trait::async_trait;
@@ -265,12 +265,17 @@ impl PgIdentityStore {
     }
 
     /// Records the ends of a private page's sessions just ended: a status page's, whose project's
-    /// audit log says which of its readers signed in. A dashboard's and a form's are not
-    /// recorded.
-    async fn record_readers_ended(&self, kind: PrivateResourceKind, ended: &[Uuid]) {
+    /// audit log says which of its readers signed in, and from which address one signed out
+    /// (`signed_out_from`). A dashboard's and a form's are not recorded.
+    async fn record_readers_ended(
+        &self,
+        kind: PrivateResourceKind,
+        ended: &[Uuid],
+        signed_out_from: Option<&str>,
+    ) {
         if let (Some(audit), PrivateResourceKind::StatusPage) = (&self.session_audit, kind) {
             audit
-                .ended(SessionKind::StatusPageReader, ended, None)
+                .ended(SessionKind::StatusPageReader, ended, signed_out_from)
                 .await;
         }
     }

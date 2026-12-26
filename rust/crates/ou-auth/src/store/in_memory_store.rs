@@ -1566,6 +1566,7 @@ impl IdentityStore for InMemoryIdentityStore {
         &self,
         kind: PrivateResourceKind,
         session_id: &str,
+        _client: &PrivateSessionClient,
     ) -> Result<Option<PrivateSessionRecord>, AuthError> {
         let mut inner = self.inner.write();
         let valid = inner
@@ -1619,7 +1620,11 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(())
     }
 
-    async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {
+    async fn revoke_private_session(
+        &self,
+        session_id: &str,
+        _signed_out_from: Option<&str>,
+    ) -> Result<bool, AuthError> {
         let mut inner = self.inner.write();
         if inner.is_session_revocation_down {
             return Err(AuthError::ServiceUnavailable(
