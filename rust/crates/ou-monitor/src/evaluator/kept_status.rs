@@ -71,26 +71,36 @@ impl KeptFor {
                 format!("The monitor keeps its status: {what}, and it comes back only when {awaited} is met.")
             }
         };
-        summary.push_event(MonitorEvaluationEvent {
-            event_type: "monitor-status-kept".to_string(),
-            title: "Monitor status kept".to_string(),
-            message: Some(message),
-            at: Some(now),
-            related_status_id: None,
-            related_incident_id: None,
-            related_alert_id: None,
-            series_fingerprint: None,
-            not_evaluated_reason: None,
-        });
+        record_status_kept(summary, message, now);
     }
+}
+
+/// Says in the evaluation that the monitor keeps its status.
+pub(super) fn record_status_kept(
+    summary: &mut MonitorEvaluationSummary,
+    message: String,
+    now: DateTime<Utc>,
+) {
+    summary.push_event(MonitorEvaluationEvent {
+        event_type: "monitor-status-kept".to_string(),
+        title: "Monitor status kept".to_string(),
+        message: Some(message),
+        at: Some(now),
+        related_status_id: None,
+        related_incident_id: None,
+        related_alert_id: None,
+        series_fingerprint: None,
+        not_evaluated_reason: None,
+    });
 }
 
 impl Judged<'_> {
     /// What the monitor keeps its status for while no criteria sets one; `None` when it goes back
-    /// to its default status.
+    /// to its default status. Of several steps each waits for what it led to itself.
     pub(super) fn keeps_status_for(&self) -> Option<KeptFor> {
         let default = self.default_status.as_deref()?;
-        let current = self.current.as_deref()?;
+        let of_step = self.status_of_steps.of_judged_step();
+        let current = of_step.or(self.current.as_deref())?;
         if self.hold_status || same_id(Some(current), default) {
             return None;
         }

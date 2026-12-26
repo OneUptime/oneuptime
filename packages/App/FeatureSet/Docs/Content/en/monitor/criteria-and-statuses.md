@@ -30,6 +30,8 @@ The order is part of the rule. A new monitor lists its criteria worst first: off
 
 A criteria that matches but changes no status, such as a warning that only creates an alert, decides no status. Its alert opens and resolves as any criteria's does, and the criteria below it that change the status are judged for the status alone, in their order: the first of them that matches sets the status, and opens nothing on that check. When none of them matches, the monitor goes to its **Default Monitor Status**, as when no criteria matches. So a site that is back up but slow reads **Operational** with its slow alert open, whatever status an earlier check left it in. A new monitor's default is **Operational**; change it under **More fields**, below the criteria.
 
+A monitor written through the API or Terraform can have several steps, each checked and judged by criteria of its own. It has the worst status that the last check of any of its steps leads to, so a step that is well does not hide one that is down. Once every step is well, it goes back to its **Default Monitor Status**.
+
 > [!NOTE]
 > A criteria that matched first and changed no status used to leave the monitor in the status it had, for as long as it kept matching: a switch the recommended alert pack watches missed one poll, came back with a port above 80%, and stayed **Offline**, its status page red, while the port stayed busy. Now only the criteria that change the status decide it. A monitor whose criteria all change the status is judged exactly as before. So is which criteria declares a check's incidents and creates its alerts: on a monitor that stops at the first match, it is still the first criteria that matches.
 
