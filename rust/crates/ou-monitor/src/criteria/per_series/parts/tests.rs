@@ -1,5 +1,5 @@
 //! Issue #17744: a criteria on every port, optic, disk or table row is judged on all of them,
-//! however many a machine has.
+//! however many a machine has. With "Any", each filter opens records for what it is about (#17822).
 
 use super::super::tests::{device_filter, judge, parts_met, step_with};
 use super::*;
@@ -144,8 +144,8 @@ async fn the_last_of_many_parts_is_judged() -> TestResult {
     Ok(())
 }
 
-/// "A port is down while the device loses packets": the loss is the device's, and counts for
-/// every port that is down.
+/// "A port is down while the device loses packets": the loss is the device's, and with "All" it
+/// counts for every port that is down.
 #[tokio::test]
 async fn a_filter_about_no_part_counts_for_each_of_them() -> TestResult {
     let port_down = on_every_port(extra_check_on::SNMP_INTERFACE_IS_DOWN);
@@ -172,6 +172,463 @@ async fn a_filter_about_no_part_counts_for_each_of_them() -> TestResult {
         let filters = &summary.criteria_results[0].filters;
         let met: Vec<bool> = filters.iter().map(|filter| filter.met).collect();
         assert_eq!(met, [loss == 80, true, true]);
+    }
+    Ok(())
+}
+
+/// What met the criteria `bad`: each part by its name, and the machine itself as "itself", with
+/// what its records say.
+fn met_by(verdict: &StepVerdict) -> Vec<(String, String)> {
+    verdict
+        .series_matches
+        .iter()
+        .filter(|met| met.criteria_id == "bad")
+        .map(|met| {
+            let name = ["interfaceName", "snmpTableRow", "diskPath"]
+                .iter()
+                .find_map(|label| met.labels.get(*label))
+                .and_then(Value::as_str);
+            let is_whole = met.fingerprint == WHOLE_MONITOR_FINGERPRINT;
+            let name = name.or(is_whole.then_some("itself")).unwrap_or_default();
+            (name.to_string(), met.root_cause.clone())
+        })
+        .collect()
+}
+
+/// What the text of a record names as its reason, without the reading of the machine below it.
+fn reason(root_cause: &str) -> &str {
+    let (_, reason) = root_cause
+        .split_once("**Filter Conditions Met**")
+        .unwrap_or_default();
+    reason.split("\n\n").next().unwrap_or_default()
+}
+
+/// The machines of these tests: a device whose port 2 is down and a server whose disk 2 is full,
+/// when `is_part_bad`, of which the device loses `percent` of its packets, or the server uses as
+/// much of its processor.
+fn machine(monitor_type: &str, is_part_bad: bool, percent: u32) -> Value {
+    if monitor_type == monitor_type::SERVER {
+        let disk = |n: usize| {
+            let used = if is_part_bad && n == 2 { 95 } else { 20 };
+            json!({ "diskPath": format!("/data/{n}"), "percentUsed": used })
+        };
+        return json!({ "basicInfrastructureMetrics": {
+            "cpuMetrics": { "percentUsed": percent },
+            "diskMetrics": (1..=MANY).map(disk).collect::<Vec<Value>>()
+        } });
+    }
+    let ports: Vec<Value> = (1..=MANY)
+        .map(|n| port(n, !(is_part_bad && n == 2)))
+        .collect();
+    json!({
+        "isOnline": true,
+        "pingResponse": { "isReachable": true, "packetLossPercent": percent },
+        "snmpResponse": { "isOnline": true, "interfaces": ports }
+    })
+}
+
+fn disk_filter(filter_type: &str, value: u32) -> Value {
+    json!({
+        "checkOn": extra_check_on::DISK_USAGE_PERCENT,
+        "filterType": filter_type,
+        "value": value,
+        "serverMonitorOptions": { "diskPath": "*" }
+    })
+}
+
+fn processor(filter_type: &str, value: u32) -> Value {
+    json!({
+        "checkOn": extra_check_on::CPU_USAGE_PERCENT, "filterType": filter_type, "value": value
+    })
+}
+
+/// A criteria on every part or the machine itself of each kind: its type, the filters, those of
+/// the opposite that say when it is over, the name of the part that is bad, and what the records
+/// say of a part and of the machine.
+fn part_or_machine() -> [(&'static str, Value, Value, &'static str, [&'static str; 2]); 2] {
+    let mut is_up = on_every_port(extra_check_on::SNMP_INTERFACE_IS_DOWN);
+    is_up["filterType"] = json!("False");
+    let mut loses_little = packet_loss_above(10);
+    loses_little["filterType"] = json!("Less Than Or Equal To");
+    let is_down = on_every_port(extra_check_on::SNMP_INTERFACE_IS_DOWN);
+    [
+        (
+            monitor_type::NETWORK_DEVICE,
+            json!([is_down, packet_loss_above(50)]),
+            json!([is_up, loses_little]),
+            "Gi1/2",
+            ["Is Down", "Packet Loss"],
+        ),
+        (
+            monitor_type::SERVER,
+            json!([
+                disk_filter("Greater Than", 90),
+                processor("Greater Than", 50)
+            ]),
+            json!([
+                disk_filter("Less Than Or Equal To", 80),
+                processor("Less Than Or Equal To", 10)
+            ]),
+            "/data/2",
+            ["Disk Usage", "CPU Usage"],
+        ),
+    ]
+}
+
+/// Issue #17822: "a port is down, or the device loses packets" opened one incident for each port
+/// of a device that lost packets.
+#[tokio::test]
+async fn with_any_each_filter_opens_records_for_what_it_is_about() -> TestResult {
+    for (monitor_type, filters, _, bad_part, [of_part, of_machine]) in part_or_machine() {
+        let step = step_with(&[("bad", "offline", filters)]);
+        for (is_part_bad, percent) in [(true, 80), (true, 5), (false, 80), (false, 5)] {
+            let check = machine(monitor_type, is_part_bad, percent);
+            let (verdict, summary) = judge(monitor_type, &step, &check).await?;
+            let is_machine_bad = percent == 80;
+            let expected = [(is_part_bad, bad_part), (is_machine_bad, "itself")];
+            let expected = expected.iter().filter(|(is_bad, _)| *is_bad);
+            let expected: Vec<&str> = expected.map(|(_, name)| *name).collect();
+            let met = met_by(&verdict);
+            let names: Vec<&str> = met.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(names, expected, "{monitor_type}, {is_part_bad}, {percent}");
+            // Each record says what is wrong with what it is about, and not with the other.
+            for (name, why) in &met {
+                let (says, leaves_out) = if name == "itself" {
+                    (of_machine, of_part)
+                } else {
+                    (of_part, of_machine)
+                };
+                let why = reason(why);
+                assert!(why.contains(says) && !why.contains(leaves_out), "{why}");
+            }
+            // The log has both filters with what they came to, whatever each of them counts for.
+            let in_log = &summary.criteria_results[0];
+            assert_eq!(in_log.met, !expected.is_empty());
+            let filters: Vec<bool> = in_log.filters.iter().map(|filter| filter.met).collect();
+            assert_eq!(filters, [is_part_bad, is_machine_bad], "{in_log:?}");
+            assert!(in_log
+                .filters
+                .iter()
+                .all(|one| !one.message.is_empty() || !one.met));
+            assert_eq!(summary.series_judged, Some(MANY));
+        }
+    }
+    Ok(())
+}
+
+/// A filter on a kind of part says nothing of the parts of another kind.
+#[tokio::test]
+async fn with_any_a_part_is_judged_on_the_filters_of_its_kind() -> TestResult {
+    let unhealthy = device_filter(
+        extra_check_on::SNMP_TABLE_ROW_UNHEALTHY,
+        json!({ "tableKey": "PSU", "tableRow": "*" }),
+    );
+    let filters = json!([
+        on_every_port(extra_check_on::SNMP_INTERFACE_IS_DOWN),
+        on_every_port(extra_check_on::SNMP_TRANSCEIVER_NOT_DETECTED),
+        unhealthy,
+        packet_loss_above(50)
+    ]);
+    let step = step_with(&[("bad", "offline", filters)]);
+    let check = json!({
+        "isOnline": true,
+        "pingResponse": { "isReachable": true, "packetLossPercent": 80 },
+        "snmpResponse": {
+            "isOnline": true,
+            "interfaces": [port(1, true), port(2, false), port(3, true)],
+            "transceivers": [optic(1, true), optic(3, false)],
+            "tables": [power_supplies([true, false, true])]
+        }
+    });
+    let (verdict, summary) = judge(monitor_type::NETWORK_DEVICE, &step, &check).await?;
+    let met = met_by(&verdict);
+    let of: Vec<(&str, bool)> = met
+        .iter()
+        .map(|(name, why)| (name.as_str(), reason(why).contains("Transceiver")))
+        .collect();
+    assert_eq!(
+        of,
+        [
+            ("Gi1/2", false),
+            ("Gi1/3", true),
+            ("PSU 2", false),
+            ("itself", false)
+        ]
+    );
+    // The log is of the first that met it, and has what the others came to beside it.
+    let in_log = &summary.criteria_results[0];
+    let filters: Vec<bool> = in_log.filters.iter().map(|filter| filter.met).collect();
+    assert_eq!((in_log.met, filters.len()), (true, 4));
+    assert!(filters[0] && filters[2] && filters[3], "{in_log:?}");
+    Ok(())
+}
+
+/// Judges `check` on a monitor that is `offline` with records of the criteria `bad` open for the
+/// series `open`, "" for the machine itself, and `behind` of them behind its status.
+async fn judge_in_effect(
+    monitor_type: &str,
+    step: &Value,
+    check: &Value,
+    open: &[&str],
+    behind: &[&str],
+) -> Result<(StepVerdict, MonitorEvaluationSummary), Box<dyn Error>> {
+    let steps = json!({ "value": {
+        "defaultMonitorStatusId": "online",
+        "monitorStepsInstanceArray": [{ "value": step }]
+    } });
+    let open = open.iter().map(|one| ("bad".to_string(), one.to_string()));
+    let behind = behind.iter().map(ToString::to_string).collect();
+    let in_effect = CriteriaInEffect::from_open_with_series(Some("offline".to_string()), [], open);
+    let in_effect = in_effect.with_series_behind_status(behind);
+    let ctx = AsyncJudgeContext {
+        criteria_in_effect: Some(&in_effect),
+        ..context(monitor_type, Utc::now(), &steps)
+    };
+    let step = step.as_object().ok_or("a step")?;
+    Ok(judge_step_async(&ctx, step, check).await?)
+}
+
+/// The fingerprint of the part of `machine` that may be bad.
+fn fingerprint_of(monitor_type: &str) -> String {
+    let labels = match monitor_type {
+        monitor_type::SERVER => json!({ "diskPath": "/data/2" }),
+        _ => json!({ "interfaceName": "Gi1/2" }),
+    };
+    compute_series_fingerprint(labels.as_object().unwrap_or(&Map::new()))
+}
+
+/// `step` whose only criteria opens an incident, when `opens`, and recovers by `filters`.
+fn that_recovers(mut step: Value, opens: bool, filters: &Value) -> Value {
+    let criteria =
+        &mut step["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"][0]["value"];
+    criteria["createIncidents"] = json!(opens);
+    criteria["incidents"] = json!([{ "id": "incident" }]);
+    criteria["recoveryFilters"] = filters.clone();
+    criteria["recoveryFilterCondition"] = json!("All");
+    step
+}
+
+/// The recovery condition the dashboard fills in is the opposite of every filter, all of them:
+/// the port that is up again does not wait for the device to lose no more packets, nor the device
+/// for the port. A filter that reads something else counts for both.
+#[tokio::test]
+async fn with_any_each_record_waits_for_the_recovery_of_what_it_is_about() -> TestResult {
+    for (monitor_type, filters, over, bad_part, _) in part_or_machine() {
+        let part = fingerprint_of(monitor_type);
+        let whole = WHOLE_MONITOR_FINGERPRINT;
+        let step = step_with(&[("bad", "offline", filters)]);
+        let checks = [
+            // Below what opens a record, and above what resolves one.
+            (false, 30, vec!["itself"], vec![part.as_str()]),
+            (true, 5, vec![bad_part], vec![whole]),
+            (false, 5, vec![], vec![part.as_str(), whole]),
+            (true, 30, vec![bad_part, "itself"], vec![]),
+        ];
+        for opens in [true, false] {
+            let step = that_recovers(step.clone(), opens, &over);
+            let (open, behind) = match opens {
+                true => (vec![part.as_str(), ""], vec![]),
+                false => (vec![], vec![part.as_str(), whole]),
+            };
+            for (is_part_bad, percent, holds, recovers) in &checks {
+                let check = machine(monitor_type, *is_part_bad, *percent);
+                let (verdict, _) =
+                    judge_in_effect(monitor_type, &step, &check, &open, &behind).await?;
+                let met = met_by(&verdict);
+                let met: Vec<&str> = met.iter().map(|(name, _)| name.as_str()).collect();
+                let of = format!("{monitor_type}, {opens}, {is_part_bad}, {percent}");
+                assert_eq!(met, *holds, "{of}");
+                let waits = verdict.series_behind_status.unwrap_or_default();
+                for one in recovers {
+                    assert!(!waits.iter().any(|behind| behind == one), "{of}: {waits:?}");
+                }
+            }
+        }
+        // One that reads something else counts for both: neither is over while it is not met.
+        if monitor_type == monitor_type::NETWORK_DEVICE {
+            let mut also = over.clone();
+            let silent =
+                json!({ "checkOn": extra_check_on::SNMP_IS_ONLINE, "filterType": "False" });
+            also.as_array_mut().ok_or("filters")?.push(silent);
+            let step = that_recovers(step.clone(), true, &also);
+            let check = machine(monitor_type, false, 5);
+            let open = [part.as_str(), ""];
+            let (verdict, _) = judge_in_effect(monitor_type, &step, &check, &open, &[]).await?;
+            let met = met_by(&verdict);
+            let met: Vec<&str> = met.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(met, [bad_part, "itself"]);
+        }
+    }
+    Ok(())
+}
+
+/// What never met a criteria is not held by it, whatever set the status or has a record open.
+#[tokio::test]
+async fn with_any_a_criteria_holds_nothing_that_never_met_it() -> TestResult {
+    for (monitor_type, filters, over, bad_part, _) in part_or_machine() {
+        let part = fingerprint_of(monitor_type);
+        let step = step_with(&[("bad", "offline", filters)]);
+        // The machine is between the two lines, and was never above the upper one.
+        let check = machine(monitor_type, true, 30);
+        for opens in [true, false] {
+            let step = that_recovers(step.clone(), opens, &over);
+            let (open, behind) = match opens {
+                true => (vec![part.as_str()], vec![part.as_str()]),
+                false => (vec![], vec![part.as_str()]),
+            };
+            let (verdict, _) = judge_in_effect(monitor_type, &step, &check, &open, &behind).await?;
+            let met = met_by(&verdict);
+            let met: Vec<&str> = met.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(met, [bad_part], "{monitor_type}, {opens}");
+        }
+    }
+    Ok(())
+}
+
+/// A "*" that stands in the recovery condition alone makes no record for each part: the criteria
+/// is on the machine, and so is its record.
+#[tokio::test]
+async fn a_criteria_with_every_part_in_its_recovery_condition_alone_is_judged_once() -> TestResult {
+    for (monitor_type, filters, over, _, _) in part_or_machine() {
+        let on_machine = json!([filters[1]]);
+        // Another criteria has the monitor judged part by part.
+        let step = step_with(&[
+            ("bad", "offline", on_machine),
+            ("other", "offline", filters),
+        ]);
+        let step = that_recovers(step, true, &over);
+        let mut checks = vec![(true, 80, vec![], true), (false, 5, vec![""], false)];
+        if monitor_type == monitor_type::NETWORK_DEVICE {
+            // It asks of the device that no port is down.
+            checks.push((true, 5, vec![""], true));
+        }
+        for (is_part_bad, percent, open, is_met) in checks {
+            let check = machine(monitor_type, is_part_bad, percent);
+            let (verdict, _) = judge_in_effect(monitor_type, &step, &check, &open, &[]).await?;
+            let met = met_by(&verdict);
+            let met: Vec<&str> = met.iter().map(|(name, _)| name.as_str()).collect();
+            let expected = if is_met { vec!["itself"] } else { vec![] };
+            assert_eq!(met, expected, "{monitor_type}, {is_part_bad}, {percent}");
+        }
+    }
+    Ok(())
+}
+
+/// The margin between the criteria of a problem and the one that brings the monitor back holds
+/// for the machine as for each of its parts, on a monitor that judges these one by one.
+#[tokio::test]
+async fn a_machine_that_is_between_two_criteria_keeps_the_status_it_caused() -> TestResult {
+    let whole = WHOLE_MONITOR_FINGERPRINT;
+    for (monitor_type, filters, over, _, _) in part_or_machine() {
+        let part = fingerprint_of(monitor_type);
+        // "Any port or the device", and one criteria for the machine beside one for its parts.
+        let as_any = [
+            ("bad", "offline", filters.clone()),
+            ("back", "online", over.clone()),
+        ];
+        let apart = [
+            ("part", "offline", json!([filters[0]])),
+            ("bad", "offline", json!([filters[1]])),
+            ("back", "online", over.clone()),
+        ];
+        let back_apart = [
+            ("bad", "offline", filters.clone()),
+            ("back", "online", json!([over[1]])),
+        ];
+        for criteria in [&as_any[..], &apart[..], &back_apart[..]] {
+            let mut step = step_with(criteria);
+            let last = criteria.len() - 1;
+            step["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"][last]["value"]
+                ["filterCondition"] = json!("All");
+            let on = |percent| machine(monitor_type, false, percent);
+            let judged_on = async |percent: u32, behind: &[&str]| {
+                judge_in_effect(monitor_type, &step, &on(percent), &[], behind).await
+            };
+
+            let (met, _) = judged_on(80, &[]).await?;
+            assert_eq!(met.series_behind_status, Some(vec![whole.to_string()]));
+            // Between the two lines nothing sets the status, and the machine keeps it.
+            let (kept, summary) = judged_on(30, &[whole]).await?;
+            assert!(kept.status_met.is_none(), "{summary:?}");
+            let keeping: Vec<&str> = kept
+                .series_keeping_status
+                .iter()
+                .map(|one| one.fingerprint.as_str())
+                .collect();
+            assert_eq!(keeping, [whole], "{monitor_type}");
+            assert_eq!(kept.series_behind_status, Some(vec![whole.to_string()]));
+            // It is back, and nothing is behind the status any more.
+            let (back, _) = judged_on(5, &[whole]).await?;
+            let status = back.status_met.as_ref().map(|met| met.criteria_id.as_str());
+            assert_eq!(status, Some("back"), "{monitor_type}");
+            assert_eq!(back.series_behind_status, Some(vec![]));
+            // One that never met the criteria of the problem keeps nothing.
+            let (of_part, _) = judged_on(30, &[&part]).await?;
+            let keeps = of_part.series_keeping_status.iter();
+            assert!(!keeps.map(|one| &one.fingerprint).any(|one| one == whole));
+        }
+    }
+    Ok(())
+}
+
+/// A criteria that brings the monitor back when any of its parts is well waits for the machine
+/// that is not, when it asks something of that too.
+#[tokio::test]
+async fn a_criteria_that_brings_the_monitor_back_waits_for_the_machine_itself() -> TestResult {
+    let whole = WHOLE_MONITOR_FINGERPRINT;
+    for (monitor_type, filters, over, _, _) in part_or_machine() {
+        let step = step_with(&[("bad", "offline", filters), ("back", "online", over)]);
+        let check = machine(monitor_type, false, 30);
+        let (verdict, summary) =
+            judge_in_effect(monitor_type, &step, &check, &[], &[whole]).await?;
+        assert!(verdict.status_met.is_none(), "{monitor_type}");
+        let in_log = &summary.criteria_results[1];
+        assert!(!in_log.met);
+        assert!(
+            in_log
+                .message
+                .contains("the server or device itself met a criteria"),
+            "{}",
+            in_log.message
+        );
+        // Nothing is behind the status, so the first part that is well brings it back.
+        let (verdict, _) = judge_in_effect(monitor_type, &step, &check, &[], &[]).await?;
+        let status = verdict.status_met.as_ref();
+        assert_eq!(status.map(|met| met.criteria_id.as_str()), Some("back"));
+    }
+    Ok(())
+}
+
+/// "Any": one filter that is met says nothing of the parts whose table a poll could not read, so
+/// the records of these stay open, whatever else the poll found.
+#[tokio::test]
+async fn with_any_parts_that_a_poll_did_not_read_keep_their_records() -> TestResult {
+    let unhealthy = device_filter(
+        extra_check_on::SNMP_TABLE_ROW_UNHEALTHY,
+        json!({ "tableKey": "psu", "tableRow": "*" }),
+    );
+    let is_down = on_every_port(extra_check_on::SNMP_INTERFACE_IS_DOWN);
+    let step = step_with(&[("bad", "offline", json!([is_down, unhealthy]))]);
+    let table = |rows: Value, cause: Value| {
+        json!([{
+            "key": "psu", "name": "Power Supplies", "columns": [], "rows": rows,
+            "failureCause": cause
+        }])
+    };
+    let healthy = json!([{ "index": "1", "label": "PSU 1", "cells": {} }]);
+    for (tables, is_undecided) in [
+        (table(json!([]), json!("Request timed out")), true),
+        (table(healthy, Value::Null), false),
+    ] {
+        let check = json!({ "snmpResponse": {
+            "isOnline": true, "interfaces": [port(1, true), port(2, false)], "tables": tables
+        } });
+        let (verdict, _) = judge(monitor_type::NETWORK_DEVICE, &step, &check).await?;
+        let met = met_by(&verdict);
+        let met: Vec<&str> = met.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(met, ["Gi1/2"]);
+        let undecided = !verdict.undecided_criteria_ids.is_empty();
+        assert_eq!(undecided, is_undecided, "{check}");
     }
     Ok(())
 }

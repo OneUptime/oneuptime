@@ -1,6 +1,10 @@
 //! Judging the parts of a server or a network device one at a time: its disks, or its ports,
 //! optics and table rows, which a criteria names all at once with "*".
 //!
+//! With "All", a part meets a criteria when all of it is true: the port is down, and the device
+//! loses packets. With "Any", each filter opens records for what it is about ([`CountsFor`]): one
+//! for each port that is down, and one for the device that loses packets.
+//!
 //! A walk reads up to 16,384 ports, and every one is judged. So that this takes time by their
 //! number and not by its square, a part is judged on a check that lists nothing but itself
 //! ([`PartView`]), what a criteria asks of the server or device as a whole is judged once for all
@@ -8,6 +12,8 @@
 
 use super::device_parts::{every_one_of_device, ports, rows_of_table, INTERFACES, TRANSCEIVERS};
 use super::*;
+use crate::criteria_bands::what_filter_reads;
+use crate::retry_hints::opens_records;
 use ou_domain_core::hooks::snmp_oid_validation::normalize_table_key;
 
 /// How many parts are judged before other work of the server gets its turn.
@@ -32,6 +38,14 @@ impl PartialEq for EveryOne {
             | (Self::Transceiver, Self::Transceiver) => true,
             _ => false,
         }
+    }
+}
+
+impl EveryOne {
+    /// Whether what one stands for is among what the other does: an optic is in a port.
+    fn is_as(&self, other: &Self) -> bool {
+        let is_port = |one: &Self| matches!(one, Self::Interface | Self::Transceiver);
+        self == other || (is_port(self) && is_port(other))
     }
 }
 
@@ -236,10 +250,15 @@ impl<'a> AskedOfParts<'a> {
         }
     }
 
-    /// The kinds of parts it names with "*", each once.
+    /// Whether one of its filters is enough for it.
+    fn is_met_by_any(&self) -> bool {
+        self.to_open.condition == "Any"
+    }
+
+    /// The kinds of parts it opens records for: those it names with "*", each once.
     fn every_one(&self) -> Vec<&EveryOne> {
         let mut named: Vec<&EveryOne> = Vec::new();
-        let filters = self.to_open.filters.iter().chain(&self.to_recover.filters);
+        let filters = self.to_open.filters.iter();
         for every_one in filters.filter_map(|(_, every_one)| every_one.as_ref()) {
             if !named.contains(&every_one) {
                 named.push(every_one);
@@ -436,29 +455,131 @@ fn without_parts(check: &Value) -> Value {
         .collect()
 }
 
-/// A list of filters, as it is judged for one part after the other.
-struct JudgedFilters<'a> {
-    asked: &'a AskedFilters<'a>,
-    /// What was made of those that ask for something of the whole, once a part needed it.
-    of_whole: Vec<Option<CheckJudgement>>,
+/// Which of the parts that a criteria is judged on a filter counts for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CountsFor {
+    Each,
+    /// Those that it is about.
+    ItsParts,
+    /// The server or device as a whole.
+    Whole,
 }
 
-impl<'a> JudgedFilters<'a> {
-    fn new(asked: &'a AskedFilters<'a>) -> Self {
-        Self {
-            asked,
-            of_whole: vec![None; asked.filters.len()],
+/// A filter of a criteria that is judged part by part.
+struct FilterOnParts<'a> {
+    filter: &'a Map<String, Value>,
+    every_one: Option<&'a EveryOne>,
+    counts_for: CountsFor,
+    /// What it came to on the whole check, once that was asked.
+    of_whole: Option<CheckJudgement>,
+    /// What it came to on the first part that met it, or on the first of all.
+    of_a_part: Option<CheckJudgement>,
+}
+
+impl FilterOnParts<'_> {
+    fn is_about(&self, part: &PartName) -> bool {
+        self.every_one.is_some_and(|one| part.is_one_of(one))
+    }
+
+    fn counts(&self, part: &PartName) -> bool {
+        match self.counts_for {
+            CountsFor::Each => true,
+            CountsFor::ItsParts => self.is_about(part),
+            CountsFor::Whole => matches!(part, PartName::Whole),
         }
     }
 
-    /// Judges the filters for `part`, those that are about it on its own view of the check.
+    fn keep_of_a_part(&mut self, judgement: &CheckJudgement) {
+        let says_more = |kept: &CheckJudgement| judgement.is_met && !kept.is_met;
+        if self.of_a_part.as_ref().is_none_or(says_more) {
+            self.of_a_part = Some(judgement.clone());
+        }
+    }
+}
+
+/// A list of filters, as it is judged for one part after the other.
+struct JudgedFilters<'a> {
+    condition: &'a str,
+    filters: Vec<FilterOnParts<'a>>,
+    /// Whether the monitor's log shows those too that do not count for the part.
+    shows_all: bool,
+}
+
+/// Which of the parts that a criteria is judged on one of its filters counts for.
+type WhatCounts<'a> = &'a dyn Fn(&Map<String, Value>, Option<&EveryOne>) -> CountsFor;
+
+impl<'a> JudgedFilters<'a> {
+    /// The filters that open the records of a criteria, for `parts`. What one asks of parts that
+    /// the check did not find counts for the server or device: that they could not be read.
+    fn to_open(asked: &'a AskedOfParts<'a>, parts: &[&CheckedPart]) -> Self {
+        let is_each = !asked.is_met_by_any() || parts.is_empty();
+        let counts_for = |_: &Map<String, Value>, every_one: Option<&EveryOne>| match every_one {
+            _ if is_each => CountsFor::Each,
+            Some(every_one) if has_one_of(parts, every_one) => CountsFor::ItsParts,
+            _ => CountsFor::Whole,
+        };
+        Self::new(&asked.to_open, &counts_for, true)
+    }
+
+    /// The filters of its recovery condition. With "Any", one that reads what the criteria opens
+    /// records for counts for these: "the port is up" for a port that was down, "it loses no
+    /// packets" for the device that did. One that reads something else counts for each record.
+    fn to_recover(asked: &'a AskedOfParts<'a>) -> Self {
+        let counts_for = |filter: &Map<String, Value>, every_one: Option<&EveryOne>| {
+            let mut opening = asked.to_open.filters.iter();
+            match every_one {
+                _ if !asked.is_met_by_any() => CountsFor::Each,
+                Some(every_one)
+                    if opening.any(|(_, other)| {
+                        other.as_ref().is_some_and(|other| other.is_as(every_one))
+                    }) =>
+                {
+                    CountsFor::ItsParts
+                }
+                None if opening.any(|(other, of)| {
+                    of.is_none() && what_filter_reads(other) == what_filter_reads(filter)
+                }) =>
+                {
+                    CountsFor::Whole
+                }
+                _ => CountsFor::Each,
+            }
+        };
+        Self::new(&asked.to_recover, &counts_for, false)
+    }
+
+    fn new(asked: &'a AskedFilters<'a>, counts_for: WhatCounts<'_>, shows_all: bool) -> Self {
+        let filters = asked.filters.iter().map(|(filter, every_one)| {
+            let every_one = every_one.as_ref();
+            FilterOnParts {
+                filter,
+                every_one,
+                counts_for: counts_for(filter, every_one),
+                of_whole: None,
+                of_a_part: None,
+            }
+        });
+        Self {
+            condition: asked.condition,
+            filters: filters.collect(),
+            shows_all,
+        }
+    }
+
+    /// Judges the filters for `part`, those that are about it on its own view of the check. `None`
+    /// when they ask nothing of it.
     async fn judge(
         &mut self,
         input: &PerSeriesStepInput<'_>,
         criteria: &Map<String, Value>,
         part: &PartName,
         view: &Value,
-    ) -> Result<JudgedCriteria, NotJudged> {
+    ) -> Result<Option<JudgedCriteria>, NotJudged> {
+        let asks_nothing =
+            !self.filters.is_empty() && !self.filters.iter().any(|one| one.counts(part));
+        if asks_nothing {
+            return Ok(None);
+        }
         let on = |response| AsyncCriteriaEvalInput {
             step_id: input.step_id,
             step_scope: input.step_scope,
@@ -467,27 +588,59 @@ impl<'a> JudgedFilters<'a> {
             criteria,
             criteria_already_in_effect: false,
         };
-        let mut judged = Vec::with_capacity(self.asked.filters.len());
-        for ((filter, every_one), of_whole) in self.asked.filters.iter().zip(&mut self.of_whole) {
-            let is_about_part = every_one.as_ref().is_some_and(|one| part.is_one_of(one));
-            let judgement = if is_about_part {
-                let filter = part.in_place_of_every_one(filter);
-                judge_filter_async(input.ctx, &on(view), &filter).await?
-            } else if let Some(known) = of_whole {
+        let shows_all = self.shows_all;
+        let mut judged = Vec::with_capacity(self.filters.len());
+        for one in &mut self.filters {
+            let counts = one.counts(part);
+            if !counts && !shows_all {
+                continue;
+            }
+            let judgement = if one.is_about(part) {
+                let filter = part.in_place_of_every_one(one.filter);
+                let judgement = judge_filter_async(input.ctx, &on(view), &filter).await?;
+                one.keep_of_a_part(&judgement);
+                judgement
+            } else if let Some(known) = one.of_a_part.as_ref().filter(|_| !counts) {
+                known.clone()
+            } else if let Some(known) = &one.of_whole {
                 known.clone()
             } else {
-                let judgement = judge_filter_async(input.ctx, &on(input.response), filter).await?;
-                of_whole.insert(judgement).clone()
+                let on_whole = on(input.response);
+                let judgement = judge_filter_async(input.ctx, &on_whole, one.filter).await?;
+                one.of_whole.insert(judgement).clone()
             };
-            judged.push((*filter, judgement));
+            judged.push(JudgedFilter {
+                filter: one.filter,
+                judgement,
+                counts,
+            });
         }
-        Ok(sum_up(criteria, self.asked.condition, judged))
+        Ok(Some(sum_up(criteria, self.condition, judged)))
+    }
+
+    /// Whether the server or device itself meets what is asked of it and not of one of its parts.
+    /// `None` when nothing is.
+    fn is_met_by_itself(&self) -> Option<bool> {
+        let of_itself = self.filters.iter().filter(|one| one.every_one.is_none());
+        let is_met = |one: &FilterOnParts<'_>| one.of_whole.as_ref().is_some_and(|one| one.is_met);
+        let met: Vec<bool> = of_itself.map(is_met).collect();
+        let is_met = match self.condition {
+            "Any" => met.contains(&true),
+            _ => !met.contains(&false),
+        };
+        (!met.is_empty()).then_some(is_met)
     }
 }
 
+/// Whether one of `parts` is what the "*" of a filter stands for.
+fn has_one_of(parts: &[&CheckedPart], every_one: &EveryOne) -> bool {
+    parts.iter().any(|part| part.name.is_one_of(every_one))
+}
+
 /// Judges each criteria on every part it names with "*", and on the monitor as a whole when it
-/// names none or the check found none: of a device that is offline no port is listed, and "a port
-/// is down, or the device is offline" is met all the same. `found` is what the parts are read from.
+/// asks something of that, names no part or the check found none: of a device that is offline no
+/// port is listed, and "a port is down, or the device is offline" is met all the same. `found` is
+/// what the parts are read from.
 pub(super) async fn judge_step_part_by_part(
     input: &PerSeriesStepInput<'_>,
     out: &mut PerSeriesStepOut<'_>,
@@ -532,25 +685,29 @@ pub(super) async fn judge_step_part_by_part(
         if !judged.is_active {
             continue;
         }
-        let mut to_open = JudgedFilters::new(&asked.to_open);
-        let mut to_recover = JudgedFilters::new(&asked.to_recover);
-        let named = parts.of(asked);
-        let has_no_part = named.as_ref().is_some_and(Vec::is_empty);
-        let named = named.filter(|parts| !parts.is_empty());
-        for part in named.unwrap_or_else(|| vec![&whole]) {
+        let named = parts.of(asked).unwrap_or_default();
+        let mut every_one = asked.every_one().into_iter();
+        let lacks_parts = every_one.any(|every_one| !has_one_of(&named, every_one));
+        let mut to_open = JudgedFilters::to_open(asked, &named);
+        let mut to_recover = JudgedFilters::to_recover(asked);
+        // The parts come first: they say what the log shows of the filters on them.
+        let whole = (named.is_empty() || asked.is_met_by_any()).then_some(&whole);
+        for part in named.into_iter().chain(whole) {
             judged_count += 1;
             if judged_count.is_multiple_of(PARTS_BETWEEN_TURNS) {
                 tokio::task::yield_now().await;
             }
             let view = view.of(&part.name);
-            let mut on_part = to_open
-                .judge(input, asked.criteria, &part.name, view)
-                .await?;
-            if on_part.finding.is_none() && is_held(input, asked.criteria, &part.fingerprint) {
-                let recovery = to_recover
-                    .judge(input, asked.criteria, &part.name, view)
-                    .await?;
-                on_part.take_in_recovery(&recovery);
+            let on_part = to_open.judge(input, asked.criteria, &part.name, view);
+            let Some(mut on_part) = on_part.await? else {
+                continue;
+            };
+            if on_part.finding.is_none() && acts_on(input, asked.criteria, part) {
+                let recovery = to_recover.judge(input, asked.criteria, &part.name, view);
+                // Without a condition for it, it is over once the filters no longer match.
+                if let Some(recovery) = recovery.await? {
+                    on_part.take_in_recovery(&recovery);
+                }
             }
             if on_part.has_recovered {
                 judged.recovered.push(part.fingerprint.clone());
@@ -575,7 +732,8 @@ pub(super) async fn judge_step_part_by_part(
         // Met by something else that it asks for, it says nothing of the parts whose records are
         // open.
         judged.is_undecided |=
-            has_no_part && !judged.hits.is_empty() && could_not_read_parts(input, judged.criteria);
+            lacks_parts && !judged.hits.is_empty() && could_not_read_parts(input, judged.criteria);
+        judged.is_met_by_itself = to_open.is_met_by_itself();
     }
     let judged_on = |criteria: &Map<String, Value>| {
         let parts = parts.of(&AskedOfParts::of(monitor_type, criteria))?;
@@ -583,6 +741,21 @@ pub(super) async fn judge_step_part_by_part(
     };
     write_down_series(input, out, criteria, rows, &judged_on, LeftOut::default());
     Ok(())
+}
+
+/// Whether a criteria that was met by a part, or by the server or device itself, acts on it until
+/// it meets the recovery condition. One that opens no records leaves the status only, which may be
+/// from others: those behind it are known by name.
+fn acts_on(
+    input: &PerSeriesStepInput<'_>,
+    criteria: &Map<String, Value>,
+    part: &CheckedPart,
+) -> bool {
+    let behind = input.ctx.criteria_in_effect;
+    let behind = behind.map(CriteriaInEffect::series_behind_status);
+    let is_from_others = !opens_records(criteria)
+        && behind.is_some_and(|all| !all.is_empty() && !all.contains(&part.fingerprint));
+    !is_from_others && is_held(input, criteria, &part.fingerprint)
 }
 
 /// Whether a poll of a network device could not read something that the criteria asks for.
