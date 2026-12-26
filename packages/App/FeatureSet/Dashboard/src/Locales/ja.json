@@ -4895,6 +4895,7 @@
   "An event moves to this state when its maintenance ends. It can be renamed, but not deleted.": "メンテナンスが終わると、イベントはこの状態に移ります。名前は変更できますが、削除はできません。",
   "An event moves to this state when its maintenance starts, so it can't be archived.": "メンテナンスが始まるとイベントはこの状態に移るため、アーカイブできません。",
   "An event moves to this state when its maintenance starts. It can be renamed, but not deleted.": "メンテナンスが始まると、イベントはこの状態に移ります。名前は変更できますが、削除はできません。",
+  "An event should have been created at {{date}} but has not been yet. OneUptime tries again every minute.": "{{date}} にイベントが作成されるはずでしたが、まだ作成されていません。OneUptime は毎分再試行します。",
   "An event that never reaches this moment gets no number, rather than a zero.": "この時点に到達しないイベントには、ゼロではなく値なしが記録されます。",
   "An event your project named in a log pipeline: {{name}}.": "プロジェクトがログパイプラインで名前を付けたイベントです: {{name}}。",
   "An example of what this page shows once it is in use.": "このページを使い始めたときに表示される内容の例です。",

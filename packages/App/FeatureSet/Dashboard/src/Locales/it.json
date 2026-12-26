@@ -4895,6 +4895,7 @@
   "An event moves to this state when its maintenance ends. It can be renamed, but not deleted.": "Un evento passa a questo stato quando termina la sua manutenzione. Può essere rinominato, ma non eliminato.",
   "An event moves to this state when its maintenance starts, so it can't be archived.": "Un evento passa a questo stato all'inizio della manutenzione, quindi non può essere archiviato.",
   "An event moves to this state when its maintenance starts. It can be renamed, but not deleted.": "Un evento passa a questo stato quando inizia la sua manutenzione. Può essere rinominato, ma non eliminato.",
+  "An event should have been created at {{date}} but has not been yet. OneUptime tries again every minute.": "Un evento avrebbe dovuto essere creato il {{date}}, ma non lo è ancora. OneUptime riprova ogni minuto.",
   "An event that never reaches this moment gets no number, rather than a zero.": "Un evento che non raggiunge mai questo momento non riceve alcun numero, invece di uno zero.",
   "An event your project named in a log pipeline: {{name}}.": "Un evento a cui il tuo progetto ha dato un nome in una pipeline di log: {{name}}.",
   "An example of what this page shows once it is in use.": "Un esempio di ciò che mostra questa pagina una volta in uso.",

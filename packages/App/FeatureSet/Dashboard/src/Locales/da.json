@@ -4895,6 +4895,7 @@
   "An event moves to this state when its maintenance ends. It can be renamed, but not deleted.": "En begivenhed skifter til denne tilstand, når dens vedligeholdelse slutter. Den kan omdøbes, men ikke slettes.",
   "An event moves to this state when its maintenance starts, so it can't be archived.": "En begivenhed skifter til denne status, når vedligeholdelsen starter, så den kan ikke arkiveres.",
   "An event moves to this state when its maintenance starts. It can be renamed, but not deleted.": "En begivenhed skifter til denne tilstand, når dens vedligeholdelse begynder. Den kan omdøbes, men ikke slettes.",
+  "An event should have been created at {{date}} but has not been yet. OneUptime tries again every minute.": "En begivenhed skulle have været oprettet den {{date}}, men er det endnu ikke. OneUptime prøver igen hvert minut.",
   "An event that never reaches this moment gets no number, rather than a zero.": "En hændelse, der aldrig når dette tidspunkt, får intet tal i stedet for et nul.",
   "An event your project named in a log pipeline: {{name}}.": "En begivenhed, som dit projekt har navngivet i en logpipeline: {{name}}.",
   "An example of what this page shows once it is in use.": "Et eksempel på, hvad denne side viser, når den er i brug.",

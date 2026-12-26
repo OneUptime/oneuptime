@@ -4895,6 +4895,7 @@
   "An event moves to this state when its maintenance ends. It can be renamed, but not deleted.": "रखरखाव समाप्त होने पर इवेंट इस स्थिति में चला जाता है। इसका नाम बदला जा सकता है, पर इसे हटाया नहीं जा सकता।",
   "An event moves to this state when its maintenance starts, so it can't be archived.": "रखरखाव शुरू होने पर इवेंट इस स्थिति में जाता है, इसलिए इसे संग्रहीत नहीं किया जा सकता।",
   "An event moves to this state when its maintenance starts. It can be renamed, but not deleted.": "रखरखाव शुरू होने पर इवेंट इस स्थिति में चला जाता है। इसका नाम बदला जा सकता है, पर इसे हटाया नहीं जा सकता।",
+  "An event should have been created at {{date}} but has not been yet. OneUptime tries again every minute.": "{{date}} को एक इवेंट बनाया जाना चाहिए था, लेकिन वह अभी तक नहीं बना है। OneUptime हर मिनट फिर से कोशिश करता है।",
   "An event that never reaches this moment gets no number, rather than a zero.": "जो इवेंट इस क्षण तक कभी नहीं पहुँचता, उसे शून्य के बजाय कोई आँकड़ा नहीं मिलता।",
   "An event your project named in a log pipeline: {{name}}.": "एक इवेंट जिसे आपके प्रोजेक्ट ने लॉग पाइपलाइन में नाम दिया है: {{name}}।",
   "An example of what this page shows once it is in use.": "इस्तेमाल शुरू होने पर यह पृष्ठ क्या दिखाता है, उसका एक उदाहरण।",

@@ -28,6 +28,9 @@ configure({ asyncUtilTimeout: 15000 });
  * "Next event will be scheduled at ..." while the job created no more
  * events. The list now reads the switch beside the time, as the job does,
  * and says No for a template that does not recur whatever time it holds.
+ *
+ * The time of an event that should have been created stays while it could
+ * not be: the list says so in its place (#18591).
  */
 
 jest.mock("../../../UI/Utils/Permission", () => {
@@ -136,6 +139,17 @@ const ON_WITHOUT_A_TIME: TemplateRow = {
   _id: "00000000-0000-4000-8000-000000000004",
   templateName: "Cache warm-up",
   isRecurringEvent: true,
+};
+
+// Its event is an hour late: the job has not been able to create it.
+const LATE: TemplateRow = {
+  _id: "00000000-0000-4000-8000-000000000005",
+  templateName: "Nightly backup check",
+  isRecurringEvent: true,
+  scheduleNextEventAt: OneUptimeDate.addRemoveMinutes(
+    OneUptimeDate.getCurrentDate(),
+    -60,
+  ),
 };
 
 function toModel(row: TemplateRow): ScheduledMaintenanceTemplate {
@@ -254,6 +268,25 @@ describe("the templates list's Recurring Event column", () => {
       "No",
       "No",
     ]);
+  });
+
+  test("says of an event that should have been created that it has not been yet", async () => {
+    const dueAt: string =
+      OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+        LATE.scheduleNextEventAt!,
+      );
+
+    expect(await renderList([LATE, RECURRING])).toEqual([
+      `An event should have been created at ${dueAt} but has not been yet. OneUptime tries again every minute.`,
+      nextEventSentence(NEXT_EVENT_AT),
+    ]);
+
+    const cells: Array<HTMLElement> = screen.getAllByTestId(
+      "template-recurring-event",
+    );
+
+    expect(cells[0]).toHaveClass("text-amber-700");
+    expect(cells[1]).not.toHaveClass("text-amber-700");
   });
 
   test("tells each template apart in one list", async () => {
