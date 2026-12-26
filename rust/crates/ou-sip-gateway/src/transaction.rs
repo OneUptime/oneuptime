@@ -1,9 +1,14 @@
 //! What makes SIP hold over UDP, which loses a message now and then (RFC 3261, 17): each is sent
-//! again until the other side has answered it. Over TCP and TLS nothing is sent twice.
+//! again until the other side has answered it, and a request that comes again gets the answer it
+//! had. Over TCP and TLS nothing is sent twice.
 
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::time::{sleep_until, Instant};
+
+use crate::sip_message::SipMessage;
 
 /// How long the gateway waits for a telephone system (RFC 3261, 17.1.1.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +80,68 @@ impl Repeats {
     }
 }
 
+/// What tells one request from another: a repeated one has it too (RFC 3261, 17.2.3).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct RequestId(String);
+
+impl RequestId {
+    pub(crate) fn of(request: &SipMessage) -> Self {
+        let part = |name: &str| request.header(name).unwrap_or_default();
+        Self([part("via"), part("call-id"), part("cseq")].join("\n"))
+    }
+}
+
+/// How many answers are kept at most.
+const MOST_ANSWERS: usize = 10_000;
+
+/// The answers given lately, for the requests that come again.
+#[derive(Debug)]
+pub(crate) struct AnswersGiven {
+    keeps_for: Duration,
+    kept: Mutex<Kept>,
+}
+
+#[derive(Debug, Default)]
+struct Kept {
+    answers: HashMap<RequestId, Arc<[u8]>>,
+    since: VecDeque<(Instant, RequestId)>,
+}
+
+impl AnswersGiven {
+    pub(crate) fn new(timers: &SipTimers) -> Self {
+        Self {
+            keeps_for: timers.waits_for,
+            kept: Mutex::default(),
+        }
+    }
+
+    /// Those that are not too old.
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        while let Some((since, request)) = kept.since.front().cloned() {
+            if since.elapsed() < self.keeps_for && kept.since.len() <= MOST_ANSWERS {
+                break;
+            }
+            kept.since.pop_front();
+            kept.answers.remove(&request);
+        }
+        kept
+    }
+
+    /// The answer `request` has had.
+    pub(crate) fn to(&self, request: &RequestId) -> Option<Arc<[u8]>> {
+        self.kept().answers.get(request).cloned()
+    }
+
+    pub(crate) fn keep(&self, request: &RequestId, answer: &[u8]) {
+        let mut kept = self.kept();
+        let had = kept.answers.insert(request.clone(), Arc::from(answer));
+        if had.is_none() {
+            kept.since.push_back((Instant::now(), request.clone()));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,5 +177,31 @@ mod tests {
         let mut answered = Repeats::of_message(&timers, true);
         answered.stop();
         assert_eq!(times(answered).await, [0; 0]);
+    }
+
+    fn request(number: usize) -> RequestId {
+        RequestId(format!("{number} BYE"))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_has_the_answer_it_had_for_as_long_as_it_may_come_again() {
+        let given = AnswersGiven::new(&SipTimers::default());
+        given.keep(&request(1), b"200 OK");
+        sleep(Duration::from_secs(31)).await;
+        assert_eq!(given.to(&request(1)).as_deref(), Some(&b"200 OK"[..]));
+        assert_eq!(given.to(&request(2)), None);
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(given.to(&request(1)), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_oldest_answers_give_way_to_new_ones() {
+        let given = AnswersGiven::new(&SipTimers::default());
+        for number in 0..=MOST_ANSWERS {
+            given.keep(&request(number), b"200 OK");
+        }
+        assert_eq!(given.to(&request(0)), None);
+        assert!(given.to(&request(1)).is_some());
+        assert!(given.to(&request(MOST_ANSWERS)).is_some());
     }
 }

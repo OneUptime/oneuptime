@@ -19,6 +19,7 @@ use tokio::time::{sleep, Instant};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::calls::CallsInProgress;
 use crate::js;
 use crate::leg::{Call, Leg, RingTime, Rung};
 use crate::rtp::{bridge_rtp_sessions, RtpSession};
@@ -229,11 +230,24 @@ fn status_of(status: u16) -> BridgeStatus {
 pub struct SipClient {
     endpoint: SipEndpointConfig,
     tts: Arc<TtsEngine>,
+    calls: CallsInProgress,
 }
 
 impl SipClient {
     pub fn new(endpoint: SipEndpointConfig, tts: Arc<TtsEngine>) -> Self {
-        Self { endpoint, tts }
+        Self {
+            endpoint,
+            tts,
+            calls: CallsInProgress::default(),
+        }
+    }
+
+    /// One whose calls count among `calls` until the telephone system knows that they are over.
+    pub(crate) fn among(self, calls: &CallsInProgress) -> Self {
+        Self {
+            calls: calls.clone(),
+            ..self
+        }
     }
 
     pub fn endpoint(&self) -> &SipEndpointConfig {
@@ -264,6 +278,7 @@ impl SipClient {
         let from_user = self.caller_user(from);
         let own_address = format!("{}:{}", transport.local_address, transport.local_port);
         Call {
+            calls: self.calls.clone(),
             timers: self.endpoint.timers,
             call_id: call_id.filter(|id| !id.is_empty()).map_or_else(
                 || format!("{}@{}", Uuid::new_v4(), transport.local_address),

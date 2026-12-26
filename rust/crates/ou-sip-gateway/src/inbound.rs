@@ -8,7 +8,7 @@
 //! responder when one does not answer), and hangs up with BYE or CANCEL.
 
 use std::collections::{HashMap, HashSet};
-use std::future::Future;
+use std::future::{pending, Future};
 use std::net::{IpAddr, SocketAddr};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
@@ -23,15 +23,15 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, UdpSocket};
-use tokio::sync::Notify;
-use tokio::task::JoinHandle;
+use tokio::sync::{Notify, OnceCell};
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{sleep, timeout, Instant};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use ou_config::js::is_whitespace;
 
-use crate::calls::{CallInProgress, CallsInProgress};
+use crate::calls::CallsInProgress;
 use crate::client::{
     random_branch, random_tag, BridgeStatus, SipBridgeLegInput, SipBridgeLegResult, SipClient,
 };
@@ -42,10 +42,11 @@ use crate::sdp::{
     ParsedSdpAnswer, SdpCryptoAttribute,
 };
 use crate::sip_message::{
-    extract_sip_stream_messages, parse_sip_message, serialize_sip_request, serialize_sip_response,
-    SipMessage, MAX_SIP_STREAM_BUFFER_BYTES,
+    extract_sip_stream_messages, parse_cseq_header, parse_sip_message, serialize_sip_request,
+    serialize_sip_response, SipMessage, MAX_SIP_STREAM_BUFFER_BYTES,
 };
 use crate::srtp::{SipSrtpMode, SrtpContext};
+use crate::transaction::{AnswersGiven, Repeats, RequestId, SipTimers};
 use crate::transport::{detect_local_ip, SipEndpointConfig};
 use crate::tts::TtsEngine;
 use crate::webhook::{NoAnswer, Patience, Question, Report, Reports};
@@ -299,6 +300,9 @@ fn build_negotiated_sdp_answer(
 
 const MAX_ACTION_ROUNDS: u32 = 25;
 
+/// How long a gateway that stops waits for the telephone systems to hear that their calls are over.
+const TAKES_LEAVE_FOR: Duration = Duration::from_secs(2);
+
 /// What the caller hears while OneUptime does not answer, and when it still does not. The
 /// server's locales word both in the call's language (`IncomingCallMessages.ts`).
 const HOLD_THE_LINE: &str = "Please hold the line.";
@@ -340,6 +344,11 @@ enum PacketSender {
 }
 
 impl PacketSender {
+    /// Whether messages can be lost on the way, and are therefore sent again.
+    fn is_udp(&self) -> bool {
+        matches!(self, Self::Udp { .. })
+    }
+
     /// Sends, ignoring failures, as the Node.js gateway's `sendPacket` did.
     async fn send(&self, buf: &[u8]) {
         match self {
@@ -374,17 +383,24 @@ struct ActiveInboundDialog {
     local_sip_port: u16,
     sender: PacketSender,
     rtp: RtpSession,
+    /// Cancelled when the caller hangs up.
+    hung_up: CancellationToken,
+    /// Cancelled when the call is over: the caller hung up, or the gateway stops.
     abort: CancellationToken,
-    remote_ended: AtomicBool,
+    /// Set once the caller was told that the call is over.
+    told: OnceCell<()>,
     cseq: AtomicU64,
 }
 
 impl ActiveInboundDialog {
-    /// Whether the call is over: the caller hung up, or the gateway stopped.
     fn has_ended(&self) -> bool {
-        self.remote_ended.load(Ordering::SeqCst) || self.abort.is_cancelled()
+        self.abort.is_cancelled()
     }
 }
+
+/// What the telephone system has yet to confirm or to answer: a request's Call-ID, its number and
+/// its method.
+type Unheard = (String, u64, &'static str);
 
 struct InboundInner {
     config: SipInboundServerConfig,
@@ -405,6 +421,10 @@ struct InboundInner {
     tcp_port: AtomicU16,
     dialogs: Mutex<HashMap<String, Arc<ActiveInboundDialog>>>,
     in_progress_invites: Mutex<HashSet<String>>,
+    /// What requests that come again are answered.
+    given: AnswersGiven,
+    /// What is sent until the telephone system has heard it. Cancelled then.
+    unheard: Mutex<HashMap<Unheard, CancellationToken>>,
 }
 
 /// Releases an in-progress INVITE reservation automatically on any exit path.
@@ -447,6 +467,12 @@ struct ToldLater<'a, T: Serialize> {
     ended_at: Option<String>,
 }
 
+/// How long the telephone system is waited for.
+fn timers_of(config: &SipInboundServerConfig) -> SipTimers {
+    let sip = config.outbound_sip.as_ref();
+    sip.map(|sip| sip.timers).unwrap_or_default()
+}
+
 fn time_now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
@@ -486,6 +512,8 @@ impl SipInboundServer {
             .collect();
         Self {
             inner: Arc::new(InboundInner {
+                given: AnswersGiven::new(&timers_of(&config)),
+                unheard: Mutex::default(),
                 config,
                 patience,
                 allowed_ips,
@@ -616,18 +644,15 @@ impl SipInboundServer {
     /// Ends every call and stops listening (`stop`).
     pub async fn stop(&self) {
         self.inner.calls.take_no_more();
-        let dialogs: Vec<Arc<ActiveInboundDialog>> = lock(&self.inner.dialogs)
-            .drain()
-            .map(|(_, dialog)| dialog)
-            .collect();
-        for dialog in dialogs {
-            // A caller who is still there is told that the call is over.
-            if !dialog.remote_ended.swap(true, Ordering::SeqCst) {
-                self.inner.send_caller_bye(&dialog).await;
-            }
+        // A caller who is still there is told that the call is over.
+        let mut leave = JoinSet::new();
+        for (_, dialog) in lock(&self.inner.dialogs).drain() {
             dialog.abort.cancel();
             dialog.rtp.close();
+            let inner = Arc::clone(&self.inner);
+            leave.spawn(async move { inner.hang_up(&dialog).await });
         }
+        let _ = timeout(TAKES_LEAVE_FOR, leave.join_all()).await;
         if let Some(task) = lock(&self.inner.reports_task).take() {
             task.abort();
         }
@@ -670,6 +695,7 @@ impl Drop for SipInboundServer {
 
 /// A SIP request, and where its answers go.
 struct SipRequest {
+    id: RequestId,
     via: String,
     from: String,
     to: String,
@@ -683,6 +709,7 @@ impl SipRequest {
         let header = |name: &str| msg.header(name).filter(|value| !value.is_empty());
         let text = |name: &str| header(name).unwrap_or_default().to_string();
         Self {
+            id: RequestId::of(msg),
             via: text("via"),
             from: text("from"),
             to: text("to"),
@@ -692,18 +719,25 @@ impl SipRequest {
         }
     }
 
+    /// What the confirmation of its final answer names, when it is an INVITE.
+    fn invite(&self) -> Unheard {
+        let (number, _) = parse_cseq_header(Some(&self.cseq)).unwrap_or_default();
+        (self.call_id.clone(), number, "INVITE")
+    }
+
     /// Its To, with a tag of the gateway's.
     fn tagged_to(&self) -> String {
         format!("{};tag={}", self.to, random_tag())
     }
 
-    async fn answer(
+    /// Words an answer to it.
+    fn answer(
         &self,
         (code, reason): (u16, &str),
         to: &str,
         extra: &[(&str, &str)],
         body: Option<&str>,
-    ) {
+    ) -> Vec<u8> {
         let mut headers = vec![
             ("Via", self.via.as_str()),
             ("From", self.from.as_str()),
@@ -712,20 +746,16 @@ impl SipRequest {
             ("CSeq", self.cseq.as_str()),
         ];
         headers.extend_from_slice(extra);
-        let answer = serialize_sip_response(code, reason, &headers, body);
-        self.sender.send(&answer).await;
-    }
-
-    /// Answers with `status` and nothing more.
-    async fn refuse(&self, status: (u16, &str)) {
-        self.answer(status, &self.tagged_to(), &[], None).await;
+        serialize_sip_response(code, reason, &headers, body)
     }
 }
 
-const NOT_ACCEPTABLE_HERE: (u16, &str) = (488, "Not Acceptable Here");
+type Status = (u16, &'static str);
+const OK: Status = (200, "OK");
+const NOT_ACCEPTABLE_HERE: Status = (488, "Not Acceptable Here");
 /// Without a Retry-After: the PBX would not ask again before that time, also once a new gateway
 /// answers.
-const SERVICE_UNAVAILABLE: (u16, &str) = (503, "Service Unavailable");
+const SERVICE_UNAVAILABLE: Status = (503, "Service Unavailable");
 
 impl InboundInner {
     fn accept_tcp(self: &Arc<Self>, stream: tokio::net::TcpStream, peer: SocketAddr) {
@@ -800,86 +830,167 @@ impl InboundInner {
         local_sip_port: u16,
         sender: PacketSender,
     ) {
+        let is_allowed = self.is_peer_allowed(&peer_ip);
         if msg.is_response {
+            if is_allowed && msg.code() >= 200 {
+                self.is_heard(&msg, "BYE");
+            }
             return;
         }
         let Some(method) = msg.method.clone() else {
             return;
         };
         let request = SipRequest::of(&msg, &method, sender);
-        if !self.is_peer_allowed(&peer_ip) {
-            request.refuse((403, "Forbidden")).await;
+        if !is_allowed {
+            let forbidden = request.answer((403, "Forbidden"), &request.tagged_to(), &[], None);
+            request.sender.send(&forbidden).await;
+            return;
+        }
+        if method == "ACK" {
+            self.is_heard(&msg, "INVITE");
+            return;
+        }
+        if let Some(answer) = self.given.to(&request.id) {
+            if !answer.is_empty() {
+                request.sender.send(&answer).await;
+            }
             return;
         }
 
         match method.as_str() {
             // A PBX that asks sends its calls elsewhere while the gateway stops.
-            "OPTIONS" if self.calls.are_ending() => request.refuse(SERVICE_UNAVAILABLE).await,
+            "OPTIONS" if self.calls.are_ending() => {
+                let to = request.tagged_to();
+                self.give(&request, SERVICE_UNAVAILABLE, &to, &[]).await;
+            }
             "OPTIONS" => {
                 let allow = [("Allow", "INVITE, ACK, BYE, CANCEL, OPTIONS")];
-                request
-                    .answer((200, "OK"), &request.tagged_to(), &allow, None)
-                    .await;
+                self.give(&request, OK, &request.tagged_to(), &allow).await;
             }
-            "ACK" => {}
             "BYE" | "CANCEL" => {
                 let existing = lock(&self.dialogs).get(&request.call_id).cloned();
                 if let Some(existing) = existing.as_ref() {
-                    existing.remote_ended.store(true, Ordering::SeqCst);
+                    existing.hung_up.cancel();
                     existing.rtp.stop_playback();
-                    existing.abort.cancel();
                 }
                 let to = existing
                     .as_ref()
                     .map_or(request.to.as_str(), |dialog| &dialog.to_header_with_tag);
-                request.answer((200, "OK"), to, &[], None).await;
+                self.give(&request, OK, to, &[]).await;
             }
             "INVITE" => {
-                self.take_call(&msg, request, &peer_ip, transport, local_sip_port)
+                let Some(_reservation) = self.reserve(&request.call_id) else {
+                    return;
+                };
+                let taken = self
+                    .take_call(&msg, &request, &peer_ip, transport, local_sip_port)
+                    .await;
+                if let Err(status) = taken {
+                    self.refuse_call(&request, status).await;
+                }
+            }
+            _ => {
+                let to = request.tagged_to();
+                self.give(&request, (405, "Method Not Allowed"), &to, &[])
                     .await;
             }
-            _ => request.refuse((405, "Method Not Allowed")).await,
         }
     }
 
+    /// Gives `request` its answer, and the same one each time it comes again.
+    async fn give(
+        &self,
+        request: &SipRequest,
+        status: (u16, &str),
+        to: &str,
+        extra: &[(&str, &str)],
+    ) {
+        let answer = request.answer(status, to, extra, None);
+        self.given.keep(&request.id, &answer);
+        request.sender.send(&answer).await;
+    }
+
+    /// Refuses a call, until the telephone system confirms that it has heard it (RFC 3261,
+    /// 17.2.1).
+    async fn refuse_call(&self, request: &SipRequest, status: Status) {
+        let refusal = request.answer(status, &request.tagged_to(), &[], None);
+        self.given.keep(&request.id, &refusal);
+        self.send_until_heard(&request.sender, &refusal, request.invite(), pending())
+            .await;
+    }
+
+    /// The telephone system has confirmed or answered the request of `message`'s number.
+    fn is_heard(&self, message: &SipMessage, method: &'static str) {
+        let call_id = message.header("call-id").unwrap_or_default().to_string();
+        let (number, of) = parse_cseq_header(message.header("cseq")).unwrap_or_default();
+        if message.is_response && of != method {
+            return;
+        }
+        if let Some(heard) = lock(&self.unheard).get(&(call_id, number, method)) {
+            heard.cancel();
+        }
+    }
+
+    /// Sends `message`, over UDP again and again, until the telephone system has heard it or `or`
+    /// is done: whether that was in time.
+    async fn send_until_heard(
+        &self,
+        sender: &PacketSender,
+        message: &[u8],
+        request: Unheard,
+        or: impl Future<Output = ()>,
+    ) -> bool {
+        let is_heard = CancellationToken::new();
+        lock(&self.unheard).insert(request.clone(), is_heard.clone());
+        sender.send(message).await;
+        let timers = timers_of(&self.config);
+        let mut repeats = Repeats::of_message(&timers, sender.is_udp());
+        let (mut or, mut gives_up) = (pin!(or), pin!(sleep(timers.waits_for)));
+        let is_in_time = loop {
+            tokio::select! {
+                () = is_heard.cancelled() => break true,
+                () = &mut or => break true,
+                () = &mut gives_up => break false,
+                () = repeats.due() => sender.send(message).await,
+            }
+        };
+        lock(&self.unheard).remove(&request);
+        is_in_time
+    }
+
+    /// Reserves `call_id`, before anything is waited for, so that an INVITE that comes twice at
+    /// once does not become two calls. `None` when there is such a call.
+    fn reserve(&self, call_id: &str) -> Option<InviteReservation<'_>> {
+        let dialogs = lock(&self.dialogs);
+        if dialogs.contains_key(call_id) {
+            return None;
+        }
+        lock(&self.in_progress_invites)
+            .insert(call_id.to_string())
+            .then(|| InviteReservation {
+                inner: self,
+                call_id: call_id.to_string(),
+            })
+    }
+
     /// Answers an INVITE, and runs the called number's policy on the call.
+    /// When it is not taken, it is the status that says why.
     async fn take_call(
-        self: Arc<Self>,
+        self: &Arc<Self>,
         msg: &SipMessage,
-        request: SipRequest,
+        request: &SipRequest,
         peer_ip: &str,
         transport: &'static str,
         local_sip_port: u16,
-    ) {
+    ) -> Result<(), Status> {
         let (from, to, call_id) = (&request.from, &request.to, &request.call_id);
-        // Atomically reserve `call_id` before any `await` so a concurrent UDP INVITE
-        // retransmit cannot spawn a duplicate RTP session or webhook.
-        let _invite_reservation = {
-            let dialogs = lock(&self.dialogs);
-            if dialogs.contains_key(call_id) {
-                return;
-            }
-            let mut in_progress = lock(&self.in_progress_invites);
-            if !in_progress.insert(call_id.clone()) {
-                return;
-            }
-            InviteReservation {
-                inner: self.as_ref(),
-                call_id: call_id.clone(),
-            }
-        };
-        let Some(call) = self.calls.begin() else {
-            request.refuse(SERVICE_UNAVAILABLE).await;
-            return;
-        };
+        let call = self.calls.begin().ok_or(SERVICE_UNAVAILABLE)?;
 
         // 1. 100 Trying.
-        request.answer((100, "Trying"), to, &[], None).await;
+        let trying = request.answer((100, "Trying"), to, &[], None);
+        request.sender.send(&trying).await;
 
-        let Ok(sdp_offer) = parse_sdp_answer(&msg.body) else {
-            request.refuse(NOT_ACCEPTABLE_HERE).await;
-            return;
-        };
+        let sdp_offer = parse_sdp_answer(&msg.body).map_err(|_| NOT_ACCEPTABLE_HERE)?;
 
         // SDES-SRTP for the caller's leg, as SIP_SRTP_MODE says.
         let srtp_mode = self
@@ -916,8 +1027,7 @@ impl InboundInner {
             (mode, None) => mode == SipSrtpMode::Required || offer_requires_srtp,
         };
         if not_acceptable {
-            request.refuse(NOT_ACCEPTABLE_HERE).await;
-            return;
+            return Err(NOT_ACCEPTABLE_HERE);
         }
 
         let local_ip = match self.config.local_ip.as_deref().filter(|ip| !ip.is_empty()) {
@@ -936,17 +1046,13 @@ impl InboundInner {
         } else {
             "0.0.0.0"
         };
-        let local_rtp_port = match rtp
+        let local_rtp_port = rtp
             .open(bind_ip, self.config.rtp_port_min, self.config.rtp_port_max)
             .await
-        {
-            Ok(port) => port,
-            Err(error) => {
+            .map_err(|error| {
                 tracing::warn!("Inbound call {call_id}: no RTP port could be opened: {error}");
-                request.refuse(SERVICE_UNAVAILABLE).await;
-                return;
-            }
-        };
+                SERVICE_UNAVAILABLE
+            })?;
         if let Some((send, receive)) = inbound_srtp {
             rtp.configure_srtp(send, receive);
         }
@@ -973,6 +1079,7 @@ impl InboundInner {
             .find(|uri| !uri.is_empty())
             .unwrap_or_else(|| format!("sip:{caller_user}@{peer_ip}"));
 
+        let hung_up = CancellationToken::new();
         let dialog = Arc::new(ActiveInboundDialog {
             call_id: call_id.clone(),
             from_header: from.clone(),
@@ -983,16 +1090,16 @@ impl InboundInner {
             local_sip_port,
             sender: request.sender.clone(),
             rtp,
-            abort: CancellationToken::new(),
-            remote_ended: AtomicBool::new(false),
+            abort: hung_up.child_token(),
+            hung_up,
+            told: OnceCell::new(),
             cseq: AtomicU64::new(1),
         });
         lock(&self.dialogs).insert(call_id.clone(), Arc::clone(&dialog));
 
         // 2. 180 Ringing, then 200 OK with the SDP answer.
-        request
-            .answer((180, "Ringing"), &to_with_tag, &[], None)
-            .await;
+        let ringing = request.answer((180, "Ringing"), &to_with_tag, &[], None);
+        request.sender.send(&ringing).await;
         let sdp_answer = build_negotiated_sdp_answer(
             &local_ip,
             local_rtp_port,
@@ -1004,18 +1111,55 @@ impl InboundInner {
             ("Contact", contact.as_str()),
             ("Content-Type", "application/sdp"),
         ];
-        request
-            .answer((200, "OK"), &to_with_tag, &ok_headers, Some(&sdp_answer))
-            .await;
+        let answer = request.answer(OK, &to_with_tag, &ok_headers, Some(&sdp_answer));
+        // An INVITE that comes again needs nothing: the 200 OK is sent until it is confirmed.
+        self.given.keep(&request.id, &[]);
 
         // 3. The Incoming Call Policy, and what it says to do.
-        tokio::spawn(Self::run_inbound_call_policy(
-            Arc::clone(&self),
-            dialog,
-            caller_user,
-            called_user,
-            call,
-        ));
+        let (inner, invite) = (Arc::clone(self), request.invite());
+        tokio::spawn(async move {
+            let _call = call;
+            if inner.is_confirmed(&dialog, &answer, invite).await {
+                inner
+                    .run_inbound_call_policy(&dialog, &caller_user, &called_user)
+                    .await;
+            }
+            dialog.rtp.close();
+            if !dialog.has_ended() {
+                inner.hang_up(&dialog).await;
+            }
+            lock(&inner.dialogs).remove(&dialog.call_id);
+        });
+        Ok(())
+    }
+
+    /// Sends the 200 OK that takes the call until the telephone system confirms it (RFC 3261,
+    /// 13.3.1.4): whether there is a call. A caller who is heard, or who hangs up, has it too.
+    async fn is_confirmed(
+        &self,
+        dialog: &ActiveInboundDialog,
+        answer: &[u8],
+        invite: Unheard,
+    ) -> bool {
+        let has_it = async {
+            tokio::select! {
+                () = dialog.rtp.heard() => {}
+                () = dialog.abort.cancelled() => {}
+            }
+        };
+        let is_confirmed = self
+            .send_until_heard(&dialog.sender, answer, invite, has_it)
+            .await;
+        if !is_confirmed {
+            tracing::error!(
+                "Inbound call {} is ended: its telephone system did not confirm for {} seconds that it was answered. It has to reach the gateway at {}:{}",
+                dialog.call_id,
+                timers_of(&self.config).waits_for.as_secs(),
+                dialog.local_ip,
+                dialog.local_sip_port
+            );
+        }
+        is_confirmed
     }
 
     fn question(&self, url: &str, about: &impl Serialize) -> Option<Question> {
@@ -1192,21 +1336,20 @@ impl InboundInner {
     }
 
     async fn run_inbound_call_policy(
-        self: Arc<Self>,
-        dialog: Arc<ActiveInboundDialog>,
-        caller_number: String,
-        called_number: String,
-        _call: CallInProgress,
+        &self,
+        dialog: &ActiveInboundDialog,
+        caller_number: &str,
+        called_number: &str,
     ) {
-        let mut language = self.language_of(&called_number);
+        let mut language = self.language_of(called_number);
         let came_in = IncomingCallPayload {
             call_id: &dialog.call_id,
-            from: &caller_number,
-            to: &called_number,
+            from: caller_number,
+            to: called_number,
         };
         let policy_url = &self.config.incoming_call_webhook_url;
         let mut actions = self
-            .ask_for_steps(&dialog, policy_url, &came_in, &language)
+            .ask_for_steps(dialog, policy_url, &came_in, &language)
             .await;
 
         let mut round = 0;
@@ -1227,9 +1370,9 @@ impl InboundInner {
                     } => {
                         if let Some(named) = named {
                             language.clone_from(named);
-                            lock(&self.languages).insert(called_number.clone(), named.clone());
+                            lock(&self.languages).insert(called_number.to_string(), named.clone());
                         }
-                        self.say(&dialog, text, named.as_deref()).await;
+                        self.say(dialog, text, named.as_deref()).await;
                     }
                     InboundCallAction::Dial {
                         to,
@@ -1238,7 +1381,7 @@ impl InboundInner {
                         status_callback_url,
                     } => {
                         let result = self
-                            .execute_dial_action(&dialog, to, from.as_deref(), *timeout_seconds)
+                            .execute_dial_action(dialog, to, from.as_deref(), *timeout_seconds)
                             .await;
                         let ended = DialStatusPayload {
                             call_id: &dialog.call_id,
@@ -1251,11 +1394,11 @@ impl InboundInner {
                         match status_callback_url {
                             Some(url) if is_over => {
                                 next_round_actions =
-                                    self.tell_of_the_end(&dialog, url, &ended).await;
+                                    self.tell_of_the_end(dialog, url, &ended).await;
                             }
                             Some(url) => {
                                 next_round_actions =
-                                    self.ask_for_steps(&dialog, url, &ended, &language).await;
+                                    self.ask_for_steps(dialog, url, &ended, &language).await;
                             }
                             None => should_hangup = true,
                         }
@@ -1273,12 +1416,6 @@ impl InboundInner {
             }
             actions = next_round_actions;
         }
-
-        if !dialog.has_ended() {
-            self.send_caller_bye(&dialog).await;
-        }
-        lock(&self.dialogs).remove(&dialog.call_id);
-        dialog.rtp.close();
     }
 
     async fn execute_dial_action(
@@ -1293,10 +1430,10 @@ impl InboundInner {
                 status: BridgeStatus::Failed,
                 sip_status_code: 503,
                 duration_seconds: 0,
-                caller_hung_up: dialog.remote_ended.load(Ordering::SeqCst),
+                caller_hung_up: dialog.hung_up.is_cancelled(),
             };
         };
-        let client = SipClient::new(outbound, Arc::clone(&self.config.tts));
+        let client = SipClient::new(outbound, Arc::clone(&self.config.tts)).among(&self.calls);
         client
             .dial_bridge_leg(SipBridgeLegInput {
                 to: to.to_string(),
@@ -1308,8 +1445,16 @@ impl InboundInner {
             .await
     }
 
-    async fn send_caller_bye(&self, dialog: &ActiveInboundDialog) {
-        let cseq = dialog.cseq.fetch_add(1, Ordering::SeqCst);
+    /// Tells the caller's telephone system that the call is over, until it has heard it, unless
+    /// the caller hangs up.
+    async fn hang_up(&self, dialog: &ActiveInboundDialog) {
+        if !dialog.hung_up.is_cancelled() {
+            dialog.told.get_or_init(|| self.send_bye(dialog)).await;
+        }
+    }
+
+    async fn send_bye(&self, dialog: &ActiveInboundDialog) {
+        let number = dialog.cseq.fetch_add(1, Ordering::SeqCst);
         let via = format!(
             "SIP/2.0/{} {}:{};branch={};rport",
             dialog.via_transport,
@@ -1317,7 +1462,7 @@ impl InboundInner {
             dialog.local_sip_port,
             random_branch()
         );
-        let cseq = format!("{cseq} BYE");
+        let cseq = format!("{number} BYE");
         let bye = serialize_sip_request(
             "BYE",
             &dialog.remote_contact_uri,
@@ -1331,7 +1476,9 @@ impl InboundInner {
             ],
             None,
         );
-        dialog.sender.send(&bye).await;
+        let request = (dialog.call_id.clone(), number, "BYE");
+        self.send_until_heard(&dialog.sender, &bye, request, dialog.hung_up.cancelled())
+            .await;
     }
 }
 

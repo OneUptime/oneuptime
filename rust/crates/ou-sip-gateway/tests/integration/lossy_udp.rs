@@ -1,7 +1,9 @@
 //! Over UDP a message can be lost, come twice or come late. Whatever becomes of one: the phone the
-//! gateway calls rings, and both sides know when the call begins and ends (RFC 3261, 9, 13 and 17).
+//! gateway calls rings, its callers are answered, and both sides know when a call begins and ends
+//! (RFC 3261, 9, 13 and 17).
 
 use std::collections::BTreeSet;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,24 +11,30 @@ use ou_sip_gateway::client::{
     BridgeStatus, CallOutcome, SipBridgeLegInput, SipBridgeLegResult, SipCallInput, SipCallResult,
     SipClient,
 };
+use ou_sip_gateway::inbound::{SipInboundServer, SipInboundServerConfig, SipInboundTransportMode};
 use ou_sip_gateway::registrar::{SipRegistrar, SipRegistrarConfig};
 use ou_sip_gateway::rtp::RtpSession;
+use ou_sip_gateway::server::{GatewayServerConfig, SipVoiceGatewayServer};
 use ou_sip_gateway::sip_message::{extract_tag_from_header, SipMessage};
 use ou_sip_gateway::transport::SipTransportKind;
 use ou_sip_gateway::tts::{TtsBackendKind, TtsEngine, TtsEngineConfig, TtsPreference};
-use tokio::time::sleep;
+use serde_json::json;
+use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
 use crate::common::telephone_system::Way::{FromGateway, ToGateway};
 use crate::common::telephone_system::{branch, Fate, Phone, TelephoneSystem, TIMERS};
-use crate::common::{eventually, TestError, TestResult};
+use crate::common::{eventually, port_of, post_json, udp, HttpRecorder, TestError, TestResult};
 
-fn client(system: &TelephoneSystem) -> SipClient {
-    let tts = TtsEngine::new(TtsEngineConfig {
+fn voice() -> Arc<TtsEngine> {
+    Arc::new(TtsEngine::new(TtsEngineConfig {
         engine_preference: TtsPreference::Only(TtsBackendKind::Synthetic),
         ..TtsEngineConfig::default()
-    });
-    SipClient::new(system.endpoint(), Arc::new(tts))
+    }))
+}
+
+fn client(system: &TelephoneSystem) -> SipClient {
+    SipClient::new(system.endpoint(), voice())
 }
 
 /// Calls somebody and reads an alert to them.
@@ -300,5 +308,184 @@ async fn a_registration_and_a_check_of_the_telephone_system_outlast_a_lost_messa
         let sent = system.hears(2, kind).await?;
         assert!(is_repeated(&sent), "{sent:?}");
     }
+    Ok(())
+}
+
+/// A gateway that answers the callers `system` brings it and asks `oneuptime` what to do with
+/// them, and where it is. It has one port for the sound when `port` names it.
+async fn answering(
+    system: &TelephoneSystem,
+    oneuptime: &HttpRecorder,
+    port: Option<u16>,
+) -> Result<(SipInboundServer, SocketAddr), TestError> {
+    let gateway = SipInboundServer::new(SipInboundServerConfig {
+        listen_host: Some("127.0.0.1".to_string()),
+        listen_port: 0,
+        transport: SipInboundTransportMode::Both,
+        local_ip: Some("127.0.0.1".to_string()),
+        allowed_ips: Vec::new(),
+        incoming_call_webhook_url: format!("{}/voice", oneuptime.base_url),
+        gateway_secret: None,
+        outbound_sip: Some(system.endpoint()),
+        rtp_port_min: port.map(f64::from),
+        rtp_port_max: port.map(f64::from),
+        srtp_mode: None,
+        frame_interval_ms: Some(1.0),
+        tts: voice(),
+    });
+    let (over_udp, over_tcp) = gateway.start().await?;
+    let is_udp = system.endpoint().transport == SipTransportKind::Udp;
+    let port = if is_udp { over_udp } else { over_tcp };
+    Ok((gateway, SocketAddr::from(([127, 0, 0, 1], port))))
+}
+
+/// OneUptime, which has each caller put through to somebody.
+async fn puts_through() -> Result<HttpRecorder, TestError> {
+    let oneuptime = HttpRecorder::start().await?;
+    oneuptime.respond_with(|_, _| {
+        json!([{"action": "dial", "to": "5001", "timeoutSeconds": 20}]).to_string()
+    });
+    Ok(oneuptime)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_caller_is_answered_and_hung_up_on_until_the_telephone_system_has_heard_it() -> TestResult
+{
+    let system = TelephoneSystem::over_udp(Phone::Rings).await?;
+    let oneuptime = HttpRecorder::start().await?;
+    oneuptime.respond_with(|_, _| json!([{"action": "hangup"}]).to_string());
+    let (_gateway, address) = answering(&system, &oneuptime, None).await?;
+    system.next(2, "ACK", ToGateway, Fate::Lost);
+    system.next(2, "BYE", FromGateway, Fate::Lost);
+    assert_eq!(
+        system.call(address, "caller@example.com").await?.code(),
+        200
+    );
+
+    let byes = system.hears(3, "BYE").await?;
+    assert!(is_repeated(&byes), "{byes:?}");
+    let answers = system.seen(FromGateway, "200 INVITE");
+    assert!(
+        answers.len() >= 3 && is_repeated(&answers),
+        "{:?}",
+        system.all()
+    );
+    times_in_all(&system, "BYE").await?;
+    assert_eq!(oneuptime.recorded().len(), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_that_is_never_confirmed_ends_and_its_audio_port_is_free_again() -> TestResult {
+    let system = TelephoneSystem::over_udp(Phone::Rings).await?;
+    let oneuptime = puts_through().await?;
+    let port = loop {
+        let port = port_of(&*udp().await?)?;
+        if port % 2 == 0 {
+            break port;
+        }
+    };
+    let (_gateway, address) = answering(&system, &oneuptime, Some(port)).await?;
+    system.next(99, "ACK", ToGateway, Fate::Lost);
+    system.call(address, "first@example.com").await?;
+    system.hears(1, "BYE").await?;
+    assert!(system.seen(FromGateway, "200 INVITE").len() >= 3);
+    assert!(oneuptime.recorded().is_empty(), "nobody was there");
+
+    let next = system.call(address, "second@example.com").await?;
+    assert_eq!(next.code(), 200, "{next:?}");
+    Ok(())
+}
+
+/// The sound of their phone shows that the caller has the answer, where no ACK finds the gateway.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_caller_who_is_heard_is_put_through_without_a_confirmation() -> TestResult {
+    let system = TelephoneSystem::over_udp(Phone::Rings).await?;
+    let oneuptime = puts_through().await?;
+    let (_gateway, address) = answering(&system, &oneuptime, None).await?;
+    system.next(99, "ACK", ToGateway, Fate::Lost);
+    system.call(address, "caller@example.com").await?;
+    system.speak().await?;
+    system.hears(1, "INVITE").await?;
+    sleep(TIMERS.waits_for + Duration::from_millis(300)).await;
+    assert!(system.seen(FromGateway, "BYE").is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_that_comes_again_gets_the_answer_it_had() -> TestResult {
+    let system = TelephoneSystem::over_udp(Phone::Rings).await?;
+    let oneuptime = puts_through().await?;
+    let (_gateway, address) = answering(&system, &oneuptime, None).await?;
+    system.call(address, "caller@example.com").await?;
+    system.hears(1, "INVITE").await?;
+    system.next(2, "200 BYE", FromGateway, Fate::Lost);
+    assert!(system.caller_hangs_up("caller@example.com").await);
+    let answers = system.seen(FromGateway, "200 BYE");
+    assert!(
+        answers.len() >= 3 && is_repeated(&answers),
+        "{:?}",
+        system.all()
+    );
+    // The phone that rang for them has stopped.
+    system.hears(1, "CANCEL").await?;
+
+    // A call that does not say where it wants to hear is refused, until that is confirmed.
+    system.next(2, "ACK", ToGateway, Fate::Lost);
+    let sound = "v=0\r\nm=audio 4000 RTP/AVP 0\r\n";
+    let refused = system
+        .call_with(address, "refused@example.com", Some(sound))
+        .await?;
+    assert_eq!(refused.code(), 488);
+    let refusals = system.hears(3, "488 INVITE").await?;
+    assert!(is_repeated(&refusals), "{refusals:?}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_caller_over_tcp_is_answered_and_hung_up_on_once() -> TestResult {
+    let system = TelephoneSystem::over_tcp(Phone::Rings).await?;
+    let oneuptime = puts_through().await?;
+    let (_gateway, address) = answering(&system, &oneuptime, None).await?;
+    system.next(99, "ACK", ToGateway, Fate::Lost);
+    system.next(99, "BYE", FromGateway, Fate::Lost);
+    system.call(address, "caller@example.com").await?;
+    system.hears(1, "BYE").await?;
+    assert_eq!(times_in_all(&system, "BYE").await?, 1);
+    assert_eq!(system.seen(FromGateway, "200 INVITE").len(), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gateway_that_stops_hangs_up_on_everybody_also_when_a_bye_is_lost() -> TestResult {
+    // Somebody is on the line.
+    let system = TelephoneSystem::over_udp(Phone::Rings).await?;
+    let oneuptime = puts_through().await?;
+    let (gateway, address) = answering(&system, &oneuptime, None).await?;
+    system.call(address, "caller@example.com").await?;
+    system.hears(1, "INVITE").await?;
+    system.next(2, "BYE", FromGateway, Fate::Lost);
+    timeout(Duration::from_secs(5), gateway.stop()).await?;
+    assert!(!system.seen(ToGateway, "200 BYE").is_empty());
+
+    // An alert was read to somebody just now.
+    let system = TelephoneSystem::over_udp(Phone::PicksUp).await?;
+    system.next(2, "BYE", FromGateway, Fate::Lost);
+    let gateway = SipVoiceGatewayServer::new(GatewayServerConfig {
+        port: 0,
+        host: Some("127.0.0.1".to_string()),
+        tts_engine: TtsPreference::Only(TtsBackendKind::Synthetic),
+        default_sip: Some(system.endpoint()),
+        ..GatewayServerConfig::default()
+    });
+    let url = format!("http://127.0.0.1:{}/call", gateway.start().await?);
+    let page = json!({
+        "to": "5001", "message": "Checkout is down", "sync": true,
+        "frameIntervalMs": 1, "dtmfTimeoutMs": 10,
+    });
+    let (_, answer) = post_json(&url, &page, None).await?;
+    assert_eq!(answer["outcome"], "answered", "{answer}");
+    gateway.finish(Duration::from_secs(20)).await;
+    assert!(!system.seen(ToGateway, "200 BYE").is_empty());
     Ok(())
 }
