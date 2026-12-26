@@ -24,7 +24,6 @@ use uuid::Uuid;
 
 use crate::email_log::{js_slice, EmailLogRow, MAX_EMAIL_STATUS_MESSAGE_LENGTH};
 use crate::email_logos::MAX_LOGO_FILE_BYTES;
-use crate::email_service::MailService;
 use crate::email_settings::ServerEmailSettings;
 use crate::email_templates::EmailBranding;
 use crate::handlebars::is_js_space;
@@ -76,14 +75,9 @@ pub trait EmailStore: NotificationRecords {
     /// (`#14455` Finding 2, `ServerSendingOutcomes`).
     async fn record_server_email_outcome(&self, _outcome: &ServerSendingOutcome) {}
 
-    /// Writes down how an email through a project's own mail server went, and has the project's
-    /// owners told through `_mail` when that server starts to fail.
-    async fn record_project_email_outcome(
-        &self,
-        _outcome: &ProjectSendingOutcome,
-        _mail: &MailService,
-    ) {
-    }
+    /// Writes down how an email through a project's own mail server went, and that the project's
+    /// owners are owed it when that server starts to fail.
+    async fn record_project_email_outcome(&self, _outcome: &ProjectSendingOutcome) {}
 
     /// Loads saved Enterprise product branding and self-hosted support email from
     /// `GlobalConfig` (`#14452` Finding 5, `#14825`).
@@ -431,15 +425,11 @@ impl EmailStore for PgEmailStore {
         }
     }
 
-    async fn record_project_email_outcome(
-        &self,
-        outcome: &ProjectSendingOutcome,
-        mail: &MailService,
-    ) {
+    async fn record_project_email_outcome(&self, outcome: &ProjectSendingOutcome) {
         let Some(pool) = self.service.primary_pool() else {
             return;
         };
-        if let Err(error) = record_project_sending_outcome(pool, outcome, Some(mail)).await {
+        if let Err(error) = record_project_sending_outcome(pool, outcome).await {
             tracing::warn!(%error, "It could not be written down how a project's own mail server did");
         }
     }

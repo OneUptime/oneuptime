@@ -1,14 +1,13 @@
 //! A Slack, Microsoft Teams or Mattermost connection, or a rule's channel, that stops taking the
 //! posts OneUptime makes as the project's bot is marked Not working, its project's owners and
-//! admins are emailed once, and a post that goes out again clears it (Node's
+//! admins are owed an email about it once, and a post that goes out again clears it (Node's
 //! `WorkspaceBrokenState.recordPosts`, #12939; Mattermost's, #13055) - on a fresh copy of the
 //! schema (`OU_TEST_PG_URL`; skipped without it), against one local fake that answers as the
 //! three of them do and refuses what a test tells it to.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
@@ -20,17 +19,13 @@ use ou_db_pg::workspace_messaging::{
 };
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
-use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
-use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
-use ou_notifications::email_settings::{
-    read_server_email_environment, EmailServer, SendGridConfig,
+use ou_notifications::project_notices::{
+    BrokenConnectionNotice, BROKEN_CONNECTION_NOTICE_JOB_NAME,
 };
-use ou_notifications::email_store::PgEmailStore;
-use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::workspace_bot_posts::{BotPost, PostBlock, WorkspaceBotPosts};
-use ou_notifications::workspace_broken_state::{BrokenNotice, PayloadRule};
+use ou_notifications::workspace_broken_state::{owners_and_admins, PayloadRule};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use parking_lot::Mutex;
@@ -193,39 +188,44 @@ fn mattermost_id(name: &str) -> String {
     format!("{letters:a<26}")
 }
 
-// ------------------------------------------------------------- the mailbox
+// ----------------------------------------------------- what people are owed
 
-#[derive(Debug, Default)]
-struct Mailbox(Mutex<Vec<EmailMessage>>);
-
-#[derive(Debug)]
-struct ToMailbox(Arc<Mailbox>);
-
-#[async_trait]
-impl MailTransport for ToMailbox {
-    fn provider_name(&self) -> &'static str {
-        "Mailbox"
-    }
-
-    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-        self.0 .0.lock().push(message.clone());
-        Ok(None)
-    }
+/// An email that somebody is owed.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct OwedEmail {
+    pub(crate) to: String,
+    pub(crate) subject: String,
+    pub(crate) html: String,
 }
 
-#[async_trait]
-impl MailTransports for ToMailbox {
-    async fn transport(
-        &self,
-        _server: &EmailServer,
-        _timeout: Option<std::time::Duration>,
-    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
-        Ok(Box::new(ToMailbox(Arc::clone(&self.0))))
+/// The emails that people are owed about connections that take no more posts, each as the
+/// workers' job makes it now and to whom it sends it.
+pub(crate) async fn owed_emails(service: &PgService, pool: &PgPool) -> TestResult<Vec<OwedEmail>> {
+    let job = BROKEN_CONNECTION_NOTICE_JOB_NAME;
+    let mut emails = Vec::new();
+    for owed in ou_db_pg::testing::owed_notices(pool, job).await? {
+        let notice: BrokenConnectionNotice = serde_json::from_value(owed)?;
+        let Some(email) = notice.email(pool, Some(DASHBOARD)).await? else {
+            continue;
+        };
+        for person in owners_and_admins(service, email.project_id).await? {
+            emails.push(OwedEmail {
+                to: person.email.unwrap_or_default(),
+                subject: email.subject.clone(),
+                html: email.html.clone(),
+            });
+        }
     }
+    emails.sort();
+    Ok(emails)
+}
 
-    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
-        Box::new(ToMailbox(Arc::clone(&self.0)))
-    }
+/// The emails, as "to: subject".
+pub(crate) fn to_and_subject(emails: &[OwedEmail]) -> Vec<String> {
+    emails
+        .iter()
+        .map(|email| format!("{}: {}", email.to, email.subject))
+        .collect()
 }
 
 // ------------------------------------------------------------- the projects
@@ -235,9 +235,7 @@ pub(crate) struct World {
     pub(crate) pool: PgPool,
     pub(crate) service: Arc<PgService>,
     pub(crate) workspaces: Shared,
-    mailbox: Arc<Mailbox>,
     base: String,
-    notice: BrokenNotice,
 }
 
 /// A project's state of a connection or a rule: `brokenSince` is set, and `brokenReason`.
@@ -288,39 +286,12 @@ impl World {
                 ..PgServiceConfig::default()
             },
         ));
-        let mailbox = Arc::new(Mailbox::default());
-        let mail = Arc::new(MailService::new(
-            Arc::new(PgEmailStore::new(Arc::clone(&service))),
-            Arc::new(ToMailbox(Arc::clone(&mailbox))),
-            // The server's own email, which the mailbox takes the place of.
-            read_server_email_environment(&BTreeMap::from(
-                [
-                    ("GLOBAL_EMAIL_SERVER_TYPE", "sendgrid"),
-                    ("GLOBAL_EMAIL_FROM_EMAIL", "noreply@ou.test"),
-                    ("GLOBAL_EMAIL_FROM_NAME", "OneUptime"),
-                    ("GLOBAL_EMAIL_SENDGRID_API_KEY", "sendgrid-test-value"),
-                ]
-                .map(|(name, value)| (name.to_string(), value.to_string())),
-            )),
-            EmailRenderSettings {
-                branding: None,
-                is_billing_enabled: false,
-                server_support_email: None,
-                year: None,
-            },
-            "https://ou.test/admin".to_string(),
-        ));
         Ok(Some(Self {
             _database: database,
             pool,
             service,
             workspaces,
-            mailbox,
             base,
-            notice: BrokenNotice {
-                mail: Some(mail),
-                dashboard_url: Some(DASHBOARD.to_string()),
-            },
         }))
     }
 
@@ -359,7 +330,6 @@ impl World {
             .with_teams_client(self.teams_client())
             .with_teams_app(Self::teams_app())
             .with_ssrf_policy(Self::ssrf_policy())
-            .with_broken_notice(self.notice.clone())
     }
 
     /// What posts about records in their rules' channels, through the fake.
@@ -373,7 +343,6 @@ impl World {
         .with_teams_client(self.teams_client())
         .with_teams_app(Self::teams_app())
         .with_ssrf_policy(Self::ssrf_policy())
-        .with_broken_notice(self.notice.clone())
     }
 
     /// A project, its owner, an admin, and a member who holds neither.
@@ -584,17 +553,10 @@ impl World {
         self.mark_of("WorkspaceNotificationRule", id).await
     }
 
-    /// The emails sent, as "to: subject".
-    fn emails(&self) -> Vec<String> {
-        let mut sent: Vec<String> = self
-            .mailbox
-            .0
-            .lock()
-            .iter()
-            .map(|email| format!("{}: {}", email.to, email.subject))
-            .collect();
-        sent.sort();
-        sent
+    /// The emails that people are owed, as "to: subject".
+    async fn emails(&self) -> TestResult<Vec<String>> {
+        let emails = owed_emails(&self.service, &self.pool).await?;
+        Ok(to_and_subject(&emails))
     }
 }
 
@@ -641,7 +603,7 @@ async fn an_archived_slack_channel_marks_the_rule_posting_there_and_a_post_that_
     assert_eq!(world.rule_mark(ops).await?, WORKING);
     assert_eq!(world.connection(connection).await?, WORKING);
     // A channel's refusal is the rule's to put right: nobody is emailed.
-    assert!(world.emails().is_empty());
+    assert!(world.emails().await?.is_empty());
 
     // Unarchived, the next post that goes out there clears the mark.
     stop_refusing(&world.workspaces);
@@ -675,19 +637,14 @@ async fn a_revoked_slack_token_marks_the_connection_once_and_tells_its_owners_an
     assert_eq!(world.rule_mark(ops).await?, WORKING);
     // The owner and the admin are told, once each; the member is not.
     assert_eq!(
-        world.emails(),
+        world.emails().await?,
         [
             "admin@acme.test: Slack stopped taking OneUptime's posts for Acme",
             "owner@acme.test: Slack stopped taking OneUptime's posts for Acme",
         ]
     );
-    let html = world
-        .mailbox
-        .0
-        .lock()
-        .first()
-        .map(|email| email.html.clone())
-        .unwrap_or_default();
+    let owed = owed_emails(&world.service, &world.pool).await?;
+    let html = &owed.first().ok_or("nobody is owed an email")?.html;
     assert!(html.contains("Slack said: token_revoked"), "{html}");
     assert!(
         html.contains(&format!("{DASHBOARD}/{acme}/settings/slack-integration")),
@@ -709,7 +666,7 @@ async fn a_revoked_slack_token_marks_the_connection_once_and_tells_its_owners_an
     .fetch_one(&world.pool)
     .await?;
     assert_eq!(again, since);
-    assert_eq!(world.emails().len(), 2);
+    assert_eq!(world.emails().await?.len(), 2);
 
     // Another project's connection, which takes its posts, is not marked.
     let channel = ["ops".to_string()];
@@ -730,6 +687,8 @@ async fn a_revoked_slack_token_marks_the_connection_once_and_tells_its_owners_an
     stop_refusing(&world.workspaces);
     engine.post_message(&note(&incident)).await;
     assert_eq!(world.connection(revoked).await?, WORKING);
+    // Whoever is not told by now is not told any more.
+    assert!(world.emails().await?.is_empty());
     Ok(())
 }
 
@@ -751,7 +710,7 @@ async fn slack_not_answering_marks_nothing() -> TestResult {
     world.engine().post_message(&created(&incident)).await;
     assert_eq!(world.connection(connection).await?, WORKING);
     assert_eq!(world.rule_mark(ops).await?, WORKING);
-    assert!(world.emails().is_empty());
+    assert!(world.emails().await?.is_empty());
     Ok(())
 }
 
@@ -837,9 +796,12 @@ async fn microsoft_teams_marks_the_connection_an_admin_turned_off_and_the_channe
         broken("403 BotDisabledByAdmin")
     );
     assert_eq!(world.rule_mark(ops).await?, WORKING);
-    assert_eq!(world.emails().len(), 2);
-    assert!(
-        world.emails()[0].ends_with("Microsoft Teams stopped taking OneUptime's posts for Acme")
+    assert_eq!(
+        world.emails().await?,
+        [
+            "admin@acme.test: Microsoft Teams stopped taking OneUptime's posts for Acme",
+            "owner@acme.test: Microsoft Teams stopped taking OneUptime's posts for Acme",
+        ]
     );
 
     // Allowed again, a post that goes out clears it.
@@ -892,7 +854,7 @@ async fn mattermost_marks_a_revoked_bot_token_and_an_archived_channel() -> TestR
         broken("401 api.context.session_expired.app_error")
     );
     assert_eq!(
-        world.emails(),
+        world.emails().await?,
         [
             "admin@acme.test: Mattermost stopped taking OneUptime's posts for Acme",
             "owner@acme.test: Mattermost stopped taking OneUptime's posts for Acme",

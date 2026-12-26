@@ -15,8 +15,13 @@ use axum::Router;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_app::AppServer;
+use ou_cache::LocalCacheBackend;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email_log::EMAIL_SENT_STATUS_MESSAGE;
 use ou_notifications::voice_sms::compute_twilio_signature;
+use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::testing::run_owed_notices;
+use ou_workers::{register_executors, ExecutorDeps};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use tempfile::TempDir;
@@ -128,6 +133,26 @@ impl World {
         let server = compose(&env, self.files.path(), Vec::new()).await?;
         mounted(&server).await?;
         Ok(server)
+    }
+
+    /// Tells people what they are owed, as the jobs of a server with `more` in its environment do.
+    async fn tells(&self, more: &[(&str, &str)]) -> TestResult {
+        let settings: Vec<(&str, &str)> = SETTINGS.iter().chain(more).copied().collect();
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
+            PgServiceConfig {
+                encryption_secret: SECRET.to_owned(),
+                ..PgServiceConfig::default()
+            },
+        ));
+        let cache = Arc::new(LocalCacheBackend::new(64));
+        let deps = ExecutorDeps::new(self.pool.clone(), service, cache)
+            .with_env(self.services.env(&settings));
+        let mut registry = DomainExecutorRegistry::ported_only();
+        register_executors(&mut registry, &deps);
+        let not_told = run_owed_notices(&registry, &self.pool).await?;
+        assert!(not_told.is_empty(), "{not_told:?}");
+        Ok(())
     }
 
     async fn learned(&self, health: Value) -> TestResult {
@@ -537,7 +562,8 @@ fn what_stops_a_projects_own_senders_is_told_to_its_owner() -> TestResult {
         .fetch_one(&world.pool)
         .await?;
         let port = mail_server().await?;
-        let server = world.starts(&emails_through(&port)).await?;
+        let settings = emails_through(&port);
+        let server = world.starts(&settings).await?;
 
         let project = world.project.to_string();
         let as_owner = [("cookie", world.owner.as_str()), ("tenantid", &project)];
@@ -608,10 +634,7 @@ fn what_stops_a_projects_own_senders_is_told_to_its_owner() -> TestResult {
             .await?;
             TestResult::Ok(taken)
         };
-        let started = Instant::now();
-        while emails().await?.len() < 2 && started.elapsed() < Duration::from_secs(20) {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        world.tells(&settings).await?;
         let (told, subjects): (Vec<_>, Vec<_>) = emails().await?.into_iter().unzip();
         assert!(
             told.iter().all(|email| email.starts_with("owner-")),
@@ -629,6 +652,7 @@ fn what_stops_a_projects_own_senders_is_told_to_its_owner() -> TestResult {
         let (status, body) = sends("sms", an_sms).await?;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(named().await?, expected.split_off(1));
+        world.tells(&settings).await?;
         assert_eq!(emails().await?.len(), 2);
         Ok(())
     })

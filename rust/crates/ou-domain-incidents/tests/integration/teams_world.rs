@@ -19,7 +19,6 @@ use ou_notifications::on_call_pages::OnCallPagesRelay;
 use ou_notifications::router::{notification_router, NotificationRouterState};
 use ou_notifications::teams::signed_bot::{SignedBot, BOT_APP_ID};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
-use ou_notifications::workspace_broken_state::BrokenNotice;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use parking_lot::Mutex;
@@ -334,10 +333,7 @@ impl Teams {
             bot_verifier: Some(Arc::new(bot.verifier())),
             teams_client: Some(Arc::new(client)),
             teams_app,
-            broken_notice: BrokenNotice {
-                dashboard_url: Some(format!("{SERVER}/dashboard")),
-                ..BrokenNotice::default()
-            },
+            dashboard_url: Some(format!("{SERVER}/dashboard")),
             on_call_pages,
             public_note_approvals: Some(Arc::new(on_call.public_note_asks())),
             ..NotificationRouterState::default()

@@ -4,13 +4,16 @@
 //! runbook/runner/certificates/hard-delete, owner notifications, and security /
 //! infrastructure sweeps.
 
-use crate::fixtures::{deps, has_been_up, run_job, TestResult};
+use crate::fixtures::{
+    deps, has_been_up, mail_to, run_job, run_waiting_jobs, server_email, Mailbox, TestResult,
+};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::consumers::probe_ingest_queues::{ProbeIngestQueueConsumer, ProbeIngestQueueKind};
+use ou_workers::consumers::probe_offline::PROBE_OFFLINE_NOTICE_JOB_NAME;
 use ou_workers::execution::{JobDeadline, NoopBootMigrationHooks};
 use ou_workers::owner_dispatch::{
     OwnerNotificationDispatcher, OwnerNotificationKind, PgOwnerProbeRunner,
@@ -996,6 +999,8 @@ async fn incident_sla_note_reminders_postmortem_settle_episodes_and_owner_fallba
     .await?;
     assert!(!pending_after);
     // ProjectOwner received mention setting + email attempt; non-owner outsider on private incident did NOT!
+    let (told, waiting) = run_waiting_jobs(&deps, "PostmortemComment:TellMentioned").await?;
+    assert_eq!(told + waiting.len(), 1, "{waiting:?}");
     let owner_mention_setting: bool = sqlx::query_scalar(
         r#"SELECT EXISTS(
                SELECT 1 FROM "UserNotificationSetting"
@@ -1079,6 +1084,10 @@ async fn probe_offline_report_consumer_emails_once_per_day_and_honors_billing_an
 ) -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (deps, _cache) = deps(&pool, vec![]);
+    let deps = deps.with_mail_service(mail_to(&pool, &Arc::new(Mailbox::default())));
+    server_email(&pool).await?;
+    // What a report owes is told by a job of its own.
+    let tell = || run_waiting_jobs(&deps, PROBE_OFFLINE_NOTICE_JOB_NAME);
     let project_id = create_project(&pool, "ProbeOfflineProj").await?;
     let owner_id = create_user(&pool).await?;
 
@@ -1160,6 +1169,7 @@ async fn probe_offline_report_consumer_emails_once_per_day_and_honors_billing_an
         )
         .await?;
     assert!(first.is_some());
+    assert_eq!(tell().await?, (0, Vec::new()));
     let logs_after_ping: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "EmailLog""#)
         .fetch_one(&pool)
         .await?;
@@ -1189,12 +1199,13 @@ async fn probe_offline_report_consumer_emails_once_per_day_and_honors_billing_an
         )
         .await?;
     assert!(second.is_some());
+    assert_eq!(tell().await?, (1, Vec::new()));
     let logs_after_first: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "EmailLog""#)
         .fetch_one(&pool)
         .await?;
     assert_eq!(logs_after_first, 1, "first offline report must email owner");
 
-    // 3. Second report same day -> suppressed by claim_todays_email!
+    // 3. Second report same day -> the day is claimed!
     pg_queue
         .enqueue(&ou_jobs::EnqueueJob::new(
             ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
@@ -1209,6 +1220,7 @@ async fn probe_offline_report_consumer_emails_once_per_day_and_honors_billing_an
         )
         .await?;
     assert!(third.is_some());
+    assert_eq!(tell().await?, (1, Vec::new()));
     let logs_after_dup: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "EmailLog""#)
         .fetch_one(&pool)
         .await?;
@@ -1243,6 +1255,7 @@ async fn probe_offline_report_consumer_emails_once_per_day_and_honors_billing_an
         }),
     )
     .await?;
+    assert_eq!(tell().await?, (0, Vec::new()));
     let logs_after_cloud: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "EmailLog""#)
         .fetch_one(&pool)
         .await?;

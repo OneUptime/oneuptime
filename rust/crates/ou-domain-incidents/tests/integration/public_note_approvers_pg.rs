@@ -5,10 +5,11 @@
 //! routes; what is looked at is what people receive: their emails, and the messages a fake that
 //! answers as Slack does is sent.
 //!
-//! People are asked in the background, on threads of their own here (`multi_thread`): a test may
-//! end while they are. On a single thread, the work stands still while the test's database is
-//! dropped, and a connection it was just opening holds that up for the minute PostgreSQL gives a
-//! sign-in - and with it whatever other tests create or drop on the same server.
+//! People are asked in the background, by the server's jobs, which run on threads of their own here
+//! (`multi_thread`): a test may end while they do. On a single thread, the work stands still while
+//! the test's database is dropped, and a connection it was just opening holds that up for the
+//! minute PostgreSQL gives a sign-in - and with it whatever other tests create or drop on the same
+//! server.
 
 use async_trait::async_trait;
 use axum::body::{Body, Bytes};
@@ -56,6 +57,8 @@ use ou_notifications::public_note_approval::{
 use ou_notifications::slack::SlackClient;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_testkit::TestPgDatabase;
+use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::testing::run_owed_notices;
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
@@ -66,6 +69,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore as Gate;
+use tokio::task::JoinHandle;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -106,6 +110,10 @@ struct Mailbox {
     sent: Mutex<Vec<EmailMessage>>,
     /// Closed, no email gets through.
     gate: Gate,
+    /// Whose emails are refused.
+    refused: Mutex<Vec<&'static str>>,
+    /// Whom an email was refused to.
+    turned_away: Mutex<Vec<String>>,
 }
 
 impl Default for Mailbox {
@@ -113,6 +121,8 @@ impl Default for Mailbox {
         Self {
             sent: Mutex::default(),
             gate: Gate::new(1),
+            refused: Mutex::default(),
+            turned_away: Mutex::default(),
         }
     }
 }
@@ -129,6 +139,11 @@ impl MailTransport for ToMailbox {
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
         // Only ever waited for: a gate is never closed for good.
         let _through = self.0.gate.acquire().await;
+        let is_to = |name: &&str| message.to == format!("{name}@acme.test");
+        if self.0.refused.lock().iter().any(is_to) {
+            self.0.turned_away.lock().push(message.to.clone());
+            return Err(EmailError::Transport("no such mailbox".to_string()));
+        }
         self.0.sent.lock().push(message.clone());
         Ok(Some(format!("msg-{}", Uuid::new_v4().simple())))
     }
@@ -276,7 +291,20 @@ pub(crate) fn approvals_over(
     Ok((service, teller))
 }
 
+/// The server's jobs, which run as they come, until this is dropped.
+struct Worker(JoinHandle<()>);
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 pub(crate) struct World {
+    /// Gone before the database it works on.
+    worker: Mutex<Option<Worker>>,
+    /// The jobs that ask the approvers of a note and tell whoever sent it.
+    jobs: Arc<DomainExecutorRegistry>,
     _db: TestPgDatabase,
     pub(crate) pool: PgPool,
     pub(crate) service: Arc<PgService>,
@@ -303,12 +331,31 @@ impl World {
         Ok(world)
     }
 
-    /// Hands the hooks what tells people. What was written before asks nobody.
+    /// Hands the hooks what tells people, and has the server's jobs run.
     fn start_telling(&self) {
         assert!(self.relay.fill(Arc::clone(&self.teller)));
+        let (jobs, pool) = (Arc::clone(&self.jobs), self.pool.clone());
+        let worker = tokio::spawn(async move {
+            loop {
+                // What fails is run again.
+                let _ = run_owed_notices(&jobs, &pool).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        *self.worker.lock() = Some(Worker(worker));
     }
 
-    /// The same, before the server handed its hooks what tells people.
+    /// Runs what the server's jobs have to do now once: what each that failed says.
+    async fn run_jobs(&self) -> TestResult<Vec<String>> {
+        Ok(run_owed_notices(&self.jobs, &self.pool).await?)
+    }
+
+    /// Has the emails to these people refused from here on, and those to everybody else taken.
+    fn refuse(&self, people: &[&'static str]) {
+        *self.mailbox.refused.lock() = people.to_vec();
+    }
+
+    /// The same, before the server handed its hooks what tells people, and runs its jobs.
     async fn not_telling() -> TestResult<Option<Self>> {
         Self::on_a_server_that_signs(true).await
     }
@@ -398,7 +445,12 @@ impl World {
         if signs {
             state.set_schedule_change_teller(Arc::clone(&teller));
         }
+        let asks = Arc::new(teller.public_note_asks().clone());
+        let mut jobs = DomainExecutorRegistry::ported_only();
+        ou_workers::register_executors(&mut jobs, &deps.with_public_note_approvals(asks));
         Ok(Some(Self {
+            worker: Mutex::default(),
+            jobs: Arc::new(jobs),
             _db: db,
             pool,
             service,
@@ -597,6 +649,21 @@ impl World {
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         ))
+    }
+
+    /// Bob rejects the note.
+    async fn reject(&self, note: Uuid) -> TestResult {
+        let reason = json!({ "reason": "Say since when it is." });
+        let (status, body) = self.post(BOB, note, "reject", reason).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        Ok(())
+    }
+
+    /// Ana sends the rejected note again as it is.
+    async fn resubmit(&self, note: Uuid) -> TestResult {
+        let (status, body) = self.post(ANA, note, "resubmit", json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        Ok(())
     }
 
     async fn approve(&self, user: Uuid, note: Uuid) -> TestResult<Value> {
@@ -1050,19 +1117,10 @@ async fn every_round_asks_again() -> TestResult {
     assert!(emails[0].html.contains("Checkout is down."));
 
     // Rejected, and sent again as it was, by the person who sent it before.
-    let (status, body) = world
-        .post(
-            BOB,
-            note,
-            "reject",
-            json!({ "reason": "Say since when it is." }),
-        )
-        .await?;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    world.reject(note).await?;
     world.emailed(&[]).await?;
     let sent_at = world.approval_of(note).await?.2["submittedAt"].clone();
-    let (status, body) = world.post(ANA, note, "resubmit", json!({})).await?;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    world.resubmit(note).await?;
     world.emailed(&["bob"]).await?;
     let (_, status, round) = world.approval_of(note).await?;
     assert_eq!(status.as_deref(), Some("WaitingForApproval"));
@@ -1097,47 +1155,98 @@ async fn every_round_asks_again() -> TestResult {
     Ok(())
 }
 
-/// Somebody who could not be asked is not written down as asked: the next change asks them.
+/// Somebody who could not be asked is not written down as asked: the next run of the job asks them,
+/// and nobody else a second time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn somebody_who_could_not_be_asked_is_asked_by_the_next_change() -> TestResult {
+async fn somebody_who_could_not_be_asked_is_asked_by_the_next_run() -> TestResult {
     let world = ou_testkit::or_skip!(World::not_telling().await?);
-    let support = world.step("Support", &[BOB], &[]).await?;
-    world.start_telling();
+    world.step("Support", &[BOB, CY], &[]).await?;
+    let note = world.note("Checkout is slow.").await?;
+
     world
         .execute(r#"ALTER TABLE "UserNotificationSetting" RENAME TO "Unreadable""#)
         .await?;
-    let note = world.note("Checkout is slow.").await?;
-    world.settle().await?;
+    assert_eq!(world.run_jobs().await?.len(), 1);
     assert_eq!(world.written_down(note).await?, []);
-
     world
         .execute(r#"ALTER TABLE "Unreadable" RENAME TO "UserNotificationSetting""#)
         .await?;
-    world
-        .update(
-            "PublicNoteApprovalStep",
-            support,
-            json!({ "name": "Support team" }),
-            None,
-        )
-        .await?;
-    let emails = world.emailed(&["bob"]).await?;
-    assert!(emails[0].html.contains("Support team"));
+
+    // Bob's email is refused, and Cy is asked all the same.
+    world.refuse(&["bob"]);
+    assert_eq!(world.run_jobs().await?.len(), 1);
+    world.emailed(&["cy"]).await?;
+    assert_eq!(world.written_down(note).await?, asked_by_everything(&[CY]));
+
+    world.refuse(&[]);
+    assert!(world.run_jobs().await?.is_empty());
+    world.emailed(&["bob"]).await?;
+    assert!(world.run_jobs().await?.is_empty());
+    world.emailed(&[]).await?;
     Ok(())
 }
 
-/// Where the hooks have nothing to tell people with, nobody is written down as asked: they
-/// would never be asked at all.
+/// Whoever could not be asked before the note was decided is not asked late: only its sender hears
+/// of it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn nobody_counts_as_asked_while_nobody_can_be_told() -> TestResult {
+async fn nobody_is_asked_late_about_a_note_that_was_decided() -> TestResult {
     let world = ou_testkit::or_skip!(World::not_telling().await?);
-    let support = world.step("Support", &[BOB], &[]).await?;
+    world.step("Support", &[BOB, CY], &[]).await?;
     let note = world.note("Checkout is slow.").await?;
-    world.settle().await?;
-    assert_eq!(world.written_down(note).await?, []);
-    assert_eq!(world.unread().len(), 0);
+    world.refuse(&["bob", "cy"]);
+    assert_eq!(world.run_jobs().await?.len(), 1);
 
-    world.start_telling();
+    world.approve(CY, note).await?;
+    world.refuse(&[]);
+    assert!(world.run_jobs().await?.is_empty());
+    let told = world.told_the_decision("ana").await?;
+    assert!(told.subject.starts_with("Approved: "), "{}", told.subject);
+    world.emailed(&[]).await?;
+    assert_eq!(world.written_down(note).await?, []);
+    Ok(())
+}
+
+/// Whoever sent a note and could not be told how it was decided is told by the next run, once. That
+/// it was rejected is no news any more once it was sent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whoever_sent_a_note_hears_the_decision_by_a_later_run() -> TestResult {
+    let world = ou_testkit::or_skip!(World::not_telling().await?);
+    world.step("Support", &[BOB], &[]).await?;
+    let note = world.note("Checkout is slow.").await?;
+    assert!(world.run_jobs().await?.is_empty());
+    world.emailed(&["bob"]).await?;
+
+    world.reject(note).await?;
+    world.refuse(&["ana"]);
+    assert_eq!(world.run_jobs().await?.len(), 1);
+    world.refuse(&[]);
+    assert!(world.run_jobs().await?.is_empty());
+    let told = world.told_the_decision("ana").await?;
+    assert!(told.subject.starts_with("Rejected: "), "{}", told.subject);
+    assert!(world.run_jobs().await?.is_empty());
+    assert_eq!(world.everybody_emailed().await?, BTreeSet::new());
+
+    world.resubmit(note).await?;
+    world.reject(note).await?;
+    world.refuse(&["ana"]);
+    assert_eq!(world.run_jobs().await?.len(), 1);
+    world.resubmit(note).await?;
+    world.refuse(&[]);
+    assert!(world.run_jobs().await?.is_empty());
+    let asked = BTreeSet::from(["bob@acme.test".to_string()]);
+    assert_eq!(world.everybody_emailed().await?, asked);
+    Ok(())
+}
+
+/// Somebody new on a step who could not be asked when the step changed is asked by the job.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn somebody_new_on_a_step_who_could_not_be_asked_is_asked_later() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let support = world.step("Support", &[BOB], &[]).await?;
+    world.note("Checkout is slow.").await?;
+    world.emailed(&["bob"]).await?;
+
+    world.refuse(&["cy"]);
     world
         .update(
             "PublicNoteApprovalStep",
@@ -1146,7 +1255,28 @@ async fn nobody_counts_as_asked_while_nobody_can_be_told() -> TestResult {
             None,
         )
         .await?;
-    world.emailed(&["bob", "cy"]).await?;
+    wait_until("an email to Cy that is refused", || {
+        !world.mailbox.turned_away.lock().is_empty()
+    })
+    .await?;
+    world.refuse(&[]);
+    world.emailed(&["cy"]).await?;
+    Ok(())
+}
+
+/// A note that was written where nothing tells people counts nobody as asked: its approvers are
+/// asked once the server's jobs run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_counts_as_asked_while_nobody_can_be_told() -> TestResult {
+    let world = ou_testkit::or_skip!(World::not_telling().await?);
+    world.step("Support", &[BOB], &[]).await?;
+    let note = world.note("Checkout is slow.").await?;
+    world.settle().await?;
+    assert_eq!(world.written_down(note).await?, []);
+    assert_eq!(world.unread().len(), 0);
+
+    world.start_telling();
+    world.emailed(&["bob"]).await?;
     Ok(())
 }
 

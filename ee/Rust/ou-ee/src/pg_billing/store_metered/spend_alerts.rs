@@ -1,19 +1,29 @@
 //! The emails that tell a project's owners, and whoever pays for it, that its telemetry passed an
 //! amount in a month or cost far more in a day than it usually does (Node's
-//! `TelemetrySpendAlertService`): one for each amount and month, and one for each such day.
+//! `TelemetrySpendAlertService`): one for each amount and month, and one for each such day. Each
+//! is written down as it is noted, and a job of its own tells it ([`TelemetrySpend`]).
 //!
 //! They go by the days the usage was just reported of. A day is reported once it is over, so a
 //! month's last day is told of in the next month.
 
 use super::*;
 use chrono::{Datelike, Months, NaiveDate, SecondsFormat};
-use ou_cache::{AtomicCacheBackend, CacheError};
-use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::owed_notices::take_reader;
+use ou_db_pg::{project_people, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::cloud_budgets::words::{format_amount, grouped, to_fixed};
 use ou_domain_core::telemetry_usage::resource_names;
+use ou_model_hooks::DashboardUrl;
+use ou_notifications::email_templates::EmailEnvelope;
 use ou_telemetry_jobs::telemetry_usage::staging::{
     start_of_day, TELEMETRY_USAGE_STAGING_LOOKBACK_IN_DAYS,
 };
+use ou_workers::catalog::JobDomain;
+use ou_workers::cron::HandlerError;
+use ou_workers::executors::support::failed;
+use ou_workers::owed_notices::{Notice, Telling};
+use ou_workers::ExecutorDeps;
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
 use std::fmt;
 use std::ops::Range;
 
@@ -40,6 +50,9 @@ const MILESTONE_TOLD_FOR: Duration = Duration::from_secs(45 * 24 * 60 * 60);
 
 /// How long a sudden day stays told: longer than it is looked at.
 const SPIKE_TOLD_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+
+/// The reader an alert has once it is noted as told, by itself or in another's email.
+const NOTED: &str = "noted";
 
 /// How much telemetry was ingested, and what it cost.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -128,7 +141,8 @@ fn sources_in_words(
 }
 
 /// What the people of a project are told of.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 enum SpendAlert {
     /// The telemetry of a month, named by its first day, passed an amount.
     Milestone { month: NaiveDate, usd: f64 },
@@ -149,8 +163,16 @@ struct Words {
 }
 
 impl SpendAlert {
-    /// The key it is noted under once it was told, and for how long: Node's, so that what Node
-    /// told is not told again.
+    /// The first day of the month it is about.
+    fn month(&self) -> NaiveDate {
+        match self {
+            Self::Milestone { month, .. } => *month,
+            Self::Spike { day, .. } => month_of(*day),
+        }
+    }
+
+    /// The name it is noted under as told, and for how long it is in the cache: Node's, so that it
+    /// and this server know of each other's.
     fn note(&self, project_id: Uuid) -> (String, Duration) {
         const NAMESPACE: &str = "Billing.TelemetrySpendAlert";
         match self {
@@ -286,49 +308,131 @@ fn spend_in_month(
     })
 }
 
-/// Notes that `alert` is told, and says whether nobody had noted it: of the servers that report at
-/// the same moment one tells it. Without Valkey there is one server, whose runs keep each other
-/// out.
-async fn note_alert(
-    cache: &dyn CacheBackend,
-    alert: &SpendAlert,
-    project_id: Uuid,
-    now: DateTime<Utc>,
-) -> Result<bool, CacheError> {
-    let (key, told_for) = alert.note(project_id);
-    let at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
-    if let Some(valkey) = cache.as_valkey() {
-        return valkey.set_if_absent(&key, at, told_for).await;
-    }
-    let is_noted = cache.get(&key).await?.is_some();
-    if !is_noted {
-        cache.set(&key, at, told_for).await?;
-    }
-    Ok(!is_noted)
+/// Whom what a project spends is told.
+struct ToldOfSpend {
+    project_name: String,
+    /// Its owners, and where each of them is emailed.
+    owners: Vec<(Uuid, String)>,
+    /// The other addresses its bills go to.
+    billed_at: Vec<String>,
 }
 
-/// The first of `alerts` nobody was told of. Every one of them is noted as told from now on, as
-/// one email covers a day that passes an amount and is a sudden one. While Valkey cannot say what
-/// was told, nothing is: the same email would go out each day.
-async fn first_untold<'a>(
-    cache: &dyn CacheBackend,
-    alerts: &'a [SpendAlert],
+/// Who is told what a project spends: its owners, then the addresses its bills go to, each address
+/// once. None of a project that is gone.
+async fn told_of_spend(
+    service: &PgService,
+    pool: &PgPool,
     project_id: Uuid,
-    now: DateTime<Utc>,
-) -> Option<&'a SpendAlert> {
-    let mut untold = None;
-    for alert in alerts {
-        match note_alert(cache, alert, project_id, now).await {
-            Ok(is_new) => untold = untold.or(is_new.then_some(alert)),
-            Err(err) => {
-                tracing::warn!(
-                    "TelemetrySpendAlert: could not find out whether the people of project {project_id} were told what its telemetry costs, so they are not told now: {err}"
-                );
-                break;
-            }
+) -> Result<Option<ToldOfSpend>, String> {
+    let project: Option<(String, Option<String>)> = sqlx::query_as(
+        r#"SELECT name, "financeAccountingEmail" FROM "Project"
+           WHERE _id = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(billing_err_str)?;
+    let Some((project_name, billed_at)) = project else {
+        return Ok(None);
+    };
+    let people = project_people::owners(service, project_id).await;
+    let mut owners: Vec<(Uuid, String)> = Vec::new();
+    for person in people.map_err(|err| err.to_string())? {
+        let address = person.email.unwrap_or_default().trim().to_lowercase();
+        if !address.is_empty() && !owners.iter().any(|(_, known)| *known == address) {
+            owners.push((person.id, address));
         }
     }
-    untold
+    let mut billed_at = parse_email_list(billed_at.as_deref().unwrap_or_default());
+    billed_at.retain(|address| !owners.iter().any(|(_, known)| known == address));
+    Ok(Some(ToldOfSpend {
+        project_name,
+        owners,
+        billed_at,
+    }))
+}
+
+/// What the people of a project are owed: the alert, and what the month cost when they read it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TelemetrySpend {
+    project_id: Uuid,
+    alert: SpendAlert,
+    /// The day of the report that noted it.
+    noted_on: NaiveDate,
+}
+
+#[async_trait]
+impl Notice for TelemetrySpend {
+    const JOB: &'static str = "Project:TellWhatItsTelemetryCosts";
+    const DOMAIN: JobDomain = JobDomain::EnterpriseBilling;
+
+    async fn tell(
+        &self,
+        deps: &ExecutorDeps,
+        telling: &mut Telling<'_>,
+    ) -> Result<(), HandlerError> {
+        let (project_id, month) = (self.project_id, self.alert.month());
+        let told = told_of_spend(&deps.service, &deps.pool, project_id).await;
+        let Some(told) = told.map_err(failed)? else {
+            return Ok(());
+        };
+        let store = PgBillingStore::new(deps.pool.clone());
+        let days = store.telemetry_spend(project_id, month).await;
+        let today = self.noted_on + telling.waited();
+        let reported = days_reported(start_of_day(today));
+        let Some(spend) = spend_in_month(&days.map_err(failed)?, month, &reported) else {
+            return Ok(());
+        };
+        // An amount the month has passed another since: that one is told by itself.
+        let is_amount = matches!(self.alert, SpendAlert::Milestone { .. });
+        if is_amount && !spend.alerts.contains(&self.alert) {
+            return Ok(());
+        }
+        let sources = store.dearest_sources(project_id, month).await;
+        let sources = sources.map_err(failed)?;
+        let named: Vec<(&str, Option<&str>)> = sources
+            .iter()
+            .map(|source| (source.id.as_str(), source.kind.as_deref()))
+            .collect();
+        let root = InteractionProps::root();
+        let names = resource_names(&deps.service, &deps.pool, project_id, &named, &root).await;
+        let words = self.alert.in_words(&told.project_name, spend.usd, today);
+        let (day, day_usd) = spend.latest_day;
+        let (product, volume) = spend.top_product;
+        let dashboard = DashboardUrl::from_env(&deps.env);
+        let settings = |page: &str| dashboard.add_route(&format!("{project_id}/settings/{page}"));
+        let vars = [
+            ("projectName", told.project_name),
+            ("title", words.title),
+            ("summary", words.summary),
+            ("monthToDateSpend", in_usd(spend.usd)),
+            ("latestDaySpend", format!("{} ({day} UTC)", in_usd(day_usd))),
+            ("topSignal", format!("{product}: {volume}")),
+            ("topSources", sources_in_words(&sources, &names, project_id)),
+            ("usageLink", settings("usage-history")),
+            ("billingLink", settings("billing")),
+        ];
+        let vars = vars.map(|(name, value)| (name.to_string(), Value::String(value)));
+        let envelope = EmailEnvelope {
+            subject: words.subject,
+            is_subject_literal: true,
+            template_type: Some("TelemetrySpendAlert.hbs".to_string()),
+            vars: vars.into_iter().collect(),
+            ..EmailEnvelope::default()
+        };
+        for (owner, address) in &told.owners {
+            telling
+                .email_person(project_id, *owner, address, envelope.clone())
+                .await;
+        }
+        for address in &told.billed_at {
+            telling
+                .email_address(project_id, address, envelope.clone())
+                .await;
+        }
+        Ok(())
+    }
 }
 
 impl PgBillingStore {
@@ -391,136 +495,106 @@ impl PgBillingStore {
         Ok(sources.collect())
     }
 
-    /// A project's name, and who is told what it spends: its owners, then the addresses its bills
-    /// go to. None of a project that is gone.
-    async fn told_of_spend(
+    /// Owes a project's people what its telemetry cost, when there is something to tell of it that
+    /// nobody was told before (`evaluateAndNotify`): how many emails each of them is owed. Looked
+    /// at are the months of the days a report at `now` goes back to, which are two in a month's
+    /// first week.
+    pub async fn owe_telemetry_spend_alerts(
         &self,
         project_id: Uuid,
-    ) -> Result<Option<(String, Vec<String>)>, sqlx::Error> {
-        let project: Option<(String, Option<String>)> = sqlx::query_as(
-            r#"SELECT name, "financeAccountingEmail" FROM "Project"
-               WHERE _id = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some((name, billed_at)) = project else {
-            return Ok(None);
-        };
-        let owners = self.find_project_owners(project_id).await?;
-        let mut told: Vec<String> = Vec::new();
-        for address in owners
-            .into_iter()
-            .map(|(_, email)| email.to_lowercase())
-            .chain(parse_email_list(billed_at.as_deref().unwrap_or_default()))
-        {
-            if !told.contains(&address) {
-                told.push(address);
-            }
-        }
-        Ok(Some((name, told)))
-    }
-
-    /// Emails a project's people what its telemetry cost, when there is something to tell of it
-    /// that nobody was told before (`evaluateAndNotify`): how many emails it sent. Looked at are
-    /// the months of the days a report at `now` goes back to, which are two in a month's first
-    /// week.
-    pub async fn send_telemetry_spend_alerts_for_project(
-        &self,
-        project_id: Uuid,
-        mailer: &dyn BillingMailer,
         cache: &dyn CacheBackend,
-        dashboard_url: &str,
         now: DateTime<Utc>,
-    ) -> Result<u64, sqlx::Error> {
+    ) -> Result<u64, String> {
         let reported = days_reported(now);
-        let days = self
-            .telemetry_spend(project_id, month_of(reported.start))
-            .await?;
-        let mut sent = 0;
+        let days = self.telemetry_spend(project_id, month_of(reported.start));
+        let days = days.await.map_err(billing_err_str)?;
+        let mut owed = 0;
         for month in months_of(&reported) {
             let spend = spend_in_month(&days, month, &reported);
-            if let Some(spend) = spend.filter(|spend| !spend.alerts.is_empty()) {
-                sent += self
-                    .tell_of_month(project_id, spend, mailer, cache, dashboard_url, now)
-                    .await?;
-            }
+            let alerts = spend.map(|spend| spend.alerts).unwrap_or_default();
+            let owes = self.owe_first_untold(project_id, alerts, cache, now);
+            owed += u64::from(owes.await?);
         }
-        Ok(sent)
+        Ok(owed)
     }
 
-    /// Emails a project's people the first of the alerts of `spend` nobody was told before: how
-    /// many emails it sent.
-    async fn tell_of_month(
+    /// Owes a project's people the first of `alerts` that nobody was told of, and notes every one
+    /// of them as told with it, both or neither: one email covers a day that passes an amount and
+    /// is a sudden one. Whether it owes one.
+    async fn owe_first_untold(
         &self,
         project_id: Uuid,
-        spend: MonthlySpend,
-        mailer: &dyn BillingMailer,
+        alerts: Vec<SpendAlert>,
         cache: &dyn CacheBackend,
-        dashboard_url: &str,
         now: DateTime<Utc>,
-    ) -> Result<u64, sqlx::Error> {
+    ) -> Result<bool, String> {
+        if alerts.is_empty() {
+            return Ok(false);
+        }
         // Nobody to tell is no reason to note it: somebody may come.
-        let told = self.told_of_spend(project_id).await?;
-        let Some((project_name, recipients)) = told.filter(|(_, people)| !people.is_empty()) else {
-            return Ok(0);
-        };
-        let sources = self.dearest_sources(project_id, spend.month).await?;
-        let Some(alert) = first_untold(cache, &spend.alerts, project_id, now).await else {
-            return Ok(0);
-        };
-
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
             PgServiceConfig::without_key(),
         );
-        let named: Vec<(&str, Option<&str>)> = sources
-            .iter()
-            .map(|source| (source.id.as_str(), source.kind.as_deref()))
-            .collect();
-        let root = InteractionProps::root();
-        let names = resource_names(&service, &self.pool, project_id, &named, &root).await;
-        let words = alert.in_words(&project_name, spend.usd, now.date_naive());
-        let (day, day_usd) = spend.latest_day;
-        let (product, volume) = spend.top_product;
-        let base = dashboard_url.trim_end_matches('/');
-        let vars = [
-            ("projectName", project_name),
-            ("title", words.title),
-            ("summary", words.summary),
-            ("monthToDateSpend", in_usd(spend.usd)),
-            ("latestDaySpend", format!("{} ({day} UTC)", in_usd(day_usd))),
-            ("topSignal", format!("{product}: {volume}")),
-            ("topSources", sources_in_words(&sources, &names, project_id)),
-            (
-                "usageLink",
-                format!("{base}/dashboard/{project_id}/settings/usage-history"),
-            ),
-            (
-                "billingLink",
-                format!("{base}/dashboard/{project_id}/settings/billing"),
-            ),
-        ];
-        let vars = vars.map(|(name, value)| (name.to_string(), Value::String(value)));
-        let vars: Map<String, Value> = vars.into_iter().collect();
-        let mut sent = 0;
-        for email in &recipients {
-            let template = "TelemetrySpendAlert.hbs";
-            let mail = mailer.send_template(
-                email,
-                &words.subject,
-                template,
-                vars.clone(),
-                Some(project_id),
-            );
-            match mail.await {
-                Ok(()) => sent += 1,
-                Err(err) => tracing::error!(
-                    "TelemetrySpendAlert: an email to the people of project {project_id} could not be sent: {err}"
-                ),
+        let told = told_of_spend(&service, &self.pool, project_id).await?;
+        if told.is_none_or(|told| told.owners.is_empty() && told.billed_at.is_empty()) {
+            return Ok(false);
+        }
+        // What Node told is in the cache alone. While that cannot say it, nothing is told.
+        let mut told_by_node = Vec::new();
+        for alert in &alerts {
+            match cache.get(&alert.note(project_id).0).await {
+                Ok(note) => told_by_node.push(note.is_some()),
+                Err(err) => {
+                    tracing::warn!(
+                        "TelemetrySpendAlert: could not find out whether the people of project {project_id} were told what its telemetry costs, so they are not told now: {err}"
+                    );
+                    return Ok(false);
+                }
             }
         }
-        Ok(sent)
+        let owed = self.note_and_owe(project_id, &alerts, &told_by_node, now);
+        let owed = owed.await.map_err(billing_err_str)?;
+        let at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+        for alert in &alerts {
+            let (key, told_for) = alert.note(project_id);
+            if let Err(err) = cache.set(&key, at.clone(), told_for).await {
+                tracing::warn!(
+                    "TelemetrySpendAlert: a server that still runs Node may tell the people of project {project_id} again what its telemetry costs: {err}"
+                );
+            }
+        }
+        Ok(owed)
+    }
+
+    /// Notes each of `alerts` and writes the first one down that was not noted yet and is none
+    /// that Node told: of the servers that report at the same moment one does.
+    async fn note_and_owe(
+        &self,
+        project_id: Uuid,
+        alerts: &[SpendAlert],
+        told_by_node: &[bool],
+        now: DateTime<Utc>,
+    ) -> Result<bool, sqlx::Error> {
+        let mut transaction = self.pool.begin().await?;
+        let mut owed = None;
+        for (alert, is_told) in alerts.iter().zip(told_by_node) {
+            let (name, _) = alert.note(project_id);
+            let is_new = take_reader(&mut *transaction, &name, NOTED).await?;
+            if is_new && !is_told && owed.is_none() {
+                let alert = TelemetrySpend {
+                    project_id,
+                    alert: alert.clone(),
+                    noted_on: now.date_naive(),
+                };
+                owed = Some(alert.owed(name));
+            }
+        }
+        if let Some(owed) = &owed {
+            owed.write_on(&mut transaction).await?;
+        }
+        transaction.commit().await?;
+        Ok(owed.is_some())
     }
 }
 

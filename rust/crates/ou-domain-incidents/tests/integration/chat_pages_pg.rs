@@ -22,7 +22,6 @@ use ou_notifications::chat_ai::ChatAiAnswerer;
 use ou_notifications::on_call_pages::OnCallPagesRelay;
 use ou_notifications::router::{notification_router, NotificationRouterState};
 use ou_notifications::slack::SlackClient;
-use ou_notifications::workspace_broken_state::BrokenNotice;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -342,10 +341,7 @@ impl Chat {
             server_products: Some(products),
             slack_client: Some(Arc::new(client)),
             slack_signing_secret: Some(SIGNING_SECRET.to_string()),
-            broken_notice: BrokenNotice {
-                dashboard_url: Some(format!("{SERVER}/dashboard")),
-                ..BrokenNotice::default()
-            },
+            dashboard_url: Some(format!("{SERVER}/dashboard")),
             on_call_pages,
             ..NotificationRouterState::default()
         }

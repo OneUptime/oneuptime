@@ -62,6 +62,8 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# What the tests of the jobs that tell people share, for the integration tests too.
+ou-workers = { path = ".", features = ["testkit"] }
 flate2.workspace = true
 http.workspace = true
 http-body-util.workspace = true

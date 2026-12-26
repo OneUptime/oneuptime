@@ -14,7 +14,7 @@ mod tests;
 mod waiting_sessions;
 mod written_metric;
 
-use assigned_exceptions::send_assigned_exception_notifications;
+use assigned_exceptions::{send_assigned_exception_notifications, AssignedExceptionNotice};
 use pinned_sessions::*;
 pub use product_analytics_and_rum::*;
 pub use recording_rules::*;
@@ -25,6 +25,7 @@ use crate::catalog::{
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::owed_notices::register_notice;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::{quote_clickhouse_string, ChParamType, QuerySettings, Statement};
@@ -61,6 +62,7 @@ pub fn register(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     registry.register_domain(JobDomain::Telemetry, Arc::clone(&executor));
     registry.register_domain(JobDomain::Rum, Arc::clone(&executor));
     registry.register_domain(JobDomain::LlmObservability, executor);
+    register_notice::<AssignedExceptionNotice>(registry, deps);
 }
 
 /// Executes telemetry, RUM / session replay, and LLM observability jobs.
@@ -119,8 +121,7 @@ impl DomainJobExecutor for TelemetryExecutor {
                 retire_former_fingerprints(&self.deps, &ctx.deadline).await?
             }
             "TelemetryException:SendAssignedNotification" => {
-                send_assigned_exception_notifications(&self.deps, &ctx.deadline, &ctx.report)
-                    .await?
+                send_assigned_exception_notifications(&self.deps, &ctx.deadline).await?
             }
             "Logs:ComputeRecordingRules" => {
                 self.compute_rules(RecordingRuleSource::Logs, ctx).await?

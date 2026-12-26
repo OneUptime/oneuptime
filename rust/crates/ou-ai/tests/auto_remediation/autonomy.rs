@@ -8,21 +8,26 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::adaptive_autonomy::{evaluate_all, AutonomyReport, AutonomyServices};
-use ou_ai::store::pg::PgAiStore;
-use ou_ai::RecordingAiNotificationSender;
+use ou_ai::owner_notices;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_model_hooks::feed::YELLOW_500;
+use ou_notifications::test_mail::TestMail;
+use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::testing::run_owed_notices;
+use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::support::{Entry, TestResult, World};
 
-/// A world whose rules are evaluated, with the cache that remembers and the owners' inbox.
+/// A world whose rules are evaluated, with the cache that remembers, and the workers' jobs that
+/// email the owners.
 struct Autonomy {
     world: World,
     services: AutonomyServices,
     cache: Arc<LocalCacheBackend>,
-    inbox: Arc<RecordingAiNotificationSender>,
+    jobs: DomainExecutorRegistry,
+    mail: TestMail,
 }
 
 impl Autonomy {
@@ -31,24 +36,30 @@ impl Autonomy {
             return Ok(None);
         };
         let cache = Arc::new(LocalCacheBackend::new(1_000));
-        let inbox = Arc::new(RecordingAiNotificationSender::new());
         let services = AutonomyServices {
             pool: world.pool.clone(),
             db: Arc::clone(&world.services.db),
             cache: cache.clone(),
-            projects: Arc::new(PgAiStore::new(
-                world.pool.clone(),
-                Arc::clone(&world.services.db),
-            )),
-            emails: inbox.clone(),
             dashboard_url: "https://oneuptime.test/dashboard".to_string(),
         };
+        let mail = TestMail::default();
+        let db = Arc::clone(&world.services.db);
+        let deps = ExecutorDeps::new(world.pool.clone(), Arc::clone(&db), cache.clone())
+            .with_mail_service(mail.service(db));
+        let mut jobs = DomainExecutorRegistry::ported_only();
+        owner_notices::register_executors(&mut jobs, &deps);
         Ok(Some(Self {
             world,
             services,
             cache,
-            inbox,
+            jobs,
+            mail,
         }))
+    }
+
+    /// Tells the owners what they are owed now: how many notices could not be told.
+    async fn tell_owners(&self) -> TestResult<usize> {
+        Ok(run_owed_notices(&self.jobs, &self.world.pool).await?.len())
     }
 
     async fn sweep(&self, now: DateTime<Utc>) -> TestResult<AutonomyReport> {
@@ -62,7 +73,7 @@ impl Autonomy {
     }
 
     /// An owner of the project.
-    async fn owner(&self, email: &str) -> TestResult<Uuid> {
+    async fn owner(&self, email: &str) -> TestResult {
         let slug = Uuid::new_v4().simple().to_string();
         let user: Uuid = sqlx::query_scalar(
             r#"INSERT INTO "User" (version, email, slug) VALUES (1, $1, $2) RETURNING "_id""#,
@@ -89,7 +100,7 @@ impl Autonomy {
         .bind(&slug)
         .execute(&self.world.pool)
         .await?;
-        Ok(user)
+        Ok(())
     }
 
     /// `count` fixes of `rule` for the incident that were judged `verification`, an hour apart,
@@ -137,7 +148,7 @@ impl Autonomy {
 async fn a_rule_whose_fixes_stopped_helping_asks_again_and_everybody_is_told() -> TestResult {
     let autonomy = ou_testkit::or_skip!(Autonomy::new().await?);
     let world = &autonomy.world;
-    let owner = autonomy.owner("owner@oneuptime.test").await?;
+    autonomy.owner("owner@oneuptime.test").await?;
     let runbook = world.runbook("Restart checkout").await?;
     let rule = world
         .runbook_rule("Incident", "Restart <checkout>", runbook, false)
@@ -176,28 +187,28 @@ async fn a_rule_whose_fixes_stopped_helping_asks_again_and_everybody_is_told() -
     assert_eq!(autonomy.mode_of(rule).await?, "Suggest");
     assert_eq!(autonomy.mode_of(helps).await?, "FullAuto");
 
-    let emails = autonomy.inbox.emails();
-    let [email] = &emails[..] else {
-        return Err(format!("one email was expected: {emails:?}").into());
-    };
+    // The mail server is away, so the owners are told by the next run.
+    autonomy.mail.refuse(1);
+    assert_eq!(autonomy.tell_owners().await?, 1);
+    assert!(autonomy.mail.taken().is_empty());
+    assert_eq!(autonomy.tell_owners().await?, 0);
     assert_eq!(
-        email.subject,
-        "[OneUptime AI · Shop] Auto-remediation rule \"Restart <checkout>\" demoted to approval-required (20% verified)"
+        autonomy.mail.taken(),
+        [(
+            "owner@oneuptime.test".to_string(),
+            "[OneUptime AI · Shop] Auto-remediation rule \"Restart <checkout>\" demoted to approval-required (20% verified)".to_string()
+        )]
     );
-    let to: Vec<(Uuid, &str)> = email
-        .recipients
-        .iter()
-        .map(|recipient| (recipient.user_id, recipient.email.as_str()))
-        .collect();
-    assert_eq!(to, [(owner, "owner@oneuptime.test")]);
     let page = format!(
         "https://oneuptime.test/dashboard/{}/incidents/ai/settings",
         world.project_id
     );
-    assert_eq!(
-        email.body,
-        format!("OneUptime AI automatically switched rule &quot;Restart &lt;checkout&gt;&quot; from FullAuto to Suggest (approval required) because its rolling 30-day verified-fixed rate dropped to 20% (1 verified, 4 failed across 5 settled runs), below the 60% safety floor. Future matches will propose fixes for one-click approval until an admin reviews the rule and re-enables autonomous execution. <br/> <br/> Review AI rule settings here: <a href=\"{page}\">{page}</a>")
-    );
+    let emails = autonomy.mail.bodies();
+    let [email] = &emails[..] else {
+        return Err(format!("one email was expected: {emails:?}").into());
+    };
+    let says = format!("OneUptime AI automatically switched rule &quot;Restart &lt;checkout&gt;&quot; from FullAuto to Suggest (approval required) because its rolling 30-day verified-fixed rate dropped to 20% (1 verified, 4 failed across 5 settled runs), below the 60% safety floor. Future matches will propose fixes for one-click approval until an admin reviews the rule and re-enables autonomous execution. <br/> <br/> Review AI rule settings here: <a href=\"{page}\">{page}</a>");
+    assert!(email.contains(&says), "{email} does not say {says}");
 
     let feed = world.incident_feed().await?;
     let [Entry {
@@ -238,6 +249,15 @@ async fn a_rule_whose_fixes_stopped_helping_asks_again_and_everybody_is_told() -
         .fixes(rule, 5, "AutoExecuted", Some("Failed"), two_days_later)
         .await?;
     assert_eq!(autonomy.sweep(two_days_later).await?.turned_down, 1);
+    // Somebody lets it fix again before the owners could be told: they are not told late.
+    sqlx::query(
+        r#"UPDATE "AutoRemediationRule" SET "executionMode" = 'FullAuto' WHERE "_id" = $1"#,
+    )
+    .bind(rule)
+    .execute(&world.pool)
+    .await?;
+    assert_eq!(autonomy.tell_owners().await?, 0);
+    assert_eq!(autonomy.mail.taken().len(), 1);
     let state = autonomy
         .kept(&format!(
             "ai-adaptive-rule-state-{}:{rule}",
@@ -245,7 +265,6 @@ async fn a_rule_whose_fixes_stopped_helping_asks_again_and_everybody_is_told() -
         ))
         .await?;
     assert_eq!(state["demotionCount"], json!(2));
-    assert_eq!(autonomy.inbox.emails().len(), 2);
     Ok(())
 }
 
@@ -284,7 +303,8 @@ async fn a_rule_people_trust_is_kept_as_ready_and_changed_by_nobody() -> TestRes
     );
     // Only a person makes it.
     assert_eq!(autonomy.mode_of(rule).await?, "Suggest");
-    assert_eq!(autonomy.inbox.emails(), []);
+    assert_eq!(autonomy.tell_owners().await?, 0);
+    assert!(autonomy.mail.taken().is_empty());
     Ok(())
 }
 

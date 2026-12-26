@@ -8,16 +8,18 @@
 //! again after an hour. One recipient who is refused says nothing of the sender. What passes by
 //! itself, a provider that is busy, fails or does not answer, makes the sender fail only once it
 //! has lasted: one that sends a page a week would otherwise count as failing for that week. The
-//! project's owners are told once each time it starts to fail (`crate::project_sender_notice`).
+//! project's owners are told once each time it starts to fail: that they are owed it is written
+//! down with it (`crate::project_notices`).
 
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
-use sqlx::{AssertSqlSafe, PgPool, Row};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use crate::another_try::AnotherTry;
-use crate::email_service::{EmailSendError, MailService};
-use crate::project_sender_notice::{tell_owners, FailingNotice};
+use crate::email_service::EmailSendError;
+use crate::project_notices::FailingSenderNotice;
+use crate::project_sender_notice::FailingNotice;
 use crate::router::alt_callbacks::{parse_telephony_provider_kind, provider_kind_db_name};
 use crate::sending_entry::{read_date, Entry};
 use crate::sending_health::{
@@ -56,7 +58,7 @@ impl ProjectMessage {
     }
 
     /// The table of the senders of such messages.
-    const fn table(self) -> &'static str {
+    pub(crate) const fn table(self) -> &'static str {
         match self {
             Self::Email => "ProjectSMTPConfig",
             Self::Sms | Self::Call => "ProjectCallSMSConfig",
@@ -310,13 +312,11 @@ fn as_health(stored: Option<Value>) -> Map<String, Value> {
     }
 }
 
-/// Writes down how a message through a project's own sender went, when that is news, and has the
-/// project's owners told through `mail` when the sender starts to fail. Without a mail service
-/// the next news tells them.
+/// Writes down how a message through a project's own sender went, when that is news, and that the
+/// project's owners are owed it when the sender starts to fail.
 pub async fn record_project_sending_outcome(
     pool: &PgPool,
     outcome: &ProjectSendingOutcome,
-    mail: Option<&MailService>,
 ) -> Result<(), sqlx::Error> {
     // A refused recipient is on the log of their message, and most others are no news: nothing
     // is locked for them.
@@ -324,26 +324,7 @@ pub async fn record_project_sending_outcome(
     if failed.is_some_and(|failed| failed.scope == Recipient) || !is_news_to(pool, outcome).await? {
         return Ok(());
     }
-    let notice = write_down(pool, outcome, mail.is_some()).await?;
-    let (Some(notice), Some(mail)) = (notice, mail) else {
-        return Ok(());
-    };
-    let (pool, mail) = (pool.clone(), mail.clone());
-    let (table, sender_id) = (outcome.message.table(), outcome.sender_id);
-    // The message does not wait for the emails to the owners.
-    ou_runtime::requests::spawn(async move {
-        if tell_owners(&pool, &mail, &notice).await {
-            return;
-        }
-        // Nobody was told, so the next news of it tells them.
-        let sql =
-            format!(r#"UPDATE "{table}" SET "failingNoticeSentToOwners" = FALSE WHERE "_id" = $1"#);
-        let undone = sqlx::query(AssertSqlSafe(sql)).bind(sender_id);
-        if let Err(error) = undone.execute(&pool).await {
-            tracing::warn!(%error, %sender_id, "It could not be written down that nobody was told of a project's sender that fails");
-        }
-    });
-    Ok(())
+    write_down(pool, outcome).await
 }
 
 /// Whether `outcome` changes what its sender is known by. It does not for one that is gone, or
@@ -362,64 +343,105 @@ async fn is_news_to(pool: &PgPool, outcome: &ProjectSendingOutcome) -> Result<bo
     Ok(known.is_some_and(|known| outcome.added_to(&as_health(known)).is_some()))
 }
 
-/// Writes `outcome` down, with the sender's row locked: another message may have written the same
-/// meanwhile. Gives what the project's owners are to be told now, if they `can_be_told`: once
-/// each time the sender starts to fail.
-async fn write_down(
-    pool: &PgPool,
-    outcome: &ProjectSendingOutcome,
-    can_be_told: bool,
-) -> Result<Option<FailingNotice>, sqlx::Error> {
-    let table = outcome.message.table();
-    let columns = match outcome.message {
-        ProjectMessage::Email => "",
-        ProjectMessage::Sms | ProjectMessage::Call => r#", "usedFor", "providerType""#,
-    };
-    let sql = format!(
-        r#"SELECT "name", "sendingHealth",
-                  COALESCE("failingNoticeSentToOwners", FALSE) AS "isTold"{columns}
-           FROM "{table}"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-           FOR UPDATE"#
-    );
-    let mut tx = pool.begin().await?;
-    let sender = sqlx::query(AssertSqlSafe(sql))
-        .bind(outcome.sender_id)
-        .bind(outcome.project_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    let Some(sender) = sender else {
-        return Ok(None);
-    };
-    let Some(health) = outcome.added_to(&as_health(sender.try_get("sendingHealth")?)) else {
-        return Ok(None);
-    };
-    let health = Value::Object(health);
-    let (kind, failing) = match outcome.message {
-        ProjectMessage::Email => ("SMTP", FailingSender::of_mail_server(Some(&health))),
-        ProjectMessage::Sms | ProjectMessage::Call => {
+/// A project's own sender, as its row has it.
+pub(crate) struct SenderRow {
+    project_id: Uuid,
+    name: String,
+    /// The phone provider it is of, or "SMTP".
+    kind: &'static str,
+    /// What an account with a phone provider is used for. None for a mail server.
+    used_for: Option<String>,
+    is_mail_server: bool,
+    health: Map<String, Value>,
+    /// Whether the project's owners were told that it fails.
+    is_told: bool,
+}
+
+impl SenderRow {
+    /// The sender of `notice`, with its row locked until the transaction that `connection` is in
+    /// is over. None for one that is gone.
+    pub(crate) async fn lock(
+        connection: &mut PgConnection,
+        notice: FailingSenderNotice,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let (table, is_mail_server) = (notice.table(), notice.is_mail_server);
+        let columns = if is_mail_server {
+            ""
+        } else {
+            r#", "usedFor", "providerType""#
+        };
+        let sql = format!(
+            r#"SELECT "projectId", COALESCE("name", '') AS "name", "sendingHealth",
+                      COALESCE("failingNoticeSentToOwners", FALSE) AS "isTold"{columns}
+               FROM "{table}"
+               WHERE "_id" = $1 AND "projectId" IS NOT NULL AND "deletedAt" IS NULL
+               FOR UPDATE"#
+        );
+        let sender = sqlx::query(AssertSqlSafe(sql))
+            .bind(notice.sender_id)
+            .fetch_optional(connection)
+            .await?;
+        let Some(sender) = sender else {
+            return Ok(None);
+        };
+        let (kind, used_for) = if is_mail_server {
+            ("SMTP", None)
+        } else {
             let provider: Option<String> = sender.try_get("providerType")?;
             let provider = provider.as_deref().and_then(parse_telephony_provider_kind);
-            let used_for: Option<String> = sender.try_get("usedFor")?;
-            (
-                provider_kind_db_name(provider.unwrap_or(TelephonyProviderKind::Twilio)),
-                FailingSender::of_account(Some(&health), used_for.as_deref()),
-            )
-        }
-    };
-    let was_told: bool = sender.try_get("isTold")?;
-    // One that works again is told of anew when it fails the next time.
-    let is_told = failing.is_some() && (was_told || can_be_told);
-    let notice = failing.filter(|_| is_told && !was_told);
-    let notice = match notice {
-        Some(failing) => Some(FailingNotice {
-            project_id: outcome.project_id,
-            config: sender.try_get::<Option<_>, _>("name")?.unwrap_or_default(),
+            let kind = provider_kind_db_name(provider.unwrap_or(TelephonyProviderKind::Twilio));
+            (kind, sender.try_get("usedFor")?)
+        };
+        Ok(Some(Self {
+            project_id: sender.try_get("projectId")?,
+            name: sender.try_get("name")?,
             kind,
-            failing,
-        }),
-        None => None,
+            used_for,
+            is_mail_server,
+            health: as_health(sender.try_get("sendingHealth")?),
+            is_told: sender.try_get("isTold")?,
+        }))
+    }
+
+    /// What its owners are told of it, while it fails.
+    pub(crate) fn failing_notice(self) -> Option<FailingNotice> {
+        let health = Value::Object(self.health);
+        let failing = if self.is_mail_server {
+            FailingSender::of_mail_server(Some(&health))
+        } else {
+            FailingSender::of_account(Some(&health), self.used_for.as_deref())
+        };
+        Some(FailingNotice {
+            project_id: self.project_id,
+            config: self.name,
+            kind: self.kind,
+            failing: failing?,
+        })
+    }
+}
+
+/// Writes `outcome` down, with the sender's row locked: another message may have written the same
+/// meanwhile. With it is written that the project's owners are owed the news of a sender that
+/// fails, unless they were told since it started to.
+async fn write_down(pool: &PgPool, outcome: &ProjectSendingOutcome) -> Result<(), sqlx::Error> {
+    let notice = FailingSenderNotice {
+        sender_id: outcome.sender_id,
+        is_mail_server: outcome.message == ProjectMessage::Email,
     };
+    let mut tx = pool.begin().await?;
+    let sender = SenderRow::lock(&mut tx, notice).await?;
+    let Some(mut sender) = sender.filter(|sender| sender.project_id == outcome.project_id) else {
+        return Ok(());
+    };
+    let Some(health) = outcome.added_to(&sender.health) else {
+        return Ok(());
+    };
+    sender.health = health.clone();
+    let was_told = sender.is_told;
+    let fails_since = sender.failing_notice().map(|news| news.failing.since);
+    // One that works again is told of anew when it fails the next time.
+    let is_told = was_told && fails_since.is_some();
+    let table = notice.table();
     let sql = format!(
         r#"UPDATE "{table}"
            SET "sendingHealth" = $2, "failingNoticeSentToOwners" = $3
@@ -427,12 +449,14 @@ async fn write_down(
     );
     sqlx::query(AssertSqlSafe(sql))
         .bind(outcome.sender_id)
-        .bind(health)
+        .bind(Value::Object(health))
         .bind(is_told)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
-    Ok(notice)
+    if let Some(since) = fails_since.filter(|_| !is_told) {
+        notice.owed_since(since).write_on(&mut tx).await?;
+    }
+    tx.commit().await
 }
 
 #[cfg(test)]

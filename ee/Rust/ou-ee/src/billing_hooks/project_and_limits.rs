@@ -168,7 +168,7 @@ async fn delete_vercel_resource(
 }
 
 /// What a project's plan change in OneUptime does here: what every plan change tells people
-/// ([`PlanChangeNotices`]), and for a marketplace-billed project
+/// ([`crate::plan_change_notices`]), and for a marketplace-billed project
 /// (`ProjectBillingHooks.afterMarketplacePlanChange`) on Vercel the plan is the resource's
 /// billing plan, which the team sees in its Vercel dashboard, and it follows. The other
 /// marketplaces bill the new plan's per-user price from the next hourly usage report on, and
@@ -187,21 +187,21 @@ impl MarketplacePlanChanges {
 
 #[async_trait]
 impl CoreProjectBillingHooks for MarketplacePlanChanges {
+    fn owed_for(&self, change: &PlanChanged) -> Option<OwedNotice> {
+        let is_billing_enabled = self.runtime.get().is_billing_enabled;
+        StoppedByPlan::owed_for(change).filter(|_| is_billing_enabled)
+    }
+
     async fn after_plan_change(&self, change: &PlanChanged) {
         let runtime = self.runtime.get();
         let (true, Some(pool)) = (runtime.is_billing_enabled, runtime.pool.as_ref()) else {
             return;
         };
-        let settings = self.runtime.plan_change_notices();
-        PlanChangeNotices {
-            pool,
-            plans: &runtime.plans,
-            mailer: settings.mailer.as_deref(),
-            dashboard_url: &settings.dashboard_url,
-            subscriptions: &runtime.notices,
-        }
-        .after_plan_change(change)
-        .await;
+        let not_cancelled = &change.subscription_ids_pending_cancellation;
+        runtime
+            .notices
+            .subscription_changed(pool, change.project_id, not_cancelled)
+            .await;
     }
 
     async fn after_marketplace_plan_change(

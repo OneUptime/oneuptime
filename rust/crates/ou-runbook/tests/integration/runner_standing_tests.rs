@@ -6,10 +6,13 @@
 use chrono::Utc;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_notifications::test_mail::TestMail;
+use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::code_fix_queue::why_nothing_takes_run;
-use ou_workers::executors::runner_status::update_runner_live_status_at;
-use ou_workers::{notices_on_their_way, ExecutorDeps};
+use ou_workers::executors::runner_status::{register_notice, update_runner_live_status_at};
+use ou_workers::testing::run_owed_notices;
+use ou_workers::ExecutorDeps;
 use serde_json::json;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -95,15 +98,17 @@ impl Fleet {
         let ran = "runner-connection-status-ticked-recently";
         let minute = Duration::from_secs(60);
         cache.set(ran, "1".to_string(), minute).await?;
-        let service = PgService::new(
+        let service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig::default(),
-        );
+        ));
+        let mail = TestMail::default().service(Arc::clone(&service));
         Ok(Self {
             pool: pool.clone(),
             server: Server::new(pool, "runners").await?,
-            job: ExecutorDeps::new(pool.clone(), Arc::new(service), cache.clone())
-                .with_pubsub(cache),
+            job: ExecutorDeps::new(pool.clone(), service, cache.clone())
+                .with_pubsub(cache)
+                .with_mail_service(mail),
             runners: [
                 owned,
                 runner(pool, Some(project), "Without owners").await?,
@@ -133,11 +138,14 @@ impl Fleet {
         Ok(())
     }
 
-    /// The job looks at the Runners, as it does each minute, and those it tells are told: how many
-    /// it found gone, gone again and back.
+    /// The job looks at the Runners, as it does each minute, and their owners are told what they
+    /// are owed: how many it found gone, gone again and back.
     async fn look(&self) -> TestResult<[u64; 3]> {
         let run = update_runner_live_status_at(&self.job, &JobDeadline::none(), Utc::now()).await?;
-        notices_on_their_way::finish().await;
+        let mut registry = DomainExecutorRegistry::ported_only();
+        register_notice(&mut registry, &self.job);
+        let not_told = run_owed_notices(&registry, &self.pool).await?;
+        assert!(not_told.is_empty(), "{not_told:?}");
         Ok([run.went_offline, run.still_offline, run.back_online])
     }
 

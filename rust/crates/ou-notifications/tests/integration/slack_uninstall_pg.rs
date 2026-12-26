@@ -1,17 +1,16 @@
 //! Slack telling OneUptime its app was uninstalled from a workspace, or its bot's token revoked
 //! (`app_uninstalled`, `tokens_revoked`), over `POST /api/slack/events`: every project connected
-//! through that installation is marked Not working at once and its owners and admins are emailed
-//! once; the connections and the people's connected Slack accounts are kept, for connecting
+//! through that installation is marked Not working at once and its owners and admins are owed an
+//! email once; the connections and the people's connected Slack accounts are kept, for connecting
 //! again; and a post that goes out later clears the mark (Node's `SlackAPI` and
 //! `WorkspaceBrokenState.markConnectionsBroken`, #12939). A person's own token revoked changes
 //! nothing. On a fresh copy of the schema (`OU_TEST_PG_URL`; skipped without it), with requests
 //! signed as Slack signs them and a local fake of Slack's Web API for the later post.
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::router_support::{router, send, BoxError, TestResult};
-use async_trait::async_trait;
+use crate::workspace_broken_posts_pg::{owed_emails, to_and_subject, OwedEmail};
 use axum::body::Body;
 use axum::http::{Request, StatusCode, Uri};
 use axum::{Json, Router};
@@ -19,18 +18,9 @@ use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
-use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
-use ou_notifications::email_settings::{
-    read_server_email_environment, EmailServer, SendGridConfig,
-};
-use ou_notifications::email_store::PgEmailStore;
-use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::slack::SlackClient;
 use ou_notifications::workspace_bot_posts::{BotPost, PostBlock, WorkspaceBotPosts};
-use ou_notifications::workspace_broken_state::BrokenNotice;
-use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
 use sqlx::{PgPool, Row};
@@ -64,49 +54,12 @@ async fn slack_api(uri: Uri) -> Json<Value> {
     })
 }
 
-// ------------------------------------------------------------------ the mailbox
-
-#[derive(Debug, Default)]
-struct Mailbox(Mutex<Vec<EmailMessage>>);
-
-#[derive(Debug)]
-struct ToMailbox(Arc<Mailbox>);
-
-#[async_trait]
-impl MailTransport for ToMailbox {
-    fn provider_name(&self) -> &'static str {
-        "Mailbox"
-    }
-
-    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-        self.0 .0.lock().push(message.clone());
-        Ok(None)
-    }
-}
-
-#[async_trait]
-impl MailTransports for ToMailbox {
-    async fn transport(
-        &self,
-        _server: &EmailServer,
-        _timeout: Option<Duration>,
-    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
-        Ok(Box::new(ToMailbox(Arc::clone(&self.0))))
-    }
-
-    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
-        Box::new(ToMailbox(Arc::clone(&self.0)))
-    }
-}
-
 // ------------------------------------------------------------------- the world
 
 struct World {
     _database: ou_testkit::TestPgDatabase,
     pool: PgPool,
     service: Arc<PgService>,
-    mailbox: Arc<Mailbox>,
-    notice: BrokenNotice,
     slack_api: String,
     app: Router,
 }
@@ -176,36 +129,9 @@ impl World {
                 ..PgServiceConfig::default()
             },
         ));
-        let mailbox = Arc::new(Mailbox::default());
-        let mail = Arc::new(MailService::new(
-            Arc::new(PgEmailStore::new(Arc::clone(&service))),
-            Arc::new(ToMailbox(Arc::clone(&mailbox))),
-            // The server's own email, which the mailbox takes the place of.
-            read_server_email_environment(&BTreeMap::from(
-                [
-                    ("GLOBAL_EMAIL_SERVER_TYPE", "sendgrid"),
-                    ("GLOBAL_EMAIL_FROM_EMAIL", "noreply@ou.test"),
-                    ("GLOBAL_EMAIL_FROM_NAME", "OneUptime"),
-                    ("GLOBAL_EMAIL_SENDGRID_API_KEY", "sendgrid-test-value"),
-                ]
-                .map(|(name, value)| (name.to_string(), value.to_string())),
-            )),
-            EmailRenderSettings {
-                branding: None,
-                is_billing_enabled: false,
-                server_support_email: None,
-                year: None,
-            },
-            "https://ou.test/admin".to_string(),
-        ));
-        let notice = BrokenNotice {
-            mail: Some(mail),
-            dashboard_url: Some(DASHBOARD.to_string()),
-        };
         let app = router(
             NotificationRouterState {
                 slack_signing_secret: Some(SLACK_SECRET.to_owned()),
-                broken_notice: notice.clone(),
                 ..NotificationRouterState::default()
             }
             .with_pg_stores(pool.clone(), Arc::clone(&service), None),
@@ -214,8 +140,6 @@ impl World {
             _database: database,
             pool,
             service,
-            mailbox,
-            notice,
             slack_api,
             app,
         }))
@@ -394,27 +318,28 @@ impl World {
         Ok(kept == Some(true))
     }
 
-    /// The emails sent, as "to: subject".
-    fn emails(&self) -> Vec<String> {
-        let mut sent: Vec<String> = self
-            .mailbox
-            .0
-            .lock()
-            .iter()
-            .map(|email| format!("{}: {}", email.to, email.subject))
-            .collect();
-        sent.sort();
-        sent
+    /// The emails that people are owed.
+    async fn owed(&self) -> Result<Vec<OwedEmail>, BoxError> {
+        let owed = owed_emails(&self.service, &self.pool).await;
+        owed.map_err(|error| error.to_string().into())
     }
 
-    /// The emails sent, once at least `count` are - the route marks the connections once Slack
-    /// has its answer - or after ten seconds.
-    async fn emails_soon(&self, count: usize) -> Vec<String> {
+    /// The emails that people are owed, as "to: subject".
+    async fn emails(&self) -> Result<Vec<String>, BoxError> {
+        Ok(to_and_subject(&self.owed().await?))
+    }
+
+    /// The emails that people are owed, once there are at least `count` - the route marks the
+    /// connections once Slack has its answer - or after ten seconds.
+    async fn emails_soon(&self, count: usize) -> Result<Vec<String>, BoxError> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while self.mailbox.0.lock().len() < count && tokio::time::Instant::now() < deadline {
+        loop {
+            let emails = self.emails().await?;
+            if emails.len() >= count || tokio::time::Instant::now() >= deadline {
+                return Ok(emails);
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        self.emails()
     }
 
     /// Posts in `#ops` as the project's bot, through the fake: whether it went out.
@@ -422,7 +347,6 @@ impl World {
         let channel = ["ops".to_string()];
         let posted = WorkspaceBotPosts::new(self.pool.clone(), Arc::clone(&self.service))
             .with_slack_client(SlackClient::new(self.slack_api.clone(), false))
-            .with_broken_notice(self.notice.clone())
             .post(
                 project,
                 &BotPost {
@@ -469,7 +393,7 @@ async fn uninstalling_the_app_marks_the_workspaces_projects_not_working_and_keep
     // Each project connected to the workspace is told, its owner and admin once each; the
     // members, and the projects of another workspace, are not.
     assert_eq!(
-        world.emails_soon(4).await,
+        world.emails_soon(4).await?,
         [
             "admin@acme.test: Slack stopped taking OneUptime's posts for Acme",
             "admin@initech.test: Slack stopped taking OneUptime's posts for Initech",
@@ -477,10 +401,8 @@ async fn uninstalling_the_app_marks_the_workspaces_projects_not_working_and_keep
             "owner@initech.test: Slack stopped taking OneUptime's posts for Initech",
         ]
     );
-    let html = world
-        .mailbox
-        .0
-        .lock()
+    let owed = world.owed().await?;
+    let html = owed
         .iter()
         .find(|email| email.to == "owner@acme.test")
         .map(|email| email.html.clone())
@@ -523,7 +445,7 @@ async fn uninstalling_the_app_marks_the_workspaces_projects_not_working_and_keep
         StatusCode::OK
     );
     assert_eq!(
-        world.emails_soon(6).await,
+        world.emails_soon(6).await?,
         [
             "admin@acme.test: Slack stopped taking OneUptime's posts for Acme",
             "admin@canary.test: Slack stopped taking OneUptime's posts for Canary",
@@ -569,7 +491,7 @@ async fn a_revoked_bot_token_marks_the_connection_and_a_persons_own_revoked_toke
     );
     assert_eq!(world.deliver(&her_own).await?, StatusCode::OK);
     assert_eq!(world.connection(connection).await?, WORKING);
-    assert!(world.emails().is_empty());
+    assert!(world.emails().await?.is_empty());
     assert!(world.is_kept("WorkspaceUserAuthToken", account).await?);
 
     // The bot's token revoked: marked, in Slack's words, and the owner and admin told.
@@ -580,7 +502,7 @@ async fn a_revoked_bot_token_marks_the_connection_and_a_persons_own_revoked_toke
     );
     assert_eq!(world.deliver(&the_bots).await?, StatusCode::OK);
     assert_eq!(
-        world.emails_soon(2).await,
+        world.emails_soon(2).await?,
         [
             "admin@acme.test: Slack stopped taking OneUptime's posts for Acme",
             "owner@acme.test: Slack stopped taking OneUptime's posts for Acme",
@@ -619,7 +541,7 @@ async fn an_organizations_installation_and_its_workspaces_own_are_told_apart() -
     );
     assert_eq!(world.deliver(&organization).await?, StatusCode::OK);
     assert_eq!(
-        world.emails_soon(2).await,
+        world.emails_soon(2).await?,
         [
             "admin@initech.test: Slack stopped taking OneUptime's posts for Initech",
             "owner@initech.test: Slack stopped taking OneUptime's posts for Initech",
@@ -639,13 +561,14 @@ async fn an_organizations_installation_and_its_workspaces_own_are_told_apart() -
         false,
     );
     assert_eq!(world.deliver(&workspace).await?, StatusCode::OK);
-    assert_eq!(world.emails_soon(4).await.len(), 4);
+    assert_eq!(world.emails_soon(4).await?.len(), 4);
     assert_eq!(
         world.connection(workspace_only).await?,
         broken("app_uninstalled")
     );
     assert!(world
         .emails()
+        .await?
         .contains(&"owner@acme.test: Slack stopped taking OneUptime's posts for Acme".to_string()));
     Ok(())
 }

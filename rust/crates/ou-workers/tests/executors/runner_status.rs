@@ -4,19 +4,24 @@
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_notifications::test_mail::TestMail;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::monitors::can_mark_disconnected_in_cache;
 use ou_workers::executors::runner_status::{
     decide, update_runner_live_status_at, RunnerLook, RunnerOfflineEpisodeAction, RunnerRead,
-    RUNNER_DOWNTIME_GRACE_NAMESPACE,
+    RUNNER_CONNECTION_NOTICE_JOB_NAME, RUNNER_DOWNTIME_GRACE_NAMESPACE,
 };
 use ou_workers::node_dates::dates_in_timezones;
 use ou_workers::notices_on_their_way;
+use ou_workers::testing::seed_project;
+use ou_workers::ExecutorDeps;
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use super::fixtures::{deps, has_been_up, mail_to, server_email, Mailbox, TestResult};
+use super::fixtures::{
+    deps, has_been_up, mail_to, run_waiting_jobs, server_email, Mailbox, TestResult,
+};
 
 async fn create_project(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
     sqlx::query_scalar(
@@ -90,6 +95,13 @@ async fn standing(
         .await
 }
 
+/// The owners of the Runners are told what they are owed. Why each of those notices that is still
+/// owed could not be given.
+async fn tell(deps: &ExecutorDeps) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let (_, failed) = run_waiting_jobs(deps, RUNNER_CONNECTION_NOTICE_JOB_NAME).await?;
+    Ok(failed)
+}
+
 /// A Runner silent for ten minutes is written disconnected and marked offline, and its owner is
 /// told once - not again while it stays away. Back and heartbeating, the mark goes and the owner
 /// is told it is back.
@@ -152,6 +164,7 @@ async fn a_runners_owner_is_told_once_it_goes_offline_and_once_it_is_back() -> T
     let (status, marked) = standing(&pool, edge).await?;
     assert_eq!(status.as_deref(), Some("disconnected"));
     assert!(marked.is_some());
+    assert!(tell(&deps).await?.is_empty());
     assert_eq!(
         emails_to(&pool, "runner-owner@example.com").await?,
         vec!["[Runner Offline] Edge runner".to_string()]
@@ -176,6 +189,7 @@ async fn a_runners_owner_is_told_once_it_goes_offline_and_once_it_is_back() -> T
     )
     .await?;
     assert_eq!(run.moved(), 0, "{run:?}");
+    assert!(tell(&deps).await?.is_empty());
     assert_eq!(emails_to(&pool, "runner-owner@example.com").await?.len(), 1);
 
     // Back: its heartbeats say it runs now, and it was found silent over six minutes ago.
@@ -195,6 +209,7 @@ async fn a_runners_owner_is_told_once_it_goes_offline_and_once_it_is_back() -> T
     .await?;
     assert_eq!(run.back_online, 1, "{run:?}");
     assert_eq!(standing(&pool, edge).await?.1, None);
+    assert!(tell(&deps).await?.is_empty());
     assert_eq!(
         emails_to(&pool, "runner-owner@example.com").await?,
         vec![
@@ -202,6 +217,105 @@ async fn a_runners_owner_is_told_once_it_goes_offline_and_once_it_is_back() -> T
             "[Runner Back Online] Edge runner".to_string()
         ]
     );
+    Ok(())
+}
+
+/// A Runner of the project Acme that Ada and Ben own, silent for ten minutes, and found so.
+struct SilentRunner {
+    deps: ExecutorDeps,
+    mail: TestMail,
+    runner: Uuid,
+}
+
+impl SilentRunner {
+    async fn new(pool: &PgPool) -> Result<Self, Box<dyn std::error::Error>> {
+        let (deps, _cache) = deps(pool, Vec::new());
+        let mail = TestMail::default();
+        let service = mail.service(Arc::clone(&deps.service));
+        let deps = deps.with_mail_service(service);
+        has_been_up(&deps).await?;
+        let (project, _) = seed_project(pool, &["ada", "ben"]).await?;
+        let silent_since = Utc::now() - ChronoDuration::minutes(10);
+        let runner = runner(pool, Some(project), "Edge runner", silent_since).await?;
+        let run = update_runner_live_status_at(&deps, &JobDeadline::none(), Utc::now()).await?;
+        assert_eq!(run.went_offline, 1, "{run:?}");
+        Ok(Self { deps, mail, runner })
+    }
+
+    /// Whom the mail server took an email to, and its subject.
+    fn told(&self) -> Vec<(String, String)> {
+        let mut told = self.mail.taken();
+        told.sort_unstable();
+        told
+    }
+}
+
+fn of_the_runner(name: &str, what: &str) -> (String, String) {
+    (
+        format!("{name}@example.com"),
+        format!("[Runner {what}] Edge runner"),
+    )
+}
+
+/// The database fails for a moment, then the mail server is away, then it takes the email to one
+/// of the two: each of them has it once, whenever it can be given.
+#[tokio::test]
+async fn whoever_could_not_be_told_of_a_runner_is_told_by_a_later_run() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let acme = SilentRunner::new(&pool).await?;
+
+    sqlx::query(r#"ALTER TABLE "RunnerOwnerUser" RENAME TO "Away""#)
+        .execute(&pool)
+        .await?;
+    assert_eq!(tell(&acme.deps).await?.len(), 1);
+    sqlx::query(r#"ALTER TABLE "Away" RENAME TO "RunnerOwnerUser""#)
+        .execute(&pool)
+        .await?;
+    acme.mail.refuse(2);
+    assert_eq!(tell(&acme.deps).await?.len(), 1);
+    assert!(acme.told().is_empty());
+
+    acme.mail.refuse_address("ben@example.com");
+    assert_eq!(tell(&acme.deps).await?.len(), 1);
+    assert_eq!(acme.told(), [of_the_runner("ada", "Offline")]);
+
+    acme.mail.take_every_address();
+    let both = ["ada", "ben"].map(|name| of_the_runner(name, "Offline"));
+    for _ in 0..2 {
+        assert!(tell(&acme.deps).await?.is_empty());
+        assert_eq!(acme.told(), both);
+    }
+    Ok(())
+}
+
+/// The owners could not be told in time that it went offline: once it heartbeats again they are
+/// not, and they hear that it is back when it is.
+#[tokio::test]
+async fn a_runner_that_is_back_is_not_told_of_as_offline() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let acme = SilentRunner::new(&pool).await?;
+    acme.mail.refuse(2);
+    assert_eq!(tell(&acme.deps).await?.len(), 1);
+
+    let now = Utc::now();
+    sqlx::query(
+        r#"UPDATE "Runner"
+           SET "lastAlive" = $2, "connectionStatus" = 'connected',
+               "markedOfflineAt" = "markedOfflineAt" - INTERVAL '10 minutes'
+           WHERE "_id" = $1"#,
+    )
+    .bind(acme.runner)
+    .bind(now)
+    .execute(&pool)
+    .await?;
+    assert!(tell(&acme.deps).await?.is_empty());
+    assert!(acme.told().is_empty());
+
+    let run = update_runner_live_status_at(&acme.deps, &JobDeadline::none(), now).await?;
+    assert_eq!(run.back_online, 1, "{run:?}");
+    assert!(tell(&acme.deps).await?.is_empty());
+    let both = ["ada", "ben"].map(|name| of_the_runner(name, "Back Online"));
+    assert_eq!(acme.told(), both);
     Ok(())
 }
 
@@ -213,6 +327,8 @@ async fn project_owners_stand_in_global_runners_tell_nobody_and_runner_work_off_
 ) -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (deps, _cache) = deps(&pool, Vec::new());
+    let deps = deps.with_mail_service(mail_to(&pool, &Arc::new(Mailbox::default())));
+    server_email(&pool).await?;
     has_been_up(&deps).await?;
     let project = create_project(&pool).await?;
     let project_owner = person(&pool, project, "project-owner@example.com").await?;
@@ -253,6 +369,7 @@ async fn project_owners_stand_in_global_runners_tell_nobody_and_runner_work_off_
     assert_eq!(run.went_offline, 2, "{run:?}");
     assert!(standing(&pool, unowned).await?.1.is_some());
     assert!(standing(&pool, global).await?.1.is_some());
+    assert!(tell(&deps).await?.is_empty());
     assert_eq!(
         emails_to(&pool, "project-owner@example.com").await?,
         vec!["[Runner Offline] Unowned runner".to_string()]
@@ -281,6 +398,7 @@ async fn project_owners_stand_in_global_runners_tell_nobody_and_runner_work_off_
     );
     let (status, marked) = standing(&pool, quiet).await?;
     assert_eq!((status.as_deref(), marked), (Some("disconnected"), None));
+    assert!(tell(&deps).await?.is_empty());
     assert_eq!(
         emails_to(&pool, "project-owner@example.com").await?.len(),
         1

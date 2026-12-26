@@ -1,6 +1,6 @@
 use super::already_paged::Responder;
 use super::*;
-use crate::policy_runs::policy_notices;
+use crate::policy_runs::policy_notices::{RowAdded, RowsBeingRemoved, RuleRow};
 use crate::policy_runs::schedule_handoff::ServerUrl;
 use ou_model_hooks::schedules_due::{leave_due, BY_ID, OFF_ON_CALENDARS};
 
@@ -1148,7 +1148,7 @@ pub(super) struct DeletedTargetsCarryForward {
 /// The hooks of an escalation rule's people, teams or schedules: their on-call time logs,
 /// schedule roster & `shiftConfigVersion` refresh, `OnDutyPoliciesCache` invalidation,
 /// what their policy's feed and channels are told of them ([`rule_entries`]), and what the people
-/// they page are ([`policy_notices`]).
+/// they page are to be told ([`RowAdded`], [`RowsBeingRemoved`]).
 pub(super) struct EscalationRuleTargetHooks {
     pub(super) kind: RuleTargetKind,
     pub(super) postgres: Option<PgPool>,
@@ -1169,6 +1169,13 @@ impl EscalationRuleTargetHooks {
             self.encryption_secret.clone(),
             self.previous_encryption_secret.clone(),
         )
+    }
+
+    /// A row that is about to be taken out of its rule, read before.
+    fn removed(&self, row: &PgRow) -> Option<RuleRow> {
+        let id = Uuid::parse_str(row.get("_id").and_then(read_id)?.trim()).ok()?;
+        let (.., rule) = rule_of_row(row)?;
+        Some(RuleTarget::of(self.kind, row)?.row(id, rule))
     }
 
     /// Refreshes the attached/detached schedule's persisted roster (re-resolving policy-scoped
@@ -1467,6 +1474,23 @@ impl ModelHooks for EscalationRuleTargetHooks {
         }
     }
 
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        let id = on_create.create_by.data.get("_id").and_then(read_id);
+        if let Some(row_id) = id.and_then(|id| Uuid::parse_str(id.trim()).ok()) {
+            let added = RowAdded {
+                kind: self.kind,
+                row_id,
+            };
+            let writes = &mut on_create.create_by.writes;
+            writes.push(Arc::new(added.owed_once()));
+        }
+        Ok(())
+    }
+
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -1500,13 +1524,6 @@ impl ModelHooks for EscalationRuleTargetHooks {
             return Ok(created);
         };
         if let Some(target) = self.read_target(ctx, &id).await {
-            if let (Some(pool), Ok(row)) = (&self.postgres, Uuid::parse_str(id.trim())) {
-                let store = self.on_call_store(pool);
-                let row = target.row(row, rule.2);
-                if let Err(err) = policy_notices::tell_added(pool, &store, &row, Utc::now()).await {
-                    error!(row_id = %row.id, error = %err, "Could not tell whoever a new row of an escalation rule pages");
-                }
-            }
             let author = target
                 .created_by_user_id
                 .clone()
@@ -1533,6 +1550,11 @@ impl ModelHooks for EscalationRuleTargetHooks {
             .service
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
+        let removed: Vec<RuleRow> = rows.iter().filter_map(|row| self.removed(row)).collect();
+        if !removed.is_empty() {
+            let removed = RowsBeingRemoved::of(self.kind, removed);
+            delete_by.reads.push(Arc::new(removed));
+        }
         Ok(OnDelete::with_carry_forward(
             delete_by,
             CarryForward::new(DeletedTargetsCarryForward { rows }),
@@ -1557,7 +1579,6 @@ impl ModelHooks for EscalationRuleTargetHooks {
         };
         let author = on_delete.delete_by.props.user_id.clone();
         let mut invalidated_projects: Vec<String> = Vec::new();
-        let mut removed = Vec::new();
         for row in &carried.rows {
             let Some(row_id) = row
                 .get("_id")
@@ -1587,7 +1608,6 @@ impl ModelHooks for EscalationRuleTargetHooks {
                 }
             }
             if let Some(target) = RuleTarget::of(self.kind, row) {
-                removed.push(target.row(row_id, rule.2));
                 rule_entries::tell(
                     &self.feeds,
                     ctx.service,
@@ -1599,13 +1619,6 @@ impl ModelHooks for EscalationRuleTargetHooks {
             }
         }
         invalidate_on_duty_policies_projects(self.cache.as_ref(), &invalidated_projects).await;
-        if let Some(pool) = &self.postgres {
-            let store = self.on_call_store(pool);
-            if let Err(err) = policy_notices::tell_removed(pool, &store, &removed, Utc::now()).await
-            {
-                error!(error = %err, "Could not tell whoever an escalation rule no longer pages");
-            }
-        }
         Ok(())
     }
 }

@@ -1,6 +1,6 @@
-//! Live PostgreSQL, Valkey, and loopback HTTP tests for AI billing persistence,
-//! project-owner emails, operator Slack alerts, 24h billing-failure throttling,
-//! and atomic PG notice claims (`#13950`, `#14195`, `#14281`).
+//! Live PostgreSQL and loopback HTTP tests for AI billing persistence, project-owner emails,
+//! operator Slack alerts, billing failures told of once a day, and atomic PG notice claims
+//! (`#13950`, `#14195`, `#14281`), which say that the owners are owed an email until they have it.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -23,13 +23,15 @@ use ou_ai::llm::{
 };
 use ou_ai::notifications::{
     billing_failure_notice_throttle_key, escape_html, format_reset_timestamp_utc,
-    should_send_ai_credit_recharge_failed_notice, AiAutoRechargeFailedOwnerNotice,
-    AiBalanceRechargeOwnerNotice, AiCreditsUsedUpOwnerNotice, AiNotificationSender,
-    HttpOperatorSlackSender, OperatorSlackMessage, OperatorSlackNotice,
+    AiAutoRechargeFailedOwnerNotice, AiBalanceRechargeOwnerNotice, AiCreditsUsedUpOwnerNotice,
+    AiNotificationSender, HttpOperatorSlackSender, OperatorSlackMessage, OperatorSlackNotice,
     ProjectAiDailyLimitOwnerNotice, RecordingAiNotificationSender,
     PROJECT_AI_AUTO_RECHARGE_COULD_NOT_ADD_OWNER_SENTENCE, PROJECT_AI_BALANCE_OWNER_SENTENCE,
     PROJECT_AI_CREDITS_USED_UP_OWNER_FREQUENCY_SENTENCE, PROJECT_AI_CREDITS_USED_UP_OWNER_SENTENCE,
     PROJECT_AI_DAILY_LIMIT_OWNER_FREQUENCY_SENTENCE,
+};
+use ou_ai::owner_notices::{
+    self, AiCreditsUsedUpNotice, AiDailyLimitNotice, AiRechargeFailedNotice,
 };
 use ou_ai::pipelines::{
     build_test_pipelines_router_without_auth, AiState, ClosedLoopEventNotification,
@@ -43,11 +45,16 @@ use ou_ai::store::{
 };
 use ou_ai::usage::AiUsage;
 use ou_billing::BalanceRecharged;
-use ou_cache::{
-    AtomicCacheBackend, CacheBackend, CacheError, LocalCacheBackend, ValkeyCacheBackend,
-};
+use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_config::EnvSource;
+use ou_db_pg::testing::owed_notices;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::test_mail::TestMail;
+use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::owed_notices::Notice;
+use ou_workers::testing::run_owed_notices;
+use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -146,39 +153,87 @@ impl LlmCompletionBackend for StaticLlmBackend {
     }
 }
 
-#[derive(Debug)]
-struct FailingAtomicCache;
-
-#[async_trait]
-impl AtomicCacheBackend for FailingAtomicCache {
-    async fn set_if_absent(
-        &self,
-        _key: &str,
-        _value: String,
-        _ttl: Duration,
-    ) -> Result<bool, CacheError> {
-        Err(CacheError::Backend("valkey down".to_string()))
-    }
-
-    async fn take(&self, _key: &str) -> Result<Option<String>, CacheError> {
-        Err(CacheError::Backend("valkey down".to_string()))
-    }
-
-    async fn delete_if_value(&self, _key: &str, _expected: &str) -> Result<bool, CacheError> {
-        Err(CacheError::Backend("valkey down".to_string()))
-    }
-}
-
-fn pg_store_on(pool: &PgPool) -> Arc<PgAiStore> {
-    let service = Arc::new(PgService::new(
+fn service_on(pool: &PgPool) -> Arc<PgService> {
+    Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
             encryption_secret: ["ai", "notify", "tests"].join("-"),
             hooks: PgHookRegistry::new(),
             ..PgServiceConfig::default()
         },
-    ));
-    Arc::new(PgAiStore::new(pool.clone(), service))
+    ))
+}
+
+fn pg_store_on(pool: &PgPool) -> Arc<PgAiStore> {
+    Arc::new(PgAiStore::new(pool.clone(), service_on(pool)))
+}
+
+/// The workers' jobs that tell a project's owners, with the mail server and the claims they use.
+struct Workers {
+    pool: PgPool,
+    jobs: DomainExecutorRegistry,
+    mail: TestMail,
+    claims: Arc<LocalCacheBackend>,
+}
+
+impl Workers {
+    fn on(pool: &PgPool) -> Self {
+        let service = service_on(pool);
+        let mail = TestMail::default();
+        let claims = Arc::new(LocalCacheBackend::new(100));
+        let settings = [
+            ("HOST", "oneuptime.example.com"),
+            ("HTTP_PROTOCOL", "https"),
+        ];
+        let deps = ExecutorDeps::new(pool.clone(), Arc::clone(&service), claims.clone())
+            .with_env(EnvSource::from_pairs(settings))
+            .with_billing_enabled(true)
+            .with_claims(claims.clone())
+            .with_mail_service(mail.service(service));
+        let mut jobs = DomainExecutorRegistry::ported_only();
+        owner_notices::register_executors(&mut jobs, &deps);
+        Self {
+            pool: pool.clone(),
+            jobs,
+            mail,
+            claims,
+        }
+    }
+
+    /// Tells the owners what they are owed now: how many notices could not be told.
+    async fn tell_owners(&self) -> Result<usize, String> {
+        let failures = run_owed_notices(&self.jobs, &self.pool).await?;
+        Ok(failures.len())
+    }
+
+    /// The subjects of the emails that the owner has, the first first.
+    fn told(&self) -> Vec<String> {
+        let emails = self.mail.taken().into_iter();
+        emails
+            .map(|(to, subject)| {
+                assert_eq!(to, "owner@acme.test");
+                subject
+            })
+            .collect()
+    }
+
+    /// What the last email says.
+    fn last_email(&self) -> String {
+        self.mail.bodies().pop().unwrap_or_default()
+    }
+}
+
+/// Whether the project is marked as told of a recharge that failed.
+async fn is_told_of_a_failed_recharge(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT "failedAiBalanceChargeNotificationSentToOwners" FROM "Project" WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(pool)
+    .await
 }
 
 async fn insert_user(pool: &PgPool, id: Uuid, email: &str, name: &str) -> TestResult {
@@ -327,11 +382,6 @@ async fn insert_global_billable_provider(
     Ok(())
 }
 
-async fn connect_valkey() -> Option<Arc<ValkeyCacheBackend>> {
-    let url = std::env::var("OU_TEST_VALKEY_URL").ok()?;
-    ValkeyCacheBackend::connect(&url).await.ok().map(Arc::new)
-}
-
 #[test]
 fn owner_notice_wording_and_operator_slack_escaping_match_node() -> TestResult {
     let project_id = Uuid::from_u128(0x1111_2222_3333_4444_5555_6666_7777_8888);
@@ -384,6 +434,10 @@ fn owner_notice_wording_and_operator_slack_escaping_match_node() -> TestResult {
         Some("Entitlement expired."),
     );
     assert!(mkt.contains("Entitlement expired."));
+    assert_eq!(
+        billing_failure_notice_throttle_key(project_id),
+        format!("billing-failure-notice-{project_id}-ai-credit-recharge-failed")
+    );
 
     // Credits used-up HTML switches action copy between auto-recharge off and on.
     let html_off = AiCreditsUsedUpOwnerNotice::html(Some(DASHBOARD_URL), project_id, false);
@@ -396,40 +450,6 @@ fn owner_notice_wording_and_operator_slack_escaping_match_node() -> TestResult {
     assert!(html_on.contains(&escape_html(
         PROJECT_AI_AUTO_RECHARGE_COULD_NOT_ADD_OWNER_SENTENCE
     )));
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn billing_failure_throttle_fails_open_when_cache_errors_and_throttles_on_valkey(
-) -> TestResult {
-    let project_id = Uuid::new_v4();
-
-    // Failing cache must fail open so billing notices are never silently dropped.
-    let failing: Arc<dyn AtomicCacheBackend> = Arc::new(FailingAtomicCache);
-    let fail_open =
-        should_send_ai_credit_recharge_failed_notice(project_id, Some(&failing), None).await;
-    assert!(fail_open);
-
-    // Live Valkey enforces the 24h NX throttle under Node's hyphenated key format.
-    if let Some(valkey) = connect_valkey().await {
-        let key = billing_failure_notice_throttle_key(project_id);
-        assert_eq!(
-            key,
-            format!("billing-failure-notice-{project_id}-ai-credit-recharge-failed")
-        );
-        let _ = valkey.delete(&key).await;
-
-        let atomic: Arc<dyn AtomicCacheBackend> = valkey.clone();
-        let first =
-            should_send_ai_credit_recharge_failed_notice(project_id, Some(&atomic), None).await;
-        let second =
-            should_send_ai_credit_recharge_failed_notice(project_id, Some(&atomic), None).await;
-        assert!(first, "first failure inside 24h window should send");
-        assert!(!second, "second failure inside 24h window must throttle");
-
-        let _ = valkey.delete(&key).await;
-    }
 
     Ok(())
 }
@@ -561,7 +581,7 @@ async fn pg_project_owner_recipients_excludes_unaccepted_and_blocked_owners() ->
 }
 
 #[tokio::test]
-async fn pg_manual_vs_auto_recharge_and_failure_notices_with_valkey_throttle() -> TestResult {
+async fn pg_manual_vs_auto_recharge_and_failure_notices_once_a_day() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -598,13 +618,10 @@ async fn pg_manual_vs_auto_recharge_and_failure_notices_with_valkey_throttle() -
     let guard = RechargeGuard::new(cache.clone(), cache.clone());
     let charger = Arc::new(ScriptedCharger::new(ChargerBehavior::Succeed));
 
-    let valkey = connect_valkey().await;
-    let mut billing = AiBilling::new(store.clone(), guard, true, Some(charger.clone()))
+    let billing = AiBilling::new(store.clone(), guard, true, Some(charger.clone()))
         .with_notifier(notifier.clone())
         .with_operator_slack_webhook(Some("https://hooks.slack.test/services/refill".to_string()));
-    if let Some(ref vk) = valkey {
-        billing = billing.with_atomic_cache(vk.clone());
-    }
+    let workers = Workers::on(&pool);
 
     // 1. Manual recharge sends owner confirmation email AND operator Slack notice.
     let new_balance = billing.recharge_balance(project_id, 25.0).await?;
@@ -645,62 +662,48 @@ async fn pg_manual_vs_auto_recharge_and_failure_notices_with_valkey_throttle() -
         .text
         .contains("*Recharge Type:* Auto Recharge"));
 
-    // 3. Auto-recharge card failure sends owner email once, sets PG flag, and throttles in Valkey.
+    // 3. A card that is refused: the owners are owed an email. The mail server is away, so the
+    //    next run tells them, and only then is the project marked as told.
     notifier.clear();
-    let throttle_key = billing_failure_notice_throttle_key(project_id);
-    if let Some(ref vk) = valkey {
-        let _ = vk.delete(&throttle_key).await;
-    }
-
     store.deduct_ai_balance(project_id, 2_500).await?; // balance back to 500
     charger.set_behavior(ChargerBehavior::RefuseCard(
         "Insufficient funds".to_string(),
     ));
-
     let first_err = billing.recharge_if_balance_is_low(project_id, None).await;
     assert!(first_err.is_err());
-
-    let fail_emails = notifier.emails();
-    assert_eq!(fail_emails.len(), 1);
+    workers.mail.refuse(1);
+    assert_eq!(workers.tell_owners().await?, 1);
+    assert!(workers.told().is_empty());
+    assert!(!is_told_of_a_failed_recharge(&pool, project_id).await?);
+    assert_eq!(workers.tell_owners().await?, 0);
     assert_eq!(
-        fail_emails[0].subject,
-        "ACTION REQUIRED: AI Balance Recharge Failed for project - Acme Corp"
+        workers.told(),
+        ["ACTION REQUIRED: AI Balance Recharge Failed for project - Acme Corp"]
     );
-    assert!(fail_emails[0].body.contains("payment method is up to date"));
+    assert!(workers
+        .last_email()
+        .contains("payment method is up to date"));
+    assert!(is_told_of_a_failed_recharge(&pool, project_id).await?);
 
-    let pg_flag: bool = sqlx::query_scalar(
-        r#"SELECT "failedAiBalanceChargeNotificationSentToOwners" FROM "Project" WHERE "_id" = $1"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(
-        pg_flag,
-        "PG failedAiBalanceChargeNotificationSentToOwners must be true"
-    );
-
-    // Clear auto-recharge backoff to simulate retry 1h later: 24h Valkey throttle suppresses second email.
-    let _ = cache
-        .delete(&format!("ai-auto-recharge-failed-{project_id}"))
-        .await;
-    notifier.clear();
+    // An hour later the card is refused again: the owners hear of it once a day.
+    let recent_failure = format!("ai-auto-recharge-failed-{project_id}");
+    cache.delete(&recent_failure).await?;
     let second_err = billing.recharge_if_balance_is_low(project_id, None).await;
     assert!(second_err.is_err());
-    if valkey.is_some() {
-        assert!(
-            notifier.emails().is_empty(),
-            "24h Valkey throttle must suppress repeat card failure owner notice"
-        );
-    }
+    let owed = owed_notices(&pool, AiRechargeFailedNotice::JOB).await?;
+    assert_eq!(owed.len(), 1);
+    assert_eq!(workers.tell_owners().await?, 0);
+    assert_eq!(workers.told().len(), 1);
 
     // 4. Manual recharge failure does NOT email owners.
-    notifier.clear();
     let manual_err = billing.recharge_balance(project_id, 25.0).await;
     assert!(manual_err.is_err());
+    let owed = owed_notices(&pool, AiRechargeFailedNotice::JOB).await?;
     assert!(
-        notifier.emails().is_empty(),
+        owed.is_empty(),
         "Manual recharge failure must not send auto-recharge failure owner notice"
     );
+    assert!(notifier.emails().is_empty());
 
     // 5. Subsequent successful recharge resets failed/low/notEnabled flags in PG.
     assert!(store.claim_not_enabled_ai_notice(project_id).await?);
@@ -718,21 +721,19 @@ async fn pg_manual_vs_auto_recharge_and_failure_notices_with_valkey_throttle() -
     assert!(!reset_row.get::<bool, _>("failedAiBalanceChargeNotificationSentToOwners"));
     assert!(!reset_row.get::<bool, _>("notEnabledAiNotificationSentToOwners"));
 
-    // 6. NoPaymentMethods auto-recharge failure emails owners once and does not double-send
-    //    (failedAiBalanceChargeNotificationSentToOwners guards repeat notice).
-    notifier.clear();
-    if let Some(ref vk) = valkey {
-        let _ = vk.delete(&throttle_key).await;
-    }
+    // 6. The next day there is no payment method: the owners hear of that.
+    let told_that_day = billing_failure_notice_throttle_key(project_id);
+    workers.claims.delete(&told_that_day).await?;
     store.deduct_ai_balance(project_id, 2_500).await?;
     charger.set_behavior(ChargerBehavior::NoPaymentMethods);
     assert!(billing
         .recharge_if_balance_is_low(project_id, None)
         .await
         .is_err());
-    assert_eq!(notifier.emails().len(), 1);
-    assert!(notifier.emails()[0]
-        .body
+    assert_eq!(workers.tell_owners().await?, 0);
+    assert_eq!(workers.told().len(), 2);
+    assert!(workers
+        .last_email()
         .contains("We could not find a payment method for the project."));
 
     // 7. Marketplace auto-recharge failure emails owners with marketplace details.
@@ -757,11 +758,6 @@ async fn pg_manual_vs_auto_recharge_and_failure_notices_with_valkey_throttle() -
         owner_id,
     )
     .await?;
-    let mkt_throttle_key = billing_failure_notice_throttle_key(mkt_project);
-    if let Some(ref vk) = valkey {
-        let _ = vk.delete(&mkt_throttle_key).await;
-    }
-    notifier.clear();
     charger.set_behavior(ChargerBehavior::RefuseMarketplace(
         "Entitlement expired".to_string(),
     ));
@@ -769,14 +765,22 @@ async fn pg_manual_vs_auto_recharge_and_failure_notices_with_valkey_throttle() -
         .recharge_if_balance_is_low(mkt_project, None)
         .await
         .is_err());
-    let mkt_emails = notifier.emails();
-    assert_eq!(mkt_emails.len(), 1);
-    assert!(mkt_emails[0].body.contains("Entitlement expired"));
+    assert_eq!(workers.tell_owners().await?, 0);
+    assert_eq!(workers.told().len(), 3);
+    assert!(workers.last_email().contains("Entitlement expired"));
 
-    if let Some(ref vk) = valkey {
-        let _ = vk.delete(&throttle_key).await;
-        let _ = vk.delete(&mkt_throttle_key).await;
-    }
+    // 8. Credits that are added before the owners could be told leave nothing to put right.
+    let told_that_day = billing_failure_notice_throttle_key(mkt_project);
+    workers.claims.delete(&told_that_day).await?;
+    let recent_failure = format!("ai-auto-recharge-failed-{mkt_project}");
+    cache.delete(&recent_failure).await?;
+    assert!(billing
+        .recharge_if_balance_is_low(mkt_project, None)
+        .await
+        .is_err());
+    store.credit_ai_balance(mkt_project, 5_000).await?;
+    assert_eq!(workers.tell_owners().await?, 0);
+    assert_eq!(workers.told().len(), 3);
     assert!(charger.call_count() >= 4);
 
     Ok(())
@@ -794,6 +798,8 @@ async fn pg_ai_service_credits_used_up_and_daily_limits_notify_owners_once_atomi
 
     let provider_id = Uuid::new_v4();
     insert_global_billable_provider(&pool, provider_id, 500).await?;
+
+    let workers = Workers::on(&pool);
 
     // --- Part A: Credits used up racing refusals send ONLY 1 owner email ---
     let credits_project = Uuid::new_v4();
@@ -815,7 +821,6 @@ async fn pg_ai_service_credits_used_up_and_daily_limits_notify_owners_once_atomi
     )
     .await?;
 
-    let notifier = Arc::new(RecordingAiNotificationSender::new());
     let cache = Arc::new(LocalCacheBackend::new(1_000));
     let guard = RechargeGuard::new(cache.clone(), cache.clone());
     let billing = AiBilling::new(store.clone(), guard, true, None);
@@ -842,9 +847,7 @@ async fn pg_ai_service_credits_used_up_and_daily_limits_notify_owners_once_atomi
         usage,
         billing,
         llm,
-    )
-    .with_notifier(notifier.clone())
-    .with_dashboard_url(Some(DASHBOARD_URL.to_string()));
+    );
 
     let req1 = AiLogRequest::new(credits_project, "Ask AI", vec![]);
     let req2 = AiLogRequest::new(credits_project, "Ask AI", vec![]);
@@ -855,51 +858,57 @@ async fn pg_ai_service_credits_used_up_and_daily_limits_notify_owners_once_atomi
     assert!(r1.is_err());
     assert!(r2.is_err());
 
-    let used_up_emails = notifier.emails();
+    // The mail server is away: the next run tells them, once.
+    workers.mail.refuse(1);
+    assert_eq!(workers.tell_owners().await?, 1);
+    assert_eq!(workers.tell_owners().await?, 0);
+    let used_up = "AI credits used up for Zero Credit Co";
     assert_eq!(
-        used_up_emails.len(),
-        1,
+        workers.told(),
+        [used_up],
         "concurrent insufficient-balance refusals must send only 1 owner email"
     );
-    assert_eq!(
-        used_up_emails[0].subject,
-        "AI credits used up for Zero Credit Co"
-    );
-    assert!(used_up_emails[0].is_html);
-    assert!(used_up_emails[0]
-        .body
-        .contains(&escape_html(PROJECT_AI_CREDITS_USED_UP_OWNER_SENTENCE)));
-    assert!(used_up_emails[0]
-        .body
-        .contains(PROJECT_AI_BALANCE_OWNER_SENTENCE));
-    assert!(used_up_emails[0].body.contains(&format!(
+    let email = workers.last_email();
+    assert!(email.contains(&escape_html(PROJECT_AI_CREDITS_USED_UP_OWNER_SENTENCE)));
+    assert!(email.contains(PROJECT_AI_BALANCE_OWNER_SENTENCE));
+    assert!(email.contains(&format!(
         "{DASHBOARD_URL}/{credits_project}/settings/ai-credits"
     )));
 
     // Part A2: Refill to 250 cents (= exact cost of 1 call: 500k tokens @ 500c/1M = 250c) ->
-    // `after_billed_call` fires asynchronously when the call drains credits to 0 and emails owners once!
-    notifier.clear();
+    // `after_billed_call` finds the credits used up again, and the owners are told again.
     store.credit_ai_balance(credits_project, 250).await?;
     let billed_ok = service
         .execute_with_logging(AiLogRequest::new(credits_project, "Ask AI", vec![]))
         .await;
     assert!(billed_ok.is_ok(), "call with 250 cents must succeed");
-    // Wait briefly for spawned `after_billed_call` task to settle.
-    for _ in 0..40 {
-        if !notifier.emails().is_empty() {
+    // `after_billed_call` runs behind the call.
+    for _ in 0..200 {
+        if !owed_notices(&pool, AiCreditsUsedUpNotice::JOB)
+            .await?
+            .is_empty()
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    assert_eq!(workers.tell_owners().await?, 0);
     assert_eq!(
-        notifier.emails().len(),
-        1,
+        workers.told(),
+        [used_up; 2],
         "after_billed_call must email owners once when billed call exhausts credits"
     );
-    assert_eq!(
-        notifier.emails()[0].subject,
-        "AI credits used up for Zero Credit Co"
+
+    // Part A3: used up once more, and filled before they could be told: they are not told late.
+    store.credit_ai_balance(credits_project, 0).await?;
+    assert!(
+        store
+            .claim_ai_credits_used_up_notice(credits_project)
+            .await?
     );
+    store.credit_ai_balance(credits_project, 5_000).await?;
+    assert_eq!(workers.tell_owners().await?, 0);
+    assert_eq!(workers.told().len(), 2);
 
     // --- Part B: Daily token limit & daily spend limit atomic PG claims ---
     let limits_project = Uuid::new_v4();
@@ -933,7 +942,6 @@ async fn pg_ai_service_credits_used_up_and_daily_limits_notify_owners_once_atomi
     seed_log.feature = Some("Ask AI".to_string());
     store.create_log(seed_log).await?;
 
-    notifier.clear();
     let (t1, t2) = tokio::join!(
         service.execute_with_logging(AiLogRequest::new(limits_project, "Ask AI", vec![])),
         service.execute_with_logging(AiLogRequest::new(limits_project, "Ask AI", vec![])),
@@ -941,23 +949,21 @@ async fn pg_ai_service_credits_used_up_and_daily_limits_notify_owners_once_atomi
     assert!(t1.is_err());
     assert!(t2.is_err());
 
-    let token_emails = notifier.emails();
+    workers.mail.refuse(1);
+    assert_eq!(workers.tell_owners().await?, 1);
+    assert_eq!(workers.tell_owners().await?, 0);
     assert_eq!(
-        token_emails.len(),
-        1,
+        workers.told()[2..],
+        [ProjectAiDailyLimitOwnerNotice::subject(
+            ProjectAiDailyLimit::Tokens,
+            Some("Limited Co")
+        )],
         "concurrent daily token-limit refusals must email owners once"
     );
-    assert_eq!(
-        token_emails[0].subject,
-        ProjectAiDailyLimitOwnerNotice::subject(ProjectAiDailyLimit::Tokens, Some("Limited Co"))
-    );
-    assert!(token_emails[0]
-        .body
-        .contains("1,200 of 1,000 tokens used today"));
-    assert!(token_emails[0]
-        .body
-        .contains(PROJECT_AI_DAILY_LIMIT_OWNER_FREQUENCY_SENTENCE));
-    assert!(token_emails[0].body.contains(&format!(
+    let email = workers.last_email();
+    assert!(email.contains("1,200 of 1,000 tokens used today"));
+    assert!(email.contains(PROJECT_AI_DAILY_LIMIT_OWNER_FREQUENCY_SENTENCE));
+    assert!(email.contains(&format!(
         "{DASHBOARD_URL}/{limits_project}/settings/ai-features"
     )));
 
@@ -966,7 +972,6 @@ async fn pg_ai_service_credits_used_up_and_daily_limits_notify_owners_once_atomi
         .bind(limits_project)
         .execute(&pool)
         .await?;
-    notifier.clear();
 
     let (s1, s2) = tokio::join!(
         service.execute_with_logging(AiLogRequest::new(limits_project, "Ask AI", vec![])),
@@ -975,43 +980,49 @@ async fn pg_ai_service_credits_used_up_and_daily_limits_notify_owners_once_atomi
     assert!(s1.is_err());
     assert!(s2.is_err());
 
-    let spend_emails = notifier.emails();
+    assert_eq!(workers.tell_owners().await?, 0);
     assert_eq!(
-        spend_emails.len(),
-        1,
+        workers.told()[3..],
+        [ProjectAiDailyLimitOwnerNotice::subject(
+            ProjectAiDailyLimit::Spend,
+            Some("Limited Co")
+        )],
         "concurrent daily spend-limit refusals must email owners once"
     );
-    assert_eq!(
-        spend_emails[0].subject,
-        ProjectAiDailyLimitOwnerNotice::subject(ProjectAiDailyLimit::Spend, Some("Limited Co"))
-    );
-    assert!(spend_emails[0].body.contains("$6 of $5 spent today"));
+    assert!(workers.last_email().contains("$6 of $5 spent today"));
 
     // Verify PostgreSQL persisted both timestamps and atomic re-claim returns false on same day.
     let now = Utc::now();
-    assert!(
-        !store
-            .mark_ai_daily_limit_reached(limits_project, ProjectAiDailyLimit::Tokens, now)
-            .await?
+    let resets_at = now + chrono::Duration::hours(1);
+    let reached = |limit| AiDailyLimitNotice {
+        project_id: limits_project,
+        limit,
+        used_tokens: 1_200,
+        spent_in_usd_cents: 600,
+        resets_at,
+    };
+    let (tokens, spend) = (
+        reached(ProjectAiDailyLimit::Tokens),
+        reached(ProjectAiDailyLimit::Spend),
     );
-    assert!(
-        !store
-            .mark_ai_daily_limit_reached(limits_project, ProjectAiDailyLimit::Spend, now)
-            .await?
-    );
+    assert!(!store.mark_ai_daily_limit_reached(&tokens, now).await?);
+    assert!(!store.mark_ai_daily_limit_reached(&spend, now).await?);
+    assert!(owed_notices(&pool, AiDailyLimitNotice::JOB)
+        .await?
+        .is_empty());
 
-    // Next UTC day allows claiming again.
+    // Next UTC day allows claiming again. The token limit was raised above what was used, so AI
+    // goes on, and that day is over before the owners could be told of the other.
     let tomorrow = now + chrono::Duration::days(1);
-    assert!(
-        store
-            .mark_ai_daily_limit_reached(limits_project, ProjectAiDailyLimit::Tokens, tomorrow)
-            .await?
-    );
-    assert!(
-        store
-            .mark_ai_daily_limit_reached(limits_project, ProjectAiDailyLimit::Spend, tomorrow)
-            .await?
-    );
+    let over = AiDailyLimitNotice {
+        resets_at: now - chrono::Duration::minutes(1),
+        ..spend
+    };
+    assert!(store.mark_ai_daily_limit_reached(&tokens, tomorrow).await?);
+    assert!(store.mark_ai_daily_limit_reached(&over, tomorrow).await?);
+    assert_eq!(owed_notices(&pool, AiDailyLimitNotice::JOB).await?.len(), 2);
+    assert_eq!(workers.tell_owners().await?, 0);
+    assert_eq!(workers.told().len(), 4);
 
     Ok(())
 }
@@ -1049,7 +1060,6 @@ async fn pg_pipelines_record_usage_persists_llm_logs_and_deducts_balance_atomica
     )
     .await?;
 
-    let notifier = Arc::new(RecordingAiNotificationSender::new());
     let cache = Arc::new(LocalCacheBackend::new(1_000));
     let guard = RechargeGuard::new(cache.clone(), cache.clone());
     let live_billing = AiBilling::new(store.clone(), guard, true, None);
@@ -1062,9 +1072,7 @@ async fn pg_pipelines_record_usage_persists_llm_logs_and_deducts_balance_atomica
         azure_api_version: None,
         request_timeout_in_seconds: None,
     })
-    .with_live_billing(live_billing, store.clone())
-    .with_notifier(notifier.clone())
-    .with_dashboard_url(DASHBOARD_URL);
+    .with_live_billing(live_billing, store.clone());
 
     let usage = LLMUsage {
         prompt_tokens: 400_000,
@@ -1105,13 +1113,13 @@ async fn pg_pipelines_record_usage_persists_llm_logs_and_deducts_balance_atomica
         "both pipeline LlmLog rows must persist in PostgreSQL"
     );
 
-    let emails = notifier.emails();
+    let workers = Workers::on(&pool);
+    assert_eq!(workers.tell_owners().await?, 0);
     assert_eq!(
-        emails.len(),
-        1,
+        workers.told(),
+        ["AI credits used up for Pipeline Co"],
         "exhausting credits via concurrent pipeline calls must email owners once"
     );
-    assert_eq!(emails[0].subject, "AI credits used up for Pipeline Co");
 
     assert!(!store.global_providers().await?.is_empty());
 

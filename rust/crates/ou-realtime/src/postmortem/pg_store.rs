@@ -1,4 +1,5 @@
 use super::*;
+use ou_db_pg::owed_notices::OwedNotice;
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService, WriteSource};
 
 // ============================================================================
@@ -154,7 +155,6 @@ pub struct PgPostmortemDocumentStore {
     pub(super) pool: PgPool,
     pub(super) limits: PostmortemDocumentLimits,
     pub(super) pg_service: Option<Arc<PgService>>,
-    pub(super) mention_notifier: Option<Arc<dyn PostmortemMentionNotifier>>,
     pub(super) feed_notifier: Option<Arc<dyn PostmortemFeedNotifier>>,
     pub(super) dashboard_url: Option<String>,
 }
@@ -215,7 +215,6 @@ impl PgPostmortemDocumentStore {
             pool,
             limits: PostmortemDocumentLimits::default(),
             pg_service: None,
-            mention_notifier: None,
             feed_notifier: None,
             dashboard_url: None,
         }
@@ -236,13 +235,6 @@ impl PgPostmortemDocumentStore {
     #[must_use]
     pub fn with_limits(mut self, limits: PostmortemDocumentLimits) -> Self {
         self.limits = limits;
-        self
-    }
-
-    /// Configures a mention notification hook invoked when an editing session closes.
-    #[must_use]
-    pub fn with_mention_notifier(mut self, notifier: Arc<dyn PostmortemMentionNotifier>) -> Self {
-        self.mention_notifier = Some(notifier);
         self
     }
 
@@ -488,7 +480,7 @@ impl PgPostmortemDocumentStore {
 
     /// Closes an idle, written-back editing session (`closeEditingSession`), together with what
     /// is written of it: its version and its line in the incident's feed, when it changed the
-    /// postmortem, and whom it mentioned first, until they are told. When any of it cannot be
+    /// postmortem, and what those are owed whom it mentioned first. When any of it cannot be
     /// written, the session stays open, and the next run closes it with all of it (#17819).
     pub async fn close_editing_session(
         &self,
@@ -553,7 +545,13 @@ impl PgPostmortemDocumentStore {
             mentioned_user_ids: mentioned_now,
             mentioned_by_user_ids: document.mentioned_by_user_ids,
         };
-        mentions_to_tell::keep(&mut tx, &build_mention_dispatches(&session)).await?;
+        for dispatch in build_mention_dispatches(&session) {
+            let name = format!("postmortem-mention:{incident_id}:{}", Uuid::new_v4());
+            OwedNotice::new(POSTMORTEM_MENTION_NOTICE_JOB_NAME, name, json!(dispatch))
+                .write_on(&mut tx)
+                .await
+                .map_err(failed)?;
+        }
         let records = if session.markdown == session.markdown_before {
             None
         } else {
@@ -614,28 +612,6 @@ impl PgPostmortemDocumentStore {
                 user_id: session.last_edited_by_user_id.clone(),
             },
         })
-    }
-
-    /// Tells the people nobody told yet that a closed session mentioned them, in the postmortem
-    /// of `incident` or else in every one: the groups that were told. What cannot be read now
-    /// waits for the next run.
-    async fn tell_mentions(&self, incident: Option<Uuid>) -> Vec<PostmortemMentionDispatch> {
-        let mut told = Vec::new();
-        let Some(notifier) = &self.mention_notifier else {
-            return told;
-        };
-        let waiting = mentions_to_tell::read(&self.pool, incident).await;
-        for (line, dispatch) in waiting.unwrap_or_default() {
-            let Ok(telling) = notifier.prepare(&dispatch).await else {
-                continue;
-            };
-            // Another server that took the line first tells them.
-            if mentions_to_tell::take(&self.pool, line).await == Ok(true) {
-                telling.await;
-                told.push(dispatch);
-            }
-        }
-        told
     }
 
     /// Finds incidents whose documents need write-back or session closing (`findDocumentsToSettle`).
@@ -986,12 +962,12 @@ impl PostmortemDocumentStore for PgPostmortemDocumentStore {
         }
         Ok(PostmortemSettleResult {
             write_back,
+            mention_groups: build_mention_dispatches(&session),
             closed_session: Some(session),
             version_id: records
                 .as_ref()
                 .map(|records| records.version_id.to_string()),
             feed_id: records.map(|records| records.feed.feed_id),
-            mention_groups: self.tell_mentions(Some(incident_id)).await,
         })
     }
 
@@ -1001,8 +977,6 @@ impl PostmortemDocumentStore for PgPostmortemDocumentStore {
         idle_before: DateTime<Utc>,
         limit: i64,
     ) -> Result<Vec<(String, PostmortemSettleResult)>, PostmortemDocumentRefusal> {
-        // Those a server left untold that stopped after it closed their session.
-        self.tell_mentions(None).await;
         let due_ids = self
             .find_documents_to_settle(write_back_before, idle_before, limit)
             .await?;

@@ -6,12 +6,14 @@ use crate::catalog::{
 };
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::{CronRunReport, JobDeadline};
-use crate::executors::postmortem_mentions::send_postmortem_mention_notifications;
-pub use crate::executors::postmortem_mentions::WorkerPostmortemMentionNotifier;
+use crate::executors::postmortem_mentions::{
+    send_postmortem_mention_notifications, CommentMentionNotice,
+};
 use crate::executors::status_page_subscribers::{
     run_subscriber_notification_job, SubscriberNotificationJobKind,
 };
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::owed_notices::register_notice;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
@@ -19,7 +21,7 @@ use ou_db_pg::{find_table, DeleteBy, InteractionProps, PgService};
 use ou_model_hooks::feed_posts::{entry_message, EntryAuthor};
 use ou_realtime::postmortem::{
     PgPostmortemDocumentStore, PostmortemDocumentStore, PostmortemFeedCreated,
-    PostmortemFeedNotifier, MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
+    PostmortemFeedNotifier, PostmortemMentionDispatch, MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
     POSTMORTEM_EDITING_SESSION_IDLE_MS, POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
 };
 use ou_realtime::{publish_postmortem_settle_effects, RealtimeBus};
@@ -55,6 +57,8 @@ pub fn register(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     ] {
         registry.register_domain(domain, Arc::clone(&executor));
     }
+    register_notice::<PostmortemMentionDispatch>(registry, deps);
+    register_notice::<CommentMentionNotice>(registry, deps);
 }
 
 /// Executes incident, alert, episode, SLA, postmortem, and subscriber notification jobs.
@@ -100,8 +104,7 @@ impl DomainJobExecutor for IncidentsExecutor {
                 settle_postmortem_documents(&self.deps, &ctx.deadline).await?
             }
             "PostmortemComment:SendMentionNotifications" => {
-                send_postmortem_mention_notifications(&self.deps, &ctx.deadline, &ctx.report)
-                    .await?
+                send_postmortem_mention_notifications(&self.deps, &ctx.deadline).await?
             }
             "Incident:SendNotificationToSubscribers" => {
                 run_subscriber_notification_job(
@@ -1283,8 +1286,8 @@ impl PostmortemFeedNotifier for WorkerPostmortemFeedNotifier {
 /// Yjs CRDT engine (`PgPostmortemDocumentStore::settle_due_documents`): folds
 /// pending edits into compacted Yjs state, writes Markdown back to
 /// `Incident.postmortemNote`, closes idle editing sessions (2m idle), records
-/// `IncidentPostmortemVersion` + `IncidentFeed`, and dispatches author-attributed
-/// mention notifications (#14085, #14118, #14089). The note is written as every other change of
+/// `IncidentPostmortemVersion` + `IncidentFeed`, and owes whom they mentioned their
+/// notifications (#14085, #14118, #14089). The note is written as every other change of
 /// an incident, with its hooks, and open pages hear of it (#16836).
 async fn settle_postmortem_documents(
     deps: &ExecutorDeps,
@@ -1305,7 +1308,6 @@ async fn settle_postmortem_documents(
     let dashboard_url = format!("{}/dashboard", deps.public_base_url());
     let store = PgPostmortemDocumentStore::new(deps.pool.clone())
         .with_dashboard_url(dashboard_url)
-        .with_mention_notifier(Arc::new(WorkerPostmortemMentionNotifier::new(deps.clone())))
         .with_feed_notifier(Arc::new(WorkerPostmortemFeedNotifier::new(deps.clone())))
         .with_pg_service(Arc::clone(&deps.service));
 

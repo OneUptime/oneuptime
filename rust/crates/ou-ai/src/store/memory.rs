@@ -17,6 +17,7 @@ use super::{
 };
 use crate::daily_limits::{day_start, ProjectAiDailyLimit};
 use crate::governance::AiRunLimitSettings;
+use crate::owner_notices::{AiDailyLimitNotice, AiRechargeFailedNotice};
 use crate::tokens::AiTokenUsageSum;
 
 /// A project, as the AI stores hold it.
@@ -33,6 +34,8 @@ pub struct InMemoryProject {
     pub not_enabled_ai_notification_sent_to_owners: bool,
     /// Accepted project-owner recipients, for owner notification tests.
     pub owners: Vec<ProjectOwnerRecipient>,
+    /// What they are owed about charges of Auto Recharge that failed.
+    pub owed_recharge_failures: Vec<AiRechargeFailedNotice>,
 }
 
 /// An AI run, as the lanes' usage reads it: which record started it.
@@ -169,16 +172,15 @@ impl ProjectAiStore for InMemoryAiStore {
 
     async fn mark_ai_daily_limit_reached(
         &self,
-        project_id: Uuid,
-        limit: ProjectAiDailyLimit,
+        reached: &AiDailyLimitNotice,
         now: DateTime<Utc>,
     ) -> Result<bool, DbError> {
         let mut tables = self.tables.write();
-        let Some(project) = tables.projects.get_mut(&project_id) else {
+        let Some(project) = tables.projects.get_mut(&reached.project_id) else {
             return Ok(false);
         };
         let today = day_start(now);
-        let slot = match limit {
+        let slot = match reached.limit {
             ProjectAiDailyLimit::Tokens => &mut project.ai.ai_daily_token_limit_reached_at,
             ProjectAiDailyLimit::Spend => &mut project.ai.ai_daily_spend_limit_reached_at,
         };
@@ -187,6 +189,16 @@ impl ProjectAiStore for InMemoryAiStore {
         }
         *slot = Some(now);
         Ok(true)
+    }
+
+    async fn owe_recharge_failed_notice(
+        &self,
+        notice: &AiRechargeFailedNotice,
+    ) -> Result<(), DbError> {
+        if let Some(project) = self.tables.write().projects.get_mut(&notice.project_id) {
+            project.owed_recharge_failures.push(notice.clone());
+        }
+        Ok(())
     }
 
     async fn mark_failed_ai_balance_charge_notified(

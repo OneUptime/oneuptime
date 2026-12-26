@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
-use chrono::Utc;
+use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_cache::LocalCacheBackend;
@@ -23,7 +23,9 @@ use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{CoreDomainConfig, CoreDomainState};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
-use ou_domain_incidents::readiness::digest::WEEKLY_READINESS_DIGEST;
+use ou_domain_incidents::readiness::digest::{
+    run_weekly_readiness_digest, WEEKLY_READINESS_DIGEST,
+};
 use ou_domain_incidents::readiness::{
     assess, of_member, summary, DomainPagingMethods, PersonReadiness, ReadinessFacts, Status,
 };
@@ -40,10 +42,12 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::paging_methods::{MethodsLeft, PagingMethods};
+use ou_notifications::test_mail::TestMail;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::not_ported::NOT_PORTED_JOBS;
+use ou_workers::testing::run_owed_notices;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -167,10 +171,17 @@ async fn email_server(pool: &PgPool) -> TestResult {
     Ok(())
 }
 
-/// Runs the digest job as the worker does, with `deps`.
-async fn run_digest(deps: &ExecutorDeps) -> TestResult {
+/// The jobs of on-call policies, as a server with `deps` runs them.
+fn jobs(deps: &ExecutorDeps) -> DomainExecutorRegistry {
     let mut registry = DomainExecutorRegistry::ported_only();
     ou_domain_incidents::register_executors(&mut registry, deps);
+    registry
+}
+
+/// Runs the digest job as the worker does, with `deps`, and what it leaves to be told once. What
+/// each that failed says.
+async fn run_digest(deps: &ExecutorDeps) -> TestResult<Vec<String>> {
+    let registry = jobs(deps);
     let spec = find_job_spec(WEEKLY_READINESS_DIGEST, false).ok_or("the job's spec")?;
     let context = WorkerJobContext::new(
         WEEKLY_READINESS_DIGEST,
@@ -179,7 +190,7 @@ async fn run_digest(deps: &ExecutorDeps) -> TestResult {
         JobDeadline::none(),
     );
     registry.resolve(spec).execute(spec, &context).await?;
-    Ok(())
+    Ok(run_owed_notices(&registry, &deps.pool).await?)
 }
 
 /// A project, with one severity and one policy of one level.
@@ -208,6 +219,21 @@ impl Project {
         });
         self.row("TeamMember", membership).await?;
         Ok(user)
+    }
+
+    /// Makes these people the project's owners.
+    async fn owned_by(&self, names: &[&str]) -> TestResult {
+        let team = json!({ "name": "Owners", "slug": "owners" });
+        let owners = self.row("Team", team).await?;
+        let owns = json!({ "teamId": owners, "permission": "ProjectOwner", "scope": "All" });
+        self.row("TeamPermission", owns).await?;
+        for name in names {
+            let owner = self.account(name).await?;
+            let member =
+                json!({ "teamId": owners, "userId": owner, "hasAcceptedInvitation": true });
+            self.row("TeamMember", member).await?;
+        }
+        Ok(())
     }
 
     async fn account(&self, name: &str) -> TestResult<Uuid> {
@@ -494,8 +520,7 @@ async fn owners_are_told_who_on_call_cannot_be_paged_and_why() -> TestResult {
     email_server(&pool).await?;
     let mailbox = Mailbox::default();
     let deps = deps(&pool, &mailbox);
-    let mut registry = DomainExecutorRegistry::ported_only();
-    ou_domain_incidents::register_executors(&mut registry, &deps);
+    let registry = jobs(&deps);
     let spec = find_job_spec(WEEKLY_READINESS_DIGEST, false).ok_or("the job's spec")?;
     assert!(registry.runs(spec));
     assert!(NOT_PORTED_JOBS
@@ -508,6 +533,7 @@ async fn owners_are_told_who_on_call_cannot_be_paged_and_why() -> TestResult {
         JobDeadline::none(),
     );
     registry.resolve(spec).execute(spec, &context).await?;
+    assert!(run_owed_notices(&registry, &pool).await?.is_empty());
     let sent = std::mem::take(&mut *mailbox.0.lock());
     let sent: Vec<(&str, &str, &str)> = sent
         .iter()
@@ -549,7 +575,52 @@ async fn owners_are_told_who_on_call_cannot_be_paged_and_why() -> TestResult {
         .execute(&pool)
         .await?;
     registry.resolve(spec).execute(spec, &context).await?;
+    assert!(run_owed_notices(&registry, &pool).await?.is_empty());
     assert!(mailbox.0.lock().is_empty());
+    Ok(())
+}
+
+/// An owner whom the weekly email could not reach has it from the next run, and nobody has it
+/// twice in a week, also when the weekly job runs again. Once everybody can be paged, whoever it
+/// did not reach is not told late.
+#[tokio::test]
+async fn an_owner_whom_the_weekly_email_did_not_reach_is_emailed_by_a_later_run() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(&pool).await?;
+    project.owned_by(&["Olga", "Omar"]).await?;
+    let cy = project.person("Cy", true).await?;
+    project.on_call(cy).await?;
+    let mail = TestMail::default();
+    let deps = deps(&pool, &Mailbox::default()).with_mail_service(mail.service(service(&pool)));
+    let said = "[Action Required] 1 on-call responder in Acme cannot be paged";
+    let emailed = |names: &[&str]| -> Vec<(String, String)> {
+        let of = |name: &&str| (format!("{name}@acme.test"), said.to_string());
+        names.iter().map(of).collect()
+    };
+
+    mail.refuse_address("omar@acme.test");
+    assert_eq!(run_digest(&deps).await?.len(), 1);
+    assert_eq!(mail.taken(), emailed(&["olga"]));
+    mail.take_every_address();
+    assert!(run_digest(&deps).await?.is_empty());
+    assert_eq!(mail.taken(), emailed(&["olga", "omar"]));
+    assert!(run_digest(&deps).await?.is_empty());
+    assert_eq!(mail.taken().len(), 2);
+
+    // The next week, neither can be emailed before Cy is on no policy any more.
+    let next_week = Utc::now() + ChronoDuration::days(7);
+    let owed = run_weekly_readiness_digest(&deps, &JobDeadline::none(), next_week).await?;
+    assert_eq!(owed, 1);
+    let jobs = jobs(&deps);
+    mail.refuse_address("olga@acme.test");
+    mail.refuse_address("omar@acme.test");
+    assert_eq!(run_owed_notices(&jobs, &pool).await?.len(), 1);
+    sqlx::query(r#"DELETE FROM "OnCallDutyPolicyEscalationRuleUser""#)
+        .execute(&pool)
+        .await?;
+    mail.take_every_address();
+    assert!(run_owed_notices(&jobs, &pool).await?.is_empty());
+    assert_eq!(mail.taken().len(), 2);
     Ok(())
 }
 
@@ -654,7 +725,7 @@ async fn a_rule_covers_a_severity_only_while_its_method_can_be_used() -> TestRes
     // The owner's weekly email says the same of them.
     email_server(&pool).await?;
     let mailbox = Mailbox::default();
-    run_digest(&deps(&pool, &mailbox)).await?;
+    assert!(run_digest(&deps(&pool, &mailbox)).await?.is_empty());
     let sent = std::mem::take(&mut *mailbox.0.lock());
     let [email] = sent.as_slice() else {
         return Err(format!("one email, to the owner: {sent:?}").into());
@@ -793,10 +864,10 @@ async fn a_custom_channel_reaches_somebody_only_while_the_license_includes_custo
     // The weekly digest, as the worker runs it: nothing to tell the owners while the license
     // includes custom channels; that Cy cannot be paged while it does not.
     let mailbox = Mailbox::default();
-    run_digest(&deps(&pool, &mailbox).with_enterprise_features(Arc::new(CustomChannelsLicensed)))
-        .await?;
+    let licensed = deps(&pool, &mailbox).with_enterprise_features(Arc::new(CustomChannelsLicensed));
+    assert!(run_digest(&licensed).await?.is_empty());
     assert!(mailbox.0.lock().is_empty(), "{:?}", mailbox.0.lock());
-    run_digest(&deps(&pool, &mailbox)).await?;
+    assert!(run_digest(&deps(&pool, &mailbox)).await?.is_empty());
     let sent = std::mem::take(&mut *mailbox.0.lock());
     let [email] = sent.as_slice() else {
         return Err(format!("one email, to the owner: {sent:?}").into());

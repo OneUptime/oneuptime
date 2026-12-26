@@ -306,7 +306,8 @@ async fn registers_all_21_enterprise_worker_jobs() -> TestResult {
     );
     module.register_worker_jobs(&mut executors, &deps, &parts.env, &parts.datastores);
     assert_eq!(enterprise_job_catalog().len(), 23);
-    assert_eq!(executors.extra_jobs().len(), 23);
+    // Beside them, the three jobs that tell people what they are owed.
+    assert_eq!(executors.extra_jobs().len(), 26);
     // Each is registered, and runs unless the not-ported register says it is
     // not run (#14546): then it is neither scheduled nor taken.
     for spec in enterprise_job_catalog() {
@@ -327,7 +328,7 @@ async fn registers_all_21_enterprise_worker_jobs() -> TestResult {
     assert!(executors
         .job_overrides()
         .contains(&"DataObservability:CountWatchedTables"));
-    assert_eq!(executors.job_overrides().len(), 24);
+    assert_eq!(executors.job_overrides().len(), 27);
     Ok(())
 }
 

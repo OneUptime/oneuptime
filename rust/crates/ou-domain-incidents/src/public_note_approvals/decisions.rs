@@ -7,20 +7,22 @@
 //! told to look again.
 
 use super::feed::Turn;
+use super::notices::{owed_to_sender, LooksAfterNotes};
 use super::waiting::{
     is_approval_required, numbered_step, Decision, Note, NoteState, Position, Round, Step,
 };
 use super::{table_of, writes, AskError, PublicNoteAsks};
 use crate::state::{assert_authenticated_user, DomainError};
 use chrono::{DateTime, Utc};
-use ou_db_pg::hooks::UpdateBy;
 use ou_db_pg::job_with_record::JobWithRecord;
-use ou_db_pg::{DatabaseRequestType, InteractionProps, WorkflowChange};
+use ou_db_pg::owed_notices::OwedNotice;
+use ou_db_pg::{DatabaseRequestType, InteractionProps, UpdateBy, WorkflowChange};
 use ou_markdown::MarkdownText;
 use ou_model_hooks::note_entries::NoteTable;
 use ou_notifications::public_note_approval::{PublicNoteKind, PUBLIC_NOTE_REJECT_REASON_REQUIRED};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Most characters of a comment or of a reason, as JavaScript counts them.
@@ -249,8 +251,8 @@ impl PublicNoteAsks {
         };
         if !is_approval {
             round.rejection = Some(decided);
-            self.write(&note, writes::rejected(&round)).await?;
-            self.tell_sender(&note, &round, user_id, Some(&said));
+            let owed = owed_to_sender(&note, &round, user_id, Some(&said), now);
+            self.write(&note, writes::rejected(&round), owed).await?;
             self.write_turn(&note, Turn::Rejected { reason: &said }, None, props)
                 .await;
             return Ok(Decided {
@@ -266,9 +268,9 @@ impl PublicNoteAsks {
         round.rejection = None;
         if position.is_final {
             round.published_at = Some(now);
+            let owed = owed_to_sender(&note, &round, user_id, None, now);
             let written = writes::published(&note, Some(&round), now);
-            let created = self.publish(&note, written).await?;
-            self.tell_sender(&note, &round, user_id, None);
+            let created = self.publish(&note, written, owed).await?;
             self.write_turn(&note, Turn::Approved, None, props).await;
             self.announce(&note, &round, created.as_ref(), props).await;
             return Ok(Decided {
@@ -276,7 +278,8 @@ impl PublicNoteAsks {
                 next: None,
             });
         }
-        self.write(&note, writes::step_approved(&round)).await?;
+        self.write(&note, writes::step_approved(&round), None)
+            .await?;
         let count = approvers.steps.len();
         let next = match self.who_is_next(&note, &round).await {
             Ok(waiting_for) => {
@@ -316,7 +319,7 @@ impl PublicNoteAsks {
         let project_id = note.project_id.to_string();
         if !is_approval_required(&self.0.service, kind, &project_id).await? {
             let written = writes::published(&note, None, now);
-            let created = self.publish(&note, written).await?;
+            let created = self.publish(&note, written, None).await?;
             self.write_turn(&note, Turn::PublishedWithoutApproval, None, props)
                 .await;
             // Some of its steps may have approved it: that is not what published it.
@@ -336,7 +339,7 @@ impl PublicNoteAsks {
             .as_deref()
             .and_then(|user_id| Uuid::parse_str(user_id).ok());
         let round = note.round_since(now).sent_again(now, sent);
-        self.write(&note, writes::waiting(&round)).await?;
+        self.write(&note, writes::waiting(&round), None).await?;
         self.tell_sent(kind, note_id, true, props).await;
         Ok(note.left(if note.is_edit {
             NoteState::EditWaitingForApproval
@@ -357,7 +360,7 @@ impl PublicNoteAsks {
         if !note.state.is_of_edit() {
             return Err(refused(NO_EDIT_WAITING));
         }
-        self.write(&note, writes::dropped_edit(note.round.as_ref()))
+        self.write(&note, writes::dropped_edit(note.round.as_ref()), None)
             .await?;
         self.tell_edit_withdrawn(kind, note_id, props).await;
         Ok(note.left(NoteState::Published))
@@ -420,6 +423,7 @@ impl PublicNoteAsks {
         &self,
         note: &Note,
         written: Map<String, Value>,
+        owed: Option<OwedNotice>,
     ) -> Result<Option<WorkflowChange>, DomainError> {
         let mut created = None;
         if !note.is_edit {
@@ -430,15 +434,21 @@ impl PublicNoteAsks {
                 .await;
         }
         let job = created.as_ref().map(WorkflowChange::job);
-        self.write_with(note, written, job).await?;
+        self.write_with(note, written, owed, job).await?;
         Ok(created)
     }
 
     /// Writes the note's approval while the note is at the version it was read at. As OneUptime,
-    /// with no hooks: theirs are for edits. Whoever it waits for now is then asked, and the chat
-    /// messages that asked about it say what became of it.
-    async fn write(&self, note: &Note, written: Map<String, Value>) -> Result<(), DomainError> {
-        self.write_with(note, written, None).await
+    /// with no hooks: theirs are for edits. With it goes that whoever it waits for now is to be
+    /// asked, that the chat messages that asked about it are to say what became of it, and what is
+    /// `owed` whoever sent it.
+    async fn write(
+        &self,
+        note: &Note,
+        written: Map<String, Value>,
+        owed: Option<OwedNotice>,
+    ) -> Result<(), DomainError> {
+        self.write_with(note, written, owed, None).await
     }
 
     /// [`Self::write`], with a job that is queued as the note is written.
@@ -446,6 +456,7 @@ impl PublicNoteAsks {
         &self,
         note: &Note,
         written: Map<String, Value>,
+        owed: Option<OwedNotice>,
         job: Option<JobWithRecord>,
     ) -> Result<(), DomainError> {
         let version = note.version.ok_or_else(|| refused(DECIDED_MEANWHILE))?;
@@ -453,17 +464,18 @@ impl PublicNoteAsks {
             ("_id".to_string(), json!(note.id)),
             ("version".to_string(), json!(version)),
         ]);
-        let props = InteractionProps::root_no_hooks();
-        let mut update = UpdateBy::new(as_it_was, written, props);
-        update.limit = 1;
-        update.jobs.extend(job.map(|job| (note.id, job)));
-        let service = &self.0.service;
-        let count = service.update_by(table_of(note.kind)?, update).await?;
-        if count == 0 {
-            return Err(refused(DECIDED_MEANWHILE));
+        let mut write = UpdateBy::new(as_it_was, written, InteractionProps::root_no_hooks());
+        write.limit = 1;
+        write.jobs.extend(job.map(|job| (note.id, job)));
+        write.writes.push(Arc::new(LooksAfterNotes(note.kind)));
+        if let Some(owed) = owed {
+            write.writes.push(Arc::new(owed));
         }
-        self.after_notes_written(note.kind, &[note.id]);
-        Ok(())
+        let table = table_of(note.kind)?;
+        match self.0.service.update_by(table, write).await? {
+            0 => Err(refused(DECIDED_MEANWHILE)),
+            _ => Ok(()),
+        }
     }
 
     /// Whom `note` waits for once `round` holds its last approval, in the feed's words.

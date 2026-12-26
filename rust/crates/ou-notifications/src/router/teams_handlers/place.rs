@@ -168,7 +168,7 @@ impl<'a> TeamsPlace<'a> {
                 user_name: optional(self.message.text_at("/from/name")),
             }),
         };
-        let dashboard_url = self.state.broken_notice.dashboard_url.as_deref();
+        let dashboard_url = self.state.dashboard_url.as_deref();
         let cache = self.state.cache.as_deref();
         connect_link(cache, dashboard_url, workspace, request).await
     }

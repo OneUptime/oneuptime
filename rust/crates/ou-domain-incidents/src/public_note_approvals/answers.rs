@@ -2,15 +2,15 @@
 //! `PublicNoteApprovalNotifications.tellSender`): that it is published, or who rejected it and why.
 
 use super::asks::EVENT_DECIDED;
-use super::waiting::{Note, Record, Round};
-use super::{in_the_background, AskError, PublicNoteAsks};
+use super::waiting::{Note, Record};
+use super::{AskError, PublicNoteAsks};
 use ou_markdown::email::render_email_markdown;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
+use ou_workers::executors::public_note_notices::PublicNoteDecided;
+use ou_workers::owed_notices::Telling;
 use ou_workers::owner_words::OwnerPush;
-use ou_workers::user_notifications::{
-    NotificationChannelsScope, SendUserNotificationRequest, UserNotificationDeliveryOptions,
-};
+use ou_workers::user_notifications::{NotificationChannelsScope, SendUserNotificationRequest};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -123,39 +123,28 @@ impl Answer<'_> {
 }
 
 impl PublicNoteAsks {
-    /// `decided_by` approved the last step of `note`, or rejected it for a reason: whoever sent it
-    /// in `round` is told, unless they decided it themselves. Returns at once.
-    pub(super) fn tell_sender(
+    /// Tells whoever sent a note how it was `decided`, if they may still read it. Of a rejected one
+    /// that was sent for approval again since, they need not hear that it was rejected.
+    pub(super) async fn answer(
         &self,
-        note: &Note,
-        round: &Round,
-        decided_by: Uuid,
-        rejected_because: Option<&str>,
-    ) {
-        let Some(sender) = round.submitted_by_user_id.filter(|id| *id != decided_by) else {
-            return;
-        };
-        let (asks, note) = (self.clone(), note.clone());
-        let rejected_because = rejected_because.map(str::to_string);
-        in_the_background(async move {
-            let told = asks.answer(&note, sender, decided_by, rejected_because.as_deref());
-            if let Err(error) = told.await {
-                tracing::error!(project_id = %note.project_id, note_id = %note.id, user_id = %sender, %error, "Public note approval: could not tell somebody how their public note was decided");
-            }
-        });
-    }
-
-    /// Tells `sender`, if they may still read the note.
-    async fn answer(
-        &self,
-        note: &Note,
-        sender: Uuid,
-        decided_by: Uuid,
-        rejected_because: Option<&str>,
+        decided: &PublicNoteDecided,
+        telling: &mut Telling<'_>,
     ) -> Result<(), AskError> {
-        if !self.may_be_told(note, sender).await? {
+        let Some(now) = self.read_note(decided.kind, decided.note_id).await? else {
+            return Ok(());
+        };
+        let is_of_this_round =
+            (now.round.as_ref()).is_some_and(|round| round.submitted_at == decided.submitted_at);
+        let is_so =
+            decided.rejected_because.is_none() || (now.state.is_rejected() && is_of_this_round);
+        if !is_so || !self.may_be_told(&now, decided.sender).await? {
             return Ok(());
         }
+        let note = &Note {
+            is_edit: decided.is_edit,
+            text: decided.text.clone(),
+            ..now
+        };
         let record = self
             .read_record(note.kind, note.project_id, note.record_id)
             .await?;
@@ -163,19 +152,21 @@ impl PublicNoteAsks {
             return Ok(());
         };
         let mut names = self
-            .names_in_project(note.project_id, &[decided_by])
+            .names_in_project(note.project_id, &[decided.decided_by])
             .await?;
         let answer = Answer {
             note,
             record: &record,
             project_name: self.project_name(note.project_id).await,
             decided_by: names
-                .remove(&decided_by)
+                .remove(&decided.decided_by)
                 .unwrap_or_else(|| "An approver".to_string()),
-            rejected_because,
+            rejected_because: decided.rejected_because.as_deref(),
         };
-        let options = UserNotificationDeliveryOptions::default();
-        self.send(&answer.request(sender), &options).await?;
+        let request = answer.request(decided.sender);
+        telling
+            .tell_people(&self.0.notifications, vec![request], true)
+            .await;
         Ok(())
     }
 }

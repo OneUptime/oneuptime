@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
-use ou_db_pg::{DbError, InteractionProps, PgService, PostgresErrorTranslator};
+use ou_db_pg::{DbError, InteractionProps, PgService, PostgresErrorTranslator, UpdateBy};
 use ou_model_hooks::feed::YELLOW_500;
 use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
@@ -27,8 +27,8 @@ use crate::auto_remediation::feed::{write_entry, FixNote};
 use crate::auto_remediation::iso_time;
 use crate::auto_remediation::suggestion::{Subject, SuggestionStatus, VerificationStatus};
 use crate::hooks::table;
-use crate::notifications::{escape_html, AiNotificationSender, OwnerEmailMessage};
-use crate::store::ProjectAiStore;
+use crate::notifications::escape_html;
+use crate::owner_notices::RuleAsksAgainNotice;
 
 /// The job that runs the sweep every hour.
 pub const JOB_NAME: &str = "AI:EvaluateAdaptiveAutonomy";
@@ -57,18 +57,13 @@ pub struct AutonomyServices {
     pub db: Arc<PgService>,
     /// The shared cache, which remembers between ticks.
     pub cache: Arc<dyn CacheBackend>,
-    /// Who a project's owners are.
-    pub projects: Arc<dyn ProjectAiStore>,
-    /// What emails them.
-    pub emails: Arc<dyn AiNotificationSender>,
-    /// The dashboard's address, which the email links into.
+    /// The dashboard's address, which the owners' email links into.
     pub dashboard_url: String,
 }
 
 impl std::fmt::Debug for AutonomyServices {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AutonomyServices")
-            .field("emails", &self.emails)
             .field("dashboard_url", &self.dashboard_url)
             .finish_non_exhaustive()
     }
@@ -365,28 +360,28 @@ async fn turn_down(
             .map(|(column, value)| ((*column).to_string(), value.clone()))
             .collect()
     };
-    let changed = services
-        .db
-        .update_one_by(
-            table("AutoRemediationRule")?,
-            row(&[
-                ("_id", json!(rule.id)),
-                ("projectId", json!(project.id)),
-                ("executionMode", json!("FullAuto")),
-            ]),
-            row(&[("executionMode", json!("Suggest"))]),
-            &InteractionProps::root(),
-        )
-        .await?;
-    if changed == 0 {
-        return Ok(false);
-    }
     let notice = DemotionNotice::of(
         &rule.id.to_string(),
         &rule.name,
         project.name.as_deref(),
         health,
     );
+    let mut asks_again = UpdateBy::new(
+        row(&[
+            ("_id", json!(rule.id)),
+            ("projectId", json!(project.id)),
+            ("executionMode", json!("FullAuto")),
+        ]),
+        row(&[("executionMode", json!("Suggest"))]),
+        InteractionProps::root(),
+    );
+    asks_again.limit = 1;
+    let email = owners_email(services, project.id, rule, &notice);
+    asks_again.writes.push(Arc::new(email.owed_since(now)));
+    let rules = table("AutoRemediationRule")?;
+    if services.db.update_by(rules, asks_again).await? == 0 {
+        return Ok(false);
+    }
     Kept(services.cache.as_ref())
         .keep_rule_state(
             project.id,
@@ -413,51 +408,30 @@ async fn turn_down(
         let note = FixNote::on_the_feed(notice.markdown.clone()).in_color(YELLOW_500);
         write_entry(&services.db, project.id, subject, &note).await;
     }
-    email_owners(services, project.id, rule, notice).await;
     Ok(true)
 }
 
-/// Emails the project's owners that a rule was turned down (`sendDemotionOwnerEmail`). An email
-/// that cannot be sent is logged: the rule asks for approval all the same.
-async fn email_owners(
+/// The email to the project's owners that a rule was turned down (`sendDemotionOwnerEmail`).
+fn owners_email(
     services: &AutonomyServices,
     project_id: Uuid,
     rule: &Rule,
-    notice: DemotionNotice,
-) {
+    notice: &DemotionNotice,
+) -> RuleAsksAgainNotice {
     let page = if rule.is_for_alerts {
         "alerts/ai/settings"
     } else {
         "incidents/ai/settings"
     };
     let url = escape_html(&format!("{}/{project_id}/{page}", services.dashboard_url));
-    let body = format!(
-        "{} <br/> <br/> Review AI rule settings here: <a href=\"{url}\">{url}</a>",
-        escape_html(&notice.summary)
-    );
-    let sent = match services.projects.project_owner_recipients(project_id).await {
-        Ok(recipients) if recipients.is_empty() => Ok(()),
-        Ok(recipients) => {
-            services
-                .emails
-                .send_owner_email(OwnerEmailMessage {
-                    project_id,
-                    recipients,
-                    subject: notice.subject,
-                    body,
-                    is_html: true,
-                })
-                .await
-        }
-        Err(error) => Err(error.to_string()),
-    };
-    if let Err(error) = sent {
-        tracing::error!(
-            %project_id,
-            rule_id = %rule.id,
-            %error,
-            "a project's owners were not emailed that a rule asks for approval again"
-        );
+    RuleAsksAgainNotice {
+        project_id,
+        rule_id: rule.id,
+        subject: notice.subject.clone(),
+        html: format!(
+            "{} <br/> <br/> Review AI rule settings here: <a href=\"{url}\">{url}</a>",
+            escape_html(&notice.summary)
+        ),
     }
 }
 

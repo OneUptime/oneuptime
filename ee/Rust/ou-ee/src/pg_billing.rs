@@ -23,6 +23,7 @@ pub use mailer_and_provider::*;
 pub use payg::*;
 pub use routes::*;
 pub use store_core::*;
+pub(crate) use store_metered::TelemetrySpend;
 pub use subscriptions_to_end::END_SUBSCRIPTIONS_JOB;
 pub(crate) use subscriptions_to_end::{end_subscriptions, EndedBy, SubscriptionsToEnd};
 

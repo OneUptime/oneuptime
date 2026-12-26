@@ -558,8 +558,7 @@ impl ChannelDispatcher {
             failed: failed.map(ProjectFailure::of_telephony),
             at: Utc::now(),
         };
-        let mail = self.mail_service.as_deref();
-        if let Err(error) = record_project_sending_outcome(&self.pool, &outcome, mail).await {
+        if let Err(error) = record_project_sending_outcome(&self.pool, &outcome).await {
             tracing::warn!(%error, "It could not be written down how a project's own phone account did");
         }
     }

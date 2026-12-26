@@ -23,6 +23,7 @@ pub use criteria_not_judged::{criteria_not_judged_job, CRITERIA_NOT_JUDGED_JOB_N
 pub use given_up::{not_judged_job, not_opened_job, NotOpened, NOT_OPENED_JOB_NAME};
 pub use no_probe_can_check::{
     checked_again_job, no_probe_can_check_job, no_probe_can_ping_job, NO_PROBE_CAN_CHECK_JOB_NAME,
+    NO_PROBE_NOTICE_JOB_NAME,
 };
 pub use probe_behind_notice::{tell_owners_of_waiting_devices, DevicePollsBehind};
 pub use probe_status::*;
@@ -41,13 +42,14 @@ use crate::executors::monitor_status_timelines;
 use crate::executors::probe_major_release;
 use crate::executors::stored_checks::{self, StoredCheckLimits};
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::owed_notices::register_notice;
 use crate::queues::QueueName;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use connection_news::{tell_of_connection, TELL_OF_CONNECTION_JOB_NAME};
 use criteria_not_judged::say_which_criteria_are_not_judged;
 use given_up::say_what_was_not_opened;
-use no_probe_can_check::say_whether_a_probe_can_check;
+use no_probe_can_check::{say_whether_a_probe_can_check, MonitorCheckNotice};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::DbError;
 use ou_jobs::lock::SharedLock;
@@ -138,6 +140,7 @@ pub fn register(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
         registry.register_domain(domain, Arc::clone(&executor));
     }
     registry.register_extra_jobs(&JOBS_NODE_DID_NOT_HAVE);
+    register_notice::<MonitorCheckNotice>(registry, deps);
 }
 
 /// Executes monitor, probe and telemetry monitor domain jobs.
