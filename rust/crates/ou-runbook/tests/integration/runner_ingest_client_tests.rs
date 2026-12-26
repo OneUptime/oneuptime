@@ -333,6 +333,22 @@ async fn a_refused_heartbeat_says_why() -> TestResult {
     Ok(())
 }
 
+/// Whoever reads the Runner's log learns why OneUptime cannot be reached, whatever was asked.
+#[tokio::test]
+async fn a_oneuptime_that_does_not_answer_is_told_of_with_the_reason() -> TestResult {
+    let gone = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let client = RunnerIngestClient::new(&format!("http://{gone}"), Uuid::new_v4(), "key")?;
+    let heartbeat = client.heartbeat("1.0.0", json!({}), false, None).await;
+    let heartbeat = heartbeat.err().ok_or("nothing listens there")?;
+    let claim = client.claim_next_job(&[], &[]).await;
+    let claim = claim.err().ok_or("nothing listens there")?;
+    for said in [heartbeat.explanation(), claim.explanation()] {
+        assert!(said.contains(&gone.to_string()), "{said}");
+        assert!(said.contains("Connection refused"), "{said}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn answers_the_runner_cannot_use_are_errors() -> TestResult {
     let (base, _) = serve(Arc::new(|path: &str, _body: &Value| {
