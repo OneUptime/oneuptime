@@ -1,58 +1,191 @@
-//! How a device's MQTT session ends, and what OneUptime then says of the device.
+//! How a device's MQTT session begins and ends, over TCP and over WebSocket, and what OneUptime
+//! then says of the device.
 
-use ou_ingest::auth::{MemoryIngestBuffer, TelemetryKeyPolicy, TelemetryState};
-use ou_ingest::secondary::{MqttBroker, MqttPacket};
+use futures::{SinkExt as _, StreamExt as _};
+use ou_ingest::auth::{
+    IoTDeviceCredential, MemoryIngestBuffer, TelemetryKeyPolicy, TelemetryState,
+};
+use ou_ingest::secondary::{self, MqttBroker, MqttPacket, MQTT_CONNACK_ACCEPTED};
+use serde_json::Value;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const KEY_ID: &str = "11111111-1111-4111-8111-111111111111";
-const KEY_SECRET: &str = "22222222-2222-4222-8222-222222222222";
+/// What a client signs in with: a user name and a password.
+type Credentials = (Option<&'static str>, &'static str);
 
-/// A broker with one project's key, and what it stores.
-fn broker() -> (Arc<MqttBroker>, Arc<MemoryIngestBuffer>) {
-    let (_, store, buffer, _, _) = TelemetryState::in_memory();
-    store.upsert_key(TelemetryKeyPolicy::server(KEY_ID, "proj-1", KEY_SECRET));
-    let broker = MqttBroker::new(store, buffer.clone(), 8);
-    (Arc::new(broker), buffer)
+const KEY: Credentials = (None, "22222222-2222-4222-8222-222222222222");
+const KEY_OF_ANOTHER_PROJECT: Credentials = (None, "33333333-3333-4333-8333-333333333333");
+/// The credential that pump-2 has of its own.
+const DEVICE: Credentials = (
+    Some("44444444-4444-4444-8444-444444444444"),
+    "55555555-5555-4555-8555-555555555555",
+);
+
+const ACCEPTED: MqttPacket = MqttPacket::ConnAck {
+    session_present: false,
+    return_code: MQTT_CONNACK_ACCEPTED,
+};
+const TAKEN: MqttPacket = MqttPacket::PubAck { packet_id: 1 };
+
+/// How a client reaches the broker.
+#[derive(Debug, Clone, Copy)]
+enum Way {
+    Tcp,
+    WebSocket,
 }
 
-/// The sign-in of `device`, with a Last Will that says it is offline.
-fn connect(device: &str) -> Vec<u8> {
+/// One broker behind both ways in, and what it stores.
+struct Server {
+    broker: Arc<MqttBroker>,
+    buffer: Arc<MemoryIngestBuffer>,
+    tcp: SocketAddr,
+    web: SocketAddr,
+}
+
+impl Server {
+    /// A client that asks for no keep-alive may be quiet for `quiet` over WebSocket.
+    async fn start(quiet: Duration) -> TestResult<Self> {
+        let (state, store, buffer, _, _) = TelemetryState::in_memory();
+        for (id, project, (_, secret)) in [
+            ("11111111-1111-4111-8111-111111111111", "proj-1", KEY),
+            (
+                "66666666-6666-4666-8666-666666666666",
+                "proj-2",
+                KEY_OF_ANOTHER_PROJECT,
+            ),
+        ] {
+            store.upsert_key(TelemetryKeyPolicy::server(id, project, secret));
+        }
+        store.upsert_iot_device(IoTDeviceCredential::new(
+            DEVICE.0.unwrap_or_default(),
+            "proj-1",
+            "plant",
+            "pump-2",
+            DEVICE.1,
+        ));
+        let broker = MqttBroker::new(store, buffer.clone(), 8).with_idle_timeout(quiet);
+        let broker = Arc::new(broker);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let tcp = listener.local_addr()?;
+        let serving = Arc::clone(&broker);
+        tokio::spawn(async move {
+            let (_running, stopped) = tokio::sync::oneshot::channel();
+            serving.serve_tcp(listener, stopped).await
+        });
+        let app = secondary::router_with_mqtt(state, Arc::clone(&broker));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let web = listener.local_addr()?;
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        Ok(Self {
+            broker,
+            buffer,
+            tcp,
+            web,
+        })
+    }
+
+    async fn reach(&self, way: Way) -> TestResult<Client> {
+        Ok(match way {
+            Way::Tcp => Client::Tcp(TcpStream::connect(self.tcp).await?),
+            Way::WebSocket => {
+                let mut request = format!("ws://{}/mqtt", self.web).into_client_request()?;
+                request
+                    .headers_mut()
+                    .insert("sec-websocket-protocol", "mqtt".parse()?);
+                Client::WebSocket(Box::new(connect_async(request).await?.0))
+            }
+        })
+    }
+
+    /// What is stored of `device`: the readings' rows, the oldest first.
+    fn rows(&self, device: &str) -> Vec<Value> {
+        let mut rows = self.buffer.rows_for_table("MetricItemV3");
+        rows.retain(|row| row["attributes"]["device.id"] == device);
+        rows
+    }
+
+    /// What is stored of whether `device` is up, the oldest first.
+    fn ups(&self, device: &str) -> Vec<f64> {
+        let rows = self.rows(device);
+        rows.iter()
+            .filter(|row| row["name"] == "iot_device_up")
+            .filter_map(|row| row["value"].as_f64())
+            .collect()
+    }
+}
+
+/// A client's connection.
+enum Client {
+    Tcp(TcpStream),
+    WebSocket(Box<WebSocketStream<MaybeTlsStream<TcpStream>>>),
+}
+
+impl Client {
+    /// What the broker says next; `None` once it has ended the connection.
+    async fn answer(&mut self) -> TestResult<Option<MqttPacket>> {
+        let answer = async {
+            Ok::<_, std::io::Error>(match self {
+                Self::Tcp(stream) => {
+                    let mut read = vec![0; 64];
+                    let count = stream.read(&mut read).await?;
+                    read.truncate(count);
+                    read
+                }
+                Self::WebSocket(socket) => match socket.next().await {
+                    Some(Ok(Message::Binary(read))) => read.to_vec(),
+                    _ => Vec::new(),
+                },
+            })
+        };
+        let answer = tokio::time::timeout(Duration::from_secs(10), answer).await??;
+        if answer.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(MqttPacket::decode(&answer)?.0))
+    }
+
+    /// What the broker says to `packet`.
+    async fn ask(&mut self, packet: &MqttPacket) -> TestResult<Option<MqttPacket>> {
+        match self {
+            Self::Tcp(stream) => stream.write_all(&packet.encode()).await?,
+            Self::WebSocket(socket) => {
+                socket.send(Message::Binary(packet.encode().into())).await?;
+            }
+        }
+        self.answer().await
+    }
+}
+
+/// `client_id` signs in, with a Last Will that says that the device of its name is offline.
+fn sign_in(client_id: &str, (username, password): Credentials, keep_alive: u16) -> MqttPacket {
     MqttPacket::Connect {
-        client_id: device.to_string(),
-        username: None,
-        password: Some(KEY_SECRET.as_bytes().to_vec()),
+        client_id: client_id.to_string(),
+        username: username.map(str::to_string),
+        password: Some(password.as_bytes().to_vec()),
         will: Some((
-            format!("oneuptime/plant/{device}/status"),
+            format!("oneuptime/plant/{client_id}/status"),
             b"offline".to_vec(),
         )),
-        keep_alive: 60,
+        keep_alive,
     }
-    .encode()
 }
 
-/// `device` says that it is online, and asks for an answer.
-fn online(device: &str) -> Vec<u8> {
+/// `device` says something, and asks for an answer.
+fn publish(device: &str, about: &str, payload: &str) -> MqttPacket {
     MqttPacket::Publish {
-        topic: format!("oneuptime/plant/{device}/status"),
+        topic: format!("oneuptime/plant/{device}/{about}"),
         qos: 1,
         packet_id: Some(1),
-        payload: b"online".to_vec(),
+        payload: payload.as_bytes().to_vec(),
     }
-    .encode()
-}
-
-/// What is stored of whether `device` is up, the oldest first.
-fn ups(buffer: &MemoryIngestBuffer, device: &str) -> Vec<f64> {
-    let rows = buffer.rows_for_table("MetricItemV3");
-    rows.iter()
-        .filter(|row| row["name"] == "iot_device_up" && row["attributes"]["device.id"] == device)
-        .filter_map(|row| row["value"].as_f64())
-        .collect()
 }
 
 /// Waits until `is_so`, for ten seconds at most.
@@ -65,29 +198,26 @@ async fn until(is_so: impl Fn() -> bool) {
     }
 }
 
+const LONG: Duration = Duration::from_secs(300);
+
 #[tokio::test]
 async fn a_device_whose_connection_is_cut_is_offline_at_once() -> TestResult {
-    let (broker, buffer) = broker();
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let address = listener.local_addr()?;
-    let (stop, stopped) = tokio::sync::oneshot::channel();
-    let serving = tokio::spawn(broker.serve_tcp(listener, stopped));
-
-    let mut device = TcpStream::connect(address).await?;
-    for packet in [connect("pump-1"), online("pump-1")] {
-        device.write_all(&packet).await?;
-        device.read_exact(&mut [0u8; 4]).await?;
-    }
-    assert_eq!(ups(&buffer, "pump-1"), [1.0]);
+    let server = Server::start(LONG).await?;
+    let mut device = server.reach(Way::Tcp).await?;
+    assert_eq!(
+        device.ask(&sign_in("pump-1", KEY, 60)).await?,
+        Some(ACCEPTED)
+    );
+    let online = publish("pump-1", "status", "online");
+    assert_eq!(device.ask(&online).await?, Some(TAKEN));
+    assert_eq!(server.ups("pump-1"), [1.0]);
 
     // Closed so, the connection ends with a reset.
-    device.set_zero_linger()?;
-    drop(device);
-    until(|| ups(&buffer, "pump-1").len() > 1).await;
-    assert_eq!(ups(&buffer, "pump-1"), [1.0, 0.0]);
-
-    let _ = stop.send(());
-    serving.await??;
+    if let Client::Tcp(stream) = device {
+        stream.set_zero_linger()?;
+    }
+    until(|| server.ups("pump-1").len() > 1).await;
+    assert_eq!(server.ups("pump-1"), [1.0, 0.0]);
     Ok(())
 }
 
@@ -96,13 +226,158 @@ async fn a_device_whose_connection_is_cut_is_offline_at_once() -> TestResult {
 async fn what_a_device_sent_counts_when_no_answer_reaches_it_any_more() -> TestResult {
     let goodbye = MqttPacket::Disconnect.encode();
     for (last, said) in [(Vec::new(), vec![1.0, 0.0]), (goodbye, vec![1.0])] {
-        let (broker, buffer) = broker();
-        let (mut device, server) = tokio::io::duplex(4096);
-        let sent = [connect("pump-1"), online("pump-1"), last].concat();
-        device.write_all(&sent).await?;
+        let server = Server::start(LONG).await?;
+        let (mut device, connection) = tokio::io::duplex(4096);
+        let sent = [
+            sign_in("pump-1", KEY, 60).encode(),
+            publish("pump-1", "status", "online").encode(),
+            last,
+        ];
+        device.write_all(&sent.concat()).await?;
         drop(device);
-        broker.handle_stream(server).await?;
-        assert_eq!(ups(&buffer, "pump-1"), said);
+        server.broker.handle_stream(connection).await?;
+        assert_eq!(server.ups("pump-1"), said);
+    }
+    Ok(())
+}
+
+/// The server may not know yet that a device has lost its connection. Once the device is back, the
+/// Last Will of the session it lost must not be the last that is said of it.
+#[tokio::test]
+async fn a_device_that_comes_back_ends_its_older_session_first() -> TestResult {
+    for (lost, back) in [
+        (Way::Tcp, Way::Tcp),
+        (Way::Tcp, Way::WebSocket),
+        (Way::WebSocket, Way::Tcp),
+        (Way::WebSocket, Way::WebSocket),
+    ] {
+        let server = Server::start(LONG).await?;
+        let sign_in = sign_in("pump-1", KEY, 60);
+        let online = publish("pump-1", "status", "online");
+        let mut older = server.reach(lost).await?;
+        assert_eq!(older.ask(&sign_in).await?, Some(ACCEPTED));
+        assert_eq!(older.ask(&online).await?, Some(TAKEN));
+
+        let mut newer = server.reach(back).await?;
+        assert_eq!(newer.ask(&sign_in).await?, Some(ACCEPTED));
+        assert_eq!(server.ups("pump-1"), [1.0, 0.0], "{lost:?} {back:?}");
+        assert_eq!(newer.ask(&online).await?, Some(TAKEN));
+        assert_eq!(older.answer().await?, None, "{lost:?} {back:?}");
+        assert_eq!(newer.ask(&online).await?, Some(TAKEN));
+        assert_eq!(server.ups("pump-1"), [1.0, 0.0, 1.0, 1.0]);
+    }
+    Ok(())
+}
+
+/// The same client id in another project is another client. Within a project, an ingestion key
+/// speaks for every device, and a device's credential for that device alone. A client that does
+/// not name itself is nobody's older session.
+#[tokio::test]
+async fn a_client_ends_no_session_that_is_not_its_own() -> TestResult {
+    let server = Server::start(LONG).await?;
+    let mut open = Vec::new();
+    for (client_id, credentials) in [
+        ("pump-1", KEY),
+        ("pump-1", KEY_OF_ANOTHER_PROJECT),
+        ("pump-1", DEVICE),
+        ("", KEY),
+        ("", KEY),
+    ] {
+        let mut client = server.reach(Way::Tcp).await?;
+        let sign_in = sign_in(client_id, credentials, 60);
+        assert_eq!(client.ask(&sign_in).await?, Some(ACCEPTED));
+        open.push(client);
+        for client in &mut open {
+            let answer = client.ask(&MqttPacket::PingReq).await?;
+            assert_eq!(answer, Some(MqttPacket::PingResp));
+        }
+    }
+    assert!(server.ups("pump-1").is_empty());
+
+    let mut gateway = server.reach(Way::Tcp).await?;
+    let sign_in = sign_in("pump-1", KEY, 60);
+    assert_eq!(gateway.ask(&sign_in).await?, Some(ACCEPTED));
+    let [key, another_project, device, ..] = &mut open[..] else {
+        return Err("five sessions".into());
+    };
+    assert_eq!(key.answer().await?, None);
+    assert_eq!(device.answer().await?, None);
+    let answer = another_project.ask(&MqttPacket::PingReq).await?;
+    assert_eq!(answer, Some(MqttPacket::PingResp));
+    // The device's Last Will is of another device than its own: not taken.
+    assert_eq!(server.ups("pump-1"), [0.0]);
+    Ok(())
+}
+
+/// A device that asks for no keep-alive may be quiet over TCP. A WebSocket is closed, as what is
+/// in front of the server closes a quiet one too, and as the documentation says.
+#[tokio::test]
+async fn a_device_that_asks_for_no_keep_alive_may_be_quiet_over_tcp() -> TestResult {
+    let server = Server::start(Duration::from_millis(50)).await?;
+    let mut device = server.reach(Way::Tcp).await?;
+    let sign_in_as = |device| sign_in(device, KEY, 0);
+    assert_eq!(device.ask(&sign_in_as("pump-1")).await?, Some(ACCEPTED));
+    let mut over_web = server.reach(Way::WebSocket).await?;
+    assert_eq!(over_web.ask(&sign_in_as("pump-2")).await?, Some(ACCEPTED));
+
+    assert_eq!(over_web.answer().await?, None);
+    until(|| !server.ups("pump-2").is_empty()).await;
+    assert_eq!(server.ups("pump-2"), [0.0]);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let answer = device.ask(&MqttPacket::PingReq).await?;
+    assert_eq!(answer, Some(MqttPacket::PingResp));
+    assert!(server.ups("pump-1").is_empty());
+    Ok(())
+}
+
+/// Any reading says that its device is up, so one that says it once, when it connects, is not
+/// missed later. A reading that says itself whether the device is up is taken at its word.
+#[tokio::test]
+async fn a_reading_says_that_its_device_is_up() -> TestResult {
+    let server = Server::start(LONG).await?;
+    let mut gateway = server.reach(Way::Tcp).await?;
+    let sign_in = sign_in("gateway", KEY, 60);
+    assert_eq!(gateway.ask(&sign_in).await?, Some(ACCEPTED));
+    let temp = ("temp", 21.5);
+    let (up, down) = (("iot_device_up", 1.0), ("iot_device_up", 0.0));
+    let of = r#""timestamp":1750000000,"attributes":{"zone":"north"}"#;
+    for (device, about, payload, stored) in [
+        (
+            "of-several",
+            "telemetry",
+            format!(r#"{{"metrics":{{"temp":21.5,"humidity":40}},{of}}}"#),
+            vec![temp, ("humidity", 40.0), up],
+        ),
+        (
+            "of-one",
+            "metrics/temp",
+            format!(r#"{{"value":21.5,{of}}}"#),
+            vec![temp, up],
+        ),
+        (
+            "down",
+            "telemetry",
+            format!(r#"{{"temp":21.5,"iot_device_up":0,{of}}}"#),
+            vec![temp, down],
+        ),
+        (
+            "down-alone",
+            "metrics/iot_device_up",
+            format!(r#"{{"value":0,{of}}}"#),
+            vec![down],
+        ),
+    ] {
+        let publish = publish(device, about, &payload);
+        assert_eq!(gateway.ask(&publish).await?, Some(TAKEN), "{device}");
+        let rows = server.rows(device);
+        assert_eq!(rows.len(), stored.len(), "{device}");
+        for (name, value) in stored {
+            let row = rows.iter().find(|row| row["name"] == name);
+            let row = row.ok_or_else(|| format!("{device}: no {name}"))?;
+            assert_eq!(row["value"], value, "{device}: {name}");
+            assert_eq!(row["time"], "2025-06-15 15:06:40.000000");
+            assert_eq!(row["attributes"]["zone"], "north");
+        }
     }
     Ok(())
 }

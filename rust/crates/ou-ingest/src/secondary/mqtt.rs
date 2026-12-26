@@ -1,6 +1,11 @@
 //! Pure-Rust MQTT v3.1.1 broker (TCP and WebSocket).
 
+mod client_sessions;
+
 use super::*;
+use client_sessions::{ClientKey, ClientSession, ClientSessions};
+use socket2::SockRef;
+use std::future::{pending, Future};
 
 // ============================================================================
 // 3. Pure-Rust MQTT v3.1.1 Broker (TCP `:1883` + Axum WebSocket `/mqtt`)
@@ -19,7 +24,8 @@ pub const MQTT_SUBACK_FAILURE: u8 = 0x80;
 pub const DEFAULT_MQTT_INGEST_PORT: u16 = 1883;
 /// Default timeout for a client to complete its initial MQTT `CONNECT` handshake (15s).
 pub const DEFAULT_MQTT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// Default idle read timeout for authenticated MQTT sessions with `keep_alive == 0` (5m).
+/// How long an MQTT session over WebSocket with `keep_alive == 0` may be quiet (5m), as the
+/// ingress in front of it closes a quiet WebSocket.
 pub const DEFAULT_MQTT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Configuration for the standalone MQTT TCP server (`1883`), read from registered
@@ -592,6 +598,20 @@ pub(super) enum MqttSessionAuth {
     },
 }
 
+impl MqttSessionAuth {
+    /// The project it writes to, and the device credential it signed in with, if it did.
+    fn project_and_credential(&self) -> (&str, Option<&str>) {
+        match self {
+            Self::ServerKey { project_id, .. } => (project_id, None),
+            Self::Device {
+                project_id,
+                credential_id,
+                ..
+            } => (project_id, Some(credential_id)),
+        }
+    }
+}
+
 impl std::fmt::Debug for MqttSessionAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -632,6 +652,7 @@ pub struct MqttBroker {
     pub(super) active_connections: AtomicUsize,
     pub(super) connect_timeout: Duration,
     pub(super) idle_timeout: Duration,
+    client_sessions: Arc<ClientSessions>,
 }
 
 struct ActiveConnectionGuard<'a> {
@@ -757,6 +778,7 @@ impl MqttBroker {
             active_connections: AtomicUsize::new(0),
             connect_timeout: DEFAULT_MQTT_CONNECT_TIMEOUT,
             idle_timeout: DEFAULT_MQTT_IDLE_TIMEOUT,
+            client_sessions: Arc::default(),
         }
     }
 
@@ -766,7 +788,7 @@ impl MqttBroker {
         self
     }
 
-    /// Overrides the idle read timeout applied to authenticated sessions with `keep_alive == 0`.
+    /// Overrides how long a session over WebSocket with `keep_alive == 0` may be quiet.
     pub fn with_idle_timeout(mut self, timeout: Duration) -> Self {
         self.idle_timeout = timeout.max(Duration::from_millis(1));
         self
@@ -783,14 +805,22 @@ impl MqttBroker {
             })
     }
 
-    fn read_timeout(&self, auth: &Option<MqttSessionAuth>, keep_alive_secs: u16) -> Duration {
-        if auth.is_none() {
-            self.connect_timeout
-        } else if keep_alive_secs > 0 {
-            // MQTT v3.1.1 §3.1.2.10: disconnect idle clients after 1.5 * keep_alive seconds.
-            Duration::from_millis(u64::from(keep_alive_secs) * 1500)
+    /// How long to wait for what `session` sends next: its CONNECT; then a packet within one and
+    /// a half times its keep-alive (MQTT v3.1.1 §3.1.2.10), or `quiet_limit` when it asked for no
+    /// keep-alive. `None` for no limit.
+    fn read_timeout(
+        &self,
+        session: &MqttSessionState,
+        quiet_limit: Option<Duration>,
+    ) -> Option<Duration> {
+        if session.auth.is_none() {
+            Some(self.connect_timeout)
+        } else if session.keep_alive_secs > 0 {
+            Some(Duration::from_millis(
+                u64::from(session.keep_alive_secs) * 1500,
+            ))
         } else {
-            self.idle_timeout
+            quiet_limit
         }
     }
 
@@ -1093,21 +1123,121 @@ impl MqttBroker {
 #[derive(Default)]
 pub(super) struct MqttSessionState {
     auth: Option<MqttSessionAuth>,
+    /// Its place among the open sessions, for a client that named itself.
+    client: Option<ClientSession>,
     will: Option<(String, Vec<u8>)>,
     suppress_will: bool,
     keep_alive_secs: u16,
     qos2_inflight: HashSet<u16>,
 }
 
+/// What carries a session's packets. A wait for either method can be given up at any time.
+trait MqttLink {
+    /// Adds what came next to `read`; `false` once nothing more can come.
+    async fn receive(&mut self, read: &mut Vec<u8>) -> bool;
+    /// Sends `packet`; `false` when it cannot be sent.
+    async fn send(&mut self, packet: &MqttPacket) -> bool;
+}
+
+/// A TCP connection, or another stream of bytes.
+struct StreamLink<S> {
+    stream: S,
+    chunk: [u8; 4096],
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> MqttLink for StreamLink<S> {
+    async fn receive(&mut self, read: &mut Vec<u8>) -> bool {
+        // A connection that is cut has ended like one that is closed.
+        let count = self.stream.read(&mut self.chunk).await.unwrap_or(0);
+        read.extend_from_slice(&self.chunk[..count]);
+        count > 0
+    }
+
+    async fn send(&mut self, packet: &MqttPacket) -> bool {
+        self.stream.write_all(&packet.encode()).await.is_ok()
+    }
+}
+
+impl MqttLink for WebSocket {
+    async fn receive(&mut self, read: &mut Vec<u8>) -> bool {
+        match self.recv().await {
+            Some(Ok(WsMessage::Binary(data))) => read.extend_from_slice(&data),
+            Some(Ok(WsMessage::Close(_)) | Err(_)) | None => return false,
+            Some(Ok(_)) => {}
+        }
+        true
+    }
+
+    async fn send(&mut self, packet: &MqttPacket) -> bool {
+        WebSocket::send(self, WsMessage::Binary(packet.encode().into()))
+            .await
+            .is_ok()
+    }
+}
+
+/// The start of a text of a client's, quoted for a log line: it may be long, and hold anything.
+fn for_log(text: &str) -> String {
+    format!("{:?}", text.chars().take(200).collect::<String>())
+}
+
+/// Does `work` unless `limit` passes before.
+async fn within<T>(limit: Option<Duration>, work: impl Future<Output = T>) -> Option<T> {
+    match limit {
+        Some(limit) => tokio::time::timeout(limit, work).await.ok(),
+        None => Some(work.await),
+    }
+}
+
+/// Returns once a newer session of the same client replaces the one of `client`.
+async fn is_replaced(client: &mut Option<ClientSession>) {
+    match client {
+        Some(session) => session.is_replaced().await,
+        None => pending().await,
+    }
+}
+
 impl MqttBroker {
     /// Handles a raw TCP (or any `AsyncRead + AsyncWrite`) MQTT v3.1.1 connection.
     pub async fn handle_stream<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
-        mut stream: S,
+        stream: S,
     ) -> std::io::Result<()> {
-        let slot = self.claim_connection_slot();
-        let over_limit = slot.is_none();
-        self.run_stream_session(&mut stream, over_limit).await
+        let link = StreamLink {
+            stream,
+            chunk: [0; 4096],
+        };
+        self.run_session(link, None).await;
+        Ok(())
+    }
+
+    /// Handles an upgraded Axum WebSocket MQTT session (`/mqtt`).
+    pub async fn handle_websocket(&self, socket: WebSocket) {
+        self.run_session(socket, Some(self.idle_timeout)).await;
+    }
+
+    /// Makes `opened` the one session of `client_id` that `auth` may speak for: its older ones end
+    /// first, and take their Last Wills. `false` when a newer one came meanwhile. A client that
+    /// does not name itself has no older session.
+    async fn replace_older_sessions(
+        &self,
+        auth: &MqttSessionAuth,
+        client_id: &str,
+        opened: &mut Option<ClientSession>,
+    ) -> bool {
+        if client_id.is_empty() {
+            return true;
+        }
+        let (project_id, credential_id) = auth.project_and_credential();
+        let key = ClientKey::new(project_id, client_id);
+        let session = opened.insert(self.client_sessions.open(key, credential_id));
+        if session.has_older() {
+            let client = for_log(client_id);
+            tracing::debug!(
+                project_id,
+                "MQTT: client {client} connected again, so its older session ends."
+            );
+        }
+        session.older_ones_ended().await
     }
 
     pub(super) async fn process_session_packet(
@@ -1118,6 +1248,7 @@ impl MqttBroker {
     ) -> (Option<MqttPacket>, bool) {
         let MqttSessionState {
             auth,
+            client,
             will,
             suppress_will,
             keep_alive_secs,
@@ -1125,11 +1256,11 @@ impl MqttBroker {
         } = session;
         match pkt {
             MqttPacket::Connect {
+                client_id,
                 username,
                 password,
                 will: w,
                 keep_alive,
-                ..
             } => {
                 if auth.is_some() {
                     return (None, true);
@@ -1148,6 +1279,9 @@ impl MqttBroker {
                     .await
                 {
                     Ok(Some(ctx)) => {
+                        if !self.replace_older_sessions(&ctx, &client_id, client).await {
+                            return (None, true);
+                        }
                         *auth = Some(ctx);
                         *will = w;
                         *keep_alive_secs = keep_alive;
@@ -1246,29 +1380,25 @@ impl MqttBroker {
         }
     }
 
-    pub(super) async fn run_stream_session<S: AsyncRead + AsyncWrite + Unpin>(
-        &self,
-        stream: &mut S,
-        over_limit: bool,
-    ) -> std::io::Result<()> {
+    /// Serves one client over `link` until its connection ends, a newer session of the client
+    /// replaces this one, or the client does what the protocol does not allow. One that asked for
+    /// no keep-alive may be quiet for `quiet_limit`, or for ever when there is none.
+    async fn run_session(&self, mut link: impl MqttLink, quiet_limit: Option<Duration>) {
+        let slot = self.claim_connection_slot();
         let mut buf = Vec::with_capacity(4096);
-        let mut chunk = [0u8; 4096];
         let mut session = MqttSessionState::default();
         let mut ready = ReadyClient::default();
-        // One that can no longer be answered has still said what was read of it, a DISCONNECT too.
+        // What was read of a client that can no longer be answered still counts, a DISCONNECT too.
         let mut can_answer = true;
 
         'session: loop {
-            let idle_limit = self.read_timeout(&session.auth, session.keep_alive_secs);
-            // A connection that is cut has ended like one that is closed: its Last Will is taken.
-            let Ok(Ok(n)) = tokio::time::timeout(idle_limit, stream.read(&mut chunk)).await else {
-                break 'session;
+            let limit = self.read_timeout(&session, quiet_limit);
+            let received = tokio::select! {
+                biased;
+                () = is_replaced(&mut session.client) => false,
+                received = within(limit, link.receive(&mut buf)) => received.unwrap_or(false),
             };
-            if n == 0 {
-                break;
-            }
-            buf.extend_from_slice(&chunk[..n]);
-            if buf.len() > MQTT_MAX_PACKET_BYTES {
+            if !received || buf.len() > MQTT_MAX_PACKET_BYTES {
                 break;
             }
             loop {
@@ -1276,11 +1406,19 @@ impl MqttBroker {
                     Ok((pkt, used)) => {
                         buf.drain(..used);
                         let (reply, should_close) = self
-                            .process_session_packet(pkt, over_limit, &mut session)
+                            .process_session_packet(pkt, slot.is_none(), &mut session)
                             .await;
                         ready.note(&session.auth);
                         if let Some(out) = reply.filter(|_| can_answer) {
-                            can_answer = stream.write_all(&out.encode()).await.is_ok();
+                            let sent = tokio::select! {
+                                biased;
+                                () = is_replaced(&mut session.client) => Some(false),
+                                sent = within(limit, link.send(&out)) => sent,
+                            };
+                            let Some(sent) = sent else {
+                                break 'session;
+                            };
+                            can_answer = sent;
                         }
                         if should_close {
                             break 'session;
@@ -1293,11 +1431,12 @@ impl MqttBroker {
         }
 
         if !session.suppress_will {
-            if let (Some(ctx), Some((w_topic, w_payload))) = (session.auth, session.will) {
-                let _ = self.ingest_publish(&ctx, &w_topic, &w_payload).await;
+            if let (Some(auth), Some((topic, payload))) = (&session.auth, &session.will) {
+                let _ = self.ingest_publish(auth, topic, payload).await;
             }
         }
-        Ok(())
+        // Its Last Will is taken: a newer session of the client may begin.
+        drop(session);
     }
 
     /// Serves raw TCP MQTT connections on `listener` until `shutdown` fires.
@@ -1311,74 +1450,16 @@ impl MqttBroker {
                 _ = &mut shutdown => return Ok(()),
                 accepted = listener.accept() => {
                     let (stream, _) = accepted?;
+                    // A client that asked for no keep-alive may be quiet as long as it likes. The
+                    // system asks its side now and then, so one that is gone frees its place.
+                    if let Err(error) = SockRef::from(&stream).set_keepalive(true) {
+                        tracing::debug!("MQTT: no TCP keep-alive for a connection: {error}");
+                    }
                     let broker = Arc::clone(&self);
                     tokio::spawn(async move {
                         let _ = broker.handle_stream(stream).await;
                     });
                 }
-            }
-        }
-    }
-
-    /// Handles an upgraded Axum WebSocket MQTT session (`/mqtt`).
-    pub async fn handle_websocket(&self, mut ws: WebSocket) {
-        let _slot = self.claim_connection_slot();
-        let over_limit = _slot.is_none();
-        let mut session = MqttSessionState::default();
-        let mut buf = Vec::new();
-        let mut ready = ReadyClient::default();
-
-        'ws: loop {
-            let idle_limit = self.read_timeout(&session.auth, session.keep_alive_secs);
-            let next_msg = match tokio::time::timeout(idle_limit, ws.recv()).await {
-                Ok(opt) => opt,
-                Err(_) => break 'ws,
-            };
-            let Some(Ok(msg)) = next_msg else {
-                break 'ws;
-            };
-            match msg {
-                WsMessage::Binary(data) => {
-                    buf.extend_from_slice(&data);
-                    if buf.len() > MQTT_MAX_PACKET_BYTES {
-                        break;
-                    }
-                    loop {
-                        match MqttPacket::decode(&buf) {
-                            Ok((pkt, used)) => {
-                                buf.drain(..used);
-                                let (reply, should_close) = self
-                                    .process_session_packet(pkt, over_limit, &mut session)
-                                    .await;
-                                ready.note(&session.auth);
-                                if let Some(out) = reply {
-                                    if ws
-                                        .send(WsMessage::Binary(out.encode().into()))
-                                        .await
-                                        .is_err()
-                                    {
-                                        break 'ws;
-                                    }
-                                }
-                                if should_close {
-                                    break 'ws;
-                                }
-                            }
-                            Err(msg) if msg.contains("incomplete") || msg.contains("truncated") => {
-                                break;
-                            }
-                            Err(_) => break 'ws,
-                        }
-                    }
-                }
-                WsMessage::Close(_) => break,
-                _ => {}
-            }
-        }
-
-        if !session.suppress_will {
-            if let (Some(ctx), Some((w_topic, w_payload))) = (session.auth, session.will) {
-                let _ = self.ingest_publish(&ctx, &w_topic, &w_payload).await;
             }
         }
     }
