@@ -23,7 +23,7 @@ use crate::chat_project::{
     ask_in_its_channel, connect_in_one_first, connected_to_several, NamedProject, NoMember,
 };
 use crate::connect_requests::{ConnectPress, WorkspaceConnectRequestAgainKind};
-use crate::email_settings::environment::either_of;
+use crate::email_settings::either_of;
 use crate::router::project_choice::{keep, take, Asker, Choice};
 use crate::router::workspace_common::product_name_of;
 use crate::router::NotificationRouterState;

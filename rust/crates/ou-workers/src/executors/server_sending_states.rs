@@ -16,11 +16,10 @@
 //! (`ou_notifications::sending_health::forget_what_other_settings_showed`),
 //! so what it remembers is read as it is.
 
-use ou_auth::server_sending::ServerEmailConfig;
 pub use ou_auth::server_sending::ServerSendingState;
+use ou_auth::server_sending::{email_set_up_problem, ServerEmailConfig};
 pub use ou_auth::set_up_problems::PUSH_TURNED_OFF;
 use ou_config::EnvSource;
-use ou_notifications::email_settings::email_set_up_problem;
 use ou_notifications::telephony_config::ServerTelephonyConfig;
 use serde_json::Value;
 use sqlx::{PgPool, Row as _};

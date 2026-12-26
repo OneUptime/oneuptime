@@ -1,11 +1,18 @@
-//! Environment-variable parsing and validation for server email settings.
+//! The `GLOBAL_EMAIL_` environment variables, read as Node reads them
+//! (`Common/Types/Email/ServerEmailEnvironment.ts`).
 
-use super::*;
-use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
 
-// ============================================================================
-// The GLOBAL_EMAIL_ environment variables (ServerEmailEnvironment.ts)
-// ============================================================================
+use ou_config::js::{is_valid_email_strict, trim};
+use ou_config::EnvSource;
+use ou_db_pg::typed_values::{is_valid_hostname, refused_value};
+use serde_json::{json, Value};
+
+use super::{
+    EmailServerType, ServerEmailSettings, AMAZON_SES_ACCESS_KEY, AMAZON_SES_SERVER_IAM_ROLE,
+    OAUTH_CLIENT_CREDENTIALS, OAUTH_JWT_BEARER, SERVER_EMAIL_ENVIRONMENT_PROBLEM, SMTP_AUTH_NONE,
+    SMTP_AUTH_OAUTH, SMTP_AUTH_USERNAME_AND_PASSWORD,
+};
 
 /// The environment variables the server's email settings can be set with
 /// (`ServerEmailEnvironmentVariable`), in Node's order.
@@ -37,32 +44,31 @@ pub const SERVER_EMAIL_ENVIRONMENT_VARIABLES: [&str; 25] = [
     "GLOBAL_EMAIL_RESEND_API_KEY",
 ];
 
-pub(super) const SERVER_TYPE: &str = "GLOBAL_EMAIL_SERVER_TYPE";
-pub(super) const FROM_EMAIL: &str = "GLOBAL_EMAIL_FROM_EMAIL";
-pub(super) const FROM_NAME: &str = "GLOBAL_EMAIL_FROM_NAME";
-pub(super) const SMTP_TRANSPORT: &str = "GLOBAL_EMAIL_SMTP_TRANSPORT";
-pub(super) const SMTP_HOST: &str = "GLOBAL_EMAIL_SMTP_HOST";
-pub(super) const SMTP_PORT: &str = "GLOBAL_EMAIL_SMTP_PORT";
-pub(super) const SMTP_REQUIRE_TLS: &str = "GLOBAL_EMAIL_SMTP_REQUIRE_TLS";
-pub(super) const SMTP_AUTH_TYPE: &str = "GLOBAL_EMAIL_SMTP_AUTH_TYPE";
-pub(super) const SMTP_USERNAME: &str = "GLOBAL_EMAIL_SMTP_USERNAME";
-pub(super) const SMTP_PASSWORD: &str = "GLOBAL_EMAIL_SMTP_PASSWORD";
-pub(super) const SMTP_OAUTH_PROVIDER_TYPE: &str = "GLOBAL_EMAIL_SMTP_OAUTH_PROVIDER_TYPE";
-pub(super) const SMTP_OAUTH_CLIENT_ID: &str = "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID";
-pub(super) const SMTP_OAUTH_CLIENT_SECRET: &str = "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET";
-pub(super) const SMTP_OAUTH_TOKEN_URL: &str = "GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL";
-pub(super) const SMTP_OAUTH_SCOPE: &str = "GLOBAL_EMAIL_SMTP_OAUTH_SCOPE";
-pub(super) const SENDGRID_API_KEY: &str = "GLOBAL_EMAIL_SENDGRID_API_KEY";
-pub(super) const AMAZON_SES_AUTHENTICATION_TYPE: &str =
-    "GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE";
-pub(super) const AMAZON_SES_ACCESS_KEY_ID: &str = "GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID";
-pub(super) const AMAZON_SES_SECRET_ACCESS_KEY: &str = "GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY";
-pub(super) const AMAZON_SES_REGION: &str = "GLOBAL_EMAIL_AMAZON_SES_REGION";
-pub(super) const MAILGUN_API_KEY: &str = "GLOBAL_EMAIL_MAILGUN_API_KEY";
-pub(super) const MAILGUN_DOMAIN: &str = "GLOBAL_EMAIL_MAILGUN_DOMAIN";
-pub(super) const MAILGUN_REGION: &str = "GLOBAL_EMAIL_MAILGUN_REGION";
-pub(super) const POSTMARK_SERVER_TOKEN: &str = "GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN";
-pub(super) const RESEND_API_KEY: &str = "GLOBAL_EMAIL_RESEND_API_KEY";
+const SERVER_TYPE: &str = "GLOBAL_EMAIL_SERVER_TYPE";
+const FROM_EMAIL: &str = "GLOBAL_EMAIL_FROM_EMAIL";
+const FROM_NAME: &str = "GLOBAL_EMAIL_FROM_NAME";
+const SMTP_TRANSPORT: &str = "GLOBAL_EMAIL_SMTP_TRANSPORT";
+const SMTP_HOST: &str = "GLOBAL_EMAIL_SMTP_HOST";
+const SMTP_PORT: &str = "GLOBAL_EMAIL_SMTP_PORT";
+const SMTP_REQUIRE_TLS: &str = "GLOBAL_EMAIL_SMTP_REQUIRE_TLS";
+const SMTP_AUTH_TYPE: &str = "GLOBAL_EMAIL_SMTP_AUTH_TYPE";
+const SMTP_USERNAME: &str = "GLOBAL_EMAIL_SMTP_USERNAME";
+const SMTP_PASSWORD: &str = "GLOBAL_EMAIL_SMTP_PASSWORD";
+const SMTP_OAUTH_PROVIDER_TYPE: &str = "GLOBAL_EMAIL_SMTP_OAUTH_PROVIDER_TYPE";
+const SMTP_OAUTH_CLIENT_ID: &str = "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID";
+const SMTP_OAUTH_CLIENT_SECRET: &str = "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET";
+const SMTP_OAUTH_TOKEN_URL: &str = "GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL";
+const SMTP_OAUTH_SCOPE: &str = "GLOBAL_EMAIL_SMTP_OAUTH_SCOPE";
+const SENDGRID_API_KEY: &str = "GLOBAL_EMAIL_SENDGRID_API_KEY";
+const AMAZON_SES_AUTHENTICATION_TYPE: &str = "GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE";
+const AMAZON_SES_ACCESS_KEY_ID: &str = "GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID";
+const AMAZON_SES_SECRET_ACCESS_KEY: &str = "GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY";
+const AMAZON_SES_REGION: &str = "GLOBAL_EMAIL_AMAZON_SES_REGION";
+const MAILGUN_API_KEY: &str = "GLOBAL_EMAIL_MAILGUN_API_KEY";
+const MAILGUN_DOMAIN: &str = "GLOBAL_EMAIL_MAILGUN_DOMAIN";
+const MAILGUN_REGION: &str = "GLOBAL_EMAIL_MAILGUN_REGION";
+const POSTMARK_SERVER_TOKEN: &str = "GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN";
+const RESEND_API_KEY: &str = "GLOBAL_EMAIL_RESEND_API_KEY";
 
 /// The variables that hold a password or a key: nobody is told more of them than whether they
 /// are set (`SERVER_EMAIL_SECRET_VARIABLES`).
@@ -78,24 +84,23 @@ const SECRET_VARIABLES: [&str; 7] = [
 
 /// A choice a variable makes: each value as Node keeps it, then as the variable
 /// writes it.
-pub(super) type Choices = &'static [(&'static str, &'static str)];
+type Choices = &'static [(&'static str, &'static str)];
 
-pub(super) const SMTP_TRANSPORT_VALUES: Choices =
-    &[("SMTP", "smtp"), ("Microsoft Graph", "microsoft-graph")];
-pub(super) const SMTP_AUTH_TYPE_VALUES: Choices = &[
+const SMTP_TRANSPORT_VALUES: Choices = &[("SMTP", "smtp"), ("Microsoft Graph", "microsoft-graph")];
+const SMTP_AUTH_TYPE_VALUES: Choices = &[
     (SMTP_AUTH_USERNAME_AND_PASSWORD, "username-and-password"),
     (SMTP_AUTH_OAUTH, "oauth"),
     (SMTP_AUTH_NONE, "none"),
 ];
-pub(super) const SMTP_OAUTH_PROVIDER_TYPE_VALUES: Choices = &[
+const SMTP_OAUTH_PROVIDER_TYPE_VALUES: Choices = &[
     (OAUTH_CLIENT_CREDENTIALS, "client-credentials"),
     (OAUTH_JWT_BEARER, "jwt-bearer"),
 ];
-pub(super) const AMAZON_SES_AUTHENTICATION_TYPE_VALUES: Choices = &[
+const AMAZON_SES_AUTHENTICATION_TYPE_VALUES: Choices = &[
     (AMAZON_SES_ACCESS_KEY, "access-key"),
     (AMAZON_SES_SERVER_IAM_ROLE, "server-iam-role"),
 ];
-pub(super) const MAILGUN_REGION_VALUES: Choices = &[("US", "us"), ("EU", "eu")];
+const MAILGUN_REGION_VALUES: Choices = &[("US", "us"), ("EU", "eu")];
 
 /// What the `GLOBAL_EMAIL_` variables say (`ServerEmailEnvironmentReading`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -135,7 +140,7 @@ impl ServerEmailEnvironmentReading {
 }
 
 /// A value's letters alone, lowercased (`comparable`).
-pub(super) fn comparable(value: &str) -> String {
+fn comparable(value: &str) -> String {
     value
         .to_lowercase()
         .chars()
@@ -144,17 +149,17 @@ pub(super) fn comparable(value: &str) -> String {
 }
 
 /// `a, b and c` (`listed`).
-pub(crate) fn listed(names: &[&str]) -> String {
+pub fn listed(names: &[&str]) -> String {
     joined(names, "and")
 }
 
 /// `a, b or c` (`eitherOf`).
-pub(crate) fn either_of(names: &[&str]) -> String {
+pub fn either_of(names: &[&str]) -> String {
     joined(names, "or")
 }
 
 /// `names` as a sentence lists them: the last after `last_word`, the rest after commas.
-pub(super) fn joined(names: &[&str], last_word: &str) -> String {
+fn joined(names: &[&str], last_word: &str) -> String {
     match names.split_last() {
         Some((last, rest)) if !rest.is_empty() => {
             format!("{} {last_word} {last}", rest.join(", "))
@@ -165,12 +170,12 @@ pub(super) fn joined(names: &[&str], last_word: &str) -> String {
 
 /// The value `written` picks of `values`, `default` when it is empty, and `None` when
 /// it names none of them (`ServerEmailEnvironment.readChoice`, compared by letters).
-pub(super) fn read_choice(
+fn read_choice(
     written: &str,
     values: Choices,
     default: Option<&'static str>,
 ) -> Option<&'static str> {
-    let written = comparable(written.trim_matches(is_js_space));
+    let written = comparable(trim(written));
     if written.is_empty() {
         return default;
     }
@@ -182,8 +187,8 @@ pub(super) fn read_choice(
 
 /// The type `GLOBAL_EMAIL_SERVER_TYPE` names (`readServerType`), `smtp` being Custom
 /// SMTP too.
-pub(super) fn read_server_type(written: &str) -> Option<EmailServerType> {
-    let compared = comparable(written.trim_matches(is_js_space));
+fn read_server_type(written: &str) -> Option<EmailServerType> {
+    let compared = comparable(trim(written));
     if compared.is_empty() {
         return None;
     }
@@ -197,8 +202,8 @@ pub(super) fn read_server_type(written: &str) -> Option<EmailServerType> {
 }
 
 /// A host name alone, with no port, user or path (`isBareHost`).
-pub(super) fn is_bare_host(value: &str) -> bool {
-    let host = value.trim_matches(is_js_space);
+fn is_bare_host(value: &str) -> bool {
+    let host = trim(value);
     if host.is_empty() || host.contains('@') || host.contains('/') || host.contains('[') {
         return false;
     }
@@ -210,8 +215,8 @@ pub(super) fn is_bare_host(value: &str) -> bool {
 
 /// An OAuth token address (`isTokenUrl`): `http(s)://` and a host, no white space, and
 /// one Node's URL reads.
-pub(super) fn is_token_url(value: &str) -> bool {
-    let text = value.trim_matches(is_js_space);
+fn is_token_url(value: &str) -> bool {
+    let text = trim(value);
     let lower = text.to_ascii_lowercase();
     let after_scheme = lower
         .strip_prefix("https://")
@@ -224,7 +229,7 @@ pub(super) fn is_token_url(value: &str) -> bool {
 
 /// An AWS Region code, such as `us-east-1` (`isAwsRegion`).
 pub fn is_aws_region(value: &str) -> bool {
-    let lower = value.trim_matches(is_js_space).to_lowercase();
+    let lower = trim(value).to_lowercase();
     let parts: Vec<&str> = lower.split('-').collect();
     if parts.len() < 3 || parts.len() > 4 || value.encode_utf16().count() > 25 {
         return false;
@@ -240,11 +245,11 @@ pub fn is_aws_region(value: &str) -> bool {
 }
 
 /// The longest sending domain Mailgun takes (`MAX_MAILGUN_DOMAIN_LENGTH`).
-pub(super) const MAX_MAILGUN_DOMAIN_LENGTH: usize = 253;
+const MAX_MAILGUN_DOMAIN_LENGTH: usize = 253;
 
 /// A Mailgun sending domain, such as `mg.example.com` (`isMailgunDomain`).
 pub fn is_mailgun_domain(value: &str) -> bool {
-    let domain = value.trim_matches(is_js_space).to_lowercase();
+    let domain = trim(value).to_lowercase();
     if domain.is_empty() || domain.encode_utf16().count() > MAX_MAILGUN_DOMAIN_LENGTH {
         return false;
     }
@@ -267,7 +272,7 @@ pub fn is_mailgun_domain(value: &str) -> bool {
             .is_some_and(|top| top.chars().any(|c| !c.is_ascii_digit()))
 }
 
-pub(super) fn read_custom_smtp_environment(
+fn read_custom_smtp_environment(
     reader: &mut EnvironmentReader<'_>,
     settings: &mut ServerEmailSettings,
     from_email: Option<String>,
@@ -484,11 +489,11 @@ pub fn server_email_environment_answer(environment: &BTreeMap<String, String>) -
 fn written<'a>(environment: &'a BTreeMap<String, String>, variable: &str) -> &'a str {
     environment
         .get(variable)
-        .map_or("", |written| written.trim_matches(is_js_space))
+        .map_or("", |written| trim(written))
 }
 
 /// [`read_server_email_environment`] of the variables `env` has.
-pub(crate) fn server_email_environment(env: &EnvSource) -> ServerEmailEnvironmentReading {
+pub fn server_email_environment(env: &EnvSource) -> ServerEmailEnvironmentReading {
     let variables: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
         .iter()
         .filter_map(|&name| Some((name.to_owned(), env.get(name)?.to_owned())))
@@ -683,7 +688,7 @@ pub fn read_server_email_environment(
 }
 
 /// The variables an environment reading has read, and what it found wrong.
-pub(super) struct EnvironmentReader<'a> {
+struct EnvironmentReader<'a> {
     value: &'a dyn Fn(&str) -> String,
     read: BTreeSet<&'static str>,
     problems: Vec<String>,
@@ -731,7 +736,7 @@ impl EnvironmentReader<'_> {
 
 /// Where a problem goes among the variables (`variableOrderOf`): the place of the
 /// variable it starts with, or after them all.
-pub(super) fn variable_order_of(problem: &str) -> usize {
+fn variable_order_of(problem: &str) -> usize {
     SERVER_EMAIL_ENVIRONMENT_VARIABLES
         .iter()
         .position(|variable| {
@@ -741,11 +746,11 @@ pub(super) fn variable_order_of(problem: &str) -> usize {
         .unwrap_or(SERVER_EMAIL_ENVIRONMENT_VARIABLES.len())
 }
 
-pub(super) fn non_empty(text: String) -> Option<String> {
+fn non_empty(text: String) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
 /// An address Node's `Email.isValid` takes, as written: one mailbox, in any case.
 pub fn is_valid_email(value: &str) -> bool {
-    is_valid_email_address(value)
+    is_valid_email_strict(value)
 }

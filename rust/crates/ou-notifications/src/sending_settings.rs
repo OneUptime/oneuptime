@@ -9,10 +9,11 @@
 
 use std::sync::Arc;
 
+use ou_auth::server_sending::{can_send_email_publicly, ServerEmailConfig};
 use ou_config::EnvSource;
 use ou_crypto::{hmac_sha256_hex, read_stored_value};
 use parking_lot::RwLock;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -25,6 +26,9 @@ use crate::telephony_config::{SentThrough, ServerTelephonyConfig};
 
 const ENCRYPTION_SECRET: &str = "ENCRYPTION_SECRET";
 const ENCRYPTION_SECRET_PREVIOUS: &str = "ENCRYPTION_SECRET_PREVIOUS";
+
+/// Where `GlobalConfig` keeps what the server remembers of its sends.
+const SENDING_HEALTH_COLUMN: &str = "serverSendingHealth";
 
 /// How much of its hash stands for a recipient.
 const RECIPIENT_KEY_LENGTH: usize = 16;
@@ -122,12 +126,23 @@ async fn email_settings(pool: &PgPool, env: &EnvSource) -> Result<Vec<String>, s
     Ok(describe_email(Some(&saved)))
 }
 
-/// The email settings as they are saved, opened. No row is one that holds nothing.
-async fn saved_email_settings(
-    pool: &PgPool,
-    env: &EnvSource,
-) -> Result<ServerEmailSettings, sqlx::Error> {
-    let columns = SETTINGS_COLUMNS.map(|column| format!(r#""{column}""#));
+/// Whether the server can send email, by what it sends email with and by what it remembers of its
+/// sends (`ServerSendingStatus.canSendEmailPublicly`).
+pub async fn can_send_email(pool: &PgPool) -> Result<bool, sqlx::Error> {
+    let env = environment()?;
+    let row = saved_email_columns(pool).await?;
+    let saved = row.map(|row| ServerEmailConfig {
+        server_sending_health: row.get(SENDING_HEALTH_COLUMN).cloned(),
+        ..ServerEmailConfig::from(&ServerEmailSettings::from_saved_row(&row))
+    });
+    Ok(can_send_email_publicly(saved.as_ref(), &env))
+}
+
+/// The email settings as they are saved, with what the server remembers of its sends. None where
+/// nothing was ever saved.
+async fn saved_email_columns(pool: &PgPool) -> Result<Option<Map<String, Value>>, sqlx::Error> {
+    let columns = SETTINGS_COLUMNS.iter().chain([&SENDING_HEALTH_COLUMN]);
+    let columns: Vec<String> = columns.map(|column| format!(r#""{column}""#)).collect();
     let sql = format!(
         r#"SELECT to_jsonb(saved) FROM (
                SELECT {} FROM "GlobalConfig" WHERE "_id" = $1 AND "deletedAt" IS NULL
@@ -138,7 +153,18 @@ async fn saved_email_settings(
         .bind(Uuid::nil())
         .fetch_optional(pool)
         .await?;
-    let Some(Value::Object(mut row)) = row else {
+    Ok(match row {
+        Some(Value::Object(row)) => Some(row),
+        _ => None,
+    })
+}
+
+/// The email settings as they are saved, opened. No row is one that holds nothing.
+async fn saved_email_settings(
+    pool: &PgPool,
+    env: &EnvSource,
+) -> Result<ServerEmailSettings, sqlx::Error> {
+    let Some(mut row) = saved_email_columns(pool).await? else {
         return Ok(ServerEmailSettings::default());
     };
     let secret = env.encryption_secret_or_default();
