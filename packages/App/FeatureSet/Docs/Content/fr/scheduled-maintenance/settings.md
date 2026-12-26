@@ -87,7 +87,7 @@ L'API et Terraform refusent une règle qui attendrait le début de l'événement
 
 Les propriétaires reçoivent chaque rappel comme **Rappel de maintenance**, activé par e-mail pour chaque nouveau membre. Enregistrer, modifier ou supprimer une règle de rappel réattribue une règle à chaque événement qui n'est pas achevé. Pour arrêter les rappels d'un événement, désactivez **Envoyer des rappels** sur sa page **Paramètres** ; il enregistre dès que vous le basculez.
 
-Ces rappels sont pour votre équipe. Les rappels que reçoivent les abonnés de vos pages de statut avant le début d'un événement se règlent sur l'événement lui-même, sous **Rappels avant l'événement**.
+Ces rappels sont pour votre équipe. Les rappels que reçoivent les abonnés de vos pages de statut avant le début d'un événement se règlent sur l'événement lui-même, sous **Rappels avant l'événement**. Un rappel qui ne peut pas partir à l'échéance est retenté chaque minute jusqu'au début de l'événement ou jusqu'à l'échéance de son prochain rappel, et personne ne le reçoit deux fois. Le fil d'activité de l'événement dit quand un rappel a été abandonné.
 
 ## Paramètres
 

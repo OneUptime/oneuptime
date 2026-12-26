@@ -87,7 +87,7 @@ A API e o Terraform recusam uma regra que esperaria o evento começar e pararia 
 
 Os proprietários recebem cada lembrete como **Lembrete de manutenção**, ativado por e-mail para cada membro novo. Salvar, alterar ou excluir uma regra de lembrete volta a atribuir uma regra a cada evento que ainda não foi concluído. Para parar os lembretes de um evento, desative **Enviar lembretes** na página **Configurações** dele; a chave salva assim que você a aciona.
 
-Esses lembretes são para a sua equipe. Os lembretes que os assinantes das suas páginas de status recebem antes de um evento começar são definidos no próprio evento, em **Lembretes antes do evento**.
+Esses lembretes são para a sua equipe. Os lembretes que os assinantes das suas páginas de status recebem antes de um evento começar são definidos no próprio evento, em **Lembretes antes do evento**. Um lembrete que não pode sair na hora prevista é tentado de novo a cada minuto até o evento começar ou chegar a hora do próximo lembrete, e ninguém o recebe duas vezes. O feed do evento diz quando um foi abandonado.
 
 ## Configurações
 

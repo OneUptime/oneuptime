@@ -8495,6 +8495,13 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/status-page-api/undelivered-report/{}",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/StatusPage/StatusPageUndeliveredReport.tsx"
+      ]
+    },
+    {
       "method": "ANY",
       "path": "/status-page-api/unsubscribe/{}/{}/{}",
       "callers": [

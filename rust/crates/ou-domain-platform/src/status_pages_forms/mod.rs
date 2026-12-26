@@ -472,6 +472,10 @@ fn status_page_api_routes() -> Router<Arc<PlatformDomainState>> {
             "/status-page/test-email-report",
             post(crate::status_page_test_report::post_status_page_test_email_report),
         )
+        .route(
+            "/status-page/undelivered-report/{statusPageId}",
+            get(crate::status_page_undelivered_report::get_status_page_undelivered_report),
+        )
         // -- StatusPage Subscribers --
         .route(
             "/status-page/subscribe/{statusPageId}",

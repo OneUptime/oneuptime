@@ -401,7 +401,7 @@ En Slack- eller Microsoft Teams-kanal får en kort melding: summen og endringen,
 - **E-postadresser** utenfor prosjektet, for eksempel regnskapsførerens, og Slack- og Microsoft Teams-kanaler krever tillatelsen Skyadministrator, eller Prosjektadministrator eller Prosjekteier, fordi OneUptime ikke kan vite hvem som leser dem. De får rapporten slik personen som la dem til, kan lese den, og slutter å få den hvis personen mister tillatelsen. En API-nøkkel kan ikke angi dem. Uten tillatelsen kan du fortsatt endre resten av rapporten og fjerne adresser og kanaler. Hvis personen som la dem til, mister tillatelsen, kan noen som har den, lagre dem på nytt.
 - Den som kan opprette de andre Sky-postene, fra Skymedlem og opp, kan opprette, endre og slette rapporter. Den som har Sky på nivået Leser, kan lese dem.
 
-En rapport går til høyst 200 personer, 25 adresser og 10 kanaler av hvert slag. **Siste utsendelse** viser når den sist ble sendt, og hvem den utelot og hvorfor.
+En rapport går til høyst 200 personer, 25 adresser og 10 kanaler av hvert slag. **Siste utsendelse** viser når den sist ble sendt, og hvem den utelot og hvorfor. En rapport som ikke kan leses når den skal sendes, eller som ikke har nådd frem til alle, prøves igjen hvert minutt til den neste skal sendes, og ingen får den to ganger. **Siste utsendelse** viser **Ikke sendt** så lenge den ikke har nådd noen, og **Forhåndsvisning** viser hva som gikk galt.
 
 ### En del for hvert team
 

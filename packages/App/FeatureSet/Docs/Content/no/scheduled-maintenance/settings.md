@@ -87,7 +87,7 @@ API-et og Terraform avviser en regel som ville ventet til hendelsen starter, og 
 
 Eierne får hver påminnelse som **Påminnelse om vedlikehold**, som er på via e-post for hvert nye medlem. Å lagre, endre eller slette en påminnelsesregel matcher hver hendelse som ikke er fullført, på nytt. For å stoppe påminnelsene for én hendelse slår du av **Send påminnelser** på siden **Innstillinger** for den; den lagres i det øyeblikket du slår den om.
 
-Disse påminnelsene er for teamet ditt. Påminnelsene statussideabonnentene dine får før en hendelse starter, stilles inn på selve hendelsen, under **Påminnelser før hendelsen**.
+Disse påminnelsene er for teamet ditt. Påminnelsene statussideabonnentene dine får før en hendelse starter, stilles inn på selve hendelsen, under **Påminnelser før hendelsen**. En påminnelse som ikke kan sendes når den skal, prøves igjen hvert minutt til hendelsen starter eller den neste påminnelsen skal sendes, og ingen får den to ganger. Hendelsens feed sier når en påminnelse er gitt opp.
 
 ## Innstillinger
 

@@ -87,7 +87,7 @@ Die API und Terraform lehnen eine Regel ab, die auf den Beginn des Ereignisses w
 
 Eigentümer erhalten jede Erinnerung als **Wartungserinnerung**, die für jedes neue Mitglied per E-Mail eingeschaltet ist. Das Speichern, Ändern oder Löschen einer Erinnerungsregel ordnet jedes noch nicht abgeschlossene Ereignis neu zu. Um die Erinnerungen für ein Ereignis zu stoppen, schalten Sie **Erinnerungen senden** auf seiner Seite **Einstellungen** aus; es speichert, sobald Sie den Schalter umlegen.
 
-Diese Erinnerungen sind für Ihr Team. Die Erinnerungen, die die Abonnenten Ihrer Statusseiten vor dem Beginn eines Ereignisses erhalten, legen Sie am Ereignis selbst fest, unter **Erinnerungen vor dem Ereignis**.
+Diese Erinnerungen sind für Ihr Team. Die Erinnerungen, die die Abonnenten Ihrer Statusseiten vor dem Beginn eines Ereignisses erhalten, legen Sie am Ereignis selbst fest, unter **Erinnerungen vor dem Ereignis**. Eine Erinnerung, die zum fälligen Zeitpunkt nicht hinausgehen kann, wird jede Minute erneut versucht, bis das Ereignis beginnt oder seine nächste Erinnerung fällig ist, und niemand bekommt sie zweimal. Der Feed des Ereignisses sagt, wenn eine aufgegeben wurde.
 
 ## Einstellungen
 

@@ -7,6 +7,7 @@ use super::{
     parse_allowed_domains, parse_subscriber_timezones, EventNotificationPayload, IncidentReach,
     LoadedStatusPage, SubscriberNotificationJobKind,
 };
+use crate::begun_notices::BegunNotice;
 use crate::executors::support::ExecutorDeps;
 use ou_db_pg::DbError;
 use ou_model_hooks::subscriber_templates::{custom_field_key, placeholder_names};
@@ -134,6 +135,8 @@ pub(super) struct PreparedSend {
     /// know them by.
     pub(super) affected_status_pages: String,
     pub(super) is_project_blocked: bool,
+    /// What notes who is told, when the next run goes on with what this one could not finish.
+    pub(super) begun: Option<BegunNotice>,
 }
 
 /// The pages of the notification `kind` about `payload`, with what each of them sends it with.
@@ -242,6 +245,7 @@ pub(super) async fn prepare_send(
         is_once_per_address: is_scoped,
         affected_status_pages,
         is_project_blocked: false,
+        begun: None,
     })
 }
 

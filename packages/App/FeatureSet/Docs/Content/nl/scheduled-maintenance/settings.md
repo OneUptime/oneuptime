@@ -87,7 +87,7 @@ De API en Terraform weigeren een regel die zou wachten tot de gebeurtenis begint
 
 Eigenaren krijgen elke herinnering als **Onderhoudsherinnering**, die voor elk nieuw lid per e-mail aanstaat. Een herinneringsregel opslaan, wijzigen of verwijderen koppelt elke gebeurtenis die nog niet voltooid is opnieuw aan een regel. Om de herinneringen voor één gebeurtenis te stoppen, zet je **Herinneringen sturen** uit op haar pagina **Instellingen**; dat slaat op zodra je omschakelt.
 
-Deze herinneringen zijn voor je team. De herinneringen die de abonnees van je statuspagina's krijgen voordat een gebeurtenis begint, stel je in op de gebeurtenis zelf, onder **Herinneringen vóór de gebeurtenis**.
+Deze herinneringen zijn voor je team. De herinneringen die de abonnees van je statuspagina's krijgen voordat een gebeurtenis begint, stel je in op de gebeurtenis zelf, onder **Herinneringen vóór de gebeurtenis**. Een herinnering die niet kan uitgaan wanneer ze aan de beurt is, wordt elke minuut opnieuw geprobeerd tot de gebeurtenis begint of de volgende herinnering aan de beurt is, en niemand krijgt ze twee keer. De feed van de gebeurtenis zegt wanneer er een is opgegeven.
 
 ## Instellingen
 

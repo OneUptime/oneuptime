@@ -585,7 +585,9 @@ pub(crate) struct MaintenanceMove {
 }
 
 /// Runs all post-lock follow-ups when a `ScheduledMaintenance` event changes its current state:
-/// - Clears `nextSubscriberNotificationBeforeTheEventAt` once started (Ongoing or later).
+/// - Clears `nextSubscriberNotificationBeforeTheEventAt` once started (Ongoing or later). A
+///   reminder that was due and is not sent stays for the job that sends them: it says so in the
+///   event's feed.
 /// - On its start, pauses its monitors and puts them in its `changeMonitorStatusToId`: the move
 ///   into Ongoing, or - from a state it was not in progress in - into one of the project's own
 ///   between Ongoing and Ended.
@@ -621,7 +623,7 @@ pub(crate) async fn run_maintenance_state_change_follow_ups(
                    "updatedAt" = NOW()
                WHERE "_id" = $1
                  AND "projectId" = $2
-                 AND "nextSubscriberNotificationBeforeTheEventAt" IS NOT NULL
+                 AND "nextSubscriberNotificationBeforeTheEventAt" > NOW()
                  AND "deletedAt" IS NULL"#,
         )
         .bind(event_id)
