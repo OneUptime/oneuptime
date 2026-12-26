@@ -46,6 +46,7 @@ async fn owners_are_told_which_criteria_of_a_monitor_are_not_judged() -> TestRes
     for part in [
         "&quot;More errors than usual&quot;, &quot;Load &amp; &lt;queue&gt;&quot;",
         "could not read the earlier data",
+        "or could not run a condition&#39;s JavaScript expression to its end",
         "resolve none",
         &link,
     ] {

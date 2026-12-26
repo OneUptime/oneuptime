@@ -1,11 +1,11 @@
 //! What an API or a website answers with is judged and written into records as its text, also when
 //! that is nothing at all, a number or a text that is no JSON (issues #17128 and #17505).
 
+use super::expressions::evaluated;
 use super::records::{check_of, now, Node};
 use super::series_records::Fleet;
 use ou_db_pg::testing::fresh_pool;
 use ou_monitor::criteria::{judge_filter, JudgedMonitor};
-use ou_monitor::js_expression::evaluate_javascript_expression;
 use ou_monitor::records::RecordKind;
 use serde_json::{json, Value};
 use std::error::Error;
@@ -113,7 +113,7 @@ fn whether_a_body_is_json_is_seen_without_its_values() -> TestResult {
 
 /// A text was `{{responseBody.data}}` to an expression, and is `{{responseBody}}` as well.
 #[tokio::test]
-async fn an_expression_reads_a_text_by_both_of_its_names() {
+async fn an_expression_reads_a_text_by_both_of_its_names() -> TestResult {
     let text = answered("state: \"down\"");
     for name in ["{{responseBody}}", "{{responseBody.data}}"] {
         for (expression, is_met) in [
@@ -121,15 +121,16 @@ async fn an_expression_reads_a_text_by_both_of_its_names() {
             (format!("\"{name}\".includes(\"down\")"), true),
             (format!("{name}.length === 3"), false),
         ] {
-            let met = evaluate_javascript_expression("API", &text, &expression, true).await;
+            let met = evaluated("API", &text, &expression, true).await?;
             assert_eq!(met.is_some(), is_met, "{expression}");
         }
     }
     // The field of an object is what the object says it is.
     let object = answered(r#"{"data":"up"}"#);
     let expression = "{{responseBody.data}} === 'up'";
-    let met = evaluate_javascript_expression("API", &object, expression, true).await;
+    let met = evaluated("API", &object, expression, true).await?;
     assert!(met.is_some());
+    Ok(())
 }
 
 /// From the check to the incident, and back.

@@ -148,7 +148,9 @@ Três coisas para observar:
 
 ## Limites
 
-Uma expressão tem 5 segundos para ser executada. Uma que leva mais tempo, ou que lança um erro, não corresponde, e o erro é escrito no log do servidor do OneUptime.
+Uma expressão que lança um erro não corresponde, e o erro é escrito no log do servidor do OneUptime.
+
+Uma expressão tem 5 segundos para ser executada e 128 MB de memória, e com seus valores preenchidos pode ter 16 MB de texto. Uma que precisa de mais não dá resposta, então o critério dela não é julgado nessa verificação, a não ser que os outros filtros dele decidam: ele não abre nada, o que abriu continua aberto, e o status que definiu permanece. Os **Registros de monitoramento** dizem por quê. Se isso durar uma hora, os proprietários do monitor são avisados uma vez.
 
 ## Solução de problemas
 

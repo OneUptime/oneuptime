@@ -107,6 +107,7 @@ impl ScriptEngineDriver for FakeWasmDriver {
             captured_metrics: vec![],
             script_error: None,
             has_engine_stopped: false,
+            was_cut_short: false,
             fuel_consumed: 1,
             peak_memory_bytes: 128,
             elapsed_ms: 0,
@@ -990,4 +991,45 @@ async fn an_error_of_the_engine_s_own_is_told_from_one_of_the_script_s() {
     // A script may say the same of itself.
     let thrown = run("throw new Error('The script stopped without a result');").await;
     assert_eq!(thrown, (says, false));
+}
+
+/// Nobody knows what a script would have come to that a limit ended. One that throws has said what
+/// it has to say.
+#[tokio::test]
+async fn a_run_that_was_cut_short_is_told_from_one_that_failed() {
+    let few_steps = || SandboxOptions {
+        fuel_limit: 10_000,
+        ..SandboxOptions::default()
+    };
+    let little_time = || SandboxOptions {
+        fuel_limit: u64::MAX,
+        script_timeout_ms: 200,
+        ..SandboxOptions::default()
+    };
+    let little_memory = || SandboxOptions {
+        memory_limit_bytes: 1024 * 1024,
+        ..SandboxOptions::default()
+    };
+    let no_time = || SandboxOptions {
+        remaining_workflow_ms: Some(0),
+        ..SandboxOptions::default()
+    };
+    for (code, options, was_cut_short) in [
+        ("while (true) {}", few_steps(), true),
+        ("while (true) {}", little_time(), true),
+        ("return 'x'.repeat(2 * 1024 * 1024);", little_memory(), true),
+        ("return 1;", no_time(), true),
+        ("return 1;", few_steps(), false),
+        ("return (;", few_steps(), false),
+        ("return missing.field;", few_steps(), false),
+        (
+            "throw new Error('Script execution timed out.');",
+            few_steps(),
+            false,
+        ),
+    ] {
+        let ran = SandboxRunner::new().run_code(code, options).await;
+        assert_eq!(ran.was_cut_short, was_cut_short, "{code}: {ran:?}");
+        assert!(ran.script_error.is_some() || !was_cut_short, "{ran:?}");
+    }
 }
