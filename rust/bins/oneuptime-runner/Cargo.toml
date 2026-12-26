@@ -39,4 +39,5 @@ tracing.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+ou-runtime = { workspace = true, features = ["testing"] }
 tempfile.workspace = true

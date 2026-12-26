@@ -437,6 +437,7 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 | `status.live.failed` | شمارنده | `1` | — | پاسخ‌هایی به `/status/live` که گفتند زنده نیست |
 | `status.dependency.check.count` | شمارنده | `1` | `dependency`، `outcome` | پاسخ‌ها به `/status/database`، `/status/analytics-database` و `/status/global-cache`، بر اساس `dependency` و `outcome` |
 | `oneuptime.log.count` | شمارنده | `1` | `severity` | خط‌هایی که OneUptime در لاگ نوشت، بر اساس `severity` |
+| `oneuptime.log.dropped.count` | Counter | `1` | — | Lines OneUptime did not print, because its output was read more slowly than it logged |
 | `oneuptime.fault.count` | شمارنده | `1` | `error.class`، `error.type` | خطاهایی که OneUptime با آن‌ها روبه‌رو شد، بر اساس `error.class` و `error.type`، از جمله آن‌هایی که از فهرست مسائل آن کنار گذاشته می‌شوند |
 | `otel.sdk.processor.log.processed` | شمارنده | `1` | `error.type` | خط‌های لاگ فرستاده‌شده از راه OTLP؛ `error.type` برای آن‌هایی که از دست رفتند `queue_full` یا `export_failed` را می‌گوید |
 | `otel.sdk.processor.log.queue.size` | گِیج | `1` | — | خط‌های لاگی که منتظر فرستاده شدن‌اند |

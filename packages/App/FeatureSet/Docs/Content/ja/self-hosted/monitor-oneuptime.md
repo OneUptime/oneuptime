@@ -437,6 +437,7 @@ OneUptime のすべてのプロセスがこれらを記録します。Prometheus
 | `status.live.failed` | カウンター | `1` | — | 動作していないと答えた `/status/live` への応答 |
 | `status.dependency.check.count` | カウンター | `1` | `dependency`, `outcome` | `/status/database`、`/status/analytics-database`、`/status/global-cache` への応答。`dependency` と `outcome` ごと |
 | `oneuptime.log.count` | カウンター | `1` | `severity` | OneUptime がログに書いた行。`severity` ごと |
+| `oneuptime.log.dropped.count` | Counter | `1` | — | Lines OneUptime did not print, because its output was read more slowly than it logged |
 | `oneuptime.fault.count` | カウンター | `1` | `error.class`, `error.type` | OneUptime が遭遇したエラー。`error.class` と `error.type` ごとで、「問題」の一覧に載せないものも含みます |
 | `otel.sdk.processor.log.processed` | カウンター | `1` | `error.type` | OTLP で送ったログの行。失われたものは、`error.type` が `queue_full` または `export_failed` |
 | `otel.sdk.processor.log.queue.size` | ゲージ | `1` | — | 送信を待っているログの行 |

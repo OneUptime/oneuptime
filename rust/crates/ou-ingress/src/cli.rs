@@ -130,6 +130,8 @@ async fn stopped(mut stopping: watch::Receiver<bool>) {
 /// As `node CertificateFetch.js` did: the status checks answered on `PORT`,
 /// and the certificates copied from the app until it cannot ask it.
 async fn copy_from_the_app(env: Env, stop: Wait) -> i32 {
+    // The status checks do not wait for whoever reads the log.
+    ou_runtime::printing::start_thread();
     let port = status::port_of(&env);
     let from_app = Arc::new(from_app(env));
     let listener = match status::listen(port).await {
@@ -176,6 +178,8 @@ pub fn postgres_options(settings: &PostgresSettings) -> PgConnectOptions {
 /// `PORT` at once, PostgreSQL connected to until it answers, then the three
 /// jobs run for as long as this runs.
 async fn from_database(env: Env, stop: Wait) -> i32 {
+    // The status checks do not wait for whoever reads the log.
+    ou_runtime::printing::start_thread();
     let log: Arc<dyn Log> = Arc::new(ServiceLog::from_env(&env));
     // The settings read from files (SecretFiles.ts): one that cannot be
     // read stops the sidecar, saying why.

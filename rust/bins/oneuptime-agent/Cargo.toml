@@ -25,5 +25,6 @@ windows-service.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+ou-runtime = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
