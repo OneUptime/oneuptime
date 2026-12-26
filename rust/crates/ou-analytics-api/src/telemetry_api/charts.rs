@@ -166,16 +166,21 @@ pub(super) fn points_as_drawn(mut rows: Vec<Value>) -> Vec<Value> {
     rows
 }
 
-/// Keeps the rows a resource dimension is of: a host's rows for the hosts, a service's for the
-/// services (`TraceAggregationService.ts:2760`).
-pub(super) fn append_resource_dimension_filters(stmt: &mut Statement, fields: &[String]) {
+/// Keeps the rows of the kinds of resource among `fields`: a host's rows for the hosts.
+pub(super) fn append_resource_kind_filters(stmt: &mut Statement, fields: &[String]) {
     for field in fields {
-        let field = normalize_facet_key(field);
-        if let Some(service_type) = resource_facet_service_type(field) {
-            append_primary_entity_type_is(stmt, service_type, false);
-        } else if field == "primaryEntityId" {
-            append_primary_entity_type_is_service(stmt, false);
+        if let Some(kind) = resource_facet_service_type(normalize_facet_key(field)) {
+            append_primary_entity_type_is(stmt, kind, false);
         }
+    }
+}
+
+/// Keeps the same, and a service's rows for the services (`TraceAggregationService.ts:2760`).
+pub(super) fn append_resource_dimension_filters(stmt: &mut Statement, fields: &[String]) {
+    append_resource_kind_filters(stmt, fields);
+    let is_service = |field: &String| normalize_facet_key(field) == "primaryEntityId";
+    if fields.iter().any(is_service) {
+        append_primary_entity_type_is_service(stmt, false);
     }
 }
 
