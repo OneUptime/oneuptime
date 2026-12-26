@@ -18,7 +18,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
-use ou_db_pg::{DbError, PgRow};
+use ou_db_pg::{DbError, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_log::EmailLogRow;
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -30,9 +30,12 @@ use ou_notifications::email_store::EmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::notification_records::NotificationRecords;
 use ou_notifications::router::alt_callbacks::AltProviderCallbackSecrets;
-use ou_notifications::router::{EmailEventSecrets, NotificationRouterState};
+use ou_notifications::router::{
+    EmailEventSecrets, NotificationRouterState, PgNotificationDataStore,
+};
 use ou_runtime::testing::PrintedLog;
 use ou_runtime::{build_runtime_router, RuntimeState};
+use ou_testkit::{or_skip, CapturedLog};
 use serde_json::{json, Value};
 use sha2::Sha256;
 use std::collections::HashMap;
@@ -563,6 +566,82 @@ async fn postmark_events_need_the_saved_basic_credentials() -> TestResult {
     .await?;
     assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
     assert!(!refused.error()?.is_empty());
+    Ok(())
+}
+
+/// The guides of the mail services and of OneUptime Health have an administrator search the log
+/// for "email event": a post that is refused is there with its service, the status and why, and
+/// another one within the minute is not.
+#[tokio::test]
+async fn a_refused_post_of_email_events_is_in_the_log_with_why() -> TestResult {
+    let secrets = EmailEventSecrets {
+        postmark_basic_username: Some("hooks".to_owned()),
+        postmark_basic_password: Some("s3cret".to_owned()),
+        ..EmailEventSecrets::default()
+    };
+    let bad = format!("Basic {}", STANDARD.encode("hooks:guess"));
+    let headers = [("authorization", bad.as_str())];
+    let event = r#"{"RecordType":"Bounce","Email":"somebody@example.com"}"#;
+    let log = CapturedLog::default();
+    let listening = log.listen();
+    for _ in 0..3 {
+        let refused = post_event(secrets.clone(), "postmark", &headers, event).await?;
+        assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    }
+    let not_set_up = post_event(secrets, "sendgrid", &[], event).await?;
+    assert_eq!(not_set_up.status, StatusCode::FORBIDDEN);
+    drop(listening);
+    let mut lines = log.lines();
+    lines.retain(|line| line.contains("email event"));
+    assert_eq!(
+        lines,
+        [
+            "WARN Refused a post of Postmark's email events (HTTP 401): Postmark Basic Authorization mismatch.",
+            "WARN Refused a post of SendGrid's email events (HTTP 403): nothing is saved to check this mail service's events with.",
+        ]
+    );
+    Ok(())
+}
+
+/// An event that cannot be written is in the log too, and its mail service is asked for it again.
+#[tokio::test]
+async fn an_email_event_that_could_not_be_written_is_in_the_log() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+    let service = Arc::new(PgService::new(executor, PgServiceConfig::default()));
+    let store = PgNotificationDataStore::new(pool.clone(), service);
+    let app = router(NotificationRouterState {
+        email_event_secrets: EmailEventSecrets {
+            postmark_basic_username: Some("hooks".to_owned()),
+            postmark_basic_password: Some("s3cret".to_owned()),
+            ..EmailEventSecrets::default()
+        },
+        data_store: Some(Arc::new(store)),
+        ..NotificationRouterState::default()
+    });
+    pool.close().await;
+    let good = format!("Basic {}", STANDARD.encode("hooks:s3cret"));
+    let event = json!({ "RecordType": "Delivery", "MessageID": "m-1", "Recipient": "somebody@example.com" });
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/notification/email/events/postmark")
+        .header("authorization", good)
+        .body(Body::from(event.to_string()))?;
+    let log = CapturedLog::default();
+    let listening = log.listen();
+    let answered = send(&app, request).await?;
+    drop(listening);
+    assert_eq!(answered.status, StatusCode::SERVICE_UNAVAILABLE);
+    let mut lines = log.lines();
+    lines.retain(|line| line.contains("email event"));
+    let [line] = lines.as_slice() else {
+        return Err(format!("{lines:?}").into());
+    };
+    assert!(
+        line.starts_with("ERROR Could not write 1 email event(s) of Postmark, which is asked to send them again (HTTP 503): "),
+        "{line}"
+    );
+    assert!(!line.contains("somebody@example.com"), "{line}");
     Ok(())
 }
 

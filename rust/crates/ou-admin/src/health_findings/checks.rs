@@ -176,7 +176,9 @@ impl PgInstallationHealthFindings {
                 }
             }
             Ok(Err(err)) => {
-                tracing::error!(error = %err, "OneUptime Health could not read when OneUptime was not receiving.");
+                tracing::warn!(
+                    "AdminHealth: could not read when OneUptime was not receiving, so neither its downtime nor its lost telemetry is checked: {err}"
+                );
                 checks.push(unchecked_receiving_finding(self.install_kind));
                 checks.not_run(
                     RECEIVING_CHECK,

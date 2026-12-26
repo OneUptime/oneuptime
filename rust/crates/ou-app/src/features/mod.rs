@@ -632,8 +632,17 @@ impl Composition {
     /// (`FleetProcessRegistry.start`), which OneUptime Health > Running
     /// processes lists; and in the change log, with the version it changed
     /// to (`InstanceChangeRecorder.recordProcessStarted`). Neither waits, and
-    /// neither can fail the boot.
+    /// neither can fail the boot. From here on its log says, too, what stops
+    /// with the license and what resumes.
     fn say_it_runs(&self) {
+        let gate = self.gate.clone();
+        crate::licensing::watch(
+            self.edition.is_enterprise(),
+            crate::billing_enabled(&self.env),
+            self.database.licensing(),
+            self.datastores.postgres.clone(),
+            async move { gate.wait_for_shutdown().await },
+        );
         let app_role = self.config.role.as_str();
         let report = fleet_processes::FleetProcessReport {
             role: fleet_processes::fleet_role_of_app_role(app_role).to_string(),

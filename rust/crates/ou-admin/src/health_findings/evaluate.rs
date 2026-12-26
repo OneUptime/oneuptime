@@ -23,7 +23,8 @@ use crate::enterprise_license::ENTERPRISE_LICENSE_CHECK;
 use crate::extended_channels::ExtendedChannelFacts;
 use crate::global_probe_release::release_since;
 use crate::health_catalogue::{
-    catalogue, unchecked, unchecked_finding, UncheckedReason, NOT_MADE_BY_THIS_RELEASE,
+    catalogue, log_unchecked, unchecked, unchecked_finding, UncheckedReason,
+    NOT_MADE_BY_THIS_RELEASE,
 };
 use crate::host_checks::{read_host_checks, HostChecksReport};
 use crate::network_check::{NetworkCheckResult, NetworkCheckStore};
@@ -747,11 +748,10 @@ fn finish_health_report(checks: Checks, inputs: HealthReportInputs) -> Installat
         not_run,
         left_out,
     } = checks;
-    findings.extend(
-        not_run
-            .iter()
-            .filter_map(|(check, reason)| unchecked_finding(check, reason)),
-    );
+    for (check, reason) in &not_run {
+        log_unchecked(check, reason);
+        findings.extend(unchecked_finding(check, reason));
+    }
     // Every finding, worst first, as Node's `evaluate` answered: what to fix, then what is
     // worth a look, each level in the order its checks found them.
     findings.sort_by_key(|finding| finding.level.rank());

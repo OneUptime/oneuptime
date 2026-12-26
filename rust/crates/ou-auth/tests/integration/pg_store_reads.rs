@@ -11,7 +11,7 @@ use ou_auth::router::{
     PrivateResourceKind, PrivateSsoBinding, PrivateSsoMethod, PrivateUserRecord,
     SamlProviderConfig, SamlSessionSignIn, UserRecord,
 };
-use ou_auth::saml::SamlNameId;
+use ou_auth::saml::{GlobalSsoAttachment, SamlNameId};
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use ou_testkit::or_skip;
 use serde_json::json;
@@ -460,6 +460,64 @@ async fn a_database_that_cannot_be_reached_is_unavailable() -> TestResult {
             assert_eq!(why, IDENTITY_STORE_UNAVAILABLE_MESSAGE);
         }
         other => return Err(format!("a closed database answered {other:?}").into()),
+    }
+    Ok(())
+}
+
+/// A project that a provider of the server's own is attached to with teams of another project is
+/// named with how many they are: not its own teams, nor one that was deleted, nor an attachment
+/// that is off.
+#[tokio::test]
+async fn the_attached_projects_with_teams_of_another_project_are_found() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    let ids: Vec<String> = (0..7).map(|_| Uuid::new_v4().to_string()).collect();
+    let [ours, theirs, off, own_team, their_team, their_second, deleted] = ids.as_slice() else {
+        return Err("seven ids".into());
+    };
+    let of_theirs = [their_team, their_second, deleted].map(String::clone);
+    store
+        .seed_project(ours, std::slice::from_ref(own_team), None)
+        .await?;
+    store.seed_project(theirs, &of_theirs, None).await?;
+    let attached = |project_id: &String, is_enabled, teams: &[&String]| GlobalSsoAttachment {
+        project_id: project_id.clone(),
+        is_enabled,
+        valid_team_ids: teams.iter().map(|team| team.to_string()).collect(),
+    };
+    let saml = Uuid::new_v4().to_string();
+    store
+        .seed_saml_provider(&SamlProviderConfig {
+            id: saml.clone(),
+            owner_id: None,
+            name: "Okta".to_string(),
+            description: "Our staff".to_string(),
+            is_enabled: true,
+            sign_on_url: "https://idp.example.com/sso".to_string(),
+            sign_out_url: None,
+            sign_out_of_identity_provider: false,
+            issuer_url: "https://idp.example.com".to_string(),
+            public_certificate_pem: "certificate".to_string(),
+            default_team_ids: Vec::new(),
+            disable_sign_up_with_sso: false,
+            global_attachments: vec![
+                attached(ours, true, &[own_team, their_team, their_second, deleted]),
+                attached(theirs, true, &[their_team]),
+                attached(off, false, &[their_team]),
+            ],
+        })
+        .await?;
+    sqlx::query(r#"UPDATE "Team" SET "deletedAt" = now() WHERE "_id" = $1"#)
+        .bind(Uuid::parse_str(deleted)?)
+        .execute(&pool)
+        .await?;
+
+    let found = store.teams_of_other_projects("GlobalSSO", &saml).await?;
+    assert_eq!(found, [(ours.clone(), 2)]);
+    // The other kind of provider has no attachment by that id, and a project's has none at all.
+    for provider_type in ["GlobalOIDC", "ProjectSSO"] {
+        let found = store.teams_of_other_projects(provider_type, &saml).await?;
+        assert!(found.is_empty(), "{provider_type}: {found:?}");
     }
     Ok(())
 }

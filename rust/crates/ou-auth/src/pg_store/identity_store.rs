@@ -1483,6 +1483,15 @@ impl IdentityStore for PgIdentityStore {
             .await
     }
 
+    async fn teams_of_other_projects(
+        &self,
+        provider_type: &str,
+        provider_id: &str,
+    ) -> Result<Vec<(String, i64)>, AuthError> {
+        self.pg_teams_of_other_projects(provider_type, provider_id)
+            .await
+    }
+
     async fn list_global_saml_providers(&self) -> Result<Vec<SamlProviderConfig>, AuthError> {
         self.pg_list_global_saml_providers().await
     }

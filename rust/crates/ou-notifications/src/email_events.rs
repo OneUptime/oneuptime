@@ -58,6 +58,18 @@ struct Written {
     at: Option<DateTime<Utc>>,
 }
 
+/// The name of a mail service, as a sentence says it.
+pub(crate) fn service_name(service: DeliveryProvider) -> &'static str {
+    match service {
+        DeliveryProvider::SendGrid => "SendGrid",
+        DeliveryProvider::Mailgun => "Mailgun",
+        DeliveryProvider::Postmark => "Postmark",
+        DeliveryProvider::Resend => "Resend",
+        DeliveryProvider::AmazonSes => "Amazon SES",
+        _ => "The mail service",
+    }
+}
+
 /// What `service` says in the `body` it posted.
 pub(crate) fn read(service: DeliveryProvider, body: &Value) -> Vec<EmailEvent> {
     let written: Vec<Option<Written>> = match service {
@@ -306,14 +318,7 @@ impl EmailEvent {
     /// What the email's log says after it (`EmailEventRecorder.getStatusMessage`). `before` is
     /// what it said of the send.
     pub(crate) fn log_message(&self, before: &str) -> String {
-        let service = match self.service {
-            DeliveryProvider::SendGrid => "SendGrid",
-            DeliveryProvider::Mailgun => "Mailgun",
-            DeliveryProvider::Postmark => "Postmark",
-            DeliveryProvider::Resend => "Resend",
-            DeliveryProvider::AmazonSes => "Amazon SES",
-            _ => "The mail service",
-        };
+        let service = service_name(self.service);
         let reported = match self.kind {
             Bounced => return to_email_status_message(&self.bounce_words()),
             Delivered => {

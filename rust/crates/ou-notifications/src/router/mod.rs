@@ -49,6 +49,7 @@ mod answers;
 pub mod auth;
 pub mod call_keypad;
 mod callback_gateway_handlers;
+mod email_event_refusals;
 mod email_handlers;
 pub mod incoming_call;
 mod message_senders;

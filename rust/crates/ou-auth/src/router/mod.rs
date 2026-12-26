@@ -8,6 +8,7 @@
 //! - `/api/user-webauthn/*`: Authenticated WebAuthn/Passkey Registration.
 
 mod account;
+mod global_sso_log;
 mod helpers;
 mod oidc;
 mod private_users;

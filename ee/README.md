@@ -231,9 +231,10 @@ Single sign-on is not affected: its routes have no license gate, and "Require
 SSO to sign in" stays enforced whatever the license state.
 
 Nothing is deleted or changed. When a license is activated, everything resumes
-without a restart. `isFeatureActive` logs a warning once when features stop
-and an info line when they resume, and the relaxed SCIM team locks are listed
-by `packages/Common/Server/Utils/RelaxedScimTeamLocksReport.ts`.
+without a restart. Each process reads the license once a minute
+(`rust/crates/ou-app/src/licensing/watch.rs`) and logs a warning once when
+features stop and an info line when they resume, with the projects whose SCIM
+team locks are lifted or enforced again.
 
 An **unknown** license state never stops SCIM or audit logging or relaxes the
 SCIM team locks: before the first license snapshot has loaded, when reading

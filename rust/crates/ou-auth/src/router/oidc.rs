@@ -1274,6 +1274,10 @@ pub(super) async fn complete_global_sso_login(
         sign_in_again,
     } = completion;
     let is_mobile = is_mobile_sso_callback(provider_id, headers, relay_state, oidc_mobile_flow);
+    if !attachments.is_empty() {
+        let store = state.store.as_ref();
+        global_sso_log::teams_of_other_projects(store, provider_type, provider_id).await;
+    }
     // A sign-in the provider vouched for that OneUptime refuses, for the audit log of every
     // project the account's person is a member of (issue #6788), after the answer. The server's
     // own provider: every project's entry names it.
@@ -1302,9 +1306,10 @@ pub(super) async fn complete_global_sso_login(
             (u, Some(under_way))
         }
         None => {
-            if GlobalSsoProvisioning::newcomer_refusal(disable_sign_up_with_sso, attachments)
-                .is_some()
+            if let Some(refusal) =
+                GlobalSsoProvisioning::newcomer_refusal(disable_sign_up_with_sso, attachments)
             {
+                global_sso_log::turned_away(provider_type, provider_name, provider_id, refusal);
                 return Ok(sso_invite_refusal_response(
                     state,
                     "You need to be invited.",
@@ -1333,10 +1338,13 @@ pub(super) async fn complete_global_sso_login(
         {
             continue;
         }
-        let _ = state
+        let joined = state
             .store
             .add_user_to_project_teams(&att.project_id, &user.id, &att.valid_team_ids)
             .await?;
+        if joined == SsoTeamMembershipOutcome::NoRoom {
+            global_sso_log::no_room(provider_type, &user.id, &att.project_id);
+        }
     }
     refresh_all_permissions(state, &user).await?;
 
