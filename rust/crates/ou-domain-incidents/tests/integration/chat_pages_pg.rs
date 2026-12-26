@@ -29,7 +29,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::on_call_world::{
-    signed_in, Kind, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, DAN, EVE, FAY,
+    signed_in, Kind, Level, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, DAN, EVE, FAY,
     PROJECT, TEAM,
 };
 
@@ -562,6 +562,56 @@ async fn a_form_pages_whomever_it_offers() -> TestResult {
         .all(|told| told.starts_with("📟 Started on-call policy Primary for Alert #")));
     // The run of the policy of the last one is a message of its own.
     assert_eq!(chat.slack.shown_in(OPS).len(), 6);
+    Ok(())
+}
+
+/// The form names whom a page to a schedule goes to now, whatever the roster says: whoever covers
+/// for the person on call, unless they are no member of the project, or cover what one policy
+/// pages only. A page from a chat names no policy.
+#[tokio::test]
+async fn the_form_names_whom_a_page_to_a_schedule_goes_to() -> TestResult {
+    let chat = ou_testkit::or_skip!(Chat::new().await?);
+    let w = &chat.on_call;
+    let later = Utc::now() + chrono::Duration::hours(1);
+    w.schedule("Holidays", &[]).await?;
+    // Dan took over after the roster was worked out.
+    w.on_call_now("Nightly", CAT).await?;
+    w.away(CAT, Some(DAN), later).await?;
+    // Ada covers for Bob in what one policy pages, and the roster names her.
+    let office = w.on_call_now("Office", BOB).await?;
+    let level = Level {
+        schedules: &[office],
+        minutes: 5,
+        ..Level::default()
+    };
+    let weekdays = w.policy_of("Weekdays", &[level]).await?;
+    w.away_from(Some(weekdays), BOB, Some(ADA), later).await?;
+    sqlx::query(
+        r#"UPDATE "OnCallDutyPolicySchedule" SET "currentUserIdOnRoster" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(office)
+    .bind(ADA)
+    .execute(&w.pool)
+    .await?;
+    w.on_call_now("Weekend", FAY).await?;
+    w.away(FAY, Some(EVE), later).await?;
+
+    chat.command("U0ADA", OPS, "page").await?;
+    let form = chat.form(1).await?;
+    let schedules = [
+        "Holidays (nobody on call now)",
+        "Nightly (Dan Rather on call now)",
+        "Office (Bob Kahn on call now)",
+        "Weekend (Fay Wray on call now)",
+    ];
+    assert_eq!(form.offers()[0], ("On-call schedules", schedules.to_vec()));
+    let paged = ["Dan", "Bob", "Fay"];
+    for (picked, person) in schedules.into_iter().skip(1).zip(paged) {
+        let title = format!("For {person}");
+        chat.submit(&form, &[picked], &title).await?;
+        let alert = w.alert_called(&title).await?;
+        assert_eq!(w.paged(Kind::Alert, alert, 1).await?, [person], "{picked}");
+    }
     Ok(())
 }
 

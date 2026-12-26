@@ -1,6 +1,7 @@
 //! What a page says of whom it reached, and of whom it did not (`nameOutcome`, `getSummary`).
 
 use std::collections::HashMap;
+use std::fmt;
 
 use ou_notifications::on_call_pages::{PageError, PagedPerson, StartedPolicy};
 use uuid::Uuid;
@@ -25,6 +26,12 @@ impl Person {
     }
 }
 
+/// A fault of the server's: why is in the log.
+fn unknown_who_is_on_call(error: &dyn fmt::Display) -> PageError {
+    tracing::error!(%error, "Who is on call now could not be worked out for a page");
+    PageError::Failed
+}
+
 /// Everybody a page reached and did not, by name (`nameOutcome`).
 #[derive(Debug, Default)]
 pub(super) struct NamedOutcome {
@@ -35,6 +42,53 @@ pub(super) struct NamedOutcome {
 }
 
 impl OnCallPager {
+    /// Who a page to each of these schedules goes to now, by name.
+    pub(super) async fn on_call_now(
+        &self,
+        project_id: Uuid,
+        schedule_ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, String>, PageError> {
+        let schedule_ids: Vec<String> = schedule_ids.iter().map(Uuid::to_string).collect();
+        let on_call = self
+            .engine
+            .on_call_in_schedules(&project_id.to_string(), &schedule_ids)
+            .await
+            .map_err(|error| unknown_who_is_on_call(&error))?;
+        let on_call: Vec<(Uuid, Uuid)> = on_call
+            .iter()
+            .filter_map(|(schedule, person)| {
+                Some((
+                    Uuid::parse_str(schedule).ok()?,
+                    Uuid::parse_str(person).ok()?,
+                ))
+            })
+            .collect();
+        let ids: Vec<Uuid> = on_call.iter().map(|(_, person)| *person).collect();
+        let people = self
+            .people(&ids)
+            .await
+            .map_err(|error| unknown_who_is_on_call(&error))?;
+        Ok(on_call
+            .into_iter()
+            .map(|(schedule, person)| {
+                let name = people.get(&person).map_or("Someone", Person::shown_as);
+                (schedule, name.to_string())
+            })
+            .collect())
+    }
+
+    async fn people(&self, ids: &[Uuid]) -> Result<HashMap<Uuid, Person>, sqlx::Error> {
+        let people: Vec<Person> =
+            sqlx::query_as(r#"SELECT "_id", "name", "email" FROM "User" WHERE "_id" = ANY($1)"#)
+                .bind(ids)
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(people
+            .into_iter()
+            .map(|person| (person.id, person))
+            .collect())
+    }
+
     /// Who a direct page reached and did not, by name (`nameOutcome`): the people from the
     /// project's users, the teams and schedules from what the page names.
     pub(super) async fn name_outcome(
@@ -55,16 +109,10 @@ impl OnCallPager {
             .flatten()
             .filter_map(|id| Uuid::parse_str(id).ok())
             .collect();
-        let people: Vec<Person> =
-            sqlx::query_as(r#"SELECT "_id", "name", "email" FROM "User" WHERE "_id" = ANY($1)"#)
-                .bind(&ids)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|error| could_not_be_sent(&error))?;
-        let people = people
-            .into_iter()
-            .map(|person| (person.id, person))
-            .collect();
+        let people = self
+            .people(&ids)
+            .await
+            .map_err(|error| could_not_be_sent(&error))?;
         let names = Names { people, targets };
         Ok(NamedOutcome {
             paged: outcome

@@ -941,6 +941,17 @@ impl OnCallWorld {
         cover: Option<Uuid>,
         until: DateTime<Utc>,
     ) -> TestResult {
+        self.away_from(None, person, cover, until).await
+    }
+
+    /// The same for what `policy` pages only, or for every policy.
+    pub(crate) async fn away_from(
+        &self,
+        policy: Option<Uuid>,
+        person: Uuid,
+        cover: Option<Uuid>,
+        until: DateTime<Utc>,
+    ) -> TestResult {
         self.store
             .upsert_override(StoredUserOverride {
                 id: Uuid::new_v4().to_string(),
@@ -948,7 +959,7 @@ impl OnCallWorld {
                 record: UserOverrideRecord {
                     override_user_id: person.to_string(),
                     route_alerts_to_user_id: cover.map(|cover| cover.to_string()),
-                    on_call_duty_policy_id: None,
+                    on_call_duty_policy_id: policy.map(|policy| policy.to_string()),
                     starts_at: Utc::now() - Duration::hours(1),
                     ends_at: until,
                 },

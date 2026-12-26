@@ -2,6 +2,7 @@
 //! workflow's Page steps. The incidents domain sends them. This crate cannot reach it, so the
 //! server fills an [`OnCallPagesRelay`] once it has built the domain.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
@@ -160,6 +161,14 @@ pub enum PageError {
 pub trait OnCallPages: Send + Sync + fmt::Debug {
     /// Pages whom `request` names. A target that cannot be found does not stop the others.
     async fn page(&self, request: PageRequest) -> Result<PageResult, PageError>;
+
+    /// Who a page to each of these schedules of the project goes to now, by schedule: their name,
+    /// else their email address. A schedule nobody is on call in is left out.
+    async fn on_call_now(
+        &self,
+        project_id: Uuid,
+        schedule_ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, String>, PageError>;
 
     /// Posts the run's message now where the run is shown, or brings it up to date there.
     async fn show_run(&self, run_id: Uuid);
