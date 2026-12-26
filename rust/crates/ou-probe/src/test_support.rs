@@ -1,14 +1,16 @@
 //! Shared helpers for `ou-probe` unit tests.
 
 use crate::monitors::snmp::{
-    compare_oid_str, decode_snmp_message, encode_snmp_v1_v2c_message, oid_is_under, SnmpMessage,
-    SnmpValue, SnmpVarbind, SnmpVersion, PDU_GET_BULK_REQUEST, PDU_GET_NEXT_REQUEST,
-    PDU_GET_REQUEST, PDU_GET_RESPONSE,
+    compare_oid_str, decode_snmp_message, encode_snmp_v1_v2c_message, encode_snmp_v3_pdu_message,
+    oid_is_under, SnmpMessage, SnmpV3Pdu, SnmpV3SecurityContext, SnmpValue, SnmpVarbind,
+    SnmpVersion, PDU_GET_BULK_REQUEST, PDU_GET_NEXT_REQUEST, PDU_GET_REQUEST, PDU_GET_RESPONSE,
+    PDU_REPORT,
 };
 use parking_lot::Mutex;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Waits up to 10 s for a spawned test task (a fake server, say) to finish: a check that
 /// went somewhere else fails its test instead of hanging it.
@@ -138,6 +140,34 @@ fn snmp_reply(
     (status, index): (i64, i64),
     varbinds: &[SnmpVarbind],
 ) -> Option<Vec<u8>> {
+    if let Some(v3) = &request.v3 {
+        // The first question names no engine: it is refused with the agent's own (RFC 3414 4).
+        let unknown_engine_ids = [SnmpVarbind {
+            oid: "1.3.6.1.6.3.15.1.1.4.0".to_string(),
+            value: SnmpValue::Counter32(1),
+        }];
+        let (pdu_tag, varbinds) = match v3.engine_id.is_empty() {
+            true => (PDU_REPORT, unknown_engine_ids.as_slice()),
+            false => (PDU_GET_RESPONSE, varbinds),
+        };
+        let security = SnmpV3SecurityContext {
+            engine_id: &[0x80, 0, 0x1f, 0x88, 1, 0xaa, 0, 0xbb],
+            engine_boots: 1,
+            engine_time: 1,
+            user_name: &v3.user_name,
+            context_name: &v3.context_name,
+            auth: None,
+            privacy: None,
+        };
+        let pdu = SnmpV3Pdu {
+            pdu_tag,
+            request_id: request.request_id,
+            error_status_or_non_rep: status,
+            error_index_or_max_rep: index,
+            varbinds,
+        };
+        return encode_snmp_v3_pdu_message(v3.msg_id, security, pdu).ok();
+    }
     encode_snmp_v1_v2c_message(
         request.version,
         request.community.as_deref().unwrap_or("public"),
@@ -154,8 +184,9 @@ fn snmp_reply(
 /// error-index that it refuses them with.
 pub(crate) type Refuses = fn(&SnmpMessage) -> Option<(i64, i64)>;
 
-/// An SNMP agent over v1 and v2c for tests of how a device is asked. It says what it was asked
-/// for, it can lose requests, and it can come to hold something else.
+/// An SNMP agent over v1, v2c and, without a signature, v3, for tests of how a device is asked. It
+/// says what it was asked for, it can lose requests and take its time, and it can come to hold
+/// something else.
 pub(crate) struct SnmpAgent {
     pub(crate) address: std::net::SocketAddr,
     state: Arc<Mutex<SnmpAgentState>>,
@@ -168,12 +199,14 @@ struct SnmpAgentState {
     asked: Vec<String>,
     lost: (String, usize),
     refuses: Option<Refuses>,
+    ignores: Option<fn(&SnmpMessage) -> bool>,
+    takes: Duration,
 }
 
 impl SnmpAgent {
     /// An agent that holds `tree`, sorted by OID.
     pub(crate) async fn holding(tree: Vec<SnmpVarbind>) -> std::io::Result<Self> {
-        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+        let socket = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await?);
         let address = socket.local_addr()?;
         let state = Arc::new(Mutex::new(SnmpAgentState {
             holds: tree,
@@ -186,9 +219,16 @@ impl SnmpAgent {
                 let Ok(request) = decode_snmp_message(&buffer[..length]) else {
                     continue;
                 };
-                let answer = of_agent.lock().answer(&request);
+                let (answer, takes) = {
+                    let mut state = of_agent.lock();
+                    (state.answer(&request), state.takes)
+                };
                 if let Some(answer) = answer {
-                    let _ = socket.send_to(&answer, peer).await;
+                    let socket = Arc::clone(&socket);
+                    tokio::spawn(async move {
+                        tokio::time::sleep(takes).await;
+                        let _ = socket.send_to(&answer, peer).await;
+                    });
                 }
             }
         });
@@ -213,6 +253,16 @@ impl SnmpAgent {
         self.state.lock().refuses = Some(refuses);
     }
 
+    /// Does not answer the requests that `ignores` names from now on.
+    pub(crate) fn ignore(&self, ignores: fn(&SnmpMessage) -> bool) {
+        self.state.lock().ignores = Some(ignores);
+    }
+
+    /// Takes this long for each answer from now on.
+    pub(crate) fn take(&self, time: Duration) {
+        self.state.lock().takes = time;
+    }
+
     /// What it was asked for since the last call, answered or not.
     pub(crate) fn asked(&self) -> Vec<String> {
         std::mem::take(&mut self.state.lock().asked)
@@ -233,6 +283,8 @@ impl SnmpAgentState {
         self.asked.extend(asked);
         if is_lost {
             *requests -= 1;
+        }
+        if is_lost || self.ignores.is_some_and(|ignores| ignores(request)) {
             return None;
         }
         if let Some(refused) = self.refuses.and_then(|refuses| refuses(request)) {
