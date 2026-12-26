@@ -48,6 +48,7 @@ use super::suggestion::{
     FINISHED_FIX_STATUSES,
 };
 use crate::ai_rules::{pull_request_rules, PullRequestRules, RuleEntity};
+use crate::closed_loop::held_levels::held_at_manual;
 use crate::code_task::readiness::{resolvable_repositories, resolve_by_name};
 use crate::investigation_card::{posted_report_of, SubjectKind};
 
@@ -302,6 +303,8 @@ pub enum AutomaticCodeFixBlocker {
     PullRequestOff,
     /// No connected repository the AI rules allow.
     NoRepository,
+    /// People hold these fixes at Level 0 under AI Insights > Autonomy.
+    HeldAtManual,
     /// OneUptime AI already opened its share of fix pull requests today.
     DailyLimit,
     /// Nothing stops it now: it opens on its own only when an investigation ends, and what
@@ -319,6 +322,7 @@ impl AutomaticCodeFixBlocker {
             Self::NoMatchingRule => "NoMatchingRule",
             Self::PullRequestOff => "PullRequestOff",
             Self::NoRepository => "NoRepository",
+            Self::HeldAtManual => "HeldAtManual",
             Self::DailyLimit => "DailyLimit",
             Self::ChangedSince => "ChangedSince",
         }
@@ -780,6 +784,15 @@ async fn automatic_blocker(
     if !has_connected_repository(db, pool, project_id, Some(&decision.repositories)).await? {
         return Ok(AutomaticCodeFixBlocker::NoRepository);
     }
+    let recipe = CodeFixTaskType::FixFromIncident;
+    let context = context_of_allowance(&decision.repositories);
+    let repository = resolve_repository(db, pool, project_id, (subject, recipe), &context).await;
+    if held_at_manual(pool, project_id, recipe, repository)
+        .await?
+        .is_some()
+    {
+        return Ok(AutomaticCodeFixBlocker::HeldAtManual);
+    }
     let mut connection = pool.acquire().await.map_err(failed)?;
     let lane = FixLane::of(subject.incident_id(), subject.alert_id());
     if budget_refusal(&mut connection, project_id, lane)
@@ -1006,7 +1019,8 @@ async fn auto_enqueue(
     if !decision.enqueue {
         return Ok(Err(decision.reason));
     }
-    let mut task_context = Map::from_iter([
+    let mut task_context = context_of_allowance(&decision.repositories);
+    task_context.extend([
         (
             "sourceInvestigationRunId".to_string(),
             json!(investigation_run_id.to_string()),
@@ -1016,23 +1030,18 @@ async fn auto_enqueue(
             json!(analysis),
         ),
     ]);
-    if let Some(ids) = to_stored_code_repository_ids(&decision.repositories) {
-        task_context.insert("allowedCodeRepositoryIds".to_string(), json!(ids));
+    let recipe = CodeFixTaskType::FixFromIncident;
+    let code_repository_id =
+        resolve_repository(db, pool, project_id, (subject, recipe), &task_context).await;
+    if let Some(held) = held_at_manual(pool, project_id, recipe, code_repository_id).await? {
+        return Ok(Err(held));
     }
-    let code_repository_id = resolve_repository(
-        db,
-        pool,
-        project_id,
-        (subject, CodeFixTaskType::FixFromIncident),
-        &task_context,
-    )
-    .await;
     let run_id = enqueue(
         db,
         pool,
         SubjectRun {
             project_id,
-            task_type: Some(CodeFixTaskType::FixFromIncident),
+            task_type: Some(recipe),
             incident_id: subject.incident_id(),
             alert_id: subject.alert_id(),
             user_id: None,
@@ -1044,6 +1053,14 @@ async fn auto_enqueue(
     )
     .await?;
     Ok(Ok(run_id))
+}
+
+/// The context of a run held to the repositories `allowance` allows.
+pub(crate) fn context_of_allowance(allowance: &CodeRepositoryAllowance) -> Map<String, Value> {
+    to_stored_code_repository_ids(allowance)
+        .map(|ids| ("allowedCodeRepositoryIds".to_string(), json!(ids)))
+        .into_iter()
+        .collect()
 }
 
 /// `CodeFixRunRepository.resolveForNewRun`: the repository a new run of the record's fix of

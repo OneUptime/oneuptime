@@ -582,6 +582,7 @@ pub(super) fn run_fix_pr_and_ci_repair_stage(
         head_ref_name: scenario.head_ref_name.clone(),
         base_ref_name: scenario.base_ref_name.clone(),
         task_type: Some(scenario.task_type),
+        is_left_to_people: false,
         attempts: spec.prior_repair_attempts,
         is_worked_on: false,
         is_commit_attempted: false,

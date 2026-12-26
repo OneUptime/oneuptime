@@ -11,7 +11,7 @@ use super::group_names::describe_issue_group_cause;
 use super::group_timelines::{on_proposed, read_waiting_issue_ids};
 use super::plan::{
     decide_work, without_asking_verdict, Autonomy, ChangeFacts, ChangeSafety, ProposalKind,
-    RulesRead, Work, WorkDecision,
+    RulesRead, Work, WorkDecision, ASKS_A_PERSON,
 };
 use super::proposals::{
     count_changes_without_asking_this_hour, propose as propose_change, PlannedChange, Proposal,
@@ -29,7 +29,9 @@ use crate::data_security::response::actions::{
     describe_response_action, EXPOSURE_RESPONSE_ACTIONS,
 };
 use chrono::{DateTime, Utc};
+use ou_ai::closed_loop::held_levels::held_at_manual;
 use ou_ai::code_task::CodeTaskApiState;
+use ou_code_host::task_type::CodeFixTaskType;
 use ou_database_agent::js::utf16_prefix;
 use ou_db_pg::{InteractionProps, PgRow};
 use ou_domain_core::cloud_savings::clouds::Clouds;
@@ -608,7 +610,7 @@ async fn propose_for_group(
             .is_some_and(|s| matches!(s, "writing" | "opened" | "waiting"));
         if let (Some(loc), false, false) = (&pr.location, pr.stores.is_empty(), is_on_its_way) {
             let change = build_pull_request_group_change(&gid, pr, loc, check_title, &cause);
-            let verdict = without_asking_verdict(&ChangeFacts {
+            let mut verdict = without_asking_verdict(&ChangeFacts {
                 work: &work,
                 safety: ChangeSafety::OpensPullRequest,
                 meets_default_conditions: false,
@@ -617,6 +619,16 @@ async fn propose_for_group(
                 require_two_approvals_for_riskier_changes: require_two_approvals,
                 changes_without_asking_this_hour,
             });
+            if verdict.run_without_asking {
+                let kind = CodeFixTaskType::FixInfrastructureCode;
+                let repository = Uuid::parse_str(&loc.repository_id).ok();
+                let held = held_at_manual(&deps.pool, project_id, kind, repository)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if held.is_some() {
+                    verdict = ASKS_A_PERSON;
+                }
+            }
             propose_and_tell(
                 env,
                 &GroupProposalSpec {

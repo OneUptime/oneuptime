@@ -6,9 +6,10 @@
 //! What lets one start, each decided before anything is read from the host ([`decide`]): the
 //! project has AI on and asked for automatic fixes, or the pull request was asked for on
 //! GitHub; the repository takes fixes and, on GitHub, its commands; the pull request is open,
-//! with a branch of its own; it is no regression test, whose CI is meant to fail; it had fewer
-//! than [`MAX_CI_REPAIR_ATTEMPTS`] repairs, none for this commit, and nothing works on it now;
-//! and the day's limits leave room.
+//! with a branch of its own; it is no regression test, whose CI is meant to fail; people do not
+//! hold its kind of fix below Level 2, where the CI is theirs; it had fewer than
+//! [`MAX_CI_REPAIR_ATTEMPTS`] repairs, none for this commit, and nothing works on it now; and the
+//! day's limits leave room.
 //!
 //! One failing build sends many webhooks - one for each job, one for the workflow: a lock every
 //! replica shares lets the first read the host, and the run is written under the conversation's
@@ -39,6 +40,7 @@ use super::ci_log::{
 use super::fix_budget::{budget_refusal, FixLane};
 use super::pull_request_opener::CodeHosts;
 use super::task_number::next_task_number;
+use crate::closed_loop::held_levels::leaves_ci_to_people;
 use crate::code_task::present::{js_trim, utf16_prefix};
 use crate::pipelines::{ClosedLoopEventNotification, ClosedLoopEventPublisher};
 use crate::service::AiService;
@@ -83,6 +85,8 @@ pub enum CiRepairOutcome {
     MissingHeadBranch,
     /// A regression test, whose CI is meant to fail.
     ExpectedFailureTaskType,
+    /// People hold its kind of fix at a level whose CI they repair themselves.
+    LeftToPeople,
     /// It had every repair it gets.
     MaxAttemptsReached,
     /// Something works on it now.
@@ -108,6 +112,7 @@ impl CiRepairOutcome {
             Self::NotOneUptimeAuthored => "ci-repair-not-oneuptime-authored",
             Self::MissingHeadBranch => "ci-repair-missing-head-branch",
             Self::ExpectedFailureTaskType => "ci-repair-expected-failure-task-type",
+            Self::LeftToPeople => "ci-repair-left-to-people",
             Self::MaxAttemptsReached => "ci-repair-max-attempts-reached",
             Self::ActiveRepairExists => "ci-repair-active-run-exists",
             Self::AlreadyAttemptedCommit => "ci-repair-already-attempted-commit",
@@ -299,6 +304,8 @@ pub struct CiRepairGateFacts {
     pub base_ref_name: String,
     /// The recipe of the run that opened it; none for one no run did.
     pub task_type: Option<CodeFixTaskType>,
+    /// People hold that kind of fix at Level 0 or Level 1.
+    pub is_left_to_people: bool,
     pub attempts: i64,
     pub is_worked_on: bool,
     pub is_commit_attempted: bool,
@@ -319,6 +326,7 @@ impl Default for CiRepairGateFacts {
             head_ref_name: String::new(),
             base_ref_name: String::new(),
             task_type: None,
+            is_left_to_people: false,
             attempts: 0,
             is_worked_on: false,
             is_commit_attempted: false,
@@ -360,6 +368,9 @@ pub fn evaluate_ci_repair_gate(facts: &CiRepairGateFacts) -> Result<i64, CiRepai
     }
     if facts.task_type == Some(CodeFixTaskType::WriteRegressionTest) {
         return Err(CiRepairOutcome::ExpectedFailureTaskType);
+    }
+    if facts.is_left_to_people {
+        return Err(CiRepairOutcome::LeftToPeople);
     }
     if facts.attempts >= MAX_CI_REPAIR_ATTEMPTS {
         return Err(CiRepairOutcome::MaxAttemptsReached);
@@ -973,6 +984,11 @@ impl CiRepairs {
                 .await
                 .map_err(database_error)?;
         }
+        if let (Some(kind), Ok(_)) = (candidate.facts.task_type, decide(&candidate.facts)) {
+            let (project_id, repository_id) = (candidate.project_id, candidate.repository_id);
+            candidate.facts.is_left_to_people =
+                leaves_ci_to_people(&self.pool, project_id, kind, repository_id).await?;
+        }
         if let Some(ai) = self
             .ai
             .as_ref()
@@ -1342,6 +1358,10 @@ mod tests {
             (
                 |facts| facts.task_type = Some(CodeFixTaskType::WriteRegressionTest),
                 CiRepairOutcome::ExpectedFailureTaskType,
+            ),
+            (
+                |facts| facts.is_left_to_people = true,
+                CiRepairOutcome::LeftToPeople,
             ),
             (
                 |facts| facts.attempts = MAX_CI_REPAIR_ATTEMPTS,

@@ -829,11 +829,12 @@ fn level3_checks(
 
 /// A lane as the overview shows it (`buildAutonomyLaneSummary`): the level it runs at is the
 /// level it earned, held to Level 2 unless the project opted it in to auto-merge, and capped
-/// by a person's choice.
+/// by a person's choice, `held`. A person may hold a lane that earned no level yet, and let go
+/// of one whatever it earned since.
 pub fn lane_summary(
     evaluation: &AutonomyTrustEvaluation,
     is_opted_in: bool,
-    lane_cap: Option<AutonomyTrustLevel>,
+    held: Option<AutonomyTrustLevel>,
     can_manage_autonomy: bool,
 ) -> Value {
     let earned = evaluation.earned_level;
@@ -843,8 +844,8 @@ pub fn lane_summary(
     {
         active = AutonomyTrustLevel::AutoPullRequestWithCiRepair;
     }
-    if let Some(cap) = lane_cap.filter(|cap| *cap < active) {
-        active = cap;
+    if let Some(held) = held.filter(|held| *held < active) {
+        active = held;
     }
     let at_top = u8::from(earned == AutonomyTrustLevel::AutoMergeCanary);
     let (requirements_met, requirements_total) = evaluation
@@ -862,11 +863,10 @@ pub fn lane_summary(
     } else {
         None
     };
-    let can_tighten = can_manage_autonomy && active > AutonomyTrustLevel::Manual;
-    let can_step_to_level3 = active.next() != Some(AutonomyTrustLevel::AutoMergeCanary)
-        || (evaluation.is_allowlisted_task_type && !evaluation.is_demoted);
-    let can_loosen =
-        can_manage_autonomy && !evaluation.is_demoted && active < earned && can_step_to_level3;
+    let can_tighten = can_manage_autonomy && held != Some(AutonomyTrustLevel::Manual);
+    let can_opt_in =
+        active < earned && evaluation.is_allowlisted_task_type && !evaluation.is_demoted;
+    let can_loosen = can_manage_autonomy && (held.is_some() || can_opt_in);
     let metrics = &evaluation.metrics;
     json!({
         "taskType": evaluation.task_type.as_str(),
@@ -875,6 +875,7 @@ pub fn lane_summary(
         "earnedLevelLabel": earned.label(),
         "activeLevel": active.value(),
         "activeLevelLabel": active.label(),
+        "heldLevel": held.map(AutonomyTrustLevel::value),
         "verifiedStreak": if evaluation.is_demoted {
             metrics.post_demotion_verified_streak
         } else {
@@ -956,7 +957,8 @@ mod tests {
         );
         let lane = lane_summary(&evaluation, false, None, true);
         assert_eq!(lane["activeLevel"], json!(0));
-        assert_eq!(lane["canTighten"], json!(false));
+        assert_eq!(lane["heldLevel"], Value::Null);
+        assert_eq!(lane["canTighten"], json!(true));
         assert_eq!(lane["canLoosen"], json!(false));
         assert_eq!(lane["acceptanceRatePercent"], Value::Null);
     }
@@ -987,6 +989,8 @@ mod tests {
         let lane = lane_summary(&evaluation, false, Some(AutonomyTrustLevel::Manual), true);
         assert_eq!(lane["earnedLevel"], json!(1));
         assert_eq!(lane["activeLevel"], json!(0));
+        assert_eq!(lane["heldLevel"], json!(0));
+        assert_eq!(lane["canTighten"], json!(false));
         assert_eq!(lane["canLoosen"], json!(true));
         assert_eq!(lane["acceptanceRatePercent"], json!(80));
         assert_eq!(lane["verifiedRatePercent"], json!(100));

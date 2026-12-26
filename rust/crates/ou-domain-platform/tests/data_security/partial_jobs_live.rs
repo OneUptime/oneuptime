@@ -11,7 +11,7 @@
 //!    - `find_code` discovers declaring repo & paths via mock GitLab and stamps `facts.code` +
 //!      `codeLookedUpAt`
 //!    - `propose_for_groups` creates `FixIssueGroupInCode` & `FixIssueGroupInCloud` proposals +
-//!      issue timelines
+//!      issue timelines; the one in code waits for a person while people hold such fixes at Level 0
 //!    - `prove_for_project` verifies applied group fixes and stamps `verifiedAt` once issues resolve
 //! 4. `DataSecurity:DraftRecords`: the code that declares a store is among the facts of its drafts
 
@@ -630,6 +630,14 @@ resource "aws_s3_bucket" "site_b" {
                       (1, '{{project}}', '{s2}', 'k2', 'public-read', 'Public', 'Critical', 90, 'Open'),
                       (1, '{{project}}', '{s3}', 'k3', 'public-read', 'Public', 'Critical', 85, 'Open')"#
         ),
+        // A rule lets the fixes in code open without asking, but people hold them at Level 0.
+        r#"INSERT INTO "AutoRemediationRule" ("version", "projectId", "name", "isEnabled",
+               "triggerEntityType", "dataSecurityFix")
+           VALUES (1, '{project}', 'Fix them', true, 'DataSecurityIssue', 'WithoutAsking')"#,
+        r#"INSERT INTO "ou_kept_values" ("key", "value", "expires_at")
+           VALUES ('ai-autonomy-lane-cap-{project}:project:FixInfrastructureCode',
+               '{"projectId":"{project}","taskType":"FixInfrastructureCode","maxLevel":0}',
+               now() + interval '1 hour')"#,
     ])
     .await?;
 
@@ -696,6 +704,10 @@ resource "aws_s3_bucket" "site_b" {
     assert!(
         kinds.contains(&"FixIssueGroupInCode") && kinds.contains(&"FixIssueGroupInCloud"),
         "expected both FixIssueGroupInCode and FixIssueGroupInCloud proposals, got: {proposals:?}"
+    );
+    assert!(
+        proposals.iter().all(|p| p["status"] == json!("Proposed")),
+        "expected both to wait for a person, got: {proposals:?}"
     );
 
     // 3. Mark the cloud proposal as Applied, resolve the cloud store's issue, re-run GroupIssues,

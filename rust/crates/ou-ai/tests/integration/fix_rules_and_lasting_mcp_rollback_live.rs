@@ -72,6 +72,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+use super::held_level::{free, hold};
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 async fn seed_incident_alert_and_states(
@@ -1398,7 +1400,6 @@ async fn lasting_fix_and_mcp_rollback_live_pg_http() -> TestResult {
     );
 
     // Its pull request merged, the repository takes the next one at the same limit.
-    // Private incident -> private_record_fail_closed -> Enqueued with redactedPrivateRecord=true!
     sqlx::query(
         r#"UPDATE "AIAgentTaskPullRequest" SET "pullRequestState" = 'merged'
            WHERE "codeRepositoryId" = $1"#,
@@ -1406,6 +1407,25 @@ async fn lasting_fix_and_mcp_rollback_live_pg_http() -> TestResult {
     .bind(repo_id)
     .execute(&pool)
     .await?;
+
+    // People hold requests in Code at Level 0 -> Proposed, for one of them to open!
+    let (in_project, in_repository) = (project_id.to_string(), repo_id.to_string());
+    hold(&pool, &in_project, Some(&in_repository), "CodeRequest", 0).await?;
+    let mut held_sug = cap_sug.clone();
+    held_sug.id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationSuggestion" ("_id", version, "projectId", "incidentId", status, "executionMode", "suggestionType", "verificationStatus", "commandPlan")
+           VALUES ($1, 1, $2, $3, 'AutoExecuted', 'FullAuto', 'CommandPlan', 'Verified', $4)"#,
+    )
+    .bind(held_sug.id).bind(project_id).bind(incident_id).bind(cap_plan.to_json()).execute(&pool).await?;
+    let held_out = for_temporary_mutation(&gh_services, &held_sug, &cap_cmd).await;
+    assert!(
+        matches!(&held_out, LastingFixOutcome::Proposed { reason, .. } if reason.starts_with(r#""Code Requests" is held at "Level 0: Manual""#)),
+        "held_out={held_out:?}"
+    );
+    free(&pool, &in_project, Some(&in_repository), "CodeRequest").await?;
+
+    // Private incident -> private_record_fail_closed -> Enqueued with redactedPrivateRecord=true!
     let priv_inc = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Incident" ("_id", version, "projectId", title, slug, description, "currentIncidentStateId", "incidentSeverityId", "incidentNumber", "incidentNumberWithPrefix", "declaredAt", "isPrivate")

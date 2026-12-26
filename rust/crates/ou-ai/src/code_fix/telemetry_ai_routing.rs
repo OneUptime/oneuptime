@@ -30,6 +30,7 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, Duration, Utc};
 use ou_code_host::allowance::CodeRepositoryAllowance;
+use ou_code_host::task_type::CodeFixTaskType;
 use ou_db_pg::{DbError, InteractionProps};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -46,6 +47,7 @@ use super::trace_insight_fix::TraceRequests;
 use crate::ai_rules::{
     telemetry_rules, telemetry_work, RuleFix, RuleService, TelemetryRule, TelemetryWork,
 };
+use crate::closed_loop::held_levels::held_at_manual;
 use crate::code_task::access::Repository;
 use crate::code_task::telemetry_ai::{count_automatic_fixes_today, oneuptime_gate_props};
 use crate::code_task::CodeTaskApiState;
@@ -68,7 +70,8 @@ pub enum FixSkip {
     NoRepository,
     /// None of them holds the code for certain.
     RepositoryNotFound,
-    /// Code's gate says no, in its own words: the plan, the bill, the provider, a Runner.
+    /// Code's gate says no, in its own words: the plan, the bill, the provider, a Runner. Or
+    /// people hold this kind of fix at Level 0.
     Blocked(String),
     /// The repository holds as many open AI pull requests as it allows.
     AtPullRequestCap,
@@ -198,9 +201,9 @@ pub(crate) async fn pull_request_cap(
     Ok(cap.map(|cap| cap.allowed))
 }
 
-/// The repository `repository_id` a fix OneUptime opens on its own works in, once Code's gate -
-/// read with the project's plan, as a person asking there would meet it - and the repository's
-/// cap let it; else why not.
+/// The repository `repository_id` that a request in Code OneUptime makes on its own works in,
+/// once people do not hold such requests at Level 0, and Code's gate - read with the project's
+/// plan, as a person asking there would meet it - and the repository's cap let it; else why not.
 pub(crate) async fn repository_to_fix_in(
     code: &CodeTaskApiState,
     project_id: Uuid,
@@ -214,6 +217,10 @@ pub(crate) async fn repository_to_fix_in(
     else {
         return Ok(Err(FixSkip::NoRepository));
     };
+    let kind = CodeFixTaskType::CodeRequest;
+    if let Some(held) = held_at_manual(code.pool(), project_id, kind, Some(repository.id)).await? {
+        return Ok(Err(FixSkip::Blocked(held)));
+    }
     let props = oneuptime_gate_props(code, project_id).await;
     if let Some(blocker) = code
         .gate()

@@ -9,13 +9,14 @@ use std::time::Duration as StdDuration;
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use ou_base_api::InMemoryAuthResolver;
-use ou_cache::{AtomicCacheBackend, CacheError, LocalCacheBackend};
+use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError, LocalCacheBackend};
 use ou_code_host::github::app::GitHubApp;
 use ou_code_host::hosts::http::{
     CodeHostHttpError, CodeHostHttpMethod, CodeHostHttpRequest, CodeHostHttpResponse,
     CodeHostTransport,
 };
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::kept_values::PgKeptValues;
 use ou_db_pg::{
     InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
@@ -879,6 +880,36 @@ async fn covers_deploy_regression_response_gitlab_comment_dedupe_cap_and_manual_
     )
     .await;
     assert!(p_cap.reason.as_deref().unwrap_or_default().contains("cap"));
+
+    // People hold requests in Code at Level 0 -> it is theirs to start, and the finding says so.
+    let levels = PgKeptValues::new(pool.clone());
+    let level_key = format!("ai-autonomy-lane-cap-{project_id}:project:CodeRequest");
+    let level = json!({ "projectId": project_id, "taskType": "CodeRequest", "maxLevel": 0 });
+    levels
+        .set(&level_key, level.to_string(), StdDuration::from_secs(600))
+        .await?;
+    let (p_held, r_held) = handle_non_kubernetes_revert(
+        &pool,
+        Some(&code_tasks),
+        Some(&BusyDedupeCache),
+        project_id,
+        true,
+        &fresh_insight,
+        &parsed_ev,
+        None,
+        Some(&real_gl_repo),
+        None,
+        &ctx,
+        &no_ct,
+    )
+    .await;
+    assert_eq!(r_held, None);
+    let why = p_held.reason.unwrap_or_default();
+    assert!(
+        why.starts_with(r#""Code Requests" is held at "Level 0: Manual""#),
+        "{why}"
+    );
+    levels.delete(&level_key).await?;
 
     let (p_busy, _) = handle_non_kubernetes_revert(
         &pool,

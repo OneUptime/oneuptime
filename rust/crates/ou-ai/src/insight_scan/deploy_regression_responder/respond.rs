@@ -10,6 +10,7 @@ use super::super::store::{STATUS_ACTION_REQUIRED, STATUS_FIX_OPENED};
 use super::compose::*;
 use super::*;
 use crate::change_code::{is_previous_deploy_of, parse_repository_address, ChangeCodeFields};
+use crate::closed_loop::held_levels::held_at_manual;
 use crate::code_fix::telemetry_ai_fix::active_task_id_for_insight;
 use crate::code_fix::telemetry_ai_routing::open_pull_request_cap_allows;
 use crate::code_host_commits::{CodeHostCommitReader, CodeHostCommits};
@@ -33,6 +34,7 @@ use ou_code_host::hosts::types::{
     CodeHostCommitRange, CodeHostCommitSummary, CodeHostPullRequestSummary,
 };
 use ou_code_host::kind::CodeRepositoryType;
+use ou_code_host::task_type::CodeFixTaskType;
 use ou_db_ch::{ChParamType, ClickHouseClient, Statement};
 use ou_db_pg::{DbError, InteractionProps};
 use serde_json::{json, Value};
@@ -1152,6 +1154,14 @@ pub(super) async fn handle_non_kubernetes_revert(
         .await
     {
         proposal.reason = Some(blocker.message);
+        return (proposal, None);
+    }
+
+    // Guardrail 4: people may hold requests in Code at Level 0, which leaves this one to them.
+    let kind = CodeFixTaskType::CodeRequest;
+    let held = held_at_manual(pool, project_id, kind, Some(repository.id)).await;
+    if let Some(held) = held.unwrap_or_else(|error| Some(error.to_string())) {
+        proposal.reason = Some(held);
         return (proposal, None);
     }
 

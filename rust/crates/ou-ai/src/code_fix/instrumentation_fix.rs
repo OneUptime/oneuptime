@@ -14,22 +14,21 @@
 //! Called once the analysis is posted. It never fails the investigation: every failure, and
 //! every gate that says no, is logged.
 
-use ou_code_host::allowance::to_stored_code_repository_ids;
 use ou_code_host::task_type::CodeFixTaskType;
 use ou_db_pg::{DbError, PgService};
-use serde_json::{json, Map};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::automatic_pull_requests::AutomaticFixPullRequest;
 use super::fix_budget::{budget_refusal, FixLane};
 use super::fix_from_incident::{
-    automatic_gate, project_switches, resolve_repository, AutoFixDecision, AutoFixGateInput,
-    FixSubject,
+    automatic_gate, context_of_allowance, project_switches, resolve_repository, AutoFixDecision,
+    AutoFixGateInput, FixSubject,
 };
 use super::on_its_way::{find_turn_on_its_way, Problem};
 use super::subject_run::{enqueue, has_connected_repository, SubjectRun};
 use crate::ai_rules::pull_request_rules;
+use crate::closed_loop::held_levels::held_at_manual;
 
 /// `shouldEnqueueInstrumentationTask`: Enable AI, the record's fixing switch and the AI rules'
 /// telemetry pull requests, a repository they allow that the agent can open a pull request in,
@@ -147,24 +146,19 @@ async fn enqueue_instrumentation_fix(
     if !decision.enqueue {
         return Ok(Err(decision.reason));
     }
-    let mut task_context = Map::new();
-    if let Some(ids) = to_stored_code_repository_ids(&decision.repositories) {
-        task_context.insert("allowedCodeRepositoryIds".to_string(), json!(ids));
+    let task_context = context_of_allowance(&decision.repositories);
+    let recipe = CodeFixTaskType::ImproveInstrumentation;
+    let code_repository_id =
+        resolve_repository(db, pool, project_id, (subject, recipe), &task_context).await;
+    if let Some(held) = held_at_manual(pool, project_id, recipe, code_repository_id).await? {
+        return Ok(Err(held));
     }
-    let code_repository_id = resolve_repository(
-        db,
-        pool,
-        project_id,
-        (subject, CodeFixTaskType::ImproveInstrumentation),
-        &task_context,
-    )
-    .await;
     let run_id = enqueue(
         db,
         pool,
         SubjectRun {
             project_id,
-            task_type: Some(CodeFixTaskType::ImproveInstrumentation),
+            task_type: Some(recipe),
             incident_id: subject.incident_id(),
             alert_id: subject.alert_id(),
             user_id: None,

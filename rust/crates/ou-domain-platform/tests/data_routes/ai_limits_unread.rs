@@ -1,5 +1,5 @@
-//! The limit of a repository's open pull requests of OneUptime AI, when they cannot be counted
-//! (#18860).
+//! What OneUptime AI opens in a repository without asking: one pull request where its open ones
+//! cannot be counted (#18860), and none of a kind that people hold at Level 0 (#19537).
 
 use crate::common::TestResult;
 use crate::support::Platform;
@@ -106,6 +106,33 @@ async fn leaking_service(platform: &Platform, name: &str, risk_score: i32) -> Te
         .await
 }
 
+/// How many fixes of the services' telemetry OneUptime AI proposes now, and what became of all.
+async fn propose_fixes(platform: &Platform) -> TestResult<(usize, Vec<Value>)> {
+    let service = platform.state.hooked_service.clone().ok_or("service")?;
+    let deps = ExecutorDeps::new(
+        platform.pool.clone(),
+        service,
+        Arc::new(LocalCacheBackend::new(500)),
+    )
+    .with_env(Arc::new(EnvSource::from_pairs([(
+        "HOST",
+        "app.example.com",
+    )])));
+    let code_tasks = platform.state.code_tasks.as_deref().ok_or("code_tasks")?;
+    let project_id = Uuid::parse_str(platform.project)?;
+    let proposed =
+        propose_telemetry_fixes_for_project(&deps, None, Some(code_tasks), project_id, Utc::now())
+            .await;
+    let fixes = platform
+        .read(
+            r#"SELECT "status" FROM "DataSecurityAiProposal"
+               WHERE "projectId" = '{project}' AND "kind" = 'FixTelemetryLeaksInCode'
+               ORDER BY "status""#,
+        )
+        .await?;
+    Ok((proposed, fixes))
+}
+
 #[tokio::test]
 async fn after_one_pull_request_no_other_is_opened_when_the_open_ones_cannot_be_counted(
 ) -> TestResult {
@@ -129,29 +156,33 @@ async fn after_one_pull_request_no_other_is_opened_when_the_open_ones_cannot_be_
         ])
         .await?;
 
-    let service = platform.state.hooked_service.clone().ok_or("service")?;
-    let deps = ExecutorDeps::new(
-        platform.pool.clone(),
-        service,
-        Arc::new(LocalCacheBackend::new(500)),
-    )
-    .with_env(Arc::new(EnvSource::from_pairs([(
-        "HOST",
-        "app.example.com",
-    )])));
-    let code_tasks = platform.state.code_tasks.as_deref().ok_or("code_tasks")?;
-    let project_id = Uuid::parse_str(platform.project)?;
-    let proposed =
-        propose_telemetry_fixes_for_project(&deps, None, Some(code_tasks), project_id, Utc::now())
-            .await;
-
-    let fixes = platform
-        .read(
-            r#"SELECT "status" FROM "DataSecurityAiProposal"
-               WHERE "projectId" = '{project}' AND "kind" = 'FixTelemetryLeaksInCode'"#,
-        )
-        .await?;
+    let (proposed, fixes) = propose_fixes(&platform).await?;
     assert_eq!(fixes, [json!({"status": "AppliedWithoutAsking"})]);
     assert_eq!(proposed, 1);
+    Ok(())
+}
+
+/// A rule lets the fixes open without asking, but people hold them at Level 0 under AI Insights >
+/// Autonomy: the fix waits for one of them. Once they raise it, the next one opens on its own.
+#[tokio::test]
+async fn a_telemetry_fix_held_at_level_0_waits_for_a_person() -> TestResult {
+    let platform = ou_testkit::or_skip!(Platform::start_with_code_tasks().await?);
+    one_pull_request_at_a_time(&platform).await?;
+    platform
+        .run(&[r#"INSERT INTO "ou_kept_values" ("key", "value", "expires_at")
+               VALUES ('ai-autonomy-lane-cap-{project}:project:FixSensitiveDataInTelemetry',
+                   '{"projectId":"{project}","taskType":"FixSensitiveDataInTelemetry","maxLevel":0}',
+                   now() + interval '1 hour')"#])
+        .await?;
+    leaking_service(&platform, "payments", 90).await?;
+    let waiting = json!({"status": "Proposed"});
+    assert_eq!(propose_fixes(&platform).await?, (1, vec![waiting.clone()]));
+
+    platform.run(&[r#"DELETE FROM "ou_kept_values""#]).await?;
+    leaking_service(&platform, "orders", 80).await?;
+    assert_eq!(
+        propose_fixes(&platform).await?,
+        (1, vec![json!({"status": "AppliedWithoutAsking"}), waiting])
+    );
     Ok(())
 }

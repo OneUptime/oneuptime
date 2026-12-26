@@ -16,6 +16,7 @@ fn automatic_code_fix_blocker_strings_and_error_helpers_cover_all_variants() {
         (AutomaticCodeFixBlocker::NoMatchingRule, "NoMatchingRule"),
         (AutomaticCodeFixBlocker::PullRequestOff, "PullRequestOff"),
         (AutomaticCodeFixBlocker::NoRepository, "NoRepository"),
+        (AutomaticCodeFixBlocker::HeldAtManual, "HeldAtManual"),
         (AutomaticCodeFixBlocker::DailyLimit, "DailyLimit"),
         (AutomaticCodeFixBlocker::ChangedSince, "ChangedSince"),
     ] {
