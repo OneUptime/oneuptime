@@ -21,9 +21,7 @@ use super::code_task::{
     no_repository_message, request_group_fix, DataSecurityFixCode, FixRepositoryChoice,
 };
 use super::feed::{write_issue_line, IssueLine};
-use super::grouping::{
-    facts_of_stores, managed_as_code, GroupFacts, GroupStore, Tags, MIN_ISSUES_PER_GROUP,
-};
+use super::grouping::{facts_of_stores, GroupFacts, GroupStore, Tags, MIN_ISSUES_PER_GROUP};
 use super::issue_groups::{
     is_fix_of_any_of, read_scope, readable_members, stores_of, Member, ReadScope,
 };
@@ -38,7 +36,7 @@ use chrono::{DateTime, Utc};
 use futures::future::join_all;
 use ou_ai::code_task::CodeTaskApiState;
 use ou_code_host::declared_code::{
-    best as best_declared_code_candidate, read_declared_code, DeclaredCode,
+    best as best_declared_code_candidate, managed_as_code, read_declared_code, DeclaredCode,
     DeclaredCodeOwnerCandidate, DeclaredResource,
 };
 use ou_database_agent::js::{is_js_uuid, locale_compare, utf16_prefix};

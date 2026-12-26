@@ -256,15 +256,56 @@ async fn a_cloud_command_is_one_operation_of_the_catalog_and_is_queued_as_the_po
         format!("cloud recent-events {service} --limit 5")
     );
     assert_eq!(payload["tier"], "Read");
+    let instance = "arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0";
+    list_in_inventory(&pool, at.1, instance).await?;
     let fix = queue_on(
         &pool,
         at,
         "AwsAccount",
-        "cloud stop-instance arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0",
+        &format!("cloud stop-instance {instance}"),
         true,
     )
     .await?;
     assert_eq!(queued_payload(&pool, fix).await?["tier"], "RiskyWrite");
+    Ok(())
+}
+
+/// Lists the resource `id` in the inventory of the account `account`.
+async fn list_in_inventory(pool: &PgPool, account: Uuid, id: &str) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "CloudResource" (version, "projectId", name, slug, "resourceIdentifier",
+               "cloudResourceKind", "cloudProvider", "cloudAccountId", "providerResourceId",
+               "cloudTags")
+           SELECT 1, a."projectId", 'web', md5($2), md5($2), 'resource', a.provider,
+                  a."accountId", $2, '{}'
+             FROM "CloudAccount" a WHERE a."_id" = $1"#,
+    )
+    .bind(account)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_investigation_dry_runs_only_a_change_of_what_the_inventory_lists() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let at = aws_account(&pool).await?;
+    let service = "arn:aws:ecs:us-east-1:123456789012:service/prod/web";
+    let dry_run = format!("cloud dry-run scale-out {service} --count 4");
+    let refused = queue_on(&pool, at, "AwsAccount", &dry_run, false).await;
+    assert_eq!(
+        refused,
+        Err(format!("The resource {service} is not in this AWS account's inventory, so OneUptime AI may not change it. One created since the last listing is listed within 30 minutes. Name the resource by its id exactly as query_cloud_resource lists it. Nothing was run."))
+    );
+    assert_eq!(queued(&pool).await?, 0);
+
+    list_in_inventory(&pool, at.1, service).await?;
+    let job = queue_on(&pool, at, "AwsAccount", &dry_run, false).await?;
+    assert_eq!(
+        queued_payload(&pool, job).await?["args"],
+        json!(["dry-run", "scale-out", service, "--count", "4"])
+    );
     Ok(())
 }
 

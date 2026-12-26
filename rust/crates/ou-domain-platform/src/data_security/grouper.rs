@@ -24,16 +24,16 @@ use super::ai::dossier::declared_code_kind_name;
 use super::ai::group_timelines::{expire_waiting_for_group, GroupProposalExpiry};
 use super::grouping::CommonWords;
 use super::grouping::{
-    cause_tags, creator_identity, distinct_ids, group_issues, managed_as_code, stack_name,
-    GroupCode, GroupDraft, GroupFacts, GroupIssue, GroupStore, Tags, CREATE_OPERATIONS,
-    GROUP_CHECK_IDS, MIN_ISSUES_PER_GROUP,
+    cause_tags, creator_identity, distinct_ids, group_issues, stack_name, GroupCode, GroupDraft,
+    GroupFacts, GroupIssue, GroupStore, Tags, CREATE_OPERATIONS, GROUP_CHECK_IDS,
+    MIN_ISSUES_PER_GROUP,
 };
 use super::reconciler::status;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_ai::code_task::CodeTaskApiState;
 use ou_code_host::declared_code::{
-    best as best_declared_code, rank as rank_declared_code, read_declared_code, DeclaredResource,
-    DeclaringRepository,
+    best as best_declared_code, managed_as_code, rank as rank_declared_code, read_declared_code,
+    DeclaredResource, DeclaringRepository,
 };
 use ou_database_agent::js::js_trim;
 use ou_db_ch::{to_array_text, ChParamType, ClickHouseClient, QuerySettings, Statement};

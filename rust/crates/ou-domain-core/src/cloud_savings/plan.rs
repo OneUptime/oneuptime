@@ -1,7 +1,6 @@
 //! Which change a saving is, as OneUptime would make it (Node's `getCloudSavingsActionPlan`
 //! and its helpers in `Types/Cloud/CloudSavingsAction.ts`), or why OneUptime does not make
-//! it; and whether its resource is declared in infrastructure code
-//! (`CloudAiTargets.getManagedAsCode`, `readDeclaredCode`).
+//! it.
 //!
 //! Node's patterns are matched by hand, as a JavaScript regular expression without the `u`
 //! flag matches them: `\b` is a boundary between ASCII word characters and the rest.
@@ -10,7 +9,6 @@ use super::target::{
     read_aws, read_azure, read_gcp, Target, AWS, AZURE, GCP, TYPE_ADDRESS, TYPE_DATABASE,
     TYPE_IMAGE, TYPE_INSTANCE, TYPE_SNAPSHOT, TYPE_VOLUME,
 };
-use serde_json::{Map, Value};
 
 /// Stops an instance.
 pub const STOP_INSTANCE: &str = "StopInstance";
@@ -526,116 +524,9 @@ fn is_gcp_arm_machine(machine_type: &str) -> bool {
     machine_type.starts_with("t2a-") || machine_type.starts_with("c4a-")
 }
 
-// ---------------------------------------------------------------------------------------
-// Declared in code
-// ---------------------------------------------------------------------------------------
-
-/// Tags whose value names the tool that manages a resource.
-const MANAGED_BY_TAG_KEYS: [&str; 10] = [
-    "managed-by",
-    "managed_by",
-    "managedby",
-    "provisioned-by",
-    "provisioned_by",
-    "provisionedby",
-    "provisioner",
-    "iac",
-    "deployed-by",
-    "deployedby",
-];
-
-/// What such a tag's value may name, and how the plan names the tool.
-const IAC_TOOLS: [(&str, &str); 7] = [
-    ("terraform", "Terraform"),
-    ("opentofu", "OpenTofu"),
-    ("pulumi", "Pulumi"),
-    ("cloudformation", "CloudFormation"),
-    ("cdk", "the AWS CDK"),
-    ("bicep", "Bicep"),
-    ("crossplane", "Crossplane"),
-];
-
-/// The longest name of a stack shown.
-const MAX_SHOWN_NAME_LENGTH: usize = 128;
-
-/// The tool a resource's tags say manages it as code (`CloudAiTargets.getManagedAsCode`):
-/// `CloudFormation stack "web"`, "Terraform", "Pulumi", ... or `None`. The tags are read in
-/// the order PostgreSQL keeps a `jsonb` object's keys (shorter first, then by their bytes),
-/// the order Node read them in: the first that names a tool names it.
-pub fn managed_as_code(tags: Option<&Map<String, Value>>) -> Option<String> {
-    let tags = tags?;
-    let mut keys: Vec<&String> = tags.keys().collect();
-    keys.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
-    let mut tool: Option<String> = None;
-    for key in keys {
-        let value = tags.get(key).and_then(Value::as_str).unwrap_or("");
-        let folded = key.trim().to_lowercase();
-        if folded == "aws:cloudformation:stack-name" {
-            let shown: String = value.chars().take(MAX_SHOWN_NAME_LENGTH).collect();
-            return Some(format!("CloudFormation stack \"{shown}\""));
-        }
-        if tool.is_some() {
-            continue;
-        }
-        if folded == "goog-terraform-provisioned"
-            || folded == "terraform"
-            || folded.starts_with("terraform:")
-            || folded.starts_with("tf:")
-        {
-            if value.trim().to_lowercase() != "false" {
-                tool = Some("Terraform".to_string());
-            }
-            continue;
-        }
-        if folded.starts_with("pulumi:") {
-            tool = Some("Pulumi".to_string());
-            continue;
-        }
-        if MANAGED_BY_TAG_KEYS.contains(&folded.as_str()) {
-            let named = value.to_lowercase();
-            tool = IAC_TOOLS
-                .iter()
-                .find(|(word, _)| named.contains(word))
-                .map(|(_, name)| (*name).to_string());
-        }
-    }
-    tool
-}
-
-/// Whether what `managed_as_code` read names code a change can be made in
-/// (`readDeclaredCode` finds a kind of code).
-pub fn is_declared_code(managed_as: &str) -> bool {
-    let text = managed_as.trim();
-    if text.is_empty() {
-        return false;
-    }
-    if text.starts_with("CloudFormation stack \"") && text.ends_with('"') {
-        return true;
-    }
-    let lowered = text.to_lowercase();
-    [
-        "opentofu",
-        "terraform",
-        "cloudformation",
-        "aws cdk",
-        "bicep",
-        "pulumi",
-        "crossplane",
-        "argo cd",
-        "argocd",
-        "flux",
-        "helm",
-        "kustomize",
-        "gitops",
-    ]
-    .iter()
-    .any(|word| lowered.contains(word))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn facts<'a>(provider: &'a str, kind: &'a str, action: &'a str, id: &'a str) -> Facts<'a> {
         Facts {
@@ -769,32 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn code_is_read_off_the_tags() {
-        let tags = |value: Value| value.as_object().cloned();
-        assert_eq!(
-            managed_as_code(tags(json!({"aws:cloudformation:stack-name": "web"})).as_ref()),
-            Some("CloudFormation stack \"web\"".to_string())
-        );
-        assert_eq!(
-            managed_as_code(tags(json!({"terraform": "true"})).as_ref()),
-            Some("Terraform".to_string())
-        );
-        assert_eq!(
-            managed_as_code(tags(json!({"terraform": "false"})).as_ref()),
-            None
-        );
-        assert_eq!(
-            managed_as_code(tags(json!({"Managed-By": "OpenTofu"})).as_ref()),
-            Some("OpenTofu".to_string())
-        );
-        assert_eq!(managed_as_code(tags(json!({"env": "dev"})).as_ref()), None);
-        assert!(is_declared_code("CloudFormation stack \"web\""));
-        assert!(is_declared_code("the AWS CDK"));
-        assert!(!is_declared_code("Ansible"));
-    }
-
-    #[test]
-    fn action_groups_purchase_urls_all_cloud_plans_and_iac_tags_are_covered() {
+    fn action_groups_purchase_urls_and_all_cloud_plans_are_covered() {
         assert!(is_action_group(ACTION_GROUP_STOP));
         assert!(!is_action_group("Other"));
         assert_eq!(action_group(STOP_DATABASE), Some(ACTION_GROUP_STOP));
@@ -1004,37 +870,5 @@ mod tests {
             plan_of(&facts("gcp", "idle", "Delete image", gcp_img)).map(|p| p.kind),
             Ok(DELETE_IMAGE)
         );
-
-        // Additional IaC tag detectors
-        let tags = |value: Value| value.as_object().cloned();
-        assert_eq!(
-            managed_as_code(tags(json!({"pulumi:stack": "prod"})).as_ref()),
-            Some("Pulumi".to_string())
-        );
-        assert_eq!(
-            managed_as_code(tags(json!({"goog-terraform-provisioned": "true"})).as_ref()),
-            Some("Terraform".to_string())
-        );
-        assert_eq!(
-            managed_as_code(tags(json!({"managed-by": "cdk"})).as_ref()),
-            Some("the AWS CDK".to_string())
-        );
-        assert_eq!(
-            managed_as_code(tags(json!({"provisioned-by": "crossplane"})).as_ref()),
-            Some("Crossplane".to_string())
-        );
-        assert_eq!(
-            managed_as_code(tags(json!({"managed-by": "Bicep"})).as_ref()),
-            Some("Bicep".to_string())
-        );
-        assert_eq!(
-            managed_as_code(tags(json!({"managed-by": "CloudFormation"})).as_ref()),
-            Some("CloudFormation".to_string())
-        );
-        assert_eq!(
-            managed_as_code(tags(json!({"managed-by": "Ansible"})).as_ref()),
-            None
-        );
-        assert!(!is_declared_code("   "));
     }
 }

@@ -16,6 +16,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
+use super::cloud_targets::{check_change, ChangeCheck};
 use super::command_plan::{CommandRun, CommandRunStatus, CommandStepType, PlanCommand};
 use super::iso_time;
 use super::suggestion::Suggestion;
@@ -457,7 +458,8 @@ struct Target {
 
 impl Target {
     /// The target of `command`, or why it has none: a Runner, a cluster's agent or a resource's
-    /// has to be the project's, and still there.
+    /// has to be the project's, and still there; and what a change of a cloud account names has to
+    /// be in the account's inventory.
     async fn of(
         connection: &mut PgConnection,
         fix: &Suggestion,
@@ -515,11 +517,21 @@ impl Target {
                 let identifier = identifier.ok_or_else(|| {
                     refused(format!("The {} was replaced.", kind.agent_display_name()))
                 })?;
-                let judged =
-                    JudgedCommand::of_resource(kind.to_policy_type(), text).map_err(|reason| {
-                        let noun = kind.noun();
-                        refused(format!("Denied by the {noun} command policy: {reason}."))
-                    })?;
+                let policy_kind = kind.to_policy_type();
+                let judged = JudgedCommand::of_resource(policy_kind, text).map_err(|reason| {
+                    let noun = kind.noun();
+                    refused(format!("Denied by the {noun} command policy: {reason}."))
+                })?;
+                let check = check_change(
+                    &mut *connection,
+                    fix.project_id,
+                    policy_kind,
+                    resource,
+                    text,
+                );
+                if let ChangeCheck::Refused(why) = check.await? {
+                    return Err(refused(why));
+                }
                 Ok(Self {
                     cluster: None,
                     resource: Some(resource),

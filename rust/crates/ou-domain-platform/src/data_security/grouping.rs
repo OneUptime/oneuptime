@@ -7,6 +7,7 @@
 //!
 //! Pure: [`super::grouper`] reads the issues and their stores, and keeps the groups.
 
+use ou_code_host::declared_code::CLOUDFORMATION_STACK_TAG;
 use ou_database_agent::js::{js_trim, locale_compare, utf16_prefix};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -69,9 +70,6 @@ pub const CREATE_OPERATIONS: [&str; 19] = [
     "google.cloud.bigquery.v2.DatasetService.InsertDataset",
     "datasetservice.insert",
 ];
-
-/// The tag CloudFormation writes on what a stack made: a fact, not a convention.
-const CLOUDFORMATION_STACK_TAG_KEY: &str = "aws:cloudformation:stack-name";
 
 /// What made a group's stores, strongest first (`DataSecurityIssueGroupCause`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -335,7 +333,7 @@ pub type Tags = BTreeMap<String, String>;
 /// `getStoreStackName`: the CloudFormation stack a store's tags say made it.
 pub fn stack_name(tags: &Tags) -> Option<String> {
     tags.iter()
-        .find(|(key, _)| js_trim(key).eq_ignore_ascii_case(CLOUDFORMATION_STACK_TAG_KEY))
+        .find(|(key, _)| js_trim(key).eq_ignore_ascii_case(CLOUDFORMATION_STACK_TAG))
         .map(|(_, value)| fact_value(value))
         .filter(|name| !name.is_empty())
 }
@@ -1092,67 +1090,6 @@ fn group_partition(
         .collect()
 }
 
-/// Tags whose value names the tool that manages a resource.
-const MANAGED_BY_TAG_KEYS: [&str; 10] = [
-    "managed-by",
-    "managed_by",
-    "managedby",
-    "provisioned-by",
-    "provisioned_by",
-    "provisionedby",
-    "provisioner",
-    "iac",
-    "deployed-by",
-    "deployedby",
-];
-
-/// What such a tag's value may name, and what the tool is called.
-const IAC_TOOLS: [(&str, &str); 7] = [
-    ("terraform", "Terraform"),
-    ("opentofu", "OpenTofu"),
-    ("pulumi", "Pulumi"),
-    ("cloudformation", "CloudFormation"),
-    ("cdk", "the AWS CDK"),
-    ("bicep", "Bicep"),
-    ("crossplane", "Crossplane"),
-];
-
-/// `CloudAiTargets.getManagedAsCode`: which code declares a store, from its tags, read in the
-/// order PostgreSQL keeps a `jsonb` object's keys - the first that names a tool names it, and
-/// CloudFormation's own tag over any.
-pub fn managed_as_code(tags: &Tags) -> Option<String> {
-    let stack = tags
-        .iter()
-        .find(|(key, _)| js_trim(key).eq_ignore_ascii_case(CLOUDFORMATION_STACK_TAG_KEY));
-    if let Some((_, name)) = stack {
-        let shown = utf16_prefix(name, 128);
-        return Some(format!("CloudFormation stack \"{shown}\""));
-    }
-    let mut keys: Vec<&String> = tags.keys().collect();
-    keys.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
-    keys.into_iter().find_map(|key| {
-        let value = tags.get(key)?.to_lowercase();
-        let key = js_trim(key).to_lowercase();
-        if key == "goog-terraform-provisioned"
-            || key == "terraform"
-            || key.starts_with("terraform:")
-            || key.starts_with("tf:")
-        {
-            return (js_trim(&value) != "false").then(|| "Terraform".to_string());
-        }
-        if key.starts_with("pulumi:") {
-            return Some("Pulumi".to_string());
-        }
-        if !MANAGED_BY_TAG_KEYS.contains(&key.as_str()) {
-            return None;
-        }
-        IAC_TOOLS
-            .iter()
-            .find(|(word, _)| value.contains(word))
-            .map(|(_, name)| (*name).to_string())
-    })
-}
-
 /// The groups' ids an issue may be told of once each, in the order first named.
 pub(crate) fn distinct_ids(ids: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut seen = HashSet::new();
@@ -1222,26 +1159,6 @@ mod tests {
         );
         assert!(matches_pattern("a-web-site", "a-*-site"));
         assert!(!matches_pattern("a-site", "a-*-site"));
-    }
-
-    #[test]
-    fn the_tool_that_declares_a_store_is_read_from_its_tags() {
-        for (pairs, tool) in [
-            (
-                vec![
-                    ("aws:cloudformation:stack-name", "web"),
-                    ("terraform", "true"),
-                ],
-                Some("CloudFormation stack \"web\""),
-            ),
-            (vec![("terraform", "true")], Some("Terraform")),
-            (vec![("terraform", "False")], None),
-            (vec![("Managed-By", "OpenTofu 1.8")], Some("OpenTofu")),
-            (vec![("managed-by", "alice")], None),
-            (vec![("team", "terraform")], None),
-        ] {
-            assert_eq!(managed_as_code(&tags(&pairs)).as_deref(), tool, "{pairs:?}");
-        }
     }
 
     #[test]

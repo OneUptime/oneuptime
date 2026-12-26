@@ -26,13 +26,13 @@ use super::evidence::{
 use super::proposal::read_cloud_tags;
 use crate::data_security::ai::dossier::jsonb_entries;
 use crate::data_security::ai::input::{is_valid_uuid, StoreRecord};
-use crate::data_security::grouping::{managed_as_code, Tags};
+use crate::data_security::grouping::Tags;
 use chrono::{DateTime, Duration, SecondsFormat, TimeZone, Utc};
 use ou_ai::code_task::CodeTaskApiState;
 use ou_code_host::code_owners::{code_owners_of_path, CodeOwnersFile};
 use ou_code_host::declared_code::{
-    best as get_best, is_declared_code_path, is_path_named_after, read_declared_code,
-    repository_full_name, DeclaredCodeOwnerReason, DeclaredResource,
+    best as get_best, is_declared_code_path, is_path_named_after, managed_as_code,
+    read_declared_code, repository_full_name, DeclaredCodeOwnerReason, DeclaredResource,
 };
 use ou_database_agent::js::{js_number, js_trim, utf16_prefix};
 use ou_db_ch::{

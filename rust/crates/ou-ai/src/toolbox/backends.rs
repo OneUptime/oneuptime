@@ -1,6 +1,7 @@
 //! ClickHouse readonly HTTP query client and PostgreSQL `RunnerJob` agent dispatch.
 
 use super::*;
+use crate::auto_remediation::cloud_targets::{check_change, ChangeCheck, NAME_IT_AS_LISTED};
 use crate::command_switches;
 use crate::judged_command::JudgedCommand;
 use async_trait::async_trait;
@@ -516,6 +517,14 @@ pub async fn enqueue_resource_command_job(
     } else {
         judged.that_only_reads(&format!("this {noun}"))?
     };
+    // A dry run in a cloud account names what the change it checks could change there.
+    match check_change(pool, req.project_id, kind, req.resource_id, &req.command).await {
+        Ok(ChangeCheck::NoChange | ChangeCheck::Listed(_)) => {}
+        Ok(ChangeCheck::Refused(why)) => {
+            return Err(format!("{why} {NAME_IT_AS_LISTED} Nothing was run."));
+        }
+        Err(error) => return Err(format!("failed to read the {noun}'s inventory: {error}")),
+    }
 
     let job_id = Uuid::new_v4();
     let claim_deadline_at = now + ChronoDuration::seconds(AI_RUNNER_JOB_CLAIM_DEADLINE_SECS);
