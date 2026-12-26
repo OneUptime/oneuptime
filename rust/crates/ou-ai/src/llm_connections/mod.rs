@@ -18,6 +18,7 @@
 //! - [`usage`]: what a read brings in, the bill shared among the usage (`LlmCostAllocation`).
 //! - [`chats`], [`chat_spans`], [`chat_import`]: a company AI tool's turns, as GenAI spans,
 //!   kept through the trace ingest (`LlmChatSpanPayload`, `LlmConnectionPullRunner.importTurns`).
+//! - [`gone_tools`]: the services of tools that only their traces tell of, found after an upgrade.
 //! - [`test_results`]: what a test answers (`LlmConnectorTestResults`).
 //! - [`openai`], [`anthropic`], [`azure`], [`vertex`], [`bedrock`], [`cursor`],
 //!   [`claude_enterprise`], [`copilot`]: the connectors' clients and readers; [`entra`] the
@@ -34,6 +35,7 @@ pub mod copilot;
 pub mod cursor;
 pub mod entra;
 pub mod error;
+pub mod gone_tools;
 pub mod http;
 pub mod openai;
 pub mod read;

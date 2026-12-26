@@ -1044,6 +1044,15 @@ async fn read_chats(
         ensure_telemetry_service(stores, connection, provider.default_service_name())
             .await
             .map_err(unreachable)?;
+    // Before anything is stored in it: who reads its conversations outlives the connection.
+    ou_db_pg::ai_tool_services::list_ai_tool_service(
+        stores.pool,
+        connection.project_id,
+        connection.id,
+        service_id,
+    )
+    .await
+    .map_err(|error| unreachable(error.to_string()))?;
     super::validate_connector_settings(settings)
         .map_err(|message| LlmProviderError::new(&message, FailureKind::Settings, &secrets))?;
     // Conversations are kept only where the project's scrub rules can be applied to them.

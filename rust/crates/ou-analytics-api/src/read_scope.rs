@@ -18,12 +18,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::ai_tool_services;
 use ou_db_pg::metadata::{find_relation, find_table, join_table_columns};
 use ou_db_pg::{
     HeldPermissions, OwnerTableEntry, OwnerTableRegistry, PermissionScope, UserPermission,
 };
 use ou_schema_ir::ChTableDescriptor;
 use sqlx::PgPool;
+use uuid::Uuid;
 
 use crate::scope::{
     check_table_level_permissions, denied_columns_for_table, granting_table_permissions,
@@ -36,30 +38,11 @@ use crate::AnalyticsApiError;
 /// (`LLM_CONVERSATION_ADMIN_PERMISSIONS`).
 pub const LLM_CONVERSATION_ADMIN_PERMISSIONS: [&str; 2] = ["ProjectOwner", "ProjectAdmin"];
 
-/// The providers whose connections import a company's people's chats
-/// (`LlmConnectionKind.CompanyTool` in Node's `LlmConnectionCatalog`).
-pub const COMPANY_TOOL_PROVIDERS: [&str; 2] = ["claude-enterprise", "microsoft-365-copilot"];
-
-/// A connection whose conversations everyone who reads spans may read
-/// (`LlmConversationReaders.Everyone`).
-pub const CONVERSATIONS_READ_BY_EVERYONE: &str = "everyone";
-
 /// How long a project's restricted AI services are kept (`CACHE_TTL_MS`).
 const AI_SERVICES_TTL: Duration = Duration::from_secs(30);
 
 /// How many projects' restricted AI services are kept (`MAX_CACHED_PROJECTS`).
 const AI_SERVICES_CACHED_PROJECTS: u64 = 10_000;
-
-/// One `LlmObservabilityConnection` row that names a service.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AiConnection {
-    /// The service its conversations are kept under.
-    pub service_id: String,
-    /// Its provider (`claude-enterprise`, `openai`, ...).
-    pub provider: String,
-    /// Who reads its conversations (`admins` or `everyone`).
-    pub conversation_readers: String,
-}
 
 /// A resource table whose rows carry labels in a join table (`<Table>Label`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,8 +113,9 @@ pub trait ResourceScopeStore: Send + Sync {
         label_ids: &[String],
     ) -> Result<Vec<String>, String>;
 
-    /// The project's `LlmObservabilityConnection` rows that name a service.
-    async fn ai_connections(&self, project_id: &str) -> Result<Vec<AiConnection>, String>;
+    /// The project's services whose conversations only its owners and admins read
+    /// ([`ai_tool_services::restricted_ai_services`]), lowercased, each once, sorted.
+    async fn restricted_ai_services(&self, project_id: &str) -> Result<Vec<String>, String>;
 
     /// Underlying PostgreSQL pool when backed by Postgres (used by audit log
     /// per-record PostgreSQL authorization and related-record name lookups).
@@ -207,47 +191,17 @@ impl ResourceScopeStore for PgResourceScopeStore {
             .map_err(|e| e.to_string())
     }
 
-    async fn ai_connections(&self, project_id: &str) -> Result<Vec<AiConnection>, String> {
-        // Node's own statement: every row, deleted or not, that names a service.
-        let rows: Vec<(String, String, String)> = sqlx::query_as(
-            r#"SELECT "serviceId"::text, "provider", "conversationReaders" FROM "LlmObservabilityConnection" WHERE "projectId" = $1::uuid AND "serviceId" IS NOT NULL"#,
-        )
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| e.to_string())?;
-        Ok(rows
-            .into_iter()
-            .map(
-                |(service_id, provider, conversation_readers)| AiConnection {
-                    service_id,
-                    provider,
-                    conversation_readers,
-                },
-            )
-            .collect())
+    async fn restricted_ai_services(&self, project_id: &str) -> Result<Vec<String>, String> {
+        let project = Uuid::parse_str(project_id).map_err(|e| e.to_string())?;
+        let services = ai_tool_services::restricted_ai_services(&self.pool, project)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(services.iter().map(Uuid::to_string).collect())
     }
 
     fn pg_pool(&self) -> Option<&PgPool> {
         Some(&self.pool)
     }
-}
-
-/// The services of `connections` whose conversations only owners and admins
-/// read: a company tool's, unless it lets everyone read them - lowercased,
-/// each once, sorted (`LlmConversationPrivacy.getRestrictedServiceIdsOfRows`).
-pub fn restricted_ai_services(connections: &[AiConnection]) -> Vec<String> {
-    connections
-        .iter()
-        .filter(|row| {
-            !row.service_id.is_empty()
-                && COMPANY_TOOL_PROVIDERS.contains(&row.provider.as_str())
-                && row.conversation_readers != CONVERSATIONS_READ_BY_EVERYONE
-        })
-        .map(|row| row.service_id.to_lowercase())
-        .collect::<BTreeSet<String>>()
-        .into_iter()
-        .collect()
 }
 
 /// What a caller's rows say about a set of permissions, before anything is
@@ -839,13 +793,11 @@ impl ReadScopes {
         {
             return Ok(kept);
         }
-        let restricted = restricted_ai_services(
-            &self
-                .store
-                .ai_connections(project)
-                .await
-                .map_err(AnalyticsApiError::Internal)?,
-        );
+        let restricted = self
+            .store
+            .restricted_ai_services(project)
+            .await
+            .map_err(AnalyticsApiError::Internal)?;
         // A cache that failed to keep it looks it up again next time.
         let text = serde_json::Value::from(restricted.clone()).to_string();
         let _ = self.ai_services.set(&key, text, AI_SERVICES_TTL).await;

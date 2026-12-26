@@ -26,6 +26,7 @@ use ou_ai::llm_connections::error::FailureKind;
 use ou_ai::llm_connections::read::{read_connection, ReadStatus, ReadStores};
 use ou_ai::llm_connections::test_results::TestStatus;
 use ou_ai::llm_connections::{validate_settings, TestedProvider};
+use ou_db_pg::ai_tool_services::restricted_ai_services;
 use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_security_connectors::testing::{answer, field_of, path_of, query_of, FakeApi};
 use parking_lot::Mutex;
@@ -463,33 +464,18 @@ async fn connection_row(pool: &PgPool, id: Uuid) -> Result<Value, Box<dyn std::e
     .await?)
 }
 
-#[tokio::test]
-async fn a_claude_enterprise_organization_is_read_into_ai_calls_scrubbed_and_never_twice(
-) -> TestResult {
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-        return Ok(());
-    };
-    let Some((_ch_db, clickhouse)) =
-        ou_db_ch::testing::fresh_clickhouse_tables(&["SpanItemV3", "ExceptionItemV3"]).await?
-    else {
-        return Ok(());
-    };
+/// A project with a connection to its company's Claude Enterprise organization, and the service
+/// that both are written with.
+async fn claude_at_acme(
+    pool: &PgPool,
+) -> Result<(Uuid, PgService, Uuid), Box<dyn std::error::Error>> {
     let project_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Acme', $2)"#,
     )
     .bind(project_id)
     .bind(format!("acme-{project_id}"))
-    .execute(&pool)
-    .await?;
-    // The project scrubs US social security numbers out of its traces.
-    sqlx::query(
-        r#"INSERT INTO "TraceScrubRule" ("_id", "version", "projectId", "name", "patternType", "isEnabled", "sortOrder")
-           VALUES ($1, 1, $2, 'SSN', 'ssn', TRUE, 0)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .execute(&pool)
+    .execute(pool)
     .await?;
     let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -516,7 +502,74 @@ async fn a_claude_enterprise_organization_is_read_into_ai_calls_scrubbed_and_nev
         )
         .await?;
     let connection = Uuid::parse_str(created.record["_id"].as_str().ok_or("no id")?)?;
+    Ok((project_id, service, connection))
+}
 
+/// Who reads the conversations is kept from before the first is stored: in the service the
+/// connection has now, and in one it had before that was deleted (#18638).
+#[tokio::test]
+async fn each_service_a_tool_is_read_into_is_private_and_stays_so() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id, service, connection) = claude_at_acme(&pool).await?;
+    let nowhere = ou_db_ch::ClickHouseConfig::new("http://127.0.0.1:1");
+    let clickhouse = ou_db_ch::ClickHouseClient::new(nowhere)?;
+    let api = organization(Arc::default(), iso(Utc::now()));
+    let stores = ReadStores {
+        pool: &pool,
+        service: &service,
+        clickhouse: Some(&clickhouse),
+        valkey: None,
+        transport: api.as_ref(),
+        chat_importer: Some(&RefusingImporter),
+        telemetry_ingestion_disabled: false,
+    };
+    let mut services = Vec::new();
+    for _ in 0..2 {
+        let outcome = read_connection(&stores, connection, Utc::now()).await;
+        assert_eq!(outcome.status, ReadStatus::Partial, "{outcome:?}");
+        let row = connection_row(&pool, connection).await?;
+        let made = Uuid::parse_str(row["serviceId"].as_str().ok_or("no service")?)?;
+        assert!(!services.contains(&made), "{row}");
+        services.push(made);
+        services.sort();
+        assert_eq!(restricted_ai_services(&pool, project_id).await?, services);
+        sqlx::query(r#"UPDATE "Service" SET "deletedAt" = now() WHERE "_id" = $1"#)
+            .bind(made)
+            .execute(&pool)
+            .await?;
+    }
+    // The daily clean-up takes the rows of the deleted services.
+    sqlx::query(r#"DELETE FROM "Service" WHERE "projectId" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    assert_eq!(restricted_ai_services(&pool, project_id).await?, services);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_claude_enterprise_organization_is_read_into_ai_calls_scrubbed_and_never_twice(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, clickhouse)) =
+        ou_db_ch::testing::fresh_clickhouse_tables(&["SpanItemV3", "ExceptionItemV3"]).await?
+    else {
+        return Ok(());
+    };
+    let (project_id, service, connection) = claude_at_acme(&pool).await?;
+    // The project scrubs US social security numbers out of its traces.
+    sqlx::query(
+        r#"INSERT INTO "TraceScrubRule" ("_id", "version", "projectId", "name", "patternType", "isEnabled", "sortOrder")
+           VALUES ($1, 1, $2, 'SSN', 'ssn', TRUE, 0)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
     let now = Utc::now();
     let ago = |minutes: i64| iso(now - chrono::Duration::minutes(minutes));
     let messages = Arc::new(Mutex::new(vec![
