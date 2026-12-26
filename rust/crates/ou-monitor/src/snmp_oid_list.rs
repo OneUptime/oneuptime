@@ -2,13 +2,11 @@
 //! (`SnmpOidListUtil`). Nothing is copied from one to the other: they are put together for every
 //! poll, so an edited template counts from a device's next poll on.
 
-use ou_domain_core::hooks::snmp_oid_validation::{is_valid_oid, normalize_oid};
+use ou_domain_core::hooks::snmp_oid_validation::{
+    is_valid_oid, normalize_oid, MAX_OIDS_PER_DEVICE,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-
-/// The most OIDs one device is asked for: 150 of its template and 50 of its own
-/// (`MAX_EFFECTIVE_OIDS_PER_DEVICE`).
-const MAX_OIDS_PER_DEVICE: usize = 200;
 
 /// The description of a device, which every SNMP agent answers with.
 const SYS_DESCR_OID: &str = "1.3.6.1.2.1.1.1.0";

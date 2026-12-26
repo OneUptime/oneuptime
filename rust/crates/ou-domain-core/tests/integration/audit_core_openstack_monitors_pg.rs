@@ -5064,8 +5064,8 @@ async fn network_parity_hooks_and_backfill_enforce_hierarchy_device_policy_invar
     assert_eq!(norm_mac.as_deref(), Some("aa:bb:cc:dd:ee:ff"));
     assert_eq!(inherited_probe, Some(probe_id));
 
-    // >100 custom SNMP OIDs refused
-    let too_many_oids: Vec<Value> = (0..101)
+    // A device that has no template polls at most 200 OIDs of its own.
+    let too_many_oids: Vec<Value> = (0..201)
         .map(|i| json!({"oid": format!("1.3.6.1.{i}")}))
         .collect();
     assert!(service

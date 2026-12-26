@@ -1,5 +1,6 @@
 //! SNMP OID and SNMP Table list validators (`SnmpOidListUtil.ts`, `SnmpTableListUtil.ts`,
-//! `#16558`), enforced by `NetworkDeviceOidTemplate` create and update hooks.
+//! `#16558`), enforced by the create and update hooks of `NetworkDeviceOidTemplate` and
+//! `NetworkDevice`.
 
 use ou_config::js;
 use ou_db_pg::DbError;
@@ -8,11 +9,19 @@ use std::collections::HashSet;
 
 /// `MAX_OIDS_PER_TEMPLATE` (`SnmpOidListUtil.ts`).
 pub(super) const MAX_OIDS_PER_TEMPLATE: usize = 150;
+/// How many a device that is linked to a template may have of its own
+/// (`MAX_DEVICE_SPECIFIC_OIDS`).
+pub(crate) const MAX_OWN_OIDS_BESIDE_TEMPLATE: usize = 50;
+/// The most OIDs that one device is asked for, its template's and its own
+/// (`MAX_EFFECTIVE_OIDS_PER_DEVICE`).
+pub const MAX_OIDS_PER_DEVICE: usize = MAX_OIDS_PER_TEMPLATE + MAX_OWN_OIDS_BESIDE_TEMPLATE;
 /// `MAX_OID_NAME_LENGTH` (`SnmpOidListUtil.ts`).
 const MAX_OID_NAME_LENGTH: usize = 100;
 
 /// `MAX_TABLES_PER_TEMPLATE` (`SnmpTableListUtil.ts`).
 pub(super) const MAX_TABLES_PER_TEMPLATE: usize = 10;
+/// `MAX_DEVICE_SPECIFIC_TABLES` (`SnmpTableListUtil.ts`).
+pub(crate) const MAX_OWN_TABLES_PER_DEVICE: usize = 10;
 const MAX_COLUMNS_PER_TABLE: usize = 20;
 const MAX_ROW_LABEL_COLUMNS: usize = 3;
 const MAX_SNMP_TABLE_MAX_ROWS: i64 = 250;
@@ -97,7 +106,7 @@ pub fn normalize_table_key(raw: &str) -> String {
 }
 
 /// Sanitizes and validates an OID list (`SnmpOidListUtil.validateOidList`).
-pub(super) fn validate_oid_list(raw: &Value, max: usize, label: &str) -> Result<Value, DbError> {
+pub(crate) fn validate_oid_list(raw: &Value, max: usize, label: &str) -> Result<Value, DbError> {
     if raw.is_null() {
         return Ok(Value::Array(Vec::new()));
     }
@@ -505,7 +514,7 @@ pub fn validate_single_table(
 }
 
 /// Sanitizes and validates an SNMP table list (`SnmpTableListUtil.validateTableList`).
-pub(super) fn validate_table_list(raw: &Value, max: usize, label: &str) -> Result<Value, DbError> {
+pub(crate) fn validate_table_list(raw: &Value, max: usize, label: &str) -> Result<Value, DbError> {
     if raw.is_null() {
         return Ok(Value::Array(Vec::new()));
     }
