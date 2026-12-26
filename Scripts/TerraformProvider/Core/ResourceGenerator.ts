@@ -18,6 +18,12 @@ import {
 } from "Common/Utils/DeveloperDocs/PeopleByEmail";
 import { isSetAtCreate } from "Common/Utils/DeveloperDocs/SetAtCreate";
 import {
+  AddressField,
+  CredentialBinding,
+  SavedCredentialSetting,
+  SavedCredentialSettings,
+} from "Common/Utils/SavedCredentials";
+import {
   MONITOR_STEPS_VALUES_CASES_FILE,
   monitorStepsValuesCasesFile,
 } from "./MonitorStepsValuesCases";
@@ -913,6 +919,15 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
       "changestogether_plan_test.go",
       "internal/provider",
     );
+
+    /*
+     * A saved credential goes along with a changed address, which it is not
+     * sent to otherwise (#18850): what the generated Update asks of the two,
+     * and changes of a data source and of an audit log export through the
+     * real protocol server against a fake API.
+     */
+    await this.copyStaticFile("savedcredentials.go", "internal/provider");
+    await this.copyStaticFile("savedcredentials_test.go", "internal/provider");
 
     /*
      * What OneUptime keeps once a record exists (#9985): the plan modifiers
@@ -3574,6 +3589,10 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
       );
     }
 
+    conditionalAssignments.push(
+      ...this.generateCredentialsForAnotherAddress(resource),
+    );
+
     if (heldInUpdate.size > 0) {
       conditionalAssignments.push(
         `    listChanges.AddTo(${resourceVarName}Request)`,
@@ -3581,6 +3600,98 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
     }
 
     return conditionalAssignments.join("\n");
+  }
+
+  /*
+   * A saved credential is sent only to the address it was entered for, so
+   * OneUptime refuses an update that moves a setting to another address
+   * without its credentials (#18850). An update sends only what changed: the
+   * configured credentials, which did not, go along with the address. Where
+   * none is configured, OneUptime says which one it needs.
+   */
+  private generateCredentialsForAnotherAddress(
+    resource: TerraformResource,
+  ): Array<string> {
+    const setting: SavedCredentialSetting | undefined =
+      SavedCredentialSettings[resource.tableName || ""];
+
+    if (!setting) {
+      return [];
+    }
+
+    const documents: SavedCredentialSetting["documents"] = setting.documents;
+    const updateSchema: Record<string, TerraformAttribute> =
+      resource.operationSchemas?.update || {};
+
+    // The attributes an update writes these columns with, by Go field name.
+    const attributesOf: (
+      columns: Array<string>,
+    ) => Array<{ fieldName: string; attr: TerraformAttribute }> = (
+      columns: Array<string>,
+    ): Array<{ fieldName: string; attr: TerraformAttribute }> => {
+      return Object.entries(updateSchema)
+        .filter(([name, attr]: [string, TerraformAttribute]): boolean => {
+          return !attr.computed && columns.includes(attr.apiFieldName || name);
+        })
+        .map(([name, attr]: [string, TerraformAttribute]) => {
+          return {
+            fieldName: StringUtils.toPascalCase(
+              this.sanitizeAttributeName(name),
+            ),
+            attr: { ...attr, apiFieldName: attr.apiFieldName || name },
+          };
+        });
+    };
+
+    return setting.bindings.flatMap(
+      (binding: CredentialBinding): Array<string> => {
+        const address: Array<string> = binding.address.map(
+          (part: AddressField): string => {
+            return part.field;
+          },
+        );
+
+        const changes: Array<string> = attributesOf(
+          documents ? [documents.settings] : address,
+        ).map(({ fieldName }: { fieldName: string }): string => {
+          return documents
+            ? `SettingsChanged(data.${fieldName}, state.${fieldName}, ${address
+                .map((name: string): string => {
+                  return JSON.stringify(name);
+                })
+                .join(", ")})`
+            : `ValueChanged(data.${fieldName}, state.${fieldName})`;
+        });
+
+        const credentials: Array<string> = attributesOf(
+          documents ? [documents.credentials] : binding.credentials || [],
+        ).map(
+          ({
+            fieldName,
+            attr,
+          }: {
+            fieldName: string;
+            attr: TerraformAttribute;
+          }): string => {
+            return `        if !data.${fieldName}.IsNull() && !data.${fieldName}.IsUnknown() {
+            ${this.generateValueAssignment(fieldName, attr.apiFieldName!, attr)}
+        }`;
+          },
+        );
+
+        if (changes.length === 0 || credentials.length === 0) {
+          return [];
+        }
+
+        return [
+          `
+    // A saved credential is only sent to the address it was entered for: another one takes what is configured along (see savedcredentials.go).
+    if ${changes.join(" || ")} {
+${credentials.join("\n")}
+    }`,
+        ];
+      },
+    );
   }
 
   private generateChangeCheckCondition(
