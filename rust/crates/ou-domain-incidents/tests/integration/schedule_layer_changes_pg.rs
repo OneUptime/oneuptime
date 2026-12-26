@@ -1580,6 +1580,36 @@ async fn a_schedule_in_another_time_zone_is_told_once_all_its_layers_have_moved(
     Ok(())
 }
 
+/// The calendars people subscribed to show a schedule's new name at their next fetch, and tell a
+/// calendar app that the events changed: both go by the schedule's shift version. Nobody is told
+/// anything, as who is on call stays the same.
+#[tokio::test]
+async fn the_calendars_that_show_a_schedule_are_made_again_with_its_new_name() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(&pool, &mailbox);
+    let seeded = seed(&pool, &deps).await?;
+    mailbox.take().await;
+    let changes = ScheduleChangeTellerRelay::default();
+    changes.fill(Arc::new(schedule_teller(&pool, &deps)));
+    let service = hooked_service_telling(&pool, teller_at_once(&pool, &deps), changes)?;
+    let owner = signed_in(seeded.project, seeded.owner);
+    let table = find_table("OnCallDutyPolicySchedule").ok_or("the table")?;
+    for (change, is_shown) in [
+        (json!({"name": "Billing"}), true),
+        (json!({"description": "Who answers for billing"}), false),
+    ] {
+        let before = shift_version(&pool, seeded.schedule).await?;
+        service
+            .update_one_by_id(table, seeded.schedule, fields(change), None, &owner)
+            .await?;
+        let after = shift_version(&pool, seeded.schedule).await?;
+        assert_eq!(after - before, i64::from(is_shown));
+    }
+    assert!(told(&mailbox, 0).await.is_empty());
+    Ok(())
+}
+
 /// #18316: hours whose times fall on other days than they name, as somebody in another zone set
 /// them, move with the schedule like all others and go on naming those days. A layer the database
 /// does not take keeps no other from it.
