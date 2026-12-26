@@ -30,6 +30,10 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// Where the steps of a monitor with one step hold its criteria.
+const CRITERIA: &str =
+    "/value/monitorStepsInstanceArray/0/value/monitorCriteria/value/monitorCriteriaInstanceArray";
+
 /// A person's session in the project, as the headers of their requests.
 pub type Caller = Vec<(&'static str, &'static str)>;
 
@@ -447,6 +451,73 @@ impl Platform {
     /// What `GET {uri}` answers anyone.
     pub async fn get(&self, uri: &str) -> TestResult<HttpResponse> {
         send(&self.router, Method::GET, uri, &[], None).await
+    }
+
+    /// The steps a monitor has.
+    pub async fn steps_of(&self, monitor: &str) -> TestResult<Value> {
+        let steps = sqlx::query_scalar(r#"SELECT "monitorSteps" FROM "Monitor" WHERE "_id" = $1"#)
+            .bind(Uuid::parse_str(monitor)?);
+        Ok(steps.fetch_one(&self.pool).await?)
+    }
+
+    /// Gives a monitor other steps, as its own page does.
+    pub async fn save_steps(&self, monitor: &str, steps: &Value) -> TestResult {
+        sqlx::query(r#"UPDATE "Monitor" SET "monitorSteps" = $2 WHERE "_id" = $1"#)
+            .bind(Uuid::parse_str(monitor)?)
+            .bind(steps)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Edits a monitor that was made for a record, as people do on its own page: the policy its
+    /// incident and its alert page, their title, no incident, and a criteria of their own before
+    /// the others. Returns the policy.
+    pub async fn choose_in_monitor(&self, monitor: &str) -> TestResult<Uuid> {
+        let policy = Uuid::new_v4();
+        self.run(&[&format!(
+            r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug")
+               VALUES ('{policy}', 1, '{{project}}', 'Finance', '{policy}')"#
+        )])
+        .await?;
+        let mut steps = self.steps_of(monitor).await?;
+        let criteria = steps.pointer_mut(CRITERIA).and_then(Value::as_array_mut);
+        let criteria = criteria.ok_or("the monitor has no criteria")?;
+        let made = &mut criteria[0]["value"];
+        made["createIncidents"] = json!(false);
+        for records in ["incidents", "alerts"] {
+            made[records][0]["onCallPolicyIds"] = json!([policy.to_string()]);
+            made[records][0]["title"] = json!("Call finance first");
+        }
+        let mut own = criteria[0].clone();
+        own["value"]["id"] = json!(Uuid::new_v4().to_string());
+        own["value"]["name"] = json!("Far too many");
+        own["value"]["description"] = json!("Agreed with finance.");
+        own["value"]["filters"][0]["value"] = json!(1000);
+        criteria.insert(0, own);
+        self.save_steps(monitor, &steps).await?;
+        Ok(policy)
+    }
+
+    /// Checks that what [`Self::choose_in_monitor`] chose is still there. Returns the criteria
+    /// that was made with the monitor.
+    pub async fn chosen_in_monitor(&self, monitor: &str, policy: Uuid) -> TestResult<Value> {
+        let steps = self.steps_of(monitor).await?;
+        let criteria = steps.pointer(CRITERIA).and_then(Value::as_array);
+        let criteria = criteria.ok_or("the monitor has no criteria")?;
+        assert_eq!(criteria.len(), 3, "{steps}");
+        let (own, made) = (&criteria[0]["value"], &criteria[1]["value"]);
+        assert_eq!(own["name"], "Far too many");
+        assert_eq!(own["filters"][0]["value"], 1000);
+        for criteria in [own, made] {
+            assert_eq!(criteria["createIncidents"], false);
+            for records in ["incidents", "alerts"] {
+                let record = &criteria[records][0];
+                assert_eq!(record["onCallPolicyIds"], json!([policy.to_string()]));
+                assert_eq!(record["title"], "Call finance first");
+            }
+        }
+        Ok(made.clone())
     }
 
     /// What the jobs called `name` queued so far are about; none of them any more.
