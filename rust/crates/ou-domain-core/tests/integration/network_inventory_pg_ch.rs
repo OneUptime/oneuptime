@@ -1,8 +1,8 @@
 //! Live PostgreSQL + ClickHouse integration tests for Wave 2 Group C:
 //! - `#14160`: 7-table `NetworkSiteUsage` (`empty-sites`, `delete-empty-sites`, RBAC)
 //! - `#14156`: PG latency matrix, Host <-> CloudResource 1-to-1 matching, 10-condition
-//!   Host `needs-attention`, Discovery Import retry (`retryOfImportId`), and ClickHouse
-//!   `LogItemV3` `HostLogSession` logcat threadtime lines (`GET` & `POST`)
+//!   Host `needs-attention`, Discovery Import retry (`retryOfImportId`), and a `HostLogSession`'s
+//!   lines as a Logcat file from ClickHouse's `LogItemV3` (`GET` & `POST`)
 //! - `#14157`: Meraki `NetworkControllerApplianceLink` (`usage-appliances` from ClickHouse
 //!   `NetworkTrafficUsageV1`, likeness scoring, `link-appliance`, `unlink-appliance`,
 //!   conflict refusal, and 32d `NetworkTrafficUsageV1Local` refile)
@@ -14,8 +14,8 @@ use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_db_ch::{
-    format_clickhouse_datetime, format_clickhouse_datetime64, testing::client_for,
-    ClickHouseClient, ClickHouseConfig,
+    format_clickhouse_datetime, format_clickhouse_datetime64, testing::fresh_clickhouse_tables,
+    ClickHouseClient,
 };
 use ou_db_pg::{
     find_table,
@@ -263,36 +263,9 @@ async fn build_live_app(
 
 async fn fresh_network_clickhouse(
 ) -> Result<Option<(TestClickHouseDatabase, ClickHouseClient)>, Box<dyn std::error::Error>> {
-    let Some(db) = TestClickHouseDatabase::reserve()? else {
+    let Some((db, client)) = fresh_clickhouse_tables(&["LogItemV3"]).await? else {
         return Ok(None);
     };
-    let mut admin_cfg = ClickHouseConfig::new(db.server().base_url.clone());
-    admin_cfg.database = "default".to_string();
-    admin_cfg.username = db.server().username.clone();
-    admin_cfg.password = db.server().password.clone();
-    let admin = ClickHouseClient::new(admin_cfg)?;
-    admin
-        .execute(&format!("CREATE DATABASE IF NOT EXISTS {}", db.database()))
-        .await?;
-    let client = client_for(&db)?;
-    client
-        .execute(
-            "CREATE TABLE LogItemV3 ( \
-                projectId String, \
-                primaryEntityId String, \
-                primaryEntityType LowCardinality(Nullable(String)), \
-                time DateTime64(9), \
-                timeUnixNano UInt64, \
-                severityText LowCardinality(String), \
-                severityNumber Int32, \
-                attributes Map(String, String), \
-                body Nullable(String), \
-                retentionDate DateTime, \
-                _id String, \
-                createdAt DateTime \
-            ) ENGINE = MergeTree() ORDER BY (projectId, time)",
-        )
-        .await?;
     client
         .execute(
             "CREATE TABLE NetworkTrafficUsageV1Local ( \
@@ -785,66 +758,109 @@ async fn group_c_network_sites_usage_latency_hosts_imports_and_clickhouse_parity
     assert_eq!(of_cr_json["host"]["hostId"], aws_host_id.to_string());
 
     // -----------------------------------------------------------------------
-    // 4. #14156 — Live ClickHouse LogItemV3 HostLogSession lines (GET & POST)
+    // 4. #14156, #17220 — a log session's lines, read from ClickHouse as a file
     // -----------------------------------------------------------------------
     let log_session_id = Uuid::new_v4();
     let now = Utc::now();
     sqlx::query(
         r#"INSERT INTO "HostLogSession" ("_id", "projectId", "hostId", "status",
-           "startedAt", "endedAt", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, 'Ended', $4, $5, 1, $4, $5)"#,
+           "startedAt", "endedAt", "version", "createdAt", "updatedAt", "createdByUserId", "note")
+           VALUES ($1, $2, $3, 'Ended', $4, $5, 1, $4, $5, $6, 'Why is the disk full?')"#,
     )
     .bind(log_session_id)
     .bind(project_id)
     .bind(aws_host_id)
     .bind(now - Duration::minutes(10))
     .bind(now)
+    .bind(owner_id)
     .execute(&pool)
     .await?;
 
     let log_time = now - Duration::minutes(5);
-    let log_time_str = format_clickhouse_datetime64(log_time);
     let retention_str = format_clickhouse_datetime(now + Duration::days(7));
     let created_str = format_clickhouse_datetime(now);
-    ch.execute(&format!(
-        "INSERT INTO LogItemV3 \
-         (projectId, primaryEntityId, primaryEntityType, time, timeUnixNano, severityText, \
-          severityNumber, attributes, body, retentionDate, _id, createdAt) VALUES \
-         ('{project_id}', '{aws_host_id}', 'host', '{log_time_str}', 1, 'WARN', 13, \
-          map('oneuptime.agent.log_session.id', '{log_session_id}', \
-              'resource.host.name', 'aws-web-01.internal', \
-              'process.pid', '412', \
-              'thread.id', '415', \
-              'log.android.tag', 'ActivityManager'), \
-          'Disk usage above threshold', '{retention_str}', '{}', '{created_str}')",
-        Uuid::new_v4()
-    ))
-    .await?;
+    // The later line is stored first; the last one is of another session of the device.
+    for (session, at, tag, body) in [
+        (
+            log_session_id,
+            log_time + Duration::seconds(1),
+            "Vold",
+            "Freed 2 GB",
+        ),
+        (
+            log_session_id,
+            log_time,
+            "ActivityManager",
+            "Disk usage above threshold",
+        ),
+        (
+            Uuid::new_v4(),
+            log_time,
+            "ActivityManager",
+            "Another session",
+        ),
+    ] {
+        let at = format_clickhouse_datetime64(at);
+        ch.execute(&format!(
+            "INSERT INTO LogItemV3Local \
+             (projectId, primaryEntityId, primaryEntityType, time, timeUnixNano, severityText, \
+              severityNumber, attributes, body, retentionDate, _id, createdAt) VALUES \
+             ('{project_id}', '{aws_host_id}', 'host', '{at}', 1, 'WARN', 13, \
+              map('oneuptime.agent.log_session.id', '{session}', \
+                  'resource.host.name', 'aws-web-01.internal', \
+                  'process.pid', '412', \
+                  'thread.id', '415', \
+                  'android.log.buffer', 'main', \
+                  'android.log.tag', '{tag}'), \
+              '{body}', '{retention_str}', '{}', '{created_str}')",
+            Uuid::new_v4()
+        ))
+        .await?;
+    }
 
+    let lines_uri = format!("/api/host-log-session/{log_session_id}/lines");
+    let asked_at = now - Duration::minutes(10);
     for method in [Method::GET, Method::POST] {
-        let (st, lines_json) = send_json(
+        let (st, file) = send_json(
             &app,
-            method,
-            &format!("/api/host-log-session/{log_session_id}/lines"),
-            viewer_token,
+            method.clone(),
+            &lines_uri,
+            owner_token,
             project_id,
             None,
         )
         .await?;
+        assert_eq!(st, StatusCode::OK, "{file}");
+        let line = |at: chrono::DateTime<Utc>, tag: &str, body: &str| {
+            let at = at.format("%m-%d %H:%M:%S%.3f");
+            format!("{at}   412   415 W {tag}: {body}\n")
+        };
+        let head = format!(
+            "--------- OneUptime log session {log_session_id} on aws-web-01, requested by Owner on {}\n\
+             --------- Note: Why is the disk full?\n\
+             --------- Info and above, as logcat -v threadtime, times in UTC\n\
+             --------- beginning of main\n",
+            asked_at.format("%Y-%m-%d %H:%M UTC"),
+        );
         assert_eq!(
-            st,
-            StatusCode::OK,
-            "host-log-session lines failed: {lines_json}"
+            file,
+            json!({
+                "fileName": format!(
+                    "aws-web-01-log-session-{}.txt",
+                    asked_at.format("%Y-%m-%d-%H-%M")
+                ),
+                "content": head
+                    + &line(log_time, "ActivityManager", "Disk usage above threshold")
+                    + &line(log_time + Duration::seconds(1), "Vold    ", "Freed 2 GB"),
+                "lineCount": 2,
+                "isTruncated": false,
+            })
         );
-        assert_eq!(lines_json["lineCount"], 1);
-        assert_eq!(lines_json["isTruncated"], false);
-        let content = lines_json["content"].as_str().ok_or("no content")?;
-        assert!(
-            content.contains("412")
-                && content.contains("415")
-                && content.contains("W ActivityManager: Disk usage above threshold"),
-            "unexpected threadtime line: {content}"
-        );
+        // Who may see the host but not the project's logs sees the session, and none of its lines.
+        let (st, refusal) =
+            send_json(&app, method, &lines_uri, viewer_token, project_id, None).await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{refusal}");
+        assert!(!refusal.to_string().contains("Disk usage"), "{refusal}");
     }
 
     // -----------------------------------------------------------------------
