@@ -705,13 +705,10 @@ pub async fn clickhouse_telemetry_ingestion(
 // ---------------------------------------------------------------------------
 
 pub async fn probe_fleet_diagnostics(state: &AdminState, now: DateTime<Utc>) -> Value {
-    let (Some(pool), Some(valkey)) = (
-        state.postgres_pool(),
-        state.cache_backend().and_then(|c| c.as_valkey()),
-    ) else {
+    let (Some(pool), Some(cache)) = (state.postgres_pool(), state.cache_backend()) else {
         return Value::Null;
     };
-    match read_probe_fleet(pool, valkey, now).await {
+    match read_probe_fleet(pool, cache.as_ref(), now).await {
         Ok(fleet) => fleet_to_bundle_json(&fleet),
         Err(err) => {
             tracing::error!(
@@ -744,8 +741,8 @@ pub async fn global_probes_behind_section(state: &AdminState, now: DateTime<Utc>
     }
 
     let fleet_by_id: HashMap<String, Vec<crate::probe_fleet::ReplicaDiagnostics>> =
-        match state.cache_backend().and_then(|c| c.as_valkey()) {
-            Some(valkey) => read_probe_fleet(pool, valkey, now)
+        match state.cache_backend() {
+            Some(cache) => read_probe_fleet(pool, cache.as_ref(), now)
                 .await
                 .unwrap_or_default()
                 .into_iter()
