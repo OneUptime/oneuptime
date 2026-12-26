@@ -443,3 +443,89 @@ async fn read_connection_and_scheduler_cover_plan_gates_usage_chats_and_due_enqu
 
     Ok(())
 }
+
+/// An enabled connection of this name that nobody read yet.
+async fn never_read(
+    service: &PgService,
+    project_id: Uuid,
+    name: &str,
+) -> Result<Connection, Box<dyn std::error::Error>> {
+    let table = find_table("LlmObservabilityConnection").ok_or("LlmObservabilityConnection")?;
+    let row = Map::from_iter([
+        ("projectId".to_string(), json!(project_id)),
+        ("name".to_string(), json!(name)),
+        ("provider".to_string(), json!("anthropic")),
+        (
+            "secrets".to_string(),
+            json!(json!({ "adminKey": "sk-ant-admin-01-test" }).to_string()),
+        ),
+        ("config".to_string(), json!("{}")),
+        ("isEnabled".to_string(), json!(true)),
+    ]);
+    let created = service
+        .create(table, row, &InteractionProps::root(), Vec::new())
+        .await?;
+    let id = uuid_at(&created.record, "_id").ok_or("no id")?;
+    Ok(read_enabled_connection(service, id)
+        .await?
+        .ok_or("not enabled")?)
+}
+
+/// The telemetry services of connections with one name are told apart by a number, also when the
+/// connections are read for the first time at the same moment (#17151).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connections_of_one_name_read_at_once_have_a_service_each() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: "llm-read-test-secret".to_string(),
+            ..PgServiceConfig::default()
+        },
+    );
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'At once', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("at-once-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    let stores = ReadStores {
+        pool: &pool,
+        service: &service,
+        clickhouse: None,
+        valkey: None,
+        transport: &MockProviderTransport,
+        chat_importer: None,
+        telemetry_ingestion_disabled: false,
+    };
+    for round in 0..20 {
+        let name = format!("Gateway of team {round}");
+        let first = never_read(&service, project_id, &name).await?;
+        let second = never_read(&service, project_id, &name).await?;
+        let (first, second) = tokio::join!(
+            ensure_telemetry_service(&stores, &first, "AI"),
+            ensure_telemetry_service(&stores, &second, "AI"),
+        );
+        let ((first_id, first, _), (second_id, second, _)) = (first?, second?);
+        assert_ne!(first_id, second_id);
+        let mut names = [first, second];
+        names.sort();
+        assert_eq!(names, [name.clone(), format!("{name} 2")]);
+    }
+
+    // A deleted service keeps its name.
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "deletedAt")
+           VALUES ($1, 1, $2, 'Old gateway', 'old-gateway', NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let connection = never_read(&service, project_id, "Old gateway").await?;
+    let (_, name, is_new) = ensure_telemetry_service(&stores, &connection, "AI").await?;
+    assert_eq!((name.as_str(), is_new), ("Old gateway 2", true));
+    Ok(())
+}
