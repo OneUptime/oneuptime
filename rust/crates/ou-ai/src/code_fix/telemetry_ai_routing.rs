@@ -43,13 +43,15 @@ use super::request_insight_fix;
 use super::subject_run::has_connected_repository;
 use super::telemetry_ai_fix::{active_task_id_for_insight, LaneFinding};
 use super::trace_insight_fix::TraceRequests;
-use crate::ai_rules::{telemetry_rules, telemetry_work, RuleFix, RuleService, TelemetryWork};
+use crate::ai_rules::{
+    telemetry_rules, telemetry_work, RuleFix, RuleService, TelemetryRule, TelemetryWork,
+};
 use crate::code_task::access::Repository;
 use crate::code_task::telemetry_ai::{count_automatic_fixes_today, oneuptime_gate_props};
 use crate::code_task::CodeTaskApiState;
 use crate::telemetry_ai::lanes::{
     FixVerdict, TelemetryAiLane, TELEMETRY_AI_LANES, TELEMETRY_AI_MAX_AUTOMATIC_FIXES_PER_DAY,
-    TELEMETRY_AI_MAX_PROBLEMS_PER_SWEEP,
+    TELEMETRY_AI_PROBLEMS_PER_PAGE,
 };
 
 /// Why OneUptime AI opened no pull request for a problem now (each lane's `*InsightFixSkip`):
@@ -329,21 +331,46 @@ struct WaitingProblem {
     service: RuleService,
 }
 
-/// The lane's open problems still being found, with no fix yet, the most severe first, at most
-/// [`TELEMETRY_AI_MAX_PROBLEMS_PER_SWEEP`] (`sweepLane`'s read).
+/// The open problems of the types `$2` still being found, with no fix yet.
+const WITHOUT_FIX: &str = r#"i."projectId" = $1 AND i."insightType" = ANY($2)
+              AND i.status IN ('ActionRequired', 'FixOpened') AND i."fixAiRunId" IS NULL
+              AND i."lastSeenAt" >= $3 AND i."deletedAt" IS NULL"#;
+
+fn insight_types_of(lane: TelemetryAiLane) -> Vec<String> {
+    lane.definition()
+        .insight_types
+        .iter()
+        .map(|insight_type| (*insight_type).to_string())
+        .collect()
+}
+
+/// How many problems of the lane [`waiting_problems`] reads, page by page.
+async fn count_waiting_problems(
+    pool: &PgPool,
+    project_id: Uuid,
+    lane: TelemetryAiLane,
+    now: DateTime<Utc>,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*) FROM "AIInsight" i WHERE {WITHOUT_FIX}"#
+    )))
+    .bind(project_id)
+    .bind(insight_types_of(lane))
+    .bind(now - Duration::minutes(lane.still_found_minutes()))
+    .fetch_one(pool)
+    .await
+}
+
+/// A page of the lane's open problems still being found, with no fix yet, the most severe first,
+/// after the first `offset` (`sweepLane`'s read).
 async fn waiting_problems(
     pool: &PgPool,
     project_id: Uuid,
     lane: TelemetryAiLane,
     now: DateTime<Utc>,
+    offset: i64,
 ) -> Result<Vec<WaitingProblem>, sqlx::Error> {
-    let insight_types: Vec<String> = lane
-        .definition()
-        .insight_types
-        .iter()
-        .map(|insight_type| (*insight_type).to_string())
-        .collect();
-    let rows = sqlx::query(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT i."_id", i."insightType", i.status::text AS status, i."serviceName",
                   i."telemetryServiceId", i."telemetryExceptionId", i."evidence",
                   i.classification::text AS classification, i."firstSeenAt",
@@ -353,17 +380,16 @@ async fn waiting_problems(
              FROM "AIInsight" i
              LEFT JOIN "Service" s ON s."_id" = i."telemetryServiceId" AND s."projectId" = $1
                                    AND s."deletedAt" IS NULL
-            WHERE i."projectId" = $1 AND i."insightType" = ANY($2)
-              AND i.status IN ('ActionRequired', 'FixOpened') AND i."fixAiRunId" IS NULL
-              AND i."lastSeenAt" >= $3 AND i."deletedAt" IS NULL
+            WHERE {WITHOUT_FIX}
             ORDER BY array_position(ARRAY['Critical', 'High', 'Medium', 'Low'], i.severity::text) NULLS LAST,
                      i."occurrenceCount" DESC, i."lastSeenAt" DESC, i."_id"
-            LIMIT $4"#,
-    )
+            LIMIT $4 OFFSET $5"#
+    )))
     .bind(project_id)
-    .bind(&insight_types)
+    .bind(insight_types_of(lane))
     .bind(now - Duration::minutes(lane.still_found_minutes()))
-    .bind(TELEMETRY_AI_MAX_PROBLEMS_PER_SWEEP)
+    .bind(TELEMETRY_AI_PROBLEMS_PER_PAGE)
+    .bind(offset)
     .fetch_all(pool)
     .await?;
     rows.iter()
@@ -454,12 +480,15 @@ async fn link_fix(
 
 /// Opens the pull requests the project's products' problems wait for, as each product's fix
 /// switch and AI rules say (`TelemetryAiRouting.sweepLane`, its fix half) - each product's on
-/// its own look, when `is_lane_due` says it is due. Nothing while the project has AI off. Never
-/// fails for one problem: its failure is logged and the others go on.
+/// its own look, when `is_lane_due` says it is due. All of them, the most severe first, until the
+/// day's share is used up or `out_of_time` says so: a problem that gets no pull request now
+/// stands in front of no other. Nothing while the project has AI off. Never fails for one
+/// problem: its failure is logged and the others go on.
 pub async fn start_waiting_fixes(
     code: &CodeTaskApiState,
     project_id: Uuid,
     is_lane_due: &(dyn Fn(TelemetryAiLane) -> bool + Sync),
+    out_of_time: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<FixSweep, sqlx::Error> {
     let mut sweep = FixSweep::default();
     let Some(lanes) = lane_switches(code.pool(), project_id).await? else {
@@ -471,66 +500,120 @@ pub async fn start_waiting_fixes(
         .filter(|switches| switches.is_fix_on && is_lane_due(switches.lane))
     {
         let lane = switches.lane;
-        let problems = waiting_problems(code.pool(), project_id, lane, now).await?;
-        if problems.is_empty() {
-            continue;
-        }
-        sweep.problems_read += problems.len() as u64;
-        // The rules could not be read: nothing is done that a rule may have kept out.
-        let rules = match telemetry_rules(code.pool(), project_id, lane.definition().trigger).await
-        {
-            Ok(rules) => rules,
-            Err(error) => {
-                tracing::error!(%project_id, lane = lane.as_str(), "AI: could not read the AI rules; OneUptime AI opens no pull request they may have kept out: {error}");
-                continue;
-            }
-        };
+        let mut rules: Option<Vec<TelemetryRule>> = None;
         let mut work_by_service: HashMap<Option<Uuid>, Option<TelemetryWork>> = HashMap::new();
-        for problem in &problems {
-            let work = work_by_service
-                .entry(problem.service.id)
-                .or_insert_with(|| telemetry_work(&rules, &problem.service, true));
-            let Some(work) = work.as_ref() else {
-                continue;
-            };
-            let verdict = FixVerdict::of(
-                &problem.finding.insight_type,
-                problem.has_triage_completed,
-                problem.finding.classification.as_deref(),
-            );
-            match fix_step(work, problem.first_seen, verdict, now) {
-                FixStep::Waiting => {
-                    sweep.waiting += 1;
-                    continue;
-                }
-                FixStep::WaitingForVerdict => {
-                    sweep.waiting_for_verdict += 1;
-                    continue;
-                }
-                FixStep::Nothing => continue,
-                FixStep::Start => {}
+        // How many of the lane's problems that are left without a fix were looked at.
+        let mut looked_at = 0;
+        loop {
+            if out_of_time() {
+                let left = count_waiting_problems(code.pool(), project_id, lane, now).await?;
+                tracing::warn!(%project_id, lane = lane.as_str(), left = left - looked_at, "AI: the time of this scan is over; it did not come to the problems that are left, the next scan looks at them");
+                return Ok(sweep);
             }
-            let insight_id = problem.finding.id;
-            match start_lane_fix(code, lane, &problem.finding, project_id, work).await {
-                Ok(AutomaticFix::Started(task_id)) => {
-                    match link_fix(code.pool(), project_id, insight_id, task_id).await {
-                        Ok(true) => sweep.fixes_started += 1,
-                        Ok(false) => {}
-                        Err(error) => {
-                            tracing::error!(%project_id, %insight_id, %task_id, "AI: could not link a pull request to its problem; the next look links it: {error}");
-                        }
+            let problems = waiting_problems(code.pool(), project_id, lane, now, looked_at).await?;
+            let is_last = (problems.len() as i64) < TELEMETRY_AI_PROBLEMS_PER_PAGE;
+            sweep.problems_read += problems.len() as u64;
+            if rules.is_none() && !problems.is_empty() {
+                // The rules could not be read: nothing is done that a rule may have kept out.
+                match telemetry_rules(code.pool(), project_id, lane.definition().trigger).await {
+                    Ok(read) => rules = Some(read),
+                    Err(error) => {
+                        tracing::error!(%project_id, lane = lane.as_str(), "AI: could not read the AI rules; OneUptime AI opens no pull request they may have kept out: {error}");
+                        break;
                     }
                 }
-                Ok(AutomaticFix::Skipped(skip)) => {
-                    tracing::debug!(%project_id, %insight_id, lane = lane.as_str(), "AI: no pull request yet: {}", skip.describe());
+            }
+            for problem in &problems {
+                let work = work_by_service
+                    .entry(problem.service.id)
+                    .or_insert_with(|| {
+                        telemetry_work(rules.as_deref().unwrap_or_default(), &problem.service, true)
+                    });
+                let step = match work.as_ref() {
+                    Some(work) => fix_of_problem(code, project_id, lane, problem, work, now).await,
+                    None => ProblemStep::Nothing,
+                };
+                match step {
+                    ProblemStep::Linked => sweep.fixes_started += 1,
+                    // It is closed, or has a fix by now: out of the list, as one linked here is.
+                    ProblemStep::Gone => {}
+                    ProblemStep::Waiting => sweep.waiting += 1,
+                    ProblemStep::WaitingForVerdict => sweep.waiting_for_verdict += 1,
+                    ProblemStep::Nothing => {}
+                    ProblemStep::DayIsUsedUp => return Ok(sweep),
                 }
-                Err(error) => {
-                    tracing::error!(%project_id, %insight_id, lane = lane.as_str(), "AI: could not start a pull request; continuing with the others: {error}");
-                }
+                looked_at += i64::from(!matches!(step, ProblemStep::Linked | ProblemStep::Gone));
+            }
+            if is_last {
+                break;
             }
         }
     }
     Ok(sweep)
+}
+
+/// What a look did with one problem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProblemStep {
+    /// Its pull request was started, or found on its way, and linked to it.
+    Linked,
+    /// The same, but the problem was closed or got its fix meanwhile.
+    Gone,
+    /// Its rule's wait is not over yet.
+    Waiting,
+    /// Its pull request waits for the investigation's verdict.
+    WaitingForVerdict,
+    /// It gets none now.
+    Nothing,
+    /// The day's pull requests are used up: none of the others gets one today either.
+    DayIsUsedUp,
+}
+
+/// Opens the problem's pull request, when `work` and the verdict say so.
+async fn fix_of_problem(
+    code: &CodeTaskApiState,
+    project_id: Uuid,
+    lane: TelemetryAiLane,
+    problem: &WaitingProblem,
+    work: &TelemetryWork,
+    now: DateTime<Utc>,
+) -> ProblemStep {
+    let verdict = FixVerdict::of(
+        &problem.finding.insight_type,
+        problem.has_triage_completed,
+        problem.finding.classification.as_deref(),
+    );
+    match fix_step(work, problem.first_seen, verdict, now) {
+        FixStep::Waiting => return ProblemStep::Waiting,
+        FixStep::WaitingForVerdict => return ProblemStep::WaitingForVerdict,
+        FixStep::Nothing => return ProblemStep::Nothing,
+        FixStep::Start => {}
+    }
+    let insight_id = problem.finding.id;
+    match start_lane_fix(code, lane, &problem.finding, project_id, work).await {
+        Ok(AutomaticFix::Started(task_id)) => {
+            match link_fix(code.pool(), project_id, insight_id, task_id).await {
+                Ok(true) => ProblemStep::Linked,
+                Ok(false) => ProblemStep::Gone,
+                Err(error) => {
+                    tracing::error!(%project_id, %insight_id, %task_id, "AI: could not link a pull request to its problem; the next look links it: {error}");
+                    ProblemStep::Nothing
+                }
+            }
+        }
+        Ok(AutomaticFix::Skipped(skip)) => {
+            tracing::debug!(%project_id, %insight_id, lane = lane.as_str(), "AI: no pull request yet: {}", skip.describe());
+            if skip == FixSkip::DailyLimit {
+                ProblemStep::DayIsUsedUp
+            } else {
+                ProblemStep::Nothing
+            }
+        }
+        Err(error) => {
+            tracing::error!(%project_id, %insight_id, lane = lane.as_str(), "AI: could not start a pull request; continuing with the others: {error}");
+            ProblemStep::Nothing
+        }
+    }
 }
 
 #[cfg(test)]

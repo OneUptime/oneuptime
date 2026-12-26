@@ -5,12 +5,14 @@
 //! following Data Security linked pull requests.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Timelike, Utc};
 use ou_ai::code_fix::fix_production::verifier::{FixProductionVerifier, VerifierRun};
+use ou_cache::LocalCacheBackend;
 use ou_code_host::linked_pull_requests::{
     LinkedPullRequestReadProblem, LinkedPullRequestState, LinkedPullRequestStates, LinkedRepository,
 };
@@ -547,6 +549,7 @@ async fn telemetry_leak_fix_covered_by_scrub_rule_is_verified_and_hourly_rewatch
         dashboard_url(),
     ));
     let verifier = FixProductionVerifier::new(pool.clone(), service, ch.clone())
+        .with_cache(Arc::new(LocalCacheBackend::new(64)))
         .with_data_security(ds_verifier);
 
     let report = verifier.verify_all(&|| false).await?;
@@ -645,14 +648,34 @@ async fn telemetry_leak_fix_covered_by_scrub_rule_is_verified_and_hourly_rewatch
     )
     .await?;
 
-    let mut rewatch_run = VerifierRun::new(regressed_at + Duration::minutes(10));
-    telemetry_leak_watch::watch_verified_fixes(
-        &verifier,
-        &mut rewatch_run,
-        Instant::now(),
-        &|| false,
-    )
-    .await;
+    // Two more verified fixes, one in front of it and one behind, and time for one in each run:
+    // the second run goes on where the first one stopped, and comes to it (#17772).
+    for id in [Uuid::from_u128(1), Uuid::from_u128(u128::MAX)] {
+        sqlx::query(
+            r#"INSERT INTO "AIAgentTaskPullRequest"
+               SELECT (jsonb_populate_record(fix, jsonb_build_object('_id', $2::uuid,
+                           'productionBaseline', NULL))).*
+               FROM "AIAgentTaskPullRequest" fix WHERE fix."_id" = $1"#,
+        )
+        .bind(pr_id)
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    }
+    // The first check of an hour watches as well, and leaves its place in the cache: these runs
+    // start with an empty one, whatever time it is.
+    let verifier = verifier.with_cache(Arc::new(LocalCacheBackend::new(64)));
+    for _ in 0..2 {
+        let looked_at = AtomicUsize::new(0);
+        let left = telemetry_leak_watch::watch_verified_fixes(
+            &verifier,
+            &mut VerifierRun::new(regressed_at + Duration::minutes(10)),
+            Instant::now(),
+            &|| looked_at.fetch_add(1, Ordering::Relaxed) > 0,
+        )
+        .await;
+        assert_eq!(left, 2);
+    }
 
     // The PR stays Verified (it fixed 1.1.0), while the issue records `regression` (version 1.1.0),
     // clears `DataStoreFinding.fixedAt`, writes `IssueFixRegressed` on the store timeline, and

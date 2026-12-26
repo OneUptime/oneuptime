@@ -8,9 +8,8 @@ use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use types::{
     is_block_in_force, provider_name, sweep_range, BlockRecord, DestinationAdapter, EnforcementRow,
-    SECURITY_BLOCKLIST_FEED_CONFIRMATION_LAG_IN_MS, SECURITY_BLOCKLIST_MAX_ACTIVE_BLOCKS,
-    SECURITY_BLOCKLIST_PENDING_WATCH_IN_MS, SECURITY_BLOCKLIST_PROJECTS_PAGE_SIZE,
-    SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS,
+    SECURITY_BLOCKLIST_FEED_CONFIRMATION_LAG_IN_MS, SECURITY_BLOCKLIST_PENDING_WATCH_IN_MS,
+    SECURITY_BLOCKLIST_PROJECTS_PAGE_SIZE, SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS,
 };
 use uuid::Uuid;
 
@@ -209,32 +208,51 @@ pub(super) fn parse_block_row(r: &sqlx::postgres::PgRow) -> Option<BlockRecord> 
     })
 }
 
+/// Every block of the project that is in force, the oldest first, read page by page.
 pub(super) async fn load_active_blocks(
     pool: &PgPool,
     project_id: Uuid,
     now: DateTime<Utc>,
+    rows_per_page: usize,
 ) -> Result<Vec<BlockRecord>, String> {
-    let rows = sqlx::query(
-        r#"SELECT b."_id", b."projectId", b."value", b."indicatorType", b."action",
-                  b."challengeFallsBackToBlock", b."reach", b."state", b."expiresAt",
-                  b."createdAt", b."securityCaseId", c."caseNumberWithPrefix"
-           FROM "SecurityBlock" AS b
-           LEFT JOIN "SecurityCase" AS c ON c."_id" = b."securityCaseId" AND c."deletedAt" IS NULL
-           WHERE b."projectId" = $1 AND b."state" = 'Active' AND b."deletedAt" IS NULL
-           ORDER BY b."createdAt" ASC
-           LIMIT $2"#,
-    )
-    .bind(project_id)
-    .bind(SECURITY_BLOCKLIST_MAX_ACTIVE_BLOCKS)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| format!("Failed to load active SecurityBlocks: {e}"))?;
-
-    Ok(rows
-        .iter()
-        .filter_map(parse_block_row)
-        .filter(|b| is_block_in_force(b, now))
-        .collect())
+    let failed = |error: sqlx::Error| format!("Failed to load active SecurityBlocks: {error}");
+    let mut blocks: Vec<BlockRecord> = Vec::new();
+    let mut after: Option<(DateTime<Utc>, Uuid)> = None;
+    loop {
+        let (after_time, after_id) = after.unzip();
+        let rows = sqlx::query(
+            r#"SELECT b."_id", b."projectId", b."value", b."indicatorType", b."action",
+                      b."challengeFallsBackToBlock", b."reach", b."state", b."expiresAt",
+                      b."createdAt", b."securityCaseId", c."caseNumberWithPrefix"
+               FROM "SecurityBlock" AS b
+               LEFT JOIN "SecurityCase" AS c ON c."_id" = b."securityCaseId" AND c."deletedAt" IS NULL
+               WHERE b."projectId" = $1 AND b."state" = 'Active' AND b."deletedAt" IS NULL
+                 AND ($2::timestamptz IS NULL OR (b."createdAt", b."_id") > ($2, $3::uuid))
+               ORDER BY b."createdAt" ASC, b."_id" ASC
+               LIMIT $4"#,
+        )
+        .bind(project_id)
+        .bind(after_time)
+        .bind(after_id)
+        .bind(rows_per_page as i64)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        blocks.extend(
+            rows.iter()
+                .filter_map(parse_block_row)
+                .filter(|block| is_block_in_force(block, now)),
+        );
+        match rows.last() {
+            Some(last) if rows.len() >= rows_per_page => {
+                after = Some((
+                    last.try_get("createdAt").map_err(failed)?,
+                    last.try_get("_id").map_err(failed)?,
+                ));
+            }
+            _ => return Ok(blocks),
+        }
+    }
 }
 
 pub(super) async fn load_blocks_by_ids(
@@ -306,23 +324,41 @@ pub(super) async fn find_enforcements_for_reconcile(
     pool: &PgPool,
     project_id: Uuid,
     active_block_ids: &[Uuid],
+    rows_per_page: usize,
 ) -> Result<Vec<EnforcementRow>, String> {
-    let unsettled = sqlx::query(
-        r#"SELECT "_id", "projectId", "securityBlockId", "destinationKey", "destinationName",
-                  "provider", "connectionId", "state", "appliedAt", "lastConfirmedAt",
-                  "providerRef", "error", "errorReason", "failedAttempts", "retryAt"
-           FROM "SecurityBlockEnforcement"
-           WHERE "projectId" = $1 AND "state" <> 'Removed' AND "deletedAt" IS NULL
-           LIMIT 20000"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| format!("Failed to load unsettled SecurityBlockEnforcement rows: {e}"))?;
+    let failed = |error: sqlx::Error| {
+        format!("Failed to load unsettled SecurityBlockEnforcement rows: {error}")
+    };
+    let mut found: Vec<EnforcementRow> = Vec::new();
+    let mut after: Option<Uuid> = None;
+    loop {
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "securityBlockId", "destinationKey", "destinationName",
+                      "provider", "connectionId", "state", "appliedAt", "lastConfirmedAt",
+                      "providerRef", "error", "errorReason", "failedAttempts", "retryAt"
+               FROM "SecurityBlockEnforcement"
+               WHERE "projectId" = $1 AND "state" <> 'Removed' AND "deletedAt" IS NULL
+                 AND ($2::uuid IS NULL OR "_id" > $2)
+               ORDER BY "_id" ASC
+               LIMIT $3"#,
+        )
+        .bind(project_id)
+        .bind(after)
+        .bind(rows_per_page as i64)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        found.extend(rows.iter().filter_map(parse_enforcement_row));
+        match rows.last() {
+            Some(last) if rows.len() >= rows_per_page => {
+                after = Some(last.try_get("_id").map_err(failed)?);
+            }
+            _ => break,
+        }
+    }
 
-    let mut out: Vec<EnforcementRow> = unsettled.iter().filter_map(parse_enforcement_row).collect();
-
-    if !active_block_ids.is_empty() {
+    // A block has one row for each place that holds it, so a page of blocks is a page of rows.
+    for blocks in active_block_ids.chunks(rows_per_page) {
         let of_active = sqlx::query(
             r#"SELECT "_id", "projectId", "securityBlockId", "destinationKey", "destinationName",
                       "provider", "connectionId", "state", "appliedAt", "lastConfirmedAt",
@@ -331,19 +367,17 @@ pub(super) async fn find_enforcements_for_reconcile(
                WHERE "projectId" = $1
                  AND "securityBlockId" = ANY($2::uuid[])
                  AND "state" = 'Removed'
-                 AND "deletedAt" IS NULL
-               LIMIT 20000"#,
+                 AND "deletedAt" IS NULL"#,
         )
         .bind(project_id)
-        .bind(active_block_ids)
+        .bind(blocks)
         .fetch_all(pool)
         .await
         .map_err(|e| format!("Failed to load removed active SecurityBlockEnforcement rows: {e}"))?;
-
-        out.extend(of_active.iter().filter_map(parse_enforcement_row));
+        found.extend(of_active.iter().filter_map(parse_enforcement_row));
     }
 
-    Ok(out)
+    Ok(found)
 }
 
 pub(super) async fn find_destination_confirmations(

@@ -59,6 +59,31 @@ struct Case {
     open_status: Uuid,
 }
 
+/// A detection of the case: the alert `uid` of the connection `from`, or a detection rule's finding.
+async fn detection(server: &Server, case: Uuid, uid: &str, from: Option<Uuid>) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "SecurityDetection" ("_id", "projectId", "securityCaseId", "title",
+               "severity", "source", "securityEventConnectionId", "eventUid", "fingerprint",
+               "eventCount", "fireCount", "firstSeenAt", "lastSeenAt", "version",
+               "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, 'Suspicious sign-in', 'High', $4, $5, $6, $6, 1, 1, NOW(),
+                   NOW(), 1, 'System', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(server.project)
+    .bind(case)
+    .bind(if from.is_some() {
+        "Connected Product"
+    } else {
+        "Detection Rule"
+    })
+    .bind(from)
+    .bind(uid)
+    .execute(&server.pool)
+    .await?;
+    Ok(())
+}
+
 /// A closed case of two Google SecOps alerts, through a connection that closes alerts, and of a
 /// detection rule's finding.
 async fn closed_case(server: &Server, closes: bool) -> TestResult<Case> {
@@ -110,26 +135,7 @@ async fn closed_case(server: &Server, closes: bool) -> TestResult<Case> {
         ("de_2222", Some(connection)),
         ("rule-finding", None),
     ] {
-        sqlx::query(
-            r#"INSERT INTO "SecurityDetection" ("_id", "projectId", "securityCaseId", "title",
-                   "severity", "source", "securityEventConnectionId", "eventUid", "fingerprint",
-                   "eventCount", "fireCount", "firstSeenAt", "lastSeenAt", "version",
-                   "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, 'Suspicious sign-in', 'High', $4, $5, $6, $6, 1, 1, NOW(),
-                       NOW(), 1, 'System', NOW(), NOW())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project)
-        .bind(id)
-        .bind(if from.is_some() {
-            "Connected Product"
-        } else {
-            "Detection Rule"
-        })
-        .bind(from)
-        .bind(uid)
-        .execute(&server.pool)
-        .await?;
+        detection(server, id, uid, from).await?;
     }
     Ok(Case {
         id,
@@ -253,6 +259,126 @@ async fn a_connections_job_closes_its_alerts_with_the_cases_verdict_note_and_lin
     Ok(())
 }
 
+/// The one line on the case's timeline about its alerts in Google SecOps or the product they came
+/// from.
+async fn said(server: &Server) -> TestResult<String> {
+    let lines = server
+        .rows(
+            r#"SELECT to_jsonb("feedInfoInMarkdown") FROM "SecurityCaseFeed"
+               WHERE "feedInfoInMarkdown" LIKE '%alert%'"#,
+        )
+        .await?;
+    let [line] = lines.as_slice() else {
+        return Err(format!("not one line on the timeline: {lines:?}").into());
+    };
+    Ok(line.as_str().unwrap_or_default().to_string())
+}
+
+/// However many alerts a case has, each of its jobs closes a portion of them and queues the next,
+/// and the timeline says once what all of them came to (#17772).
+#[tokio::test]
+async fn a_case_of_many_alerts_has_them_all_closed_portion_by_portion() -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    PgJobQueue::new(server.pool.clone()).ensure_schema().await?;
+    let case = closed_case(&server, true).await?;
+    // One more, one that came twice, and one without an id.
+    for uid in ["de_3333", " de_1111 ", ""] {
+        detection(&server, case.id, uid, Some(case.connection)).await?;
+    }
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let api = chronicle(200, Arc::clone(&updates));
+    let runs = connections(&server, &api).with_alerts_per_close(1);
+
+    let first = connection_job(&server, &case);
+    runs.close_source_alerts_pausing(&first, false, &NoPause)
+        .await?;
+    let mut second = first.clone();
+    second["progress"] = json!({ "after": "de_1111", "closed": 1, "notFound": 0, "refused": 0 });
+    assert_eq!(queued(&server).await?, [json!([second, 5])]);
+    // Tried again after it queued the next one, a job queues it no second time.
+    runs.close_source_alerts_pausing(&first, false, &NoPause)
+        .await?;
+    assert_eq!(queued(&server).await?.len(), 1);
+    assert!(server.rows(FEED).await?.is_empty());
+
+    runs.close_source_alerts_pausing(&second, false, &NoPause)
+        .await?;
+    let jobs = queued(&server).await?;
+    assert_eq!(jobs.len(), 2);
+    assert!(server.rows(FEED).await?.is_empty());
+    runs.close_source_alerts_pausing(&jobs[1][0], false, &NoPause)
+        .await?;
+    let ids: Vec<String> = updates
+        .lock()
+        .iter()
+        .map(|update| text(update, "alertId").to_string())
+        .collect();
+    assert_eq!(ids, ["de_1111", "de_1111", "de_2222", "de_3333"]);
+    assert_eq!(queued(&server).await?.len(), 2);
+    assert_eq!(
+        said(&server).await?,
+        "Closed 3 alerts in **Google SecOps** through the connection **Production**."
+    );
+    Ok(())
+}
+
+/// A case that is opened again, or a connection that is turned off, between two portions: no more
+/// is closed, and the timeline says how many alerts are still open (#17772).
+#[tokio::test]
+async fn a_closing_that_ends_between_two_portions_says_how_many_alerts_are_still_open() -> TestResult
+{
+    let server = ou_testkit::or_skip!(server().await?);
+    PgJobQueue::new(server.pool.clone()).ensure_schema().await?;
+    let case = closed_case(&server, true).await?;
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let api = chronicle(200, Arc::clone(&updates));
+    let runs = connections(&server, &api).with_alerts_per_close(1);
+    let first = connection_job(&server, &case);
+    runs.close_source_alerts_pausing(&first, false, &NoPause)
+        .await?;
+    let next = queued(&server).await?[0][0].clone();
+
+    let status = |status: Uuid| {
+        let pool = server.pool.clone();
+        async move {
+            sqlx::query(r#"UPDATE "SecurityCase" SET "securityCaseStatusId" = $2 WHERE "_id" = $1"#)
+                .bind(case.id)
+                .bind(status)
+                .execute(&pool)
+                .await
+        }
+    };
+    status(case.open_status).await?;
+    runs.close_source_alerts_pausing(&next, false, &NoPause)
+        .await?;
+    assert_eq!(updates.lock().len(), 1);
+    assert_eq!(
+        said(&server).await?,
+        "Stopped closing the case's alerts in the product they came from, because the case was opened again. It closed 1 before it stopped. 1 alert is still open there."
+    );
+
+    sqlx::query(r#"DELETE FROM "SecurityCaseFeed""#)
+        .execute(&server.pool)
+        .await?;
+    status(case.closed_status).await?;
+    sqlx::query(
+        r#"UPDATE "SecurityEventConnection"
+           SET "config" = "config" || '{"closeAlertsWhenCaseCloses": false}'::jsonb
+           WHERE "_id" = $1"#,
+    )
+    .bind(case.connection)
+    .execute(&server.pool)
+    .await?;
+    runs.close_source_alerts_pausing(&next, false, &NoPause)
+        .await?;
+    assert_eq!(updates.lock().len(), 1);
+    assert_eq!(
+        said(&server).await?,
+        "Stopped closing the case's alerts in the product they came from, because their connection does not close alerts any more. It closed 1 before it stopped. 1 alert is still open there."
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_failure_that_may_pass_is_handed_back_to_the_queue_and_written_on_the_last_try(
 ) -> TestResult {
@@ -272,7 +398,9 @@ async fn a_failure_that_may_pass_is_handed_back_to_the_queue_and_written_on_the_
     // Nothing is said yet: the queue tries again.
     assert!(server.rows(FEED).await?.is_empty());
 
-    runs.close_source_alerts_pausing(&connection_job(&server, &case), true, &NoPause)
+    // On the last try it is said, with how many are still open, however few one job closes.
+    runs.with_alerts_per_close(1)
+        .close_source_alerts_pausing(&connection_job(&server, &case), true, &NoPause)
         .await?;
     let feed = server.rows(FEED).await?;
     let [entry] = feed.as_slice() else {
@@ -283,6 +411,7 @@ async fn a_failure_that_may_pass_is_handed_back_to_the_queue_and_written_on_the_
         said.starts_with("Could not close the case's alerts in **Google SecOps** through the connection **Production**: Google SecOps is rate limiting this service account (HTTP 429)."),
         "{said}"
     );
+    assert!(said.ends_with(" 2 alerts are still open there."), "{said}");
     assert_eq!(text(entry, "displayColor"), "#ef4444");
     Ok(())
 }
