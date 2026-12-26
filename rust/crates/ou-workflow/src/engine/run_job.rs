@@ -54,6 +54,16 @@ impl RunJob {
     }
 }
 
+/// Whether the run `log` still waits for a job that starts it: none has yet, or the clean-up gave
+/// it up as lost before one did.
+pub(crate) fn waits_for_its_job(log: &WorkflowLogRecord) -> bool {
+    let job = RunJob {
+        is_resume: Some(false),
+        was_cut_off: false,
+    };
+    job.due(Some(log)) == RunDue::Start
+}
+
 /// Whether the run did not end by itself: the clean-up gave it up as lost while its job was
 /// still in the queue.
 fn was_given_up(log: &WorkflowLogRecord) -> bool {

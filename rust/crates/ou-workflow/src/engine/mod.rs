@@ -17,7 +17,7 @@ mod run_log;
 mod store;
 mod sweeper;
 
-pub(crate) use run_job::RunJob;
+pub(crate) use run_job::{waits_for_its_job, RunJob};
 pub(crate) use store::admit_workflow_run;
 pub use store::{
     enqueue_workflow_run, EnqueuedWorkflowRun, PgWorkflowQueue, QueuedWorkflowJob, RunByHand,

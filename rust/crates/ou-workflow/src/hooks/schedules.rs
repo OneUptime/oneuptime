@@ -1,7 +1,9 @@
 //! The live schedules a save touches (Node's `WorkflowService.notifyWorkflowService` and
 //! `WorkflowScheduleVariables`): the workflow service is told of a saved workflow's own, and of
-//! those that name a saved variable, and checks that each can be read. One that cannot starts
-//! nothing, and the workflow's logs say why.
+//! those that name a saved variable, and has each workflow run by its schedule from then on. One
+//! that cannot be read leaves the workflow the schedule it had, and the workflow's logs say why.
+//! The schedule of a workflow that is turned off, archived or moved to another trigger is
+//! forgotten.
 
 use async_trait::async_trait;
 use ou_db_pg::{
@@ -11,6 +13,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use super::{id_in, table, WorkflowHookDeps, WorkflowServiceNotice};
+use crate::kept_schedules;
 use crate::template::schedule_names_variable;
 
 /// The most workflows of a project one read takes (`LIMIT_PER_PROJECT`).
@@ -121,10 +124,15 @@ impl ModelHooks for WorkflowScheduleHooks {
         _on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if !updated_ids.is_empty() {
-            let ids = updated_ids.iter().map(Uuid::to_string).collect();
-            self.check_schedules(&ctx, ids).await;
+        if updated_ids.is_empty() {
+            return Ok(());
         }
+        let ended = kept_schedules::forget_ended(&self.deps.pool, Some(updated_ids)).await;
+        if let Err(error) = ended {
+            tracing::error!("Could not forget the schedules that the workflows just saved have no more; the next minute does: {error}");
+        }
+        let ids = updated_ids.iter().map(Uuid::to_string).collect();
+        self.check_schedules(&ctx, ids).await;
         Ok(())
     }
 }
