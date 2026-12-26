@@ -1253,6 +1253,50 @@ mod tests {
         Ok(())
     }
 
+    /// Whoever sends to the listener looks up on this page what its answers mean.
+    #[tokio::test]
+    async fn the_page_in_each_language_names_each_refusal_of_the_listener() -> TestResult {
+        let listener = listener_to(&UpstreamState::default(), 1024).await?;
+        // Another method, and one too many of those that wait.
+        let mut refusals = vec![StatusCode::NOT_FOUND, StatusCode::SERVICE_UNAVAILABLE];
+        for (content_type, body, status) in [
+            ("application/json", "{".to_owned(), StatusCode::BAD_REQUEST),
+            (
+                "application/json; charset=no-such-set",
+                "{}".to_owned(),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ),
+            (
+                "text/plain",
+                " ".repeat(1025),
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+        ] {
+            let headers = [("content-type", content_type)];
+            let answer = answer_to(&listener, &headers, body.into_bytes()).await?;
+            assert_eq!(answer.0, status, "{content_type}: {}", answer.1);
+            refusals.push(status);
+        }
+
+        let content = "../../../packages/App/FeatureSet/Docs/Content";
+        let content = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(content);
+        let mut languages = 0;
+        for language in std::fs::read_dir(content)? {
+            let page = language?.path().join("probe/incoming-request-ingress.md");
+            if !page.is_file() {
+                continue;
+            }
+            languages += 1;
+            let text = std::fs::read_to_string(&page)?;
+            for refusal in &refusals {
+                let named = text.contains(&format!("`{}`", refusal.as_str()));
+                assert!(named, "{refusal}: {}", page.display());
+            }
+        }
+        assert!(languages >= 17, "{languages}");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_body_has_places_for_what_it_is_when_it_is_unpacked() -> TestResult {
         let up = UpstreamState::default();
