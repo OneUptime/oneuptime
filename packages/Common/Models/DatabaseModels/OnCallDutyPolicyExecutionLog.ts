@@ -1448,9 +1448,10 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
   /*
    * A TEST PAGE (Types/OnCallDutyPolicy/OnCallTestPage): a run whose event
    * type is Test Page has no incident or alert behind it, and stands in for
-   * one - these say which. The kind of record (Incident or Alert) and one of
-   * its severities choose each person's On-Call Rules, as a real page of
-   * that kind and severity chooses them. Empty for every other run.
+   * one, or for an episode of either - these say which. The kind of record
+   * (OnCallTestPageRecordKind) and one of its severities choose each person's
+   * On-Call Rules, as a real page of that kind and severity chooses them.
+   * Empty for every other run.
    *
    * The severity is kept by its id alone, as the test pages it: a severity
    * deleted afterwards leaves the run's history as it was.
@@ -1479,7 +1480,7 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     required: false,
     title: "Test Page Record Kind",
     description:
-      "For a test page: the kind of record it stands in for - Incident or Alert - whose On-Call Rules it runs. Empty for every other run.",
+      "For a test page: the kind of record it stands in for - Incident, IncidentEpisode, Alert or AlertEpisode - whose On-Call Rules it runs. Empty for every other run.",
     canReadOnRelationQuery: true,
     example: OnCallTestPageRecordKind.Incident,
   })

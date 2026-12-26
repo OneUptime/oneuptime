@@ -4,15 +4,21 @@ import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
-import { OnCallTestPageRecordKind } from "Common/Types/OnCallDutyPolicy/OnCallTestPage";
+import {
+  ON_CALL_TEST_PAGE_RECORD_KINDS,
+  OnCallTestPageRecordKind,
+  isOnCallTestPageOfAlerts,
+  isOnCallTestPageRecordKind,
+} from "Common/Types/OnCallDutyPolicy/OnCallTestPage";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
 
 /*
- * THE SEVERITIES A TEST CAN STAND IN FOR: the project's incident severities,
- * then its alert severities, most severe first - as a person's On-Call
- * Rules are laid out. The first incident severity is picked to start with:
- * the page that most needs to reach somebody.
+ * THE PAGES A TEST CAN STAND IN FOR: of an incident, an incident episode, an
+ * alert or an alert episode, each at every severity the project has for it,
+ * most severe first - as a person's On-Call Rules are laid out. The first
+ * incident severity is picked to start with: the page that most needs to
+ * reach somebody.
  */
 
 export interface OnCallTestPageSeverityOption {
@@ -48,52 +54,48 @@ export function fromSeverityOptionValue(
   const recordKind: string = value.substring(0, index);
   const severityId: string = value.substring(index + 1);
 
-  if (
-    (recordKind !== OnCallTestPageRecordKind.Incident &&
-      recordKind !== OnCallTestPageRecordKind.Alert) ||
-    !severityId
-  ) {
+  if (!isOnCallTestPageRecordKind(recordKind) || !severityId) {
     return null;
   }
 
   return {
-    recordKind: recordKind as OnCallTestPageRecordKind,
+    recordKind: recordKind,
     severityId: severityId,
   };
 }
 
-// The options, incident severities first, each kind in its own order.
+// The options, kind by kind, each kind's severities in their own order.
 export function buildSeverityOptions(data: {
   incidentSeverities: Array<{ id: string; name: string }>;
   alertSeverities: Array<{ id: string; name: string }>;
 }): Array<OnCallTestPageSeverityOption> {
-  const options: Array<OnCallTestPageSeverityOption> = [];
+  return ON_CALL_TEST_PAGE_RECORD_KINDS.flatMap(
+    (
+      recordKind: OnCallTestPageRecordKind,
+    ): Array<OnCallTestPageSeverityOption> => {
+      const severities: Array<{ id: string; name: string }> =
+        isOnCallTestPageOfAlerts(recordKind)
+          ? data.alertSeverities
+          : data.incidentSeverities;
 
-  for (const severity of data.incidentSeverities) {
-    options.push({
-      value: toSeverityOptionValue({
-        recordKind: OnCallTestPageRecordKind.Incident,
-        severityId: severity.id,
-      }),
-      recordKind: OnCallTestPageRecordKind.Incident,
-      severityId: severity.id,
-      severityName: severity.name,
-    });
-  }
-
-  for (const severity of data.alertSeverities) {
-    options.push({
-      value: toSeverityOptionValue({
-        recordKind: OnCallTestPageRecordKind.Alert,
-        severityId: severity.id,
-      }),
-      recordKind: OnCallTestPageRecordKind.Alert,
-      severityId: severity.id,
-      severityName: severity.name,
-    });
-  }
-
-  return options;
+      return severities.map(
+        (severity: {
+          id: string;
+          name: string;
+        }): OnCallTestPageSeverityOption => {
+          return {
+            value: toSeverityOptionValue({
+              recordKind: recordKind,
+              severityId: severity.id,
+            }),
+            recordKind: recordKind,
+            severityId: severity.id,
+            severityName: severity.name,
+          };
+        },
+      );
+    },
+  );
 }
 
 // The project's severities, read once a dialog opens.

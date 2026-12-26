@@ -141,17 +141,25 @@ async fn office_hours(w: &OnCallWorld, begins: DateTime<Utc>) -> TestResult<Uuid
 }
 
 /// What the server answers Ada about a test for a critical incident of `whom`.
-async fn ask(w: &OnCallWorld, path: &str, mut whom: Value) -> TestResult<Value> {
-    whom["recordKind"] = json!("Incident");
-    whom["severityId"] = json!(Kind::Incident.severity(Severity::Critical));
+async fn ask(w: &OnCallWorld, path: &str, whom: Value) -> TestResult<Value> {
+    ask_about(w, path, Kind::Incident, whom).await
+}
+
+/// The same about a test for a critical record of `kind`.
+async fn ask_about(w: &OnCallWorld, path: &str, kind: Kind, mut whom: Value) -> TestResult<Value> {
+    whom["recordKind"] = json!(kind.table());
+    whom["severityId"] = json!(kind.severity(Severity::Critical));
     match w.send(ADA, Method::POST, path, Some(&whom)).await? {
         (StatusCode::OK, answer) => Ok(answer),
         (status, answer) => Err(format!("{path}: {status} {answer}").into()),
     }
 }
 
+const PREVIEW: &str = "/on-call-test-page/preview";
+const PAGE_PERSON: &str = "/on-call-test-page/page-person";
+
 async fn preview(w: &OnCallWorld, whom: Value) -> TestResult<Value> {
-    ask(w, "/on-call-test-page/preview", whom).await
+    ask(w, PREVIEW, whom).await
 }
 
 /// By which of `person`'s methods the page of their last test went out, or was tried.
@@ -226,14 +234,90 @@ async fn without_a_rule_the_dialog_shows_what_the_fallback_picks() -> TestResult
             counted.map(|count| json!(count)).each_ref()
         );
 
-        ask(
-            &w,
-            "/on-call-test-page/page-person",
-            json!({ "userId": person }),
-        )
-        .await?;
+        ask(&w, PAGE_PERSON, json!({ "userId": person })).await?;
         assert_eq!(tried(&w, person).await?, [picked.channel], "{name}");
     }
+    Ok(())
+}
+
+/// A page of an episode goes by other rules than one of an incident or an alert, and each by those
+/// for its severity: so does the test of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_test_goes_by_the_rules_for_the_kind_of_page_that_it_stands_in_for() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    turn_paid_channels(&w, true).await?;
+    for (person, tested) in [BOB, CAT, DAN, FAY].into_iter().zip(Kind::ALL) {
+        reached_by(&w, person, &[EMAIL, SMS], Rules::NameNone).await?;
+        // Email is for the page that is tested, and SMS for all others.
+        let mut rules = String::new();
+        for kind in Kind::ALL {
+            for severity in [Severity::Critical, Severity::Low] {
+                let is_tested = kind == tested && severity == Severity::Critical;
+                let way = if is_tested { EMAIL } else { SMS };
+                rules.push_str(&format!(
+                    r#"INSERT INTO "UserNotificationRule" ("version", "projectId", "userId",
+                           "ruleType", "{}", "{}", "notifyAfterMinutes", "isOptOut")
+                       SELECT 1, "projectId", "userId", '{}', '{}', "_id", 0, false
+                       FROM "{}" WHERE "userId" = '{person}';"#,
+                    kind.severity_column(),
+                    way.rule_column,
+                    kind.rule_type(),
+                    kind.severity(severity),
+                    way.table
+                ));
+            }
+        }
+        run_sql(&w.pool, rules).await?;
+
+        let whom = json!({ "userId": person });
+        let shown = ask_about(&w, PREVIEW, tested, whom.clone()).await?;
+        assert_eq!(
+            shown["people"][0]["methods"],
+            json!([{
+                "channel": "Email", "notifyAfterMinutes": 0, "isVerified": true,
+                "canAcknowledge": true,
+            }]),
+            "{tested:?}"
+        );
+        assert_eq!(shown["people"][0]["warnings"], json!([]), "{tested:?}");
+
+        let sent = ask_about(&w, PAGE_PERSON, tested, whom).await?;
+        assert_eq!(tried(&w, person).await?, [EMAIL.channel], "{tested:?}");
+        let run = sent["executionLogId"].as_str().ok_or("no run")?;
+        let result = format!("/on-call-test-page/result/{run}");
+        let result = w.request(ADA, Method::GET, &result).await?;
+        assert_eq!(result["recordKind"], tested.table());
+        assert_eq!(result["severityName"], "Critical");
+    }
+    Ok(())
+}
+
+/// Rules for incidents alone leave the pages of episodes and alerts to the fallback, and the
+/// dialog says so. A test of anything else than these four is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_without_rules_for_episodes_is_shown_as_one() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    reached_by(&w, BOB, &[EMAIL], Rules::NameEach).await?;
+    let whom = json!({ "userId": BOB });
+    for kind in Kind::ALL {
+        let shown = ask_about(&w, PREVIEW, kind, whom.clone()).await?;
+        let has_no_rule = kind != Kind::Incident;
+        assert_eq!(shown["people"][0]["hasNoRule"], has_no_rule, "{kind:?}");
+        let warned = codes(&shown["people"][0]["warningCodes"]);
+        let expected = ["NoRuleFallsBackToListed"];
+        assert_eq!(warned, expected[..usize::from(has_no_rule)], "{kind:?}");
+    }
+
+    let mut of_a_monitor = whom;
+    of_a_monitor["recordKind"] = json!("Monitor");
+    of_a_monitor["severityId"] = json!(Kind::Incident.severity(Severity::Critical));
+    let refused = w.send(ADA, Method::POST, PREVIEW, Some(&of_a_monitor));
+    let (status, refused) = refused.await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["message"],
+        "Say which kind of page to test, as recordKind: Incident, IncidentEpisode, Alert, AlertEpisode."
+    );
     Ok(())
 }
 
@@ -340,7 +424,7 @@ async fn a_channel_that_the_project_has_off_is_warned_about() -> TestResult {
         assert_eq!(shown["people"][0]["methods"][0]["channel"], EMAIL.channel);
         assert_eq!(shown["people"][0]["methods"][0]["isFallback"], true);
         let to_them = json!({ "userId": person });
-        ask(&w, "/on-call-test-page/page-person", to_them).await?;
+        ask(&w, PAGE_PERSON, to_them).await?;
         assert_eq!(tried(&w, person).await?, [EMAIL.channel], "{}", way.channel);
     }
     Ok(())
@@ -401,7 +485,7 @@ async fn rules_that_name_a_method_that_is_not_verified_are_warned_about() -> Tes
         assert_eq!(shown["people"][0]["warningCodes"], warned(ending, becomes));
         assert_eq!(shown["people"][0]["methods"][0]["channel"], by.channel);
     }
-    ask(&w, "/on-call-test-page/page-person", to_them).await?;
+    ask(&w, PAGE_PERSON, to_them).await?;
     assert_eq!(tried(&w, BOB).await?, [EMAIL.channel, SMS.channel]);
     Ok(())
 }

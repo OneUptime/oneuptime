@@ -8,28 +8,29 @@ import {
   loadSeverityOptions,
 } from "./OnCallTestPageSeverities";
 import AppLink from "../AppLink/AppLink";
-import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import { RouteUtil } from "../../Utils/RouteMap";
 import {
   CHANNEL_NAMES,
   COST_SENTENCES,
-  FIX_LINKS,
   OnCallTestPageFixLink,
+  PAGE_KIND_WORDS,
   REACHES_NOBODY_SENTENCES,
   WALK_EVERY_LEVEL,
   WALK_UNREACHED_LEVELS,
+  getFixLink,
   getNotPagedLines,
   getPersonWarnings,
   getReachedThroughWords,
   getWalkLevelHeading,
 } from "./OnCallTestPageWords";
 import TestPageResult from "./TestPageResult";
-import Route from "Common/Types/API/Route";
 import { getNumberLocale } from "Common/Types/DateLanguage";
 import IconProp from "Common/Types/Icon/IconProp";
 import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import {
   ON_CALL_TEST_PAGE_ANSWER_WINDOW_IN_MINUTES,
   ON_CALL_TEST_PAGE_ESCALATION_WAIT_IN_MINUTES,
+  ON_CALL_TEST_PAGE_RECORD_KINDS,
   OnCallTestPageCost,
   OnCallTestPageFix,
   OnCallTestPagePreview,
@@ -40,6 +41,7 @@ import {
   OnCallTestPageResult,
   OnCallTestPageWarning,
   OnCallTestPageWarningCode,
+  getOnCallTestPageSeverityList,
 } from "Common/Types/OnCallDutyPolicy/OnCallTestPage";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -61,10 +63,8 @@ import {
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
-import PageMap from "../../Utils/PageMap";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
-import { StateListType } from "Common/Utils/StateOrder";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -624,16 +624,24 @@ export function getNobodyReachedSentence(
 const NobodyReachedLine: FunctionComponent<{
   reason: TestPageNobodyReached;
   target: OnCallTestPageTarget;
+  recordKind: OnCallTestPageRecordKind | undefined;
   onWalkEveryLevel: () => void;
 }> = (props: {
   reason: TestPageNobodyReached;
   target: OnCallTestPageTarget;
+  recordKind: OnCallTestPageRecordKind | undefined;
   onWalkEveryLevel: () => void;
 }): ReactElement => {
   const translator: Translator = useTranslator();
   const reason: TestPageNobodyReached = props.reason;
   const fix: OnCallTestPageFixLink | null =
-    reason.kind === "self" ? FIX_LINKS[reason.fix] : null;
+    reason.kind === "self"
+      ? getFixLink({
+          fix: reason.fix,
+          channel: null,
+          recordKind: props.recordKind,
+        })
+      : null;
 
   return (
     <Alert
@@ -656,7 +664,7 @@ const NobodyReachedLine: FunctionComponent<{
           )}
           {fix ? (
             <AppLink
-              to={RouteUtil.populateRouteParams(RouteMap[fix.pageMap] as Route)}
+              to={RouteUtil.getPageRoute(fix.pageMap, { query: fix.query })}
               className="inline-flex w-fit items-center gap-1 text-sm font-medium text-indigo-700 hover:text-indigo-800"
               dataTestId="test-page-reaches-nobody-fix"
             >
@@ -910,7 +918,11 @@ export const WalkPreview: FunctionComponent<{
 // What the severity picked changes, under its picker (SEVERITY_HINTS).
 export const SeverityHint: FunctionComponent<{
   target: OnCallTestPageTarget;
-}> = (props: { target: OnCallTestPageTarget }): ReactElement => {
+  recordKind: OnCallTestPageRecordKind | undefined;
+}> = (props: {
+  target: OnCallTestPageTarget;
+  recordKind: OnCallTestPageRecordKind | undefined;
+}): ReactElement => {
   const translator: Translator = useTranslator();
 
   if (props.target.kind !== "self") {
@@ -925,6 +937,13 @@ export const SeverityHint: FunctionComponent<{
     );
   }
 
+  // On the tab of the rules the test goes by.
+  const howToReachMe: OnCallTestPageFixLink = getFixLink({
+    fix: OnCallTestPageFix.OnCallRules,
+    channel: null,
+    recordKind: props.recordKind,
+  });
+
   return (
     <p className="text-sm text-gray-500" data-testid={SEVERITY_HINT_TEST_ID}>
       <TranslatedSentence
@@ -932,9 +951,9 @@ export const SeverityHint: FunctionComponent<{
         slots={{
           howToReachMe: (
             <a
-              href={RouteUtil.populateRouteParams(
-                RouteMap[PageMap.USER_SETTINGS_ON_CALL_RULES] as Route,
-              ).toString()}
+              href={RouteUtil.getPageRoute(howToReachMe.pageMap, {
+                query: howToReachMe.query,
+              }).toString()}
               target="_blank"
               rel="noopener noreferrer"
               className="font-medium text-indigo-600 underline-offset-2 hover:text-indigo-800 hover:underline"
@@ -1072,53 +1091,37 @@ const SendTestPageModal: FunctionComponent<ComponentProps> = (
     );
   }
 
-  const groups: Array<DropdownOptionGroup> = [
-    {
-      label: translator.translateText("Incidents") || "Incidents",
-      options: severityOptions
-        .filter((option: OnCallTestPageSeverityOption): boolean => {
-          return option.recordKind === OnCallTestPageRecordKind.Incident;
-        })
-        .map((option: OnCallTestPageSeverityOption): DropdownOption => {
-          return {
-            value: option.value,
-            label: translator.translateTemplate("Incident: {{severity}}", {
-              severity: recordNameInSentence(
-                StateListType.IncidentSeverity,
-                option.severityName,
-              ),
-            }),
-            /*
-             * The page's own words, with a default severity's name in the
-             * reader's language and any other as written: never looked up
-             * again, and laid out the page's way.
-             */
-            isUserContent: true,
-            isInPageDirection: true,
-          };
-        }),
+  const groups: Array<DropdownOptionGroup> = ON_CALL_TEST_PAGE_RECORD_KINDS.map(
+    (kind: OnCallTestPageRecordKind): DropdownOptionGroup => {
+      const words: { group: string; option: string } = PAGE_KIND_WORDS[kind];
+
+      return {
+        label: translator.translateText(words.group) || words.group,
+        options: severityOptions
+          .filter((option: OnCallTestPageSeverityOption): boolean => {
+            return option.recordKind === kind;
+          })
+          .map((option: OnCallTestPageSeverityOption): DropdownOption => {
+            return {
+              value: option.value,
+              label: translator.translateTemplate(words.option, {
+                severity: recordNameInSentence(
+                  getOnCallTestPageSeverityList(kind),
+                  option.severityName,
+                ),
+              }),
+              /*
+               * The page's own words, with a default severity's name in the
+               * reader's language and any other as written: never looked up
+               * again, and laid out the page's way.
+               */
+              isUserContent: true,
+              isInPageDirection: true,
+            };
+          }),
+      };
     },
-    {
-      label: translator.translateText("Alerts") || "Alerts",
-      options: severityOptions
-        .filter((option: OnCallTestPageSeverityOption): boolean => {
-          return option.recordKind === OnCallTestPageRecordKind.Alert;
-        })
-        .map((option: OnCallTestPageSeverityOption): DropdownOption => {
-          return {
-            value: option.value,
-            label: translator.translateTemplate("Alert: {{severity}}", {
-              severity: recordNameInSentence(
-                StateListType.AlertSeverity,
-                option.severityName,
-              ),
-            }),
-            isUserContent: true,
-            isInPageDirection: true,
-          };
-        }),
-    },
-  ].filter((group: DropdownOptionGroup): boolean => {
+  ).filter((group: DropdownOptionGroup): boolean => {
     return group.options.length > 0;
   });
 
@@ -1238,7 +1241,10 @@ const SendTestPageModal: FunctionComponent<ComponentProps> = (
               )}
             </p>
           ) : (
-            <SeverityHint target={props.target} />
+            <SeverityHint
+              target={props.target}
+              recordKind={severity?.recordKind}
+            />
           )}
         </div>
 
@@ -1290,6 +1296,7 @@ const SendTestPageModal: FunctionComponent<ComponentProps> = (
           <NobodyReachedLine
             reason={nobodyReached}
             target={props.target}
+            recordKind={severity?.recordKind}
             onWalkEveryLevel={() => {
               setWalksEscalation(true);
             }}

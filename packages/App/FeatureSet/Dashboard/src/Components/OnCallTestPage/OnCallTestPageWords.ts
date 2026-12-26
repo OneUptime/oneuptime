@@ -5,6 +5,7 @@ import {
   getNotificationMethodsTabForChannel,
   getNotificationMethodsTabQuery,
 } from "Common/Types/NotificationMethod/NotificationMethodsTab";
+import { getOnCallRuleKindQueryForRuleType } from "Common/Types/NotificationRule/OnCallRuleKind";
 import {
   ChannelGatedMethodList,
   getChannelGatedMethodList,
@@ -30,11 +31,13 @@ import {
   OnCallTestPagePreviewPerson,
   OnCallTestPageReachedThrough,
   OnCallTestPageReachedThroughCode,
+  OnCallTestPageRecordKind,
   OnCallTestPageResult,
   OnCallTestPageStatus,
   OnCallTestPageStepStatus,
   OnCallTestPageWarning,
   OnCallTestPageWarningCode,
+  getOnCallTestPageRuleType,
 } from "Common/Types/OnCallDutyPolicy/OnCallTestPage";
 import { NOTIFICATION_METHOD_NAMES } from "Common/UI/Utils/NotificationMethodUtil";
 import {
@@ -265,13 +268,25 @@ export const FIX_LINKS: Readonly<
 };
 
 /*
- * The workspace or notification-methods tab a fix opens: the channel the
- * message was sent through, falling back to the bare page when none applies.
+ * The page a fix opens, on the tab it is about: How to Reach Me on the rules
+ * for the kind of page the test stood in for (#20121), a workspace or
+ * Notification Methods on the channel the message was sent through. The bare
+ * page when none applies.
  */
 export function getFixLink(data: {
   fix: OnCallTestPageFix;
   channel: OnCallPageChannel | null;
+  recordKind?: OnCallTestPageRecordKind | undefined;
 }): OnCallTestPageFixLink {
+  if (data.fix === OnCallTestPageFix.OnCallRules && data.recordKind) {
+    return {
+      ...FIX_LINKS[data.fix],
+      query: getOnCallRuleKindQueryForRuleType(
+        getOnCallTestPageRuleType(data.recordKind),
+      ),
+    };
+  }
+
   if (data.fix === OnCallTestPageFix.ProjectWorkspaceConnections) {
     if (data.channel === OnCallPageChannel.MicrosoftTeams) {
       return {
@@ -305,6 +320,32 @@ export function getFixLink(data: {
 
   return FIX_LINKS[data.fix];
 }
+
+/*
+ * Each kind of page a test can stand in for, as the dialog's picker names
+ * it: over its severities, as How to Reach Me names the tab of its rules,
+ * and in each of them.
+ */
+export const PAGE_KIND_WORDS: Readonly<
+  Record<OnCallTestPageRecordKind, { group: string; option: string }>
+> = {
+  [OnCallTestPageRecordKind.Incident]: {
+    group: translationKey("Incidents"),
+    option: translationKey("Incident: {{severity}}"),
+  },
+  [OnCallTestPageRecordKind.IncidentEpisode]: {
+    group: translationKey("Incident Episodes"),
+    option: translationKey("Incident episode: {{severity}}"),
+  },
+  [OnCallTestPageRecordKind.Alert]: {
+    group: translationKey("Alerts"),
+    option: translationKey("Alert: {{severity}}"),
+  },
+  [OnCallTestPageRecordKind.AlertEpisode]: {
+    group: translationKey("Alert Episodes"),
+    option: translationKey("Alert episode: {{severity}}"),
+  },
+};
 
 /*
  * WHAT A PREVIEW SAYS, IN THE READER'S WORDS (#7015). The server sends each
@@ -578,6 +619,8 @@ export const FIRE_DRILL_WORDS: Readonly<{
   whatFails: string;
   start: string;
   policyYouCantSee: string;
+  pagedByIncidentEpisode: string;
+  pagedByAlertEpisode: string;
   cantTestPolicy: string;
   reachesNobody: string;
   firstLevelsReachNobody: string;
@@ -595,6 +638,13 @@ export const FIRE_DRILL_WORDS: Readonly<{
   whatFails: translationKey("What fails"),
   start: translationKey("Start Fire Drill"),
   policyYouCantSee: translationKey("An on-call policy you can't see"),
+  // Under a policy that only the episode pages which the failure opens (#20121).
+  pagedByIncidentEpisode: translationKey(
+    "Paged by the episode this incident opens. The test reaches each person as their How to Reach Me says for incident episodes.",
+  ),
+  pagedByAlertEpisode: translationKey(
+    "Paged by the episode this alert opens. The test reaches each person as their How to Reach Me says for alert episodes.",
+  ),
   cantTestPolicy: translationKey(
     "You can't test this policy, so who it pages is not shown.",
   ),

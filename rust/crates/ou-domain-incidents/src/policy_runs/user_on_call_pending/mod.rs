@@ -13,6 +13,7 @@
 //! (`OnCallPolicyRunRetry`). Beside it, the notifications that did not go out yet are sent
 //! again ([`send_again`]).
 
+use crate::escalation::TestedKind;
 use crate::live_notifications::{
     DispatchChannel, LaterRule, LiveNotificationDispatcher, LoadedPageRow,
     WAITING_FOR_LATER_RULES_MESSAGE,
@@ -231,14 +232,8 @@ fn rule_type_for_record(page: &LoadedPageRow) -> &'static str {
         "When alert on-call policy is executed"
     } else if page.alert_episode_id.is_some() {
         "When alert episode on-call policy is executed"
-    } else if page
-        .test_page_record_kind
-        .as_deref()
-        .is_some_and(|k| k.eq_ignore_ascii_case("Alert"))
-    {
-        "When alert on-call policy is executed"
     } else {
-        "When incident on-call policy is executed"
+        TestedKind::of_run(page.test_page_record_kind.as_deref()).rule_type()
     }
 }
 
@@ -532,11 +527,8 @@ async fn load_record_title_and_severity(
             None => (None, None, false),
         });
     }
-    let is_incident_sev = !page
-        .test_page_record_kind
-        .as_deref()
-        .is_some_and(|k| k.eq_ignore_ascii_case("Alert"));
-    Ok((None, page.test_page_severity_id, is_incident_sev))
+    let tested = TestedKind::of_run(page.test_page_record_kind.as_deref());
+    Ok((None, page.test_page_severity_id, !tested.is_about_alerts()))
 }
 
 /// Runs `UserOnCallLog:ExecutePendingExecutions` (`#14107`) until `has_passed()`: the rules that

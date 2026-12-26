@@ -1,7 +1,9 @@
 //! Wave 4 storage trait (`OnCallStore`) and in-memory reference implementation.
 
 use super::*;
-use crate::escalation::{PASSED_ON_FROM_MESSAGE, PASSED_ON_STATUS_MESSAGE, PASS_ON_MOVES_ON_FROM};
+use crate::escalation::{
+    TestedKind, PASSED_ON_FROM_MESSAGE, PASSED_ON_STATUS_MESSAGE, PASS_ON_MOVES_ON_FROM,
+};
 use crate::paging_feed::text::{STEP_ACKNOWLEDGED, STEP_ERROR, STEP_PASSED_ON, STEP_SKIPPED};
 use crate::readiness::ReadinessFacts;
 use crate::schedule_math::ScheduleLayersState;
@@ -209,21 +211,18 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         Ok(ProjectReadinessSettings::default())
     }
 
-    /// How a page of `record_kind` and `severity_id` reaches a person, read for a test page's
-    /// preview (`OnCallTestPageService.getPersonPreview`): what their rules name, or with none
+    /// How a page of `kind` and `severity_id` reaches a person, read for a test page's preview (`OnCallTestPageService.getPersonPreview`): what their rules name, or with none
     /// what the fallback picks.
     async fn list_user_paging_rules_for_severity(
         &self,
         project_id: &str,
         user_id: &str,
-        record_kind: &str,
+        kind: TestedKind,
         severity_id: Option<&str>,
     ) -> Result<TestPageUserPagingRules, DomainError> {
         let profile = self.get_user_readiness(project_id, user_id).await?;
         Ok(profile
-            .map(|profile| {
-                TestPageUserPagingRules::of_readiness(&profile, record_kind, severity_id)
-            })
+            .map(|profile| TestPageUserPagingRules::of_readiness(&profile, kind, severity_id))
             .unwrap_or_default())
     }
 

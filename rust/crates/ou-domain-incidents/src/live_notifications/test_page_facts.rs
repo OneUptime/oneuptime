@@ -2,6 +2,7 @@
 //! in for, and who sent it. A test that does not say what it stands in for is not sent.
 
 use super::{LiveNotificationDispatcher, LoadedPageRow, PageContent};
+use crate::escalation::TestedKind;
 use crate::page_words::test_page::{SentBy, TestPageWords};
 use crate::paging_feed::text::STEP_ERROR;
 use ou_i18n::ServerTranslator;
@@ -18,11 +19,9 @@ impl LoadedPageRow {
     /// Whether it is a test that does not say which kind of page, and which severity, it stands in
     /// for.
     pub(super) fn lacks_what_it_tests(&self) -> bool {
-        let kind = self.test_page_record_kind.as_deref().unwrap_or_default();
-        let is_of_a_kind = ["Incident", "Alert"]
-            .iter()
-            .any(|known| kind.eq_ignore_ascii_case(known));
-        let says_what = is_of_a_kind && self.test_page_severity_id.is_some();
+        let kind = self.test_page_record_kind.as_deref();
+        let says_what =
+            kind.and_then(TestedKind::read).is_some() && self.test_page_severity_id.is_some();
         self.is_test_page && self.trigger_type().is_none() && !says_what
     }
 }
@@ -32,7 +31,7 @@ impl LoadedPageRow {
 pub(super) struct TestPageFacts {
     /// In the language of the person it reaches.
     translator: ServerTranslator,
-    is_alert: bool,
+    kind: TestedKind,
     /// As the project calls it. Empty when none is known.
     severity: String,
     sent_by: SentBy,
@@ -61,7 +60,7 @@ impl TestPageFacts {
     ) -> TestPageWords<'a> {
         TestPageWords {
             translator,
-            is_alert: self.is_alert,
+            kind: self.kind,
             project: &content.project_name,
             severity: &self.severity,
             sent_by: &self.sent_by,
@@ -87,11 +86,8 @@ impl LiveNotificationDispatcher {
         if !page.is_test_page {
             return None;
         }
-        let is_alert = page
-            .test_page_record_kind
-            .as_deref()
-            .is_some_and(|kind| kind.eq_ignore_ascii_case("Alert"));
-        let (severity, sent_by) = match self.severity_and_sender_of_test(page, is_alert).await {
+        let kind = TestedKind::of_run(page.test_page_record_kind.as_deref());
+        let (severity, sent_by) = match self.severity_and_sender_of_test(page, kind).await {
             Ok(read) => read,
             Err(error) => {
                 tracing::error!(
@@ -104,7 +100,7 @@ impl LiveNotificationDispatcher {
         let language = load_user_language(&self.pool, page.user_id).await;
         Some(TestPageFacts {
             translator: ServerTranslator::for_reader(language.as_deref()),
-            is_alert,
+            kind,
             severity,
             sent_by,
         })
@@ -113,9 +109,9 @@ impl LiveNotificationDispatcher {
     async fn severity_and_sender_of_test(
         &self,
         page: &LoadedPageRow,
-        is_alert: bool,
+        kind: TestedKind,
     ) -> Result<(String, SentBy), sqlx::Error> {
-        let severities = if is_alert {
+        let severities = if kind.is_about_alerts() {
             "AlertSeverity"
         } else {
             "IncidentSeverity"

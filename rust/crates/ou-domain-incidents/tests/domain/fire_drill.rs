@@ -3,6 +3,7 @@
 //! "When this goes down" answers and requests (`fixtures/golden_fire_drill.json`).
 
 use crate::common::{AnyError, TestResult};
+use ou_domain_incidents::escalation::TestedKind;
 use ou_domain_incidents::fire_drill::{
     assert_may_test_every_policy, describe_test_page_wait, failure_to_preview, failure_to_start,
     fire_drill_event, fire_drill_event_key, fire_drill_failure_record, fire_drill_failures,
@@ -196,11 +197,13 @@ fn the_caller_is_told_which_policies_they_may_test() -> TestResult {
                 policy_id: "90909090-0000-4000-8000-000000000001".to_string(),
                 policy_name: "Primary".to_string(),
                 may_test: true,
+                record_kind: TestedKind::Incident,
             },
             OnCallFireDrillPolicy {
                 policy_id: "90909090-0000-4000-8000-000000000002".to_string(),
                 policy_name: String::new(),
                 may_test: false,
+                record_kind: TestedKind::Incident,
             },
         ]
     );
@@ -211,6 +214,7 @@ fn the_caller_is_told_which_policies_they_may_test() -> TestResult {
             "policyId": "90909090-0000-4000-8000-000000000001",
             "policyName": "Primary",
             "mayTest": true,
+            "recordKind": "Incident",
         })
     );
 
@@ -228,11 +232,17 @@ fn the_caller_is_told_which_policies_they_may_test() -> TestResult {
     Ok(())
 }
 
-/// The policies a drill tests, and how many its dialog says it pages.
-type Drill = (Vec<String>, usize);
+/// The policies a drill tests, each with the page its test stands in for, and how many its dialog
+/// says it pages.
+type Drill = (Vec<(String, TestedKind)>, usize);
 
 /// The drills of a monitor whose one alert pages the policies `own`, when `rule` groups it.
 fn drills_of_a_grouped_alert(own: &[Value], rule: Value) -> Result<Vec<Drill>, AnyError> {
+    drills_of_a_grouped("Alert", own, rule)
+}
+
+/// The same for a monitor whose one failure opens a record of `kind`.
+fn drills_of_a_grouped(kind: &str, own: &[Value], rule: Value) -> Result<Vec<Drill>, AnyError> {
     let result: WhoIsToldResult = serde_json::from_value(json!({
         "monitorId": "m",
         "monitorName": "Shop",
@@ -240,7 +250,7 @@ fn drills_of_a_grouped_alert(own: &[Value], rule: Value) -> Result<Vec<Drill>, A
             "id": "slow",
             "name": "slow",
             "events": [{
-                "kind": "Alert",
+                "kind": kind,
                 "id": "shop-slow",
                 "severityId": "critical",
                 "severityName": "Critical",
@@ -257,7 +267,7 @@ fn drills_of_a_grouped_alert(own: &[Value], rule: Value) -> Result<Vec<Drill>, A
             (
                 policies
                     .into_iter()
-                    .map(|policy| policy.policy_id)
+                    .map(|policy| (policy.policy_id, policy.record_kind))
                     .collect(),
                 fire_drill_event(failure).policy_count,
             )
@@ -270,9 +280,9 @@ fn policy(id: &str) -> Value {
 }
 
 /// The one drill of a monitor, which tests `policies`.
-fn one_drill(policies: &[&str]) -> Vec<Drill> {
-    let tested: Vec<String> = policies.iter().map(|id| (*id).to_string()).collect();
-    vec![(tested, policies.len())]
+fn one_drill(policies: &[(&str, TestedKind)]) -> Vec<Drill> {
+    let tested = policies.iter().map(|(id, kind)| ((*id).to_string(), *kind));
+    vec![(tested.collect(), policies.len())]
 }
 
 /// An episode that pages `policies`, by a rule that waits for `alerts` of them when it does.
@@ -287,21 +297,43 @@ fn a_drill_tests_the_policies_of_an_alert_and_of_the_episode_it_opens_each_once(
     let rule = json!({ "episode": episode(&["first", "OWN", "second"], None) });
     assert_eq!(
         drills_of_a_grouped_alert(&own, rule.clone())?,
-        one_drill(&["own", "first", "second"])
+        one_drill(&[
+            ("own", TestedKind::Alert),
+            ("first", TestedKind::AlertEpisode),
+            ("second", TestedKind::AlertEpisode),
+        ])
     );
     assert_eq!(
         drills_of_a_grouped_alert(&[], rule)?,
-        one_drill(&["first", "OWN", "second"])
+        one_drill(&[
+            ("first", TestedKind::AlertEpisode),
+            ("OWN", TestedKind::AlertEpisode),
+            ("second", TestedKind::AlertEpisode),
+        ])
     );
     // An episode that pages nobody, and an alert that no rule groups.
     for rule in [json!({ "episode": episode(&[], None) }), Value::Null] {
         assert_eq!(
             drills_of_a_grouped_alert(&own, rule.clone())?,
-            one_drill(&["own"]),
+            one_drill(&[("own", TestedKind::Alert)]),
             "{rule}"
         );
         assert_eq!(drills_of_a_grouped_alert(&[], rule)?, vec![]);
     }
+    Ok(())
+}
+
+/// The page of an episode goes by other rules of each person than that of an incident.
+#[test]
+fn a_policy_that_only_an_episode_pages_is_tested_as_the_page_of_an_episode() -> TestResult {
+    let rule = json!({ "episode": episode(&["own", "episodes"], None) });
+    assert_eq!(
+        drills_of_a_grouped("Incident", &[policy("own")], rule)?,
+        one_drill(&[
+            ("own", TestedKind::Incident),
+            ("episodes", TestedKind::IncidentEpisode),
+        ])
+    );
     Ok(())
 }
 
@@ -314,7 +346,7 @@ fn a_drill_tests_no_policy_of_an_episode_that_one_alert_does_not_open() -> TestR
         });
         assert_eq!(
             drills_of_a_grouped_alert(&[policy("own")], rule.clone())?,
-            one_drill(&["own"]),
+            one_drill(&[("own", TestedKind::Alert)]),
             "{rule}"
         );
         assert_eq!(drills_of_a_grouped_alert(&[], rule)?, vec![]);
@@ -331,7 +363,10 @@ fn a_drill_tests_the_policies_of_the_episode_that_an_alert_is_left_to() -> TestR
     });
     assert_eq!(
         drills_of_a_grouped_alert(&own, instead)?,
-        one_drill(&["first", "second"])
+        one_drill(&[
+            ("first", TestedKind::AlertEpisode),
+            ("second", TestedKind::AlertEpisode),
+        ])
     );
     // Nobody is paged, so there is nothing to rehearse.
     let silent = json!({ "notifiesOnEpisodeOnly": true, "episode": episode(&[], None) });

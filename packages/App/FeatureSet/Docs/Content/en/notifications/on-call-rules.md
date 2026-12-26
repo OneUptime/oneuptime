@@ -72,7 +72,7 @@ Click a step's time, such as **At once**, and pick another, up to an hour: the w
 Click **Save Changes**, which shows once something has changed. It writes the same rules into every card of every tab: the rules you would add to each card by hand.
 :::
 
-**Test your pages**, at the foot of the page, sends you a test page through them.
+**Test your pages**, at the foot of the page, sends you a test page through them. Under **Severity**, pick which of them to test: those for incidents, incident episodes, alerts or alert episodes of a severity.
 
 When your server cannot send email, SMS or phone calls right now, a step of that kind is marked **Not sent right now**, and the page says once who can set it up.
 

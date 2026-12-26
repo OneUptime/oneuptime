@@ -216,7 +216,8 @@ impl Kind {
         }
     }
 
-    const fn rule_type(self) -> &'static str {
+    /// The type of the rules of each person that a page about this kind of record goes by.
+    pub(crate) const fn rule_type(self) -> &'static str {
         match self {
             Self::Incident => "When incident on-call policy is executed",
             Self::Alert => "When alert on-call policy is executed",

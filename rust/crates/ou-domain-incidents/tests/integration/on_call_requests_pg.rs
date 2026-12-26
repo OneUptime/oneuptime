@@ -19,7 +19,8 @@ const DEFAULT_LADDER: &str = "/paging-ladder/apply-default";
 const TIME_BY_PERSON: &str = "/on-call-duty-policy-time-log/minutes-by-user";
 const REMINDER: &str = "/on-call-readiness/send-setup-reminder";
 
-const NO_KIND: &str = "Say which kind of page to test: an Incident or an Alert.";
+const NO_KIND: &str =
+    "Say which kind of page to test, as recordKind: Incident, IncidentEpisode, Alert, AlertEpisode.";
 const NO_INCIDENT_SEVERITY: &str = "Pick one of this project's incident severities.";
 const NO_ALERT_SEVERITY: &str = "Pick one of this project's alert severities.";
 const NO_STEP: &str = "A ladder needs at least one step. Add a way to reach you, then save.";

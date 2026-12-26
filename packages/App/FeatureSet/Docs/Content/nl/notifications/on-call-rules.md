@@ -72,7 +72,7 @@ Klik op het moment van een stap, zoals **Meteen**, en kies een ander, tot een uu
 Klik op **Wijzigingen opslaan**, dat verschijnt zodra er iets is veranderd. Dat schrijft dezelfde regels in elke kaart van elk tabblad: de regels die u met de hand aan elke kaart zou toevoegen.
 :::
 
-**Test uw oproepen**, onderaan de pagina, stuurt u een testoproep via deze regels.
+**Test uw oproepen**, onderaan de pagina, stuurt u een testoproep via deze regels. Kies onder **Ernst** welke u test: die voor incidenten, incidentepisodes, waarschuwingen of waarschuwingsepisodes met een bepaalde ernst.
 
 Als je server nu geen e-mail, sms of telefoonoproepen kan versturen, is een stap van die soort gemarkeerd met **Wordt nu niet verstuurd**, en de pagina zegt één keer wie het kan inrichten.
 
