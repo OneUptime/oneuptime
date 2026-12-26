@@ -4,6 +4,7 @@ import {
   describeToolImportSummary,
   formatToolImportDate,
   formatToolImportDateTime,
+  getToolImportActionLabel,
   namesValue,
   TOOL_IMPORT_ACTION_LABELS,
   TOOL_IMPORT_FIELD_TYPE_LABELS,
@@ -18,6 +19,7 @@ import {
   TOOL_IMPORT_SERVER_MESSAGES,
   TOOL_IMPORT_STATUS_LABELS,
   TOOL_IMPORT_TOOL_COPY,
+  TOOL_IMPORT_UNFINISHED_LABEL,
 } from "../../FeatureSet/Dashboard/src/Components/ToolImport/ToolImportText";
 import { TOOL_IMPORT_LOGOS } from "../../FeatureSet/Dashboard/src/Components/ToolImport/ToolImportBrand";
 import { isProviderLogo } from "Common/Types/ProviderLogo/ProviderLogo";
@@ -36,6 +38,7 @@ import {
 import {
   ToolImportAction,
   ToolImportOutcome,
+  ToolImportPlanItem,
 } from "Common/Types/ToolImport/ToolImportPlan";
 import ToolImportResourceKind from "Common/Types/ToolImport/ToolImportResourceKind";
 import ToolImportRunStatus from "Common/Types/ToolImport/ToolImportRunStatus";
@@ -167,6 +170,34 @@ describe("every code and enum the import sends has words", () => {
     }
   });
 
+  test("what an earlier import could not finish is called unfinished, not new", () => {
+    const item: ToolImportPlanItem = {
+      key: "OnCallSchedule:primary",
+      kind: ToolImportResourceKind.OnCallSchedule,
+      sourceId: "primary",
+      name: "Primary rota",
+      action: ToolImportAction.Create,
+      notes: [],
+      isSelectable: true,
+      isSelectedByDefault: true,
+      summary: {},
+      references: [],
+    };
+    const existingRecordId: string = "3a4b5c6d-7e8f-4a1b-9c2d-3e4f5a6b7c8d";
+
+    expect(getToolImportActionLabel(item)).toBe("New");
+    expect(getToolImportActionLabel({ ...item, existingRecordId })).toBe(
+      "Unfinished",
+    );
+    expect(
+      getToolImportActionLabel({
+        ...item,
+        action: ToolImportAction.AlreadyImported,
+        existingRecordId,
+      }),
+    ).toBe("Imported before");
+  });
+
   test("the custom field types an adapter maps to all have a name", () => {
     for (const type of [
       CustomFieldType.Text,
@@ -288,6 +319,7 @@ describe("every sentence is a key the locales have", () => {
     ...valuesOf(TOOL_IMPORT_KIND_TERMS),
     ...valuesOf(TOOL_IMPORT_KIND_DESCRIPTIONS),
     ...valuesOf(TOOL_IMPORT_ACTION_LABELS),
+    TOOL_IMPORT_UNFINISHED_LABEL,
     ...valuesOf(TOOL_IMPORT_OUTCOME_LABELS),
     ...valuesOf(TOOL_IMPORT_STATUS_LABELS),
     ...(Object.values(TOOL_IMPORT_FIELD_TYPE_LABELS) as Array<string>),

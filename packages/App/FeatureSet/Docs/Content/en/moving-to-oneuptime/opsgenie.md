@@ -21,7 +21,7 @@ flowchart TB
 - **The key is used once.** It is kept encrypted while OneUptime reads your account and deleted as soon as the read ends, whether it worked or not. It is never shown again or written to a log.
 - **OneUptime only reads.** It calls Opsgenie's own API and nothing else: `api.opsgenie.com`, or `api.eu.opsgenie.com` for an account in Europe. When Opsgenie asks it to slow down, it waits and tries again.
 - **Nothing is created until you start the import.** The preview shows, for every item, whether it is new, already in OneUptime (and used as it is), brought over by an earlier import, or why it cannot come over.
-- **Running it again never creates anything twice.** OneUptime remembers what each import brought over, by its Opsgenie ID. Run it again after you add people or schedules in Opsgenie, and only the new ones are created.
+- **Running it again never creates anything twice.** OneUptime remembers what each import brought over, by its Opsgenie ID. Run it again after you add people or schedules in Opsgenie, and only the new ones are created. What an earlier import could not finish is offered again, and the import adds what is missing.
 
 ## Before you begin
 

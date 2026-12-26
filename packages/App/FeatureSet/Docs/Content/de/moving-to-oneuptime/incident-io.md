@@ -21,7 +21,7 @@ flowchart TB
 - **Der Schlüssel wird einmal verwendet.** Er wird verschlüsselt aufbewahrt, solange OneUptime Ihr Konto einliest, und gelöscht, sobald das Einlesen endet, ob es funktioniert hat oder nicht. Er wird nie wieder angezeigt und nie in ein Protokoll geschrieben.
 - **OneUptime liest nur.** Es ruft ausschließlich die API von incident.io auf, `api.incident.io`. Wenn incident.io um eine Pause bittet, wartet es und versucht es erneut.
 - **Nichts wird erstellt, bevor Sie den Import starten.** Die Vorschau zeigt für jedes Element, ob es neu ist, bereits in OneUptime ist (und unverändert verwendet wird), von einem früheren Import übernommen wurde oder warum es nicht übernommen werden kann.
-- **Ein erneuter Import erstellt nie etwas doppelt.** OneUptime merkt sich anhand der incident.io-ID, was jeder Import übernommen hat. Führen Sie den Import erneut aus, nachdem Sie in incident.io Personen oder Pläne hinzugefügt haben, und nur die neuen werden erstellt.
+- **Ein erneuter Import erstellt nie etwas doppelt.** OneUptime merkt sich anhand der incident.io-ID, was jeder Import übernommen hat. Führen Sie den Import erneut aus, nachdem Sie in incident.io Personen oder Pläne hinzugefügt haben, und nur die neuen werden erstellt. Was ein früherer Import nicht fertigstellen konnte, wird erneut angeboten, und der Import ergänzt, was fehlt.
 
 ## Bevor Sie beginnen
 

@@ -77,7 +77,10 @@ export interface ToolImportPlanItem {
   reason?: ToolImportNote | undefined;
   // What will not come over exactly as it was.
   notes: Array<ToolImportNote>;
-  // The OneUptime record it is matched to, or was imported as.
+  /*
+   * The OneUptime record it is matched to, or was imported as. An item to
+   * create that has one is what an earlier import could not finish.
+   */
   existingRecordId?: string | undefined;
   /*
    * Further records an earlier import made of it: the other OneUptime
@@ -156,7 +159,7 @@ export interface ToolImportReportItem {
   outcome: ToolImportOutcome;
   /*
    * The OneUptime records it became or is matched to (a schedule of the tool
-   * can become several).
+   * can become several). Of a failed item: what was made of it all the same.
    */
   recordIds: Array<string>;
   reason?: ToolImportNote | undefined;

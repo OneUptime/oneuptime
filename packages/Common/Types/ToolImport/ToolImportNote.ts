@@ -32,12 +32,14 @@ export enum ToolImportNoteCode {
   NameExists = "NameExists",
   TeamNameExists = "TeamNameExists",
   AlreadyImported = "AlreadyImported",
+  UnfinishedStays = "UnfinishedStays",
   StateMatchedToCreated = "StateMatchedToCreated",
   StateMatchedToResolved = "StateMatchedToResolved",
   RoleMatchedToPrimary = "RoleMatchedToPrimary",
 
   // ---- What does not come over exactly as it was.
   ImportedBeforeDeletedSince = "ImportedBeforeDeletedSince",
+  UnfinishedIsCompleted = "UnfinishedIsCompleted",
   TurnedOffInSource = "TurnedOffInSource",
   NotOnAnything = "NotOnAnything",
   ScheduleSplit = "ScheduleSplit",
@@ -81,6 +83,7 @@ export enum ToolImportNoteCode {
   PersonLeftOut = "PersonLeftOut",
   TeamLeftOut = "TeamLeftOut",
   ScheduleLeftOut = "ScheduleLeftOut",
+  ScheduleUnfinished = "ScheduleUnfinished",
   CustomFieldOptionsTrimmed = "CustomFieldOptionsTrimmed",
   PartNotAdded = "PartNotAdded",
   /*
