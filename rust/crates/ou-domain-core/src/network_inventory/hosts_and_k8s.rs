@@ -4,8 +4,11 @@ use super::*;
 
 pub(super) fn routes() -> Router<Arc<CoreDomainState>> {
     Router::new()
-        // Inventory overview
-        .route("/inventory-item/overview", post(inventory_overview))
+        // The pages of Inventory
+        .route(
+            "/inventory-item/overview",
+            post(inventory_overview::overview),
+        )
         .route(
             "/inventory-item/placement-options",
             post(inventory_placement_options),
@@ -107,156 +110,8 @@ pub(super) fn routes() -> Router<Arc<CoreDomainState>> {
 }
 
 // ============================================================================
-// Inventory Overview, HostAPI & HostLogSessionAPI
+// HostAPI & HostLogSessionAPI
 // ============================================================================
-
-pub(super) async fn inventory_overview(
-    State(state): State<Arc<CoreDomainState>>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    let visible_items =
-        rbac::visible_ids_for_caller(&state, "InventoryItem", &project_id, &props, None, 20_000)
-            .await?;
-    let visible_hosts =
-        rbac::visible_ids_if_permitted(&state, "Host", &project_id, &props, None, 20_000).await?;
-    let visible_devices =
-        rbac::visible_ids_if_permitted(&state, "NetworkDevice", &project_id, &props, None, 20_000)
-            .await?;
-    let visible_sites =
-        rbac::visible_ids_if_permitted(&state, "NetworkSite", &project_id, &props, None, 20_000)
-            .await?;
-
-    let mut hosts = state.store.list_hosts(&project_id).await?;
-    if let Some(ref allowed) = visible_hosts {
-        hosts.retain(|h| Uuid::parse_str(&h.id).is_ok_and(|u| allowed.contains(&u)));
-    }
-    let mut devices = state.store.list_network_devices(&project_id).await?;
-    if let Some(ref allowed) = visible_devices {
-        devices.retain(|d| Uuid::parse_str(&d.id).is_ok_and(|u| allowed.contains(&u)));
-    }
-    let mut sites = state.store.list_network_sites(&project_id).await?;
-    if let Some(ref allowed) = visible_sites {
-        sites.retain(|s| Uuid::parse_str(&s.id).is_ok_and(|u| allowed.contains(&u)));
-    }
-
-    let mut total: i64 = (hosts.len() + devices.len() + sites.len()) as i64;
-    let mut discovered: i64 = 0;
-    let mut mirrored: i64 = 0;
-    let mut manual: i64 = 0;
-    let mut stale: i64 = 0;
-    let mut counts_by_type = Map::new();
-    let mut recently_added: Vec<Value> = Vec::new();
-
-    if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), uuid::Uuid::parse_str(&project_id)) {
-        let allowed_item_ids: Vec<Uuid> = visible_items
-            .as_ref()
-            .map(|s| s.iter().copied().collect())
-            .unwrap_or_default();
-        if !allowed_item_ids.is_empty() {
-            let group_rows: Vec<(String, i64, i64, i64, i64, i64)> = sqlx::query_as(
-                r#"SELECT "entityType",
-                          COUNT(*)::bigint AS total,
-                          COUNT(*) FILTER (WHERE "source" = 'discovered')::bigint AS discovered,
-                          COUNT(*) FILTER (WHERE "source" = 'inventory')::bigint AS mirrored,
-                          COUNT(*) FILTER (WHERE "source" = 'manual')::bigint AS manual,
-                          COUNT(*) FILTER (WHERE "source" = 'discovered' AND "lastSeenAt" IS NOT NULL AND "lastSeenAt" < NOW() - INTERVAL '7 days')::bigint AS stale
-                   FROM "InventoryItem"
-                   WHERE "projectId" = $1
-                     AND "_id" = ANY($2)
-                     AND "deletedAt" IS NULL
-                     AND "isArchived" = FALSE
-                   GROUP BY "entityType""#,
-            )
-            .bind(pid)
-            .bind(&allowed_item_ids)
-            .fetch_all(pool)
-            .await
-            .map_err(|e| {
-                DomainError::Internal(format!("Failed querying inventory overview groups: {e}"))
-            })?;
-
-            if !group_rows.is_empty() {
-                total = 0;
-                for (entity_type, cnt, disc, mir, man, st) in group_rows {
-                    total += cnt;
-                    discovered += disc;
-                    mirrored += mir;
-                    manual += man;
-                    stale += st;
-                    if !entity_type.is_empty() && cnt > 0 {
-                        counts_by_type.insert(entity_type, json!(cnt));
-                    }
-                }
-            }
-
-            type RecentInventoryRow = (
-                uuid::Uuid,
-                String,
-                Option<String>,
-                String,
-                chrono::DateTime<chrono::Utc>,
-            );
-            let recent_rows: Vec<RecentInventoryRow> = sqlx::query_as(
-                r#"SELECT "_id", "entityType", "displayName", "source", "createdAt"
-                   FROM "InventoryItem"
-                   WHERE "projectId" = $1
-                     AND "_id" = ANY($2)
-                     AND "deletedAt" IS NULL
-                     AND "isArchived" = FALSE
-                   ORDER BY "createdAt" DESC
-                   LIMIT 10"#,
-            )
-            .bind(pid)
-            .bind(&allowed_item_ids)
-            .fetch_all(pool)
-            .await
-            .map_err(|e| {
-                DomainError::Internal(format!("Failed querying recent inventory items: {e}"))
-            })?;
-
-            for (id, entity_type, display_name, source, created_at) in recent_rows {
-                recently_added.push(json!({
-                    "_id": id.to_string(),
-                    "entityType": entity_type,
-                    "displayName": display_name,
-                    "source": source,
-                    "createdAt": created_at.to_rfc3339(),
-                }));
-            }
-        }
-    }
-
-    if counts_by_type.is_empty() {
-        if !hosts.is_empty() {
-            counts_by_type.insert("Host".to_string(), json!(hosts.len()));
-        }
-        if !devices.is_empty() {
-            counts_by_type.insert("NetworkDevice".to_string(), json!(devices.len()));
-        }
-        if !sites.is_empty() {
-            counts_by_type.insert("NetworkSite".to_string(), json!(sites.len()));
-        }
-    }
-
-    Ok(Json(json!({
-        "counts": {
-            "total": total,
-            "discovered": discovered,
-            "mirrored": mirrored,
-            "manual": manual,
-            "stale": stale,
-        },
-        "countsByType": Value::Object(counts_by_type),
-        "recentlyAdded": recently_added,
-        "projectId": project_id,
-        "hosts": hosts.len(),
-        "networkDevices": devices.len(),
-        "networkSites": sites.len(),
-    })))
-}
 
 pub(super) async fn inventory_placement_options(
     State(state): State<Arc<CoreDomainState>>,
@@ -937,13 +792,6 @@ mod coverage_push_tests {
         assert!(ins_pg.get("windowInDays").is_some());
         assert!(ins_pg.get("totals").is_some());
         assert!(ins_pg.get("insights").is_some());
-        let _ = inventory_overview(
-            State(Arc::clone(&pg_state)),
-            headers.clone(),
-            Query(HashMap::new()),
-            Bytes::new(),
-        )
-        .await?;
 
         // k8s_ai_access_reset_agent updates KubernetesCluster.aiAgentResetAt on PG & refuses unknown cluster
         let Json(reset_pg) = k8s_ai_access_reset_agent(
