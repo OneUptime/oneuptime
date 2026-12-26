@@ -449,7 +449,7 @@ async fn r3_t2_server_products_network_and_monitors_pg() -> TestResult {
         "/api/network-discovered-device/hide-from-map",
         project_id,
         Some(&token),
-        json!({"ids": []}),
+        json!({"endpointIds": [dummy_id]}),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
