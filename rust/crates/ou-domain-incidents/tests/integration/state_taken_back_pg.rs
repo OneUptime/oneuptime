@@ -7,7 +7,8 @@ use crate::on_call_world::{
     FAY, PROJECT,
 };
 use chrono::{Duration, Utc};
-use serde_json::json;
+use ou_db_pg::testing::ToldWorkflows;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 /// What a run says that waited, and whose record was handled first.
@@ -334,6 +335,14 @@ async fn a_policy_that_waited_waits_on_and_one_held_for_ai_pages_pg() -> TestRes
         })
     };
     let runs = "OnCallDutyPolicyExecutionLog";
+    let told = ToldWorkflows::install(&w.pool);
+    // The states of a run that the workflows waiting for it start on.
+    let told_of = |run: Uuid| -> Vec<Value> {
+        (told.updated(runs).iter())
+            .filter(|(id, _)| *id == run.to_string())
+            .filter_map(|(_, columns)| columns.get("status").cloned())
+            .collect()
+    };
     let hours_run = w.create_row(runs, waiting(hours, None)).await?;
     let ai_run = w.create_row(runs, waiting(ai, Some("Holding"))).await?;
     w.settle().await;
@@ -388,11 +397,18 @@ async fn a_policy_that_waited_waits_on_and_one_held_for_ai_pages_pg() -> TestRes
         assert!(said.iter().any(|said| said == entry), "{said:?}");
     }
 
+    // A run that waits, or ended before it paged, says so to no workflow.
+    assert_eq!(told_of(ai_run), ["Executing"]);
+    assert!(told_of(hours_run).is_empty());
+
     minutes_pass(&w, 1).await?;
     assert_eq!(w.people_notified(kind, record).await?, ["Bob"]);
     w.run_job_at(starts_at + Duration::minutes(1)).await?;
     w.settle().await;
     assert_eq!(w.people_notified(kind, record).await?, ["Bob", "Ada"]);
+    // Bob's ten minutes were over long ago, and his was the only level.
+    assert_eq!(told_of(ai_run), ["Executing", "Execution Completed"]);
+    assert_eq!(told_of(hours_run), ["Executing"]);
     Ok(())
 }
 
