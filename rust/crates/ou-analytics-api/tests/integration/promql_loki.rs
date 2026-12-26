@@ -2087,6 +2087,36 @@ fn promql_with_other_letters_in_it_is_refused() {
     assert!(parse_promql("up{city=\"Zürich\"} > bool 1 or sum by (job) (up)").is_ok());
 }
 
+/// In PromQL a sign binds as a multiplication does, so a power is worked out before it. In LogQL
+/// it belongs to its number.
+#[tokio::test]
+async fn a_sign_before_a_power_is_read_as_prometheus_and_loki_read_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let (promql, logql) = ("/prometheus/api/v1/query", "/loki/loki/api/v1/query");
+    for (path, query, expected) in [
+        (promql, "-2 ^ 2", "-4"),
+        (promql, "2 ^ -1", "0.5"),
+        (promql, "-2 * 3", "-6"),
+        (logql, "-2 ^ 2", "4"),
+        (logql, "2 ^ -1", "0.5"),
+        (logql, "-2 * 3", "-6"),
+    ] {
+        let asked = json!({ "query": query, "time": 1_777_629_600 });
+        let (status, answer) =
+            send_json(&router, Method::POST, path, &owner_headers(), Some(asked)).await?;
+        assert_eq!(status, StatusCode::OK, "{path} {query}: {answer}");
+        let answered: Value = serde_json::from_str(&answer)?;
+        assert_eq!(
+            answered["data"]["result"][1],
+            json!(expected),
+            "{path} {query}: {answer}"
+        );
+    }
+    Ok(())
+}
+
 /// `CompatibleQueryRateLimit`: each project's Prometheus- and Loki-compatible queries are
 /// counted a minute, per API, from the counter every server shares; past the limit a query is
 /// refused 429 with `Retry-After`, in the API's own shape - Prometheus' error envelope,

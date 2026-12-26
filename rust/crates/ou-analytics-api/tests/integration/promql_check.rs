@@ -120,7 +120,11 @@ fn queries_this_server_runs_pass() -> TestResult {
         r#"sort_by_label_desc(up, "job", "instance")"#,
         "sin(up) atan2 vector(pi())",
         "up offset 1h",
+        "up @ end()",
         "1 > bool 2",
+        "max_over_time(rate(http_requests_total[5m])[1h:1m])",
+        "max_over_time(sum(rate(http_requests_total[$__rate_interval]))[$__range:$__interval])",
+        "avg_over_time((up * 2)[{{window}}:] offset 1d)",
     ] {
         assert_eq!(find_promql_import_problem(query), None, "{query}");
     }
@@ -131,10 +135,16 @@ fn queries_this_server_runs_pass() -> TestResult {
 /// rules, is refused in the words Node's import and parser use.
 #[test]
 fn queries_this_server_does_not_run_are_refused_in_node_words() -> TestResult {
-    assert_eq!(
-        find_promql_import_problem("http_requests_total[5m]").as_deref(),
-        Some(QUERY_IS_RANGE_VECTOR)
-    );
+    for range in [
+        "http_requests_total[5m]",
+        "rate(http_requests_total[5m])[1h:1m]",
+    ] {
+        assert_eq!(
+            find_promql_import_problem(range).as_deref(),
+            Some(QUERY_IS_RANGE_VECTOR),
+            "{range}"
+        );
+    }
     for (query, words) in [
         (
             "rate(http_requests_total)",
@@ -163,6 +173,18 @@ fn queries_this_server_does_not_run_are_refused_in_node_words() -> TestResult {
         (
             "sum(up[5m])",
             "The expression in sum(...) must be an instant vector, but it is a range vector.",
+        ),
+        (
+            "abs(up[1h:1m])",
+            "Argument 1 of abs() must be an instant vector, but it is a range vector.",
+        ),
+        (
+            "max_over_time(up[5m][1h:1m])",
+            "A subquery ([range:step]) needs an instant vector before it, not a range vector.",
+        ),
+        (
+            "max_over_time(time()[1h:1m])",
+            "A subquery ([range:step]) needs an instant vector before it, not a scalar.",
         ),
         (
             "up[5m] + 1",

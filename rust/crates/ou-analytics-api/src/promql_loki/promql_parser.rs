@@ -187,6 +187,17 @@ pub enum PromExpr {
         /// Range duration in milliseconds.
         range_ms: i64,
     },
+    /// Subquery: an expression worked out again and again over a range (`rate(x[5m])[1h:1m]`).
+    Subquery {
+        /// Inner expression.
+        expr: Box<PromExpr>,
+        /// Range duration in milliseconds.
+        range_ms: i64,
+        /// Milliseconds between two of its times, when the query names them.
+        step_ms: Option<i64>,
+        /// Offset in milliseconds.
+        offset_ms: i64,
+    },
     /// Function call (`rate(...)`, `irate(...)`, `increase(...)`, `histogram_quantile(...)`, ...).
     Call {
         /// Function name.
@@ -222,8 +233,7 @@ pub enum PromExpr {
     },
 }
 
-/// Full internal PromQL AST supporting `@` modifiers, subqueries, and signed offsets
-/// while keeping the public `PromExpr` enum 100% source-compatible for external callers.
+/// What is evaluated: a [`PromExpr`] with its `@` modifiers.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum RichPromExpr {
     Number(f64),
@@ -261,50 +271,56 @@ pub(super) enum RichPromExpr {
 }
 
 impl RichPromExpr {
-    fn into_public(self) -> Result<PromExpr, String> {
+    fn into_public(self) -> PromExpr {
         match self {
-            Self::Number(n) => Ok(PromExpr::Number(n)),
-            Self::String(s) => Ok(PromExpr::String(s)),
-            Self::VectorSelector(vs) => Ok(PromExpr::VectorSelector(vs.selector)),
-            Self::MatrixSelector { selector, range_ms } => Ok(PromExpr::MatrixSelector {
+            Self::Number(n) => PromExpr::Number(n),
+            Self::String(s) => PromExpr::String(s),
+            Self::VectorSelector(vs) => PromExpr::VectorSelector(vs.selector),
+            Self::MatrixSelector { selector, range_ms } => PromExpr::MatrixSelector {
                 selector: selector.selector,
                 range_ms,
-            }),
-            Self::Subquery { .. } => {
-                Err("subquery expressions are supported via PromQL query evaluation".to_string())
-            }
-            Self::Call { name, args } => Ok(PromExpr::Call {
+            },
+            Self::Subquery {
+                expr,
+                range_ms,
+                step_ms,
+                offset_ms,
+                at: _,
+            } => PromExpr::Subquery {
+                expr: Box::new(expr.into_public()),
+                range_ms,
+                step_ms,
+                offset_ms,
+            },
+            Self::Call { name, args } => PromExpr::Call {
                 name,
-                args: args
-                    .into_iter()
-                    .map(Self::into_public)
-                    .collect::<Result<Vec<_>, _>>()?,
-            }),
+                args: args.into_iter().map(Self::into_public).collect(),
+            },
             Self::Aggregation {
                 op,
                 grouping,
                 param,
                 expr,
-            } => Ok(PromExpr::Aggregation {
+            } => PromExpr::Aggregation {
                 op,
                 grouping,
-                param: param.map(|p| p.into_public().map(Box::new)).transpose()?,
-                expr: Box::new(expr.into_public()?),
-            }),
-            Self::UnaryNeg(inner) => Ok(PromExpr::UnaryNeg(Box::new(inner.into_public()?))),
+                param: param.map(|p| Box::new(p.into_public())),
+                expr: Box::new(expr.into_public()),
+            },
+            Self::UnaryNeg(inner) => PromExpr::UnaryNeg(Box::new(inner.into_public())),
             Self::Binary {
                 op,
                 return_bool,
                 matching,
                 lhs,
                 rhs,
-            } => Ok(PromExpr::Binary {
+            } => PromExpr::Binary {
                 op,
                 return_bool,
                 matching,
-                lhs: Box::new(lhs.into_public()?),
-                rhs: Box::new(rhs.into_public()?),
-            }),
+                lhs: Box::new(lhs.into_public()),
+                rhs: Box::new(rhs.into_public()),
+            },
         }
     }
 }
@@ -391,7 +407,7 @@ fn parse_promql_within(input: &str, patterns: &mut QueryPatterns) -> Result<Rich
 
 /// Parses a PromQL expression string into a `PromExpr` AST.
 pub fn parse_promql(input: &str) -> Result<PromExpr, String> {
-    parse_promql_rich(input)?.into_public()
+    parse_promql_rich(input).map(RichPromExpr::into_public)
 }
 
 /// The series selector that `input` is, none for any other expression. Its regular expressions
@@ -400,8 +416,8 @@ pub(super) fn parse_series_selector(
     input: &str,
     patterns: &mut QueryPatterns,
 ) -> Result<Option<VectorSelector>, String> {
-    match parse_promql_within(input, patterns)?.into_public()? {
-        PromExpr::VectorSelector(selector) => Ok(Some(selector)),
+    match parse_promql_within(input, patterns)? {
+        RichPromExpr::VectorSelector(picked) => Ok(Some(picked.selector)),
         _ => Ok(None),
     }
 }
@@ -412,6 +428,9 @@ pub(super) fn parse_series_selector(
 /// nested deeper would exhaust the stack and abort the process; no real query
 /// comes near it.
 pub(super) const MAX_PROMQL_DEPTH: usize = 128;
+
+/// How tightly `^` binds: more than any other operator, and more than a sign.
+const POWER_PRECEDENCE: u8 = 6;
 
 fn named_twice(first: &str, again: &str) -> String {
     format!("The metric name is written twice: \"{first}\" and \"{again}\". Keep one.")
@@ -678,7 +697,7 @@ impl<'a> PromParser<'a> {
             return Some((BinaryOp::Mod, 5, false, 1));
         }
         if rest.starts_with('^') {
-            return Some((BinaryOp::Pow, 6, true, 1));
+            return Some((BinaryOp::Pow, POWER_PRECEDENCE, true, 1));
         }
         let is_kw = |kw: &str| {
             after_keyword(rest, kw).is_some_and(|after| {
@@ -708,7 +727,14 @@ impl<'a> PromParser<'a> {
     }
 
     fn parse_rich_expr_prec(&mut self, min_prec: u8) -> Result<RichPromExpr, String> {
-        let mut lhs = self.parse_rich_unary()?;
+        // A sign binds as `*` does: `-2 * 3` is `(-2) * 3`, but `-2 ^ 2` is `-(2 ^ 2)`.
+        let negs = self.parse_signs()?;
+        let mut lhs = if negs == 0 {
+            self.parse_rich_primary()?
+        } else {
+            let operand = self.parse_rich_expr_prec(POWER_PRECEDENCE)?;
+            self.negated(operand, negs)?
+        };
         let mut height = self.height;
         while let Some((op, prec, right_assoc, op_len)) = self.peek_binary_op() {
             if prec < min_prec {
@@ -740,12 +766,6 @@ impl<'a> PromParser<'a> {
         }
         self.height = height;
         Ok(lhs)
-    }
-
-    fn parse_rich_unary(&mut self) -> Result<RichPromExpr, String> {
-        let negs = self.parse_signs()?;
-        let expr = self.parse_rich_primary()?;
-        self.negated(expr, negs)
     }
 
     fn parse_rich_primary(&mut self) -> Result<RichPromExpr, String> {
