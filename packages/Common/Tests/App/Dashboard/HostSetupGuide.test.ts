@@ -1367,8 +1367,8 @@ describe("the guide's claims match ingest", () => {
   const reported: string =
     topicTitled(guideFor("linux-deb").advanced, "What gets reported")
       ?.markdown || "";
-  const correlation: string = squash(
-    readRepoFile("rust/crates/ou-telemetry/src/correlation.rs"),
+  const entityNames: string = squash(
+    readRepoFile("rust/crates/ou-telemetry/src/entity_registry/names.rs"),
   );
 
   test("a host on OpenStack is told how to be linked to its instance, nova first so its host.id wins", () => {
@@ -1382,7 +1382,7 @@ describe("the guide's claims match ingest", () => {
     expect(reported).toContain(
       "- an `os.type` resource attribute, on metrics, logs or traces",
     );
-    expect(correlation).toContain('"host.name"');
+    expect(entityNames).toContain('EntityType::Host => &["host.name"],');
     /*
      * The metrics ingest registers hosts in ou-telemetry's host_readings.rs:
      * a resource without host.name is skipped, and one with it needs an
