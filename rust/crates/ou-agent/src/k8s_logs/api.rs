@@ -5,6 +5,7 @@ use super::pods::{parse_pod, K8sPodSummary};
 use crate::framework::{agent_http_builder, AgentError, AgentResult};
 use chrono::{DateTime, SecondsFormat};
 use ou_config::EnvSource;
+use ou_http_kit::connecting_within;
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -140,8 +141,7 @@ impl KubernetesApi {
         // No limit for a whole answer: a log that is followed has no end. HTTP/1.1, as an API
         // server lets only about a hundred requests share one HTTP/2 connection, and each
         // followed log is one for as long as its container runs.
-        let builder = agent_http_builder()
-            .connect_timeout(CONNECT_WITHIN)
+        let builder = connecting_within(agent_http_builder(), CONNECT_WITHIN)
             .http1_only()
             .pool_max_idle_per_host(IDLE_CONNECTIONS)
             .no_proxy();

@@ -216,8 +216,9 @@ stringprep = "0.1"
 subtle = "2"
 tempfile = "3"
 thiserror = "2"
-# The SQL Server driver of the probe's SQL Query and Database monitors (TDS over tokio, rustls for TLS).
-tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls", "chrono"] }
+# The SQL Server driver of the probe's SQL Query and Database monitors (TDS over tokio). Its TLS is
+# `native-tls`, which is ours: see `[patch.crates-io]`.
+tiberius = { version = "0.13", default-features = false, features = ["tds73", "native-tls", "chrono"] }
 tokio = { version = "1", features = ["full"] }
 tokio-openssl = "0.6"
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }

@@ -217,6 +217,7 @@ mod tests {
     use super::*;
     use crate::monitors::sql::fakes::{self, script, Answer, FakeColumn};
     use crate::test_support::capture_logs;
+    use ou_http_kit::testing::SilentAddress;
     use serde_json::json;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -416,6 +417,26 @@ mod tests {
                 .await
                 .ok_or("no result")?;
             assert_eq!(&res.failure_cause, cause, "{engine}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn every_engine_is_asked_at_its_next_address_when_one_does_not_answer() -> TestResult {
+        let nothing = || script(Vec::new());
+        for (engine, server) in [
+            ("PostgreSQL", fakes::postgres(nothing()).await?),
+            ("MySQL", fakes::mysql(nothing()).await?),
+            ("Microsoft SQL Server", fakes::sql_server(nothing()).await?),
+        ] {
+            let silent = SilentAddress::on(server.addr.port()).await?;
+            let mut step = config(engine, server.addr, "select 1");
+            step.connection.connection_timeout_ms = 2_000.0;
+            step.connection.pinned_ips = Some(vec![silent.address().ip(), server.addr.ip()]);
+            let res = execute_sql_query(&step, 0, &online(), "m")
+                .await
+                .ok_or("no result")?;
+            assert!(res.is_online, "{engine}: {}", res.failure_cause);
         }
         Ok(())
     }

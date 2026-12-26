@@ -1,7 +1,8 @@
 //! The certificate authorities of your own that the probe trusts beside the
 //! public ones (#12974): the certificates in the PEM file `NODE_EXTRA_CA_CERTS`
 //! names. Docker Compose points it at the file `TRUSTED_CA_CERTIFICATES_FILE`
-//! names in config.env, and the Helm chart at `ssl.trustedCaBundle`.
+//! names in config.env, and the Helm chart at `ssl.trustedCaBundle`. It trusts
+//! those of its container too, where an image of your own puts a company's.
 //!
 //! Node.js read that file once, when the Node probe started, and trusted its
 //! certificates in every TLS connection the probe made: to OneUptime, and in
@@ -16,7 +17,8 @@
 
 use base64::Engine;
 use ou_config::{ConfigWarning, EnvSource};
-use rustls::RootCertStore;
+use ou_http_kit::with_process_roots;
+use ou_tls::Roots;
 use rustls_pki_types::CertificateDer;
 use std::sync::Arc;
 
@@ -39,7 +41,10 @@ impl TrustedCas {
     /// file that cannot be read or holds no certificate leaves the probe
     /// trusting the public certificate authorities only, as Node.js does, and
     /// says so in `warnings`, as does a block that is not a certificate.
+    ///
+    /// From here on the probe's process trusts its container's certificates too.
     pub fn from_env(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Self {
+        Roots::trust_the_systems();
         let Some(file) = env.get_non_empty(NODE_EXTRA_CA_CERTS) else {
             return Self::default();
         };
@@ -118,17 +123,21 @@ impl TrustedCas {
         &self.certificates
     }
 
-    /// `builder`, trusting these besides the public certificate authorities.
+    /// `builder`, trusting these besides what the probe's process trusts.
     pub fn trusted_by(&self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
         self.certificates
             .iter()
             .filter_map(|certificate| reqwest::Certificate::from_der(certificate).ok())
             .fold(
-                // Named, as reqwest prefers OpenSSL in a program that has it for ClickHouse.
-                builder.use_rustls_tls(),
+                with_process_roots(builder),
                 reqwest::ClientBuilder::add_root_certificate,
             )
     }
+}
+
+/// What a connection of the probe trusts: what its process trusts, and `extra`.
+pub(crate) fn roots_with(extra: &[CertificateDer<'static>]) -> Roots {
+    Roots::of_process().with_der(extra.iter().map(AsRef::as_ref))
 }
 
 /// Whether `body` is what the PEM pattern of `TrustedCaCertificates` takes
@@ -146,11 +155,8 @@ fn certificate_of(body: &str) -> Option<CertificateDer<'static>> {
     let der = base64::engine::general_purpose::STANDARD
         .decode(base64)
         .ok()?;
-    let certificate = CertificateDer::from(der);
-    RootCertStore::empty()
-        .add(certificate.clone())
-        .ok()
-        .map(|()| certificate)
+    let is_one = !Roots::of_der([der.as_slice()]).is_empty();
+    is_one.then(|| CertificateDer::from(der))
 }
 
 #[cfg(test)]

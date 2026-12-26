@@ -3,8 +3,8 @@
 //! every cell arrives as text and is read as mysql2's `typeCast` read it.
 
 use crate::monitors::sql::{
-    js_iso_string, js_number_value, json_cell, socket_error_message, validator::runnable_query,
-    DbError, JsRow, RowsRead, SqlConnectionConfig,
+    connect_tcp, js_iso_string, js_number_value, json_cell, socket_error_message,
+    tls_error_message, validator::runnable_query, DbError, JsRow, RowsRead, SqlConnectionConfig,
 };
 use chrono::{NaiveDate, NaiveDateTime};
 use futures::TryStreamExt;
@@ -13,8 +13,7 @@ use serde_json::Value;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
 use sqlx::{Column, ConnectOptions, Connection, Executor, Row, TypeInfo};
 use std::net::{IpAddr, Ipv4Addr};
-use std::time::{Duration, Instant};
-use tokio::net::TcpStream;
+use std::time::Duration;
 
 /// How long the TS probe waited for the rollback and the connection's end.
 const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -66,65 +65,31 @@ fn connect_options(
     options
 }
 
-/// Connects to the server at `ip`, or to the one that the host's name leads to.
+/// Connects to the server, and has the driver use that connection.
 async fn open(
     config: &SqlConnectionConfig,
     port: u16,
-    ip: Option<IpAddr>,
     size: &AnswerSize,
-) -> Result<MySqlConnection, sqlx::Error> {
-    let server = match ip {
-        Some(ip) => TcpStream::connect((ip, port)).await?,
-        None => TcpStream::connect((config.host.trim_matches(['[', ']']), port)).await?,
-    };
+) -> Result<MySqlConnection, DbError> {
+    let host = config.tls_server_name();
+    let failed = |error| mysql_error(error, host, port);
+    let server = connect_tcp(config, port).await.map_err(DbError::new)?;
     let _ = server.set_nodelay(true);
-    let port = behind_a_port(server, size.clone()).await?;
+    let behind = behind_a_port(server, size.clone())
+        .await
+        .map_err(|error| failed(error.into()))?;
     let here = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
-    connect_options(config, port, here).connect().await
+    let options = connect_options(config, behind, here);
+    options.connect().await.map_err(failed)
 }
 
 /// Opens a session as mysql2's `createConnection` did.
 pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MySqlSession, DbError> {
     let port = config.port()?;
     let size = AnswerSize::of_a_row();
-    let timeout = config.connection_timeout();
-    let connection = match config.pinned_ips.as_deref().filter(|ips| !ips.is_empty()) {
-        Some(ips) => {
-            let deadline = Instant::now() + timeout;
-            let mut last_err = None;
-            let mut established = None;
-            for &ip in ips {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(DbError::coded("connect ETIMEDOUT", "ETIMEDOUT"));
-                }
-                let connect = open(config, port, Some(ip), &size);
-                match tokio::time::timeout(remaining, connect).await {
-                    Ok(Ok(conn)) => {
-                        established = Some(conn);
-                        break;
-                    }
-                    Ok(Err(error)) => {
-                        last_err = Some(mysql_error(error, &ip.to_string(), port));
-                    }
-                    Err(_) => {
-                        return Err(DbError::coded("connect ETIMEDOUT", "ETIMEDOUT"));
-                    }
-                }
-            }
-            match established {
-                Some(conn) => conn,
-                None => {
-                    return Err(last_err
-                        .unwrap_or_else(|| DbError::coded("connect ETIMEDOUT", "ETIMEDOUT")));
-                }
-            }
-        }
-        None => tokio::time::timeout(timeout, open(config, port, None, &size))
-            .await
-            .map_err(|_| DbError::coded("connect ETIMEDOUT", "ETIMEDOUT"))?
-            .map_err(|error| mysql_error(error, &config.host, port))?,
-    };
+    let connection = tokio::time::timeout(config.connection_timeout(), open(config, port, &size))
+        .await
+        .map_err(|_| DbError::coded("connect ETIMEDOUT", "ETIMEDOUT"))??;
     Ok(MySqlSession {
         connection: Some(connection),
         size,
@@ -286,6 +251,10 @@ fn mysql_error(error: sqlx::Error, host: &str, port: u16) -> DbError {
                 "HANDSHAKE_NO_SSL_SUPPORT",
             )
         }
+        sqlx::Error::Tls(error) => DbError::coded(
+            tls_error_message(error.as_ref(), host, port),
+            "HANDSHAKE_SSL_ERROR",
+        ),
         other => DbError::new(other.to_string()),
     }
 }
