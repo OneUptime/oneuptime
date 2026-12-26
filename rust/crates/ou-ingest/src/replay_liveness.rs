@@ -3,6 +3,10 @@
 //! collector, written at most about once a minute across every process (a
 //! Valkey key held for 60-75 s says one wrote), and not again by this
 //! process for a minute after it wrote or saw another had.
+//!
+//! In the same way, when a chunk of a recording was last stored, and when one was last refused
+//! for a used-up budget (`writeReplayHealthColumn`): what the replay budget alerts, Settings and
+//! Replay Health read.
 
 use crate::replay_policy::PolicyReadError;
 use crate::replay_valkey::ReplayValkey;
@@ -26,6 +30,37 @@ pub const LAST_SEEN_THROTTLE_SECONDS: u64 = 60;
 const MEMO_TTL: Duration = Duration::from_secs(60);
 /// How many writes it remembers.
 const MEMO_MAX_ENTRIES: usize = 10_000;
+
+/// What a request says of its application's recordings, a column of the application's row each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayMark {
+    /// A chunk was stored.
+    ChunkStored,
+    /// A chunk was refused, the project's or the application's budget being used up.
+    BudgetUsedUp,
+}
+
+impl ReplayMark {
+    /// The mark's Valkey namespace, and for how many seconds it is not written again.
+    fn gate(self) -> (&'static str, u64) {
+        match self {
+            Self::ChunkStored => ("rum-application-replay-chunk-received", 60),
+            Self::BudgetUsedUp => ("rum-application-replay-budget-exceeded", 300),
+        }
+    }
+
+    /// Its write. `updatedAt` stays: a new one tells every recorder that its settings changed.
+    fn sql(self) -> &'static str {
+        match self {
+            Self::ChunkStored => {
+                r#"UPDATE "RumApplication" SET "sessionReplayLastChunkReceivedAt" = $1 WHERE "_id" = $2::uuid"#
+            }
+            Self::BudgetUsedUp => {
+                r#"UPDATE "RumApplication" SET "sessionReplayBudgetExceededAt" = $1 WHERE "_id" = $2::uuid"#
+            }
+        }
+    }
+}
 
 /// `ResourceHeartbeat.write`'s update: the row's liveness, unless another
 /// writer holds the row (`updateColumnsByIdIfUnlockedWithoutHooks`).
@@ -51,6 +86,14 @@ fn no_extras_fingerprint() -> String {
 pub trait ApplicationLiveness: Send + Sync + fmt::Debug {
     /// Records the application seen alive now (`updateLastSeen`).
     async fn update_last_seen(&self, rum_application_id: &str) -> Result<(), PolicyReadError>;
+
+    /// Records that `mark` is so now (`markSessionReplayChunkReceived`,
+    /// `markSessionReplayBudgetExceeded`).
+    async fn mark_replay(
+        &self,
+        rum_application_id: &str,
+        mark: ReplayMark,
+    ) -> Result<(), PolicyReadError>;
 }
 
 /// The applications seen alive, held in memory: for an ingest without
@@ -58,6 +101,7 @@ pub trait ApplicationLiveness: Send + Sync + fmt::Debug {
 #[derive(Debug, Default)]
 pub struct InMemoryApplicationLiveness {
     seen: Mutex<Vec<String>>,
+    marked: Mutex<Vec<(String, ReplayMark)>>,
 }
 
 impl InMemoryApplicationLiveness {
@@ -70,12 +114,28 @@ impl InMemoryApplicationLiveness {
     pub fn seen(&self) -> Vec<String> {
         self.seen.lock().clone()
     }
+
+    /// What was marked, of which application, in order.
+    pub fn marked(&self) -> Vec<(String, ReplayMark)> {
+        self.marked.lock().clone()
+    }
 }
 
 #[async_trait]
 impl ApplicationLiveness for InMemoryApplicationLiveness {
     async fn update_last_seen(&self, rum_application_id: &str) -> Result<(), PolicyReadError> {
         self.seen.lock().push(rum_application_id.to_string());
+        Ok(())
+    }
+
+    async fn mark_replay(
+        &self,
+        rum_application_id: &str,
+        mark: ReplayMark,
+    ) -> Result<(), PolicyReadError> {
+        self.marked
+            .lock()
+            .push((rum_application_id.to_string(), mark));
         Ok(())
     }
 }
@@ -179,6 +239,52 @@ impl RumApplicationLiveness {
         Ok(!updated.is_empty())
     }
 
+    /// Writes `mark` of the application, unless this process or another did a moment ago. A
+    /// Valkey that does not answer lets it through: an old time is worse than one more write.
+    async fn write_mark(&self, id: &str, mark: ReplayMark) -> Result<(), sqlx::Error> {
+        let (namespace, seconds) = mark.gate();
+        let gate = format!("{namespace}-{id}");
+        // One at a time in this process, the row as well: none waits for another's write.
+        if self.memo.lock().get(&gate, self.clock.now()).is_some()
+            || !self.in_flight.lock().insert(gate.clone())
+        {
+            return Ok(());
+        }
+        let written = self.write_mark_once(id, mark, &gate, seconds).await;
+        self.in_flight.lock().remove(&gate);
+        written
+    }
+
+    async fn write_mark_once(
+        &self,
+        id: &str,
+        mark: ReplayMark,
+        gate: &str,
+        seconds: u64,
+    ) -> Result<(), sqlx::Error> {
+        let is_first = match &self.valkey {
+            Some(valkey) => valkey.set_if_absent(gate, "1", seconds).await.ok(),
+            None => None,
+        };
+        if is_first != Some(false) {
+            let written = sqlx::query(mark.sql())
+                .bind(Utc::now().trunc_subsecs(3))
+                .bind(id)
+                .execute(&self.pool)
+                .await;
+            if let Err(error) = written {
+                if let Some(valkey) = &self.valkey {
+                    let _ = valkey.delete(gate).await;
+                }
+                return Err(error);
+            }
+        }
+        if is_first.is_some() {
+            self.remember(gate);
+        }
+        Ok(())
+    }
+
     fn remember(&self, memo_key: &str) {
         self.memo
             .lock()
@@ -190,5 +296,13 @@ impl RumApplicationLiveness {
 impl ApplicationLiveness for RumApplicationLiveness {
     async fn update_last_seen(&self, rum_application_id: &str) -> Result<(), PolicyReadError> {
         Ok(self.record(rum_application_id).await?)
+    }
+
+    async fn mark_replay(
+        &self,
+        rum_application_id: &str,
+        mark: ReplayMark,
+    ) -> Result<(), PolicyReadError> {
+        Ok(self.write_mark(rum_application_id, mark).await?)
     }
 }
