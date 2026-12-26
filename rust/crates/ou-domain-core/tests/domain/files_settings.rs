@@ -8,6 +8,7 @@ use chrono::Utc;
 use ou_base_api::ProjectAuthState;
 use ou_config::EnvSource;
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
+use ou_domain_core::custom_domains::DnsLookupAnswer;
 use ou_domain_core::files_settings::{
     CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE, DOMAIN_NOT_CHANGEABLE_MESSAGE,
     SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
@@ -3039,10 +3040,15 @@ async fn a_projects_domain_is_verified_by_its_txt_record() -> TestResult {
     fx.store.insert_domain(apex(APEX, PROJECT));
     let uri = format!("/api/domain/check-txt/{APEX}");
     let expected_token = format!("oneuptime-verification-{APEX}");
+    let no_record = DnsLookupAnswer {
+        values: Vec::new(),
+        failure: None,
+        error_code: None,
+    };
     verifier
-        .failing_domains
+        .answers
         .write()
-        .insert("acme.test".to_string());
+        .insert("acme.test".to_string(), no_record);
     let miss = fx.get(&uri).by_owner().send().await?;
     miss.assert_ok();
     assert_eq!(
@@ -3062,7 +3068,7 @@ async fn a_projects_domain_is_verified_by_its_txt_record() -> TestResult {
     let unverified = fx.store.get_domain(APEX).await?.ok_or("no domain")?;
     assert!(!unverified.is_verified);
 
-    verifier.failing_domains.write().clear();
+    verifier.answers.write().clear();
     grant(&fx.resolver, MEMBER, PROJECT, &["EditProjectDomain"]);
     for call in [
         fx.get(&uri).by_owner(),
