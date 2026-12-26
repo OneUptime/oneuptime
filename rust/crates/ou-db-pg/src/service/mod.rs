@@ -57,6 +57,7 @@ mod media_and_files;
 mod owed_entries;
 mod reach;
 mod read;
+mod required_names;
 mod round_writes;
 mod slug_and_errors;
 #[cfg(test)]
@@ -101,6 +102,7 @@ use executor::{
     check_emptied_fields, check_required_fields, check_required_lists, compiled_sql,
     database_error, is_rule_switch_on, normalize_bytea_base64_for_hooks, normalize_bytea_for_wire,
 };
+use required_names::RequiredName;
 /// The record `row`'s `column` names, if it names one.
 fn id_in(row: &PgRow, column: &str) -> Option<Uuid> {
     row.get(column).and_then(|id| extract_uuid(id).ok())

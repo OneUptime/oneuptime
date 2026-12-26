@@ -26,7 +26,9 @@ use crate::relation_id;
 use crate::stored_boolean::{make_switches_booleans, refuse_values_no_switch_stores};
 use crate::time_zones::refuse_unknown_time_zones;
 use crate::typed_columns::{read_typed_values, store_typed_values};
-use crate::unique_constraints::is_numbers_taken_name;
+use crate::unique_constraints::{
+    is_numbers_taken_name, unique_when_required_spec, FREE_NAME_ATTEMPTS,
+};
 use chrono::Utc;
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -467,25 +469,8 @@ impl PgService {
         store_typed_values(table, &mut create_by.data, false)?;
 
         // Enforce @UniqueColumnBy, @UniqueColumnsTogether, and Project.requireUniqueNames
-        // (#14405 Finding 1). A name OneUptime picked for the person is numbered first, when
-        // it is taken (`RequiredUniqueNames`, `numbersTakenName`).
-        if !on_create.create_by.props.ignore_hooks {
-            if is_numbers_taken_name(&on_create.create_by.misc_data_props) {
-                let props = on_create.create_by.props.clone();
-                let data = &mut on_create.create_by.data;
-                boxed(|| self.number_taken_name(table, data, &props, None)).await?;
-            }
-            boxed(|| {
-                self.check_unique_constraints_for_row(
-                    table,
-                    &on_create.create_by.data,
-                    &on_create.create_by.props,
-                    None,
-                    None,
-                )
-            })
-            .await?;
-        }
+        // (#14405 Finding 1).
+        let name = boxed(|| self.check_unique_values_of_create(table, create_by)).await?;
 
         // UserAttribution, stamped once the record's checks have passed
         let props = on_create.create_by.props.clone();
@@ -534,25 +519,26 @@ impl PgService {
             .replica_router
             .mark_write(&props, table.table_name, &record_tenants)
             .await;
+        let mut request = InsertExecRequest {
+            table,
+            compiled,
+            row: stored_row,
+            rows,
+            m2m_writes,
+            updates: updates
+                .iter()
+                .flat_map(|update| update.statements.iter().cloned())
+                .collect(),
+            job: on_create.job.take(),
+            limits: std::mem::take(&mut on_create.create_by.limits),
+            writes: std::mem::take(&mut on_create.create_by.writes),
+            entries: owed.into_iter().collect(),
+        };
         *statement = FailedStatement::write(true);
-        let inserted = self
-            .executor
-            .insert(&InsertExecRequest {
-                table,
-                compiled,
-                row: stored_row,
-                rows,
-                m2m_writes,
-                updates: updates
-                    .iter()
-                    .flat_map(|update| update.statements.iter().cloned())
-                    .collect(),
-                job: on_create.job.take(),
-                limits: std::mem::take(&mut on_create.create_by.limits),
-                writes: std::mem::take(&mut on_create.create_by.writes),
-                entries: owed.iter().cloned().collect(),
-            })
-            .await;
+        let create_by = &mut on_create.create_by;
+        let inserted =
+            boxed(|| self.insert_named(&mut request, name, create_by, (record_id, &lists))).await;
+        let owed = request.entries.pop();
         if let (Err(error), false) = (&inserted, updates.is_empty()) {
             let updates = std::mem::take(&mut updates);
             Self::tell_updates_failed(updates, error, *statement).await;
@@ -600,6 +586,80 @@ impl PgService {
             owed,
         })
         .await
+    }
+
+    /// Holds the values of a new record to the unique rules of its table. A name OneUptime picked
+    /// for the person is numbered first, when it is taken (`RequiredUniqueNames`,
+    /// `numbersTakenName`). Returns the name that is held until the record is written, where the
+    /// project requires unique names.
+    async fn check_unique_values_of_create(
+        &self,
+        table: &'static PgTableDescriptor,
+        create_by: &mut CreateBy,
+    ) -> Result<Option<RequiredName>, DbError> {
+        let CreateBy {
+            data,
+            props,
+            misc_data_props,
+            ..
+        } = create_by;
+        if props.ignore_hooks {
+            return Ok(None);
+        }
+        let mut numbered_from = None;
+        if is_numbers_taken_name(misc_data_props) {
+            numbered_from = unique_when_required_spec(table.table_name)
+                .and_then(|spec| data.get(spec.column).cloned());
+            boxed(|| self.number_taken_name(table, data, props, None)).await?;
+        }
+        let mut name =
+            boxed(|| self.check_unique_constraints_for_row(table, data, props, None, None)).await?;
+        if let Some(name) = &mut name {
+            name.numbered_from = numbered_from;
+        }
+        Ok(name)
+    }
+
+    /// Writes a new record. When another write got its `name` first, which was free when it was
+    /// checked, the create is refused as that check refuses it. A name OneUptime picked for the
+    /// person takes the next free number instead.
+    async fn insert_named(
+        &self,
+        request: &mut InsertExecRequest,
+        mut name: Option<RequiredName>,
+        create_by: &mut CreateBy,
+        (record_id, lists): (Uuid, &PgRow),
+    ) -> Result<InsertExecResult, DbError> {
+        let table = request.table;
+        let limits = std::mem::take(&mut request.limits);
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            request.limits.clone_from(&limits);
+            request
+                .limits
+                .extend(name.iter().map(RequiredName::as_limit));
+            let refusal = match self.executor.insert(request).await {
+                Err(refusal @ DbError::NameTaken { .. }) => refusal,
+                inserted => return inserted,
+            };
+            let picked = (name.as_ref())
+                .and_then(|name| Some((name.column, name.numbered_from.clone()?)))
+                .filter(|_| tries < FREE_NAME_ATTEMPTS);
+            let Some((column, picked)) = picked else {
+                let props = &create_by.props;
+                return Err(self.word_lost_name(name.as_ref(), refusal, props).await);
+            };
+            create_by.data.insert(column.to_string(), picked);
+            name = self.check_unique_values_of_create(table, create_by).await?;
+            if let Some(numbered) = create_by.data.get(column) {
+                request.row.insert(column.to_string(), numbered.clone());
+            }
+            request.compiled = compile_insert(table, &request.row)?;
+            let made = (record_id, &request.row);
+            let owed = self.entry_owed_of_create(table, made, lists, &create_by.props);
+            request.entries = owed.await.into_iter().collect();
+        }
     }
 
     /// The inserts of the rows that go with a record ([`OnCreate::rows`]), each given its id and
