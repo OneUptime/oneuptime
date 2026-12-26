@@ -2,8 +2,10 @@
 //! production stores (`PgSourceMapsStore`, `PgDsymStore`, `CacheDedupStore`,
 //! and `PgSecondaryFeedStore`).
 
+use async_trait::async_trait;
 use axum::body::{to_bytes, Body, Bytes};
 use axum::http::{header, Request, StatusCode};
+use axum::response::Response;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
@@ -11,6 +13,7 @@ use hmac::{Hmac, Mac};
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::testing::each_server_cache;
 use ou_cache::{LocalCacheBackend, ServerCache};
+use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_db_pg::{PgService, PgServiceConfig, RecordingRealtimeEmitter, SqlxPgExecutor};
 use ou_ingest::auth::{
     BasicJwtOidcVerifier, CloudStreamConnection, InMemoryTelemetryKeyStore, MemoryIngestBuffer,
@@ -28,11 +31,14 @@ use ou_ingest::wire::{ProtoReader, ProtoWriter};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::RwLock;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 type HmacSha256 = Hmac<Sha256>;
 
 const VALID_SOURCE_MAP_A: &str =
@@ -596,145 +602,227 @@ async fn a_delivery_that_arrives_twice_is_taken_once() -> TestResult {
 }
 
 async fn take_deliveries_twice(pool: &PgPool, cache: Arc<dyn ServerCache>) -> TestResult {
-    let project_id = insert_project(pool, false).await?;
-    let project_str = project_id.to_string();
-
-    let key_store = Arc::new(InMemoryTelemetryKeyStore::new());
-    let conn_aws = Uuid::new_v4().to_string();
-    let conn_gcp = Uuid::new_v4().to_string();
-    key_store.upsert_cloud_stream(CloudStreamConnection::aws(
-        conn_aws.clone(),
-        project_str.clone(),
-        "aws-stream-key",
-    ));
-    key_store.upsert_cloud_stream(CloudStreamConnection::gcp(
-        conn_gcp.clone(),
-        project_str.clone(),
-        "gcp-aud-key",
-        "pubsub-push@proj.iam.gserviceaccount.com",
-    ));
-
-    let oidc = Arc::new(BasicJwtOidcVerifier::new());
-    oidc.register_token(
-        "valid-gcp-jwt",
-        OidcClaims {
-            audience: "gcp-aud-key".to_string(),
-            email: "pubsub-push@proj.iam.gserviceaccount.com".to_string(),
-        },
-    );
-
     let buffer = Arc::new(MemoryIngestBuffer::new());
-    let state = TelemetryState::postgres(
-        key_store,
-        buffer.clone(),
-        pool.clone(),
-        cache.clone(),
-        oidc,
-        Arc::new(SheddingController::new()),
-    );
-    let app = secondary::router(state);
-
-    let req_id = format!("fh-{}", Uuid::new_v4().simple());
-    let fh_body = json!({
-        "requestId": req_id,
-        "timestamp": 1700000000000i64,
-        "records": [{"data": BASE64_STD.encode(r#"{"message":"hello from firehose"}"#)}]
-    });
-
-    // Simulate CH backpressure on first attempt -> 503 AND releases the dedup key!
-    buffer.set_backpressure(Some(503));
-    let r_fail = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/telemetry/aws-firehose/v1/logs")
-                .header("x-amz-firehose-access-key", "aws-stream-key")
-                .header("x-amz-firehose-request-id", &req_id)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(fh_body.to_string()))?,
-        )
-        .await?;
-    assert_eq!(r_fail.status(), StatusCode::SERVICE_UNAVAILABLE);
-
-    // Clear backpressure -> retry succeeds, writes 1 row, and sets the key!
-    buffer.set_backpressure(None);
-    let r_ok = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/telemetry/aws-firehose/v1/logs")
-                .header("x-amz-firehose-access-key", "aws-stream-key")
-                .header("x-amz-firehose-request-id", &req_id)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(fh_body.to_string()))?,
-        )
-        .await?;
-    assert_eq!(r_ok.status(), StatusCode::OK);
-    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 1);
-
-    // Duplicate Firehose requestId -> 200 OK without duplicating row!
-    let r_dup = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/telemetry/aws-firehose/v1/logs")
-                .header("x-amz-firehose-access-key", "aws-stream-key")
-                .header("x-amz-firehose-request-id", &req_id)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(fh_body.to_string()))?,
-        )
-        .await?;
-    assert_eq!(r_dup.status(), StatusCode::OK);
-    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 1);
-
-    // GCP Pub/Sub deduplication.
-    let msg_id = format!("msg-{}", Uuid::new_v4().simple());
-    let pubsub_body = json!({
-        "message": {
-            "data": BASE64_STD.encode(r#"{"textPayload":"hello gcp"}"#),
-            "messageId": msg_id,
-            "attributes": {}
-        },
-        "subscription": "projects/p/subscriptions/s"
-    });
-    let r_ps1 = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/telemetry/gcp-pubsub/v1/logs")
-                .header("authorization", "Bearer valid-gcp-jwt")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(pubsub_body.to_string()))?,
-        )
-        .await?;
-    assert_eq!(r_ps1.status(), StatusCode::NO_CONTENT);
-    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 2);
-
-    let r_ps2 = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/telemetry/gcp-pubsub/v1/logs")
-                .header("authorization", "Bearer valid-gcp-jwt")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(pubsub_body.to_string()))?,
-        )
-        .await?;
-    assert_eq!(r_ps2.status(), StatusCode::NO_CONTENT);
-    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 2);
-
-    for key in [
-        DedupNamespace::Firehose.full_key(&format!("{conn_aws}:{req_id}")),
-        DedupNamespace::PubSub.full_key(&format!("{conn_gcp}:{msg_id}")),
-    ] {
-        assert!(cache.get(&key).await?.is_some(), "{key}");
-        cache.delete(&key).await?;
+    let streams = Streams::of(pool, cache.clone(), buffer.clone()).await?;
+    for (before, feed) in [Feed::Aws, Feed::Google].into_iter().enumerate() {
+        let id = Uuid::new_v4().to_string();
+        // ClickHouse cannot take it: the delivery is refused, and is new again at once.
+        buffer.set_backpressure(Some(503));
+        let refused = streams.send(feed, &id).await?;
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        buffer.set_backpressure(None);
+        for _ in 0..2 {
+            let taken = streams.send(feed, &id).await?.status();
+            let expected = match feed {
+                Feed::Aws => StatusCode::OK,
+                Feed::Google => StatusCode::NO_CONTENT,
+            };
+            assert_eq!(taken, expected);
+            let rows = buffer.rows_for_table("LogItemV3").len();
+            assert_eq!(rows, before + 1, "{feed:?}");
+        }
+        let (noted, _) = streams.keys(feed, &id);
+        assert!(cache.get(&noted).await?.is_some(), "{noted}");
+        cache.delete(&noted).await?;
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn a_delivery_counts_as_taken_once_it_is_stored() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    for cache in each_server_cache().await? {
+        for feed in [Feed::Aws, Feed::Google] {
+            stop_a_delivery_before_it_is_stored(&pool, cache.clone(), feed).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn stop_a_delivery_before_it_is_stored(
+    pool: &PgPool,
+    cache: Arc<dyn ServerCache>,
+    feed: Feed,
+) -> TestResult {
+    let buffer = Arc::new(HeldBuffer::default());
+    let streams = Streams::of(pool, cache.clone(), buffer.clone()).await?;
+    let rows = || buffer.rows.rows_for_table("LogItemV3").len();
+    let id = Uuid::new_v4().to_string();
+    let (noted, held) = streams.keys(feed, &id);
+
+    // The first request waits for its write: the same delivery is to come again.
+    let turn = buffer.turn.write().await;
+    let first = tokio::spawn({
+        let (streams, id) = (streams.clone(), id.clone());
+        async move { streams.send(feed, &id).await.map(|answer| answer.status()) }
+    });
+    while buffer.writes.load(Ordering::SeqCst) == 0 {
+        assert!(!first.is_finished(), "{feed:?}: answered without a write");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let again = streams.send(feed, &id).await?;
+    assert_eq!(again.status(), StatusCode::SERVICE_UNAVAILABLE, "{feed:?}");
+    assert!(again.headers().contains_key(header::RETRY_AFTER));
+
+    // It is stopped before anything is stored: the delivery is new again.
+    first.abort();
+    assert!(first.await.is_err_and(|error| error.is_cancelled()));
+    drop(turn);
+    assert!(cache.get(&noted).await?.is_none(), "{feed:?}");
+    streams.send_until_taken(feed, &id).await?;
+    assert_eq!(rows(), 1, "{feed:?}");
+    cache.delete(&noted).await?;
+
+    // A server that ended while it stored the delivery holds it for a little longer.
+    let left_behind = cache.acquire(&held, Duration::from_secs(1)).await?;
+    assert!(left_behind.is_some(), "{feed:?}");
+    let refused = streams.send(feed, &id).await?;
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    streams.send_until_taken(feed, &id).await?;
+    assert_eq!(rows(), 2, "{feed:?}");
+    cache.delete(&noted).await?;
+    Ok(())
+}
+
+/// Keeps what is written to it, but for as long as a test holds `turn`.
+#[derive(Default)]
+struct HeldBuffer {
+    rows: MemoryIngestBuffer,
+    turn: RwLock<()>,
+    writes: AtomicUsize,
+}
+
+#[async_trait]
+impl IngestBuffer for HeldBuffer {
+    async fn append(&self, record: &WalRecord) -> Result<(), ClickHouseError> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        let _turn = self.turn.read().await;
+        self.rows.append(record).await
+    }
+
+    async fn read_pending(&self) -> Result<Vec<WalRecord>, ClickHouseError> {
+        self.rows.read_pending().await
+    }
+
+    fn buffered_bytes(&self) -> u64 {
+        self.rows.buffered_bytes()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Feed {
+    Aws,
+    Google,
+}
+
+/// The streams of a project's AWS and Google Cloud connections, and the server they send to.
+#[derive(Clone)]
+struct Streams {
+    app: axum::Router,
+    aws: String,
+    google: String,
+}
+
+impl Streams {
+    async fn of(
+        pool: &PgPool,
+        cache: Arc<dyn ServerCache>,
+        buffer: Arc<dyn IngestBuffer>,
+    ) -> TestResult<Self> {
+        let project = insert_project(pool, false).await?.to_string();
+        let (aws, google) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+        let key_store = Arc::new(InMemoryTelemetryKeyStore::new());
+        key_store.upsert_cloud_stream(CloudStreamConnection::aws(
+            aws.clone(),
+            project.clone(),
+            "aws-stream-key",
+        ));
+        key_store.upsert_cloud_stream(CloudStreamConnection::gcp(
+            google.clone(),
+            project,
+            "gcp-aud-key",
+            "pubsub-push@proj.iam.gserviceaccount.com",
+        ));
+        let oidc = Arc::new(BasicJwtOidcVerifier::new());
+        oidc.register_token(
+            "valid-gcp-jwt",
+            OidcClaims {
+                audience: "gcp-aud-key".to_string(),
+                email: "pubsub-push@proj.iam.gserviceaccount.com".to_string(),
+            },
+        );
+        let state = TelemetryState::postgres(
+            key_store,
+            buffer,
+            pool.clone(),
+            cache,
+            oidc,
+            Arc::new(SheddingController::new()),
+        );
+        Ok(Self {
+            app: secondary::router(state),
+            aws,
+            google,
+        })
+    }
+
+    /// Sends the delivery `id`, which holds one line of a log.
+    async fn send(&self, feed: Feed, id: &str) -> TestResult<Response> {
+        let request = Request::builder()
+            .method("POST")
+            .header(header::CONTENT_TYPE, "application/json");
+        let (request, sent) = match feed {
+            Feed::Aws => (
+                request
+                    .uri("/telemetry/aws-firehose/v1/logs")
+                    .header("x-amz-firehose-access-key", "aws-stream-key")
+                    .header("x-amz-firehose-request-id", id),
+                json!({
+                    "requestId": id,
+                    "timestamp": 1700000000000i64,
+                    "records": [{"data": BASE64_STD.encode(r#"{"message":"hello from firehose"}"#)}]
+                }),
+            ),
+            Feed::Google => (
+                request
+                    .uri("/telemetry/gcp-pubsub/v1/logs")
+                    .header("authorization", "Bearer valid-gcp-jwt"),
+                json!({
+                    "message": {
+                        "data": BASE64_STD.encode(r#"{"textPayload":"hello gcp"}"#),
+                        "messageId": id,
+                        "attributes": {}
+                    },
+                    "subscription": "projects/p/subscriptions/s"
+                }),
+            ),
+        };
+        let request = request.body(Body::from(sent.to_string()))?;
+        Ok(self.app.clone().oneshot(request).await?)
+    }
+
+    /// Sends it until it is taken, as AWS and Google do.
+    async fn send_until_taken(&self, feed: Feed, id: &str) -> TestResult {
+        for _ in 0..200 {
+            let status = self.send(feed, id).await?.status();
+            if status.is_success() {
+                return Ok(());
+            }
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{feed:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Err(format!("{feed:?}: never taken").into())
+    }
+
+    /// Where the server's cache says that the delivery is stored, and that it is being stored.
+    fn keys(&self, feed: Feed, id: &str) -> (String, String) {
+        let (namespace, connection) = match feed {
+            Feed::Aws => (DedupNamespace::Firehose, &self.aws),
+            Feed::Google => (DedupNamespace::PubSub, &self.google),
+        };
+        let key = format!("{connection}:{id}");
+        (namespace.full_key(&key), namespace.claim_key(&key))
+    }
 }
 
 #[tokio::test]

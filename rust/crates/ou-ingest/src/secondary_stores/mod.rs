@@ -1,8 +1,8 @@
 //! Production PostgreSQL and Valkey stores backing `ou-ingest`'s secondary
 //! telemetry routes (`secondary.rs`):
 //!
-//! - [`CacheDedupStore`]: atomic `SET NX EX` / `DEL` deduplication in the server's cache
-//!   for AWS Firehose and GCP Pub/Sub.
+//! - [`CacheDedupStore`]: which deliveries of AWS Firehose and GCP Pub/Sub are stored, in the
+//!   server's cache.
 //! - [`PgSecondaryFeedStore`]: PostgreSQL persistence for OpenLineage
 //!   (`DataPipeline`, `DataPipelineRun`, `DataAssetLineage`), dbt artifacts
 //!   (`DataPipeline`, `DataPipelineRun`, `DataAsset.dbtNode`, `DataAssetLineage`,
@@ -26,7 +26,7 @@ use crate::host_collector::store::HostCollectorAgentStore;
 use crate::wire::sha256_hex;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use ou_cache::AtomicCacheBackend;
+use ou_cache::{DistributedLock, RenewableLockGuard, ServerCache};
 use ou_db_pg::data_check_health::{refresh_checks, DataCheckHealth, DBT_TEST_CHECK_TYPE};
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
@@ -41,7 +41,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 // ============================================================================
-// 1. Deduplication Ledger in the Server's Cache (`SET NX EX` + `DEL`)
+// 1. Which Deliveries Are Stored, in the Server's Cache
 // ============================================================================
 
 /// Default TTL for AWS Firehose request deduplication (1 hour).
@@ -64,7 +64,7 @@ pub enum DedupNamespace {
 }
 
 impl DedupNamespace {
-    /// Where `key` is held while it is claimed.
+    /// Where it is noted that the delivery `key` is stored.
     pub fn full_key(self, key: &str) -> String {
         let prefix = match self {
             Self::Firehose => FIREHOSE_DEDUP_KEY_PREFIX,
@@ -73,8 +73,13 @@ impl DedupNamespace {
         format!("{prefix}{key}")
     }
 
-    /// Default deduplication window TTL for this namespace.
-    pub fn default_ttl(self) -> Duration {
+    /// Where a request holds the delivery `key` while it stores it.
+    pub fn claim_key(self, key: &str) -> String {
+        format!("{}:storing", self.full_key(key))
+    }
+
+    /// How long it is remembered that a delivery is stored.
+    fn remembered_for(self) -> Duration {
         match self {
             Self::Firehose => DEFAULT_FIREHOSE_DEDUP_TTL,
             Self::PubSub => DEFAULT_PUBSUB_DEDUP_TTL,
@@ -82,32 +87,21 @@ impl DedupNamespace {
     }
 }
 
-/// Outcome of attempting to claim a deduplication key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DedupClaimOutcome {
-    /// Key was absent and is now claimed for the deduplication window.
-    Claimed,
-    /// Key was already claimed within the deduplication window.
-    Duplicate,
-    /// Backing store was unavailable (caller chooses fail-open or 503).
-    Unavailable,
+/// What is known of a delivery when it arrives.
+pub(crate) enum DeliveryClaim {
+    /// It is new: the request that asked stores it.
+    New(NewDelivery),
+    /// It is stored already.
+    Stored,
+    /// Another request stores it just now. That one may not get to the end, so this one is to
+    /// be sent again.
+    BeingStored,
 }
 
-/// Async distributed deduplication store used by secondary ingest routes.
-#[async_trait]
-pub trait DedupStore: Send + Sync + fmt::Debug {
-    /// Atomically claims `key` within `namespace` for `ttl`.
-    async fn claim(&self, namespace: DedupNamespace, key: &str, ttl: Duration)
-        -> DedupClaimOutcome;
-
-    /// Releases a previously claimed key (for example, when downstream write fails).
-    async fn release(&self, namespace: DedupNamespace, key: &str);
-}
-
-/// A [`DedupStore`] in the server's cache, where a key is held while it is claimed.
+/// Which deliveries are stored, and which are being stored, in the server's cache.
 #[derive(Clone)]
 pub struct CacheDedupStore {
-    cache: Arc<dyn AtomicCacheBackend>,
+    cache: Arc<dyn ServerCache>,
 }
 
 impl fmt::Debug for CacheDedupStore {
@@ -116,43 +110,96 @@ impl fmt::Debug for CacheDedupStore {
     }
 }
 
+/// What is noted of a stored delivery.
+const STORED: &str = "1";
+
+/// How long a delivery stays held after the server that was storing it ended.
+const HELD_FOR: Duration = Duration::from_secs(60);
+
 impl CacheDedupStore {
-    pub fn new(cache: Arc<dyn AtomicCacheBackend>) -> Self {
+    pub(crate) fn new(cache: Arc<dyn ServerCache>) -> Self {
         Self { cache }
     }
-}
 
-/// What a claimed key holds.
-const CLAIMED: &str = "1";
-
-#[async_trait]
-impl DedupStore for CacheDedupStore {
-    async fn claim(
-        &self,
-        namespace: DedupNamespace,
-        key: &str,
-        ttl: Duration,
-    ) -> DedupClaimOutcome {
-        let key = namespace.full_key(key);
-        match self
-            .cache
-            .set_if_absent(&key, CLAIMED.to_string(), ttl)
-            .await
-        {
-            Ok(true) => DedupClaimOutcome::Claimed,
-            Ok(false) => DedupClaimOutcome::Duplicate,
+    /// Holds the delivery `key` for the request that asks, unless it is stored or being stored.
+    /// Without the cache every delivery counts as new: one is better stored twice than never.
+    pub(crate) async fn claim(&self, namespace: DedupNamespace, key: &str) -> DeliveryClaim {
+        let lock: Arc<dyn DistributedLock> = self.cache.clone();
+        let held = RenewableLockGuard::acquire(lock, &namespace.claim_key(key), HELD_FOR).await;
+        // Read once it is held: who held it before may have stored it by now.
+        let is_stored = self.is_stored(namespace, key).await;
+        let held = match held {
+            Ok(Some(held)) => Some(held),
+            Ok(None) if is_stored => return DeliveryClaim::Stored,
+            Ok(None) => return DeliveryClaim::BeingStored,
             Err(error) => {
-                tracing::warn!(key, %error, "Could not tell whether a delivery was taken before");
-                DedupClaimOutcome::Unavailable
+                tracing::warn!(key, %error, "Could not tell whether a delivery is being stored");
+                None
+            }
+        };
+        let delivery = NewDelivery {
+            cache: self.cache.clone(),
+            namespace,
+            key: key.to_string(),
+            held,
+        };
+        if is_stored {
+            delivery.end(false).await;
+            return DeliveryClaim::Stored;
+        }
+        DeliveryClaim::New(delivery)
+    }
+
+    async fn is_stored(&self, namespace: DedupNamespace, key: &str) -> bool {
+        match self.cache.get(&namespace.full_key(key)).await {
+            Ok(noted) => noted.is_some(),
+            Err(error) => {
+                tracing::warn!(key, %error, "Could not tell whether a delivery was stored before");
+                false
             }
         }
     }
+}
 
-    async fn release(&self, namespace: DedupNamespace, key: &str) {
-        let key = namespace.full_key(key);
-        if let Err(error) = self.cache.delete_if_value(&key, CLAIMED).await {
-            tracing::warn!(key, %error, "Could not forget a delivery that was not taken");
+/// A delivery that one request stores, and no other while this is held.
+pub(crate) struct NewDelivery {
+    cache: Arc<dyn ServerCache>,
+    namespace: DedupNamespace,
+    key: String,
+    /// `None` when the cache could not hold it.
+    held: Option<RenewableLockGuard>,
+}
+
+impl NewDelivery {
+    /// Lets the delivery go. One that `is_stored` is remembered, and any other is new again.
+    pub(crate) async fn end(mut self, is_stored: bool) {
+        if is_stored {
+            let key = self.namespace.full_key(&self.key);
+            let for_how_long = self.namespace.remembered_for();
+            if let Err(error) = self.cache.set(&key, STORED.to_string(), for_how_long).await {
+                tracing::warn!(key, %error, "Could not note that a delivery is stored");
+            }
         }
+        if let Some(held) = self.held.take() {
+            let_go(held).await;
+        }
+    }
+}
+
+impl Drop for NewDelivery {
+    /// The request ended before its answer, as when its connection broke: whoever sent the
+    /// delivery sends it again.
+    fn drop(&mut self) {
+        let Some(held) = self.held.take() else { return };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(let_go(held));
+        }
+    }
+}
+
+async fn let_go(held: RenewableLockGuard) {
+    if let Err(error) = held.release().await {
+        tracing::warn!(%error, "Could not let go of a delivery that is no longer being stored");
     }
 }
 
