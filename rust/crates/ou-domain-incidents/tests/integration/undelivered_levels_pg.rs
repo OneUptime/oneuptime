@@ -237,7 +237,7 @@ async fn the_last_level_waits_whatever_became_of_its_messages() -> TestResult {
     assert!(passed_at_once(&w, kind, alert).await?.is_empty());
 
     w.run_job(31).await?;
-    let (status, message) = stands(&w, kind, alert).await?;
+    let (status, message, _) = stands(&w, kind, alert).await?;
     assert_eq!(status, "Execution Completed", "{message}");
     Ok(())
 }
@@ -253,12 +253,13 @@ async fn a_policy_without_a_later_responder_waits_as_it_would_have() -> TestResu
     let kind = Kind::Incident;
     w.mail.refuse_to("ada", Some(refuses));
     let incident = w.open(kind, Severity::Critical, &[policy]).await?;
-    let waits = (
-        "Executing".to_string(),
-        "Nobody at a later level could be paged. Waiting before it goes on.".to_string(),
-    );
+    let waits = [
+        "Executing",
+        "Nobody at a later level could be paged. Waiting before it goes on.",
+    ];
     wait_until("the policy looked at the later levels", async || {
-        Ok(stands(&w, kind, incident).await? == waits)
+        let (status, message, _) = stands(&w, kind, incident).await?;
+        Ok([status, message] == waits)
     })
     .await?;
     w.settle().await;
@@ -266,12 +267,13 @@ async fn a_policy_without_a_later_responder_waits_as_it_would_have() -> TestResu
     assert_eq!(passed_at_once(&w, kind, incident).await?, ["Level 1"]);
     for minutes in [0, 1, 25] {
         w.run_job(minutes).await?;
-        assert_eq!(stands(&w, kind, incident).await?, waits, "{minutes}");
+        let (status, message, _) = stands(&w, kind, incident).await?;
+        assert_eq!([status, message], waits, "{minutes}");
         assert_eq!(w.lines(kind, incident).await?, lines, "{minutes}");
     }
 
     w.run_job(31).await?;
-    let (status, message) = stands(&w, kind, incident).await?;
+    let (status, message, _) = stands(&w, kind, incident).await?;
     assert_eq!(status, "Execution Completed", "{message}");
     Ok(())
 }

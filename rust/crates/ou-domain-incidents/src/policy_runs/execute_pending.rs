@@ -25,6 +25,7 @@ use crate::escalation::direct_page::{
 use crate::escalation::{
     EscalationEngine, LevelWait, OnCallDutyPolicyStatus, RunPlace, TriggeredRecordKind,
     PAGING_LEVEL_MESSAGE_START, RUN_WENT_THROUGH_EVERY_RULE_MESSAGE, TEST_PAGE_ANSWER_MINUTES,
+    TEST_PAGE_ENDED_UNANSWERED_MESSAGE,
 };
 use crate::hooks::ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE;
 use crate::paging_feed::run_text::{
@@ -32,14 +33,17 @@ use crate::paging_feed::run_text::{
     PAGE_NAMES_NO_RECORD_MESSAGE, RUN_COMPLETED_NO_ONE_NOTIFIED,
 };
 use crate::paging_feed::RunFeedNews;
-use crate::pg::pg_err;
+use crate::pg::{pg_err, STORE_UNAVAILABLE_MESSAGE};
 use crate::policy_runs::ai_holds::{classify_ended_ai_hold, AI_HOLD_HOLDING, AI_HOLD_TIME_RAN_OUT};
 use crate::policy_runs::in_flight::{
     forget_level_in_flight, forget_move_on_in_flight, forget_started_feed, keep_level_in_flight,
     level_in_flight, move_on_in_flight, read_started_feeds_pending, LevelInFlight, MoveOnInFlight,
     PageStart, ScheduledSend, StartedFeedPending,
 };
-use crate::policy_runs::page_endings::{ends_only_by_answer, RunOrigin};
+use crate::policy_runs::page_endings::{
+    ends_only_by_answer, record_deleted_message, RunOrigin, PAGE_POLICY_DELETED_MESSAGE,
+};
+use crate::policy_runs::retries::FailedTries;
 use crate::policy_runs::rounds::{work_on, Round};
 use crate::policy_runs::run_message::{refresh_in_background, RunMessageConfig};
 use crate::policy_runs::undelivered_level::undelivered_level_of;
@@ -48,9 +52,9 @@ use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use ou_cache::CacheBackend;
 use ou_db_pg::announce_update;
+use ou_db_pg::on_call_run_feed::ON_CALL_RUN_EXECUTION_STARTED_MESSAGE;
 use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
 use ou_runtime::app_metrics::notification::{PageStartKind, SendSchedule};
-use serde::{Deserialize, Serialize};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
@@ -64,30 +68,11 @@ pub const EXECUTE_PENDING_EXECUTIONS: &str =
 /// Page size for keyset pagination across `OnCallDutyPolicyExecutionLog` (`POLICY_RUN_PAGE_SIZE`).
 const PAGE_SIZE: usize = 100;
 
-/// Max transient step retries before ending a run in `Error` (`#14414` Finding 2).
-const MAX_RUN_STEP_TRIES: u32 = 10;
-
-/// TTL for per-run retry backoff entries in Valkey.
-const RUN_FAILURE_BACKOFF_TTL: StdDuration = StdDuration::from_secs(24 * 60 * 60);
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct RunStepFailureBackoff {
-    failed_tries: u32,
-    retry_at_ms: i64,
-    last_error: String,
-}
+/// How long the failed tries of a run's step are kept.
+const FAILED_TRIES_KEPT_FOR: StdDuration = StdDuration::from_secs(24 * 60 * 60);
 
 fn run_failure_key(run_id: Uuid) -> String {
     format!("OnCallPolicyRunStepFailure:{run_id}")
-}
-
-fn run_step_backoff_minutes(failed_tries: u32) -> i64 {
-    match failed_tries {
-        0 | 1 => 1,
-        2 => 2,
-        3 => 4,
-        _ => 5,
-    }
 }
 
 /// Status message when a run stops because its policy was deleted.
@@ -180,6 +165,13 @@ pub(crate) struct PendingRunRow {
     pub(crate) is_acknowledged: bool,
     pub(crate) ai_hold_outcome: Option<String>,
     pub(crate) record: Option<(PendingRecordKind, Uuid)>,
+}
+
+impl PendingRunRow {
+    /// The run, and what the record it pages about is called.
+    fn named(&self) -> (Uuid, Option<&'static str>) {
+        (self.id, self.record.map(|(kind, _)| kind.noun()))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -562,13 +554,14 @@ async fn stop_deleted_or_archived_policy_run(
                 if let Err(err) = sqlx::query(
                     r#"UPDATE "UserOnCallLog"
                        SET "status" = 'Completed',
-                           "statusMessage" = 'Stopped because the on-call duty policy was deleted.',
+                           "statusMessage" = $2,
                            "updatedAt" = NOW()
                        WHERE "onCallDutyPolicyExecutionLogId" = $1
                          AND "status" IN ('Scheduled', 'Started', 'Executing', 'Already Paged')
                          AND "deletedAt" IS NULL"#,
                 )
                 .bind(run.id)
+                .bind(PAGE_POLICY_DELETED_MESSAGE)
                 .execute(deps.pool)
                 .await
                 {
@@ -625,14 +618,7 @@ async fn check_pending_run_record_state(
     });
     match read_record_lifecycle_state(deps.pool, run.project_id, kind, record_id).await {
         Ok(RecordLifecycleState::Deleted) => {
-            let msg = if run.status == "Waiting" {
-                format!(
-                    "Execution completed without paging because {} was deleted.",
-                    kind.noun()
-                )
-            } else {
-                format!("Execution stopped because the {} was deleted.", kind.noun())
-            };
+            let msg = record_deleted_message(kind.noun());
             let ai_update = if run.status == "Waiting" && is_ai_held {
                 AiHoldOutcomeUpdate::Set(
                     classify_ended_ai_hold(deps.pool, run.project_id, kind, record_id).await,
@@ -829,7 +815,7 @@ async fn advance_waiting_or_scheduled_run(
         }
     };
 
-    record_advance_outcome(deps, run.id, &in_flight, now, outcome_res, summary).await;
+    record_advance_outcome(deps, run.named(), &in_flight, now, outcome_res, summary).await;
 }
 
 async fn advance_executing_run(
@@ -949,7 +935,7 @@ async fn advance_executing_run(
         }
     };
     let outcome_res = timing::run_as_scheduled_send(scheduled_send, moving_on).await;
-    record_advance_outcome(deps, run.id, &in_flight, now, outcome_res, summary).await;
+    record_advance_outcome(deps, run.named(), &in_flight, now, outcome_res, summary).await;
 }
 
 struct MoveOnSettlementState<'a> {
@@ -1124,7 +1110,7 @@ async fn handle_level_in_flight(
         } else {
             start.await
         };
-        record_advance_outcome(deps, run.id, level, now, outcome_res, summary).await;
+        record_advance_outcome(deps, run.named(), level, now, outcome_res, summary).await;
         return true;
     }
 
@@ -1167,7 +1153,7 @@ async fn handle_level_in_flight(
             .resume_level(run_id_str, level, Some(deps.cache))
             .await
     };
-    record_advance_outcome(deps, run.id, level, now, outcome_res, summary).await;
+    record_advance_outcome(deps, run.named(), level, now, outcome_res, summary).await;
     true
 }
 
@@ -1209,8 +1195,8 @@ pub(crate) async fn process_pending_run(
     //     there as long.
     let answer_time = LevelWait::new(run.created_at, TEST_PAGE_ANSWER_MINUTES);
     if run.is_test_page && answer_time.is_over_at(now) {
-        let msg = "Test ended: nobody acknowledged it within 15 minutes.";
-        if finish_handled_run(deps, run, msg, AiHoldOutcomeUpdate::Keep, summary).await {
+        let message = TEST_PAGE_ENDED_UNANSWERED_MESSAGE;
+        if finish_handled_run(deps, run, message, AiHoldOutcomeUpdate::Keep, summary).await {
             return;
         }
     }
@@ -1259,9 +1245,15 @@ pub(crate) async fn process_pending_run(
 
 /// Whether the last step of the run failed, and it is not to be tried again yet.
 async fn is_step_backing_off(cache: &dyn CacheBackend, run_id: Uuid, now: DateTime<Utc>) -> bool {
-    let kept = cache.get(&run_failure_key(run_id)).await.ok().flatten();
-    kept.and_then(|raw| serde_json::from_str::<RunStepFailureBackoff>(&raw).ok())
-        .is_some_and(|backoff| now.timestamp_millis() < backoff.retry_at_ms)
+    failed_tries_of(cache, run_id)
+        .await
+        .is_some_and(|failed| !failed.may_try_again(now))
+}
+
+/// The tries of the run's step that failed in a row, when the last one did.
+async fn failed_tries_of(cache: &dyn CacheBackend, run_id: Uuid) -> Option<FailedTries> {
+    let kept = cache.get(&run_failure_key(run_id)).await.ok().flatten()?;
+    serde_json::from_str(&kept).ok()
 }
 
 enum AiHoldOutcomeUpdate {
@@ -1395,9 +1387,11 @@ async fn count_pages_still_out(pool: &PgPool, run_id: Uuid) -> Result<i64, Domai
     .map_err(pg_err("execute_pending_runs"))
 }
 
+/// Notes what came of a step of the run `run_id`, about a record of the kind `noun`: one that
+/// failed is tried again after a wait, and the run ends in error once it ran out of tries.
 pub(super) async fn record_advance_outcome(
     deps: &ExecutePendingDeps<'_>,
-    run_id: Uuid,
+    (run_id, noun): (Uuid, Option<&str>),
     in_flight: &LevelInFlight,
     now: DateTime<Utc>,
     outcome_res: Result<crate::escalation::AdvanceOutcome, DomainError>,
@@ -1429,64 +1423,15 @@ pub(super) async fn record_advance_outcome(
             }
         }
         Err(err) => {
-            let err_str = err.to_string();
-            let fk = run_failure_key(run_id);
-            let prev = deps
-                .cache
-                .get(&fk)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|s| serde_json::from_str::<RunStepFailureBackoff>(&s).ok());
-            let tries = prev
-                .as_ref()
-                .map_or(1, |p| p.failed_tries.saturating_add(1));
-            if tries >= MAX_RUN_STEP_TRIES {
-                let final_msg: String =
-                    format!("On-call policy execution failed after {tries} attempts: {err_str}")
-                        .chars()
-                        .take(500)
-                        .collect();
-                match sqlx::query(
-                    r#"UPDATE "OnCallDutyPolicyExecutionLog"
-                       SET "status" = 'Error',
-                           "statusMessage" = $2,
-                           "version" = "version" + 1,
-                           "updatedAt" = now()
-                       WHERE "_id" = $1
-                         AND "status" IN ('Scheduled', 'Started', 'Executing', 'Waiting')
-                         AND "deletedAt" IS NULL"#,
-                )
-                .bind(run_id)
-                .bind(&final_msg)
-                .execute(deps.pool)
-                .await
-                {
-                    Ok(done) if done.rows_affected() > 0 => {
-                        announce_run_ended(run_id).await;
-                        deps.oncall_store
-                            .tell_run_feed(&run_id_str, RunFeedNews::StatusWritten)
-                            .await;
-                    }
-                    Ok(_) => {}
-                    Err(err) => {
-                        tracing::error!(
-                            run_id = %run_id,
-                            error = %err,
-                            "Failed marking exhausted OnCallDutyPolicyExecutionLog as Error"
-                        );
-                    }
-                }
+            tracing::error!(%run_id, error = %err, "Could not move an on-call run on");
+            let earlier = failed_tries_of(deps.cache, run_id).await;
+            let failed = FailedTries::with_one_more(earlier, now, &failed_with(&err));
+            let failure_key = run_failure_key(run_id);
+            if failed.is_out_of_tries() && end_out_of_tries(deps, run_id, noun, &failed).await {
                 forget_level_in_flight(deps.cache, &run_id_str).await;
                 forget_move_on_in_flight(deps.cache, &run_id_str).await;
-                let _ = deps.cache.delete(&fk).await;
+                let _ = deps.cache.delete(&failure_key).await;
             } else {
-                tracing::error!(
-                    run_id = %run_id,
-                    failed_tries = tries,
-                    error = %err_str,
-                    "Failed to advance pending on-call policy execution; backing off for retry"
-                );
                 let already_stopped = level_in_flight(deps.cache, &run_id_str)
                     .await
                     .is_some_and(|existing| existing.stopped);
@@ -1498,19 +1443,67 @@ pub(super) async fn record_advance_outcome(
                     stopped.heartbeat_at = now;
                     keep_level_in_flight(deps.cache, &run_id_str, &stopped).await;
                 }
-                let backoff = RunStepFailureBackoff {
-                    failed_tries: tries,
-                    retry_at_ms: now.timestamp_millis() + run_step_backoff_minutes(tries) * 60_000,
-                    last_error: err_str.chars().take(300).collect(),
-                };
-                if let Ok(serialized) = serde_json::to_string(&backoff) {
+                if let Ok(kept) = serde_json::to_string(&failed) {
                     let _ = deps
                         .cache
-                        .set(&fk, serialized, RUN_FAILURE_BACKOFF_TTL)
+                        .set(&failure_key, kept, FAILED_TRIES_KEPT_FOR)
                         .await;
                 }
             }
             summary.failed += 1;
+        }
+    }
+}
+
+/// What a step of a run failed with, for the run's log. The store tells whoever asked for
+/// something to try again, which is nothing the readers of a log can do.
+fn failed_with(error: &DomainError) -> String {
+    let said = error.to_string();
+    if said == STORE_UNAVAILABLE_MESSAGE {
+        "the database could not be read or written".to_string()
+    } else {
+        said
+    }
+}
+
+/// Ends a run that ran out of tries, and says whether it paged anybody. `false` when that could
+/// not be written: it ends after its next try.
+async fn end_out_of_tries(
+    deps: &ExecutePendingDeps<'_>,
+    run_id: Uuid,
+    noun: Option<&str>,
+    failed: &FailedTries,
+) -> bool {
+    // Of a level that was deleted since, a run keeps the place alone.
+    let ended = sqlx::query(
+        r#"UPDATE "OnCallDutyPolicyExecutionLog"
+           SET "status" = 'Error',
+               "statusMessage" = CASE WHEN "lastExecutedEscalationRuleId" IS NULL
+                                          AND COALESCE("lastExecutedEscalationRuleOrder", 0) = 0
+                                      THEN $2 ELSE $3 END,
+               "version" = "version" + 1,
+               "updatedAt" = now()
+           WHERE "_id" = $1
+             AND "status" IN ('Scheduled', 'Started', 'Executing', 'Waiting')
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(run_id)
+    .bind(failed.ending_of_run(noun, false))
+    .bind(failed.ending_of_run(noun, true))
+    .execute(deps.pool)
+    .await;
+    match ended {
+        Ok(done) if done.rows_affected() > 0 => {
+            announce_run_ended(run_id).await;
+            deps.oncall_store
+                .tell_run_feed(&run_id.to_string(), RunFeedNews::StatusWritten)
+                .await;
+            true
+        }
+        Ok(_) => true,
+        Err(error) => {
+            tracing::error!(%run_id, %error, "Could not end an on-call run that ran out of tries; it ends after its next one");
+            false
         }
     }
 }
@@ -1606,6 +1599,7 @@ async fn promote_scheduled_to_executing(
     let taken = sqlx::query_as(
         r#"UPDATE "OnCallDutyPolicyExecutionLog"
            SET "status" = 'Executing',
+               "statusMessage" = $2,
                "pagingStartsAt" = CASE WHEN "pagingStartedEarlyReason" IS NOT NULL
                                        THEN "pagingStartsAt" END,
                "version" = "version" + 1,
@@ -1614,11 +1608,13 @@ async fn promote_scheduled_to_executing(
            RETURNING "lastExecutedEscalationRuleId", "lastEscalationRuleExecutedAt""#,
     )
     .bind(run_id)
+    .bind(ON_CALL_RUN_EXECUTION_STARTED_MESSAGE)
     .fetch_optional(pool)
     .await
     .map_err(pg_err("execute_pending_runs"))?;
     if taken.is_some() {
-        announce_update("OnCallDutyPolicyExecutionLog", &[run_id], &["status"]).await;
+        let written = ["status", "statusMessage"];
+        announce_update("OnCallDutyPolicyExecutionLog", &[run_id], &written).await;
     }
     Ok(taken.map(RunPlace::taken))
 }

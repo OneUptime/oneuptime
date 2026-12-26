@@ -9,8 +9,14 @@ import {
   ON_CALL_DIRECT_PAGE_NOBODY_TO_PAGE_TIMELINE_MESSAGE,
   ON_CALL_DIRECT_PAGE_TIMED_OUT_MESSAGE,
 } from "./OnCallDirectPage";
+import { getOnCallPolicyRunEndedWhileWaitingMessage } from "./OnCallDutyPolicyRunWait";
 import { getOnCallObserverPageSeenMessage } from "./OnCallObserverPage";
-import { ON_CALL_PAGE_SENT_STATUS_MESSAGE } from "./OnCallPageChannel";
+import {
+  ON_CALL_PAGE_CHANNELS,
+  ON_CALL_PAGE_SENT_STATUS_MESSAGE,
+  OnCallPageChannel,
+  OnCallPageChannelInfo,
+} from "./OnCallPageChannel";
 import {
   getOnCallPageOverRecordDeletedReason,
   getOnCallPageOverRecordResolvedReason,
@@ -72,6 +78,7 @@ import {
   WHATSAPP_MESSAGE_SENT_MESSAGE,
 } from "./OnCallSentLine";
 import {
+  getOnCallTestPageAcknowledgedMessage,
   getOnCallTestPagePagingMessage,
   ON_CALL_TEST_PAGE_FIRST_LEVEL_PAGED_MESSAGE,
 } from "./OnCallTestPage";
@@ -111,6 +118,8 @@ export enum OnCallLogLineCode {
   // A policy's run that did not finish starting, timed out.
   RunTimedOut = "RunTimedOut",
   RunNeverStarted = "RunNeverStarted",
+  // A run whose record was acknowledged or resolved before it paged anybody.
+  RunEndedWhileWaiting = "RunEndedWhileWaiting",
   // A direct page's run: how many it paged, nobody, or timed out.
   DirectPagePaged = "DirectPagePaged",
   DirectPageNobodyPaged = "DirectPagePagedNobody",
@@ -121,6 +130,8 @@ export enum OnCallLogLineCode {
   // A test page's run, paging: to how many people, or its first level.
   TestPageSent = "TestPageSent",
   TestPageSentToFirstLevel = "TestPageSentToFirstLevel",
+  // A test page somebody acknowledged: who, by what and after how long.
+  TestPageAcknowledged = "TestPageAcknowledged",
   // A run that ran out of tries, waiting to page or paging.
   RunOutOfTries = "RunOutOfTries",
   // A step of a run's timeline.
@@ -199,19 +210,22 @@ export interface OnCallLogLine {
   tries?: number | undefined;
   // Out of tries: whether the run was waiting to page, not paging.
   wasWaiting?: boolean | undefined;
-  // Out of tries: the record the run or page is about, when it is named.
+  // The record the run or the page is about, when the line names it.
   recordKind?: OnCallPolicyRunRecordKind | undefined;
   // Out of tries: what the last try failed with, as written.
   words?: string | undefined;
-  // The workspace a message was sent on: "Slack".
+  // The workspace a message was sent on: "Slack"; or who did what it says.
   name?: string | undefined;
+  // A test page acknowledged: the channel it was acknowledged from.
+  channel?: OnCallPageChannel | undefined;
   // The id a provider gave a message or a call.
   id?: string | undefined;
   // A provider's delivery report: its status and error code, as written.
   status?: string | undefined;
   errorCode?: string | undefined;
-  // A call that ended: how (CallOutcome), and how long an answered one lasted.
+  // A call that ended: how (CallOutcome).
   callOutcome?: CallOutcomeLine | undefined;
+  // How long an answered call lasted, or acknowledging a test page took.
   seconds?: number | undefined;
 }
 
@@ -425,6 +439,70 @@ function readPagingAgain(message: string): OnCallLogLine | null {
     pageAgainNumber: pageAgainNumber,
     pagesAgainAtMost: Number(parts[2]),
     minutes: minutes,
+  };
+}
+
+// A run that waited to page, by the record that needed nobody any more.
+function readEndedWhileWaiting(message: string): OnCallLogLine | null {
+  const recordKind: OnCallPolicyRunRecordKind | undefined =
+    ON_CALL_POLICY_RUN_RECORD_KINDS.find((kind: OnCallPolicyRunRecordKind) => {
+      return message === getOnCallPolicyRunEndedWhileWaitingMessage(kind);
+    });
+
+  return recordKind
+    ? { code: OnCallLogLineCode.RunEndedWhileWaiting, recordKind: recordKind }
+    : null;
+}
+
+/*
+ * A test page's run once somebody acknowledged it, read back into who, by
+ * which channel and after how long, as far as the line says them, checked
+ * against the builder's words ("Test page acknowledged by Ana Lopez
+ * (ana@example.com) by SMS after 14 seconds.").
+ */
+const CHANNEL_NAME_PATTERN: string = ON_CALL_PAGE_CHANNELS.map(
+  (info: OnCallPageChannelInfo) => {
+    return info.name;
+  },
+).join("|");
+
+const TEST_PAGE_ACKNOWLEDGED: RegExp = new RegExp(
+  `^Test page acknowledged by (.+?)(?: by (${CHANNEL_NAME_PATTERN}))?(?: after (\\d+) (seconds?|minutes))?\\.$`,
+);
+
+function readTestPageAcknowledged(message: string): OnCallLogLine | null {
+  const parts: RegExpMatchArray | null = message.match(TEST_PAGE_ACKNOWLEDGED);
+
+  if (!parts) {
+    return null;
+  }
+
+  const who: string = parts[1]!;
+  const channel: OnCallPageChannel | undefined = ON_CALL_PAGE_CHANNELS.find(
+    (info: OnCallPageChannelInfo) => {
+      return info.name === parts[2];
+    },
+  )?.channel;
+  const seconds: number | undefined = parts[3]
+    ? Number(parts[3]) * (parts[4] === "minutes" ? 60 : 1)
+    : undefined;
+
+  // Its builder writes the name and the email as given: read back so.
+  if (
+    getOnCallTestPageAcknowledgedMessage({
+      userName: who,
+      channel: channel,
+      afterSeconds: seconds,
+    }) !== message
+  ) {
+    return null;
+  }
+
+  return {
+    code: OnCallLogLineCode.TestPageAcknowledged,
+    name: who,
+    ...(channel ? { channel: channel } : {}),
+    ...(seconds !== undefined ? { seconds: seconds } : {}),
   };
 }
 
@@ -667,6 +745,13 @@ export function readOnCallLogLine(
 
   if (outOfTries) {
     return outOfTries;
+  }
+
+  const runEnding: OnCallLogLine | null =
+    readEndedWhileWaiting(message) || readTestPageAcknowledged(message);
+
+  if (runEnding) {
+    return runEnding;
   }
 
   const workspace: string | null = readWorkspaceMessageSentMessage(message);

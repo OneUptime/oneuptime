@@ -584,7 +584,7 @@ async fn page_again(
     };
     record_advance_outcome(
         &runs,
-        new_run_id,
+        (new_run_id, Some(record_kind.noun())),
         &start,
         now,
         started,
