@@ -6,6 +6,7 @@ mod alerts;
 mod coverage;
 mod fix_rules;
 mod queue;
+mod second_looks;
 mod storms;
 mod support;
 mod triage;

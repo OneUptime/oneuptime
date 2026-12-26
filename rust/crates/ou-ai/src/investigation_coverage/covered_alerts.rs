@@ -18,7 +18,7 @@ use super::covered_series::{
 use super::{is_every_alert_read_alike, read_covered_alert_ids};
 use crate::agentic::NewContextSource;
 use crate::investigation_report::with_lead;
-use crate::root_cause_post::post_root_cause;
+use crate::root_cause_post::{post_root_cause, RootCauseNews};
 
 /// The alerts that one attempt at an alert's investigation covers.
 ///
@@ -149,7 +149,8 @@ impl CoveredAlerts {
                 WorkspaceEventType::Alert,
                 alert.id.to_string(),
             );
-            post_root_cause(&self.pool, &record, self.run_id, &report, at, false).await;
+            let quietly = RootCauseNews::default();
+            post_root_cause(&self.pool, &record, self.run_id, &report, at, quietly).await;
         }
     }
 

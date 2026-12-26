@@ -29,13 +29,13 @@ const MAX_CAUSE_LENGTH: usize = 500;
 
 /// A kind of resource that is infrastructure (`LINKED_INFRASTRUCTURE_KINDS`).
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Kind {
+pub(crate) struct Kind {
     /// What a record lists its resources of the kind under.
-    pub(super) relation: &'static str,
+    pub(crate) relation: &'static str,
     /// Its model, which the tools take as `resourceType`.
     pub(super) model: &'static str,
     /// What a run's activity records.
-    activity: &'static str,
+    pub(crate) activity: &'static str,
     /// What one is called, and in the middle of a sentence.
     noun: &'static str,
     in_sentence: &'static str,
@@ -133,10 +133,10 @@ static CLOUD_ENVIRONMENT: Kind = Kind {
 
 /// One resource the record is linked to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct LinkedResource {
-    pub(super) kind: &'static Kind,
-    pub(super) id: Uuid,
-    pub(super) name: String,
+pub(crate) struct LinkedResource {
+    pub(crate) kind: &'static Kind,
+    pub(crate) id: Uuid,
+    pub(crate) name: String,
 }
 
 impl LinkedResource {
@@ -145,7 +145,7 @@ impl LinkedResource {
     }
 
     /// `Host "web-1"`: as the model is told of it.
-    fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self.name.trim() {
             "" => self.kind.noun.to_string(),
             name => format!("{} {}", self.kind.noun, json!(name)),
@@ -153,7 +153,7 @@ impl LinkedResource {
     }
 
     /// `host web-1`: as people read it in the run's activity.
-    fn in_sentence(&self) -> String {
+    pub(crate) fn in_sentence(&self) -> String {
         match self.name.as_str() {
             "" => self.kind.in_sentence.to_string(),
             name => format!("{} {name}", self.kind.in_sentence),
@@ -177,9 +177,27 @@ impl LinkedResource {
     }
 }
 
-/// The infrastructure `row`, an incident or an alert, is linked to, as many as are named. A
-/// resource of another project is none of it.
+/// Adds to `select`, of an incident or an alert, the infrastructure it is linked to.
+pub(crate) fn select_resources(select: &mut Map<String, Value>) {
+    for kind in &KINDS {
+        let mut related = json!({ "_id": true, "name": true, "projectId": true });
+        if kind.model == CLOUD_RESOURCE {
+            related["cloudResourceKind"] = json!(true);
+        }
+        select.insert(kind.relation.to_string(), related);
+    }
+}
+
+/// [`every_resource_of`] the record, as many as are named.
 pub(super) fn resources_of(row: &PgRow, project_id: Uuid) -> Vec<LinkedResource> {
+    let mut resources = every_resource_of(row, project_id);
+    resources.truncate(MAX_RESOURCES);
+    resources
+}
+
+/// The infrastructure `row`, an incident or an alert, is linked to. A resource of another project
+/// is none of it.
+pub(crate) fn every_resource_of(row: &PgRow, project_id: Uuid) -> Vec<LinkedResource> {
     let mut resources = Vec::new();
     for kind in &KINDS {
         for related in of_related(row, kind.relation) {
@@ -203,7 +221,6 @@ pub(super) fn resources_of(row: &PgRow, project_id: Uuid) -> Vec<LinkedResource>
             });
         }
     }
-    resources.truncate(MAX_RESOURCES);
     resources
 }
 

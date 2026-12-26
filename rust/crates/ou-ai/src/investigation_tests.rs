@@ -874,7 +874,7 @@ async fn covers_queued_run_routing_security_case_insight_incident_recording_and_
         inc_run_id,
         "Alert root cause",
         Utc::now(),
-        false,
+        RootCauseNews::default(),
     )
     .await;
 
