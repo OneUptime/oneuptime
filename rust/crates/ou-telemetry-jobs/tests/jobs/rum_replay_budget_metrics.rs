@@ -6,8 +6,8 @@
 //! never 0, for a count it cannot read.
 
 use crate::common::{
-    clickhouse_with, deps, passed_deadline, run_job, unreachable_clickhouse, unreachable_pool,
-    write_unchecked, AnyError, TestResult,
+    clickhouse_with, deps, passed_deadline, run_job, stores_on, unreachable_clickhouse,
+    unreachable_pool, write_unchecked, AnyError, TestResult,
 };
 use chrono::{Duration, Utc};
 use fred::interfaces::{ClientLike, KeysInterface};
@@ -24,20 +24,12 @@ use ou_telemetry_jobs::rum::tombstone::{
     remember_erasure_user_keys,
 };
 use ou_workers::execution::JobDeadline;
-use ou_workers::ExecutorDeps;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
 const MIB: i64 = 1024 * 1024;
-
-/// The stores of a server whose cache is `cache`.
-fn stores_on(pool: &PgPool, cache: Arc<dyn CacheBackend>) -> ExecutorDeps {
-    let mut stores = deps(pool);
-    stores.cache = cache;
-    stores
-}
 
 async fn seed_project(pool: &PgPool, replay_allowed: bool) -> Result<Uuid, AnyError> {
     let id = Uuid::new_v4();

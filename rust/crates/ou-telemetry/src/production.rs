@@ -3,19 +3,16 @@
 //! Assembles the PostgreSQL + server's cache + ClickHouse + local-disk WAL OTLP ingestion
 //! stack ready for `ou-app` / `bins/oneuptime`:
 //! - [`PgBillingProjectAdmission`] + [`ProjectAdmission`] + [`PgIngestionKeys`]
-//! - [`ValkeyRpmLimiter`] (or [`InMemoryRpmLimiter`] in single-node deployments without Valkey)
+//! - [`ValkeyRpmLimiter`], counting in the server's cache
 //! - [`ValkeyQueueShedder`] reading Valkey's memory and the telemetry buffer on disk
 //! - [`PgValkeyBudgetGate`] reading `GlobalConfig`/`Project`/`TelemetryIngestionKey`
-//!   and accounting atomically in Valkey
+//!   and accounting atomically in the server's cache
 //! - [`PgScrubRuleStore`] + [`PgPipelineConfigProvider`] + [`TelemetryServiceResolver`]
 //!   (using Valkey cache when configured, or [`LocalCacheBackend`] in single-node mode)
 //! - [`WalBatchWriter`] wired with [`TelemetryInsertBackpressure`] so ClickHouse
 //!   insert failures/backpressure mark [`crate::TELEMETRY_INSERT_BACKPRESSURE_KEY`]
 
-use crate::auth::{
-    InMemoryRpmLimiter, IngestionBudgetGate, KeyLookup, QueueShedder, RpmRateLimiter,
-    TelemetryIngestionSwitch,
-};
+use crate::auth::{IngestionBudgetGate, KeyLookup, QueueShedder, TelemetryIngestionSwitch};
 use crate::billing_admission::PgBillingProjectAdmission;
 use crate::budget_gate::PgValkeyBudgetGate;
 use crate::decompress::{MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES};
@@ -261,7 +258,6 @@ pub fn build_production_otlp_router(
     let cache: Arc<dyn CacheBackend> = config.cache.clone();
     let pubsub: Arc<dyn PubSubBackend> = config.cache.clone();
     let valkey = config.cache.as_valkey().cloned().map(Arc::new);
-    let valkey_client = valkey.as_ref().map(|v| v.client().clone());
 
     let billing_admission = Arc::new(PgBillingProjectAdmission::new(
         config.pool.clone(),
@@ -282,19 +278,19 @@ pub fn build_production_otlp_router(
         Arc::clone(&clock),
     ));
 
-    let rpm_limiter: Arc<dyn RpmRateLimiter> = match valkey_client.clone() {
-        Some(client) => Arc::new(ValkeyRpmLimiter::new(client)),
-        None => Arc::new(InMemoryRpmLimiter::new()),
-    };
+    let rpm_limiter = Arc::new(ValkeyRpmLimiter::new(Arc::clone(&cache)));
 
-    let shedder = ValkeyQueueShedder::new(valkey_client.clone(), config.shedder_settings);
+    let shedder = ValkeyQueueShedder::new(
+        valkey.as_ref().map(|v| v.client().clone()),
+        config.shedder_settings,
+    );
     // What it refuses, where OneUptime Health reads it (#12764).
     let refusals = TelemetryIngestRefusalsFleet::new(Arc::clone(&cache));
     let shedder = Arc::new(shedder.with_refusals_fleet(Arc::new(refusals)));
 
     let budget_gate = Arc::new(PgValkeyBudgetGate::with_clock(
         config.pool.clone(),
-        valkey_client,
+        Arc::clone(&cache),
         Arc::clone(&clock),
     ));
 

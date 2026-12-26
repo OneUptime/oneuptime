@@ -17,6 +17,11 @@ fn server() -> LocalCacheBackend {
     LocalCacheBackend::new(100).with_a_copy_of(["counts:"])
 }
 
+/// All of it that changed.
+fn changed(cache: &LocalCacheBackend) -> Vec<CopiedKey> {
+    cache.changed(|_| true)
+}
+
 fn keys(copies: &[CopiedKey]) -> Vec<&str> {
     let mut keys: Vec<&str> = copies.iter().map(|copy| copy.key.as_str()).collect();
     keys.sort_unstable();
@@ -42,7 +47,7 @@ async fn the_next_process_holds_what_this_one_left() -> TestResult {
         .await?;
     first.set("session:1", "a secret".to_string(), HOUR).await?;
 
-    let copies = first.changed();
+    let copies = changed(&first);
     assert_eq!(
         keys(&copies),
         [
@@ -53,7 +58,7 @@ async fn the_next_process_holds_what_this_one_left() -> TestResult {
             "counts:text"
         ]
     );
-    assert!(first.changed().is_empty(), "each change is told once");
+    assert!(changed(&first).is_empty(), "each change is told once");
 
     let next = server();
     assert_eq!(next.take_back(copies), 5);
@@ -75,13 +80,13 @@ async fn the_next_process_holds_what_this_one_left() -> TestResult {
 async fn a_key_that_is_gone_does_not_come_back() -> TestResult {
     let first = server();
     first.set("counts:gone", "1".to_string(), HOUR).await?;
-    first.changed();
+    changed(&first);
     first.delete("counts:gone").await?;
     let gone = CopiedKey {
         key: "counts:gone".to_string(),
         value: None,
     };
-    assert_eq!(first.changed(), std::slice::from_ref(&gone));
+    assert_eq!(changed(&first), std::slice::from_ref(&gone));
 
     let expired = CopiedKey {
         key: "counts:expired".to_string(),
@@ -125,11 +130,10 @@ async fn what_cannot_be_read_and_what_is_older_is_left_out() -> TestResult {
 async fn a_copy_that_failed_is_made_the_next_time() -> TestResult {
     let server = server();
     server.set("counts:1", "1".to_string(), HOUR).await?;
-    let not_written = server.changed();
+    let not_written = changed(&server);
     server.not_copied(not_written);
     server.set("counts:1", "2".to_string(), HOUR).await?;
-    let told: Vec<Option<String>> = server
-        .changed()
+    let told: Vec<Option<String>> = changed(&server)
         .into_iter()
         .map(|copy| copy.value.map(|value| value.text))
         .collect();
@@ -139,6 +143,20 @@ async fn a_copy_that_failed_is_made_the_next_time() -> TestResult {
     without_a_copy
         .set("counts:1", "1".to_string(), HOUR)
         .await?;
-    assert!(without_a_copy.changed().is_empty());
+    assert!(changed(&without_a_copy).is_empty());
+    Ok(())
+}
+
+/// What nobody asked for yet is told whoever asks for it.
+#[tokio::test]
+async fn a_change_waits_until_it_is_asked_for() -> TestResult {
+    let server = server();
+    for key in ["counts:hour", "counts:day"] {
+        server.set(key, "1".to_string(), HOUR).await?;
+    }
+    let hour = server.changed(|key| key == "counts:hour");
+    assert_eq!(keys(&hour), ["counts:hour"]);
+    assert_eq!(keys(&changed(&server)), ["counts:day"]);
+    assert!(changed(&server).is_empty());
     Ok(())
 }

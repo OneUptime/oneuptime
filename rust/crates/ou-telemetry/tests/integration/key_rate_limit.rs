@@ -1,5 +1,6 @@
-//! An ingestion key's requests-per-minute ceiling, counted on Valkey, and
-//! the gate's step that holds a key to it, against what Node's own code
+//! An ingestion key's requests-per-minute ceiling, counted in the server's
+//! cache (each test on Valkey and on a server without one), and the gate's
+//! step that holds a key to it, against what Node's own code
 //! sent, decided and said (`fixtures/node_key_rate_limit.json`, made with
 //! ts-node: Node's `TelemetryIngestionKeyRateLimiter` at set times, with a
 //! client that recorded each call and answered set totals; Node's
@@ -8,8 +9,9 @@
 //! type, ceiling and surface).
 use crate::logged::Logged;
 use async_trait::async_trait;
-use fred::prelude::{Builder, Expiration, KeysInterface};
-use ou_cache::ValkeyCacheBackend;
+use fred::prelude::KeysInterface;
+use ou_cache::testing::{each_server_cache, ValkeyAway};
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_telemetry::auth::{
     effective_requests_per_minute_limit, InMemoryRpmLimiter, RpmDecision, RpmRateLimiter,
     TelemetryIngestSurface, TelemetryIngestionKeyType,
@@ -23,6 +25,7 @@ use parking_lot::Mutex;
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -51,13 +54,7 @@ fn warnings(logged: &Logged) -> Vec<String> {
         .collect()
 }
 
-/// The test Valkey, connected; `None` where there is none.
-async fn valkey() -> Result<Option<ValkeyCacheBackend>, Box<dyn std::error::Error>> {
-    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
-        return Ok(None);
-    };
-    Ok(Some(ValkeyCacheBackend::connect(&url).await?))
-}
+const COUNTED_FOR: Duration = Duration::from_secs(KEY_RATE_TTL_SECONDS);
 
 #[test]
 fn the_counter_its_script_and_the_wait_are_nodes() -> TestResult {
@@ -85,11 +82,14 @@ fn the_counter_its_script_and_the_wait_are_nodes() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_keys_requests_are_counted_on_valkey_as_node_counts_them() -> TestResult {
-    let Some(valkey) = valkey().await? else {
-        return Ok(());
-    };
-    let client = valkey.client();
+async fn a_keys_requests_are_counted_as_node_counts_them() -> TestResult {
+    for cache in each_server_cache().await? {
+        count_as_node(cache).await?;
+    }
+    Ok(())
+}
+
+async fn count_as_node(cache: Arc<dyn CacheBackend>) -> TestResult {
     let fixture = fixture()?;
     let mut counted = 0;
     for case in cases(&fixture, "limiter")? {
@@ -102,18 +102,11 @@ async fn a_keys_requests_are_counted_on_valkey_as_node_counts_them() -> TestResu
         let key_id = Uuid::new_v4().to_string();
         let counter = key_rate_counter(&key_id, now_ms);
         if total > 1 {
-            let _: () = client
-                .set(
-                    &counter,
-                    total - 1,
-                    Some(Expiration::EX(KEY_RATE_TTL_SECONDS as i64)),
-                    None,
-                    false,
-                )
-                .await?;
+            let before = (total - 1).to_string();
+            cache.set(&counter, before, COUNTED_FOR).await?;
         }
-        let limiter =
-            ValkeyRpmLimiter::with_clock(client.clone(), Arc::new(ManualWallClock::at(now_ms)));
+        let clock = Arc::new(ManualWallClock::at(now_ms));
+        let limiter = ValkeyRpmLimiter::with_clock(Arc::clone(&cache), clock);
         let decision = limiter.consume(&key_id, limit).await;
         let node = &case["decision"];
         match node["outcome"].as_str() {
@@ -138,18 +131,19 @@ async fn a_keys_requests_are_counted_on_valkey_as_node_counts_them() -> TestResu
         }
         if case["calls"].as_array().is_some_and(Vec::is_empty) {
             // No ceiling: Node does not count the request.
-            let exists: u64 = client.exists(&counter).await?;
-            assert_eq!(exists, 0, "{case}");
+            assert_eq!(cache.get(&counter).await?, None, "{case}");
             continue;
         }
-        let stands: Option<i64> = client.get(&counter).await?;
-        assert_eq!(stands, Some(total), "{case}");
-        let ttl: i64 = client.ttl(&counter).await?;
-        assert!(
-            (1..=KEY_RATE_TTL_SECONDS as i64).contains(&ttl),
-            "{case}: {ttl}"
-        );
-        let _: u64 = client.del(&counter).await?;
+        let stands = cache.get(&counter).await?;
+        assert_eq!(stands, Some(total.to_string()), "{case}");
+        if let Some(valkey) = cache.as_valkey() {
+            let ttl: i64 = valkey.client().ttl(&counter).await?;
+            assert!(
+                (1..=KEY_RATE_TTL_SECONDS as i64).contains(&ttl),
+                "{case}: {ttl}"
+            );
+        }
+        cache.delete(&counter).await?;
         counted += 1;
     }
     assert_eq!(counted, 6);
@@ -157,12 +151,22 @@ async fn a_keys_requests_are_counted_on_valkey_as_node_counts_them() -> TestResu
 }
 
 #[tokio::test]
-async fn a_counter_that_fails_or_a_client_not_connected_admits_the_request_as_node_does(
-) -> TestResult {
-    let Some(valkey) = valkey().await? else {
-        return Ok(());
-    };
-    let client = valkey.client();
+async fn a_counter_that_fails_or_a_cache_that_is_away_admits_the_request_as_node_does() -> TestResult
+{
+    admit_uncounted(Arc::new(LocalCacheBackend::new(10))).await
+}
+
+/// The same on a Valkey, in a test of its own: that a counter failed is said once a minute.
+#[tokio::test]
+async fn a_counter_that_fails_on_valkey_admits_the_request_as_node_does() -> TestResult {
+    let caches = each_server_cache().await?.into_iter();
+    for valkey in caches.filter(|cache| cache.as_valkey().is_some()) {
+        admit_uncounted(valkey).await?;
+    }
+    Ok(())
+}
+
+async fn admit_uncounted(cache: Arc<dyn CacheBackend>) -> TestResult {
     let fixture = fixture()?;
     let node: Vec<&Value> = cases(&fixture, "limiter")?
         .iter()
@@ -171,14 +175,13 @@ async fn a_counter_that_fails_or_a_client_not_connected_admits_the_request_as_no
     assert_eq!(node.len(), 2);
     let (logged, _guard) = Logged::start();
 
-    // A counter Valkey cannot raise: Node's script fails on it.
+    // A counter that cannot be raised: Node's script fails on it.
     let key_id = Uuid::new_v4().to_string();
     let clock = Arc::new(ManualWallClock::at(1_765_620_000_000));
     let counter = key_rate_counter(&key_id, clock.now_ms());
-    let _: () = client
-        .set(&counter, "not a number", None, None, false)
-        .await?;
-    let limiter = ValkeyRpmLimiter::with_clock(client.clone(), clock);
+    let word = "not a number".to_string();
+    cache.set(&counter, word, COUNTED_FOR).await?;
+    let limiter = ValkeyRpmLimiter::with_clock(Arc::clone(&cache), clock);
     assert_eq!(
         limiter.consume(&key_id, 5).await,
         RpmDecision::CounterUnavailable
@@ -197,13 +200,13 @@ async fn a_counter_that_fails_or_a_client_not_connected_admits_the_request_as_no
     );
     assert_eq!(logged.with("counter failed").len(), 1);
     assert_eq!(warnings(&logged).len(), 2);
-    let _: u64 = client.del(&counter).await?;
+    cache.delete(&counter).await?;
 
-    // A client that is not connected is not asked, and says nothing.
-    let unconnected = ValkeyRpmLimiter::new(Builder::default_centralized().build()?);
-    assert_eq!(format!("{unconnected:?}"), "ValkeyRpmLimiter { .. }");
+    // Of a cache that is away it says nothing.
+    let away = ValkeyRpmLimiter::new(Arc::new(ValkeyAway));
+    assert_eq!(format!("{away:?}"), "ValkeyRpmLimiter { .. }");
     assert_eq!(
-        unconnected.consume(&key_id, 5).await,
+        away.consume(&key_id, 5).await,
         RpmDecision::CounterUnavailable
     );
     assert_eq!(warnings(&logged).len(), 2);
@@ -212,12 +215,15 @@ async fn a_counter_that_fails_or_a_client_not_connected_admits_the_request_as_no
 
 #[tokio::test]
 async fn no_ceiling_counts_nothing_and_the_system_clock_counts_this_minute() -> TestResult {
-    let Some(valkey) = valkey().await? else {
-        return Ok(());
-    };
-    let client = valkey.client();
+    for cache in each_server_cache().await? {
+        count_this_minute(cache).await?;
+    }
+    Ok(())
+}
+
+async fn count_this_minute(cache: Arc<dyn CacheBackend>) -> TestResult {
     let key_id = Uuid::new_v4().to_string();
-    let limiter = ValkeyRpmLimiter::new(client.clone());
+    let limiter = ValkeyRpmLimiter::new(Arc::clone(&cache));
     assert_eq!(limiter.consume(&key_id, 0).await, RpmDecision::Allowed);
 
     let before = SystemWallClock.now_ms();
@@ -228,10 +234,9 @@ async fn no_ceiling_counts_nothing_and_the_system_clock_counts_this_minute() -> 
         key_rate_counter(&key_id, before),
         key_rate_counter(&key_id, after),
     ] {
-        let stands: Option<i64> = client.get(&counter).await?;
-        if stands == Some(1) {
+        if cache.get(&counter).await?.as_deref() == Some("1") {
             found += 1;
-            let _: u64 = client.del(&counter).await?;
+            cache.delete(&counter).await?;
         }
     }
     assert_eq!(found, 1);

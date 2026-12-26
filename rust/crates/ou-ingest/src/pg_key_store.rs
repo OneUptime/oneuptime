@@ -565,9 +565,9 @@ impl PgTelemetryKeyStore {
     }
 
     /// The store, counting its keys' requests against their per-minute
-    /// ceilings with `limiter`: Valkey's ([`ValkeyRpmLimiter`]), where every
-    /// Node and Rust process counts them together. Without one, each
-    /// process counts its own.
+    /// ceilings with `limiter`: the server's cache's ([`ValkeyRpmLimiter`]),
+    /// where every process and every way in counts them together. Without
+    /// one, the store counts its own.
     ///
     /// [`ValkeyRpmLimiter`]: ou_telemetry::key_rate_limit::ValkeyRpmLimiter
     pub fn with_rate_limiter(self, limiter: Arc<dyn RpmRateLimiter>) -> Self {
