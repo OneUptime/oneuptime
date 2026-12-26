@@ -1,13 +1,15 @@
 //! Behavioral coverage tests for `data_security` (`sql_sampler.rs`, `search_sampler.rs`,
 //! and `data_security.rs` work parsing, PII classification, shadow drafts, and posture checks).
 
+#[cfg(target_os = "linux")]
+use super::search_sampler::MAPPING_RULES;
 use super::search_sampler::{
     build_search_path, check_search_endpoint_from_probe, collapse_star_runs,
     format_search_http_error, group_indices, is_backing_index, is_search_field_excluded,
     is_search_group_excluded, matches_glob, plaintext_url_of, read_access_control,
-    read_data_streams, read_listed_indices, read_mapping_fields, read_search_connection,
-    read_search_engine, read_total_hits, sample_search_store, search_get, to_index_pattern,
-    SearchAccessControl, SearchGetError,
+    read_data_streams, read_listed_indices, read_search_connection, read_search_engine,
+    read_total_hits, sample_search_store, search_get, to_index_pattern, SearchAccessControl,
+    SearchGetError,
 };
 use super::sql_sampler::{
     parse_sql_server_connection, quote_mysql_identifier, quote_postgres_identifier,
@@ -21,6 +23,8 @@ use axum::{
     routing::get,
     Router,
 };
+#[cfg(target_os = "linux")]
+use ou_data_classifier::index_mapping::MappedFields;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -586,10 +590,6 @@ async fn search_sampler_covers_connection_parsing_grouping_posture_and_live_http
         &["app-logs.user.email".to_string()]
     ));
 
-    let mapped = read_mapping_fields(Some(&json!({
-        "orders": { "mappings": { "_doc": { "properties": { "user": { "properties": { "email": { "type": "keyword" } } }, "vec": { "type": "dense_vector" } } } } }
-    })));
-    assert_eq!(mapped.len(), 2);
     let path = build_search_path("orders", 0, 10, Some("@timestamp"), &["vec".to_string()]);
     assert!(path.contains("_source_excludes"));
     assert_eq!(
@@ -1128,5 +1128,31 @@ async fn data_security_d2_covers_engine_inference_secret_extractors_and_search_e
     assert!(pg_expired.warnings.iter().any(|w| w.contains("time limit")));
 
     srv.abort();
+    Ok(())
+}
+
+/// A scan keeps no names of an index's fields but those it asks the cluster to leave out.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_fields_of_an_index_are_counted_and_not_kept() -> std::io::Result<()> {
+    let fields: Map<String, Value> = (0..20_000)
+        .map(|index| (index.to_string(), json!({ "type": "binary" })))
+        .collect();
+    let long = "n".repeat(100_000);
+    let mapping = json!({ "orders": { "mappings": { "properties": {
+        "@timestamp": { "type": "date" },
+        "id": { "type": "keyword" },
+        long: { "properties": fields },
+    } } } });
+    let before = ou_testkit::most_memory_kb()?;
+    let mapped = MappedFields::read(&mapping, MAPPING_RULES);
+    let expected = MappedFields {
+        readable: 2,
+        has_timestamp: true,
+        left_out: Vec::new(),
+    };
+    assert_eq!(mapped, expected);
+    let took = ou_testkit::most_memory_kb()? - before;
+    assert!(took < 10_000, "{took} kB");
     Ok(())
 }
