@@ -98,7 +98,9 @@ impl SpanChart<'_> {
     }
 
     async fn read(&self, stmt: &Statement) -> Result<Vec<Value>, AnalyticsApiError> {
-        let settings = QuerySettings::interactive().with_bound_scan_memory(true);
+        let settings = QuerySettings::interactive()
+            .with_tier(QueryGuardrailTier::Interactive)
+            .with_bound_scan_memory(true);
         Ok(self
             .client
             .query_statement_json_values(stmt, &settings)

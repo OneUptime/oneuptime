@@ -260,10 +260,14 @@ export interface TelemetryViewerProps<T> {
   facetLoading?: boolean;
   /*
    * Facets whose counts the server stopped at the query time limit (the
-   * facets endpoints' timedOutFacets), and why the facets did not load at
-   * all. The sidebar says so instead of "No values" or counts of 0.
+   * facets endpoints' timedOutFacets), those it could not count for another
+   * reason (failedFacets), and why the facets did not load at all. The
+   * sidebar says so instead of "No values" or counts of 0; and which facets
+   * were counted in the newest spans alone (sampledFacets).
    */
   timedOutFacets?: Array<string> | undefined;
+  failedFacets?: Record<string, string> | undefined;
+  sampledFacets?: Record<string, number> | undefined;
   facetError?: TelemetryLoadError | undefined;
   onRetryFacets?: (() => void) | undefined;
   /*
@@ -1112,6 +1116,8 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
             facetData={props.facetData || {}}
             isLoading={props.facetLoading || false}
             timedOutFacets={props.timedOutFacets}
+            failedFacets={props.failedFacets}
+            sampledFacets={props.sampledFacets}
             facetError={props.facetError}
             onRetryFacets={props.onRetryFacets}
             showCountsNotice={!listError}

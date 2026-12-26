@@ -1,4 +1,5 @@
 import React, { FunctionComponent, ReactElement } from "react";
+import { getListSeparator } from "../../../Utils/ListSeparator";
 import { Translator, translationKey } from "../../../Utils/TranslateTemplate";
 import useTranslator from "../../../Utils/UseTranslator";
 import Icon from "../../Icon/Icon";
@@ -63,6 +64,11 @@ export interface TelemetryLoadErrorMessageProps {
   variant?: TelemetryLoadErrorVariant | undefined;
   // Runs the read again. Without it there is no button.
   onRetry?: (() => void) | undefined;
+  /*
+   * What the note names as not counted, by its English titles. Without any,
+   * nothing was.
+   */
+  notCounted?: ReadonlyArray<string> | undefined;
 }
 
 const TelemetryLoadErrorMessage: FunctionComponent<
@@ -89,6 +95,12 @@ const TelemetryLoadErrorMessage: FunctionComponent<
     : props.error.message || translator.translateText(FAILED_FALLBACK) || "";
 
   const retryLabel: string = translator.translateText(RETRY_LABEL) || "";
+
+  const notCounted: Array<string> = (props.notCounted || []).map(
+    (title: string): string => {
+      return translator.translateText(title) || title;
+    },
+  );
 
   /*
    * What both Try again buttons share. The click runs the read with no
@@ -132,6 +144,13 @@ const TelemetryLoadErrorMessage: FunctionComponent<
       >
         <p className="font-medium">{title}</p>
         <p className="mt-0.5">{description}</p>
+        {notCounted.length > 0 && (
+          <p className="mt-0.5">
+            {translator.translateTemplate("Not counted: {{names}}", {
+              names: notCounted.join(getListSeparator(notCounted)),
+            })}
+          </p>
+        )}
         {props.onRetry && (
           <button
             {...retryButtonProps}

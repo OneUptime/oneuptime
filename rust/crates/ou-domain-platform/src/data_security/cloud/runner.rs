@@ -18,8 +18,8 @@ use super::{DEFAULT_MAX_DURATION_SECS, DEFAULT_MAX_REQUESTS};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_database_agent::js::utf16_prefix;
 use ou_db_ch::{
-    format_clickhouse_datetime64, ChParamType, ClickHouseClient, ParamOptions, QueryGuardrailTier,
-    QuerySettings, Statement, TimeoutOverflowMode,
+    format_clickhouse_datetime64, ChParamType, ClickHouseClient, ParamOptions, QuerySettings,
+    Statement, TimeoutOverflowMode,
 };
 use ou_db_pg::{find_table, InteractionProps};
 use ou_domain_core::cloud_costs::records::ReadBudget;
@@ -319,9 +319,8 @@ async fn posture_changes_by_account(
     };
     let stmt = build_posture_changes_statement(ch.database(), since);
     let settings = QuerySettings {
-        max_execution_time_secs: Some(15),
+        max_execution_time_secs: Some(60),
         timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
-        tier: Some(QueryGuardrailTier::Interactive),
         ..QuerySettings::default()
     };
     let rows = match ch.query_statement_json_values(&stmt, &settings).await {

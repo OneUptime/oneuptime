@@ -8,12 +8,11 @@ use axum::Router;
 use chrono::Utc;
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_db_ch::testing::fresh_clickhouse_tables;
-use ou_db_ch::ClickHouseClient;
 use serde_json::{json, Value};
 
 use crate::common::{
-    inlined_statement, ndjson, owner_headers, send_json, HeaderCallers, MockClickHouse,
-    TEST_SERVICE_ID, TEST_TENANT_ID, TIMED_OUT,
+    inlined_statement, most_rows_read, ndjson, owner_headers, send_json, HeaderCallers,
+    MockClickHouse, TEST_SERVICE_ID, TEST_TENANT_ID, TIMED_OUT,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -66,22 +65,6 @@ fn numbered(prefix: &str) -> Vec<String> {
     let mut names: Vec<String> = (0..MANY).map(|n| format!("{prefix}{n}")).collect();
     names.sort_unstable();
     names
-}
-
-/// The most rows ClickHouse read for one lookup of an attribute's values, as its own log says.
-async fn rows_read_for_values(
-    clickhouse: &ClickHouseClient,
-) -> Result<u64, Box<dyn std::error::Error>> {
-    clickhouse.execute("SYSTEM FLUSH LOGS query_log").await?;
-    let rows = clickhouse
-        .execute(&format!(
-            "SELECT max(read_rows) FROM system.query_log WHERE event_date >= yesterday() \
-             AND current_database = '{}' AND type = 'QueryFinish' AND is_initial_query \
-             AND startsWith(query, 'SELECT DISTINCT attributeValue')",
-            clickhouse.database()
-        ))
-        .await?;
-    Ok(rows.trim().parse()?)
 }
 
 /// Two million logs, spans and metric points of one project in the last day, of 5,000 pods and
@@ -138,7 +121,7 @@ async fn a_project_with_millions_of_rows_gets_its_lists() -> TestResult {
         let routes = values(&router, signal, "http.route", "").await?;
         assert_eq!(routes, json!(["/pay"]), "{signal}");
     }
-    let read = rows_read_for_values(&clickhouse).await?;
+    let read = most_rows_read(&clickhouse, "SELECT DISTINCT attributeValue").await?;
     assert!((10_000..150_000).contains(&read), "{read}");
     for signal in signals {
         assert_eq!(
@@ -158,7 +141,7 @@ async fn a_project_with_millions_of_rows_gets_its_lists() -> TestResult {
         let expected = json!(["flag", "http.route", "k8s.pod.name"]);
         assert_eq!(names["attributes"], expected, "{signal}");
     }
-    let read = rows_read_for_values(&clickhouse).await?;
+    let read = most_rows_read(&clickhouse, "SELECT DISTINCT attributeValue").await?;
     assert!((900_000..1_200_000).contains(&read), "{read}");
 
     // Grafana, with the time range of a dashboard of the last day.

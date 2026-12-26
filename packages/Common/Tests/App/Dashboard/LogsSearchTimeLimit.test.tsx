@@ -852,6 +852,46 @@ describe("when only the chart or the counts stopped", () => {
     expect(postCalls(HISTOGRAM_PATH)).toHaveLength(charts);
   });
 
+  test("REGRESSION: a count that failed is named with the server's words, the others stay, and Try again counts again", async () => {
+    let fails: boolean = true;
+    facetsAnswer = () => {
+      return {
+        facets: {
+          severityText: [{ value: "Information", count: 712 }],
+          primaryEntityId: [],
+        },
+        timedOutFacets: [],
+        ...(fails
+          ? { failedFacets: { primaryEntityId: "Too many rows to read." } }
+          : {}),
+      };
+    };
+
+    await renderExplorer();
+    await waitForRows();
+    await waitFor(() => {
+      expect(
+        screen.getByText("Filter counts could not load"),
+      ).toBeInTheDocument();
+    });
+
+    expect(screen.getByText("Too many rows to read.")).toBeInTheDocument();
+    expect(screen.getByText("Not counted: Service")).toBeInTheDocument();
+    expect(sectionFor("Service")).toHaveTextContent(NOT_COUNTED);
+    expect(sectionFor("Severity")).not.toHaveTextContent(NOT_COUNTED);
+    expect(sectionFor("Severity")).toHaveTextContent("712");
+
+    const facets: number = postCalls(FACETS_PATH).length;
+    fails = false;
+    await act(async () => {
+      fireEvent.click(retryIn(messages()[0]!));
+    });
+    await waitFor(() => {
+      expect(screen.queryByText(NOT_COUNTED)).not.toBeInTheDocument();
+    });
+    expect(postCalls(FACETS_PATH)).toHaveLength(facets + 1);
+  });
+
   test("a facets request that failed outright says the counts could not load, and why", async () => {
     facetsAnswer = () => {
       return new HTTPErrorResponse(

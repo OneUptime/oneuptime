@@ -226,7 +226,9 @@ impl ContextQuestion<'_> {
     async fn read(&self, stmt: &Statement) -> Result<Vec<Value>, AnalyticsApiError> {
         let settings = QuerySettings {
             stops_at_limit: true,
-            ..QuerySettings::interactive().with_bound_scan_memory(true)
+            ..QuerySettings::interactive()
+                .with_tier(QueryGuardrailTier::Interactive)
+                .with_bound_scan_memory(true)
         }
         .with_additional("optimize_read_in_order", SettingValue::Int(1));
         Ok(self

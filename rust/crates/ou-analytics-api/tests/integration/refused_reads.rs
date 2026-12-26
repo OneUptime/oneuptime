@@ -107,9 +107,9 @@ async fn a_search_that_is_too_large_says_so_and_is_no_error_of_the_server() -> T
             "Code: 158. DB::Exception: Limit for rows. (TOO_MANY_ROWS)".to_string(),
         )
     });
-    let [(method, uri, body), ..] = searches();
-    let (_, _, said) =
-        send_json_with_headers(&router, method, &uri, &owner_headers(), body).await?;
+    let [(method, _, body), ..] = searches();
+    let uri = "/telemetry/traces/histogram";
+    let (_, _, said) = send_json_with_headers(&router, method, uri, &owner_headers(), body).await?;
     assert_eq!(
         serde_json::from_str::<Value>(&said)?,
         json!({ "error": "This query would read more than 500 million rows, more than one query may read. Try a shorter time range or more specific filters." })

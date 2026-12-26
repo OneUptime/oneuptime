@@ -309,14 +309,22 @@ impl Default for QuerySettings {
 }
 
 impl QuerySettings {
-    /// Interactive read preset (`max_execution_time = 45`, `throw`, Interactive tier).
+    /// Preset of a read for a page: the time it may take, and nothing else. The range a page
+    /// shows holds some hundred million rows in a large project, and ClickHouse counts them all
+    /// against a limit before it reads the first. A read that has one names it with
+    /// [`Self::with_tier`].
     pub fn interactive() -> Self {
         Self {
             max_execution_time_secs: Some(INTERACTIVE_MAX_EXECUTION_TIME_SECS),
             timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
-            tier: Some(QueryGuardrailTier::Interactive),
             ..Self::default()
         }
+    }
+
+    /// Refuses the read once it goes past the bytes, the rows or the answer of `tier`.
+    pub fn with_tier(mut self, tier: QueryGuardrailTier) -> Self {
+        self.tier = Some(tier);
+        self
     }
 
     /// Preset of a lookup for a list to choose from (`max_execution_time = 10`, `throw`), which
@@ -335,24 +343,22 @@ impl QuerySettings {
         }
     }
 
-    /// Export read preset (`max_execution_time = 45`, `throw`, Export tier).
+    /// Export read preset (`max_execution_time = 45`, `throw`, Export tier). An export reads the
+    /// newest rows and stops at its `LIMIT`, however many more its range holds.
     pub fn export() -> Self {
         Self {
             max_execution_time_secs: Some(INTERACTIVE_MAX_EXECUTION_TIME_SECS),
             timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
             tier: Some(QueryGuardrailTier::Export),
+            stops_at_limit: true,
             ..Self::default()
         }
     }
 
-    /// Background scan preset (`max_execution_time = 45`, `throw`, Background tier).
+    /// Preset of a read of a job (`max_execution_time = 45`, `throw`): the time alone, as
+    /// [`Self::interactive`].
     pub fn background() -> Self {
-        Self {
-            max_execution_time_secs: Some(INTERACTIVE_MAX_EXECUTION_TIME_SECS),
-            timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
-            tier: Some(QueryGuardrailTier::Background),
-            ..Self::default()
-        }
+        Self::interactive()
     }
 
     /// Preset for `to_find_statement` (`max_execution_time = 45`, `throw`, `stops_at_limit`).

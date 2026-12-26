@@ -38,7 +38,19 @@ export interface FacetCountRequestPart {
 
 export interface FacetCountAnswer {
   facets: FacetData;
+  // The facets whose count the server stopped at its time limit.
   timedOutFacets: Array<string>;
+  /*
+   * The facets that were not counted for another reason, each with what the
+   * server says of it, or "". Left out when there are none.
+   */
+  failedFacets?: Record<string, string>;
+  /*
+   * The facets counted in the newest rows alone, of a range with more of
+   * them than are counted one by one, each with how many rows those are.
+   * Left out when there are none.
+   */
+  sampledFacets?: Record<string, number>;
 }
 
 /*
@@ -79,10 +91,33 @@ export const planFacetCountRequests: (data: {
   return parts;
 };
 
+// The answer without the lists that name no facet.
+const withoutEmptyLists: (
+  answer: Required<FacetCountAnswer>,
+) => FacetCountAnswer = (
+  answer: Required<FacetCountAnswer>,
+): FacetCountAnswer => {
+  const tidy: FacetCountAnswer = {
+    facets: answer.facets,
+    timedOutFacets: answer.timedOutFacets,
+  };
+
+  if (Object.keys(answer.failedFacets).length > 0) {
+    tidy.failedFacets = answer.failedFacets;
+  }
+
+  if (Object.keys(answer.sampledFacets).length > 0) {
+    tidy.sampledFacets = answer.sampledFacets;
+  }
+
+  return tidy;
+};
+
 /*
  * One answer from the answers to a plan's requests, in the plan's order:
  * each facet from the request that counted it (anything else an answer
- * carries is left out), and the facets each request was stopped on.
+ * carries is left out), and what each request says of the facets it did not
+ * count, or not in every row.
  */
 export const mergeFacetCountAnswers: (
   parts: ReadonlyArray<FacetCountRequestPart>,
@@ -93,6 +128,8 @@ export const mergeFacetCountAnswers: (
 ): FacetCountAnswer => {
   const facets: FacetData = {};
   const timedOut: Array<string> = [];
+  const failed: Record<string, string> = {};
+  const sampled: Record<string, number> = {};
 
   parts.forEach((part: FacetCountRequestPart, index: number): void => {
     const answer: FacetCountAnswer | undefined = answers[index];
@@ -111,11 +148,46 @@ export const mergeFacetCountAnswers: (
       if (answer.timedOutFacets?.includes(key) && !timedOut.includes(key)) {
         timedOut.push(key);
       }
+
+      const failure: string | undefined = answer.failedFacets?.[key];
+
+      if (failure !== undefined) {
+        failed[key] = failure;
+      }
+
+      const counted: number | undefined = answer.sampledFacets?.[key];
+
+      if (counted !== undefined) {
+        sampled[key] = counted;
+      }
     }
   });
 
-  return { facets: facets, timedOutFacets: timedOut };
+  return withoutEmptyLists({
+    facets: facets,
+    timedOutFacets: timedOut,
+    failedFacets: failed,
+    sampledFacets: sampled,
+  });
 };
+
+// The entries of an object an answer holds whose value is of the type meant.
+function readEntries<T>(
+  data: unknown,
+  isMeant: (value: unknown) => value is T,
+): Record<string, T> {
+  const entries: Record<string, T> = {};
+
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    for (const [key, value] of Object.entries(data)) {
+      if (isMeant(value)) {
+        entries[key] = value;
+      }
+    }
+  }
+
+  return entries;
+}
 
 // The facet answer an endpoint sent, read defensively.
 export const readFacetCountAnswer: (
@@ -126,7 +198,7 @@ export const readFacetCountAnswer: (
   const facets: unknown = data?.["facets"];
   const timedOutFacets: unknown = data?.["timedOutFacets"];
 
-  return {
+  return withoutEmptyLists({
     facets:
       facets && typeof facets === "object" && !Array.isArray(facets)
         ? (facets as FacetData)
@@ -138,5 +210,17 @@ export const readFacetCountAnswer: (
           },
         )
       : [],
-  };
+    failedFacets: readEntries<string>(
+      data?.["failedFacets"],
+      (value: unknown): value is string => {
+        return typeof value === "string";
+      },
+    ),
+    sampledFacets: readEntries<number>(
+      data?.["sampledFacets"],
+      (value: unknown): value is number => {
+        return typeof value === "number";
+      },
+    ),
+  });
 };

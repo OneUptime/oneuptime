@@ -275,7 +275,7 @@ fn counted(count: u64, thing: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::QuerySettings;
+    use crate::settings::{QueryGuardrailTier, QuerySettings};
     use reqwest::header::{HeaderName, HeaderValue};
 
     /// What a read of `sql` that ClickHouse answered `body` is told.
@@ -315,7 +315,8 @@ mod tests {
         let rows = "HTTP 500 Internal Server Error: Code: 158. DB::Exception: Limit for rows (controlled by 'max_rows_to_read' setting) exceeded, max rows: 500.00 million, current rows: 1.20 billion. (TOO_MANY_ROWS) (version 26.7.13.12 (official build))";
         let bytes = "HTTP 500 Internal Server Error: Code: 307. DB::Exception: Limit for (uncompressed) bytes to read exceeded, max bytes: 10.00 GiB, current bytes: 12.00 GiB. (TOO_MANY_BYTES) (version 26.7.13.12 (official build))";
         let answer = "HTTP 500 Internal Server Error: Code: 396. DB::Exception: Limit for result exceeded, max rows: 100.00 thousand, current rows: 131.07 thousand. (TOO_MANY_ROWS_OR_BYTES) (version 26.7.13.12 (official build))";
-        let interactive = format!("SELECT 1{}", QuerySettings::interactive().to_sql_clause());
+        let settings = QuerySettings::interactive().with_tier(QueryGuardrailTier::Interactive);
+        let interactive = format!("SELECT 1{}", settings.to_sql_clause());
         let ceilings = [("max_rows_to_read", 2_500), ("max_bytes_to_read", 500)];
 
         for (sql, ceilings, body, limit, message) in [

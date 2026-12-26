@@ -229,10 +229,9 @@ import { isExcludeFacetKey } from "Common/Types/Telemetry/FacetExcludeKey";
 import {
   FacetCountAnswer,
   FacetCountRequestPart,
-  mergeFacetCountAnswers,
   planFacetCountRequests,
-  readFacetCountAnswer,
 } from "Common/UI/Components/TelemetryViewer/FacetCountPlan";
+import { askFacetCounts } from "Common/UI/Components/TelemetryViewer/FacetCountRequests";
 import { shouldAdoptTimeRangeOverride } from "../../Utils/SharedTelemetryTimeCursor";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import {
@@ -1147,6 +1146,10 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
    * load at all: the sidebar says so instead of "No values" or zeros.
    */
   const [timedOutFacets, setTimedOutFacets] = useState<Array<string>>([]);
+  const [failedFacets, setFailedFacets] = useState<Record<string, string>>({});
+  const [sampledFacets, setSampledFacets] = useState<Record<string, number>>(
+    {},
+  );
   const [facetError, setFacetError] = useState<TelemetryLoadError | undefined>(
     undefined,
   );
@@ -2458,28 +2461,6 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       return facetsPayload;
     };
 
-    const facetsAnswer: () => Promise<FacetCountAnswer> =
-      async (): Promise<FacetCountAnswer> => {
-        const responses: Array<HTTPResponse<JSONObject>> = await Promise.all(
-          facetParts.map(
-            (
-              part: FacetCountRequestPart,
-            ): Promise<HTTPResponse<JSONObject>> => {
-              return postApi("/telemetry/traces/facets", facetsPayloadOf(part));
-            },
-          ),
-        );
-
-        return mergeFacetCountAnswers(
-          facetParts,
-          responses.map(
-            (response: HTTPResponse<JSONObject>): FacetCountAnswer => {
-              return readFacetCountAnswer(response.data);
-            },
-          ),
-        );
-      };
-
     const [histogramResult, facetsResult] = await Promise.allSettled([
       postApi(
         isLatencyChart
@@ -2487,7 +2468,12 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
           : "/telemetry/traces/histogram",
         histogramPayload,
       ),
-      facetsAnswer(),
+      askFacetCounts(
+        facetParts,
+        (part: FacetCountRequestPart): Promise<HTTPResponse<JSONObject>> => {
+          return postApi("/telemetry/traces/facets", facetsPayloadOf(part));
+        },
+      ),
     ]);
 
     // A newer window or filter asked again meanwhile: its answer wins.
@@ -2532,8 +2518,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     }
 
     if (facetsResult.status === "fulfilled") {
-      const facetsRaw: Record<string, Array<FacetValue>> = facetsResult.value
-        .facets;
+      const answer: FacetCountAnswer = facetsResult.value;
+      const facetsRaw: Record<string, Array<FacetValue>> = answer.facets;
 
       /*
        * statusCode values come back as numeric strings from ClickHouse — map
@@ -2578,18 +2564,26 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       setFacetData(mappedFacets);
 
       // The server names isEntrySpan / isRootSpan; the sidebar, Span Type.
-      const stopped: Array<string> = facetsResult.value.timedOutFacets;
+      const inSidebar: (facetKey: string) => string = (
+        facetKey: string,
+      ): string => {
+        return facetKey === "isRootSpan" || facetKey === "isEntrySpan"
+          ? SPAN_TYPE_FACET_KEY
+          : facetKey;
+      };
       setTimedOutFacets(
-        Array.from(
-          new Set<string>(
-            stopped.map((facetKey: string): string => {
-              return facetKey === "isRootSpan" || facetKey === "isEntrySpan"
-                ? SPAN_TYPE_FACET_KEY
-                : facetKey;
-            }),
+        Array.from(new Set<string>(answer.timedOutFacets.map(inSidebar))),
+      );
+      setFailedFacets(
+        Object.fromEntries(
+          Object.entries(answer.failedFacets || {}).map(
+            ([facetKey, reason]: [string, string]): [string, string] => {
+              return [inSidebar(facetKey), reason];
+            },
           ),
         ),
       );
+      setSampledFacets(answer.sampledFacets || {});
       setFacetError(undefined);
     } else {
       /*
@@ -2601,6 +2595,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         [SPAN_TYPE_FACET_KEY]: buildTraceSpanTypeFacetValues({}),
       });
       setTimedOutFacets([SPAN_TYPE_FACET_KEY]);
+      setFailedFacets({});
+      setSampledFacets({});
       setFacetError(TelemetryLoadErrorUtil.fromError(facetsResult.reason));
     }
 
@@ -4564,6 +4560,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       facetConfigs={facetConfigs}
       facetLoading={facetLoading}
       timedOutFacets={timedOutFacets}
+      failedFacets={failedFacets}
+      sampledFacets={sampledFacets}
       facetError={facetError}
       onRetryFacets={() => {
         void fetchHistogramAndFacets();

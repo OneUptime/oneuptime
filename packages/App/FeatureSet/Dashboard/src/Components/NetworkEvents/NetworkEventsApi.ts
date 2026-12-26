@@ -26,6 +26,7 @@ import OneUptimeDate from "Common/Types/Date";
 import Dictionary from "Common/Types/Dictionary";
 import { JSONObject } from "Common/Types/JSON";
 import SyslogAttribute from "Common/Types/Syslog/SyslogAttribute";
+import { requireFacetCounts } from "Common/UI/Components/TelemetryViewer/FacetCountRequests";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import AnalyticsModelAPI, {
@@ -141,6 +142,8 @@ export async function fetchNetworkEvents(data: {
       ),
     ]);
 
+  requireFacetCounts(facets.data);
+
   return {
     rows: toNetworkEventRows(logs.data.slice(0, NETWORK_EVENTS_PAGE_LIMIT)),
     // The list endpoint reads one row past the limit to say so.
@@ -219,6 +222,8 @@ export async function fetchNetworkEventsBackground(
       limit: 1,
     }),
   );
+
+  requireFacetCounts(facets.data);
 
   const facetsByKey: JSONObject =
     (facets.data["facets"] as JSONObject | undefined) || {};

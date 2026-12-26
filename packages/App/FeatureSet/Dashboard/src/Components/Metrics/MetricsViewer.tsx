@@ -18,6 +18,10 @@ import {
   FacetValue,
   SearchHelpRow,
 } from "Common/UI/Components/TelemetryViewer/types";
+import {
+  FacetCountAnswer,
+  readFacetCountAnswer,
+} from "Common/UI/Components/TelemetryViewer/FacetCountPlan";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
 import Service from "Common/Models/DatabaseModels/Service";
 import Incident from "Common/Models/DatabaseModels/Incident";
@@ -789,6 +793,7 @@ const MetricsViewer: FunctionComponent<Props> = (
    * (issue #4707): the sidebar says so instead of "No values" or zeros.
    */
   const [timedOutFacets, setTimedOutFacets] = useState<Array<string>>([]);
+  const [failedFacets, setFailedFacets] = useState<Record<string, string>>({});
   const [facetError, setFacetError] = useState<TelemetryLoadError | undefined>(
     undefined,
   );
@@ -1994,19 +1999,16 @@ const MetricsViewer: FunctionComponent<Props> = (
         "/telemetry/metrics/facets",
         payload,
       );
-      const facets: FacetData = (response.data["facets"] ||
-        {}) as unknown as FacetData;
-      setFacetData(facets);
-      setTimedOutFacets(
-        Array.isArray(response.data["timedOutFacets"])
-          ? (response.data["timedOutFacets"] as Array<string>)
-          : [],
-      );
+      const answer: FacetCountAnswer = readFacetCountAnswer(response.data);
+      setFacetData(answer.facets);
+      setTimedOutFacets(answer.timedOutFacets);
+      setFailedFacets(answer.failedFacets || {});
       setFacetError(undefined);
     } catch (err) {
       // Non-critical: the sidebar says why the facets are missing.
       setFacetData({});
       setTimedOutFacets([]);
+      setFailedFacets({});
       setFacetError(TelemetryLoadErrorUtil.fromError(err));
     } finally {
       setFacetLoading(false);
@@ -2767,6 +2769,7 @@ const MetricsViewer: FunctionComponent<Props> = (
         facetConfigs={facetConfigs}
         facetLoading={facetLoading}
         timedOutFacets={timedOutFacets}
+        failedFacets={failedFacets}
         facetError={facetError}
         onRetryFacets={() => {
           void fetchFacets();

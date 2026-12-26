@@ -163,6 +163,28 @@ describe("mergeFacetCountAnswers", () => {
     expect(merged.timedOutFacets).toEqual(["statusCode", "hostId", "kind"]);
   });
 
+  test("what a request says of a facet it did not count, or not in every row, is kept for its own facets", () => {
+    const merged: FacetCountAnswer = mergeFacetCountAnswers(parts, [
+      {
+        facets: { statusCode: [] },
+        timedOutFacets: [],
+        failedFacets: { statusCode: "Too many rows.", kind: "Not its own." },
+      },
+      {
+        facets: { kind: [{ value: "SPAN_KIND_SERVER", count: 4 }] },
+        timedOutFacets: [],
+        failedFacets: { hostId: "" },
+        sampledFacets: { kind: 10000, statusCode: 5 },
+      },
+    ]);
+
+    expect(merged.failedFacets).toEqual({
+      statusCode: "Too many rows.",
+      hostId: "",
+    });
+    expect(merged.sampledFacets).toEqual({ kind: 10000 });
+  });
+
   test("a missing answer leaves its facets out instead of throwing", () => {
     const merged: FacetCountAnswer = mergeFacetCountAnswers(parts, [
       {
@@ -188,12 +210,30 @@ describe("readFacetCountAnswer", () => {
     });
   });
 
+  test("reads the facets that failed, and those counted in the newest rows alone", () => {
+    expect(
+      readFacetCountAnswer({
+        facets: {},
+        timedOutFacets: [],
+        failedFacets: { kind: "Too many rows.", name: "", hostId: 4 },
+        sampledFacets: { name: 10000, kind: "many" },
+      }),
+    ).toEqual({
+      facets: {},
+      timedOutFacets: [],
+      failedFacets: { kind: "Too many rows.", name: "" },
+      sampledFacets: { name: 10000 },
+    });
+  });
+
   test("anything else reads as no facets and nothing stopped", () => {
     for (const data of [
       null,
       undefined,
       {},
       { facets: [], timedOutFacets: "kind" },
+      { failedFacets: ["kind"], sampledFacets: null },
+      { failedFacets: {}, sampledFacets: {} },
       { facets: "x", timedOutFacets: [1, null] },
     ]) {
       expect(

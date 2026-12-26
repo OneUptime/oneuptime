@@ -121,7 +121,10 @@ pub(super) async fn metrics_for_trace(
 
     let rows = st
         .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .query_statement_json_values(
+            &stmt,
+            &QuerySettings::interactive().with_tier(QueryGuardrailTier::Interactive),
+        )
         .await?;
     let items: Vec<Value> = rows
         .iter()
