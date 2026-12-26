@@ -143,7 +143,6 @@ async fn validation_and_exec_covers_bash_kubectl_resource_refresh_revocation_and
         resources: vec![resource_target],
         held_resources: Vec::new(),
         breaker_tripped_resources: Vec::new(),
-        is_cluster_round: false,
     });
 
     // 1. Common validation failures (bad stepType, Ssh, empty command, too long, missing rationale/expectedEffect, long rollback)
@@ -545,7 +544,6 @@ async fn acquire_slot_guards_and_record_and_run_cover_breakers_holds_missing_ids
         resources: Vec::new(),
         held_resources: Vec::new(),
         breaker_tripped_resources: Vec::new(),
-        is_cluster_round: false,
     });
 
     let base_cmd = |step_type: CommandStepType,

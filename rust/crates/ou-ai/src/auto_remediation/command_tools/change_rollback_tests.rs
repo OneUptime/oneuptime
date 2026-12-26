@@ -162,6 +162,36 @@ fn steps(plan: &[PlanCommand]) -> Vec<(i64, &str)> {
 }
 
 #[tokio::test]
+async fn every_fix_that_may_change_a_cluster_is_offered_it() -> TestResult {
+    let shop = ou_testkit::or_skip!(Shop::new().await?);
+    let is_offered = |config: CommandToolkitConfig| {
+        let tools = RemediationCommandToolkit::new(config).run_tools();
+        let mut names = tools.iter().map(|tool| tool.definition().name);
+        names.any(|name| name == "roll_back_change")
+    };
+    let toolkit = shop.toolkit(ToolkitMode::Suggest, &shop.reads);
+    let on_cluster = CommandToolkitConfig::clone(&toolkit.config);
+    // A rule's fix may run commands on Runners beside those on the cluster.
+    let of_rule = CommandToolkitConfig {
+        allow_bash: true,
+        ..on_cluster.clone()
+    };
+    let on_runners = CommandToolkitConfig {
+        clusters: Vec::new(),
+        ..of_rule.clone()
+    };
+    let without_changes = CommandToolkitConfig {
+        clickhouse: None,
+        ..on_cluster.clone()
+    };
+    assert!(is_offered(on_cluster));
+    assert!(is_offered(of_rule));
+    assert!(!is_offered(on_runners));
+    assert!(!is_offered(without_changes));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_rollout_of_another_cluster_is_not_undone_on_this_one() -> TestResult {
     let shop = ou_testkit::or_skip!(Shop::new().await?);
     // The other cluster has the same name, and a Deployment of the same name.

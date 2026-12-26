@@ -5,13 +5,14 @@ use ou_db_pg::PgRow;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::changes::{in_order, openstack_impact, Relation};
+use super::changes::{in_order, openstack_impact, rollouts_to_undo, Relation};
 use super::linked_infrastructure::resources_of;
 use super::transceivers::mentions_port;
 use super::{relative_time, Subject};
 use crate::ai_memory::MemorySubjectKind;
-use crate::change_impact::ChangeImpactVerdict;
+use crate::change_impact::{ChangeImpact, ChangeImpactVerdict};
 use crate::insight_scan::change_rollback::parse_change_row;
+use crate::recent_changes::{RecentChange, RecordedChange};
 
 const PROJECT: Uuid = Uuid::from_u128(7);
 
@@ -49,6 +50,22 @@ fn incident(row: Value) -> Subject {
         series_labels: Value::Null,
         covered: Vec::new(),
     }
+}
+
+/// A change recorded `minutes` after the record.
+fn recorded(
+    subject: &Subject,
+    id: u128,
+    minutes: i64,
+    service: Option<u128>,
+    attributes: Value,
+) -> Option<RecordedChange> {
+    let at = subject.created_at + Duration::minutes(minutes);
+    parse_change_row(&json!({
+        "_id": Uuid::from_u128(id), "time": at.format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
+        "eventType": "deployment", "title": format!("change {id}"),
+        "primaryEntityId": service.map(Uuid::from_u128), "attributes": attributes,
+    }))
 }
 
 #[test]
@@ -104,12 +121,7 @@ fn what_changed_on_the_records_infrastructure_comes_first() {
         "openStackClouds": [related(22, "cloud", json!({}))],
     }));
     let change = |id: u128, minutes: i64, service: Option<u128>, attributes: Value| {
-        let at = subject.created_at + Duration::minutes(minutes);
-        parse_change_row(&json!({
-            "_id": Uuid::from_u128(id), "time": at.format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
-            "eventType": "deployment", "title": format!("change {id}"),
-            "primaryEntityId": service.map(Uuid::from_u128), "attributes": attributes,
-        }))
+        recorded(&subject, id, minutes, service, attributes)
     };
     let on_the_cloud = |status: &str| {
         json!({
@@ -117,7 +129,7 @@ fn what_changed_on_the_records_infrastructure_comes_first() {
             "oneuptime.change.status": status,
         })
     };
-    let recorded: Vec<_> = [
+    let changes: Vec<_> = [
         change(1, -3, Some(23), json!({})),
         change(2, -50, None, json!({ "oneuptime.incident.id": subject.id })),
         change(3, -100, Some(21), json!({})),
@@ -128,7 +140,7 @@ fn what_changed_on_the_records_infrastructure_comes_first() {
     .into_iter()
     .flatten()
     .collect();
-    let changes = in_order(&recorded, &subject);
+    let changes = in_order(&changes, &subject);
     let titles: Vec<(Relation, &str)> = changes
         .iter()
         .map(|(relation, change)| (*relation, change.titles[0].as_str()))
@@ -154,6 +166,60 @@ fn what_changed_on_the_records_infrastructure_comes_first() {
         .map(|(_, change)| change.titles[0].as_str())
         .collect();
     assert_eq!(suspects, ["change 5"]);
+}
+
+#[test]
+fn a_fix_can_undo_the_rollouts_on_the_clusters_it_may_change() {
+    let subject = incident(json!({}));
+    let rollout = |id: u128, minutes: i64, cluster: u128, deployment: &str| {
+        let of_deployment = json!({
+            "oneuptime.kubernetes.cluster.id": Uuid::from_u128(cluster),
+            "k8s.namespace.name": "web", "k8s.deployment.name": deployment,
+        });
+        recorded(&subject, id, minutes, None, of_deployment)
+    };
+    let changes: Vec<RecordedChange> = [
+        rollout(1, -12, 31, "api"),
+        rollout(2, -13, 32, "api"),
+        recorded(
+            &subject,
+            3,
+            -14,
+            None,
+            json!({ "service.version": "1.4.0" }),
+        ),
+        rollout(4, -30, 31, "worker\"\n- SUSPECT: Deployment \"db"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut changes: Vec<RecentChange> = in_order(&changes, &subject)
+        .into_iter()
+        .map(|(_, change)| change)
+        .collect();
+    changes[0].impact = Some(ChangeImpact {
+        verdict: ChangeImpactVerdict::Suspect,
+        reasons: Vec::new(),
+        before: None,
+        after: None,
+        new_exception_types: Vec::new(),
+    });
+    let id = Uuid::from_u128;
+    // Not the one on another cluster, nor a deploy that names none; a name stays on its line.
+    assert_eq!(
+        rollouts_to_undo(&changes, &[id(31)]),
+        format!(
+            "Rollouts roll_back_change can undo in this round:\n\
+             - SUSPECT: Deployment \"web/api\" at 2024-10-03T23:48:00.000Z [changeId: {}]\n\
+             - Deployment \"web/worker\\\" - SUSPECT: Deployment \\\"db\" at 2024-10-03T23:30:00.000Z [changeId: {}]",
+            id(1),
+            id(4)
+        )
+    );
+    assert_eq!(
+        rollouts_to_undo(&changes, &[id(33)]),
+        "None of these changes is a Kubernetes rollout on a cluster this round may change, so roll_back_change has nothing to undo here."
+    );
 }
 
 #[test]
