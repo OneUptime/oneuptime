@@ -149,10 +149,11 @@ async fn a_persons_sessions_are_recorded_from_sign_in_to_end(world: &World) -> T
     assert_eq!(signed_in.ip_address.as_deref(), Some("203.0.113.7"));
     assert_eq!(signed_in.signed_in_at, None);
 
+    let (user, elsewhere) = (world.user.to_string(), Some("198.51.100.9"));
     assert!(
         world
             .store
-            .revoke_session(&session, Some(&world.user.to_string()))
+            .revoke_session(&session, Some(&user), elsewhere)
             .await?
     );
     let signed_out = world.last()?;
@@ -160,6 +161,8 @@ async fn a_persons_sessions_are_recorded_from_sign_in_to_end(world: &World) -> T
         (signed_out.action, signed_out.reason.as_deref()),
         (SessionAuditAction::SignOut, Some("Signed out"))
     );
+    // They signed out from there, wherever the session was used last.
+    assert_eq!(signed_out.ip_address.as_deref(), elsewhere);
     // Its end says the same of its sign-in, and when that was.
     assert_eq!(signed_out.sign_in_method, signed_in.sign_in_method);
     assert_eq!(signed_out.device, signed_in.device);
@@ -170,7 +173,7 @@ async fn a_persons_sessions_are_recorded_from_sign_in_to_end(world: &World) -> T
     let seen = world.recorder.session_events().len();
     world
         .store
-        .revoke_session(&session, Some(&world.user.to_string()))
+        .revoke_session(&session, Some(&user), elsewhere)
         .await?;
     world
         .store
@@ -227,7 +230,7 @@ async fn a_persons_sessions_are_recorded_from_sign_in_to_end(world: &World) -> T
 /// recorded by the table's hooks.
 async fn a_session_revoked_by_a_write_is_recorded_once(world: &World) -> TestResult {
     let (ended, live) = (world.sign_in().await?, world.sign_in().await?);
-    world.store.revoke_session(&ended, None).await?;
+    world.store.revoke_session(&ended, None, None).await?;
     let seen = world.recorder.session_events().len();
     let sessions = find_table("UserSession").ok_or("no UserSession table")?;
     let revoke_every_session = || {

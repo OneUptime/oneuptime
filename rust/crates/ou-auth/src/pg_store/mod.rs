@@ -289,10 +289,11 @@ impl PgIdentityStore {
 
     /// `UserSessionService.endSessionsEverywhere`: the sessions a write has just ended
     /// (`ended`) are refused at once on every server, and the live updates opened with them
-    /// end. None ended, nothing is said. Each end then goes into the audit log.
-    async fn end_sessions_everywhere(&self, ended: Vec<Uuid>) {
+    /// end. None ended, nothing is said. Each end then goes into the audit log, a sign-out as
+    /// one from `signed_out_from`.
+    async fn end_sessions_everywhere(&self, ended: Vec<Uuid>, signed_out_from: Option<&str>) {
         self.announce_ended(&ended).await;
-        self.record_ended(&ended).await;
+        self.record_ended(&ended, signed_out_from).await;
     }
 
     /// The announcement of [`Self::end_sessions_everywhere`] alone.
@@ -309,9 +310,9 @@ impl PgIdentityStore {
     }
 
     /// The audit log entries of [`Self::end_sessions_everywhere`] alone.
-    async fn record_ended(&self, ended: &[Uuid]) {
+    async fn record_ended(&self, ended: &[Uuid], signed_out_from: Option<&str>) {
         if let (Some(audit), false) = (&self.session_audit, ended.is_empty()) {
-            audit.ended(SessionKind::User, ended, None).await;
+            audit.ended(SessionKind::User, ended, signed_out_from).await;
         }
     }
 

@@ -548,7 +548,7 @@ async fn rows_rust_writes_are_read_by_node() -> TestResult {
     assert_eq!(row.try_get::<String, _>("createdByActorType")?, "System");
 
     // Signed out: ended as Node ends a session, and Node finds it no more.
-    assert!(store.revoke_session(&session.id, Some(ADA)).await?);
+    assert!(store.revoke_session(&session.id, Some(ADA), None).await?);
     assert!(node_finds().await?.is_none());
     let ended = sqlx::query(
         r#"SELECT "isRevoked", "revokedAt", "revokedReason", "version" FROM "UserSession"
@@ -563,7 +563,7 @@ async fn rows_rust_writes_are_read_by_node() -> TestResult {
     assert_eq!(ended.try_get::<String, _>("revokedReason")?, "User logout");
     assert_eq!(ended.try_get::<i32, _>("version")?, 2);
     // A session already ended is not ended again.
-    assert!(!store.revoke_session(&session.id, Some(ADA)).await?);
+    assert!(!store.revoke_session(&session.id, Some(ADA), None).await?);
 
     // A reset password ends every session, kept with its reason.
     let other = store.create_session(ADA, true, None, None).await?;
@@ -668,12 +668,12 @@ async fn the_sessions_a_write_ends_are_announced_as_node_announces_them() -> Tes
     let announced = Arc::new(Announced::default());
     let store = store(&pool).with_access_changes(announced.clone());
 
-    assert!(store.revoke_session(oldest, Some(ADA)).await?);
+    assert!(store.revoke_session(oldest, Some(ADA), None).await?);
     assert_eq!(announced.take(), [ended(&[oldest])]);
-    assert!(!store.revoke_session(oldest, Some(ADA)).await?);
+    assert!(!store.revoke_session(oldest, Some(ADA), None).await?);
     assert_eq!(announced.take(), Vec::<AccessChange>::new());
 
-    assert_eq!(store.revoke_other_sessions(ADA, newest).await?, 3);
+    assert_eq!(store.revoke_other_sessions(ADA, newest, None).await?, 3);
     assert_eq!(announced.take(), [ended(&[fourth, second, third])]);
 
     let ada = store.find_user_by_id(ADA).await?.ok_or("no account")?;

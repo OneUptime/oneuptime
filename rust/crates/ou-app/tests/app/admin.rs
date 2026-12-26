@@ -169,7 +169,9 @@ async fn the_page_is_refused_to_whoever_signed_in_is_not_a_master_admin() -> Tes
     assert!(access.refusal(&cookie(&admin)?).await.is_some());
 
     // A session that has ended is none: the page loads.
-    store.revoke_session(&member_session, Some(MEMBER)).await?;
+    store
+        .revoke_session(&member_session, Some(MEMBER), None)
+        .await?;
     assert_eq!(
         access.read_session(&cookie(&member)?).await?,
         RequestSession::Invalid

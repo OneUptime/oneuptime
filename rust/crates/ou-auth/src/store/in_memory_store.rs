@@ -508,6 +508,7 @@ impl IdentityStore for InMemoryIdentityStore {
         &self,
         session_id: &str,
         user_id: Option<&str>,
+        _signed_out_from: Option<&str>,
     ) -> Result<bool, AuthError> {
         let mut guard = self.inner.write();
         if guard.is_session_revocation_down {
@@ -528,6 +529,7 @@ impl IdentityStore for InMemoryIdentityStore {
         &self,
         user_id: &str,
         except_session_id: &str,
+        _signed_out_from: Option<&str>,
     ) -> Result<usize, AuthError> {
         let mut guard = self.inner.write();
         let mut count = 0;

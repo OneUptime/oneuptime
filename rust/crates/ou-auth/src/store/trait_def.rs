@@ -241,18 +241,21 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     async fn list_user_sessions(&self, user_id: &str) -> Result<Vec<UserSessionRecord>, AuthError>;
     /// Ends a live session (if owned by `user_id`, or whoever's it is when
     /// `user_id` is `None`), as a sign-out ends it; `false` when there was
-    /// no such live session.
+    /// no such live session. `signed_out_from` is the address of the request
+    /// that asked for it.
     async fn revoke_session(
         &self,
         session_id: &str,
         user_id: Option<&str>,
+        signed_out_from: Option<&str>,
     ) -> Result<bool, AuthError>;
     /// Ends all live sessions of `user_id` but `except_session_id`, as a
-    /// sign-out ends them.
+    /// sign-out from `signed_out_from` ends them.
     async fn revoke_other_sessions(
         &self,
         user_id: &str,
         except_session_id: &str,
+        signed_out_from: Option<&str>,
     ) -> Result<usize, AuthError>;
     /// Keeps on session `session_id` the SAML sign-in that gave it.
     async fn record_session_saml_sign_in(
