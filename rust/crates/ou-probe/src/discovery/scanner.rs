@@ -581,22 +581,18 @@ impl SnmpSweep<'_> {
                     }
                     let poll_cfg = poll_config_of(&host, cfg, params.snmp_timeout_ms);
                     let (found, err) = probe_host_with_snmp_config(&poll_cfg, &cfg.id).await;
-                    if let Some(disc) = found {
+                    if let Some(mut disc) = found {
                         record.snmp_responder_count.fetch_add(1, Ordering::Relaxed);
                         *record
                             .success_by_config
                             .lock()
                             .entry(cfg.id.clone())
                             .or_insert(0) += 1;
-                        let sys_object_id = disc.sys_object_id.clone();
+                        // A rule may import the host as soon as a report lists it, and names it
+                        // then, by its MAC address for example. So none lists it without.
+                        disc.hardware =
+                            read_scanned_hardware(&poll_cfg, disc.sys_object_id.as_deref()).await;
                         record.discovered.lock().push(disc);
-                        // The host is found and counted by now, whatever it says of its hardware.
-                        let hardware =
-                            read_scanned_hardware(&poll_cfg, sys_object_id.as_deref()).await;
-                        let mut entries = record.discovered.lock();
-                        if let Some(entry) = entries.iter_mut().rfind(|e| e.ip_address == host) {
-                            entry.hardware = hardware;
-                        }
                         matched = true;
                         break;
                     }

@@ -51,6 +51,29 @@ pub(crate) fn given(text: Option<&str>) -> Option<&str> {
     text.map(js::trim).filter(|text| !text.is_empty())
 }
 
+/// Whether this is what an SNMP agent answers for itself. It says who wrote the agent, not who
+/// made the device.
+fn is_agent(vendor: &str) -> bool {
+    vendor.eq_ignore_ascii_case("net-snmp")
+}
+
+/// Who made a host that a scan found, by every name a rule may know them by: the one its object
+/// identifier is registered to, and the one its description says, which its page will show once
+/// it is imported. An SNMP agent's name comes after both.
+pub fn makers_of_scanned(sys_object_id: Option<&str>, sys_descr: Option<&str>) -> Vec<String> {
+    let on_its_page = ManufacturerInputs {
+        sys_descr,
+        sys_object_id,
+        ..ManufacturerInputs::default()
+    }
+    .manufacturer();
+    let registered = vendor_name(sys_object_id, sys_descr).map(str::to_string);
+    let mut makers: Vec<String> = registered.into_iter().chain(on_its_page).collect();
+    makers.dedup();
+    makers.sort_by_key(|maker| is_agent(maker));
+    makers
+}
+
 impl<'a> ManufacturerInputs<'a> {
     /// What a create or an update sends of them.
     pub fn of_row(row: &'a Map<String, Value>) -> Self {
@@ -102,7 +125,6 @@ impl<'a> ManufacturerInputs<'a> {
 
     /// The manufacturer, as the column holds it (`getStoredNetworkDeviceManufacturer`).
     pub fn manufacturer(&self) -> Option<String> {
-        let is_agent = |vendor: &str| vendor.eq_ignore_ascii_case("net-snmp");
         let sys_descr = self.answered(self.sys_descr, "sysDescr");
         let sys_object_id = self.answered(self.sys_object_id, "sysObjectId");
         let from_enterprise = vendor_name(sys_object_id, sys_descr);

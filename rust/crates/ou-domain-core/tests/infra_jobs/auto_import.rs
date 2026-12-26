@@ -47,7 +47,9 @@ pub(crate) fn hooked_deps(pool: &PgPool) -> Result<ExecutorDeps, AnyError> {
     ))
 }
 
-async fn project_and_probe(conn: &mut PgConnection) -> Result<(Uuid, Uuid), sqlx::Error> {
+pub(crate) async fn project_and_probe(
+    conn: &mut PgConnection,
+) -> Result<(Uuid, Uuid), sqlx::Error> {
     let project: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Project" ("name", "slug", "version") VALUES ('Network', 'network-' || gen_random_uuid(), 1)
            RETURNING "_id""#,
@@ -66,7 +68,7 @@ async fn project_and_probe(conn: &mut PgConnection) -> Result<(Uuid, Uuid), sqlx
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn insert_rule(
+pub(crate) async fn insert_rule(
     conn: &mut PgConnection,
     project: Uuid,
     name: &str,
@@ -330,7 +332,11 @@ async fn ping_template(conn: &mut PgConnection, project: Uuid) -> Result<Uuid, s
 }
 
 /// The device at `hostname`, as its row reads.
-async fn device(pool: &PgPool, project: Uuid, hostname: &str) -> Result<Value, AnyError> {
+pub(crate) async fn device(
+    pool: &PgPool,
+    project: Uuid,
+    hostname: &str,
+) -> Result<Value, AnyError> {
     Ok(sqlx::query_scalar(
         r#"SELECT to_jsonb(d) FROM "NetworkDevice" d
            WHERE "projectId" = $1 AND "hostname" = $2 AND "deletedAt" IS NULL"#,
