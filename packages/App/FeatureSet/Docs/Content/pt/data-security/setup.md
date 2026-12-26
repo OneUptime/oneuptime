@@ -268,7 +268,7 @@ Ela nunca guarda um valor bruto. Cada tipo de valor é mascarado para que uma pe
 | Uma marcação de documento | A marcação como está escrita, como "Confidential": ela diz o que o documento é |
 | Qualquer outra coisa | Os dois a quatro últimos caracteres, com os separadores mantidos, como `***-**-6789` |
 
-Desative **Manter amostras mascaradas** nas configurações do projeto para guardar só contagens: a partir da próxima varredura de cada repositório, as descobertas que ela grava não guardam amostras.
+Desative **Manter amostras mascaradas** nas configurações do projeto para guardar só contagens. As amostras de todas as descobertas do projeto são então excluídas, também nos repositórios que não são mais varridos, e uma varredura em andamento não guarda nenhuma. Se você ativar de novo, uma descoberta recebe amostras a partir da próxima varredura do seu repositório.
 
 As cópias de dados entre repositórios são encontradas por impressões digitais, não por valores: 128 números de 16 bits para cada tipo de dados, com hash feito com uma chave do próprio projeto (veja [Como as impressões digitais permanecem privadas](/docs/data-security/flows-access-residency#como-as-impressões-digitais-continuam-privadas)).
 

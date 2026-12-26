@@ -3,15 +3,18 @@
 //! row. The scan limits are held to ranges a scan can honour - enough to find data, never
 //! enough to read a store whole or hold a worker for an hour - and content scanning turned
 //! back on makes the project's stores due at once, the probes that scan some of them told within
-//! seconds rather than at their fallback poll.
+//! seconds rather than at their fallback poll. Masked samples turned off are taken out of every
+//! finding the project has.
 
 use super::common::{id_of, now, select, table, SecurityDataHookDeps};
 use super::content_scans_due::ScansDue;
 use super::data_rows::{any_of, root};
 use super::probe_stores::{make_due_now, tell_probes, DueColumn, ProbeStores};
+use crate::kept_by_choice::KeptByChoice;
 use async_trait::async_trait;
 use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
 use serde_json::{Map, Value};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// A scan limit's range, and its name on the settings page (`DataSecurityLimitRange`).
@@ -134,9 +137,10 @@ impl ModelHooks for DataSecuritySettingHooks {
     async fn on_before_create(
         &self,
         _ctx: HookContext<'_>,
-        create_by: CreateBy,
+        mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         check_limits(&create_by.data)?;
+        create_by.writes.push(Arc::new(KeptByChoice::MaskedSamples));
         Ok(OnCreate::new(create_by))
     }
 
@@ -147,6 +151,7 @@ impl ModelHooks for DataSecuritySettingHooks {
     ) -> Result<OnUpdate, DbError> {
         check_limits(&update_by.data)?;
         ScansDue::Project.go_with(&mut update_by);
+        KeptByChoice::MaskedSamples.go_with(&mut update_by);
         Ok(OnUpdate::new(update_by))
     }
 

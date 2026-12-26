@@ -378,6 +378,9 @@ rust/crates/ou-domain-platform/src/data_security/routes.rs
 rust/crates/ou-domain-platform/src/data_security/telemetry/scrub_it.rs
   save_proven_scrub_it_rule: UPDATE {table_name} - the scrub rules have no workflows
 
+rust/crates/ou-domain-platform/src/kept_by_choice.rs
+  empty_failing_rows: UPDATE DataCheck - Node: DataCheckService.clearFailingRowsOfProject, without hooks
+
 rust/crates/ou-domain-platform/src/pg_forms_security/security.rs
   resolve_or_create_case_status: INSERT SecurityCaseStatus - only for a store without PostgreSQL, as tests use
   resolve_or_create_case_priority: INSERT SecurityCasePriority - only for a store without PostgreSQL, as tests use
@@ -463,9 +466,6 @@ rust/crates/ou-domain-platform/src/security_case_targets.rs
 
 rust/crates/ou-domain-platform/src/security_data_hooks/content_scans_due.rs
   write: UPDATE DataStore - due now; the end of the scan tells when it is due next
-
-rust/crates/ou-domain-platform/src/security_data_hooks/data_observability_setting.rs
-  clear_failing_rows_of_project: UPDATE DataCheck - Node: DataCheckService.clearFailingRowsOfProject, without hooks
 
 rust/crates/ou-domain-platform/src/security_data_hooks/detection_rule.rs
   on_update_success: UPDATE DetectionRule - Node: DetectionRuleService.onUpdateSuccess, without hooks

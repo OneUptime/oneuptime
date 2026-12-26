@@ -248,7 +248,7 @@ pub fn register_model_hooks(
     registry.register_additional("DataSource", Arc::new(DataSourceHooks))?;
     registry.register_additional(
         "DataObservabilitySetting",
-        Arc::new(DataObservabilitySettingHooks::new(deps.clone())),
+        Arc::new(DataObservabilitySettingHooks),
     )?;
     registry.register_additional(
         "DataSecuritySetting",

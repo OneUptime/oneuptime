@@ -214,15 +214,7 @@ async fn work_of(
     .await
     .map_err(failed)?;
     if !plan.refused.is_empty() {
-        record_check_results(
-            ctx.pool,
-            ctx.service,
-            ctx.writer,
-            &store.ingest,
-            &plan.refused,
-            now,
-        )
-        .await?;
+        record_check_results(ctx.pool, ctx.writer, &store.ingest, &plan.refused, now).await?;
     }
     let variable = &store.connection_variable;
     if !is_read_by_earlier_probes(variable) {

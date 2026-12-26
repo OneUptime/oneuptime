@@ -268,7 +268,7 @@ Elle ne conserve jamais une valeur brute. Chaque sorte de valeur est masquée de
 | Un marquage de document | Le marquage tel qu'il est écrit, comme « Confidentiel » : il dit ce qu'est le document |
 | Tout le reste | Ses deux à quatre derniers caractères, séparateurs conservés, comme `***-**-6789` |
 
-Désactivez **Conserver les échantillons masqués** dans les paramètres du projet pour ne conserver que des comptages : dès la prochaine analyse de chaque magasin de données, les détections qu'elle écrit ne conservent aucun échantillon.
+Désactivez **Conserver les échantillons masqués** dans les paramètres du projet pour ne conserver que des comptages. Les échantillons de toutes les détections du projet sont alors supprimés, même dans les magasins de données qui ne sont plus analysés, et une analyse en cours n'en conserve aucun. Si vous le réactivez, une détection reçoit des échantillons dès la prochaine analyse de son magasin de données.
 
 Les copies de données entre magasins de données sont trouvées par empreintes, pas par valeurs : 128 nombres de 16 bits pour chaque type de données, hachés avec une clé propre au projet (voir [Comment les empreintes restent privées](/docs/data-security/flows-access-residency#comment-les-empreintes-restent-privées)).
 

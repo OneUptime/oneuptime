@@ -268,7 +268,7 @@ Einen Rohwert behält er nie. Jede Art von Wert wird so maskiert, dass ein Mensc
 | Eine Dokumentkennzeichnung | Die Kennzeichnung, wie sie geschrieben ist, etwa „Vertraulich“: Sie sagt, was das Dokument ist |
 | Alles andere | Seine letzten zwei bis vier Zeichen, mit erhaltenen Trennzeichen, etwa `***-**-6789` |
 
-Schalten Sie **Maskierte Stichproben behalten** in den Einstellungen des Projekts aus, um nur Zählungen zu behalten: Ab dem nächsten Scan jedes Datenspeichers behalten die Funde, die er schreibt, keine Stichproben.
+Schalten Sie **Maskierte Stichproben behalten** in den Einstellungen des Projekts aus, um nur Zählungen zu behalten. Dann werden die Stichproben aller Funde des Projekts gelöscht, auch in Datenspeichern, die nicht mehr gescannt werden, und ein laufender Scan behält keine. Schalten Sie es wieder ein, bekommt ein Fund ab dem nächsten Scan seines Datenspeichers Stichproben.
 
 Kopien von Daten zwischen Datenspeichern werden anhand von Fingerabdrücken gefunden, nicht anhand von Werten: 128 Zahlen zu je 16 Bit für jeden Datentyp, gehasht mit einem eigenen Schlüssel des Projekts (siehe [Wie Fingerabdrücke privat bleiben](/docs/data-security/flows-access-residency#wie-fingerabdrücke-privat-bleiben)).
 

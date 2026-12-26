@@ -268,7 +268,7 @@ Ze bewaart nooit een ruwe waarde. Elke soort waarde wordt zo gemaskeerd dat een 
 | Een documentmarkering | De markering zoals ze is geschreven, zoals "Confidential": die zegt wat het document is |
 | Al het andere | De laatste twee tot vier tekens, met behoud van scheidingstekens, zoals `***-**-6789` |
 
-Zet **Gemaskeerde voorbeelden bewaren** uit in de instellingen van het project om alleen tellingen te bewaren: vanaf de volgende scan van elke opslag bewaren de bevindingen die hij schrijft geen voorbeelden.
+Zet **Gemaskeerde voorbeelden bewaren** uit in de instellingen van het project om alleen tellingen te bewaren. Dan worden de voorbeelden van alle bevindingen van het project verwijderd, ook in opslagen die niet meer worden gescand, en een scan die bezig is bewaart er geen. Zet je het weer aan, dan krijgt een bevinding voorbeelden vanaf de volgende scan van haar opslag.
 
 Kopieën van gegevens tussen opslagen worden gevonden via vingerafdrukken, niet via waarden: 128 getallen van 16 bits voor elk gegevenstype, gehasht met een eigen sleutel van het project (zie [Hoe vingerafdrukken privé blijven](/docs/data-security/flows-access-residency#hoe-vingerafdrukken-privé-blijven)).
 

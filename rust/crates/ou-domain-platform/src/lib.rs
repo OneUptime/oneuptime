@@ -39,6 +39,7 @@ mod error_answers_tests;
 pub mod external_calendar_read_now;
 pub mod file_response;
 pub mod ical_shortlink_import_ops;
+mod kept_by_choice;
 pub mod live_data_source;
 pub mod maintenance_calendar;
 pub mod message_queue_topology;

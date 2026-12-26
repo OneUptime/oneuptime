@@ -1,14 +1,25 @@
 //! `DataObservabilitySetting` and `DataSecuritySetting`: a project's settings are refused, in
 //! Node's words, outside their ranges; failing-row capture turned off deletes the rows the
-//! project's checks kept, content scanning turned on makes its stores due at once and tells the
-//! probes that scan some of them, and scans asked for more often are due sooner (#20406).
+//! project's checks kept, also those of a check that runs at that moment (#20586), content
+//! scanning turned on makes its stores due at once and tells the probes that scan some of them, and
+//! scans asked for more often are due sooner (#20406).
 
 use crate::support::{
-    admin, new_id, oneuptime, refusal, Harness, TestResult, OTHER_PROJECT, PROJECT,
+    admin, new_id, object, oneuptime, refusal, text, Harness, TestResult, OTHER_PROJECT, PROJECT,
 };
+use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
+use ou_database_agent::rows::CheckValue;
+use ou_db_pg::testing::Outage;
+use ou_domain_platform::data_observability::check_ingest::{record_check_results, IngestStore};
+use ou_domain_platform::data_observability::metric_rows::{
+    MetricDefinition, MetricRowsWriter, MetricWriteError,
+};
+use ou_domain_platform::data_observability::table_health::DataCheckRunResult;
 use serde_json::{json, Value};
+use std::fmt;
+use uuid::Uuid;
 
 fn moment(row: &ou_db_pg::PgRow, column: &str) -> Option<DateTime<Utc>> {
     row.get(column)
@@ -32,9 +43,9 @@ async fn check_keeping_rows(h: &Harness, project: &str, deleted: bool) -> TestRe
     )
     .await?;
     h.exec(
-        r#"INSERT INTO "DataCheck" ("_id", "version", "projectId", "dataAssetId", "name", "checkType", "failingRowsSample", "updatedAt", "deletedAt")
-           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'No null ids', 'NotNull', '[{"id": null}]'::jsonb, '2026-01-05T10:00:00Z', CASE WHEN $4 = 'deleted' THEN NOW() END)"#,
-        &[&check, project, &asset, if deleted { "deleted" } else { "live" }],
+        r#"INSERT INTO "DataCheck" ("_id", "version", "projectId", "dataAssetId", "dataStoreId", "name", "checkType", "failingRowsSample", "updatedAt", "deletedAt")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, $5::uuid, 'No null ids', 'NotNull', '[{"id": null}]'::jsonb, '2026-01-05T10:00:00Z', CASE WHEN $4 = 'deleted' THEN NOW() END)"#,
+        &[&check, project, &asset, if deleted { "deleted" } else { "live" }, &store],
     )
     .await?;
     Ok(check)
@@ -102,6 +113,109 @@ async fn turning_failing_row_capture_off_deletes_what_the_projects_checks_kept()
     );
     assert!(h.row("DataCheck", &deleted).await?["failingRowsSample"].is_array());
     assert!(h.row("DataCheck", &other).await?["failingRowsSample"].is_array());
+    Ok(())
+}
+
+/// ClickHouse, which takes the value a check read. Meanwhile somebody saves the project's settings
+/// `setting` with **Keep Failing Rows** as `keeps`.
+struct SavedMeanwhile<'a> {
+    h: &'a Harness,
+    setting: &'a str,
+    keeps: bool,
+}
+
+impl fmt::Debug for SavedMeanwhile<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SavedMeanwhile({})", self.keeps)
+    }
+}
+
+#[async_trait]
+impl MetricRowsWriter for SavedMeanwhile<'_> {
+    async fn insert_rows(&self, _rows: &[Value]) -> Result<(), MetricWriteError> {
+        let data = json!({"keepFailingRows": self.keeps});
+        let table = "DataObservabilitySetting";
+        let saved = self.h.update(table, self.setting, data, &admin()).await;
+        saved
+            .map(drop)
+            .map_err(|error| MetricWriteError(error.to_string()))
+    }
+
+    async fn index_metrics(&self, _project_id: Uuid, _metrics: &[MetricDefinition]) {}
+}
+
+#[tokio::test]
+async fn a_check_that_runs_as_failing_rows_are_turned_off_keeps_none() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let settings = json!({"projectId": PROJECT, "keepFailingRows": true});
+    let setting = &h
+        .create("DataObservabilitySetting", settings, &oneuptime())
+        .await?;
+    let check = check_keeping_rows(&h, PROJECT, false).await?;
+    let store = text(&h.row("DataCheck", &check).await?, "dataStoreId").map(Uuid::parse_str);
+    let store = IngestStore {
+        id: store.ok_or("a check of no store")??,
+        project_id: Uuid::parse_str(PROJECT)?,
+        name: "Warehouse".to_string(),
+        kind: "PostgreSQL".to_string(),
+    };
+    for (order, keeps, rows) in [
+        (7_i32, true, json!([{"order": "7"}])),
+        (8, false, Value::Null),
+        // Turned on again, the next run brings some.
+        (9, true, json!([{"order": "9"}])),
+    ] {
+        let read = DataCheckRunResult {
+            check_id: check.clone(),
+            values: vec![CheckValue {
+                segment: None,
+                value: f64::from(order),
+            }],
+            error: None,
+            failing_rows: Some(vec![object(json!({"order": order.to_string()}))]),
+            restarted_after: None,
+        };
+        let h = &h;
+        let clickhouse = SavedMeanwhile { h, setting, keeps };
+        let told = record_check_results(&h.pool, &clickhouse, &store, &[read], Utc::now()).await?;
+        assert_eq!(told, 1, "{order}");
+        let ran = h.row("DataCheck", &check).await?;
+        assert_eq!(ran["lastValue"], json!(order));
+        assert_eq!(ran["failingRowsSample"], rows, "{order}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn failing_rows_are_off_once_none_is_left() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    const TABLE: &str = "DataObservabilitySetting";
+    let settings = json!({"projectId": PROJECT, "keepFailingRows": true});
+    let setting = h.create(TABLE, settings, &oneuptime()).await?;
+    let check = check_keeping_rows(&h, PROJECT, false).await?;
+    let (ada, off) = (admin(), json!({"keepFailingRows": false}));
+    let turn_off = || h.update(TABLE, &setting, off.clone(), &ada);
+    let stands = async || -> TestResult<[Value; 2]> {
+        let setting = h.row(TABLE, &setting).await?;
+        let check = h.row("DataCheck", &check).await?;
+        Ok([
+            setting["keepFailingRows"].clone(),
+            check["failingRowsSample"].clone(),
+        ])
+    };
+
+    // The rows cannot be deleted: whoever turned them off is told, and they are still on.
+    let outage = Outage::of_writes(&h.pool, &["DataCheck"]).await?;
+    let saved = turn_off().await;
+    assert!(saved.is_err(), "{saved:?}");
+    outage.end(&h.pool).await?;
+    assert_eq!(stands().await?, [json!(true), json!([{"id": null}])]);
+    turn_off().await?;
+    assert_eq!(stands().await?, [json!(false), Value::Null]);
     Ok(())
 }
 
