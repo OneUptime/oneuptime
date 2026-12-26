@@ -13,11 +13,11 @@ use ou_db_pg::server_products::{
     product_off_message, OffProduct, ProductKey, ServerProductOffReason,
 };
 use ou_db_pg::{
-    PermissionScope, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
+    InteractionProps, PermissionScope, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_core::pg_store::PgCoreStore;
-use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState};
+use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, MonitorStore};
 use ou_testkit::or_skip;
 use ou_workers::catalog::find_job_spec;
 use ou_workers::cron::WorkerJobContext;
@@ -445,6 +445,83 @@ async fn live_pg_monitor_parity_series_telemetry_cloud_suggestions_and_template_
         "expected policy name in refusal: {body}"
     );
 
+    Ok(())
+}
+
+/// A monitor is offered the cloud resource that answers on the address it checks, however many
+/// newer ones the project has, on whichever of the resource's addresses that is and however the
+/// monitor writes it; not one that is archived or deleted, nor another project's.
+#[tokio::test]
+async fn a_cloud_resource_older_than_many_others_is_offered_by_its_address() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let [shop, bank] = [(); 2].map(|()| Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version")
+           VALUES ($1, 'Shop', 'shop', 1), ($2, 'Bank', 'bank', 1)"#,
+    )
+    .bind(shop)
+    .bind(bank)
+    .execute(&pool)
+    .await?;
+    let balancer = "shop-1234.us-east-1.elb.amazonaws.com";
+    let both = json!([balancer, "2001:db8::5"]);
+    for (project, name, endpoints, is_archived, is_deleted, how_many) in [
+        (
+            shop,
+            "balancer",
+            json!(["192.0.2.7", balancer]),
+            false,
+            false,
+            1,
+        ),
+        (shop, "address", json!(["2001:db8::5"]), false, false, 1),
+        (shop, "archived", both.clone(), true, false, 1),
+        (shop, "deleted", both.clone(), false, true, 1),
+        (bank, "theirs", both, false, false, 1),
+        (shop, "newer", json!(["2001:db8::6"]), false, false, 1_100),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "CloudResource" ("projectId", "name", "slug", "resourceIdentifier",
+                 "cloudProvider", "cloudResourceType", "cloudEndpoints", "isArchived", "deletedAt",
+                 "createdAt", "version")
+               SELECT $1, $2, $2 || i, $2 || i, 'AWS', 'aws_alb', $3, $4,
+                 CASE WHEN $5 THEN now() END, CASE WHEN $6 = 1 THEN now() - interval '5 years' ELSE now() END, 1
+               FROM generate_series(1, $6) i"#,
+        )
+        .bind(project)
+        .bind(name)
+        .bind(endpoints)
+        .bind(is_archived)
+        .bind(is_deleted)
+        .bind(how_many)
+        .execute(&pool)
+        .await?;
+    }
+
+    let store = PgCoreStore::new(pool);
+    for (host, offered) in [
+        (balancer, Some(("balancer", balancer))),
+        (
+            "Dualstack.shop-1234.us-east-1.elb.amazonaws.com.",
+            Some(("balancer", balancer)),
+        ),
+        ("[2001:db8::5]", Some(("address", "2001:db8::5"))),
+        ("192.0.2.70", None),
+    ] {
+        let offers = store
+            .suggest_cloud_resources_for_monitor(
+                &shop.to_string(),
+                &Uuid::new_v4().to_string(),
+                &[host.to_string()],
+                &InteractionProps::root(),
+            )
+            .await?;
+        let offers: Vec<(&str, &str)> = offers
+            .iter()
+            .map(|offer| (offer.name.as_str(), offer.endpoint.as_str()))
+            .collect();
+        assert_eq!(offers, Vec::from_iter(offered), "{host}");
+    }
     Ok(())
 }
 

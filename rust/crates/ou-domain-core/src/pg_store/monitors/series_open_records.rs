@@ -2,8 +2,8 @@
 //! for PostgreSQL `MonitorStore`.
 
 use super::super::{failed, flag, id_of, ms_of, text, PgCoreStore};
-use super::helpers::{extract_latest_response_time_ms, match_cloud_endpoints};
-use crate::monitors_parity::normalize_cloud_endpoint_host;
+use super::helpers::extract_latest_response_time_ms;
+use crate::cloud_reads::inventory::normalize_host;
 use crate::shown_image_access::{enrich_props_for_project, extract_row_uuid, is_access_refusal};
 use crate::state::{CloudEndpointSuggestion, MonitorProbeTelemetry, SeriesOpenRecord};
 use crate::DomainError;
@@ -14,6 +14,9 @@ use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// How many cloud resources a monitor is offered to be linked to, at most.
+const CLOUD_RESOURCES_OFFERED: u32 = 1_000;
 
 type CandidateSeriesRow = (Uuid, i64, Option<String>, Option<Value>);
 
@@ -403,6 +406,31 @@ impl PgCoreStore {
             .collect())
     }
 
+    /// The resources of the project that answer on one of `names`, whoever may read them: at most
+    /// as many as are offered.
+    async fn cloud_resources_answering_on(
+        &self,
+        project_id: Uuid,
+        names: &[String],
+    ) -> Result<Vec<Uuid>, DomainError> {
+        sqlx::query_scalar(
+            r#"SELECT "_id" FROM "CloudResource"
+               WHERE "projectId" = $1
+                 AND "isArchived" = false
+                 AND "deletedAt" IS NULL
+                 AND jsonb_typeof("cloudEndpoints") = 'array'
+                 AND "cloudEndpoints" ?| $2::text[]
+               ORDER BY "_id"
+               LIMIT $3"#,
+        )
+        .bind(project_id)
+        .bind(names)
+        .bind(i64::from(CLOUD_RESOURCES_OFFERED))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)
+    }
+
     pub(super) async fn suggest_cloud_resources_for_monitor_impl(
         &self,
         project_id: &str,
@@ -416,12 +444,23 @@ impl PgCoreStore {
         let (Some(pid), Some(mid)) = (id_of(project_id), id_of(monitor_id)) else {
             return Ok(Vec::new());
         };
-        let normalized_hosts: HashSet<String> = hosts
+        // As the endpoints are stored: AWS puts "dualstack." before a load balancer's name in an
+        // alias, and not where the load balancer itself reports it.
+        let names: Vec<String> = hosts
             .iter()
-            .map(|h| normalize_cloud_endpoint_host(h))
-            .filter(|h| !h.is_empty())
+            .map(|host| normalize_host(Some(&Value::from(host.as_str()))))
+            .filter(|host| !host.is_empty())
+            .flat_map(|host| {
+                let name = host.strip_prefix("dualstack.").unwrap_or(&host);
+                [name.to_string(), format!("dualstack.{name}")]
+            })
             .collect();
-        if normalized_hosts.is_empty() {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let answering = self.cloud_resources_answering_on(pid, &names).await?;
+        if answering.is_empty() {
             return Ok(Vec::new());
         }
 
@@ -445,6 +484,10 @@ impl PgCoreStore {
         let mut query = Map::new();
         query.insert("projectId".to_string(), Value::String(pid.to_string()));
         query.insert("isArchived".to_string(), Value::Bool(false));
+        query.insert(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": answering }),
+        );
         let mut select = Map::new();
         for col in [
             "_id",
@@ -456,7 +499,16 @@ impl PgCoreStore {
             select.insert(col.to_string(), Value::Bool(true));
         }
         let rows = match service
-            .find_by(table, query, Some(&select), None, 0, 1000, &enriched, false)
+            .find_by(
+                table,
+                query,
+                Some(&select),
+                None,
+                0,
+                CLOUD_RESOURCES_OFFERED,
+                &enriched,
+                false,
+            )
             .await
         {
             Ok(res) => res.rows,
@@ -476,8 +528,13 @@ impl PgCoreStore {
             if linked_ids.contains(&cid) {
                 continue;
             }
-            let endpoints = row.get("cloudEndpoints");
-            let Some(matched_endpoint) = match_cloud_endpoints(endpoints, &normalized_hosts) else {
+            let endpoints = row.get("cloudEndpoints").and_then(Value::as_array);
+            let Some(endpoint) = endpoints
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .find(|endpoint| names.iter().any(|name| name == endpoint))
+            else {
                 continue;
             };
             suggestions.push(CloudEndpointSuggestion {
@@ -497,7 +554,7 @@ impl PgCoreStore {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string(),
-                endpoint: matched_endpoint,
+                endpoint: endpoint.to_string(),
                 via: None,
             });
         }

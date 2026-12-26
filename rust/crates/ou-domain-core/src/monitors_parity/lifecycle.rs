@@ -3,6 +3,7 @@ use ou_db_pg::relation_id;
 use ou_model_hooks::monitor_template_change::{running_criteria_change, ResolvedRecords};
 use ou_model_hooks::network_device_status::follow_monitor_status;
 use std::collections::hash_map::Entry;
+use std::future::Future;
 
 /// Builds synced `monitorSteps` for a linked monitor matching `MonitorTemplateService.buildMonitorStepsUpdate`:
 /// 1. Preserves `doNotSyncFields` declared on template steps (or strips the policy key).
@@ -434,17 +435,6 @@ pub(super) fn extract_host_from_string(raw: &str) -> Option<String> {
         }
     }
     None
-}
-
-/// Normalizes a cloud endpoint host (lowercased, stripping trailing `.` and `dualstack.`).
-pub fn normalize_cloud_endpoint_host(raw: &str) -> String {
-    let lower = raw.trim().trim_end_matches('.').to_ascii_lowercase();
-    let host = if let Ok(url) = url::Url::parse(&lower) {
-        url.host_str().unwrap_or(&lower).to_string()
-    } else {
-        lower.split(':').next().unwrap_or(&lower).to_string()
-    };
-    host.strip_prefix("dualstack.").unwrap_or(&host).to_string()
 }
 
 /// Production `ProbeNotifier` implementing Node's `MonitorService.refreshMonitorCurrentStatus`
@@ -894,9 +884,12 @@ async fn reason_of_write(
     }
 }
 
-/// Resolves open auto-resolvable incidents and alerts for `monitor_id` matching
-/// `templates`, writing state timeline rows through `service` so downstream
-/// incident/alert hooks (feeds, workflows, realtime, status pages) fire. Says how many it resolved.
+/// How many of the records that a monitor would have resolved itself are read at a time.
+const RECORDS_IN_A_PAGE: i64 = 100;
+
+/// Resolves the open incidents and alerts of `monitor_id` that `templates` would have resolved,
+/// all of them, writing state timeline rows through `service` so downstream incident/alert hooks
+/// (feeds, workflows, realtime, status pages) fire. Says how many it resolved.
 pub async fn resolve_monitor_records_with_causes(
     pool: &PgPool,
     service: &PgService,
@@ -906,114 +899,171 @@ pub async fn resolve_monitor_records_with_causes(
     incident_root_cause: &str,
     alert_root_cause: &str,
 ) -> ResolvedRecords {
+    let monitor = (project_id, monitor_id);
     let mut resolved = ResolvedRecords::default();
-    // 1. Resolve matching open incidents.
     if !templates.incidents.is_empty() {
-        if let Some((resolved_id, unresolved_ids)) =
-            load_project_state_ids(pool, "IncidentState", project_id).await
+        if let Some((state, open)) = load_project_state_ids(pool, "IncidentState", project_id).await
         {
-            if let Ok(rows) = sqlx::query(
-                r#"SELECT i."_id", i."createdCriteriaId", i."createdIncidentTemplateId"
-                   FROM "Incident" i
-                   JOIN "IncidentMonitor" im ON im."incidentId" = i."_id"
-                   WHERE im."monitorId" = $1
-                     AND i."projectId" = $2
-                     AND i."currentIncidentStateId" = ANY($3)
-                     AND i."deletedAt" IS NULL
-                   LIMIT 1000"#,
+            let page = |after| incidents_to_resolve(pool, monitor, &open, templates, after);
+            resolved.incidents = resolve_all(
+                service,
+                "Incident",
+                monitor,
+                state,
+                incident_root_cause,
+                page,
             )
-            .bind(monitor_id)
-            .bind(project_id)
-            .bind(&unresolved_ids)
-            .fetch_all(pool)
-            .await
-            {
-                if let Some(table) = find_table("IncidentStateTimeline") {
-                    for row in rows {
-                        let Ok(inc_id) = row.try_get::<Uuid, _>("_id") else {
-                            continue;
-                        };
-                        let cid: Option<String> = row.try_get("createdCriteriaId").ok().flatten();
-                        let tid: Option<String> =
-                            row.try_get("createdIncidentTemplateId").ok().flatten();
-                        if !templates.matches_incident(cid.as_deref(), tid.as_deref()) {
-                            continue;
-                        }
-                        let mut data = Map::new();
-                        data.insert("projectId".to_string(), json!(project_id));
-                        data.insert("incidentId".to_string(), json!(inc_id));
-                        data.insert("incidentStateId".to_string(), json!(resolved_id));
-                        data.insert("rootCause".to_string(), json!(incident_root_cause));
-                        match service
-                            .create_with(table, CreateBy::new(data, InteractionProps::root()))
-                            .await
-                        {
-                            Ok(_) => resolved.incidents += 1,
-                            Err(err) => tracing::warn!(
-                                monitor_id = %monitor_id,
-                                incident_id = %inc_id,
-                                error = %err,
-                                "failed to auto-resolve incident on monitor update"
-                            ),
-                        }
-                    }
-                }
-            }
+            .await;
         }
     }
-
-    // 2. Resolve matching open alerts.
     if !templates.alerts.is_empty() {
-        if let Some((resolved_id, unresolved_ids)) =
-            load_project_state_ids(pool, "AlertState", project_id).await
-        {
-            if let Ok(rows) = sqlx::query(
-                r#"SELECT "_id", "createdCriteriaId"
-                   FROM "Alert"
-                   WHERE "monitorId" = $1
-                     AND "projectId" = $2
-                     AND "currentAlertStateId" = ANY($3)
-                     AND "deletedAt" IS NULL
-                   LIMIT 1000"#,
-            )
-            .bind(monitor_id)
-            .bind(project_id)
-            .bind(&unresolved_ids)
-            .fetch_all(pool)
-            .await
-            {
-                if let Some(table) = find_table("AlertStateTimeline") {
-                    for row in rows {
-                        let Ok(alert_id) = row.try_get::<Uuid, _>("_id") else {
-                            continue;
-                        };
-                        let cid: Option<String> = row.try_get("createdCriteriaId").ok().flatten();
-                        if !templates.matches_alert(cid.as_deref()) {
-                            continue;
-                        }
-                        let mut data = Map::new();
-                        data.insert("projectId".to_string(), json!(project_id));
-                        data.insert("alertId".to_string(), json!(alert_id));
-                        data.insert("alertStateId".to_string(), json!(resolved_id));
-                        data.insert("rootCause".to_string(), json!(alert_root_cause));
-                        match service
-                            .create_with(table, CreateBy::new(data, InteractionProps::root()))
-                            .await
-                        {
-                            Ok(_) => resolved.alerts += 1,
-                            Err(err) => tracing::warn!(
-                                monitor_id = %monitor_id,
-                                alert_id = %alert_id,
-                                error = %err,
-                                "failed to auto-resolve alert on monitor update"
-                            ),
-                        }
-                    }
-                }
-            }
+        if let Some((state, open)) = load_project_state_ids(pool, "AlertState", project_id).await {
+            let page = |after| alerts_to_resolve(pool, monitor, &open, templates, after);
+            resolved.alerts =
+                resolve_all(service, "Alert", monitor, state, alert_root_cause, page).await;
         }
     }
     resolved
+}
+
+/// Moves every record of `table` that `page` reads to `state`, for `root_cause`, and says how many
+/// it moved. `page` reads the records that follow the one it is given, by their ids.
+async fn resolve_all<Page, Read>(
+    service: &PgService,
+    table: &str,
+    (project_id, monitor_id): (Uuid, Uuid),
+    state: Uuid,
+    root_cause: &str,
+    page: Page,
+) -> u64
+where
+    Page: Fn(Uuid) -> Read,
+    Read: Future<Output = Result<Vec<Uuid>, sqlx::Error>>,
+{
+    let Some(timeline) = find_table(&format!("{table}StateTimeline")) else {
+        return 0;
+    };
+    let noun = table.to_lowercase();
+    let mut moved = 0;
+    let mut after = Uuid::nil();
+    loop {
+        let records = match page(after).await {
+            Ok(records) => records,
+            Err(error) => {
+                tracing::error!(%monitor_id, table, %error, "what a monitor has open could not be read, so what is left of it stays open");
+                return moved;
+            }
+        };
+        let Some(last) = records.last() else {
+            return moved;
+        };
+        after = *last;
+        for record in records {
+            let data = Map::from_iter([
+                ("projectId".to_string(), json!(project_id)),
+                (format!("{noun}Id"), json!(record)),
+                (format!("{noun}StateId"), json!(state)),
+                ("rootCause".to_string(), json!(root_cause)),
+            ]);
+            let row = CreateBy::new(data, InteractionProps::root());
+            match service.create_with(timeline, row).await {
+                Ok(_) => moved += 1,
+                Err(error) => {
+                    tracing::warn!(%monitor_id, table, %record, %error, "what a monitor has open could not be resolved");
+                }
+            }
+        }
+    }
+}
+
+/// A page of the monitor's incidents in a state of `open` that `templates` resolve: what
+/// [`AutoResolveTemplateIds::matches_incident`] says of one, asked in the query.
+async fn incidents_to_resolve(
+    pool: &PgPool,
+    (project_id, monitor_id): (Uuid, Uuid),
+    open: &[Uuid],
+    templates: &AutoResolveTemplateIds,
+    after: Uuid,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let (criteria, their_templates): (Vec<String>, Vec<String>) = templates
+        .incidents
+        .iter()
+        .flat_map(|(criteria, ids)| ids.iter().map(move |id| (criteria, id)))
+        .filter(|(_, id)| !id.is_empty())
+        .map(|(criteria, id)| (criteria.clone(), id.clone()))
+        .unzip();
+    let naming_no_template = templates
+        .incidents_naming_no_template
+        .as_ref()
+        .unwrap_or(&templates.incidents);
+    sqlx::query_scalar(
+        r#"SELECT i."_id"
+           FROM "Incident" i
+           JOIN "IncidentMonitor" im ON im."incidentId" = i."_id"
+           WHERE im."monitorId" = $1
+             AND i."projectId" = $2
+             AND i."currentIncidentStateId" = ANY($3)
+             AND i."deletedAt" IS NULL
+             AND CASE WHEN BTRIM(COALESCE(i."createdIncidentTemplateId", '')) = ''
+                   THEN BTRIM(i."createdCriteriaId") = ANY($4)
+                   ELSE EXISTS (
+                     SELECT 1 FROM UNNEST($5::text[], $6::text[]) AS t("criteria", "template")
+                     WHERE t."criteria" = BTRIM(i."createdCriteriaId")
+                       AND LOWER(t."template") = LOWER(BTRIM(i."createdIncidentTemplateId")))
+                 END
+             AND i."_id" > $7
+           ORDER BY i."_id"
+           LIMIT $8"#,
+    )
+    .bind(monitor_id)
+    .bind(project_id)
+    .bind(open)
+    .bind(criteria_with_templates(naming_no_template))
+    .bind(criteria)
+    .bind(their_templates)
+    .bind(after)
+    .bind(RECORDS_IN_A_PAGE)
+    .fetch_all(pool)
+    .await
+}
+
+/// The same of its alerts: what [`AutoResolveTemplateIds::matches_alert`] says of one.
+async fn alerts_to_resolve(
+    pool: &PgPool,
+    (project_id, monitor_id): (Uuid, Uuid),
+    open: &[Uuid],
+    templates: &AutoResolveTemplateIds,
+    after: Uuid,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT "_id"
+           FROM "Alert"
+           WHERE "monitorId" = $1
+             AND "projectId" = $2
+             AND "currentAlertStateId" = ANY($3)
+             AND "deletedAt" IS NULL
+             AND BTRIM("createdCriteriaId") = ANY($4)
+             AND "_id" > $5
+           ORDER BY "_id"
+           LIMIT $6"#,
+    )
+    .bind(monitor_id)
+    .bind(project_id)
+    .bind(open)
+    .bind(criteria_with_templates(&templates.alerts))
+    .bind(after)
+    .bind(RECORDS_IN_A_PAGE)
+    .fetch_all(pool)
+    .await
+}
+
+/// The criteria that have templates.
+fn criteria_with_templates(templates: &HashMap<String, Vec<String>>) -> Vec<String> {
+    templates
+        .iter()
+        .filter(|(_, ids)| !ids.is_empty())
+        .map(|(criteria, _)| criteria.clone())
+        .collect()
 }
 
 pub(super) async fn load_project_state_ids(
@@ -1030,6 +1080,7 @@ pub(super) async fn load_project_state_ids(
     .bind(project_id)
     .fetch_all(pool)
     .await
+    .inspect_err(|error| tracing::error!(%project_id, state_table, %error, "a project's states could not be read, so what a monitor has open stays open"))
     .ok()?;
     let mut resolved_id: Option<Uuid> = None;
     let mut resolved_order: Option<i16> = None;
