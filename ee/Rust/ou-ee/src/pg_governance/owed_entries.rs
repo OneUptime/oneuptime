@@ -9,12 +9,11 @@
 use super::{changes_of, gov_err_str, resolve_event_project_id, PgAuditLogRecorder, PROJECT_TABLE};
 use chrono::{DateTime, Utc};
 use ou_db_pg::job_with_record::JobWithRecord;
-use ou_db_pg::{find_table, AuditEvent, ToldChange};
+use ou_db_pg::{AuditEvent, ToldChange};
 use ou_workers::consumers::audit_log_write::audit_log_write_job;
 use ou_workers::queues::QueueName;
 use serde_json::{Map, Value};
 use std::time::Duration;
-use uuid::Uuid;
 
 /// How long the entry of a change waits for the server that makes the change.
 const HELD_FOR: Duration = Duration::from_secs(60);
@@ -49,30 +48,12 @@ impl PgAuditLogRecorder {
         row: Option<&Map<String, Value>>,
         now: DateTime<Utc>,
     ) -> Result<Option<JobWithRecord>, String> {
-        let changed = match change {
-            ToldChange::Update(update) => {
-                let record = Uuid::parse_str(&update.event.record_id).ok();
-                let mut row = match find_table(&update.event.table_name).zip(record) {
-                    Some((table, id)) => self.fetch_row_snapshot(table, id).await,
-                    None => None,
-                };
-                if let Some(row) = row.as_mut() {
-                    row.extend(update.after.clone());
-                }
-                row
-            }
-            _ => None,
-        };
-        let entry = self.entry_of_change(change, row.or(changed.as_ref()), now);
-        let Some(entry) = entry.await? else {
-            return Ok(None);
-        };
-        let Some(id) = entry["_id"].as_str().map(str::to_string) else {
+        let Some(entry) = self.entry_of_change(change, row, now).await? else {
             return Ok(None);
         };
         Ok(Some(JobWithRecord {
             queue: QueueName::AuditLogWrite.as_str(),
-            idempotency_key: id,
+            idempotency_key: entry["_id"].as_str().unwrap_or_default().to_string(),
             payload: audit_log_write_job(&[entry]).payload,
             held_for: HELD_FOR,
         }))
@@ -87,7 +68,8 @@ impl PgAuditLogRecorder {
         owed: &JobWithRecord,
         now: DateTime<Utc>,
     ) -> Result<(), String> {
-        let mut payload = owed.payload.clone();
+        let foreseen = owed.payload.pointer(ENTRY).and_then(Value::as_object);
+        let mut entry = foreseen.cloned().unwrap_or_default();
         // What a deleted record held was all known before.
         if !matches!(change, ToldChange::Delete(..)) {
             let known = self.entry_of_change(change, None, now).await?;
@@ -99,18 +81,15 @@ impl PgAuditLogRecorder {
             let is_known = |(column, value): &(String, Value)| {
                 column != "_id" && !value.is_null() && *value != "[]"
             };
-            if let Some(Value::Object(entry)) = payload.pointer_mut(ENTRY) {
-                entry.extend(known.into_iter().filter(is_known));
-            }
+            entry.extend(known.into_iter().filter(is_known));
         }
+        let entry = [Value::Object(entry)];
+        let payload = audit_log_write_job(&entry).payload;
         let most = QueueName::AuditLogWrite.policy().retry.max_attempts;
         if let Ok(true) = owed.let_go_with(&self.pool, &payload, most).await {
             return Ok(());
         }
-        match payload.pointer(ENTRY) {
-            Some(entry) => self.write_audit_rows(std::slice::from_ref(entry)).await,
-            None => Ok(()),
-        }
+        self.write_audit_rows(&entry).await
     }
 
     async fn entry_of_change(
