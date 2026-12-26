@@ -98,6 +98,8 @@ A new ping monitor starts with two criteria:
 
 Criteria are checked from top to bottom, and the first one that matches decides what happens. When none matches, the monitor shows its default status: **Operational**, unless you pick another under **More fields**, below the criteria.
 
+A host that answers none of the echo requests has a packet loss of 100%, so a criteria on **Packet Loss (in %)** matches it too. Put that one below the criteria on **Is Online**, so that the host is marked offline and not just degraded. If it stands above, OneUptime still checks the one on **Is Online** first when no reply comes back.
+
 ### Evaluating over a period of time
 
 **Evaluate this criteria over a period of time** is a checkbox under a filter, offered for **Is Online**, **Response Time (in ms)**, **Packet Loss (in %)**, **Jitter (in ms)** and **Is Request Timeout**. Turn it on to judge a window of past checks instead of the latest one: pick an aggregate under **Evaluate** and a window, from 2 minutes to 24 hours, under **For the last**.
@@ -152,7 +154,9 @@ The probe's DNS server does not know the host name. Check the name, or enter the
 :::
 
 :::details Packet loss and jitter are empty
-The probe that ran the check cannot send pings, so it checked TCP port `80` instead, which measures neither. Run the monitor on a probe that is allowed to send ICMP.
+If only the jitter is empty, the host answered none of the echo requests: its packet loss is 100%, and without replies there is no jitter.
+
+If both are empty, the probe sent no pings. A probe that cannot send any checks TCP port `80` instead, which measures neither. Run the monitor on a probe that is allowed to send ICMP.
 
 The check's result says so under **Checked With**, with the probe's reason. To give a [custom probe](/docs/probe/custom-probe#what-a-probe-needs-to-ping) back its pings, grant its container `CAP_NET_RAW` or set `net.ipv4.ping_group_range`, then restart it; where its network blocks ICMP, allow outbound ICMP from it. The probe's page shows under **Self-Checks** whether it can send pings. A global probe is run by whoever runs your OneUptime server, not by your project, so its result gives no reason: pick another probe under **Configuration → Probes & Interval**, such as a custom probe that can send pings.
 :::

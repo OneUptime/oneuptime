@@ -245,6 +245,8 @@ pub(crate) struct PingOutcome {
     pub(crate) response_time_in_ms: Option<f64>,
     pub(crate) failure_cause: String,
     pub(crate) probe_attempts: Vec<ProbeAttempt>,
+    /// What the pings of the last attempt measured: of a host that answered none of them, that
+    /// all were lost. `None` when the probe could not send them.
     pub(crate) ping_response: Option<PingMonitorResponse>,
     /// Numeric IP literal resolved by `ping` from its header line (even when dead).
     pub(crate) resolved_address: Option<String>,
@@ -281,6 +283,7 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
         tracing::debug!("{message}");
         let reply_wait_secs = reply_wait_secs(check.timeout);
         let attempted_at = Utc::now();
+        let mut unanswered = None;
         let ran = unreadable::attempt("The host", async {
             let address = address_to_ping(target, &check).await?;
             let output = check.program.run(&address, reply_wait_secs).await;
@@ -327,7 +330,9 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
                 if reading.numeric_host.is_some() || reading.packet_loss.is_some() {
                     last_statistics = Some(reading.statistics());
                 }
-                Some(describe_dead_host(target, &output))
+                let dead = describe_dead_host(target, &output);
+                unanswered = dead.is_timeout.then(|| reading.statistics());
+                Some(dead)
             }
             Ok(None) => None,
             Err(dead) => Some(dead),
@@ -385,7 +390,7 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
             response_time_in_ms: None,
             failure_cause: failure,
             probe_attempts: attempts,
-            ping_response: None,
+            ping_response: unanswered,
             resolved_address: last_resolved_address,
             statistics: last_statistics,
         });
@@ -1173,7 +1178,21 @@ From 10.0.0.1 icmp_seq=2 Destination Host Unreachable
         assert!(res.is_timeout);
         assert_eq!(res.failure_cause, cause);
         assert_eq!(res.response_time_in_ms, None);
-        assert_eq!(res.ping_response, None);
+        // It lost every packet, and there is no reply to time.
+        assert_eq!(
+            res.ping_response,
+            Some(PingMonitorResponse {
+                packets_sent: 5,
+                packets_received: 0,
+                packet_loss_percent: 100.0,
+                min_round_trip_time_in_ms: None,
+                max_round_trip_time_in_ms: None,
+                avg_round_trip_time_in_ms: None,
+                jitter_in_ms: None,
+                is_reachable: None,
+                failure_cause: None,
+            })
+        );
         let numbers: Vec<u32> = res
             .probe_attempts
             .iter()
@@ -1203,6 +1222,7 @@ From 10.0.0.1 icmp_seq=2 Destination Host Unreachable
             res.failure_cause,
             "Error: ICMP ping is not usable on this probe: ping: socket: Operation not permitted Monitor ID: mon-1"
         );
+        assert_eq!(res.ping_response, None);
         assert_eq!(res.probe_attempts.len(), 1);
         Ok(())
     }
@@ -1213,6 +1233,7 @@ From 10.0.0.1 icmp_seq=2 Destination Host Unreachable
         let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
         let res = bounded(ping(&target("192.0.2.1")?, check(&program, 1))).await?;
         assert_eq!(res.failure_cause, format!("Error: {PING_DID_NOT_RUN}"));
+        assert_eq!(res.ping_response, None);
         assert_eq!(res.probe_attempts.len(), 2);
         Ok(())
     }
@@ -1278,18 +1299,19 @@ From 10.0.0.1 icmp_seq=2 Destination Host Unreachable
 
     #[tokio::test]
     async fn a_check_is_timed_out_when_the_host_answered_no_ping_of_any_attempt() -> TestResult {
+        // Beside that, the packet loss of the last attempt: none when that could not send a ping.
         let slow = ANSWERED.replace("0.041/0.050/", "0.041/10000.250/");
         let not_sent = "ping: sendmsg: Invalid argument";
         let runs = [
-            (UNANSWERED, UNANSWERED, false, true),
-            (UNANSWERED, UNREACHABLE, false, true),
-            (UNREACHABLE, UNANSWERED, false, true),
-            (UNANSWERED, not_sent, false, false),
-            (not_sent, UNANSWERED, false, false),
-            (UNANSWERED, ANSWERED, true, false),
-            (slow.as_str(), UNANSWERED, false, false),
+            (UNANSWERED, UNANSWERED, false, true, Some(100.0)),
+            (UNANSWERED, UNREACHABLE, false, true, Some(100.0)),
+            (UNREACHABLE, UNANSWERED, false, true, Some(100.0)),
+            (UNANSWERED, not_sent, false, false, None),
+            (not_sent, UNANSWERED, false, false, Some(100.0)),
+            (UNANSWERED, ANSWERED, true, false, Some(0.0)),
+            (slow.as_str(), UNANSWERED, false, false, Some(100.0)),
         ];
-        let checks = runs.map(|(first, second, is_online, is_timeout)| async move {
+        let checks = runs.map(|(first, second, is_online, is_timeout, loss)| async move {
             let dir = tempfile::tempdir()?;
             let script = format!(
                 "if [ -e \"$0.ran\" ]; then cat <<'OUTPUT'\n{second}\nOUTPUT\nelse touch \"$0.ran\"; cat <<'OUTPUT'\n{first}\nOUTPUT\nfi"
@@ -1299,6 +1321,8 @@ From 10.0.0.1 icmp_seq=2 Destination Host Unreachable
             let res = bounded(ping(&target("192.0.2.1")?, check(&program, 1))).await?;
             let said = (res.is_online, res.is_timeout, res.probe_attempts.len());
             assert_eq!(said, (is_online, is_timeout, 2), "{first}\n{second}");
+            let lost = res.ping_response.map(|packets| packets.packet_loss_percent);
+            assert_eq!(lost, loss, "{first}\n{second}");
             TestResult::Ok(())
         });
         futures::future::try_join_all(checks).await?;
@@ -1380,6 +1404,7 @@ From 10.0.0.1 icmp_seq=2 Destination Host Unreachable
         let unknown = "ping: websocket: Name or service not known";
         fake_ping(dir.path(), "ping", unknown, 2)?;
         let res = bounded(ping(&target("websocket")?, check(&program, 1))).await?;
+        assert_eq!(res.ping_response, None);
         assert_eq!(res.probe_attempts.len(), 2);
         assert_eq!(
             res.failure_cause,
