@@ -74,7 +74,11 @@ impl PlatformStore for InMemoryPlatformStore {
                         .iter()
                         .any(|d| d.full_domain.eq_ignore_ascii_case(needle))
             })
-            .cloned())
+            .map(|page| StatusPageRecord {
+                assets: BTreeMap::new(),
+                asset_file_types: BTreeMap::new(),
+                ..page.clone()
+            }))
     }
 
     async fn status_page_content(&self, status_page_id: &str) -> StoreResult<StatusPageContent> {
@@ -486,6 +490,39 @@ impl PlatformStore for InMemoryPlatformStore {
         Ok(self.files.read().get(file_id).cloned())
     }
 
+    async fn images_of(
+        &self,
+        owner: ImageOwner,
+        owner_id: &str,
+        names: &[&str],
+    ) -> StoreResult<BTreeMap<String, StoredFile>> {
+        let kept = match owner {
+            ImageOwner::StatusPage => {
+                let pages = self.status_pages.read();
+                let page = pages.get(owner_id);
+                page.map(|page| (page.assets.clone(), page.asset_file_types.clone()))
+            }
+            ImageOwner::Dashboard => {
+                let dashboards = self.dashboards.read();
+                let dashboard = dashboards.get(owner_id);
+                dashboard.map(|dash| (dash.assets.clone(), dash.asset_file_types.clone()))
+            }
+        };
+        let (mut assets, mut file_types) = kept.unwrap_or_default();
+        assets.retain(|name, _| names.contains(&name.as_str()));
+        let mut images = BTreeMap::new();
+        for (name, bytes) in assets {
+            let image = StoredFile {
+                name: name.clone(),
+                file_type: file_types.remove(&name).unwrap_or_default(),
+                bytes,
+                ..StoredFile::default()
+            };
+            images.insert(name, image);
+        }
+        Ok(images)
+    }
+
     async fn find_form_by_share_key(&self, share_key: &str) -> StoreResult<Option<FormRecord>> {
         Ok(self
             .forms
@@ -818,18 +855,19 @@ impl PlatformStore for InMemoryPlatformStore {
     async fn find_dashboard(&self, id_or_domain: &str) -> StoreResult<Option<DashboardRecord>> {
         let needle = id_or_domain.trim().to_ascii_lowercase();
         let guard = self.dashboards.read();
-        if let Some(exact) = guard.get(id_or_domain) {
-            return Ok(Some(exact.clone()));
-        }
-        Ok(guard
-            .values()
-            .find(|d| {
+        let found = guard.get(id_or_domain).or_else(|| {
+            guard.values().find(|d| {
                 d.id.eq_ignore_ascii_case(&needle)
                     || d.custom_domain
                         .as_deref()
                         .is_some_and(|dom| dom.eq_ignore_ascii_case(&needle))
             })
-            .cloned())
+        });
+        Ok(found.map(|dashboard| DashboardRecord {
+            assets: BTreeMap::new(),
+            asset_file_types: BTreeMap::new(),
+            ..dashboard.clone()
+        }))
     }
 
     async fn update_status_page_master_password(

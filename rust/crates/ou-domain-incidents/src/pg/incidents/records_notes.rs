@@ -2,6 +2,7 @@
 
 use super::rows::*;
 use super::*;
+use ou_db_pg::stored_files::{hold_for_files, size_of_files, COPIES_WHILE_SENT};
 
 impl PgIncidentsStore {
     pub(super) async fn get_project_impl(
@@ -822,6 +823,8 @@ impl PgIncidentsStore {
         let Some(id) = uuid_of(file_id) else {
             return Ok(None);
         };
+        let size = size_of_files(&self.pool, &[id]).await.map_err(failed)?;
+        hold_for_files(size.saturating_mul(COPIES_WHILE_SENT))?;
         type FileQueryRow = (Uuid, Option<Uuid>, String, String, Vec<u8>);
         let row: Option<FileQueryRow> = sqlx::query_as(
             r#"SELECT "_id", "projectId", "name", "fileType", "file" FROM "File"

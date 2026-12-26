@@ -26,6 +26,7 @@ use axum::Json;
 use chrono::Utc;
 use ou_config::EnvSource;
 use ou_db_pg::server_products::ProductKey;
+use ou_db_pg::stored_files::{hold_for_files, size_of_files, COPIES_WHILE_SENT};
 use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
 use ou_db_pg::{
     find_table, DatabaseRequestType, DbError, PgHookRegistry, PgService, PgServiceConfig,
@@ -1073,6 +1074,10 @@ pub(super) async fn security_case_evidence_file(
             ));
         };
 
+        let size = size_of_files(pool, &[file_uuid])
+            .await
+            .map_err(|e| PlatformError::Internal(e.to_string()))?;
+        hold_for_files(size.saturating_mul(COPIES_WHILE_SENT)).map_err(map_db_error)?;
         // FileOwnership.findProjectAttachment: File MUST belong to the evidence's project!
         let file_row = sqlx::query(
             r#"SELECT "name", "fileType", "file"

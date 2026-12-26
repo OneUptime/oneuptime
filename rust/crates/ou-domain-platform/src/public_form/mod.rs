@@ -82,7 +82,7 @@ pub const FORM_SUBMITTER_EMAIL_MAX_LENGTH: usize = 100;
 pub(super) const FORM_MULTI_SELECT_MAX_CHOICES: usize = 50;
 
 /// Maximum logo file size in bytes (`FORM_LOGO_MAX_BYTES`).
-pub(super) const FORM_LOGO_MAX_BYTES: usize = 512 * 1024;
+pub(crate) const FORM_LOGO_MAX_BYTES: usize = 512 * 1024;
 
 /// Maximum favicon file size in bytes (`FORM_FAVICON_MAX_BYTES`).
 pub(super) const FORM_FAVICON_MAX_BYTES: usize = 128 * 1024;

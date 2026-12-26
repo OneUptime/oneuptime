@@ -134,6 +134,7 @@ mod slo_sweep_pg;
 mod status_page_address;
 mod status_page_badge;
 mod status_page_contents;
+mod status_page_images_pg;
 mod status_page_listing_monitors;
 mod status_page_master_page;
 mod status_page_shared_reads_pg;

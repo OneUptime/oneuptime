@@ -28,8 +28,8 @@ use crate::public_dashboard_promql::{
 };
 use crate::request_transport::is_https_request;
 use crate::state::{
-    verify_and_upgrade_master_password, DashboardRecord, DataSourceQueryRequest,
-    PlatformDomainState,
+    verify_and_upgrade_master_password, DashboardRecord, DataSourceQueryRequest, ImageOwner,
+    PlatformDomainState, StoredFile,
 };
 use crate::{
     ip_allowlist_allows, limit_password_attempts, limit_public_dashboard, PlatformError,
@@ -361,17 +361,17 @@ pub(super) fn is_images_by_route_request(body: &Map<String, Value>) -> bool {
     body.get("images").and_then(Value::as_str) == Some("routes")
 }
 
-pub(super) fn dashboard_asset_as_base64_json(dash: &DashboardRecord, key: &str) -> Value {
-    let Some(bytes) = dash.assets.get(key) else {
+pub(super) fn image_as_base64_json(image: Option<&StoredFile>) -> Value {
+    let Some(image) = image else {
         return Value::Null;
     };
-    let file_type = dash
-        .asset_file_types
-        .get(key)
-        .map(String::as_str)
-        .unwrap_or("image/png");
+    let file_type = if image.file_type.is_empty() {
+        "image/png"
+    } else {
+        &image.file_type
+    };
     json!({
-        "file": BASE64_STANDARD.encode(bytes),
+        "file": BASE64_STANDARD.encode(&image.bytes),
         "fileType": file_type,
     })
 }
@@ -449,10 +449,12 @@ pub(super) async fn dashboard_asset_inner(
     } else {
         resolve_dashboard_favicon_access(state, id_or_domain, headers).await?
     };
-    let bytes = dash
-        .assets
-        .get(key)
-        .cloned()
+    let mut images = state
+        .store
+        .images_of(ImageOwner::Dashboard, &dash.id, &[key])
+        .await?;
+    let image = images
+        .remove(key)
         .ok_or_else(|| PlatformError::NotFound(format!("Dashboard asset {key} not found.")))?;
     let cache_control = if is_dashboard_open_to_everyone(&dash) {
         PUBLIC_DASHBOARD_IMAGE_CACHE_CONTROL
@@ -460,8 +462,8 @@ pub(super) async fn dashboard_asset_inner(
         PRIVATE_DASHBOARD_IMAGE_CACHE_CONTROL
     };
     Ok(cached_image_response(
-        bytes,
-        dash.asset_file_types.get(key).map(String::as_str),
+        image.bytes,
+        Some(&image.file_type),
         default_content_type,
         cache_control,
         headers,
@@ -676,17 +678,22 @@ pub(super) async fn dashboard_metadata(
             },
         );
     } else {
+        let shown: &[&str] = if is_unlocked {
+            &["favicon", "logo"]
+        } else {
+            &["favicon"]
+        };
+        let images = state
+            .store
+            .images_of(ImageOwner::Dashboard, &dash.id, shown)
+            .await?;
         out.insert(
             "faviconFile".to_string(),
-            dashboard_asset_as_base64_json(&dash, "favicon"),
+            image_as_base64_json(images.get("favicon")),
         );
         out.insert(
             "logoFile".to_string(),
-            if is_unlocked {
-                dashboard_asset_as_base64_json(&dash, "logo")
-            } else {
-                Value::Null
-            },
+            image_as_base64_json(images.get("logo")),
         );
     }
 
@@ -737,13 +744,21 @@ pub(super) async fn dashboard_view_config(
         json!(dash.dark_theme_logo_file_id),
     );
     if !is_images_by_route {
+        let images = state
+            .store
+            .images_of(
+                ImageOwner::Dashboard,
+                &dash.id,
+                &["logo", "dark-theme-logo"],
+            )
+            .await?;
         out.insert(
             "logoFile".to_string(),
-            dashboard_asset_as_base64_json(&dash, "logo"),
+            image_as_base64_json(images.get("logo")),
         );
         out.insert(
             "darkThemeLogoFile".to_string(),
-            dashboard_asset_as_base64_json(&dash, "dark-theme-logo"),
+            image_as_base64_json(images.get("dark-theme-logo")),
         );
     }
     out.insert(
