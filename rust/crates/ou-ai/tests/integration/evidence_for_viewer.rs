@@ -9,6 +9,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::Utc;
 use http_body_util::BodyExt as _;
+use ou_ai::data_security_actions::install_data_security_buttons;
 use ou_ai::incidents_tool_reads::{
     install_incidents_tool_reader, no_monitor_named, FoundMonitor, IncidentsToolRead,
     IncidentsToolReader,
@@ -26,6 +27,7 @@ use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+use crate::ask_ai_operational_actions_live::StandInButtons;
 use crate::shared_reads::{store_log_line, store_sign_in, WithStore};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -236,12 +238,6 @@ fn shown(rows: &Value, column: &str) -> AnyResult<Vec<String>> {
     Ok(cells.map(str::to_owned).collect())
 }
 
-/// What the evidence's text says, read back as the tool's JSON answer.
-fn answer_of(rows: &Value) -> AnyResult<Value> {
-    let text = rows["text"].as_str().ok_or("the evidence has no text")?;
-    Ok(serde_json::from_str(text)?)
-}
-
 #[tokio::test]
 async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -249,6 +245,7 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
         ou_db_ch::testing::fresh_clickhouse_tables(&["LogItemV3", "SecurityEventItemV1"]).await?
     );
     crate::shared_reads::install();
+    install_data_security_buttons(Arc::new(StandInButtons));
     let project: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Project" (version, name, slug, "enableAi") VALUES (1, 'Evidence', $1, TRUE) RETURNING "_id""#,
     )
@@ -436,6 +433,7 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
             "security_entity_activity",
             json!({ "values": ["alice"] }),
         ),
+        ("C9", "query_data_security_proposals", json!({})),
     ];
     for (sequence, (citation, tool, arguments)) in (1_i32..).zip(calls) {
         sqlx::query(
@@ -516,14 +514,12 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
         );
     }
 
-    // The setup health is read again as the viewer, who is told only of what they may read.
+    // The setup health is read again as the viewer, who is told only of what they may read. A
+    // model reads it as JSON, a person in lines.
     for viewer in [&bea, &owner] {
         let (status, rows) = post(&app, viewer, evidence("C2")).await?;
         assert_eq!(status, StatusCode::OK, "{rows}");
-        assert_eq!(
-            answer_of(&rows)?["readAs"],
-            json!(viewer.user_id.to_string())
-        );
+        assert_eq!(rows["text"], json!(format!("Read as: {}", viewer.user_id)));
         assert_eq!(rows["toolName"], json!("get_setup_health"));
     }
 
@@ -575,6 +571,11 @@ async fn evidence_is_loaded_again_with_what_its_viewer_may_read() -> TestResult 
         assert_eq!(seen.as_u64(), Some(events), "{rows}");
         assert_eq!(rows["rowCount"], json!(1));
     }
+
+    // What Data Security's own code answers is shown as it answers it.
+    let (status, rows) = post(&app, &owner, evidence("C9")).await?;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert_eq!(rows["text"], json!("The issue is Open."));
 
     // A private incident Pat may not read is not found, as Node's tool said; the owner reads
     // its timeline.

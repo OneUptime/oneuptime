@@ -136,6 +136,7 @@ async fn repository_readers_covers_tree_file_commit_fallback_branches_and_errors
         organization_name: Some("acme".to_string()),
         repository_name: Some("svc".to_string()),
         main_branch_name: Some("main".to_string()),
+        description: None,
         repository_url: None,
         github_app_installation_id: None,
     };

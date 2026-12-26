@@ -191,6 +191,8 @@ pub struct CodeToolRepository {
     pub repository_url: Option<String>,
     /// The branch its code is read on when none is named.
     pub main_branch_name: Option<String>,
+    /// What the project says of it.
+    pub description: Option<String>,
     /// The GitHub App installation a GitHub repository was connected through.
     pub github_app_installation_id: Option<String>,
 }
@@ -229,6 +231,7 @@ impl CodeToolRepository {
             hosted_at: CodeRepositoryType::read(text_at(row, "repositoryHostedAt").as_deref()),
             repository_url: text_at(row, "repositoryUrl"),
             main_branch_name: text_at(row, "mainBranchName"),
+            description: text_at(row, "description"),
             github_app_installation_id: None,
         })
     }
@@ -850,6 +853,7 @@ mod tests {
             hosted_at,
             repository_url: None,
             main_branch_name: None,
+            description: None,
             github_app_installation_id: None,
         };
         let github = repository(CodeRepositoryType::GitHub);

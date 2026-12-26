@@ -11,13 +11,14 @@ use std::collections::BTreeMap;
 
 use chrono::{Duration as ChronoDuration, NaiveDate};
 use serde_json::{json, Map, Value};
-use sqlx::Row;
+use sqlx::Row as _;
 use uuid::Uuid;
 
 use super::pg_viewer_reads::is_rbac_refusal;
 use super::*;
 use crate::agentic::{ReadDetails, ToolExecutionOutcome};
 use crate::setup_actions::words::{text as said, Sentence};
+use crate::tool_serialize::{serialize_rows, Row, HIDE_ALL};
 
 const TRANSCEIVER_MIN_POWER_DBM: f64 = -40.0;
 const MAX_TREND_POINTS: usize = 31;
@@ -487,7 +488,7 @@ fn extract_rx_power_trend(raw: &Map<String, Value>) -> RxPowerTrend {
     }
 }
 
-fn to_transceiver_row(optic: &ParsedTransceiver<'_>) -> Value {
+fn to_transceiver_row(optic: &ParsedTransceiver<'_>) -> Row {
     let raw = optic.raw;
     let port = optic
         .interface_name
@@ -495,62 +496,63 @@ fn to_transceiver_row(optic: &ParsedTransceiver<'_>) -> Value {
         .map(str::to_string)
         .unwrap_or_else(|| format!("ifIndex {}", optic.interface_index));
 
-    let mut row = Map::new();
-    row.insert("port".to_string(), json!(port));
-    row.insert("health".to_string(), json!(optic.health));
-    row.insert("detected".to_string(), json!(optic.is_present));
+    let mut row: Row = vec![
+        ("port", json!(port)),
+        ("health", json!(optic.health)),
+        ("detected", json!(optic.is_present)),
+    ];
 
     if let Some(alias) = optic.interface_alias.filter(|s| !s.is_empty()) {
-        row.insert("portAlias".to_string(), json!(alias));
+        row.push(("portAlias", json!(alias)));
     }
     if let Some(desc) = describe_optic(raw) {
-        row.insert("optic".to_string(), json!(desc));
+        row.push(("optic", json!(desc)));
     }
     if let Some(kind) = raw
         .get("type")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     {
-        row.insert("type".to_string(), json!(kind));
+        row.push(("type", json!(kind)));
     }
     if let Some(wl) = finite_f64(raw.get("wavelengthNm")) {
-        row.insert("wavelengthNm".to_string(), json!(wl));
+        row.push(("wavelengthNm", json!(wl)));
     }
     if let Some(src) = raw
         .get("source")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     {
-        row.insert("readFrom".to_string(), json!(src));
+        row.push(("readFrom", json!(src)));
     }
 
     if !optic.is_present {
-        row.insert(
-            "missingSince".to_string(),
+        row.push((
+            "missingSince",
             raw.get("missingSince").cloned().unwrap_or(Value::Null),
-        );
-        row.insert(
-            "missingForPolls".to_string(),
+        ));
+        row.push((
+            "missingForPolls",
             json!(raw.get("missingPolls").and_then(Value::as_u64).unwrap_or(0)),
-        );
-        row.insert(
-            "lastSeenAt".to_string(),
+        ));
+        row.push((
+            "lastSeenAt",
             raw.get("lastSeenAt").cloned().unwrap_or(Value::Null),
-        );
+        ));
     } else {
-        row.insert(
-            "firstSeenAt".to_string(),
+        row.push((
+            "firstSeenAt",
             raw.get("firstSeenAt").cloned().unwrap_or(Value::Null),
-        );
+        ));
     }
 
     let (readings, verdicts) = describe_readings_and_verdicts(raw);
     if !readings.is_empty() {
-        row.insert("readings".to_string(), json!(readings));
+        row.push(("readings", json!(readings)));
     }
     let issues = describe_issues(optic, &verdicts);
     if !issues.is_empty() {
-        row.insert("issues".to_string(), json!(issues));
+        row.push(("issues", json!(issues)));
     }
 
     let trend = extract_rx_power_trend(raw);
@@ -560,26 +562,39 @@ fn to_transceiver_row(optic: &ParsedTransceiver<'_>) -> Value {
             .iter()
             .map(|(day, avg)| format!("{day} {avg:.2}"))
             .collect();
-        row.insert("rxPowerDailyAverageDbm".to_string(), json!(formatted));
+        row.push(("rxPowerDailyAverageDbm", json!(formatted)));
     }
     if let Some(base) = trend.baseline_dbm {
-        row.insert("rxPowerBestDayDbm".to_string(), json!(base));
-        row.insert("rxPowerBestDay".to_string(), json!(trend.baseline_day));
+        row.push(("rxPowerBestDayDbm", json!(base)));
+        row.push(("rxPowerBestDay", json!(trend.baseline_day)));
     }
     if let Some(drop) = trend.drop_db {
-        row.insert("rxPowerDropFromBestDayDb".to_string(), json!(drop));
+        row.push(("rxPowerDropFromBestDayDb", json!(drop)));
     }
 
-    Value::Object(row)
+    row
 }
 
-/// The transceivers of a device's last poll as the model reads them, and what is wrong when there
-/// are none.
+/// [`transceiver_rows`], each as an object.
 pub(crate) fn format_transceiver_rows(
     snapshot: Option<&Value>,
     interface_filter: Option<&str>,
     problems_only: bool,
 ) -> (Vec<Value>, &'static str) {
+    let (rows, note) = transceiver_rows(snapshot, interface_filter, problems_only);
+    let objects = rows
+        .into_iter()
+        .map(|row| row.into_iter().collect::<Value>());
+    (objects.collect(), note)
+}
+
+/// The transceivers of a device's last poll as the model reads them, and what is wrong when there
+/// are none.
+fn transceiver_rows(
+    snapshot: Option<&Value>,
+    interface_filter: Option<&str>,
+    problems_only: bool,
+) -> (Vec<Row>, &'static str) {
     let raw_entries = snapshot
         .and_then(Value::as_array)
         .map(Vec::as_slice)
@@ -637,7 +652,7 @@ pub(crate) fn format_transceiver_rows(
             .then_with(|| a.interface_index.cmp(&b.interface_index))
     });
 
-    let rows: Vec<Value> = parsed.iter().map(to_transceiver_row).collect();
+    let rows: Vec<Row> = parsed.iter().map(to_transceiver_row).collect();
     let note = if rows.is_empty() {
         if raw_entries.is_empty() {
             "This device reports no transceivers: it has no optics, or it does not report transceiver health over SNMP (OneUptime reads ENTITY-SENSOR-MIB and the Cisco, Arista, Juniper, MikroTik, HPE Comware, HPE Aruba ProCurve and Cambium cnMatrix transceiver tables), or it has not been walked yet."
@@ -740,9 +755,8 @@ impl PgClickHouseToolExecutor {
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
-        let (rows, note) =
-            format_transceiver_rows(snapshot.as_ref(), interface_filter, problems_only);
-        let count = rows.len();
+        let (rows, note) = transceiver_rows(snapshot.as_ref(), interface_filter, problems_only);
+        let told = serialize_rows(&rows, HIDE_ALL);
 
         let source = match device_name.as_deref().filter(|name| !name.is_empty()) {
             Some(name) => Sentence::of("{{name}} transceivers", vec![("name", said(name))]),
@@ -753,17 +767,11 @@ impl PgClickHouseToolExecutor {
             "params": { "resourceType": "NetworkDevice", "resourceId": device_id.to_string() },
         });
         Ok(ToolExecutionOutcome {
-            details: Some(ReadDetails::of(source, Some(page))),
-            ..json_outcome(
-                json!({
-                    "networkDeviceId": device_id.to_string(),
-                    "deviceName": device_name,
-                    "transceivers": rows,
-                    "count": count,
-                    "note": note,
-                }),
-                count,
-            )
+            success: true,
+            text: format!("{}\n{note}", told.text),
+            row_count: Some(told.row_count),
+            error_message: None,
+            details: Some(ReadDetails::of(source, Some(page)).told_as(&told)),
         })
     }
 }
