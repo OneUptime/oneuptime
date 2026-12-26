@@ -5,6 +5,7 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_config::js_json;
 use parking_lot::RwLock;
 use rand::RngCore;
 use regex_automata::meta::Regex;
@@ -1312,14 +1313,26 @@ fn assigned_word(line: &str) -> &str {
     })
 }
 
+/// `text` as it stands in a string of JSON.
+fn as_in_json(text: &str) -> String {
+    let mut string = String::with_capacity(text.len() + 2);
+    js_json::write_string(&mut string, text);
+    string.pop();
+    string.split_off(1)
+}
+
 /// Node's `getSecretPieces`, added to `pieces` unless already there: the
 /// whole value, and for a value of several lines (a private key, a
 /// kubeconfig) each line that is one long word and each long word after a
-/// "name:" or "name=", addresses aside.
+/// "name:" or "name=", addresses aside. Each as it is, and as JSON writes it:
+/// in a string, and in one that holds JSON itself.
 fn add_secret_pieces(value: &str, pieces: &mut Vec<String>) {
     let mut add = |piece: &str| {
-        if !pieces.iter().any(|known| known == piece) {
-            pieces.push(piece.to_string());
+        let in_json = as_in_json(piece);
+        for form in [as_in_json(&in_json), in_json, piece.to_string()] {
+            if !pieces.contains(&form) {
+                pieces.push(form);
+            }
         }
     };
     let whole = value.trim_matches(is_js_whitespace);

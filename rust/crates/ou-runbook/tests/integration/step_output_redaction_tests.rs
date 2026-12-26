@@ -16,6 +16,9 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// A private key of several lines: each long line is a secret on its own.
 const KEY: &str = "-----BEGIN KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\ntoken: \"eyJhbGciOiJSUzI1NiIsImtpZCI6Ik\"\nserver: https://kubernetes.default.svc.cluster\n-----END KEY-----";
 
+/// JSON writes its quote and its backslash with a `\` before each.
+const PASSWORD: &str = r#"pa"ss\word"#;
+
 /// A one-step Bash runbook run until its job is held by `runner`.
 async fn held_bash_job(
     engine: &RunbookExecutionEngine,
@@ -86,13 +89,14 @@ async fn the_server_stores_a_steps_output_with_its_secrets_hidden() -> TestResul
     let now = Utc::now();
     let job_id = held_bash_job(&engine, project_id, runner).await?;
     // As the claim route notes the secrets that it hands over with a job.
-    let handed = [" hunter2 ", "123", KEY].map(str::to_string);
+    let handed = [" hunter2 ", "123", KEY, PASSWORD].map(str::to_string);
     engine.set_job_resolved_secrets(job_id, handed.into());
     let printed = "password=hunter2 pin=123 \
          line=MIIEvQIBADANBgkqhkiG9w0BAQEFAASC \
          token=eyJhbGciOiJSUzI1NiIsImtpZCI6Ik \
          api=https://kubernetes.default.svc.cluster \
-         key=runner-key-value-1234";
+         key=runner-key-value-1234 \
+         json=[\"pa\\\"ss\\\\word\"]";
     assert!(
         engine
             .submit_job_result(
@@ -115,15 +119,17 @@ async fn the_server_stores_a_steps_output_with_its_secrets_hidden() -> TestResul
         .and_then(|job| job.result)
         .ok_or("no result stored")?;
     // The whole value (trimmed) and each long word of a value of several
-    // lines are hidden; a value under four characters and an address are
-    // not; the Runner's key the result was sent with is hidden too.
+    // lines are hidden, as JSON writes them too; a value under four
+    // characters and an address are not; the Runner's key the result was
+    // sent with is hidden too.
     assert_eq!(
         stored.output,
         "password=[REDACTED] pin=123 \
          line=[REDACTED] \
          token=[REDACTED] \
          api=https://kubernetes.default.svc.cluster \
-         key=[REDACTED]"
+         key=[REDACTED] \
+         json=[\"[REDACTED]\"]"
     );
     assert_eq!(
         stored.error_message.as_deref(),
@@ -142,6 +148,33 @@ fn a_value_given_twice_is_hidden_once_and_wholly() -> TestResult {
     );
     assert_eq!(redact_secret_values("", &secrets), "");
     Ok(())
+}
+
+#[test]
+fn a_secret_printed_as_json_is_hidden() {
+    use ou_runbook::redact_secret_values;
+    let key_file =
+        "{\n  \"type\": \"account\",\n  \"key\": \"-----BEGIN KEY-----\\nmade up\\n\"\n}";
+    let secrets = [
+        PASSWORD.to_string(),
+        format!("{key_file}\n"),
+        KEY.to_string(),
+    ];
+    let printed = json!([PASSWORD, key_file, "db-1"]).to_string();
+    let inside = json!([printed, KEY]).to_string();
+    for (printed, shown) in [
+        (
+            format!("{key_file} {PASSWORD}"),
+            "[REDACTED] [REDACTED]".to_string(),
+        ),
+        (printed, r#"["[REDACTED]","[REDACTED]","db-1"]"#.to_string()),
+        (
+            inside,
+            r#"["[\"[REDACTED]\",\"[REDACTED]\",\"db-1\"]","[REDACTED]"]"#.to_string(),
+        ),
+    ] {
+        assert_eq!(redact_secret_values(&printed, &secrets), shown);
+    }
 }
 
 /// The Runner's side (Node's RunbookExecutor: redactJobResult, then
@@ -177,7 +210,8 @@ async fn the_runner_hides_secrets_and_its_own_credentials_before_sending() -> Te
         step_id: "print".to_string(),
         step_type: RunbookStepType::Bash,
         script: "echo pw=hunter2 pin=123 a=issued-runner-key-1 b=started-key-123 \
-                 c=ingest-key-1234 d=short; echo hunter2 >&2; exit 3"
+                 c=ingest-key-1234 d=short; echo '[\"pa\\\"ss\\\\word\"]'; \
+                 echo hunter2 >&2; exit 3"
             .to_string(),
         payload: json!({}),
         credential: None,
@@ -185,7 +219,7 @@ async fn the_runner_hides_secrets_and_its_own_credentials_before_sending() -> Te
         trigger: None,
         timeout_in_ms: 10_000,
         lease_expires_at: None,
-        secret_values: vec!["hunter2".to_string(), "123".to_string()],
+        secret_values: ["hunter2", "123", PASSWORD].map(str::to_string).into(),
     };
     let result = executor.execute(&job).await;
     assert!(
@@ -194,6 +228,7 @@ async fn the_runner_hides_secrets_and_its_own_credentials_before_sending() -> Te
             .contains("pw=[REDACTED] pin=123 a=[REDACTED] b=[REDACTED] c=[REDACTED] d=short"),
         "{result:?}"
     );
+    assert!(result.output.contains("\n[\"[REDACTED]\"]\n"), "{result:?}");
     assert!(!result.output.contains("hunter2"), "{result:?}");
     assert!(
         result
