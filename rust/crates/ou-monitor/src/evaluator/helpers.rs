@@ -834,6 +834,7 @@ mod helpers_unit_tests {
                 criteria_list: Vec::new(),
                 templates: AutoResolveTemplates::default(),
                 current: None,
+                status_of_steps: StatusOfSteps::default(),
                 default_status: None,
                 hold_status: false,
                 keeping_status: None,
