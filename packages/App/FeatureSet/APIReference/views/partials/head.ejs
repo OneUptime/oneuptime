@@ -189,10 +189,11 @@
 
    <%
       var metaFullTitle = (typeof t !== 'undefined' ? t('ui.metaTitleSuffix') : 'OneUptime API Reference') + ' - ' + pageTitle;
-      var metaCanonicalUrl = (typeof seo !== 'undefined' && seo && seo.canonicalUrl) ? seo.canonicalUrl : 'https://oneuptime.com/reference';
    -%>
    <meta property="og:title" content="<%= metaFullTitle -%>">
-   <meta property="og:url" content="<%= metaCanonicalUrl -%>">
+   <% if (typeof seo !== 'undefined' && seo && seo.canonicalUrl) { -%>
+   <meta property="og:url" content="<%= seo.canonicalUrl -%>">
+   <% } -%>
    <meta property="og:type" content="website" />
    <meta property="og:description" content="<%= pageDescription -%>">
    <meta property="og:image" content="https://oneuptime.com/img/hou-wb.svg">

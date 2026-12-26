@@ -4073,6 +4073,7 @@ dependencies = [
  "ou-security",
  "ou-sqlx",
  "ou-testkit",
+ "ou-wire",
  "parking_lot",
  "percent-encoding",
  "pulldown-cmark",

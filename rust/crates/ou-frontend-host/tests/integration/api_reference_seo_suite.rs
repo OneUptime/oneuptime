@@ -2,6 +2,7 @@
 //! meta description), as Node's `APIReference/Utils/Seo.ts` and `head.ejs`
 //! render them.
 
+use crate::lib_api_reference_suite::static_root;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
@@ -25,7 +26,7 @@ fn meta_description_of(html: &str) -> Option<&str> {
 /// none.
 #[tokio::test]
 async fn a_translated_guide_names_itself_and_a_resource_its_english_page() -> TestResult {
-    let engine = ApiReferenceEngine::new(format!("{ORIGIN}/"), true, None);
+    let engine = ApiReferenceEngine::new(format!("{ORIGIN}/"), true, static_root());
     assert!(TRANSLATED_REFERENCE_PAGES.contains(&"authentication"));
 
     let guide = engine
@@ -58,13 +59,17 @@ async fn a_translated_guide_names_itself_and_a_resource_its_english_page() -> Te
 /// analytics resources, self-hosted master admin guide, and data types).
 #[tokio::test]
 async fn reference_pages_render_non_empty_escaped_meta_description() -> TestResult {
-    let engine = Arc::new(ApiReferenceEngine::new(format!("{ORIGIN}/"), false, None));
+    let engine = Arc::new(ApiReferenceEngine::new(
+        format!("{ORIGIN}/"),
+        false,
+        static_root(),
+    ));
     let app = Arc::clone(&engine).into_router();
 
     for (uri, expected_description) in [
         (
             "/reference/en/introduction",
-            "OneUptime API Reference guide for Introduction.",
+            "API Reference for OneUptime",
         ),
         (
             "/reference/en/monitor",
@@ -76,11 +81,13 @@ async fn reference_pages_render_non_empty_escaped_meta_description() -> TestResu
         ),
         (
             "/reference/en/master-admin-apis",
-            "Self-hosted Master Admin API authentication and endpoints.",
+            "Instance health and diagnostics APIs for self-hosted OneUptime, authenticated with the \
+             instance master API key.",
         ),
         (
-            "/reference/en/filter-condition",
-            "Enum specifying how multiple filters are combined: &#39;All&#39; (AND) or &#39;Any&#39; (OR).",
+            "/reference/en/dashboard-view-config",
+            "A dashboard&#39;s widgets and layout. Send it as a JSON object with its widgets in \
+             `components`, as in the example - not wrapped in a `value`.",
         ),
     ] {
         let response = app
@@ -103,7 +110,7 @@ async fn reference_pages_render_non_empty_escaped_meta_description() -> TestResu
     // Every page in the navigation catalog has a non-empty meta description.
     for page in engine.catalog.navigation_pages() {
         let html = engine
-            .render_page_html("en", page, None)
+            .render_page_html("en", &page, None)
             .await
             .ok_or_else(|| format!("missing page {page}"))?;
         let description = meta_description_of(&html)

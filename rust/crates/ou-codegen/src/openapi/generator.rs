@@ -4,8 +4,8 @@ use bytes::Bytes;
 use ou_schema_ir::{
     api_resource_category, is_after_create_column_kept_from_updates,
     is_pg_column_required_in_create_schema, is_pg_relation_required_in_create_schema,
-    is_valid_openapi_spec_group, table_matches_openapi_groups, ChTableDescriptor,
-    PgTableDescriptor, CH_TABLES, PG_TABLES,
+    openapi_spec_group, table_matches_openapi_groups, ChTableDescriptor, PgTableDescriptor,
+    CH_TABLES, PG_TABLES,
 };
 use std::collections::BTreeMap;
 
@@ -299,7 +299,7 @@ pub fn generate_openapi_spec(
 ) -> Result<GeneratedOpenApiSpec, OpenApiError> {
     if let Some(ref groups) = options.groups {
         for g in groups {
-            if !is_valid_openapi_spec_group(g) {
+            if openapi_spec_group(g).is_none() {
                 return Err(OpenApiError::UnknownGroup(g.clone()));
             }
         }

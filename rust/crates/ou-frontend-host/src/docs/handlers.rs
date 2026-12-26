@@ -677,6 +677,27 @@ pub(super) async fn docs_not_found(
         .into_response()
 }
 
+impl DocsTailwindStylesheet {
+    /// What a request for `name` is answered with: the stylesheet, which a browser keeps for good
+    /// under its own name, and not at all under another build's. None for a name no build gives.
+    pub(crate) fn answer(&self, name: &str, headers: &HeaderMap) -> Option<Response> {
+        if !views::is_tailwind_stylesheet_name(name) {
+            return None;
+        }
+        let cache_control = if name == self.name {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-store"
+        };
+        let accept_encoding = headers
+            .get(header::ACCEPT_ENCODING)
+            .and_then(|v| v.to_str().ok());
+        let file =
+            serve_precompressed_file(&self.directory, &self.name, accept_encoding, cache_control);
+        Some(file.unwrap_or(StatusCode::NOT_FOUND.into_response()))
+    }
+}
+
 /// The docs' compiled Tailwind stylesheet (TailwindStylesheet.ts serveTailwindStylesheet):
 /// the current build's address for a year, another build's (a page a browser kept from
 /// before a deploy) with the current file and no caching. Any other address under the
@@ -687,26 +708,9 @@ pub(super) async fn docs_tailwind_stylesheet(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    let sheet = engine
-        .tailwind
-        .as_ref()
-        .filter(|_| views::is_tailwind_stylesheet_name(&name));
-    let Some(sheet) = sheet else {
-        return docs_wildcard_dispatch(State(engine.clone()), headers, uri).await;
-    };
-    let cache_control = if uri.path() == sheet.href() {
-        "public, max-age=31536000, immutable"
-    } else {
-        "no-store"
-    };
-    let accept_encoding = headers
-        .get(header::ACCEPT_ENCODING)
-        .and_then(|v| v.to_str().ok());
-    serve_precompressed_file(
-        &sheet.directory,
-        &sheet.name,
-        accept_encoding,
-        cache_control,
-    )
-    .unwrap_or(StatusCode::NOT_FOUND.into_response())
+    let sheet = engine.tailwind.as_ref();
+    match sheet.and_then(|sheet| sheet.answer(&name, &headers)) {
+        Some(answer) => answer,
+        None => docs_wildcard_dispatch(State(engine.clone()), headers, uri).await,
+    }
 }

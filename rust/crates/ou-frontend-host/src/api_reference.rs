@@ -1,114 +1,71 @@
-//! Full `/reference` APIReference engine driven directly by `ou-schema-ir`
-//! (zero runtime reflection), supporting all 17 locales, MasterAdmin API hiding
-//! when `is_billing_enabled = true`, the 8 pinned featured resources, static
-//! guides, DataTypes, Model CRUD pages with generated JSON/`curl`/JS examples,
-//! `ReferencePageCache`, sitemap, and raw+gzipped ETag `304` search index
-//! (`#13767`).
+//! The API reference (`/reference`): the guides, a page for each resource and each data type of
+//! the API, in 17 languages, its search index and its sitemap. What it says of the resources is
+//! read from the schema (`ou-schema-ir`), and what the pages link to from the server's Help and
+//! Support settings (#13767).
 
-use crate::docs::{
-    docs_language_direction, is_supported_docs_language, pick_docs_language, DEFAULT_DOCS_LANGUAGE,
-    SUPPORTED_DOCS_LANGUAGES,
-};
-use crate::ingress::{
-    accepted_encodings, gzip_bytes_level5, serve_static_file_with_headers, PrecompressedEncoding,
-};
-use crate::site_links::{
-    read_links, ChatKind, ChatLink, DocsSiteLinks, DocsSiteLinksReader, DOCS_DEFAULT_SUPPORT_URL,
-    ONEUPTIME_CHAT_URL,
-};
-use axum::body::Body;
+use crate::docs::views::DocsTailwindStylesheet;
+use crate::docs::{is_supported_docs_language, pick_docs_language, DEFAULT_DOCS_LANGUAGE};
+use crate::ingress::serve_static_file_with_headers;
+use crate::site_links::{read_links, DocsSiteLinks, DocsSiteLinksReader};
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use bytes::Bytes;
-use minijinja::{context, Environment};
+use minijinja::Environment;
 use moka::future::Cache as FutureCache;
 use ou_cache::record_moka_eviction;
-use ou_http_kit::content_negotiation::etag_for_encoding;
 use ou_runtime::app_metrics::cache::{count_cache_lookups, CacheOutcome, CacheTier};
 use parking_lot::RwLock;
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Cache-Control header emitted for `/reference/search-index/:lang.json`.
 mod catalog;
+mod data_types;
+mod guides;
+mod kept;
+mod navigation;
+mod page;
 mod render;
+mod request_examples;
+mod views;
+mod words;
 
+use catalog::escape_sitemap_text;
 pub use catalog::{
     api_resource_category, generate_model_code_examples, is_master_admin_api_table,
     pascal_case_to_dashes, ModelCodeExamples, ReferenceCatalog, ReferenceColumnDoc,
     ReferenceDataType, ReferenceResource, FEATURED_RESOURCE_TABLES, MASTER_ADMIN_API_TABLES,
-    MASTER_ADMIN_GUIDE_PAGE, REFERENCE_DATA_TYPES, REFERENCE_SEARCH_INDEX_CACHE_CONTROL,
-    REFERENCE_STATIC_CACHE_CONTROL, STATIC_GUIDE_PAGES,
+    REFERENCE_DATA_TYPES, REFERENCE_SEARCH_INDEX_CACHE_CONTROL, REFERENCE_STATIC_CACHE_CONTROL,
 };
-use catalog::{
-    escape_html_attribute, escape_sitemap_text, is_api_excluded_perms, API_RESOURCE_CATEGORY_ORDER,
-};
-pub use render::TRANSLATED_REFERENCE_PAGES;
-use render::{
-    build_resource_detail_context, category_display_label, load_reference_locales,
-    render_data_type_body_html, render_guide_body_html, REFERENCE_PAGE_TEMPLATE,
-};
+use kept::{Kept, KEPT_PAGES_BYTES};
+use navigation::Navigation;
+use render::REFERENCE_PAGE_TEMPLATE;
+use views::ReferenceViews;
+use words::ReferenceWords;
 
-/// Entry inside `/reference/search-index/:lang.json` (`APIReference/Utils/RenderContext.ts` + `docs.js:1092`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReferenceSearchEntry {
-    /// Entry display name (consumed by `docs.js` cross-site search).
-    pub name: String,
-    /// URL slug under `/reference/:lang/` (consumed by `docs.js` cross-site search).
-    pub slug: String,
-    /// Display title alias for backwards-compatible consumers.
-    pub title: String,
-    /// Section display label (`Guides`, `Featured Resources`, `Resources`, `Data Types`).
-    pub section: String,
-    /// Stable section identifier (`guides`, `featured`, `resources`, `data-types`).
-    pub section_id: String,
-    /// Short description for search results.
-    pub description: String,
-    /// URL slug alias.
-    pub path: String,
-    /// Localized href (`/reference/:lang/:slug`).
-    pub url: String,
-    /// REST API endpoint path (`/api/...`, empty string for guides/data types).
-    pub api_path: String,
-}
+/// The reference pages written in every language (Seo.ts's
+/// `TRANSLATED_REFERENCE_PAGES`): each is its own canonical page in each
+/// language. Any other page - a resource's, a data type's - names its English
+/// page canonical, and lists no alternates.
+pub const TRANSLATED_REFERENCE_PAGES: [&str; 7] = [
+    "introduction",
+    "authentication",
+    "pagination",
+    "errors",
+    "openapi",
+    "data-types",
+    "master-admin-apis",
+];
 
-/// Top-level payload serialized by `/reference/search-index/:lang.json` matching Node's
-/// `RenderContext.getSearchIndexPayloadForLanguage` (`{ lang, entries }`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReferenceSearchIndexResponse {
-    /// Locale code for this index.
-    pub lang: String,
-    /// Searchable reference entries.
-    pub entries: Vec<ReferenceSearchEntry>,
-}
+/// The page that says there is no such page.
+const NOT_FOUND_PAGE: &str = "page-not-found";
 
-/// Cached raw + gzipped JSON payload with deterministic SHA-256 hash for ETag generation.
-#[derive(Debug, Clone)]
-pub struct CachedSearchIndexPayload {
-    /// Raw UTF-8 JSON bytes.
-    pub body: Bytes,
-    /// Gzip-compressed JSON bytes.
-    pub gzip: Bytes,
-    /// SHA-256 hex digest of `body`.
-    pub hash: String,
-}
-
-impl CachedSearchIndexPayload {
-    /// Returns the exact ETag (`"{hash}"` for raw, `"{hash}-gzip"` for gzip).
-    pub fn etag(&self, gzipped: bool) -> String {
-        etag_for_encoding(&self.hash, gzipped)
-    }
-}
+/// Where the pages link the reference's own stylesheet.
+const TAILWIND_PREFIX: &str = "/reference/tailwind/";
 
 /// Whether `If-None-Match` names `etag` (shared via `ou_http_kit::content_negotiation`).
 pub use ou_http_kit::content_negotiation::if_none_match_matches;
@@ -141,17 +98,22 @@ pub struct ApiReferenceEngine {
     /// Optional static asset root, served at `/reference/static/*`, `/reference/fonts/*`,
     /// `/reference/assets/*`, and `/reference/favicon.ico`.
     pub static_root: Option<PathBuf>,
+    /// Whether the pages have the hosted site's tag manager, for who agrees to it.
+    pub google_tag_manager: bool,
     /// Where a page's top bar links come from: the server's Help and Support settings
     /// (`helpLinks`, `DocsSiteLinksStore`), none on a server that serves the reference alone,
     /// whose pages link to what they always did ([`Self::with_site_links`]).
     site_links: Option<Arc<dyn DocsSiteLinksReader>>,
-    /// Loaded APIReference locale UI strings keyed by language code (`APIReference/Locales/<lang>.json`).
-    locales: HashMap<String, serde_json::Value>,
-    /// Cached rendered HTML pages keyed by `(lang, page, links)` (`ReferencePageCache`).
-    page_cache: FutureCache<String, String>,
-    /// Cached raw + gzipped search index payloads per language.
-    search_index_cache: RwLock<HashMap<String, Arc<CachedSearchIndexPayload>>>,
-    /// Compiled `minijinja` templates.
+    words: Arc<ReferenceWords>,
+    views: ReferenceViews,
+    /// The stylesheet built with the image: none where none was, and the pages then make their
+    /// own in the browser.
+    tailwind: Option<DocsTailwindStylesheet>,
+    /// The pages as they were drawn, by language, name and links.
+    page_cache: FutureCache<String, Arc<Kept>>,
+    /// Each language's search index.
+    search_index_cache: RwLock<HashMap<String, Arc<Kept>>>,
+    /// The template of the resources' pages.
     jinja: Environment<'static>,
 }
 
@@ -166,23 +128,35 @@ impl fmt::Debug for ApiReferenceEngine {
 }
 
 impl ApiReferenceEngine {
-    /// Creates a new `ApiReferenceEngine` backed by `ou-schema-ir`.
+    /// The reference of the server at `public_origin`. Its words are beside `static_root`
+    /// (`Locales`).
     pub fn new(
         public_origin: impl Into<String>,
         is_billing_enabled: bool,
         static_root: Option<PathBuf>,
     ) -> Self {
-        let locales = load_reference_locales(static_root.as_deref());
+        let words = static_root
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|reference| ReferenceWords::load(&reference.join("Locales")));
+        let words = Arc::new(words.unwrap_or_default());
         let mut jinja = Environment::new();
         let _ = jinja.add_template("reference_page", REFERENCE_PAGE_TEMPLATE);
         Self {
             public_origin: public_origin.into().trim_end_matches('/').to_string(),
             catalog: ReferenceCatalog::from_schema_ir(is_billing_enabled),
             static_root,
+            google_tag_manager: false,
             site_links: None,
-            locales,
+            views: ReferenceViews::new(Arc::clone(&words)),
+            words,
+            tailwind: None,
             page_cache: FutureCache::builder()
-                .max_capacity(2000)
+                .max_capacity(KEPT_PAGES_BYTES)
+                .weigher(|key: &String, page: &Arc<Kept>| {
+                    page.size()
+                        .saturating_add(u32::try_from(key.len()).unwrap_or(u32::MAX))
+                })
                 .time_to_live(Duration::from_secs(600))
                 .eviction_listener(|_k, _v, cause| {
                     record_moka_eviction(CacheTier::MemoryTtl, cause);
@@ -199,24 +173,16 @@ impl ApiReferenceEngine {
         self
     }
 
+    /// The same engine, its pages with the stylesheet the build wrote in `directory`.
+    pub fn with_tailwind_directory(mut self, directory: &Path) -> Self {
+        self.tailwind = DocsTailwindStylesheet::find(directory);
+        self
+    }
+
     /// What a page asked for with `headers` links to (`DocsSiteLinksStore.getLinks`): none
     /// without the server's settings, and the page links to what it always did.
     pub async fn site_links(&self, headers: &HeaderMap) -> Option<DocsSiteLinks> {
         read_links(self.site_links.as_ref(), headers).await
-    }
-
-    fn locale_str<'a>(&'a self, lang: &str, key: &str, fallback: &'a str) -> &'a str {
-        let lookup = |code: &str| {
-            self.locales
-                .get(code)?
-                .get("ui")?
-                .get(key)?
-                .as_str()
-                .filter(|s| !s.is_empty())
-        };
-        lookup(lang)
-            .or_else(|| lookup(DEFAULT_DOCS_LANGUAGE))
-            .unwrap_or(fallback)
     }
 
     /// Generates `/reference/sitemap.xml`.
@@ -237,111 +203,22 @@ impl ApiReferenceEngine {
         xml
     }
 
-    /// Builds and caches the raw + gzipped `/reference/search-index/:lang.json` payload
-    /// matching Node's `RenderContext.getSearchIndexPayloadForLanguage` (`{ lang, entries }`,
-    /// where `docs.js:1092` reads `payload.entries` with `name`, `slug`, `apiPath`, `section`).
-    pub fn get_search_index_payload(&self, lang: &str) -> Arc<CachedSearchIndexPayload> {
+    /// What the search of the reference and of the docs reads in `lang`: every page the
+    /// navigation lists.
+    pub fn get_search_index_payload(&self, lang: &str) -> Arc<Kept> {
         if let Some(cached) = self.search_index_cache.read().get(lang) {
             return Arc::clone(cached);
         }
-        let guides_label = self.locale_str(lang, "guides", "Guides").to_string();
-        let featured_label = self
-            .locale_str(lang, "featuredResources", "Featured")
-            .to_string();
-        let resources_label = self.locale_str(lang, "resources", "Resources").to_string();
-        let data_types_label = self.locale_str(lang, "dataTypes", "Data Types").to_string();
-
-        let mut entries = Vec::new();
-        for &(slug, title) in STATIC_GUIDE_PAGES {
-            entries.push(ReferenceSearchEntry {
-                name: title.to_string(),
-                slug: slug.to_string(),
-                title: title.to_string(),
-                section: guides_label.clone(),
-                section_id: "guides".to_string(),
-                description: format!("OneUptime API Reference guide for {title}."),
-                path: slug.to_string(),
-                url: format!("/reference/{lang}/{slug}"),
-                api_path: String::new(),
-            });
-        }
-        if !self.catalog.is_billing_enabled {
-            entries.push(ReferenceSearchEntry {
-                name: MASTER_ADMIN_GUIDE_PAGE.1.to_string(),
-                slug: MASTER_ADMIN_GUIDE_PAGE.0.to_string(),
-                title: MASTER_ADMIN_GUIDE_PAGE.1.to_string(),
-                section: guides_label,
-                section_id: "guides".to_string(),
-                description: "Self-hosted Master Admin API authentication and endpoints."
-                    .to_string(),
-                path: MASTER_ADMIN_GUIDE_PAGE.0.to_string(),
-                url: format!("/reference/{lang}/{}", MASTER_ADMIN_GUIDE_PAGE.0),
-                api_path: String::new(),
-            });
-        }
-        for dt in REFERENCE_DATA_TYPES {
-            entries.push(ReferenceSearchEntry {
-                name: dt.name.to_string(),
-                slug: dt.path.to_string(),
-                title: dt.name.to_string(),
-                section: data_types_label.clone(),
-                section_id: "data-types".to_string(),
-                description: dt.description.to_string(),
-                path: dt.path.to_string(),
-                url: format!("/reference/{lang}/{}", dt.path),
-                api_path: String::new(),
-            });
-        }
-        for res in &self.catalog.resources {
-            let desc = ou_schema_ir::find_pg_table(&res.table_name)
-                .and_then(|t| t.table_description)
-                .filter(|d| !d.is_empty())
-                .map_or_else(
-                    || format!("API endpoints for {}", res.name),
-                    ToString::to_string,
-                );
-            entries.push(ReferenceSearchEntry {
-                name: res.name.clone(),
-                slug: res.path.clone(),
-                title: res.name.clone(),
-                section: if res.is_featured {
-                    featured_label.clone()
-                } else {
-                    resources_label.clone()
-                },
-                section_id: if res.is_featured {
-                    "featured".to_string()
-                } else {
-                    "resources".to_string()
-                },
-                description: desc,
-                path: res.path.clone(),
-                url: format!("/reference/{lang}/{}", res.path),
-                api_path: format!("/api{}", res.crud_api_path),
-            });
-        }
-        let envelope = ReferenceSearchIndexResponse {
-            lang: lang.to_string(),
-            entries,
-        };
-        let body_vec = serde_json::to_vec(&envelope).unwrap_or_default();
-        let gzip_vec = gzip_bytes_level5(&body_vec).unwrap_or_default();
-        let mut hasher = Sha256::new();
-        hasher.update(&body_vec);
-        let hash = hex::encode(hasher.finalize());
-        let payload = Arc::new(CachedSearchIndexPayload {
-            body: Bytes::from(body_vec),
-            gzip: Bytes::from(gzip_vec),
-            hash,
-        });
+        let navigation = Navigation::new(&self.catalog, &self.words, lang, "");
+        let index = serde_json::to_vec(&navigation.search_index(lang));
+        let kept = Arc::new(Kept::search_index(&index.unwrap_or_default()));
         self.search_index_cache
             .write()
-            .insert(lang.to_string(), Arc::clone(&payload));
-        payload
+            .insert(lang.to_string(), Arc::clone(&kept));
+        kept
     }
 
-    /// Renders a styled `/reference/:lang/:page` HTML document via `minijinja` with full sidebar
-    /// navigation, model fields, permissions, endpoints, guides, and data type documentation.
+    /// The page `page` in `lang`, none for a page the reference does not have.
     ///
     /// Its top bar's chat, Support and GitHub (`links`) follow the server's Help and Support
     /// settings (`views/partials/nav.ejs`): OneUptime's community Slack, the server's own chat
@@ -353,192 +230,63 @@ impl ApiReferenceEngine {
         page: &str,
         links: Option<&DocsSiteLinks>,
     ) -> Option<String> {
-        if !self.catalog.is_valid_page(page) {
+        String::from_utf8(self.page(lang, page, links).await?.body()).ok()
+    }
+
+    /// The page `page` in `lang`, drawn once for all who ask for it together or later.
+    async fn page(
+        &self,
+        lang: &str,
+        page: &str,
+        links: Option<&DocsSiteLinks>,
+    ) -> Option<Arc<Kept>> {
+        if page != NOT_FOUND_PAGE && !self.catalog.is_valid_page(page) {
             return None;
         }
-        let cache_key = format!("{lang}|{page}|{}", DocsSiteLinks::cache_key(links));
-        if let Some(cached) = self.page_cache.get(&cache_key).await {
-            count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Hit, 1);
-            return Some(cached);
-        }
-        count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
-
-        let dir = docs_language_direction(lang);
-        let mut is_data_type_page = false;
-        let mut resource_detail: Option<serde_json::Value> = None;
-        let mut body_html = String::new();
-        let (title, description, examples) =
-            if let Some(&(_, guide_title)) = STATIC_GUIDE_PAGES.iter().find(|&&(s, _)| s == page) {
-                body_html = render_guide_body_html(page, lang, &self.public_origin, &self.catalog);
-                (
-                    guide_title.to_string(),
-                    format!("OneUptime API Reference guide for {guide_title}."),
-                    None,
-                )
-            } else if !self.catalog.is_billing_enabled && page == MASTER_ADMIN_GUIDE_PAGE.0 {
-                body_html = render_guide_body_html(page, lang, &self.public_origin, &self.catalog);
-                (
-                    MASTER_ADMIN_GUIDE_PAGE.1.to_string(),
-                    "Self-hosted Master Admin API authentication and endpoints.".to_string(),
-                    None,
-                )
-            } else if let Some(dt) = self.catalog.data_types_by_path.get(page) {
-                is_data_type_page = true;
-                body_html = render_data_type_body_html(dt);
-                (dt.name.to_string(), dt.description.to_string(), None)
-            } else {
-                let res = self.catalog.find_resource(page)?;
-                let kind = if res.is_analytics {
-                    "ClickHouse Analytics"
-                } else {
-                    "Database"
-                };
-                let desc = format!(
-                    "{kind} resource `{}` served at `/api{}`.",
-                    res.table_name, res.crud_api_path
-                );
-                let ex = generate_model_code_examples(res, &self.public_origin);
-                let detail = build_resource_detail_context(res);
-                if !detail.is_null() {
-                    resource_detail = Some(detail);
-                }
-                (res.name.clone(), desc, Some(ex))
+        let key = format!("{lang}|{page}|{}", DocsSiteLinks::cache_key(links));
+        let drawn = async {
+            let html = match self.catalog.find_resource(page) {
+                Some(resource) => self.draw_resource(lang, resource, links),
+                None => self.views.draw(&self.page_view(lang, page, links)?),
             };
-
-        let translated = TRANSLATED_REFERENCE_PAGES.contains(&page);
-        let canonical_lang = if translated && is_supported_docs_language(lang) {
-            lang
+            let html = html.inspect_err(|error| {
+                tracing::error!(%error, page, lang, "a page of the API reference could not be drawn");
+            });
+            Some(Arc::new(Kept::page(&html.ok()?, links)))
+        };
+        let entry = self
+            .page_cache
+            .entry(key)
+            .or_optionally_insert_with(drawn)
+            .await?;
+        let outcome = if entry.is_fresh() {
+            CacheOutcome::Miss
         } else {
-            DEFAULT_DOCS_LANGUAGE
+            CacheOutcome::Hit
         };
-        let canonical_url = format!("{}/reference/{canonical_lang}/{page}", self.public_origin);
-        let x_default_url = format!(
-            "{}/reference/{DEFAULT_DOCS_LANGUAGE}/{page}",
-            self.public_origin
-        );
-        let hreflang_alternates: Vec<BTreeMap<&str, String>> = SUPPORTED_DOCS_LANGUAGES
-            .iter()
-            .filter(|_| translated)
-            .map(|l| {
-                BTreeMap::from([
-                    ("code", l.code.to_string()),
-                    (
-                        "href",
-                        format!("{}/reference/{}/{page}", self.public_origin, l.code),
-                    ),
-                ])
-            })
-            .collect();
-        let featured: Vec<serde_json::Value> = self
-            .catalog
-            .featured_resources()
-            .into_iter()
-            .map(|r| serde_json::json!({ "name": r.name, "path": r.path }))
-            .collect();
+        count_cache_lookups(CacheTier::MemoryTtl, outcome, 1);
+        Some(entry.into_value())
+    }
 
-        let mut nav_guides: Vec<serde_json::Value> = STATIC_GUIDE_PAGES
-            .iter()
-            .map(|&(slug, gtitle)| serde_json::json!({ "path": slug, "title": gtitle }))
-            .collect();
-        if !self.catalog.is_billing_enabled {
-            nav_guides.push(serde_json::json!({
-                "path": MASTER_ADMIN_GUIDE_PAGE.0,
-                "title": MASTER_ADMIN_GUIDE_PAGE.1
-            }));
+    /// Answers a request for `page` in `lang`, a page the reference does not have with the one
+    /// that says so.
+    async fn answer_page(&self, lang: &str, page: &str, headers: &HeaderMap) -> Response {
+        let links = self.site_links(headers).await;
+        if page != NOT_FOUND_PAGE {
+            if let Some(kept) = self.page(lang, page, links.as_ref()).await {
+                return kept.answer(StatusCode::OK, headers);
+            }
         }
-        let nav_resource_categories: Vec<serde_json::Value> = API_RESOURCE_CATEGORY_ORDER
-            .iter()
-            .filter_map(|cat| {
-                let items: Vec<serde_json::Value> = self
-                    .catalog
-                    .resources
-                    .iter()
-                    .filter(|r| api_resource_category(&r.table_name) == *cat)
-                    .map(|r| serde_json::json!({ "name": r.name, "path": r.path }))
-                    .collect();
-                if items.is_empty() {
-                    return None;
-                }
-                let is_open = items
-                    .iter()
-                    .any(|it| it.get("path").and_then(|v| v.as_str()) == Some(page));
-                Some(serde_json::json!({
-                    "id": cat,
-                    "label": category_display_label(cat),
-                    "is_open": is_open,
-                    "items": items
-                }))
-            })
-            .collect();
-        let nav_data_types: Vec<serde_json::Value> = REFERENCE_DATA_TYPES
-            .iter()
-            .map(|dt| serde_json::json!({ "name": dt.name, "path": dt.path }))
-            .collect();
+        match self.page(lang, NOT_FOUND_PAGE, links.as_ref()).await {
+            Some(kept) => kept.answer(StatusCode::NOT_FOUND, headers),
+            None => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
 
-        let meta_description = escape_html_attribute(&description);
-        // `nav.ejs`'s `referenceChat`, `referenceSupportUrl` and `isReferenceGitHubShown`.
-        let chat = match links {
-            Some(links) => links.chat.clone(),
-            None => Some(ChatLink {
-                url: ONEUPTIME_CHAT_URL.to_string(),
-                kind: ChatKind::Slack,
-                is_one_uptime: true,
-            }),
-        };
-        let chat_title = chat.as_ref().map(|chat| match chat.kind {
-            ChatKind::Slack => self.locale_str(lang, "slack", "Slack"),
-            ChatKind::MicrosoftTeams => self.locale_str(lang, "microsoftTeams", "Microsoft Teams"),
-            ChatKind::Other => self.locale_str(lang, "chat", "Chat"),
-        });
-        let support_url = match links {
-            Some(links) => links.support_url.clone(),
-            None => Some(DOCS_DEFAULT_SUPPORT_URL.to_string()),
-        };
-        let is_support_own = support_url
-            .as_deref()
-            .is_some_and(|url| url != DOCS_DEFAULT_SUPPORT_URL);
-        let is_github_shown = links.is_none_or(|links| links.is_github_shown);
-        let page_context = context! {
-            lang => lang,
-            dir => dir,
-            page => page,
-            title => title,
-            description => description,
-            meta_description => meta_description,
-            canonical_url => canonical_url,
-            x_default_url => x_default_url,
-            hreflang_alternates => hreflang_alternates,
-            featured => featured,
-            nav_guides => nav_guides,
-            nav_resource_categories => nav_resource_categories,
-            nav_data_types => nav_data_types,
-            is_data_type_page => is_data_type_page,
-            supported_languages => SUPPORTED_DOCS_LANGUAGES,
-            resource_detail => resource_detail,
-            examples => examples,
-            body_html => body_html,
-            is_billing_enabled => self.catalog.is_billing_enabled,
-            ui_meta_title_suffix => self.locale_str(lang, "metaTitleSuffix", "OneUptime API Reference"),
-            ui_guides => self.locale_str(lang, "guides", "Guides"),
-            ui_featured => self.locale_str(lang, "featuredResources", "Featured Resources"),
-            ui_data_types => self.locale_str(lang, "dataTypes", "Data Types"),
-            ui_search_placeholder => self.locale_str(lang, "searchPlaceholder", "Search the API reference..."),
-            ui_switch_language => self.locale_str(lang, "switchLanguage", "Switch language"),
-            ui_site_links => self.locale_str(lang, "siteLinksAria", "Site links"),
-            ui_home => self.locale_str(lang, "home", "Home"),
-            ui_support => self.locale_str(lang, "support", "Support"),
-            ui_github => self.locale_str(lang, "github", "GitHub"),
-            chat => chat,
-            chat_title => chat_title,
-            support_url => support_url,
-            is_support_own => is_support_own,
-            is_github_shown => is_github_shown,
-        };
-        let template = self.jinja.get_template("reference_page").ok()?;
-        let rendered = template.render(page_context).ok()?;
-
-        self.page_cache.insert(cache_key, rendered.clone()).await;
-        Some(rendered)
+    /// Answers a request for an address that is no page of any language.
+    async fn not_found(&self, headers: &HeaderMap) -> Response {
+        self.answer_page(DEFAULT_DOCS_LANGUAGE, NOT_FOUND_PAGE, headers)
+            .await
     }
 
     /// Builds the complete `/reference` Axum router, including `/reference/fonts/*`,
@@ -555,6 +303,10 @@ impl ApiReferenceEngine {
                 get(reference_search_index),
             )
             .route("/reference/static/{*path}", get(reference_static_asset))
+            .route(
+                "/reference/tailwind/{name}",
+                get(reference_tailwind_stylesheet),
+            )
             .route("/reference/page-not-found", get(reference_legacy_not_found))
             .route("/reference/{seg}", get(reference_single_segment))
             .route("/reference/{lang}/{page}", get(reference_lang_page))
@@ -605,19 +357,6 @@ fn with_query(target: &str, uri: &Uri) -> String {
     }
 }
 
-fn reference_not_found_html(lang: &str) -> Response {
-    let dir = docs_language_direction(lang);
-    let html = format!(
-        r#"<!DOCTYPE html><html lang="{lang}" dir="{dir}"><head><meta charset="utf-8"><title>Page not found | OneUptime API Reference</title></head><body><h1>404 - Page not found</h1></body></html>"#
-    );
-    (
-        StatusCode::NOT_FOUND,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        html,
-    )
-        .into_response()
-}
-
 async fn reference_root_redirect(headers: HeaderMap) -> Response {
     let lang = pick_language(&headers);
     let mut response = redirect(
@@ -653,7 +392,7 @@ async fn reference_search_index(
         .strip_suffix(".json")
         .filter(|lang| !lang.is_empty())
     else {
-        return reference_not_found_html(DEFAULT_DOCS_LANGUAGE);
+        return engine.not_found(&headers).await;
     };
     if !is_supported_docs_language(lang) {
         return (
@@ -664,52 +403,9 @@ async fn reference_search_index(
             .into_response();
     }
 
-    let payload = engine.get_search_index_payload(lang);
-    let accepts_gzip = accepted_encodings(
-        headers
-            .get(header::ACCEPT_ENCODING)
-            .and_then(|v| v.to_str().ok()),
-    )
-    .contains(&PrecompressedEncoding::Gzip);
-
-    let etag = payload.etag(accepts_gzip);
-    let mut resp_headers = HeaderMap::new();
-    resp_headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-    // A hex digest, with a suffix of its own: always a header value.
-    resp_headers.extend(
-        HeaderValue::from_str(&etag)
-            .ok()
-            .map(|value| (header::ETAG, value)),
-    );
-    resp_headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static(REFERENCE_SEARCH_INDEX_CACHE_CONTROL),
-    );
-
-    if request_is_fresh(&headers, &etag) {
-        return (StatusCode::NOT_MODIFIED, resp_headers).into_response();
-    }
-
-    resp_headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json; charset=utf-8"),
-    );
-    if accepts_gzip {
-        resp_headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-        (
-            StatusCode::OK,
-            resp_headers,
-            Body::from(payload.gzip.clone()),
-        )
-            .into_response()
-    } else {
-        (
-            StatusCode::OK,
-            resp_headers,
-            Body::from(payload.body.clone()),
-        )
-            .into_response()
-    }
+    engine
+        .get_search_index_payload(lang)
+        .answer(StatusCode::OK, &headers)
 }
 
 fn serve_reference_static_rel(
@@ -755,6 +451,20 @@ async fn reference_assets_asset(
     serve_reference_static_rel(&engine, &format!("assets/{rel}"), &headers)
 }
 
+/// `/reference/tailwind/{name}`: the stylesheet the pages link. A name that is not a stylesheet's
+/// is a page the reference does not have.
+async fn reference_tailwind_stylesheet(
+    State(engine): State<Arc<ApiReferenceEngine>>,
+    AxumPath(name): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let sheet = engine.tailwind.as_ref();
+    match sheet.and_then(|sheet| sheet.answer(&name, &headers)) {
+        Some(answer) => answer,
+        None => engine.not_found(&headers).await,
+    }
+}
+
 async fn reference_legacy_not_found(headers: HeaderMap) -> Response {
     let lang = pick_language(&headers);
     redirect(
@@ -767,6 +477,7 @@ async fn reference_single_segment(
     State(engine): State<Arc<ApiReferenceEngine>>,
     AxumPath(seg): AxumPath<String>,
     uri: Uri,
+    headers: HeaderMap,
 ) -> Response {
     if is_supported_docs_language(&seg) {
         let target = with_query(&format!("/reference/{seg}/introduction"), &uri);
@@ -776,7 +487,7 @@ async fn reference_single_segment(
         let target = with_query(&format!("/reference/{DEFAULT_DOCS_LANGUAGE}/{seg}"), &uri);
         return redirect(StatusCode::MOVED_PERMANENTLY, &target);
     }
-    reference_not_found_html(DEFAULT_DOCS_LANGUAGE)
+    engine.not_found(&headers).await
 }
 
 async fn reference_lang_page(
@@ -784,68 +495,25 @@ async fn reference_lang_page(
     headers: HeaderMap,
     AxumPath((lang, page)): AxumPath<(String, String)>,
 ) -> Response {
-    if !is_supported_docs_language(&lang) {
-        return reference_not_found_html(DEFAULT_DOCS_LANGUAGE);
-    }
-    if page == "page-not-found" {
-        return reference_not_found_html(&lang);
-    }
-    let links = engine.site_links(&headers).await;
-    match engine.render_page_html(&lang, &page, links.as_ref()).await {
-        Some(html) => (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-            html,
-        )
-            .into_response(),
-        None => reference_not_found_html(&lang),
+    if is_supported_docs_language(&lang) {
+        engine.answer_page(&lang, &page, &headers).await
+    } else {
+        engine.not_found(&headers).await
     }
 }
 
-async fn reference_fallback_not_found() -> Response {
-    reference_not_found_html(DEFAULT_DOCS_LANGUAGE)
+/// An address below a page's: no page, said in the address's language.
+async fn reference_fallback_not_found(
+    State(engine): State<Arc<ApiReferenceEngine>>,
+    headers: HeaderMap,
+    AxumPath((lang, _, _)): AxumPath<(String, String, String)>,
+) -> Response {
+    if is_supported_docs_language(&lang) {
+        engine.answer_page(&lang, NOT_FOUND_PAGE, &headers).await
+    } else {
+        engine.not_found(&headers).await
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{escape_html_attribute, ApiReferenceEngine};
-    use crate::site_links::{ChatKind, ChatLink, DocsSiteLinks};
-
-    #[test]
-    fn escape_html_attribute_escapes_all_attribute_special_chars() {
-        assert_eq!(
-            escape_html_attribute(r#"A & B <tag> "quoted" 'single'"#),
-            "A &amp; B &lt;tag&gt; &quot;quoted&quot; &#39;single&#39;"
-        );
-        assert_eq!(
-            escape_html_attribute("Database resource `Monitor` served at `/api/monitor`."),
-            "Database resource `Monitor` served at `/api/monitor`."
-        );
-    }
-
-    #[tokio::test]
-    async fn render_page_html_handles_teams_other_chat_and_unknown_pages() {
-        let engine = ApiReferenceEngine::new("https://oneuptime.com", false, None);
-        for kind in [ChatKind::MicrosoftTeams, ChatKind::Other] {
-            let links = DocsSiteLinks {
-                chat: Some(ChatLink {
-                    url: "https://chat.example.test".to_string(),
-                    kind,
-                    is_one_uptime: false,
-                }),
-                support_url: Some("https://support.example.test".to_string()),
-                is_github_shown: false,
-            };
-            let html = engine
-                .render_page_html("en", "introduction", Some(&links))
-                .await;
-            assert!(html.is_some());
-        }
-        assert!(engine
-            .render_page_html("en", "does-not-exist", None)
-            .await
-            .is_none());
-        engine.page_cache.invalidate_all();
-        engine.page_cache.run_pending_tasks().await;
-    }
-}
+mod tests;

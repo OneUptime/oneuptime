@@ -1,5 +1,8 @@
 import BadDataException from "../../Types/Exception/BadDataException";
-import Permission, { PermissionProps } from "../../Types/Permission";
+import Permission, {
+  PermissionGroup,
+  PermissionProps,
+} from "../../Types/Permission";
 import { PermissionHelper } from "../../Types/PermissionHelper";
 import PermissionDescriptions, {
   DescribedPermissionProps,
@@ -32,6 +35,55 @@ const DESCRIPTIONS_FILE: string = path.resolve(
   "Types",
   "PermissionDescriptions.ts",
 );
+
+/*
+ * The API reference's Permissions guide is drawn by the server, which reads
+ * the groups, the permissions and their descriptions from a file of its own
+ * (#16979). A change of a description here is a change there too.
+ */
+describe("the API reference's Permissions guide describes them in the same words", () => {
+  interface ListedGroup {
+    group: string;
+    permissions: Array<{ permission: string; description: string }>;
+  }
+
+  test("every permission a team or an API key can be given, in its group", () => {
+    const listed: Array<ListedGroup> = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          REPOSITORY,
+          "rust/crates/ou-frontend-host/src/api_reference/permissions.json",
+        ),
+        "utf8",
+      ),
+    );
+    const given: Array<DescribedPermissionProps> =
+      PermissionDescriptions.getTenantPermissionProps();
+    const groups: Array<ListedGroup> = Object.values(PermissionGroup).map(
+      (group: PermissionGroup): ListedGroup => {
+        return {
+          group: group,
+          permissions: given
+            .filter((props: DescribedPermissionProps): boolean => {
+              return props.group === group;
+            })
+            .map((props: DescribedPermissionProps) => {
+              return {
+                permission: props.permission,
+                description: props.description,
+              };
+            }),
+        };
+      },
+    );
+
+    expect(listed).toEqual(
+      groups.filter((group: ListedGroup): boolean => {
+        return group.permissions.length > 0;
+      }),
+    );
+  });
+});
 
 describe("every permission's row has its description in PermissionDescriptions", () => {
   test("each row has one, written out", () => {

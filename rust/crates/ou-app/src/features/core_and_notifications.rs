@@ -886,19 +886,15 @@ fn docs_site_links(context: &Context<'_>) -> Arc<dyn DocsSiteLinksReader> {
 }
 
 pub(super) fn api_reference(context: &Context<'_>, builder: &mut Builder) {
-    let engine = ApiReferenceEngine::new(
+    let reference = context.files.app().join("FeatureSet").join("APIReference");
+    let mut engine = ApiReferenceEngine::new(
         context.config.base_url(),
         crate::billing_enabled(context.env),
-        Some(
-            context
-                .files
-                .app()
-                .join("FeatureSet")
-                .join("APIReference")
-                .join("Static"),
-        ),
+        Some(reference.join("Static")),
     )
+    .with_tailwind_directory(&reference.join("build").join("tailwind"))
     .with_site_links(docs_site_links(context));
+    engine.google_tag_manager = google_tag_manager(context.env);
     builder.mount(
         Some(FeatureSet::ApiReference),
         "ou_frontend_host::api_reference::ApiReferenceEngine (/reference)",

@@ -11,7 +11,7 @@
 //! request's body, which can name the project, and the table it reads, whose
 //! read scope the caller is narrowed to. ou-analytics-api ships
 //! [`AuthenticatedCallers`], which resolves through ou-base-api's
-//! [`authenticate_request`] and reads read scopes from Postgres
+//! [`resolve_caller`] and reads read scopes from Postgres
 //! ([`ReadScopes`]).
 
 use std::collections::{BTreeSet, HashMap};
@@ -24,7 +24,7 @@ use axum::extract::{ConnectInfo, FromRef, FromRequestParts, Query};
 use axum::http::header::USER_AGENT;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Request};
-use ou_base_api::{authenticate_request, AuthRequestInput, AuthResolver};
+use ou_base_api::{resolve_caller, AuthRefusal, AuthRequestInput, AuthResolver, RefusedBy};
 use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermission};
 use ou_http_kit::content_negotiation::accepts_gzip;
 use ou_schema_ir::ChTableDescriptor;
@@ -117,7 +117,7 @@ impl CallerResolver for AuthenticatedCallers {
             headers,
             body: body.and_then(Value::as_object).cloned(),
         };
-        let props = authenticate_request(self.resolver.as_ref(), &input)
+        let props = resolve_caller(self.resolver.as_ref(), &input)
             .await
             .map_err(refused_by_auth)?;
         let mut caller = caller_of(&props);
@@ -151,12 +151,14 @@ impl CallerResolver for AuthenticatedCallers {
     }
 }
 
-/// `UserMiddleware`'s refusal, in its own status and words; a store that
-/// failed is the server's fault, and its words stay in the log.
-fn refused_by_auth(err: DbError) -> AnalyticsApiError {
-    match err {
-        DbError::Database(message) => AnalyticsApiError::Internal(message),
-        other => AnalyticsApiError::Refused(other.exception_code(), other.to_string()),
+/// The refusal of who is calling, in its own status and words. A key that is no key is refused
+/// as the route itself refuses a request, as every other resource's route does, and not by
+/// `UserMiddleware`; a store that failed is the server's fault, and its words stay in the log.
+fn refused_by_auth(refusal: AuthRefusal) -> AnalyticsApiError {
+    match (refusal.refused_by, refusal.error) {
+        (_, DbError::Database(message)) => AnalyticsApiError::Internal(message),
+        (RefusedBy::ErrorHandler, DbError::BadData(message)) => AnalyticsApiError::BadData(message),
+        (_, other) => AnalyticsApiError::Refused(other.exception_code(), other.to_string()),
     }
 }
 
@@ -468,12 +470,13 @@ mod tests {
 
     #[test]
     fn a_store_that_failed_is_not_explained_to_the_caller() {
+        let by_middleware = |error| refused_by_auth(AuthRefusal::by_middleware(error));
         assert!(matches!(
-            refused_by_auth(DbError::Database("connection refused".to_string())),
+            by_middleware(DbError::Database("connection refused".to_string())),
             AnalyticsApiError::Internal(_)
         ));
         assert!(matches!(
-            refused_by_auth(DbError::NotAuthenticated("no".to_string())),
+            by_middleware(DbError::NotAuthenticated("no".to_string())),
             AnalyticsApiError::Refused(ou_wire::ExceptionCode::NotAuthenticatedException, _)
         ));
     }
