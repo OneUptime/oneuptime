@@ -1,19 +1,13 @@
 //! Coverage tests for `resource_ai/executor.rs` (Proxmox API execution, Swarm worker refusal,
-//! Ceph/Podman/VMware/Cloud/XCP-ng/Database dispatch, job lease stop cancellation, and RecentJobs).
+//! Ceph/Podman/VMware/Cloud/XCP-ng/Database dispatch, and the loop's start).
 
-use super::super::executor::{
-    execute_proxmox_api_command, execute_resource_guarded_command,
-    handle_resource_command_job_with_env, run_resource_ai_loop, RecentJobs,
-    ResourceCommandJobOptions,
-};
+use super::super::agent::run_resource_ai_loop;
+use super::super::executor::{execute_proxmox_api_command, execute_resource_guarded_command};
 use super::super::*;
+use crate::ai_agent::jobs::StopRequest;
 use crate::framework::CollectorContext;
 use crate::health::HealthState;
-use axum::routing::post;
-use axum::{Json, Router};
 use ou_config::EnvSource;
-use serde_json::json;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -170,7 +164,14 @@ async fn proxmox_api_executor_and_resource_dispatch_cover_all_branches() -> Test
         "docker service update --force web",
     )?;
     g_swarm.tier = ResourceCommandTier::SafeWrite;
-    let r_swarm = execute_resource_guarded_command(&cfg, &swarm_env, &g_swarm, Some("echo")).await;
+    let r_swarm = execute_resource_guarded_command(
+        &cfg,
+        &swarm_env,
+        &g_swarm,
+        Some("echo"),
+        &StopRequest::never(),
+    )
+    .await;
     assert!(!r_swarm.success);
     assert!(r_swarm
         .error
@@ -185,7 +186,14 @@ async fn proxmox_api_executor_and_resource_dispatch_cover_all_branches() -> Test
         ("CEPH_CLIENT_ID", "admin"),
     ]);
     let g_ceph = mk_guarded(AiResourceType::CephCluster, "ceph status")?;
-    let r_ceph = execute_resource_guarded_command(&cfg, &ceph_env, &g_ceph, Some("echo")).await;
+    let r_ceph = execute_resource_guarded_command(
+        &cfg,
+        &ceph_env,
+        &g_ceph,
+        Some("echo"),
+        &StopRequest::never(),
+    )
+    .await;
     assert!(r_ceph.success, "{r_ceph:?}");
     assert!(r_ceph.stdout.contains("--conf /etc/ceph/ceph.conf"));
     assert!(r_ceph.stdout.contains("--keyring /etc/ceph/keyring"));
@@ -197,157 +205,38 @@ async fn proxmox_api_executor_and_resource_dispatch_cover_all_branches() -> Test
         ("DOCKER_API_VERSION", "1.43"),
     ]);
     let g_pod = mk_guarded(AiResourceType::PodmanHost, "docker ps")?;
-    let r_pod = execute_resource_guarded_command(&cfg, &podman_env, &g_pod, Some("echo")).await;
+    let r_pod = execute_resource_guarded_command(
+        &cfg,
+        &podman_env,
+        &g_pod,
+        Some("echo"),
+        &StopRequest::never(),
+    )
+    .await;
     assert!(r_pod.success, "{r_pod:?}");
 
     // VMwareVCenter with missing config -> clean refusal
     let g_vc = mk_guarded(AiResourceType::VMwareVCenter, "govc about")?;
-    let r_vc = execute_resource_guarded_command(&cfg, &EnvSource::new(), &g_vc, Some("echo")).await;
+    let r_vc = execute_resource_guarded_command(
+        &cfg,
+        &EnvSource::new(),
+        &g_vc,
+        Some("echo"),
+        &StopRequest::never(),
+    )
+    .await;
     assert!(!r_vc.success);
 
     // Non-CLI program_override path (ProxmoxCluster with echo)
-    let r_override =
-        execute_resource_guarded_command(&cfg, &EnvSource::new(), &g_get, Some("echo")).await;
+    let r_override = execute_resource_guarded_command(
+        &cfg,
+        &EnvSource::new(),
+        &g_get,
+        Some("echo"),
+        &StopRequest::never(),
+    )
+    .await;
     assert!(r_override.success, "{r_override:?}");
-
-    // RecentJobs deduplication & cap reset
-    let mut recent = RecentJobs::new(2);
-    assert!(recent.first_seen("j1"));
-    assert!(!recent.first_seen("j1"));
-    assert!(recent.first_seen("j2"));
-    assert!(recent.first_seen("j3")); // triggers clear because len > 2
-    assert!(recent.first_seen("j1"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn handle_resource_command_job_stops_before_and_during_execution() -> TestResult {
-    let hb_calls = Arc::new(AtomicUsize::new(0));
-    let hc = Arc::clone(&hb_calls);
-    let stop_on_first = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let sof = Arc::clone(&stop_on_first);
-
-    let app = Router::new()
-        .route(
-            "/resource-ai-agent-ingest/job/{id}/heartbeat",
-            post(move || {
-                let hc = Arc::clone(&hc);
-                let sof = Arc::clone(&sof);
-                async move {
-                    let n = hc.fetch_add(1, Ordering::SeqCst);
-                    let stop = if sof.load(Ordering::SeqCst) {
-                        true
-                    } else {
-                        n >= 1
-                    };
-                    Json(json!({"stop": stop}))
-                }
-            }),
-        )
-        .route(
-            "/resource-ai-agent-ingest/job/{id}/result",
-            post(|| async { Json(json!({"ok": true})) }),
-        );
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    let env = EnvSource::from_pairs([
-        ("ONEUPTIME_URL", format!("http://{addr}").as_str()),
-        ("ONEUPTIME_INGESTION_KEY", "test-key"),
-        ("AI_AGENT_RESOURCE_TYPE", "Host"),
-        ("AI_AGENT_RESOURCE_IDENTIFIER", "srv-1"),
-    ]);
-    let mut cfg = ResourceAiConfig::from_env(&env, Some(AiResourceType::Host));
-    cfg.resource_identifier = "srv-1".to_string();
-    let client = ResourceAiIngestClient::new(
-        &cfg.oneuptime_url,
-        &cfg.ingestion_key,
-        reqwest::Client::new(),
-    );
-    let job = ResourceCommandJob {
-        job_id: "job-stop-1".to_string(),
-        origin: "AiInvestigation".to_string(),
-        payload: json!({
-            "resourceType": "Host",
-            "resourceId": "r1",
-            "resourceIdentifier": "srv-1",
-            "program": "uname",
-            "args": ["-a"],
-            "tier": "Read"
-        }),
-        timeout_in_ms: Some(5_000),
-    };
-
-    // 1. Stopped BEFORE execution
-    let out1 = handle_resource_command_job_with_env(
-        &cfg,
-        &env,
-        &client,
-        &job,
-        ResourceCommandJobOptions {
-            agent_resource_id: Some("r1"),
-            executor_protected_targets: &[],
-            program_override: Some("echo"),
-            job_heartbeat_interval: Duration::from_millis(50),
-        },
-    )
-    .await?;
-    assert!(!out1.success);
-    assert!(out1
-        .error
-        .as_deref()
-        .unwrap_or_default()
-        .contains("stopped by OneUptime before execution"));
-
-    // 2. Stopped DURING execution by periodic heartbeat tick
-    hb_calls.store(0, Ordering::SeqCst);
-    stop_on_first.store(false, Ordering::SeqCst);
-    let tmp_dir = tempfile::tempdir()?;
-    let sleeper = tmp_dir.path().join("slow-cmd.sh");
-    std::fs::write(&sleeper, "#!/bin/sh\nsleep 5\n")?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&sleeper, std::fs::Permissions::from_mode(0o755))?;
-    }
-    let sleeper_str = sleeper.display().to_string();
-    let slow_job = ResourceCommandJob {
-        job_id: "job-stop-2".to_string(),
-        origin: "AiInvestigation".to_string(),
-        payload: json!({
-            "resourceType": "Host",
-            "resourceId": "r1",
-            "resourceIdentifier": "srv-1",
-            "program": "uname",
-            "args": ["-a"],
-            "tier": "Read"
-        }),
-        timeout_in_ms: Some(5_000),
-    };
-    let out2 = handle_resource_command_job_with_env(
-        &cfg,
-        &env,
-        &client,
-        &slow_job,
-        ResourceCommandJobOptions {
-            agent_resource_id: Some("r1"),
-            executor_protected_targets: &[],
-            program_override: Some(sleeper_str.as_str()),
-            job_heartbeat_interval: Duration::from_millis(40),
-        },
-    )
-    .await?;
-    assert!(!out2.success);
-    assert!(out2
-        .error
-        .as_deref()
-        .unwrap_or_default()
-        .contains("stopped by OneUptime"));
-
-    srv.abort();
     Ok(())
 }
 
@@ -363,7 +252,9 @@ async fn resource_ai_loop_startup_errors_register_backoff_and_all_dispatch_arms(
     ] {
         let cfg = ResourceAiConfig::from_env(&empty_env, Some(rt));
         let g = mk_guarded(rt, cmd)?;
-        let res = execute_resource_guarded_command(&cfg, &empty_env, &g, None).await;
+        let res =
+            execute_resource_guarded_command(&cfg, &empty_env, &g, None, &StopRequest::never())
+                .await;
         assert!(!res.success, "{rt:?}: {res:?}");
     }
 

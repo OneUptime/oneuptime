@@ -10,18 +10,13 @@ use crate::data_observability::{
     DataObservabilitySettings, FIRST_ROUND_DELAY,
 };
 use crate::database_identity::{resolve_database_identity, DatabaseIdentity};
-use crate::framework::{
-    build_http_client_with_proxy, parse_retry_after, AgentError, Collector, CollectorContext,
-    MAX_RETRY_AFTER_SECS, MIN_RETRY_AFTER_SECS,
-};
+use crate::framework::{build_http_client_with_proxy, AgentError, Collector, CollectorContext};
 use crate::otlp::OtlpExporter;
 use crate::proxmox::{parse_pve_candidates, ProxmoxClient, ProxmoxClientConfig};
 use crate::redact::is_credential_key;
 use crate::spawn_sandbox::{self, JobPaths, SandboxCapture, SandboxRequest, DEFAULT_SPAWN_PATH};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use flate2::write::GzEncoder;
-use flate2::Compression;
 use ou_command_redaction::redact_resource_command_output;
 use ou_config::EnvSource;
 use ou_database_agent::reader::collect_database;
@@ -31,18 +26,17 @@ use ou_database_agent::work::{
 };
 use parking_lot::RwLock;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_ENCODING, CONTENT_TYPE};
-use reqwest::{Client, Method, StatusCode};
+use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
-use std::io::Write;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{watch, Semaphore};
 use tracing::{debug, info, warn};
 
+mod agent;
 mod before_change;
 mod client_and_proxmox;
 mod executor;
@@ -94,9 +88,6 @@ pub const OPENSTACK_WRITE_CREDENTIAL_SECRET_ENV: &str =
 /// (`RESOURCE_AI_XO_READ_TOKEN_ENV`, `RESOURCE_AI_XO_WRITE_TOKEN_ENV`).
 pub const XO_READ_TOKEN_ENV: &str = "ONEUPTIME_AI_XO_READ_TOKEN";
 pub const XO_WRITE_TOKEN_ENV: &str = "ONEUPTIME_AI_XO_WRITE_TOKEN";
-
-/// Minimum payload size before compressing job results with gzip.
-pub const RESULT_GZIP_THRESHOLD_BYTES: usize = 1024;
 
 /// Window (seconds) for attributing a local `root@pam` Proxmox stop to HA.
 pub const PROXMOX_HA_REQUEST_WINDOW_SECONDS: i64 = 600;
@@ -198,6 +189,9 @@ pub const DEFAULT_DATA_OBSERVABILITY_POLL_INTERVAL: Duration = Duration::from_se
 
 /// Maximum claim long-poll wait seconds (25s, matching Node & nginx timeouts).
 pub const MAX_RESOURCE_CLAIM_WAIT_SECONDS: u64 = 25;
+
+/// The image a resource AI agent runs in, as the operator pulls it.
+pub(crate) const RESOURCE_AI_AGENT_IMAGE: &str = "oneuptime/resource-ai-agent";
 
 /// Default in-flight job lease renewal interval (10s for a 30s lease).
 pub const DEFAULT_RESOURCE_JOB_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
@@ -573,7 +567,7 @@ impl ResourceAiConfig {
                 Duration::from_secs(
                     env.get_non_empty("RESOURCE_AI_POLL_INTERVAL_SECONDS")
                         .and_then(|v| v.parse::<u64>().ok())
-                        .unwrap_or(3),
+                        .map_or(3, |seconds| seconds.max(1)),
                 )
             });
         let heartbeat_interval = env
@@ -1270,7 +1264,10 @@ pub fn exec_result_from_capture(
         (
             false,
             -1,
-            Some(format!("{program} was terminated by a signal")),
+            // Named so that OneUptime knows it ran, whatever it printed.
+            Some(format!(
+                "Killed (by a signal): {program} did not come to its end."
+            )),
         )
     } else {
         match captured.exit_code {
@@ -1347,5 +1344,7 @@ pub async fn execute_guarded_command(
     .await
 }
 
+#[cfg(test)]
+pub(crate) mod job_tests;
 #[cfg(test)]
 mod tests;

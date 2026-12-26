@@ -1,13 +1,17 @@
 mod coverage;
 
+use super::agent::run_resource_ai_loop;
+use super::job_tests::told_of_job;
 use super::*;
+use crate::ai_agent::jobs::{JobReport, StopRequest};
+use crate::ai_agent::session::AgentIdentity;
 use crate::config::AgentRuntimeConfig;
 use crate::framework::build_http_client;
 use crate::health::HealthState;
 use crate::test_support::{joined, LogCapture};
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::HeaderMap as AxumHeaderMap;
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use flate2::read::GzDecoder;
@@ -583,14 +587,14 @@ async fn resource_ai_client_job_execution_data_obs_and_proxmox_poller_work_end_t
             "/resource-ai-agent-ingest/register",
             post(|State(st): State<Arc<Mutex<MockResourceState>>>| async move {
                 st.lock().registered = true;
-                Json(json!({"agentId": "agent-1", "resourceId": "res-1"}))
+                Json(json!({"agentId": "agent-1", "agentKey": "key-1", "resourceId": "res-1"}))
             }),
         )
         .route(
             "/resource-ai-agent-ingest/heartbeat",
             post(|State(st): State<Arc<Mutex<MockResourceState>>>| async move {
                 st.lock().heartbeats += 1;
-                StatusCode::OK
+                Json(json!({"status": "ok"}))
             }),
         )
         .route(
@@ -598,7 +602,7 @@ async fn resource_ai_client_job_execution_data_obs_and_proxmox_poller_work_end_t
             post(|State(st): State<Arc<Mutex<MockResourceState>>>| async move {
                 let mut g = st.lock();
                 if g.job_returned {
-                    return (StatusCode::NO_CONTENT, Json(Value::Null));
+                    return (StatusCode::OK, Json(json!({"job": null})));
                 }
                 g.job_returned = true;
                 (
@@ -606,6 +610,7 @@ async fn resource_ai_client_job_execution_data_obs_and_proxmox_poller_work_end_t
                     Json(json!({
                         "job": {
                             "jobId": "j-1",
+                            "stepType": "ResourceCommand",
                             "origin": "AiInvestigation",
                             "timeoutInMs": 5000,
                             "payload": {
@@ -623,7 +628,7 @@ async fn resource_ai_client_job_execution_data_obs_and_proxmox_poller_work_end_t
         )
         .route(
             "/resource-ai-agent-ingest/job/j-1/heartbeat",
-            post(|| async { StatusCode::OK }),
+            post(|| async { Json(json!({"status": "ok"})) }),
         )
         .route(
             "/resource-ai-agent-ingest/job/j-1/result",
@@ -632,7 +637,7 @@ async fn resource_ai_client_job_execution_data_obs_and_proxmox_poller_work_end_t
                 |State(st): State<Arc<Mutex<MockResourceState>>>,
                  Json(result): Json<Value>| async move {
                     st.lock().results.push(result);
-                    StatusCode::OK
+                    Json(json!({"accepted": true}))
                 },
             ),
         )
@@ -640,7 +645,7 @@ async fn resource_ai_client_job_execution_data_obs_and_proxmox_poller_work_end_t
             "/resource-ai-agent-ingest/disconnect",
             post(|State(st): State<Arc<Mutex<MockResourceState>>>| async move {
                 st.lock().disconnected = true;
-                StatusCode::OK
+                Json(json!({"status": "ok"}))
             }),
         )
         .route(
@@ -664,7 +669,7 @@ async fn resource_ai_client_job_execution_data_obs_and_proxmox_poller_work_end_t
             post(
                 |State(st): State<Arc<Mutex<MockResourceState>>>, body: Bytes| async move {
                     st.lock().data_obs_results.push(gunzip_json(&body));
-                    StatusCode::OK
+                    Json(json!({}))
                 },
             ),
         )
@@ -1185,50 +1190,6 @@ async fn resource_ai_client_error_paths_gzip_fallback_and_command_failures(
             post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
         )
         .route(
-            "/err/resource-ai-agent-ingest/heartbeat",
-            post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
-        )
-        .route(
-            "/err/resource-ai-agent-ingest/claim-next-job",
-            post(|| async {
-                (
-                    StatusCode::TOO_MANY_REQUESTS,
-                    [("retry-after", "2")],
-                    "slow down",
-                )
-            }),
-        )
-        .route(
-            "/err500/resource-ai-agent-ingest/claim-next-job",
-            post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
-        )
-        .route(
-            "/nulljob/resource-ai-agent-ingest/claim-next-job",
-            post(|| async { Json(json!({"job": null})) }),
-        )
-        .route(
-            "/err/resource-ai-agent-ingest/job/j1/heartbeat",
-            post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
-        )
-        .route(
-            "/fb/resource-ai-agent-ingest/job/j1/result",
-            post(|headers: AxumHeaderMap| async move {
-                if headers.get("content-encoding").is_some() {
-                    StatusCode::UNSUPPORTED_MEDIA_TYPE
-                } else {
-                    StatusCode::OK
-                }
-            }),
-        )
-        .route(
-            "/err/resource-ai-agent-ingest/job/j1/result",
-            post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
-        )
-        .route(
-            "/err/resource-ai-agent-ingest/disconnect",
-            post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
-        )
-        .route(
             "/nf/resource-ai-agent-ingest/data-observability/work",
             post(|| async { StatusCode::NOT_FOUND }),
         )
@@ -1248,22 +1209,6 @@ async fn resource_ai_client_error_paths_gzip_fallback_and_command_failures(
     let cfg = ResourceAiConfig::from_env(&empty_env, Some(AiResourceType::Host));
 
     assert!(err_client.register(&cfg, &[]).await.is_err());
-    assert!(err_client.heartbeat("a").await.is_err());
-    assert!(err_client.claim_next_job("a", 1).await.is_err());
-    assert!(
-        ResourceAiIngestClient::new(&format!("{base}/err500"), "k", http.clone())
-            .claim_next_job("a", 1)
-            .await
-            .is_err()
-    );
-    assert!(
-        ResourceAiIngestClient::new(&format!("{base}/nulljob"), "k", http.clone())
-            .claim_next_job("a", 1)
-            .await?
-            .is_none()
-    );
-    assert!(err_client.job_heartbeat("j1", "a").await.is_err());
-    assert!(err_client.disconnect("a").await.is_err());
     assert!(err_client.poll_data_observability_work("a").await.is_err());
     assert!(
         ResourceAiIngestClient::new(&format!("{base}/nf"), "k", http.clone())
@@ -1271,32 +1216,6 @@ async fn resource_ai_client_error_paths_gzip_fallback_and_command_failures(
             .await?
             .1
     );
-
-    let large_res = ResourceCommandExecutionResult {
-        success: true,
-        exit_code: 0,
-        stdout: "x".repeat(2048),
-        stderr: String::new(),
-        truncated: false,
-        error: None,
-    };
-    assert!(err_client
-        .submit_job_result("j1", &large_res)
-        .await
-        .is_err());
-    let fb_client = ResourceAiIngestClient::new(&format!("{base}/fb"), "k", http.clone());
-    assert!(fb_client.submit_job_result("j1", &large_res).await.is_ok());
-
-    // handle_resource_command_job refusal path submits error result
-    let refused_job = ResourceCommandJob {
-        job_id: "j1".into(),
-        origin: "Manual".into(),
-        timeout_in_ms: None,
-        payload: json!({}),
-    };
-    let refused_out =
-        handle_resource_command_job(&cfg, &fb_client, &refused_job, None, &[], None).await?;
-    assert!(!refused_out.success);
 
     assert!(err_client
         .submit_data_observability_result(&DatabaseAgentReport {
@@ -1310,7 +1229,7 @@ async fn resource_ai_client_error_paths_gzip_fallback_and_command_failures(
 
     // Invalid token header
     let bad_hdr = ResourceAiIngestClient::new(&format!("{base}/err"), "bad\nkey", http.clone());
-    assert!(bad_hdr.heartbeat("a").await.is_err());
+    assert!(bad_hdr.register(&cfg, &[]).await.is_err());
 
     // Collectors missing key fail cleanly
     let res_col = ResourceAiCollector::new();
@@ -1399,39 +1318,6 @@ fn flag_values_and_empty_words_are_not_command_targets() {
     }
 }
 
-/// Each job result a fake OneUptime was sent: the job id and the body.
-type ReportedResults = Arc<Mutex<Vec<(String, Value)>>>;
-
-/// A fake OneUptime that keeps every job result the agent reports.
-async fn result_recording_server() -> Result<(String, ReportedResults), Box<dyn std::error::Error>>
-{
-    let results: ReportedResults = Arc::new(Mutex::new(Vec::new()));
-    let app = Router::new()
-        .route(
-            "/resource-ai-agent-ingest/job/{id}/heartbeat",
-            post(|| async { Json(json!({ "status": "ok" })) }),
-        )
-        .route(
-            "/resource-ai-agent-ingest/job/{id}/result",
-            post(
-                |State(results): State<ReportedResults>,
-                 axum::extract::Path(id): axum::extract::Path<String>,
-                 headers: AxumHeaderMap,
-                 body: Bytes| async move {
-                    let value = if headers.get("content-encoding").is_some() {
-                        gunzip_json(&body)
-                    } else {
-                        serde_json::from_slice(&body).unwrap_or_default()
-                    };
-                    results.lock().push((id, value));
-                    Json(json!({ "accepted": true }))
-                },
-            ),
-        )
-        .with_state(Arc::clone(&results));
-    Ok((serve(app).await?, results))
-}
-
 /// An investigation job for `command` on the host `web-01`, as OneUptime AI queues one.
 fn investigation_job(id: &str, command: &str) -> Result<ResourceCommandJob, String> {
     let argv = tokenize_resource_command(command)?;
@@ -1471,12 +1357,6 @@ async fn an_investigation_never_reads_secrets_or_changes_the_host(
     fs::set_permissions(&canary, fs::Permissions::from_mode(0o755))?;
     let canary = canary.to_string_lossy().to_string();
 
-    let (base, results) = result_recording_server().await?;
-    let client = ResourceAiIngestClient::new(
-        &base,
-        "ingestion-key",
-        build_http_client(None, Duration::from_secs(5), true)?,
-    );
     let mut cfg = ResourceAiConfig::from_env(&EnvSource::new(), Some(AiResourceType::Host));
     cfg.resource_identifier = "web-01".to_string();
     cfg.agent_id = "agent-1".to_string();
@@ -1512,21 +1392,13 @@ async fn an_investigation_never_reads_secrets_or_changes_the_host(
     ];
     for (index, (command, why)) in refused.iter().enumerate() {
         let job = investigation_job(&format!("deny-{index}"), command)?;
-        let outcome = handle_resource_command_job_with_env(
-            &cfg,
-            &EnvSource::new(),
-            &client,
-            &job,
-            ResourceCommandJobOptions {
-                agent_resource_id: Some("res-1"),
-                executor_protected_targets: &[],
-                program_override: Some(&canary),
-                job_heartbeat_interval: Duration::from_secs(10),
-            },
-        )
-        .await?;
-        let error = outcome.error.clone().unwrap_or_default();
-        assert!(!outcome.success, "{command} ran");
+        let outcome = told_of_job(&cfg, &EnvSource::new(), &job, Some(&canary)).await?;
+        let error = outcome.error_message.clone().unwrap_or_default();
+        assert_eq!(
+            outcome,
+            JobReport::never_started(error.clone()),
+            "{command} ran"
+        );
         assert!(
             error.starts_with("Refused by the Host AI agent: "),
             "{command}: {error}"
@@ -1542,53 +1414,16 @@ async fn an_investigation_never_reads_secrets_or_changes_the_host(
 
     // A change rated Read by OneUptime is read by the agent as what it is, and refused.
     let vacuum = investigation_job("vacuum", "journalctl --vacuum-time=1s")?;
-    let outcome = handle_resource_command_job_with_env(
-        &cfg,
-        &EnvSource::new(),
-        &client,
-        &vacuum,
-        ResourceCommandJobOptions {
-            agent_resource_id: Some("res-1"),
-            executor_protected_targets: &[],
-            program_override: Some(&canary),
-            job_heartbeat_interval: Duration::from_secs(10),
-        },
-    )
-    .await?;
+    let outcome = told_of_job(&cfg, &EnvSource::new(), &vacuum, Some(&canary)).await?;
     assert!(outcome
-        .error
+        .error_message
         .unwrap_or_default()
         .contains("this agent's policy reads it as RiskyWrite"));
     assert!(!mark.exists());
 
-    // What OneUptime got back for each: the refusal, never output.
-    {
-        let reported = results.lock();
-        assert_eq!(reported.len(), refused.len() + 1);
-        for (_, body) in reported.iter() {
-            assert_eq!(body.get("success"), Some(&Value::Bool(false)));
-            assert!(body
-                .get("errorMessage")
-                .and_then(Value::as_str)
-                .is_some_and(|message| message.starts_with("Refused by the Host AI agent: ")));
-        }
-    }
-
     // The reads Node allowed still run.
     let allowed = investigation_job("allow", "cat /proc/loadavg")?;
-    let outcome = handle_resource_command_job_with_env(
-        &cfg,
-        &EnvSource::new(),
-        &client,
-        &allowed,
-        ResourceCommandJobOptions {
-            agent_resource_id: Some("res-1"),
-            executor_protected_targets: &[],
-            program_override: Some(&canary),
-            job_heartbeat_interval: Duration::from_secs(10),
-        },
-    )
-    .await?;
+    let outcome = told_of_job(&cfg, &EnvSource::new(), &allowed, Some(&canary)).await?;
     assert!(outcome.success, "{outcome:?}");
     assert_eq!(fs::read_to_string(&mark)?.trim(), "/proc/loadavg");
     Ok(())
@@ -1638,12 +1473,6 @@ async fn an_investigation_never_reads_a_containers_secrets_or_reaches_another_en
     fs::set_permissions(&canary, fs::Permissions::from_mode(0o755))?;
     let canary = canary.to_string_lossy().to_string();
 
-    let (base, results) = result_recording_server().await?;
-    let client = ResourceAiIngestClient::new(
-        &base,
-        "ingestion-key",
-        build_http_client(None, Duration::from_secs(5), true)?,
-    );
     let mut cfg = ResourceAiConfig::from_env(&EnvSource::new(), Some(AiResourceType::DockerHost));
     cfg.resource_identifier = "prod-docker-01".to_string();
     cfg.agent_id = "agent-1".to_string();
@@ -1689,21 +1518,13 @@ async fn an_investigation_never_reads_a_containers_secrets_or_reaches_another_en
             command,
             "Read",
         )?;
-        let outcome = handle_resource_command_job_with_env(
-            &cfg,
-            &EnvSource::new(),
-            &client,
-            &job,
-            ResourceCommandJobOptions {
-                agent_resource_id: None,
-                executor_protected_targets: &[],
-                program_override: Some(&canary),
-                job_heartbeat_interval: Duration::from_secs(10),
-            },
-        )
-        .await?;
-        let error = outcome.error.clone().unwrap_or_default();
-        assert!(!outcome.success, "{command} ran");
+        let outcome = told_of_job(&cfg, &EnvSource::new(), &job, Some(&canary)).await?;
+        let error = outcome.error_message.clone().unwrap_or_default();
+        assert_eq!(
+            outcome,
+            JobReport::never_started(error.clone()),
+            "{command} ran"
+        );
         assert!(
             error.starts_with("Refused by the Docker AI agent: "),
             "{command}: {error}"
@@ -1715,7 +1536,6 @@ async fn an_investigation_never_reads_a_containers_secrets_or_reaches_another_en
         "the canary ran: {:?}",
         fs::read_to_string(&mark)
     );
-    assert_eq!(results.lock().len(), refused.len());
 
     // The reads Node allowed still run, as written.
     let allowed = resource_job(
@@ -1726,19 +1546,7 @@ async fn an_investigation_never_reads_a_containers_secrets_or_reaches_another_en
         "docker logs --tail 200 web",
         "Read",
     )?;
-    let outcome = handle_resource_command_job_with_env(
-        &cfg,
-        &EnvSource::new(),
-        &client,
-        &allowed,
-        ResourceCommandJobOptions {
-            agent_resource_id: None,
-            executor_protected_targets: &[],
-            program_override: Some(&canary),
-            job_heartbeat_interval: Duration::from_secs(10),
-        },
-    )
-    .await?;
+    let outcome = told_of_job(&cfg, &EnvSource::new(), &allowed, Some(&canary)).await?;
     assert!(outcome.success, "{outcome:?}");
     assert_eq!(fs::read_to_string(&mark)?.trim(), "logs --tail 200 web");
     Ok(())
@@ -1748,7 +1556,6 @@ async fn an_investigation_never_reads_a_containers_secrets_or_reaches_another_en
 /// refused it with `why`, never starting `canary`.
 async fn assert_investigations_refused(
     cfg: &ResourceAiConfig,
-    client: &ResourceAiIngestClient,
     resource_type: &str,
     identifier: &str,
     agent_name: &str,
@@ -1764,21 +1571,13 @@ async fn assert_investigations_refused(
             command,
             "Read",
         )?;
-        let outcome = handle_resource_command_job_with_env(
-            cfg,
-            &EnvSource::new(),
-            client,
-            &job,
-            ResourceCommandJobOptions {
-                agent_resource_id: None,
-                executor_protected_targets: &[],
-                program_override: Some(canary),
-                job_heartbeat_interval: Duration::from_secs(10),
-            },
-        )
-        .await?;
-        let error = outcome.error.clone().unwrap_or_default();
-        assert!(!outcome.success, "{command} ran");
+        let outcome = told_of_job(cfg, &EnvSource::new(), &job, Some(canary)).await?;
+        let error = outcome.error_message.clone().unwrap_or_default();
+        assert_eq!(
+            outcome,
+            JobReport::never_started(error.clone()),
+            "{command} ran"
+        );
         assert!(
             error.starts_with(&format!("Refused by the {agent_name}: ")),
             "{command}: {error}"
@@ -1808,12 +1607,6 @@ async fn a_cloud_agent_runs_only_its_catalog_and_never_a_change_while_read_only(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let (canary, mark) = canary_program(dir.path(), "aws")?;
-    let (base, _results) = result_recording_server().await?;
-    let client = ResourceAiIngestClient::new(
-        &base,
-        "ingestion-key",
-        build_http_client(None, Duration::from_secs(5), true)?,
-    );
     let aws_change =
         "cloud stop-instance arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0";
     for (resource_type, identifier, read, change) in [
@@ -1844,7 +1637,6 @@ async fn a_cloud_agent_runs_only_its_catalog_and_never_a_change_while_read_only(
         cfg.agent_id = "agent-1".to_string();
         assert_investigations_refused(
             &cfg,
-            &client,
             resource_type,
             identifier,
             "Cloud AI agent",
@@ -1900,21 +1692,9 @@ async fn a_cloud_agent_runs_only_its_catalog_and_never_a_change_while_read_only(
                 change,
                 policy.tier.as_str(),
             )?;
-            let outcome = handle_resource_command_job_with_env(
-                &cfg,
-                &EnvSource::new(),
-                &client,
-                &job,
-                ResourceCommandJobOptions {
-                    agent_resource_id: None,
-                    executor_protected_targets: &[],
-                    program_override: Some(&canary),
-                    job_heartbeat_interval: Duration::from_secs(10),
-                },
-            )
-            .await?;
-            let error = outcome.error.unwrap_or_default();
-            assert!(!outcome.success, "{change} ran");
+            let outcome = told_of_job(&cfg, &EnvSource::new(), &job, Some(&canary)).await?;
+            let error = outcome.error_message.clone().unwrap_or_default();
+            assert_eq!(outcome, JobReport::never_started(error.clone()), "{change} ran");
             assert!(
                 error.starts_with("Refused by the Cloud AI agent: ") && error.contains(why),
                 "{origin} {change}: {error}"
@@ -1935,19 +1715,12 @@ async fn an_investigation_never_reaches_another_vcenter_or_reads_a_vms_secrets(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let (canary, mark) = canary_program(dir.path(), "govc")?;
-    let (base, _results) = result_recording_server().await?;
-    let client = ResourceAiIngestClient::new(
-        &base,
-        "ingestion-key",
-        build_http_client(None, Duration::from_secs(5), true)?,
-    );
     let mut cfg =
         ResourceAiConfig::from_env(&EnvSource::new(), Some(AiResourceType::VMwareVCenter));
     cfg.resource_identifier = "vcenter-prod".to_string();
     cfg.agent_id = "agent-1".to_string();
     assert_investigations_refused(
         &cfg,
-        &client,
         "VMwareVCenter",
         "vcenter-prod",
         "VMware AI agent",
@@ -2012,21 +1785,9 @@ async fn an_investigation_never_reaches_another_vcenter_or_reads_a_vms_secrets(
         "govc vm.power -off /DC/vm/web-01",
         "Read",
     )?;
-    let outcome = handle_resource_command_job_with_env(
-        &cfg,
-        &EnvSource::new(),
-        &client,
-        &destroy,
-        ResourceCommandJobOptions {
-            agent_resource_id: None,
-            executor_protected_targets: &[],
-            program_override: Some(&canary),
-            job_heartbeat_interval: Duration::from_secs(10),
-        },
-    )
-    .await?;
+    let outcome = told_of_job(&cfg, &EnvSource::new(), &destroy, Some(&canary)).await?;
     assert!(outcome
-        .error
+        .error_message
         .unwrap_or_default()
         .contains("reads it as RiskyWrite"));
     assert!(!mark.exists());
@@ -2046,20 +1807,8 @@ async fn an_investigation_never_reaches_another_vcenter_or_reads_a_vms_secrets(
         ("VCENTER_USERNAME", "reader@vsphere.local"),
         ("VCENTER_PASSWORD", "read-pass"),
     ]);
-    let outcome = handle_resource_command_job_with_env(
-        &cfg,
-        &plain,
-        &client,
-        &about,
-        ResourceCommandJobOptions {
-            agent_resource_id: None,
-            executor_protected_targets: &[],
-            program_override: Some(&canary),
-            job_heartbeat_interval: Duration::from_secs(10),
-        },
-    )
-    .await?;
-    let error = outcome.error.unwrap_or_default();
+    let outcome = told_of_job(&cfg, &plain, &about, Some(&canary)).await?;
+    let error = outcome.error_message.clone().unwrap_or_default();
     assert!(
         error.starts_with("Refused by the VMware AI agent: it cannot reach vCenter as configured. VCENTER_ENDPOINT \"http://vcsa.example.com\" is a plain http:// address."),
         "{error}"
@@ -2071,19 +1820,7 @@ async fn an_investigation_never_reaches_another_vcenter_or_reads_a_vms_secrets(
         ("VCENTER_USERNAME", "reader@vsphere.local"),
         ("VCENTER_PASSWORD", "read-pass"),
     ]);
-    let outcome = handle_resource_command_job_with_env(
-        &cfg,
-        &vcenter,
-        &client,
-        &about,
-        ResourceCommandJobOptions {
-            agent_resource_id: None,
-            executor_protected_targets: &[],
-            program_override: Some(&canary),
-            job_heartbeat_interval: Duration::from_secs(10),
-        },
-    )
-    .await?;
+    let outcome = told_of_job(&cfg, &vcenter, &about, Some(&canary)).await?;
     assert!(outcome.success, "{outcome:?}");
     assert_eq!(
         fs::read_to_string(&mark)?.trim(),
@@ -2098,18 +1835,11 @@ async fn an_investigation_never_changes_a_ceph_cluster_or_reads_its_keys(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let (canary, mark) = canary_program(dir.path(), "ceph")?;
-    let (base, _results) = result_recording_server().await?;
-    let client = ResourceAiIngestClient::new(
-        &base,
-        "ingestion-key",
-        build_http_client(None, Duration::from_secs(5), true)?,
-    );
     let mut cfg = ResourceAiConfig::from_env(&EnvSource::new(), Some(AiResourceType::CephCluster));
     cfg.resource_identifier = "ceph-prod".to_string();
     cfg.agent_id = "agent-1".to_string();
     assert_investigations_refused(
         &cfg,
-        &client,
         "CephCluster",
         "ceph-prod",
         "Ceph AI agent",
@@ -2185,22 +1915,10 @@ async fn an_investigation_never_changes_a_ceph_cluster_or_reads_its_keys(
             command,
             "Read",
         )?;
-        let outcome = handle_resource_command_job_with_env(
-            &cfg,
-            &EnvSource::new(),
-            &client,
-            &job,
-            ResourceCommandJobOptions {
-                agent_resource_id: None,
-                executor_protected_targets: &[],
-                program_override: Some(&canary),
-                job_heartbeat_interval: Duration::from_secs(10),
-            },
-        )
-        .await?;
+        let outcome = told_of_job(&cfg, &EnvSource::new(), &job, Some(&canary)).await?;
         assert!(
             outcome
-                .error
+                .error_message
                 .unwrap_or_default()
                 .contains("reads it as RiskyWrite"),
             "{command}"
@@ -2216,19 +1934,7 @@ async fn an_investigation_never_changes_a_ceph_cluster_or_reads_its_keys(
         "ceph health detail --format json",
         "Read",
     )?;
-    let outcome = handle_resource_command_job_with_env(
-        &cfg,
-        &EnvSource::new(),
-        &client,
-        &health,
-        ResourceCommandJobOptions {
-            agent_resource_id: None,
-            executor_protected_targets: &[],
-            program_override: Some(&canary),
-            job_heartbeat_interval: Duration::from_secs(10),
-        },
-    )
-    .await?;
+    let outcome = told_of_job(&cfg, &EnvSource::new(), &health, Some(&canary)).await?;
     assert!(outcome.success, "{outcome:?}");
     assert_eq!(
         fs::read_to_string(&mark)?.trim(),
@@ -2268,12 +1974,6 @@ fn seen_environment(text: &str) -> std::collections::BTreeMap<String, String> {
 async fn a_command_never_sees_the_agents_own_environment() -> Result<(), Box<dyn std::error::Error>>
 {
     let dir = tempfile::tempdir()?;
-    let (base, _results) = result_recording_server().await?;
-    let client = ResourceAiIngestClient::new(
-        &base,
-        "ingestion-key",
-        build_http_client(None, Duration::from_secs(5), true)?,
-    );
     // The agent's own settings, with the credentials it reaches OneUptime and other
     // resources with.
     let agent_env = EnvSource::from_pairs([
@@ -2351,19 +2051,7 @@ async fn a_command_never_sees_the_agents_own_environment() -> Result<(), Box<dyn
             command,
             "Read",
         )?;
-        let outcome = handle_resource_command_job_with_env(
-            &cfg,
-            &agent_env,
-            &client,
-            &job,
-            ResourceCommandJobOptions {
-                agent_resource_id: None,
-                executor_protected_targets: &[],
-                program_override: Some(&canary),
-                job_heartbeat_interval: Duration::from_secs(10),
-            },
-        )
-        .await?;
+        let outcome = told_of_job(&cfg, &agent_env, &job, Some(&canary)).await?;
         assert!(outcome.success, "{resource_type}: {outcome:?}");
         let environment = seen_environment(&fs::read_to_string(&seen)?);
         // Exactly what was built for this command: nothing of the agent's (or this test
@@ -2436,12 +2124,6 @@ fn printing_canary(
 async fn a_commands_output_leaves_the_agent_with_its_credentials_masked(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let (base, results) = result_recording_server().await?;
-    let client = ResourceAiIngestClient::new(
-        &base,
-        "ingestion-key",
-        build_http_client(None, Duration::from_secs(5), true)?,
-    );
     let agent_env = EnvSource::from_pairs([
         ("VCENTER_ENDPOINT", "vcsa.example.com"),
         ("VCENTER_USERNAME", "reader@vsphere.local"),
@@ -2527,34 +2209,20 @@ async fn a_commands_output_leaves_the_agent_with_its_credentials_masked(
             case.command,
             "Read",
         )?;
-        handle_resource_command_job_with_env(
-            &cfg,
-            &agent_env,
-            &client,
-            &job,
-            ResourceCommandJobOptions {
-                agent_resource_id: None,
-                executor_protected_targets: &[],
-                program_override: Some(&canary),
-                job_heartbeat_interval: Duration::from_secs(10),
-            },
-        )
-        .await?;
-        let sent = results
-            .lock()
-            .iter()
-            .find(|(id, _)| *id == job_id)
-            .map(|(_, body)| body.clone())
-            .ok_or_else(|| format!("{}: no result was sent", case.resource_type))?;
-        assert_eq!(sent["stdout"], case.sent_stdout, "{}", case.resource_type);
-        assert_eq!(sent["stderr"], case.sent_stderr, "{}", case.resource_type);
+        let told = told_of_job(&cfg, &agent_env, &job, Some(&canary)).await?;
+        let streams = [("stdout", case.sent_stdout), ("stderr", case.sent_stderr)];
+        let streams = streams.iter().filter(|(_, text)| !text.is_empty());
+        let shown: Vec<String> = streams
+            .map(|(name, text)| format!("[{name}]\n{text}"))
+            .collect();
+        assert_eq!(told.output, shown.join("\n"), "{}", case.resource_type);
         assert_eq!(
-            sent["errorMessage"].as_str(),
+            told.error_message.as_deref(),
             case.sent_error,
             "{}",
             case.resource_type
         );
-        let everything = sent.to_string();
+        let everything = format!("{told:?}");
         for secret in [
             "hunter2",
             "bob:pw",
@@ -2600,12 +2268,6 @@ async fn the_proxmox_agent_sends_only_the_request_its_policy_judged(
         ("ONEUPTIME_AI_PVE_API_TOKEN_ID", "oneuptime@pve!ai"),
         ("ONEUPTIME_AI_PVE_API_TOKEN_SECRET", "token-secret"),
     ]);
-    let (base, _results) = result_recording_server().await?;
-    let client = ResourceAiIngestClient::new(
-        &base,
-        "ingestion-key",
-        build_http_client(None, Duration::from_secs(5), true)?,
-    );
     let mut cfg =
         ResourceAiConfig::from_env(&EnvSource::new(), Some(AiResourceType::ProxmoxCluster));
     cfg.resource_identifier = "pve-prod".to_string();
@@ -2642,21 +2304,13 @@ async fn the_proxmox_agent_sends_only_the_request_its_policy_judged(
     ];
     for (index, (command, why)) in refused.iter().enumerate() {
         let job = run(&format!("deny-{index}"), command, "AiInvestigation", "Read")?;
-        let outcome = handle_resource_command_job_with_env(
-            &cfg,
-            &env,
-            &client,
-            &job,
-            ResourceCommandJobOptions {
-                agent_resource_id: None,
-                executor_protected_targets: &[],
-                program_override: None,
-                job_heartbeat_interval: Duration::from_secs(10),
-            },
-        )
-        .await?;
-        let error = outcome.error.clone().unwrap_or_default();
-        assert!(!outcome.success, "{command} ran");
+        let outcome = told_of_job(&cfg, &env, &job, None).await?;
+        let error = outcome.error_message.clone().unwrap_or_default();
+        assert_eq!(
+            outcome,
+            JobReport::never_started(error.clone()),
+            "{command} ran"
+        );
         assert!(
             error.starts_with("Refused by the Proxmox AI agent: "),
             "{command}: {error}"
@@ -2675,20 +2329,15 @@ async fn the_proxmox_agent_sends_only_the_request_its_policy_judged(
         ),
     ] {
         let job = run("write", command, "AiInvestigation", "Read")?;
-        let outcome = handle_resource_command_job_with_env(
-            &cfg,
-            &env,
-            &client,
-            &job,
-            ResourceCommandJobOptions {
-                agent_resource_id: None,
-                executor_protected_targets: &[],
-                program_override: None,
-                job_heartbeat_interval: Duration::from_secs(10),
-            },
-        )
-        .await?;
-        assert!(outcome.error.unwrap_or_default().contains(why), "{command}");
+        let outcome = told_of_job(&cfg, &env, &job, None).await?;
+        assert!(
+            outcome
+                .error_message
+                .clone()
+                .unwrap_or_default()
+                .contains(why),
+            "{command}"
+        );
     }
     assert!(
         seen.lock()
@@ -2709,21 +2358,12 @@ async fn the_proxmox_agent_sends_only_the_request_its_policy_judged(
         "AiInvestigation",
         "Read",
     )?;
-    let outcome = handle_resource_command_job_with_env(
-        &cfg,
-        &env,
-        &client,
-        &tasks,
-        ResourceCommandJobOptions {
-            agent_resource_id: None,
-            executor_protected_targets: &[],
-            program_override: None,
-            job_heartbeat_interval: Duration::from_secs(10),
-        },
-    )
-    .await?;
+    let outcome = told_of_job(&cfg, &env, &tasks, None).await?;
     assert!(outcome.success, "{outcome:?}");
-    assert_eq!(outcome.stdout, r#"[{"status":"OK","upid":"UPID:pve1:x"}]"#);
+    assert_eq!(
+        outcome.output,
+        "[stdout]\n[{\"status\":\"OK\",\"upid\":\"UPID:pve1:x\"}]"
+    );
     assert!(seen.lock().iter().any(|(method, path, _)| method == "GET"
         && path == "/api2/json/nodes/pve1/tasks?errors=1&limit=20"));
 
@@ -2734,19 +2374,7 @@ async fn the_proxmox_agent_sends_only_the_request_its_policy_judged(
         "AiInvestigation",
         "Read",
     )?;
-    let outcome = handle_resource_command_job_with_env(
-        &cfg,
-        &env,
-        &client,
-        &upid,
-        ResourceCommandJobOptions {
-            agent_resource_id: None,
-            executor_protected_targets: &[],
-            program_override: None,
-            job_heartbeat_interval: Duration::from_secs(10),
-        },
-    )
-    .await?;
+    let outcome = told_of_job(&cfg, &env, &upid, None).await?;
     assert!(outcome.success, "{outcome:?}");
     assert!(seen.lock().iter().any(|(_, path, _)| path
         == "/api2/json/nodes/pve1/tasks/UPID%3Apve1%3A0001A2B3%3A0C4D5E6F%3A65A1B2C3%3Aqmstart%3A101%3Aroot%40pam%3A/status"));
@@ -3017,8 +2645,14 @@ async fn the_xcp_ng_agent_judges_with_nodes_policy_and_no_program_stands_in_for_
     assert!(executor_refusal(&config, &env, &command).is_some_and(
         |refusal| refusal.starts_with("Refused by the XCP-ng AI agent: XO_ADDRESS is not set.")
     ),);
-    let outcome =
-        execute_resource_guarded_command(&config, &env, &command, Some("/bin/echo")).await;
+    let outcome = execute_resource_guarded_command(
+        &config,
+        &env,
+        &command,
+        Some("/bin/echo"),
+        &StopRequest::never(),
+    )
+    .await;
     assert!(!outcome.success, "{outcome:?}");
     assert_eq!(outcome.exit_code, -1);
     assert!(outcome.stdout.is_empty(), "{outcome:?}");
@@ -3194,17 +2828,6 @@ fn guard_refuses_a_credential_nested_inside_the_payload() -> Result<(), String> 
 }
 
 #[test]
-fn recent_jobs_spot_repeats_and_forget_everything_past_the_cap() {
-    let mut recent = RecentJobs::new(2);
-    assert!(recent.first_seen("a"));
-    assert!(!recent.first_seen("a"));
-    assert!(recent.first_seen("b"));
-    // A third id overflows the cap, so the set starts over.
-    assert!(recent.first_seen("c"));
-    assert!(recent.first_seen("a"));
-}
-
-#[test]
 fn power_task_types_cover_stop_start_and_restore_tasks_only() {
     for task_type in [
         "qmstop",
@@ -3349,74 +2972,6 @@ async fn guest_whose_task_query_fails_is_reported_without_a_power_task(
     Ok(())
 }
 
-fn small_result(stdout: &str) -> ResourceCommandExecutionResult {
-    ResourceCommandExecutionResult {
-        success: true,
-        exit_code: 0,
-        stdout: stdout.to_string(),
-        stderr: String::new(),
-        truncated: false,
-        error: None,
-    }
-}
-
-/// Uploads seen by a fake result endpoint: `Content-Encoding` and decoded body.
-type Uploads = Arc<Mutex<Vec<(Option<String>, Value)>>>;
-
-#[tokio::test]
-async fn large_job_result_is_uploaded_gzipped() -> Result<(), Box<dyn std::error::Error>> {
-    let received = Arc::new(Mutex::new(Vec::new()));
-    let app = Router::new()
-        .route(
-            "/resource-ai-agent-ingest/job/j1/result",
-            post(
-                |State(st): State<Uploads>, headers: AxumHeaderMap, body: Bytes| async move {
-                    let encoding = headers
-                        .get("content-encoding")
-                        .and_then(|v| v.to_str().ok())
-                        .map(str::to_string);
-                    st.lock().push((encoding, gunzip_json(&body)));
-                    StatusCode::OK
-                },
-            ),
-        )
-        .with_state(Arc::clone(&received));
-    let base = serve(app).await?;
-    let http = build_http_client(None, Duration::from_secs(5), true)?;
-    let client = ResourceAiIngestClient::new(&base, "k", http);
-    let large = small_result(&"x".repeat(2 * RESULT_GZIP_THRESHOLD_BYTES));
-    client.submit_job_result("j1", &large).await?;
-    let got = received.lock();
-    assert_eq!(got.len(), 1);
-    assert_eq!(got[0].0.as_deref(), Some("gzip"));
-    assert_eq!(
-        got[0].1["stdout"].as_str().map(str::len),
-        Some(2 * RESULT_GZIP_THRESHOLD_BYTES)
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn rejected_small_job_result_is_an_http_error() -> Result<(), Box<dyn std::error::Error>> {
-    let app = Router::new().route(
-        "/resource-ai-agent-ingest/job/j1/result",
-        post(|| async { StatusCode::BAD_GATEWAY }),
-    );
-    let base = serve(app).await?;
-    let http = build_http_client(None, Duration::from_secs(5), true)?;
-    let client = ResourceAiIngestClient::new(&base, "k", http);
-    let err = client
-        .submit_job_result("j1", &small_result("Linux"))
-        .await
-        .err()
-        .ok_or("a 502 is an error")?;
-    assert!(
-        matches!(&err, AgentError::Http(m) if m == "submit_job_result HTTP 502"),
-        "{err}"
-    );
-    Ok(())
-}
-
 #[tokio::test]
 async fn malformed_data_observability_work_items_are_skipped(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -3449,7 +3004,7 @@ async fn malformed_data_observability_work_items_are_skipped(
 #[tokio::test]
 async fn data_observability_rounds_run_while_the_agent_is_registered(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let asked = Arc::new(AtomicUsize::new(0));
     let reported = Arc::new(parking_lot::Mutex::new(Vec::<Value>::new()));
     let (asked_of_server, told) = (Arc::clone(&asked), Arc::clone(&reported));
     let app = Router::new()
@@ -3458,7 +3013,7 @@ async fn data_observability_rounds_run_while_the_agent_is_registered(
             post(move || {
                 let asked = Arc::clone(&asked_of_server);
                 async move {
-                    asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    asked.fetch_add(1, Ordering::SeqCst);
                     Json(json!({ "stores": [{
                         "dataStoreId": "0b6b4fd3-4d3f-4f2e-9f43-6a1e2f3b4c5d",
                         "engine": "postgresql",
@@ -3500,8 +3055,12 @@ async fn data_observability_rounds_run_while_the_agent_is_registered(
         Duration::from_millis(10),
     ));
     tokio::time::sleep(Duration::from_millis(60)).await;
-    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
-    client.set_credentials(Some("agent-1".into()), Some("key-1".into()));
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    client.set_identity(Some(AgentIdentity {
+        agent_id: "agent-1".into(),
+        agent_key: "key-1".into(),
+        resource_id: None,
+    }));
     wait_until(|| reported.lock().len() >= 2).await?;
     let first = reported.lock()[0].clone();
     assert_eq!(first["agentId"], "agent-1");
@@ -3520,9 +3079,11 @@ async fn unreachable_ingest_server_is_an_http_error() -> Result<(), Box<dyn std:
     let http = build_http_client(None, Duration::from_secs(5), true)?;
     let client =
         ResourceAiIngestClient::new(&format!("http://{}", socket.local_addr()?), "k", http);
-    let err = client.heartbeat("a").await.err().ok_or("nothing listens")?;
+    let cfg = ResourceAiConfig::from_env(&EnvSource::new(), Some(AiResourceType::Host));
+    let err = client.register(&cfg, &[]).await;
+    let err = err.err().ok_or("nothing listens")?;
     assert!(
-        matches!(&err, AgentError::Http(m) if m.contains("error sending request")),
+        matches!(&err, AgentError::Http(m) if m.contains("Could not reach OneUptime")),
         "{err}"
     );
     Ok(())
@@ -3541,10 +3102,9 @@ struct LoopFake {
 
 type SharedLoopFake = Arc<Mutex<LoopFake>>;
 
-/// A fake ingest API whose registration assigns no agent id. With `fail`, the
-/// first claim hands out a job from an origin the agent refuses, and heartbeats,
-/// later claims and every other path (job results, the Proxmox API) answer 500;
-/// otherwise heartbeats succeed and no job is ever queued.
+/// A fake ingest API. With `fail`, the first claim hands out a job the agent refuses, whose
+/// result is refused in turn, and heartbeats, later claims and every other path (the sign-off,
+/// the Proxmox API) answer 500; otherwise heartbeats succeed and no job is ever queued.
 async fn start_loop_fake(
     fail: bool,
 ) -> Result<(String, SharedLoopFake), Box<dyn std::error::Error>> {
@@ -3560,7 +3120,7 @@ async fn start_loop_fake(
             post(
                 |State(st): State<SharedLoopFake>, Json(body): Json<Value>| async move {
                     st.lock().register_bodies.push(body);
-                    Json(json!({}))
+                    Json(json!({"agentId": "agent-1", "agentKey": "key-1"}))
                 },
             ),
         )
@@ -3571,7 +3131,7 @@ async fn start_loop_fake(
                     let mut seen = st.lock();
                     seen.heartbeat_agent_ids.push(body["agentId"].clone());
                     seen.heartbeat_postures.push(body["posture"].clone());
-                    heartbeat_status
+                    (heartbeat_status, Json(json!({"status": "ok"})))
                 },
             ),
         )
@@ -3588,15 +3148,25 @@ async fn start_loop_fake(
                         ),
                     ),
                     (true, _) => (StatusCode::INTERNAL_SERVER_ERROR, Json(Value::Null)),
-                    (false, _) => (StatusCode::NO_CONTENT, Json(Value::Null)),
+                    (false, _) => (StatusCode::OK, Json(json!({"job": null}))),
                 }
             }),
         )
         .route(
+            "/resource-ai-agent-ingest/job/j-loop/result",
+            post(
+                |State(st): State<SharedLoopFake>, uri: axum::http::Uri| async move {
+                    st.lock().other_requests.push(uri.path().to_string());
+                    let refusal = json!({"message": "This job is over."});
+                    (StatusCode::CONFLICT, Json(refusal))
+                },
+            ),
+        )
+        .route(
             "/resource-ai-agent-ingest/disconnect",
-            post(|State(st): State<SharedLoopFake>| async move {
+            post(move |State(st): State<SharedLoopFake>| async move {
                 st.lock().disconnects += 1;
-                StatusCode::OK
+                (heartbeat_status, Json(json!({"status": "ok"})))
             }),
         )
         .fallback(
@@ -3757,11 +3327,12 @@ async fn loop_logs_each_failure_and_keeps_going() -> Result<(), Box<dyn std::err
     let collector = ResourceAiCollector::with_config(cfg);
     let (tx, rx) = watch::channel(false);
     let run = tokio::spawn(async move { collector.run(ctx, rx).await });
-    // A second heartbeat and a third claim are only sent once the first heartbeat
-    // round (with its Proxmox poll), the refused job and the failed claim are handled.
+    // A second heartbeat and a third claim are only sent once the first heartbeat, the
+    // refused job and the failed claim are handled.
     wait_until(|| {
         let seen = state.lock();
-        seen.heartbeat_agent_ids.len() >= 2 && seen.claims >= 3
+        let polled = !seen.other_requests.is_empty();
+        seen.heartbeat_agent_ids.len() >= 2 && seen.claims >= 3 && polled
     })
     .await?;
     tx.send(true)?;
@@ -3769,17 +3340,18 @@ async fn loop_logs_each_failure_and_keeps_going() -> Result<(), Box<dyn std::err
 
     let text = logs.text()?;
     for expected in [
-        "registered resource AI agent",
-        "resource AI heartbeat failed",
+        "Connected to OneUptime as this host's AI agent.",
+        "Heartbeat failed: OneUptime answered HTTP 500",
         "proxmox guest power task poll failed",
-        "failed to submit resource AI job result",
-        "claim-next-job failed",
+        "OneUptime refused this job's result",
+        "Could not ask OneUptime for work: OneUptime answered HTTP 500",
+        "Could not sign off from OneUptime; the agent shows offline once its heartbeats stop.",
     ] {
         assert!(text.contains(expected), "no {expected:?} in:\n{text}");
     }
     let seen = state.lock();
-    // Registration assigned no agent id, so the configured one is used.
-    assert_eq!(seen.heartbeat_agent_ids[0], "cfg-agent");
+    // The id OneUptime gave it, not the one it was configured with.
+    assert_eq!(seen.heartbeat_agent_ids[0], "agent-1");
     assert!(seen
         .other_requests
         .contains(&"/api2/json/cluster/resources".to_string()));
@@ -3889,6 +3461,8 @@ async fn host_ai_collector_registers_a_host_described_by_the_environment(
         ("ONEUPTIME_URL", base.as_str()),
         ("ONEUPTIME_INGESTION_KEY", "k"),
         ("HOST_NAME", "box-1"),
+        // The shortest there is: the first heartbeat comes one interval after the registration.
+        ("ONEUPTIME_AI_AGENT_HEARTBEAT_INTERVAL_MS", "5000"),
     ]))?;
     let (tx, rx) = watch::channel(false);
     let run = tokio::spawn(async move { HostAiCollector::new().run(ctx, rx).await });
@@ -3898,7 +3472,7 @@ async fn host_ai_collector_registers_a_host_described_by_the_environment(
     let seen = state.lock();
     assert_eq!(seen.register_bodies[0]["resourceType"], "Host");
     assert_eq!(seen.register_bodies[0]["resourceIdentifier"], "box-1");
-    assert_eq!(seen.heartbeat_agent_ids[0], "ou-resource-ai-box-1");
+    assert_eq!(seen.heartbeat_agent_ids[0], "agent-1");
     Ok(())
 }
 
@@ -4104,63 +3678,135 @@ async fn a_cloud_agent_registers_nothing_until_it_knows_which_account_it_is_in(
     Ok(())
 }
 
+/// What an operator finds in the agent's log when OneUptime does not register it: OneUptime's
+/// own words, and what to set or run.
 #[tokio::test]
-async fn an_agent_that_is_refused_says_why_in_oneuptimes_own_words(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let own_key = "ouca_5f0c6a3e-1111-4222-8333-444455556666_0123";
-    for (key, status, answer, said) in [
+async fn an_agent_that_is_refused_says_why_and_what_to_do() -> Result<(), Box<dyn std::error::Error>>
+{
+    let own_key = (
+        "ONEUPTIME_AI_AGENT_KEY",
+        "ouca_5f0c6a3e-1111-4222-8333-444455556666_0123",
+    );
+    let shared_key = ("ONEUPTIME_INGESTION_KEY", "k");
+    let aws = ("AWS_ACCOUNT_ID", "123456789012");
+    let docker = ("DOCKER_HOST_NAME", "docker-1");
+    let refusals = [
         (
-            "k",
+            AWS,
+            [shared_key, aws],
             403,
-            json!({"message": "Run the setup command again.", "reason": "agent_key_required"}),
-            "OneUptime refused the project's telemetry ingestion key for this Cloud AI agent: Run the setup command again.",
+            json!({"message": "Run the agent's setup command again.", "reason": "agent_key_required"}),
+            "OneUptime refused the project's telemetry ingestion key for this Cloud AI agent: Run the agent's setup command again.",
+        ),
+        // What Reset agent leaves of a Cloud AI agent, which came with its key.
+        (
+            AWS,
+            [own_key, aws],
+            401,
+            json!({"message": "This key was revoked by Reset agent. Run the agent's setup command again."}),
+            "OneUptime refused the agent's key (ONEUPTIME_AI_AGENT_KEY): This key was revoked by Reset agent. Run the agent's setup command again.",
         ),
         (
-            own_key,
+            AWS,
+            [own_key, aws],
+            401,
+            json!({"message": "A newer key replaced this one"}),
+            "OneUptime refused the agent's key (ONEUPTIME_AI_AGENT_KEY): A newer key replaced this one. Run the agent's setup command again: Change on the account's AI agent page in OneUptime shows it, with a new key.",
+        ),
+        (
+            AWS,
+            [own_key, aws],
             403,
             json!({"message": "The agent runs in another account.", "reason": "resource_not_found"}),
-            "OneUptime refused the registration: The agent runs in another account.",
+            "OneUptime refused the registration: The agent runs in another account. Check AWS_ACCOUNT_ID: it must be the name of this AWS account in the project this key belongs to.",
         ),
         (
-            "k",
+            AiResourceType::DockerHost,
+            [shared_key, docker],
             403,
             json!({"message": "It was online a minute ago.", "reason": "previous_instance_online"}),
-            "Waiting for this resource's previous AI agent to go offline: It was online a minute ago.",
+            "Waiting for this Docker host's previous AI agent to go offline: It was online a minute ago.",
         ),
         (
-            own_key,
+            AiResourceType::DockerHost,
+            [shared_key, docker],
             401,
-            json!({"message": "A newer key replaced this one."}),
-            "OneUptime refused the agent's key (ONEUPTIME_AI_AGENT_KEY): A newer key replaced this one.",
+            json!({"error": "Invalid ingestion key"}),
+            "OneUptime refused the agent's API key: Invalid ingestion key. Check ONEUPTIME_INGESTION_KEY, it must be an unpinned telemetry ingestion key of this project.",
         ),
         (
-            "k",
-            401,
-            json!({"error": "Invalid ingestion key."}),
-            "OneUptime refused the agent's API key: Invalid ingestion key.",
+            AiResourceType::DockerHost,
+            [shared_key, docker],
+            400,
+            json!({"message": "The name is too long.", "reason": "resource_identifier_invalid"}),
+            "OneUptime refused the registration: The name is too long. Fix DOCKER_HOST_NAME on the agent.",
         ),
         (
-            "k",
+            AiResourceType::DockerHost,
+            [shared_key, docker],
+            400,
+            json!({"message": "Unknown type.", "reason": "resource_type_invalid"}),
+            "OneUptime refused the registration: Unknown type. Set ONEUPTIME_AI_AGENT_RESOURCE_TYPE to one of: docker, podman, ",
+        ),
+        (
+            AiResourceType::DockerHost,
+            [shared_key, docker],
+            403,
+            json!({"message": "This project has all the AI agents it can have.", "reason": "agent_cap_reached"}),
+            "OneUptime refused the registration: This project has all the AI agents it can have.",
+        ),
+        (
+            AiResourceType::DockerHost,
+            [shared_key, docker],
+            404,
+            Value::Null,
+            "This OneUptime server does not have the resource AI agent API (it needs the same OneUptime version as this agent, or newer). Upgrade OneUptime, or run the oneuptime/resource-ai-agent image version that matches your server.",
+        ),
+        (
+            AiResourceType::DockerHost,
+            [shared_key, docker],
             500,
             json!({"message": "Try again in a minute."}),
-            "OneUptime could not register the agent: Try again in a minute.",
+            "Could not register with OneUptime: OneUptime answered HTTP 500: Try again in a minute.",
         ),
-        ("k", 502, Value::Null, "resource AI register failed with HTTP 502"),
-    ] {
+    ];
+    // The account cannot be looked at: nothing listens where its proxy should be.
+    let proxy = tokio::net::TcpSocket::new_v4()?;
+    proxy.bind("127.0.0.1:0".parse()?)?;
+    let proxy = format!("http://{}", proxy.local_addr()?);
+    for (kind, settings, status, answer, said) in refusals {
         let status = StatusCode::from_u16(status)?;
         let app = Router::new().route(
             "/resource-ai-agent-ingest/register",
             post(move || async move { (status, Json(answer)) }),
         );
         let base = serve(app).await?;
-        let http = build_http_client(None, Duration::from_secs(5), true)?;
-        let client = ResourceAiIngestClient::new(&base, key, http);
-        let refused = client.register(&loop_config(&base), &[]).await;
-        let error = refused.err().ok_or("it must be refused")?;
-        assert!(
-            matches!(&error, AgentError::Http(message) if message == said),
-            "{error}"
-        );
+        let env = EnvSource::from_pairs(settings.into_iter().chain([
+            ("ONEUPTIME_URL", base.as_str()),
+            ("HTTPS_PROXY", proxy.as_str()),
+            // Not the engine of the machine the test runs on.
+            ("DOCKER_HOST", "tcp://127.0.0.1:1"),
+            ("AWS_REGION", "eu-west-1"),
+            ("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE"),
+            (
+                "AWS_SECRET_ACCESS_KEY",
+                "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            ),
+        ]));
+        let config = ResourceAiConfig::from_env(&env, Some(kind));
+        let logs = LogCapture::start()?;
+        let (tx, rx) = watch::channel(false);
+        let run = tokio::spawn(run_resource_ai_loop(
+            "resource-ai",
+            config,
+            loop_ctx(env)?,
+            rx,
+        ));
+        let is_said = || logs.text().is_ok_and(|text| text.contains(said));
+        let waited = wait_until(is_said).await;
+        assert!(waited.is_ok(), "no {said:?} in:\n{}", logs.text()?);
+        tx.send(true)?;
+        joined(run).await??;
     }
     Ok(())
 }
@@ -4262,32 +3908,6 @@ async fn issue_14471_resource_agent_key_posture_proxmox_xo_env_vars_and_round_ro
             }),
         )
         .route(
-            "/resource-ai-agent-ingest/job/{id}/heartbeat",
-            post({
-                let sb = Arc::clone(&sb);
-                move |Json(b): Json<Value>| {
-                    let sb = Arc::clone(&sb);
-                    async move {
-                        sb.lock().push(("job-hb".into(), b));
-                        Json(json!({"stop": false}))
-                    }
-                }
-            }),
-        )
-        .route(
-            "/resource-ai-agent-ingest/job/{id}/result",
-            post({
-                let sb = Arc::clone(&sb);
-                move |Json(b): Json<Value>| {
-                    let sb = Arc::clone(&sb);
-                    async move {
-                        sb.lock().push(("result".into(), b));
-                        Json(json!({"ok": true}))
-                    }
-                }
-            }),
-        )
-        .route(
             "/api2/json/cluster/status",
             get(|| async { Json(json!({"data": [{"type": "cluster", "quorate": 1}]})) }),
         )
@@ -4304,30 +3924,12 @@ async fn issue_14471_resource_agent_key_posture_proxmox_xo_env_vars_and_round_ro
     let client = ResourceAiIngestClient::new(&base, "ing-key", http);
     let reg = client.register(&cfg, &[]).await?;
     assert_eq!(reg.agent_key.as_deref(), Some("ak-secret-123"));
-    assert_eq!(client.agent_key().as_deref(), Some("ak-secret-123"));
-    client
-        .heartbeat_with_posture("ag-real", Some("18.8.0"), Some(&cfg.build_posture(&[])))
-        .await?;
-    assert!(!client.job_heartbeat_check("job/1", "ag-real").await?);
-    client
-        .submit_job_result("job/1", &small_result("ok-output"))
-        .await?;
+    assert_eq!(client.agent_id().as_deref(), Some("ag-real"));
 
     let log = seen_bodies.lock().clone();
     assert!(log.iter().any(
         |(ep, b)| ep == "register" && b["posture"]["resourceIdentifier"] == "pve-prod-cluster"
     ));
-    assert!(log.iter().any(|(ep, b)| ep == "heartbeat"
-        && b["agentKey"] == "ak-secret-123"
-        && b["posture"].is_object()));
-    assert!(log
-        .iter()
-        .any(|(ep, b)| ep == "job-hb" && b["agentKey"] == "ak-secret-123"));
-    assert!(log.iter().any(|(ep, b)| ep == "result"
-        && b["agentKey"] == "ak-secret-123"
-        && b["output"]
-            .as_str()
-            .is_some_and(|o| o.contains("ok-output"))));
 
     // 4. Native Proxmox VE REST API executor works without `pvesh` binary!
     let pve_env = EnvSource::from_pairs([
@@ -4395,74 +3997,6 @@ async fn issue_14471_resource_agent_key_posture_proxmox_xo_env_vars_and_round_ro
             .as_deref()
             .is_some_and(|error| error.contains("XO_ADDRESS is not set.")),
         "{xo_res:?}"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn resource_ai_logs_warnings_on_heartbeat_stop_and_disconnect_transport_failures(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let logs = LogCapture::start()?;
-    let hb_calls = Arc::new(AtomicUsize::new(0));
-    let hb_calls_c = Arc::clone(&hb_calls);
-    let app = Router::new()
-        .route(
-            "/resource-ai-agent-ingest/job/{id}/heartbeat",
-            post(move || {
-                let hb_calls_c = Arc::clone(&hb_calls_c);
-                async move {
-                    if hb_calls_c.fetch_add(1, Ordering::SeqCst) == 0 {
-                        (
-                            axum::http::StatusCode::OK,
-                            Json(json!({ "status": "ok", "stop": true })),
-                        )
-                    } else {
-                        (
-                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                            Json(json!({ "error": "lease store down" })),
-                        )
-                    }
-                }
-            }),
-        )
-        .route(
-            "/resource-ai-agent-ingest/disconnect",
-            post(|| async {
-                (
-                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({ "error": "disconnect down" })),
-                )
-            }),
-        );
-    let base = serve(app).await?;
-    let http = build_http_client(None, Duration::from_secs(5), true)?;
-    let client = ResourceAiIngestClient::new(&base, "ak-warn-test", http);
-
-    // 1. Single-shot job_heartbeat logs warning when server returns stop=true (R2-T8-20).
-    client.job_heartbeat("job-stop-1", "agent-1").await?;
-    // 2. Subsequent job_heartbeat_check returns an error on HTTP 503.
-    let err = client
-        .job_heartbeat_check("job-stop-1", "agent-1")
-        .await
-        .err();
-    assert!(
-        err.as_ref()
-            .is_some_and(|e| e.to_string().contains("HTTP 503")),
-        "expected HTTP 503 error, got {err:?}"
-    );
-    // 3. Disconnect failure is surfaced as Err so callers log warnings during shutdown.
-    let disc_err = client.disconnect("agent-1").await.err();
-    assert!(
-        disc_err
-            .as_ref()
-            .is_some_and(|e| e.to_string().contains("HTTP 503")),
-        "expected HTTP 503 disconnect error, got {disc_err:?}"
-    );
-
-    let captured = logs.text()?;
-    assert!(
-        captured.contains("job heartbeat received stop signal on single-shot renewal"),
-        "expected stop-signal warning in:\n{captured}"
     );
     Ok(())
 }
