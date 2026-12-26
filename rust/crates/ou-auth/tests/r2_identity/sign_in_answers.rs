@@ -590,14 +590,15 @@ async fn a_session_is_renewed_and_refused_as_node_does() -> TestResult {
         keys(&renewed),
         ["accessToken", "refreshToken", "refreshTokenExpiresAt"]
     );
-    let spent = refresh(&app, json!({ "refreshToken": first }), None).await?;
-    assert_eq!(spent, signed_out("Session expired. Please sign in again."));
 
     // The cookie is read first, as Node reads it.
     let second = renewed["refreshToken"].as_str().ok_or("refresh token")?;
     let cookie = format!("user-refresh-token={second}");
     let (status, renewed) = refresh(&app, json!({ "refreshToken": first }), Some(&cookie)).await?;
     assert_eq!(status, StatusCode::OK, "{renewed}");
+    // The first is spent once the one that replaced it has been renewed itself.
+    let spent = refresh(&app, json!({ "refreshToken": first }), None).await?;
+    assert_eq!(spent, signed_out("Session expired. Please sign in again."));
 
     let third = renewed["refreshToken"].as_str().ok_or("refresh token")?;
     ada.is_blocked = true;

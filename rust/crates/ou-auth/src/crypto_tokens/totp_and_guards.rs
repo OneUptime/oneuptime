@@ -302,6 +302,20 @@ pub fn hash_backup_code(code: &str, user_id: &str, encryption_secret: &str) -> S
     hex::encode(ou_crypto::derive_purpose_key(encryption_secret, &message))
 }
 
+/// How long a refresh token that a renewal replaced still names its session, while the token that
+/// replaced it has not been renewed itself: a phone whose answer got lost may try again only the
+/// next morning.
+pub const REPLACED_REFRESH_TOKEN_HOURS: i32 = 24;
+
+/// The refresh token that a renewal gives for `refresh_token`: always the same one, worked out
+/// with the server's secret. So two renewals with one token - of two tabs at the same moment, or
+/// of a phone that never got the first answer - are given the same session, and the server keeps
+/// nothing for it but the hash of the token that counts.
+pub fn successor_of_refresh_token(refresh_token: &str, encryption_secret: &str) -> String {
+    let label = format!("refresh-token-successor:{refresh_token}");
+    hex::encode(ou_crypto::derive_purpose_key(encryption_secret, &label))
+}
+
 /// Generates a CSPRNG opaque token encoded as 64 lowercase hex chars.
 pub fn generate_opaque_token() -> String {
     let mut bytes = [0u8; 32];

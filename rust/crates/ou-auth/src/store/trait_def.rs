@@ -213,17 +213,21 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         session_id: &str,
     ) -> Result<Option<UserSessionRecord>, AuthError>;
     /// The live session `refresh_token` names, expired or not
-    /// (`UserSessionService.findActiveSessionByRefreshToken`).
+    /// (`UserSessionService.findActiveSessionByRefreshToken`). A token that a renewal replaced
+    /// names it too until the one that replaced it has been renewed itself, for
+    /// [`crate::crypto_tokens::REPLACED_REFRESH_TOKEN_HOURS`] at most.
     async fn find_live_session_by_refresh_token(
         &self,
         refresh_token: &str,
     ) -> Result<Option<UserSessionRecord>, AuthError>;
-    /// Renews live session `session_id` as `renewal` says
-    /// (`renewSessionWithNewRefreshToken`): a new refresh token, live for 30
-    /// days from now. `None` when the session is no longer live.
+    /// Renews live session `session_id`, which `refresh_token` named, as `renewal` says
+    /// (`renewSessionWithNewRefreshToken`): the refresh token that follows it
+    /// ([`crate::crypto_tokens::successor_of_refresh_token`]), live for 30 days from now. `None`
+    /// when the session is no longer live, or has another token since.
     async fn renew_session(
         &self,
         session_id: &str,
+        refresh_token: &str,
         renewal: &SessionRenewal,
     ) -> Result<Option<UserSessionRecord>, AuthError>;
     /// Ends session `session_id` for `reason`, its person last active at
@@ -705,19 +709,21 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         Ok(true)
     }
     /// The live private session of `kind` that `refresh_token` names,
-    /// expired or not (`findActiveSessionByRefreshToken`).
+    /// expired or not (`findActiveSessionByRefreshToken`), also when a renewal has replaced it as
+    /// [`Self::find_live_session_by_refresh_token`] says.
     async fn find_live_private_session(
         &self,
         kind: PrivateResourceKind,
         refresh_token: &str,
     ) -> Result<Option<PrivateSessionRecord>, AuthError>;
-    /// Renews live private session `session_id` of `kind`: a new refresh
-    /// token, live for 30 days from now, used from `client` last. `None`
-    /// when it is no longer live.
+    /// Renews live private session `session_id` of `kind`, which `refresh_token` named: the
+    /// refresh token that follows it, live for 30 days from now, used from `client` last. `None`
+    /// when it is no longer live, or has another token since.
     async fn renew_private_session(
         &self,
         kind: PrivateResourceKind,
         session_id: &str,
+        refresh_token: &str,
         client: &PrivateSessionClient,
     ) -> Result<Option<PrivateSessionRecord>, AuthError>;
     /// Ends private session `session_id` of `kind` for `reason`

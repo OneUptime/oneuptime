@@ -5,6 +5,19 @@ use crate::account_links::EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE;
 use crate::pg_store::IDENTITY_STORE_UNAVAILABLE_MESSAGE;
 use crate::pg_store::READER_PASSWORD_CHANGED;
 
+/// What this store works a token's successor out with.
+const WORKED_OUT_WITH: &str = "in memory";
+
+/// Whether `refresh_token` names a session whose own is `current`, live until `expires_at`: that
+/// one, or the one that it replaced not long ago.
+fn names_session(refresh_token: &str, current: &str, expires_at: DateTime<Utc>) -> bool {
+    let kept = ChronoDuration::hours(i64::from(REPLACED_REFRESH_TOKEN_HOURS));
+    let renewed_lately = || expires_at > Utc::now() + ChronoDuration::days(30) - kept;
+    current == refresh_token
+        || (current == successor_of_refresh_token(refresh_token, WORKED_OUT_WITH)
+            && renewed_lately())
+}
+
 #[async_trait]
 impl IdentityStore for InMemoryIdentityStore {
     async fn get_global_settings(&self) -> Result<GlobalAuthSettings, AuthError> {
@@ -421,22 +434,26 @@ impl IdentityStore for InMemoryIdentityStore {
         refresh_token: &str,
     ) -> Result<Option<UserSessionRecord>, AuthError> {
         let inner = self.inner.read();
-        let live = inner
-            .sessions
-            .values()
-            .find(|s| !s.is_revoked && s.refresh_token == refresh_token);
+        let live = inner.sessions.values().find(|s| {
+            !s.is_revoked
+                && names_session(refresh_token, &s.refresh_token, s.refresh_token_expires_at)
+        });
         Ok(live.cloned())
     }
 
     async fn renew_session(
         &self,
         session_id: &str,
+        refresh_token: &str,
         renewal: &SessionRenewal,
     ) -> Result<Option<UserSessionRecord>, AuthError> {
+        let renewed = successor_of_refresh_token(refresh_token, WORKED_OUT_WITH);
         let mut inner = self.inner.write();
-        let live = inner.sessions.get_mut(session_id).filter(|s| !s.is_revoked);
+        let live = inner.sessions.get_mut(session_id).filter(|s| {
+            !s.is_revoked && (s.refresh_token == refresh_token || s.refresh_token == renewed)
+        });
         Ok(live.map(|session| {
-            session.refresh_token = generate_opaque_token();
+            session.refresh_token = renewed;
             session.refresh_token_expires_at = Utc::now() + ChronoDuration::days(30);
             session.last_active_at = renewal.last_active_at;
             if let Some(user_agent) = &renewal.user_agent {
@@ -484,11 +501,11 @@ impl IdentityStore for InMemoryIdentityStore {
     }
 
     async fn session_end_reason(&self, refresh_token: &str) -> Result<Option<String>, AuthError> {
+        let renewed = successor_of_refresh_token(refresh_token, WORKED_OUT_WITH);
         let inner = self.inner.read();
-        let ended = inner
-            .sessions
-            .values()
-            .find(|s| s.is_revoked && s.refresh_token == refresh_token);
+        let ended = inner.sessions.values().find(|s| {
+            s.is_revoked && (s.refresh_token == refresh_token || s.refresh_token == renewed)
+        });
         Ok(ended.and_then(|s| inner.session_end_reasons.get(&s.id).cloned()))
     }
 
@@ -1574,7 +1591,11 @@ impl IdentityStore for InMemoryIdentityStore {
         let found_id = inner
             .private_sessions
             .values()
-            .find(|s| s.kind == kind && !s.is_revoked && s.refresh_token == refresh_token)
+            .find(|s| {
+                s.kind == kind
+                    && !s.is_revoked
+                    && names_session(refresh_token, &s.refresh_token, s.expires_at)
+            })
             .map(|s| s.id.clone());
         let Some(id) = found_id else {
             return Ok(None);
@@ -1600,8 +1621,10 @@ impl IdentityStore for InMemoryIdentityStore {
         &self,
         kind: PrivateResourceKind,
         session_id: &str,
+        refresh_token: &str,
         _client: &PrivateSessionClient,
     ) -> Result<Option<PrivateSessionRecord>, AuthError> {
+        let renewed = successor_of_refresh_token(refresh_token, WORKED_OUT_WITH);
         let mut inner = self.inner.write();
         let valid = inner
             .private_sessions
@@ -1622,12 +1645,13 @@ impl IdentityStore for InMemoryIdentityStore {
             }
             return Ok(None);
         }
-        let live = inner
-            .private_sessions
-            .get_mut(session_id)
-            .filter(|s| s.kind == kind && !s.is_revoked);
+        let live = inner.private_sessions.get_mut(session_id).filter(|s| {
+            s.kind == kind
+                && !s.is_revoked
+                && (s.refresh_token == refresh_token || s.refresh_token == renewed)
+        });
         Ok(live.map(|session| {
-            session.refresh_token = generate_opaque_token();
+            session.refresh_token = renewed;
             session.expires_at = Utc::now() + ChronoDuration::days(30);
             session.clone()
         }))

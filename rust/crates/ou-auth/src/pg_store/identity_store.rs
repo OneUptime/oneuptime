@@ -739,11 +739,14 @@ impl IdentityStore for PgIdentityStore {
         refresh_token: &str,
     ) -> Result<Option<UserSessionRecord>, AuthError> {
         let sql = format!(
-            r#"SELECT {SESSION_COLUMNS} FROM "UserSession" WHERE "refreshToken" = $1
+            r#"SELECT {SESSION_COLUMNS} FROM "UserSession" WHERE ("refreshToken" = $1
+               OR ("refreshToken" = $2 AND "updatedAt" > now() - make_interval(hours => $3)))
                AND "isRevoked" = false AND "deletedAt" IS NULL LIMIT 1"#
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(self.hash(refresh_token))
+            .bind(self.hash(&self.successor(refresh_token)))
+            .bind(REPLACED_REFRESH_TOKEN_HOURS)
             .fetch_optional(&self.pool)
             .await
             .map_err(failed)?;
@@ -755,12 +758,13 @@ impl IdentityStore for PgIdentityStore {
     async fn renew_session(
         &self,
         session_id: &str,
+        refresh_token: &str,
         renewal: &SessionRenewal,
     ) -> Result<Option<UserSessionRecord>, AuthError> {
-        // `renewSessionWithNewRefreshToken`: a new token, live for the idle
-        // window from now, with the activity the renewal decided, in one
-        // conditional update.
-        let renewed = Uuid::new_v4().to_string();
+        // `renewSessionWithNewRefreshToken`: the token that follows, live for
+        // the idle window from now, with the activity the renewal decided, in
+        // one conditional update.
+        let renewed = self.successor(refresh_token);
         let sql = format!(
             r#"UPDATE "UserSession" SET "refreshToken" = $1, "refreshTokenExpiresAt" = $2,
                "lastActiveAt" = $3, "userAgent" = COALESCE($4, "userAgent"),
@@ -772,7 +776,8 @@ impl IdentityStore for PgIdentityStore {
                "additionalInfo" = COALESCE("additionalInfo", '{{}}'::jsonb)
                    || jsonb_build_object('reportsActivityWhileInUse', $10::boolean),
                "updatedAt" = now(), "version" = "version" + 1
-               WHERE "_id" = $11::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
+               WHERE "_id" = $11::uuid AND "refreshToken" IN ($1, $12)
+               AND "isRevoked" = false AND "deletedAt" IS NULL
                RETURNING {SESSION_COLUMNS}"#
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -802,6 +807,7 @@ impl IdentityStore for PgIdentityStore {
             ))
             .bind(renewal.reports_activity_while_in_use)
             .bind(session_id)
+            .bind(self.hash(refresh_token))
             .fetch_optional(&self.pool)
             .await
             .map_err(failed)?;
@@ -848,10 +854,11 @@ impl IdentityStore for PgIdentityStore {
 
     async fn session_end_reason(&self, refresh_token: &str) -> Result<Option<String>, AuthError> {
         let reason: Option<Option<String>> = sqlx::query_scalar(
-            r#"SELECT "revokedReason" FROM "UserSession" WHERE "refreshToken" = $1
+            r#"SELECT "revokedReason" FROM "UserSession" WHERE "refreshToken" IN ($1, $2)
                AND "isRevoked" = true AND "deletedAt" IS NULL LIMIT 1"#,
         )
         .bind(self.hash(refresh_token))
+        .bind(self.hash(&self.successor(refresh_token)))
         .fetch_optional(&self.pool)
         .await
         .map_err(failed)?;
@@ -1870,9 +1877,10 @@ impl IdentityStore for PgIdentityStore {
         &self,
         kind: PrivateResourceKind,
         session_id: &str,
+        refresh_token: &str,
         client: &PrivateSessionClient,
     ) -> Result<Option<PrivateSessionRecord>, AuthError> {
-        self.pg_renew_private_session(kind, session_id, client)
+        self.pg_renew_private_session(kind, session_id, refresh_token, client)
             .await
     }
 

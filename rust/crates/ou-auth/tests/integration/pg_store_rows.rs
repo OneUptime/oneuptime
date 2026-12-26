@@ -346,7 +346,7 @@ async fn rows_node_writes_are_read_by_rust() -> TestResult {
         device_browser: None,
     };
     let renewed = store
-        .renew_session(&live.id, &renewal)
+        .renew_session(&live.id, REFRESH_TOKEN, &renewal)
         .await?
         .ok_or("Node's session does not renew")?;
     assert_eq!(
@@ -388,7 +388,18 @@ async fn rows_node_writes_are_read_by_rust() -> TestResult {
             "reportsActivityWhileInUse": true,
         })
     );
-    // The token Node handed out is spent.
+    // The token Node handed out names the session while the one that replaced it has not been
+    // renewed itself, for a day.
+    let again = store
+        .find_live_session_by_refresh_token(REFRESH_TOKEN)
+        .await?;
+    assert_eq!(again.map(|session| session.id).as_deref(), Some(SESSION));
+    sqlx::query(
+        r#"UPDATE "UserSession" SET "updatedAt" = now() - interval '25 hours' WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(SESSION)?)
+    .execute(&pool)
+    .await?;
     assert!(store
         .find_live_session_by_refresh_token(REFRESH_TOKEN)
         .await?

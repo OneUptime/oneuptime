@@ -750,6 +750,7 @@ impl IdentityStore for TwinStore {
     async fn renew_session(
         &self,
         session_id: &str,
+        refresh_token: &str,
         renewal: &SessionRenewal,
     ) -> Result<Option<UserSessionRecord>, AuthError> {
         let store = self.ready().await?;
@@ -757,7 +758,9 @@ impl IdentityStore for TwinStore {
         if let Some(reason) = ending {
             store.end_session(session_id, &reason, None).await?;
         }
-        store.renew_session(session_id, renewal).await
+        store
+            .renew_session(session_id, refresh_token, renewal)
+            .await
     }
 
     async fn end_session(
@@ -1392,6 +1395,7 @@ impl IdentityStore for TwinStore {
         &self,
         kind: PrivateResourceKind,
         session_id: &str,
+        refresh_token: &str,
         client: &PrivateSessionClient,
     ) -> Result<Option<PrivateSessionRecord>, AuthError> {
         let store = self.ready().await?;
@@ -1399,7 +1403,9 @@ impl IdentityStore for TwinStore {
         if let Some(reason) = ending {
             store.end_private_session(kind, session_id, &reason).await?;
         }
-        store.renew_private_session(kind, session_id, client).await
+        store
+            .renew_private_session(kind, session_id, refresh_token, client)
+            .await
     }
 
     async fn end_private_session(
