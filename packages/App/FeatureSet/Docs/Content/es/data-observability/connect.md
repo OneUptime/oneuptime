@@ -161,6 +161,20 @@ Cada cinco minutos, la Web API da la definición de cada tabla, sus filas y su `
 Las comprobaciones se ejecutan como SQL de solo lectura en el endpoint TDS del entorno, en el puerto 1433 o 5558, iniciando sesión como la misma aplicación. El endpoint está activado salvo que un administrador lo haya desactivado. Donde está activado su control de acceso a nivel de usuario, el rol de la aplicación necesita el privilegio **Allow user to access TDS endpoint**. Su SQL no tiene expresiones regulares, ni `WITH`, ni muestras, así que una comprobación allí lee todas las filas.
 :::
 
+## TLS to PostgreSQL, Redshift and MySQL
+
+The connection string says whether OneUptime uses TLS, and what it checks. Wherever a PostgreSQL or Redshift string asks for TLS, OneUptime checks the certificate and the host it names, so `sslmode=require` is as strict as `sslmode=verify-full`, unlike in `psql`.
+
+| PostgreSQL and Redshift | MySQL and MariaDB | What it does |
+| --- | --- | --- |
+| `sslmode=require`, `sslmode=verify-ca` or `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Connects over TLS, and only to a database whose certificate is trusted and names the host in the connection string. |
+| | `ssl-mode=VERIFY_CA` with `ssl-ca` | Connects over TLS, and only to a database whose certificate the authority in `ssl-ca` signed, whatever host it names. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Connects over TLS and takes any certificate. Somebody between OneUptime and the database could read the password and the data, so use it only on a network you trust. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | Connects without TLS. |
+| None of these | None of these | Uses TLS where the database offers it, with any certificate, and connects without TLS elsewhere. |
+
+A certificate is trusted when a public certificate authority signed it. For one that your own authority signed, connect through a probe and name the file that holds the authority's certificate, by its path on the probe: add `sslrootcert=/path/to/ca.pem` to a PostgreSQL or Redshift string, or `ssl-ca=/path/to/ca.pem` to a MySQL one. If you run OneUptime yourself, you can [trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) for every connection at once instead.
+
 ## Qué se lee y con qué frecuencia
 
 | Qué | Cuándo |

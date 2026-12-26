@@ -168,6 +168,12 @@ impl TlsError {
         matches!(self, Self::Certificate(_) | Self::Name(_) | Self::NoName(_))
     }
 
+    /// Whether the server refused the client for its certificate, or because it showed none
+    /// (RFC 8446, 6.2). With TLS 1.3 it says so only once the connection stands.
+    pub fn is_of_clients_certificate(&self) -> bool {
+        matches!(self, Self::Alert(alert) if matches!(alert.number, 42..=46 | 48 | 116))
+    }
+
     /// What ended a handshake. `chosen` is whether the server had chosen a cipher.
     pub(crate) fn of_handshake(error: SslError, chosen: bool) -> io::Error {
         let ended = matches!(error.code(), ErrorCode::ZERO_RETURN | ErrorCode::SYSCALL);

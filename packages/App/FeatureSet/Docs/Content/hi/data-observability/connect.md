@@ -161,6 +161,20 @@ JSON के साथ कनेक्ट करें:
 जांचें एनवायरनमेंट के TDS एंडपॉइंट पर, पोर्ट 1433 या 5558 पर, केवल पढ़ने वाली SQL के रूप में चलती हैं, और उसी ऐप के रूप में साइन इन करती हैं। जब तक किसी एडमिन ने इसे बंद न किया हो, यह चालू रहता है। जहां इसके लिए यूज़र स्तर का एक्सेस कंट्रोल चालू है, वहां ऐप की भूमिका को **Allow user to access TDS endpoint** विशेषाधिकार चाहिए। इसकी SQL में न रेगुलर एक्सप्रेशन हैं, न `WITH` और न नमूना, इसलिए वहां जांच हर पंक्ति पढ़ती है।
 :::
 
+## TLS to PostgreSQL, Redshift and MySQL
+
+The connection string says whether OneUptime uses TLS, and what it checks. Wherever a PostgreSQL or Redshift string asks for TLS, OneUptime checks the certificate and the host it names, so `sslmode=require` is as strict as `sslmode=verify-full`, unlike in `psql`.
+
+| PostgreSQL and Redshift | MySQL and MariaDB | What it does |
+| --- | --- | --- |
+| `sslmode=require`, `sslmode=verify-ca` or `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Connects over TLS, and only to a database whose certificate is trusted and names the host in the connection string. |
+| | `ssl-mode=VERIFY_CA` with `ssl-ca` | Connects over TLS, and only to a database whose certificate the authority in `ssl-ca` signed, whatever host it names. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Connects over TLS and takes any certificate. Somebody between OneUptime and the database could read the password and the data, so use it only on a network you trust. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | Connects without TLS. |
+| None of these | None of these | Uses TLS where the database offers it, with any certificate, and connects without TLS elsewhere. |
+
+A certificate is trusted when a public certificate authority signed it. For one that your own authority signed, connect through a probe and name the file that holds the authority's certificate, by its path on the probe: add `sslrootcert=/path/to/ca.pem` to a PostgreSQL or Redshift string, or `ssl-ca=/path/to/ca.pem` to a MySQL one. If you run OneUptime yourself, you can [trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) for every connection at once instead.
+
 ## क्या पढ़ा जाता है, और कितनी बार
 
 | क्या | कब |
