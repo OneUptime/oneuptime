@@ -10,7 +10,7 @@ use super::redshift::{
 };
 use super::sql_server::{
     collect_sql_server, parse_sql_server_connection_string, read_sql_server_kind,
-    rewrite_mssql_params_to_tiberius, tiberius_cell,
+    rewrite_mssql_params_to_tiberius,
 };
 use super::*;
 use crate::monitors::sql::fakes::{self, script, Answer, FakeColumn};
@@ -20,12 +20,14 @@ use axum::{
     routing::post,
     Router,
 };
+use ou_data_source_reader::sql_server::tiberius_cell;
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tiberius::numeric::Numeric;
 use tiberius::time::{Date, DateTime2, DateTimeOffset, SmallDateTime, Time};
 use tiberius::xml::XmlData;
+use tiberius::ColumnData;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
@@ -130,6 +132,8 @@ fn sample_work(engine: &str) -> DataObservabilityProbeStoreWork {
         ],
         wait_when_busy: true,
         query_history_lookback_in_seconds: 3600,
+        watched_tables: Vec::new(),
+        skipped_tables: None,
     }
 }
 

@@ -3517,6 +3517,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-data-source-reader"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "futures",
+ "hex",
+ "http",
+ "ou-config",
+ "ou-database-agent",
+ "ou-sandbox",
+ "ou-security-connectors",
+ "percent-encoding",
+ "serde_json",
+ "sha2 0.10.9",
+ "tiberius",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "ou-database-agent"
 version = "18.8.0"
 dependencies = [
@@ -3761,6 +3783,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-data-classifier",
+ "ou-data-source-reader",
  "ou-database-agent",
  "ou-db-ch",
  "ou-db-pg",
@@ -4499,6 +4522,7 @@ dependencies = [
  "mongodb",
  "ou-config",
  "ou-data-classifier",
+ "ou-data-source-reader",
  "ou-database-agent",
  "ou-http-kit",
  "ou-log-redaction",
@@ -4509,6 +4533,7 @@ dependencies = [
  "ou-postgres-relay",
  "ou-runtime",
  "ou-sandbox",
+ "ou-security-connectors",
  "ou-sqlx",
  "parking_lot",
  "percent-encoding",

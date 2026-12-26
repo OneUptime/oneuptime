@@ -31,11 +31,15 @@ mod sql_server;
 use crate::data_security::read_store;
 use crate::trusted_ca::TrustedCas;
 use base64::Engine as _;
-use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_data_classifier::data_type_catalog::{built_in_data_type, DataTypeInfo};
 use ou_data_classifier::field_name_hints::hinted_data_type_ids;
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::masking::mask_value;
+use ou_data_source_reader::dataverse::{
+    get_dataverse_organization, read_dataverse_connection, read_watched_dataverse_tables,
+};
+use ou_data_source_reader::skipped_tables::{read_skipped_tables, SkippedTables};
 use ou_database_agent::catalog::{
     is_busy, read_mysql_catalog, read_postgres_catalog, read_view_lineage_of, CatalogRead,
     ViewLineage,
@@ -71,8 +75,7 @@ use sqlx::{AssertSqlSafe, Connection as _, Executor as _};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tiberius::{
-    AuthMethod, Client as TdsClient, ColumnData, Config as TdsConfig, EncryptionLevel, FromSql,
-    Query as TdsQuery,
+    AuthMethod, Client as TdsClient, Config as TdsConfig, EncryptionLevel, Query as TdsQuery,
 };
 use tokio::net::TcpStream;
 use tokio_util::compat::TokioAsyncWriteCompatExt;
@@ -87,7 +90,6 @@ pub use clickhouse::{read_clickhouse_connection, ClickHouseConnection};
 use databricks::collect_databricks;
 pub use databricks::{read_databricks_connection, DatabricksConnection};
 use dataverse::collect_dataverse;
-pub use dataverse::{read_dataverse_connection, DataverseConnection};
 pub use egress::default_data_observability_ssrf_policy;
 use egress::{resolve_and_pin_host, CollectCtx};
 use mongodb::collect_mongodb;
@@ -604,7 +606,7 @@ pub fn read_connection_target(engine: &str, connection_string: &str) -> Option<T
     if engine == "dataverse" {
         let dv = read_dataverse_connection(value).ok()?;
         return Some(TableHealthTarget {
-            database_name: None,
+            database_name: read_target_name(Some(get_dataverse_organization(&dv.host))),
             host: read_target_name(Some(&dv.host)),
             port: Some(443),
         });
@@ -738,8 +740,13 @@ pub struct DataObservabilityProbeStoreWork {
     pub freshness_reads: Vec<PlannedFreshnessRead>,
     /// Skip checks & freshness reads when the database is busy.
     pub wait_when_busy: bool,
-    /// Query history lookback in seconds (0 skips lineage).
+    /// Query history lookback in seconds (0 skips lineage, and the columns of a Dataverse
+    /// environment).
     pub query_history_lookback_in_seconds: u64,
+    /// The Dataverse tables somebody named to watch, beside those watched by default.
+    pub watched_tables: Vec<String>,
+    /// The tables the database refused at earlier collections, as the last report told them.
+    pub skipped_tables: Option<SkippedTables>,
 }
 
 /// One check segment value (`DataCheckSegmentValue`).
@@ -816,6 +823,16 @@ impl From<DatabaseAgentLineageEdge> for CollectedLineageEdge {
     }
 }
 
+/// A table the database has that is not watched (`UnwatchedTable`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnwatchedTable {
+    /// Its schema.
+    pub schema: String,
+    /// Its name.
+    pub name: String,
+}
+
 /// Full catalog table-health snapshot (`TableHealthSnapshot` in `TableHealthCollector.ts`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -844,6 +861,13 @@ pub struct TableHealthSnapshot {
     /// Whether every view definition was read without hitting limits or errors.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_view_lineage_complete: Option<bool>,
+    /// The tables the database refuses, which come back with the next work: `null` when it refuses
+    /// none any more, left out for an engine that remembers none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped_tables: Option<Value>,
+    /// The tables the database has that are not watched; left out when it did not list them all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unwatched_tables: Option<Vec<UnwatchedTable>>,
 }
 
 /// Wire report posted to `POST /probe/data-observability/result`
@@ -1135,6 +1159,8 @@ pub fn read_probe_collect_work(value: &Value) -> Option<DataObservabilityProbeSt
             0,
             MAX_QUERY_HISTORY_LOOKBACK_IN_SECONDS,
         ),
+        watched_tables: read_watched_dataverse_tables(item.get("watchedTables")),
+        skipped_tables: read_skipped_tables(item.get("skippedTables"), Utc::now()),
     })
 }
 
@@ -1399,13 +1425,19 @@ fn finalize_snapshot(inputs: SnapshotInputs<'_>) -> TableHealthSnapshot {
         work,
         secrets,
     } = inputs;
+    let columns_not_read: HashSet<String> = catalog
+        .tables
+        .iter()
+        .filter(|table| table.columns_not_read == Some(true))
+        .map(|table| catalog_key(&table.schema, &table.name))
+        .collect();
     let assembled = assemble_tables(
         catalog.tables,
         catalog.columns,
         work.max_tables,
         work.max_columns,
         &work.exclusions,
-        &HashSet::new(),
+        &columns_not_read,
     );
 
     let tables = assembled
@@ -1466,6 +1498,8 @@ fn finalize_snapshot(inputs: SnapshotInputs<'_>) -> TableHealthSnapshot {
         check_results,
         lineage: filtered_lineage,
         is_view_lineage_complete,
+        skipped_tables: None,
+        unwatched_tables: None,
     }
 }
 

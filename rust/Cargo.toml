@@ -61,6 +61,7 @@ members = [
     "crates/ou-monitor-text",
     "crates/ou-log-redaction",
     "crates/ou-data-classifier",
+    "crates/ou-data-source-reader",
     "crates/ou-notifications",
     "crates/ou-sip-gateway",
     "crates/ou-ops",
@@ -237,6 +238,7 @@ ou-codegen = { version = "18.8.0", path = "crates/ou-codegen" }
 ou-config = { version = "18.8.0", path = "crates/ou-config" }
 ou-crypto = { version = "18.8.0", path = "crates/ou-crypto" }
 ou-data-classifier = { version = "18.8.0", path = "crates/ou-data-classifier" }
+ou-data-source-reader = { version = "18.8.0", path = "crates/ou-data-source-reader" }
 ou-db-ch = { version = "18.8.0", path = "crates/ou-db-ch" }
 ou-delivery-ledger = { version = "18.8.0", path = "crates/ou-delivery-ledger" }
 ou-database-agent = { version = "18.8.0", path = "crates/ou-database-agent" }
