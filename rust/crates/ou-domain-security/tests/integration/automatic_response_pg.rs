@@ -48,6 +48,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+mod signed_in_users;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const SECRET: &str = "security-automatic-response-test-secret";
@@ -463,6 +465,7 @@ impl World {
             security_case_id: self.case,
             security_detection_id: detection,
             address: address.to_string(),
+            first_event_at: None,
         };
         let payload = json!({ "jobName": DECIDE_JOB, "data": job.to_json() });
         self.run_as(DECIDE_JOB, payload, attempt_of).await

@@ -8,17 +8,20 @@
 //! tells its case - and its record says who was seen. That and the owners' emails are written with
 //! the lift: a block that could not be lifted is lifted by the next pass. A trial run's would-have
 //! blocks are asked the same, so its summary can say how many it would have lifted. When OneUptime
-//! cannot tell, nothing is lifted: the block ends by itself.
+//! cannot tell, nothing is lifted: the block ends by itself. A sign-in that ended a run of failed
+//! ones from the address, and what came after it, is no doubt: whoever guessed the password is
+//! there too.
 
 use super::markdown::{describe_signed_in_user_names, lifted_on_doubt_markdown};
 use super::owners;
 use super::policy::{BlockDuration, ACTED_OUTCOMES};
-use super::signed_in::{SignedInManyCheck, SignedInReader, SignedInUser, MAX_ADDRESSES};
+use super::signed_in::{SignedInReader, SignedInUser, MAX_ADDRESSES};
 use crate::security_data_hooks::common::object;
 use crate::security_data_hooks::security_block_rules::{STATE_ACTIVE, STATE_LIFTED};
 use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem, EVENT_RESPONSE_ACTION,
 };
+use crate::security_trusted_proxies::read_trusted_proxies;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::job_with_record::JobWithRecord;
@@ -46,6 +49,7 @@ struct BlockAction {
     value: String,
     is_trial_run: bool,
     duration: Option<String>,
+    first_request_at: Option<DateTime<Utc>>,
     blocked_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     block_id: Option<Uuid>,
@@ -55,6 +59,14 @@ impl BlockAction {
     /// When it was made, or would have been.
     fn since(&self) -> DateTime<Utc> {
         self.blocked_at.unwrap_or(self.created_at)
+    }
+
+    /// When what it was made for began: at most an hour before it, as a detection made again and
+    /// again keeps the time of its first.
+    fn attacked_from(&self) -> DateTime<Utc> {
+        let hour_before = self.created_at - Duration::hours(1);
+        self.first_request_at
+            .map_or(hour_before, |first| first.max(hour_before))
     }
 
     /// When its block ends, as it was made (`endOf`); never for one until someone lifts it.
@@ -108,7 +120,7 @@ async fn in_force(
 ) -> Result<Vec<BlockAction>, sqlx::Error> {
     let rows = sqlx::query(
         r#"SELECT "_id", "securityCaseId", "policyName", "value", "isTrialRun",
-                  "duration", "blockedAt", "createdAt", "securityBlockId"
+                  "duration", "firstRequestAt", "blockedAt", "createdAt", "securityBlockId"
            FROM "SecurityAutomaticResponseAction" a
            WHERE "projectId" = $1 AND "outcome" = ANY($2) AND "doubtSeenAt" IS NULL
              AND "createdAt" >= $3 AND "deletedAt" IS NULL
@@ -134,6 +146,7 @@ async fn in_force(
             value: row.try_get("value")?,
             is_trial_run: row.try_get("isTrialRun")?,
             duration: row.try_get("duration")?,
+            first_request_at: row.try_get("firstRequestAt")?,
             blocked_at: row.try_get("blockedAt")?,
             created_at: row.try_get("createdAt")?,
             block_id: row.try_get("securityBlockId")?,
@@ -160,10 +173,12 @@ async fn check_project(
         tracing::debug!(%project_id, "SecurityAutomaticResponseDoubt: no ClickHouse to read who signed in from");
         return Ok(0);
     };
+    let (proxies, _) = read_trusted_proxies(deps, project_id).await;
     let reader = SignedInReader {
         pool: &deps.pool,
         clickhouse,
         encryption_secret: deps.service.encryption_secret(),
+        proxies: &proxies,
     };
     let mut lifted = 0;
     for asked in asked.chunks(MAX_ADDRESSES) {
@@ -171,9 +186,9 @@ async fn check_project(
             .iter()
             .map(|action| (action.value.clone(), action.since()))
             .collect();
-        let users_by_address = match reader.check_many(project_id, &addresses, now).await {
-            SignedInManyCheck::SignedIn(users) => users,
-            SignedInManyCheck::CannotTell(reason) => {
+        let users_by_address = match reader.seen_since(project_id, &addresses, now).await {
+            Ok(users) => users,
+            Err(reason) => {
                 tracing::debug!(%project_id, reason, "SecurityAutomaticResponseDoubt: cannot tell");
                 return Ok(lifted);
             }
@@ -189,6 +204,18 @@ async fn check_project(
                         .collect()
                 })
                 .unwrap_or_default();
+            if seen.is_empty() {
+                continue;
+            }
+            let since = (action.attacked_from(), action.since(), now);
+            let seen = reader.without_guessed(project_id, &action.value, since, seen);
+            let seen = match seen.await {
+                Ok(seen) => seen,
+                Err(error) => {
+                    tracing::debug!(%project_id, action = %action.id, error, "SecurityAutomaticResponseDoubt: cannot tell");
+                    continue;
+                }
+            };
             if seen.is_empty() {
                 continue;
             }

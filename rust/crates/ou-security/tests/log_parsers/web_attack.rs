@@ -8,6 +8,10 @@ use ou_security::log_parsers::access_log_format::{
     get_access_log_format_error, read_access_log_format, AccessLogFormatProblem,
     KNOWN_ACCESS_LOG_FORMATS, MAX_ACCESS_LOG_FORMAT_LENGTH,
 };
+use ou_security::log_parsers::client_address_trust::{
+    get_address_slot_text, read_client_address_evidence, resolve_client_address,
+    span_address_attributes, ClientAddressReading,
+};
 use ou_security::log_parsers::haproxy::read_haproxy_log_line;
 use ou_security::log_parsers::ocsf::OcsfSeverity;
 use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
@@ -20,13 +24,14 @@ use ou_security::log_parsers::sensitive_file_probe::{
     SensitiveFileAnswer,
 };
 use ou_security::log_parsers::web_attack::{
-    build_web_attack_message, parse, read_combined_log_trailing_fields,
-    read_trailing_forwarded_for, read_web_attack_kind, severity_for_web_attack, WebAttackKind,
+    build_web_attack_message, log_address_attributes, parse, read_combined_log_trailing_fields,
+    read_json_access_log, read_request_from_attributes, read_trailing_forwarded_for,
+    read_web_attack_kind, severity_for_web_attack, WebAttackKind,
 };
 use ou_security::log_parsers::{
     matches_security_log_prefilter, parse_security_log_line, SECURITY_LOG_FORMAT_ATTRIBUTE,
 };
-use serde_json::Value;
+use serde_json::{json, Map, Value};
 
 use super::common::{line_of_spec, log_line, node_json, web_lines};
 
@@ -433,4 +438,72 @@ fn what_a_scan_decides_of_a_sites_answers_and_remembers_is_nodes() {
     }
 
     assert!(checked >= 14);
+}
+
+/// Whether a reader takes this address from a request that holds it under one name alone.
+fn names_the_client(reading: &ClientAddressReading, address: &str) -> bool {
+    let claimed = reading.claimed.as_ref().map(get_address_slot_text);
+    reading.address == address || claimed.as_deref() == Some(address)
+}
+
+/// What looks for the requests of an address looks under exactly the names a reader takes an
+/// event's address from: a name a reader learns has to be in the list, and the other way round.
+#[test]
+fn an_address_is_looked_for_under_each_name_a_reader_takes_it_from() {
+    const ADDRESS: &str = "198.51.100.7";
+    const NO_CLIENT: [&str; 10] = [
+        "destination.address",
+        "enduser.id",
+        "host.ip",
+        "http.host",
+        "http.request.header.via",
+        "net.host.ip",
+        "server.address",
+        "server.socket.address",
+        "url.path",
+        "user_agent.original",
+    ];
+    let as_recorded = |name: &str| -> [Map<String, Value>; 2] {
+        [ADDRESS.to_owned(), format!("for={ADDRESS}")]
+            .map(|value| Map::from_iter([(name.to_owned(), Value::String(value))]))
+    };
+    let of_a_span = |name: &str| {
+        as_recorded(name).iter().any(|attributes| {
+            let evidence = read_client_address_evidence(attributes, &[]);
+            names_the_client(&resolve_client_address(&evidence, None), ADDRESS)
+        })
+    };
+    let of_a_log_line = |name: &str| {
+        as_recorded(name).into_iter().any(|mut fields| {
+            let request = read_request_from_attributes(&fields, None);
+            let is_recorded = request
+                .client_reading
+                .is_some_and(|reading| names_the_client(&reading, ADDRESS));
+            fields.insert("url".to_owned(), json!("/"));
+            let line = read_json_access_log(&Value::Object(fields).to_string());
+            is_recorded
+                || line.is_some_and(|line| {
+                    let headers = [line.forwarded_for, line.forwarded];
+                    line.client_ip == ADDRESS
+                        || headers.iter().flatten().any(|hops| hops.contains(ADDRESS))
+                })
+        })
+    };
+
+    let (span, log) = (span_address_attributes(), log_address_attributes());
+    for name in log.all().into_iter().chain(NO_CLIENT) {
+        assert_eq!(
+            span.all().contains(&name),
+            of_a_span(name),
+            "a span's {name}"
+        );
+        assert_eq!(
+            log.all().contains(&name),
+            of_a_log_line(name),
+            "a log line's {name}"
+        );
+    }
+    for name in span.all() {
+        assert!(log.all().contains(&name), "a log line holds {name} too");
+    }
 }
