@@ -914,6 +914,14 @@ impl EnterpriseModule for OneUptimeEnterprise {
         })
     }
 
+    fn held_product_branding(&self) -> Option<ProductBranding> {
+        let store = self
+            .governance_store
+            .get()
+            .filter(|_| self.is_white_label_allowed())?;
+        Some(store.held_branding()?.product_branding())
+    }
+
     fn product_branding_logo(&self) -> Option<Vec<u8>> {
         let store = self
             .governance_store

@@ -26,6 +26,7 @@ use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::email::{EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::installation_brand;
 use ou_notifications::messaging_push::{
     send_signed_webhook, TelegramClient, TelegramMessage, WEBHOOK_RETRY_DELAYS,
 };
@@ -803,6 +804,8 @@ impl LiveIntegrationBackend {
     ) -> Result<Value, WorkflowError> {
         let to = required_str(args, &["to", "toNumber"])?;
         let message = required_str(args, &["message", "body", "text"])?;
+        // As it is sent, so that its price is right.
+        let message = installation_brand().text(&message).into_owned();
         // Counted for OneUptime Health > Delivery as every SMS the server sends, on its own
         // account, for the workflow's project.
         let mut delivery =

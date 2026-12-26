@@ -33,7 +33,7 @@ use crate::chat_members::{
 };
 use crate::chat_pages::ChatPages;
 use crate::chat_reader::ChatReader;
-use crate::email_templates::ONEUPTIME_PRODUCT_NAME;
+use crate::installation_brand::installation_name;
 use crate::on_call_answers::OnCallKeypadAnswersRelay;
 use crate::playbook_approval::{
     read_press_value, slack_ticked_fields, target_field, ApprovalAnswer, ApprovalPress,
@@ -69,11 +69,11 @@ pub(super) fn database_of(state: &NotificationRouterState) -> Option<(&PgPool, &
 
 /// What the installation calls itself.
 pub(super) fn product_name_of(state: &NotificationRouterState) -> &str {
-    state
-        .product_name
-        .as_deref()
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or(ONEUPTIME_PRODUCT_NAME)
+    let given = state.product_name.as_deref();
+    match given.filter(|name| !name.trim().is_empty()) {
+        Some(name) => name,
+        None => installation_name(),
+    }
 }
 
 /// The server's own address, when it knows it.

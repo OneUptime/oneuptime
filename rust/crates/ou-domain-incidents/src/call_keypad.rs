@@ -33,6 +33,7 @@ use chrono::{DateTime, Timelike, Utc};
 use ou_db_pg::DbError;
 use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
 use ou_notifications::chat_members::{ChatMember, ChatRecordKind};
+use ou_notifications::installation_brand;
 use ou_notifications::on_call_answers::{AfterKey, AskedAgain, KeyPress, OnCallKeypadAnswers};
 use ou_notifications::voice_sms::AlternativeCallGather;
 use serde::{Deserialize, Serialize};
@@ -498,7 +499,7 @@ fn push_xml_attribute(out: &mut String, value: &str) {
 /// Appends a `<Say>` of `sentence`, in `voice` (`sayInto`): nothing for a sentence with
 /// nothing to say.
 fn push_say(out: &mut String, sentence: &str, voice: Option<CallVoice>) {
-    let text = to_spoken_text(sentence);
+    let text = to_spoken_text(&installation_brand().text(sentence));
     if text.chars().all(is_js_whitespace) {
         return;
     }

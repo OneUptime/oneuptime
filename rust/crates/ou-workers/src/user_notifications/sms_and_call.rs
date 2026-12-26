@@ -6,6 +6,7 @@ use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch, DeliveryProvider};
 use ou_i18n::DEFAULT_LANGUAGE;
 use ou_notifications::delivery_reports::with_provider_config;
 use ou_notifications::email_log::{clip_text, redact_subscription_credentials};
+use ou_notifications::installation_brand;
 // A project's paid messaging - its channel switches, its balance and what each message costs -
 // which the Notification service's internal send routes and the workflows check too.
 use super::*;
@@ -133,6 +134,9 @@ impl ChannelDispatcher {
         about: &NotificationAbout,
         delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
+        // Named here already, so that its log and its price are of what is sent.
+        let brand = installation_brand();
+        let sms_text = &*brand.text(sms_text);
         let logged_text = redact_subscription_credentials(sms_text);
         let own = match self.own_sender(to_number, false, about).await {
             Ok(own) => own,

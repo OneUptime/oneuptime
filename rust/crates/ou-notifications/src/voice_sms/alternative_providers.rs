@@ -14,6 +14,7 @@ use super::twilio_client::ca_bundle_contents;
 use super::*;
 use crate::aws_sts::AwsStsClient;
 use crate::custom_channel::webhook_ssrf_policy_from_process_env;
+use crate::installation_brand::installation_brand;
 use crate::smpp_snpp::{
     send_smpp_sms, send_snpp_page, SmppSendRequest, SnppSendRequest, DEFAULT_SMPP_PORT,
     DEFAULT_SNPP_PORT, DEFAULT_SNPP_TIMEOUT,
@@ -314,6 +315,9 @@ impl AlternativeTelephonyDispatcher {
         message: &str,
         is_call: bool,
     ) -> Result<ProviderDispatchResult, TelephonyError> {
+        let brand = installation_brand();
+        let cfg = &*cfg.in_the_name_of(&brand);
+        let message = &*brand.text(message);
         let fitted = if is_call {
             fit_gateway_message(message)
         } else {

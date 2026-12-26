@@ -21,6 +21,7 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::{EmailStore, PgEmailStore};
 use ou_notifications::email_templates::{EmailBranding, EmailEnvelope, EmailRenderSettings};
 use ou_notifications::notification_records::NotificationRecords;
+use ou_notifications::server_test_sends::send_server_test_email;
 use ou_notifications::set_white_label_gate;
 use parking_lot::Mutex;
 use serde_json::json;
@@ -472,6 +473,29 @@ async fn a_database_that_is_away_does_not_change_the_name_emails_go_by() -> Test
         send(&service, &outbox).await?.subject,
         "Welcome to OneUptime"
     );
+    Ok(())
+}
+
+/// The email that tests the server's email settings.
+#[tokio::test]
+async fn the_test_email_says_the_installations_own_name_only_while_its_license_allows_it(
+) -> TestResult {
+    let store = Arc::new(ScriptedStore::default());
+    *store.saved_name.lock() = Some("Acme".to_owned());
+    let outbox = Arc::new(Outbox::default());
+    for (is_allowed, name) in [(false, "OneUptime"), (true, "Acme"), (false, "OneUptime")] {
+        store.is_allowed.store(is_allowed, Ordering::SeqCst);
+        let service = mail_service(
+            Arc::clone(&store) as Arc<dyn EmailStore>,
+            &outbox,
+            EmailRenderSettings::default(),
+        );
+        send_server_test_email(&service, "admin@example.test").await?;
+        let email = outbox.last()?;
+        assert_eq!(email.subject, format!("Test Email from {name}"));
+        assert!(email.html.contains(name), "{}", email.html);
+        assert_eq!(email.html.contains("OneUptime"), !is_allowed);
+    }
     Ok(())
 }
 
