@@ -199,7 +199,7 @@ const BLOCKED_AT_FEED: &str = r#"WITH blocked AS (
               OR (b."action" = 'Challenge' AND b."challengeFallsBackToBlock" = true)
           )
           AND (
-              (f."family" = 'Both' AND f."firewall" <> 'CheckPoint')
+              f."family" = 'Both'
               OR (strpos(b."value", ':') > 0) = (f."family" = 'IPv6')
           )
     ), places AS (
@@ -850,15 +850,15 @@ async fn handle_blocklist_feed_fetch(
         .into_response();
     }
 
-    // Read feed family from PostgreSQL (or ?family= query override), honoring CheckPoint -> IPv4.
+    // The family the feed is set to serve, whatever firewall reads it, or the one the URL asks for.
     let feed_family: Option<String> =
         if let Some(q_fam) = query.get("family").filter(|s| !s.trim().is_empty()) {
             Some(q_fam.trim().to_string())
         } else if let (Some(pool), Ok(feed_uuid)) =
             (state.store.pg_pool(), Uuid::parse_str(feed_id.trim()))
         {
-            sqlx::query_as::<_, (Option<String>, Option<String>)>(
-                r#"SELECT "family", "firewall" FROM "SecurityBlocklistFeed"
+            sqlx::query_scalar(
+                r#"SELECT "family" FROM "SecurityBlocklistFeed"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
             )
             .bind(feed_uuid)
@@ -866,15 +866,6 @@ async fn handle_blocklist_feed_fetch(
             .await
             .ok()
             .flatten()
-            .and_then(|(family, firewall)| {
-                if firewall.as_deref() == Some("CheckPoint")
-                    && family.as_deref().unwrap_or("Both") == "Both"
-                {
-                    Some("IPv4".to_string())
-                } else {
-                    family
-                }
-            })
         } else {
             None
         };

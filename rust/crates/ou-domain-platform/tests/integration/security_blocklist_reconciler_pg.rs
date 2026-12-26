@@ -1475,6 +1475,80 @@ async fn blocks_not_applied(
     Ok(json!(rows))
 }
 
+/// What the firewall gets when it reads the feed at `now`, noted on the feed as a fetch is.
+async fn fetch_feed(pool: &PgPool, feed_id: Uuid, now: DateTime<Utc>) -> TestResult<Vec<String>> {
+    let store = PgPlatformStore::new(pool.clone(), &PlatformConfig::default());
+    let feed = store
+        .get_blocklist_feed(&feed_id.to_string())
+        .await?
+        .ok_or("no feed")?;
+    let feed = store.hold_blocklist_feed_to_protections(feed).await?;
+    let entries = feed.entries.into_iter();
+    let served: Vec<String> = entries.map(|entry| entry.address).collect();
+    sqlx::query(
+        r#"UPDATE "SecurityBlocklistFeed" SET "servedValues" = $1, "servedConfirmedAt" = $2
+           WHERE "_id" = $3"#,
+    )
+    .bind(json!(served))
+    .bind(now)
+    .bind(feed_id)
+    .execute(pool)
+    .await?;
+    Ok(served)
+}
+
+/// A feed for Check Point that is set to serve IPv4 and IPv6 serves both, so a block of either is
+/// in force once the firewall has read the feed (#19258).
+#[tokio::test]
+async fn a_feed_for_check_point_serves_every_block_it_is_to_hold() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_exec_deps, rec_deps, _cache) = build_deps(&pool).await?;
+    let project_id = seed_project(&pool, "Check Point Feed").await?;
+    let now = Utc::now();
+    let feed_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlocklistFeed" (
+               "_id", "version", "projectId", "name", "firewall", "family"
+           ) VALUES ($1, 1, $2, 'Gateway', 'CheckPoint', 'Both')"#,
+    )
+    .bind(feed_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    for (value, age_in_minutes) in [("198.51.100.50", 3), ("2001:db8::50", 2)] {
+        seed_block(
+            &pool,
+            project_id,
+            None,
+            "IpAddress",
+            value,
+            "Block",
+            "Edge",
+            None,
+            false,
+            now - Duration::minutes(age_in_minutes),
+        )
+        .await?;
+    }
+    assert_eq!(
+        blocks_not_applied(&pool, &rec_deps, project_id, now).await?,
+        json!([
+            ["198.51.100.50", "Pending", null],
+            ["2001:db8::50", "Pending", null]
+        ])
+    );
+
+    assert_eq!(
+        fetch_feed(&pool, feed_id, now).await?,
+        ["198.51.100.50", "2001:db8::50"]
+    );
+    assert_eq!(
+        blocks_not_applied(&pool, &rec_deps, project_id, now + Duration::minutes(1)).await?,
+        json!([])
+    );
+    Ok(())
+}
+
 /// A feed serves 20,000 addresses. When more are blocked, those that a person blocked keep their
 /// places, then the newest do, and each block without a place says so on its page (#18863).
 #[tokio::test]
@@ -1572,25 +1646,7 @@ async fn a_full_feed_says_which_blocks_it_has_no_place_for() -> TestResult {
     );
 
     // The firewall fetches the list: it serves the very blocks that have a place.
-    let store = PgPlatformStore::new(pool.clone(), &PlatformConfig::default());
-    let feed = store
-        .get_blocklist_feed(&feed_id.to_string())
-        .await?
-        .ok_or("no feed")?;
-    let feed = store.hold_blocklist_feed_to_protections(feed).await?;
-    let served: Vec<&str> = feed
-        .entries
-        .iter()
-        .map(|entry| entry.address.as_str())
-        .collect();
-    assert_eq!(served.len(), 20_000);
-    sqlx::query(
-        r#"UPDATE "SecurityBlocklistFeed" SET "servedValues" = $1, "servedConfirmedAt" = $2"#,
-    )
-    .bind(json!(served))
-    .bind(now)
-    .execute(&pool)
-    .await?;
+    assert_eq!(fetch_feed(&pool, feed_id, now).await?.len(), 20_000);
     assert_eq!(
         blocks_not_applied(&pool, &rec_deps, project_id, now + Duration::minutes(1)).await?,
         json!([["1.0.0.1", "Failed", full], ["1.0.0.2", "Failed", full]])

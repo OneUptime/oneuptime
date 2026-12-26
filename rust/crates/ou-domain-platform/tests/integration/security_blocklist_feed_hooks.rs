@@ -700,7 +700,7 @@ async fn blocklist_feed_http_routes_cover_methods_formats_etag_checkpoint_rotati
     let nginx_text = String::from_utf8(nginx.body)?;
     assert!(nginx_text.contains("deny 198.51.100.0/24;"));
 
-    // 10. CheckPoint firewall with family='Both' forces IPv4 (omits IPv6!)
+    // 10. A feed for Check Point that is set to serve both families serves both (#19258).
     let cp_resp = common::send(
         &app,
         Method::GET,
@@ -712,7 +712,7 @@ async fn blocklist_feed_http_routes_cover_methods_formats_etag_checkpoint_rotati
     assert_eq!(cp_resp.status, StatusCode::OK);
     let cp_text = String::from_utf8(cp_resp.body)?;
     assert!(cp_text.contains("198.51.100.0/24"));
-    assert!(!cp_text.contains("2001:db8:beef::1"));
+    assert!(cp_text.contains("2001:db8:beef::1"));
 
     // 11. Rotate secret -> returns new secret, updates PG secretHint, old secret still works during grace & sets usedPreviousSecret=true
     let admin_uid = admin_id.to_string();
