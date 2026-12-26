@@ -547,7 +547,7 @@ fn en_us_count(count: u64) -> String {
     out
 }
 
-fn plural(count: u64, one: &str, other: &str) -> String {
+pub(crate) fn plural(count: u64, one: &str, other: &str) -> String {
     format!(
         "{} {}",
         en_us_count(count),
@@ -726,15 +726,16 @@ pub enum PlanStepStatus {
 /// Reads `update_plan`'s `plan`: at most [`PLAN_MAX_STEPS`] steps, each cut to
 /// [`PLAN_MAX_STEP_LENGTH`], one in progress at most.
 pub fn parse_plan(args: &Value) -> Result<Vec<PlanStep>, CodeAgentError> {
-    let items = args
-        .get("plan")
-        .and_then(Value::as_array)
-        .ok_or_else(|| refuse("plan must be the list of steps, each with its step and status"))?;
+    let items = args.get("plan").and_then(Value::as_array).ok_or_else(|| {
+        refuse("plan must be the list of steps, each with its step and status")
+            .narrated("refused update_plan: no plan given")
+    })?;
     if items.len() > PLAN_MAX_STEPS {
         return Err(refuse(format!(
             "A plan has at most {PLAN_MAX_STEPS} steps; this one has {}.",
             items.len()
-        )));
+        ))
+        .narrated("refused update_plan: too many steps"));
     }
     let mut plan = Vec::with_capacity(items.len());
     for item in items {
@@ -743,7 +744,10 @@ pub fn parse_plan(args: &Value) -> Result<Vec<PlanStep>, CodeAgentError> {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|step| !step.is_empty())
-            .ok_or_else(|| refuse("Each step of the plan needs its text (step)."))?
+            .ok_or_else(|| {
+                refuse("Each step of the plan needs its text (step).")
+                    .narrated("refused update_plan: a step without text")
+            })?
             .chars()
             .take(PLAN_MAX_STEP_LENGTH)
             .collect();
@@ -755,7 +759,8 @@ pub fn parse_plan(args: &Value) -> Result<Vec<PlanStep>, CodeAgentError> {
                 return Err(refuse(format!(
                     "A step's status is pending, in_progress or done, not {}.",
                     other.map_or_else(|| "missing".to_string(), |status| format!("{status:?}"))
-                )))
+                ))
+                .narrated("refused update_plan: a step without its status"))
             }
         };
         plan.push(PlanStep { step, status });
@@ -766,7 +771,8 @@ pub fn parse_plan(args: &Value) -> Result<Vec<PlanStep>, CodeAgentError> {
         .count()
         > 1
     {
-        return Err(refuse("At most one step is in_progress at a time."));
+        return Err(refuse("At most one step is in_progress at a time.")
+            .narrated("refused update_plan: more than one step in progress"));
     }
     Ok(plan)
 }
@@ -822,20 +828,31 @@ fn cut_line(line: &str) -> String {
     }
 }
 
+/// What a tool shows of a file or of a saved output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownText {
+    /// The text as the model reads it.
+    pub text: String,
+    /// The first and the last line of it; none for a whole file, or the lines a text is in.
+    pub lines: Option<(usize, usize)>,
+}
+
 /// `read_tool_output`: a saved output's lines, by number or by a text they hold.
 pub fn read_tool_output(
     outputs: &HashMap<String, String>,
     args: &Value,
-) -> Result<String, CodeAgentError> {
+) -> Result<ShownText, CodeAgentError> {
     let id = required_str(args, "output_id")?.trim();
     let stored = outputs.get(id).ok_or_else(|| {
         refuse(format!(
             "No tool output has the id {id}: use the output_id a shortened output gave."
         ))
+        .narrated(format!("read_tool_output {id} failed: no such output"))
     })?;
     let lines: Vec<&str> = stored.split('\n').collect();
     let total = lines.len();
     if let Some(pattern) = optional_str(args, "pattern") {
+        let found = |text: String| ShownText { text, lines: None };
         let needle = pattern.to_lowercase();
         let hits: Vec<String> = lines
             .iter()
@@ -844,7 +861,7 @@ pub fn read_tool_output(
             .map(|(index, line)| format!("{}\t{}", index + 1, cut_line(line)))
             .collect();
         if hits.is_empty() {
-            return Ok(format!("No line of {id} holds {pattern:?}."));
+            return Ok(found(format!("No line of {id} holds {pattern:?}.")));
         }
         let more = hits.len().saturating_sub(TOOL_OUTPUT_MAX_PATTERN_MATCHES);
         let mut shown = hits
@@ -857,13 +874,14 @@ pub fn read_tool_output(
                 "\n[{more} more lines hold it: read them by their line numbers.]"
             ));
         }
-        return Ok(shown);
+        return Ok(found(shown));
     }
     let start = optional_int(args, "start_line").unwrap_or(1).max(1) as usize;
     if start > total {
         return Err(refuse(format!(
             "{id} has {total} lines; start_line {start} is past its end."
-        )));
+        ))
+        .narrated(format!("read_tool_output {id} failed: past its end")));
     }
     let last_allowed = start + TOOL_OUTPUT_PAGE_LINES - 1;
     let end = optional_int(args, "end_line")
@@ -882,7 +900,10 @@ pub fn read_tool_output(
             end + 1
         ));
     }
-    Ok(out)
+    Ok(ShownText {
+        text: out,
+        lines: Some((start, end)),
+    })
 }
 
 /// A string argument, required.
@@ -893,7 +914,7 @@ pub fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, CodeAgent
 }
 
 /// A string argument that is there and not blank.
-fn optional_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn optional_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
         .filter(|text| !text.trim().is_empty())
@@ -1098,9 +1119,13 @@ pub async fn list_directory(
     let target = guard.resolve_for_read(path)?;
     match fs::metadata(&target.absolute_path) {
         Ok(meta) if meta.is_dir() => {}
-        Ok(_) => return Err(refuse(format!("{path} is a file. read_file reads it."))),
+        Ok(_) => {
+            return Err(refuse(format!("{path} is a file. read_file reads it."))
+                .narrated(format!("list_directory {path} failed: a file")))
+        }
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            return Err(refuse(format!("{path} does not exist.")))
+            return Err(refuse(format!("{path} does not exist."))
+                .narrated(format!("list_directory {path} failed: no such directory")))
         }
         Err(error) => return Err(CodeAgentError::Io(error.to_string())),
     }
@@ -1275,6 +1300,9 @@ pub fn search_files(
             refuse(format!(
                 "pattern is not a regular expression this search reads ({error}); set literal to search for it as plain text"
             ))
+            .narrated(format!(
+                "search_files failed: not a regular expression: {pattern}"
+            ))
         })?;
     let context = optional_int(args, "context_lines")
         .unwrap_or(0)
@@ -1426,7 +1454,8 @@ pub fn git_command(
     };
     let revision = optional_str(args, "revision")
         .map(git_revision)
-        .transpose()?;
+        .transpose()
+        .map_err(|error| error.narrated(format!("refused git {action}: not a revision")))?;
     let stat = flag(args, "stat");
     let mut command = vec!["--literal-pathspecs".to_string()];
     let push = |command: &mut Vec<String>, parts: &[&str]| {
@@ -1516,7 +1545,8 @@ pub fn git_command(
         }
         "blame" => {
             if path.is_none() {
-                return Err(refuse("blame needs the path of a file."));
+                return Err(refuse("blame needs the path of a file.")
+                    .narrated("refused git blame: no path given"));
             }
             push(&mut command, &["blame", "--no-textconv", "--date=short"]);
             let start = optional_int(args, "start_line").filter(|line| *line >= 1);
@@ -1534,7 +1564,8 @@ pub fn git_command(
         other => {
             return Err(refuse(format!(
                 "git only reads: action is status, diff, log, show or blame, not {other}. The pipeline commits, branches and pushes your change."
-            )))
+            ))
+            .narrated(format!("refused git: unknown action {other}")))
         }
     }
     let shows_file_of_revision =
@@ -1553,11 +1584,16 @@ struct Edit {
     replace_all: bool,
 }
 
-fn read_edits(args: &Value) -> Result<Vec<Edit>, CodeAgentError> {
+fn read_edits(path: &str, args: &Value) -> Result<Vec<Edit>, CodeAgentError> {
     let read = |item: &Value| -> Result<Edit, CodeAgentError> {
+        let text = |key: &str| {
+            required_str(item, key).map_err(|error| {
+                error.narrated(format!("refused edit_file {path}: an edit without {key}"))
+            })
+        };
         Ok(Edit {
-            old_text: required_str(item, "old_text")?.to_string(),
-            new_text: required_str(item, "new_text")?.to_string(),
+            old_text: text("old_text")?.to_string(),
+            new_text: text("new_text")?.to_string(),
             replace_all: flag(item, "replace_all"),
         })
     };
@@ -1567,7 +1603,8 @@ fn read_edits(args: &Value) -> Result<Vec<Edit>, CodeAgentError> {
                 return Err(refuse(format!(
                     "edit_file makes at most {EDIT_FILE_MAX_EDITS} edits at once; this asked for {}.",
                     items.len()
-                )));
+                ))
+                .narrated(format!("refused edit_file {path}: too many edits")));
             }
             items.iter().map(read).collect()
         }
@@ -1616,13 +1653,23 @@ fn new_text<'a>(edit: &'a Edit, replaced: &str, file_has_windows_ends: bool) -> 
     }
 }
 
+/// A file's text with `edit_file`'s edits made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditedText {
+    /// The text.
+    pub text: String,
+    /// How many places of it were replaced.
+    pub replacements: usize,
+}
+
 /// `edit_file`'s change to `existing`: every edit in order, or an error and none. The file
 /// keeps its line ends, the lines an edit adds included.
-pub fn apply_edits(path: &str, existing: &str, args: &Value) -> Result<String, CodeAgentError> {
-    let edits = read_edits(args)?;
+pub fn apply_edits(path: &str, existing: &str, args: &Value) -> Result<EditedText, CodeAgentError> {
+    let edits = read_edits(path, args)?;
     let several = edits.len() > 1;
     let has_windows_ends = existing.matches("\r\n").count() * 2 > existing.matches('\n').count();
     let mut text = existing.to_string();
+    let mut replacements = 0;
     for (index, edit) in edits.iter().enumerate() {
         let which = if several {
             format!("Edit {}: ", index + 1)
@@ -1632,20 +1679,31 @@ pub fn apply_edits(path: &str, existing: &str, args: &Value) -> Result<String, C
         if edit.old_text.is_empty() {
             return Err(refuse(format!(
                 "{which}old_text must not be empty; create a file with write_file."
+            ))
+            .narrated(format!(
+                "refused edit_file {path}: an edit without old_text"
             )));
         }
         let places = places_of(&edit.old_text, &text);
         if places.is_empty() {
             return Err(refuse(format!(
                 "{which}old_text was not found in {path}. It must match the file exactly, whitespace and indentation included, without read_file's line numbers. No edit was made."
+            ))
+            .narrated(format!(
+                "edit_file {path} failed: the text to replace did not match"
             )));
         }
         if places.len() > 1 && !edit.replace_all {
             return Err(refuse(format!(
                 "{which}old_text is in {path} {} times. Include more of the lines around it so it matches one place, or set replace_all. No edit was made.",
                 places.len()
+            ))
+            .narrated(format!(
+                "edit_file {path} failed: the text to replace is there {} times",
+                places.len()
             )));
         }
+        replacements += places.len();
         let mut edited = String::with_capacity(text.len());
         let mut copied = 0;
         for place in places {
@@ -1656,7 +1714,7 @@ pub fn apply_edits(path: &str, existing: &str, args: &Value) -> Result<String, C
         edited.push_str(&text[copied..]);
         text = edited;
     }
-    Ok(text)
+    Ok(EditedText { text, replacements })
 }
 
 /// The lines an edit changed, as they now read.
@@ -1703,17 +1761,21 @@ pub fn describe_edit(path: &str, before: &str, after: &str) -> String {
 
 /// `read_file`'s window of `text`: numbered lines from `start_line` to `end_line`, at most
 /// [`READ_FILE_DEFAULT_LINES`] and [`READ_FILE_MAX_WINDOW_CHARS`], saying where to read on.
-pub fn read_file_window(path: &str, text: &str, args: &Value) -> Result<String, CodeAgentError> {
+pub fn read_file_window(path: &str, text: &str, args: &Value) -> Result<ShownText, CodeAgentError> {
     let lines: Vec<&str> = text.lines().collect();
     let total = lines.len();
     if total == 0 {
-        return Ok(format!("({path} is empty.)"));
+        return Ok(ShownText {
+            text: format!("({path} is empty.)"),
+            lines: None,
+        });
     }
     let start = optional_int(args, "start_line").unwrap_or(1).max(1) as usize;
     if start > total {
         return Err(refuse(format!(
             "{path} has {total} lines; start_line {start} is past its end."
-        )));
+        ))
+        .narrated(format!("read_file {path} failed: past its end")));
     }
     let last_allowed = start + READ_FILE_DEFAULT_LINES - 1;
     let end = optional_int(args, "end_line")
@@ -1737,12 +1799,16 @@ pub fn read_file_window(path: &str, text: &str, args: &Value) -> Result<String, 
         out.push_str(&entry);
         shown_end = number;
     }
-    if start > 1 || shown_end < total {
+    let is_part = start > 1 || shown_end < total;
+    if is_part {
         out.push_str(&format!("[Showed lines {start} to {shown_end} of {total}."));
         if shown_end < total {
             out.push_str(&format!(" Read on with start_line {}.", shown_end + 1));
         }
         out.push(']');
     }
-    Ok(out.trim_end().to_string())
+    Ok(ShownText {
+        text: out.trim_end().to_string(),
+        lines: is_part.then_some((start, shown_end)),
+    })
 }

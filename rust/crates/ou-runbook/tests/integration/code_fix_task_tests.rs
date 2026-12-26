@@ -512,7 +512,9 @@ async fn every_repository_gets_a_tested_pull_request_from_nodes_branch_and_the_l
         "{lines:?}"
     );
     assert!(
-        lines.iter().any(|l| l.contains("Tool edit_file ran")),
+        lines
+            .iter()
+            .any(|l| l.ends_with("edited src/lib.rs (1 replacement)")),
         "{lines:?}"
     );
     let tool_line = mock
