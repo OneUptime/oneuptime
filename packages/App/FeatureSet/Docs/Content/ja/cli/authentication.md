@@ -224,8 +224,8 @@ OneUptime Cloud でプロジェクトが **Growth** プラン未満になって�
 `Error: Request failed to https://...` は、CLI がそのアドレスで OneUptime に到達できなかったことを意味します。`oneuptime whoami` で URL を確認してください。OneUptime を開くときのアドレスに `https://` を付けたもの(`https://oneuptime.com` など)です。
 :::
 
-:::details The address answered, but not as OneUptime does
-`Error: https://... answered with a web page, not as OneUptime does.` means that something else answered the command: another web site, or a proxy in front of OneUptime that asks for a sign-in first. OneUptime never saw the command, so nothing was saved, changed or deleted, and the exit code is `1`. Check the URL with `oneuptime whoami`. If a proxy asks for a sign-in, let the CLI's requests through without one: the key in them says who sent them.
+:::details アドレスは応答したが、OneUptime としての応答ではない
+`Error: https://... answered with a web page, not as OneUptime does.` は、別のものがコマンドに応答したことを意味します。別の Web サイトか、OneUptime の手前で先にサインインを求めるプロキシです。OneUptime はコマンドを受け取っていないので、保存、変更、削除されたものはなく、終了コードは `1` です。`oneuptime whoami` で URL を確認してください。プロキシがサインインを求める場合は、CLI のリクエストをサインインなしで通してください。リクエストに含まれるキーが、誰が送ったかを示します。
 :::
 
 :::details サーバーの証明書が受け入れられない
