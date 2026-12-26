@@ -49,6 +49,7 @@ pub(super) use crate::private_user_invitations::{
     InvitationCarry, InvitationDecision, PrivateUserInvitation, PrivateUserInvitationsRelay,
     PrivateUserResource,
 };
+pub(super) use crate::project_plan::{ProjectPlan, WHO_MAY_TURN_IT_ON};
 pub(super) use crate::record_entries::RecordFeeds;
 pub(super) use crate::record_follow_up;
 pub(super) use crate::resource_rules::{apply_rules_to_new_resource, ruled_resource};
@@ -61,7 +62,9 @@ pub(super) use chrono::{
     TimeZone, Utc,
 };
 pub(super) use ou_crypto::{generate_password_salt, legacy_hash_bare};
+pub(super) use ou_db_pg::hooks::create_limit::ProjectCountLimit;
 pub(super) use ou_db_pg::metadata::find_table;
+pub(super) use ou_db_pg::query::validate_uuid;
 pub(super) use ou_db_pg::relation_id;
 pub(super) use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 pub(super) use ou_db_pg::{

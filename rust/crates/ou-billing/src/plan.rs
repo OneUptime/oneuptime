@@ -83,15 +83,6 @@ impl SubscriptionPlan {
     fn has_plan_id(&self, plan_id: &str) -> bool {
         self.monthly_plan_id() == Some(plan_id) || self.yearly_plan_id() == Some(plan_id)
     }
-
-    /// Whether a subscription in `subscription_status` owes its payment
-    /// (`SubscriptionPlan.isUnpaid`).
-    pub fn is_unpaid(subscription_status: &str) -> bool {
-        matches!(
-            subscription_status,
-            "incomplete" | "incomplete_expired" | "past_due" | "canceled" | "unpaid"
-        )
-    }
 }
 
 /// The plans the server's environment defines, in their order (Node's
@@ -511,22 +502,6 @@ mod tests {
         assert_eq!(read("0x"), None);
         assert_eq!(read("99999999999999999999"), None);
         assert_eq!(parse_int(None), None);
-    }
-
-    #[test]
-    fn unpaid_statuses_are_nodes() {
-        for status in [
-            "incomplete",
-            "incomplete_expired",
-            "past_due",
-            "canceled",
-            "unpaid",
-        ] {
-            assert!(SubscriptionPlan::is_unpaid(status), "{status}");
-        }
-        for status in ["active", "trialing", "paused", ""] {
-            assert!(!SubscriptionPlan::is_unpaid(status), "{status}");
-        }
     }
 
     #[test]

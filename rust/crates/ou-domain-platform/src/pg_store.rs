@@ -9,6 +9,7 @@
 use crate::maintenance_calendar::TeamMaintenanceCalendarData;
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::oncall_calendar_feed::ScheduleSegments;
+use crate::pg_subscribers::is_subscription_status_active;
 use crate::security_protected_addresses::{ProtectedAddressGroup, ProtectedAddresses};
 use crate::state::{
     ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedFacts,
@@ -32,6 +33,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_base_api::SubscriptionPlan;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::hooks::create_limit::CreateLimit;
 use ou_db_pg::milestones::{ProjectMilestones, ProjectMilestonesRelay};
 use ou_db_pg::{AccessChangeRelay, PlanType};
 use ou_http_kit::ssrf::SsrfPolicy;
@@ -140,16 +142,10 @@ impl PgPlatformStore {
         if !self.is_billing_enabled || required == PlanType::Free {
             return true;
         }
-        let unpaid = [subscription_status, metered_status]
+        if ![subscription_status, metered_status]
             .into_iter()
-            .flatten()
-            .any(|s| {
-                matches!(
-                    s.trim().to_ascii_lowercase().as_str(),
-                    "past_due" | "unpaid" | "canceled" | "incomplete" | "incomplete_expired"
-                )
-            });
-        if unpaid {
+            .all(is_subscription_status_active)
+        {
             return false;
         }
         crate::state::resolve_plan_type_from_list(&self.subscription_plans, plan_id)
@@ -944,7 +940,15 @@ impl PlatformStore for PgPlatformStore {
         &self,
         subscriber: StatusPageSubscriberFull,
     ) -> StoreResult<()> {
-        self.pg_upsert_subscriber_full(subscriber).await
+        self.pg_upsert_subscriber_full(subscriber, &[]).await
+    }
+
+    async fn add_subscriber(
+        &self,
+        subscriber: StatusPageSubscriberFull,
+        limits: Vec<Arc<dyn CreateLimit>>,
+    ) -> StoreResult<()> {
+        self.pg_upsert_subscriber_full(subscriber, &limits).await
     }
 
     async fn soft_delete_subscriber(&self, subscriber_id: &str) -> StoreResult<()> {
