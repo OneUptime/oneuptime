@@ -33,8 +33,8 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::owed_notices::OwedNotice;
 use ou_db_pg::service::{
     CountByGroupExecRequest, CountByGroupResult, CountExecRequest, DeleteExecRequest,
-    FindExecRequest, InsertExecRequest, InsertExecResult, LockListExecRequest, LockedList,
-    PgExecutor, UpdateExecRequest,
+    DeleteExecResult, FindExecRequest, InsertExecRequest, InsertExecResult, LockListExecRequest,
+    LockedList, PgExecutor, UpdateExecRequest,
 };
 use ou_db_pg::testing::{fresh_pool, owed_notices};
 use ou_db_pg::{
@@ -4818,7 +4818,7 @@ impl PgExecutor for NoPrimaryPoolExecutor {
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
         self.0.update(req).await
     }
-    async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {
+    async fn delete(&self, req: &DeleteExecRequest) -> Result<DeleteExecResult, DbError> {
         self.0.delete(req).await
     }
     async fn lock_list<'a>(

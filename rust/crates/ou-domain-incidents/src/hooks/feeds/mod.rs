@@ -84,6 +84,7 @@ use tracing::{error, warn};
 use uuid::Uuid;
 
 mod episode_members;
+mod records_leaving;
 mod scheduled_maintenance;
 
 use episode_members::EpisodeMemberFeedHooks;
@@ -92,6 +93,8 @@ pub(crate) use episode_members::{
     sync_episode_after_member_change, sync_episode_count_and_templates,
     update_record_episode_pointer_via_service,
 };
+use records_leaving::updates_to_latest_episode;
+pub(crate) use records_leaving::CountedWithout;
 use scheduled_maintenance::ScheduledMaintenanceLifecycleHooks;
 /// Registers internal note, owner, episode-member, and scheduled maintenance feed & delete hooks.
 pub(super) fn register(

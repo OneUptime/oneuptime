@@ -36,7 +36,7 @@ use timelines::*;
 use super::episode_roles;
 use super::feeds::{
     self, actor_root_props, most_severe_severity_of_records, sync_episode_count_and_templates,
-    update_record_episode_pointer_via_service, FeedRecordKind,
+    update_record_episode_pointer_via_service, CountedWithout, FeedRecordKind,
 };
 use super::incident_templates::{
     readable_status_pages, status_pages_of_readable_templates, template_to_declare_from,
@@ -954,12 +954,12 @@ struct EditedRecords {
 }
 
 /// Rows and episodes captured before an incident/alert delete so `on_delete_success` can
-/// release paused monitors, recount affected episodes, and cancel active on-call runs.
+/// release paused monitors, tell of the episodes counted again, and cancel active on-call runs.
 #[derive(Debug, Clone)]
 pub(super) struct RecordDeleteCarry {
     rows: Vec<PgRow>,
-    /// The project of each episode, and the episode.
-    episodes: HashSet<(Uuid, Uuid)>,
+    /// Counts their episodes again without them. `None` for a server without a pool.
+    counted: Option<Arc<CountedWithout>>,
 }
 
 /// Whether an update writes something that on-call and owner rules match on: a severity (under
