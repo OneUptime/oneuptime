@@ -7,8 +7,8 @@
 //! looks after its global probes itself.
 //!
 //! A job of the workers tells the owners of a monitor what changed: of one whose own probes were
-//! switched or taken off ([`tell_owners`]), and of those that OneUptime gave to a probe
-//! ([`tell_owners_of_given_monitors`]).
+//! switched or taken off ([`tell_owners`]), and of those that OneUptime gave to a probe, or whose
+//! global probe registered again ([`tell_owners_of_given_monitors`]).
 
 use crate::monitor_probe::{PROBEABLE_MONITOR_TYPES, PROBE_DISCONNECTED};
 use ou_jobs::{EnqueueJob, PgJobQueue};
@@ -21,7 +21,7 @@ use uuid::Uuid;
 pub const TELL_OWNERS_OF_PROBES_JOB: &str = "Monitor:TellOwnersWhetherItsProbesCheckIt";
 
 /// The job that tells people which of their monitors a probe checks since OneUptime gave them to
-/// it. `ou-workers` runs it.
+/// it, or since it registered again. `ou-workers` runs it.
 pub const TELL_OWNERS_OF_GIVEN_MONITORS_JOB: &str = "Probe:TellOwnersOfTheMonitorsItWasGiven";
 
 /// What changed about the probes of a monitor, as its owners are told.
@@ -86,9 +86,9 @@ pub async fn tell_owners(pool: &PgPool, monitor_id: Uuid, news: ProbesNews) {
 }
 
 /// Has a worker tell the owners of `changed`, monitors whose flags changed when OneUptime gave
-/// them to `probe_id`: one message for each person and project, however many there are
-/// (`MonitorService.refreshProbeStatus`). Each project has a job of its own, so that one that
-/// fails holds up no other. A failure is logged.
+/// them to `probe_id`, or when it registered again: one message for each person and project,
+/// however many there are (`MonitorService.refreshProbeStatus`). Each project has a job of its
+/// own, so that one that fails holds up no other. A failure is logged.
 pub async fn tell_owners_of_given_monitors(
     pool: &PgPool,
     probe_id: Uuid,
