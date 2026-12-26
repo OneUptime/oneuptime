@@ -9,7 +9,7 @@
 //! changed or deleted. A Cloudflare connection that blocks addresses, or whose lists and rules
 //! OneUptime is still taking away, is not deleted.
 
-use super::common::{id_of, select, text_of};
+use super::common::{id_of, select, settle_case_minimum_severity, text_of};
 use super::security_blocklist_jobs::{queue_reconcile, queue_reconciles, ReconcileOptions};
 use super::SecurityDataHookDeps;
 use crate::security_connections::connection::check_saved_credentials;
@@ -222,6 +222,7 @@ impl ModelHooks for SecurityEventConnectionHooks {
         let secrets = parse_json_object(data.get("secrets"), "Credentials").map_err(bad_data)?;
         validate_poll_interval(data.get("pollIntervalInMinutes")).map_err(bad_data)?;
         let alerting_only = alerting_only_of(data)?;
+        settle_case_minimum_severity(data)?;
         let settings = self
             .validate(ConnectorSettings {
                 provider: definition.provider,
@@ -276,6 +277,7 @@ impl ModelHooks for SecurityEventConnectionHooks {
         }
         validate_poll_interval(update_by.data.get("pollIntervalInMinutes")).map_err(bad_data)?;
         let alerting_only = alerting_only_of(&update_by.data)?;
+        settle_case_minimum_severity(&mut update_by.data)?;
         let config_written = update_by.data.contains_key("config");
         if !config_written && !update_by.data.contains_key("secrets") {
             return Ok(OnUpdate::new(update_by));
