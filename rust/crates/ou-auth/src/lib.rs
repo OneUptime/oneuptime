@@ -9,6 +9,7 @@ pub mod account_mail;
 pub mod after_answer;
 pub mod attempt_limits;
 pub mod attribution;
+pub mod authenticator_codes;
 pub mod confirmation_page;
 pub mod crypto_tokens;
 pub mod default_notification_settings;

@@ -31,7 +31,7 @@ pub use cookies::{
 };
 pub use totp_and_guards::{
     generate_backup_codes, generate_opaque_token, generate_totp_code, generate_totp_code_with,
-    generate_totp_secret, hash_backup_code, normalize_backup_code, totp_otp_url, verify_totp_code,
+    generate_totp_secret, hash_backup_code, normalize_backup_code, totp_code_step, totp_otp_url,
     CredentialGuard, MasterAdminTwoFactorRequirement, TotpAlgorithm, TwoFactorRequirementAccount,
     BACKUP_CODE_ALPHABET, BACKUP_CODE_LENGTH, BACKUP_CODE_SET_SIZE, SIGN_IN_AUTHENTICATOR_APP_NAME,
     TOTP_VALIDATION_WINDOW,

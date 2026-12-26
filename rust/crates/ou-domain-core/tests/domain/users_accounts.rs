@@ -10,6 +10,7 @@ use ou_auth::account_mail::{
     AccountMailError, AccountMailKind, AccountSecurityEvent, AccountSecurityMail,
     InMemoryAccountMailer, UndeliveredAccountMailer,
 };
+use ou_auth::authenticator_codes::USED_CODE_MESSAGE;
 use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret, hash_backup_code};
 use ou_auth::request_origin::RequestOriginEmailVars;
 use ou_auth::HttpProtocol;
@@ -1055,7 +1056,12 @@ async fn a_code_verifies_the_app_it_names_once_its_owner_confirmed_its_them() ->
         .iter()
         .all(|code| code.len() == 11 && code.find('-') == Some(5)));
 
-    // An account that has backup codes gets no new ones.
+    // The code is used up. With the next one, an account that has backup codes
+    // gets no new ones.
+    validate(json!({ "id": APP, "code": totp_now(&fx, &secret)? }))
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, USED_CODE_MESSAGE);
+    fx.advance_ms(30_000);
     let again = validate(json!({ "id": APP, "code": totp_now(&fx, &secret)? })).await?;
     assert_eq!(again.json, json!({ "backupCodes": [] }));
     let mut still = user(&fx, MEMBER).await?.backup_code_hashes;
@@ -1310,8 +1316,9 @@ async fn an_accounts_owner_is_emailed_what_was_done_with_its_sign_in() -> TestRe
         json!({ "password": PASSWORD }),
     )
     .await?;
-    let code = json!({ "id": APP, "code": totp_now(&fx, &secret)? });
-    by_milo(VALIDATE_TOTP, code.clone()).await?;
+    let code =
+        || -> Res<serde_json::Value> { Ok(json!({ "id": APP, "code": totp_now(&fx, &secret)? })) };
+    by_milo(VALIDATE_TOTP, code()?).await?;
     let mut expected = vec![by_himself(AccountSecurityEvent::BackupCodesCreated {
         count: 10,
     })];
@@ -1319,7 +1326,8 @@ async fn an_accounts_owner_is_emailed_what_was_done_with_its_sign_in() -> TestRe
     assert_eq!(outbox.sent_security(), expected);
 
     // The next one brings none; new ones he asks for take the place of the first.
-    by_milo(VALIDATE_TOTP, code).await?;
+    fx.advance_ms(30_000);
+    by_milo(VALIDATE_TOTP, code()?).await?;
     by_milo("/api/user-two-factor-backup-code/generate", json!({})).await?;
     expected.push(by_himself(AccountSecurityEvent::BackupCodesReplaced {
         count: 10,

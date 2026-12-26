@@ -4893,6 +4893,7 @@
   "Two-factor authentication is on, so also enter a code from your authenticator app, or use your security key or a backup code.": "المصادقة الثنائية مفعّلة، لذا أدخل أيضًا رمزًا من تطبيق المصادقة، أو استخدم مفتاح الأمان أو رمزًا احتياطيًا.",
   "That password is not right. Check it and try again.": "كلمة المرور هذه غير صحيحة. تحقّق منها وحاول مرة أخرى.",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "هذا الرمز غير صحيح. أدخل الرمز المكوّن من 6 أرقام الذي يعرضه تطبيق المصادقة الآن.",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "سبق استخدام هذا الرمز. انتظر حتى يعرض تطبيق المصادقة الرمز التالي، ثم أدخله.",
   "That backup code is not right, or it was already used. Each backup code works once.": "هذا الرمز الاحتياطي غير صحيح، أو سبق استخدامه. يعمل كل رمز احتياطي مرة واحدة فقط.",
   "Your security key was not accepted. Try it again, or confirm it's you another way.": "لم يُقبل مفتاح الأمان. حاول مرة أخرى، أو أكّد هويتك بطريقة أخرى.",
   "Your passkey was not accepted. Try it again, or confirm it's you another way.": "لم يُقبل مفتاح المرور. حاول مرة أخرى، أو أكّد هويتك بطريقة أخرى.",

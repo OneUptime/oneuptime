@@ -4893,6 +4893,7 @@
   "Two-factor authentication is on, so also enter a code from your authenticator app, or use your security key or a backup code.": "2단계 인증이 켜져 있으므로 인증 앱의 코드도 입력하거나, 보안 키 또는 백업 코드를 사용하세요.",
   "That password is not right. Check it and try again.": "비밀번호가 올바르지 않습니다. 확인한 후 다시 시도하세요.",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "코드가 올바르지 않습니다. 인증 앱에 지금 표시된 6자리 코드를 입력하세요.",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "이 코드는 이미 사용되었습니다. 인증 앱에 다음 코드가 표시될 때까지 기다렸다가 그 코드를 입력하세요.",
   "That backup code is not right, or it was already used. Each backup code works once.": "이 백업 코드가 올바르지 않거나 이미 사용되었습니다. 각 백업 코드는 한 번만 사용할 수 있습니다.",
   "Your security key was not accepted. Try it again, or confirm it's you another way.": "보안 키가 거부되었습니다. 다시 시도하거나 다른 방법으로 본인임을 확인하세요.",
   "Your passkey was not accepted. Try it again, or confirm it's you another way.": "패스키가 거부되었습니다. 다시 시도하거나 다른 방법으로 본인임을 확인하세요.",

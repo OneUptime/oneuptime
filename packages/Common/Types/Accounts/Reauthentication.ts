@@ -311,6 +311,7 @@ export const REAUTHENTICATION_MESSAGES: {
   secondStepRequired: string;
   wrongPassword: string;
   wrongCode: string;
+  usedCode: string;
   wrongBackupCode: string;
   securityKeyNotAccepted: string;
   passkeyNotAccepted: string;
@@ -337,6 +338,10 @@ export const REAUTHENTICATION_MESSAGES: {
   ),
   wrongCode: translationKey(
     "That code is not right. Enter the 6-digit code your authenticator app shows now.",
+  ),
+  // A code works once, at a sign-in and here.
+  usedCode: translationKey(
+    "That code was used already. Wait for your authenticator app to show the next one, then enter it.",
   ),
   wrongBackupCode: translationKey(
     "That backup code is not right, or it was already used. Each backup code works once.",

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::account_emails::tell_owner;
+use ou_auth::authenticator_codes::{use_authenticator_code, EnteredCode, USED_CODE_MESSAGE};
 use ou_db_pg::{find_table, AuditEvent, DeleteBy, UpdateBy};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
@@ -52,8 +53,15 @@ pub(super) async fn validate_totp(
         .get("code")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if !verify_totp_code(&app.secret, code, state.clock.now_ms() / 1_000) {
-        return Err(DomainError::BadData(INVALID_TOTP_CODE_MESSAGE.to_string()));
+    let (used, now) = (state.challenges.as_ref(), state.clock.now_ms() / 1_000);
+    let entered = use_authenticator_code(used, &app.id, &app.secret, code, now).await;
+    let refusal = match entered.map_err(reauthentication::unavailable)? {
+        EnteredCode::Right => None,
+        EnteredCode::Wrong => Some(INVALID_TOTP_CODE_MESSAGE),
+        EnteredCode::Used => Some(USED_CODE_MESSAGE),
+    };
+    if let Some(refusal) = refusal {
+        return Err(DomainError::BadData(refusal.to_string()));
     }
     let apps = user.totp_authenticators.iter_mut();
     apps.filter(|row| row.id == app.id)
