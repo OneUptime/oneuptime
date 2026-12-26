@@ -6,6 +6,7 @@ use crate::receiving_coverage::{
     gaps_from_periods, get_receiving_window_start, with_loss_gaps, ComesBack, IngestLossPeriod,
     ReceivingCoverage, ReceivingPeriod,
 };
+use crate::user_notifications::UserNotificationService;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::CacheBackend;
 use ou_db_pg::{DbError, HookContext, ModelHooks, OnUpdate, PgHookRegistry};
@@ -1408,7 +1409,8 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
     }
     assert!(can_mark_disconnected_in_cache(&BrokenCache, "probe-err-ns", 60).await);
 
-    // notify_probe_owners_on_status_change: no project_id, global+billing_enabled, no owners, and empty name/desc
+    // Nobody is told of a probe without a project, nor of a global one on OneUptime Cloud, nor
+    // where there is no owner.
     let no_proj = ProbeFlipCandidate {
         id: Uuid::new_v4(),
         project_id: None,
@@ -1419,7 +1421,9 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
         is_global_probe: false,
         new_status: "disconnected",
     };
-    notify_probe_owners_on_status_change(&deps, &no_proj, None, now).await?;
+    let service = UserNotificationService::from_executor_deps(&deps);
+    let told = start_telling_owners_of_probe(&deps, &service, &no_proj, pid).await;
+    assert!(told.is_empty());
 
     let mut deps_billing = deps.clone();
     deps_billing.billing_enabled = true;
@@ -1433,9 +1437,10 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
         is_global_probe: true,
         new_status: "disconnected",
     };
-    notify_probe_owners_on_status_change(&deps_billing, &global_probe, None, now).await?;
-    // Non-billing with empty owners returns cleanly
-    notify_probe_owners_on_status_change(&deps, &global_probe, None, now).await?;
+    for deps in [&deps_billing, &deps] {
+        let told = start_telling_owners_of_probe(deps, &service, &global_probe, pid).await;
+        assert!(told.is_empty());
+    }
 
     // Seed InstanceReceivingPeriod + InstanceIngestLossPeriod and verify that the cutoff reads both tables!
     crate::test_helpers::seed_row(

@@ -20,8 +20,9 @@ use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::{DeadlineReason, JobDeadline};
 use ou_workers::{notices_on_their_way, register_executors, ExecutorDeps, WorkerRuntime};
 use parking_lot::Mutex;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
@@ -158,11 +159,50 @@ impl PgHooks for WriteHooks {
     }
 }
 
+/// Runs each job named `job_name` that waits in the queue once, as the worker does, until what
+/// it tells people is sent: one that fails stays there for its next try. How many went well, and
+/// why the others did not.
+pub async fn run_waiting_jobs(
+    deps: &ExecutorDeps,
+    job_name: &str,
+) -> Result<(usize, Vec<String>), Box<dyn std::error::Error>> {
+    let (_, mut registry) = WorkerRuntime::default_in_memory_executors();
+    register_executors(&mut registry, deps);
+    let spec = (registry.extra_jobs().iter().copied())
+        .find(|spec| spec.name == job_name)
+        .ok_or("the worker knows the job")?;
+    let waiting: Vec<(i64, Value)> = sqlx::query_as(
+        r#"SELECT "id", "payload" FROM "ou_jobs"
+           WHERE "payload" ->> 'jobName' = $1 AND "status" = 'queued' ORDER BY "id""#,
+    )
+    .bind(job_name)
+    .fetch_all(&deps.pool)
+    .await?;
+    let (mut went_well, mut failed) = (0, Vec::new());
+    for (id, payload) in waiting {
+        let ctx = WorkerJobContext::new(spec.name, spec.queue, payload, JobDeadline::none());
+        match registry.resolve(spec).execute(spec, &ctx).await {
+            Ok(_) => {
+                sqlx::query(r#"DELETE FROM "ou_jobs" WHERE "id" = $1"#)
+                    .bind(id)
+                    .execute(&deps.pool)
+                    .await?;
+                went_well += 1;
+            }
+            Err(error) => failed.push(error.to_string()),
+        }
+    }
+    notices_on_their_way::finish().await;
+    Ok((went_well, failed))
+}
+
 /// A mail server that keeps what it is handed.
 #[derive(Debug, Default)]
 pub struct Mailbox {
     /// Every email, oldest first.
     pub sent: Mutex<Vec<EmailMessage>>,
+    /// Whether nobody reaches it.
+    pub is_away: AtomicBool,
 }
 
 #[derive(Debug)]
@@ -175,6 +215,9 @@ impl MailTransport for Transports {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        if self.0.is_away.load(Ordering::Relaxed) {
+            return Err(EmailError::Transport("connection refused".to_string()));
+        }
         self.0.sent.lock().push(message.clone());
         Ok(None)
     }
