@@ -124,7 +124,6 @@ async fn validation_and_exec_covers_bash_kubectl_resource_refresh_revocation_and
             protected_targets: vec!["server:prod-db".to_string()],
             details: None,
         }),
-        linked_cloud_resources: Vec::new(),
     };
 
     let toolkit = RemediationCommandToolkit::new(CommandToolkitConfig {
@@ -409,7 +408,10 @@ async fn validation_and_exec_covers_bash_kubectl_resource_refresh_revocation_and
         .is_err());
 
     // Resource revocation + record_needing_approval + is_suggestion_still_planning + persist_executed_plan_logged
-    toolkit.record_needing_approval(ok_bash.clone()).await;
+    let reason = "a person decides".to_string();
+    toolkit
+        .record_needing_approval(ok_bash.clone(), reason)
+        .await;
     assert!(toolkit.is_suggestion_still_planning().await?);
     toolkit
         .revoke_resource(AiResourceType::OpenStackCloud, cloud_id)
@@ -592,7 +594,7 @@ async fn acquire_slot_guards_and_record_and_run_cover_breakers_holds_missing_ids
         .map_err(|_| "ssh failed")?
         .is_none());
 
-    // 2. Missing kubernetesClusterId / resourceType+resourceId -> Err((_, false))
+    // 2. Missing kubernetesClusterId / resourceType+resourceId -> refused
     assert!(matches!(
         toolkit
             .acquire_target_slot_and_check_guards(&base_cmd(
@@ -602,7 +604,7 @@ async fn acquire_slot_guards_and_record_and_run_cover_breakers_holds_missing_ids
                 None
             ))
             .await,
-        Err((_, false))
+        Err(NotHandedOver::Refused(_))
     ));
     assert!(matches!(
         toolkit
@@ -613,7 +615,7 @@ async fn acquire_slot_guards_and_record_and_run_cover_breakers_holds_missing_ids
                 None
             ))
             .await,
-        Err((_, false))
+        Err(NotHandedOver::Refused(_))
     ));
 
     // 3. Clean Kubectl & ResourceCommand lock acquisition + release
@@ -644,12 +646,20 @@ async fn acquire_slot_guards_and_record_and_run_cover_breakers_holds_missing_ids
         lock.release().await;
     }
 
-    // 4. record_and_run with nonexistent runner -> enqueue_failed path records Failed & returns tool_error
+    // 4. record_and_run with nonexistent runner -> nothing ran, and the fix records nothing
     let out_enq_fail = toolkit.record_and_run(k8s_cmd.clone(), None).await;
     assert!(!out_enq_fail.success);
     assert!(out_enq_fail.text.contains("could not be handed"));
+    assert!(toolkit.executed_commands().await.is_empty());
+    let stored: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "commandPlan" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
+    )
+    .bind(sug_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(stored, None);
 
-    // 5. Hold by another incident -> acquire_target_slot returns Err((_, true)) & record_and_run downgrades to needing approval!
+    // 5. Hold by another incident -> record_and_run leaves the change to a person
     sqlx::query(
         r#"INSERT INTO "AutoRemediationSuggestion" (
                "_id", "createdAt", "updatedAt", "version", "projectId", "incidentId",
@@ -684,7 +694,7 @@ async fn acquire_slot_guards_and_record_and_run_cover_breakers_holds_missing_ids
     assert!(!out_held_res.success);
     assert!(out_held_res.text.contains("currently held"));
 
-    // 6. Trip hourly breakers -> Err((_, true)) with "breaker tripped"
+    // 6. The hour's fixes that nobody approved are used up -> left to a person too
     for _ in 0..=crate::remediation::MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR {
         sqlx::query(
             r#"INSERT INTO "AutoRemediationSuggestion" (
@@ -715,10 +725,14 @@ async fn acquire_slot_guards_and_record_and_run_cover_breakers_holds_missing_ids
     }
     let out_brk_k8s = toolkit.record_and_run(k8s_cmd, None).await;
     assert!(!out_brk_k8s.success);
-    assert!(out_brk_k8s.text.contains("breaker tripped"));
+    assert!(out_brk_k8s
+        .text
+        .contains("The hourly limit on unattended AI fixes for"));
     let out_brk_res = toolkit.record_and_run(res_cmd, None).await;
     assert!(!out_brk_res.success);
-    assert!(out_brk_res.text.contains("breaker tripped"));
+    assert!(out_brk_res
+        .text
+        .contains("The hourly limit on unattended AI fixes for"));
 
     // 7. Real Bash Runner record_and_run: Succeeded with an output of more than a page AND Failed
     //    (Ran::ToItsEnd) with background RunnerJob completion poller!

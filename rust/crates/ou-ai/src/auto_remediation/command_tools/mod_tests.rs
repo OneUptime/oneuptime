@@ -1,6 +1,7 @@
 use super::test_round::openstack_dry_run;
 use super::*;
 use crate::auto_remediation::cloud_targets::tests::list_in_account;
+use crate::auto_remediation::command_plan::PolicyVerdict;
 use chrono::Duration as ChronoDuration;
 use ou_testkit::tool_schemas::lists_without_items;
 
@@ -550,7 +551,6 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
             protected_targets: vec!["project:protected-proj".to_string()],
             details: None,
         }),
-        linked_cloud_resources: Vec::new(),
     };
     let aws_target = ResourceTarget {
         resource_type: AiResourceType::AwsAccount,
@@ -570,7 +570,6 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
             protected_targets: Vec::new(),
             details: None,
         }),
-        linked_cloud_resources: Vec::new(),
     };
 
     // A. Suggest toolkit
@@ -840,7 +839,10 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
         })))
         .await;
     assert!(
-        !gitops_ref.success && gitops_ref.text.contains("continuously reconciled"),
+        !gitops_ref.success
+            && gitops_ref
+                .text
+                .contains("puts back never runs on its own, in any mode"),
         "unexpected gitops_ref: {:?}",
         gitops_ref
     );
@@ -883,7 +885,10 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
         })))
         .await;
     assert!(
-        !two_approvals_ref.success && two_approvals_ref.text.contains("two approvals"),
+        !two_approvals_ref.success
+            && two_approvals_ref
+                .text
+                .contains("asks two people to approve one"),
         "unexpected two-approvals outcome: {:?}",
         two_approvals_ref
     );
@@ -968,7 +973,10 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
         })))
         .await;
     assert!(
-        !brk_out.success && brk_out.text.contains("breaker tripped"),
+        !brk_out.success
+            && brk_out
+                .text
+                .contains("The hourly limit on unattended AI fixes for cluster"),
         "unexpected breaker outcome: {:?}",
         brk_out
     );
@@ -1201,7 +1209,10 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
         })))
         .await;
     assert!(
-        !r_brk.success && r_brk.text.contains("breaker tripped"),
+        !r_brk.success
+            && r_brk
+                .text
+                .contains("The hourly limit on unattended AI fixes for OpenStack cloud"),
         "r_brk: {:?}",
         r_brk
     );

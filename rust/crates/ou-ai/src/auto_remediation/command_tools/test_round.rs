@@ -21,6 +21,7 @@ use super::{
     ClusterTarget, CommandToolkitConfig, RemediationCommandToolkit, ResourceTarget, ToolkitMode,
 };
 use crate::auto_remediation::cloud_targets::tests::list_in_account;
+use crate::auto_remediation::command_plan::{CommandPlan, PlanCommand};
 use crate::auto_remediation::resource_type::AiResourceType;
 use crate::auto_remediation::suggestion::{Suggestion, COLUMNS};
 use crate::auto_remediation::target_access::{
@@ -35,7 +36,10 @@ fn names(of: &[&str]) -> Vec<String> {
 }
 
 /// A cluster in `mode` whose agent changes only `namespaces`, every one with none.
-pub(super) fn cluster(mode: TargetRemediationMode, namespaces: &[&str]) -> ClusterTarget {
+pub(in crate::auto_remediation) fn cluster(
+    mode: TargetRemediationMode,
+    namespaces: &[&str],
+) -> ClusterTarget {
     ClusterTarget {
         cluster_id: Uuid::new_v4(),
         cluster_name: "prod".to_string(),
@@ -57,7 +61,7 @@ pub(super) fn cluster(mode: TargetRemediationMode, namespaces: &[&str]) -> Clust
 }
 
 /// A resource of `kind` in `mode` whose agent changes only `targets`, every one with none.
-pub(super) fn resource(
+pub(in crate::auto_remediation) fn resource(
     kind: AiResourceType,
     mode: TargetRemediationMode,
     targets: &[&str],
@@ -80,8 +84,31 @@ pub(super) fn resource(
             protected_targets: Vec::new(),
             details: None,
         }),
-        linked_cloud_resources: Vec::new(),
     }
+}
+
+/// A command of a plan: `command` on the cluster `prod`, with what `change` says otherwise.
+pub(in crate::auto_remediation) fn planned(command: &str, change: Value) -> PlanCommand {
+    let mut of = json!({
+        "sequence": 1,
+        "stepType": "Kubectl",
+        "runnerId": Uuid::from_u128(1),
+        "runnerNameSnapshot": "Kubernetes AI agent",
+        "kubernetesClusterId": Uuid::from_u128(2),
+        "kubernetesClusterNameSnapshot": "prod",
+        "command": command,
+        "timeoutInMs": 30_000,
+        "policyVerdict": "AutoApproved",
+        "wasAutoExecuted": true
+    });
+    if let (Value::Object(of), Value::Object(change)) = (&mut of, change) {
+        of.extend(change);
+    }
+    let plan = CommandPlan::parse(Some(&json!({ "commands": [of] })));
+    let Some(command) = plan.and_then(|plan| plan.commands.into_iter().next()) else {
+        unreachable!("it is a command of a plan");
+    };
+    command
 }
 
 /// What an account's agent prints of a change that replaced `value` of `key`.

@@ -74,9 +74,14 @@ async fn a_change_of_what_code_declares_is_only_proposed_in_every_mode() -> Test
             );
             let kept = toolkit.commands_needing_approval().await;
             assert_eq!(kept.len(), 1, "{mode}");
-            assert_eq!(kept[0].command, change);
-            assert_eq!(kept[0].managed_as_code.as_deref(), Some(code));
-            assert_eq!(kept[0].policy_verdict, PolicyVerdict::RequiresApproval);
+            let kept = &kept[0];
+            assert_eq!(kept.command.command, change);
+            assert_eq!(kept.command.managed_as_code.as_deref(), Some(code));
+            assert_eq!(kept.command.policy_verdict, PolicyVerdict::RequiresApproval);
+            assert_eq!(
+                kept.reason,
+                format!("the resource is declared by {code}, and the next apply would put the old value back")
+            );
         }
 
         let (told, plan) = propose(&round, &[&change]).await;
@@ -118,8 +123,10 @@ async fn a_person_decides_where_the_tags_cannot_tell_whether_code_declares_the_r
     );
     let kept = toolkit.commands_needing_approval().await;
     assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].managed_as_code, None);
-    assert_eq!(kept[0].policy_verdict, PolicyVerdict::RequiresApproval);
+    let kept = &kept[0];
+    assert_eq!(kept.command.managed_as_code, None);
+    assert_eq!(kept.command.policy_verdict, PolicyVerdict::RequiresApproval);
+    assert_eq!(kept.reason, "OneUptime does not know all tags of the resource, so it cannot tell whether code declares it");
     assert_eq!(round.made().await?, Vec::<String>::new());
     Ok(())
 }

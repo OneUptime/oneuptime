@@ -4,8 +4,8 @@
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use super::super::test_round::planned;
 use super::*;
-use crate::auto_remediation::command_plan::CommandPlan;
 use crate::governance::TOOL_OUTPUT_PAGE_CHARS;
 
 const RESTART: &str = "kubectl rollout restart deployment/web -n web";
@@ -13,30 +13,13 @@ const NOW: i64 = 1_700_000_000_000;
 
 /// A command of a fix: `RESTART` on the cluster `prod`, with what `change` says otherwise.
 fn command(change: Value) -> PlanCommand {
-    let mut of = json!({
-        "sequence": 1,
-        "stepType": "Kubectl",
-        "runnerId": Uuid::from_u128(1),
-        "runnerNameSnapshot": "Kubernetes AI agent",
-        "kubernetesClusterId": Uuid::from_u128(2),
-        "kubernetesClusterNameSnapshot": "prod",
-        "command": RESTART,
-        "timeoutInMs": 30_000,
-        "policyVerdict": "AutoApproved",
-        "wasAutoExecuted": true
-    });
-    if let (Value::Object(of), Value::Object(change)) = (&mut of, change) {
-        of.extend(change);
-    }
-    let plan = CommandPlan::parse(Some(&json!({ "commands": [of] })));
-    let Some(command) = plan.and_then(|plan| plan.commands.into_iter().next()) else {
-        unreachable!("it is a command of a plan");
-    };
-    command
+    planned(RESTART, change)
 }
 
 fn on_docker() -> PlanCommand {
     command(json!({
+        "kubernetesClusterId": null,
+        "kubernetesClusterNameSnapshot": null,
         "stepType": "ResourceCommand",
         "resourceType": "DockerHost",
         "resourceId": Uuid::from_u128(3),
