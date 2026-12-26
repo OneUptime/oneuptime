@@ -1,6 +1,8 @@
 //! The SQL Query monitor (`SqlMonitor.execute`, and the SQL Query arm of `Monitor.ts`): runs
 //! the step's read-only query and reports the row count, the first cell and the first row.
 
+use crate::monitors::answers_memory;
+use crate::monitors::check_budget::cap_attempt_timeout;
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::sql::validator::rejection_reason;
 use crate::monitors::sql::{
@@ -12,7 +14,7 @@ use crate::unreadable;
 use crate::wire::{ProbeAttempt, SqlMonitorResponse};
 use chrono::Utc;
 use serde_json::Value;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The rows a step reports when it sets no cap (`DEFAULT_SQL_MAX_ROWS`).
 const DEFAULT_MAX_ROWS: f64 = 100.0;
@@ -96,6 +98,14 @@ pub(crate) async fn execute_sql_query(
         let attempted_at = Utc::now();
         let started = Instant::now();
         let outcome = unreadable::attempt("The database server", run_query(config)).await;
+        let is_short = answers_memory::is_short();
+        if is_short {
+            let timeout = config.connection.statement_timeout();
+            let longest = cap_attempt_timeout(timeout, Duration::ZERO) / 2;
+            if answers_memory::wait_for_it(longest).await {
+                continue;
+            }
+        }
         let response_time_in_ms = (started.elapsed().as_secs_f64() * 1000.0).ceil();
         let mut attempt = ProbeAttempt {
             attempt_number: attempts.len() as u32 + 1,
@@ -121,7 +131,7 @@ pub(crate) async fn execute_sql_query(
         attempt.is_online = false;
         attempt.failure_cause = Some(error.clone());
         attempts.push(attempt);
-        if can_retry(attempts.len() as u32, retries) {
+        if !is_short && can_retry(attempts.len() as u32, retries) {
             tokio::time::sleep(RETRY_PAUSE).await;
             continue;
         }
@@ -317,6 +327,27 @@ mod tests {
                 "ROLLBACK",
             ]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_query_reports_its_first_row_however_large_the_others_are() -> TestResult {
+        let row = |note: Vec<u8>| vec![Some(note)];
+        let large = (0..40).map(|_| row(vec![b'x'; 1024 * 1024]));
+        let rows = std::iter::once(row(b"first".to_vec()))
+            .chain(large)
+            .collect();
+        let columns = vec![FakeColumn::pg("note", TEXT)];
+        let server = fakes::postgres(script(vec![("FETCH", Answer::Rows(columns, rows))])).await?;
+        let mut config = config("PostgreSQL", server.addr, "SELECT note FROM notes");
+        config.max_rows = 100;
+        config.connection.statement_timeout_ms = 60_000.0;
+        let res = execute_sql_query(&config, 0, &online(), "mon-1")
+            .await
+            .ok_or("no result")?;
+        assert_eq!(res.failure_cause, "");
+        assert_eq!(res.row_count, Some(41));
+        assert_eq!(res.scalar_value, Some(json!("first")));
         Ok(())
     }
 
