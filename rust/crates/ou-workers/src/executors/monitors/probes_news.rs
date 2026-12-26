@@ -78,7 +78,7 @@ pub(super) async fn tell_owners_of_given_monitors(
     Ok(u64::try_from(affected.len()).unwrap_or(u64::MAX))
 }
 
-fn id_in(data: &Value, key: &str) -> Result<Uuid, HandlerError> {
+pub(super) fn id_in(data: &Value, key: &str) -> Result<Uuid, HandlerError> {
     data.get(key)
         .and_then(Value::as_str)
         .and_then(|id| Uuid::parse_str(id).ok())
