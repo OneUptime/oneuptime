@@ -11,6 +11,7 @@ use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNIN
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
+use ou_config::EnvSource;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_http_kit::SsrfPolicy;
 use percent_encoding::percent_decode_str;
@@ -56,8 +57,15 @@ pub const EXPO_PUSH_PENDING_KEY: &str = "expo-push-receipts:pending";
 /// Dashboard reads the line back to say it in the reader's language.
 const PUSH_NOTIFICATION_SENT_MESSAGE: &str = "Push notification sent successfully";
 
-/// Default VAPID contact subject when `VAPID_SUBJECT` is not configured.
-pub const DEFAULT_VAPID_SUBJECT: &str = "mailto:notifications@oneuptime.com";
+/// Where the browsers' push services can reach whoever runs this server, which every browser push
+/// says: `VAPID_SUBJECT`, or the server's own address, `https://` and `HOST` (Node's
+/// `VapidSubject`).
+pub fn vapid_subject(env: &EnvSource) -> String {
+    env.get_non_empty("VAPID_SUBJECT").unwrap_or_else(|| {
+        let host = env.get_non_empty("HOST");
+        format!("https://{}", host.as_deref().unwrap_or("localhost"))
+    })
+}
 
 /// Canonical critical alert sounds bundled by the OneUptime mobile app
 /// (`Common/Types/PushNotification/CriticalAlertSound.ts`, `#14453` Finding 4).
@@ -727,17 +735,12 @@ async fn send_through_its_service(
                 }
             }
             let payload_bytes = payload.to_string().into_bytes();
-            let subject = if vapid_subject.trim().is_empty() {
-                DEFAULT_VAPID_SUBJECT
-            } else {
-                vapid_subject.trim()
-            };
             match send_web_push(
                 &sub.endpoint,
                 &sub.keys.p256dh,
                 &sub.keys.auth,
                 &payload_bytes,
-                subject,
+                vapid_subject,
                 &vapid.pkcs8_der,
                 enforce_web_push_allowlist,
             )
@@ -1002,6 +1005,35 @@ mod tests {
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use std::sync::Arc;
 
+    /// The push services of the browsers write to whoever runs the server.
+    #[test]
+    fn a_push_names_the_servers_own_address_unless_vapid_subject_says_another() {
+        for (pairs, subject) in [
+            (
+                vec![("HOST", "oneuptime.example.com")],
+                "https://oneuptime.example.com",
+            ),
+            (
+                vec![("HOST", "192.0.2.10:8443"), ("VAPID_SUBJECT", " ")],
+                "https://192.0.2.10:8443",
+            ),
+            (
+                vec![
+                    ("HOST", "oneuptime.example.com"),
+                    ("VAPID_SUBJECT", " mailto:ops@example.com "),
+                ],
+                "mailto:ops@example.com",
+            ),
+            (vec![], "https://localhost"),
+        ] {
+            assert_eq!(
+                vapid_subject(&EnvSource::from_pairs(pairs.clone())),
+                subject,
+                "{pairs:?}"
+            );
+        }
+    }
+
     #[test]
     fn generated_vapid_key_pair_round_trips_and_signs_valid_vapid_header(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1010,7 +1042,7 @@ mod tests {
         assert_eq!(reloaded.public_key, generated.public_key);
         let header = build_vapid_authorization(
             "https://fcm.googleapis.com/fcm/send/abc",
-            DEFAULT_VAPID_SUBJECT,
+            "https://oneuptime.example.com",
             &reloaded.pkcs8_der,
             1_700_000_000,
         )?;

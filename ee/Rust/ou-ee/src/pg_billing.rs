@@ -298,7 +298,7 @@ impl PaymentProviderWritePacer {
 /// `WATCHED_TABLE_STRIPE_PRICE_ID`).
 pub fn billing_settings_from_env(env: &EnvSource) -> BillingSettings {
     let mut warnings = Vec::new();
-    let enabled = env.parse_switch("BILLING_ENABLED", false, false, &mut warnings);
+    let enabled = env.parse_switch("BILLING_ENABLED", false, true, &mut warnings);
     let private_key = env.get_non_empty("BILLING_PRIVATE_KEY").unwrap_or_default();
     let watched = env
         .get_non_empty("WATCHED_TABLE_STRIPE_PRICE_ID")

@@ -779,7 +779,7 @@ async fn check_provider_or_limit(
         .unwrap_or(0);
     let billing_enabled = EnvSource::from_process_env()
         .unwrap_or_default()
-        .parse_switch("BILLING_ENABLED", false, false, &mut Vec::new());
+        .parse_switch("BILLING_ENABLED", false, true, &mut Vec::new());
     if billing_enabled && is_global && cost > 0 && settings.ai_balance_cents <= 0 {
         return Ok(Some(
             "The project is out of AI credits. Add credits in Project Settings → AI → AI Credits.",

@@ -138,11 +138,9 @@ pub fn frontend_environment(env: &EnvSource, names: &[String]) -> BTreeMap<Strin
         "CUSTOM_DOMAIN_FREE_CERTIFICATES".to_string(),
         issues_free_custom_domain_certificates(env).to_string(),
     );
-    let mut warnings = Vec::new();
     for name in FRONTEND_SWITCHES {
         if variables.contains_key(*name) {
-            let on = env.parse_switch(name, false, false, &mut warnings);
-            variables.insert((*name).to_string(), on.to_string());
+            variables.insert((*name).to_string(), env.is_switch_on(name).to_string());
         }
     }
     variables.insert("IS_ENTERPRISE_EDITION".to_string(), "false".to_string());
@@ -184,7 +182,7 @@ pub fn issues_free_custom_domain_certificates(env: &EnvSource) -> bool {
 
 /// Whether the Enterprise Edition was asked for (`isEnterpriseEditionRequested`).
 pub fn is_enterprise_edition_requested(env: &EnvSource) -> bool {
-    env.get("IS_ENTERPRISE_EDITION") == Some("true")
+    env.is_switch_on("IS_ENTERPRISE_EDITION")
         && !env
             .get("ONEUPTIME_EDITION")
             .is_some_and(|edition| edition.trim().eq_ignore_ascii_case("community"))

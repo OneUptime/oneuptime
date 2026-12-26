@@ -510,6 +510,7 @@ pub struct OwnTelemetryCollector {
     pub(super) flags: Arc<AtomicU8>,
     pub(super) trace_sample_ratio_bits: Arc<AtomicU64>,
     pub(super) ingest_trace_sample_ratio_bits: Arc<AtomicU64>,
+    traces_sampler: Arc<RwLock<Option<TracesSampler>>>,
     pub(super) max_log_queue_size: Arc<AtomicUsize>,
     pub(super) id_counter: Arc<AtomicU64>,
     pub(super) queues: Arc<Mutex<TelemetryQueues>>,
@@ -531,11 +532,18 @@ impl OwnTelemetryCollector {
             ingest_trace_sample_ratio_bits: Arc::new(AtomicU64::new(
                 DEFAULT_INGEST_TRACES_SAMPLE_RATIO.to_bits(),
             )),
+            traces_sampler: Arc::new(RwLock::new(None)),
             max_log_queue_size: Arc::new(AtomicUsize::new(DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS)),
             id_counter: Arc::new(AtomicU64::new(1)),
             queues: Arc::new(Mutex::new(TelemetryQueues::default())),
             notify: Arc::new(Notify::new()),
         }
+    }
+
+    /// Has `sampler` decide which traces are sent, alone, in place of the two shares given to
+    /// [`Self::configure_with_ingest_ratio`]; with `None` those decide.
+    pub fn set_traces_sampler(&self, sampler: Option<TracesSampler>) {
+        *self.traces_sampler.write() = sampler;
     }
 
     /// Sets the maximum number of buffered OTLP log records before drops occur
@@ -908,20 +916,24 @@ impl OwnTelemetryTeeSubscriber {
 
     /// The trace of a span that is asked for, its parent, and whether it is kept: always, when it
     /// asks for that; as the span that is open here is; as the caller's, whose share is kept too;
-    /// as the one it goes back to; or by the share of traces that is sent.
+    /// as the one it goes back to; or by the share of traces that is sent. A sampler of
+    /// OpenTelemetry's settings decides alone, but for a span within another one.
     fn trace_of(
         &self,
         asked: &mut AskedSpan,
         parent: Option<Arc<OpenSpan>>,
     ) -> (String, Option<String>, bool) {
-        let (trace_id, parent, is_kept) = self.sampled_trace_of(asked, parent);
-        (trace_id, parent, is_kept || asked.is_always_kept)
+        let sampler = *self.collector.traces_sampler.read();
+        let (trace_id, parent, is_kept) = self.sampled_trace_of(asked, parent, sampler);
+        let is_kept = is_kept || (asked.is_always_kept && sampler.is_none());
+        (trace_id, parent, is_kept)
     }
 
     fn sampled_trace_of(
         &self,
         asked: &mut AskedSpan,
         parent: Option<Arc<OpenSpan>>,
+        sampler: Option<TracesSampler>,
     ) -> (String, Option<String>, bool) {
         if let Some(open) = parent {
             let trace_id = open.trace_id.clone();
@@ -929,15 +941,19 @@ impl OwnTelemetryTeeSubscriber {
         }
         let ratio = self.collector.trace_sample_ratio(asked.is_ingest);
         if let Some(trace_id) = asked.remote_trace_id.take() {
-            // Honor remote sampled decision AND deterministic ratio (TraceSampling.ts).
-            let is_kept =
-                asked.is_remote_kept != Some(false) && is_trace_id_under_ratio(&trace_id, ratio);
+            let is_callers_kept = asked.is_remote_kept != Some(false);
+            let is_kept = match sampler {
+                Some(sampler) => sampler.sends(&trace_id, Some(is_callers_kept)),
+                // Honor remote sampled decision AND deterministic ratio (TraceSampling.ts).
+                None => is_callers_kept && is_trace_id_under_ratio(&trace_id, ratio),
+            };
             return (trace_id, asked.remote_span_id.take(), is_kept);
         }
         let trace_id = next_trace_id_hex(&self.collector.id_counter);
-        let is_kept = match &asked.link {
-            Some(link) => link.sampled,
-            None => is_trace_id_under_ratio(&trace_id, ratio),
+        let is_kept = match (sampler, &asked.link) {
+            (Some(sampler), _) => sampler.sends(&trace_id, None),
+            (None, Some(link)) => link.sampled,
+            (None, None) => is_trace_id_under_ratio(&trace_id, ratio),
         };
         (trace_id, None, is_kept)
     }

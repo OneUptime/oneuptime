@@ -14,6 +14,8 @@ pub mod oldest_key_map;
 mod once;
 mod password_file;
 pub mod placeholders;
+#[cfg(test)]
+mod read_as_listed;
 pub mod settings_list;
 pub mod settings_read;
 pub mod setup;
@@ -30,7 +32,7 @@ pub use once::{each_key_once, each_once};
 pub use password_file::PasswordFile;
 pub use settings_read::{
     describe_setting_not_read, is_setting_read, setting_not_read, settings_not_read, settings_read,
-    settings_set_and_not_read, SettingNotRead,
+    settings_set_and_not_read, switches_not_understood, SettingNotRead,
 };
 pub use setup::{
     is_shipped_secret_value, ClickhouseCapacitySettings, EncryptionSettings, FirstAdminSettings,
@@ -48,6 +50,8 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use thiserror::Error;
+
+use settings_read::switch_not_understood;
 
 /// The version these crates were built at: the workspace's, which
 /// `Scripts/Install/SyncPackageVersions.js` keeps at the repository's
@@ -546,44 +550,11 @@ impl EnvSource {
         u16::try_from(parsed).unwrap_or(default)
     }
 
-    /// Parses a boolean value. When `exact_true` is `true`, only exact lowercase `"true"`
-    /// evaluates to `true` (matching `parseBooleanEnvVar({ isExact: true })`).
-    pub fn parse_bool(
-        &self,
-        key: &str,
-        default: bool,
-        exact_true: bool,
-        warnings: &mut Vec<ConfigWarning>,
-    ) -> bool {
-        let Some(raw) = self.get(key) else {
-            return default;
-        };
-        if exact_true {
-            return raw == "true";
-        }
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return default;
-        }
-        match trimmed.to_ascii_lowercase().as_str() {
-            "true" | "1" | "yes" => true,
-            "false" | "0" | "no" => false,
-            _ => {
-                push_warning(
-                    warnings,
-                    ConfigWarning {
-                        key: key.to_string(),
-                        message: format!("invalid boolean '{trimmed}', falling back to {default}"),
-                    },
-                );
-                default
-            }
-        }
-    }
-
-    /// Reads a switch as the Node release's `parseBooleanEnvVar` does: unset
-    /// or blank is `default`; `true` or `false`, in any case and with spaces
-    /// around unless `exact`; anything else is `default`, with Node's warning.
+    /// Reads a switch, by the one rule the Settings Reference, `npm run config
+    /// -- check` and Settings > Configuration know too: unset or blank is
+    /// `default`; `true` or `false`, in any case and with spaces around
+    /// unless `exact`; anything else is `default`, with a warning. `default`
+    /// and `exact` are what the list of settings says of it.
     pub fn parse_switch(
         &self,
         key: &str,
@@ -603,20 +574,21 @@ impl EnvSource {
             "true" => true,
             "false" => false,
             _ => {
-                let reason = if exact {
-                    "expected true or false, exactly as written"
-                } else {
-                    "expected true or false"
-                };
-                push_warning(warnings, ConfigWarning {
-                    key: key.to_string(),
-                    message: format!(
-                        "Invalid environment variable {key}=\"{raw}\" ({reason}). Falling back to default {default}. Set {key}=true or {key}=false."
-                    ),
-                });
+                let default_value = if default { "true" } else { "false" };
+                push_warning(
+                    warnings,
+                    switch_not_understood(key, raw, exact, Some(default_value)),
+                );
                 default
             }
         }
+    }
+
+    /// Whether the switch `name` of the list of settings is on, by what the
+    /// list says of it ([`settings_list::is_switch_on`]). The start says in
+    /// the log what cannot be read ([`switches_not_understood`]).
+    pub fn is_switch_on(&self, name: &str) -> bool {
+        settings_list::is_switch_on(name, self.get(name))
     }
 
     /// Reads one of `choices`, written exactly, as the Node release's
@@ -635,16 +607,10 @@ impl EnvSource {
         if let Some(choice) = choices.iter().find(|choice| **choice == raw) {
             return choice;
         }
-        let listed = match choices.split_last() {
-            Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
-            _ => choices.join(""),
-        };
-        push_warning(warnings, ConfigWarning {
-            key: key.to_string(),
-            message: format!(
-                "Invalid environment variable {key}=\"{raw}\" (expected {listed}, exactly as written). Falling back to default {default}."
-            ),
-        });
+        push_warning(
+            warnings,
+            choice_not_understood(key, raw, choices, ", exactly as written", default),
+        );
         default
     }
 
@@ -661,7 +627,7 @@ impl EnvSource {
     pub fn issues_free_custom_domain_certificates(&self) -> bool {
         self.get("LETS_ENCRYPT_ACCOUNT_KEY")
             .is_some_and(|key| !key.trim().is_empty())
-            || self.get("PROVISION_SSL") == Some("true")
+            || self.is_switch_on("PROVISION_SSL")
             || self
                 .get("CUSTOM_DOMAIN_CERTIFICATES")
                 .is_some_and(|value| value.trim().eq_ignore_ascii_case("letsencrypt"))
@@ -686,12 +652,35 @@ impl EnvSource {
         }
         push_warning(
             warnings,
-            ConfigWarning {
-                key: key.to_string(),
-                message: format!("unrecognized value '{raw}', falling back to '{default}'"),
-            },
+            choice_not_understood(key, &raw, allowed, "", default),
         );
         default
+    }
+}
+
+/// What is said of the setting `key` that is set to `raw`, where it takes one of `choices`,
+/// written as `how` says: what is used instead.
+fn choice_not_understood(
+    key: &str,
+    raw: &str,
+    choices: &[&str],
+    how: &str,
+    default: &str,
+) -> ConfigWarning {
+    let listed = match choices.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => choices.join(""),
+    };
+    let instead = if default.is_empty() {
+        "It is not used.".to_string()
+    } else {
+        format!("Falling back to default {default}.")
+    };
+    ConfigWarning {
+        key: key.to_string(),
+        message: format!(
+            "Invalid environment variable {key}=\"{raw}\" (expected {listed}{how}). {instead}"
+        ),
     }
 }
 
@@ -1239,14 +1228,14 @@ impl AppConfig {
             env.parse_port("REDIS_PORT", 6379, &mut warnings)
         };
 
-        let run_database_migrations_on_boot = env.parse_bool(
+        let run_database_migrations_on_boot = env.parse_switch(
             "RUN_DATABASE_MIGRATIONS_ON_BOOT",
             true,
             false,
             &mut warnings,
         );
         let disable_queue_workers =
-            env.parse_bool("DISABLE_QUEUE_WORKERS", false, true, &mut warnings);
+            env.parse_switch("DISABLE_QUEUE_WORKERS", false, false, &mut warnings);
         let ai_investigation_recording_sample_percent = u8::try_from(env.parse_int(
             AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT,
             0,
@@ -1909,13 +1898,14 @@ mod tests {
         assert_eq!(env.parse_port("K8S_PORT", 5432, &mut warnings), 5432);
         assert_eq!(env.parse_port("GOOD_PORT", 3002, &mut warnings), 8080);
 
-        assert!(!env.parse_bool("MISSING_BOOL", false, false, &mut warnings));
-        assert!(env.parse_bool("BOOL_YES", false, false, &mut warnings));
-        assert!(!env.parse_bool("BOOL_NO", true, false, &mut warnings));
-        assert!(env.parse_bool("BOOL_BLANK", true, false, &mut warnings));
-        assert!(env.parse_bool("BOOL_BAD", true, false, &mut warnings));
-        assert!(env.parse_bool("BOOL_EXACT_TRUE", false, true, &mut warnings));
-        assert!(!env.parse_bool("BOOL_EXACT_UPPER", false, true, &mut warnings));
+        assert!(!env.parse_switch("MISSING_BOOL", false, false, &mut warnings));
+        // Neither true nor false: the default, whatever else the word says.
+        assert!(!env.parse_switch("BOOL_YES", false, false, &mut warnings));
+        assert!(env.parse_switch("BOOL_NO", true, false, &mut warnings));
+        assert!(env.parse_switch("BOOL_BLANK", true, false, &mut warnings));
+        assert!(env.parse_switch("BOOL_BAD", true, false, &mut warnings));
+        assert!(env.parse_switch("BOOL_EXACT_TRUE", false, true, &mut warnings));
+        assert!(!env.parse_switch("BOOL_EXACT_UPPER", false, true, &mut warnings));
 
         assert_eq!(
             env.parse_enum("MISSING_ENUM", &["http", "https"], "http", &mut warnings),
@@ -1930,7 +1920,16 @@ mod tests {
             "http"
         );
 
-        assert_eq!(warnings.len(), 7);
+        assert_eq!(warnings.len(), 10);
+        assert_eq!(
+            warnings[9].message,
+            "Invalid environment variable ENUM_BAD=\"ftp\" (expected http or https). Falling back to default http."
+        );
+        assert_eq!(env.parse_enum("ENUM_BAD", &["http"], "", &mut warnings), "");
+        assert_eq!(
+            warnings[10].message,
+            "Invalid environment variable ENUM_BAD=\"ftp\" (expected http). It is not used."
+        );
         let cloned = warnings.clone();
         assert_eq!(cloned, warnings);
     }

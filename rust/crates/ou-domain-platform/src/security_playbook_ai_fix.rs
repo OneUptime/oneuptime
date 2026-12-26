@@ -66,7 +66,7 @@ pub fn describe_missing_readiness(readiness: &Readiness) -> String {
 fn build_readiness(pool: &PgPool, service: &Arc<PgService>, env: &EnvSource) -> CodeFixReadiness {
     let store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(service)));
     let mut warnings = Vec::new();
-    let billing_enabled = env.parse_switch("BILLING_ENABLED", false, false, &mut warnings);
+    let billing_enabled = env.parse_switch("BILLING_ENABLED", false, true, &mut warnings);
     let keeps_off_global = billing_enabled
         || env.parse_switch(
             "GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY",

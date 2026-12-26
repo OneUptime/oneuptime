@@ -21,7 +21,7 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
-use crate::{js, EnvSource};
+use crate::{js, record_invalid_setting, EnvSource};
 
 /// The list, as `npm run generate-settings` writes it.
 const SETTINGS_LIST: &str = include_str!("settings_list.json");
@@ -531,6 +531,21 @@ pub fn read_setting_value(
     }
 }
 
+/// Whether the switch `name` of the list is on when it is set to `raw`, by
+/// what the list says of it: its default, how it is spelt, and what else is
+/// read as true or false. A name the list does not hold is off.
+pub fn is_switch_on(name: &str, raw: Option<&str>) -> bool {
+    let setting = setting_definition(name).filter(|setting| setting.kind == SettingType::Boolean);
+    setting.is_some_and(|setting| {
+        let reading = read_setting_value(setting, raw);
+        if reading.state == SettingValueState::Invalid {
+            record_invalid_setting(name);
+        }
+        let value = reading.value.as_deref();
+        value.or(setting.default_value.as_deref()) == Some("true")
+    })
+}
+
 /// Whether a secret's value is one everybody knows: unset, "secret", or a
 /// placeholder `config.example.env` ships (`getSecretState`).
 pub fn secret_state(raw: Option<&str>) -> SecretState {
@@ -707,6 +722,37 @@ mod tests {
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn a_switch_is_on_as_the_list_says_of_it() {
+        for (name, raw, is_on) in [
+            ("DISABLE_UPDATE_CHECK", None, false),
+            ("DISABLE_UPDATE_CHECK", Some(" TRUE "), true),
+            ("DISABLE_UPDATE_CHECK", Some("yes"), false),
+            ("DISABLE_UPDATE_CHECK", Some("1"), false),
+            // On by default: only false turns it off.
+            ("RUN_DATABASE_MIGRATIONS_ON_BOOT", None, true),
+            ("RUN_DATABASE_MIGRATIONS_ON_BOOT", Some(""), true),
+            ("RUN_DATABASE_MIGRATIONS_ON_BOOT", Some("False"), false),
+            ("RUN_DATABASE_MIGRATIONS_ON_BOOT", Some("no"), true),
+            // Exactly as written, as the ingress reads it.
+            ("PROVISION_SSL", Some("true"), true),
+            ("PROVISION_SSL", Some("True"), false),
+            // Other words of the list.
+            ("TELEMETRY_WAIT_FOR_ASYNC_INSERT", Some("0"), false),
+            (
+                "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT",
+                Some("span_only"),
+                true,
+            ),
+            // No setting, and one that is no switch.
+            ("NOT_A_SETTING_OF_ONEUPTIME", Some("true"), false),
+            ("HOST", Some("true"), false),
+        ] {
+            assert_eq!(is_switch_on(name, raw), is_on, "{name}={raw:?}");
+        }
+        assert!(crate::invalid_settings().contains(&"DISABLE_UPDATE_CHECK".to_string()));
+    }
 
     fn definition(name: &str, kind: SettingType) -> SettingDefinition {
         SettingDefinition {

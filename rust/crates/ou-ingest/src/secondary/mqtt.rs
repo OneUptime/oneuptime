@@ -81,7 +81,7 @@ impl MqttTcpConfig {
     /// Reads MQTT TCP server configuration from registered environment variables.
     pub fn from_env(env: &EnvSource) -> Self {
         let mut warnings = Vec::new();
-        let enabled = env.parse_bool("MQTT_INGEST_ENABLED", true, false, &mut warnings);
+        let enabled = env.parse_switch("MQTT_INGEST_ENABLED", true, false, &mut warnings);
         let port_i64 = env.parse_int(
             "MQTT_INGEST_PORT",
             i64::from(DEFAULT_MQTT_INGEST_PORT),

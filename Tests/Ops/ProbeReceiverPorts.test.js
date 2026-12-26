@@ -362,11 +362,11 @@ describeWithCompose("what docker compose hands the probes", () => {
     expect(probe.environment.PROBE_SYSLOG_RECEIVER_ENABLED).toBe("false");
     expect(probe.environment.PROBE_NETFLOW_RECEIVER_PORT).toBe("9995");
     /*
-     * The Rust probe reads the switch through EnvSource::parse_bool: false,
+     * The Rust probe reads the switch through EnvSource::parse_switch: false,
      * in any case, turns the receiver off; unset or empty keeps it on.
      */
     expect(readSource("rust/crates/ou-probe/src/config.rs")).toMatch(
-      /env\.parse_bool\("PROBE_SYSLOG_RECEIVER_ENABLED",\s*true,/,
+      /env\.parse_switch\("PROBE_SYSLOG_RECEIVER_ENABLED",\s*true,/,
     );
   });
 

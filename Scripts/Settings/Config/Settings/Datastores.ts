@@ -846,7 +846,10 @@ const DatastoresSettings: SettingGroupDefinition = {
     },
     {
       name: "DATABASE_SERVER_AUTO_ARCHIVE_DAYS",
-      type: SettingType.String,
+      type: SettingType.Duration,
+      description:
+        "The days without word of a database that OneUptime found by itself, and that nobody changed, after which it is archived: at least 1.",
+      defaultValue: "7",
     },
     {
       name: "DATABASE_SERVER_AUTO_CREATE_BUDGET",
@@ -858,11 +861,17 @@ const DatastoresSettings: SettingGroupDefinition = {
     },
     {
       name: "DATABASE_SERVER_COLLECTOR_STALE_MINUTES",
-      type: SettingType.String,
+      type: SettingType.Duration,
+      description:
+        "The minutes without word from a database's collector after which its Engine metrics read Disconnected: at least 10.",
+      defaultValue: "15",
     },
     {
       name: "DATABASE_SERVER_MIN_CALLS",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description:
+        "How many calls to a database the traces must show at one look before OneUptime adds it by itself: at least 1.",
+      defaultValue: "10",
     },
     {
       name: "DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS",

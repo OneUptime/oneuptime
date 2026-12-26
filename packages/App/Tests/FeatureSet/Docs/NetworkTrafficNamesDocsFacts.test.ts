@@ -220,7 +220,7 @@ describe("Network Traffic docs: the probe's DNS lookups", () => {
 
     // On unless set to false; the namer's rate by default; no servers named.
     expect(config).toMatch(
-      /parse_bool\(\s*"PROBE_FLOW_NAME_LOOKUP_ENABLED",\s*true,/,
+      /parse_switch\(\s*"PROBE_FLOW_NAME_LOOKUP_ENABLED",\s*true,/,
     );
     expect(rows[0]![2]).toBe("true");
     expect(config).toMatch(

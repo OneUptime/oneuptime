@@ -1,5 +1,6 @@
 use super::*;
 use crate::app_metrics::{Metric, MetricKind};
+use ou_config::EnvSource;
 
 fn headers(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
@@ -436,6 +437,98 @@ fn profiling_config_derives_pyroscope_url_and_token_from_otlp_settings() {
         &std_h,
     );
     assert_eq!(fallback.auth_token.as_deref(), Some("from-std"));
+}
+
+/// What each sampler of OpenTelemetry's sends of a request without a caller's trace, of one whose
+/// caller sends its trace, and of one whose caller does not.
+#[test]
+fn opentelemetrys_sampler_decides_which_traces_are_sent() {
+    // Under a half by its id, and not.
+    let (low, high) = ("0".repeat(31) + "1", "f".repeat(8) + &"0".repeat(24));
+    let sampler = |pairs: &[(&str, &str)]| {
+        let mut warnings = Vec::new();
+        let sampler =
+            TracesSampler::from_env(&EnvSource::from_pairs(pairs.iter().copied()), &mut warnings);
+        (sampler, warnings)
+    };
+    for (name, share, sent) in [
+        ("always_on", None, [true; 6]),
+        ("always_off", None, [false; 6]),
+        ("traceidratio", None, [true; 6]),
+        (
+            "traceidratio",
+            Some("0.5"),
+            [true, false, true, false, true, false],
+        ),
+        (
+            "parentbased_always_on",
+            None,
+            [true, true, true, true, false, false],
+        ),
+        (
+            " ParentBased_Always_Off ",
+            None,
+            [false, false, true, true, false, false],
+        ),
+        (
+            "parentbased_traceidratio",
+            Some("0.5"),
+            [true, false, true, true, false, false],
+        ),
+    ] {
+        let mut set = vec![("OTEL_TRACES_SAMPLER", name)];
+        set.extend(share.map(|share| ("OTEL_TRACES_SAMPLER_ARG", share)));
+        let (sampler, warnings) = sampler(&set);
+        assert!(warnings.is_empty(), "{name}: {warnings:?}");
+        let answers = [None, Some(true), Some(false)].map(|callers| {
+            [&low, &high].map(|id| sampler.is_some_and(|sampler| sampler.sends(id, callers)))
+        });
+        assert_eq!(answers.concat(), sent, "{name} {share:?}");
+    }
+
+    assert_eq!(sampler(&[]), (None, Vec::new()));
+    // A share that is none sends all, and a sampler OneUptime has not leaves it to the shares.
+    let (all, warnings) = sampler(&[
+        ("OTEL_TRACES_SAMPLER", "traceidratio"),
+        ("OTEL_TRACES_SAMPLER_ARG", "some"),
+    ]);
+    assert_eq!(all.map(TracesSampler::ratio), Some(1.0));
+    assert_eq!(warnings[0].key, "OTEL_TRACES_SAMPLER_ARG");
+    let (none, warnings) = sampler(&[("OTEL_TRACES_SAMPLER", "jaeger_remote")]);
+    assert_eq!(none, None);
+    assert_eq!(warnings[0].key, "OTEL_TRACES_SAMPLER");
+}
+
+/// With a sampler the two shares are not used, and neither is what a job goes back to.
+#[test]
+fn a_sampler_decides_in_place_of_oneuptimes_two_shares() {
+    let collector = OwnTelemetryCollector::new();
+    let sampler = |name: &str| {
+        let env = EnvSource::from_pairs([("OTEL_TRACES_SAMPLER", name)]);
+        TracesSampler::from_env(&env, &mut Vec::new())
+    };
+    let sent = || {
+        tracing::subscriber::with_default(collector.tee_subscriber(Dispatch::none()), || {
+            drop(tracing::info_span!("a.request"));
+            drop(tracing::info_span!("an.ingest", otel.is_ingest = true));
+            let not_sent = format!("00-{}-{}-00", "a".repeat(32), "b".repeat(16));
+            drop(tracing::info_span!("a.job", otel.link = not_sent));
+            drop(tracing::info_span!("a.model", otel.always_kept = true));
+        });
+        collector.drain_spans(10).len()
+    };
+
+    collector.configure_with_ingest_ratio(false, true, false, 0.0, 0.0);
+    // The call of a model, whatever the shares.
+    assert_eq!(sent(), 1);
+    collector.set_traces_sampler(sampler("always_on"));
+    assert_eq!(sent(), 4);
+
+    collector.configure_with_ingest_ratio(false, true, false, 1.0, 1.0);
+    collector.set_traces_sampler(sampler("always_off"));
+    assert_eq!(sent(), 0);
+    collector.set_traces_sampler(None);
+    assert_eq!(sent(), 3);
 }
 
 #[test]

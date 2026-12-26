@@ -41,7 +41,7 @@ use ou_notifications::push_receipts::{ExpoPushReceiptQueue, PendingExpoPushRecei
 use ou_notifications::push_support::{
     build_expo_push_client, classify_push_device_type, deactivate_gone_push_device,
     load_or_create_vapid_keys_with_pool, push_failure_reason, push_provider, send_push_to_device,
-    DevicePushMessage, PushTransportKind, SinglePushDispatchResult, DEFAULT_VAPID_SUBJECT,
+    vapid_subject, DevicePushMessage, PushTransportKind, SinglePushDispatchResult,
 };
 use ou_notifications::rules::{
     OnCallRuleClaimInFlight, OnCallRuleClaimStore, UserOnCallPageStatus, UserRuleEvaluationPolicy,
@@ -453,9 +453,7 @@ impl LiveNotificationDispatcher {
         } else {
             None
         };
-        let vapid_subject = env
-            .get_non_empty("VAPID_SUBJECT")
-            .unwrap_or_else(|| DEFAULT_VAPID_SUBJECT.to_owned());
+        let vapid_subject = vapid_subject(&env);
         let webhook_ssrf_policy = self.effective_webhook_ssrf_policy(&env);
         let enforce_web_push_allowlist = !webhook_ssrf_policy.allow_private_networks;
         let push_tag = if page.is_test_page {

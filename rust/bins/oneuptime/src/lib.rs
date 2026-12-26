@@ -117,10 +117,7 @@ pub fn otlp_grpc_bind_addr(
     if !config.enabled_features.contains(&FeatureSet::Telemetry) {
         return Ok(None);
     }
-    if env
-        .get("RECEIVES_INGRESS_TRAFFIC")
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("false"))
-    {
+    if !env.is_switch_on("RECEIVES_INGRESS_TRAFFIC") {
         tracing::info!(
             "RECEIVES_INGRESS_TRAFFIC=false: skipping OTLP gRPC listener because this process receives no external ingress traffic"
         );
@@ -163,10 +160,7 @@ pub fn mqtt_tcp_config(
     if !config.enabled_features.contains(&FeatureSet::Telemetry) {
         return None;
     }
-    if env
-        .get("RECEIVES_INGRESS_TRAFFIC")
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("false"))
-    {
+    if !env.is_switch_on("RECEIVES_INGRESS_TRAFFIC") {
         tracing::info!(
             "RECEIVES_INGRESS_TRAFFIC=false: skipping MQTT TCP listener because this process receives no external ingress traffic"
         );
@@ -1266,7 +1260,11 @@ async fn run_args(
     }
     // Each setting set here that nothing reads, named once as the server or
     // the probe starts (#14400): it does nothing, and nothing else says so.
-    for warning in ou_config::settings_set_and_not_read(env) {
+    // And each switch that is neither true nor false: its default is used.
+    let not_as_set = ou_config::settings_set_and_not_read(env)
+        .into_iter()
+        .chain(ou_config::switches_not_understood(env));
+    for warning in not_as_set {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
 

@@ -424,7 +424,7 @@ pub(crate) fn cache_tls_enabled(
     tls: &ValkeyTls,
     warnings: &mut Vec<ConfigWarning>,
 ) -> bool {
-    env.parse_bool(
+    env.parse_switch(
         &cache_setting_name(env, "TLS_ENABLED"),
         false,
         false,
@@ -436,7 +436,7 @@ pub(crate) fn cache_tls_enabled(
 /// `RedisTlsSentinelMode`: `VALKEY_TLS_SENTINEL_MODE`, else deprecated
 /// `REDIS_TLS_SENTINEL_MODE`.
 pub(crate) fn cache_tls_sentinel_mode(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> bool {
-    env.parse_bool(
+    env.parse_switch(
         &cache_setting_name(env, "TLS_SENTINEL_MODE"),
         false,
         false,

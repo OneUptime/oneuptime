@@ -282,11 +282,11 @@ impl DatastoreConfig {
         let ca_pem = env.get_non_empty("DATABASE_SSL_CA");
         let cert_pem = env.get_non_empty("DATABASE_SSL_CERT");
         let key_pem = env.get_non_empty("DATABASE_SSL_KEY");
-        let ssl_enabled = env.parse_bool("DATABASE_SSL_ENABLED", false, false, &mut warnings);
+        let ssl_enabled = env.parse_switch("DATABASE_SSL_ENABLED", false, false, &mut warnings);
         let has_material = ca_pem.is_some() || cert_pem.is_some() || key_pem.is_some();
         // Checked unless told otherwise, when there is nothing of one's own
         // to check it with; not checked by default when there is (#12856).
-        let verify = env.parse_bool(
+        let verify = env.parse_switch(
             "DATABASE_SSL_REJECT_UNAUTHORIZED",
             !has_material,
             false,
@@ -323,8 +323,8 @@ impl DatastoreConfig {
         let tls_ca = env.get_non_empty("CLICKHOUSE_TLS_CA");
         let tls_cert = env.get_non_empty("CLICKHOUSE_TLS_CERT");
         let tls_key = env.get_non_empty("CLICKHOUSE_TLS_KEY");
-        let https = env.parse_bool("CLICKHOUSE_IS_HOST_HTTPS", false, false, &mut warnings)
-            || env.parse_bool("CLICKHOUSE_TLS_ENABLED", false, false, &mut warnings)
+        let https = env.parse_switch("CLICKHOUSE_IS_HOST_HTTPS", false, false, &mut warnings)
+            || env.parse_switch("CLICKHOUSE_TLS_ENABLED", false, false, &mut warnings)
             || tls_ca.is_some()
             || (tls_cert.is_some() && tls_key.is_some());
         let clickhouse = ClickHouseSettings {

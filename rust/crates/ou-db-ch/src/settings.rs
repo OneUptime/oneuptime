@@ -645,19 +645,14 @@ impl ClickHouseInsertSettings {
     /// ClickHouse async-insert and fan-in concurrency settings through `EnvSource`.
     pub fn from_env(env: &EnvSource) -> Self {
         let mut warnings = Vec::new();
-        let mut wait_for_async_insert = env.parse_bool(
-            "TELEMETRY_WAIT_FOR_ASYNC_INSERT",
-            true,
+        let does_every_insert_wait = env.is_switch_on("TELEMETRY_WAIT_FOR_ASYNC_INSERT");
+        // The telemetry writer's own, where it is set, decides for its inserts.
+        let wait_for_async_insert = env.parse_switch(
+            "TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT",
+            does_every_insert_wait,
             false,
             &mut warnings,
         );
-        if let Some(writer_override) = env.get_non_empty("TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT") {
-            match writer_override.to_ascii_lowercase().as_str() {
-                "true" | "1" => wait_for_async_insert = true,
-                "false" | "0" => wait_for_async_insert = false,
-                _ => {}
-            }
-        }
         let max_data_size = u64::try_from(env.parse_int(
             "TELEMETRY_ASYNC_INSERT_MAX_DATA_SIZE_BYTES",
             i64::try_from(DEFAULT_ASYNC_INSERT_MAX_DATA_SIZE_BYTES).unwrap_or(i64::MAX),
@@ -867,7 +862,7 @@ mod tests {
 
         let env_writer_override = EnvSource::from_pairs([
             ("TELEMETRY_WAIT_FOR_ASYNC_INSERT", "false"),
-            ("TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT", "1"),
+            ("TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT", " True "),
         ]);
         let overridden = ClickHouseInsertSettings::from_env(&env_writer_override);
         assert!(overridden.wait_for_async_insert);

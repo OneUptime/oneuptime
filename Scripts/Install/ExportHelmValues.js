@@ -1183,6 +1183,8 @@ const SETTINGS = {
     path: "openTelemetryExporter.ingestTracesSampleRatio",
     as: asNumber,
   },
+  OTEL_TRACES_SAMPLER: { extraEnv: true },
+  OTEL_TRACES_SAMPLER_ARG: { extraEnv: true },
   OPENTELEMETRY_PROMETHEUS_PORT: {
     path: "metrics.prometheus.port",
     as: asInteger,

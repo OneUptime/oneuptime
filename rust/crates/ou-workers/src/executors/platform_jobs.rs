@@ -295,12 +295,7 @@ pub async fn instance_check_in(
         return Ok(0);
     }
     let now = Utc::now();
-    let disabled = deps.billing_enabled
-        || deps
-            .env
-            .get_non_empty("DISABLE_INSTANCE_CHECK_IN")
-            .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
-    if disabled {
+    if deps.billing_enabled || deps.env.is_switch_on("DISABLE_INSTANCE_CHECK_IN") {
         return Ok(0);
     }
     let version = deps

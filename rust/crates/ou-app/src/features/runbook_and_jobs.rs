@@ -663,7 +663,7 @@ pub(crate) fn runbook_http_ssrf_policy(env: &EnvSource) -> SsrfPolicy {
     let mut warnings = Vec::new();
     let block_private = env.parse_switch(
         "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-        billing_enabled,
+        false,
         false,
         &mut warnings,
     );

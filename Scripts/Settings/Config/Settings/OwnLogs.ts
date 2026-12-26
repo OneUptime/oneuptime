@@ -256,6 +256,43 @@ const OwnLogsSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "OTEL_TRACES_SAMPLER",
+      type: SettingType.Enum,
+      description:
+        "Which of OneUptime's own traces are sent, by one of OpenTelemetry's samplers instead of the two shares above. Empty leaves it to the shares.",
+      values: [
+        "always_on",
+        "always_off",
+        "traceidratio",
+        "parentbased_always_on",
+        "parentbased_always_off",
+        "parentbased_traceidratio",
+      ],
+      readBy: [SettingReader.App, SettingReader.Probe, SettingReader.Runner],
+      template: {
+        value: "",
+        isNewBlock: true,
+        comment: [
+          "One of OpenTelemetry's samplers instead of the two shares: always_on,",
+          "always_off, traceidratio, parentbased_always_on, parentbased_always_off or",
+          "parentbased_traceidratio. The two with traceidratio send the share of traces",
+          "in OTEL_TRACES_SAMPLER_ARG, from 0 to 1, or all of them when it is empty. The",
+          "ones with parentbased send a trace that a caller began when the caller does.",
+        ],
+      },
+    },
+    {
+      name: "OTEL_TRACES_SAMPLER_ARG",
+      type: SettingType.Number,
+      description:
+        "The share of traces, from 0 to 1, that OTEL_TRACES_SAMPLER sends when it is traceidratio or parentbased_traceidratio. Empty sends them all.",
+      min: 0,
+      readBy: [SettingReader.App, SettingReader.Probe, SettingReader.Runner],
+      template: {
+        value: "",
+      },
+    },
+    {
       name: "OPENTELEMETRY_PROMETHEUS_PORT",
       type: SettingType.Integer,
       helm: "metrics.prometheus.port",
@@ -295,7 +332,13 @@ const OwnLogsSettings: SettingGroupDefinition = {
     {
       name: "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT",
       type: SettingType.Boolean,
-      isExact: true,
+      // OpenTelemetry's own words for it.
+      aliases: {
+        span_only: "true",
+        event_only: "true",
+        span_and_event: "true",
+        no_content: "false",
+      },
       helm: "openTelemetryExporter.captureAiMessageContent",
       template: {
         value: "false",
@@ -340,7 +383,6 @@ const OwnLogsSettings: SettingGroupDefinition = {
     {
       name: "ENABLE_PROFILING_FOR_APP",
       type: SettingType.Boolean,
-      isExact: true,
       helm: [
         "app.enableProfiling",
         "worker.enableProfiling",
@@ -358,7 +400,6 @@ const OwnLogsSettings: SettingGroupDefinition = {
     {
       name: "ENABLE_PROFILING_FOR_PROBE",
       type: SettingType.Boolean,
-      isExact: true,
       readBy: [SettingReader.Probe],
       helm: "probes.one.enableProfiling",
       template: {
@@ -368,7 +409,6 @@ const OwnLogsSettings: SettingGroupDefinition = {
     {
       name: "ENABLE_PROFILING_FOR_RUNNER",
       type: SettingType.Boolean,
-      isExact: true,
       readBy: [SettingReader.Runner],
       helm: "globalRunner.enableProfiling",
       template: {

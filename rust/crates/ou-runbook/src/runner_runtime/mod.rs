@@ -17,7 +17,7 @@ use ou_runtime::own_telemetry::{
     describe_signals_exported_without_a_header, describe_unreadable_otlp_headers,
     exports_otlp_signal, read_bounded_ms, read_k8s_service_account_namespace, read_otlp_headers,
     read_prometheus_port, read_standard_otlp_headers, resolve_otlp_signal_headers,
-    service_resource_attributes, OtlpResourceAttribute, OtlpSignal, ProfilingConfig,
+    service_resource_attributes, OtlpResourceAttribute, OtlpSignal, ProfilingConfig, TracesSampler,
     NOT_SERVED_WITH_TELEMETRY_OFF, OTLP_ENDPOINT_SETTING, OTLP_HEADERS_SETTING, OTLP_SIGNALS,
     PROFILING_MISSING_ENDPOINT_WARNING, PROMETHEUS_PORT_SETTING,
 };
@@ -360,6 +360,9 @@ pub struct RunnerConfig {
     /// Trace sampling ratio (`OPENTELEMETRY_TRACES_SAMPLE_RATIO`, `0.0..=1.0`, default `1.0`).
     #[serde(default = "default_otlp_traces_sample_ratio")]
     pub otlp_traces_sample_ratio: f64,
+    /// The sampler that decides in its place (`OTEL_TRACES_SAMPLER`).
+    #[serde(default)]
+    pub otlp_traces_sampler: Option<TracesSampler>,
     /// Optional dedicated Prometheus scrape port (`OPENTELEMETRY_PROMETHEUS_PORT`).
     #[serde(default)]
     pub prometheus_port: Option<u16>,
@@ -554,8 +557,7 @@ impl RunnerConfig {
         );
         let metrics_port = read_port(env, &mut warnings);
 
-        let is_global_runner =
-            parse_opt_bool_env(env, "ONEUPTIME_RUNNER_IS_GLOBAL").unwrap_or(false);
+        let is_global_runner = read_switch(env, "ONEUPTIME_RUNNER_IS_GLOBAL", &mut warnings);
         // Node's `IS_KUBERNETES_AGENT_MODE` (Runner/Config.ts): a Runner
         // without an id whose chart gives it its cluster's name and an
         // ingestion key; the Rust-only switch can turn the mode on too, never
@@ -567,9 +569,9 @@ impl RunnerConfig {
             env.get_non_empty("ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION");
         let uses_legacy_k8s_registration =
             runner_id.is_none() && cluster_identifier.is_some() && ingestion_key.is_some();
-        let is_kubernetes_agent_mode = parse_opt_bool_env(env, "ONEUPTIME_KUBERNETES_AGENT_MODE")
-            == Some(true)
-            || uses_legacy_k8s_registration;
+        let is_kubernetes_agent_mode =
+            read_switch(env, "ONEUPTIME_KUBERNETES_AGENT_MODE", &mut warnings)
+                || uses_legacy_k8s_registration;
         if uses_legacy_k8s_registration {
             warnings.push(KUBERNETES_AGENT_REGISTRATION_DEPRECATED_WARNING.to_string());
         }
@@ -659,6 +661,7 @@ impl RunnerConfig {
             otlp_metric_export_timeout_ms: telemetry.otlp_metric_export_timeout_ms,
             otlp_metrics_delta: telemetry.otlp_metrics_delta,
             otlp_traces_sample_ratio: telemetry.otlp_traces_sample_ratio,
+            otlp_traces_sampler: telemetry.otlp_traces_sampler,
             prometheus_port: telemetry.prometheus_port,
             prometheus_host: telemetry.prometheus_host,
             telemetry_resource: telemetry.telemetry_resource,
@@ -924,15 +927,14 @@ fn parse_kubectl_switch(env: &EnvSource, key: &str, is_kubernetes_agent_mode: bo
     }
 }
 
-/// A Rust-only switch (`ONEUPTIME_RUNNER_IS_GLOBAL`,
-/// `ONEUPTIME_KUBERNETES_AGENT_MODE`): "true", "1" or "yes" turn it on.
-fn parse_opt_bool_env(env: &EnvSource, key: &str) -> Option<bool> {
-    let raw = env.get_non_empty(key)?;
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "true" | "1" | "yes" => Some(true),
-        "false" | "0" | "no" => Some(false),
-        _ => None,
-    }
+/// A switch that is off by default, by the rule of every OneUptime setting:
+/// true or false, in any case. Another value keeps it off, and `warnings`
+/// says so.
+fn read_switch(env: &EnvSource, key: &str, warnings: &mut Vec<String>) -> bool {
+    let mut refused = Vec::new();
+    let is_on = env.parse_switch(key, false, false, &mut refused);
+    warnings.extend(refused.into_iter().map(|warning| warning.message));
+    is_on
 }
 
 /// A whole-number setting, read as Node's `NumberUtil.parseNumberWithDefault`
@@ -1129,6 +1131,7 @@ struct ParsedRunnerTelemetry {
     otlp_metric_export_timeout_ms: u64,
     otlp_metrics_delta: bool,
     otlp_traces_sample_ratio: f64,
+    otlp_traces_sampler: Option<TracesSampler>,
     prometheus_port: Option<u16>,
     prometheus_host: String,
     telemetry_resource: Vec<OtlpResourceAttribute>,
@@ -1142,8 +1145,8 @@ fn parse_runner_telemetry_from_env(
     runner_version: &str,
     warnings: &mut Vec<String>,
 ) -> ParsedRunnerTelemetry {
-    let disable_telemetry = parse_opt_bool_env(env, "DISABLE_TELEMETRY").unwrap_or(false);
-    let enable_profiling = parse_opt_bool_env(env, "ENABLE_PROFILING").unwrap_or(false);
+    let disable_telemetry = read_switch(env, "DISABLE_TELEMETRY", warnings);
+    let enable_profiling = read_switch(env, "ENABLE_PROFILING", warnings);
     let otlp_endpoint = env
         .get_non_empty(OTLP_ENDPOINT_SETTING)
         .or_else(|| env.get_non_empty("OTEL_EXPORTER_OTLP_ENDPOINT"))
@@ -1224,6 +1227,9 @@ fn parse_runner_telemetry_from_env(
         .is_some_and(|pref| pref.trim().eq_ignore_ascii_case("delta"));
     let otlp_traces_sample_ratio =
         parse_trace_sample_ratio(env, "OPENTELEMETRY_TRACES_SAMPLE_RATIO", warnings);
+    let mut not_understood = Vec::new();
+    let otlp_traces_sampler = TracesSampler::from_env(env, &mut not_understood);
+    warnings.extend(not_understood.into_iter().map(|warning| warning.message));
     let prometheus_port = match read_prometheus_port(env.get(PROMETHEUS_PORT_SETTING)) {
         Ok(Some(_port)) if disable_telemetry => {
             warnings.push(NOT_SERVED_WITH_TELEMETRY_OFF.to_string());
@@ -1280,6 +1286,7 @@ fn parse_runner_telemetry_from_env(
         otlp_metric_export_timeout_ms,
         otlp_metrics_delta,
         otlp_traces_sample_ratio,
+        otlp_traces_sampler,
         prometheus_port,
         prometheus_host,
         telemetry_resource,
