@@ -243,6 +243,7 @@ export const RUN_RECORD_RESOLVED_SENTENCES: Readonly<
 export const LOG_OWN_LINE_SENTENCES: Readonly<{
   runScheduled: string;
   runStarted: string;
+  runFirstLevelPaged: string;
   runPagingStarted: string;
   runTimedOut: string;
   runNeverStarted: string;
@@ -272,6 +273,7 @@ export const LOG_OWN_LINE_SENTENCES: Readonly<{
 }> = {
   runScheduled: translationKey("Scheduled to start."),
   runStarted: translationKey("Execution started."),
+  runFirstLevelPaged: translationKey("First escalation rule executed."),
   runPagingStarted: translationKey("Paging started."),
   runTimedOut: translationKey("Timed out: this run did not finish starting."),
   runNeverStarted: translationKey("Timed out: this run never started."),
@@ -832,6 +834,7 @@ const WHOLE_LINE_SENTENCES: Readonly<
 > = {
   [OnCallLogLineCode.RunScheduled]: "runScheduled",
   [OnCallLogLineCode.RunStarted]: "runStarted",
+  [OnCallLogLineCode.RunFirstLevelPaged]: "runFirstLevelPaged",
   [OnCallLogLineCode.RunPagingStarted]: "runPagingStarted",
   [OnCallLogLineCode.RunTimedOut]: "runTimedOut",
   [OnCallLogLineCode.RunNeverStarted]: "runNeverStarted",

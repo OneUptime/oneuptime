@@ -55,6 +55,7 @@ import {
   ON_CALL_POLICY_RUN_NEVER_STARTED_MESSAGE,
   ON_CALL_POLICY_RUN_TIMED_OUT_MESSAGE,
   ON_CALL_RUN_EXECUTION_STARTED_MESSAGE,
+  ON_CALL_RUN_FIRST_LEVEL_PAGED_MESSAGE,
   ON_CALL_RUN_PAGING_STARTED_MESSAGE,
   ON_CALL_RUN_SCHEDULED_MESSAGE,
   readUserOnCallLogHandedOverMinutes,
@@ -113,6 +114,8 @@ export enum OnCallLogLineCode {
   RunScheduled = "RunScheduled",
   // A policy's run going through its escalation rules.
   RunStarted = "RunStarted",
+  // The same once its first escalation rule paged its people.
+  RunFirstLevelPaged = "RunFirstLevelPaged",
   // A direct page or a test page paging its people.
   RunPagingStarted = "RunPagingStarted",
   // A policy's run that did not finish starting, timed out.
@@ -626,6 +629,7 @@ function readOutOfTries(message: string): OnCallLogLine | null {
 const WHOLE_LINES: ReadonlyArray<[string, OnCallLogLineCode]> = [
   [ON_CALL_RUN_SCHEDULED_MESSAGE, OnCallLogLineCode.RunScheduled],
   [ON_CALL_RUN_EXECUTION_STARTED_MESSAGE, OnCallLogLineCode.RunStarted],
+  [ON_CALL_RUN_FIRST_LEVEL_PAGED_MESSAGE, OnCallLogLineCode.RunFirstLevelPaged],
   [ON_CALL_RUN_PAGING_STARTED_MESSAGE, OnCallLogLineCode.RunPagingStarted],
   [ON_CALL_POLICY_RUN_TIMED_OUT_MESSAGE, OnCallLogLineCode.RunTimedOut],
   [ON_CALL_POLICY_RUN_NEVER_STARTED_MESSAGE, OnCallLogLineCode.RunNeverStarted],
