@@ -8,11 +8,14 @@ use super::{
     InteractionProps, Map, NaiveDate, PgPool, PgRow, TimeZone, UpdateBy, Utc, Uuid, Value,
 };
 use crate::probe_pending_work;
+use async_trait::async_trait;
 use chrono::Timelike;
 use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::relation_id;
+use ou_db_pg::writes_with_record::WritesWithRecord;
 use serde_json::json;
+use sqlx::PgConnection;
 use std::collections::{BTreeSet, HashSet};
 
 const MINIMUM_MONITORING_INTERVAL_IN_SECONDS: i64 = 60;
@@ -732,7 +735,7 @@ pub(super) fn resolve_next_ping_at(
 
 /// Returns `true` when `monitor_type` is evaluated by the telemetry worker
 /// (`MonitorTypeHelper.isTelemetryMonitor`).
-pub(super) fn is_telemetry_monitor(monitor_type: &str) -> bool {
+fn is_telemetry_monitor(monitor_type: &str) -> bool {
     TELEMETRY_MONITOR_TYPES.contains(&monitor_type)
 }
 
@@ -1427,106 +1430,96 @@ pub(super) async fn make_due_now_for_monitors(
     }
 }
 
-/// Reschedules every `MonitorProbe.nextPingAt` for `monitor_id` to the next run of
-/// `monitoring_interval` and marks affected probes pending (`MonitorProbeService.updateNextPingAtForMonitor`).
-pub(super) async fn update_next_ping_at_for_monitor(
-    ctx: HookContext<'_>,
-    cache: Option<&dyn HookCache>,
-    monitor_id: &str,
-    monitoring_interval: Option<&str>,
-) {
-    let Some(mp_table) = find_table("MonitorProbe") else {
-        return;
-    };
-    let mut query = Map::new();
-    query.insert(
-        "monitorId".to_string(),
-        Value::String(monitor_id.to_string()),
-    );
-    let mut select = Map::new();
-    select.insert("_id".to_string(), Value::Bool(true));
-    select.insert("probeId".to_string(), Value::Bool(true));
+/// Why a monitor keeps its interval when its next check cannot be written with a new one.
+const NEXT_CHECK_NOT_WRITTEN: &str = "The monitor still has its old interval: the time of its next check could not be saved with the new one. Nothing was changed. Please try again.";
 
-    let Ok(found) = ctx
-        .service
-        .find_by(
-            mp_table,
-            query,
-            Some(&select),
-            None,
-            0,
-            MONITOR_PROBE_LIMIT_PER_PROJECT,
-            &root_no_hooks(),
-            false,
-        )
-        .await
-    else {
-        return;
-    };
+/// When a monitor is checked next, written with its interval: a new one counts from the change
+/// (`MonitorProbeService.updateNextPingAtForMonitor`, `MonitorService.rescheduleTelemetryMonitor`).
+#[derive(Debug)]
+pub(super) struct NextCheck;
 
-    let now = Utc::now();
-    let fallback = now + ChronoDuration::minutes(1);
-    let next_ping = resolve_next_ping_at(monitoring_interval, now, fallback);
-    let next_ping_str = next_ping.to_rfc3339();
-    let mut probe_ids = Vec::new();
-
-    for row in &found.rows {
-        let Some(probe_id) = row.get("probeId").and_then(relation_id::read) else {
-            continue;
-        };
-        probe_ids.push(probe_id);
-        let Some(row_id) = row.get("_id").and_then(relation_id::read) else {
-            continue;
-        };
-        let mut upd_q = Map::new();
-        upd_q.insert("_id".to_string(), Value::String(row_id));
-        let mut upd_d = PgRow::new();
-        upd_d.insert(
-            "nextPingAt".to_string(),
-            Value::String(next_ping_str.clone()),
-        );
-        let _ = ctx
-            .service
-            .update_by(mp_table, UpdateBy::new(upd_q, upd_d, root_no_hooks()))
-            .await;
+#[async_trait]
+impl WritesWithRecord for NextCheck {
+    fn columns(&self) -> &'static [&'static str] {
+        &["_id", "monitorType", "monitoringInterval"]
     }
 
-    mark_probes_pending(cache, probe_ids).await;
+    async fn write(
+        &self,
+        connection: &mut PgConnection,
+        _before: &PgRow,
+        after: &PgRow,
+    ) -> Result<(), DbError> {
+        let text = |column: &str| after.get(column).and_then(Value::as_str);
+        let Some(monitor_id) = text("_id").and_then(|id| Uuid::parse_str(id).ok()) else {
+            return Ok(());
+        };
+        let (monitor_type, interval) = (text("monitorType"), text("monitoringInterval"));
+        write_next_check(connection, monitor_id, monitor_type, interval)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, %monitor_id, "a monitor's next check was not written with its new interval");
+                DbError::ServiceUnavailable(NEXT_CHECK_NOT_WRITTEN.to_string())
+            })
+    }
 }
 
-/// Reschedules a telemetry monitor's `telemetryMonitorNextMonitorAt` using compare-and-set
-/// (`MonitorService.rescheduleTelemetryMonitor`). Leaves `NULL` (due now) untouched.
-pub(super) async fn reschedule_telemetry_monitor(
-    pool: Option<&PgPool>,
+/// Moves the next check of a monitor, by its probes and, where it reads telemetry, by the server,
+/// to the first run of `interval` from now on. A telemetry monitor that is due (`NULL`) stays due.
+async fn write_next_check(
+    connection: &mut PgConnection,
     monitor_id: Uuid,
-    monitoring_interval: Option<&str>,
-    stored_next_at: Option<DateTime<Utc>>,
+    monitor_type: Option<&str>,
+    interval: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let now = Utc::now();
+    if interval.is_some_and(|interval| !interval.trim().is_empty()) {
+        let next = resolve_next_ping_at(interval, now, now + ChronoDuration::minutes(1));
+        sqlx::query(
+            r#"UPDATE "MonitorProbe" SET "nextPingAt" = $2
+               WHERE "monitorId" = $1 AND "probeId" IS NOT NULL AND "deletedAt" IS NULL"#,
+        )
+        .bind(monitor_id)
+        .bind(next)
+        .execute(&mut *connection)
+        .await?;
+    }
+    if monitor_type.is_some_and(is_telemetry_monitor) {
+        let next = telemetry_next_run_at(&monitor_id.to_string(), interval, now);
+        sqlx::query(
+            r#"UPDATE "Monitor" SET "telemetryMonitorNextMonitorAt" = $2
+               WHERE "_id" = $1 AND "telemetryMonitorNextMonitorAt" IS NOT NULL"#,
+        )
+        .bind(monitor_id)
+        .bind(next)
+        .execute(&mut *connection)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Tells the probes of `monitor_ids` that a check of theirs may be due sooner than they were told
+/// (#12311). One that is not told asks again by itself within five minutes.
+pub(super) async fn tell_probes_of_next_checks(
+    pool: Option<&PgPool>,
+    cache: Option<&dyn HookCache>,
+    monitor_ids: &[Uuid],
 ) {
-    let Some(expected_next_at) = stored_next_at else {
+    let (Some(pool), Some(_)) = (pool, cache) else {
         return;
     };
-    let Some(pool) = pool else {
-        return;
-    };
-    let next_run = telemetry_next_run_at(&monitor_id.to_string(), monitoring_interval, Utc::now());
-    if let Err(err) = sqlx::query(
-        r#"UPDATE "Monitor"
-           SET "telemetryMonitorNextMonitorAt" = $2
-           WHERE "_id" = $1
-             AND "telemetryMonitorNextMonitorAt" = $3
-             AND "deletedAt" IS NULL"#,
+    let probes: Result<Vec<String>, sqlx::Error> = sqlx::query_scalar(
+        r#"SELECT DISTINCT "probeId"::text FROM "MonitorProbe"
+           WHERE "monitorId" = ANY($1) AND "probeId" IS NOT NULL AND "deletedAt" IS NULL"#,
     )
-    .bind(monitor_id)
-    .bind(next_run)
-    .bind(expected_next_at)
-    .execute(pool)
-    .await
-    {
-        tracing::error!(
-            monitor_id = %monitor_id,
-            error = %err,
-            "MonitorHooks: reschedule_telemetry_monitor failed"
-        );
+    .bind(monitor_ids)
+    .fetch_all(pool)
+    .await;
+    match probes {
+        Ok(probes) => mark_probes_pending(cache, probes).await,
+        Err(error) => {
+            tracing::warn!(%error, "the probes of monitors with a new interval could not be told");
+        }
     }
 }
 

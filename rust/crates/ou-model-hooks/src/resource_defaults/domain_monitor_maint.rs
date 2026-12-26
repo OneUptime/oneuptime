@@ -2,12 +2,11 @@
 
 use super::monitor_lifecycle_helpers::{
     apply_update_provenance_and_tie_source, delete_status_page_resources_of_monitors,
-    extract_monitor_step_ids, find_bound_network_device_ids, is_telemetry_monitor, is_written,
-    lifts_a_pause, make_due_now_for_monitors, prune_stale_last_monitoring_log_entries,
-    reschedule_telemetry_monitor, stamp_create_provenance_and_tie_source,
-    update_next_ping_at_for_monitor, validate_and_normalize_monitoring_interval,
-    validate_incoming_email_custom_local_part_create,
-    validate_incoming_email_custom_local_part_update, MONITOR_TEMPLATE_RELATION_KEYS,
+    extract_monitor_step_ids, find_bound_network_device_ids, is_written, lifts_a_pause,
+    make_due_now_for_monitors, prune_stale_last_monitoring_log_entries,
+    stamp_create_provenance_and_tie_source, tell_probes_of_next_checks,
+    validate_and_normalize_monitoring_interval, validate_incoming_email_custom_local_part_create,
+    validate_incoming_email_custom_local_part_update, NextCheck, MONITOR_TEMPLATE_RELATION_KEYS,
 };
 use super::*;
 use crate::monitor_steps::{
@@ -930,6 +929,7 @@ impl ModelHooks for MonitorHooks {
             update_by
                 .data
                 .insert("monitoringInterval".to_string(), normalized);
+            update_by.writes.push(Arc::new(NextCheck));
         }
 
         if update_by.data.contains_key("incomingEmailCustomLocalPart") {
@@ -1088,61 +1088,13 @@ impl ModelHooks for MonitorHooks {
             make_due_now_for_monitors(pool, self.cache.as_deref(), updated_ids).await;
         }
 
-        // 2. If monitoringInterval was written, reschedule MonitorProbes and telemetry monitors.
-        let interval_written = data.contains_key("monitoringInterval");
-        let interval_truthy = data
+        // 2. A new interval moved the next check of each monitor with it.
+        let has_interval = data
             .get("monitoringInterval")
             .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
-
-        if interval_written {
-            if let Some(pool) = pool {
-                let rows: Result<
-                    Vec<(Uuid, Option<String>, Option<String>, Option<DateTime<Utc>>)>,
-                    sqlx::Error,
-                > = sqlx::query_as(
-                    r#"SELECT "_id", "monitorType", "monitoringInterval", "telemetryMonitorNextMonitorAt"
-                       FROM "Monitor"
-                       WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
-                )
-                .bind(updated_ids)
-                .fetch_all(pool)
-                .await;
-
-                if let Ok(monitors) = rows {
-                    for (mid, mtype, interval, next_at) in monitors {
-                        if interval_truthy {
-                            update_next_ping_at_for_monitor(
-                                ctx,
-                                self.cache.as_deref(),
-                                &mid.to_string(),
-                                interval.as_deref(),
-                            )
-                            .await;
-                        }
-                        if mtype.as_deref().is_some_and(is_telemetry_monitor) {
-                            reschedule_telemetry_monitor(
-                                Some(pool),
-                                mid,
-                                interval.as_deref(),
-                                next_at,
-                            )
-                            .await;
-                        }
-                    }
-                }
-            } else if interval_truthy {
-                let interval_str = data.get("monitoringInterval").and_then(Value::as_str);
-                for mid in updated_ids {
-                    update_next_ping_at_for_monitor(
-                        ctx,
-                        self.cache.as_deref(),
-                        &mid.to_string(),
-                        interval_str,
-                    )
-                    .await;
-                }
-            }
+            .is_some_and(|interval| !interval.trim().is_empty());
+        if has_interval {
+            tell_probes_of_next_checks(pool, self.cache.as_deref(), updated_ids).await;
         }
 
         // 3. If monitorSteps was written, prune stale entries from MonitorProbe.lastMonitoringLog,
