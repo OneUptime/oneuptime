@@ -1506,20 +1506,23 @@ async fn a_monitor_on_what_replaces_server_side_latency_has_nothing_more_read() 
 }
 
 /// The connection streams, and its event hubs last delivered the subscription's machines'
-/// metrics at `last_at`.
-async fn streams_machines(w: &World, last_at: DateTime<Utc>) -> TestResult {
+/// metrics at `last_at`; its own reads write them when `own_reads` says so.
+async fn streams_machines(w: &World, last_at: DateTime<Utc>, own_reads: Value) -> TestResult {
     sqlx::query(
         r#"UPDATE "CloudConnection" SET "streamKeyCreatedAt" = $2, "streamSummary" = $3
            WHERE "_id" = $1"#,
     )
     .bind(w.connection_id)
     .bind(last_at - Duration::days(1))
-    .bind(json!({ "metricSources": [{
-        "accountId": SUBSCRIPTION,
-        "region": "westeurope",
-        "namespaces": ["Microsoft.Compute/virtualMachines"],
-        "lastAt": iso(last_at),
-    }]}))
+    .bind(json!({
+        "metricSources": [{
+            "accountId": SUBSCRIPTION,
+            "region": "westeurope",
+            "namespaces": ["Microsoft.Compute/virtualMachines"],
+            "lastAt": iso(last_at),
+        }],
+        "ownReads": own_reads,
+    }))
     .execute(&w.pool)
     .await?;
     Ok(())
@@ -1530,7 +1533,7 @@ async fn what_the_subscription_s_event_hubs_delivered_lately_is_left_to_the_stre
     let (_db, pool) = or_skip!(fresh_pool().await?);
     let now = time("2026-12-18T10:07:30Z");
     let w = world(pool.clone(), now).await?;
-    streams_machines(&w, now - Duration::minutes(1)).await?;
+    streams_machines(&w, now - Duration::minutes(1), json!([])).await?;
     let pulled = w.read(now).await?;
     assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
     let imported = w.ingest.imported.lock().clone();
@@ -1559,8 +1562,8 @@ async fn what_the_subscription_s_event_hubs_delivered_lately_is_left_to_the_stre
     );
 
     // A stream quiet for a quarter of an hour writes nothing: the read writes everything again.
-    let quiet = world(pool, now).await?;
-    streams_machines(&quiet, now - Duration::minutes(16)).await?;
+    let quiet = world(pool.clone(), now).await?;
+    streams_machines(&quiet, now - Duration::minutes(16), json!([])).await?;
     let pulled = quiet.read(now).await?;
     assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
     let imported = quiet.ingest.imported.lock().clone();
@@ -1569,5 +1572,19 @@ async fn what_the_subscription_s_event_hubs_delivered_lately_is_left_to_the_stre
         vec![(VM.to_string(), 12.5), (VM.to_string(), 40.0)]
     );
     assert_eq!(pulled.summary["pointsWritten"], 4, "{}", pulled.summary);
+
+    // The region's event hub is far behind since a time between the two points: the read writes
+    // what was measured from then on.
+    let behind = world(pool, now).await?;
+    let since = json!([{ "region": "westeurope", "from": "2026-12-18T09:00:30.000Z" }]);
+    streams_machines(&behind, now - Duration::minutes(1), since).await?;
+    let pulled = behind.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    let imported = behind.ingest.imported.lock().clone();
+    assert_eq!(
+        points_of(&imported, "azure_percentage_cpu_average"),
+        vec![(VM.to_string(), 40.0)]
+    );
+    assert_eq!(pulled.summary["pointsWritten"], 3, "{}", pulled.summary);
     Ok(())
 }

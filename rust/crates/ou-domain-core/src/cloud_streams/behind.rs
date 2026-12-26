@@ -5,14 +5,23 @@
 //! The connection says both (`streamSummary.behind` and `.lost`), and the project's owners are
 //! emailed: once half of the time is over that an event hub keeps what still waits in it, and
 //! when events were lost - about each once a day at most ([`email_owners`]).
+//!
+//! While a region is far behind, the connection's own reads write its metrics, so that charts and
+//! monitors do not wait for the event hub (`.ownReads`). Both sides go by when a datapoint was
+//! measured: from the time on that a read of the event hubs said so, which is later than all that
+//! either side has written by then.
 
 use super::event_hubs::{EventHubNamespace, EventHubsRead};
 use super::stream_summary::iso;
+use crate::cloud_reads::streamed::CLOUD_STREAM_ACTIVE_WINDOW_MS;
 use crate::cloud_savings::notify::{day_of, email_owners, OwnersEmail};
 use chrono::{DateTime, TimeDelta, Utc};
 use ou_markdown::safe_html_escape;
 use ou_notifications::email_service::MailService;
-use ou_telemetry::cloud_stream_summary::{CloudStreamBehind, CloudStreamLoss, CloudStreamSummary};
+use ou_telemetry::cloud_stream_summary::{
+    CloudStreamBehind, CloudStreamLoss, CloudStreamOwnReads, CloudStreamSummary,
+    CLOUD_STREAM_MAX_SOURCES,
+};
 use ou_workers::executors::owner_notifications::resolve_project_owner_user_ids;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
@@ -25,11 +34,61 @@ const LOST_KIND: &str = "CloudStreamEventsLost";
 /// What both emails say can be done.
 const WHAT_TO_DO: &str = "To keep more time, have the event hubs keep their events longer, up to seven days, or send less to them: the logs of a busy storage account are every request it answers. The guide \"Stream Azure Monitor Metrics and Logs\" says how, under \"The connection says Stream behind or Events lost\".";
 
-/// Which event hubs are behind, and what each let go of unread in the last week.
+/// How long the events of a region wait before the connection's own reads write its metrics: as
+/// long as they leave them to a stream that has gone quiet.
+const FAR_BEHIND: TimeDelta = TimeDelta::milliseconds(CLOUD_STREAM_ACTIVE_WINDOW_MS);
+/// How long it is known which metrics the reads wrote: longer than a read goes back, and than a
+/// cloud takes to send what it measured.
+const OWN_READS_KEPT: TimeDelta = TimeDelta::days(1);
+
+/// Which event hubs are behind, what each let go of unread in the last week, and when the
+/// connection's own reads write a region's metrics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Standing {
     pub(super) behind: Vec<CloudStreamBehind>,
     pub(super) lost: Vec<CloudStreamLoss>,
+    pub(super) own_reads: Vec<CloudStreamOwnReads>,
+}
+
+fn time_of(iso: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(iso).ok().map(|at| at.to_utc())
+}
+
+/// The connection's own reads write a region's metrics from now on when it is far behind, and
+/// until now when nothing waits in its event hub any more.
+fn own_reads_after(
+    before: &CloudStreamSummary,
+    namespaces: &[EventHubNamespace],
+    behind: &[CloudStreamBehind],
+    now: DateTime<Utc>,
+) -> Vec<CloudStreamOwnReads> {
+    let mut own_reads = before.own_reads.clone().unwrap_or_default();
+    own_reads.retain(|own| {
+        let until = own.until.as_deref();
+        until.is_none_or(|until| time_of(until).is_some_and(|until| now - until < OWN_READS_KEPT))
+    });
+    for EventHubNamespace { region, .. } in namespaces {
+        let hub = behind.iter().find(|hub| hub.region == *region);
+        let going_on = own_reads
+            .iter_mut()
+            .find(|own| own.region == *region && own.until.is_none());
+        match (hub, going_on) {
+            (None, Some(own)) => own.until = Some(iso(now)),
+            (Some(hub), None) => {
+                if time_of(&hub.since).is_some_and(|since| now - since >= FAR_BEHIND) {
+                    own_reads.push(CloudStreamOwnReads {
+                        region: region.clone(),
+                        from: iso(now),
+                        until: None,
+                    });
+                }
+            }
+            (None, None) | (Some(_), Some(_)) => {}
+        }
+    }
+    let too_many = own_reads.len().saturating_sub(CLOUD_STREAM_MAX_SOURCES);
+    own_reads.drain(..too_many);
+    own_reads
 }
 
 impl Standing {
@@ -79,9 +138,11 @@ impl Standing {
                 }),
             }
         }
+        let own_reads = own_reads_after(before, namespaces, &behind, now);
         Self {
             behind,
             lost: losses,
+            own_reads,
         }
     }
 
@@ -89,6 +150,7 @@ impl Standing {
     pub(super) fn is_news(&self, before: &CloudStreamSummary) -> bool {
         before.behind.as_deref().unwrap_or_default() != self.behind
             || before.lost.as_deref().unwrap_or_default() != self.lost
+            || before.own_reads.as_deref().unwrap_or_default() != self.own_reads
     }
 }
 
@@ -298,6 +360,60 @@ mod tests {
         );
         assert!(standing.is_news(&before));
         assert!(standing.lost.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_region_that_is_far_behind_has_its_metrics_read() -> Result<(), chrono::ParseError> {
+        let regions = ["eastus", "westus"];
+        let hubs: Vec<EventHubNamespace> = regions.into_iter().map(event_hub).collect();
+        let own = |region: &str, from: &str, until: Option<&str>| CloudStreamOwnReads {
+            region: region.to_string(),
+            from: from.to_string(),
+            until: until.map(str::to_string),
+        };
+        // What waits in East US, by the read made at a time; West US has nothing.
+        let mut summary = CloudStreamSummary::default();
+        let mut read_at = |now: &str, waits: Option<&str>| {
+            let now = at(now)?;
+            let since_ms = waits.map(at).transpose()?;
+            let left = since_ms.map(|since| EventsLeft {
+                since_ms: Some(since.timestamp_millis()),
+            });
+            let read = EventHubsRead {
+                namespaces: vec![turn("eastus", left), turn("westus", None)],
+                ..EventHubsRead::default()
+            };
+            let standing = Standing::after(&summary, &hubs, &read, &BTreeMap::new(), now);
+            let is_news = standing.is_news(&summary);
+            summary = CloudStreamSummary {
+                behind: Some(standing.behind),
+                own_reads: Some(standing.own_reads.clone()),
+                ..CloudStreamSummary::default()
+            };
+            Ok::<_, chrono::ParseError>((standing.own_reads, is_news))
+        };
+        let (nine, half_past) = ("2026-12-25T09:00:00.000Z", "2026-12-25T10:30:00.000Z");
+        // A quarter of an hour is far.
+        let short = read_at("2026-12-25T08:59:59Z", Some("2026-12-25T08:45:00Z"))?;
+        assert_eq!(short, (Vec::new(), true));
+        let first = vec![own("eastus", nine, None)];
+        let far = read_at(nine, Some("2026-12-25T08:45:00Z"))?;
+        assert_eq!(far, (first.clone(), true));
+        // It goes on until nothing waits any more, however little that was.
+        let less = read_at("2026-12-25T10:00:00Z", Some("2026-12-25T09:58:00Z"))?;
+        assert_eq!(less, (first, true));
+        let over = own("eastus", nine, Some(half_past));
+        let read_to_the_end = read_at(half_past, None)?;
+        assert_eq!(read_to_the_end, (vec![over.clone()], true));
+        let nothing_new = read_at("2026-12-25T10:31:00Z", None)?;
+        assert_eq!(nothing_new, (vec![over.clone()], false));
+        // The next time is another one, and the first is forgotten after a day.
+        let next = own("eastus", "2026-12-25T18:00:00.000Z", None);
+        let again = read_at("2026-12-25T18:00:00Z", Some("2026-12-25T17:00:00Z"))?;
+        assert_eq!(again, (vec![over, next.clone()], true));
+        let later = read_at("2026-12-26T10:30:00Z", Some("2026-12-25T17:00:00Z"))?;
+        assert_eq!(later, (vec![next], true));
         Ok(())
     }
 

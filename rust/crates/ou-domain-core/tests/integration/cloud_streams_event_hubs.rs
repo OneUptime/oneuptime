@@ -1535,6 +1535,72 @@ async fn a_stream_that_is_behind_is_said_on_the_connection_and_told_its_owner() 
     Ok(())
 }
 
+/// From the time on that a region is said to be far behind, the connection's own reads write what
+/// is measured there. The stream leaves that out, and writes what was measured before and after
+/// (#19255).
+#[tokio::test]
+async fn what_is_measured_while_a_region_is_far_behind_is_left_to_the_reads() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut w = world(pool).await?;
+    sqlx::query(r#"UPDATE "CloudResource" SET "cloudRegion" = 'eastus'"#)
+        .execute(&w.pool)
+        .await?;
+    let measured = |at: chrono::DateTime<chrono::Utc>, value: f64| -> &'static str {
+        let at = at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let event = METRIC_EVENT.replace("2026-12-18T10:00:00.0000000Z", &at);
+        event.replace("42.5", &value.to_string()).leak()
+    };
+    let time_of = |said: &Value| {
+        let at = said.as_str().unwrap_or_default();
+        at.parse::<chrono::DateTime<chrono::Utc>>()
+    };
+    let holds =
+        |events: &[&'static str]| Broker::holding(BTreeMap::from([(0, (0, events.to_vec()))]));
+    let mut events = vec![METRIC_EVENT, LOG_EVENT];
+    w.connector.broker = Arc::new(Broker {
+        events_per_fetch: 1,
+        throttle_ms: 60_000,
+        ..holds(&events)
+    });
+    assert_eq!(w.read().await.events, 1);
+    let (_, summary) = w.stream().await?;
+    let own_reads = &summary["ownReads"];
+    assert_eq!(own_reads.as_array().map(Vec::len), Some(1), "{summary}");
+    assert_eq!(own_reads[0]["region"], "eastus", "{summary}");
+    assert!(own_reads[0]["until"].is_null(), "{summary}");
+    let from = time_of(&own_reads[0]["from"])?;
+
+    let minute = chrono::TimeDelta::minutes(1);
+    events.extend([
+        measured(from - minute, 1.0),
+        measured(from, 2.0),
+        measured(from + minute, 3.0),
+    ]);
+    w.connector.broker = Arc::new(holds(&events));
+    assert_eq!(w.read().await.events, 4);
+    let (_, summary) = w.stream().await?;
+    let until = time_of(&summary["ownReads"][0]["until"])?;
+
+    // The event hub was read to its end.
+    let before = until - chrono::TimeDelta::milliseconds(1);
+    events.extend([measured(before, 4.0), measured(until, 5.0)]);
+    w.connector.broker = Arc::new(holds(&events));
+    assert_eq!(w.read().await.events, 2);
+    let mut written = Vec::new();
+    for payload in w.ingest.metrics.lock().iter() {
+        let metric = &payload["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0];
+        let points = metric["gauge"]["dataPoints"].as_array();
+        written.extend(
+            points
+                .into_iter()
+                .flatten()
+                .map(|point| point["asDouble"].clone()),
+        );
+    }
+    assert_eq!(written, [json!(42.5), json!(1.0), json!(5.0)]);
+    Ok(())
+}
+
 /// While a read of a connection waits or runs, no other one of it is queued, whatever the minute
 /// (#18679).
 #[tokio::test]
