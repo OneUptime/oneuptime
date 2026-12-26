@@ -22,6 +22,7 @@ use super::kafka_protocol::{
     API_KEY_API_VERSIONS, API_KEY_FETCH, API_KEY_LIST_OFFSETS, API_KEY_METADATA,
     API_KEY_SASL_AUTHENTICATE, API_KEY_SASL_HANDSHAKE, KAFKA_ERROR_NONE,
 };
+use ou_runtime::job_places::WaitsOutside;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -267,7 +268,7 @@ where
                 .map_err(|error| failed_on(&host, &error))?;
             Ok::<Vec<u8>, KafkaClientError>(answer)
         };
-        let outcome = tokio::time::timeout(self.timeout, exchange).await;
+        let outcome = tokio::time::timeout(self.timeout, exchange).outside().await;
         let answer = match outcome {
             Ok(Ok(answer)) => answer,
             Ok(Err(error)) => return Err(self.close_with(error)),

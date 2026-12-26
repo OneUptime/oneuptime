@@ -24,7 +24,9 @@ use super::format::{
 use super::{called, LiveReadFailure, LiveReadTarget, NotFoundRecogniser};
 use crate::cloud_costs::records::{ReadBudget, ReadError};
 use crate::cloud_reads::azure_inventory::kql_string_literal;
-use crate::cloud_savings::cloud::{scrub, CloudError, ConnectionSettings, URI_COMPONENT};
+use crate::cloud_savings::cloud::{
+    answer_to, scrub, Answer, CloudError, ConnectionSettings, URI_COMPONENT,
+};
 use crate::cloud_savings::clouds::Clouds;
 use crate::cloud_shared::{number_of, read_text};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -527,23 +529,21 @@ impl AzureLiveRead<'_> {
                     .body(body.to_string()),
                 None => self.clouds.http.get(url),
             };
-            let response = match request
+            let request = request
                 .bearer_auth(&token)
-                .header(reqwest::header::ACCEPT, "application/json")
-                .send()
+                .header(reqwest::header::ACCEPT, "application/json");
+            let Answer {
+                status,
+                headers,
+                text,
+            } = answer_to(request)
                 .await
-            {
-                Ok(response) => response,
-                Err(error) => return Err(CloudError::unreachable(title, step, &error).into()),
-            };
-            let status = response.status().as_u16();
-            let retry_after = response
-                .headers()
+                .map_err(|error| CloudError::unreachable(title, step, &error))?;
+            let retry_after = headers
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.trim().parse::<u64>().ok())
                 .map(std::time::Duration::from_secs);
-            let text = response.text().await.unwrap_or_default();
             if (200..300).contains(&status) {
                 return match serde_json::from_str::<Value>(&text) {
                     Ok(value) if value.is_object() => Ok(value),
