@@ -42,6 +42,7 @@ pub mod private_records;
 pub mod production_verify;
 mod record_attachments;
 pub mod record_events;
+mod record_fields;
 mod record_files;
 pub mod redaction;
 pub mod run_as;

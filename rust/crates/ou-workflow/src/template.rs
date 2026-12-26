@@ -24,9 +24,10 @@ use ou_db_pg::{unwrap_typed_wire_scalar, DbError, InteractionProps};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Debug};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const DEBUG_REDACTED: &str = "[REDACTED]";
@@ -116,22 +117,51 @@ impl StorageMap {
     }
 }
 
+/// Stands for the item of a list that a loop is at, in a path that starts at the storage map:
+/// `{{title}}` in a loop over `local.components.x.returnValues.models` reads
+/// `local.components.x.returnValues.models[].title`.
+pub(crate) const ANY_ITEM: &str = "[]";
+
+/// Whether a reference that found nothing is empty, by its path as it is written and as it starts
+/// at the storage map.
+type IsEmptyPath<'o> = dyn Fn(&str, &str) -> bool + 'o;
+
 /// Configures empty-value resolution (`EmptyValueOptions` in `VMAPI.ts`).
-#[derive(Debug, Clone, Default)]
-pub struct EmptyValueOptions {
-    /// Additional known-empty paths (e.g. fields omitted by a step).
-    pub empty_paths: BTreeSet<String>,
-    /// Paths that resolved as empty during rendering (populated when `enabled == true`).
+#[derive(Clone, Default)]
+pub struct EmptyValueOptions<'o> {
+    /// Whether a reference that found nothing, and ran into nothing on its way, is empty all the
+    /// same, such as a field that a step does not pass on (`isEmptyPath`). It is asked with the
+    /// path as it is written, and as it starts at the storage map.
+    is_empty_path: Option<&'o IsEmptyPath<'o>>,
+    /// The paths that came through empty, as they are written (`onEmptyValue`).
     pub recorded_empty_paths: Vec<String>,
 }
 
-impl EmptyValueOptions {
-    /// Constructs a new `EmptyValueOptions` with optional pre-registered empty paths.
-    pub fn new(empty_paths: BTreeSet<String>) -> Self {
+impl Debug for EmptyValueOptions<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmptyValueOptions")
+            .field("recorded_empty_paths", &self.recorded_empty_paths)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'o> EmptyValueOptions<'o> {
+    /// Options that ask `is_empty_path` about a reference that found nothing: with its path as it
+    /// is written, and as it starts at the storage map.
+    pub fn new(is_empty_path: &'o IsEmptyPath<'o>) -> Self {
         Self {
-            empty_paths,
+            is_empty_path: Some(is_empty_path),
             recorded_empty_paths: Vec::new(),
         }
+    }
+
+    /// Whether `path` is empty in one of the `items` that the loops around it are at, or in the
+    /// storage map.
+    fn is_empty(&self, items: &[Rc<str>], path: &str) -> bool {
+        self.is_empty_path.is_some_and(|is_empty| {
+            let in_item = |item: &Rc<str>| is_empty(path, &format!("{item}.{path}"));
+            items.iter().any(in_item) || is_empty(path, path)
+        })
     }
 }
 
@@ -285,6 +315,7 @@ impl TemplateEngine {
             .and_then(|first| {
                 find_value(
                     &[Record::Map(storage)],
+                    &[],
                     js::js_trim(first.inner),
                     empty_values.as_deref_mut(),
                 )
@@ -369,6 +400,7 @@ fn render_template(
     let scope = EachLoopScope {
         lookup_chain: vec![Record::Map(storage)],
         each_path_scope: vec![Layer::Object(storage)],
+        items: Vec::new(),
         this_element: None,
     };
     let mut budget = MAX_EACH_BLOCKS_PER_EXPANSION;
@@ -387,23 +419,39 @@ struct EachLoopScope<'a> {
     /// `{...scope, ...element}` for each element that is an object or a
     /// list, newest first, over the storage map.
     each_path_scope: Vec<Layer<'a>>,
+    /// Where the elements of `lookup_chain` are in the storage map, for the
+    /// empty-value options.
+    items: Vec<Rc<str>>,
     /// The plain value `{{this}}` stands for, from the outermost loop over
     /// plain values.
     this_element: Option<&'a JsValue>,
 }
 
+impl EachLoopScope<'_> {
+    /// Where the items of the list are that a nested `{{#each path}}` names.
+    fn items_of(&self, path: &str) -> Rc<str> {
+        let name = path.split(['.', '[']).next().unwrap_or_default();
+        let holds_it = |layer: &Layer<'_>| layer.own(name).is_some();
+        let around = self.each_path_scope.iter().position(holds_it);
+        match around.and_then(|at| self.items.get(at)) {
+            Some(item) => format!("{item}.{path}{ANY_ITEM}").into(),
+            None => format!("{path}{ANY_ITEM}").into(),
+        }
+    }
+}
+
 /// One rendering: how values are written, the empty-value options, and the
 /// room for what comes of it.
-struct Render<'r> {
+struct Render<'r, 'o> {
     /// Values go into a JSON document, each as a slot.
     is_json_document: bool,
     /// Null written as nothing (`writeValueAsTextOrNothing`).
     empty_as_blank: bool,
-    empty_values: Option<&'r mut EmptyValueOptions>,
+    empty_values: Option<&'r mut EmptyValueOptions<'o>>,
     room: &'r TextRoom,
 }
 
-impl Render<'_> {
+impl Render<'_, '_> {
     /// `getValueWriter`: into a JSON document a value goes as a slot, into
     /// anything else as text.
     fn write<'a>(&self, value: Found<'a>, out: &mut Rendered<'a>) -> Result<(), TextTooLong> {
@@ -460,6 +508,8 @@ impl Render<'_> {
             };
 
             let body = &template[open.end..body_end];
+            let asks = self.empty_values.is_some();
+            let these_items = asks.then(|| scope.items_of(array_path));
             let mut expanded = Rendered::default();
             for (index, element) in items.iter().enumerate() {
                 self.room.take(PIECE + body.len())?;
@@ -481,6 +531,7 @@ impl Render<'_> {
                             each_path_scope: std::iter::once(layer)
                                 .chain(scope.each_path_scope.iter().copied())
                                 .collect(),
+                            items: these_items.iter().chain(&scope.items).cloned().collect(),
                             this_element: scope.this_element,
                         };
                         let mut element_budget = MAX_EACH_BLOCKS_PER_EXPANSION;
@@ -528,11 +579,11 @@ impl Render<'_> {
         is_root: bool,
     ) -> Result<Rendered<'a>, TextTooLong> {
         let Some(this_element) = scope.this_element else {
-            return self.replace_names(text, &scope.lookup_chain, !is_root);
+            return self.replace_names(text, scope, !is_root);
         };
         let mut out = Rendered::default();
         for (index, piece) in text.split("{{this}}").enumerate() {
-            let rendered = self.replace_names(piece, &scope.lookup_chain, true)?;
+            let rendered = self.replace_names(piece, scope, true)?;
             if index > 0 {
                 self.write(Found::Data(this_element), &mut out)?;
             }
@@ -544,7 +595,7 @@ impl Render<'_> {
     fn replace_names<'a>(
         &mut self,
         text: &str,
-        lookup_chain: &[Record<'a, 'a>],
+        scope: &EachLoopScope<'a>,
         skip_loop_tags: bool,
     ) -> Result<Rendered<'a>, TextTooLong> {
         let mut out = Rendered::default();
@@ -552,7 +603,8 @@ impl Render<'_> {
         while let Some(placeholder) = find_next_placeholder(text, position, skip_loop_tags) {
             out.push_text(&text[position..placeholder.start]);
             let path = js::js_trim(placeholder.inner);
-            match find_value(lookup_chain, path, self.empty_values.as_deref_mut()) {
+            let empty_values = self.empty_values.as_deref_mut();
+            match find_value(&scope.lookup_chain, &scope.items, path, empty_values) {
                 Some(found) => self.write(found, &mut out)?,
                 // Not found: left as written.
                 None => out.push_text(placeholder.text),
@@ -567,9 +619,11 @@ impl Render<'_> {
 /// `findValue`: what `path` names, looked for in each candidate in turn.
 /// A value found is never changed by the empty-value options. With them, a
 /// path that found nothing but ran into nothing in a candidate, or that
-/// they name as empty, is null; every null is recorded.
+/// they say is empty there, is null; every null is recorded. `items` says
+/// where the candidates are that are items of a loop.
 fn find_value<'a>(
     candidates: &[Record<'_, 'a>],
+    items: &[Rc<str>],
     path: &str,
     empty_values: Option<&mut EmptyValueOptions>,
 ) -> Option<Found<'a>> {
@@ -587,7 +641,7 @@ fn find_value<'a>(
     let is_empty = candidates
         .iter()
         .any(|candidate| runs_into_nothing_in(*candidate, path))
-        || options.empty_paths.contains(path);
+        || options.is_empty(items, path);
     if !is_empty {
         return None;
     }
@@ -1605,6 +1659,7 @@ fn token_request_timeout(deadline: Instant) -> Duration {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::cell::RefCell;
 
     /// Room for what a test makes.
     fn room() -> TextRoom {
@@ -2201,8 +2256,8 @@ mod tests {
         let resolved: Vec<(&str, Value, String)> = cases
             .iter()
             .map(|(template, empty_paths, _, _)| {
-                let empty_paths = empty_paths.split_whitespace().map(str::to_string).collect();
-                let mut options = EmptyValueOptions::new(empty_paths);
+                let is_empty = |_: &str, path: &str| empty_paths == &path;
+                let mut options = EmptyValueOptions::new(&is_empty);
                 let value = TemplateEngine::render_value(
                     &data,
                     &json!(template),
@@ -2219,6 +2274,60 @@ mod tests {
             .map(|(template, _, value, recorded)| (*template, value.clone(), recorded.to_string()))
             .collect();
         assert_eq!(resolved, expected);
+    }
+
+    #[test]
+    fn a_name_in_a_loop_is_asked_about_where_its_items_are() {
+        let data = object(&json!({
+            "a": { "list": [
+                { "id": 1, "tags": [{ "id": 2 }] },
+                { "id": 3, "tags": [] }
+            ] },
+            "b": [{ "id": 4 }, 5]
+        }));
+        let render = |template: &str, empty: &str| {
+            let asked = RefCell::new(Vec::new());
+            let is_empty = |written: &str, path: &str| {
+                asked.borrow_mut().push(format!("{written} {path}"));
+                path == empty
+            };
+            let mut options = EmptyValueOptions::new(&is_empty);
+            let text = TemplateEngine::render_string(&data, template, false, Some(&mut options));
+            (text, asked.take(), options.recorded_empty_paths)
+        };
+        let texts = |of: &[&str]| -> Vec<String> { of.iter().map(ToString::to_string).collect() };
+
+        // From the innermost loop outwards, and at last as it is written.
+        assert_eq!(
+            render(
+                "{{x}}{{#each a.list}}{{id}}{{x}}{{#each tags}}-{{ x }}{{/each}};{{/each}}",
+                "a.list[].tags[].x"
+            ),
+            (
+                "{{x}}1{{x}}-;3{{x}};".to_string(),
+                texts(&[
+                    "x a.list[].tags[].x",
+                    "x a.list[].x",
+                    "x x",
+                    "x a.list[].x",
+                    "x x",
+                    "x x",
+                ]),
+                texts(&["x"]),
+            )
+        );
+        // A list that is not the item's own, and an item that is no object.
+        assert_eq!(
+            render(
+                "{{#each a.list[0].tags}}{{#each b}}{{x}}|{{/each}}{{/each}}",
+                "a.list[0].tags[].x"
+            ),
+            (
+                "||".to_string(),
+                texts(&["x b[].x", "x a.list[0].tags[].x", "x a.list[0].tags[].x"]),
+                texts(&["x", "x"]),
+            )
+        );
     }
 
     #[test]
