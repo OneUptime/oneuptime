@@ -41,6 +41,51 @@ async fn the_service_security_events_name_first_takes_its_projects_rules() -> Te
     Ok(())
 }
 
+/// What OneUptime files its own security events under is kept in the project's inventory, and
+/// seen again with each further event (#20515).
+#[tokio::test]
+async fn the_service_of_security_events_is_in_inventory_and_seen_with_its_events() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = Uuid::new_v4();
+    let row = json!({ "_id": project, "name": "Security", "slug": "security" });
+    seed(&pool, &project.to_string(), "Project", row).await?;
+    let name = "OneUptime Audit Log";
+    let made = telemetry_service_from_name(&pool, project, name).await?;
+    let not_seen_since = sqlx::query(
+        r#"UPDATE "Service" SET "lastSeenAt" = NOW() - INTERVAL '1 day'
+           WHERE "_id" = $1 AND "lastSeenAt" > NOW() - INTERVAL '1 minute'"#,
+    )
+    .bind(made.service_id)
+    .execute(&pool)
+    .await?;
+    assert_eq!(not_seen_since.rows_affected(), 1);
+
+    telemetry_service_from_name(&pool, project, name).await?;
+    let is_seen: bool = sqlx::query_scalar(
+        r#"SELECT "lastSeenAt" > NOW() - INTERVAL '1 minute' FROM "Service" WHERE "_id" = $1"#,
+    )
+    .bind(made.service_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(is_seen);
+    let items: Vec<(String, Option<String>, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "entityType", "resourceType", "resourceId" FROM "InventoryItem"
+           WHERE "projectId" = $1"#,
+    )
+    .bind(project)
+    .fetch_all(&pool)
+    .await?;
+    let item = (
+        "service".to_string(),
+        Some("Service".to_string()),
+        Some(made.service_id),
+    );
+    assert_eq!(items, [item]);
+    Ok(())
+}
+
 /// The detections and a connected product are filed under a service of their own when a person
 /// calls another service so (#18829).
 #[tokio::test]

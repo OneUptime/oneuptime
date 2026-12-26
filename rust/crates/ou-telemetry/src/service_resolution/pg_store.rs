@@ -76,6 +76,32 @@ impl PgTelemetryServiceStore {
         }
     }
 
+    /// The project's service named `service_name`, for telemetry that names nothing else of what
+    /// sent it and comes past no [`TelemetryServiceResolver`] (`telemetryServiceFromName`): found
+    /// or made, seen now, and in the project's inventory.
+    pub async fn service_seen_by_name(
+        &self,
+        project_id: &str,
+        service_name: &str,
+    ) -> Result<ServiceResolution, ServiceResolutionError> {
+        let service = self
+            .find_or_create_service(project_id, service_name)
+            .await?;
+        self.touch_service_maintenance(project_id, &service.service_id, &[], &[])
+            .await;
+        let named = BTreeMap::from([("service.name".to_string(), service_name.to_string())]);
+        let entities = extract_registry_entities(
+            project_id,
+            &named,
+            &[],
+            SERVICE_ENTITY_TYPE,
+            &service.service_id,
+            &BTreeMap::new(),
+        );
+        reconcile_entities_in_pg(&self.pool, project_id, &entities, &[], Utc::now()).await;
+        Ok(service)
+    }
+
     /// Links a new resource's feed line to the dashboard at `dashboard_url`.
     pub fn with_dashboard_url(mut self, dashboard_url: DashboardUrl) -> Self {
         self.dashboard_url = Some(dashboard_url);
