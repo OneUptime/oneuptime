@@ -11,13 +11,15 @@
 //!   `ROLLBACK`, once the server has taken it for one statement ([`one_mysql_statement`]).
 //!
 //! A person's query counts hours and days as the database's own client does with this login: a
-//! session has the time zone and the other settings that the database gives it.
+//! session has the time zone and the other settings that the database gives it. Its values may be
+//! of any type, so PostgreSQL is asked for them as text (`one_postgres_statement`).
 
 use crate::check_types::is_query_check_type;
-use crate::rows::{Cell, Row};
+use crate::rows::{js_date_parse, readable_text, Cell, Row};
 use crate::work::DatabaseAgentEngine;
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
+use sqlx::postgres::types::PgTimeTz;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow, PgValueFormat};
 use sqlx::{
     AssertSqlSafe, Column, ConnectOptions, Connection, Executor, RawSql, Row as _, SqlSafeStr,
@@ -60,7 +62,7 @@ pub enum Param {
 
 /// Who wrote a statement. On MySQL and MariaDB OneUptime's own run in UTC, which its times are
 /// read as. A person's runs in the time zone the server gives this login, and its times are what
-/// the server writes.
+/// the server writes. On PostgreSQL every value of a person's is read from its text.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Author {
     OneUptime,
@@ -185,6 +187,20 @@ pub async fn one_mysql_statement(
         Err(sqlx::Error::Database(_)) if is_one => {}
         Err(error) => return Err(error),
     }
+    Ok(sqlx::raw_sql(text))
+}
+
+/// `sql`, to run on PostgreSQL once the server itself has taken it for one statement.
+///
+/// A prepared statement is answered in a binary form of each type, of which the driver knows a
+/// few. A plain query is answered in text, whatever the type, but it may hold several statements.
+/// Of a text to prepare a server takes one alone, so it reads `sql` that way first.
+async fn one_postgres_statement(
+    connection: &mut PgConnection,
+    sql: &str,
+) -> Result<RawSql, sqlx::Error> {
+    let text = AssertSqlSafe(sql).into_sql_str();
+    connection.prepare(text.clone()).await?;
     Ok(sqlx::raw_sql(text))
 }
 
@@ -324,7 +340,7 @@ impl ReadOnlySession {
     }
 
     /// The rows of a check of this type. A query that a person wrote counts hours and days as the
-    /// database's own client does with this login.
+    /// database's own client does with this login, and may give values of any type.
     pub async fn rows_of_check(
         &mut self,
         check_type: &str,
@@ -354,7 +370,7 @@ impl ReadOnlySession {
         let limit = STATEMENT_TIMEOUT + Duration::from_secs(5);
         let result = match connected {
             Connected::Postgres(connection) => {
-                tokio::time::timeout(limit, postgres_rows(connection, sql, params)).await
+                tokio::time::timeout(limit, postgres_rows(connection, author, sql, params)).await
             }
             Connected::Mysql(connection) => {
                 tokio::time::timeout(limit, mysql_rows(connection, author, sql, params)).await
@@ -388,6 +404,7 @@ impl ReadOnlySession {
 
 async fn postgres_rows(
     connection: &mut PgConnection,
+    author: Author,
     sql: &str,
     params: &[Param],
 ) -> Result<Vec<Row>, SessionError> {
@@ -405,6 +422,10 @@ async fn postgres_rows(
                 whole_milliseconds(LOCK_TIMEOUT)
             ))))
             .await?;
+        if author == Author::Person && params.is_empty() {
+            let statement = one_postgres_statement(connection, sql).await?;
+            return statement.fetch_all(&mut *connection).await;
+        }
         let mut query = sqlx::query(AssertSqlSafe(sql.to_string())).persistent(false);
         for param in params {
             query = match param {
@@ -480,15 +501,18 @@ pub fn pg_row_to_agent_row(row: &PgRow) -> Row {
 
 /// A cell as node-postgres read it: numbers as numbers (a bigint and a numeric as their text,
 /// which every reading takes as a number), times as times, the rest as text.
-pub fn pg_cell(row: &PgRow, index: usize, type_name: &str) -> Cell {
+fn pg_cell(row: &PgRow, index: usize, type_name: &str) -> Cell {
     let Ok(raw) = row.try_get_raw(index) else {
         return Cell::Null;
     };
     if raw.is_null() {
         return Cell::Null;
     }
-    let is_text = raw.format() == PgValueFormat::Text;
-    let text = || raw.as_str().ok().map(str::to_string);
+    if raw.format() == PgValueFormat::Text {
+        return raw
+            .as_str()
+            .map_or(Cell::Null, |text| pg_text_cell(text, type_name));
+    }
     let bytes = || raw.as_bytes().ok();
     match type_name {
         "BOOL" => row.try_get::<bool, _>(index).map_or(Cell::Null, Cell::Bool),
@@ -500,21 +524,15 @@ pub fn pg_cell(row: &PgRow, index: usize, type_name: &str) -> Cell {
             .map_or(Cell::Null, |v| Cell::Int(i64::from(v))),
         "INT8" => row.try_get::<i64, _>(index).map_or(Cell::Null, Cell::Int),
         "OID" => bytes()
-            .filter(|_| !is_text)
             .and_then(|b| Some(u32::from_be_bytes(b.try_into().ok()?)))
-            .map(|oid| Cell::Int(i64::from(oid)))
-            .or_else(|| text().and_then(|t| t.parse().ok()).map(Cell::Int))
-            .unwrap_or(Cell::Null),
+            .map_or(Cell::Null, |oid| Cell::Int(i64::from(oid))),
         "FLOAT4" => row
             .try_get::<f32, _>(index)
-            .map_or(Cell::Null, |v| Cell::Float(f64::from(v))),
+            .map_or(Cell::Null, |v| Cell::Float(as_written(v))),
         "FLOAT8" => row.try_get::<f64, _>(index).map_or(Cell::Null, Cell::Float),
-        "NUMERIC" => if is_text {
-            text()
-        } else {
-            bytes().and_then(pg_numeric_text)
-        }
-        .map_or(Cell::Null, Cell::Decimal),
+        "NUMERIC" => bytes()
+            .and_then(pg_numeric_text)
+            .map_or(Cell::Null, Cell::Decimal),
         "TIMESTAMPTZ" => row
             .try_get::<DateTime<Utc>, _>(index)
             .map_or(Cell::Null, Cell::Time),
@@ -526,14 +544,54 @@ pub fn pg_cell(row: &PgRow, index: usize, type_name: &str) -> Cell {
             .ok()
             .and_then(|date| date.and_hms_opt(0, 0, 0))
             .map_or(Cell::Null, |at| Cell::Time(at.and_utc())),
-        _ => match bytes() {
-            Some(bytes) => match std::str::from_utf8(bytes) {
-                Ok(text) => Cell::Text(text.to_string()),
-                Err(_) => Cell::Bytes(bytes.to_vec()),
-            },
-            None => Cell::Null,
-        },
+        "TIME" => row
+            .try_get::<NaiveTime, _>(index)
+            .map_or(Cell::Null, |time| Cell::Text(time.to_string())),
+        "TIMETZ" => row
+            .try_get::<PgTimeTz<NaiveTime, FixedOffset>, _>(index)
+            .map_or(Cell::Null, |at| {
+                Cell::Text(format!("{}{}", at.time, at.offset))
+            }),
+        _ => bytes().map_or(Cell::Null, |bytes| {
+            let is_text = <str as sqlx::Type<sqlx::Postgres>>::compatible(&raw.type_info());
+            text_or_bytes(bytes, is_text)
+        }),
     }
+}
+
+/// The cell that [`pg_cell`] reads, from the text PostgreSQL wrote. A time in a style of the
+/// login's own, or past what a calendar has (`infinity`), stays that text.
+fn pg_text_cell(text: &str, type_name: &str) -> Cell {
+    let written = || Cell::Text(text.to_string());
+    match type_name {
+        "BOOL" => Cell::Bool(text == "t"),
+        "INT2" | "INT4" | "INT8" | "OID" => text.parse().ok().map_or_else(written, Cell::Int),
+        "FLOAT4" | "FLOAT8" => text.parse().ok().map_or_else(written, Cell::Float),
+        "NUMERIC" => Cell::Decimal(text.to_string()),
+        "TIMESTAMPTZ" | "TIMESTAMP" | "DATE" => js_date_parse(text)
+            .and_then(DateTime::from_timestamp_millis)
+            .map_or_else(written, Cell::Time),
+        _ => written(),
+    }
+}
+
+/// Bytes as the text they are: in a column of text, and where a person can read them as one.
+fn text_or_bytes(bytes: &[u8], is_text: bool) -> Cell {
+    let text = if is_text {
+        std::str::from_utf8(bytes).ok()
+    } else {
+        readable_text(bytes)
+    };
+    text.map_or_else(
+        || Cell::Bytes(bytes.to_vec()),
+        |text| Cell::Text(text.to_string()),
+    )
+}
+
+/// A number of single precision as its database writes it: 0.1, and not 0.10000000149011612, the
+/// number of double precision that it is.
+fn as_written(value: f32) -> f64 {
+    value.to_string().parse().unwrap_or(f64::from(value))
 }
 
 /// A binary NUMERIC as PostgreSQL prints it: a header of digit count, weight of the first
@@ -601,7 +659,7 @@ fn mysql_row(row: &MySqlRow, author: Author) -> Row {
 
 /// A cell as mysql2 read it with `supportBigNumbers` and `bigNumberStrings`: numbers as
 /// numbers (big ones and decimals as text, which every reading takes as a number), dates as
-/// their text read as UTC (`dateStrings`), the rest as text.
+/// their text read as UTC (`dateStrings`), the rest as text, but bytes that are none as bytes.
 fn mysql_cell(row: &MySqlRow, index: usize, type_name: &str) -> Cell {
     let Ok(raw) = row.try_get_raw(index) else {
         return Cell::Null;
@@ -609,9 +667,9 @@ fn mysql_cell(row: &MySqlRow, index: usize, type_name: &str) -> Cell {
     if raw.is_null() {
         return Cell::Null;
     }
-    let unsigned = type_name.ends_with("UNSIGNED");
+    let unsigned = type_name.ends_with("UNSIGNED") || type_name == "BIT";
     match type_name.split(' ').next().unwrap_or_default() {
-        "BOOLEAN" | "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" | "YEAR" => {
+        "BOOLEAN" | "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" | "YEAR" | "BIT" => {
             if unsigned {
                 row.try_get_unchecked::<u64, _>(index)
                     .map_or(Cell::Null, |value| match i64::try_from(value) {
@@ -625,7 +683,7 @@ fn mysql_cell(row: &MySqlRow, index: usize, type_name: &str) -> Cell {
         }
         "FLOAT" => row
             .try_get_unchecked::<f32, _>(index)
-            .map_or(Cell::Null, |v| Cell::Float(f64::from(v))),
+            .map_or(Cell::Null, |v| Cell::Float(as_written(v))),
         "DOUBLE" => row
             .try_get_unchecked::<f64, _>(index)
             .map_or(Cell::Null, Cell::Float),
@@ -641,10 +699,11 @@ fn mysql_cell(row: &MySqlRow, index: usize, type_name: &str) -> Cell {
             .and_then(|date| date.and_hms_opt(0, 0, 0))
             .map_or(Cell::Null, |at| Cell::Time(at.and_utc())),
         _ => match row.try_get_unchecked::<Vec<u8>, _>(index) {
-            Ok(bytes) => match String::from_utf8(bytes) {
-                Ok(text) => Cell::Text(text),
-                Err(error) => Cell::Bytes(error.into_bytes()),
-            },
+            Ok(bytes) => {
+                // The driver goes by the column's character set. Text is kept without one as well.
+                let is_text = <str as sqlx::Type<sqlx::MySql>>::compatible(&raw.type_info());
+                text_or_bytes(&bytes, is_text)
+            }
             Err(_) => Cell::Null,
         },
     }
@@ -664,6 +723,7 @@ pub(crate) mod fake_mysql {
     pub(crate) const MYSQL_TYPE_LONGLONG: u8 = 0x08;
     pub(crate) const MYSQL_TYPE_DATE: u8 = 0x0a;
     pub(crate) const MYSQL_TYPE_DATETIME: u8 = 0x0c;
+    pub(crate) const MYSQL_TYPE_BIT: u8 = 0x10;
     pub(crate) const MYSQL_TYPE_NEWDECIMAL: u8 = 0xf6;
     pub(crate) const MYSQL_TYPE_BLOB: u8 = 0xfc;
     pub(crate) const MYSQL_TYPE_VAR_STRING: u8 = 0xfd;
@@ -1156,6 +1216,9 @@ mod tests {
                         FakeCol::typed("d_col", MYSQL_TYPE_DATE, 0, false),
                         FakeCol::text("txt_col"),
                         FakeCol::typed("bin_col", MYSQL_TYPE_BLOB, 0, true),
+                        FakeCol::typed("id_col", MYSQL_TYPE_BLOB, 0, true),
+                        FakeCol::typed("word_col", MYSQL_TYPE_BLOB, 0, true),
+                        FakeCol::typed("bit_col", MYSQL_TYPE_BIT, FLAG_UNSIGNED, true),
                         FakeCol::text("nil_col"),
                     ],
                     rows: vec![vec![
@@ -1169,6 +1232,9 @@ mod tests {
                         FakeVal::Date(2026, 6, 15),
                         FakeVal::Text(b"hello".to_vec()),
                         FakeVal::Text(vec![0xff, 0xfe]),
+                        FakeVal::Text(vec![0x0b, 0x00, 0x2f]),
+                        FakeVal::Text(b"north".to_vec()),
+                        FakeVal::Text(vec![0b101]),
                         FakeVal::Null,
                     ]],
                 };
@@ -1206,6 +1272,9 @@ mod tests {
             assert!(matches!(r.get("d_col"), Cell::Time(_)));
             assert_eq!(r.get("txt_col"), &Cell::Text("hello".to_string()));
             assert_eq!(r.get("bin_col"), &Cell::Bytes(vec![0xff, 0xfe]));
+            assert_eq!(r.get("id_col"), &Cell::Bytes(vec![0x0b, 0x00, 0x2f]));
+            assert_eq!(r.get("word_col"), &Cell::Text("north".to_string()));
+            assert_eq!(r.get("bit_col"), &Cell::Int(5));
             assert_eq!(r.get("nil_col"), &Cell::Null);
         }
         // A person reads a time as the server writes it.
@@ -1430,6 +1499,38 @@ mod tests {
             }
             session.close().await;
             assert_eq!(database.number("SELECT COUNT(*) FROM orders").await?, 2);
+        }
+        Ok(())
+    }
+
+    /// An id kept in bytes, a bit field and a time of day are read as MySQL's own client shows
+    /// them, and a zero character in a text is replaced.
+    #[tokio::test]
+    async fn a_real_server_s_values_of_any_type_are_readable() -> TestResult {
+        for database in TestMySqlDatabase::on_each_server().await? {
+            for statement in [
+                "CREATE TABLE deliveries (id BINARY(4), code VARBINARY(9), flags BIT(3),
+                                          opens_at TIME, weight FLOAT, note VARCHAR(9))",
+                "INSERT INTO deliveries VALUES (0x0B6B0000, 'north', b'101', '08:05:09', 0.1,
+                                                CONCAT('cut', CHAR(0), 'off'))",
+            ] {
+                database.execute(statement).await?;
+            }
+            let options = MySqlConnectOptions::from_str(database.url())?;
+            let mut session =
+                ReadOnlySession::open_mysql(options, None, SessionError::from).await?;
+            let rows = session.rows_of_check(FAILING_ROWS, "SELECT * FROM deliveries", &[]);
+            let read: Vec<Option<String>> = rows.await?[0].values().map(Cell::as_text).collect();
+            let shown = [
+                "0x0B6B0000",
+                "north",
+                "5",
+                "08:05:09",
+                "0.1",
+                "cut\u{FFFD}off",
+            ];
+            assert_eq!(read, shown.map(|text| Some(text.to_string())));
+            session.close().await;
         }
         Ok(())
     }

@@ -24,12 +24,12 @@ use crate::data_observability::table_health::{
     TableHealthCollectOptions, MAX_LINEAGE_EDGES_PER_COLLECTION,
 };
 use async_trait::async_trait;
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use ou_database_agent::connection_string::{postgres_error, postgres_options};
 use ou_database_agent::rows::{Cell, Row};
+use ou_database_agent::session::pg_row_to_agent_row;
 use ou_database_agent::statements::REDSHIFT_BEGIN_IN_UTC;
-use sqlx::postgres::{PgConnection, PgRow, PgValueFormat};
-use sqlx::{AssertSqlSafe, Column, Connection, Executor, Row as SqlxRow, TypeInfo, ValueRef};
+use sqlx::postgres::PgConnection;
+use sqlx::{AssertSqlSafe, Connection, Executor};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -76,71 +76,6 @@ fn pg_view_lineage_sql(schema_filter: &str) -> String {
          ORDER BY downstream_schema, downstream_table, upstream_schema, upstream_table
          LIMIT $1"
     )
-}
-
-fn pg_cell(row: &PgRow, index: usize, type_name: &str) -> Cell {
-    let Ok(raw) = row.try_get_raw(index) else {
-        return Cell::Null;
-    };
-    if raw.is_null() {
-        return Cell::Null;
-    }
-    let is_text = raw.format() == PgValueFormat::Text;
-    let text = || raw.as_str().ok().map(str::to_string);
-    let bytes = || raw.as_bytes().ok();
-    match type_name {
-        "BOOL" => row.try_get::<bool, _>(index).map_or(Cell::Null, Cell::Bool),
-        "INT2" => row
-            .try_get::<i16, _>(index)
-            .map_or(Cell::Null, |v| Cell::Int(i64::from(v))),
-        "INT4" => row
-            .try_get::<i32, _>(index)
-            .map_or(Cell::Null, |v| Cell::Int(i64::from(v))),
-        "INT8" => row.try_get::<i64, _>(index).map_or(Cell::Null, Cell::Int),
-        "FLOAT4" => row
-            .try_get::<f32, _>(index)
-            .map_or(Cell::Null, |v| Cell::Float(f64::from(v))),
-        "FLOAT8" => row.try_get::<f64, _>(index).map_or(Cell::Null, Cell::Float),
-        "NUMERIC" => if is_text {
-            text()
-        } else {
-            bytes().and_then(ou_database_agent::session::pg_numeric_text)
-        }
-        .map_or(Cell::Null, Cell::Decimal),
-        "TIMESTAMPTZ" => row
-            .try_get::<DateTime<Utc>, _>(index)
-            .map_or(Cell::Null, Cell::Time),
-        "TIMESTAMP" => row
-            .try_get::<NaiveDateTime, _>(index)
-            .map_or(Cell::Null, |at| Cell::Time(at.and_utc())),
-        "DATE" => row
-            .try_get::<NaiveDate, _>(index)
-            .ok()
-            .and_then(|d| d.and_hms_opt(0, 0, 0))
-            .map_or(Cell::Null, |at| Cell::Time(at.and_utc())),
-        _ => match bytes() {
-            Some(b) => match std::str::from_utf8(b) {
-                Ok(t) => Cell::Text(t.to_string()),
-                Err(_) => Cell::Bytes(b.to_vec()),
-            },
-            None => Cell::Null,
-        },
-    }
-}
-
-fn pg_row_to_row(row: &PgRow) -> Row {
-    Row {
-        cells: row
-            .columns()
-            .iter()
-            .enumerate()
-            .map(|(idx, col)| {
-                let name = col.name().to_string();
-                let cell = pg_cell(row, idx, col.type_info().name());
-                (name, cell)
-            })
-            .collect(),
-    }
 }
 
 enum PgParam<'a> {
@@ -219,7 +154,7 @@ impl RedshiftCatalog {
             let result = query.fetch_all(&mut *conn).await;
             let rollback = conn.execute(sqlx::raw_sql("ROLLBACK")).await;
             match (result, rollback) {
-                (Ok(rows), Ok(_)) => (Ok(rows.iter().map(pg_row_to_row).collect()), false),
+                (Ok(rows), Ok(_)) => (Ok(rows.iter().map(pg_row_to_agent_row).collect()), false),
                 (Ok(_), Err(rb_err)) => (Err(rb_err), true),
                 (Err(err), Ok(_)) => {
                     let poisoned = !matches!(err, sqlx::Error::Database(_));
@@ -665,8 +600,9 @@ mod tests {
                     "SELECT true AS b, 2::int2 AS i2, 4::int4 AS i4, 8::int8 AS i8, \
                      1.5::float4 AS f4, 2.5::float8 AS f8, 12.34::numeric AS num, \
                      '2026-01-01T00:00:00Z'::timestamptz AS tz, '2026-01-01 00:00:00'::timestamp AS ts, \
-                     '2026-01-01'::date AS dt, $1::text AS txt, E'\\\\xfffe'::bytea AS bin, \
-                     NULL::text AS nil",
+                     '2026-01-01'::date AS dt, '08:05'::time AS opens, \
+                     '18:30+02'::timetz AS closes, '1 day'::interval AS every, $1::text AS txt, \
+                     E'\\\\xfffe'::bytea AS bin, NULL::text AS nil",
                     &["hello".to_string()],
                     None,
                 )
@@ -685,6 +621,9 @@ mod tests {
                 assert!(matches!(row.get("tz"), Cell::Time(_)));
                 assert!(matches!(row.get("ts"), Cell::Time(_)));
                 assert!(matches!(row.get("dt"), Cell::Time(_)));
+                assert_eq!(row.get("opens"), &Cell::Text("08:05:00".into()));
+                assert_eq!(row.get("closes"), &Cell::Text("18:30:00+02:00".into()));
+                assert!(matches!(row.get("every"), Cell::Bytes(_)));
                 assert_eq!(row.get("txt"), &Cell::Text("hello".into()));
                 assert_eq!(row.get("bin"), &Cell::Bytes(vec![0xff, 0xfe]));
                 assert_eq!(row.get("nil"), &Cell::Null);

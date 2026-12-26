@@ -22,7 +22,7 @@ use axum::{
 use base64::engine::general_purpose::STANDARD as B64_STANDARD;
 use http::Method as HttpMethod;
 use ou_http_kit::SsrfPolicy;
-use ou_testkit::{or_skip, CancelledOrders, TestMySqlDatabase};
+use ou_testkit::{or_skip, CancelledOrders, Deliveries, TestMySqlDatabase, TestPgDatabase};
 use parking_lot::Mutex;
 use rustls::crypto::aws_lc_rs as rustls_aws_lc_rs;
 use rustls::ServerConfig;
@@ -560,6 +560,64 @@ async fn a_real_mysql_server_s_check_counts_minutes_in_its_own_time_zone() -> Te
         counts_minutes_as_its_own_client_does(database, cancelled, newest).await?;
     }
     Ok(())
+}
+
+/// A failing row leaves the probe with its values as PostgreSQL writes them, whatever their type,
+/// and a check that is split by an id with the ids.
+#[tokio::test]
+async fn a_failing_row_has_values_of_any_type_as_postgresql_writes_them() -> TestResult {
+    let database = or_skip!(TestPgDatabase::create_empty().await?);
+    Deliveries::create_in(&database).await?;
+    let work = json!({
+        "dataStoreId": STORE_ID,
+        "engine": "postgresql",
+        "probeConnectionVariable": "SHOP_DB_URL",
+        "checks": [{
+            "checkId": CHECK_ID,
+            "type": "Failing Rows",
+            "isSegmented": false,
+            "sql": "SELECT COUNT(*) AS value FROM deliveries",
+            "params": [],
+            "sample": { "sql": "SELECT * FROM deliveries", "params": [], "maskedColumns": {} }
+        }, {
+            "checkId": STORE_ID,
+            "type": "Custom SQL",
+            "isSegmented": true,
+            "sql": "SELECT id, COUNT(*) FROM deliveries GROUP BY id",
+            "params": []
+        }],
+        "freshnessReads": []
+    });
+    let secrets = |name: &str| (name == "SHOP_DB_URL").then(|| database.url().to_string());
+    let report = collect_store(&work, &secrets, &TrustedCas::default()).await;
+    let snapshot = report.and_then(|report| report.snapshot);
+    let checks = snapshot
+        .ok_or("no snapshot")?
+        .check_results
+        .unwrap_or_default();
+    assert_eq!(checks.len(), 2);
+    let written: Map<String, Value> = Deliveries::WRITTEN
+        .iter()
+        .map(|(column, text)| ((*column).to_string(), json!(text)))
+        .collect();
+    let id = written["id"].as_str();
+    let segments: Vec<Option<&str>> = checks[1]
+        .values
+        .iter()
+        .map(|value| value.segment.as_deref())
+        .collect();
+    assert_eq!(segments, [id]);
+    assert_eq!(checks[0].failing_rows, Some(vec![written]));
+    Ok(())
+}
+
+#[test]
+fn an_id_kept_by_mongodb_as_bytes_reads_as_its_text() {
+    let id = ::mongodb::bson::Uuid::new();
+    assert_eq!(
+        read_mongo_cell(&::mongodb::bson::Bson::from(id)),
+        Cell::Text(id.to_string())
+    );
 }
 
 /// Redshift speaks PostgreSQL's protocol. The times of its log are in UTC, and what asks how long
