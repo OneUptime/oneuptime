@@ -103,6 +103,8 @@ Un nouveau moniteur IP commence avec deux critères :
 
 Les critères sont vérifiés de haut en bas, et le premier qui correspond décide de ce qui se passe. Quand aucun ne correspond, le moniteur affiche son état par défaut : **Opérationnel**, sauf si vous en choisissez un autre sous **Plus de champs**, sous les critères.
 
+Une adresse qui ne répond à aucune des requêtes d'écho a une perte de paquets de 100 %, donc un critère sur **Perte de paquets (en %)** lui correspond aussi. Placez-le sous le critère sur **En ligne**, pour que l'adresse soit marquée hors ligne et pas seulement dégradée. S'il est au-dessus, OneUptime vérifie quand même d'abord le critère sur **En ligne** quand aucune réponse ne revient.
+
 ### Évaluer sur une période
 
 **Évaluer ce critère sur une période donnée** est une case à cocher sous un filtre, proposée pour **En ligne**, **Temps de réponse (en ms)**, **Perte de paquets (en %)**, **Gigue (en ms)** et **Délai de la requête dépassé**. Activez-la pour juger une fenêtre de vérifications passées au lieu de la dernière : choisissez une agrégation sous **Évaluer** et une fenêtre, de 2 minutes à 24 heures, sous **Pour les dernières**.
@@ -153,7 +155,9 @@ La sonde qui a exécuté la vérification n'a pas de connectivité IPv6 ; l'éch
 :::
 
 :::details La perte de paquets et la gigue sont vides
-La sonde qui a exécuté la vérification ne peut pas envoyer de pings, donc elle a vérifié à la place le port TCP `80`, qui ne mesure ni l'une ni l'autre. Exécutez le moniteur sur une sonde autorisée à envoyer de l'ICMP.
+Si seule la gigue est vide, l'adresse n'a répondu à aucune des requêtes d'écho : la perte de paquets est de 100 %, et sans réponse il n'y a pas de gigue.
+
+Si les deux sont vides, la sonde n'a envoyé aucun ping. Une sonde qui ne peut pas envoyer de pings vérifie à la place le port TCP `80`, qui ne mesure ni l'une ni l'autre. Exécutez le moniteur sur une sonde autorisée à envoyer de l'ICMP.
 :::
 
 ## Étapes suivantes

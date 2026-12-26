@@ -2512,7 +2512,11 @@ mod tests {
                 "Error: Unable to reach host 192.0.2.1. No ICMP echo reply from 192.0.2.1 (5 sent) Monitor ID: mon-1"
             );
             assert_eq!(res.total_attempts, Some(2));
-            assert!(res.ping_response.is_none());
+            let packets = json!(res.ping_response);
+            let lost_all = json!({
+                "packetsSent": 5, "packetsReceived": 0, "packetLossPercent": 100.0,
+            });
+            assert_eq!(packets, lost_all, "{monitor_type}");
         }
         Ok(())
     }
