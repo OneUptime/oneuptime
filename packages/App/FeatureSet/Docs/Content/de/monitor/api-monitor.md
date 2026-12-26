@@ -35,7 +35,7 @@ Eine Sonde, die ihre eigene Netzwerkverbindung verloren hat, meldet kein Ergebni
 ## Bevor Sie beginnen
 
 - **Eine Rolle, die Monitore erstellen darf**: Projektinhaber, Projektadministrator, Projektmitglied, Monitor-Administrator oder Monitor-Mitglied oder eine benutzerdefinierte Rolle mit der Berechtigung Create Monitor.
-- **Eine Sonde, die die API erreicht.** Die Standardsonden Ihres Projekts werden für jeden neuen Monitor ausgewählt. Steht eine Firewall vor der API, lassen Sie die [Sonden-IP-Adressen von OneUptime Cloud](/docs/configuration/ip-addresses) zu. Eine API in einem privaten Netzwerk braucht eine [benutzerdefinierte Sonde](/docs/probe/custom-probe) in diesem Netzwerk, die private Adressen erreichen darf: siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access).
+- **Eine Sonde, die die API erreicht.** Die Standardsonden Ihres Projekts werden für jeden neuen Monitor ausgewählt. Steht eine Firewall vor der API, lassen Sie die [Sonden-IP-Adressen von OneUptime Cloud](/docs/configuration/ip-addresses) zu. Die Prüfungen tragen den `User-Agent` `OneUptime-Probe/<version>`, sofern der Monitor keinen eigenen setzt, sodass ein Bot-Filter sie am Namen `OneUptime-Probe` einlassen kann. Jeder Client kann diesen Namen senden, gehen Sie also nach den Adressen, wo Sie sie kennen. Eine API in einem privaten Netzwerk braucht eine [benutzerdefinierte Sonde](/docs/probe/custom-probe) in diesem Netzwerk, die private Adressen erreichen darf: siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access).
 - **Anmeldedaten als Monitor-Geheimnisse.** Braucht die API einen Schlüssel oder ein Token, speichern Sie ihn zuerst als [Monitor-Geheimnis](/docs/monitor/monitor-secrets), damit der Monitor nur einen Verweis darauf enthält.
 
 ## Einen API-Monitor erstellen
@@ -232,7 +232,7 @@ Um einen Neustart zu überstehen, schalten Sie für den Antworttext-Filter **Die
 ## Fehlerbehebung
 
 :::details Die API beantwortet meine Anfragen, aber der Monitor ist offline
-Die Sonde hat eine andere Antwort bekommen als Sie. Die Ursache des Vorfalls und **Überwachungsprotokolle** am Monitor zeigen, was die Sonde gesehen hat. Prüfen Sie, ob die Sonde sendet, was die API erwartet: die Methode, den Header `Authorization`, den Body. Auch eine Firewall oder ein Ratenbegrenzer vor der API kann die Sonden blockieren: Lassen Sie die [Sonden-IP-Adressen von OneUptime Cloud](/docs/configuration/ip-addresses) zu.
+Die Sonde hat eine andere Antwort bekommen als Sie. Die Ursache des Vorfalls und **Überwachungsprotokolle** am Monitor zeigen, was die Sonde gesehen hat. Prüfen Sie, ob die Sonde sendet, was die API erwartet: die Methode, den Header `Authorization`, den Body. Auch eine Firewall oder ein Ratenbegrenzer vor der API kann die Sonden blockieren: Lassen Sie die [Sonden-IP-Adressen von OneUptime Cloud](/docs/configuration/ip-addresses) zu. Ein Bot-Filter kann die Prüfungen auch an ihrem `User-Agent` einlassen, `OneUptime-Probe/<version>`.
 :::
 
 :::details Der Monitor sendet `{{monitorSecrets.NAME}}` wörtlich

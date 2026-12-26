@@ -129,6 +129,7 @@ import ServerSetupChecklistUtil, {
   ServerSetupCheckDefinition,
   ServerSetupCheckId,
   ServerSetupCheckTier,
+  ServerSetupCheckResult,
   ServerSetupChecklistAnswer,
   ServerSetupChoiceKind,
   ServerSetupChoices,
@@ -1511,6 +1512,46 @@ describe("backups a Kubernetes install's own backups reported", () => {
       SERVER_SETUP_KUBERNETES_BACKUP_WORDS.failed,
     ]);
     expect(actionsOf(backups)).toEqual(KUBERNETES_STEPS);
+  });
+
+  /*
+   * #18753: since 18.8.0 the image has no Node.js, and the command a backup
+   * job or Velero's hook ran is another. Backups that reported before the
+   * upgrade and not since say so to the reader who looks for them here.
+   */
+  test("backups that said nothing since 18.8.0 changed their command: which one it is now", () => {
+    const answer: ServerSetupChecklistAnswer = answerFor({
+      installKind: ServerInstallKind.Kubernetes,
+      lastScriptBackup: {
+        at: HOURS_AGO,
+        succeeded: true,
+        sizeInBytes: null,
+        source: BackupScriptRunSource.Kubernetes,
+      },
+    });
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer({
+        ...answer,
+        checks: answer.checks.map((check: ServerSetupCheckResult) => {
+          return check.id === ServerSetupCheckId.Backups
+            ? { ...check, isBackupCommandChanged: true }
+            : check;
+        }),
+      });
+
+    if (!read) {
+      throw new Error("the answer does not read");
+    }
+
+    const backups: ServerSetupRow = row(
+      rowsFor(read),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(backups.checked.map(words)).toEqual([
+      `The last backup finished on [${HOURS_AGO}].`,
+      "From OneUptime 18.8 on, your backups report with another command: in your backup jobs and in Velero's hook, change node scripts/backup-check-in.js to oneuptime backup-check-in.",
+    ]);
   });
 });
 

@@ -6606,6 +6606,7 @@
   "Logs are loaded on demand. Click {{button}} to fetch every OneUptime process's recent warnings and errors, and the datastores' logs.": "日志按需加载。点击 {{button}} 获取每个 OneUptime 进程最近的警告和错误，以及数据存储的日志。",
   "Backed up, as your Kubernetes backups reported.": "已备份，与您的 Kubernetes 备份报告的一致。",
   "Your backups reported that the last one failed. Your backup tool says why: kubectl get backups.postgresql.cnpg.io lists the chart's CloudNativePG backups, with the error of each one that failed.": "您的备份报告最后一次备份失败。您的备份工具会说明原因：kubectl get backups.postgresql.cnpg.io 会列出该 chart 的 CloudNativePG 备份，以及每个失败备份的错误。",
+  "From OneUptime 18.8 on, your backups report with another command: in your backup jobs and in Velero's hook, change node scripts/backup-check-in.js to oneuptime backup-check-in.": "从 OneUptime 18.8 起，您的备份改用另一条命令报告：请在您的备份任务和 Velero 的 hook 中，将 node scripts/backup-check-in.js 改为 oneuptime backup-check-in。",
   "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}, and {{fewer}}.": "全局探测器 {{probe}} 自 {{time}} 起没有报告。{{unchecked}}，并且 {{fewer}}。",
   "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}.": "全局探测器 {{probe}} 自 {{time}} 起没有报告。{{unchecked}}。",
   "Global probe {{probe}} has not reported since {{time}}. {{fewer}}.": "全局探测器 {{probe}} 自 {{time}} 起没有报告。{{fewer}}。",

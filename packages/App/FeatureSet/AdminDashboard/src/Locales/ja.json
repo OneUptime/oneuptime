@@ -6606,6 +6606,7 @@
   "Logs are loaded on demand. Click {{button}} to fetch every OneUptime process's recent warnings and errors, and the datastores' logs.": "ログは必要なときに読み込みます。{{button}} をクリックすると、OneUptime のすべてのプロセスの最近の警告とエラーと、データストアのログを取得します。",
   "Backed up, as your Kubernetes backups reported.": "Kubernetes のバックアップの報告によると、バックアップ済みです。",
   "Your backups reported that the last one failed. Your backup tool says why: kubectl get backups.postgresql.cnpg.io lists the chart's CloudNativePG backups, with the error of each one that failed.": "バックアップの報告によると、前回のバックアップは失敗しました。理由はバックアップツールで確認できます: kubectl get backups.postgresql.cnpg.io を実行すると、チャートの CloudNativePG のバックアップが、失敗したものはそれぞれのエラーとともに一覧表示されます。",
+  "From OneUptime 18.8 on, your backups report with another command: in your backup jobs and in Velero's hook, change node scripts/backup-check-in.js to oneuptime backup-check-in.": "OneUptime 18.8 から、バックアップの報告に使うコマンドが変わりました。バックアップのジョブと Velero のフックで、node scripts/backup-check-in.js を oneuptime backup-check-in に変更してください。",
   "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}, and {{fewer}}.": "グローバルプローブ {{probe}} は {{time}} 以降レポートしていません。{{unchecked}}。また、{{fewer}}。",
   "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}.": "グローバルプローブ {{probe}} は {{time}} 以降レポートしていません。{{unchecked}}。",
   "Global probe {{probe}} has not reported since {{time}}. {{fewer}}.": "グローバルプローブ {{probe}} は {{time}} 以降レポートしていません。{{fewer}}。",
