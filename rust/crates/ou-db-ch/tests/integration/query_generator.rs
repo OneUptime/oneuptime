@@ -87,7 +87,7 @@ fn all_35_schema_ir_tables_compile_find_count_exists_update_delete(
         assert!(ex.statement.sql.contains("LIMIT 1"));
 
         // Delete statements
-        let del = gen.to_delete_statements(&Map::new())?;
+        let del = gen.to_delete_statements(&Map::new(), "oneuptime")?;
         assert!(del.lightweight.sql.starts_with("DELETE FROM "));
         assert!(del.mutation.sql.starts_with("ALTER TABLE "));
         assert!(del.table.ends_with("Local"));
@@ -684,15 +684,16 @@ fn two_phase_sort_key_page_bound_cte_and_update_statements(
     let upd = gen.to_update_statement(
         &as_map(json!({"_id": "aaa", "projectId": "11111111-1111-1111-1111-111111111111"}))?,
         &as_map(json!({"severityText": "WARN", "severityNumber": 13}))?,
+        "oneuptime",
     )?;
     assert!(upd.sql.starts_with("ALTER TABLE "));
     assert!(upd.params.values().any(|v| v == "LogItemV3Local"));
-    assert!(upd.sql.contains("UPDATE "));
+    assert!(upd.sql.contains(" ON CLUSTER 'oneuptime' UPDATE "));
     assert!(upd.sql.contains("WHERE "));
 
     // Empty update rejected
     assert!(matches!(
-        gen.to_update_statement(&Map::new(), &Map::new()),
+        gen.to_update_statement(&Map::new(), &Map::new(), "oneuptime"),
         Err(ClickHouseError::BadQuery(_))
     ));
 
@@ -1446,7 +1447,11 @@ fn deep_operator_scope_attribute_filter_and_edge_case_coverage(
         })
         .is_err());
     assert!(lgen
-        .to_update_statement(&Map::new(), &as_map(json!({"noSuchCol": "x"}))?)
+        .to_update_statement(
+            &Map::new(),
+            &as_map(json!({"noSuchCol": "x"}))?,
+            "oneuptime"
+        )
         .is_err());
 
     // Plain aggregate (no topK) with BOTH group_by AND group_by_attribute_keys AND multi-sort, plus Total + group_by
@@ -1554,6 +1559,7 @@ fn deep_operator_scope_attribute_filter_and_edge_case_coverage(
     let _ = lgen.to_update_statement(
         &as_map(json!({"_id": "1"}))?,
         &as_map(json!({"time": "2026-05-01T00:00:00Z", "body": "updated"}))?,
+        "oneuptime",
     )?;
 
     Ok(())
@@ -1741,16 +1747,16 @@ fn intervals_wire_values_ranges_and_clusters_at_their_edges(
             &format!("InBetween on severityNumber missing {missing}"),
         )?;
     }
-    // A deletion names the cluster it runs on; a blank name is no cluster.
-    let table = find_ch_table("LogItemV3").ok_or("no logs")?;
-    let clustered = StatementGenerator::new(table, "db")
-        .with_cluster("oneuptime")
-        .to_delete_statements(&Map::new())?;
-    assert!(clustered.mutation.sql.contains(" ON CLUSTER 'oneuptime'"));
-    let unclustered = StatementGenerator::new(table, "db")
-        .with_cluster("  ")
-        .to_delete_statements(&Map::new())?;
-    assert!(!unclustered.lightweight.sql.contains("ON CLUSTER"));
+    // A deletion names the cluster it runs on, as one text whatever is in the name.
+    for (cluster, named) in [("oneuptime", "'oneuptime'"), ("it's", r"'it\'s'")] {
+        let deletion = logs.to_delete_statements(&Map::new(), cluster)?;
+        for statement in [&deletion.lightweight.sql, &deletion.mutation.sql] {
+            assert!(
+                statement.contains(&format!(" ON CLUSTER {named} ")),
+                "{statement}"
+            );
+        }
+    }
     Ok(())
 }
 

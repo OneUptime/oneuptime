@@ -7,18 +7,7 @@ impl<'a> StatementGenerator<'a> {
         Self {
             table,
             database: database.into(),
-            cluster_name: None,
         }
-    }
-
-    /// Configures an optional ClickHouse cluster name for `ON CLUSTER '<name>'`
-    /// mutations and deletes.
-    pub fn with_cluster(mut self, cluster_name: impl Into<String>) -> Self {
-        let name = cluster_name.into();
-        if !name.trim().is_empty() {
-            self.cluster_name = Some(name);
-        }
-        self
     }
 
     /// Returns the underlying Schema-IR table descriptor.
@@ -34,13 +23,6 @@ impl<'a> StatementGenerator<'a> {
     /// Returns the local storage table name (`<tableName>Local`).
     pub fn local_table_name(&self) -> String {
         format!("{}Local", self.table.table_name)
-    }
-
-    pub(super) fn on_cluster_clause(&self) -> String {
-        match &self.cluster_name {
-            Some(c) => format!(" ON CLUSTER '{}'", c.replace('\'', "")),
-            None => String::new(),
-        }
     }
 
     /// Automatic read filter applied to every read:

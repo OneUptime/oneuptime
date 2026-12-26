@@ -223,6 +223,13 @@ impl fmt::Debug for ClickHouseReadEndpoint {
 }
 
 impl ClickHouseSettings {
+    /// The cluster OneUptime's tables are on (`CLICKHOUSE_CLUSTER_NAME`): `oneuptime` when it
+    /// names none.
+    pub fn cluster_of(env: &EnvSource) -> String {
+        env.get_non_empty("CLICKHOUSE_CLUSTER_NAME")
+            .unwrap_or_else(|| "oneuptime".to_string())
+    }
+
     /// The endpoint reads go to, when `CLICKHOUSE_READ_HOST` names one, as
     /// the Node release read it: the primary's port, user and password where
     /// the read endpoint has none of its own. A port that is none is a
@@ -341,7 +348,7 @@ impl DatastoreConfig {
                 .filter(|value| !value.is_empty())
                 .unwrap_or("oneuptime")
                 .to_string(),
-            cluster: text("CLICKHOUSE_CLUSTER_NAME", "oneuptime"),
+            cluster: ClickHouseSettings::cluster_of(env),
             sharding_key: env.get_non_empty("CLICKHOUSE_SHARDING_KEY"),
             tls: tls_ca.map(|ca_pem| ClickHouseTls {
                 ca_pem,

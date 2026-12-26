@@ -10,6 +10,7 @@ mod audit_p0_security;
 mod base_api;
 mod callers;
 mod change_event_retention;
+mod changed_rows;
 mod chart_distributions;
 mod charts;
 mod cloud_account_changes;
