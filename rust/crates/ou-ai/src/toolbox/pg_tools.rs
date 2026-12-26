@@ -2,10 +2,7 @@
 
 use super::*;
 use crate::agentic::ToolExecutionOutcome;
-use ou_db_pg::escape_like_literal;
-use serde_json::{json, Value};
-use sqlx::Row;
-use uuid::Uuid;
+use serde_json::Value;
 
 impl PgClickHouseToolExecutor {
     /// `lookup_context`: the project's services, its metrics' names or a signal's attribute keys,
@@ -31,103 +28,6 @@ impl PgClickHouseToolExecutor {
             },
         )
         .await
-    }
-
-    pub(super) async fn tool_query_monitors(
-        &self,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        if let Some((service, props)) = &self.viewer_resource_access {
-            return self.viewer_query_monitors(service, props, args).await;
-        }
-        let limit = arg_limit(args, 25, 100);
-        let id = arg_uuid(args, "monitorId").or_else(|| arg_uuid(args, "id"));
-        let search = arg_str(args, "nameSearch")
-            .or_else(|| arg_str(args, "query"))
-            .map(|s| format!("%{}%", escape_like_literal(s)));
-        let problems_only = args
-            .get("problemsOnly")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        let rows = sqlx::query(
-            r#"SELECT m."_id", m."name", m."monitorType", m."isAllProbesDisconnectedFromThisMonitor",
-                      ms."name" AS "statusName", COALESCE(ms."isOperationalState", TRUE) AS "isOperational"
-               FROM "Monitor" m
-               LEFT JOIN "MonitorStatus" ms ON ms."_id" = m."currentMonitorStatusId" AND ms."deletedAt" IS NULL
-               WHERE m."projectId" = $1
-                 AND m."deletedAt" IS NULL
-                 AND ($2::uuid IS NULL OR m."_id" = $2)
-                 AND ($3::text IS NULL OR m."name" ILIKE $3 ESCAPE '\')
-                 AND ($4 = FALSE OR COALESCE(ms."isOperationalState", TRUE) = FALSE)
-               ORDER BY m."name" ASC
-               LIMIT $5"#,
-        )
-        .bind(self.caller.project_id)
-        .bind(id)
-        .bind(&search)
-        .bind(problems_only)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| format!("query_monitors failed: {e}"))?;
-
-        let items: Vec<Value> = rows
-            .iter()
-            .map(|r| {
-                json!({
-                    "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                    "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
-                    "monitorType": r.try_get::<Option<String>, _>("monitorType").ok().flatten(),
-                    "status": r.try_get::<Option<String>, _>("statusName").ok().flatten(),
-                    "isOperational": r.try_get::<bool, _>("isOperational").unwrap_or(true),
-                })
-            })
-            .collect();
-        let n = items.len();
-        Ok(json_outcome(json!({ "monitors": items, "count": n }), n))
-    }
-
-    pub(super) async fn tool_query_probes(
-        &self,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        if let Some((service, props)) = &self.viewer_resource_access {
-            return self.viewer_query_probes(service, props, args).await;
-        }
-        let limit = arg_limit(args, 25, 100);
-        let include_global = args
-            .get("includeGlobalProbes")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let rows = sqlx::query(
-            r#"SELECT "_id", "name", "connectionStatus", "probeVersion", "isGlobalProbe", "lastAlive"
-               FROM "Probe"
-               WHERE "deletedAt" IS NULL
-                 AND ("projectId" = $1 OR ($2 = TRUE AND "isGlobalProbe" = TRUE))
-               ORDER BY "name" ASC
-               LIMIT $3"#,
-        )
-        .bind(self.caller.project_id)
-        .bind(include_global)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| format!("query_probes failed: {e}"))?;
-        let items: Vec<Value> = rows
-            .iter()
-            .map(|r| {
-                json!({
-                    "id": r.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                    "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
-                    "connectionStatus": r.try_get::<Option<String>, _>("connectionStatus").ok().flatten(),
-                    "probeVersion": r.try_get::<Option<String>, _>("probeVersion").ok().flatten(),
-                    "isGlobalProbe": r.try_get::<Option<bool>, _>("isGlobalProbe").ok().flatten(),
-                })
-            })
-            .collect();
-        let n = items.len();
-        Ok(json_outcome(json!({ "probes": items, "count": n }), n))
     }
 
     /// `who_is_told` and `get_setup_health`: who a monitor tells when it goes down, and the

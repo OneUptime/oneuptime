@@ -96,6 +96,8 @@ yaml-rust2.workspace = true
 # What OneUptime AI stores, kept in memory by a test's stand-in.
 ou-ai = { version = "18.8.0", path = "../ou-ai", features = ["testkit"] }
 hmac.workspace = true
+# What OneUptime AI reads a project with, as the server's app gives it to it.
+ou-mcp.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
 # What a test seeds and reads to see that a resource it makes took its project's rules.

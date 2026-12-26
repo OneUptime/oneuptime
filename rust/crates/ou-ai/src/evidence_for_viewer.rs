@@ -163,9 +163,6 @@ enum Records {
         field: &'static str,
         table: &'static str,
     },
-    /// The probes under `probes`: the project's, each a record of `Probe`, and the global ones,
-    /// which every project reads (Node reads those as OneUptime).
-    Probes,
 }
 
 /// How one or more tools are held to what the viewer may read.
@@ -249,11 +246,7 @@ static HOLDINGS: &[Holding] = &[
         &[Reads::Table("Alert")],
         &[],
     ),
-    rows_of(
-        &["query_monitors"],
-        &[Reads::Table("Monitor")],
-        &[Records::List("monitors", "Monitor")],
-    ),
+    rows_of(&["query_monitors"], &[Reads::Table("Monitor")], &[]),
     rows_of(
         &["query_rum_applications"],
         &[Reads::Table("RumApplication")],
@@ -299,12 +292,12 @@ static HOLDINGS: &[Holding] = &[
     rows_of(
         &["query_cloud_accounts"],
         &[Reads::Table("CloudAccount")],
-        &[Records::List("rows", "CloudAccount")],
+        &[],
     ),
     rows_of(
         &["query_scheduled_maintenance"],
         &[Reads::Table("ScheduledMaintenance")],
-        &[Records::List("rows", "ScheduledMaintenance")],
+        &[],
     ),
     rows_of(
         &["query_on_call_policies"],
@@ -324,20 +317,16 @@ static HOLDINGS: &[Holding] = &[
         &[Reads::Table("OnCallDutyPolicyExecutionLog")],
         &[],
     ),
-    rows_of(
-        &["query_status_pages"],
-        &[Reads::Table("StatusPage")],
-        &[Records::List("rows", "StatusPage")],
-    ),
+    rows_of(&["query_status_pages"], &[Reads::Table("StatusPage")], &[]),
     rows_of(
         &["query_status_page_announcements"],
         &[Reads::Table("StatusPageAnnouncement")],
-        &[Records::List("rows", "StatusPageAnnouncement")],
+        &[],
     ),
     rows_of(
         &["query_slos"],
         &[Reads::Table("ServiceLevelObjective")],
-        &[Records::List("slos", "ServiceLevelObjective")],
+        &[],
     ),
     rows_of(
         &["query_runbooks"],
@@ -346,16 +335,8 @@ static HOLDINGS: &[Holding] = &[
     ),
     // Reads as the viewer themselves and answers in words ([`crate::workflow_reads`]).
     rows_of(&["query_workflows"], &[Reads::Table("Workflow")], &[]),
-    rows_of(
-        &["query_probes"],
-        &[Reads::Table("Probe")],
-        &[Records::Probes],
-    ),
-    rows_of(
-        &["query_teams"],
-        &[Reads::Table("Team")],
-        &[Records::List("rows", "Team")],
-    ),
+    rows_of(&["query_probes"], &[Reads::Table("Probe")], &[]),
+    rows_of(&["query_teams"], &[Reads::Table("Team")], &[]),
     // Read by the incidents domain as the viewer ([`read_incidents_for_viewer`]).
     rows_of(&["who_is_told"], &[Reads::Table("Monitor")], &[]),
     rows_of(
@@ -369,11 +350,7 @@ static HOLDINGS: &[Holding] = &[
         &[Reads::AnyOf(PROJECT_READERS)],
         &[],
     ),
-    rows_of(
-        &["query_ai_insights"],
-        &[Reads::Table("AIInsight")],
-        &[Records::List("insights", "AIInsight")],
-    ),
+    rows_of(&["query_ai_insights"], &[Reads::Table("AIInsight")], &[]),
     rows_of(
         &["query_data_stores"],
         &[Reads::Table("DataStore")],
@@ -1074,14 +1051,12 @@ fn id_of(item: &Value, field: &str) -> Option<Uuid> {
 enum Hold {
     /// A record of this table.
     Record(&'static str),
-    /// Something every project's people read.
-    Everyones,
     /// Of no table it is read from: not shown.
     Unknown,
 }
 
-/// The items under `key` of `answer` the viewer may read: those `hold` finds every project's,
-/// and the records (named by `field`) the model service reads for them; how many were left out.
+/// The items under `key` of `answer` the viewer may read: the records (named by `field`) the
+/// model service reads for them; how many were left out.
 async fn keep_readable(
     service: &PgService,
     viewer: &InteractionProps,
@@ -1113,7 +1088,6 @@ async fn keep_readable(
     let held: Vec<Value> = items
         .into_iter()
         .filter(|item| match (hold(item), id_of(item, field)) {
-            (Hold::Everyones, _) => true,
             (Hold::Record(table), Some(id)) => kept.contains(&(table, id)),
             // A record not named, or of no table it is read from, is not shown.
             _ => false,
@@ -1220,17 +1194,6 @@ async fn hold_records(
                     }
                 }
             }
-            Records::Probes => {
-                left_out += keep_readable(service, viewer, &mut answer, "probes", "id", |probe| {
-                    // A global probe is every project's (Node reads those as OneUptime).
-                    if probe.get("isGlobalProbe") == Some(&Value::Bool(true)) {
-                        Hold::Everyones
-                    } else {
-                        Hold::Record("Probe")
-                    }
-                })
-                .await?;
-            }
         }
     }
     if let Some(count) = answer.get("count").and_then(Value::as_u64) {
@@ -1330,7 +1293,6 @@ mod tests {
                         .chain(nested.iter().map(|(_, _, _, t)| *t))
                         .collect(),
                     Records::Kinds { tables, .. } => tables.iter().map(|(_, t)| *t).collect(),
-                    Records::Probes => vec!["Probe"],
                 };
                 for table in tables {
                     assert!(find_table(table).is_some(), "{table}");

@@ -17,6 +17,7 @@
 //! `tools.json` holds the tools as Node's server listed them: their names, titles, descriptions,
 //! input schemas and toolsets.
 
+mod ai_only;
 mod args;
 mod attributes;
 mod azure_metrics;
@@ -69,6 +70,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 
+pub use self::ai_only::StatusPageAddresses;
 use self::args::Args;
 use self::citation::{citation, derived_target, CitationTarget};
 use self::error::ToolError;
@@ -593,6 +595,8 @@ pub(crate) struct Toolbox<'a> {
     pub(crate) products: Option<&'a ServerProducts>,
     /// The dashboard's address (`DashboardClientUrl`), which an answer links what it read to.
     pub(crate) dashboard_base_url: Option<&'a str>,
+    /// Where the installation serves its status pages; an MCP client has no tool that says it.
+    pub(crate) status_pages: Option<&'a StatusPageAddresses>,
     /// What repositories' histories are opened with, which `get_change_details` reads a
     /// change's commits through; none on a server that reads no repository.
     pub(crate) code_commits: Option<&'a CodeHostCommits>,
@@ -666,6 +670,7 @@ impl Toolbox<'_> {
             api: self.api,
             analytics: self.analytics,
             pool: self.pool,
+            status_pages: self.status_pages,
             code_commits: self.code_commits,
             code_readers: self.code_readers,
             caller,

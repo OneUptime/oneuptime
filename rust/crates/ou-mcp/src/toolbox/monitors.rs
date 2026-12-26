@@ -13,8 +13,8 @@ use super::args::Args;
 use super::citation::CitationTarget;
 use super::error::ToolError;
 use super::read::{
-    contains, moment, moment_text, number, object, plain, related, saying_what_is_hidden, text,
-    Page, Reader,
+    any_of, contains, is_set, moment, moment_text, number, object, plain, related,
+    saying_what_is_hidden, text, value_of, Page, Reader,
 };
 use super::serialize::{serialize_rows, Row, Serialized, HIDE_ALL};
 use super::ToolOutput;
@@ -85,10 +85,6 @@ fn select() -> Value {
     })
 }
 
-fn is_set(record: &Map<String, Value>, key: &str) -> bool {
-    plain(record, key).and_then(Value::as_bool) == Some(true)
-}
-
 fn status_of(monitor: &PgRow) -> Option<&Map<String, Value>> {
     monitor
         .get("currentMonitorStatus")
@@ -96,7 +92,7 @@ fn status_of(monitor: &PgRow) -> Option<&Map<String, Value>> {
 }
 
 /// Whether a monitor's monitoring is turned off (`MonitoringOff.isOff`).
-fn is_off(monitor: &PgRow) -> bool {
+pub(super) fn is_off(monitor: &PgRow) -> bool {
     is_set(monitor, "disableActiveMonitoring")
 }
 
@@ -123,10 +119,9 @@ fn is_first_check_overdue(monitor: &PgRow, now: DateTime<Utc>) -> bool {
     now - due > (spacing * 2).max(Duration::minutes(5))
 }
 
-/// Why nothing has checked `monitor` yet, in the Monitors list's words (`getNotCheckedYet`), while
-/// it holds the operational status it was made in. None once something has, for one nobody
-/// checks, and for one whose status something else set.
-fn not_checked_yet(monitor: &PgRow, now: DateTime<Utc>) -> Option<&'static str> {
+/// Whether nothing has checked `monitor` yet, while it holds the operational status it was made
+/// in. Not once something has, nor for one nobody checks, or whose status something else set.
+pub(super) fn is_not_checked_yet(monitor: &PgRow) -> bool {
     let is_monitored = !is_set(monitor, "isArchived") && !is_off(monitor);
     // Read and empty: nothing has measured it. Nobody measures a Manual monitor.
     let is_never_measured = monitor.get("firstMeasuredAt").is_some_and(Value::is_null)
@@ -134,7 +129,13 @@ fn not_checked_yet(monitor: &PgRow, now: DateTime<Utc>) -> Option<&'static str> 
     let is_as_made = status_of(monitor).is_some_and(|status| {
         is_set(status, "isOperationalState") && !is_set(status, "isOfflineState")
     });
-    if !(is_monitored && is_never_measured && is_as_made) {
+    is_monitored && is_never_measured && is_as_made
+}
+
+/// Why nothing has checked `monitor` yet ([`is_not_checked_yet`]), in the Monitors list's words
+/// (`getNotCheckedYet`).
+fn not_checked_yet(monitor: &PgRow, now: DateTime<Utc>) -> Option<&'static str> {
+    if !is_not_checked_yet(monitor) {
         return None;
     }
     let is_paused = is_set(monitor, "disableActiveMonitoringBecauseOfManualIncident")
@@ -179,10 +180,6 @@ fn problems_first(a: &PgRow, b: &PgRow) -> Ordering {
             .then_with(by_name),
         (a, b) => a.cmp(&b),
     }
-}
-
-fn value_of(record: &PgRow, key: &str) -> Value {
-    plain(record, key).cloned().unwrap_or(Value::Null)
 }
 
 /// One monitor, with its owners and when its status last changed.
@@ -323,10 +320,7 @@ pub(super) async fn query_monitors(
     if let Some(id) = args.string("monitorId") {
         return one_monitor(read, id, now).await;
     }
-    let page = Page {
-        limit: u32::try_from(args.number("limit", 25, 1, 50)).unwrap_or(25),
-        skip: u32::try_from(args.number("skip", 0, 0, 500)).unwrap_or(0),
-    };
+    let page = Page::asked(&args, 25, 50);
     let problems_only = args.boolean("problemsOnly") == Some(true);
     let status_name = args.string("monitorStatusName");
 
@@ -348,10 +342,7 @@ pub(super) async fn query_monitors(
         match status_ids(read, wanted).await? {
             Ok(ids) => {
                 query.insert("disableActiveMonitoring".to_owned(), json!(false));
-                query.insert(
-                    "currentMonitorStatusId".to_owned(),
-                    json!({ "_type": "Includes", "value": ids }),
-                );
+                query.insert("currentMonitorStatusId".to_owned(), any_of(&ids));
             }
             Err(available) => {
                 let available = match available.is_empty() {
@@ -416,16 +407,7 @@ pub(super) async fn query_monitors(
         })
         .collect();
     let mut result = serialize_rows(&rows, HIDE_ALL);
-    let is_paged = total > rows.len() as u64;
-    let which = (is_paged && !rows.is_empty()).then(|| {
-        format!(
-            "Showing rows {}\u{2013}{} of {total} total. Pass skip to page further.",
-            page.skip + 1,
-            page.skip as usize + rows.len()
-        )
-    });
     let lines: Vec<&str> = [
-        which.as_deref(),
         monitors
             .iter()
             .any(is_off)
@@ -439,11 +421,8 @@ pub(super) async fn query_monitors(
     .into_iter()
     .flatten()
     .collect();
-    result.text = lines.join("\n");
-    let count = match is_paged {
-        true => format!("{} of {total}", rows.len()),
-        false => format!("{} found", rows.len()),
-    };
+    result.text = page.saying_which_rows(rows.len(), total, &lines.join("\n"));
+    let count = Page::count_words(rows.len(), total);
     let label = match (status_name, problems_only) {
         (Some(status), _) => format!("Monitors in status \"{status}\" ({count})"),
         (None, true) => format!("Monitors with problems ({count})"),
