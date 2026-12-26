@@ -259,7 +259,12 @@ async fn read_one(
         let steps = steps_as_shown(graph.as_ref());
         let whole =
             format!("{text}\nIts steps and connections, as update_workflow takes them:\n{steps}");
-        let (_, is_cut) = fit_to_frame(&whole, LONGEST_CITATION_ID, serialized.row_count);
+        let (_, is_cut) = fit_to_frame(
+            QUERY_WORKFLOWS,
+            &whole,
+            LONGEST_CITATION_ID,
+            serialized.row_count,
+        );
         if is_cut {
             text.push_str(STEPS_TOO_LONG);
         } else {

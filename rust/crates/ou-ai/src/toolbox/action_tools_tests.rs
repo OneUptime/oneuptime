@@ -97,12 +97,14 @@ async fn action_tools_cover_validation_not_found_and_empty_project_paths() -> Te
         .tool_run_infrastructure_command(&json!({}))
         .await
         .is_err());
+    let (aws, account) = (
+        ou_resource_policy::AiResourceType::AwsAccount,
+        Uuid::new_v4(),
+    );
+    let place = Place::resource(aws, account, None);
+    let read = "aws ec2 describe-instances";
     assert!(exec
-        .tool_cloud_live_read(
-            ou_resource_policy::AiResourceType::AwsAccount,
-            Uuid::new_v4(),
-            "aws ec2 describe-instances",
-        )
+        .cloud_live_read(aws, account, &place, read)
         .await
         .is_err());
 

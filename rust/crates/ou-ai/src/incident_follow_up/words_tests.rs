@@ -2,7 +2,9 @@
 
 use super::words::{WhyAgain, CHECKED_AGAIN};
 use crate::investigation_context::linked_infrastructure::every_resource_of;
-use crate::investigation_report::{analysis_of, build_branded_report, with_lead};
+use crate::investigation_report::{
+    analysis_of, build_branded_report, with_lead, InfrastructureCalls,
+};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::PgRow;
 use serde_json::{json, Value};
@@ -74,7 +76,7 @@ fn the_report_opens_with_why_and_its_analysis_stays_the_same() {
         "**Summary** The host's CPU alert confirms it.\n\n**Checked again** after the restart, it stayed at 4%.",
         "I looked at web-1 and found nothing new.",
     ] {
-        let report = build_branded_report(analysis, None, &[], 2, None);
+        let report = build_branded_report(analysis, None, &[], 2, InfrastructureCalls::default(), None);
         let posted = with_lead(&report, &lead);
         let start = "## 🧠 AI — Automated Root Cause Analysis\n\n**Checked again** after alert #12 opened on host web-1, 2 minutes after this incident was declared: \\[Host\\] High CPU Utilization (>80%) - web-1.\n\n";
         assert!(posted.starts_with(&format!("{start}{analysis}")), "{posted}");
@@ -83,7 +85,7 @@ fn the_report_opens_with_why_and_its_analysis_stays_the_same() {
     }
     // Words of the model's that only start the same are its own.
     let long = format!("**Checked again** {}", "word ".repeat(300).trim_end());
-    let report = build_branded_report(&long, None, &[], 2, None);
+    let report = build_branded_report(&long, None, &[], 2, InfrastructureCalls::default(), None);
     assert_eq!(analysis_of(&report), long);
 }
 

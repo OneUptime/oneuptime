@@ -5,6 +5,7 @@
 
 mod addresses_shown;
 mod code_changes;
+mod commands;
 mod docs_questions;
 mod mcp_changes;
 mod pull_requests;

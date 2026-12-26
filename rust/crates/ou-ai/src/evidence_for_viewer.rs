@@ -12,7 +12,6 @@
 //!   it for them. The record it was asked about is not found when they may not read it.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::sync::atomic::AtomicI64;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -27,9 +26,11 @@ use uuid::Uuid;
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
 use crate::ask_ai::tools::{read_permissions_of, reads_whole_table};
 use crate::command_reach::CommandReach;
+use crate::governance::READ_TOOL_OUTPUT_TOOL_NAME;
 use crate::incidents_tool_reads::{self, no_monitor_named};
 use crate::investigation_card::row_uuid;
 use crate::pipelines::AiState;
+use crate::run_shared::RunShared;
 use crate::telemetry_read_scope::{TelemetryReadScopes, TelemetryScope};
 use crate::toolbox::{
     ClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext, TELEMETRY_NOT_HELD_MESSAGE,
@@ -619,8 +620,8 @@ pub(crate) struct ViewerScopedToolExecutor {
     command_reach: Arc<CommandReach>,
     /// The code repositories a run's AI rules allow.
     code_repositories: CodeRepositoryAllowance,
-    /// The live reads of cloud accounts so far, which count against the run's quota.
-    live_reads: Arc<AtomicI64>,
+    /// What the tools of its answer share.
+    run_shared: Arc<RunShared>,
 }
 
 impl std::fmt::Debug for ViewerScopedToolExecutor {
@@ -656,7 +657,7 @@ impl ViewerScopedToolExecutor {
             ai_run_id: None,
             command_reach: Arc::default(),
             code_repositories: EVERY_CODE_REPOSITORY,
-            live_reads: Arc::default(),
+            run_shared: Arc::default(),
         }
     }
 
@@ -670,6 +671,12 @@ impl ViewerScopedToolExecutor {
     /// Lets the commands of a run nobody asked for reach `reach`: nothing before.
     pub(crate) fn with_command_reach(mut self, reach: Arc<CommandReach>) -> Self {
         self.command_reach = reach;
+        self
+    }
+
+    /// Shares `run_shared` with the other tools of its run.
+    pub(crate) fn with_run_shared(mut self, run_shared: Arc<RunShared>) -> Self {
+        self.run_shared = run_shared;
         self
     }
 
@@ -692,7 +699,10 @@ impl ViewerScopedToolExecutor {
 fn is_read_only_command_tool(tool_name: &str) -> bool {
     matches!(
         tool_name,
-        "list_command_targets" | "run_kubectl" | "run_infrastructure_command"
+        "list_command_targets"
+            | "run_kubectl"
+            | "run_infrastructure_command"
+            | READ_TOOL_OUTPUT_TOOL_NAME
     )
 }
 
@@ -720,7 +730,7 @@ impl ObservabilityToolExecutor for ViewerScopedToolExecutor {
                     shared_report_of: None,
                 },
             )
-            .counting_live_reads(Arc::clone(&self.live_reads));
+            .with_run_shared(Arc::clone(&self.run_shared));
             if self.viewer.audience().is_some() {
                 executor = executor.with_command_reach(Arc::clone(&self.command_reach));
             } else if !sees_everything(&self.viewer) {
@@ -754,6 +764,10 @@ impl ObservabilityToolExecutor for ViewerScopedToolExecutor {
             arguments,
         )
         .await
+    }
+
+    fn run_shared(&self) -> Option<&Arc<RunShared>> {
+        Some(&self.run_shared)
     }
 }
 

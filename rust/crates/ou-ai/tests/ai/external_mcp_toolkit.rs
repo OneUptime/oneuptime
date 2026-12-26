@@ -371,14 +371,14 @@ async fn an_answer_uses_the_servers_only_for_who_may_read_them() -> TestResult {
     }
 
     let chat = || McpPurpose::Chat(McpChanges::WithApproval);
-    let offered = servers_for_answer(&access, PROJECT, true, chat()).await;
+    let offered = servers_for_answer(&access, PROJECT, true, chat(), None).await;
     assert!(offered.toolkit.is_some());
     assert!(offered
         .instructions
         .is_some_and(|text| text.contains("- kagent: Kubernetes tools\n")));
 
     // Someone who may not is told so, and not which servers there are.
-    let refused = servers_for_answer(&access, PROJECT, false, chat()).await;
+    let refused = servers_for_answer(&access, PROJECT, false, chat(), None).await;
     assert!(refused.toolkit.is_none());
     let instructions = refused.instructions.ok_or("a section about the servers")?;
     assert!(
@@ -388,7 +388,7 @@ async fn an_answer_uses_the_servers_only_for_who_may_read_them() -> TestResult {
     assert!(!instructions.contains("kagent"), "{instructions}");
 
     // A project without servers is told nothing of them.
-    let none = servers_for_answer(&access, OTHER_PROJECT, true, chat()).await;
+    let none = servers_for_answer(&access, OTHER_PROJECT, true, chat(), None).await;
     assert!(none.toolkit.is_none() && none.instructions.is_none());
     Ok(())
 }

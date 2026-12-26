@@ -102,7 +102,7 @@ impl RemediationCommandToolkit {
                 command: read.command.clone(),
                 origin: "AiInvestigation".to_string(),
                 ai_run_id: Some(self.config.run_id),
-                suggestion_id: None,
+                suggestion_id: Some(self.config.suggestion.id),
                 timeout_in_ms: Some(REACH_TIMEOUT_MS),
                 allow_writes: false,
             },

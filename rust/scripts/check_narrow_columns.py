@@ -156,6 +156,7 @@ READ_AS_THE_SERVER: Dict[str, Dict[str, Tuple[str, ...]]] = {
         "ee/Rust/ou-ee/src/pg_billing/store_metered/unanswered_reports.rs": (
             "TelemetryUsageBilling.totalCostInUSD",
         ),
+        "rust/crates/ou-ai/src/auto_remediation/agent_job.rs": ("RunnerJob.payload",),
         "rust/crates/ou-ai/src/code_task/runner.rs": ("CodeRepository.mintedTokenRefusedAt",),
         "rust/crates/ou-ai/src/code_task/runners.rs": ("CodeRepository.mintedTokenRefusedAt",),
         "rust/crates/ou-domain-core/src/cloud_reads/ai_change_attribution.rs": (

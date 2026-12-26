@@ -17,6 +17,7 @@
 
 mod declared_resources;
 mod openstack_reach;
+mod outcome;
 mod rollback_rules;
 mod validation_and_exec;
 
@@ -37,11 +38,13 @@ use sqlx::{PgPool, Row};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+use crate::command_reach::{CommandReach, ReachedCluster, ReachedResource};
 use crate::insight_scan::change_rollback::{
     build_kubernetes_rollback_command, describe_kubernetes_rollback,
 };
 use crate::investigation_engine::{RunTool, RunToolOutcome};
 use crate::llm::LLMToolDefinition;
+use crate::run_shared::RunShared;
 use crate::toolbox::ClickHouseQueryClient;
 
 use super::agent_job::{self, AgentJob};
@@ -69,8 +72,6 @@ pub(super) use rollback_rules::undo_of_cloud_change;
 
 /// Heartbeat touch interval while waiting for a command job to finish.
 pub(super) const HEARTBEAT_TOUCH_EVERY: Duration = Duration::from_secs(25);
-/// Maximum output chars shown back to the LLM per executed command.
-pub(super) const MAX_LLM_OUTPUT_CHARS: usize = 4_000;
 
 /// Execution mode of the command toolkit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +207,8 @@ fn is_same_change(one: &PlanCommand, other: &PlanCommand) -> bool {
 pub struct RemediationCommandToolkit {
     pub(super) config: Arc<CommandToolkitConfig>,
     pub(super) state: Arc<Mutex<ToolkitState>>,
+    /// What its tools share with the others of the run.
+    run_shared: Arc<RunShared>,
 }
 
 impl RemediationCommandToolkit {
@@ -229,7 +232,33 @@ impl RemediationCommandToolkit {
                 resources,
                 ..ToolkitState::default()
             })),
+            run_shared: Arc::default(),
         }
+    }
+
+    /// What its tools share, for the others of the run.
+    pub(crate) const fn run_shared(&self) -> &Arc<RunShared> {
+        &self.run_shared
+    }
+
+    /// The clusters and the resources of the round, where the run looks for the cause and sees
+    /// to what a change did.
+    pub(crate) fn reach(&self) -> CommandReach {
+        let clusters = self.config.clusters.iter().map(|cluster| ReachedCluster {
+            id: cluster.cluster_id,
+            name: cluster.cluster_name.clone(),
+            identifier: cluster.cluster_identifier.clone(),
+        });
+        let resources = self
+            .config
+            .resources
+            .iter()
+            .map(|resource| ReachedResource {
+                kind: resource.resource_type,
+                id: resource.resource_id,
+                name: resource.resource_name.clone(),
+            });
+        CommandReach::on(clusters.collect(), resources.collect())
     }
 
     /// Returns the `RunTool` instances to attach to the fix run.

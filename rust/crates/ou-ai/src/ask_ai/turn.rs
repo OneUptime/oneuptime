@@ -30,8 +30,8 @@ use uuid::Uuid;
 
 use crate::agentic::{
     citations_left_out, toolbox_result_for_model, AgenticStepRunRequest, AgenticStepRunner,
-    CancellationProbe, LlmCompletionBackend, ObservabilityToolExecutor, PausedStep, ResumedUsage,
-    RunEnd, ToolExecutionOutcome,
+    CancellationProbe, LlmCompletionBackend, ObservabilityToolExecutor, PausedStep, ReadDetails,
+    ResumedUsage, RunEnd, ToolExecutionOutcome,
 };
 use crate::ai_context::{AiContextActivity, AiContextRule};
 use crate::code_changes::seen::{version_fingerprints, VersionFingerprints};
@@ -48,6 +48,7 @@ use crate::project_llm_backend::{
 };
 use crate::run_limits::AiRunLimitsSource;
 use crate::run_queue::Heartbeat;
+use crate::run_shared::{offer_reader, RunShared};
 use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use crate::setup_actions::workflow::{
     check_workflow_draft_text, find_workflow_components, is_workflow_read, step_fingerprints,
@@ -683,25 +684,28 @@ impl ObservabilityToolExecutor for TurnTools {
         let (citation_id, framed, bytes_sent, is_truncated) = {
             let mut tally = turn.tally.lock();
             let citation_id = format!("C{}", tally.citations.len() + 1);
-            let (text, is_truncated) = fit_to_frame(&redacted.text, &citation_id, row_count);
+            let (text, is_cut) = fit_to_frame(tool_name, &redacted.text, &citation_id, row_count);
             let bytes_sent = text.len();
+            let details = outcome.details.unwrap_or_else(|| ReadDetails {
+                label: citation_label(tool_name),
+                target: None,
+                redaction_count: 0,
+                is_truncated: false,
+            });
+            let is_truncated = is_cut || details.is_truncated;
             if let Some((file, fingerprints)) = file_shown {
                 record_seen = file
                     .seen(&fingerprints, is_truncated)
                     .and_then(|seen| serde_json::to_value(seen).ok());
             }
-            let (label, target, hidden) = match outcome.details {
-                Some(details) => (details.label, details.target, details.redaction_count),
-                None => (citation_label(tool_name), None, 0),
-            };
             let mut citation = json!({
                 "id": citation_id,
                 "toolName": tool_name,
-                "label": label,
+                "label": details.label,
                 "queryArguments": tool_arguments,
                 "rowCount": row_count,
             });
-            if let Some(target) = target {
+            if let Some(target) = details.target {
                 citation["target"] = target;
             }
             if let Some(seen) = record_seen {
@@ -712,7 +716,7 @@ impl ObservabilityToolExecutor for TurnTools {
                 "toolName": tool_name,
                 "rowCount": row_count,
                 "bytesSentToLlm": bytes_sent,
-                "redactionCount": redacted.redaction_count + hidden,
+                "redactionCount": redacted.redaction_count + details.redaction_count,
             }));
             let framed = frame(&citation_id, row_count, &text);
             (citation_id, framed, bytes_sent, is_truncated)
@@ -739,6 +743,11 @@ impl ObservabilityToolExecutor for TurnTools {
             error_message: None,
             details: None,
         })
+    }
+
+    fn run_shared(&self) -> Option<&Arc<RunShared>> {
+        let tools = self.turn.deps.tools.run_shared();
+        tools.or_else(|| self.mcp.as_ref().map(|mcp| mcp.run_shared()))
     }
 }
 
@@ -998,7 +1007,8 @@ impl TurnTools {
         let (citation_id, framed, bytes_sent, is_truncated) = {
             let mut tally = turn.tally.lock();
             let citation_id = format!("C{}", tally.citations.len() + 1);
-            let (text, is_truncated) = fit_to_frame(&redacted.text, &citation_id, row_count);
+            let (text, is_truncated) =
+                fit_to_frame(tool_name, &redacted.text, &citation_id, row_count);
             let bytes_sent = text.len();
             let mut citation = json!({
                 "id": citation_id,
@@ -1305,12 +1315,14 @@ async fn answer_mcp_servers(turn: &Turn) -> AnswerMcpServers {
         request.project_id,
         request.may_use_mcp_servers,
         McpPurpose::Chat(changes),
+        turn.deps.tools.run_shared(),
     )
     .await
 }
 
 /// The tools beside its actions which the turn offers: the person's that read, then page
-/// infrastructure command tools for personal conversations, then the MCP servers'.
+/// infrastructure command tools for personal conversations, then the MCP servers', and what
+/// reads on in their long answers.
 fn turn_tool_names(
     turn: &Turn,
     mcp: &AnswerMcpServers,
@@ -1321,6 +1333,7 @@ fn turn_tool_names(
     if let Some(toolkit) = &mcp.toolkit {
         offered_tools.extend(toolkit.chat_tools().into_iter().map(|tool| tool.name));
     }
+    offer_reader(&mut offered_tools);
     offered_tools
 }
 
