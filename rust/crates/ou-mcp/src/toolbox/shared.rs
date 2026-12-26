@@ -134,6 +134,7 @@ fn found(tool: &Tool, title: &str, output: ToolOutput) -> ToolExecutionOutcome {
             label,
             target: target.as_ref().map(CitationTarget::to_json),
             redaction_count: result.redaction_count + redactions,
+            is_truncated: result.is_truncated,
         }),
     }
 }
