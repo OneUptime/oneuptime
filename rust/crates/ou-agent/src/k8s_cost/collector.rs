@@ -1,109 +1,10 @@
-//! Cost engine discovery, Kubecost correction tracking, health assessment, and K8sCostCollector.
+//! The collector itself, its health, the memory peaks and where the engine serves its prices.
 
+use super::corrections::{Corrections, SentHour};
 use super::engines::{CostEngines, Engine};
 use super::*;
 use crate::health::HealthState;
 use crate::k8s_logs::api::{address_in_cluster, KubernetesApi};
-
-// ============================================================================
-// CostEngineResolver, EngineCollection, EngineCorrections, EngineMetrics & Health
-// ============================================================================
-
-/// Tracks shipped Kubecost windows to re-read at 36h, 47h, and 96h for cloud-bill reconciliation.
-#[derive(Debug, Default)]
-pub struct CorrectionTracker {
-    pending: BTreeMap<i64, PendingCorrectionWindow>,
-    windows_corrected: u64,
-    last_error: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct PendingCorrectionWindow {
-    window_start_ms: i64,
-    window_end_ms: i64,
-    last_fingerprint: String,
-    next_stage: usize,
-}
-
-impl CorrectionTracker {
-    /// Registers a freshly shipped window for future billing-reconciliation reads.
-    pub fn record_shipped(
-        &mut self,
-        window_start_ms: i64,
-        window_end_ms: i64,
-        fingerprint: String,
-    ) {
-        self.pending.insert(
-            window_end_ms,
-            PendingCorrectionWindow {
-                window_start_ms,
-                window_end_ms,
-                last_fingerprint: fingerprint,
-                next_stage: 0,
-            },
-        );
-    }
-
-    /// Returns up to `max_count` due windows `(window_start_ms, window_end_ms)`,
-    /// prioritizing windows nearing Kubecost's 49h hourly retention horizon.
-    pub fn due_windows(&mut self, now_ms: i64, max_count: usize) -> Vec<(i64, i64)> {
-        let last_age = *CORRECTION_READ_AGES_MS.last().unwrap_or(&(96 * HOUR_MS));
-        let expire_age = last_age + CORRECTION_GRACE_MS;
-        self.pending
-            .retain(|_, w| now_ms.saturating_sub(w.window_end_ms) <= expire_age);
-
-        let mut due: Vec<(bool, i64, i64)> = Vec::new();
-        for w in self.pending.values() {
-            let Some(&read_age) = CORRECTION_READ_AGES_MS.get(w.next_stage) else {
-                continue;
-            };
-            let age = now_ms.saturating_sub(w.window_end_ms);
-            if age >= read_age {
-                let urgent = age <= KUBECOST_HOURLY_RETENTION_MS
-                    && KUBECOST_HOURLY_RETENTION_MS.saturating_sub(age) <= 4 * HOUR_MS;
-                due.push((urgent, w.window_start_ms, w.window_end_ms));
-            }
-        }
-        due.sort_by(|a, b| b.0.cmp(&a.0).then(a.2.cmp(&b.2)));
-        due.into_iter()
-            .take(max_count)
-            .map(|(_, ws, we)| (ws, we))
-            .collect()
-    }
-
-    /// Advances a checked window's reconciliation stage. Returns `true` when the cost
-    /// fingerprint changed (requiring a `correction: true` shipment).
-    pub fn record_checked(&mut self, window_end_ms: i64, new_fingerprint: String) -> bool {
-        let Some(entry) = self.pending.get_mut(&window_end_ms) else {
-            return false;
-        };
-        let changed = entry.last_fingerprint != new_fingerprint;
-        if changed {
-            entry.last_fingerprint = new_fingerprint;
-            self.windows_corrected = self.windows_corrected.saturating_add(1);
-        }
-        entry.next_stage += 1;
-        if entry.next_stage >= CORRECTION_READ_AGES_MS.len() {
-            self.pending.remove(&window_end_ms);
-        }
-        self.last_error = None;
-        changed
-    }
-
-    /// Records a reconciliation read or ship error.
-    pub fn record_error(&mut self, err: String) {
-        self.last_error = Some(err);
-    }
-
-    /// Returns the `/healthz` `costCorrections` snapshot.
-    pub fn health_summary(&self) -> CostCorrectionsHealth {
-        CostCorrectionsHealth {
-            windows_to_read_again: self.pending.len(),
-            windows_corrected: self.windows_corrected,
-            last_correction_error: self.last_error.clone(),
-        }
-    }
-}
 
 /// Inputs for evaluating Kubernetes cost collector health (`assess_cost_health`).
 #[derive(Debug, Clone, Copy)]
@@ -374,7 +275,7 @@ impl K8sCostCollector {
         let mut consecutive_ship_failures = 0u32;
         let mut last_poll_error: Option<String> = None;
         let mut last_ship_error: Option<String> = None;
-        let mut corrections = CorrectionTracker::default();
+        let mut corrections = Corrections::default();
 
         loop {
             tokio::select! {
@@ -437,7 +338,6 @@ impl K8sCostCollector {
                             Ok(allocs) => {
                                 consecutive_poll_failures = 0;
                                 last_poll_error = None;
-                                let is_kubecost = engine.client.engine_kind() == Some("Kubecost");
                                 if !engine.has_collected(&allocs, we).await {
                                     break;
                                 }
@@ -458,14 +358,9 @@ impl K8sCostCollector {
                                 }
                                 // Its answer may have told which engine it is, and whose prices it has.
                                 tell_health(engine, &ctx.health);
-                                let mut engine_info = engine.told();
-                                engine_info.memory_peaks_from = Some(match cfg.prometheus_url {
-                                    Some(_) if cfg.prometheus_bundled => "bundled".to_string(),
-                                    Some(_) => "configured".to_string(),
-                                    None => String::new(),
-                                });
-                                let fp = correction_fingerprint(&rows);
+                                let engine_info = describe(engine, &cfg);
                                 if !rows.is_empty() {
+                                    let costs = correction_fingerprint(&rows);
                                     if let Err(err) = shipper.ship(rows, Some(engine_info), false).await {
                                         consecutive_ship_failures = consecutive_ship_failures.saturating_add(1);
                                         last_ship_error = Some(err.to_string());
@@ -479,9 +374,9 @@ impl K8sCostCollector {
                                     }
                                     consecutive_ship_failures = 0;
                                     last_ship_error = None;
-                                }
-                                if is_kubecost {
-                                    corrections.record_shipped(start_ms, next_end_ms, fp);
+                                    let engine_url = &engine.client.base_url;
+                                    let hour = SentHour::new(engine_url, start_ms, next_end_ms, costs);
+                                    corrections.keep(hour, engine.reconciles(), now_ms);
                                 }
                                 last_shipped_end_ms = Some(next_end_ms);
                                 windows_completed += 1;
@@ -502,18 +397,11 @@ impl K8sCostCollector {
                         }
                     }
 
-                    // Re-read Kubecost windows at 36h / 47h / 96h for cloud billing reconciliation.
-                    if engine.client.engine_kind() == Some("Kubecost") {
-                        reconcile_kubecost_corrections(
-                            engine,
-                            &shipper,
-                            &cfg,
-                            &mut corrections,
-                            now_ms,
-                            &ctx.health,
-                        )
+                    let engine_info = describe(engine, &cfg);
+                    corrections
+                        .read_due(engine, &engine_info, &shipper, &shutdown, now_ms)
                         .await;
-                    }
+                    ctx.health.set_cost_corrections(corrections.health());
 
                     let (healthy, reasons) = assess_cost_health(CostHealthInput {
                         consecutive_poll_failures,
@@ -590,6 +478,18 @@ async fn look_for_prices(
     }
 }
 
+/// What OneUptime is told with the costs: the engine that priced them, and whose Prometheus the
+/// memory peaks came from.
+fn describe(engine: &Engine, cfg: &K8sCostConfig) -> KubernetesCostEngineInfo {
+    let mut told = engine.told();
+    told.memory_peaks_from = Some(match cfg.prometheus_url {
+        Some(_) if cfg.prometheus_bundled => "bundled".to_string(),
+        Some(_) => "configured".to_string(),
+        None => String::new(),
+    });
+    told
+}
+
 /// Tells the health page which engine is read.
 fn tell_health(engine: &Engine, health: &HealthState) {
     let told = engine.told();
@@ -603,43 +503,4 @@ fn tell_health(engine: &Engine, health: &HealthState) {
             pricing_provider: told.pricing_provider,
         }),
     );
-}
-
-pub(super) async fn reconcile_kubecost_corrections(
-    engine: &mut Engine,
-    shipper: &CostShipper,
-    cfg: &K8sCostConfig,
-    corrections: &mut CorrectionTracker,
-    now_ms: i64,
-    health: &HealthState,
-) {
-    let due = corrections.due_windows(now_ms, CORRECTION_READS_PER_TICK);
-    for (c_start_ms, c_end_ms) in due {
-        let (Some(ws), Some(we)) = (
-            Utc.timestamp_millis_opt(c_start_ms).single(),
-            Utc.timestamp_millis_opt(c_end_ms).single(),
-        ) else {
-            continue;
-        };
-        match engine.client.fetch_allocations(ws, we).await {
-            Ok(allocs) => {
-                let rows: Vec<KubernetesCostAllocationIngestRow> = allocs
-                    .iter()
-                    .map(|a| map_allocation_to_row(a, ws, we))
-                    .collect();
-                let new_fp = correction_fingerprint(&rows);
-                if corrections.record_checked(c_end_ms, new_fp) && !rows.is_empty() {
-                    let engine_info = Some(engine.told());
-                    if let Err(err) = shipper.ship(rows, engine_info, true).await {
-                        corrections.record_error(err.to_string());
-                        warn!(error = %err, "failed to ship Kubecost correction window");
-                    }
-                }
-            }
-            Err(err) => {
-                corrections.record_error(err.to_string());
-            }
-        }
-    }
-    health.set_cost_corrections(Some(corrections.health_summary()));
 }

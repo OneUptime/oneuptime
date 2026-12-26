@@ -35,7 +35,7 @@ pub(super) struct Cluster {
     services: Vec<Value>,
     pub(super) is_api_down: bool,
     /// The programs that answer about costs: their Service, what stands before their paths, and
-    /// the clusters they name.
+    /// the cluster that each of their rows names. The rows are parts of one container's costs.
     pub(super) engines: Vec<(&'static str, &'static str, Vec<&'static str>)>,
     /// How many minutes of an hour they have figures of, when not all of it.
     pub(super) minutes: Option<i64>,
@@ -43,7 +43,11 @@ pub(super) struct Cluster {
     pub(super) answers: HashMap<&'static str, Value>,
     /// The Services and the paths that were asked.
     pub(super) asked: Vec<String>,
+    pub(super) are_engines_down: bool,
     pub(super) shipped: Vec<KubernetesCostIngestPayload>,
+    /// How many of the next corrections OneUptime does not take, and the hours that it did not.
+    pub(super) corrections_to_refuse: usize,
+    pub(super) refused: Vec<String>,
 }
 
 impl Cluster {
@@ -102,6 +106,9 @@ impl Cluster {
         let Some((_, before, clusters)) = engine else {
             return StatusCode::NOT_FOUND.into_response();
         };
+        if self.are_engines_down {
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
         let path = uri.path();
         let below = path.strip_prefix(before).unwrap_or_default();
         if below != "/allocation" {
@@ -131,7 +138,8 @@ impl Cluster {
         });
         let rows: BTreeMap<String, Value> = clusters
             .iter()
-            .map(|cluster| {
+            .enumerate()
+            .map(|(at, cluster)| {
                 let mut properties = json!({ "cluster": cluster, "namespace": "shop" });
                 if is_per_container {
                     properties["controllerKind"] = json!("deployment");
@@ -147,7 +155,7 @@ impl Cluster {
                     "end": reach.as_deref().unwrap_or(end),
                     "cpuCost": 1.5
                 });
-                (format!("{cluster}/shop"), row)
+                (format!("{cluster}/shop/{at}"), row)
             })
             .collect();
         Json(json!({ "code": 200, "data": [rows] })).into_response()
@@ -185,7 +193,19 @@ async fn answer(
             let mut text = String::new();
             let _ = GzDecoder::new(&body[..]).read_to_string(&mut text);
             let payload = serde_json::from_str::<KubernetesCostIngestPayload>(&text);
-            cluster.shipped.extend(payload.ok());
+            let Ok(payload) = payload else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            if payload.correction == Some(true) && cluster.corrections_to_refuse > 0 {
+                cluster.corrections_to_refuse -= 1;
+                let hour = payload
+                    .allocations
+                    .first()
+                    .map(|row| row.window_start.clone());
+                cluster.refused.extend(hour);
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            cluster.shipped.push(payload);
             StatusCode::OK.into_response()
         }
         _ => cluster.answer(host, &uri),
@@ -285,7 +305,7 @@ impl World {
         let http = self.http.clone();
         let collector = K8sCostCollector::new().with_interval(Duration::from_millis(20));
         let collecting = tokio::spawn(async move { collector.collect(http, ctx, stopped).await });
-        for _ in 0..500 {
+        for _ in 0..3000 {
             if done(&mut self.cluster.lock()) {
                 break;
             }
