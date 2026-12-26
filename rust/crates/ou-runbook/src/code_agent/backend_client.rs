@@ -4,6 +4,7 @@ use super::*;
 use crate::code_fix_git::SUPPORTED_CODE_HOSTS;
 use crate::code_task_outcome::CodeTaskOutcomeReport;
 use crate::governance::redact_secrets;
+use crate::runner_runtime::is_retryable_ingest_status;
 use ou_http_kit::{node_tls_config_with, CertificateCheck, TrustRoots};
 use reqwest::redirect::Policy as RedirectPolicy;
 use serde::{Deserialize, Serialize};
@@ -106,6 +107,24 @@ pub(super) fn redirect_off_server_message(from: &Url, to: &Url) -> String {
 /// The most redirects a request to OneUptime follows: as many as Node's HTTP client
 /// (follow-redirects, under axios) follows by default.
 pub const MAX_FOLLOWED_REDIRECTS: usize = 21;
+
+/// How long the Runner waits before each new try of a request that a finished code fix is lost
+/// without: a minute in all, in which a server that restarts is back.
+const WAITS_FOR_AN_ANSWER: [Duration; 5] = [
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+    Duration::from_secs(30),
+];
+
+/// Whether a request that was answered with `status`, or not at all, may be answered when it is
+/// sent again.
+fn may_be_answered_later(status: Option<u16>) -> bool {
+    status
+        .and_then(|status| reqwest::StatusCode::from_u16(status).ok())
+        .is_none_or(is_retryable_ingest_status)
+}
 
 /// How long GitHub may take to revoke a token: the run's final report waits on it.
 pub(super) const GITHUB_REVOKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -247,7 +266,8 @@ impl CodeFixBackendClient {
         let status = resp.status();
         let bytes = resp.bytes().await.map_err(|e| {
             (
-                Some(status.as_u16()),
+                // An answer that was lost on its way is no answer; a refusal is one without it.
+                (!status.is_success()).then_some(status.as_u16()),
                 backend_failure(format!("reading response from {route}"))(e),
             )
         })?;
@@ -279,6 +299,28 @@ impl CodeFixBackendClient {
                 backend_failure(format!("invalid JSON from {route}"))(e),
             )
         })
+    }
+
+    /// Posts `extra` to `route`, for what a finished code fix is lost without: while OneUptime
+    /// gives no answer, or a `408`, `429` or `5xx`, it is sent again after each of
+    /// [`WAITS_FOR_AN_ANSWER`]. What OneUptime refuses is not sent again.
+    async fn post_until_answered(
+        &self,
+        route: &str,
+        extra: Value,
+    ) -> Result<Value, (Option<u16>, CodeAgentError)> {
+        for wait in WAITS_FOR_AN_ANSWER {
+            match self.post_endpoint_with_status(route, extra.clone()).await {
+                Err((status, error)) if may_be_answered_later(status) => tracing::warn!(
+                    %error,
+                    "OneUptime did not answer. The Runner asks again in {} seconds.",
+                    wait.as_secs()
+                ),
+                answered => return answered,
+            }
+            tokio::time::sleep(wait).await;
+        }
+        self.post_endpoint_with_status(route, extra).await
     }
 
     /// Posts `extra` to `route`; a refusal says what the server said and nothing around it, for
@@ -383,7 +425,7 @@ impl CodeFixBackendClient {
         if let Some(outcome) = outcome {
             payload.insert("outcome".to_string(), json!(outcome));
         }
-        self.post_endpoint_with_status(
+        self.post_until_answered(
             "/api/ai-agent-task/update-task-status",
             Value::Object(payload),
         )
@@ -474,13 +516,16 @@ impl CodeFixBackendClient {
     }
 
     /// 10. `POST /api/ai-agent-data/open-pull-request` (server-mediated PR creation)
+    ///
+    /// Asked again, OneUptime answers with the one that is open.
     pub async fn open_pull_request(
         &self,
         req: &OpenPullRequestRequest,
     ) -> Result<Value, CodeAgentError> {
         let payload = serde_json::to_value(req).map_err(backend_failure("serialize PR request"))?;
-        self.post_endpoint("/api/ai-agent-data/open-pull-request", payload)
+        self.post_until_answered("/api/ai-agent-data/open-pull-request", payload)
             .await
+            .map_err(|(_, err)| err)
     }
 
     /// 11. `POST /api/ai-agent-data/record-pull-request`
@@ -493,8 +538,9 @@ impl CodeFixBackendClient {
     ) -> Result<Value, CodeAgentError> {
         let payload =
             serde_json::to_value(req).map_err(backend_failure("serialize the record request"))?;
-        self.post_endpoint("/api/ai-agent-data/record-pull-request", payload)
+        self.post_until_answered("/api/ai-agent-data/record-pull-request", payload)
             .await
+            .map_err(|(_, err)| err)
     }
 
     /// 12. `POST /api/ai-agent-data/post-github-review`
