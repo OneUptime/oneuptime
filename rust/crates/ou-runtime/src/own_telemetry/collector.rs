@@ -454,6 +454,8 @@ pub struct OwnTelemetryCollector {
     pub(super) ingest_trace_sample_ratio_bits: Arc<AtomicU64>,
     traces_sampler: Arc<RwLock<Option<TracesSampler>>>,
     pub(super) max_log_queue_size: Arc<AtomicUsize>,
+    /// How many ended spans wait at most, in a process that reads [`SPAN_QUEUE_SIZE_SETTING`].
+    span_queue_size: Arc<OnceLock<usize>>,
     pub(super) id_counter: Arc<AtomicU64>,
     pub(super) queues: Arc<Mutex<TelemetryQueues>>,
     pub(super) notify: Arc<Notify>,
@@ -476,6 +478,7 @@ impl OwnTelemetryCollector {
             )),
             traces_sampler: Arc::new(RwLock::new(None)),
             max_log_queue_size: Arc::new(AtomicUsize::new(DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS)),
+            span_queue_size: Arc::new(OnceLock::new()),
             id_counter: Arc::new(AtomicU64::new(1)),
             queues: Arc::new(Mutex::new(TelemetryQueues::default())),
             notify: Arc::new(Notify::new()),
@@ -493,6 +496,17 @@ impl OwnTelemetryCollector {
     pub fn set_log_queue_capacity(&self, capacity: usize) {
         self.max_log_queue_size
             .store(capacity.max(1), Ordering::Release);
+    }
+
+    /// Has at most `size` ended spans wait to be sent, as [`SPAN_QUEUE_SIZE_SETTING`] says in this
+    /// process. The first call holds.
+    pub fn set_span_queue_size(&self, size: usize) {
+        let _ = self.span_queue_size.set(size.max(1));
+    }
+
+    fn span_queue_size(&self) -> usize {
+        let set = self.span_queue_size.get().copied();
+        set.unwrap_or(DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS)
     }
 
     /// Returns the configured OTLP log export queue capacity.
@@ -656,7 +670,7 @@ impl OwnTelemetryCollector {
     pub fn push_span(&self, span: OtlpSpanRecord) {
         let should_notify = {
             let mut queues = self.queues.lock();
-            if queues.spans.len() >= DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS {
+            if queues.spans.len() >= self.span_queue_size() {
                 queues.spans.pop_front();
                 queues.lost_spans = queues.lost_spans.saturating_add(1);
             }
@@ -685,12 +699,18 @@ impl OwnTelemetryCollector {
             (spans, queues.lost_spans_to_tell(Instant::now()))
         };
         if let Some(lost) = lost {
+            let let_more_wait = if self.span_queue_size.get().is_some() {
+                format!(", let more spans wait ({SPAN_QUEUE_SIZE_SETTING})")
+            } else {
+                String::new()
+            };
             tracing::warn!(
                 target: OWN_TELEMETRY_INTERNAL_TARGET,
                 "OneUptime lost {lost} of its own spans: more ended than it could send, and no \
-                 more than {DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS} wait. Their traces are missing \
-                 those spans. Send a smaller share of the traces ({TRACES_SAMPLE_RATIO_SETTING}), \
-                 or find out why they are taken so slowly."
+                 more than {} wait. Their traces are missing those spans. Send a smaller share of \
+                 the traces ({TRACES_SAMPLE_RATIO_SETTING}){let_more_wait}, or find out why they \
+                 are taken so slowly.",
+                self.span_queue_size()
             );
         }
         spans
@@ -1278,7 +1298,7 @@ mod tests {
         describe_serve_failure, is_trace_id_under_ratio, is_trace_propagation_host, list_words,
         normalize_propagation_host, notify_self_monitoring_changed, parse_traceparent,
         read_bounded_usize, read_k8s_service_account_namespace, read_otlp_headers,
-        read_trace_sample_ratio, service_resource_attributes, DeltaTemporality, LogExportLimits,
+        read_trace_sample_ratio, service_resource_attributes, DeltaTemporality, ExportLimits,
         OtlpResourceAttribute, OtlpSignal, UnreadableHeader,
     };
     use crate::testing::PrintedLog;
@@ -1288,7 +1308,7 @@ mod tests {
 
     #[test]
     fn own_telemetry_helpers_cover_limits_ratios_headers_and_resources() {
-        let limits = LogExportLimits::default();
+        let limits = ExportLimits::of_logs(&|_| None);
         assert_eq!(limits.max_queue_size, 16_384);
         assert_eq!(read_bounded_usize(None, 5, 1, 10), 5);
         assert_eq!(read_bounded_usize(Some("nan"), 5, 1, 10), 5);
@@ -1436,11 +1456,26 @@ mod tests {
         let sent = collector.drain_spans(DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS + 3);
         assert_eq!(sent.len(), DEFAULT_MAX_QUEUED_TELEMETRY_RECORDS);
         assert!(collector.drain_spans(1).is_empty());
+
+        // A process that reads how many may wait names the setting.
+        let reads_it = OwnTelemetryCollector::new();
+        reads_it.set_span_queue_size(2);
+        for _ in 0..7 {
+            reads_it.push_span(span.clone());
+        }
+        assert_eq!(reads_it.drain_spans(7).len(), 2);
         drop(listening);
         let said = printed.lines();
-        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said.len(), 2, "{said:?}");
         assert!(
             said[0].contains("OneUptime lost 3 of its own spans"),
+            "{said:?}"
+        );
+        assert!(!said[0].contains(SPAN_QUEUE_SIZE_SETTING), "{said:?}");
+        assert!(
+            said[1].contains("OneUptime lost 5 of its own spans")
+                && said[1].contains("no more than 2 wait")
+                && said[1].contains("let more spans wait (OTEL_BSP_MAX_QUEUE_SIZE)"),
             "{said:?}"
         );
     }

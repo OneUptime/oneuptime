@@ -449,8 +449,8 @@ De logs, metrikker, traces og resten, som OneUptime tager imod for sine projekte
 
 | Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | Tæller | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | Indtagelsesanmodninger, efter `outcome`: `accepted`, `rejected` eller `error` |
-| `telemetry.ingest.request.duration` | Histogram | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | Hvor lang tid det tog at besvare hver anmodning |
+| `telemetry.ingest.request.count` | Tæller | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail`, `drop.reason` | Indtagelsesanmodninger, efter `outcome`: `accepted`, `rejected` eller `error`. En chunk af en sessionsafspilning kan også være `refused`, når den ikke skal optages, eller `dropped`, efter at den blev accepteret. `reason`, `reason.detail` og `drop.reason` siger hvorfor |
+| `telemetry.ingest.request.duration` | Histogram | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail` | Hvor lang tid det tog at besvare hver anmodning |
 | `telemetry.ingest.request.payload.size` | Histogram | `By` | `telemetry.signal`, `telemetry.surface` | Størrelsen af hver anmodnings body, som den kom, før den bliver dekomprimeret |
 | `telemetry.ingest.bytes` | Tæller | `By` | `telemetry.signal`, `telemetry.surface` | Modtagne bytes, før de bliver dekomprimeret |
 | `telemetry.ingest.decoded.bytes` | Tæller | `By` | `telemetry.signal` | Læste bytes, når de er dekomprimeret og afkodet |

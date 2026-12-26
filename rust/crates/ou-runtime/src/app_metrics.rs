@@ -888,9 +888,9 @@ mod tests {
         oneuptime.realtime.event_type oneuptime.realtime.outcome oneuptime.realtime.table \
         oneuptime.realtime.transport oneuptime.security.address_vault.outcome \
         oneuptime.security.user_vault.outcome oneuptime.telemetry.signal operation outcome \
-        poll_mode quantile rate_limit.granularity rate_limit.scope reason redis.client result \
-        runbook.step.type scheduled_maintenance.state_change scope semaphore.kind severity state \
-        status_class telemetry.signal telemetry.surface";
+        poll_mode quantile rate_limit.granularity rate_limit.scope reason reason.detail \
+        redis.client result runbook.step.type scheduled_maintenance.state_change scope \
+        semaphore.kind severity state status_class telemetry.signal telemetry.surface";
 
     /// Those that say what somebody signed in saved, or what another system answered. Only
     /// [`MOST_SERIES`] holds them.
@@ -1111,8 +1111,8 @@ mod tests {
         notes_before_each_table_on("self-hosted/monitor-oneuptime.md", first_row)
     }
 
-    /// The lines of each language's `page` just before the table that starts with `first_row`.
-    fn notes_before_each_table_on(page: &str, first_row: &str) -> Vec<(String, String)> {
+    /// The languages `page` is there in.
+    fn languages_of(page: &str) -> Vec<String> {
         let mut languages: Vec<String> = std::fs::read_dir(content_dir())
             .map(|entries| {
                 entries
@@ -1125,6 +1125,11 @@ mod tests {
         languages.sort();
         assert!(languages.len() >= 17, "{languages:?}");
         languages
+    }
+
+    /// The lines of each language's `page` just before the table that starts with `first_row`.
+    fn notes_before_each_table_on(page: &str, first_row: &str) -> Vec<(String, String)> {
+        languages_of(page)
             .into_iter()
             .map(|language| {
                 let text = std::fs::read_to_string(content_dir().join(&language).join(page))
@@ -1404,6 +1409,36 @@ mod tests {
                     .chain(telemetry_ingest::NO_COUNTERPART.iter())
                     .any(|not_recorded| not_recorded.name == metric.name);
                 assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+        }
+    }
+
+    /// People write alerts from these rows, so a value that is counted and not named stays unseen.
+    #[test]
+    fn each_monitor_oneuptime_page_names_what_a_replay_chunk_is_counted_under() {
+        for language in languages_of("self-hosted/monitor-oneuptime.md") {
+            let text = page_text(&language);
+            let row = |name: &str| {
+                let starts = format!("| `{name}` |");
+                let row = text.lines().find(|line| line.starts_with(&starts));
+                row.unwrap_or_default().to_string()
+            };
+            let counted = row(telemetry_ingest::REQUEST_COUNT.name);
+            for outcome in ["accepted", "refused", "rejected", "error", "dropped"] {
+                assert!(
+                    counted.contains(&format!("`{outcome}`")),
+                    "{language}: {outcome} {counted}"
+                );
+            }
+            for metric in [
+                &telemetry_ingest::REQUEST_COUNT,
+                &telemetry_ingest::REQUEST_DURATION,
+            ] {
+                let row = row(metric.name);
+                for attribute in metric.attributes {
+                    let named = row.contains(&format!("`{attribute}`"));
+                    assert!(named, "{language}: {attribute} {row}");
+                }
             }
         }
     }

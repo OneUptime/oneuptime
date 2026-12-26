@@ -15,7 +15,7 @@ use ou_runtime::own_telemetry::{
     describe_signals_exported_without_a_header, describe_unreadable_otlp_headers,
     exports_otlp_signal, otlp_logs_request, otlp_metrics_request_with_attributes, read_bounded_ms,
     read_k8s_service_account_namespace, read_otlp_headers, resolve_otlp_signal_headers,
-    service_resource_attributes, DeltaTemporality, LogExportLimits, OtlpLogRecord,
+    service_resource_attributes, DeltaTemporality, ExportLimits, OtlpLogRecord,
     OtlpResourceAttribute, OtlpSignal, OwnTelemetryCollector, METRIC_EXPORT_INTERVAL_SETTING,
     METRIC_EXPORT_TIMEOUT_SETTING, OTEL_HEADERS_SETTING, OTLP_ENDPOINT_SETTING,
     OTLP_HEADERS_SETTING, OTLP_SIGNALS,
@@ -112,7 +112,7 @@ struct Settings {
     metrics_every: Duration,
     /// Counters and histograms as what is new, not as running totals.
     as_deltas: bool,
-    log_limits: LogExportLimits,
+    log_limits: ExportLimits,
     problems: Vec<String>,
 }
 
@@ -182,7 +182,7 @@ impl Settings {
             300_000,
         )
         .min(metrics_every);
-        let log_limits = LogExportLimits::from_env(&read);
+        let log_limits = ExportLimits::of_logs(&read);
         let version = set.app_version();
         Self {
             logs: destination(OtlpSignal::Logs, log_limits.export_timeout),

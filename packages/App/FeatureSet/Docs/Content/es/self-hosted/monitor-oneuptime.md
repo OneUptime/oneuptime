@@ -449,8 +449,8 @@ Los registros, las métricas, las trazas y el resto que OneUptime recibe para su
 
 | Métrica | Tipo | Unidad | Atributos | Qué mide |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | Contador | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | Solicitudes de ingesta, por `outcome`: `accepted`, `rejected` o `error` |
-| `telemetry.ingest.request.duration` | Histograma | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | Cuánto se tardó en responder cada solicitud |
+| `telemetry.ingest.request.count` | Contador | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail`, `drop.reason` | Solicitudes de ingesta, por `outcome`: `accepted`, `rejected` o `error`. Un fragmento de una reproducción de sesión también puede ser `refused`, cuando no debe grabarse, o `dropped` después de haber sido aceptado. `reason`, `reason.detail` y `drop.reason` dicen por qué |
+| `telemetry.ingest.request.duration` | Histograma | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail` | Cuánto se tardó en responder cada solicitud |
 | `telemetry.ingest.request.payload.size` | Histograma | `By` | `telemetry.signal`, `telemetry.surface` | El tamaño del cuerpo de cada solicitud tal como llegó, antes de descomprimirlo |
 | `telemetry.ingest.bytes` | Contador | `By` | `telemetry.signal`, `telemetry.surface` | Bytes recibidos, antes de descomprimirlos |
 | `telemetry.ingest.decoded.bytes` | Contador | `By` | `telemetry.signal` | Bytes leídos, una vez descomprimidos y decodificados |

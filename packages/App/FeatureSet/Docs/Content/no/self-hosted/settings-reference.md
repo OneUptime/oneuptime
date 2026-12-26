@@ -1044,6 +1044,14 @@ På Kubernetes vises en innstilling som er satt ulikt for ulike deler av OneUpti
 | `ONEUPTIME_HELM_CHART_VERSION` | The Helm chart's version, for the helm upgrade the capacity plan on OneUptime Health &gt; Capacity prints. | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_SCALE` | The Helm chart's scale value as set: empty for the chart's stock defaults, auto or a profile. | auto, small, medium, large or petabyte |  |  | npm start / helm upgrade |
 | `ONEUPTIME_SCALE_PROFILE` | The scale profile the Helm chart runs: the one set, or the one auto chose; none for the chart's stock defaults. | none, small, medium, large or petabyte |  |  | npm start / helm upgrade |
+| `OTEL_BLRP_EXPORT_TIMEOUT` | The most milliseconds sending a batch of OneUptime's own log lines over OTLP may take. | a whole number, 1000 to 300000 | `30000` |  | npm start / helm upgrade |
+| `OTEL_BLRP_MAX_EXPORT_BATCH_SIZE` | How many of its own log lines OneUptime sends over OTLP at once, at most as many as wait. | a whole number, 64 to 16384 | `1024` |  | npm start / helm upgrade |
+| `OTEL_BLRP_MAX_QUEUE_SIZE` | How many of OneUptime's own log lines wait at most to be sent over OTLP. One more takes the place of the oldest, which is lost. | a whole number, 2048 to 262144 | `16384` |  | npm start / helm upgrade |
+| `OTEL_BLRP_SCHEDULE_DELAY` | How many milliseconds OneUptime's own log lines wait for more, to be sent over OTLP together. | a whole number, 100 to 60000 | `1000` |  | npm start / helm upgrade |
+| `OTEL_BSP_EXPORT_TIMEOUT` | The most milliseconds sending a batch of OneUptime's own spans over OTLP may take. | a whole number, 1000 to 300000 | `30000` |  | npm start / helm upgrade |
+| `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` | How many of its own spans OneUptime sends over OTLP at once, at most as many as wait. | a whole number, 64 to 16384 | `2048` |  | npm start / helm upgrade |
+| `OTEL_BSP_MAX_QUEUE_SIZE` | How many of OneUptime's own spans wait at most to be sent over OTLP. One more takes the place of the oldest, which is lost. | a whole number, 2048 to 262144 | `32768` |  | npm start / helm upgrade |
+| `OTEL_BSP_SCHEDULE_DELAY` | How many milliseconds OneUptime's own spans wait for more, to be sent over OTLP together. | a whole number, 100 to 60000 | `1000` |  | npm start / helm upgrade |
 | `OTEL_EXPORTER_OTLP_HEADERS` |  | a secret |  |  | npm start / helm upgrade |
 | `OTEL_METRIC_EXPORT_INTERVAL` |  | text |  |  | npm start / helm upgrade |
 | `OTEL_METRIC_EXPORT_TIMEOUT` |  | text |  |  | npm start / helm upgrade |
