@@ -356,9 +356,9 @@ impl PgService {
         let picks = archived_picks::picks_of(table, &data, &props);
         // Node's ServerSetColumns: what OneUptime writes on the caller's create, once the
         // caller's own columns are checked - a column of the table only.
-        for (column, value) in server_set_columns {
-            if find_column(table, &column).is_some() {
-                data.insert(column, value);
+        for (column, value) in &server_set_columns {
+            if find_column(table, column).is_some() {
+                data.insert(column.clone(), value.clone());
             }
         }
         let mut create_by = CreateBy {
@@ -366,7 +366,7 @@ impl PgService {
             misc_data_props,
             props,
             fields_left_out: rbac_res.fields_left_out,
-            server_set_columns: PgRow::new(),
+            server_set_columns,
             caller_holds_follow_up,
             limits,
             writes,

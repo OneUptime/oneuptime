@@ -67,14 +67,8 @@ impl RecordHooks {
         // The state it starts in: the one picked, else its template's, else - declared by
         // hand - the acknowledged state, else the project's created state.
         let picked = read_consistent(data, &names.state_keys, names.state_title)?;
-        // A monitor names the incident of its criteria there, by an id of its own: only an id
-        // can name one of the project's templates.
-        let template = match read_consistent(data, &TEMPLATE_KEYS, "Incident Template")? {
-            Some(id) if Uuid::parse_str(&id).is_ok() => {
-                incident_template(ctx, &id, &project_id).await?
-            }
-            _ => None,
-        };
+        let template = template_to_declare_from(ctx, create_by, &project_id).await?;
+        let data = &mut create_by.data;
         let template_state = template
             .as_ref()
             .map(|template| id_of(template, "initialIncidentStateId"))
@@ -436,33 +430,6 @@ async fn check_may_acknowledge(
         }
     }
     Ok(())
-}
-
-/// The incident template a create names, of the project, with what it fills in - read as
-/// OneUptime reads it; `None` when the project has none of that id.
-pub(super) async fn incident_template(
-    ctx: HookContext<'_>,
-    template_id: &str,
-    project_id: &str,
-) -> Result<Option<PgRow>, DbError> {
-    let mut select = columns(&[
-        "initialIncidentStateId",
-        "incidentSeverityId",
-        "changeMonitorStatusToId",
-        "title",
-        "description",
-        "isScopedToStatusPages",
-        "customFields",
-    ]);
-    for list in TEMPLATE_LISTS {
-        select.insert(list.to_string(), json!({"_id": true}));
-    }
-    let query = object([
-        ("_id", json!(template_id)),
-        ("projectId", json!(project_id)),
-    ]);
-    let rows = find_rows(ctx, "IncidentTemplate", query, select, None, 1).await?;
-    Ok(rows.into_iter().next())
 }
 
 /// `IncidentService.assertCallerCanPickStatusPagesOnCreate`: the status pages a signed-in

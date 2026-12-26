@@ -1489,37 +1489,49 @@ pub(super) struct CustomFieldMappingTargetHooks {
     pub(super) postgres: Option<PgPool>,
 }
 
+/// The project a record is created in.
+fn project_of_create(create_by: &CreateBy) -> Option<String> {
+    let of_record = || create_by.data.get("projectId").and_then(relation_id::read);
+    create_by.props.normalized_tenant_id().or_else(of_record)
+}
+
 #[async_trait]
 impl ModelHooks for CustomFieldMappingTargetHooks {
+    /// `IncidentService.validateCustomFieldValuesOnCreate`: the values a caller sends for an
+    /// incident's custom fields. Those that its template or a mapping adds are not the caller's to
+    /// get wrong, so this comes before both.
+    async fn check_create_before_references(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: &mut CreateBy,
+    ) -> Result<(), DbError> {
+        let sent = create_by.data.get("customFields");
+        if self.target.target_table != "Incident"
+            || create_by.props.is_root
+            || !has_non_empty_custom_fields_bag(sent)
+        {
+            return Ok(());
+        }
+        let (Some(project_id), Some(sent)) = (project_of_create(create_by), sent) else {
+            return Ok(());
+        };
+        let defs = load_incident_custom_field_definitions(ctx, &project_id).await?;
+        let errors = validate_custom_field_values(&defs, sent, None);
+        if errors.is_empty() {
+            return Ok(());
+        }
+        Err(DbError::BadData(
+            format_custom_field_value_validation_errors(&errors),
+        ))
+    }
+
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let project_id = create_by
-            .props
-            .normalized_tenant_id()
-            .or_else(|| create_by.data.get("projectId").and_then(relation_id::read));
-
-        // 1. Validate Incident custom field values for non-root writes BEFORE mapped values fold in.
-        if self.target.target_table == "Incident"
-            && !create_by.props.is_root
-            && has_non_empty_custom_fields_bag(create_by.data.get("customFields"))
-        {
-            if let (Some(pid), Some(cf)) =
-                (project_id.as_deref(), create_by.data.get("customFields"))
-            {
-                let defs = load_incident_custom_field_definitions(ctx, pid).await?;
-                let errors = validate_custom_field_values(&defs, cf, None);
-                if !errors.is_empty() {
-                    return Err(DbError::BadData(
-                        format_custom_field_value_validation_errors(&errors),
-                    ));
-                }
-            }
-        }
-
-        // 2. Apply Monitor -> target custom-field mappings (never fails the create).
+        // Apply Monitor -> target custom-field mappings (never fails the create).
+        let project_id = project_of_create(&create_by);
         if let Some(pid) = project_id.as_deref() {
             match load_configured_mappings_for_table(ctx, self.target.definition_table, pid).await {
                 Ok(mappings) if !mappings.is_empty() => {

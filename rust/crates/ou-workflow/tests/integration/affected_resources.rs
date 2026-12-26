@@ -323,7 +323,8 @@ impl Place {
 }
 
 /// Every case Node's code was asked, as whole runs on PostgreSQL: the same links on the record
-/// and the same lines in the run's log.
+/// and the same lines in the run's log. The links that an incident's template alone gives it are
+/// made by the incident's own hooks, which `ou-app` runs (`workflow_incidents`).
 #[tokio::test]
 async fn a_workflows_incident_or_alert_is_linked_to_what_node_links_it_to() -> Fallible<()> {
     let Some(place) = start(RbacEngine::new()).await? else {
@@ -345,6 +346,7 @@ async fn a_workflows_incident_or_alert_is_linked_to_what_node_links_it_to() -> F
         }
         let linked: Links = object(&one["linked"])
             .into_iter()
+            .filter(|(list, ids)| one["template"].get(list) != Some(ids))
             .map(|(list, ids)| (list, BTreeSet::from_iter(texts(&ids))))
             .collect();
         for table in texts(&one["tables"]) {

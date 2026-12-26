@@ -28,7 +28,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::components::{BaseModelStore, CalledAnyOf, CustomFieldMergeUpdate};
+use crate::components::{BaseModelStore, CalledAnyOf, CustomFieldMergeUpdate, TEMPLATE_COLUMN};
 use crate::principal::{RunAsGrant, RunPrincipal, StepWrite};
 use crate::private_records::{is_about_private_record, private_record_columns};
 use crate::record_attachments::{read_record_attachments, RecordAttachments};
@@ -409,40 +409,19 @@ impl BaseModelStore for PgBaseModelStore {
         Self::hold_write(table, StepWrite::Create, &grant)?;
         Self::hold_runner_work(table, StepWrite::Create, &grant, &data)?;
         self.hold_to_private_records(table, &data).await?;
-        let template_id_to_stamp = misc_data_props
-            .get("createdIncidentTemplateId")
-            .and_then(Value::as_str)
-            .map(ToString::to_string);
         let mut create_by = CreateBy::new(data, props);
         create_by.misc_data_props = misc_data_props;
-        let mut created = self
+        // No step may write this column, but the template it picked is what its incident is
+        // declared from: the incidents' hooks read it there, and apply the template.
+        if let Some(template) = create_by.misc_data_props.remove(TEMPLATE_COLUMN) {
+            let column = TEMPLATE_COLUMN.to_string();
+            create_by.server_set_columns.insert(column, template);
+        }
+        let created = self
             .service
             .create_with(table, create_by)
             .await
             .map_err(stored_db)?;
-        if table_name == "Incident" {
-            if let (Some(tpl_id), Some(inc_id)) = (
-                template_id_to_stamp,
-                created
-                    .record
-                    .get("_id")
-                    .and_then(Value::as_str)
-                    .and_then(|s| Uuid::parse_str(s).ok()),
-            ) {
-                let _ = sqlx::query(
-                    "UPDATE \"Incident\" SET \"createdIncidentTemplateId\" = $2 \
-                     WHERE \"_id\" = $1 AND \"deletedAt\" IS NULL",
-                )
-                .bind(inc_id)
-                .bind(&tpl_id)
-                .execute(&self.pool)
-                .await;
-                created.record.insert(
-                    "createdIncidentTemplateId".to_string(),
-                    Value::String(tpl_id),
-                );
-            }
-        }
         Ok(Value::Object(answer_of_create(table, created.record)))
     }
 

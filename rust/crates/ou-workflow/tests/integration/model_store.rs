@@ -1445,11 +1445,11 @@ async fn workflow_engine_passes_plan_unpaid_and_run_as_audit_to_model_store() ->
     Ok(())
 }
 
-/// Regression for A4-T6-02: BaseModel triggers (`on-create`), `find-one`/`find-many`, and
-/// `IncidentTemplate` application must load requested M2O & M2M relations from PostgreSQL
-/// through `PgService::find_by` while enforcing per-column RBAC on nested relation fields.
+/// Regression for A4-T6-02: BaseModel triggers (`on-create`) and `find-one`/`find-many` must load
+/// requested M2O & M2M relations from PostgreSQL through `PgService::find_by` while enforcing
+/// per-column RBAC on nested relation fields.
 #[tokio::test]
-async fn base_model_triggers_find_and_incident_template_load_relations_with_rbac() -> TestResult {
+async fn base_model_triggers_and_find_load_relations_with_rbac() -> TestResult {
     let Some(store) = start().await? else {
         return Ok(());
     };
@@ -1684,90 +1684,52 @@ async fn base_model_triggers_find_and_incident_template_load_relations_with_rbac
         "expected NotAuthorized when nested relation lacks RBAC permission, got: {denied:?}"
     );
 
-    // 3. IncidentTemplate M2M relations (`labels`) are hydrated when declaring an Incident
-    //    via `incident-create-one` with `incidentTemplateId`!
-    let tpl_id = Uuid::new_v4().to_string();
-    sqlx::query(
-        "INSERT INTO \"IncidentTemplate\" (\"_id\", version, \"projectId\", \"templateName\", \
-         \"templateDescription\", title, description, slug, \"incidentSeverityId\", \"initialIncidentStateId\") \
-         VALUES ($1::uuid, 1, $2::uuid, 'API Outage', 'desc', 'From Template', 'tpl body', $3, $4::uuid, $5::uuid)",
-    )
-    .bind(&tpl_id)
-    .bind(project)
-    .bind(format!("tpl-{tpl_id}"))
-    .bind(&sev_id)
-    .bind(&state_id)
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        "INSERT INTO \"IncidentTemplateLabel\" (\"incidentTemplateId\", \"labelId\") \
-         VALUES ($1::uuid, $2::uuid)",
-    )
-    .bind(&tpl_id)
-    .bind(&label_id)
-    .execute(pool)
-    .await?;
+    Ok(())
+}
 
-    let tpl_wf_id = Uuid::new_v4().to_string();
-    wf_store.upsert_workflow(WorkflowDefinition {
-        id: tpl_wf_id.clone(),
-        project_id: project.to_string(),
-        name: "Create From Template".to_string(),
-        is_enabled: true,
-        is_archived: false,
-        trigger_id: Some("manual".to_string()),
-        trigger_arguments: Map::new(),
-        webhook_secret_key: None,
-        webhook_signing_secret: None,
-        incoming_email_secret_key: None,
-        run_as: WorkflowRunAs::Default,
-        graph: WorkflowGraph {
-            nodes: vec![
-                WorkflowNode {
-                    id: "m1".to_string(),
-                    component_id: "manual".to_string(),
-                    is_trigger: true,
-                    arguments: Map::new(),
-                    title: None,
-                },
-                WorkflowNode {
-                    id: "c1".to_string(),
-                    component_id: "incident-create-one".to_string(),
-                    is_trigger: false,
-                    arguments: Map::from_iter([("incidentTemplateId".to_string(), json!(tpl_id))]),
-                    title: None,
-                },
-            ],
-            edges: vec![WorkflowEdge {
-                source_node_id: "m1".to_string(),
-                source_port_id: "success".to_string(),
-                target_node_id: "c1".to_string(),
-            }],
-        },
-    });
-    let tpl_log = run_workflow_once(&engine, &tpl_wf_id).await?;
-    assert_eq!(
-        tpl_log.workflow_status,
-        WorkflowStatus::Success,
-        "{}",
-        tpl_log.logs
-    );
-    let c1 = tpl_log
-        .step_trace
-        .iter()
-        .find(|s| s.node_id == "c1")
-        .ok_or("missing c1")?;
-    let created_inc_id = c1.return_values["model"]["_id"]
-        .as_str()
-        .ok_or("missing created incident id")?;
-    let attached_labels: Vec<String> = sqlx::query_scalar(
-        "SELECT \"labelId\"::text FROM \"IncidentLabel\" WHERE \"incidentId\" = $1::uuid",
+/// The template that Create One Incident picked is written with the incident itself: the step
+/// hands it on, and so does the incident to a workflow that it starts.
+#[tokio::test]
+async fn the_template_an_incident_is_declared_from_is_written_with_it() -> TestResult {
+    let Some((_database, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&pool).await?;
+    let before = seed_incident(&pool, &project, "Checkout is down", false, false).await?;
+    let (state, severity): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT \"currentIncidentStateId\", \"incidentSeverityId\" FROM \"Incident\" \
+         WHERE \"_id\" = $1::uuid",
     )
-    .bind(created_inc_id)
-    .fetch_all(pool)
+    .bind(&before)
+    .fetch_one(&pool)
     .await?;
-    assert_eq!(attached_labels, vec![label_id]);
+    let observed = observed_store(&pool, "", 0);
 
+    let template = Uuid::new_v4().to_string();
+    let incident = query(json!({
+        "title": "Checkout is slow",
+        "currentIncidentStateId": state,
+        "incidentSeverityId": severity,
+    }));
+    let picked = query(json!({ "createdIncidentTemplateId": template }));
+    let created = observed
+        .store
+        .create_one_with_misc("Incident", &paid_run(&project), incident, picked)
+        .await?;
+    assert_eq!(created["createdIncidentTemplateId"], json!(template));
+
+    let told = observed.workflows.events();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].trigger, "on-create");
+    assert_eq!(told[0].data["createdIncidentTemplateId"], json!(template));
+
+    let stored: (Option<String>, i32) = sqlx::query_as(
+        "SELECT \"createdIncidentTemplateId\", version FROM \"Incident\" WHERE \"_id\" = $1::uuid",
+    )
+    .bind(created["_id"].as_str())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(stored, (Some(template), 1));
     Ok(())
 }
 

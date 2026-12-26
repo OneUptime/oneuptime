@@ -684,12 +684,13 @@ async fn open_record(
     link_affected_resources_setting(
         kind.table_name(),
         &mut data,
+        None,
         args.get("affectedResources"),
         ctx.model_store.as_ref(),
         ctx.principal,
         ctx.logs,
     )
-    .await;
+    .await?;
 
     let created = ctx
         .model_store
