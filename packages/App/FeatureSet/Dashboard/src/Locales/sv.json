@@ -898,7 +898,6 @@
   "A disabled monitor is not checked, and opens no incidents or alerts, until it is enabled again. Its open incidents and alerts that are set to auto-resolve are resolved.": "En inaktiverad övervakning kontrolleras inte och öppnar inga incidenter eller larm förrän den aktiveras igen. Dess öppna incidenter och larm som är inställda på automatisk lösning löses.",
   "A disabled pipeline no longer transforms new logs: they are stored as they arrive.": "En inaktiverad pipeline ändrar inte längre nya loggar: de sparas som de kommer in.",
   "A disabled pipeline no longer transforms new spans: they are stored as they arrive.": "En inaktiverad pipeline ändrar inte längre nya spans: de sparas som de kommer in.",
-  "A disabled playbook does not run on its own. It can still be run by hand from a case.": "En inaktiverad playbook körs inte av sig själv. Den kan fortfarande köras för hand från ett ärende.",
   "A disabled playbook runs neither by itself nor by hand.": "En inaktiverad playbook körs varken av sig själv eller manuellt.",
   "A disabled probe stops checking this monitor, and stays on the list to be enabled again.": "En inaktiverad sond slutar kontrollera den här övervakningen och stannar kvar i listan för att kunna aktiveras igen.",
   "A disabled rule names nothing, and the next rule is tried.": "En inaktiverad regel namnger ingenting, och nästa regel provas.",

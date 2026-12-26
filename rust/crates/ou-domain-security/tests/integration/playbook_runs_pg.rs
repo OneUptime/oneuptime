@@ -67,6 +67,7 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 mod data_exposure;
+mod disabled;
 mod own_faults;
 mod signed_webhooks;
 

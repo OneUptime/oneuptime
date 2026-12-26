@@ -1,8 +1,8 @@
 //! `SecurityPlaybookRun` model hooks (`SecurityPlaybookRunService.ts`): creating a run is starting
 //! one. It names the case and the playbook, and gets the playbook's steps as they are now - so a
-//! playbook changed later never changes a run - a pending result for each, and a place in the
-//! queue. A playbook runs on a case once at a time, and a run a person changes can only be
-//! cancelled.
+//! playbook changed or disabled later never changes a run - a pending result for each, and a
+//! place in the queue. A disabled playbook is not run, whoever asks for it. A playbook runs on a
+//! case once at a time, and a run a person changes can only be cancelled.
 //!
 //! A run a person or a request starts always names its playbook. The runs of one step with no
 //! playbook - a person's or an automatic response policy's from a case, and OneUptime AI's on a
@@ -546,11 +546,17 @@ impl ModelHooks for SecurityPlaybookRunHooks {
             ("_id", json!(playbook_id)),
             ("projectId", json!(project_id)),
         ]);
-        let playbook = find(ctx, "SecurityPlaybook", query, &["_id", "name", "steps"], 1)
+        let columns = ["_id", "name", "steps", "isEnabled"];
+        let playbook = find(ctx, "SecurityPlaybook", query, &columns, 1)
             .await?
             .into_iter()
             .next()
             .ok_or_else(|| bad_data("That playbook does not exist."))?;
+        if playbook.get("isEnabled") == Some(&json!(false)) {
+            return Err(bad_data(
+                "This playbook is disabled. Enable it before running it.",
+            ));
+        }
         let steps = parse_steps(playbook.get("steps")).map_err(bad_data)?;
         if steps.is_empty() {
             return Err(bad_data(

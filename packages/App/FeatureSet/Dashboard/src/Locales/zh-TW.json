@@ -898,7 +898,6 @@
   "A disabled monitor is not checked, and opens no incidents or alerts, until it is enabled again. Its open incidents and alerts that are set to auto-resolve are resolved.": "已停用的監測器不會被檢查，在重新啟用之前不會建立事件或警示。它設定為自動解決的未解決事件和警示將被解決。",
   "A disabled pipeline no longer transforms new logs: they are stored as they arrive.": "已停用的管道不再轉換新日誌：它們會依到達時的樣子儲存。",
   "A disabled pipeline no longer transforms new spans: they are stored as they arrive.": "已停用的管道不再轉換新跨度：它們會依到達時的樣子儲存。",
-  "A disabled playbook does not run on its own. It can still be run by hand from a case.": "已停用的劇本不會自動執行。仍然可以從案件中手動執行。",
   "A disabled playbook runs neither by itself nor by hand.": "已停用的劇本既不會自動執行，也不能手動執行。",
   "A disabled probe stops checking this monitor, and stays on the list to be enabled again.": "已停用的探測器會停止檢查此監測器，並保留在清單中以便重新啟用。",
   "A disabled rule names nothing, and the next rule is tried.": "已停用的規則不會為任何裝置命名，並會嘗試下一條規則。",

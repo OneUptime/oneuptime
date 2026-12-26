@@ -898,7 +898,6 @@
   "A disabled monitor is not checked, and opens no incidents or alerts, until it is enabled again. Its open incidents and alerts that are set to auto-resolve are resolved.": "Een uitgeschakelde monitor wordt niet gecontroleerd en opent geen incidenten of waarschuwingen, totdat hij weer wordt ingeschakeld. Zijn open incidenten en waarschuwingen die zijn ingesteld op automatisch oplossen, worden opgelost.",
   "A disabled pipeline no longer transforms new logs: they are stored as they arrive.": "Een uitgeschakelde pipeline bewerkt nieuwe logboeken niet meer: ze worden opgeslagen zoals ze binnenkomen.",
   "A disabled pipeline no longer transforms new spans: they are stored as they arrive.": "Een uitgeschakelde pipeline bewerkt nieuwe spans niet meer: ze worden opgeslagen zoals ze binnenkomen.",
-  "A disabled playbook does not run on its own. It can still be run by hand from a case.": "Een uitgeschakeld playbook wordt niet vanzelf uitgevoerd. Het kan nog steeds handmatig vanuit een case worden uitgevoerd.",
   "A disabled playbook runs neither by itself nor by hand.": "Een uitgeschakeld playbook wordt niet vanzelf en niet handmatig uitgevoerd.",
   "A disabled probe stops checking this monitor, and stays on the list to be enabled again.": "Een uitgeschakelde sonde controleert deze monitor niet meer en blijft in de lijst om weer te worden ingeschakeld.",
   "A disabled rule names nothing, and the next rule is tried.": "Een uitgeschakelde regel geeft niets een naam, en de volgende regel wordt geprobeerd.",
