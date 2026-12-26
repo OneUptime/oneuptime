@@ -211,7 +211,7 @@ impl ReportReader<'_> {
                 .and_then(|posture| read_posture(posture, self.now)),
             unplaced_fields: raw
                 .get("unplacedFields")
-                .map(|fields| read_unplaced_fields(fields, |kind| location_kind(kind).is_some()))
+                .map(read_unplaced_fields)
                 .unwrap_or_default(),
             shadow_counts: raw
                 .get("shadowCounts")
@@ -231,7 +231,7 @@ impl ReportReader<'_> {
             .collect();
         (!classifications.is_empty()).then_some(LocationFindings {
             location: utf16_prefix(name, MAX_LOCATION_LENGTH).to_string(),
-            location_kind: location_kind(raw.get("locationKind")?.as_str()?)?,
+            location_kind: DataStoreLocationKind::named(raw.get("locationKind")?.as_str()?)?,
             classifications,
             sample_records: None,
         })
@@ -296,12 +296,6 @@ fn read_fingerprint(value: &Value) -> Option<Vec<u16>> {
         .iter()
         .map(|slot| u16::try_from(slot.as_u64()?).ok())
         .collect()
-}
-
-fn location_kind(name: &str) -> Option<DataStoreLocationKind> {
-    DataStoreLocationKind::ALL
-        .into_iter()
-        .find(|kind| kind.as_str() == name)
 }
 
 /// Where the next scan's search for names and addresses goes on: a table's name, and nothing else

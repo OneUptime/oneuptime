@@ -75,6 +75,11 @@ impl DataStoreLocationKind {
             Self::Text => "Text",
         }
     }
+
+    /// The kind that is stored as `name`.
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+    }
 }
 
 impl fmt::Display for DataStoreLocationKind {
