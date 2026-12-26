@@ -12,8 +12,6 @@
 //!
 //! Not as Node, for want of what Node uses:
 //!
-//! - Text arguments are read as JSON; Node also reads JSON5, and says what
-//!   is wrong with text that is neither in JSON5's words.
 //! - URLs are read by the WHATWG parser alone. Node also hands them to
 //!   OneUptime's own `URL` class, which refuses some the WHATWG parser
 //!   reads (spaces around a URL with a scheme, a space in its path,
@@ -53,6 +51,7 @@ use crate::components::{
     ComponentRunContext, ComponentRunOutcome, API_COMPONENT_MAX_RESPONSE_BYTES,
 };
 use crate::js;
+use crate::json_tolerant::parse_tolerant;
 use crate::run_memory::RunMemory;
 use crate::step_log::StepLog;
 use crate::types::WorkflowError;
@@ -308,7 +307,7 @@ async fn prepare(
 /// any other value as it is.
 fn read_json_text(value: Option<&JsValue>) -> Result<Option<JsValue>, String> {
     match value {
-        Some(JsValue::String(text)) if !text.is_empty() => js::json_parse(text).map(Some),
+        Some(JsValue::String(text)) if !text.is_empty() => parse_tolerant(text).map(Some),
         other => Ok(other.cloned()),
     }
 }
@@ -1498,6 +1497,13 @@ mod tests {
                 "POST",
                 sent_headers(json!({ "content-type": "text/plain" })),
                 "{\"a\":[1,2]}",
+            ),
+            (
+                "api-post",
+                json!({ "request-body": "{ a: 'b', }", "request-headers": "{ 'X-One': 'one', // the first\n }" }),
+                "POST",
+                sent_headers(json!({ "x-one": "one" })),
+                "{\"a\":\"b\"}",
             ),
             ("api-put", json!({ "request-body": [1, 2] }), "PUT", sent_headers(json!({})), "[1,2]"),
             ("api-patch", json!({ "request-body": "" }), "PATCH", sent_headers(json!({})), ""),

@@ -1,16 +1,13 @@
 //! The For Each step, as Node's `ForEach.ts` runs it: once over a list,
 //! mapping each item through a template, extracting one field of each, or
 //! keeping the items whose field holds a value.
-//!
-//! Node reads a list written as text with `JSON.parse`, and falls back to
-//! JSON5 when that fails. There is no JSON5 reader here, so text only JSON5
-//! accepts (single quotes, trailing commas, comments) is not a list.
 
-use ou_config::js_json::{self, JsObject, JsValue};
+use ou_config::js_json::{JsObject, JsValue};
 use ou_config::{TextRoom, TextTooLong};
 
 use crate::components::{ComponentRunOutcome, FOREACH_DEFAULT_MAX_ITEMS, FOREACH_HARD_MAX_ITEMS};
 use crate::js;
+use crate::json_tolerant::parse_tolerant;
 use crate::step_log::StepLog;
 
 /// `parseItemsList`: a list, JSON text holding one, or text with one item
@@ -23,8 +20,8 @@ fn parse_items_list(raw: Option<&JsValue>) -> Option<Vec<JsValue>> {
         Some(_) => return None,
     };
     if text.starts_with('[') {
-        return match js_json::parse(text) {
-            Some(JsValue::Array(items)) => Some(items),
+        return match parse_tolerant(text) {
+            Ok(JsValue::Array(items)) => Some(items),
             _ => None,
         };
     }
@@ -287,6 +284,12 @@ mod tests {
             (json!("a\r\n\n b \nc"), json!(["a", "b", "c"])),
             (json!("a, b,,c"), json!(["a", "b", "c"])),
             (json!(" solo "), json!(["solo"])),
+            // As people write a list by hand.
+            (json!("['eu', 'us']"), json!(["eu", "us"])),
+            (
+                json!("[ // regions\n \"eu\", /* and */ 'us', ]"),
+                json!(["eu", "us"]),
+            ),
         ];
         for (items, expected) in lists {
             assert_eq!(results(json!({ "items": items })), expected);
@@ -314,7 +317,13 @@ mod tests {
                 )
             );
         }
-        for not_a_list in [json!("[1,"), json!(5), json!({ "a": 1 }), json!(true)] {
+        for not_a_list in [
+            json!("[1,"),
+            json!("[eu, us]"),
+            json!(5),
+            json!({ "a": 1 }),
+            json!(true),
+        ] {
             let (port, values, _) = run(json!({ "items": not_a_list }));
             assert_eq!(port, "error");
             assert_eq!(
