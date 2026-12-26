@@ -1,0 +1,442 @@
+{
+  "about": "What an update finds before it changes anything - the migrations of the release it goes to, and the database - and whether it backs PostgreSQL up first. npm run update (Tests/Ops/PreUpgradeBackup.test.js) and oneuptime update (rust/crates/ou-ops/tests/ops/release_migrations.rs) are both held to it.",
+  "questions": [
+    "SELECT 'oneuptime-pre-upgrade-backup:now:' || floor(extract(epoch FROM now()) * 1000);",
+    "SELECT to_regclass('\"BackupSetting\"') IS NOT NULL AND to_regclass('\"BackupRun\"') IS NOT NULL AS has_backups, to_regclass('public.migrations') IS NOT NULL AS has_migrations, to_regclass('public.ou_schema_migrations') IS NOT NULL AS has_own_migrations \\gset",
+    "\\if :has_migrations",
+    "SELECT 'oneuptime-pre-upgrade-backup:applied:' || coalesce(string_agg(\"timestamp\"::text, ','), '') FROM public.migrations;",
+    "SELECT 'oneuptime-pre-upgrade-backup:newest:' || name FROM public.migrations ORDER BY \"timestamp\" DESC, id DESC LIMIT 1;",
+    "\\endif",
+    "\\if :has_own_migrations",
+    "SELECT 'oneuptime-pre-upgrade-backup:own-applied:' || coalesce(string_agg(name, ','), '') FROM public.ou_schema_migrations;",
+    "SELECT 'oneuptime-pre-upgrade-backup:own-applied-at:' || floor(extract(epoch FROM max(\"appliedAt\")) * 1000) FROM public.ou_schema_migrations;",
+    "\\endif",
+    "\\if :has_backups",
+    "SELECT 'oneuptime-pre-upgrade-backup:setting:' || json_build_object('isEnabled', \"isEnabled\")::text FROM \"BackupSetting\" WHERE \"deletedAt\" IS NULL ORDER BY \"createdAt\" DESC LIMIT 1;",
+    "SELECT 'oneuptime-pre-upgrade-backup:run:' || json_build_object('id', r.\"_id\", 'status', r.\"status\", 'error', r.\"error\", 'steps', r.\"steps\", 'createdAtMs', floor(extract(epoch FROM r.\"createdAt\") * 1000), 'startedAtMs', floor(extract(epoch FROM r.\"startedAt\") * 1000), 'heartbeatAtMs', floor(extract(epoch FROM r.\"heartbeatAt\") * 1000), 'finishedAtMs', floor(extract(epoch FROM r.\"finishedAt\") * 1000), 'lastMigration', r.\"manifest\" -> 'postgres' ->> 'lastMigration', 'nowMs', floor(extract(epoch FROM now()) * 1000))::text FROM \"BackupRun\" r WHERE r.\"kind\" = 'backup' AND r.\"trigger\" = 'before-upgrade' AND r.\"deletedAt\" IS NULL ORDER BY r.\"createdAt\" DESC LIMIT 10;",
+    "\\endif"
+  ],
+  "cases": [
+    {
+      "name": "the release the database has: nothing to run, no backup",
+      "release": {
+        "list": [
+          "1700000000000\tAddFoo1700000000000",
+          "1700000000001\tAddBar1700000000001"
+        ],
+        "files": [
+          "1700000000001-AddBar.sql",
+          "1800000000000-AddLists.sql",
+          "1800000000001-AddFolders.sql"
+        ]
+      },
+      "database": {
+        "applied": [1700000000000, 1700000000001],
+        "newest": "AddBar1700000000001",
+        "ownMinutesAgo": {
+          "AddLists": 600,
+          "AddFolders": 500
+        }
+      },
+      "backup": null,
+      "pending": 0,
+      "outcome": "not-needed"
+    },
+    {
+      "name": "one migration more: a backup",
+      "release": {
+        "list": [
+          "1700000000000\tAddFoo1700000000000",
+          "1700000000001\tAddBar1700000000001"
+        ],
+        "files": [
+          "1700000000001-AddBar.sql",
+          "1800000000000-AddLists.sql",
+          "1800000000001-AddFolders.sql",
+          "1800000000002-AddColors.sql"
+        ]
+      },
+      "database": {
+        "applied": [1700000000000, 1700000000001],
+        "newest": "AddBar1700000000001",
+        "ownMinutesAgo": {
+          "AddLists": 600,
+          "AddFolders": 500
+        }
+      },
+      "backup": null,
+      "pending": 1,
+      "outcome": "taken"
+    },
+    {
+      "name": "a database the last release before 18.8 left: the server's own are all to run",
+      "release": {
+        "list": [
+          "1700000000000\tAddFoo1700000000000",
+          "1700000000001\tAddBar1700000000001"
+        ],
+        "files": [
+          "1700000000001-AddBar.sql",
+          "1800000000000-AddLists.sql",
+          "1800000000001-AddFolders.sql"
+        ]
+      },
+      "database": {
+        "applied": [1700000000000, 1700000000001],
+        "newest": "AddBar1700000000001",
+        "ownMinutesAgo": null
+      },
+      "backup": null,
+      "pending": 2,
+      "outcome": "taken"
+    },
+    {
+      "name": "a database an older release left: those it lacks of the finished list too, each once",
+      "release": {
+        "list": [
+          "1700000000000\tAddFoo1700000000000",
+          "1700000000001\tAddBar1700000000001"
+        ],
+        "files": [
+          "1700000000001-AddBar.sql",
+          "1800000000000-AddLists.sql",
+          "1800000000001-AddFolders.sql"
+        ]
+      },
+      "database": {
+        "applied": [1700000000000],
+        "newest": "AddFoo1700000000000",
+        "ownMinutesAgo": null
+      },
+      "backup": null,
+      "pending": 3,
+      "outcome": "taken"
+    },
+    {
+      "name": "two migrations of the finished list with one timestamp, one of them run",
+      "release": {
+        "list": [
+          "1700000000000\tAddFoo1700000000000",
+          "1700000000000\tAddFooIndex1700000000000",
+          "1700000000001\tAddBar1700000000001"
+        ],
+        "files": [
+          "1700000000001-AddBar.sql",
+          "1800000000000-AddLists.sql",
+          "1800000000001-AddFolders.sql"
+        ]
+      },
+      "database": {
+        "applied": [1700000000000, 1700000000001],
+        "newest": "AddBar1700000000001",
+        "ownMinutesAgo": {
+          "AddLists": 600,
+          "AddFolders": 500
+        }
+      },
+      "backup": null,
+      "pending": 1,
+      "outcome": "taken"
+    },
+    {
+      "name": "a backup from after the last migration covers the database",
+      "release": {
+        "list": [
+          "1700000000000\tAddFoo1700000000000",
+          "1700000000001\tAddBar1700000000001"
+        ],
+        "files": [
+          "1700000000001-AddBar.sql",
+          "1800000000000-AddLists.sql",
+          "1800000000001-AddFolders.sql",
+          "1800000000002-AddColors.sql"
+        ]
+      },
+      "database": {
+        "applied": [1700000000000, 1700000000001],
+        "newest": "AddBar1700000000001",
+        "ownMinutesAgo": {
+          "AddLists": 600,
+          "AddFolders": 500
+        }
+      },
+      "backup": {
+        "startedMinutesAgo": 30,
+        "finishedMinutesAgo": 20,
+        "lastMigration": "AddBar1700000000001"
+      },
+      "pending": 1,
+      "outcome": "already-taken"
+    },
+    {
+      "name": "so it does before the server has run any of its own",
+      "release": {
+        "list": [
+          "1700000000000\tAddFoo1700000000000",
+          "1700000000001\tAddBar1700000000001"
+        ],
+        "files": [
+          "1700000000001-AddBar.sql",
+          "1800000000000-AddLists.sql",
+          "1800000000001-AddFolders.sql"
+        ]
+      },
+      "database": {
+        "applied": [1700000000000, 1700000000001],
+        "newest": "AddBar1700000000001",
+        "ownMinutesAgo": null
+      },
+      "backup": {
+        "startedMinutesAgo": 30,
+        "finishedMinutesAgo": 20,
+        "lastMigration": "AddBar1700000000001"
+      },
+      "pending": 2,
+      "outcome": "already-taken"
+    },
+    {
+      "name": "a backup from before the server's own last migration does not",
+      "release": {
+        "list": [
+          "1700000000000\tAddFoo1700000000000",
+          "1700000000001\tAddBar1700000000001"
+        ],
+        "files": [
+          "1700000000001-AddBar.sql",
+          "1800000000000-AddLists.sql",
+          "1800000000001-AddFolders.sql",
+          "1800000000002-AddColors.sql"
+        ]
+      },
+      "database": {
+        "applied": [1700000000000, 1700000000001],
+        "newest": "AddBar1700000000001",
+        "ownMinutesAgo": {
+          "AddLists": 600,
+          "AddFolders": 10
+        }
+      },
+      "backup": {
+        "startedMinutesAgo": 30,
+        "finishedMinutesAgo": 20,
+        "lastMigration": "AddBar1700000000001"
+      },
+      "pending": 1,
+      "outcome": "taken"
+    },
+    {
+      "name": "nor does one the server's own last migration ran during",
+      "release": {
+        "list": [
+          "1700000000000\tAddFoo1700000000000",
+          "1700000000001\tAddBar1700000000001"
+        ],
+        "files": [
+          "1700000000001-AddBar.sql",
+          "1800000000000-AddLists.sql",
+          "1800000000001-AddFolders.sql",
+          "1800000000002-AddColors.sql"
+        ]
+      },
+      "database": {
+        "applied": [1700000000000, 1700000000001],
+        "newest": "AddBar1700000000001",
+        "ownMinutesAgo": {
+          "AddLists": 600,
+          "AddFolders": 25
+        }
+      },
+      "backup": {
+        "startedMinutesAgo": 30,
+        "finishedMinutesAgo": 20,
+        "lastMigration": "AddBar1700000000001"
+      },
+      "pending": 1,
+      "outcome": "taken"
+    },
+    {
+      "name": "nor does one from before the last migration of the finished list",
+      "release": {
+        "list": [
+          "1700000000000\tAddFoo1700000000000",
+          "1700000000001\tAddBar1700000000001"
+        ],
+        "files": [
+          "1700000000001-AddBar.sql",
+          "1800000000000-AddLists.sql",
+          "1800000000001-AddFolders.sql",
+          "1800000000002-AddColors.sql"
+        ]
+      },
+      "database": {
+        "applied": [1700000000000, 1700000000001],
+        "newest": "AddBar1700000000001",
+        "ownMinutesAgo": {
+          "AddLists": 600,
+          "AddFolders": 500
+        }
+      },
+      "backup": {
+        "startedMinutesAgo": 30,
+        "finishedMinutesAgo": 20,
+        "lastMigration": "AddFoo1700000000000"
+      },
+      "pending": 1,
+      "outcome": "taken"
+    },
+    {
+      "name": "nor does one from more than six hours ago",
+      "release": {
+        "list": [
+          "1700000000000\tAddFoo1700000000000",
+          "1700000000001\tAddBar1700000000001"
+        ],
+        "files": [
+          "1700000000001-AddBar.sql",
+          "1800000000000-AddLists.sql",
+          "1800000000001-AddFolders.sql",
+          "1800000000002-AddColors.sql"
+        ]
+      },
+      "database": {
+        "applied": [1700000000000, 1700000000001],
+        "newest": "AddBar1700000000001",
+        "ownMinutesAgo": {
+          "AddLists": 600,
+          "AddFolders": 500
+        }
+      },
+      "backup": {
+        "startedMinutesAgo": 400,
+        "finishedMinutesAgo": 370,
+        "lastMigration": "AddBar1700000000001"
+      },
+      "pending": 1,
+      "outcome": "taken"
+    },
+    {
+      "name": "a release whose own migrations cannot be listed: not known, so a backup",
+      "release": {
+        "list": [
+          "1700000000000\tAddFoo1700000000000",
+          "1700000000001\tAddBar1700000000001"
+        ],
+        "files": null
+      },
+      "database": {
+        "applied": [1700000000000, 1700000000001],
+        "newest": "AddBar1700000000001",
+        "ownMinutesAgo": {
+          "AddLists": 600,
+          "AddFolders": 500
+        }
+      },
+      "backup": null,
+      "pending": null,
+      "outcome": "taken"
+    },
+    {
+      "name": "a release with no file in the folder: not known either",
+      "release": {
+        "list": [
+          "1700000000000\tAddFoo1700000000000",
+          "1700000000001\tAddBar1700000000001"
+        ],
+        "files": []
+      },
+      "database": {
+        "applied": [1700000000000, 1700000000001],
+        "newest": "AddBar1700000000001",
+        "ownMinutesAgo": {
+          "AddLists": 600,
+          "AddFolders": 500
+        }
+      },
+      "backup": null,
+      "pending": null,
+      "outcome": "taken"
+    },
+    {
+      "name": "a release whose finished list cannot be read: not known",
+      "release": {
+        "list": null,
+        "files": [
+          "1700000000001-AddBar.sql",
+          "1800000000000-AddLists.sql",
+          "1800000000001-AddFolders.sql"
+        ]
+      },
+      "database": {
+        "applied": [1700000000000, 1700000000001],
+        "newest": "AddBar1700000000001",
+        "ownMinutesAgo": {
+          "AddLists": 600,
+          "AddFolders": 500
+        }
+      },
+      "backup": null,
+      "pending": null,
+      "outcome": "taken"
+    },
+    {
+      "name": "a database that does not say what it has run: not known",
+      "release": {
+        "list": [
+          "1700000000000\tAddFoo1700000000000",
+          "1700000000001\tAddBar1700000000001"
+        ],
+        "files": [
+          "1700000000001-AddBar.sql",
+          "1800000000000-AddLists.sql",
+          "1800000000001-AddFolders.sql"
+        ]
+      },
+      "database": {
+        "applied": null,
+        "newest": null,
+        "ownMinutesAgo": null
+      },
+      "backup": null,
+      "pending": null,
+      "outcome": "taken"
+    },
+    {
+      "name": "an older release than the database's: nothing to run",
+      "release": {
+        "list": [
+          "1700000000000\tAddFoo1700000000000",
+          "1700000000001\tAddBar1700000000001"
+        ],
+        "files": ["1700000000001-AddBar.sql", "1800000000000-AddLists.sql"]
+      },
+      "database": {
+        "applied": [1700000000000, 1700000000001],
+        "newest": "AddBar1700000000001",
+        "ownMinutesAgo": {
+          "AddLists": 600,
+          "AddFolders": 500
+        }
+      },
+      "backup": null,
+      "pending": 0,
+      "outcome": "not-needed"
+    },
+    {
+      "name": "a release from before 18.8: nothing to run",
+      "release": {
+        "typescript": ["InitialMigration", "AddFoo1700000000000"]
+      },
+      "database": {
+        "applied": [1700000000000, 1700000000001],
+        "newest": "AddBar1700000000001",
+        "ownMinutesAgo": {
+          "AddLists": 600,
+          "AddFolders": 500
+        }
+      },
+      "backup": null,
+      "pending": 0,
+      "outcome": "not-needed"
+    }
+  ]
+}

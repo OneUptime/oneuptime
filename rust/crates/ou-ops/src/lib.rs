@@ -28,6 +28,7 @@ pub mod memory_budget;
 pub mod offsite;
 pub mod postgres;
 pub mod preflight_checks;
+pub mod release_migrations;
 pub mod report;
 pub mod restore;
 pub mod rollback;

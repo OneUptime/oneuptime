@@ -134,7 +134,13 @@ describe("the Rust database baseline", () => {
     );
     const migrateRs = read("rust/bins/oneuptime/src/migrate.rs");
     expect(migrateRs).toContain("let migrations = rust_schema_migrations();");
-    expect(migrateRs).toContain("run_migrate_with(env, options, &migrations)");
+    // By `oneuptime migrate`, and by a server that applies them as it starts.
+    expect(migrateRs).toContain(
+      "run_migrate_with(env, options, &rust_schema_migrations())",
+    );
+    expect(migrateRs).toContain(
+      "run_as_asked(env, options, &rust_schema_migrations(), Some(start))",
+    );
 
     const docs = read("Docs/migrations/README.md");
     expect(docs).toContain("ou_schema_migrations");

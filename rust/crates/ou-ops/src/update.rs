@@ -18,14 +18,15 @@ use crate::console::{listed, Console, OK, STOP, WARN};
 use crate::doctor::services::compose_check_of;
 use crate::files::{not_written_reason_of, rewrite_config, unreadable_finding_of};
 use crate::install::{Context, Install};
+use crate::release_migrations::release_migrations_of;
 use crate::runner::{Command, Output, Runner};
 use crate::settings::{
     assigned_key_of, is_comment_line, set_setting, split_line_ending, unquoted_value_of, Settings,
 };
 use crate::update_parity::{
     apply_changed_defaults, ask_are_scheduled_backups_on, describe_breaking_changes,
-    format_duration_ms, read_breaking_changes_ledger, take_pre_upgrade_backup,
-    target_migrations_of, PreUpgradeOutcome, KEEP_OLD_DEFAULTS_SETTING, RELEASES_URL,
+    format_duration_ms, read_breaking_changes_ledger, take_pre_upgrade_backup, PreUpgradeOutcome,
+    KEEP_OLD_DEFAULTS_SETTING, RELEASES_URL,
 };
 use crate::{CONFIG_FILE, CONFIG_TEMPLATE};
 
@@ -410,6 +411,7 @@ fn load_bundle_images(
 struct UpdateTarget {
     version: String,
     git_ref: Option<String>,
+    is_bundle: bool,
 }
 
 fn resolve_update_target(
@@ -476,6 +478,7 @@ fn resolve_update_target(
     Some(UpdateTarget {
         version: target_version,
         git_ref: target_git_ref,
+        is_bundle: bundle.is_some(),
     })
 }
 
@@ -585,13 +588,17 @@ async fn run_pre_update_backups(
         && !skip_pre_upgrade
         && ask_are_scheduled_backups_on(install, context.runner) == Some(true)
     {
-        let target_migrations =
-            target_migrations_of(context.runner, &install.folder, target.git_ref.as_deref());
+        // A bundle has the release's images, not its files: what it runs is not known.
+        let release = if target.is_bundle {
+            None
+        } else {
+            release_migrations_of(context.runner, &install.folder, target.git_ref.as_deref())
+        };
         let outcome = take_pre_upgrade_backup(
             install,
             context.runner,
             context.pause,
-            target_migrations.as_deref(),
+            release.as_ref(),
             run_backup,
             &target.version,
             "oneuptime update",
