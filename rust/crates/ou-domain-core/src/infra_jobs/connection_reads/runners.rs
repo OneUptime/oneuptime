@@ -230,6 +230,7 @@ pub(super) async fn run_aws_read(
         .await?
     } else {
         read_aws(AwsReadAsk {
+            held_regions: &held_regions(&linked),
             clouds,
             settings,
             state: &state,
