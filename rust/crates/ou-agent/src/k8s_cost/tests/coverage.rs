@@ -1,9 +1,8 @@
 //! Coverage tests for `k8s_cost/collector.rs` (metrics probing,
 //! health assessment, and Prometheus peaks).
 
-use super::super::collector::{
-    assess_cost_health, probe_engine_metrics_url, scrape_target_from_metrics_url, CostHealthInput,
-};
+use super::super::collector::{assess_cost_health, CostHealthInput};
+use super::super::price_metrics::{read_price, scrape_target};
 use super::super::prometheus::{peaks_of, Series};
 use super::super::*;
 use axum::http::StatusCode;
@@ -51,13 +50,12 @@ async fn k8s_cost_discovery_metrics_probe_health_corrections_and_prometheus() ->
     });
     assert!(!ok_stale && stale_r[0].contains("stale"), "{stale_r:?}");
 
-    // 5. scrape_target_from_metrics_url
-    let grp = scrape_target_from_metrics_url("http://opencost.svc:9003/metrics", "OpenCost")
-        .ok_or("scrape target")?;
+    // 5. scrape_target
+    let grp = scrape_target("http://opencost.svc:9003/metrics").ok_or("scrape target")?;
     assert_eq!(grp.targets, vec!["opencost.svc:9003"]);
-    assert!(scrape_target_from_metrics_url("not-a-url", "OpenCost").is_none());
+    assert!(scrape_target("not-a-url").is_none());
 
-    // 6. Local mock HTTP server for probe_engine_metrics_url and peaks_of
+    // 6. Local mock HTTP server for read_price and peaks_of
     let app = Router::new()
         .route(
             "/metrics-ok",
@@ -98,24 +96,16 @@ async fn k8s_cost_discovery_metrics_probe_health_corrections_and_prometheus() ->
     let base = format!("http://{addr}");
     let http = reqwest::Client::new();
 
-    // probe_engine_metrics_url: empty candidates, non-matching/500/connect-err fallback to match
-    assert!(probe_engine_metrics_url(&http, &[]).await.is_err());
-    let found = probe_engine_metrics_url(
-        &http,
-        &[
-            format!("{base}/metrics-empty"),
-            format!("{base}/metrics-500"),
-            "http://127.0.0.1:1/metrics".to_string(),
-            format!("{base}/metrics-ok"),
-        ],
-    )
-    .await?;
-    assert!(found.ends_with("/metrics-ok"));
-    assert!(
-        probe_engine_metrics_url(&http, &[format!("{base}/metrics-empty")])
-            .await
-            .is_err()
-    );
+    // read_price: a price, none, HTTP 500, nobody there
+    read_price(&http, &format!("{base}/metrics-ok")).await?;
+    for (url, why) in [
+        (format!("{base}/metrics-empty"), "metrics without a price"),
+        (format!("{base}/metrics-500"), "HTTP 500"),
+        ("http://127.0.0.1:1/metrics".to_string(), "refused"),
+    ] {
+        let failed = read_price(&http, &url).await.err().unwrap_or_default();
+        assert!(failed.contains(why), "{url}: {failed}");
+    }
 
     // peaks_of: ok, HTTP 502, status!=success, invalid URL
     let ws = we - chrono::Duration::hours(1);

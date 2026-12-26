@@ -2,10 +2,11 @@
 //! cluster ran already, or the OpenCost that the chart brought.
 
 use super::engine_pods::shown;
+use super::price_metrics::PricedEngine;
 use super::pricing::{prices_of, PriceSource, Prices};
 use super::readings::{clusters_of, collected_through, is_whole, reach_of};
 use super::services::{
-    engine_kind_of, engine_service, service_of_url, EngineKind, EngineService,
+    engine_kind_of, engine_service, ports_of, service_of_url, EngineKind, EngineService,
     ENGINE_SERVICE_QUERIES,
 };
 use super::{
@@ -16,7 +17,7 @@ use crate::k8s_logs::api::{answer_to, KubernetesApi};
 use chrono::{DateTime, Utc};
 use reqwest::Client;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
@@ -45,6 +46,26 @@ pub(super) async fn listed(
         // An empty list may come as null.
         _ => Ok(Vec::new()),
     }
+}
+
+/// The addresses of the Services in `namespace` that `labels` name, by the Services' names: at the
+/// port that is called http, or else at the first.
+pub(super) async fn addresses_in(
+    api: &KubernetesApi,
+    namespace: &str,
+    labels: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    let path = format!("/api/v1/namespaces/{namespace}/services");
+    let services = listed(api, &path, ("labelSelector", labels)).await?;
+    let addresses = services.iter().filter_map(|service| {
+        let service_name = service["metadata"]["name"].as_str()?;
+        let ports = ports_of(service);
+        let called_http = ports.iter().find(|(name, _)| name == "http");
+        let (_, port) = called_http.or(ports.first())?;
+        let address = format!("http://{service_name}.{namespace}.svc:{port}");
+        Some((service_name.to_string(), address))
+    });
+    Ok(addresses.collect())
 }
 
 /// The engines that the cluster runs, the first to try first, without the one at `bundled`.
@@ -97,8 +118,6 @@ pub(super) struct Engine {
     has_rate_card: Option<bool>,
     /// How often in a row it did not answer.
     failures: u32,
-    /// When its prices for the metrics collector were looked for, and whether they were found.
-    pub(super) prices_looked_for: Option<(Instant, bool)>,
 }
 
 impl Engine {
@@ -112,7 +131,6 @@ impl Engine {
             prices_told_at: None,
             has_rate_card: None,
             failures: 0,
-            prices_looked_for: None,
         }
     }
 
@@ -214,15 +232,14 @@ impl Engine {
         }
     }
 
-    /// Where it may serve its prices for the metrics collector.
-    pub(super) fn price_urls(&self) -> Vec<String> {
-        let base = &self.client.base_url;
-        let mut urls = vec![format!("{base}/metrics")];
-        if self.client.kind == Some(EngineKind::Kubecost) {
-            // Its front leads what is below /model to the part that knows the prices.
-            urls.insert(0, format!("{base}/model/metrics"));
+    /// What its price metrics are looked for by. An OpenCost has no FinOps agent.
+    pub(super) fn priced(&self) -> PricedEngine {
+        let is_opencost = self.client.engine_kind() == Some("OpenCost");
+        let place = self.place().filter(|_| !is_opencost);
+        PricedEngine {
+            url: self.client.base_url.clone(),
+            namespace: place.map(|(namespace, _)| namespace),
         }
-        urls
     }
 }
 
