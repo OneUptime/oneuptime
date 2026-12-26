@@ -42,7 +42,7 @@ Chattene kommer inn på samme måte som AI-kallene fra appene dine, så scrub-re
 
 ### Lim inn påloggingsinformasjonen
 
-Under **Påloggingsinformasjon** fyller du ut det verktøyet ber om. Hemmeligheter lagres kryptert og vises aldri igjen.
+Under **Påloggingsinformasjon** fyller du ut det verktøyet ber om. Hemmeligheter lagres kryptert og vises aldri igjen. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres tenanten eller skyen dens, må den oppgis på nytt.
 
 ### Velg hvem som kan lese
 

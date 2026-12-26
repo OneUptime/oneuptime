@@ -69,7 +69,7 @@ Bruk **Send test-SMS** og **Foreta testanrop** på siden for å bekrefte ende-ti
 
 ### Overstyringer per prosjekt
 
-Prosjekter kan bruke sin egen påloggingsinformasjon for SMS- eller taleleverandører uten å påvirke andre prosjekter på samme server. Åpne **Prosjektinnstillinger > Varslinger > Varslingskanaler**, legg til en leverandørkonfigurasjon, og sett **Bruk til** til **Bare SMS**, **Bare anrop** eller **Anrop og SMS**.
+Prosjekter kan bruke sin egen påloggingsinformasjon for SMS- eller taleleverandører uten å påvirke andre prosjekter på samme server. Åpne **Prosjektinnstillinger > Varslinger > Varslingskanaler**, legg til en leverandørkonfigurasjon, og sett **Bruk til** til **Bare SMS**, **Bare anrop** eller **Anrop og SMS**. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres adressen, må den oppgis på nytt.
 
 ## Miljø- og Helm-overstyringer
 

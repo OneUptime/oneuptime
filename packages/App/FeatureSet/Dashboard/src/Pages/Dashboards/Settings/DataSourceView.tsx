@@ -10,6 +10,7 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
+import { credentialAtAnotherAddress } from "Common/UI/Components/Forms/Utils/SavedCredentialField";
 import ModelDelete from "Common/UI/Components/ModelDelete/ModelDelete";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
@@ -18,6 +19,7 @@ import { JSONObject } from "Common/Types/JSON";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import TestDataSource, {
   DataSourceTestResult,
 } from "Common/UI/Utils/TestDataSource";
@@ -31,6 +33,18 @@ import React, {
   ReactElement,
   useState,
 } from "react";
+
+const CUSTOM_HEADERS_DESCRIPTION: string = translationKey(
+  'JSON object of header-name: value pairs sent with every request (HTTP sources only) — e.g. { "X-Scope-OrgID": "tenant-1" }.',
+);
+
+const isHttpSource: (item: FormValues<DataSource>) => boolean = (
+  item: FormValues<DataSource>,
+): boolean => {
+  return DataSourceTypeUtil.isHttpBasedType(
+    item.dataSourceType as DataSourceType,
+  );
+};
 
 // Per-type options, folded at the end of Authentication.
 const advancedSection: FormFieldCollapsibleSection<DataSource> =
@@ -235,6 +249,44 @@ const DataSourceView: FunctionComponent<PageComponentProps> = (
             placeholder: "analytics",
             description: "Database to connect to.",
           },
+          /*
+           * The credentials are replaced with Update Credentials below. At
+           * another address this form asks for them itself, as they are only
+           * sent to the one they were entered for.
+           */
+          credentialAtAnotherAddress<DataSource>("DataSource", {
+            field: {
+              password: true,
+            },
+            title: "Password",
+            stepId: "connection",
+            fieldType: FormFieldSchemaType.Password,
+            required: false,
+            description:
+              "Database password, or HTTP basic-auth password for HTTP sources.",
+          }),
+          credentialAtAnotherAddress<DataSource>("DataSource", {
+            field: {
+              apiToken: true,
+            },
+            title: "API Token",
+            stepId: "connection",
+            showIf: isHttpSource,
+            fieldType: FormFieldSchemaType.Password,
+            required: false,
+            description: "Sent as a Bearer token (HTTP sources only).",
+          }),
+          credentialAtAnotherAddress<DataSource>("DataSource", {
+            field: {
+              customHeaders: true,
+            },
+            title: "Custom HTTP Headers",
+            stepId: "connection",
+            showIf: isHttpSource,
+            fieldType: FormFieldSchemaType.JSON,
+            required: false,
+            description: CUSTOM_HEADERS_DESCRIPTION,
+          }),
           {
             field: {
               username: true,
@@ -246,13 +298,6 @@ const DataSourceView: FunctionComponent<PageComponentProps> = (
             placeholder: "oneuptime_readonly",
             description: "Use a READ-ONLY account — dashboards only read.",
           },
-          /*
-           * password / apiToken / customHeaders are write-only (read: [])
-           * — including them here would make the edit modal's prefetch
-           * select unreadable columns and fail for every user. They are
-           * updated through the dedicated "Update Credentials" modal
-           * below, which never fetches (MonitorSecrets pattern).
-           */
           {
             field: {
               additionalOptions: true,
@@ -418,8 +463,7 @@ const DataSourceView: FunctionComponent<PageComponentProps> = (
                 title: "Custom HTTP Headers",
                 fieldType: FormFieldSchemaType.JSON,
                 required: false,
-                description:
-                  'JSON object of header-name: value pairs sent with every request (HTTP sources only) — e.g. { "X-Scope-OrgID": "tenant-1" }.',
+                description: CUSTOM_HEADERS_DESCRIPTION,
               },
             ],
           }}

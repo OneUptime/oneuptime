@@ -248,7 +248,7 @@ Dans Google Cloud, créez un compte de service dans le projet auquel votre insta
 
 ### Ajouter la destination
 
-Ouvrez **Produits → Événements de sécurité → Connexions**. Sous **Envoyer vers votre SIEM**, cliquez sur **Ajouter une destination**, choisissez Google SecOps sous **SIEM** et cliquez sur **Suivant**. Choisissez la **Région**, renseignez le **Nom de ressource de l'instance** comme pour le connecteur ci-dessus et collez la clé dans **JSON du compte de service**.
+Ouvrez **Produits → Événements de sécurité → Connexions**. Sous **Envoyer vers votre SIEM**, cliquez sur **Ajouter une destination**, choisissez Google SecOps sous **SIEM** et cliquez sur **Suivant**. Choisissez la **Région**, renseignez le **Nom de ressource de l'instance** comme pour le connecteur ci-dessus et collez la clé dans **JSON du compte de service**. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier l'adresse le redemande.
 
 ### Envoyer un événement de test
 

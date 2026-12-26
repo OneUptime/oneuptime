@@ -53,7 +53,7 @@ Haga clic en **Escribir un archivo de prueba** o en **Enviar una entrada de prue
 Haga clic en **Siguiente**, ponga un nombre a la exportación y haga clic en **Empezar a exportar**. Las primeras entradas llegan en pocos minutos.
 :::
 
-La fila de la exportación muestra cómo va: **Exportando**, **Fallando**, **Pausado**, **Esperando entradas** o **Iniciando**. **Envía una prueba** envía una prueba con los ajustes guardados, y **Editar** los cambia: una credencial que deje vacía conserva la guardada.
+La fila de la exportación muestra cómo va: **Exportando**, **Fallando**, **Pausado**, **Esperando entradas** o **Iniciando**. **Envía una prueba** envía una prueba con los ajustes guardados, y **Editar** los cambia: una credencial que deje vacía conserva la guardada. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar la dirección, se vuelve a pedir.
 
 ## Destinos
 

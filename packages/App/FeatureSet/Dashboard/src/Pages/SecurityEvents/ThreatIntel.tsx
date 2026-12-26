@@ -25,6 +25,7 @@ import {
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
+import { credentialAtAnotherAddress } from "Common/UI/Components/Forms/Utils/SavedCredentialField";
 import {
   THREAT_INTEL_MATCH_WORDING,
   getSecurityMatchActionFields,
@@ -138,6 +139,12 @@ function isListFeed(
   feed: ThreatIntelFeed | FormValues<ThreatIntelFeed>,
 ): boolean {
   return getThreatIntelFeedSource(feed) === ThreatIntelFeedType.List;
+}
+
+function isTaxiiFeed(
+  feed: ThreatIntelFeed | FormValues<ThreatIntelFeed>,
+): boolean {
+  return getThreatIntelFeedSource(feed) === ThreatIntelFeedType.Taxii;
 }
 
 function isCrowdSecFeed(
@@ -581,6 +588,24 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
             placeholder: "https://lists.example.com/blocklist.txt",
             disableSpellCheck: true,
           },
+          /*
+           * The secrets of a feed are replaced with Update Credentials. An
+           * edit asks for them itself at another address, as they are only
+           * sent to the one they were entered for.
+           */
+          credentialAtAnotherAddress<ThreatIntelFeed>("ThreatIntelFeed", {
+            field: {
+              basicAuthPassword: true,
+            },
+            title: "Basic Auth Password",
+            stepId: "list",
+            hideColumnDescription: true,
+            fieldType: FormFieldSchemaType.Password,
+            required: true,
+            showIf: (values: FormValues<ThreatIntelFeed>): boolean => {
+              return isListFeed(values) && Boolean(values.basicAuthUsername);
+            },
+          }),
           {
             field: {
               indicatorConfidence: true,
@@ -625,6 +650,32 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
             placeholder: "https://taxii.example.com/api1/",
             disableSpellCheck: true,
           },
+          credentialAtAnotherAddress<ThreatIntelFeed>("ThreatIntelFeed", {
+            field: {
+              apiToken: true,
+            },
+            title: "API Token",
+            stepId: "taxii-server",
+            hideColumnDescription: true,
+            fieldType: FormFieldSchemaType.Password,
+            required: false,
+            showIf: (values: FormValues<ThreatIntelFeed>): boolean => {
+              return isTaxiiFeed(values) && !values.basicAuthUsername;
+            },
+          }),
+          credentialAtAnotherAddress<ThreatIntelFeed>("ThreatIntelFeed", {
+            field: {
+              basicAuthPassword: true,
+            },
+            title: "Basic Auth Password",
+            stepId: "taxii-server",
+            hideColumnDescription: true,
+            fieldType: FormFieldSchemaType.Password,
+            required: true,
+            showIf: (values: FormValues<ThreatIntelFeed>): boolean => {
+              return isTaxiiFeed(values) && Boolean(values.basicAuthUsername);
+            },
+          }),
           {
             field: {
               collectionId: true,
@@ -707,6 +758,17 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
             placeholder: "http://127.0.0.1:8080",
             disableSpellCheck: true,
           },
+          credentialAtAnotherAddress<ThreatIntelFeed>("ThreatIntelFeed", {
+            field: {
+              apiToken: true,
+            },
+            title: "Bouncer API Key",
+            stepId: "crowdsec",
+            hideColumnDescription: true,
+            fieldType: FormFieldSchemaType.Password,
+            required: true,
+            showIf: isCrowdSecFeed,
+          }),
           {
             field: {
               apiToken: true,

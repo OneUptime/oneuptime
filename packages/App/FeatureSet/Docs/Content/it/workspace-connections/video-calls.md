@@ -158,7 +158,7 @@ Leggere una trascrizione è lavoro di IA come un'indagine: viene eseguito solo m
 
 Questa sezione riguarda il collegamento di un provider con l'identità di servizio della tua app: un'app Zoom Server-to-Server OAuth, un account di servizio Google, una registrazione di app di Microsoft Entra. Un'identità di servizio non dipende mai da una persona, quindi continua a funzionare chiunque se ne vada. Per collegarti effettuando l'accesso, vedi invece [Collegare con un clic](#collegare-con-un-clic).
 
-Le credenziali sono cifrate a riposo e l'API non le restituisce mai. Quando modifichi una connessione, una credenziale lasciata vuota mantiene quella salvata.
+Le credenziali sono cifrate a riposo e l'API non le restituisce mai. Quando modifichi una connessione, una credenziale lasciata vuota mantiene quella salvata. Una credenziale salvata viene inviata solo all'indirizzo per cui è stata inserita: cambiare il tenant o l'account la richiede di nuovo.
 
 **Start test meeting** nel modulo della connessione, e **Test** nella riga di una connessione, creano una vera riunione con le impostazioni della connessione e ne mostrano il link. È l'unica verifica che dimostra che le credenziali, il permesso presso il provider e l'host funzionano insieme. Non viene pubblicato nulla da nessuna parte.
 

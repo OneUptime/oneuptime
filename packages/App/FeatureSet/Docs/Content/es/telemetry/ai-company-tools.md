@@ -42,7 +42,7 @@ Abre **Productos → IA / LLM → Conectar**. En **Las herramientas de IA de tu 
 
 ### Pega la credencial
 
-En **Credenciales**, rellena lo que pide la herramienta. Los secretos se guardan cifrados y no se vuelven a mostrar nunca.
+En **Credenciales**, rellena lo que pide la herramienta. Los secretos se guardan cifrados y no se vuelven a mostrar nunca. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar el inquilino o su nube, se vuelve a pedir.
 
 ### Elige quién puede leer
 

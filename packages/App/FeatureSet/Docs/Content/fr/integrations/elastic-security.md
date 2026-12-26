@@ -154,7 +154,7 @@ Dans Kibana, ouvrez **Stack Management → API keys**, cliquez sur **Create API 
 
 ### Ajouter la destination
 
-Ouvrez **Produits → Événements de sécurité → Connexions**. Sous **Envoyer vers votre SIEM**, cliquez sur **Ajouter une destination**, choisissez Elastic Security sous **SIEM** et cliquez sur **Suivant**. Renseignez l'**URL Elasticsearch**, le point de terminaison Elasticsearch du déploiement et non celui de Kibana, et collez la clé dans **Clé API**. **Flux de données** est facultatif : vide, les documents vont dans `logs-oneuptime.security-default`, qu'Elasticsearch crée à la première écriture.
+Ouvrez **Produits → Événements de sécurité → Connexions**. Sous **Envoyer vers votre SIEM**, cliquez sur **Ajouter une destination**, choisissez Elastic Security sous **SIEM** et cliquez sur **Suivant**. Renseignez l'**URL Elasticsearch**, le point de terminaison Elasticsearch du déploiement et non celui de Kibana, et collez la clé dans **Clé API**. **Flux de données** est facultatif : vide, les documents vont dans `logs-oneuptime.security-default`, qu'Elasticsearch crée à la première écriture. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier l'adresse le redemande.
 
 ### Envoyer un événement de test et commencer l'envoi
 

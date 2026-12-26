@@ -105,7 +105,7 @@ Den virkelige følgen av dårlige data er dashbordet noen åpner. Under **BI-das
 
 Hightouch og Census er reverse ETL-verktøy: en synkronisering som kopierer en tabell inn i et CRM, avhenger av den tabellen slik et dashbord gjør, så den leses på samme måte og nevnes på varslene til tabellen.
 
-Bare dashbordenes navn og lenker, tabellene de spør mot, og for Power BI hvem som åpner dem og hvordan oppdateringene deres gikk, leses: aldri dataene deres.
+Bare dashbordenes navn og lenker, tabellene de spør mot, og for Power BI hvem som åpner dem og hvordan oppdateringene deres gikk, leses: aldri dataene deres. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres adressen, må den oppgis på nytt.
 
 ### Visninger og oppdateringer i Power BI
 

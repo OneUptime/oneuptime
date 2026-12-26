@@ -38,7 +38,7 @@ Forbruket til en konto er det den ble fakturert for, én dag om gangen. Det inne
 
 ### Lim inn påloggingsinformasjonen
 
-Under **Påloggingsinformasjon** fyller du ut det leverandøren ber om. Hemmeligheter lagres kryptert og vises aldri igjen, verken i Dashboardet eller via API-et. **Navn** og innstillingene de fleste lar være, ligger under **Flere felt**.
+Under **Påloggingsinformasjon** fyller du ut det leverandøren ber om. Hemmeligheter lagres kryptert og vises aldri igjen, verken i Dashboardet eller via API-et. **Navn** og innstillingene de fleste lar være, ligger under **Flere felt**. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres tenanten eller skyen dens, må den oppgis på nytt.
 
 ### Test den
 

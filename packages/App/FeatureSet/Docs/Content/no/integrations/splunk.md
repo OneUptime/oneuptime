@@ -159,7 +159,7 @@ OneUptime kan også sende det den finner til Splunk, gjennom HTTP Event Collecto
 
 ### Legg til målet
 
-Åpne **Produkter → Sikkerhetshendelser → Tilkoblinger**. Klikk på **Legg til mål** under **Send til SIEM-et ditt**, velg Splunk under **SIEM**, og klikk på **Neste**. Fyll inn **HEC-URL**, og lim inn tokenet i **HEC-token**. **Indeks** og **Kildetype** er valgfrie: står de tomme, går hendelsene til tokenets standardindeks med sourcetypen `oneuptime:security`.
+Åpne **Produkter → Sikkerhetshendelser → Tilkoblinger**. Klikk på **Legg til mål** under **Send til SIEM-et ditt**, velg Splunk under **SIEM**, og klikk på **Neste**. Fyll inn **HEC-URL**, og lim inn tokenet i **HEC-token**. **Indeks** og **Kildetype** er valgfrie: står de tomme, går hendelsene til tokenets standardindeks med sourcetypen `oneuptime:security`. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres adressen, må den oppgis på nytt.
 
 ### Send en testhendelse og begynn å sende
 

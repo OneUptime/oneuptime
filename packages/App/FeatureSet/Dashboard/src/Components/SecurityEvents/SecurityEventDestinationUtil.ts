@@ -13,6 +13,7 @@ import SecurityEventDestinationScope, {
   isSecurityEventDestinationScope,
 } from "Common/Types/SecurityEvent/Destinations/SecurityEventDestinationScope";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import SavedCredentials from "Common/Utils/SavedCredentials";
 
 /*
  * The "Send to your SIEM" form and table, without React: what the form's
@@ -154,6 +155,28 @@ export function readSecurityEventDestinationForm(
 }
 
 /*
+ * Whether the form sends events to another address than the saved destination
+ * does: its key is asked for again there.
+ */
+export function isDestinationMoved(data: {
+  values: JSONObject;
+  destination?: SecurityEventDestination | undefined;
+}): boolean {
+  if (!data.destination?.id) {
+    return false;
+  }
+
+  return SavedCredentials.isMoved({
+    tableName: "SecurityEventDestination",
+    saved: data.destination.config || {},
+    changed: readSecurityEventDestinationForm(
+      data.values,
+      data.destination.provider,
+    ).config,
+  });
+}
+
+/*
  * What the form tests: the settings as typed, never saved. On edit, the
  * saved destination's id with the edits over it - a blank key is tested
  * with the stored one, which the server reads and never returns.
@@ -197,7 +220,8 @@ export function securityEventDestinationUpdatePayload(
 
 /*
  * Why the form's test cannot run yet: a new destination has no stored key
- * to fall back on, so the key has to be pasted first.
+ * to fall back on, and neither has one at another address, so the key has to
+ * be pasted first.
  */
 export function destinationTestDisabledReason(data: {
   values: JSONObject;
@@ -230,7 +254,7 @@ export function destinationTestDisabledReason(data: {
     return translationKey("Fill in the settings above to send a test event.");
   }
 
-  if (data.destination?.id) {
+  if (data.destination?.id && !isDestinationMoved(data)) {
     return undefined;
   }
 

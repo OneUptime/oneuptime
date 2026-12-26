@@ -253,7 +253,7 @@ Den sparas som en informativ händelse, `oneuptime-probe-traffic`, som namnger s
 
 ### Anslut en säkerhetsprodukt
 
-**Anslutningar** hämtar data från en säkerhetsprodukt åt dig och importerar dess nya poster som säkerhetshändelser. En anslutning innehåller produktens inställningar och en krypterad autentiseringsuppgift; en worker hämtar från den med intervallet du anger och hoppar över poster som den redan har importerat.
+**Anslutningar** hämtar data från en säkerhetsprodukt åt dig och importerar dess nya poster som säkerhetshändelser. En anslutning innehåller produktens inställningar och en krypterad autentiseringsuppgift; en worker hämtar från den med intervallet du anger och hoppar över poster som den redan har importerat. En sparad inloggningsuppgift skickas bara till den adress den angavs för: ändras servern, regionen eller klientorganisationen måste den anges igen.
 
 | Produkt | Importerar | Installationsguide |
 | --- | --- | --- |

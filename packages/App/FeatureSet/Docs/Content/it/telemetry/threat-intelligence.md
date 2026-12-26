@@ -79,7 +79,7 @@ Entro un paio di minuti la riga del feed mostra **Ultima interrogazione**, e **R
 | **Gravità incidente** | Come **Gravità avviso**, per gli incidenti. |
 | **Scrivi un Detection Finding in caso di corrispondenza** | Attivo per impostazione predefinita: ogni corrispondenza scrive una risultanza nel flusso di eventi. |
 
-Token, chiavi e password di un feed vengono cifrati e non sono più mostrati dopo il salvataggio. Per cambiarli, scegli **Aggiorna le credenziali** nella riga del feed e poi **Token bearer**, **Nome utente e password** o **Nessun accesso**, che cancella quanto salvato: la tua scelta sostituisce l'accesso del feed, quindi salvare un token cancella una password salvata, e viceversa. Un elenco non offre il token. Per un feed CrowdSec, **Aggiorna le credenziali** chiede solo una nuova **Chiave API del bouncer**, e la sua interrogazione successiva rilegge ogni decisione.
+Token, chiavi e password di un feed vengono cifrati e non sono più mostrati dopo il salvataggio. Per cambiarli, scegli **Aggiorna le credenziali** nella riga del feed e poi **Token bearer**, **Nome utente e password** o **Nessun accesso**, che cancella quanto salvato: la tua scelta sostituisce l'accesso del feed, quindi salvare un token cancella una password salvata, e viceversa. Un elenco non offre il token. Per un feed CrowdSec, **Aggiorna le credenziali** chiede solo una nuova **Chiave API del bouncer**, e la sua interrogazione successiva rilegge ogni decisione. Una credenziale salvata viene inviata solo all'indirizzo per cui è stata inserita: cambiare l'indirizzo la richiede di nuovo.
 
 ### Come viene interrogato un feed
 

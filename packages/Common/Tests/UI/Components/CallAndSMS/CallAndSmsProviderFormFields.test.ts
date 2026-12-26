@@ -3,15 +3,18 @@ import {
   CallAndSmsProviderFieldSpec,
   extractInitialProviderFormValues,
   getCallProviderCardOptions,
+  getChangedProviderSecrets,
   getProviderFieldSpecs,
   getProviderSummaryText,
   getProvidersByCategory,
   getSmsProviderCardOptions,
+  isProviderMoved,
   splitProviderFormValues,
 } from "../../../../UI/Components/CallAndSMS/CallAndSmsProviderFormFields";
 import { CallAndSmsProviderType } from "../../../../Types/CallAndSMS/CallAndSmsProviderType";
 import { TwilioMessageKind } from "../../../../Utils/Project/TwilioAccount";
 import { CardSelectOption } from "../../../../UI/Components/CardSelect/CardSelect";
+import { removeStoredFieldName } from "../../../../Utils/SavedCredentials";
 
 describe("CallAndSmsProviderFormFields", () => {
   test("SMS card options exclude voice-only providers and Call card options exclude SMS-only providers", () => {
@@ -195,5 +198,81 @@ describe("CallAndSmsProviderFormFields", () => {
 
     expect(initial["tokenAuthMode"]).toBe("oauth2-client-credentials");
     expect(initial["oauth2ClientSecret"]).toBeUndefined();
+  });
+});
+
+/*
+ * A saved credential is sent only to the address it was entered for (#18850):
+ * the server refuses an edit that would send it to another one.
+ */
+describe("an edit of a provider's saved settings", () => {
+  const URL: string = "https://sms.example.com/api/messages";
+  const ELSEWHERE: string = "https://sms-2.example.com/api/messages";
+  const TEMPLATE: CallAndSmsProviderType = CallAndSmsProviderType.HttpTemplate;
+
+  type Values = Record<string, string | number | boolean | undefined>;
+
+  function secretsAt(url: string, values: Values = {}): unknown {
+    return getChangedProviderSecrets({
+      providerType: TEMPLATE,
+      savedConfig: { preset: "Custom", url: URL },
+      values: { preset: "Custom", url, ...values },
+    });
+  }
+
+  test("is another address by what the provider is reached at, however it is spelled", () => {
+    const isMoved: (url: string) => boolean = (url: string): boolean => {
+      return isProviderMoved({
+        providerType: TEMPLATE,
+        savedConfig: { url: URL },
+        values: { url, bodyTemplate: "{{message}}" },
+      });
+    };
+
+    expect(isMoved(URL)).toBe(false);
+    expect(isMoved("https://SMS.example.com/api/messages/")).toBe(false);
+    expect(isMoved(ELSEWHERE)).toBe(true);
+    // One that is added has no saved address.
+    expect(
+      isProviderMoved({ providerType: TEMPLATE, values: { url: URL } }),
+    ).toBe(false);
+  });
+
+  test("a gateway's signing secret is not sent to it, and is kept", () => {
+    expect(
+      isProviderMoved({
+        providerType: CallAndSmsProviderType.Gateway,
+        savedConfig: { url: URL },
+        values: { url: ELSEWHERE },
+      }),
+    ).toBe(false);
+  });
+
+  test("at the saved address only what is typed in is sent", () => {
+    expect(secretsAt(URL)).toEqual({});
+    expect(secretsAt(URL, { password: "p" })).toEqual({ password: "p" });
+    expect(
+      secretsAt(URL, { [removeStoredFieldName("authToken")]: true }),
+    ).toEqual({});
+  });
+
+  test("at another one, what is removed or not asked for there is taken away", () => {
+    const hidden: Record<string, null> = secretsAt(ELSEWHERE) as Record<
+      string,
+      null
+    >;
+
+    // Asked for, so they stay with the form until they are answered.
+    expect(hidden).not.toHaveProperty("authToken");
+    expect(hidden).not.toHaveProperty("password");
+    // Its token sign-in is off: the form does not ask for the client secret.
+    expect(hidden).toHaveProperty("oauth2ClientSecret", null);
+
+    expect(
+      secretsAt(ELSEWHERE, {
+        authToken: "t",
+        [removeStoredFieldName("password")]: true,
+      }),
+    ).toEqual({ ...hidden, authToken: "t", password: null });
   });
 });

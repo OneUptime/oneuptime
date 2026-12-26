@@ -69,7 +69,7 @@ Usa **Enviar SMS de prueba** y **Hacer llamada de prueba** en la página para co
 
 ### Anulaciones por proyecto
 
-Los proyectos pueden aportar sus propias credenciales de proveedor de SMS o voz sin afectar a otros proyectos del mismo servidor. Abre **Ajustes del proyecto > Notificaciones > Canales de notificación**, añade una configuración de proveedor y asigna **Usar para** a **Solo SMS**, **Solo llamadas** o **Llamadas y SMS**.
+Los proyectos pueden aportar sus propias credenciales de proveedor de SMS o voz sin afectar a otros proyectos del mismo servidor. Abre **Ajustes del proyecto > Notificaciones > Canales de notificación**, añade una configuración de proveedor y asigna **Usar para** a **Solo SMS**, **Solo llamadas** o **Llamadas y SMS**. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar la dirección, se vuelve a pedir.
 
 ## Anulaciones por entorno y Helm
 

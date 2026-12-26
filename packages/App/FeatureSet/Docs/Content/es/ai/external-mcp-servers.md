@@ -48,7 +48,7 @@ La lista de servidores dice cómo está cada uno: **Conectado**, **No se puede c
 | **Encabezados personalizados** | Los encabezados que introduces, con cada solicitud | Un nombre y un valor por encabezado, como `X-API-Key`. Como máximo 10. |
 | **Credenciales de cliente OAuth** | Un token que pide a tu proveedor de identidad, como token bearer, y que vuelve a pedir antes de que caduque | **URL del token**, **ID de cliente** y **Secreto de cliente**, en un paso propio; **Alcance** y **Audiencia** en **Más campos** |
 
-El token, los valores de los encabezados y el secreto de cliente se guardan cifrados y no se vuelven a mostrar, ni siquiera a quienes los guardaron. Al editar empiezan vacíos; deja uno vacío para conservar lo guardado. La página del servidor muestra los nombres de los encabezados que envía, nunca sus valores. Cambiar la **Autenticación** elimina los secretos que usaba la forma anterior de iniciar sesión.
+El token, los valores de los encabezados y el secreto de cliente se guardan cifrados y no se vuelven a mostrar, ni siquiera a quienes los guardaron. Al editar empiezan vacíos; deja uno vacío para conservar lo guardado. La página del servidor muestra los nombres de los encabezados que envía, nunca sus valores. Cambiar la **Autenticación** elimina los secretos que usaba la forma anterior de iniciar sesión. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar la URL o la URL del token, se vuelve a pedir.
 
 Nunca pongas un token ni una contraseña en la **URL**: cualquiera que pueda leer el servidor lee su dirección, y un nombre de usuario o una contraseña en ella se rechaza.
 

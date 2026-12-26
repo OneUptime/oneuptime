@@ -5,6 +5,9 @@ import CallAndSmsProviderTypes, {
   CallAndSmsProviderType,
 } from "../../../Types/CallAndSMS/CallAndSmsProviderType";
 import { TwilioMessageKind } from "../../../Utils/Project/TwilioAccount";
+import SavedCredentials, {
+  removeStoredFieldName,
+} from "../../../Utils/SavedCredentials";
 import { CardSelectOption } from "../CardSelect/CardSelect";
 
 export type ProviderFieldInputType =
@@ -1073,6 +1076,85 @@ export function splitProviderFormValues(
   }
 
   return { providerConfig, providerSecrets };
+}
+
+type ProviderFormValues = Record<string, string | number | boolean | undefined>;
+
+export function isProviderValueBlank(
+  values: ProviderFormValues,
+  key: string,
+): boolean {
+  return String(values[key] ?? "").trim() === "";
+}
+
+/*
+ * Whether the form sends a provider's credentials to another address than the
+ * saved settings do: the stored ones are not sent there. A gateway's signing
+ * secret signs what is sent to it, and is not sent itself.
+ */
+export function isProviderMoved(data: {
+  providerType: CallAndSmsProviderType;
+  // Set to edit; left out to add one.
+  savedConfig?: JSONObject | undefined;
+  values: ProviderFormValues;
+}): boolean {
+  if (
+    !data.savedConfig ||
+    data.providerType === CallAndSmsProviderType.Gateway
+  ) {
+    return false;
+  }
+
+  return SavedCredentials.isMoved({
+    tableName: "ProjectCallSMSConfig",
+    saved: data.savedConfig,
+    changed: splitProviderFormValues(data.providerType, data.values)
+      .providerConfig,
+  });
+}
+
+/*
+ * The credentials an edit sends: those typed in, which replace the stored
+ * ones, and at another address none in the place of each that is removed, or
+ * that the form does not ask for there.
+ */
+export function getChangedProviderSecrets(data: {
+  providerType: CallAndSmsProviderType;
+  savedConfig?: JSONObject | undefined;
+  values: ProviderFormValues;
+  kind?: TwilioMessageKind | undefined;
+}): JSONObject {
+  const secrets: JSONObject = splitProviderFormValues(
+    data.providerType,
+    data.values,
+  ).providerSecrets;
+
+  if (!isProviderMoved(data)) {
+    return secrets;
+  }
+
+  const shown: Set<string> = new Set<string>(
+    getProviderFieldSpecs(data.providerType, data.kind)
+      .filter((spec: CallAndSmsProviderFieldSpec): boolean => {
+        return !spec.showIf || spec.showIf(data.values);
+      })
+      .map((spec: CallAndSmsProviderFieldSpec): string => {
+        return spec.key;
+      }),
+  );
+
+  for (const spec of getProviderFieldSpecs(data.providerType)) {
+    if (
+      spec.isSecret &&
+      isProviderValueBlank(data.values, spec.key) &&
+      (!shown.has(spec.key) ||
+        data.values[removeStoredFieldName(spec.key)] === true)
+    ) {
+      secrets[spec.key] = null;
+    }
+  }
+
+  return secrets;
 }
 
 export function extractInitialProviderFormValues(

@@ -69,7 +69,7 @@ Utilisez **Envoyer un SMS de test** et **Passer un appel de test** sur la page p
 
 ### Surcharges par projet
 
-Les projets peuvent utiliser leurs propres identifiants de fournisseur SMS ou vocal sans affecter les autres projets du même serveur. Ouvrez **Paramètres du projet > Notifications > Canaux de notification**, ajoutez une configuration de fournisseur et définissez **Utiliser pour** sur **SMS uniquement**, **Appels uniquement** ou **Appels et SMS**.
+Les projets peuvent utiliser leurs propres identifiants de fournisseur SMS ou vocal sans affecter les autres projets du même serveur. Ouvrez **Paramètres du projet > Notifications > Canaux de notification**, ajoutez une configuration de fournisseur et définissez **Utiliser pour** sur **SMS uniquement**, **Appels uniquement** ou **Appels et SMS**. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier l'adresse le redemande.
 
 ## Surcharges par variables d'environnement et Helm
 

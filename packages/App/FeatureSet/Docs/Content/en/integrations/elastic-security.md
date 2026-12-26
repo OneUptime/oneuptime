@@ -154,7 +154,7 @@ In Kibana, open **Stack Management → API keys**, click **Create API key**, giv
 
 ### Add the destination
 
-Open **Products → Security Events → Connections**. Under **Send to your SIEM**, click **Add destination**, choose Elastic Security under **SIEM** and click **Next**. Fill in the **Elasticsearch URL**, the deployment's Elasticsearch endpoint rather than Kibana's, and paste the key into **API key**. **Data stream** is optional: left empty, documents go to `logs-oneuptime.security-default`, which Elasticsearch creates on the first write.
+Open **Products → Security Events → Connections**. Under **Send to your SIEM**, click **Add destination**, choose Elastic Security under **SIEM** and click **Next**. Fill in the **Elasticsearch URL**, the deployment's Elasticsearch endpoint rather than Kibana's, and paste the key into **API key**. **Data stream** is optional: left empty, documents go to `logs-oneuptime.security-default`, which Elasticsearch creates on the first write. A saved credential is only ever sent to the address it was entered for: changing the address asks for it again.
 
 ### Send a test event and start sending
 

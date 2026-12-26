@@ -16,6 +16,8 @@ import Field from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import { credentialOnEdit } from "Common/UI/Components/Forms/Utils/SavedCredentialField";
+import SavedCredentials from "Common/Utils/SavedCredentials";
 import Icon from "Common/UI/Components/Icon/Icon";
 import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
@@ -143,6 +145,27 @@ export function readVideoCallConnectionForm(
 }
 
 /*
+ * Whether the form signs in elsewhere than the saved connection does: its
+ * credentials are asked for again there. A connection that somebody signed in
+ * has none typed in.
+ */
+export function isVideoCallConnectionMoved(data: {
+  definition: VideoCallProviderDefinition;
+  values: JSONObject;
+  connection?: VideoCallConnection | undefined;
+}): boolean {
+  if (!data.connection?.id || isVideoCallOAuth(data.connection.authMethod)) {
+    return false;
+  }
+
+  return SavedCredentials.isMoved({
+    tableName: "VideoCallConnection",
+    saved: data.connection.config || {},
+    changed: readVideoCallConnectionForm(data.definition, data.values).config,
+  });
+}
+
+/*
  * The body for POST /video-call-connection/test: the unsaved settings on
  * create, or the connection plus the form's edits on edit.
  */
@@ -180,11 +203,13 @@ export function videoCallConnectionTestBody(data: {
 
 /*
  * Why the test cannot run yet: a new connection has no stored credential to
- * fall back on, so it needs every required one typed in first.
+ * fall back on, and neither has one that signs in elsewhere, so it needs
+ * every required one typed in first.
  */
 export function videoCallConnectionTestDisabledReason(data: {
   definition: VideoCallProviderDefinition;
   values: JSONObject;
+  // Whether the stored credentials serve what the form holds.
   isEditing: boolean;
   translator: Translator;
 }): string | undefined {
@@ -453,26 +478,27 @@ const VideoCallConnectionFormModal: FunctionComponent<ComponentProps> = (
     },
   );
 
+  // Whether the form signs in elsewhere: the stored secret is not used there.
+  const isMoved: (values: FormValues<JSONObject>) => boolean = (
+    values: FormValues<JSONObject>,
+  ): boolean => {
+    return isVideoCallConnectionMoved({
+      definition,
+      values: values as JSONObject,
+      connection: props.connection,
+    });
+  };
+
   secretFields.forEach(
     (field: VideoCallConnectionField, index: number): void => {
-      fields.push({
+      const asked: Field<JSONObject> = {
         field: { [secretFieldName(field.key)]: true },
         title: field.title,
-        description: isEditing
-          ? translator.translateTemplate(
-              "{{description}} Leave blank to keep the stored value.",
-              { description: field.description },
-            )
-          : field.description,
+        description: field.description,
         stepId,
         fieldType: fieldTypeFor(field),
-        // Stored secrets can never be read back, so an edit never needs them.
-        required: isEditing ? false : field.required,
-        ...(isEditing
-          ? { placeholder: "Unchanged" }
-          : field.placeholder
-            ? { placeholder: field.placeholder }
-            : {}),
+        required: field.required,
+        ...(field.placeholder ? { placeholder: field.placeholder } : {}),
         ...(index === 0
           ? {
               sectionTitle: "Credentials",
@@ -480,7 +506,29 @@ const VideoCallConnectionFormModal: FunctionComponent<ComponentProps> = (
                 "Encrypted at rest and never returned by the API.",
             }
           : {}),
-      });
+      };
+
+      if (!isEditing) {
+        fields.push(asked);
+        return;
+      }
+
+      fields.push(
+        ...credentialOnEdit<JSONObject>({
+          // Stored secrets can never be read back: blank keeps one.
+          kept: {
+            ...asked,
+            description: translator.translateTemplate(
+              "{{description}} Leave blank to keep the stored value.",
+              { description: field.description },
+            ),
+            required: false,
+            placeholder: "Unchanged",
+          },
+          asked,
+          isMoved,
+        }),
+      );
     },
   );
 
@@ -509,7 +557,7 @@ const VideoCallConnectionFormModal: FunctionComponent<ComponentProps> = (
           disabledReason={videoCallConnectionTestDisabledReason({
             definition,
             values: values as JSONObject,
-            isEditing,
+            isEditing: isEditing && !isMoved(values),
             translator,
           })}
           runTest={(): Promise<VideoCallTestResult> => {

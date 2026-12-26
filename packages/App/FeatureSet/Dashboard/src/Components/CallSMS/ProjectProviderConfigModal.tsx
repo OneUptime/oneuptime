@@ -23,6 +23,7 @@ import Dropdown, {
 import Modal from "Common/UI/Components/Modal/Modal";
 import CallAndSmsProviderConfigEditor from "Common/UI/Components/CallAndSMS/CallAndSmsProviderConfigEditor";
 import {
+  getChangedProviderSecrets,
   extractInitialProviderFormValues,
   splitProviderFormValues,
 } from "Common/UI/Components/CallAndSMS/CallAndSmsProviderFormFields";
@@ -69,6 +70,10 @@ const ProjectProviderConfigModal: FunctionComponent<
 > = (props: ProjectProviderConfigModalProps): ReactElement => {
   const translator: Translator = useTranslator();
   const isEditing: boolean = Boolean(props.existingConfig?.id);
+
+  const savedConfig: JSONObject | undefined = isEditing
+    ? (props.existingConfig?.providerConfig as JSONObject | undefined) || {}
+    : undefined;
 
   const initialProvider: CallAndSmsProviderType = props.existingConfig
     ?.providerType
@@ -197,8 +202,15 @@ const ProjectProviderConfigModal: FunctionComponent<
           providerConfig: split.providerConfig,
         };
 
-        if (Object.keys(split.providerSecrets).length > 0) {
-          updateData["providerSecrets"] = JSON.stringify(split.providerSecrets);
+        const secrets: JSONObject = getChangedProviderSecrets({
+          providerType,
+          savedConfig,
+          values: formValues,
+          kind: editorChannel,
+        });
+
+        if (Object.keys(secrets).length > 0) {
+          updateData["providerSecrets"] = JSON.stringify(secrets);
         }
 
         await ModelAPI.updateById<ProjectCallSMSConfig>({
@@ -288,6 +300,7 @@ const ProjectProviderConfigModal: FunctionComponent<
           excludeTwilio={true}
           disableProviderSelection={isEditing}
           isEditing={isEditing}
+          savedConfig={savedConfig}
           channel={editorChannel}
           providerType={providerType}
           values={formValues}

@@ -26,6 +26,7 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
+import { askAgainAtAnotherAddress } from "Common/UI/Components/Forms/Utils/SavedCredentialField";
 import Input, { InputType } from "Common/UI/Components/Input/Input";
 import React, { ReactElement } from "react";
 
@@ -344,6 +345,8 @@ export const getExternalMcpServerFormFields: () => Array<
       hideColumnDescription: true,
       disableSpellCheck: true,
       dataTestId: "external-mcp-server-token",
+      drawWriteOnlyOnEdit:
+        askAgainAtAnotherAddress<ExternalMcpServer>("ExternalMcpServer"),
     },
     {
       field: {
@@ -373,6 +376,8 @@ export const getExternalMcpServerFormFields: () => Array<
       ): ReactElement => {
         return renderHeadersInput(props);
       },
+      drawWriteOnlyOnEdit:
+        askAgainAtAnotherAddress<ExternalMcpServer>("ExternalMcpServer"),
     },
     {
       field: {
@@ -416,6 +421,8 @@ export const getExternalMcpServerFormFields: () => Array<
       hideColumnDescription: true,
       disableSpellCheck: true,
       dataTestId: "external-mcp-server-client-secret",
+      drawWriteOnlyOnEdit:
+        askAgainAtAnotherAddress<ExternalMcpServer>("ExternalMcpServer"),
     },
     {
       field: {

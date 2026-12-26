@@ -38,7 +38,7 @@ Apri **Prodotti → IA / LLM → Collega**. In **I tuoi account dei provider di 
 
 ### Incolla la credenziale
 
-In **Credenziali**, compila ciò che il provider chiede. I segreti sono salvati cifrati e non vengono mai più mostrati, né nella Dashboard né tramite l'API. **Nome** e le impostazioni che quasi nessuno cambia sono in **Altri campi**.
+In **Credenziali**, compila ciò che il provider chiede. I segreti sono salvati cifrati e non vengono mai più mostrati, né nella Dashboard né tramite l'API. **Nome** e le impostazioni che quasi nessuno cambia sono in **Altri campi**. Una credenziale salvata viene inviata solo all'indirizzo per cui è stata inserita: cambiare il tenant o il suo cloud la richiede di nuovo.
 
 ### Provala
 

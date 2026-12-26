@@ -69,7 +69,7 @@ Gebruik **Test-sms verzenden** en **Testoproep uitvoeren** op de pagina om de en
 
 ### Overschrijvingen per project
 
-Projecten kunnen hun eigen inloggegevens voor sms- of spraakproviders gebruiken zonder andere projecten op dezelfde server te beïnvloeden. Open **Projectinstellingen > Meldingen > Meldingskanalen**, voeg een providerconfiguratie toe en stel **Gebruiken voor** in op **Alleen sms**, **Alleen oproepen** of **Oproepen en sms**.
+Projecten kunnen hun eigen inloggegevens voor sms- of spraakproviders gebruiken zonder andere projecten op dezelfde server te beïnvloeden. Open **Projectinstellingen > Meldingen > Meldingskanalen**, voeg een providerconfiguratie toe en stel **Gebruiken voor** in op **Alleen sms**, **Alleen oproepen** of **Oproepen en sms**. Opgeslagen inloggegevens worden alleen verstuurd naar het adres waarvoor ze zijn ingevoerd: bij het wijzigen van het adres wordt er opnieuw om gevraagd.
 
 ## Omgevings- en Helm-overschrijvingen
 

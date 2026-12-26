@@ -38,7 +38,7 @@ En kontos forbrug er det, den blev faktureret for, én dag ad gangen. Det indeho
 
 ### Indsæt legitimationsoplysningerne
 
-Under **Loginoplysninger** udfylder du det, udbyderen beder om. Hemmeligheder gemmes krypteret og vises aldrig igen, hverken i Dashboardet eller via API'et. **Navn** og de indstillinger, de fleste lader være, ligger under **Flere felter**.
+Under **Loginoplysninger** udfylder du det, udbyderen beder om. Hemmeligheder gemmes krypteret og vises aldrig igen, hverken i Dashboardet eller via API'et. **Navn** og de indstillinger, de fleste lader være, ligger under **Flere felter**. En gemt legitimation sendes kun til den adresse, den blev indtastet for: ændres lejeren eller dens cloud, skal den indtastes igen.
 
 ### Test dem
 

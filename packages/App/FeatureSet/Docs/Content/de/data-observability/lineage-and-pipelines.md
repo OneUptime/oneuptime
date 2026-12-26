@@ -105,7 +105,7 @@ Die eigentliche Folge schlechter Daten ist das Dashboard, das jemand öffnet. F�
 
 Hightouch und Census sind Reverse-ETL-Werkzeuge: Ein Sync, der eine Tabelle in ein CRM kopiert, hängt von dieser Tabelle ab wie ein Dashboard, wird also auf dieselbe Weise gelesen und bei den Warnungen der Tabelle genannt.
 
-Gelesen werden nur die Namen und Links der Dashboards, die Tabellen, die sie abfragen, und bei Power BI, wer sie öffnet und wie ihre Aktualisierungen verliefen: nie ihre Daten.
+Gelesen werden nur die Namen und Links der Dashboards, die Tabellen, die sie abfragen, und bei Power BI, wer sie öffnet und wie ihre Aktualisierungen verliefen: nie ihre Daten. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer die Adresse ändert, gibt sie erneut ein.
 
 ### Aufrufe und Aktualisierungen in Power BI
 

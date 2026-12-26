@@ -158,7 +158,7 @@ Att läsa en transkription är AI-arbete som en utredning: Det körs bara medan 
 
 Det här avsnittet handlar om att ansluta en leverantör med din egen apps tjänsteidentitet: en Zoom-app av typen Server-to-Server OAuth, ett Google-tjänstkonto, en appregistrering i Microsoft Entra. En tjänsteidentitet är aldrig beroende av en person, så den fortsätter att fungera vem som än slutar. För att ansluta genom inloggning i stället, se [Anslut med ett klick](#anslut-med-ett-klick).
 
-Autentiseringsuppgifter krypteras när de lagras och returneras aldrig av API:et. När du redigerar en anslutning behåller en autentiseringsuppgift som lämnas tom den sparade.
+Autentiseringsuppgifter krypteras när de lagras och returneras aldrig av API:et. När du redigerar en anslutning behåller en autentiseringsuppgift som lämnas tom den sparade. En sparad inloggningsuppgift skickas bara till den adress den angavs för: ändras klientorganisationen eller kontot måste den anges igen.
 
 **Start test meeting** i anslutningsformuläret, och **Testa** på en anslutnings rad, skapar ett riktigt möte med anslutningens inställningar och visar dess länk. Det är den enda kontrollen som visar att autentiseringsuppgifterna, behörigheten hos leverantören och värden fungerar tillsammans. Inget publiceras någonstans.
 

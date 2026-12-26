@@ -17,6 +17,7 @@ import {
   getAuditLogExportHealth,
   getAuditLogExportInitialValues,
   getAuditLogExportSchemaVersionOptions,
+  isAuditLogExportMoved,
   readAuditLogExportForm,
 } from "../../../Dashboard/AuditLogExport/AuditLogExportForm";
 import { AUDIT_LOG_EXPORT_SCHEMA_VERSIONS } from "Common/Types/AuditLog/Export/AuditLogExportRecord";
@@ -32,6 +33,7 @@ import {
 import HashedString from "Common/Types/HashedString";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import { removeStoredFieldName } from "Common/Utils/SavedCredentials";
 
 /*
  * The audit log export form and table without React: what the form's
@@ -318,6 +320,108 @@ describe("why the form's test cannot run yet", () => {
         },
       }),
     ).toBeUndefined();
+  });
+});
+
+/*
+ * A saved credential is sent only to the address it was entered for (#18850):
+ * the server refuses a save and a test that would send it to another one.
+ */
+describe("an edit that exports to another address", () => {
+  const HOOK: string = "https://logs.example.com/audit";
+  const savedHook: AuditLogExport = savedExport({
+    destinationType: WEBHOOK,
+    config: { url: HOOK },
+  });
+  const savedAccount: AuditLogExport = savedExport({
+    destinationType: AZURE,
+    config: {
+      accountName: "acmeauditlogs",
+      container: "audit-logs",
+      authentication: "access-key",
+    },
+  });
+
+  function hookValues(url: string, extra: JSONObject = {}): JSONObject {
+    return { [exportConfigFieldName(WEBHOOK, "url")]: url, ...extra };
+  }
+
+  function accountValues(
+    accountName: string,
+    extra: JSONObject = {},
+  ): JSONObject {
+    return {
+      [exportConfigFieldName(AZURE, "accountName")]: accountName,
+      [exportConfigFieldName(AZURE, "container")]: "another-container",
+      [exportConfigFieldName(AZURE, "authentication")]: "access-key",
+      ...extra,
+    };
+  }
+
+  test("is known by the address alone, however it is spelled", () => {
+    const isHookMoved: (url: string) => boolean = (url: string): boolean => {
+      return isAuditLogExportMoved({
+        values: hookValues(url),
+        auditLogExport: savedHook,
+      });
+    };
+
+    expect(isHookMoved(HOOK)).toBe(false);
+    expect(isHookMoved("https://LOGS.example.com/audit/")).toBe(false);
+    expect(isHookMoved("https://logs-2.example.com/audit")).toBe(true);
+    // A new export has no saved address.
+    expect(
+      isAuditLogExportMoved({
+        values: { destinationType: WEBHOOK, ...hookValues(HOOK) },
+      }),
+    ).toBe(false);
+  });
+
+  test("is tested once its credential is entered again", () => {
+    const key: JSONObject = {
+      [exportSecretFieldName(AZURE, "accountKey")]: "k",
+    };
+
+    expect(
+      auditLogExportTestDisabledReason({
+        values: accountValues("acmeauditlogs"),
+        auditLogExport: savedAccount,
+      }),
+    ).toBeUndefined();
+    expect(
+      auditLogExportTestDisabledReason({
+        values: accountValues("acmeauditlogs2"),
+        auditLogExport: savedAccount,
+      }),
+    ).toBe(AuditLogExportCopy.testPasteCredentialsFirst);
+    expect(
+      auditLogExportTestDisabledReason({
+        values: accountValues("acmeauditlogs2", key),
+        auditLogExport: savedAccount,
+      }),
+    ).toBeUndefined();
+  });
+
+  test("removes an optional credential when its switch is on, and only there", () => {
+    const header: string = exportSecretFieldName(WEBHOOK, "headerValue");
+    const isRemoved: JSONObject = { [removeStoredFieldName(header)]: true };
+    const secretsOf: (values: JSONObject) => JSONObject = (
+      values: JSONObject,
+    ): JSONObject => {
+      return readAuditLogExportForm(values, WEBHOOK, savedHook).secrets;
+    };
+    const elsewhere: string = "https://logs-2.example.com/audit";
+
+    expect(secretsOf(hookValues(elsewhere))).toEqual({});
+    expect(secretsOf(hookValues(elsewhere, isRemoved))).toEqual({
+      headerValue: null,
+    });
+    // One that is typed in is sent, whatever the switch says.
+    expect(
+      secretsOf(hookValues(elsewhere, { ...isRemoved, [header]: "Bearer t" })),
+    ).toEqual({ headerValue: "Bearer t" });
+    // Back at the saved address there is no switch, and the stored one stays.
+    expect(secretsOf(hookValues(HOOK, isRemoved))).toEqual({});
   });
 });
 

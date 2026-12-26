@@ -48,7 +48,7 @@ L'elenco dei server dice come sta ciascuno: **Connesso**, **Impossibile connette
 | **Intestazioni personalizzate** | Le intestazioni che inserisci, con ogni richiesta | Un nome e un valore per intestazione, come `X-API-Key`. Al massimo 10. |
 | **Credenziali client OAuth** | Un token che chiede al tuo provider di identità, come token bearer, richiedendolo di nuovo prima che scada | **URL del token**, **Client ID** e **Client Secret**, in un passaggio a parte; **Ambito** e **Destinatario (audience)** in **Altri campi** |
 
-Il token, i valori delle intestazioni e il client secret sono salvati cifrati e non vengono mai più mostrati, nemmeno a chi li ha salvati. Una modifica li lascia vuoti; lasciane uno vuoto per mantenere quello salvato. La pagina del server mostra i nomi delle intestazioni che invia, mai i loro valori. Cambiare l'**Autenticazione** rimuove i segreti usati dal vecchio modo di accedere.
+Il token, i valori delle intestazioni e il client secret sono salvati cifrati e non vengono mai più mostrati, nemmeno a chi li ha salvati. Una modifica li lascia vuoti; lasciane uno vuoto per mantenere quello salvato. La pagina del server mostra i nomi delle intestazioni che invia, mai i loro valori. Cambiare l'**Autenticazione** rimuove i segreti usati dal vecchio modo di accedere. Una credenziale salvata viene inviata solo all'indirizzo per cui è stata inserita: cambiare l'URL o l'URL del token la richiede di nuovo.
 
 Non mettere mai un token o una password nell'**URL**: chiunque possa leggere il server ne legge l'indirizzo, e un nome utente o una password al suo interno vengono rifiutati.
 

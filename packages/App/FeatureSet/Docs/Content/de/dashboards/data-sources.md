@@ -69,7 +69,7 @@ Geben Sie unter **Authentifizierung** einen **Benutzername** und ein **Passwort*
 Klicken Sie auf **Datenquelle erstellen**, dann auf **Testen** in ihrer Zeile. OneUptime verbindet sich mit den angegebenen Daten und sagt, ob es funktioniert hat oder was schiefging.
 :::
 
-Um eine Datenquelle später zu ändern, öffnen Sie sie aus der Liste. **Bearbeiten** auf **Datenquellen-Details** ändert alles außer ihren Geheimnissen; **Anmeldedaten aktualisieren** ersetzt das Passwort, den Token oder die Header und lässt die Felder, die Sie leer lassen, unverändert; **Testen** prüft sie erneut.
+Um eine Datenquelle später zu ändern, öffnen Sie sie aus der Liste. **Bearbeiten** auf **Datenquellen-Details** ändert alles außer ihren Geheimnissen; **Anmeldedaten aktualisieren** ersetzt das Passwort, den Token oder die Header und lässt die Felder, die Sie leer lassen, unverändert; **Testen** prüft sie erneut. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer den Typ, die URL oder den Host oder Port der Datenbank ändert, gibt sie erneut ein.
 
 ## In einem Widget verwenden
 

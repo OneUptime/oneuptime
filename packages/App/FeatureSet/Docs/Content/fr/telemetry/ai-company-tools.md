@@ -42,7 +42,7 @@ Ouvrez **Produits → IA / LLM → Connecter**. Sous **Les outils d'IA de votre 
 
 ### Coller l'identifiant
 
-Dans **Identifiants**, remplissez ce que demande l'outil. Les secrets sont stockés chiffrés et ne sont plus jamais affichés.
+Dans **Identifiants**, remplissez ce que demande l'outil. Les secrets sont stockés chiffrés et ne sont plus jamais affichés. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier le locataire ou son cloud le redemande.
 
 ### Choisir qui peut lire
 

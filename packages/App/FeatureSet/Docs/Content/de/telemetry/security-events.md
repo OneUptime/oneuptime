@@ -253,7 +253,7 @@ Er wird als informatives Ereignis `oneuptime-probe-traffic` aufbewahrt, das die 
 
 ### Ein Sicherheitsprodukt verbinden
 
-**Verbindungen** fragt ein Sicherheitsprodukt für Sie ab und importiert seine neuen Datensätze als Sicherheitsereignisse. Eine Verbindung enthält die Einstellungen des Produkts und verschlüsselte Zugangsdaten; ein Worker fragt sie in dem Intervall ab, das Sie festlegen, und überspringt bereits importierte Datensätze.
+**Verbindungen** fragt ein Sicherheitsprodukt für Sie ab und importiert seine neuen Datensätze als Sicherheitsereignisse. Eine Verbindung enthält die Einstellungen des Produkts und verschlüsselte Zugangsdaten; ein Worker fragt sie in dem Intervall ab, das Sie festlegen, und überspringt bereits importierte Datensätze. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer den Server, die Region oder den Tenant ändert, gibt sie erneut ein.
 
 | Produkt | Importiert | Einrichtungsanleitung |
 | --- | --- | --- |

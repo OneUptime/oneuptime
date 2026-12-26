@@ -38,7 +38,7 @@ Ouvrez **Produits → IA / LLM → Connecter**. Sous **Vos comptes de fournisseu
 
 ### Coller l'identifiant
 
-Dans **Identifiants**, remplissez ce que demande le fournisseur. Les secrets sont stockés chiffrés et ne sont plus jamais affichés, ni dans le Dashboard ni par l'API. **Nom** et les réglages que la plupart des gens laissent tels quels se trouvent sous **Plus de champs**.
+Dans **Identifiants**, remplissez ce que demande le fournisseur. Les secrets sont stockés chiffrés et ne sont plus jamais affichés, ni dans le Dashboard ni par l'API. **Nom** et les réglages que la plupart des gens laissent tels quels se trouvent sous **Plus de champs**. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier le locataire ou son cloud le redemande.
 
 ### Le tester
 

@@ -57,7 +57,7 @@ On the **Sender** step, enter the **From Email** and **From Name** your emails c
 
 ### Save and send a test email
 
-Save the config. Once a project config is saved, **Send Test Email** on its row checks that it works. It needs permission to add SMTP configs: **Project Owner**, **Project Admin**, or **Create SMTP Config** and **Read SMTP Config** in a custom role. On OneUptime Cloud it also needs the **Growth** plan, like adding a config. For anyone else it is locked, and its tooltip says what it takes.
+Save the config. Once a project config is saved, **Send Test Email** on its row checks that it works. It needs permission to add SMTP configs: **Project Owner**, **Project Admin**, or **Create SMTP Config** and **Read SMTP Config** in a custom role. On OneUptime Cloud it also needs the **Growth** plan, like adding a config. For anyone else it is locked, and its tooltip says what it takes. A project config's saved credentials are only ever sent to the server they were entered for: changing the hostname, the port or the token URL asks for them again.
 
 The test asks for an **Email** address to send to, yours to start with. Check that the message arrives.
 :::

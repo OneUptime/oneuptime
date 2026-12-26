@@ -69,7 +69,7 @@ Sous **Authentification**, saisissez un **Nom d'utilisateur** et un **Mot de pas
 Cliquez sur **Créer : Source de données**, puis sur **Tester** dans sa ligne. OneUptime se connecte avec les informations fournies et indique si cela a fonctionné ou ce qui n'a pas marché.
 :::
 
-Pour modifier une source de données plus tard, ouvrez-la depuis la liste. **Modifier** sur **Détails de la source de données** change tout sauf ses secrets ; **Mettre à jour les identifiants** remplace le mot de passe, le jeton ou les en-têtes, et laisse tels quels les champs que vous laissez vides ; **Tester** la vérifie à nouveau.
+Pour modifier une source de données plus tard, ouvrez-la depuis la liste. **Modifier** sur **Détails de la source de données** change tout sauf ses secrets ; **Mettre à jour les identifiants** remplace le mot de passe, le jeton ou les en-têtes, et laisse tels quels les champs que vous laissez vides ; **Tester** la vérifie à nouveau. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier le type, l'URL, ou l'hôte ou le port de la base de données le redemande.
 
 ## L'utiliser dans un widget
 

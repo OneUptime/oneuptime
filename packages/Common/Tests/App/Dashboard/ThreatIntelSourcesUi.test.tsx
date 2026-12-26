@@ -37,6 +37,7 @@ type CapturedField = Record<string, unknown> & {
   required?: boolean | ((values: Record<string, unknown>) => boolean);
   customValidation?: (values: Record<string, unknown>) => string | null;
   doNotShowWhenEditing?: boolean;
+  drawWriteOnlyOnEdit?: unknown;
   defaultValue?: unknown;
   onChange?: (
     value: unknown,
@@ -119,6 +120,7 @@ import PermissionGate from "../../../UI/Utils/PermissionGate";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import ObjectID from "../../../Types/ObjectID";
 import Route from "../../../Types/API/Route";
+import { JSONObject } from "../../../Types/JSON";
 import ThreatIntelFeedType, {
   RECOMMENDED_THREAT_INTEL_LISTS,
   RecommendedThreatIntelList,
@@ -129,6 +131,7 @@ import ThreatIntelFeedType, {
 } from "../../../Types/SecurityEvent/ThreatIntelFeedType";
 import { THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES } from "../../../Types/SecurityEvent/ThreatIntelConstants";
 import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSchemaType";
+import { getCredentialsAskedAgain } from "../../Helpers/CredentialsAskedAgain";
 import SecurityEventConnectorProvider from "../../../Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
 import BadDataException from "../../../Types/Exception/BadDataException";
 
@@ -217,6 +220,8 @@ function byColumn(column: string, stepId?: string): CapturedField {
     (field: CapturedField): boolean => {
       return (
         Object.keys(field.field || {})[0] === column &&
+        // Beside a feed's address, an edit asks again for what is sent there.
+        !field.drawWriteOnlyOnEdit &&
         (stepId === undefined || field.stepId === stepId)
       );
     },
@@ -350,6 +355,79 @@ describe("a new feed's source", () => {
         "crowdsec/indicatorConfidence",
       ],
       required: ["crowdsec/apiRootUrl", "crowdsec/apiToken"],
+    });
+  });
+
+  /*
+   * A saved credential is sent only to the address it was entered for
+   * (#18850): an edit asks for it at another one, by how the feed signs in,
+   * and at the saved one Update Credentials replaces it.
+   */
+  test("an existing feed's credential is asked for at another address, and only there", async () => {
+    await renderPage();
+
+    const askedAt: (
+      saved: JSONObject,
+      changed: JSONObject,
+    ) => Record<string, boolean> = (
+      saved: JSONObject,
+      changed: JSONObject,
+    ): Record<string, boolean> => {
+      return getCredentialsAskedAgain<ThreatIntelFeed>({
+        fields: fields(),
+        saved,
+        changed,
+      });
+    };
+    const user: JSONObject = { basicAuthUsername: "svc" };
+    const list: JSONObject = {
+      feedType: ThreatIntelFeedType.List,
+      listUrl: "https://lists.example.com/blocklist.txt",
+    };
+    const taxii: JSONObject = {
+      feedType: ThreatIntelFeedType.Taxii,
+      apiRootUrl: "https://taxii.example.com/api1/",
+    };
+    const crowdSec: JSONObject = {
+      feedType: ThreatIntelFeedType.CrowdSec,
+      apiRootUrl: "http://127.0.0.1:8080",
+    };
+
+    expect(
+      askedAt(
+        { ...list, ...user },
+        { listUrl: "https://Lists.example.com/blocklist.txt" },
+      ),
+    ).toEqual({});
+    expect(
+      askedAt(
+        { ...list, ...user },
+        { listUrl: "https://lists.example.org/blocklist.txt" },
+      ),
+    ).toEqual({ "Basic Auth Password": true });
+    // A list that signs in with nothing has no credential.
+    expect(
+      askedAt(list, { listUrl: "https://lists.example.org/blocklist.txt" }),
+    ).toEqual({});
+
+    expect(
+      askedAt(taxii, { apiRootUrl: "https://taxii.example.com/api1" }),
+    ).toEqual({});
+    expect(
+      askedAt(taxii, { apiRootUrl: "https://taxii.example.com/api2/" }),
+    ).toEqual({ "API Token": false });
+    expect(
+      askedAt(
+        { ...taxii, ...user },
+        { apiRootUrl: "https://taxii.example.com/api2/" },
+      ),
+    ).toEqual({ "Basic Auth Password": true });
+
+    expect(askedAt(crowdSec, { apiRootUrl: "http://127.0.0.1:8080/" })).toEqual(
+      {},
+    );
+    expect(askedAt(crowdSec, { apiRootUrl: "http://127.0.0.1:8081" })).toEqual({
+      "Bouncer API Key": true,
     });
   });
 

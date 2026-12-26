@@ -42,7 +42,7 @@ Chattarna kommer in på samma sätt som dina appars AI-anrop, så scrub-regler, 
 
 ### Klistra in inloggningsuppgifterna
 
-Under **Autentiseringsuppgifter** fyller du i det som verktyget ber om. Hemligheter sparas krypterade och visas aldrig igen.
+Under **Autentiseringsuppgifter** fyller du i det som verktyget ber om. Hemligheter sparas krypterade och visas aldrig igen. En sparad inloggningsuppgift skickas bara till den adress den angavs för: ändras klientorganisationen eller dess moln måste den anges igen.
 
 ### Välj vem som får läsa
 

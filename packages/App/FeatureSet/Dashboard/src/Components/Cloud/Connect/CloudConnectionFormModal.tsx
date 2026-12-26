@@ -30,6 +30,7 @@ import Field, {
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import { credentialOnEdit } from "Common/UI/Components/Forms/Utils/SavedCredentialField";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
@@ -67,6 +68,7 @@ import {
   getCommandSettingFields,
   getCredentialsMoreFields,
   getMissingCloudConnectionFields,
+  isCloudConnectionMoved,
   getPastedFieldTitles,
   getReadScopeField,
   isCredentialValueField,
@@ -487,6 +489,18 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
     ].filter(isCredentialValueField);
   };
 
+  // Whether the form signs in elsewhere: the stored secret is not used there.
+  const isMoved: (values: FormValues<JSONObject>) => boolean = (
+    values: FormValues<JSONObject>,
+  ): boolean => {
+    return isCloudConnectionMoved({
+      definition,
+      values: values as JSONObject,
+      connection: props.connection,
+      fallbackMethod: defaultMethod,
+    });
+  };
+
   const isSecret: (field: CloudConnectionField) => boolean = (
     field: CloudConnectionField,
   ): boolean => {
@@ -531,6 +545,7 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
         getMissingCloudConnectionFields({
           definition,
           values: values as JSONObject,
+          // A stored secret asked for again says so itself.
           isEditing,
           fallbackMethod: defaultMethod,
         });
@@ -648,31 +663,16 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
 
       seen.add(name);
 
-      fields.push({
+      const asked: Field<JSONObject> = {
         field: { [name]: true },
         title: field.title,
-        description:
-          isEditing && isSecret(field)
-            ? translator.translateTemplate(
-                "{{description}} Leave blank to keep the stored value.",
-                {
-                  description: composedValue(
-                    (inSentence: Translator): string => {
-                      return (
-                        inSentence.translateText(field.description) ||
-                        field.description
-                      );
-                    },
-                  ),
-                },
-              )
-            : field.description,
+        description: field.description,
         stepId: CREDENTIALS_STEP_ID,
         fieldType: fieldTypeFor(field),
         /*
          * What is still missing is said once, on the paste above
-         * (getMissingCloudConnectionFields: a stored secret is never
-         * missing on edit); the server checks every value again.
+         * (getMissingCloudConnectionFields); the server checks every value
+         * again.
          */
         required: false,
         hideOptionalLabel: true,
@@ -680,13 +680,37 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
         showIf: (values: FormValues<JSONObject>): boolean => {
           return methodOf(values as JSONObject) === method.method;
         },
-        ...(isEditing && isSecret(field)
-          ? { placeholder: "Unchanged" }
-          : field.placeholder
-            ? { placeholder: field.placeholder }
-            : {}),
+        ...(field.placeholder ? { placeholder: field.placeholder } : {}),
         collapsibleSection: valuesFold,
-      });
+      };
+
+      if (!isEditing || !isSecret(field)) {
+        fields.push(asked);
+        continue;
+      }
+
+      fields.push(
+        ...credentialOnEdit<JSONObject>({
+          // Stored secrets can never be read back: blank keeps one.
+          kept: {
+            ...asked,
+            description: translator.translateTemplate(
+              "{{description}} Leave blank to keep the stored value.",
+              {
+                description: composedValue((inSentence: Translator): string => {
+                  return (
+                    inSentence.translateText(field.description) ||
+                    field.description
+                  );
+                }),
+              },
+            ),
+            placeholder: "Unchanged",
+          },
+          asked: { ...asked, required: field.required },
+          isMoved,
+        }),
+      );
     }
   }
 
@@ -723,7 +747,7 @@ const CloudConnectionFormModal: FunctionComponent<ComponentProps> = (
         getMissingCloudConnectionFields({
           definition,
           values: values as JSONObject,
-          isEditing,
+          isEditing: isEditing && !isMoved(values),
           fallbackMethod: defaultMethod,
         });
 

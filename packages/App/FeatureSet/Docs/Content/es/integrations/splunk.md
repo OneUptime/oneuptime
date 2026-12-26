@@ -159,7 +159,7 @@ En Splunk Web, abre **Settings → Data inputs → HTTP Event Collector** y haz 
 
 ### Añadir el destino
 
-Abre **Productos → Eventos de seguridad → Conexiones**. En **Enviar a tu SIEM**, haz clic en **Añadir destino**, elige Splunk en **SIEM** y haz clic en **Siguiente**. Rellena la **URL de HEC** y pega el token en **Token de HEC**. **Índice** y **Tipo de origen** son opcionales: si quedan vacíos, los eventos van al índice por defecto del token con el sourcetype `oneuptime:security`.
+Abre **Productos → Eventos de seguridad → Conexiones**. En **Enviar a tu SIEM**, haz clic en **Añadir destino**, elige Splunk en **SIEM** y haz clic en **Siguiente**. Rellena la **URL de HEC** y pega el token en **Token de HEC**. **Índice** y **Tipo de origen** son opcionales: si quedan vacíos, los eventos van al índice por defecto del token con el sourcetype `oneuptime:security`. Una credencial guardada solo se envía a la dirección para la que se introdujo: al cambiar la dirección, se vuelve a pedir.
 
 ### Enviar un evento de prueba y empezar a enviar
 

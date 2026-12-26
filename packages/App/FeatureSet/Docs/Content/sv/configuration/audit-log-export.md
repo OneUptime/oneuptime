@@ -53,7 +53,7 @@ Klicka på **Skriv en testfil** eller **Skicka en testpost**. Lagring får filen
 Klicka på **Nästa**, namnge exporten och klicka på **Börja exportera**. De första posterna kommer inom några minuter.
 :::
 
-Exportens rad visar hur det går: **Exporterar**, **Misslyckas**, **Pausad**, **Väntar på poster** eller **Startar**. **Skicka ett test** skickar ett test med de sparade inställningarna, och **Redigera** ändrar dem: En inloggningsuppgift som du lämnar tom behåller den sparade.
+Exportens rad visar hur det går: **Exporterar**, **Misslyckas**, **Pausad**, **Väntar på poster** eller **Startar**. **Skicka ett test** skickar ett test med de sparade inställningarna, och **Redigera** ändrar dem: En inloggningsuppgift som du lämnar tom behåller den sparade. En sparad inloggningsuppgift skickas bara till den adress den angavs för: ändras adressen måste den anges igen.
 
 ## Mål
 
