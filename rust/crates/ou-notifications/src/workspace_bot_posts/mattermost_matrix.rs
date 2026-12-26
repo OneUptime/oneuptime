@@ -1,42 +1,68 @@
 use super::*;
 use crate::another_try::{AnotherTry, NotSent};
 use crate::smtp_egress::SystemResolver;
+use crate::tries::{asked_wait, Failure, NotDone, Tries, WayOut};
 use crate::webhook_target::{
     allowed_webhook_target, MATRIX_HOMESERVER_ADDRESS, MATTERMOST_SERVER_ADDRESS,
 };
 use ou_http_kit::{read_answer, PinnedRequestError};
 use ou_runtime::job_places::WaitsOutside;
+use reqwest::StatusCode;
 
 /// How much of an answer of a project's own chat server is read, in MB.
 const MAX_ANSWER_MB: usize = 8;
 
-/// What a project's own Mattermost or Matrix server answered: its JSON, or null where the answer
-/// is none.
-///
-/// # Errors
-///
-/// That the answer was too much to read, in words for whoever asked for it.
-async fn chat_server_answer(
-    workspace_type: WorkspaceType,
-    response: reqwest::Response,
-) -> Result<Value, String> {
-    let server = workspace_display_name(workspace_type);
-    let read = read_answer(response, MAX_ANSWER_MB * 1024 * 1024);
-    match read.outside().await {
-        Ok(body) => Ok(serde_json::from_slice(&body).unwrap_or_default()),
-        Err(PinnedRequestError::TooLarge { .. }) => Err(format!(
-            "{server}'s answer was larger than {MAX_ANSWER_MB}\u{a0}MB, so it was not read."
-        )),
-        Err(PinnedRequestError::TooManyValues { megabytes, .. }) => Err(format!(
-            "The values of {server}'s answer take more than {megabytes}\u{a0}MB of memory, so it was not read."
-        )),
-        Err(_) => Ok(Value::Null),
+/// The ends of the addresses where a second request changes nothing more: whoever is in a channel
+/// is not added to it again, and two people have one direct message channel.
+const ENDS_THE_SAME_TWICE: [&str; 4] = ["/members", "/channels/direct", "/invite", "/leave"];
+
+/// When a call of a project's own chat server is made again. A message to a Matrix room goes out
+/// under an id of its own, with a PUT: the room has it once however often it is sent.
+fn tries_of(method: &Method, path: &str) -> Tries {
+    let ends_the_same =
+        *method != Method::POST || ENDS_THE_SAME_TWICE.iter().any(|end| path.ends_with(end));
+    if ends_the_same {
+        WayOut::OwnChatRequest.tries()
+    } else {
+        WayOut::OwnChatPost.tries()
     }
 }
 
-/// Executes one Mattermost or Matrix API call after validating `server_url + path` and
-/// `resolved_ips` against `ssrf_policy`, pinning DNS resolution to `resolved_ips` and
-/// disabling HTTP redirects.
+/// What a project's own Mattermost or Matrix server answered: its JSON, or null where the answer
+/// is none. One that broke off is none either, unless it is what was asked for (`is_read`): a
+/// message whose status says that it was taken was sent.
+///
+/// # Errors
+///
+/// That the answer was too much to read, or broke off, in words for whoever asked for it.
+async fn chat_server_answer(
+    workspace_type: WorkspaceType,
+    is_read: bool,
+    response: reqwest::Response,
+) -> Result<Value, NotDone<ServerError>> {
+    let server = workspace_display_name(workspace_type);
+    let is_missed = is_read && response.status().is_success();
+    let read = read_answer(response, MAX_ANSWER_MB * 1024 * 1024);
+    let (failure, message) = match read.outside().await {
+        Ok(body) => return Ok(serde_json::from_slice(&body).unwrap_or_default()),
+        Err(PinnedRequestError::TooLarge { .. }) => (None, format!(
+            "{server}'s answer was larger than {MAX_ANSWER_MB}\u{a0}MB, so it was not read."
+        )),
+        Err(PinnedRequestError::TooManyValues { megabytes, .. }) => (None, format!(
+            "The values of {server}'s answer take more than {megabytes}\u{a0}MB of memory, so it was not read."
+        )),
+        Err(_) if is_missed => (
+            Some(Failure::Unanswered),
+            format!("The {server} server's answer broke off."),
+        ),
+        Err(_) => return Ok(Value::Null),
+    };
+    Err(NotDone::after(failure, ServerError::unanswered(message)))
+}
+
+/// One call of the API of a project's Mattermost or Matrix server: `server_url + path` and
+/// `resolved_ips` are validated against `ssrf_policy`, it goes to `resolved_ips` alone, and no
+/// redirect is followed.
 pub(super) struct PinnedServerCall<'a> {
     pub(super) workspace_type: WorkspaceType,
     pub(super) method: Method,
@@ -47,28 +73,25 @@ pub(super) struct PinnedServerCall<'a> {
     pub(super) resolved_ips: Vec<IpAddr>,
 }
 
+/// The call, made once.
 pub(super) async fn call_pinned_server(
     ssrf_policy: &SsrfPolicy,
-    call: PinnedServerCall<'_>,
-) -> Result<Value, ServerError> {
+    call: &PinnedServerCall<'_>,
+) -> Result<Value, NotDone<ServerError>> {
     let PinnedServerCall {
         workspace_type,
-        method,
+        ref method,
         server_url,
         path,
         token,
         body,
-        resolved_ips,
-    } = call;
+        ref resolved_ips,
+    } = *call;
     let base = server_url.trim_end_matches('/');
     let full_url = format!("{base}{path}");
-    let refused = |message: String| ServerError {
-        status: None,
-        code: String::new(),
-        message,
-    };
+    let refused = |message: String| NotDone::for_good(ServerError::unanswered(message));
     let validated = ssrf_policy
-        .validate_url_and_ips(&full_url, &resolved_ips)
+        .validate_url_and_ips(&full_url, resolved_ips)
         .map_err(|err| refused(err.to_string()))?;
     if matches!(validated.host(), Some(Host::Domain(_))) && resolved_ips.is_empty() {
         return Err(refused(
@@ -79,24 +102,45 @@ pub(super) async fn call_pinned_server(
     let builder = trusting_process_roots(Client::builder())
         .redirect(redirect::Policy::none())
         .timeout(Duration::from_secs(30));
-    let client = pinned_client(builder, &validated, resolved_ips)
+    let client = pinned_client(builder, &validated, resolved_ips.clone())
         .build()
         .map_err(|err| refused(format!("Failed to build HTTP client: {err}")))?;
-    let mut request = client.request(method, validated).bearer_auth(token);
+    let mut request = client.request(method.clone(), validated).bearer_auth(token);
     if let Some(body) = body {
         request = request.json(body);
     }
     let response = request.send().outside().await.map_err(|err| {
-        refused(format!(
+        let failure = Failure::of_error(&err);
+        let message = format!(
             "The {} server did not answer: {}",
             workspace_display_name(workspace_type),
             err.without_url()
-        ))
+        );
+        NotDone::after(failure, ServerError::unanswered(message))
     })?;
     let status = response.status();
-    let answer = chat_server_answer(workspace_type, response)
-        .await
-        .map_err(refused)?;
+    let asked = asked_wait(response.headers());
+    let answer = chat_server_answer(workspace_type, *method == Method::GET, response).await?;
+    let asked = asked.or_else(|| {
+        // An older Matrix server says it in the body alone.
+        let milliseconds = answer.get("retry_after_ms")?.as_u64()?;
+        Some(Duration::from_millis(milliseconds))
+    });
+    answer_or_refusal(workspace_type, status, answer, token).map_err(|error| NotDone {
+        error,
+        failure: Failure::of_status(status.as_u16()),
+        asked_wait: asked,
+    })
+}
+
+/// What a Mattermost or Matrix server answered with `status`, or its refusal in words for whoever
+/// asked it: without the bot's `token`, whatever the server says back.
+fn answer_or_refusal(
+    workspace_type: WorkspaceType,
+    status: StatusCode,
+    answer: Value,
+    token: &str,
+) -> Result<Value, ServerError> {
     if status.is_success() {
         return Ok(answer);
     }
@@ -144,7 +188,7 @@ impl std::fmt::Debug for CheckedMattermostServer {
 }
 
 impl CheckedMattermostServer {
-    /// One call to the server's API as the project's bot.
+    /// One call to the server's API as the project's bot, made again while the server is away.
     ///
     /// # Errors
     ///
@@ -156,32 +200,35 @@ impl CheckedMattermostServer {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value, NotSent> {
-        call_pinned_server(
-            policy,
-            PinnedServerCall {
-                workspace_type: WorkspaceType::Mattermost,
-                method,
-                server_url: &self.url,
-                path,
-                token: &self.token,
-                body,
-                resolved_ips: self.addresses.clone(),
-            },
-        )
-        .await
-        .map_err(|refusal| NotSent {
-            another_try: refusal
-                .status
-                .map_or(AnotherTry::Seldom, AnotherTry::after_status),
-            why: refusal.message,
-        })
+        let call = PinnedServerCall {
+            workspace_type: WorkspaceType::Mattermost,
+            method,
+            server_url: &self.url,
+            path,
+            token: &self.token,
+            body,
+            resolved_ips: self.addresses.clone(),
+        };
+        tries_of(&call.method, path)
+            .run(|| call_pinned_server(policy, &call))
+            .await
+            .map_err(|not_done| NotSent {
+                another_try: match (not_done.failure, not_done.error.status) {
+                    (Some(failure), _) => AnotherTry::after(failure),
+                    (None, Some(_)) => AnotherTry::Never,
+                    // An answer that was not read.
+                    (None, None) => AnotherTry::Seldom,
+                },
+                why: not_done.error.message,
+            })
     }
 }
 
 impl WorkspaceBotPosts {
     // ----------------------------------------------------------- Mattermost
 
-    /// One call to a project's Mattermost or Matrix server, with full DNS-pinned SSRF enforcement.
+    /// One call to a project's Mattermost or Matrix server, with full DNS-pinned SSRF enforcement,
+    /// made again while the server is away ([`tries_of`]).
     pub(crate) async fn call_server(
         &self,
         workspace_type: WorkspaceType,
@@ -191,13 +238,37 @@ impl WorkspaceBotPosts {
         token: &str,
         body: Option<&Value>,
     ) -> Result<Value, ServerError> {
+        let ask = || self.ask_server(workspace_type, &method, server_url, path, token, body);
+        let answered = tries_of(&method, path).run(ask).await;
+        answered.map_err(|not_done| not_done.error)
+    }
+
+    /// The same for somebody who waits on a page for the answer: made once.
+    pub(crate) async fn call_server_once(
+        &self,
+        workspace_type: WorkspaceType,
+        method: Method,
+        server_url: &str,
+        path: &str,
+        token: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, ServerError> {
+        let answered = self.ask_server(workspace_type, &method, server_url, path, token, body);
+        answered.await.map_err(|not_done| not_done.error)
+    }
+
+    /// The call, made once, to the addresses that the server has now.
+    async fn ask_server(
+        &self,
+        workspace_type: WorkspaceType,
+        method: &Method,
+        server_url: &str,
+        path: &str,
+        token: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, NotDone<ServerError>> {
         let base = server_url.trim_end_matches('/');
         let full_url = format!("{base}{path}");
-        let refused = |message: String| ServerError {
-            status: None,
-            code: String::new(),
-            message,
-        };
         let called = if workspace_type == WorkspaceType::Matrix {
             MATRIX_HOMESERVER_ADDRESS
         } else {
@@ -205,21 +276,21 @@ impl WorkspaceBotPosts {
         };
         let (_, resolved_ips) =
             allowed_webhook_target(&self.ssrf_policy, &SystemResolver, called, &full_url)
+                .outside()
                 .await
-                .map_err(|refusal| refused(refusal.words))?;
-        call_pinned_server(
-            &self.ssrf_policy,
-            PinnedServerCall {
-                workspace_type,
-                method,
-                server_url,
-                path,
-                token,
-                body,
-                resolved_ips,
-            },
-        )
-        .await
+                .map_err(|refusal| {
+                    NotDone::from(refusal).map(|it| ServerError::unanswered(it.words))
+                })?;
+        let call = PinnedServerCall {
+            workspace_type,
+            method: method.clone(),
+            server_url,
+            path,
+            token,
+            body,
+            resolved_ips,
+        };
+        call_pinned_server(&self.ssrf_policy, &call).await
     }
 
     pub(super) async fn post_in_mattermost(
@@ -617,18 +688,21 @@ impl WorkspaceBotPosts {
             );
             let read = get(path);
             async move {
-                read.await.ok().and_then(|state| {
-                    state
+                match read.await {
+                    Ok(state) => Ok(state
                         .get("name")
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .filter(|name| !name.is_empty())
-                        .map(str::to_string)
-                })
+                        .map(str::to_string)),
+                    // It has no name, or none that the bot may read.
+                    Err(error) if !error.passes() => Ok(None),
+                    Err(error) => Err(error),
+                }
             }
         };
         if target.starts_with('!') {
-            let shown = name_of(target.to_string()).await;
+            let shown = name_of(target.to_string()).await.ok().flatten();
             return Ok(Some(Channel::new(
                 target,
                 shown.as_deref().unwrap_or(target),
@@ -663,7 +737,7 @@ impl WorkspaceBotPosts {
             .flatten()
             .filter_map(Value::as_str)
         {
-            let shown = name_of(room_id.to_string()).await;
+            let shown = name_of(room_id.to_string()).await?;
             if room_id.to_lowercase() == wanted
                 || shown
                     .as_deref()

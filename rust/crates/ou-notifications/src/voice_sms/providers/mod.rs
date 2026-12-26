@@ -23,12 +23,12 @@ pub(crate) use asker::Asker;
 use asker::{Answer, Purpose, Question, Server};
 
 use super::alternative_providers::provider_message_id;
-use super::provider_tries::REQUEST_TIMEOUT;
 use super::provider_words::{provider_name, refusal, Refused};
 use super::{
     AlternativeCallGather, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
     ProviderDispatchResult, TelephonyError, TelephonyProviderKind,
 };
+use crate::tries::REQUEST_TIMEOUT;
 
 /// The language of a call that says none.
 const DEFAULT_LANGUAGE: &str = "en-US";

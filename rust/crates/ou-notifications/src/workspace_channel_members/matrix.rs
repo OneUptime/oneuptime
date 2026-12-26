@@ -132,7 +132,7 @@ impl ChannelMembers {
         body: Option<&Value>,
     ) -> Result<Value, ServerError> {
         self.posts
-            .call_server(
+            .call_server_once(
                 WorkspaceType::Matrix,
                 method,
                 &connection.homeserver_url,

@@ -377,8 +377,16 @@ pub const MAX_WEBHOOK_BODY_LENGTH: usize = 200_000;
 pub const WEBHOOK_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 /// How long one webhook attempt waits for its answer (`WEBHOOK_REQUEST_TIMEOUT_MS`).
 pub(super) const WEBHOOK_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the webhook of a person or a project waits before it is sent a second time, and a
+/// third (Node's `WebhookRetryPolicy`): a restart, or a load balancer that has nobody to ask for
+/// a moment, is over by then.
+pub const WEBHOOK_RETRY_DELAYS: [Duration; 2] = WayOut::Webhook.tries().waits();
+/// The same of a service the installation runs itself, a custom channel or its gateway for calls
+/// and SMS, which is often how a page reaches a phone at all (`SIGNED_WEBHOOK_RETRY_DELAYS_MS`).
+pub const OWN_SERVICE_RETRY_DELAYS: [Duration; 2] = WayOut::OwnService.tries().waits();
 /// Longest wait a receiver's `Retry-After` may ask for (`WEBHOOK_MAX_RETRY_AFTER_MS`).
-pub(super) const WEBHOOK_MAX_RETRY_AFTER_MS: i64 = 5_000;
+pub(super) const WEBHOOK_MAX_RETRY_AFTER_MS: i64 =
+    WayOut::Webhook.tries().longest_wait.as_millis() as i64;
 
 /// Whether an answer is worth sending the webhook again for: `429` or `500..=599`
 /// (`isRetryableWebhookStatusCode`).

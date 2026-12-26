@@ -18,8 +18,9 @@ use tokio_rustls::TlsConnector;
 
 use crate::smpp_encoding::{segment_sms_message, SmppEncodedMessage};
 use crate::smpp_session::{
-    SmppAccount, SmppBindMode, SmppReceipts, ENQUIRE_LINK_INTERVAL, RESPONSE_TIMEOUT,
+    acquire, SmppAccount, SmppBindMode, SmppReceipts, ENQUIRE_LINK_INTERVAL, RESPONSE_TIMEOUT,
 };
+use crate::tries::{Failure, NotDone, WayOut};
 use crate::voice_sms::{allowed_target, target_error, TelephonyError};
 use ou_delivery_ledger::DeliveryConfig;
 use ou_http_kit::{node_tls_config, node_tls_config_trusting, CertificateCheck};
@@ -481,7 +482,15 @@ pub async fn send_smpp_sms(
     for (index, segment) in encoded.segments.into_iter().enumerate() {
         // The account's session, bound again when it broke since the last part, as Node's
         // `submitSm` bound its session again when it was no longer alive.
-        let session = crate::smpp_session::acquire(&account, policy, receipts.clone()).await?;
+        let session = WayOut::Pager
+            .tries()
+            .run(|| async {
+                acquire(&account, policy, receipts.clone())
+                    .await
+                    .map_err(not_done)
+            })
+            .await
+            .map_err(|not_done| not_done.error)?;
         let id = session
             .submit_sm(&SmppSubmitSmParams {
                 sequence_number: 0,
@@ -800,8 +809,25 @@ async fn run_snpp_dialogue<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(send_resp)
 }
 
-/// Sends a page via RFC 1861 SNPP over SSRF-validated TCP or TLS.
+/// What is known for another try when a server did not take what was sent for `error`: only one
+/// that was not reached is asked again at once.
+fn not_done(error: TelephonyError) -> NotDone<TelephonyError> {
+    let is_reached = !matches!(error, TelephonyError::NotReached(_));
+    NotDone::after((!is_reached).then_some(Failure::NotTaken), error)
+}
+
+/// Sends a page via RFC 1861 SNPP over SSRF-validated TCP or TLS, again while the server is not
+/// reached.
 pub async fn send_snpp_page(
+    policy: &SsrfPolicy,
+    req: &SnppSendRequest,
+) -> Result<SnppResponse, TelephonyError> {
+    let send = || async { send_snpp_page_once(policy, req).await.map_err(not_done) };
+    let sent = WayOut::Pager.tries().run(send).await;
+    sent.map_err(|not_done| not_done.error)
+}
+
+async fn send_snpp_page_once(
     policy: &SsrfPolicy,
     req: &SnppSendRequest,
 ) -> Result<SnppResponse, TelephonyError> {

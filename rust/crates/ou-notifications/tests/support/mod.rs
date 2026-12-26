@@ -11,8 +11,9 @@ use ou_http_kit::testing::TestCa;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket};
 use tokio_rustls::TlsAcceptor;
 
@@ -26,6 +27,8 @@ pub struct Captured {
     pub query: Option<String>,
     pub headers: HeaderMap,
     pub body: Bytes,
+    /// What it was answered with.
+    pub answered: StatusCode,
 }
 
 impl Captured {
@@ -99,31 +102,61 @@ impl FakeServer {
         Self::serve(TcpListener::bind("127.0.0.1:0").await?, script)
     }
 
+    /// One that is away for `away` from its first request on, and answers with `trouble` until
+    /// then; with `answer` after that.
+    pub async fn away_for(
+        away: Duration,
+        trouble: Answer,
+        answer: Answer,
+    ) -> std::io::Result<Self> {
+        let first = OnceLock::new();
+        let next = move || {
+            let is_away = first.get_or_init(Instant::now).elapsed() < away;
+            if is_away {
+                trouble.clone()
+            } else {
+                answer.clone()
+            }
+        };
+        Self::answering(TcpListener::bind("127.0.0.1:0").await?, next)
+    }
+
     fn serve(listener: TcpListener, script: Vec<Answer>) -> std::io::Result<Self> {
+        let answers = Mutex::new(VecDeque::from(script));
+        let next = move || {
+            let mut answers = answers.lock();
+            let answer = if answers.len() > 1 {
+                answers.pop_front()
+            } else {
+                answers.front().cloned()
+            };
+            answer.unwrap_or_else(|| Answer::new(200, ""))
+        };
+        Self::answering(listener, next)
+    }
+
+    /// Answers each request at `listener` with the `next` one.
+    fn answering(
+        listener: TcpListener,
+        next: impl Fn() -> Answer + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
         let requests: Arc<Mutex<Vec<Captured>>> = Arc::new(Mutex::new(Vec::new()));
-        let answers = Arc::new(Mutex::new(VecDeque::from(script)));
+        let next = Arc::new(next);
         let recorded = Arc::clone(&requests);
         let app = Router::new().fallback(any(
             move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
                 let recorded = Arc::clone(&recorded);
-                let answers = Arc::clone(&answers);
+                let next = Arc::clone(&next);
                 async move {
+                    let answer = next();
                     recorded.lock().push(Captured {
                         method,
                         path: uri.path().to_owned(),
                         query: uri.query().map(str::to_owned),
                         headers,
                         body,
+                        answered: answer.status,
                     });
-                    let answer = {
-                        let mut answers = answers.lock();
-                        if answers.len() > 1 {
-                            answers.pop_front()
-                        } else {
-                            answers.front().cloned()
-                        }
-                    }
-                    .unwrap_or_else(|| Answer::new(200, ""));
                     let mut response_headers = HeaderMap::new();
                     for (name, value) in answer.headers {
                         // Bytes as they are: obs-text included, as some servers send it.
@@ -176,7 +209,12 @@ pub struct RefusedPort {
 impl RefusedPort {
     /// Starts listening at the port that refused: a server that comes up late.
     pub fn start_server(self, script: Vec<Answer>) -> std::io::Result<FakeServer> {
-        FakeServer::serve(self.socket.listen(1_024)?, script)
+        FakeServer::serve(self.listen()?, script)
+    }
+
+    /// The same for a server that does not speak HTTP.
+    pub fn listen(self) -> std::io::Result<TcpListener> {
+        self.socket.listen(1_024)
     }
 }
 
@@ -227,6 +265,32 @@ fn find(bytes: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
+/// The next request over `stream`, read in full: its head. `None` when whoever sends it hangs up.
+pub async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> Option<String> {
+    let mut read = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    loop {
+        let count = stream.read(&mut chunk).await.ok()?;
+        if count == 0 {
+            return None;
+        }
+        read.extend_from_slice(&chunk[..count]);
+        let Some(end) = find(&read, b"\r\n\r\n") else {
+            continue;
+        };
+        let head = String::from_utf8_lossy(&read[..end]).into_owned();
+        // As much body as the head says it has.
+        let length = head
+            .to_lowercase()
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok())
+            .unwrap_or(0_usize);
+        if read.len() >= end + 4 + length {
+            return Some(head);
+        }
+    }
+}
+
 /// An HTTPS server on 127.0.0.1 presenting a certificate `ca` signed for `names`, answering
 /// every request it reads in full 200: its base URL, and how many it took.
 pub async fn https_server(
@@ -245,29 +309,8 @@ pub async fn https_server(
                 let Ok(mut stream) = acceptor.accept(socket).await else {
                     return;
                 };
-                let mut read = Vec::new();
-                let mut chunk = [0_u8; 4096];
-                // The request's head, then as much body as it says it has.
-                loop {
-                    let Ok(count) = stream.read(&mut chunk).await else {
-                        return;
-                    };
-                    if count == 0 {
-                        return;
-                    }
-                    read.extend_from_slice(&chunk[..count]);
-                    let Some(end) = find(&read, b"\r\n\r\n") else {
-                        continue;
-                    };
-                    let head = String::from_utf8_lossy(&read[..end]).to_lowercase();
-                    let length = head
-                        .lines()
-                        .find_map(|line| line.strip_prefix("content-length:"))
-                        .and_then(|value| value.trim().parse::<usize>().ok())
-                        .unwrap_or(0);
-                    if read.len() >= end + 4 + length {
-                        break;
-                    }
+                if read_request(&mut stream).await.is_none() {
+                    return;
                 }
                 counted.fetch_add(1, Ordering::SeqCst);
                 let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
