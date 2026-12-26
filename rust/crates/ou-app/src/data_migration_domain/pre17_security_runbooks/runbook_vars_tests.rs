@@ -1,11 +1,11 @@
 //! Which runbook credentials their removal keeps, and what it says of them, on a database of the
-//! test's own.
+//! test's own; and how a script names its old secrets afterwards.
 
-use super::{remove_runbook_credentials, KeptCredential};
+use super::{remove_runbook_credentials, rewrite_legacy_secret_placeholders, KeptCredential};
 use ou_crypto::encrypt;
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -151,6 +151,29 @@ fn by_name(kept: Vec<KeptCredential>) -> BTreeMap<String, (Vec<Uuid>, String)> {
     kept.into_iter()
         .map(|credential| (credential.name, (credential.runbook_ids, credential.why)))
         .collect()
+}
+
+#[test]
+fn a_script_names_its_old_secrets_as_variables_with_blanks_in_the_braces_too() {
+    let names = [("API_TOKEN", "API_TOKEN"), ("db password", "db_password")];
+    let names: HashMap<String, String> = names
+        .map(|(old, new)| (old.to_string(), new.to_string()))
+        .into();
+    let other = "{{ runbookSecrets.gone }} {{runbookSecrets.}} {{ inputs.db password }}";
+    for (written, anew) in [
+        (
+            "curl -H 'token: {{runbookSecrets.API_TOKEN}}' https://api.example.com",
+            "curl -H 'token: {{global.variables.API_TOKEN}}' https://api.example.com",
+        ),
+        (
+            "login {{ runbookSecrets.API_TOKEN }} {{\trunbookSecrets. db password }}!",
+            "login {{global.variables.API_TOKEN}} {{global.variables.db_password}}!",
+        ),
+        // A secret the project does not have, and what names none.
+        (other, other),
+    ] {
+        assert_eq!(rewrite_legacy_secret_placeholders(written, &names), anew);
+    }
 }
 
 #[tokio::test]
