@@ -1,0 +1,85 @@
+{
+  "sentences": [
+    "Nothing is set up under Settings > Emails yet.",
+    "No Twilio account or SMS gateway is set up under Settings > Call and SMS.",
+    "No Twilio account or call gateway is set up under Settings > Call and SMS.",
+    "This Twilio config is used for SMS only, so it makes no calls.",
+    "This Twilio config is used for calls only, so it sends no SMS.",
+    "This Twilio config has no number to send SMS from.",
+    "This Twilio config has no number to make calls from.",
+    "Push notifications are turned off under Settings > Push Notifications."
+  ],
+  "emailSettingNotSet": "{{provider}}: the {{field}} is not set under Settings > Emails.",
+  "emailProviders": [
+    "SMTP",
+    "Microsoft Graph",
+    "SendGrid",
+    "Amazon SES",
+    "Mailgun",
+    "Postmark",
+    "Resend"
+  ],
+  "emailSettings": [
+    "API Key",
+    "From Email",
+    "From Name",
+    "Host",
+    "Port",
+    "Username",
+    "OAuth Client ID",
+    "OAuth Client Secret",
+    "OAuth Token URL",
+    "OAuth Scope",
+    "Access Key ID",
+    "Secret Access Key",
+    "Server API Token",
+    "Region (an AWS Region code, such as us-east-1)",
+    "Domain (the sending domain, such as mg.example.com)"
+  ],
+  "examples": [
+    {
+      "words": {
+        "template": "Nothing is set up under Settings > Emails yet.",
+        "values": {}
+      },
+      "problem": "Nothing is set up under Settings > Emails yet."
+    },
+    {
+      "words": {
+        "template": "{{provider}}: the {{field}} is not set under Settings > Emails.",
+        "values": {
+          "provider": "SendGrid",
+          "field": "API Key"
+        }
+      },
+      "problem": "SendGrid: the API Key is not set under Settings > Emails."
+    },
+    {
+      "words": {
+        "template": "{{provider}}: the {{field}} is not set under Settings > Emails.",
+        "values": {
+          "provider": "Amazon SES",
+          "field": "Region (an AWS Region code, such as us-east-1)"
+        }
+      },
+      "problem": "Amazon SES: the Region (an AWS Region code, such as us-east-1) is not set under Settings > Emails."
+    },
+    {
+      "words": {
+        "template": "{{provider}}: the {{field}} is not set under Settings > Emails.",
+        "values": {
+          "provider": "Mailgun",
+          "field": "Domain (the sending domain, such as mg.example.com)"
+        }
+      },
+      "problem": "Mailgun: the Domain (the sending domain, such as mg.example.com) is not set under Settings > Emails."
+    },
+    {
+      "words": {
+        "template": "Push notifications are turned off under Settings > Push Notifications.",
+        "values": {}
+      },
+      "problem": "Push notifications are turned off under Settings > Push Notifications."
+    }
+  ]
+}

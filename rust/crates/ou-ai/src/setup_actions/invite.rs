@@ -327,7 +327,7 @@ async fn can_send_invitation_email(ctx: &SetupActionContext) -> bool {
         r#"SELECT
             "emailServerType", "smtpTransportType", "smtpAuthType", "smtpHost", "smtpPort",
             "smtpUsername", "smtpPassword", "smtpFromEmail", "smtpFromName",
-            "smtpClientId", "smtpClientSecret", "smtpTokenUrl",
+            "smtpClientId", "smtpClientSecret", "smtpTokenUrl", "smtpScope",
             "sendgridApiKey", "sendgridFromEmail", "sendgridFromName",
             "amazonSesAuthenticationType", "amazonSesAccessKeyId", "amazonSesSecretAccessKey",
             "amazonSesRegion", "amazonSesFromEmail",
@@ -472,7 +472,8 @@ fn env_email_is_set_up(env: &EnvSource) -> bool {
                         .is_some()
                     && env
                         .get_non_empty("GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL")
-                        .is_some();
+                        .is_some()
+                    && env.get_non_empty("GLOBAL_EMAIL_SMTP_OAUTH_SCOPE").is_some();
             }
             let port_ok = env
                 .get_non_empty("GLOBAL_EMAIL_SMTP_PORT")
@@ -496,7 +497,8 @@ fn env_email_is_set_up(env: &EnvSource) -> bool {
                         .is_some()
                     && env
                         .get_non_empty("GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL")
-                        .is_some();
+                        .is_some()
+                    && env.get_non_empty("GLOBAL_EMAIL_SMTP_OAUTH_SCOPE").is_some();
             }
             true
         }
@@ -539,7 +541,8 @@ fn db_email_is_set_up(row: &sqlx::postgres::PgRow) -> bool {
             if is_graph {
                 return row_non_empty(row, "smtpClientId")
                     && row_non_empty(row, "smtpClientSecret")
-                    && row_non_empty(row, "smtpTokenUrl");
+                    && row_non_empty(row, "smtpTokenUrl")
+                    && row_non_empty(row, "smtpScope");
             }
             let smtp_port = row.try_get::<Option<i32>, _>("smtpPort").ok().flatten();
             if !row_non_empty(row, "smtpHost") || smtp_port.is_none_or(|p| p <= 0) {
@@ -551,7 +554,8 @@ fn db_email_is_set_up(row: &sqlx::postgres::PgRow) -> bool {
                 return row_non_empty(row, "smtpUsername")
                     && row_non_empty(row, "smtpClientId")
                     && row_non_empty(row, "smtpClientSecret")
-                    && row_non_empty(row, "smtpTokenUrl");
+                    && row_non_empty(row, "smtpTokenUrl")
+                    && row_non_empty(row, "smtpScope");
             }
             true
         }

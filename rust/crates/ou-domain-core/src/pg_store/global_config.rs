@@ -31,12 +31,11 @@ use crate::state::{
 use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_auth::server_sending::{
-    can_send_email_publicly, email_config_from_env, email_setup_problem, ServerEmailConfig,
-};
+use ou_auth::server_sending::{can_send_email_publicly, email_config_from_env, ServerEmailConfig};
 use ou_config::EnvSource;
 use ou_db_pg::server_products::{parse_server_products_settings, ProductKey};
 use ou_db_pg::AccessChange;
+use ou_notifications::email_settings::email_set_up_problem;
 use ou_notifications::telephony_config::ServerTelephonyConfig;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
@@ -421,7 +420,7 @@ impl GlobalConfigStore for PgCoreStore {
                "maxTelemetryRetentionInDays", "suggestServerAccountsWhenInviting",
                "emailServerType", "smtpTransportType", "smtpAuthType", "smtpHost",
                "smtpPort", "smtpUsername", "smtpPassword", "smtpFromEmail", "smtpFromName",
-               "smtpClientId", "smtpClientSecret", "smtpTokenUrl",
+               "smtpClientId", "smtpClientSecret", "smtpTokenUrl", "smtpScope",
                "sendgridApiKey", "sendgridFromEmail", "sendgridFromName",
                "amazonSesAuthenticationType", "amazonSesAccessKeyId",
                "amazonSesSecretAccessKey", "amazonSesRegion", "amazonSesFromEmail",
@@ -441,7 +440,7 @@ impl GlobalConfigStore for PgCoreStore {
         .map_err(failed)?;
         let mut config = GlobalConfigState::default();
         let Some(row) = row else {
-            config.email_set_up_problem = email_setup_problem(None, &env);
+            config.email_set_up_problem = email_set_up_problem(None, &env);
             config.email_configured = can_send_email_publicly(None, &env);
             config.email_sent_through = email_sent_through(None, &env);
             say_sms_and_calls(&mut config, &telephony);
@@ -489,6 +488,7 @@ impl GlobalConfigStore for PgCoreStore {
                 smtp_client_id: row.try_get("smtpClientId")?,
                 smtp_client_secret: row.try_get("smtpClientSecret")?,
                 smtp_token_url: row.try_get("smtpTokenUrl")?,
+                smtp_scope: row.try_get("smtpScope")?,
                 sendgrid_api_key: row.try_get("sendgridApiKey")?,
                 sendgrid_from_email: row.try_get("sendgridFromEmail")?,
                 sendgrid_from_name: row.try_get("sendgridFromName")?,
@@ -506,7 +506,7 @@ impl GlobalConfigStore for PgCoreStore {
                 resend_from_email: row.try_get("resendFromEmail")?,
                 server_sending_health: health.clone(),
             };
-            config.email_set_up_problem = email_setup_problem(Some(&email_cfg), &env);
+            config.email_set_up_problem = email_set_up_problem(Some(&email_cfg), &env);
             config.email_configured = can_send_email_publicly(Some(&email_cfg), &env);
             config.email_sent_through = email_sent_through(Some(&email_cfg), &env);
             say_sms_and_calls(&mut config, &telephony);
@@ -915,8 +915,8 @@ mod tests {
     fn set_ups() -> Vec<SetUp> {
         const NO_TOKEN: &str = "The Twilio account set by environment variables cannot send: GLOBAL_TWILIO_AUTH_TOKEN is not set: Twilio refuses the account without its auth token.";
         const NOTHING: [Option<&str>; 2] = [
-            Some("Nothing is set up for SMS."),
-            Some("Nothing is set up for phone calls."),
+            Some("No Twilio account or SMS gateway is set up under Settings > Call and SMS."),
+            Some("No Twilio account or call gateway is set up under Settings > Call and SMS."),
         ];
         let twilio = ["Twilio"; 2];
         vec![

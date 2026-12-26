@@ -300,6 +300,58 @@ async fn the_checklist_names_the_master_admins_a_password_alone_signs_in() -> Te
     Ok(())
 }
 
+/// The email row says which setting the server's email lacks, as Settings >
+/// Emails names it, and in words that the page says in its reader's language
+/// (#17976). The scope of a sign-in with OAuth is one of them.
+#[tokio::test]
+async fn the_checklist_says_which_setting_the_servers_email_lacks() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = world(pool).await?;
+    let app = world.app(CoreDomainConfig::default());
+
+    let row = world.listed(&app, "email").await?;
+    let nothing = "Nothing is set up under Settings > Emails yet.";
+    assert_eq!(row["status"], "not-set-up", "{row}");
+    assert_eq!(row["reason"], nothing);
+    assert_eq!(
+        row["reasonWords"],
+        json!({ "template": nothing, "values": {} })
+    );
+
+    run(
+        &world.pool,
+        r#"UPDATE "GlobalConfig"
+           SET "emailServerType" = 'Custom SMTP', "smtpTransportType" = 'Microsoft Graph',
+               "smtpFromEmail" = 'oneuptime@example.com', "smtpFromName" = 'OneUptime',
+               "smtpClientId" = 'client', "smtpClientSecret" = 'secret',
+               "smtpTokenUrl" = 'https://login.example.com/oauth2/token'"#,
+    )
+    .await?;
+    let row = world.listed(&app, "email").await?;
+    assert_eq!(row["status"], "not-set-up", "{row}");
+    assert_eq!(
+        row["reason"],
+        "Microsoft Graph: the OAuth Scope is not set under Settings > Emails."
+    );
+    let words = json!({
+        "template": "{{provider}}: the {{field}} is not set under Settings > Emails.",
+        "values": { "provider": "Microsoft Graph", "field": "OAuth Scope" },
+    });
+    assert_eq!(row["reasonWords"], words);
+    assert_eq!(row["channels"][0]["setUpProblemWords"], words);
+
+    run(
+        &world.pool,
+        r#"UPDATE "GlobalConfig" SET "smtpScope" = 'mail.send'"#,
+    )
+    .await?;
+    let row = world.listed(&app, "email").await?;
+    assert_eq!(row["status"], "untested", "{row}");
+    assert_eq!(row["reason"], Value::Null);
+    assert!(row.get("reasonWords").is_none(), "{row}");
+    Ok(())
+}
+
 /// The Probes row is done once a global probe reports, and the sending
 /// status counts the global probes and those that report
 /// (`getGlobalProbesStatus`); a project's own probe counts for neither. The

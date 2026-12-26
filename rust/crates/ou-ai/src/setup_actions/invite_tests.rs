@@ -179,6 +179,7 @@ fn covers_env_email_providers_and_metadata_methods() {
             "GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL",
             "https://login.ms/token"
         ),
+        ("GLOBAL_EMAIL_SMTP_OAUTH_SCOPE", "mail.send"),
     ])));
     assert!(!env_email_is_set_up(&env_with(&[
         ("GLOBAL_EMAIL_SERVER_TYPE", "smtp"),
@@ -205,6 +206,7 @@ fn covers_env_email_providers_and_metadata_methods() {
         ("GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID", "cid"),
         ("GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET", "csec"),
         ("GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL", "https://tok"),
+        ("GLOBAL_EMAIL_SMTP_OAUTH_SCOPE", "mail.send"),
     ])));
 
     // InvitePeople metadata & title helpers.
@@ -329,7 +331,7 @@ async fn covers_db_email_config_scim_seat_free_plan_refusals_and_invite_lifecycl
         r#"UPDATE "GlobalConfig" SET "emailServerType" = 'Mailgun', "mailgunApiKey" = 'k', "mailgunDomain" = 'mg.b.com', "mailgunFromEmail" = 'a@b.com' WHERE "_id" = $1"#,
         r#"UPDATE "GlobalConfig" SET "emailServerType" = 'Postmark', "postmarkServerToken" = 't', "postmarkFromEmail" = 'a@b.com' WHERE "_id" = $1"#,
         r#"UPDATE "GlobalConfig" SET "emailServerType" = 'Resend', "resendApiKey" = 'r', "resendFromEmail" = 'a@b.com' WHERE "_id" = $1"#,
-        r#"UPDATE "GlobalConfig" SET "emailServerType" = 'Custom SMTP', "smtpTransportType" = 'Microsoft Graph', "smtpFromEmail" = 'a@b.com', "smtpFromName" = 'A', "smtpClientId" = 'c', "smtpClientSecret" = 's', "smtpTokenUrl" = 'https://t' WHERE "_id" = $1"#,
+        r#"UPDATE "GlobalConfig" SET "emailServerType" = 'Custom SMTP', "smtpTransportType" = 'Microsoft Graph', "smtpFromEmail" = 'a@b.com', "smtpFromName" = 'A', "smtpClientId" = 'c', "smtpClientSecret" = 's', "smtpTokenUrl" = 'https://t', "smtpScope" = 'mail.send' WHERE "_id" = $1"#,
         r#"UPDATE "GlobalConfig" SET "emailServerType" = 'Custom SMTP', "smtpTransportType" = 'SMTP', "smtpHost" = 'smtp.b.com', "smtpPort" = 587, "smtpAuthType" = 'OAuth', "smtpUsername" = 'u' WHERE "_id" = $1"#,
     ] {
         sqlx::query(sql).bind(gc_id).execute(&pool).await?;
