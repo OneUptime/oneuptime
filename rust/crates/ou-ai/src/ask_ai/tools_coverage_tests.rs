@@ -42,11 +42,13 @@ fn citation_labels_and_tool_gating_cover_all_tools_and_viewer_scopes() {
     }
     assert_eq!(citation_label("custom_extra_tool"), "custom extra tool");
 
-    // Root and master admin get every tool (and fewer when clickhouse=false)
+    // Every tool is offered (and fewer when clickhouse=false)
+    assert!(offered_tool_names(true).len() > offered_tool_names(false).len());
+
+    // Root and master admin use every tool
+    let project = Uuid::new_v4();
     let root = InteractionProps::root();
-    let root_all = offered_tool_names(&root, true);
-    let root_no_ch = offered_tool_names(&root, false);
-    assert!(root_all.len() > root_no_ch.len());
+    assert!(kept_tools(&root, project).is_empty());
     assert!(reads_all_of_tool(&root, "query_incidents"));
     assert!(reads_all_of_tool(&root, "unknown_tool"));
 
@@ -54,7 +56,7 @@ fn citation_labels_and_tool_gating_cover_all_tools_and_viewer_scopes() {
         is_master_admin: true,
         ..InteractionProps::default()
     };
-    assert_eq!(offered_tool_names(&master, true).len(), root_all.len());
+    assert!(kept_tools(&master, project).is_empty());
 
     // ProjectOwner reads all tools without viewer filtering (including private-record tables)
     let pid = Uuid::new_v4();
@@ -91,11 +93,12 @@ fn citation_labels_and_tool_gating_cover_all_tools_and_viewer_scopes() {
     );
     assert!(!reads_all_of_tool(&scoped, "query_incidents"));
     assert!(!reads_all_of_tool(&scoped, "get_ai_investigation"));
-    let offered_scoped = offered_tool_names(&scoped, true);
-    assert!(offered_scoped.contains(&"query_incidents".to_string()));
-    assert!(offered_scoped.contains(&"query_containers".to_string()));
-    assert!(offered_scoped.contains(&"query_workflows".to_string()));
-    assert!(offered_scoped.contains(&FIND_WORKFLOW_COMPONENTS.to_string()));
+    let kept_from_scoped = kept_tools(&scoped, pid);
+    assert!(!kept_from_scoped.contains("query_incidents"));
+    assert!(!kept_from_scoped.contains("query_containers"));
+    assert!(!kept_from_scoped.contains("query_workflows"));
+    assert!(!kept_from_scoped.contains(FIND_WORKFLOW_COMPONENTS));
+    assert!(kept_from_scoped.contains("query_monitors"));
 
     // Non-owner with project-wide incident read still cannot bypass private-record privacy
     let member = props_with(pid, &[(inc_perm, vec![], false), (mon_perm, vec![], false)]);
@@ -106,5 +109,5 @@ fn citation_labels_and_tool_gating_cover_all_tools_and_viewer_scopes() {
     assert!(read_permissions_of("NoSuchTableXYZ").is_none());
     let held = RbacEngine::held_permissions_for(&member, Some(&pid.to_string()));
     assert!(!reads_whole_table(&held, "NoSuchTableXYZ"));
-    assert!(!holds_any_table_read(&held, "NoSuchTableXYZ"));
+    assert!(readers_of(&["NoSuchTableXYZ"]).is_empty());
 }

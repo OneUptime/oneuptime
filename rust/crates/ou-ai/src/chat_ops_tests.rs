@@ -398,6 +398,69 @@ async fn live_chat_ai_answerer_covers_gates_channel_lookup_tools_refusals_and_su
     Ok(())
 }
 
+/// Whoever asks in Slack or Microsoft Teams is told why a read they may not use was not made,
+/// and nothing is read or cited for it.
+#[tokio::test]
+async fn a_read_the_asker_may_not_use_is_answered_with_why_and_cites_nothing() -> TestResult {
+    let project_id = Uuid::new_v4();
+    let mut props = owner_props(project_id, Uuid::new_v4());
+    if let Some(access) = props
+        .user_tenant_access_permission
+        .get_mut(&project_id.to_string())
+    {
+        access.permissions = vec![
+            UserPermission::allow("ProjectMember"),
+            UserPermission::block("ReadTelemetryServiceLog"),
+            UserPermission::block("ReadProjectMonitor").with_labels([Uuid::new_v4().to_string()]),
+            UserPermission::block("ReadCodeRepository"),
+        ];
+    }
+    let citations = Arc::new(Mutex::new(Vec::new()));
+    let tools = ChatOpsTools {
+        project_id,
+        props,
+        tools: Arc::new(MockObsTools),
+        mcp: None,
+        citations: Arc::clone(&citations),
+    };
+    let ask = async |tool: &str, arguments: Value| {
+        let arguments = arguments.as_object().cloned().unwrap_or_default();
+        tools
+            .execute_observability_tool(&project_id.to_string(), tool, &arguments)
+            .await
+    };
+    let logs_of_a_host = json!({ "resourceType": "Host", "signal": "logs" });
+    for (tool, arguments, why) in [
+        (
+            "query_data_stores",
+            json!({}),
+            "It needs one of these permissions: Project Owner, Project Admin, Security Admin, Security Member, Security Viewer, Read Data Store.",
+        ),
+        ("search_logs", json!({}), "blocks Read Logs, and"),
+        (
+            "query_resource_telemetry",
+            logs_of_a_host,
+            "blocks Read Logs, and",
+        ),
+        (
+            "who_is_told",
+            json!({}),
+            "blocks Read Monitor on some labels, and",
+        ),
+        ("search_code", json!({}), "blocks Read Code Repository, and"),
+    ] {
+        let told = ask(tool, arguments).await?;
+        assert!(!told.success && told.text.contains(why), "{tool}: {told:?}");
+    }
+    assert!(citations.lock().is_empty());
+    // What they may use is read and cited.
+    let metrics_of_a_host = json!({ "resourceType": "Host", "signal": "metrics" });
+    let told = ask("query_resource_telemetry", metrics_of_a_host).await?;
+    assert!(told.text.contains("INC-1 Checkout down"), "{told:?}");
+    assert_eq!(citations.lock().len(), 1);
+    Ok(())
+}
+
 /// Reads that take longer than [`ShortLimit`] gives an answer.
 #[derive(Debug)]
 struct SlowTools;

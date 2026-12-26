@@ -1610,10 +1610,17 @@ async fn evidence_for_viewer_and_auto_remediation_approval_cover_rbac_and_place_
         blocked_props.clone(),
         project_id,
     );
-    assert!(exec_blocked
+    // The model is told which permission is missing.
+    let refused = exec_blocked
         .execute_observability_tool(&project_id.to_string(), "get_ai_investigation", &Map::new())
-        .await
-        .is_err());
+        .await?;
+    assert!(
+        !refused.success
+            && refused
+                .text
+                .contains(" It needs one of these permissions: Project Owner, "),
+        "{refused:?}"
+    );
     assert!(exec_blocked
         .execute_observability_tool(&project_id.to_string(), "query_change_events", &Map::new())
         .await

@@ -7,7 +7,7 @@
 //!    asks may read, and those of a company's AI chats only to who may read them.
 
 use chrono::{Duration as ChronoDuration, Utc};
-use ou_ai::ask_ai::tools::offered_tool_names;
+use ou_ai::ask_ai::tools::kept_tools;
 use ou_ai::hooks::register_model_hooks;
 use ou_ai::toolbox::{
     ClickHouseQueryClient, HttpClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext,
@@ -353,14 +353,14 @@ async fn viewer_scoped_pg_reads_enforce_privacy_and_labels_before_limit_past_ind
         .execute(&pool)
         .await?;
 
-    // 1. ProjectMember is offered incident/alert/investigation tools and sees BOTH readable
+    // 1. ProjectMember may use incident/alert/investigation tools and sees BOTH readable
     //    incidents (past index 20!) and ZERO hidden private incidents.
     let member_props = user_props(
         project_id,
         member_id,
         vec![UserPermission::allow("ProjectMember")],
     );
-    let offered = offered_tool_names(&member_props, true);
+    let kept = kept_tools(&member_props, project_id);
     for expected in [
         "query_incidents",
         "get_incident_timeline",
@@ -368,7 +368,7 @@ async fn viewer_scoped_pg_reads_enforce_privacy_and_labels_before_limit_past_ind
         "get_ai_investigation",
         "search_docs",
     ] {
-        assert!(offered.iter().any(|t| t == expected), "missing {expected}");
+        assert!(!kept.contains(expected), "missing {expected}");
     }
 
     let member_exec = PgClickHouseToolExecutor::new(
@@ -458,9 +458,7 @@ async fn viewer_scoped_pg_reads_enforce_privacy_and_labels_before_limit_past_ind
         label_viewer_id,
         vec![UserPermission::allow("ReadProjectMonitor").with_labels([label_a.to_string()])],
     );
-    assert!(offered_tool_names(&label_props, false)
-        .iter()
-        .any(|t| t == "query_monitors"));
+    assert!(!kept_tools(&label_props, project_id).contains("query_monitors"));
     let label_exec = PgClickHouseToolExecutor::new(
         pool.clone(),
         None,

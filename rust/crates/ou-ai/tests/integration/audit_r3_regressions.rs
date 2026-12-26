@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use chrono::Utc;
-use ou_ai::ask_ai::tools::offered_tool_names;
+use ou_ai::ask_ai::tools::{kept_tools, offered_tool_names};
 use ou_ai::investigation_engine::INVESTIGATION_PERSONA;
 use ou_ai::llm::{
     build_llm_ssrf_policy_for_deployment, DnsLookup, LLMClient, LLMCompletionRequest,
@@ -542,7 +542,7 @@ async fn r3_t5_02_investigation_evidence_enforces_clickhouse_telemetry_rbac() ->
         .insert_json_each_row_bytes("ChangeEventV1", release.as_bytes())
         .await?;
 
-    // Verify offered_tool_names: RUM reader blocked on MetricItemV3 is NOT offered query_rum_web_vitals
+    // Verify kept_tools: RUM reader blocked on MetricItemV3 may NOT use query_rum_web_vitals
     let mut rum_only_props = InteractionProps {
         user_type: UserType::User,
         tenant_id: Some(project_id.to_string()),
@@ -567,10 +567,9 @@ async fn r3_t5_02_investigation_evidence_enforces_clickhouse_telemetry_rbac() ->
             is_sso_sign_in_awaited: false,
         },
     );
-    let offered_rum = offered_tool_names(&rum_only_props, true);
     assert!(
-        !offered_rum.contains(&"query_rum_web_vitals".to_string()),
-        "user blocked on MetricItemV3 must not be offered query_rum_web_vitals"
+        kept_tools(&rum_only_props, project_id).contains("query_rum_web_vitals"),
+        "user blocked on MetricItemV3 must not use query_rum_web_vitals"
     );
 
     let auth = Arc::new(InMemoryAuthResolver::new("r3-t5-02-secret"));
@@ -1200,11 +1199,11 @@ async fn r3_t5_06_query_network_transceivers_reads_pg_snapshot_and_enforces_rbac
             is_sso_sign_in_awaited: false,
         },
     );
-    let offered_pg_only = offered_tool_names(&viewer_props, false);
     assert!(
-        offered_pg_only.contains(&"query_network_transceivers".to_string()),
+        offered_tool_names(false).contains(&"query_network_transceivers".to_string()),
         "query_network_transceivers must be offered without ClickHouse"
     );
+    assert!(!kept_tools(&viewer_props, project_id).contains("query_network_transceivers"));
 
     // 2. Runs cleanly with clickhouse = None, sorts problems first, formats DOM + rxPower trend!
     let exec = PgClickHouseToolExecutor::new(

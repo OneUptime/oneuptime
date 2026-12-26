@@ -109,6 +109,19 @@ fn make_turn(
     permission_mode: PermissionMode,
     shared_thread: Option<SharedThread>,
 ) -> Arc<Turn> {
+    let offered = vec!["query_incidents".to_string(), "read_code_file".to_string()];
+    let owner = vec![UserPermission::allow("ProjectOwner")];
+    make_turn_as((owner, offered), deps, ids, permission_mode, shared_thread)
+}
+
+/// A turn of someone who holds these permissions in the project and is offered these reads.
+fn make_turn_as(
+    (permissions, offered_tools): (Vec<UserPermission>, Vec<String>),
+    deps: TurnDeps,
+    ids: TurnIds,
+    permission_mode: PermissionMode,
+    shared_thread: Option<SharedThread>,
+) -> Arc<Turn> {
     let mut props = InteractionProps {
         user_type: UserType::User,
         tenant_id: Some(ids.project_id.to_string()),
@@ -118,7 +131,7 @@ fn make_turn(
     props.user_tenant_access_permission.insert(
         ids.project_id.to_string(),
         UserTenantAccessPermission {
-            permissions: vec![UserPermission::allow("ProjectOwner")],
+            permissions,
             is_sso_sign_in_awaited: false,
         },
     );
@@ -134,7 +147,7 @@ fn make_turn(
             page_context: RequestedPageContext::Keep,
             language: Some("en"),
             timezone: Some("UTC".to_string()),
-            offered_tools: vec!["query_incidents".to_string(), "read_code_file".to_string()],
+            offered_tools,
             shared_thread,
             may_use_mcp_servers: false,
             permission_mode,
@@ -517,5 +530,144 @@ async fn an_answer_past_its_time_says_what_it_found_and_names_the_limit() -> Tes
             .fetch_one(&pool)
             .await?;
     assert_eq!(run, ("Completed".to_string(), None));
+    Ok(())
+}
+
+/// Reads that keep which of them were made.
+#[derive(Debug, Default)]
+struct KeepsReads(Mutex<Vec<String>>);
+
+#[async_trait]
+impl ObservabilityToolExecutor for KeepsReads {
+    async fn execute_observability_tool(
+        &self,
+        project_id: &str,
+        tool_name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<ToolExecutionOutcome, String> {
+        self.0.lock().push(tool_name.to_string());
+        StubObsTools
+            .execute_observability_tool(project_id, tool_name, arguments)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn a_read_the_person_may_not_use_is_answered_with_why_and_cites_nothing() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let chat = Conversation::new(pool.clone()).await?;
+    // Whichever way a turn reads it: its own reads of workflows and code, the incidents domain's,
+    // and all the others.
+    let refused = [
+        (
+            "query_security_cases",
+            "It needs one of these permissions: Project Owner, Project Admin, Security Admin, Security Member, Security Viewer, Read Security Case.",
+            "Permission",
+        ),
+        (
+            "check_workflow_draft",
+            "a team they belong to blocks Read Workflow, and a block",
+            "TeamBlock",
+        ),
+        (
+            "who_is_told",
+            "a team they belong to blocks Read Monitor on some labels, and a block",
+            "TeamBlock",
+        ),
+        (
+            "search_code",
+            "a team they belong to blocks Read Code Repository, and a block",
+            "TeamBlock",
+        ),
+    ];
+    let calls = ScriptedReply {
+        tool_calls: refused
+            .iter()
+            .map(|(tool, ..)| *tool)
+            .chain(["query_alerts"])
+            .flat_map(|tool| calling(tool, json!({})).tool_calls)
+            .collect(),
+        ..calling("query_alerts", json!({}))
+    };
+    let llm = Arc::new(ScriptedLlm::new(vec![
+        Ok(calls),
+        Ok(text_llm_response(
+            "One alert is open [C1].",
+            StopReason::Stop,
+        )),
+    ]));
+    let reads = Arc::new(KeepsReads::default());
+    let deps = chat.deps(
+        Arc::clone(&llm) as Arc<dyn ProjectLlm>,
+        Arc::clone(&reads) as Arc<dyn ObservabilityToolExecutor>,
+    );
+    let permissions = vec![
+        UserPermission::allow("ProjectMember"),
+        UserPermission::block("ReadWorkflow"),
+        UserPermission::block("ReadProjectMonitor").with_labels([Uuid::new_v4().to_string()]),
+        UserPermission::block("ReadCodeRepository"),
+    ];
+    let ids = chat.answer_to_write().await?;
+    let turn = make_turn_as(
+        (permissions, crate::ask_ai::tools::offered_tool_names(true)),
+        deps,
+        ids,
+        PermissionMode::ReadOnly,
+        None,
+    );
+    assert_eq!(answer(&turn).await?, TurnEnd::Answered);
+
+    // The model is told why, and only what the person may use was read.
+    let asked = llm.asked.lock().clone();
+    assert_eq!(asked.len(), 2);
+    let told: Vec<&str> = asked[1]
+        .messages
+        .iter()
+        .filter(|message| message.tool_call_id.is_some())
+        .map(|message| message.content.as_str())
+        .collect();
+    assert_eq!(told.len(), refused.len() + 1, "{told:?}");
+    for ((tool, why, _), told) in refused.iter().zip(&told) {
+        assert!(
+            told.starts_with(&format!(
+                "Error: the current user does not have permission to use {tool}. "
+            )) && told.contains(why),
+            "{told}"
+        );
+    }
+    assert_eq!(*reads.0.lock(), ["query_alerts"]);
+
+    // So does the activity, and nothing of it is cited.
+    let failed: Vec<(String, Value)> = sqlx::query_as(
+        r#"SELECT "toolName", "resultSummary" FROM "AIRunEvent"
+            WHERE "aiRunId" = $1 AND "eventType" = 'ToolCallFailed' ORDER BY "sequence""#,
+    )
+    .bind(ids.ai_run_id)
+    .fetch_all(&pool)
+    .await?;
+    let said: Vec<(&str, &str)> = failed
+        .iter()
+        .map(|(tool, summary)| {
+            assert_eq!(
+                summary["errorMessage"],
+                json!(format!("Permission denied for tool: {tool}"))
+            );
+            let refusal = summary["refusal"].as_str().unwrap_or_default();
+            (tool.as_str(), refusal)
+        })
+        .collect();
+    assert_eq!(said, refused.map(|(tool, _, refusal)| (tool, refusal)));
+    let citations: Value =
+        sqlx::query_scalar(r#"SELECT "citations" FROM "AIConversationMessage" WHERE "_id" = $1"#)
+            .bind(ids.assistant_message_id)
+            .fetch_one(&pool)
+            .await?;
+    let cited: Vec<&str> = citations
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|citation| citation["toolName"].as_str())
+        .collect();
+    assert_eq!(cited, ["query_alerts"], "{citations}");
     Ok(())
 }
