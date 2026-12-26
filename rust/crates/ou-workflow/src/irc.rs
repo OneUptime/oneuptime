@@ -22,6 +22,7 @@ use tokio_rustls::TlsConnector;
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::egress_target::allowed_server_addresses;
 use crate::irc_session::{deliver, Pace};
+use crate::irc_text::has_visible_text;
 use crate::types::WorkflowError;
 
 /// Default IRC nickname matching Node's `IRC_DEFAULT_NICKNAME`.
@@ -30,10 +31,6 @@ pub const IRC_DEFAULT_NICKNAME: &str = "OneUptime";
 pub const IRC_DEFAULT_TLS_PORT: u16 = 6697;
 /// Default plaintext port matching Node's `IRC_DEFAULT_PLAIN_TEXT_PORT`.
 pub const IRC_DEFAULT_PLAIN_TEXT_PORT: u16 = 6667;
-/// Maximum IRC PRIVMSG lines sent by one step invocation (`IRC_MAX_LINES`).
-pub const IRC_MAX_LINES: usize = 15;
-/// Maximum bytes per single IRC message body line (leaving room for hostmask + command overhead).
-const IRC_MAX_LINE_BYTES: usize = 400;
 /// Maximum step wall clock time (60s, matching `IRC_MAX_STEP_TIME_IN_MS`).
 const IRC_MAX_STEP_TIME_MS: u64 = 60_000;
 /// The step does not start with less time than this (5s, `IRC_MIN_STEP_TIME_IN_MS`).
@@ -137,7 +134,7 @@ pub struct IrcSettings {
     pub server_password: Option<String>,
     /// Optional SASL PLAIN credentials `(username, password)`.
     pub sasl: Option<(String, String)>,
-    /// Message text before line splitting.
+    /// The message as typed. The session cuts it into lines.
     pub text: String,
 }
 
@@ -149,11 +146,10 @@ pub async fn run_irc_send_message(
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let settings = parse_irc_settings(args)?;
-    let lines = split_irc_message_lines(&settings.text);
-    match send(&settings, &lines, ssrf_policy, tls_connector, ctx).await {
-        Ok(()) => Ok(ComponentRunOutcome::ok(
+    match send(&settings, ssrf_policy, tls_connector, ctx).await {
+        Ok(lines_sent) => Ok(ComponentRunOutcome::ok(
             "success",
-            json!({ "delivered": true, "linesSent": lines.len() }),
+            json!({ "delivered": true, "linesSent": lines_sent }),
         )),
         Err(reason) => {
             ctx.logs.push(reason.clone());
@@ -162,14 +158,14 @@ pub async fn run_irc_send_message(
     }
 }
 
-/// Looks the server up and has the message delivered, in the time the workflow has left.
+/// Looks the server up and has the message delivered, in the time the workflow has left. Returns
+/// the number of lines it was sent as.
 async fn send(
     settings: &IrcSettings,
-    lines: &[String],
     ssrf_policy: &SsrfPolicy,
     tls_connector: Option<&dyn IrcTlsConnector>,
     ctx: &mut ComponentRunContext<'_>,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let no_time = "Not enough of the workflow's run time is left to send a message to IRC.";
     let started = Instant::now();
     let step_time_ms = ctx
@@ -195,7 +191,6 @@ async fn send(
     let pace = Pace::default();
     deliver(
         settings,
-        lines,
         &addresses,
         tls_connector,
         time_left,
@@ -233,6 +228,12 @@ pub fn parse_irc_settings(args: &Map<String, Value>) -> Result<IrcSettings, Work
     if text.trim().is_empty() {
         return Err(WorkflowError::BadData(
             "Message Text is required for Send Message to IRC.".to_string(),
+        ));
+    }
+    if !has_visible_text(&text) {
+        return Err(WorkflowError::BadData(
+            "Message Text has nothing to send: it is blank, or holds only characters IRC cannot carry."
+                .to_string(),
         ));
     }
 
@@ -458,60 +459,6 @@ fn read_bool_arg(args: &Map<String, Value>, key: &str) -> Option<bool> {
     }
 }
 
-/// Splits message text into IRC-safe lines capped at [`IRC_MAX_LINES`].
-pub fn split_irc_message_lines(text: &str) -> Vec<String> {
-    let cleaned = text.replace(['\r', '\0'], "");
-    let mut lines: Vec<String> = Vec::new();
-    let mut truncated = false;
-
-    for raw_line in cleaned.split('\n') {
-        let trimmed_end = raw_line.trim_end();
-        if trimmed_end.is_empty() {
-            continue;
-        }
-        let mut remaining = trimmed_end;
-        while !remaining.is_empty() {
-            if lines.len() >= IRC_MAX_LINES {
-                truncated = true;
-                break;
-            }
-            if remaining.len() <= IRC_MAX_LINE_BYTES {
-                lines.push(remaining.to_string());
-                break;
-            }
-            let mut cut = IRC_MAX_LINE_BYTES;
-            while cut > 0 && !remaining.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            let split_at = remaining[..cut]
-                .rfind(' ')
-                .filter(|&pos| pos > cut / 2)
-                .unwrap_or(cut);
-            lines.push(remaining[..split_at].trim_end().to_string());
-            remaining = remaining[split_at..].trim_start();
-        }
-        if truncated {
-            break;
-        }
-    }
-
-    if truncated {
-        if let Some(last) = lines.last_mut() {
-            let suffix = " ... (truncated)";
-            if last.len() + suffix.len() > IRC_MAX_LINE_BYTES {
-                let mut keep = IRC_MAX_LINE_BYTES.saturating_sub(suffix.len());
-                while keep > 0 && !last.is_char_boundary(keep) {
-                    keep -= 1;
-                }
-                last.truncate(keep);
-            }
-            last.push_str(suffix);
-        }
-    }
-
-    lines
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -558,17 +505,23 @@ mod tests {
             assert!(!p.use_tls);
             assert_eq!(p.nickname, "OneUptime");
         }
-    }
 
-    #[test]
-    fn split_irc_lines_caps_at_max_lines() {
-        let text = (0..25)
-            .map(|i| format!("line-{i}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let lines = split_irc_message_lines(&text);
-        assert_eq!(lines.len(), IRC_MAX_LINES);
-        assert!(lines.last().is_some_and(|l| l.contains("(truncated)")));
+        for (text, problem) in [
+            (" \n\t", "Message Text is required for Send Message to IRC."),
+            (
+                "\n \t\n\u{1}\u{2}",
+                "Message Text has nothing to send: it is blank, or holds only characters IRC cannot carry.",
+            ),
+        ] {
+            let mut blank = good.clone();
+            blank.insert("text".to_string(), json!(text));
+            let refused = parse_irc_settings(&blank).err();
+            assert_eq!(
+                refused,
+                Some(WorkflowError::BadData(problem.to_string())),
+                "{text:?}"
+            );
+        }
     }
 
     #[tokio::test]

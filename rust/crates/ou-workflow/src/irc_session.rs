@@ -26,6 +26,7 @@ use tokio::time::{timeout_at, Instant};
 use uuid::Uuid;
 
 use crate::irc::{nickname_problem, IrcAsyncStream, IrcSettings, IrcTlsConnector};
+use crate::irc_text::{prepare, room_for_text, IRC_MAX_LINES};
 use crate::step_log::StepLog;
 
 /// The longest line a server may send: IRCv3 allows 8,191 bytes of tags in front of 512.
@@ -66,17 +67,17 @@ impl Default for Pace {
     }
 }
 
-/// Sends `lines` to the channel of `settings`, over one of `addresses`: the only places it dials.
-/// Everything together takes `timeout` at most. An error says why the message was not delivered.
+/// Sends the text of `settings` to its channel, over one of `addresses`: the only places it dials.
+/// Everything together takes `timeout` at most. Returns the number of lines the text was sent as;
+/// an error says why it was not delivered.
 pub(crate) async fn deliver(
     settings: &IrcSettings,
-    lines: &[String],
     addresses: &[SocketAddr],
     tls: Option<&dyn IrcTlsConnector>,
     timeout: Duration,
     pace: Pace,
     logs: &mut StepLog,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let server = Server::of(settings, timeout);
     let over = if settings.use_tls { "over" } else { "without" };
     logs.push(format!(
@@ -102,9 +103,9 @@ pub(crate) async fn deliver(
     if settings.join_channel {
         session.join().await?;
     }
-    session.send_lines(lines, pace).await?;
+    let lines_sent = session.send_text(pace).await?;
     session.quit().await;
-    Ok(())
+    Ok(lines_sent)
 }
 
 /// The server as the errors name it, and the time the conversation has.
@@ -467,10 +468,20 @@ impl Session<'_> {
         Ok(())
     }
 
-    async fn send_lines(&mut self, lines: &[String], pace: Pace) -> Result<(), String> {
+    /// Sends the text in lines that fit behind the nickname the server knows the session by. A
+    /// bouncer, or a network that ties nicknames to accounts, can make it another than the one
+    /// asked for.
+    async fn send_text(&mut self, pace: Pace) -> Result<usize, String> {
         self.phase = Phase::Sending;
         let target = &self.settings.target;
-        for (index, line) in lines.iter().enumerate() {
+        let text = prepare(&self.settings.text, room_for_text(&self.nickname, target));
+        if text.is_cut_short {
+            self.logs.push(format!(
+                "Message Text is longer than {IRC_MAX_LINES} IRC lines. The first {} are sent, and a last line says the message was cut short.",
+                IRC_MAX_LINES - 1
+            ));
+        }
+        for (index, line) in text.lines.iter().enumerate() {
             if index >= pace.burst {
                 let until = Instant::now() + pace.interval;
                 while let Some(message) = self.message_before(until).await? {
@@ -497,12 +508,12 @@ impl Session<'_> {
             self.check_refusal(&message)?;
         }
 
-        let sent = match lines.len() {
+        let sent = match text.lines.len() {
             1 => "1 line".to_string(),
             count => format!("{count} lines"),
         };
         self.logs.push(format!("Sent {sent} to {target}."));
-        Ok(())
+        Ok(text.lines.len())
     }
 
     /// The step's error, when `message` says that the channel did not take a line.
