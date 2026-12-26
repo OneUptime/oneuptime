@@ -1455,7 +1455,7 @@ mod tests {
         let host = mk_host(4 * 1024 * 1024);
         let err = crate::js::execute_js(
             "const a = []; for (let i = 0; i < 10; i++) a.push(new ArrayBuffer(2 * 1024 * 1024)); return a.length;",
-            &serde_json::json!({}),
+            &js_json::JsValue::Null,
             Arc::clone(&host),
         )
         .await;
@@ -1478,7 +1478,7 @@ mod tests {
         let host2 = mk_host(4 * 1024 * 1024);
         let err2 = crate::js::execute_js(
             "const a = []; for (let i = 0; i < 10; i++) a.push(new Float64Array(256 * 1024)); return a.length;",
-            &serde_json::json!({}),
+            &js_json::JsValue::Null,
             Arc::clone(&host2),
         )
         .await;
@@ -1492,7 +1492,7 @@ mod tests {
         let host3 = mk_host(4 * 1024 * 1024);
         let err3 = crate::js::execute_js(
             "const base = new ArrayBuffer(2 * 1024 * 1024); const a = [base]; for (let i = 0; i < 5; i++) a.push(base.slice(0)); return a.length;",
-            &serde_json::json!({}),
+            &js_json::JsValue::Null,
             Arc::clone(&host3),
         )
         .await;
@@ -1519,11 +1519,11 @@ mod tests {
              const s = new Set(); s.add(s); s.add(m); s.add(new Uint8Array(1024 * 1024));\n\
              const wm = new WeakMap(); wm.set(wm, wm); wm.set(m, s);\n\
              return m.size + s.size;",
-            &serde_json::json!({}),
+            &js_json::JsValue::Null,
             Arc::clone(&host_cycle),
         )
         .await;
-        assert_eq!(res.ok().flatten(), Some(serde_json::json!(5)));
+        assert_eq!(res.ok().flatten(), Some(js_json::JsValue::Number(5.0)));
         assert!(
             host_cycle.memory.peak_bytes() >= 2 * 1024 * 1024,
             "buffers inside Map/Set must be recorded in peak_bytes, got {}",
@@ -1546,7 +1546,7 @@ mod tests {
         ));
         let err_map = crate::js::execute_js(
             "const m = new Map(); for (let i = 0; i < 5000; i++) m.set(i, i); return m.size;",
-            &serde_json::json!({}),
+            &js_json::JsValue::Null,
             Arc::clone(&host_mem),
         )
         .await;
@@ -1566,7 +1566,7 @@ mod tests {
         ));
         let err_set = crate::js::execute_js(
             "const s = new Set(); for (let i = 0; i < 10000; i++) s.add(i); return s.size;",
-            &serde_json::json!({}),
+            &js_json::JsValue::Null,
             Arc::clone(&host_set_mem),
         )
         .await;

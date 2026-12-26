@@ -45,7 +45,7 @@ use chrono::{DateTime, Utc};
 use ou_base_api::router::route_error_answer;
 use ou_base_api::{resolve_user_middleware, AuthRequestInput, AuthResolver};
 use ou_cache::DistributedLock;
-use ou_config::js_json;
+use ou_config::js_json::{self, JsObject, JsValue};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::table_permission::{assert_can_operate_on_table, ModelPermissions};
 use ou_db_pg::{
@@ -323,7 +323,7 @@ const NODE_FIRST_VALUE_HEADERS: &[&str] = &[
 /// Node's HTTP parser reads them; a repeated header's values joined with `", "` (`"; "`
 /// for `cookie`), or only its first for the headers Node holds once; and `set-cookie`
 /// always as a list.
-fn node_header_value(headers: &HeaderMap, name: &str) -> Option<Value> {
+fn node_header_value(headers: &HeaderMap, name: &str) -> Option<JsValue> {
     let mut values = headers.get_all(name).iter().map(|value| {
         value
             .as_bytes()
@@ -335,10 +335,10 @@ fn node_header_value(headers: &HeaderMap, name: &str) -> Option<Value> {
     let first = values.next()?;
     let all = std::iter::once(first.clone()).chain(values);
     Some(match name {
-        "set-cookie" => Value::Array(all.map(Value::String).collect()),
-        "cookie" => Value::String(all.collect::<Vec<_>>().join("; ")),
-        _ if NODE_FIRST_VALUE_HEADERS.contains(&name) => Value::String(first),
-        _ => Value::String(all.collect::<Vec<_>>().join(", ")),
+        "set-cookie" => JsValue::Array(all.map(JsValue::String).collect()),
+        "cookie" => JsValue::String(all.collect::<Vec<_>>().join("; ")),
+        _ if NODE_FIRST_VALUE_HEADERS.contains(&name) => JsValue::String(first),
+        _ => JsValue::String(all.collect::<Vec<_>>().join(", ")),
     })
 }
 
@@ -352,7 +352,7 @@ fn node_header_text(headers: &HeaderMap, name: &str) -> Option<String> {
 /// without `CLUSTER_KEY_HEADER` and `x-{CLUSTER_KEY_HEADER}`, as Node's
 /// `ClusterKeyAuthorization.withoutClusterKeyHeaders` hands them to a run: public webhook
 /// requests can never pass internal service credentials into workflow runs.
-pub fn strip_cluster_key_headers(headers: &HeaderMap) -> Map<String, Value> {
+pub fn strip_cluster_key_headers(headers: &HeaderMap) -> JsObject {
     let prefixed = format!("x-{CLUSTER_KEY_HEADER}");
     headers
         .keys()
@@ -417,7 +417,7 @@ async fn verify_cluster_key(
     peer: Option<IpAddr>,
     raw_query: Option<&str>,
 ) -> Result<(), Response> {
-    let names_the_key = express_query(raw_query).keys().any(|name| {
+    let names_the_key = express_query(raw_query).keys().iter().any(|name| {
         let name: String = name
             .to_lowercase()
             .chars()
@@ -530,7 +530,7 @@ const STEP_SAMPLES_READ_REFUSED_MESSAGE: &str =
 /// A member route's request as its handler gets it: the body Node's parsers leave, and
 /// the member whose session it carries, if any.
 struct MemberRequest {
-    body: Value,
+    body: JsValue,
     session: Option<AuthenticatedMember>,
     /// What the session's resolver read of the caller, when one read it.
     props: Option<InteractionProps>,
@@ -664,7 +664,7 @@ async fn read_session(
     state: &WorkflowState,
     raw_query: Option<&str>,
     headers: &HeaderMap,
-    body: Option<&Value>,
+    body: Option<&JsValue>,
 ) -> Result<Option<AuthenticatedMember>, Response> {
     Ok(read_session_and_props(state, raw_query, headers, body)
         .await?
@@ -677,7 +677,7 @@ async fn read_session_and_props(
     state: &WorkflowState,
     raw_query: Option<&str>,
     headers: &HeaderMap,
-    body: Option<&Value>,
+    body: Option<&JsValue>,
 ) -> Result<(Option<AuthenticatedMember>, Option<InteractionProps>), Response> {
     if let Some(token) = node_header_text(headers, "authorization")
         .and_then(|value| value.strip_prefix("Bearer ").map(str::to_string))
@@ -710,7 +710,7 @@ async fn read_session_and_props(
 fn auth_input(
     raw_query: Option<&str>,
     headers: &HeaderMap,
-    body: Option<&Value>,
+    body: Option<&JsValue>,
 ) -> AuthRequestInput {
     let query_params: HashMap<String, String> = express_query(raw_query)
         .into_iter()
@@ -720,7 +720,7 @@ fn auth_input(
         path_params: HashMap::new(),
         query_params,
         headers: headers.clone(),
-        body: body.and_then(Value::as_object).cloned(),
+        body: body.and_then(JsValue::as_object).cloned().map(Map::from),
     }
 }
 
@@ -752,7 +752,11 @@ fn assert_project_member(
 /// `ProjectMiddleware.getProjectId`: the first of the query's `tenantid`, the `tenantid`
 /// and `projectid` headers and the body's `projectId` that is set. One that is not text
 /// is `new ObjectID(value)`'s empty id, which is no project's.
-fn requested_project(raw_query: Option<&str>, headers: &HeaderMap, body: &Value) -> Option<String> {
+fn requested_project(
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    body: &JsValue,
+) -> Option<String> {
     let query = express_query(raw_query);
     [
         query.get("tenantid").cloned(),
@@ -857,7 +861,7 @@ fn answer(result: Result<Response, Response>) -> Response {
 }
 
 /// A run of `workflow_id` with `data`, and nothing else set.
-fn run_request(workflow_id: String, data: Value) -> ExecuteWorkflowRequest {
+fn run_request(workflow_id: String, data: JsValue) -> ExecuteWorkflowRequest {
     ExecuteWorkflowRequest {
         workflow_id,
         workflow_log_id: None,

@@ -211,7 +211,7 @@ async fn runtime_template_oauth_sensitive_and_component_structs_redact_secrets()
     );
     storage.components.insert(
         "step-1".to_string(),
-        json!({ "body": "storage-component-secret-333" }),
+        json!({ "body": "storage-component-secret-333" }).into(),
     );
     assert_redacted(
         &storage,
@@ -231,7 +231,7 @@ async fn runtime_template_oauth_sensitive_and_component_structs_redact_secrets()
     assert_redacted(&token_update, &["fresh-oauth-access-token-444"]);
 
     let mut sensitive = SensitiveValues::new();
-    sensitive.carry_value(&json!("carried-upstream-secret-555"));
+    sensitive.carry_value(&"carried-upstream-secret-555".into());
     assert_redacted(&sensitive, &["carried-upstream-secret-555"]);
 
     let outcome =

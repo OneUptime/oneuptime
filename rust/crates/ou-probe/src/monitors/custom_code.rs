@@ -19,7 +19,7 @@ use ou_sandbox::{
     MAX_CAPTURED_METRICS, MAX_LOG_MESSAGES, MAX_RECURSION_DEPTH,
 };
 use parking_lot::Mutex;
-use serde_json::{Map, Value};
+use serde_json::Map;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -144,7 +144,6 @@ async fn run_script(
 
     let timeout_ms = u64::try_from(options.timeout.as_millis()).unwrap_or(u64::MAX);
     let sandbox_options = SandboxOptions {
-        args: Value::Object(Map::new()),
         script_timeout_ms: timeout_ms.max(1),
         remaining_workflow_ms: options.timeout.is_zero().then_some(0),
         // Its time and its memory bound a script, as the guide says, not how much it computes.
@@ -156,6 +155,7 @@ async fn run_script(
         private_network_hint: options.private_network_hint.clone().unwrap_or_default(),
         project_id: options.project_id.clone(),
         trust_roots,
+        ..SandboxOptions::default()
     };
 
     let start = Instant::now();
@@ -198,11 +198,8 @@ async fn run_script(
     // Only an object's `data` property becomes `result`; primitives (`return 5`) or objects without
     // a `data` key produce `None` (Node's `undefined`).
     let result = if sandbox_result.script_error.is_none() && sandbox_result.has_return_value {
-        sandbox_result
-            .return_value
-            .as_object()
-            .and_then(|obj| obj.get("data"))
-            .map(|data| issuer.redact_value(data))
+        let data = sandbox_result.return_value.get("data");
+        data.map(|data| issuer.redact_value(&data.clone().into()))
     } else {
         None
     };
@@ -227,7 +224,7 @@ mod tests {
     use axum::{http::StatusCode, routing::get, Json, Router};
     use ou_http_kit::AllowlistEntry;
     use ou_sandbox::{SandboxResult, ScriptEngineDriver};
-    use serde_json::json;
+    use serde_json::{json, Value};
     use std::sync::Arc;
     use tokio::net::TcpListener;
     use tokio::sync::Mutex as AsyncMutex;

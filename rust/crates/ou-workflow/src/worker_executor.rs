@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_config::js_json::{JsObject, JsValue};
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{CronOptions, HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::queues::QueueName;
@@ -107,7 +108,7 @@ impl WorkflowJobExecutor {
         let inner = job_data(payload);
 
         // Try direct serde deserialization first (handles full ExecuteWorkflowRequest shapes).
-        if let Ok(req) = serde_json::from_value::<ExecuteWorkflowRequest>(inner.clone()) {
+        if let Ok(req) = ExecuteWorkflowRequest::from_job(inner) {
             if !req.workflow_id.trim().is_empty() {
                 return Ok(req);
             }
@@ -138,8 +139,7 @@ impl WorkflowJobExecutor {
 
         let data = inner
             .get("data")
-            .cloned()
-            .unwrap_or_else(|| Value::Object(Default::default()));
+            .map_or_else(|| JsObject::new().into(), JsValue::from);
 
         let call_chain: Vec<String> = inner
             .get("callChain")
@@ -205,7 +205,7 @@ impl WorkflowJobExecutor {
         let fail_on_unresolved_references =
             inner.get("failOnUnresolvedReferences") == Some(&Value::Bool(true));
 
-        Ok(ExecuteWorkflowRequest {
+        let mut req = ExecuteWorkflowRequest {
             workflow_id,
             workflow_log_id,
             data,
@@ -219,7 +219,9 @@ impl WorkflowJobExecutor {
             timeout_ms,
             started_by_user_id,
             fail_on_unresolved_references,
-        })
+        };
+        req.take_exact_values(inner);
+        Ok(req)
     }
 
     /// Why the run `req` asks for may not start, if it may not: its workflow is gone, archived or
@@ -451,7 +453,7 @@ mod tests {
         let req = ExecuteWorkflowRequest {
             workflow_id: "11111111-1111-4111-8111-111111111111".to_owned(),
             workflow_log_id: None,
-            data: json!({ "source": "manual" }),
+            data: json!({ "source": "manual" }).into(),
             resume_state: None,
             is_test_run: true,
             is_dry_run: false,

@@ -1546,7 +1546,7 @@ async fn pg_run_queue_quota_cache_and_run_as_label_scopes() -> TestResult {
     let req = ExecuteWorkflowRequest {
         workflow_id: "wf-enq-1".to_string(),
         workflow_log_id: None,
-        data: json!({}),
+        data: json!({}).into(),
         resume_state: None,
         is_test_run: false,
         is_dry_run: false,

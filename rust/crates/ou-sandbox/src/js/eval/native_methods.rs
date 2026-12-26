@@ -114,8 +114,8 @@ impl Evaluator {
                         .map(|attrs| attrs.to_json(&self.host.memory))
                         .transpose()?
                         .flatten()
-                        .and_then(|v| match v {
-                            Value::Object(map) => Some(map),
+                        .and_then(|attrs| match attrs {
+                            js_json::JsValue::Object(attrs) => Some(Map::from(attrs)),
                             _ => None,
                         });
                     let kept = attrs.as_ref().map_or(0, |attrs| {

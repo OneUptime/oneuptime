@@ -933,23 +933,24 @@ impl JsValue {
         self.type_of() == "function"
     }
 
-    /// Converts a `serde_json::Value` into a `JsValue`.
-    pub fn from_json(value: &Value) -> Self {
+    /// The script's value of a JSON one, an object's keys in their order.
+    pub fn from_json(value: &Json) -> Self {
         match value {
-            Value::Null => Self::Null,
-            Value::Bool(b) => Self::Bool(*b),
-            Value::Number(n) => Self::Number(n.as_f64().unwrap_or(0.0)),
-            Value::String(s) => Self::string(s.as_str()),
-            Value::Array(arr) => Self::array(arr.iter().map(Self::from_json).collect()),
-            Value::Object(map) => {
-                Self::object_from_entries(map.iter().map(|(k, v)| (k.clone(), Self::from_json(v))))
-            }
+            Json::Null => Self::Null,
+            Json::Bool(flag) => Self::Bool(*flag),
+            Json::Number(number) => Self::Number(*number),
+            Json::String(text) => Self::string(text.as_str()),
+            Json::Array(items) => Self::array(items.iter().map(Self::from_json).collect()),
+            Json::Object(object) => Self::object_from_entries(
+                object
+                    .iter()
+                    .map(|(key, value)| (key, Self::from_json(value))),
+            ),
         }
     }
 
-    /// Converts a `JsValue` into a `serde_json::Value` (`None` for
-    /// `Undefined`/functions). Detects circular references and fails with a
-    /// `TypeError` as V8 does.
+    /// This value as JSON (`None` for `Undefined`/functions), an object's keys in their
+    /// order. Detects circular references and fails with a `TypeError` as V8 does.
     ///
     /// The copy is held to the memory the run has left, each of its values
     /// charged as it is made (an array holding one large string many times is
@@ -957,7 +958,7 @@ impl JsValue {
     /// and objects, past which it fails as V8's `JSON.stringify` does on a value
     /// too deep for its stack ([`TOO_DEEP_TO_COPY`]): whoever reads the copy
     /// walks it on a stack of its own.
-    pub fn to_json(&self, memory: &MemoryTracker) -> Result<Option<Value>, SandboxError> {
+    pub fn to_json(&self, memory: &MemoryTracker) -> Result<Option<Json>, SandboxError> {
         JsonCopy {
             memory,
             taken: 0,
@@ -1001,15 +1002,15 @@ impl JsonCopy<'_> {
         &mut self,
         value: &JsValue,
         depth: usize,
-    ) -> Result<Option<Value>, SandboxError> {
-        self.take(size_of::<Value>())?;
+    ) -> Result<Option<Json>, SandboxError> {
+        self.take(size_of::<Json>())?;
         Ok(match value {
             JsValue::Native(NativeHandle::Date(time)) => match date::iso_string(*time.lock()) {
                 Some(iso) => {
                     self.take(iso.len())?;
-                    Some(Value::String(iso))
+                    Some(Json::String(iso))
                 }
-                None => Some(Value::Null),
+                None => Some(Json::Null),
             },
             JsValue::BigInt(_) => {
                 return Err(SandboxError::RuntimeError(
@@ -1028,13 +1029,13 @@ impl JsonCopy<'_> {
                 | NativeHandle::DataView(_),
             )
             | JsValue::RegExp(_)
-            | JsValue::Promise(_) => Some(Value::Object(Map::new())),
+            | JsValue::Promise(_) => Some(JsonObject::new().into()),
             JsValue::Native(NativeHandle::TypedArray(ta)) => {
                 if depth >= MAX_VALUE_DEPTH {
                     return Err(SandboxError::RuntimeError(TOO_DEEP_TO_COPY.to_string()));
                 }
                 let bytes = ta.buffer.lock();
-                let mut out = Map::new();
+                let mut out = JsonObject::new();
                 for i in 0..ta.length {
                     let element = ta.kind.read_element(&bytes, ta.byte_offset, i);
                     if let Some(jv) = self.copy(&element, depth + 1)? {
@@ -1043,7 +1044,7 @@ impl JsonCopy<'_> {
                         out.insert(key, jv);
                     }
                 }
-                Some(Value::Object(out))
+                Some(out.into())
             }
             JsValue::Native(NativeHandle::Proxy(p)) => {
                 if depth >= MAX_VALUE_DEPTH {
@@ -1052,47 +1053,36 @@ impl JsonCopy<'_> {
                 return self.copy(&p.target, depth + 1);
             }
             JsValue::Native(_) => None,
-            JsValue::Null => Some(Value::Null),
-            JsValue::Bool(b) => Some(Value::Bool(*b)),
-            JsValue::Number(n) => {
-                if !n.is_finite() {
-                    Some(Value::Null)
-                } else if n.fract() == 0.0 && *n >= (i64::MIN as f64) && *n < (i64::MAX as f64) {
-                    Some(Value::Number(Number::from(*n as i64)))
-                } else {
-                    Number::from_f64(*n)
-                        .map(Value::Number)
-                        .or(Some(Value::Null))
-                }
-            }
+            JsValue::Null => Some(Json::Null),
+            JsValue::Bool(b) => Some(Json::Bool(*b)),
+            JsValue::Number(n) if n.is_finite() => Some(Json::Number(*n)),
+            JsValue::Number(_) => Some(Json::Null),
             JsValue::String(s) => {
                 self.take(s.len())?;
-                Some(Value::String(s.to_string()))
+                Some(Json::String(s.to_string()))
             }
             JsValue::Bytes(bytes) => {
                 self.take(bytes.len().saturating_mul(BYTE_ENTRY_BYTES))?;
-                Some(Value::Object(
-                    bytes
-                        .iter()
-                        .enumerate()
-                        .map(|(index, byte)| (index.to_string(), Value::from(*byte)))
-                        .collect(),
-                ))
+                let entry = |(index, byte): (usize, &u8)| {
+                    (index.to_string(), Json::Number(f64::from(*byte)))
+                };
+                let bytes: JsonObject = bytes.iter().enumerate().map(entry).collect();
+                Some(bytes.into())
             }
             JsValue::Array(cell) => {
                 self.enter(cell.addr(), depth)?;
                 let items = cell.snapshot();
                 let mut out = Vec::with_capacity(items.len());
                 for item in &items {
-                    out.push(self.copy(item, depth + 1)?.unwrap_or(Value::Null));
+                    out.push(self.copy(item, depth + 1)?.unwrap_or_default());
                 }
                 self.visited.pop();
-                Some(Value::Array(out))
+                Some(Json::Array(out))
             }
             JsValue::Object(cell) => {
                 self.enter(cell.addr(), depth)?;
                 let entries = cell.lock().enumerable_entries_cloned();
-                let mut out = Map::new();
+                let mut out = JsonObject::new();
                 for (k, v) in entries {
                     if is_symbol_property_key(&k) {
                         continue;
@@ -1103,7 +1093,7 @@ impl JsonCopy<'_> {
                     }
                 }
                 self.visited.pop();
-                Some(Value::Object(out))
+                Some(out.into())
             }
         })
     }
