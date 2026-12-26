@@ -97,6 +97,8 @@ Kriterier afgør, hvornår zonen tæller som online, forringet eller offline, og
 | **DNSSEC-resolverkonsensus (AD-flag)** | **Sand**, **Falsk** | Hver resolver i **Resolvere** returnerer AD-flaget. |
 | **DNSSEC-navneservere er konsistente** | **Sand**, **Falsk** | Hver autoritativ navneserver svarer med det samme SOA-serienummer. Altid **Sand**, så længe **Kontroller navneserverkonsistens** er slået fra. |
 
+En kontrol, der mislykkes, for eksempel fordi tiden løb ud, har ikke læst zonen. **DNSSEC-kæde er gyldig** er så **Falsk**, og hændelsen siger, hvorfor kontrollen mislykkedes; de andre filtre matcher hverken **Sand** eller **Falsk**.
+
 Med to eller flere filtre afgør **Matchbetingelse**, om **Alle** skal matche, eller om **Enhver** af dem er nok. Et kriteriums **Handlinger** afgør, hvad det gør: ændrer monitorens status, opretter en advarsel, erklærer en hændelse eller flere af disse.
 
 ### Standardkriterier

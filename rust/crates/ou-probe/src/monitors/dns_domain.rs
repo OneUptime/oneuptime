@@ -878,7 +878,6 @@ fn are_nameservers_consistent(checks: &[DnssecNameserverCheck]) -> bool {
 struct DnssecTimeBudget {
     per_leg: Duration,
     deadline: Instant,
-    ran_out_of_time: bool,
 }
 
 impl DnssecTimeBudget {
@@ -887,20 +886,18 @@ impl DnssecTimeBudget {
         Self {
             per_leg,
             deadline: Instant::now() + total,
-            ran_out_of_time: false,
         }
     }
 
-    fn next_leg_timeout(&mut self) -> Option<Duration> {
-        let now = Instant::now();
-        if now >= self.deadline {
-            self.ran_out_of_time = true;
-            return None;
-        }
-        Some(
-            self.per_leg
-                .min(self.deadline.saturating_duration_since(now)),
-        )
+    /// How long the next query may take. `None` leaves it out: the deadline has passed.
+    fn next_leg_timeout(&self) -> Option<Duration> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        Some(self.per_leg.min(left)).filter(|timeout| !timeout.is_zero())
+    }
+
+    /// Whether the deadline has passed: the last query was cut short by it, or left out.
+    fn has_run_out(&self) -> bool {
+        Instant::now() >= self.deadline
     }
 }
 
@@ -930,7 +927,7 @@ pub(crate) async fn check_dnssec_with_ns_resolver(
         }
     };
 
-    let mut budget = DnssecTimeBudget::new(timeout);
+    let budget = DnssecTimeBudget::new(timeout);
 
     // Leg 1: DNSKEY from primary resolver.
     let dnskeys: Vec<DnssecKeyRecord> = match budget.next_leg_timeout() {
@@ -1051,18 +1048,29 @@ pub(crate) async fn check_dnssec_with_ns_resolver(
 
     // Leg 5: Authoritative nameserver consistency check (only when enabled).
     let (nameserver_checks, failed_lookups) = match ns_resolver {
-        Some(resolver) => {
-            check_nameserver_consistency(domain, primary, &mut budget, resolver).await
-        }
+        Some(resolver) => check_nameserver_consistency(domain, primary, &budget, resolver).await,
         None => (Vec::new(), Duration::ZERO),
     };
 
     // Without the wait for names that gave no address: on a probe that projects share, it would
     // tell a name that does not exist from one that is not answered.
     let elapsed_ms = start.elapsed().saturating_sub(failed_lookups).as_secs_f64() * 1000.0;
-    let all_resolvers_failed =
-        !resolver_checks.is_empty() && resolver_checks.iter().all(|c| c.error.is_some());
-    let mut resp = evaluate_dnssec_with_options(
+    if budget.has_run_out() {
+        let limit = timeout.saturating_mul(DNSSEC_TOTAL_TIMEOUT_MULTIPLIER);
+        let cause = format!(
+            "DNSSEC check did not finish within its overall budget of {}ms.",
+            limit.as_millis()
+        );
+        // What was read in that time is no verdict about the zone. Who answered, and who did
+        // not, shows whom to leave out.
+        return DnssecMonitorResponse {
+            is_timeout: Some(true),
+            resolver_checks,
+            nameserver_checks,
+            ..dnssec_not_read(domain, cause, elapsed_ms)
+        };
+    }
+    evaluate_dnssec_with_options(
         DnssecEvaluationInput {
             domain_name: domain,
             dnskeys,
@@ -1074,22 +1082,7 @@ pub(crate) async fn check_dnssec_with_ns_resolver(
             now: Utc::now(),
         },
         ns_resolver.is_some(),
-    );
-    if budget.ran_out_of_time
-        && resp.dnskeys.is_empty()
-        && resp.parent_ds_records.is_empty()
-        && (resp.resolver_checks.is_empty() || all_resolvers_failed)
-    {
-        resp.is_online = false;
-        resp.is_timeout = Some(true);
-        resp.failure_cause = format!(
-            "DNSSEC check timed out after {}ms.",
-            timeout
-                .saturating_mul(DNSSEC_TOTAL_TIMEOUT_MULTIPLIER)
-                .as_millis()
-        );
-    }
-    resp
+    )
 }
 
 /// Asks each of `domain`'s nameservers for its SOA record, and measures how long the names of
@@ -1097,7 +1090,7 @@ pub(crate) async fn check_dnssec_with_ns_resolver(
 async fn check_nameserver_consistency(
     domain: &str,
     primary: SocketAddr,
-    budget: &mut DnssecTimeBudget,
+    budget: &DnssecTimeBudget,
     ns_resolver: &dyn HostResolver,
 ) -> (Vec<DnssecNameserverCheck>, Duration) {
     let mut failed_lookups = Duration::ZERO;

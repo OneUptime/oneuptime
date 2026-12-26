@@ -97,6 +97,8 @@ I criteri decidono quando la zona conta come online, degradata o offline, e se q
 | **Consenso dei risolutori DNSSEC (flag AD)** | **Vero**, **Falso** | Ogni resolver in **Risolutori** restituisce il flag AD. |
 | **Nameserver DNSSEC coerenti** | **Vero**, **Falso** | Ogni nameserver autorevole risponde con lo stesso numero di serie SOA. Sempre **Vero** finché **Verifica la coerenza dei nameserver** è disattivato. |
 
+Un controllo che non riesce, per esempio perché esaurisce il tempo, non ha letto la zona. **Catena DNSSEC valida** è allora **Falso**, e l'incidente dice perché il controllo non è riuscito; gli altri filtri non corrispondono né a **Vero** né a **Falso**.
+
 Con due o più filtri, **Condizione di corrispondenza** decide se devono corrispondere **Tutti** o se basta **Qualsiasi** filtro. Le **Azioni** di un criterio decidono cosa fa: cambiare lo stato del monitor, creare un avviso, dichiarare un incidente, o più di queste cose.
 
 ### Criteri predefiniti
