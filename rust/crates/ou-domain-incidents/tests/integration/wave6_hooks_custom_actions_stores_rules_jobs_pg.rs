@@ -67,7 +67,9 @@ use ou_domain_incidents::state::{
 };
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
-use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
+use ou_model_hooks::{
+    register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
+};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
@@ -1469,8 +1471,16 @@ async fn wave6_owner_runbook_rules_alert_fallback_and_grouping_buffer_pg() -> Te
     .bind(s.monitor_id)
     .execute(&pool)
     .await?;
-    let air_res =
-        evaluate_alert_incident_rules(&pool, &service, SECRET, s.project_id, alert_id, now).await?;
+    let air_res = evaluate_alert_incident_rules(
+        &pool,
+        &service,
+        SECRET,
+        &DashboardUrl::default(),
+        s.project_id,
+        alert_id,
+        now,
+    )
+    .await?;
     let declared_inc = match air_res {
         AlertIncidentRuleResult::DeclaredIncident(id) => id,
         other => return Err(format!("expected DeclaredIncident, got {other:?}").into()),

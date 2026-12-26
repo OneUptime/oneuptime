@@ -75,7 +75,9 @@ use ou_domain_incidents::who_is_told::levels::LevelReader;
 use ou_domain_incidents::who_is_told::model::Channel;
 use ou_domain_incidents::who_is_told::people::read_fallback_channels;
 use ou_domain_incidents::who_is_told::targets::NotPaged;
-use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
+use ou_model_hooks::{
+    register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
+};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
@@ -2489,8 +2491,16 @@ async fn wave10_who_is_told_rules_sla_and_custom_channel_actions_pg() -> TestRes
     .bind(s.alert_sev_minor)
     .execute(&pool)
     .await?;
-    let air =
-        evaluate_alert_incident_rules(&pool, &svc, SECRET, s.project_id, ord_alert, now).await?;
+    let air = evaluate_alert_incident_rules(
+        &pool,
+        &svc,
+        SECRET,
+        &DashboardUrl::default(),
+        s.project_id,
+        ord_alert,
+        now,
+    )
+    .await?;
     assert!(matches!(air, AlertIncidentRuleResult::DeclaredIncident(_)));
 
     // 5. custom_channel_actions.rs: Escalate when user not paged (NotPaged), Resolve on project with NO resolved state!

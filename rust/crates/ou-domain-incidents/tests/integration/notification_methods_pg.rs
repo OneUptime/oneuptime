@@ -674,7 +674,7 @@ impl Server {
 
 /// A mail server that keeps what it is sent.
 #[derive(Debug, Clone, Default)]
-struct Mailbox(Arc<Mutex<Vec<EmailMessage>>>);
+pub(crate) struct Mailbox(pub(crate) Arc<Mutex<Vec<EmailMessage>>>);
 
 #[async_trait]
 impl MailTransport for Mailbox {
@@ -704,7 +704,7 @@ impl MailTransports for Mailbox {
 }
 
 /// The mail service of a server that sends its email to `mailbox`.
-fn mail_service(service: &Arc<PgService>, mailbox: &Mailbox) -> MailService {
+pub(crate) fn mail_service(service: &Arc<PgService>, mailbox: &Mailbox) -> MailService {
     MailService::new(
         Arc::new(PgEmailStore::new(Arc::clone(service))),
         Arc::new(mailbox.clone()),

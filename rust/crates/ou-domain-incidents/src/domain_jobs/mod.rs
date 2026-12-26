@@ -35,6 +35,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{CreateBy, InteractionProps};
+use ou_model_hooks::DashboardUrl;
 use ou_workers::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec,
 };
@@ -183,6 +184,7 @@ pub async fn declare_incidents_when_wait_is_up(
         return Ok(0);
     }
     let now = Utc::now();
+    let dashboard_url = DashboardUrl::from_env(&deps.env);
     let mut after_id: Option<Uuid> = None;
     let mut processed = 0u64;
 
@@ -220,6 +222,7 @@ pub async fn declare_incidents_when_wait_is_up(
                 &deps.pool,
                 &deps.service,
                 deps.service.encryption_secret(),
+                &dashboard_url,
                 *project_id,
                 *alert_id,
                 now,
