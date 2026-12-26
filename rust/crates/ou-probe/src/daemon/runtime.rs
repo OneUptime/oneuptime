@@ -1,7 +1,16 @@
 //! Probe daemon runtime lifecycle, HTTP/OTLP listeners, polling loops, and passive receivers.
 
 use super::*;
+use ou_config::EVERY_ADDRESS;
 use ou_runtime::app_metrics::process;
+use ou_runtime::listen::{address, listen};
+
+/// Opens a port the probe answers HTTP on. On every IPv4 address (`0.0.0.0`, the default) it
+/// answers over IPv6 too, as its receivers listen ([`crate::receivers::ListenAddresses`]).
+async fn listen_for_http(host: &str, port: u16) -> std::io::Result<TcpListener> {
+    let is_default = host.trim() == "0.0.0.0";
+    listen(if is_default { EVERY_ADDRESS } else { host }, port).await
+}
 
 impl ProbeDaemon {
     /// Runs the full probe daemon lifecycle until `shutdown` fires, then drains cleanly.
@@ -206,8 +215,8 @@ impl ProbeDaemon {
                 device_poll_places: Arc::clone(&self.device_poll_places),
             },
         );
-        let control_addr = format!("{}:{}", self.config.bind_host, self.config.port);
-        let control_listener = TcpListener::bind(&control_addr)
+        let control_addr = address(&self.config.bind_host, self.config.port);
+        let control_listener = listen_for_http(&self.config.bind_host, self.config.port)
             .await
             .map_err(|e| format!("failed to bind probe control server {control_addr}: {e}"))?;
         let local_control_addr = control_listener
@@ -232,8 +241,8 @@ impl ProbeDaemon {
                 .prometheus_port
                 .filter(|&p| p != self.config.port)
             {
-                let prom_addr = format!("{}:{prom_port}", self.config.prometheus_host);
-                match TcpListener::bind(&prom_addr).await {
+                let prom_addr = address(&self.config.prometheus_host, prom_port);
+                match listen_for_http(&self.config.prometheus_host, prom_port).await {
                     Ok(listener) => {
                         let prom_state = runtime_state.clone();
                         let prom_router = axum::Router::new().route(
@@ -287,8 +296,8 @@ impl ProbeDaemon {
         if let Some(ingress_port) = self.config.ingress_port {
             let ingress_state = IngressState::new(&self.config, self.client.clone())?;
             let ingress_router = build_incoming_request_ingress_router(ingress_state);
-            let ingress_addr = format!("{}:{ingress_port}", self.config.bind_host);
-            match TcpListener::bind(&ingress_addr).await {
+            let ingress_addr = address(&self.config.bind_host, ingress_port);
+            match listen_for_http(&self.config.bind_host, ingress_port).await {
                 Ok(listener) => {
                     let ing_shutdown = shutdown.clone();
                     bg_tasks.spawn(

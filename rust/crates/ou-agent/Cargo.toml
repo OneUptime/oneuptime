@@ -37,6 +37,7 @@ ou-db-ch.workspace = true
 # Without its feature `openssl`: the agent is built for Windows, macOS and FreeBSD too, and makes its
 # TLS connections with rustls.
 ou-http-kit.workspace = true
+ou-runtime.workspace = true
 # OS native CA store + SSL_CERT_FILE / SSL_CERT_DIR parity with Go InfrastructureAgent.
 rustls-native-certs.workspace = true
 # The kubectl policy the k8s-ai collector enforces, without the Runner and

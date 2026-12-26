@@ -13,13 +13,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
 use chrono::{DateTime, Utc};
+use ou_runtime::listen::listen;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 pub use crate::ai_agent::status::{AiAgentStatus, ClusterStatus};
@@ -522,14 +522,15 @@ pub fn health_router(state: Arc<HealthState>) -> Router {
         .with_state(state)
 }
 
-/// Starts the local health HTTP server bound to `addr`, stopping cleanly when
+/// Starts the local health HTTP server on `port` of `host` ([`listen`]), stopping cleanly when
 /// `shutdown` transitions to `true`. Returns the actual bound address and join handle.
 pub async fn start_health_server(
-    addr: SocketAddr,
+    host: &str,
+    port: u16,
     state: Arc<HealthState>,
     mut shutdown: watch::Receiver<bool>,
 ) -> std::io::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
-    let listener = TcpListener::bind(addr).await?;
+    let listener = listen(host, port).await?;
     let local_addr = listener.local_addr()?;
     let router = health_router(state);
     let handle = tokio::spawn(async move {
@@ -648,8 +649,7 @@ mod tests {
         let state = Arc::new(HealthState::new("test-agent"));
         state.set_ready(true);
         let (tx, rx) = watch::channel(false);
-        let addr: SocketAddr = "127.0.0.1:0".parse()?;
-        let (bound, handle) = start_health_server(addr, state, rx).await?;
+        let (bound, handle) = start_health_server("127.0.0.1", 0, state, rx).await?;
 
         let resp = reqwest::get(format!("http://{bound}/livez")).await?;
         assert_eq!(resp.status(), StatusCode::OK);
@@ -663,10 +663,39 @@ mod tests {
     async fn start_health_server_stops_at_once_when_shutdown_was_already_requested(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (_tx, rx) = watch::channel(true);
-        let addr: SocketAddr = "127.0.0.1:0".parse()?;
-        let (_, handle) =
-            start_health_server(addr, Arc::new(HealthState::new("test-agent")), rx).await?;
+        let state = Arc::new(HealthState::new("test-agent"));
+        let (_, handle) = start_health_server("127.0.0.1", 0, state, rx).await?;
         tokio::time::timeout(std::time::Duration::from_secs(5), handle).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_a_setting_the_port_answers_over_ipv4_and_over_ipv6(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::config::{default_health_host_for_collectors, CollectorKind};
+        let mut loopbacks = vec!["127.0.0.1"];
+        if std::net::TcpListener::bind("[::1]:0").is_ok() {
+            loopbacks.push("[::1]");
+        } else {
+            eprintln!("not asked over IPv6: this host has none");
+        }
+        for kind in [
+            CollectorKind::K8sLogs,
+            CollectorKind::K8sCost,
+            CollectorKind::K8sAi,
+        ] {
+            let state = Arc::new(HealthState::new("test-agent"));
+            let (stop, stopped) = watch::channel(false);
+            let host = default_health_host_for_collectors(&[kind]);
+            let (bound, handle) = start_health_server(host, 0, state, stopped).await?;
+            for loopback in &loopbacks {
+                let url = format!("http://{loopback}:{}/livez", bound.port());
+                let answer = reqwest::get(&url).await?;
+                assert_eq!(answer.status(), StatusCode::OK, "{url} of {kind:?}");
+            }
+            stop.send(true)?;
+            joined(handle).await?;
+        }
         Ok(())
     }
 
