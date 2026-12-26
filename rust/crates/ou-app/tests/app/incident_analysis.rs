@@ -1,6 +1,7 @@
 //! An incident that OneUptime AI analysed, on a server as `ou_app::compose` builds it: how long
 //! it waited is among the metrics that a person charts (#17978), and what is around it is told
 //! before the first question (#17985), also what was changed in its cloud a moment ago (#18100).
+//! And an alert on a late table: which run failed, and what is late upstream (#18162).
 
 use std::sync::Arc;
 
@@ -14,12 +15,13 @@ use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{
     execute_queued_ai_run, ClickHouseQueryClient, HttpClickHouseQueryClient, QueuedRunServices,
-    StopReason, AI_INCIDENT_INVESTIGATION_FEATURE,
+    StopReason, AI_ALERT_INVESTIGATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
 };
 use ou_app::investigation_facts::ServerInvestigationFacts;
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::cloud_reads::look_back::{LookBackDeps, LOOK_BACK_MAX_DURATION};
@@ -45,12 +47,13 @@ struct AnswersAtOnce {
 }
 
 impl AnswersAtOnce {
-    /// What the investigation of an incident is asked first.
+    /// What the investigation of an incident or an alert is asked first.
     fn first_question(&self) -> TestResult<String> {
         let asked = self.asked.lock();
-        let first = asked
-            .iter()
-            .find(|request| request.feature == AI_INCIDENT_INVESTIGATION_FEATURE);
+        let first = asked.iter().find(|request| {
+            request.feature == AI_INCIDENT_INVESTIGATION_FEATURE
+                || request.feature == AI_ALERT_INVESTIGATION_FEATURE
+        });
         let question = first.and_then(|request| request.messages.get(1));
         let question = question.ok_or("the model was not asked")?;
         Ok(question.content.clone())
@@ -352,5 +355,80 @@ async fn an_investigation_is_told_what_was_changed_in_the_cloud_just_before_its_
         changes.contains("ec2:StopInstances on web-1"),
         "it is not in:\n{changes}"
     );
+    Ok(())
+}
+
+/// The run that left a table late is told before the first question, without the password that its
+/// error holds, and the table upstream that is late too; the deploys that could not be read are not
+/// told as none.
+#[tokio::test]
+async fn an_alert_on_a_late_table_is_investigated_from_the_run_that_failed_and_the_table_upstream(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let facts = ServerInvestigationFacts {
+        service: Arc::new(service),
+        pool: pool.clone(),
+        clickhouse: ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?,
+        clouds: None,
+    };
+    assert!(install_investigation_facts(Arc::new(facts)));
+
+    let [project, alert, run, store] = [(); 4].map(|()| Uuid::new_v4());
+    let [raw, revenue, build, writer] = [(); 4].map(|()| Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r##"INSERT INTO "Project" ("_id", version, name, slug)
+            VALUES ('{project}', 1, 'Shop', 'shop-{project}');
+            INSERT INTO "AlertState" ("_id", version, "projectId", name, color, "order", "isCreatedState", "isAcknowledgedState", "isResolvedState")
+            VALUES ('{project}', 1, '{project}', 'Identified', '#ef4444', 1, TRUE, FALSE, FALSE);
+            INSERT INTO "AlertSeverity" ("_id", version, "projectId", name, slug, color, "order")
+            VALUES ('{project}', 1, '{project}', 'High', 'high', '#ef4444', 1);
+            INSERT INTO "Alert" ("_id", version, "projectId", title, "currentAlertStateId", "alertSeverityId", "createdAt")
+            VALUES ('{alert}', 1, '{project}', 'daily_revenue is late', '{project}', '{project}', now() - interval '10 minutes');
+            INSERT INTO "DataStore" ("_id", version, "projectId", name, "storeKey", kind)
+            VALUES ('{store}', 1, '{project}', 'Warehouse', 'manual:wh', 'PostgreSQL');
+            INSERT INTO "DataAsset" ("_id", version, "projectId", "dataStoreId", "dataStoreName", "assetKey", "schemaName", name, "updateIntervalInSeconds", "lastChangedAt")
+            VALUES ('{raw}', 1, '{project}', '{store}', 'Warehouse', 'raw.orders', 'raw', 'orders', 3600, now() - interval '24 hours'),
+                   ('{revenue}', 1, '{project}', '{store}', 'Warehouse', 'analytics.daily_revenue', 'analytics', 'daily_revenue', 3600, now() - interval '24 hours');
+            INSERT INTO "DataPipeline" ("_id", version, "projectId", "jobNamespace", "jobName", "pipelineKey")
+            VALUES ('{build}', 1, '{project}', 'airflow', 'dbt_build', 'airflow/dbt_build');
+            INSERT INTO "DataPipelineRun" (version, "projectId", "dataPipelineId", "runId", state, "startedAt", "errorMessage")
+            VALUES (1, '{project}', '{build}', 'run-1', 'FAIL', now() - interval '3 hours', 'refused with password=Kf83hSjw92Lq');
+            INSERT INTO "DataAssetLineage" (version, "projectId", "upstreamDataAssetId", "downstreamDataAssetId", "dataPipelineId", "edgeKey", source, "firstSeenAt", "lastSeenAt")
+            VALUES (1, '{project}', '{raw}', '{revenue}', '{build}', 'e1', 'Pipeline', now(), now());
+            INSERT INTO "Service" ("_id", version, "projectId", name, slug)
+            VALUES ('{writer}', 1, '{project}', 'orders-api', 'orders-api');
+            INSERT INTO "DataAssetUsage" (version, "projectId", "dataAssetId", "dataStoreId", "serviceId", "serviceName", "accessKind", "usageKey", "callCount", "errorCount", "firstSeenAt", "lastSeenAt")
+            VALUES (1, '{project}', '{revenue}', '{store}', '{writer}', 'orders-api', 'Write', 'orders-api:Write', 120, 3, now(), now() - interval '1 hour');
+            INSERT INTO "DataAlert" (version, "projectId", "alertId", "dataAssetId")
+            VALUES (1, '{project}', '{alert}', '{revenue}');
+            INSERT INTO "AIRun" ("_id", version, "projectId", "runType", status, "triggeredByAlertId", "startedAt")
+            VALUES ('{run}', 1, '{project}', 'Investigation', 'Running', '{alert}', now());"##
+    )))
+    .execute(&pool)
+    .await?;
+
+    let model = Arc::new(AnswersAtOnce::default());
+    investigate(&pool, None, run, &model).await?;
+    let question = model.first_question()?;
+    let (_, data) = question
+        .split_once("\n\n## Data Observability: this is a data alert\n")
+        .ok_or_else(|| format!("nothing is told of its data in:\n{question}"))?;
+    for told in [
+        "- The table: analytics.daily_revenue (Warehouse) is late by 22 hours",
+        "  - orders-api: 120 writes, 3 of them failed; last seen 1 hour ago (",
+        "\n- The deploys and other changes of those services could not be read, so ",
+        "  Upstream, what it is built from: 1 table, 1 with a problem.\n  - raw.orders, 1 step up: late by 22 hours.",
+        "- The pipeline airflow/dbt_build writes this table. Its runs since the day before the alert, newest first:\n  - FAIL, started 3 hours ago (",
+        ", error: refused with password",
+    ] {
+        assert!(data.contains(told), "{told}\nis not in:\n{data}");
+    }
+    for never in ["Kf83hSjw92Lq", "No deploy"] {
+        assert!(!question.contains(never), "{never} is in:\n{question}");
+    }
     Ok(())
 }

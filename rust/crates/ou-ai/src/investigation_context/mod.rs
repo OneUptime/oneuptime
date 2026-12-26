@@ -1,9 +1,10 @@
 //! What an investigation of an incident or an alert is told before its first question, beside the
 //! record itself (`crate::investigation_engine::record_summary`): that the same happened before
 //! and what fixed it, the infrastructure the record is linked to and the alerts on it, the SLOs
-//! its users rely on, what changed shortly before, the security case behind it, and what of its
-//! infrastructure can be looked at directly. The parts of Node's `IncidentInvestigationRunner` and
-//! `AlertInvestigationRunner`, in their order and words.
+//! its users rely on, what changed shortly before, the security case behind it, what of its
+//! infrastructure can be looked at directly, and what is next to the data that an alert is about.
+//! The parts of Node's `IncidentInvestigationRunner` and `AlertInvestigationRunner`, in their order
+//! and words.
 //!
 //! Everyone who may see the record reads the report, so each part is read for all of them
 //! ([`RunReaders`]): what one of them may not see is not named. Any part that cannot be read is
@@ -13,6 +14,7 @@
 
 mod access;
 mod changes;
+mod data_alert;
 mod impact;
 pub(crate) mod linked_infrastructure;
 pub(crate) mod log_stall;
@@ -174,6 +176,8 @@ pub(crate) async fn read(
     context.reach = CommandReach::new(clusters, resources);
     let optics = transceivers::section(&reads, &subject).await.map(Some);
     context.add(read_or_none(optics, "transceivers", &subject));
+    let data = data_alert::section(&reads, &subject).await.map(Some);
+    context.add(read_or_none(data, "data", &subject));
     Ok(context)
 }
 

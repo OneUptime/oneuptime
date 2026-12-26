@@ -1,6 +1,7 @@
 //! What an investigation of an incident or an alert is told that this crate cannot read itself:
-//! which security cases name what it affects, what is wrong on its OpenStack cloud, and what was
-//! changed in the clouds of its resources just before. Their readers are `ou-domain-platform`'s and
+//! which security cases name what it affects, what is wrong on its OpenStack cloud, what was
+//! changed in the clouds of its resources just before, and what is next to the table or the
+//! pipeline that a data alert is about. Their readers are `ou-domain-platform`'s and
 //! `ou-domain-core`'s, which this crate does not depend on, so the server installs them as it
 //! starts, in every role.
 //!
@@ -48,6 +49,11 @@ pub trait InvestigationFacts: Debug + Send + Sync {
     /// changes, as the regular reads of their accounts may not have come to it yet. What stops it
     /// is logged.
     async fn read_cloud_changes(&self, clouds: InvestigatedClouds<'_>);
+
+    /// The section about the data of the alert `alert_id`: the runs of the pipelines that write
+    /// its table, what else writes it, and what it is built from. Empty for an alert that is about
+    /// no data. A part that cannot be read is left out.
+    async fn data_alert(&self, alert_id: Uuid, audience: &ReadAudience) -> Result<String, String>;
 }
 
 /// The cloud resources that an investigated incident or alert is linked to.
