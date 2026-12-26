@@ -20,8 +20,7 @@ use crate::engine::{
 use crate::principal::{RunAsGrant, RunPrincipal};
 use crate::record_fields::RecordFields;
 use crate::redaction::{
-    get_secret_values_for_redaction, get_secret_workflow_variable_values, redact_sensitive_fields,
-    SensitiveValues,
+    get_secret_workflow_variable_values, redact_sensitive_fields, texts_to_hide, SensitiveValues,
 };
 use crate::run_as;
 use crate::run_memory::RunMemory;
@@ -406,7 +405,7 @@ impl<'a> WorkflowRunState<'a> {
         }
 
         let secrets = get_secret_workflow_variable_values(&variables);
-        let hidden = get_secret_values_for_redaction(secrets.iter().map(String::as_str));
+        let hidden = texts_to_hide(&secrets, &SensitiveValues::default());
         let log = RunLog::going_on(
             waited.map_or("", |l| l.logs.as_str()),
             engine.config.max_log_chars,

@@ -3,6 +3,7 @@
 //! `SensitiveValues.ts`, and `RunWorkflow.ts`.
 
 use crate::js::{self, JsonValue, View};
+use crate::template::serialize_value_for_json_string;
 use crate::types::{WorkflowVariable, WorkflowVariableType};
 use ou_config::js_json::{self, JsObject, JsValue};
 use serde_json::{Map, Value};
@@ -25,6 +26,10 @@ pub const MIN_CARRIED_PIECE_LENGTH: usize = 32;
 /// Secrets longer than this are cut out of text one at a time before the
 /// shorter ones are matched (`LONG_REDACTED_VALUE_LENGTH`).
 pub const LONG_REDACTED_VALUE_LENGTH: usize = 256;
+
+/// The longest sensitive value, in bytes, that is looked for as JSON writes it too. In a longer
+/// one, such as a list of files, each text is looked for on its own.
+const MAX_CARRIED_LENGTH_IN_JSON: usize = 64 * 1024;
 
 /// `text` from UTF-16 unit `start` on, starting on a whole character.
 fn utf16_suffix(text: &str, start: usize) -> &str {
@@ -114,6 +119,35 @@ pub fn get_secret_workflow_variable_values(variables: &[WorkflowVariable]) -> Ve
         }
     }
     get_secret_values_for_redaction(raw)
+}
+
+/// All that a run takes out of what it writes, the longest first: the `secrets` of its variables
+/// and what its steps marked `sensitive`, as they are and as JSON writes them.
+pub(crate) fn texts_to_hide(secrets: &[String], sensitive: &SensitiveValues) -> Vec<String> {
+    let carried = sensitive.texts();
+    let may_be_in_json = |text: &&String| text.len() <= MAX_CARRIED_LENGTH_IN_JSON;
+    let in_json: Vec<String> = secrets
+        .iter()
+        .chain(carried.iter().filter(may_be_in_json))
+        .flat_map(|text| as_json_writes_it(text))
+        .collect();
+    let all = secrets.iter().chain(&carried).chain(&in_json);
+    get_secret_values_for_redaction(all.map(String::as_str))
+}
+
+/// How `text` stands in JSON, where that is not how it is: in a string, in one between single
+/// quotes, which a setting in JSON5 may have, and in a string that holds JSON itself.
+fn as_json_writes_it(text: &str) -> Vec<String> {
+    let in_json = serialize_value_for_json_string(text);
+    let mut forms = Vec::new();
+    if text.contains('\'') {
+        forms.push(in_json.replace('\'', "\\'"));
+    }
+    if in_json != text {
+        forms.push(serialize_value_for_json_string(&in_json));
+        forms.push(in_json);
+    }
+    forms
 }
 
 /// Replaces each short secret where it starts, as one regular expression
@@ -537,6 +571,49 @@ mod tests {
     fn secrets_are_sorted_longest_first_in_utf16_units_keeping_ties_in_order() {
         let sorted = get_secret_values_for_redaction(["xy", "ééé", "", "abcd", "ab", "xy", "😀"]);
         assert_eq!(sorted, ["abcd", "ééé", "xy", "ab", "😀"]);
+    }
+
+    // A private key has line breaks, which JSON writes as `\n`.
+    #[test]
+    fn a_secret_is_hidden_as_json_writes_it_too() {
+        let secret = "-----BEGIN KEY-----\nMII\\B's \"x\"\u{1b}\n-----END KEY-----\n";
+        let mut sensitive = SensitiveValues::new();
+        let marked = "a \"marked\" value";
+        let device = json!({ "note": "a note of more than\nthirty-two characters" });
+        sensitive.carry_value(&marked.into());
+        sensitive.carry_value(&device.clone().into());
+        let hidden = texts_to_hide(&[secret.to_string()], &sensitive);
+
+        let once = json!({ "key": secret, "marked": marked, "title": "Disk \"db-1\"" });
+        let twice = json!({ "text": once.to_string() });
+        let single = serialize_value_for_json_string(secret).replace('\'', "\\'");
+        let cases = [
+            (format!("Key: {secret}."), "Key: [REDACTED]."),
+            (
+                once.to_string(),
+                r#"{"key":"[REDACTED]","marked":"[REDACTED]","title":"Disk \"db-1\""}"#,
+            ),
+            (
+                twice.to_string(),
+                r#"{"text":"{\"key\":\"[REDACTED]\",\"marked\":\"[REDACTED]\",\"title\":\"Disk \\\"db-1\\\"\"}"}"#,
+            ),
+            (format!("{{ key: '{single}' }}"), "{ key: '[REDACTED]' }"),
+            // A sensitive object, whole and its long texts.
+            (
+                json!({ "text": device.to_string() }).to_string(),
+                r#"{"text":"[REDACTED]"}"#,
+            ),
+            (
+                json!([device["note"], 1]).to_string(),
+                r#"["[REDACTED]",1]"#,
+            ),
+        ];
+        for (written, shown) in cases {
+            assert_eq!(redact_secrets_from_string(&written, &hidden), shown);
+        }
+        // Nothing is added for what JSON writes as it is.
+        let plain = ["a-token".to_string()];
+        assert_eq!(texts_to_hide(&plain, &SensitiveValues::new()), plain);
     }
 
     #[test]
