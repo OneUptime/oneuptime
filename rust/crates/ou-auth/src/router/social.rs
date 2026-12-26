@@ -348,8 +348,12 @@ pub(super) async fn provider_callback_answer(
         }
     };
     let now = Utc::now();
-    let sign_in_again = read_state_requested_at(stored.sign_in_again_requested_at, now)
-        .map(|requested_at| judge_sign_in_again(requested_at, auth_time, now));
+    let sign_in_again = sign_in_again_outcome(
+        ("sign-in provider", name),
+        read_state_requested_at(stored.sign_in_again_requested_at, now),
+        auth_time,
+        now,
+    );
     finish_social_provider_sign_in(
         state,
         SocialSignInFinish {

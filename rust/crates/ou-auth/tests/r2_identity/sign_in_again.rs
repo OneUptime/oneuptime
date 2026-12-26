@@ -1,31 +1,65 @@
 //! Sign In Again (#10217): the Dashboard opens a provider's sign-in with
 //! `?reauthenticate=true` (`REAUTHENTICATE_QUERY_PARAM`), and the provider
 //! is asked to have the person sign in afresh - never in a sign-in the
-//! mobile app started, which has no prompt to show.
+//! mobile app started, which has no prompt to show. What the provider's
+//! answer proves is kept with the session the sign-in makes.
 
 use crate::common::{
-    query_value, saml_provider, user, App, Idp, TestResult, HOST, PROJECT, SECRET,
+    query_value, saml_provider, user, App, Idp, TestResult, HOST, PROJECT, SECRET, TEAM,
 };
+use crate::oidc_checks::{finish_on_page, start, Es256, Fallible, Provider, Started, TOKEN};
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use flate2::read::DeflateDecoder;
-use ou_auth::oidc::{GoogleSignInConfig, MicrosoftSignInConfig};
+use ou_auth::oidc::{
+    build_oidc_state_cookie, GoogleSignInConfig, MicrosoftSignInConfig, OidcScope,
+    OidcStateCookiePayload,
+};
 use ou_auth::passkeys::FailingChallengeStore;
 use ou_auth::reauthentication::record_reauthentication_confirmation;
 use ou_auth::request_origin::{
-    read_saml_sign_in_again_request_id, SAML_SIGN_IN_AGAIN_REQUEST_PREFIX,
+    create_saml_sign_in_again_request_id, read_saml_sign_in_again_request_id,
+    SAML_SIGN_IN_AGAIN_REQUEST_PREFIX,
 };
-use ou_auth::router::{IdentityStore, OidcProviderConfig};
+use ou_auth::router::{IdentityStore, OidcProviderConfig, SamlProviderConfig};
+use ou_auth::saml::SamlServiceProvider;
 use ou_auth::{AuthConfig, HttpProtocol};
+use ou_testkit::CapturedLog;
 use serde_json::{json, Value};
+use std::future::Future;
 use std::io::Read;
 use std::sync::Arc;
 
 const SAML_PROVIDER: &str = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 const OIDC_PROVIDER: &str = "8b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e";
+/// The server's own provider, of either kind.
+const GLOBAL_PROVIDER: &str = "9c3d4e5f-6a7b-4c8d-8e9f-1a2b3c4d5e6f";
+
+/// What a sign-in that Sign In Again started keeps with the session it makes.
+#[derive(Clone, Copy, Debug)]
+enum Kept {
+    /// That it confirmed it's its person.
+    Confirmed,
+    /// Why it did not: as the page knows the reason, and as the log gives it.
+    Refused(&'static str, &'static str),
+    /// Nothing, as any other sign-in.
+    Nothing,
+}
+
+const NO_TIME: Kept = Kept::Refused("NoSignInTime", "did not say when they signed in");
+const REUSED: Kept = Kept::Refused("ReusedSession", "with a session it already had");
+
+/// How many minutes from now a provider says it signed its person in, if it says, and what that
+/// proves to a Sign In Again that has just sent them there.
+const SIGNED_IN: [(Option<i64>, Kept); 4] = [
+    (Some(0), Kept::Confirmed),
+    (None, NO_TIME),
+    (Some(5), NO_TIME),
+    (Some(-60), REUSED),
+];
 
 /// Where `app` sends the browser that opens `path`.
 async fn location(app: &App, path: &str) -> Result<String, Box<dyn std::error::Error>> {
@@ -39,12 +73,90 @@ async fn location(app: &App, path: &str) -> Result<String, Box<dyn std::error::E
     Ok(location.to_str()?.to_string())
 }
 
+/// Signs `ada@example.com` in with `sign_in`, and holds what her session keeps of the Sign In
+/// Again that sent her there to `kept`, and what the log says to it too: it names `provider`,
+/// and never the person.
+async fn assert_kept(
+    app: &App,
+    provider: &str,
+    kept: Kept,
+    sign_in: impl Future<Output = Fallible<StatusCode>>,
+) -> TestResult {
+    let log = CapturedLog::default();
+    let listening = log.listen();
+    let status = sign_in.await?;
+    drop(listening);
+    assert_eq!(status, StatusCode::FOUND, "{provider}: {kept:?}");
+    let ada = app.account("ada@example.com").await?;
+    let sessions = app.store.list_user_sessions(&ada.id).await?;
+    let newest = sessions.iter().max_by_key(|session| session.created_at);
+    let info = newest
+        .and_then(|session| session.additional_info.as_ref())
+        .ok_or("no session")?;
+    let again = info.get("signInAgain");
+    let mut lines = log.lines();
+    lines.retain(|line| line.contains("A Sign In Again through"));
+    let Kept::Refused(reason, why) = kept else {
+        let confirmed = again.and_then(|again| again["reauthenticatedAt"].as_str());
+        let is_confirmed = matches!(kept, Kept::Confirmed);
+        assert_eq!(
+            (confirmed.is_some(), again.is_some()),
+            (is_confirmed, is_confirmed),
+            "{provider}: {info}"
+        );
+        assert_eq!(lines, Vec::<String>::new());
+        return Ok(());
+    };
+    assert_eq!(again, Some(&json!({ "refusal": reason })), "{provider}");
+    let [line] = lines.as_slice() else {
+        return Err(format!("{provider}: {lines:?}").into());
+    };
+    let named = format!("WARN A Sign In Again through {provider} ");
+    assert!(line.starts_with(&named) && line.contains(why), "{line}");
+    assert!(
+        !line.contains("ada@example.com") && !line.contains(&ada.id),
+        "{line}"
+    );
+    Ok(())
+}
+
 /// The AuthnRequest a SAML redirect carries: deflated, then base64.
 fn authn_request(location: &str) -> Result<String, Box<dyn std::error::Error>> {
     let deflated = STANDARD.decode(query_value(location, "SAMLRequest")?)?;
     let mut xml = String::new();
     DeflateDecoder::new(&deflated[..]).read_to_string(&mut xml)?;
     Ok(xml)
+}
+
+/// The ID of the AuthnRequest `request`.
+fn request_id(request: &str) -> Result<&str, Box<dyn std::error::Error>> {
+    let (_, from_id) = request
+        .split_once("ID=\"")
+        .ok_or("missing AuthnRequest ID")?;
+    let (id, _) = from_id.split_once('"').ok_or("unterminated ID")?;
+    Ok(id)
+}
+
+/// `PROJECT`'s OpenID Connect provider, adding newcomers to `TEAM`.
+fn oidc_provider() -> OidcProviderConfig {
+    OidcProviderConfig {
+        id: OIDC_PROVIDER.to_string(),
+        owner_id: Some(PROJECT.to_string()),
+        name: "Project OIDC".to_string(),
+        description: String::new(),
+        is_enabled: true,
+        discovery_url: "https://idp.example.com/.well-known/openid-configuration".to_string(),
+        issuer_url: "https://idp.example.com".to_string(),
+        authorization_endpoint: "https://idp.example.com/authorize".to_string(),
+        client_id: "client-1".to_string(),
+        client_secret: "client-secret".to_string(),
+        scopes: "openid email".to_string(),
+        email_claim: "email".to_string(),
+        default_team_ids: vec![TEAM.to_string()],
+        disable_sign_up_with_sso: false,
+        global_attachments: vec![],
+        sign_out_of_identity_provider: false,
+    }
 }
 
 /// `ProviderSignIn`: Google is asked for when the person signed in, and
@@ -91,23 +203,22 @@ async fn a_saml_provider_is_asked_to_force_a_fresh_sign_in() -> TestResult {
     let request = authn_request(&again)?;
     assert!(request.contains(r#"ForceAuthn="true""#), "{request}");
     // `#13891`: SignInAgain SAML AuthnRequest carries a signed request ID.
-    let id_start = request.find("ID=\"").ok_or("missing AuthnRequest ID")? + 4;
-    let id_end = request[id_start..].find('"').ok_or("unterminated ID")?;
-    let req_id = &request[id_start..id_start + id_end];
+    let req_id = request_id(&request)?;
     assert!(
         req_id.starts_with(SAML_SIGN_IN_AGAIN_REQUEST_PREFIX),
         "{req_id}"
     );
     let key = &app.state.config.token_signing_key;
     assert!(
-        read_saml_sign_in_again_request_id(key, SAML_PROVIDER, req_id).is_some(),
+        read_saml_sign_in_again_request_id(key, SAML_PROVIDER, req_id, Utc::now()).is_some(),
         "signed request ID should verify"
     );
     // An answer through another provider of the server names no request of this one.
     assert!(read_saml_sign_in_again_request_id(
         key,
         "5e000000-0000-4000-8000-0000000000ee",
-        req_id
+        req_id,
+        Utc::now()
     )
     .is_none());
     for plain in ["", "?signInAgain=true", "?reauthenticate=true&mobile=true"] {
@@ -124,24 +235,7 @@ async fn a_saml_provider_is_asked_to_force_a_fresh_sign_in() -> TestResult {
 /// they last did.
 async fn an_oidc_provider_is_asked_to_sign_the_person_in_afresh() -> TestResult {
     let app = App::new()?;
-    app.store.seed_oidc_provider(OidcProviderConfig {
-        id: OIDC_PROVIDER.to_string(),
-        owner_id: Some(PROJECT.to_string()),
-        name: "Project OIDC".to_string(),
-        description: String::new(),
-        is_enabled: true,
-        discovery_url: "https://idp.example.com/.well-known/openid-configuration".to_string(),
-        issuer_url: "https://idp.example.com".to_string(),
-        authorization_endpoint: "https://idp.example.com/authorize".to_string(),
-        client_id: "client-1".to_string(),
-        client_secret: "client-secret".to_string(),
-        scopes: "openid email".to_string(),
-        email_claim: "email".to_string(),
-        default_team_ids: vec![],
-        disable_sign_up_with_sso: false,
-        global_attachments: vec![],
-        sign_out_of_identity_provider: false,
-    });
+    app.store.seed_oidc_provider(oidc_provider());
     let start = format!("/api/identity/oidc/{PROJECT}/{OIDC_PROVIDER}");
 
     let again = location(&app, &format!("{start}?reauthenticate=true")).await?;
@@ -150,6 +244,154 @@ async fn an_oidc_provider_is_asked_to_sign_the_person_in_afresh() -> TestResult 
     for plain in ["", "?signInAgain=true", "?reauthenticate=true&mobile=true"] {
         let sent = location(&app, &format!("{start}{plain}")).await?;
         assert!(query_value(&sent, "prompt").is_err(), "{plain}: {sent}");
+    }
+    Ok(())
+}
+
+/// `OIDC.ts`, `GlobalOIDC.ts`: a session keeps what its provider's `auth_time` proves to the Sign
+/// In Again that sent the person there. One that sent them longer ago than a confirmation lasts is
+/// a sign-in like any other.
+async fn an_oidc_sign_in_again_keeps_why_it_confirmed_nothing() -> TestResult {
+    let idp = Arc::new(Provider::default());
+    let es256 = Es256::new(&idp)?;
+    let config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
+    let app = App::with_fetcher(config, idp.clone())?;
+    app.store
+        .seed_project(PROJECT, vec![TEAM.to_string()], None);
+    app.store.seed_oidc_provider(oidc_provider());
+    app.store.seed_oidc_provider(OidcProviderConfig {
+        id: GLOBAL_PROVIDER.to_string(),
+        owner_id: None,
+        ..oidc_provider()
+    });
+    let finish =
+        async |callback: &str, started: Started, minutes: Option<i64>| -> Fallible<StatusCode> {
+            let now = Utc::now();
+            let mut claims = json!({
+                "iss": "https://idp.example.com",
+                "sub": "ada-1",
+                "aud": "client-1",
+                "exp": now.timestamp() + 300,
+                "iat": now.timestamp(),
+                "nonce": started.nonce,
+                "email": "ada@example.com",
+                "email_verified": true,
+            });
+            if let Some(minutes) = minutes {
+                claims["auth_time"] = json!((now + Duration::minutes(minutes)).timestamp());
+            }
+            let id_token = es256.sign(&claims)?;
+            idp.set(
+                TOKEN,
+                &json!({ "id_token": id_token, "access_token": "at-1" }),
+            )?;
+            let (status, _, _) = finish_on_page(&app, callback, &started).await?;
+            Ok(status)
+        };
+    let of_the_project = format!("{PROJECT}/{OIDC_PROVIDER}");
+    for (scope, begins, returns, path, id, kind) in [
+        (
+            OidcScope::Project,
+            "oidc",
+            "oidc-callback",
+            of_the_project.as_str(),
+            OIDC_PROVIDER,
+            "project OpenID Connect provider",
+        ),
+        (
+            OidcScope::Global,
+            "global-oidc",
+            "global-oidc-callback",
+            GLOBAL_PROVIDER,
+            GLOBAL_PROVIDER,
+            "Global OpenID Connect provider",
+        ),
+    ] {
+        let begin = format!("/api/identity/{begins}/{path}?reauthenticate=true");
+        let callback = format!("/api/identity/{returns}/{path}");
+        let provider = format!("{kind} {id}");
+        for (minutes, kept) in SIGNED_IN {
+            let started = start(&app, &begin).await?;
+            assert_kept(&app, &provider, kept, finish(&callback, started, minutes)).await?;
+        }
+        let sent_long_ago = OidcStateCookiePayload {
+            state: "state-1".to_string(),
+            nonce: "nonce-1".to_string(),
+            code_verifier: "v".repeat(43),
+            is_mobile: false,
+            mobile_flow_id: None,
+            sign_in_again_requested_at: Some(
+                (Utc::now() - Duration::minutes(11)).timestamp_millis(),
+            ),
+        };
+        let key = &app.state.config.token_signing_key;
+        let cookie =
+            build_oidc_state_cookie(key, scope, id, &sent_long_ago, HttpProtocol::Https, None)?;
+        let started = Started {
+            cookie: format!("{}={}", cookie.name, cookie.value),
+            state: sent_long_ago.state,
+            nonce: sent_long_ago.nonce,
+        };
+        let signed_in = finish(&callback, started, Some(0));
+        assert_kept(&app, &provider, Kept::Nothing, signed_in).await?;
+    }
+    Ok(())
+}
+
+/// `SSO.ts`, `GlobalSSO.ts`: the same of a SAML provider's `AuthnInstant`, for the request its
+/// answer names.
+async fn a_saml_sign_in_again_keeps_why_it_confirmed_nothing() -> TestResult {
+    let app = App::new()?;
+    let idp = Idp::new()?;
+    app.store
+        .seed_project(PROJECT, vec![TEAM.to_string()], None);
+    let of_the_project = saml_provider(SAML_PROVIDER, &idp, &[TEAM]);
+    app.store.seed_saml_provider(SamlProviderConfig {
+        id: GLOBAL_PROVIDER.to_string(),
+        owner_id: None,
+        default_team_ids: vec![],
+        ..of_the_project.clone()
+    });
+    app.store.seed_saml_provider(of_the_project);
+    let https = HttpProtocol::Https;
+    let finish = async |sp: &SamlServiceProvider,
+                        returns: &str,
+                        id: &str,
+                        minutes: Option<i64>|
+           -> Fallible<StatusCode> {
+        let signed_in_at = minutes.map(|minutes| Utc::now() + Duration::minutes(minutes));
+        let answer = STANDARD.encode(idp.answer(sp, "ada@example.com", id, signed_in_at)?);
+        let (status, _, _) = app.post_form(returns, &[("SAMLResponse", &answer)]).await?;
+        Ok(status)
+    };
+    for (sp, begins, returns, id, kind) in [
+        (
+            SamlServiceProvider::for_project_sso(https, HOST, PROJECT, SAML_PROVIDER),
+            format!("/api/identity/sso/{PROJECT}/{SAML_PROVIDER}"),
+            format!("/api/identity/idp-login/{PROJECT}/{SAML_PROVIDER}"),
+            SAML_PROVIDER,
+            "project SSO",
+        ),
+        (
+            SamlServiceProvider::for_global_sso(https, HOST, GLOBAL_PROVIDER),
+            format!("/api/identity/global-sso/{GLOBAL_PROVIDER}"),
+            format!("/api/identity/global-idp-login/{GLOBAL_PROVIDER}"),
+            GLOBAL_PROVIDER,
+            "Global SSO",
+        ),
+    ] {
+        let provider = format!("{kind} {id}");
+        for (minutes, kept) in SIGNED_IN {
+            let sent = location(&app, &format!("{begins}?reauthenticate=true")).await?;
+            let request = authn_request(&sent)?;
+            let signed_in = finish(&sp, &returns, request_id(&request)?, minutes);
+            assert_kept(&app, &provider, kept, signed_in).await?;
+        }
+        let key = &app.state.config.token_signing_key;
+        let sent_long_ago =
+            create_saml_sign_in_again_request_id(key, id, Utc::now() - Duration::minutes(11));
+        let signed_in = finish(&sp, &returns, &sent_long_ago, Some(0));
+        assert_kept(&app, &provider, Kept::Nothing, signed_in).await?;
     }
     Ok(())
 }
@@ -274,5 +516,7 @@ ou_auth::twin_tests!(
     google_and_microsoft_are_asked_to_sign_the_person_in_afresh,
     a_saml_provider_is_asked_to_force_a_fresh_sign_in,
     an_oidc_provider_is_asked_to_sign_the_person_in_afresh,
+    an_oidc_sign_in_again_keeps_why_it_confirmed_nothing,
+    a_saml_sign_in_again_keeps_why_it_confirmed_nothing,
     webauthn_registration_checks_valkey_reauthentication_and_fails_closed,
 );

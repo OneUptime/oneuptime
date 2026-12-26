@@ -9,7 +9,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use bytes::Bytes;
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use http::HeaderMap;
 use http_body_util::BodyExt;
 use ou_auth::account_mail::{AccountMail, ExtendedAccountMail, InMemoryAccountMailer};
@@ -447,6 +447,35 @@ impl Idp {
         email: &str,
         issuer: &str,
     ) -> Result<String, Box<dyn std::error::Error>> {
+        self.signed(sp, email, issuer, None, Some(Utc::now()))
+    }
+
+    /// A signed response naming `email` that answers the request `request_id`, and says they
+    /// signed in at `signed_in_at`, or not when.
+    pub fn answer(
+        &self,
+        sp: &SamlServiceProvider,
+        email: &str,
+        request_id: &str,
+        signed_in_at: Option<DateTime<Utc>>,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        self.signed(sp, email, ISSUER, Some(request_id), signed_in_at)
+    }
+
+    fn signed(
+        &self,
+        sp: &SamlServiceProvider,
+        email: &str,
+        issuer: &str,
+        request_id: Option<&str>,
+        signed_in_at: Option<DateTime<Utc>>,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let answers = request_id
+            .map(|id| format!(r#" InResponseTo="{id}""#))
+            .unwrap_or_default();
+        let signed_in = signed_in_at
+            .map(|at| format!(r#" AuthnInstant="{}""#, at.to_rfc3339()))
+            .unwrap_or_default();
         let now = Utc::now();
         let (nb, noa, at) = (
             (now - Duration::seconds(30)).to_rfc3339(),
@@ -455,7 +484,7 @@ impl Idp {
         );
         let assertion_id = format!("_a_{}", Uuid::new_v4().simple());
         let assertion = format!(
-            r#"<saml:Assertion xmlns:saml="{SAML2_ASSERTION_NS}" ID="{assertion_id}" Version="2.0" IssueInstant="{at}"><saml:Issuer>{issuer}</saml:Issuer><saml:Subject><saml:NameID>{email}</saml:NameID><saml:SubjectConfirmation Method="{SAML_BEARER_METHOD}"><saml:SubjectConfirmationData Recipient="{}" NotOnOrAfter="{noa}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="{nb}" NotOnOrAfter="{noa}"><saml:AudienceRestriction><saml:Audience>{}</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement AuthnInstant="{at}" SessionIndex="_si_1"><saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement></saml:Assertion>"#,
+            r#"<saml:Assertion xmlns:saml="{SAML2_ASSERTION_NS}" ID="{assertion_id}" Version="2.0" IssueInstant="{at}"><saml:Issuer>{issuer}</saml:Issuer><saml:Subject><saml:NameID>{email}</saml:NameID><saml:SubjectConfirmation Method="{SAML_BEARER_METHOD}"><saml:SubjectConfirmationData{answers} Recipient="{}" NotOnOrAfter="{noa}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="{nb}" NotOnOrAfter="{noa}"><saml:AudienceRestriction><saml:Audience>{}</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement{signed_in} SessionIndex="_si_1"><saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement></saml:Assertion>"#,
             sp.reply_url, sp.entity_id
         );
         let signature = build_enveloped_rsa_sha256_signature_xml(

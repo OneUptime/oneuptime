@@ -443,13 +443,15 @@ pub(super) async fn handle_project_saml_acs(
         verified.name_id.clone(),
         verified.session_index.clone(),
     );
-    let sign_in_again = verified
-        .in_response_to
-        .as_deref()
-        .and_then(|id| {
-            read_saml_sign_in_again_request_id(&state.config.token_signing_key, &provider_id, id)
-        })
-        .map(|requested_at| judge_sign_in_again(requested_at, verified.authn_instant, now));
+    let requested_at = verified.in_response_to.as_deref().and_then(|id| {
+        read_saml_sign_in_again_request_id(&state.config.token_signing_key, &provider_id, id, now)
+    });
+    let sign_in_again = sign_in_again_outcome(
+        ("project SSO", &provider_id),
+        requested_at,
+        verified.authn_instant,
+        now,
+    );
     let relay_state = fields.get("RelayState").and_then(Value::as_str);
     let is_mobile = is_mobile_sso_callback(&provider_id, &headers, relay_state, None);
     let answer = complete_project_sso_login(
@@ -640,13 +642,15 @@ async fn sign_in_with_global_saml(
         verified.name_id.clone(),
         verified.session_index.clone(),
     );
-    let sign_in_again = verified
-        .in_response_to
-        .as_deref()
-        .and_then(|id| {
-            read_saml_sign_in_again_request_id(&state.config.token_signing_key, provider_id, id)
-        })
-        .map(|requested_at| judge_sign_in_again(requested_at, verified.authn_instant, now));
+    let requested_at = verified.in_response_to.as_deref().and_then(|id| {
+        read_saml_sign_in_again_request_id(&state.config.token_signing_key, provider_id, id, now)
+    });
+    let sign_in_again = sign_in_again_outcome(
+        ("Global SSO", provider_id),
+        requested_at,
+        verified.authn_instant,
+        now,
+    );
     complete_global_sso_login(
         state,
         GlobalSsoCompletion {
