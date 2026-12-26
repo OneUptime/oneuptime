@@ -55,6 +55,7 @@ sqlx.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tower.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
@@ -81,4 +82,3 @@ ou-workflow = { version = "18.8.0", path = "../ou-workflow" }
 # get_change_details reads a repository's history from a GitLab server of a test's own.
 ou-code-host = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
-tower.workspace = true

@@ -41,13 +41,21 @@ pub(super) fn parse_sanitized_body(bytes: &Bytes) -> Result<Map<String, Value>, 
     }
 }
 
-/// The columns a read's request names (`select`): none when it names none, as Node's BaseAPI
-/// reads a missing select (`JSONFunctions.deserialize` of nothing is `{}`).
-pub(super) fn selected_columns(body: &Map<String, Value>) -> Map<String, Value> {
-    body.get("select")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default()
+/// The fields a read's `query`, `select` or `sort` (`part`) names, none when it names none
+/// (`JSONFunctions.deserialize` of nothing is `{}`). A text or a list in its place names its
+/// places, as JavaScript reads one: no record has a field `0`, so the read is refused, and not
+/// answered as if it had asked for every record.
+pub(super) fn named_fields(body: &Map<String, Value>, part: &str) -> Map<String, Value> {
+    let first = match body.get(part) {
+        Some(Value::Object(fields)) => return fields.clone(),
+        Some(Value::Array(values)) => values.first().cloned(),
+        Some(Value::String(text)) => text.chars().next().map(|c| json!(c.to_string())),
+        _ => None,
+    };
+    first
+        .map(|first| ("0".to_string(), first))
+        .into_iter()
+        .collect()
 }
 
 /// Extracts top-level keys of `"sort"` in their exact JSON wire order so multi-key
@@ -554,15 +562,11 @@ pub(super) async fn handle_get_list(
     let count_cap =
         count_up_to.map(|c| c.max(pagination.skip.saturating_add(u64::from(pagination.limit))));
 
-    let query = body
-        .get("query")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let query = named_fields(&body, "query");
     // A request that names no columns selects none (Node's BaseAPI reads its select as `{}`):
     // the read answers each record's `_id`, and a table's hooks add what they read to it.
-    let mut select = Some(selected_columns(&body));
-    let sort = body.get("sort").and_then(Value::as_object).cloned();
+    let mut select = Some(named_fields(&body, "select"));
+    let sort = Some(named_fields(&body, "sort")).filter(|sort| !sort.is_empty());
     let sort_keys = extract_sort_keys(&raw_body);
 
     let readable_only = parse_bool_param(&qp, &body, "readableColumnsOnly");
@@ -654,11 +658,7 @@ pub(super) async fn handle_count(
         Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
     props.use_read_replica = true;
-    let query = body
-        .get("query")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let query = named_fields(&body, "query");
 
     match state
         .service
@@ -687,11 +687,7 @@ pub(super) async fn handle_count_by_group(
         Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
     props.use_read_replica = true;
-    let query = body
-        .get("query")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let query = named_fields(&body, "query");
 
     let Some(group_arr) = body.get("groupBy").and_then(Value::as_array) else {
         return error_response(
@@ -760,7 +756,7 @@ pub(super) async fn handle_get_item(
         Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
     // As a list's (see there).
-    let mut select = Some(selected_columns(&body));
+    let mut select = Some(named_fields(&body, "select"));
     if parse_bool_param(&qp, &body, "readableColumnsOnly") {
         if let Some(ref sel) = select {
             select = Some(
