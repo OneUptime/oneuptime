@@ -8,7 +8,6 @@ import React, {
 } from "react";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import IconProp from "Common/Types/Icon/IconProp";
-import { PROMQL_MONITOR_MAX_SERIES } from "Common/Types/Monitor/MonitorStepMetricMonitor";
 import {
   PROMQL_MONITOR_EXAMPLE,
   PromQLMonitorComparison,
@@ -30,7 +29,6 @@ import Dropdown, {
   DropdownOption,
   DropdownValue,
 } from "Common/UI/Components/Dropdown/Dropdown";
-import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import FieldError from "Common/UI/Components/Forms/Fields/FieldError";
 import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
@@ -55,8 +53,6 @@ import PromQLQueryUtil from "../../../../Utils/PromQLQuery";
 
 export const PROMQL_MONITOR_EDITOR_TEST_ID: string = "promql-monitor-editor";
 export const PROMQL_MONITOR_PREVIEW_TEST_ID: string = "promql-monitor-preview";
-export const PROMQL_MONITOR_TOO_MANY_SERIES_TEST_ID: string =
-  "promql-monitor-too-many-series";
 export const PROMQL_MONITOR_COMPARISON_TEST_ID: string =
   "promql-monitor-comparison";
 
@@ -266,9 +262,8 @@ const PromQLMonitorEditor: FunctionComponent<ComponentProps> = (
           />
         )}
         <p className="mt-1 text-xs text-gray-500">
-          {translator.translateTemplate(
-            "Each series the expression returns is judged on its own and opens its own incident, up to {{count}} series.",
-            { count: translator.formatNumber(PROMQL_MONITOR_MAX_SERIES) },
+          {translator.translateText(
+            "Each series the expression returns is judged on its own and opens its own incident.",
           )}
         </p>
       </div>
@@ -324,22 +319,6 @@ const PromQLMonitorEditor: FunctionComponent<ComponentProps> = (
             />
           </p>
         )}
-
-        {preview.kind === "done" &&
-          preview.series.length > PROMQL_MONITOR_MAX_SERIES && (
-            <div data-testid={PROMQL_MONITOR_TOO_MANY_SERIES_TEST_ID}>
-              <Alert
-                type={AlertType.WARNING}
-                title={translator.translateTemplate(
-                  "This expression returns {{count}} series. A monitor judges at most {{max}} of them on each check: aggregate it with sum by (...) or add label matchers.",
-                  {
-                    count: translator.formatNumber(preview.series.length),
-                    max: translator.formatNumber(PROMQL_MONITOR_MAX_SERIES),
-                  },
-                )}
-              />
-            </div>
-          )}
 
         {preview.kind === "done" && preview.series.length === 0 && (
           <p className="text-sm text-gray-500">
