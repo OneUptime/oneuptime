@@ -7,20 +7,26 @@
 //!   Elasticsearch, REST API, ClickHouse, PostgreSQL, MySQL, and Microsoft SQL Server;
 //! - Read-only `SqlQueryGuard` with dashboard time-macro interpolation.
 
-mod instants;
+mod answer;
+mod elasticsearch;
+mod prometheus_and_loki;
+mod rest_api;
 mod rows_read;
+mod sql_cells;
 mod sql_engines;
 mod sql_safety_and_net;
 #[cfg(test)]
 mod tests;
 
-pub use sql_engines::{mssql_cell_to_json, sanitize_sql_error};
+pub use sql_engines::sanitize_sql_error;
 pub use sql_safety_and_net::{
     apply_grafana_interval_macros, apply_sql_time_macros, validate_read_only_sql,
     validate_read_only_sql_for_dialect,
 };
 pub(crate) use sql_safety_and_net::{decrypt_custom_headers, resolve_and_validate_url};
 
+use self::answer::Rows;
+use self::prometheus_and_loki::{prometheus_data, prometheus_table, prometheus_time_series, Most};
 use self::sql_safety_and_net::*;
 use crate::state::{
     DataSourceExecutor, DataSourceQueryRequest, DataSourceQueryResult, DataSourceRecord,
@@ -35,6 +41,7 @@ use ou_analytics_api::caller::CallerResolver;
 use ou_analytics_api::promql_loki::build_promql_loki_router;
 use ou_analytics_api::scope::CallerContext;
 use ou_analytics_api::{AnalyticsApiError, AnalyticsApiState};
+use ou_config::js_json::{self, JsValue};
 use ou_config::{should_block_private_addresses, DatastoreConfig, EnvSource};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
@@ -50,11 +57,9 @@ pub(super) const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const DEFAULT_QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const SQL_TEARDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const DEFAULT_MAX_SERIES: usize = 100;
-pub(super) const DEFAULT_MAX_TIME_SERIES_ROWS: usize = 10_000;
+pub(super) const DEFAULT_MAX_TIME_SERIES_ROWS: usize = 11_000;
 pub(super) const DEFAULT_MAX_TABLE_ROWS: usize = 1_000;
-pub(super) const DEFAULT_MAX_TABLE_COLUMNS: usize = 50;
 pub(super) const ERROR_TEXT_MAX_CHARS: usize = 500;
-pub(super) const TARGET_STEP_POINTS: i64 = 250;
 
 pub(super) const ALLOWED_SQL_HEAD_KEYWORDS: &[&str] =
     &["SELECT", "WITH", "SHOW", "EXPLAIN", "DESCRIBE", "DESC"];
@@ -198,6 +203,51 @@ impl LiveDataSourceExecutor {
         self.clickhouse = Some(clickhouse);
         self
     }
+
+    /// How many rows of a query its answer has at most.
+    fn most_rows(&self, req: &DataSourceQueryRequest<'_>) -> usize {
+        if is_table(req) {
+            self.max_table_rows
+        } else {
+            self.max_time_series_rows
+        }
+    }
+
+    /// How much a chart of labeled series draws.
+    fn most_of_a_chart(&self) -> Most {
+        Most {
+            series: self.max_series,
+            points: self.max_time_series_rows,
+        }
+    }
+}
+
+fn is_table(req: &DataSourceQueryRequest<'_>) -> bool {
+    req.result_kind.eq_ignore_ascii_case("Table")
+}
+
+/// The answer to `req`, with what its widget reads.
+fn answer_to(req: &DataSourceQueryRequest<'_>, result: JsValue) -> DataSourceQueryResult {
+    let result_kind = if is_table(req) { "Table" } else { "TimeSeries" };
+    DataSourceQueryResult {
+        result_kind: result_kind.to_string(),
+        result,
+        narrowed_service_ids: req.service_ids.map(<[String]>::to_vec),
+        narrowed_series_labels: req.series_labels.cloned(),
+    }
+}
+
+/// The answer to `req`, of a query of rows.
+fn answer_of_rows(
+    req: &DataSourceQueryRequest<'_>,
+    rows: Rows,
+) -> Result<DataSourceQueryResult, String> {
+    let result = if is_table(req) {
+        rows.into_table()
+    } else {
+        rows.into_time_series()?
+    };
+    Ok(answer_to(req, result))
 }
 
 /// Converts `ou_config::ClickHouseSettings` into `ou_db_ch::ClickHouseConfig`.
@@ -362,7 +412,7 @@ impl LiveDataSourceExecutor {
         let api_state = Arc::new(AnalyticsApiState::new(ch.clone(), resolver));
         let router = build_promql_loki_router(api_state);
 
-        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
+        let is_table = is_table(req);
         let (path, form_pairs): (&str, Vec<(&str, String)>) = if is_table {
             (
                 "/prometheus/api/v1/query",
@@ -403,7 +453,7 @@ impl LiveDataSourceExecutor {
             .await
             .map_err(|err| format!("Failed to read PromQL response: {err}"))?
             .to_bytes();
-        let parsed: Value = serde_json::from_slice(&body_bytes).map_err(|_| {
+        let parsed: JsValue = js_json::from_slice(&body_bytes).map_err(|_| {
             format!(
                 "Project metrics query returned HTTP {} with non-JSON body.",
                 status.as_u16()
@@ -414,32 +464,17 @@ impl LiveDataSourceExecutor {
             let msg = parsed
                 .get("error")
                 .or_else(|| parsed.get("message"))
-                .and_then(Value::as_str)
+                .and_then(JsValue::as_str)
                 .unwrap_or("Project metrics query failed.");
             return Err(truncate_chars(msg, ERROR_TEXT_MAX_CHARS));
         }
 
-        let data = assert_prometheus_success(&parsed)?;
-        let shaped = if is_table {
-            parse_prometheus_instant_table(data, req.series_labels, self.max_table_rows)?
+        let data = prometheus_data(&parsed)?;
+        let result = if is_table {
+            prometheus_table(data, self.max_table_rows)?
         } else {
-            parse_prometheus_range_series(
-                data,
-                req.series_labels,
-                self.max_series,
-                self.max_time_series_rows,
-            )?
+            prometheus_time_series(data, req.series_labels, self.most_of_a_chart())?
         };
-
-        Ok(DataSourceQueryResult {
-            result_kind: if is_table {
-                "Table".to_string()
-            } else {
-                "TimeSeries".to_string()
-            },
-            result: shaped,
-            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
-            narrowed_series_labels: req.series_labels.cloned(),
-        })
+        Ok(answer_to(req, result))
     }
 }

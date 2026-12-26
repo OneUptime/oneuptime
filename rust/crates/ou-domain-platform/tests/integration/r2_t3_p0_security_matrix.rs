@@ -346,7 +346,8 @@ async fn r2_t3_01_public_dashboard_promql_injection_slo_disclosure_and_label_lea
                             "pod_ip": "10.0.0.99"
                         }
                     }]
-                }),
+                })
+                .into(),
                 narrowed_service_ids: None,
                 narrowed_series_labels: None,
             })

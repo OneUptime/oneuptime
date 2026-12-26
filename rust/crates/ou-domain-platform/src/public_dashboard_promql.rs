@@ -5,6 +5,7 @@ use crate::public_dashboard_lists::{
     read_drawn_variables, validate_requested_variable_selections, ResolvedVariableValue,
 };
 use crate::PlatformError;
+use ou_config::js_json::{JsObject, JsValue};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -1168,57 +1169,47 @@ pub fn get_legend_template_keys(template: &str) -> Vec<String> {
     keys
 }
 
-/// Strips non-rendered series labels from a public PromQL `TimeSeries` result
-/// (`PublicDashboardPromQLPolicy.shapeAnswer` / `keepLabels`):
-/// - `DataSourceValue` / `DataSourceGauge` (and any non-chart widget): removes all `attributes`.
-/// - `DataSourceChart` with a legend template containing `{{`: keeps ONLY the labels referenced
-///   by that template.
-/// - `DataSourceChart` without a legend template: preserves all labels (default legend uses them).
+/// A public dashboard's time series with the labels that its widget draws and no other
+/// (`PublicDashboardPromQLPolicy.keepLabels`), each point's in the order that names its series:
+/// - `DataSourceValue` / `DataSourceGauge` (and any non-chart widget): none.
+/// - `DataSourceChart` with a legend template containing `{{`: ONLY the labels referenced by
+///   that template, in its order.
+/// - `DataSourceChart` without a legend template: all of them (the default legend uses them).
 pub fn shape_promql_time_series_result(
-    result: &mut Value,
+    mut result: JsObject,
     component_type: &str,
     legend: Option<&str>,
-) {
-    let kept_labels: Option<Vec<String>> = if component_type == "DataSourceChart" {
-        match legend {
-            Some(tpl) if tpl.contains("{{") => Some(get_legend_template_keys(tpl)),
-            _ => None,
-        }
-    } else {
-        Some(Vec::new())
+) -> JsObject {
+    let labels = match legend {
+        _ if component_type != "DataSourceChart" => Vec::new(),
+        Some(template) if template.contains("{{") => get_legend_template_keys(template),
+        _ => return result,
     };
-
-    let Some(labels) = kept_labels else {
-        return;
-    };
-
-    let Some(points) = result
-        .as_object_mut()
-        .and_then(|obj| obj.get_mut("data"))
-        .and_then(Value::as_array_mut)
-    else {
-        return;
-    };
-
-    for point in points {
-        let Some(point_obj) = point.as_object_mut() else {
-            continue;
-        };
-        if labels.is_empty() {
-            point_obj.remove("attributes");
-            continue;
-        }
-        let existing = point_obj.remove("attributes");
-        if let Some(Value::Object(attrs)) = existing {
-            let mut filtered = Map::new();
-            for label in &labels {
-                if let Some(v) = attrs.get(label) {
-                    filtered.insert(label.clone(), v.clone());
+    if let Some(JsValue::Array(mut points)) = result.take("data") {
+        for point in &mut points {
+            let JsValue::Object(fields) = std::mem::take(point) else {
+                continue;
+            };
+            let kept = |attributes: &JsValue| {
+                let kept = labels.iter().filter_map(|label| {
+                    let value = attributes.get(label)?.clone();
+                    Some((label.clone(), value))
+                });
+                JsValue::Object(kept.collect())
+            };
+            let fields = fields.into_iter().filter_map(|(name, value)| {
+                let is_drawn = !labels.is_empty() && value.as_object().is_some();
+                match name.as_str() {
+                    "attributes" if is_drawn => Some((name, kept(&value))),
+                    "attributes" => None,
+                    _ => Some((name, value)),
                 }
-            }
-            point_obj.insert("attributes".to_string(), Value::Object(filtered));
+            });
+            *point = JsValue::Object(fields.collect());
         }
+        result.insert("data".to_string(), JsValue::Array(points));
     }
+    result
 }
 
 #[cfg(test)]
@@ -1296,30 +1287,50 @@ mod tests {
 
     #[test]
     fn shape_promql_time_series_strips_unrendered_labels() {
-        let mut val_res = json!({
-            "data": [{ "timestamp": "2026-01-01T00:00:00Z", "value": 1.0, "attributes": { "pod": "secret-1", "env": "prod" } }]
-        });
-        shape_promql_time_series_result(&mut val_res, "DataSourceValue", None);
-        assert!(val_res["data"][0].get("attributes").is_none());
-
-        let mut gauge_res = json!({
-            "data": [{ "timestamp": "2026-01-01T00:00:00Z", "value": 2.0, "attributes": { "pod": "secret-1" } }]
-        });
-        shape_promql_time_series_result(&mut gauge_res, "DataSourceGauge", Some("{{pod}}"));
-        assert!(gauge_res["data"][0].get("attributes").is_none());
-
-        let mut chart_res = json!({
-            "data": [{ "timestamp": "2026-01-01T00:00:00Z", "value": 3.0, "attributes": { "instance": "web-1", "secret": "s3cr3t", "job": "api" } }]
-        });
-        shape_promql_time_series_result(
-            &mut chart_res,
-            "DataSourceChart",
-            Some("{{instance}} ({{ job }})"),
-        );
-        assert_eq!(
-            chart_res["data"][0]["attributes"],
-            json!({ "instance": "web-1", "job": "api" })
-        );
+        let shaped = |widget: &str, legend: Option<&str>| {
+            let points = r#"{"data":[{"timestamp":"2026-01-01T00:00:00Z","value":1.5,"attributes":{"pod":"a","env":"prod","job":"api"}},{"timestamp":"2026-01-01T00:01:00Z","value":2}],"truncated":true}"#;
+            let result: JsObject = match ou_config::js_json::parse(points) {
+                Some(JsValue::Object(result)) => result,
+                _ => JsObject::new(),
+            };
+            let result = shape_promql_time_series_result(result, widget, legend);
+            let text = ou_config::js_json::stringify(&JsValue::Object(result));
+            let point = text.split(r#""value":1.5"#).nth(1).unwrap_or_default();
+            point.to_string()
+        };
+        let rest = r#"},{"timestamp":"2026-01-01T00:01:00Z","value":2}],"truncated":true}"#;
+        for (widget, legend, labels) in [
+            ("DataSourceValue", None, ""),
+            ("DataSourceGauge", Some("{{pod}}"), ""),
+            // Every label names the series, in the order the query gave them.
+            (
+                "DataSourceChart",
+                None,
+                r#","attributes":{"pod":"a","env":"prod","job":"api"}"#,
+            ),
+            (
+                "DataSourceChart",
+                Some("Requests"),
+                r#","attributes":{"pod":"a","env":"prod","job":"api"}"#,
+            ),
+            // The labels a template names, in the template's order.
+            (
+                "DataSourceChart",
+                Some("{{pod}} ({{ env }}, {{zone}})"),
+                r#","attributes":{"pod":"a","env":"prod"}"#,
+            ),
+            (
+                "DataSourceChart",
+                Some("{{job}}/{{pod}}"),
+                r#","attributes":{"job":"api","pod":"a"}"#,
+            ),
+        ] {
+            assert_eq!(
+                shaped(widget, legend),
+                format!("{labels}{rest}"),
+                "{widget} {legend:?}"
+            );
+        }
     }
 
     #[test]
