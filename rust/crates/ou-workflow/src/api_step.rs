@@ -39,8 +39,9 @@ use ou_config::js_json::{self, JsObject, JsValue};
 use ou_config::{TextRoom, TextTooLong};
 use ou_http_kit::tls::is_certificate_pem;
 use ou_http_kit::{
-    header_texts, multipart_form, BoundedResponse, PinnedRequest, PinnedRequestError, RetryConfig,
-    StepCertificateCheck, StepFailure, StepRequest, TlsOptions,
+    header_texts, multipart_form, url_encoded_form, BoundedResponse, FormTooLarge, PinnedRequest,
+    PinnedRequestError, RetryConfig, StepCertificateCheck, StepFailure, StepRequest, TlsOptions,
+    UrlEncodedForm, MAX_FORM_MB,
 };
 use ou_runtime::job_places::WaitsOutside;
 use url::{form_urlencoded, Url};
@@ -171,7 +172,7 @@ struct ApiRequest {
     addresses: Vec<IpAddr>,
     /// The headers and body as sent, or why they cannot be. Node finds that
     /// out as it sends, so it is the request that fails, not the step.
-    message: Result<(HeaderMap, Option<Bytes>), String>,
+    message: Result<(HeaderMap, Option<Bytes>), Failed>,
     /// Whether `allow-self-signed-certificates` is strictly `true`.
     allow_self_signed_certificates: bool,
     /// Validated custom CA PEM bundle (`ca-certificate`), unused when self-signed is enabled.
@@ -186,7 +187,7 @@ impl fmt::Debug for ApiRequest {
                 headers.len(),
                 body.as_ref().map_or(0, Bytes::len)
             ),
-            Err(err) => format!("Err({err:?})"),
+            Err(failed) => format!("Err({:?})", failed.why),
         };
         f.debug_struct("ApiRequest")
             .field("method", &self.method)
@@ -363,13 +364,13 @@ fn scheme_of(text: &str) -> Option<&str> {
 }
 
 /// The headers and body as Node's `API` and axios send them, or why they
-/// cannot be: a form that is no form, a body axios cannot send, a header
-/// name that is not one - in the order Node finds them.
+/// cannot be: a form that is no form or too large a one, a body axios cannot
+/// send, a header name that is not one - in the order Node finds them.
 fn build_message(
     url: &Url,
     body: Option<&JsValue>,
     step_headers: &[(String, String)],
-) -> Result<(HeaderMap, Option<Bytes>), String> {
+) -> Result<(HeaderMap, Option<Bytes>), Failed> {
     let mut merged = merge_headers(step_headers);
     let body = match body {
         Some(body) => Some(encode_body(url, body, step_headers, &mut merged)?),
@@ -450,7 +451,7 @@ fn encode_body(
     body: &JsValue,
     step_headers: &[(String, String)],
     merged: &mut Vec<(String, String)>,
-) -> Result<String, String> {
+) -> Result<String, Failed> {
     let names_a_form = step_headers
         .iter()
         .any(|(name, value)| name == "Content-Type" && value == FORM_CONTENT_TYPE);
@@ -463,14 +464,10 @@ fn encode_body(
     let content_type = content_type.to_ascii_lowercase();
     match body {
         JsValue::Object(_) | JsValue::Array(_) if content_type.contains(FORM_CONTENT_TYPE) => {
-            Ok(serialize_form(form_fields(body)))
+            Ok(url_encoded_form(body)?)
         }
         JsValue::Object(_) | JsValue::Array(_) if content_type.contains(MULTIPART_CONTENT_TYPE) => {
-            let fields = form_fields(body);
-            let fields = fields
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_str()));
-            let form = multipart_form(fields);
+            let form = multipart_form(body)?;
             set_header(merged, "Content-Type", form.content_type);
             Ok(form.body)
         }
@@ -478,7 +475,7 @@ fn encode_body(
         JsValue::String(text) if is_json => Ok(stringify_safely(text)),
         JsValue::String(text) => Ok(text.clone()),
         _ if is_json => Ok(js::json_stringify(body)),
-        _ => Err(request_failed(url, NOT_SENDABLE)),
+        _ => Err(request_failed(url, NOT_SENDABLE).into()),
     }
 }
 
@@ -493,139 +490,31 @@ fn stringify_safely(text: &str) -> String {
 
 /// `new URLSearchParams(body).toString()`: an object's values as text, a
 /// list of `[name, value]` pairs, or anything else read as a query string.
-fn search_params(body: &JsValue) -> Result<String, String> {
-    let pairs: Vec<(String, String)> = match body {
-        JsValue::Object(fields) => fields
-            .iter()
-            .map(|(name, value)| (name, js::value_to_string(value)))
-            .collect(),
-        JsValue::Array(items) => items
-            .iter()
-            .map(query_pair)
-            .collect::<Option<_>>()
-            .ok_or_else(|| NOT_A_TUPLE.to_string())?,
+fn search_params(body: &JsValue) -> Result<String, Failed> {
+    let mut form = UrlEncodedForm::default();
+    match body {
+        JsValue::Object(fields) => {
+            for (name, value) in fields.iter() {
+                form.add(&name, &js::value_to_string(value))?;
+            }
+        }
+        JsValue::Array(items) => {
+            for item in items {
+                let Some([name, value]) = item.as_array() else {
+                    return Err(NOT_A_TUPLE.to_string().into());
+                };
+                form.add(&js::value_to_string(name), &js::value_to_string(value))?;
+            }
+        }
         other => {
             let text = js::value_to_string(other);
             let query = text.strip_prefix('?').unwrap_or(&text);
-            form_urlencoded::parse(query.as_bytes())
-                .into_owned()
-                .collect()
-        }
-    };
-    Ok(serialize_form(pairs))
-}
-
-fn query_pair(item: &JsValue) -> Option<(String, String)> {
-    match item.as_array() {
-        Some([name, value]) => Some((js::value_to_string(name), js::value_to_string(value))),
-        _ => None,
-    }
-}
-
-fn serialize_form(pairs: Vec<(String, String)>) -> String {
-    let mut form = form_urlencoded::Serializer::new(String::new());
-    for (name, value) in pairs {
-        form.append_pair(&name, &value);
-    }
-    form.finish()
-}
-
-/// The fields axios's `toFormData` makes of a body, for either kind of form:
-/// a nested key in brackets after its parent's, the items of a flat list each
-/// under `key[]`, a key ending `{}` holding its value as JSON, nulls left out.
-fn form_fields(body: &JsValue) -> Vec<(String, String)> {
-    let mut pairs = Vec::new();
-    add_form_fields(body, &[], &mut pairs);
-    pairs
-}
-
-/// `toFormData`'s `build`: each field of an object or list that is not null,
-/// visited; the visitor says whether to go into it.
-fn add_form_fields(value: &JsValue, path: &[String], pairs: &mut Vec<(String, String)>) {
-    for (key, item) in fields_of(value) {
-        if item.is_null() {
-            continue;
-        }
-        if add_form_field(item, js::js_trim(&key), path, pairs) {
-            let mut inner = path.to_vec();
-            inner.push(key);
-            add_form_fields(item, &inner, pairs);
+            for (name, value) in form_urlencoded::parse(query.as_bytes()) {
+                form.add(&name, &value)?;
+            }
         }
     }
-}
-
-/// An object's fields, or a list's items keyed by their index.
-fn fields_of(value: &JsValue) -> Vec<(String, &JsValue)> {
-    match value {
-        JsValue::Array(items) => items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| (index.to_string(), item))
-            .collect(),
-        other => other
-            .as_object()
-            .map(|fields| fields.iter().collect())
-            .unwrap_or_default(),
-    }
-}
-
-/// axios's `defaultVisitor`: adds what a field adds, and says whether to go
-/// into it.
-fn add_form_field(
-    value: &JsValue,
-    key: &str,
-    path: &[String],
-    pairs: &mut Vec<(String, String)>,
-) -> bool {
-    let is_container = value.is_object_like();
-    if path.is_empty() && is_container {
-        if key.ends_with("{}") {
-            pairs.push((key.to_string(), js::json_stringify(value)));
-            return false;
-        }
-        let items = value.as_array();
-        let is_flat = items.is_some_and(|items| !items.iter().any(JsValue::is_object_like));
-        if let Some(items) = items.filter(|_| is_flat || key.ends_with("[]")) {
-            let name = format!("{}[]", key.strip_suffix("[]").unwrap_or(key));
-            pairs.extend(
-                items
-                    .iter()
-                    .filter(|item| !item.is_null())
-                    .map(|item| (name.clone(), js::value_to_string(item))),
-            );
-            return false;
-        }
-    }
-    if is_container {
-        return true;
-    }
-    pairs.push((render_key(path, key), js::value_to_string(value)));
-    false
-}
-
-/// axios's `renderKey`: the path's keys and this one, each but the first in
-/// brackets, a trailing `[]` taken off each.
-fn render_key(path: &[String], key: &str) -> String {
-    if path.is_empty() {
-        return key.to_string();
-    }
-    let mut rendered = String::new();
-    for (index, token) in path
-        .iter()
-        .map(String::as_str)
-        .chain(std::iter::once(key))
-        .enumerate()
-    {
-        let token = token.strip_suffix("[]").unwrap_or(token);
-        if index == 0 {
-            rendered.push_str(token);
-        } else {
-            rendered.push('[');
-            rendered.push_str(token);
-            rendered.push(']');
-        }
-    }
-    rendered
+    Ok(form.into_text())
 }
 
 /// The merged headers as sent; a name that is not an HTTP token fails the
@@ -745,10 +634,29 @@ fn remaining_ms(ctx: &ComponentRunContext<'_>, started: Instant) -> u64 {
 }
 
 /// Why a request brought no answer that the step can read.
+#[derive(Clone)]
 struct Failed {
     why: String,
     /// Whether the same request may go through a little later.
     may_go_through_later: bool,
+}
+
+impl From<String> for Failed {
+    fn from(why: String) -> Self {
+        Self {
+            why,
+            may_go_through_later: true,
+        }
+    }
+}
+
+impl From<FormTooLarge> for Failed {
+    fn from(_: FormTooLarge) -> Self {
+        Self {
+            why: format!("The form that the request body makes is larger than {MAX_FORM_MB}\u{a0}MB, so nothing was sent. Shorten the body, or the names in it: each field of the form has the names of all that it is in."),
+            may_go_through_later: false,
+        }
+    }
 }
 
 /// One attempt, to the approved addresses only, no redirect followed, at
@@ -758,10 +666,7 @@ async fn send_once(
     ctx: &ComponentRunContext<'_>,
     remaining_ms: u64,
 ) -> Result<BoundedResponse, Failed> {
-    let (headers, body) = request.message.clone().map_err(|why| Failed {
-        why,
-        may_go_through_later: true,
-    })?;
+    let (headers, body) = request.message.clone()?;
     let config = RetryConfig {
         max_attempts: 1,
         base_delay: Duration::ZERO,
@@ -2085,6 +1990,34 @@ mod tests {
         let named = "multipart/form-data; boundary=x";
         let sent = post(json!(written).to_string(), named).await?;
         assert_eq!(sent, (named.to_string(), written.to_string()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_form_that_is_too_large_is_not_sent() -> TestResult {
+        let url = format!("{}/echo", serve().await?);
+        let error = "The form that the request body makes is larger than 10\u{a0}MB, so nothing was sent. Shorten the body, or the names in it: each field of the form has the names of all that it is in.";
+        // The name of each of these fields is a long one.
+        let long_name = json!({ "k".repeat(100_000): vec![1; 200] });
+        let long_value = json!({ "a": "x".repeat(11 << 20) });
+        for (body, header, content_type) in [
+            (&long_name, "content-type", FORM_CONTENT_TYPE),
+            (&long_name, "content-type", MULTIPART_CONTENT_TYPE),
+            (&long_value, "Content-Type", FORM_CONTENT_TYPE),
+        ] {
+            let args = json!({
+                "url": url,
+                "request-body": body,
+                "request-headers": { header: content_type },
+                "retry-count": 2,
+            });
+            let mut harness = StepHarness::new();
+            let taken = seen(run(&mut harness, "api-post", args).await?);
+            let expected = ("error".to_string(), json!({ "error": error }));
+            assert_eq!(taken, expected, "{header}: {content_type}");
+            // It is as large the next time.
+            assert!(harness.logs.to_vec().is_empty());
+        }
         Ok(())
     }
 
