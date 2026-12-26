@@ -351,6 +351,29 @@ pub fn truthy(value: &serde_json::Value) -> bool {
     }
 }
 
+/// The shortest digits that read back as `value`, which is above 0, in exponent form (`1.5e-7`).
+/// Of two such numbers that are as close to it, JavaScript takes the even one, and Rust's `{:e}`
+/// the upper one.
+fn shortest_digits(value: f64) -> String {
+    let shortest = format!("{value:e}");
+    let digits = shortest
+        .bytes()
+        .take_while(|byte| *byte != b'e')
+        .filter(u8::is_ascii_digit)
+        .count();
+    // So few digits are never two numbers that read back as one.
+    if digits <= f64::DIGITS as usize {
+        return shortest;
+    }
+    // Rounded to so many digits, a tie goes to the even one.
+    let closest = format!("{value:.*e}", digits - 1);
+    if closest.parse() == Ok(value) {
+        closest
+    } else {
+        shortest
+    }
+}
+
 /// JavaScript's `String(number)`: `NaN`, `Infinity`, an integer without a
 /// fraction, and the shortest digits that read back as the same number, in
 /// exponent form below `1e-6` and from `1e21`.
@@ -365,8 +388,7 @@ pub fn number_to_string(value: f64) -> String {
         return "0".to_string();
     }
     let sign = if value < 0.0 { "-" } else { "" };
-    // Rust's `{:e}` writes the shortest digits that read back as the same number.
-    let scientific = format!("{:e}", value.abs());
+    let scientific = shortest_digits(value.abs());
     let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
     let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
     let exponent: i64 = exponent.parse().unwrap_or(0);
@@ -605,6 +627,32 @@ mod tests {
     }
 
     #[test]
+    fn a_number_half_way_between_two_texts_ends_in_the_even_digit() {
+        for (value, text) in [
+            // 2.21363067626953125
+            (290_145.0 / 131_072.0, "2.2136306762695312"),
+            (964_595_762_081_444.0 + 0.25, "964595762081444.2"),
+            (964_595_762_081_444.0 + 0.75, "964595762081444.8"),
+            (123_456_789_012_345.0 + 0.625, "123456789012345.62"),
+            (1_125_899_906_842_624.0 + 0.5, "1125899906842624.5"),
+        ] {
+            assert_eq!(number_to_string(value), text);
+            assert_eq!(number_to_string(-value), format!("-{text}"));
+        }
+        // Whatever the digits, they are the number's.
+        let mut bits: u64 = 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..50_000 {
+            bits ^= bits << 13;
+            bits ^= bits >> 7;
+            bits ^= bits << 17;
+            let value = f64::from_bits(bits);
+            if value.is_finite() {
+                assert_eq!(number_to_string(value).parse(), Ok(value), "{bits:x}");
+            }
+        }
+    }
+
+    #[test]
     fn numbers_are_written_as_string_writes_them() {
         assert_eq!(number_to_string(10.0), "10");
         assert_eq!(number_to_string(-0.0), "0");
@@ -618,6 +666,8 @@ mod tests {
             "123456789012345680000"
         );
         assert_eq!(number_to_string(-2.5e-8), "-2.5e-8");
+        assert_eq!(number_to_string(5e-324), "5e-324");
+        assert_eq!(number_to_string(f64::MAX), "1.7976931348623157e+308");
         assert_eq!(number_to_string(f64::NAN), "NaN");
         assert_eq!(number_to_string(f64::INFINITY), "Infinity");
         assert!(is_safe_integer(9_007_199_254_740_991.0));

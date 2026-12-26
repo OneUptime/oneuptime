@@ -2,7 +2,7 @@
 //! a record back exactly as Node wrote it: members in `Object.keys` order (integer keys first),
 //! numbers as JavaScript prints them, strings escaped as `JSON.stringify` escapes them.
 
-use ou_config::each_key_once;
+use ou_config::{each_key_once, js};
 
 /// A parsed JSON value. An object keeps its members in insertion order; a repeated key keeps its
 /// first place and its last value, as `JSON.parse` does.
@@ -227,38 +227,13 @@ pub(crate) fn parse(text: &str) -> Option<JsonValue> {
     (parser.index == text.len()).then_some(value)
 }
 
-/// A number as JavaScript's `Number.prototype.toString` writes it.
+/// A number as JavaScript's `JSON.stringify` writes it.
 pub(crate) fn number_to_string(value: f64) -> String {
-    if !value.is_finite() {
-        return "null".to_string();
-    }
-    if value == 0.0 {
-        return "0".to_string();
-    }
-    let sign = if value < 0.0 { "-" } else { "" };
-    let scientific = format!("{:e}", value.abs());
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    let exponent: i64 = exponent.parse().unwrap_or(0);
-    let k = digits.len() as i64;
-    let n = exponent + 1;
-    let body = if k <= n && n <= 21 {
-        format!("{digits}{}", "0".repeat((n - k) as usize))
-    } else if 0 < n && n <= 21 {
-        let (whole, fraction) = digits.split_at(n as usize);
-        format!("{whole}.{fraction}")
-    } else if -6 < n && n <= 0 {
-        format!("0.{}{digits}", "0".repeat((-n) as usize))
+    if value.is_finite() {
+        js::number_to_string(value)
     } else {
-        let exponent_sign = if n >= 1 { "+" } else { "-" };
-        let (first, rest) = digits.split_at(1);
-        if rest.is_empty() {
-            format!("{first}e{exponent_sign}{}", (n - 1).abs())
-        } else {
-            format!("{first}.{rest}e{exponent_sign}{}", (n - 1).abs())
-        }
-    };
-    format!("{sign}{body}")
+        "null".to_string()
+    }
 }
 
 /// A string as `JSON.stringify` writes it.
