@@ -21,6 +21,7 @@ use axum::{Json, Router};
 use ou_base_api::model_named_with_capitals;
 use ou_config::{AppConfig, EnvSource};
 use ou_frontend_host::ingress::{resolve_request_id, HEADER_X_REQUEST_ID};
+use ou_ingest::wire::ReplacedRequestId;
 use ou_security::http_guards::{
     is_ingest_request_path, request_body_limit_for_path, request_body_too_large_response,
     CorsConfig, GzipRequestBody, RequestBodyLimit,
@@ -925,13 +926,12 @@ async fn request_body_limit(
 
 /// Keeps a well-formed `X-Request-Id`, or makes one, and answers with it.
 async fn request_id(mut request: Request, next: Next) -> Response {
-    let id = resolve_request_id(
-        request
-            .headers()
-            .get(&HEADER_X_REQUEST_ID)
-            .and_then(|value| value.to_str().ok()),
-    );
+    let sent = request.headers().get(&HEADER_X_REQUEST_ID).cloned();
+    let id = resolve_request_id(sent.as_ref().and_then(|value| value.to_str().ok()));
     let value = HeaderValue::from_str(&id).unwrap_or(HeaderValue::from_static("unknown"));
+    if sent.as_ref() != Some(&value) {
+        request.extensions_mut().insert(ReplacedRequestId(sent));
+    }
     request
         .headers_mut()
         .insert(HEADER_X_REQUEST_ID.clone(), value.clone());
@@ -1054,6 +1054,7 @@ mod tests {
     };
     use ou_ingest::auth::{TelemetryKeyPolicy, TelemetryState};
     use ou_ingest::compatible;
+    use ou_ingest::monitor_ingest::{self, MonitorIngestState};
     use ou_security::http_guards::{
         DEFAULT_REQUEST_BODY_BYTES, DEFAULT_REQUEST_BODY_JSON_VALUES, LARGE_REQUEST_BODY_BYTES,
     };
@@ -1077,6 +1078,33 @@ mod tests {
 
     async fn read_body(response: Response) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         Ok(response.into_body().collect().await?.to_bytes().to_vec())
+    }
+
+    /// An Incoming Request monitor judges and shows the headers that it was sent, and no others.
+    #[tokio::test]
+    async fn an_incoming_request_is_kept_without_the_request_id_it_was_given() -> TestResult {
+        let (state, jobs) = MonitorIngestState::in_memory();
+        let app = wrap(monitor_ingest::router(state), &default_settings());
+        for (sent, kept) in [
+            (None, json!({})),
+            (
+                Some("0123abcd-request"),
+                json!({ "x-request-id": "0123abcd-request" }),
+            ),
+            // This is none of ours, so the answer names another. The monitor sees what was sent.
+            (Some("order 17"), json!({ "x-request-id": "order 17" })),
+        ] {
+            let mut request = HttpRequest::builder().uri("/incoming-request/any-key");
+            if let Some(sent) = sent {
+                request = request.header(&HEADER_X_REQUEST_ID, sent);
+            }
+            let answer = app.clone().oneshot(request.body(Body::empty())?).await?;
+            assert_eq!(answer.status(), StatusCode::OK, "{sent:?}");
+            assert!(answer.headers().contains_key(&HEADER_X_REQUEST_ID));
+            let job = jobs.snapshot().pop().ok_or("nothing was taken")?;
+            assert_eq!(job.payload["data"]["requestHeaders"], kept, "{sent:?}");
+        }
+        Ok(())
     }
 
     #[test]
