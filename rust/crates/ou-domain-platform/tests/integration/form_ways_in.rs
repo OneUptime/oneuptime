@@ -82,7 +82,7 @@ pub struct FormProject {
 pub struct TestForm {
     pub id: Uuid,
     pub share_key: Uuid,
-    status_page_id: Uuid,
+    pub status_page_id: Uuid,
     pub domain: String,
 }
 

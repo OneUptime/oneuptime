@@ -254,7 +254,7 @@ pub(crate) fn ids_of(values: &[String]) -> Vec<Uuid> {
 }
 
 /// The columns a status page is read with, and the page's sign-in and form
-/// links alongside.
+/// links alongside: its forms in the order they were made.
 const STATUS_PAGE_COLUMNS: &str = r#"
     sp."_id", sp."projectId", sp."name", sp."pageTitle", sp."description", sp."pageDescription",
     sp."defaultLanguage", sp."theme", sp."visualTheme", sp."isPublicStatusPage",
@@ -267,8 +267,10 @@ const STATUS_PAGE_COLUMNS: &str = r#"
             AND sso."isEnabled" AND sso."deletedAt" IS NULL) AS "ssoEnabled",
     EXISTS (SELECT 1 FROM "StatusPageOIDC" oidc WHERE oidc."statusPageId" = sp."_id"
             AND oidc."isEnabled" AND oidc."deletedAt" IS NULL) AS "oidcEnabled",
-    ARRAY(SELECT spf."formId"::text FROM "StatusPageForm" spf
-          WHERE spf."statusPageId" = sp."_id" ORDER BY spf."formId") AS "formIds"
+    ARRAY(SELECT form."_id"::text FROM "StatusPageForm" spf
+          JOIN "Form" form ON form."_id" = spf."formId"
+          WHERE spf."statusPageId" = sp."_id"
+          ORDER BY form."createdAt" ASC, form."_id" ASC) AS "formIds"
 "#;
 
 const DOMAIN_COLUMNS: &str = r#""fullDomain", "cnameVerificationToken", "isCnameVerified",
