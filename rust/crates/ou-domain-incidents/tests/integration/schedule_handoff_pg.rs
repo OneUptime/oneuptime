@@ -11,7 +11,7 @@ use axum::extract::State;
 use axum::http::{Request, StatusCode, Uri};
 use axum::response::IntoResponse;
 use axum::{Json, Router};
-use chrono::{DateTime, Duration as ChronoDuration, DurationRound, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, DurationRound, Months, Utc};
 use http_body_util::BodyExt;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::LocalCacheBackend;
@@ -28,6 +28,7 @@ use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
 use ou_domain_incidents::policy_runs::schedule_handoff::{
     HandoffDeps, EVENT_NEXT_ON_CALL_ROSTER, EVENT_NO_LONGER_ON_CALL_ROSTER, EVENT_ON_CALL_ROSTER,
 };
+use ou_domain_incidents::policy_runs::schedule_roster;
 use ou_domain_incidents::policy_runs::schedule_roster::run_refresh_handoff_time;
 use ou_model_hooks::feed::{GREEN_500, RED_500, YELLOW_500};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -719,6 +720,81 @@ async fn a_hand_off_tells_each_person_once_per_policy_through_their_settings_and
     .fetch_one(pool)
     .await?;
     assert_eq!((current, next), (Some(bob), Some(ivy)));
+    Ok(())
+}
+
+/// Ana is on call for three months, of which a month and a half are over. The roster names the
+/// whole of it, and a day later finds it as it was: nobody is told again, and nothing is written.
+#[tokio::test]
+async fn the_roster_of_a_turn_of_three_months_is_written_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let seeded = seed(&pool).await?;
+    let began = seeded.started - ChronoDuration::days(45);
+    let three_months = json!({"_type": "Recurring", "value": {"intervalType": "Month", "intervalCount": {"_type": "PositiveNumber", "value": 3}}});
+    sqlx::query(
+        r#"UPDATE "OnCallDutyPolicyScheduleLayer"
+           SET "startsAt" = $2, "handOffTime" = $2, "rotation" = $3
+           WHERE "onCallDutyPolicyScheduleId" = $1"#,
+    )
+    .bind(seeded.schedule)
+    .bind(began)
+    .bind(three_months)
+    .execute(&pool)
+    .await?;
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(&pool, &mailbox);
+    let (twilio, _texts) = start_twilio().await?;
+    let public_base_url = deps.public_base_url();
+    let handoff = HandoffDeps {
+        pool: &pool,
+        oncall_store: &PgOnCallStore::new(pool.clone(), String::new(), None),
+        notifications: &UserNotificationService::new(
+            ChannelDispatcher::from_executor_deps(&deps).with_twilio_base_url(&twilio),
+        ),
+        public_base_url: &public_base_url,
+        locks: &Semaphore::in_process(),
+        channels: &PolicyChannels::from_executor_deps(&deps),
+        user_groups: None,
+    };
+    let roster = || async {
+        sqlx::query_as::<_, (Option<Uuid>, Vec<Option<DateTime<Utc>>>, i32)>(
+            r#"SELECT "currentUserIdOnRoster",
+                      ARRAY["rosterStartAt", "rosterHandoffAt", "rosterNextStartAt", "rosterNextHandoffAt"],
+                      "version"
+               FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
+        )
+        .bind(seeded.schedule)
+        .fetch_one(&pool)
+        .await
+    };
+
+    let read = |now| schedule_roster::refresh_one_schedule_roster(&handoff, seeded.schedule, now);
+    let now = Utc::now();
+    assert_eq!(read(now).await?, schedule_roster::RosterRefresh::Changed);
+    notices_on_their_way::finish().await;
+    assert!(!mailbox.take().is_empty());
+    let three_months_after = |at: DateTime<Utc>| at.checked_add_months(Months::new(3));
+    let ends = three_months_after(began).ok_or("no such day")?;
+    let written = roster().await?;
+    assert_eq!(written.0, Some(seeded.ana));
+    assert_eq!(
+        written.1,
+        [
+            Some(began),
+            Some(ends),
+            Some(ends),
+            three_months_after(ends)
+        ]
+    );
+
+    let tomorrow = now + ChronoDuration::days(1);
+    assert_eq!(
+        read(tomorrow).await?,
+        schedule_roster::RosterRefresh::Unchanged
+    );
+    notices_on_their_way::finish().await;
+    assert!(mailbox.take().is_empty());
+    assert_eq!(roster().await?, written);
     Ok(())
 }
 
