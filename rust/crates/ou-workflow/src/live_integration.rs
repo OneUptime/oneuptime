@@ -2,7 +2,7 @@
 //! Call, Slack, Microsoft Teams, Discord, Telegram, Mattermost, and signed Outgoing Webhooks)
 //! via `ou-notifications` and `ou-http-kit` with SSRF protection and IP pinning.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -29,13 +29,11 @@ use ou_notifications::messaging_push::{
     is_valid_discord_webhook_url, send_signed_webhook, TelegramClient, TelegramMessage,
 };
 use ou_notifications::project_messaging::{PaidMessagingChannel, ProjectSendChecks, SendHeld};
-use ou_notifications::slack::{
-    build_slack_blocks, is_valid_slack_incoming_webhook_url, BuiltSlackBlocks, SlackBlockInput,
-    SlackClient, SlackPostResult,
-};
+use ou_notifications::slack::{is_valid_slack_incoming_webhook_url, SlackClient, SlackPostResult};
 use ou_notifications::teams::{
     is_valid_teams_incoming_webhook_url, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
+use ou_notifications::tries::{Tries, WayOut};
 use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, telephony_failure_reason, CallAndSmsGatewayClient,
     CallAndSmsGatewayEvent, GatewayPayloadInput, TwilioClient, TwimlStep,
@@ -75,7 +73,7 @@ use crate::production_verify::{run_verify_production_health, ProductionHealthRea
 use crate::record_files::{run_get_attachments_from_record, run_get_files_from_markdown};
 use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
 use crate::send_email::EmailSender;
-use crate::slack_channel::ConnectedSlack;
+use crate::slack_channel::{ConnectedSlack, SlackMessage};
 use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 use crate::webhook_target::WebhookTarget;
@@ -345,6 +343,8 @@ pub struct LiveIntegrationBackend {
     enforce_provider_hosts: bool,
     /// Retry delays for signed outgoing webhooks (`send-webhook`).
     webhook_retry_delays: [Duration; 2],
+    /// How a message that a chat tool's webhook cannot take for the moment is sent again.
+    chat_webhook_tries: Tries,
     /// What OneUptime says it is to a chat tool's webhook.
     user_agent: String,
     /// What a `send-sms` or `make-call` step's text or call is held to for the workflow's
@@ -431,6 +431,7 @@ impl LiveIntegrationBackend {
             openstack_fix_proposer: None,
             production_health_reader: None,
             irc_tls_connector,
+            chat_webhook_tries: WayOut::ChatPost.tries(),
             ssrf_policy: webhook_ssrf_policy_from_process_env(),
             smtp_ssrf_policy: None,
             dns_lookup: default_dns_lookup(),
@@ -714,6 +715,12 @@ impl LiveIntegrationBackend {
         self
     }
 
+    /// Overrides how a message is sent again that a chat tool's webhook could not take.
+    pub fn with_chat_webhook_tries(mut self, tries: Tries) -> Self {
+        self.chat_webhook_tries = tries;
+        self
+    }
+
     /// `raw_url`, and the addresses a request to it may go to. A refusal calls it `label` and
     /// never quotes it: a webhook's URL is a credential.
     async fn checked_url(
@@ -736,12 +743,14 @@ impl LiveIntegrationBackend {
     }
 
     /// Posts `payload` to `system`'s incoming webhook, or says why it was not taken, in words
-    /// that hold nothing of the webhook's URL.
+    /// that hold nothing of the webhook's URL. With `time_left`, which is what the run has, a
+    /// message that `system` cannot take for the moment is sent again; without, it is sent once.
     async fn post_to_chat_webhook(
         &self,
         system: &str,
         raw_url: &str,
         payload: &Value,
+        time_left: Option<Duration>,
     ) -> Result<Value, WorkflowError> {
         let (url, addresses) = self
             .checked_url(&format!("{system} Webhook URL"), raw_url)
@@ -756,7 +765,11 @@ impl LiveIntegrationBackend {
             max_response_bytes: CHAT_WEBHOOK_MAX_RESPONSE_BYTES,
             is_direct: false,
         };
-        let answer = post.send().await.map_err(|none| {
+        let answer = match time_left {
+            Some(time_left) => post.send_in_tries(self.chat_webhook_tries, time_left).await,
+            None => post.send().await,
+        };
+        let answer = answer.map_err(|none| {
             WorkflowError::ServiceUnavailable(none.words(system, CHAT_WEBHOOK_TIME))
         })?;
         let status = answer.status.as_u16();
@@ -947,10 +960,12 @@ impl LiveIntegrationBackend {
         ))
     }
 
+    /// `time_left` is as [`Self::post_to_chat_webhook`] takes it.
     async fn execute_slack(
         &self,
         project_id: &str,
         args: &Map<String, Value>,
+        time_left: Option<Duration>,
     ) -> Result<Value, WorkflowError> {
         let text = required_str(args, &["text", "message"])?;
         // Connected Slack workspace channel: credentials MUST be loaded server-side from
@@ -960,18 +975,12 @@ impl LiveIntegrationBackend {
             args,
             &["channel-name", "channelName", "channel-id", "channelId"],
         ) {
-            let built = build_slack_blocks(
-                &[SlackBlockInput::Markdown(text.clone())],
-                &HashMap::new(),
-                false,
-            );
             let posted = self
                 .post_in_connected_slack(
                     project_id,
                     "Slack is not connected for this project. Connect Slack in Project Settings, or provide a Slack Incoming Webhook URL.",
                     &channel,
-                    &text,
-                    &built,
+                    &SlackMessage::Markdown(&text),
                 )
                 .await?;
             return Ok(json!({
@@ -988,7 +997,7 @@ impl LiveIntegrationBackend {
                 ));
             }
             return self
-                .post_to_chat_webhook("Slack", &webhook_url, &json!({ "text": text }))
+                .post_to_chat_webhook("Slack", &webhook_url, &json!({ "text": text }), time_left)
                 .await;
         }
         Err(WorkflowError::BadData(
@@ -1003,8 +1012,7 @@ impl LiveIntegrationBackend {
         project_id: &str,
         not_connected: &str,
         channel: &str,
-        text: &str,
-        built: &BuiltSlackBlocks,
+        message: &SlackMessage<'_>,
     ) -> Result<SlackPostResult, WorkflowError> {
         let auth = match &self.workspace_auth {
             Some(loader) => loader.load_auth_record(project_id, "Slack").await?,
@@ -1021,7 +1029,7 @@ impl LiveIntegrationBackend {
             auth: &auth,
         };
         connected
-            .post(channel, text, built)
+            .post(channel, message)
             .await
             .map_err(WorkflowError::ServiceUnavailable)
     }
@@ -1222,7 +1230,7 @@ impl LiveIntegrationBackend {
         }
         let title = optional_str(args, &["title"]);
         let card = build_teams_workflow_adaptive_card(title.as_deref(), &text);
-        self.post_to_chat_webhook("Microsoft Teams", &webhook_url, &card)
+        self.post_to_chat_webhook("Microsoft Teams", &webhook_url, &card, None)
             .await
     }
 
@@ -1235,7 +1243,7 @@ impl LiveIntegrationBackend {
                 "Discord webhook URL must be https://discord.com/api/webhooks/... or https://discordapp.com/api/webhooks/...".to_owned(),
             ));
         }
-        self.post_to_chat_webhook("Discord", &webhook_url, &json!({ "content": text }))
+        self.post_to_chat_webhook("Discord", &webhook_url, &json!({ "content": text }), None)
             .await
     }
 
@@ -1348,17 +1356,12 @@ impl LiveIntegrationBackend {
         match kind.as_str() {
             "slack" => {
                 let card = build_slack_approval_card(&card_input);
-                let built = BuiltSlackBlocks {
-                    blocks: card.blocks.clone(),
-                    blocks_without_images: card.blocks,
-                };
                 let posted = self
                     .post_in_connected_slack(
                         project_id,
                         "Slack is not connected for this project.",
                         &target,
-                        &card.text,
-                        &built,
+                        &SlackMessage::Blocks(&card.blocks, &card.text),
                     )
                     .await?;
                 Ok(json!({
@@ -1615,7 +1618,7 @@ impl IntegrationBackend for LiveIntegrationBackend {
             "send-email" => self.email_sender().send(args, &mut StepLog::default()).await,
             "send-sms" => self.execute_send_sms(project_id, args).await,
             "make-call" | "send-call" => self.execute_make_call(project_id, args).await,
-            "slack-send-message-to-channel" => self.execute_slack(project_id, args).await,
+            "slack-send-message-to-channel" => self.execute_slack(project_id, args, None).await,
             "microsoft-teams-send-message-to-channel" => {
                 self.execute_teams(project_id, args).await
             }
@@ -1711,11 +1714,17 @@ impl IntegrationBackend for LiveIntegrationBackend {
                 .await
             }
             _ => {
-                let answer = if component_id == "send-email" {
-                    self.email_sender().send(args, ctx.logs).await
-                } else {
-                    self.execute_integration(component_id, ctx.project_id, args)
-                        .await
+                let answer = match component_id {
+                    "send-email" => self.email_sender().send(args, ctx.logs).await,
+                    "slack-send-message-to-channel" => {
+                        let time_left = Duration::from_millis(ctx.remaining_workflow_ms);
+                        self.execute_slack(ctx.project_id, args, Some(time_left))
+                            .await
+                    }
+                    _ => {
+                        self.execute_integration(component_id, ctx.project_id, args)
+                            .await
+                    }
                 };
                 match answer {
                     Ok(answer) => Ok(ComponentRunOutcome::ok("success", answer)),
