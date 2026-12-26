@@ -2684,6 +2684,109 @@ async fn telemetry_leak_locator_and_leak_fix_cover_service_rum_source_maps_and_c
 }
 
 #[tokio::test]
+async fn a_leak_fix_covers_the_leaks_whose_issues_its_caller_reads() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::parse_str(platform.project)?;
+    let label = Uuid::new_v4().to_string();
+    let everywhere = platform.member("SecurityMember").await?;
+    let (limited, _) = platform
+        .member_with(&[("SecurityMember", &[label.clone()][..])])
+        .await?;
+    let service = insert_service(&platform.pool, project_id, "orders-api").await?;
+    let mut stores = Vec::new();
+    for (store_kind, name) in [
+        (kind::TELEMETRY_LOGS, "orders-api Logs"),
+        (kind::TELEMETRY_EXCEPTIONS, "orders-api Exceptions"),
+    ] {
+        let store =
+            insert_telemetry_store(&platform.pool, project_id, store_kind, service, true, name);
+        stores.push(store.await?);
+    }
+    let [logs, exceptions] = stores[..] else {
+        return Err("two stores".into());
+    };
+    let (in_logs, in_exceptions) = (Uuid::new_v4(), Uuid::new_v4());
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+                   VALUES ('{label}', 1, '{{project}}', 'logs', 'logs', '#000000')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStoreLabel" ("dataStoreId", "labelId") VALUES ('{logs}', '{label}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataSecurityIssue" ("_id", "version", "projectId", "dataStoreId",
+                       "issueKey", "checkId", "title", "status", "severity", "riskScore")
+                   VALUES ('{in_logs}', 1, '{{project}}', '{logs}', 'i1', '{SENSITIVE_DATA_IN_TELEMETRY}',
+                           'Emails in the logs of orders-api', 'Open', 'High', 80),
+                          ('{in_exceptions}', 1, '{{project}}', '{exceptions}', 'i2',
+                           '{SECRETS_IN_TELEMETRY}', 'A key in the exceptions of orders-api', 'Open',
+                           'Critical', 95)"#
+            ),
+        ])
+        .await?;
+    for (store, data_type, name, category, location) in [
+        (
+            logs,
+            "email-address",
+            "Email Address",
+            "Contact and identity",
+            "body",
+        ),
+        (
+            exceptions,
+            "aws-access-key-id",
+            "AWS Access Key",
+            "Secrets and credentials",
+            "message",
+        ),
+    ] {
+        insert_finding(
+            &platform.pool,
+            project_id,
+            store,
+            data_type,
+            name,
+            category,
+            location,
+            None,
+            Some(Utc::now()),
+            false,
+        )
+        .await?;
+    }
+
+    let path = format!("/data-security-issue/{in_logs}/fix-plan");
+    for (caller, issues) in [
+        (&everywhere, vec![in_exceptions, in_logs]),
+        (&limited, vec![in_logs]),
+    ] {
+        let (status, answer) = platform.post_api(caller, &path, json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let plan = &answer["plan"];
+        let told = |list: &str| -> Vec<String> {
+            let mut ids: Vec<String> = plan[list]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry["issueId"].as_str().map(str::to_string))
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        let mut expected: Vec<String> = issues.iter().map(Uuid::to_string).collect();
+        expected.sort_unstable();
+        assert_eq!(told("issues"), expected, "{answer}");
+        assert_eq!(told("leaks"), expected, "{answer}");
+        assert_eq!(plan["hasSecrets"], json!(issues.len() == 2), "{answer}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn telemetry_scrub_it_and_metric_drop_cover_impact_readers_rules_and_error_paths(
 ) -> TestResult {
     let (_ch_db, ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
