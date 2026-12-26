@@ -11,9 +11,9 @@
 //!   `stdvar_over_time`, `quantile_over_time`) and `| unwrap [duration|bytes](label)` +
 //!   post-unwrap label filters.
 
-use super::super::label_matchers::SelectorTest;
 use super::super::quoted::{loki_refusal, QueryLanguage};
 use super::super::*;
+use super::labels::to_logql_label_name;
 use super::pipeline::{
     parse_logql_bytes, parse_logql_duration_secs, LineFilterOp, LogLineFilter, LogPipelineStage,
     LogQLCompareOp, LogQLLabelFilterExpr, LogQLUnwrap, LogQLUnwrapConversion, LogQLValueKind,
@@ -127,9 +127,9 @@ pub enum LogQLExpr {
 }
 
 /// Full internal LogQL log selector with ordered rich stages.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct RichLogSelector {
-    pub(super) matchers: Vec<LabelMatcher>,
+    pub(super) stream: SelectorTest,
     pub(super) stages: Vec<RichLogStage>,
 }
 
@@ -166,6 +166,11 @@ impl RichLogSelector {
     }
 
     pub(super) fn to_public_pipeline(&self) -> LogPipeline {
+        let written = |matcher: &CompiledMatcher| LabelMatcher {
+            name: matcher.label.clone(),
+            op: matcher.op,
+            value: matcher.value.clone(),
+        };
         let mut line_filters = Vec::new();
         let mut stages = Vec::new();
         for st in &self.stages {
@@ -181,14 +186,14 @@ impl RichLogSelector {
                 RichLogStage::Json => stages.push(LogPipelineStage::Json),
                 RichLogStage::Logfmt => stages.push(LogPipelineStage::Logfmt),
                 RichLogStage::LabelFilter(LogQLLabelFilterExpr::Match(m)) => {
-                    stages.push(LogPipelineStage::LabelFilter(m.clone()));
+                    stages.push(LogPipelineStage::LabelFilter(written(m)));
                 }
                 RichLogStage::LineFormat(t) => stages.push(LogPipelineStage::LineFormat(t.clone())),
                 _ => {}
             }
         }
         LogPipeline {
-            matchers: self.matchers.clone(),
+            matchers: self.stream.matchers.iter().map(written).collect(),
             line_filters,
             stages,
         }
@@ -196,7 +201,7 @@ impl RichLogSelector {
 }
 
 /// One range aggregation embedded inside a LogQL metric query (`LogQLRangeAggregation`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(super) struct LogQLRangeAgg {
     pub(super) series_name: String,
     pub(super) op: LogMetricFn,
@@ -210,14 +215,14 @@ pub(super) struct LogQLRangeAgg {
 
 /// Full internal LogQL metric query: PromQL AST referencing synthetic `__logql_range_<i>`
 /// series populated from `ranges`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(super) struct LogQLMetricAst {
     pub(super) expr: RichPromExpr,
     pub(super) ranges: Vec<LogQLRangeAgg>,
 }
 
 /// Full internal parsed LogQL AST.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(super) enum LogQLAst {
     Logs(RichLogSelector),
     Metric(LogQLMetricAst),
@@ -225,7 +230,18 @@ pub(super) enum LogQLAst {
 
 /// Parses a LogQL query string into the full internal `LogQLAst`.
 pub(super) fn parse_logql_ast(input: &str) -> Result<LogQLAst, String> {
-    let mut parser = LogQLParser::new(input);
+    parse_logql_within(input, &mut QueryPatterns::default())
+}
+
+/// [`parse_logql_ast`], with regular expressions that count among `patterns`.
+pub(super) fn parse_logql_within(
+    input: &str,
+    patterns: &mut QueryPatterns,
+) -> Result<LogQLAst, String> {
+    let mut parser = LogQLParser {
+        p: PromParser::new(input, QueryLanguage::LogQl, patterns),
+        ranges: Vec::new(),
+    };
     parser.parse()
 }
 
@@ -281,14 +297,7 @@ struct LogQLParser<'a> {
     ranges: Vec<LogQLRangeAgg>,
 }
 
-impl<'a> LogQLParser<'a> {
-    fn new(src: &'a str) -> Self {
-        Self {
-            p: PromParser::new(src, QueryLanguage::LogQl),
-            ranges: Vec::new(),
-        }
-    }
-
+impl LogQLParser<'_> {
     fn parse(&mut self) -> Result<LogQLAst, String> {
         self.p.skip_ws();
         if self.p.is_eof() {
@@ -329,21 +338,20 @@ impl<'a> LogQLParser<'a> {
     fn parse_log_selector(&mut self) -> Result<RichLogSelector, String> {
         self.p.skip_ws();
         let start = self.p.pos;
-        let selector = VectorSelector {
-            metric_name: None,
-            matchers: self.p.parse_label_matchers()?,
-            offset_ms: 0,
-        };
-        let refusal = match SelectorTest::of(&selector) {
-            Ok(test) if test.asks_for_a_value() => None,
-            Ok(_) => Some(NO_VALUE_ASKED_FOR.to_string()),
-            Err(problem) => Some(problem),
-        };
-        if let Some(refusal) = refusal {
-            return Err(loki_refusal(self.p.src, start, &refusal));
-        }
+        let written = self.p.parse_label_matchers()?;
+        let matchers = written.iter().map(|matcher| {
+            CompiledMatcher::of(matcher, to_logql_label_name(&matcher.name), self.p.patterns)
+        });
+        let stream = matchers
+            .collect::<Result<_, _>>()
+            .map(|matchers| SelectorTest { matchers })
+            .and_then(|stream| match stream.asks_for_a_value() {
+                true => Ok(stream),
+                false => Err(NO_VALUE_ASKED_FOR.to_string()),
+            })
+            .map_err(|refusal| loki_refusal(self.p.src, start, &refusal))?;
         Ok(RichLogSelector {
-            matchers: selector.matchers,
+            stream,
             stages: self.parse_stages()?,
         })
     }
@@ -386,15 +394,14 @@ impl<'a> LogQLParser<'a> {
     }
 
     fn parse_line_filter(&mut self, op: LineFilterOp) -> Result<RichLineFilter, String> {
-        let mut values = Vec::new();
+        let mut filter = RichLineFilter::of(op);
         loop {
-            let pat = self.p.parse_quoted_string()?;
-            if matches!(op, LineFilterOp::Regex | LineFilterOp::NotRegex)
-                && compile_anchored_prom_regex(&format!(".*(?:{pat}).*")).is_none()
-            {
-                return Err(format!("invalid line filter regular expression {pat:?}"));
-            }
-            values.push(pat);
+            self.p.skip_ws();
+            let start = self.p.pos;
+            let value = self.p.parse_quoted_string()?;
+            filter
+                .add(value, self.p.patterns)
+                .map_err(|refusal| loki_refusal(self.p.src, start, &refusal))?;
             // Loki 3 `or`-joined line filter values: `|= "error" or "fatal"`
             let saved = self.p.pos;
             if self.p.consume_keyword("or") && matches!(self.p.peek_char(), Some('"' | '\'' | '`'))
@@ -404,7 +411,7 @@ impl<'a> LogQLParser<'a> {
             self.p.pos = saved;
             break;
         }
-        Ok(RichLineFilter { op, values })
+        Ok(filter)
     }
 
     fn parse_pipe_stage(&mut self) -> Result<RichLogStage, String> {
@@ -513,6 +520,7 @@ impl<'a> LogQLParser<'a> {
 
         // String value -> Match (`=`, `==`, `!=`, `=~`, `!~`)
         if matches!(self.p.peek_char(), Some('"' | '\'' | '`')) {
+            let start = self.p.pos;
             let value = self.p.parse_quoted_string()?;
             let op = match op_str {
                 "=" | "==" => MatchOp::Eq,
@@ -525,11 +533,14 @@ impl<'a> LogQLParser<'a> {
                     ));
                 }
             };
-            return Ok(LogQLLabelFilterExpr::Match(LabelMatcher {
-                name: label,
+            let written = LabelMatcher {
+                name: label.clone(),
                 op,
                 value,
-            }));
+            };
+            return CompiledMatcher::of(&written, label, self.p.patterns)
+                .map(LogQLLabelFilterExpr::Match)
+                .map_err(|refusal| loki_refusal(self.p.src, start, &refusal));
         }
 
         // Typed numeric / duration / byte-size value (possibly negative)

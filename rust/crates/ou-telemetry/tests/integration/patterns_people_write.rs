@@ -141,11 +141,6 @@ const LISTED: &[(&str, usize, &str)] = &[
         "a pattern the file writes from parts of its own",
     ),
     (
-        "rust/crates/ou-domain-core/src/monitors_probes/service_and_k8s_queries.rs",
-        1,
-        "a query's label matcher, which Prometheus reads as RE2",
-    ),
-    (
         "rust/crates/ou-domain-incidents/src/postmortem_note_action_items.rs",
         8,
         "patterns the file writes from parts of its own",
