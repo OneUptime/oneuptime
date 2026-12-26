@@ -67,6 +67,7 @@ pub mod profile_frames;
 pub mod profile_functions;
 pub mod profile_stacks;
 pub mod project_retention;
+pub mod project_rules;
 pub mod replay_footage;
 pub mod resource_attributes;
 pub mod resource_entities;

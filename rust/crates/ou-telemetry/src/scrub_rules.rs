@@ -16,6 +16,7 @@ use crate::pipelines::{
     compared_scrub_rule_key, trim_js, ScrubActionType, ScrubFieldsTarget, ScrubPatternType,
     ScrubRule, ScrubRuleStore, ScrubRulesUnreadableError,
 };
+use crate::project_rules::{ReadRules, RuleRows, MAX_KEPT_BYTES};
 use crate::telemetry_config::{
     pg_project_set_read, ConfigReadError, ConfiguredProjects, FailedLoads, PipelineCache,
     TelemetryConfigKind, TelemetryConfigVersions, CONFIG_CACHE_TTL, MAX_CACHED_PROJECTS,
@@ -85,7 +86,7 @@ struct SignalRules {
     signal: Signal,
     rules_sql: Arc<str>,
     configured: ConfiguredProjects,
-    cache: PipelineCache<Vec<ScrubRule>>,
+    cache: PipelineCache<Arc<ReadRules<Vec<ScrubRule>>>>,
 }
 
 /// The log and trace scrub rules on PostgreSQL.
@@ -129,7 +130,8 @@ impl PgScrubRuleStore {
                 CONFIG_CACHE_TTL,
                 crate::telemetry_config::reads_only_its_kind,
                 Arc::clone(&clock),
-            ),
+            )
+            .up_to(MAX_KEPT_BYTES, |kept| kept.memory()),
         };
         Self {
             logs: rules(Signal::Logs),
@@ -161,7 +163,7 @@ impl PgScrubRuleStore {
             })
             .await;
         match read {
-            Ok(found) => Ok(found),
+            Ok(found) => Ok(found.rules.clone()),
             // Known to have some, never read here: not stored without them.
             // Nor is it when nobody can say whether it has some (#18869).
             Err(err) => {
@@ -201,22 +203,21 @@ async fn read_rules(
     sql: &str,
     signal: Signal,
     project_id: &str,
-) -> Result<Vec<ScrubRule>, ConfigReadError> {
+) -> Result<Arc<ReadRules<Vec<ScrubRule>>>, ConfigReadError> {
     // No row's project is anything but an id.
     let Ok(project) = Uuid::parse_str(project_id) else {
-        return Ok(Vec::new());
+        return Ok(Arc::default());
     };
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(project)
-        .fetch_all(pool)
-        .await?;
+    let found = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(project);
+    let mut counted = RuleRows::default();
+    let rows = counted.read(found.fetch(pool)).await?;
     let mut rules = Vec::with_capacity(rows.len());
     for row in &rows {
         if let Some(rule) = scrub_rule(row, signal)? {
             rules.push(rule);
         }
     }
-    Ok(rules)
+    Ok(counted.made_into(rules))
 }
 
 /// A rule row as the engine runs it, or `None` for one that scrubs nothing.
