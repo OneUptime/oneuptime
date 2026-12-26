@@ -3714,6 +3714,7 @@ dependencies = [
  "http-body-util",
  "moka",
  "ou-base-api",
+ "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
  "ou-mcp",

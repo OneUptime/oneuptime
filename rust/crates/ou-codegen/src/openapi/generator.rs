@@ -4,15 +4,21 @@ use bytes::Bytes;
 use ou_schema_ir::{
     api_resource_category, is_after_create_column_kept_from_updates,
     is_pg_column_required_in_create_schema, is_pg_relation_required_in_create_schema,
-    openapi_spec_group, table_matches_openapi_groups, ChTableDescriptor, PgTableDescriptor,
-    CH_TABLES, PG_TABLES,
+    openapi_spec_group, table_matches_openapi_groups, ChColumnDescriptor, ChTableDescriptor,
+    PgTableDescriptor, CH_TABLES, PG_TABLES,
 };
 use std::collections::BTreeMap;
 
 use super::columns::{
     ch_column_schema, pg_column_schema, pg_list_schema, shared_column_schemas, Way,
 };
+use super::filters::{ch_query_filter, filter_and_sort_schemas, pg_query_filter};
 use super::*;
+
+/// What refers to the schema `name`.
+fn named(name: &str) -> serde_json::Value {
+    serde_json::json!({ "$ref": format!("#/components/schemas/{name}") })
+}
 
 fn build_shared_components(
     version: OpenApiVersion,
@@ -101,88 +107,9 @@ fn build_shared_components(
             }
         }),
     );
-    schemas.insert(
-        "SortOrder".to_string(),
-        serde_json::json!({
-            "type": "string",
-            "enum": ["ASC", "DESC"],
-            "description": "Sort direction: ascending (ASC) or descending (DESC)."
-        }),
-    );
-
-    schemas.insert(
-        "QueryFilterPresence".to_string(),
-        build_query_filter_schema(
-            None,
-            QueryOperatorFamily::Presence,
-            "Null/not-null presence filter.",
-        ),
-    );
-    schemas.insert(
-        "QueryFilterCommon".to_string(),
-        build_query_filter_schema(
-            Some(serde_json::json!({ "type": "string" })),
-            QueryOperatorFamily::Common,
-            "Exact value or comparison operator filter.",
-        ),
-    );
-    schemas.insert(
-        "QueryFilterBoolean".to_string(),
-        build_query_filter_schema(
-            Some(serde_json::json!({ "type": "boolean" })),
-            QueryOperatorFamily::Common,
-            "Boolean value or comparison operator filter.",
-        ),
-    );
-    schemas.insert(
-        "QueryFilterId".to_string(),
-        build_query_filter_schema(
-            Some(serde_json::json!({ "type": "string", "format": "uuid" })),
-            QueryOperatorFamily::Id,
-            "Identifier value or ID query operator filter.",
-        ),
-    );
-    schemas.insert(
-        "QueryFilterText".to_string(),
-        build_query_filter_schema(
-            Some(serde_json::json!({ "type": "string" })),
-            QueryOperatorFamily::Text,
-            "Text value or text/search query operator filter.",
-        ),
-    );
-    schemas.insert(
-        "QueryFilterNumber".to_string(),
-        build_query_filter_schema(
-            Some(serde_json::json!({ "type": "number" })),
-            QueryOperatorFamily::Range,
-            "Numeric value or range query operator filter.",
-        ),
-    );
-    schemas.insert(
-        "QueryFilterDate".to_string(),
-        build_query_filter_schema(
-            Some(serde_json::json!({ "type": "string", "format": "date-time" })),
-            QueryOperatorFamily::Range,
-            "ISO 8601 date-time value or date range query operator filter.",
-        ),
-    );
-    schemas.insert(
-        "QueryFilterJson".to_string(),
-        build_query_filter_schema(
-            Some(serde_json::json!({ "type": "object" })),
-            QueryOperatorFamily::Json,
-            "JSON object value or JSON query operator filter.",
-        ),
-    );
-    schemas.insert(
-        "QueryFilterEntityArray".to_string(),
-        build_query_filter_schema(
-            Some(serde_json::json!({ "type": "array", "items": { "type": "string", "format": "uuid" } })),
-            QueryOperatorFamily::EntityArray,
-            "Related entity ID list or inclusion query operator filter.",
-        ),
-    );
-
+    for (name, schema) in filter_and_sort_schemas() {
+        schemas.insert(name.to_string(), schema);
+    }
     schemas.extend(shared_column_schemas(version));
 
     let mut responses = BTreeMap::new();
@@ -566,7 +493,7 @@ fn insert_pg_model_schemas(
     let mut sort_props = serde_json::Map::new();
     let mut shown_once_cols: Vec<&'static str> = Vec::new();
     let mut editable_lists: Vec<&'static str> = Vec::new();
-    let sort_order = serde_json::json!({ "$ref": "#/components/schemas/SortOrder" });
+    let sort_order = named("SortFieldOrder");
 
     for col in table.columns() {
         let name = || col.name.to_string();
@@ -580,10 +507,7 @@ fn insert_pg_model_schemas(
             read_props.insert(name(), answered.clone());
             created_props.insert(name(), answered);
             if is_documented_column(table, col) {
-                query_props.insert(
-                    name(),
-                    serde_json::json!({ "$ref": pg_query_filter_ref(col) }),
-                );
+                query_props.insert(name(), named(pg_query_filter(col)));
                 select_props.insert(name(), serde_json::json!({ "type": "boolean" }));
                 if col.is_sortable() {
                     sort_props.insert(name(), sort_order.clone());
@@ -634,10 +558,7 @@ fn insert_pg_model_schemas(
             model_props.insert(name(), list.clone());
             read_props.insert(name(), list.clone());
             created_props.insert(name(), list.clone());
-            query_props.insert(
-                name(),
-                serde_json::json!({ "$ref": "#/components/schemas/QueryFilterEntityArray" }),
-            );
+            query_props.insert(name(), named("QueryFilterEntityArray"));
             let select_entry = ensure_relation_select_schema(rel.target_table, schemas)
                 .map_or_else(
                     || serde_json::json!({ "type": "boolean" }),
@@ -770,7 +691,8 @@ fn insert_pg_model_schemas(
                 },
                 "minItems": 1,
                 "maxItems": COUNT_BY_GROUP_MAX_COLUMNS,
-                "uniqueItems": true
+                "uniqueItems": true,
+                "example": [group_by_cols.first()]
             }),
         );
     }
@@ -1190,16 +1112,10 @@ fn insert_ch_model_schemas(
         }
         // Every reader of the table may name a row's ID and the time it came in.
         if is_readable || matches!(col.key, "_id" | "createdAt") {
-            query_props.insert(
-                name(),
-                serde_json::json!({ "$ref": ch_query_filter_ref(col) }),
-            );
+            query_props.insert(name(), named(ch_query_filter(col)));
             select_props.insert(name(), boolean());
             if col.is_sortable() {
-                sort_props.insert(
-                    name(),
-                    serde_json::json!({ "$ref": "#/components/schemas/SortOrder" }),
-                );
+                sort_props.insert(name(), named("SortOrder"));
             }
             if is_groupable_ch_column(col) {
                 group_by_props.insert(name(), boolean());
@@ -1268,6 +1184,17 @@ fn insert_ch_model_schemas(
     }
     if let Some(create) = schemas.get_mut(&format!("{schema_name}CreateSchema")) {
         create["required"] = serde_json::json!(create_required);
+    }
+    // The first field its model names that tells the rows of one project apart.
+    let mut fields = table.column_order().iter().copied();
+    let first_group = fields.find(|key| {
+        let is_the_project = table.find_column(key).is_some_and(|col| col.is_tenant_id);
+        group_by_props.contains_key(*key) && !is_the_project && !matches!(*key, "_id" | "createdAt")
+    });
+    if let Some(grouping) = schemas.get_mut(&format!("{schema_name}GroupBySchema")) {
+        if let Some(field) = first_group {
+            grouping["example"] = serde_json::json!({ field: true });
+        }
     }
     schemas.insert(
         schema_name.to_string(),

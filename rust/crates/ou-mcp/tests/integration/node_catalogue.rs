@@ -273,9 +273,13 @@ async fn resources_are_found_and_listed_as_node_did() -> TestResult {
     Ok(())
 }
 
-/// What Node told of `table` and this server does not: nobody sorts by a secret, and nobody reads
-/// or writes the language of a service.
+/// What Node told of `table` and this server does not: nobody sorts by a secret, nobody reads or
+/// writes the language of a service, and no list of records is compared with one value.
 fn described_here(mut wanted: Value, table: &str) -> Value {
+    let of_a_list = wanted.pointer_mut("/operatorsByType/Entity Array");
+    if let Some(operators) = of_a_list.and_then(Value::as_array_mut) {
+        operators.retain(|operator| operator != "EqualTo");
+    }
     let record = find_pg_table(table);
     let column = |name: &str| record.and_then(|record| record.find_column(name));
     if let Some(fields) = wanted.get_mut("fields").and_then(Value::as_object_mut) {
