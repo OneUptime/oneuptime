@@ -8,7 +8,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ou_ai::insight_scan::restricted_service_ids;
 use ou_analytics_api::read_scope::{
-    AiConnection, LabelledTable, PgResourceScopeStore, ReadScopes, ResourceScopeStore,
+    LabelledTable, PgResourceScopeStore, ReadScopes, ResourceScopeStore,
 };
 use ou_analytics_api::scope::{
     authorize_and_scope_query, owned_through_for_table, CallerContext, OperationKind,
@@ -124,7 +124,7 @@ impl ResourceScopeStore for NoResources {
         Err(NO_DATABASE.to_string())
     }
 
-    async fn ai_connections(&self, _project_id: &str) -> Result<Vec<AiConnection>, String> {
+    async fn restricted_ai_services(&self, _project_id: &str) -> Result<Vec<String>, String> {
         Err(NO_DATABASE.to_string())
     }
 }

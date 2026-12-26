@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_code_host::task_type::CodeFixTaskType;
+use ou_db_pg::ai_tool_services::restricted_ai_services;
 use ou_db_pg::read_audience::{kind_name, ReadAudience};
 use ou_db_pg::read_audience_reader::{
     read_named, read_narrowing_permissions, read_readable_ids, ReadAudienceSubject,
@@ -154,13 +155,6 @@ impl OfferCache {
         self.order.clear();
     }
 }
-
-/// The providers of the company AI tools, whose people's chats only owners and admins read
-/// unless a connection lets everyone (`LlmConnectionKind.CompanyTool`).
-const COMPANY_TOOL_PROVIDERS: [&str; 2] = ["claude-enterprise", "microsoft-365-copilot"];
-
-/// A connection that lets everyone read its chats (`LlmConversationReaders.Everyone`).
-const CONVERSATIONS_READ_BY_EVERYONE: &str = "everyone";
 
 /// The name a service with none is shown by.
 const UNNAMED_SERVICE: &str = "Unnamed service";
@@ -410,38 +404,6 @@ pub(crate) async fn find_services_served_by_repository(
         }
     }
     served
-}
-
-/// The services of `project_id` whose chats with a company AI tool only its owners and admins
-/// read - a company tool's, unless its connection lets everyone (`LlmConversationPrivacy
-/// .getRestrictedServiceIds`). Every connection counts, deleted or not: a deleted
-/// connection's chats stay restricted.
-pub(crate) async fn restricted_ai_services(
-    pool: &PgPool,
-    project_id: Uuid,
-) -> Result<HashSet<Uuid>, DbError> {
-    let rows = sqlx::query(
-        r#"SELECT "serviceId", "provider", "conversationReaders"
-           FROM "LlmObservabilityConnection"
-           WHERE "projectId" = $1 AND "serviceId" IS NOT NULL"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(failed)?;
-    let mut restricted = HashSet::new();
-    for row in rows {
-        let service_id: Option<Uuid> = row.try_get("serviceId").map_err(failed)?;
-        let provider: Option<String> = row.try_get("provider").map_err(failed)?;
-        let readers: Option<String> = row.try_get("conversationReaders").map_err(failed)?;
-        let is_company_tool = provider
-            .as_deref()
-            .is_some_and(|provider| COMPANY_TOOL_PROVIDERS.contains(&provider));
-        if is_company_tool && readers.as_deref() != Some(CONVERSATIONS_READ_BY_EVERYONE) {
-            restricted.extend(service_id);
-        }
-    }
-    Ok(restricted)
 }
 
 /// What works out the services a repository serves (Node's `CodeAgentTelemetryScope`): the
@@ -888,7 +850,9 @@ impl TelemetryScope {
             });
         };
         // A company AI tool's private chats never enter the scope.
-        let restricted = restricted_ai_services(&self.pool, project_id).await?;
+        let restricted = restricted_ai_services(&self.pool, project_id)
+            .await
+            .map_err(failed)?;
         let facts: Vec<ServiceFacts> = self
             .read_service_facts(project_id, subject)
             .await?
@@ -1557,7 +1521,7 @@ mod tests {
         );
         assert_eq!(
             restricted_ai_services(&h.pool, PROJECT).await?,
-            HashSet::from([CHAT_SERVICE])
+            [CHAT_SERVICE]
         );
         h.run(format!(
             r#"UPDATE "LlmObservabilityConnection" SET "conversationReaders" = 'everyone' WHERE "serviceId" = '{CHAT_SERVICE}'"#

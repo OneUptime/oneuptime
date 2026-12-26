@@ -4,6 +4,7 @@
 //! - `LlmProvider` (`LlmProviderService`): a new provider is its project's default unless it
 //!   says otherwise, a project has one default (`ProjectDefaultRow`), and only those who may
 //!   read a provider's API key change where it is sent (its Base URL).
+//! - `LlmObservabilityConnection`, once one is deleted: see `ai_tool_readers`.
 //! - `AIConversation`, `AIConversationMessage` and `AIRunEvent` (`pinQueryToRequestingUser`):
 //!   a person's AI conversations, and the events of their AI runs, are theirs alone - reads
 //!   (and a conversation's updates and deletes) are held to the person's own.
@@ -36,6 +37,7 @@ use uuid::Uuid;
 use crate::daily_limits::apply_ai_daily_limit_rules;
 
 pub mod ai_run;
+mod ai_tool_readers;
 pub mod external_mcp_server;
 pub mod external_mcp_tool_read_only_mark;
 pub mod llm_connections;
@@ -336,6 +338,10 @@ pub fn register_model_hooks(
     for (table, hooks) in model_hooks() {
         registry.register(table, hooks)?;
     }
+    registry.register_additional(
+        "LlmObservabilityConnection",
+        Arc::new(ai_tool_readers::AiToolReadersHooks),
+    )?;
     registry.register("AIRun", Arc::new(AiRunHooks::new(server_products.clone())))?;
     registry.register(
         "AIAgentTaskPullRequest",

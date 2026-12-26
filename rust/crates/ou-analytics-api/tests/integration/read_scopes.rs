@@ -8,8 +8,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_analytics_api::read_scope::{
-    restricted_ai_services, AiConnection, LabelledTable, ReadScopes, ResourceScopeStore,
-    COMPANY_TOOL_PROVIDERS,
+    LabelledTable, PgResourceScopeStore, ReadScopes, ResourceScopeStore,
 };
 use ou_analytics_api::scope::{
     authorize_and_scope_query, authorize_and_scope_query_with_columns,
@@ -18,6 +17,7 @@ use ou_analytics_api::scope::{
 };
 use ou_analytics_api::AnalyticsApiError;
 use ou_db_ch::{StatementGenerator, QUERY_OR_GROUPS_KEY};
+use ou_db_pg::ai_tool_services::COMPANY_TOOL_PROVIDERS;
 use ou_db_pg::{HeldPermissions, OwnerTableEntry, PermissionScope, ReadAudience, UserPermission};
 use ou_schema_ir::{find_ch_table, ChTableDescriptor};
 use parking_lot::Mutex;
@@ -121,15 +121,11 @@ impl ResourceScopeStore for NamingStore {
         )])
     }
 
-    async fn ai_connections(&self, project_id: &str) -> Result<Vec<AiConnection>, String> {
+    async fn restricted_ai_services(&self, project_id: &str) -> Result<Vec<String>, String> {
         self.lookups
             .lock()
             .push(format!("ai {}", short(project_id)));
-        Ok(vec![AiConnection {
-            service_id: format!("AI-SVC-{}", &project_id[..4]),
-            provider: "claude-enterprise".to_string(),
-            conversation_readers: "admins".to_string(),
-        }])
+        Ok(vec![format!("ai-svc-{}", &project_id[..4])])
     }
 }
 
@@ -715,28 +711,69 @@ async fn the_ai_services_of_a_project_are_looked_up_once_in_a_while() -> TestRes
     Ok(())
 }
 
-#[test]
-fn company_tool_services_are_restricted_unless_everyone_reads_them() -> TestResult {
+#[tokio::test]
+async fn company_tool_services_are_restricted_unless_everyone_reads_them() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let fixture = fixture()?;
     let providers: Vec<String> = serde_json::from_value(fixture["companyToolProviders"].clone())?;
     assert_eq!(providers, COMPANY_TOOL_PROVIDERS.to_vec());
-    let connection = |service: &str, provider: &str, readers: &str| AiConnection {
-        service_id: service.to_string(),
-        provider: provider.to_string(),
-        conversation_readers: readers.to_string(),
-    };
+    let project = Uuid::parse_str(P)?;
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'P', 'p')"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let services = BTreeMap::from(["a", "b", "c", "d", "e"].map(|letter| {
+        let name = format!("svc-{letter}");
+        (name, Uuid::new_v4())
+    }));
+    for (name, id) in &services {
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, $3, $3)"#,
+        )
+        .bind(id)
+        .bind(project)
+        .bind(name)
+        .execute(&pool)
+        .await?;
+    }
     // The rows the Node script asks about; a null is no text here.
+    let (claude, copilot) = (providers[0].as_str(), providers[1].as_str());
     let rows = [
-        connection("SVC-B", &providers[0], "admins"),
-        connection("svc-a", &providers[1], ""),
-        connection("svc-c", &providers[0], "everyone"),
-        connection("svc-d", "OpenAI", "admins"),
-        connection("svc-e", "", ""),
-        connection("", &providers[0], ""),
-        connection("SVC-B", &providers[1], "Everyone"),
+        ("svc-b", claude, "admins"),
+        ("svc-a", copilot, ""),
+        ("svc-c", claude, "everyone"),
+        ("svc-d", "OpenAI", "admins"),
+        ("svc-e", "", ""),
+        ("", claude, ""),
+        ("svc-b", copilot, "Everyone"),
     ];
+    for (service, provider, readers) in rows {
+        sqlx::query(
+            r#"INSERT INTO "LlmObservabilityConnection"
+                   ("version", "projectId", "name", "provider", "secrets", "serviceId", "conversationReaders")
+               VALUES (1, $1, 'AI', $2, '', $3, $4)"#,
+        )
+        .bind(project)
+        .bind(provider)
+        .bind(services.get(service))
+        .bind(readers)
+        .execute(&pool)
+        .await?;
+    }
     let node: Vec<String> = serde_json::from_value(fixture["restrictedOfRows"].clone())?;
-    assert_eq!(restricted_ai_services(&rows), node);
+    let mut expected: Vec<String> = node
+        .iter()
+        .filter_map(|name| services.get(name))
+        .map(Uuid::to_string)
+        .collect();
+    expected.sort();
+    assert_eq!(expected.len(), node.len());
+    let store = PgResourceScopeStore::new(pool);
+    assert_eq!(store.restricted_ai_services(P).await?, expected);
+    assert!(store.restricted_ai_services(P2).await?.is_empty());
     Ok(())
 }
 
@@ -1031,7 +1068,7 @@ impl ResourceScopeStore for FailingStore {
         Err("labels".to_string())
     }
 
-    async fn ai_connections(&self, _project_id: &str) -> Result<Vec<AiConnection>, String> {
+    async fn restricted_ai_services(&self, _project_id: &str) -> Result<Vec<String>, String> {
         Err("connections".to_string())
     }
 }
