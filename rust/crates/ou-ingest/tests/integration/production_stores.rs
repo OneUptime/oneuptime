@@ -16,8 +16,8 @@ use ou_ingest::auth::{
     OidcClaims, SheddingController, TelemetryKeyPolicy, TelemetryState,
 };
 use ou_ingest::dsym::{encode_apple_symbols, lookup_apple_symbol, DsymStoreBackend, PgDsymStore};
+use ou_ingest::kubernetes_cost::find_or_create_cluster;
 use ou_ingest::secondary;
-use ou_ingest::secondary_decoders::resolve_kubernetes_cluster_id;
 use ou_ingest::secondary_stores::{DataPipelineFirstSeen, DedupNamespace};
 use ou_ingest::source_maps::{
     self, source_map_blob_key, source_map_content_blob_key, SourceMapState,
@@ -326,12 +326,14 @@ async fn pg_source_maps_store_persists_services_releases_brotli_and_blob_fallbac
 async fn a_cluster_kubernetes_costs_name_first_is_added_once_and_told_on_its_feed() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = insert_project(&pool, false).await?.to_string();
-    let id = resolve_kubernetes_cluster_id(Some(&pool), &project_id, "prod-eu").await;
+    let made = find_or_create_cluster(Some(&pool), &project_id, "prod-eu").await?;
+    assert_eq!(made.identifier, "prod-eu");
     // Found again, in another case: the same cluster.
     assert_eq!(
-        resolve_kubernetes_cluster_id(Some(&pool), &project_id, "PROD-EU").await,
-        id
+        find_or_create_cluster(Some(&pool), &project_id, "PROD-EU").await?,
+        made
     );
+    let id = made.id;
     let clusters: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "KubernetesCluster" WHERE "projectId" = $1::uuid"#,
     )
