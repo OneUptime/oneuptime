@@ -1260,16 +1260,14 @@ fn instructions_are_read_from_the_json_of_a_text_and_of_a_message() {
         let whole = instructions.to_string();
         let end = whole.find(" kind.").unwrap_or_default();
         let cut_off = format!("{}...[TRUNCATED: original length 12001]", &whole[..end]);
-        for (sent, read) in [
-            (whole.as_str(), "Be brief.\nBe kind."),
-            (cut_off.as_str(), "Be brief.\nBe"),
+        for (sent, read, is_cut_off) in [
+            (whole.as_str(), "Be brief.\nBe kind.", false),
+            (cut_off.as_str(), "Be brief.\nBe", true),
         ] {
             let attributes = json!({ "gen_ai.system_instructions": sent });
-            assert_eq!(
-                read_call_content(Some(&attributes), &[]).system_instructions,
-                read,
-                "{sent}"
-            );
+            let call = read_call_content(Some(&attributes), &[]);
+            assert_eq!(call.system_instructions, read, "{sent}");
+            assert_eq!(call.instructions_cut_off, is_cut_off, "{sent}");
         }
     }
 }

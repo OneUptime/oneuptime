@@ -384,13 +384,15 @@ pub(super) fn read_log_events_content(records: &[LlmLogEventRecord]) -> LlmCallC
 }
 
 pub(super) fn merge_call_content(span: LlmCallContent, logs: LlmCallContent) -> LlmCallContent {
+    let (system_instructions, instructions_cut_off) = if span.system_instructions.is_empty() {
+        (logs.system_instructions, logs.instructions_cut_off)
+    } else {
+        (span.system_instructions, span.instructions_cut_off)
+    };
     LlmCallContent {
         prompt_name: span.prompt_name,
-        system_instructions: if !span.system_instructions.is_empty() {
-            span.system_instructions
-        } else {
-            logs.system_instructions
-        },
+        system_instructions,
+        instructions_cut_off,
         input: if !span.input.is_empty() {
             span.input
         } else {
@@ -869,6 +871,7 @@ pub(super) struct TranscriptBuilder {
     pub(super) logged_questions: HashSet<(String, i64)>,
     pub(super) instructions_seen: HashSet<String>,
     pub(super) instructions: String,
+    pub(super) instructions_cut_off: bool,
     /// What an app told the AI before a question of which nothing arrived.
     pub(super) context: String,
     pub(super) step_counter: HashMap<String, usize>,
@@ -958,7 +961,13 @@ impl TranscriptBuilder {
         });
     }
 
-    pub(super) fn note_instructions(&mut self, text: &str, call: &LlmTranscriptCallMeta) {
+    /// What the AI was told in `text`, of which `cut_off` says whether the end is missing.
+    pub(super) fn note_instructions(
+        &mut self,
+        text: &str,
+        cut_off: bool,
+        call: &LlmTranscriptCallMeta,
+    ) {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return;
@@ -969,8 +978,10 @@ impl TranscriptBuilder {
         }
         if self.instructions.is_empty() {
             self.instructions = trimmed.to_string();
+            self.instructions_cut_off = cut_off;
             return;
         }
+        let from = self.steps.len();
         self.push_step(NewStep {
             step_type: LlmTranscriptStepType::Instructions,
             at_ms: call.start_ms,
@@ -983,6 +994,9 @@ impl TranscriptBuilder {
             tool_arguments: String::new(),
             from_history: false,
         });
+        if cut_off {
+            self.mark_cut_off(from);
+        }
     }
 
     pub(super) fn take_if_new(
@@ -1096,7 +1110,7 @@ impl TranscriptBuilder {
 
         match msg.role.as_str() {
             "system" => {
-                self.note_instructions(&text, call);
+                self.note_instructions(&text, msg.cut_off, call);
                 return;
             }
             "user" => {
@@ -1342,6 +1356,22 @@ fn complete_answers(calls: &mut [LlmConversationCall]) {
     }
 }
 
+/// What the AI was told as one text: its instructions, and what its app told it beside them.
+fn joined_instructions(mut instructions: String, cut_off: bool, context: &str) -> String {
+    if context.is_empty() {
+        return instructions;
+    }
+    if cut_off {
+        // The text goes on with something else here.
+        instructions.push('…');
+    }
+    if !instructions.is_empty() {
+        instructions.push_str("\n\n");
+    }
+    instructions.push_str(context);
+    instructions
+}
+
 /// Builds a deduplicated, chronologically ordered transcript from one conversation's
 /// calls (`LlmConversationTranscriptUtil.build`) and the questions their client logged.
 pub fn build_transcript(
@@ -1477,7 +1507,11 @@ pub fn build_transcript(
         }
 
         if !call.content.system_instructions.is_empty() {
-            builder.note_instructions(&call.content.system_instructions, &meta);
+            builder.note_instructions(
+                &call.content.system_instructions,
+                call.content.instructions_cut_off,
+                &meta,
+            );
         }
 
         let mut occurrences: HashMap<String, usize> = HashMap::new();
@@ -1611,15 +1645,16 @@ pub fn build_transcript(
         issue_counts.insert(issue.as_str().to_string(), json!(count));
     }
 
-    let instructions = [builder.instructions, builder.context]
-        .into_iter()
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n");
+    let instructions = joined_instructions(
+        builder.instructions,
+        builder.instructions_cut_off,
+        &builder.context,
+    );
 
     LlmTranscript {
         steps,
         instructions,
+        instructions_cut_off: builder.instructions_cut_off,
         title,
         start_ms,
         end_ms,

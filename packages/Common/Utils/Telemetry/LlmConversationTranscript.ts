@@ -147,6 +147,8 @@ export interface LlmTranscript {
   steps: Array<LlmTranscriptStep>;
   // The first system prompt; "" when none was recorded.
   instructions: string;
+  // The app sent only the start of it.
+  instructionsCutOff?: boolean | undefined;
   // A one-line title: the first thing the person asked.
   title: string;
   startMs: number;

@@ -111,9 +111,11 @@ pub fn read_call_content(attributes: Option<&Value>, events: &[Value]) -> LlmCal
     );
     let input = span.input();
     let answer = span.answer();
+    let (system_instructions, instructions_cut_off) = span.system_instructions();
     LlmCallContent {
         prompt_name: span.attributes.first_text(&[PROMPT_NAME_KEY]),
-        system_instructions: span.system_instructions(),
+        system_instructions,
+        instructions_cut_off,
         tool: span.tool_run(&input, &answer.output),
         input,
         output: answer.output,
@@ -375,14 +377,15 @@ impl<'a> SpanReader<'a> {
         reading
     }
 
-    /// The system prompt, when it is sent apart from the chat history.
-    fn system_instructions(&self) -> String {
+    /// The system prompt, when it is sent apart from the chat history, and whether its end is
+    /// missing.
+    fn system_instructions(&self) -> (String, bool) {
         self.details()
             .into_iter()
             .chain([&self.attributes])
             .filter_map(|attributes| attributes.first(SYSTEM_INSTRUCTIONS_KEYS))
             .map(|(key, value)| {
-                let (value, _) = value.to_structured_or_cut(key, self.max_json_length);
+                let (value, cut_off) = value.to_structured_or_cut(key, self.max_json_length);
                 let text = match value {
                     Value::String(text) => text_of_its_json(&text).unwrap_or(text),
                     list => {
@@ -391,9 +394,9 @@ impl<'a> SpanReader<'a> {
                         joined_texts(&parts_of_content(parts, self.max_json_length), "\n\n")
                     }
                 };
-                trim(&text).to_string()
+                (trim(&text).to_string(), cut_off)
             })
-            .find(|text| !text.is_empty())
+            .find(|(text, _)| !text.is_empty())
             .unwrap_or_default()
     }
 
