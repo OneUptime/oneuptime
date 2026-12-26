@@ -1854,6 +1854,18 @@ export function getWorkflowText(
         { workflow: name },
         { setsValuesApart: true },
       );
+    case WhoIsToldWorkflowTrigger.IncidentEpisodeCreated:
+      return translator.translateTemplate(
+        "{{workflow}} (on incident episode created)",
+        { workflow: name },
+        { setsValuesApart: true },
+      );
+    case WhoIsToldWorkflowTrigger.AlertEpisodeCreated:
+      return translator.translateTemplate(
+        "{{workflow}} (on alert episode created)",
+        { workflow: name },
+        { setsValuesApart: true },
+      );
     default:
       return translator.translateTemplate(
         "{{workflow}} (on monitor status change)",

@@ -452,6 +452,12 @@ fn describe_episode(rule: &Value, indent: &str) -> Vec<String> {
             describe_policy(policy, rules, Some(rule))
         ));
     }
+    if flag(episode, "isPrivateOffStatusPages") {
+        lines.push(format!(
+            "{indent}    - is private, by an episode privacy rule: it shows on no status page and tells no subscriber"
+        ));
+    }
+    lines.extend(describe_status_pages(episode, indent));
     let workspace_rules = list(episode, "workspaceRules");
     if !workspace_rules.is_empty() {
         lines.push(format!(
@@ -547,6 +553,16 @@ fn describe_status_page(page: &Value) -> String {
         })
         .collect();
     format!("{name} (through monitor group {})", groups.join(", "))
+}
+
+/// The status pages on which an incident or an episode shows, in one line.
+fn describe_status_pages(shown: &Value, indent: &str) -> Option<String> {
+    let pages: Vec<String> = list(shown, "statusPages")
+        .iter()
+        .map(describe_status_page)
+        .collect();
+    (!pages.is_empty())
+        .then(|| format!("{indent}    - shows on status pages: {}", pages.join(", ")))
 }
 
 /// What a criteria opens, and everything it tells (`describeEvent`).
@@ -664,17 +680,7 @@ fn describe_event(event: &Value, indent: &str) -> Vec<String> {
             describe_policy(policy, rules, None)
         ));
     }
-    let status_pages = list(event, "statusPages");
-    if !status_pages.is_empty() {
-        lines.push(format!(
-            "{indent}    - shows on status pages: {}",
-            status_pages
-                .iter()
-                .map(describe_status_page)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-    }
+    lines.extend(describe_status_pages(event, indent));
     let workspace_rules = list(event, "workspaceRules");
     if !workspace_rules.is_empty() {
         lines.push(format!(
