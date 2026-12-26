@@ -740,6 +740,8 @@ En livssyklus-kjøring rapporterer én gang hvert 30. minutt, og en mal leser fl
 
 Stillhet er ikke gjenoppretting. En dom som er eldre enn to og et halvt intervall, sies ikke lenger, og det samme gjelder alt når sonden stopper, så en åpen hendelse forblir åpen i stedet for å leses som løst.
 
+While Keystone issues no token, a check can't read the catalog, which is what names the cloud's regions and services. `openstack_check_token_success` is then 0 for each region that the catalog named last or, if no check has had a token yet, for each region in the cloud's inventory. Until a region is known, it is one series without `openstack.region.name`, and opens one incident. A service that did not answer goes on reading 0, and a certificate goes on counting down, so what is open for them stays open until a check has a token again.
+
 ### Å bygge videre på disse seriene
 
 Disse navnene og etikettene er stabile, og SLO-er og statussider kan bygge på dem.

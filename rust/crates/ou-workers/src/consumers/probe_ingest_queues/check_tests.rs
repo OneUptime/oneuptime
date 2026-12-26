@@ -87,6 +87,16 @@ fn token_only(regions: &[&str]) -> Value {
     } })
 }
 
+/// API checks of every region while Keystone issues no token, but for what `with` says. The
+/// catalog, which names the regions, comes with one.
+fn no_token(status: &str, with: Value) -> Value {
+    let mut found = token_only(&[]);
+    let token = json!({ "status": status, "durationInMs": 500, "message": "HTTP 503" });
+    let api = found["api"].take();
+    found["api"] = merged(vec![api, json!({ "token": token }), with]);
+    found
+}
+
 /// A run of a minute and a half that finished so many minutes ago, but for what `with` says.
 fn run(id: &str, region: &str, status: &str, minutes_ago: i64, with: Value) -> Value {
     let finished = Utc::now() - TimeDelta::minutes(minutes_ago);
@@ -238,6 +248,176 @@ async fn a_token_that_was_not_issued_reads_as_failing() -> TestResult {
         let expected = expected.map(|line| format!("openstack_check_token_{line}"));
         assert_eq!(check.readings(), Vec::from_iter(expected), "{status}");
     }
+    Ok(())
+}
+
+/// "Token Issue Failing" opens an incident for each region, and a region's row on a status page
+/// looks at that region alone. So each says that Keystone issues no token: those that the last
+/// catalog named, or else those that the cloud's agent reads, or else the cloud as such.
+#[tokio::test]
+async fn every_region_that_is_known_reads_as_failing_without_a_token() -> TestResult {
+    let Some(site) = Site::new().await? else {
+        return Ok(());
+    };
+    let check = Check::new(&site, json!({ "isLifecycleCheckEnabled": false })).await?;
+    let issued = || {
+        let said = check.readings().into_iter();
+        let said = said.filter_map(|line| {
+            let of = line.strip_prefix("openstack_check_token_success")?;
+            Some(of.replace("openstack.region.name=", ""))
+        });
+        Vec::from_iter(said)
+    };
+    check.report(no_token("Failed", json!({}))).await?;
+    assert_eq!(issued(), ["{} 0.0"]);
+
+    for (region, kind, deleted_at) in [
+        ("south", "Api", Value::Null),
+        ("north", "Api", Value::Null),
+        ("north", "Service", Value::Null),
+        ("former", "Api", json!(Utc::now())),
+    ] {
+        let part = json!({
+            "openStackCloudId": check.cloud, "kind": kind, "regionName": region,
+            "externalId": format!("{region}/{kind}"), "name": "compute",
+            "lastSeenAt": Utc::now(), "deletedAt": deleted_at,
+        });
+        site.seed("OpenStackResource", part).await?;
+    }
+    check.report(no_token("BackingOff", json!({}))).await?;
+    assert_eq!(issued(), ["{north} 0.0", "{south} 0.0"]);
+
+    check.report(token_only(&["north", "west"])).await?;
+    assert_eq!(issued(), ["{north} 1.0", "{west} 1.0"]);
+    for status in ["Failed", "BackingOff", "Failed"] {
+        check.report(no_token(status, json!({}))).await?;
+        assert_eq!(issued(), ["{north} 0.0", "{west} 0.0"], "{status}");
+        let kept = check.row().await?["apiCheckResult"].take();
+        assert_eq!(kept["token"]["status"], status);
+        assert_eq!(kept["regionNames"], json!(["north", "west"]));
+    }
+    // One that the catalog names since then is among them from the next token on.
+    check.report(token_only(&["east", "north", "west"])).await?;
+    assert_eq!(issued(), ["{east} 1.0", "{north} 1.0", "{west} 1.0"]);
+    Ok(())
+}
+
+/// Without a token no service is asked and no endpoint shows its certificate. An incident that is
+/// open for one that did not answer, or that has few days left, is not over for that.
+#[tokio::test]
+async fn what_cannot_be_looked_at_without_a_token_stays_as_it_last_was() -> TestResult {
+    let Some(site) = Site::new().await? else {
+        return Ok(());
+    };
+    let check = Check::new(&site, json!({ "isLifecycleCheckEnabled": false })).await?;
+    let service = |service_type: &str, name: &str, outcome: &str| {
+        json!({
+            "regionName": "north", "serviceType": service_type, "serviceName": name,
+            "read": "GET /", "outcome": outcome, "durationInMs": 1000,
+        })
+    };
+    let certificate = |host: &str, days: i64, regions: &[&str]| {
+        json!({
+            "host": host, "port": 443, "validTo": Utc::now() + TimeDelta::days(days),
+            "regionNames": regions, "serviceTypes": [],
+        })
+    };
+    let with = |found: Value| {
+        let mut passed = token_only(&["north"]);
+        let api = passed["api"].take();
+        passed["api"] = merged(vec![api, found]);
+        passed
+    };
+    let nova = "openstack.region.name=north,outcome=Failing,service_name=nova,service_type=compute";
+    let days_left = |host: &str, days: &str| {
+        format!("certificate_expiry_days{{host={host}.example.com,openstack.region.name=north,port=443}} {days}")
+    };
+    let expect = |lines: Vec<String>| {
+        let expected = lines.iter().map(|line| format!("openstack_check_{line}"));
+        assert_eq!(check.readings(), Vec::from_iter(expected));
+    };
+
+    let found = with(json!({
+        "services": [service("compute", "nova", "Failing"), service("image", "glance", "Answered")],
+        "certificates": [
+            certificate("keystone.example.com", 1, &[]),
+            certificate("north.example.com", 6, &["north"]),
+        ],
+    }));
+    check.report(found).await?;
+    assert_eq!(check.readings().len(), 8);
+
+    // Keystone's own has expired since, which is why nothing gets a token.
+    let expired = json!({ "certificates": [certificate("keystone.example.com", -2, &[])] });
+    check.report(no_token("Failed", expired)).await?;
+    expect(vec![
+        format!("api_success{{{nova}}} 0.0"),
+        days_left("keystone", "-2.0"),
+        days_left("north", "6.0"),
+        "token_duration_seconds{openstack.region.name=north} 0.5".to_string(),
+        "token_success{openstack.region.name=north} 0.0".to_string(),
+    ]);
+    check.report(no_token("BackingOff", json!({}))).await?;
+    expect(vec![
+        format!("api_success{{{nova}}} 0.0"),
+        days_left("keystone", "-2.0"),
+        days_left("north", "6.0"),
+        "token_success{openstack.region.name=north} 0.0".to_string(),
+    ]);
+
+    // With a token all that counts is what the check finds.
+    check.report(token_only(&["north"])).await?;
+    let token = [
+        "token_duration_seconds{openstack.region.name=north} 0.5".to_string(),
+        "token_success{openstack.region.name=north} 1.0".to_string(),
+    ];
+    expect(token.to_vec());
+
+    // What was found days ago, before the checks were off for a while, says nothing of today.
+    let found = with(json!({
+        "startedAt": Utc::now() - TimeDelta::hours(25),
+        "services": [service("compute", "nova", "Failing")],
+        "certificates": [certificate("north.example.com", 6, &["north"])],
+    }));
+    check.report(found).await?;
+    check.readings();
+    check.report(no_token("Failed", json!({}))).await?;
+    expect(vec![
+        "token_duration_seconds{openstack.region.name=north} 0.5".to_string(),
+        "token_success{openstack.region.name=north} 0.0".to_string(),
+    ]);
+    Ok(())
+}
+
+/// A run of the lifecycle check that could not log in names no region either.
+#[tokio::test]
+async fn a_run_without_a_login_is_told_of_each_region_that_is_known() -> TestResult {
+    let Some(site) = Site::new().await? else {
+        return Ok(());
+    };
+    let check = Check::new(&site, json!({})).await?;
+    let succeeded = || {
+        let said = check.readings().into_iter();
+        let said = said.filter_map(|line| {
+            let of = line.strip_prefix("openstack_check_lifecycle_success")?;
+            Some(of.replace("openstack.region.name=", ""))
+        });
+        Vec::from_iter(said)
+    };
+    let locked_out = |id: &str| {
+        let credential = json!({ "phases": { "credential": "Failed" }, "failedStep": "token" });
+        lifecycle(vec![run(id, "", "Failed", 0, credential)])
+    };
+    check.report(locked_out("1")).await?;
+    assert_eq!(succeeded(), ["{} 0.0"]);
+    check.report(token_only(&["north", "south"])).await?;
+    check.readings();
+    check.report(locked_out("2")).await?;
+    assert_eq!(succeeded(), ["{north} 0.0", "{south} 0.0"]);
+    let records = check.row().await?["lifecycleRecords"].take();
+    let regions = records.as_object().into_iter().flatten();
+    let regions = Vec::from_iter(regions.map(|(region, _)| region));
+    assert_eq!(regions, ["north", "south"]);
     Ok(())
 }
 
@@ -400,9 +580,10 @@ async fn what_the_last_run_found_is_said_with_each_report_while_it_is_of_now() -
     // The reading of a run's age is another each time.
     let lines = |readings: Vec<String>| {
         let lines = readings
-            .into_iter()
-            .filter(|line| !line.contains("_run_age_"));
-        Vec::from_iter(lines.map(|line| line.replace("openstack_check_lifecycle_", "")))
+            .iter()
+            .filter_map(|line| line.strip_prefix("openstack_check_lifecycle_"))
+            .filter(|line| !line.starts_with("run_age_"));
+        Vec::from_iter(lines.map(str::to_string))
     };
     let expected = [
         "janitor_removed{openstack.region.name=north} 1.0",

@@ -270,8 +270,9 @@ async fn the_clouds_credential_goes_only_over_the_clouds_own_connection() -> Tes
     Ok(())
 }
 
-/// A lifecycle check speaks for the regions that it last found when none are set, and what was
-/// handed out is no check of the cloud before its probe has reported it.
+/// A check with no regions set is of every region that the catalog names when it runs, whichever
+/// it last found, and what was handed out is no check of the cloud before its probe has reported
+/// it.
 #[tokio::test]
 async fn a_check_that_is_handed_out_has_not_checked_anything_yet() -> TestResult {
     let Some(site) = Site::new().await? else {
@@ -280,13 +281,14 @@ async fn a_check_that_is_handed_out_has_not_checked_anything_yet() -> TestResult
     let every_region = json!({ "collectionRegions": [] });
     site.set("OpenStackCloud", site.cloud, every_region).await?;
     let records = json!({
+        "apiCheckResult": { "regionNames": ["RegionTwo"] },
         "lifecycleRecords": { "RegionTwo": { "regionName": "RegionTwo" }, "": {} },
         "isLifecycleCheckEnabled": false, "isSweepPending": true,
     });
     site.set("OpenStackCloudCheck", site.check, records).await?;
     let (api, lifecycle) = site.asked_by(site.probe).await?;
     assert_eq!(api[0]["regions"], json!([]));
-    assert_eq!(lifecycle[0]["regions"], json!(["RegionTwo"]));
+    assert_eq!(lifecycle[0]["regions"], json!([]));
     // Switched off, it only clears up.
     assert_eq!(lifecycle[0]["isSweepOnly"], true);
 
