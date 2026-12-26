@@ -491,14 +491,18 @@ async fn flows_compute_copies_service_map_ai_providers_traced_access_and_retenti
         .await?;
     }
 
-    // Seed LLM span in ClickHouse + stale DataSecurityFlow to verify pruning
-    store_ch(
-        &ch,
-        "SpanItemV3",
-        &[json!({
+    // Seed LLM spans in ClickHouse + stale DataSecurityFlow to verify pruning. The second one
+    // named no service, so it is filed under its project (#20512).
+    let service = svc_id.to_string();
+    let spans = [
+        (service.as_str(), "OpenTelemetry", "openai"),
+        (platform.project, "Unknown", "anthropic"),
+    ];
+    let spans = spans.map(|(filed_under, entity_type, provider)| {
+        json!({
             "projectId": platform.project,
-            "primaryEntityId": svc_id.to_string(),
-            "primaryEntityType": "OpenTelemetry",
+            "primaryEntityId": filed_under,
+            "primaryEntityType": entity_type,
             "startTime": format_clickhouse_datetime64(now - Duration::minutes(5)),
             "endTime": format_clickhouse_datetime64(now - Duration::minutes(4)),
             "startTimeUnixNano": 1u64,
@@ -508,14 +512,14 @@ async fn flows_compute_copies_service_map_ai_providers_traced_access_and_retenti
             "name": "llm.chat",
             "kind": "SpanKindClient",
             "isLlmSpan": 1,
-            "llmSystem": "openai",
+            "llmSystem": provider,
             "attributes": {},
             "retentionDate": format_clickhouse_datetime(now + Duration::days(15)),
             "_id": Uuid::now_v7().to_string(),
             "createdAt": format_clickhouse_datetime(now),
-        })],
-    )
-    .await?;
+        })
+    });
+    store_ch(&ch, "SpanItemV3", &spans).await?;
 
     sqlx::query(
         r#"INSERT INTO "DataSecurityFlow" ("_id", "version", "projectId", "flowKey", "kind", "lastSeenAt")
@@ -554,7 +558,19 @@ async fn flows_compute_copies_service_map_ai_providers_traced_access_and_retenti
     assert!(flow_kinds.iter().any(|k| k == flow_kind::COPY));
     assert!(flow_kinds.iter().any(|k| k == flow_kind::USES));
     assert!(flow_kinds.iter().any(|k| k == flow_kind::EXTERNAL_HOST));
-    assert!(flow_kinds.iter().any(|k| k == flow_kind::AI_PROVIDER));
+    let sent_to_ai: Vec<(String, Option<Uuid>, i32)> = sqlx::query_as(
+        r#"SELECT "destination", "serviceId", "callCount" FROM "DataSecurityFlow"
+           WHERE "projectId" = $1 AND "kind" = $2 ORDER BY "destination""#,
+    )
+    .bind(project_id)
+    .bind(flow_kind::AI_PROVIDER)
+    .fetch_all(&platform.pool)
+    .await?;
+    let expected = [("anthropic", None), ("openai", Some(svc_id))];
+    assert_eq!(
+        sent_to_ai,
+        expected.map(|(provider, service)| (provider.to_string(), service, 1))
+    );
     let stale_left: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "DataSecurityFlow" WHERE "projectId" = $1 AND "flowKey" = 'stale:old'"#,
     )
