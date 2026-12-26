@@ -287,12 +287,6 @@ pub struct ProjectRecord {
     /// Project default paging ladder (`defaultPagingLadder` JSONB).
     #[serde(default)]
     pub default_paging_ladder: Option<Value>,
-    /// Whether the project's own default Twilio config can send SMS.
-    #[serde(default)]
-    pub project_twilio_can_send_sms: bool,
-    /// Whether the project's own default Twilio config can place calls.
-    #[serde(default)]
-    pub project_twilio_can_send_call: bool,
     /// Products known to have data/records in this project (in-memory store + PG usage).
     #[serde(default)]
     pub in_use_products: Vec<String>,
@@ -449,8 +443,6 @@ impl ProjectRecord {
             product_settings_raw: None,
             github_app_installation_id: None,
             default_paging_ladder: None,
-            project_twilio_can_send_sms: false,
-            project_twilio_can_send_call: false,
             in_use_products: Vec::new(),
             low_sms_or_call_notification_sent: false,
             failed_sms_or_call_notification_sent: false,

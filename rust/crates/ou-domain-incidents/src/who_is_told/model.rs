@@ -623,7 +623,7 @@ pub struct Channels {
     pub is_call_on: bool,
     pub is_whatsapp_on: bool,
     pub is_telegram_on: bool,
-    /// The project sends SMS and calls through its own Twilio account.
+    /// The project sends its SMS, and its calls, through an account of its own, with any provider.
     pub has_own_twilio_for_sms: bool,
     pub has_own_twilio_for_calls: bool,
     /// OneUptime Cloud: the balance, in US cents, and whether it recharges itself.
@@ -654,7 +654,7 @@ pub fn channels_switched_off(channels: &Channels) -> Vec<Channel> {
 /// Whether a notification by `channel` goes out now, as the breaks judge it
 /// (`canWhoIsToldChannelSendNow`): not by a channel the project switched off, not by push while
 /// the server has it off, not by email, SMS or a call a self-hosted server cannot send yet -
-/// unless the project's own Twilio sends its SMS and calls - and on OneUptime Cloud not by one
+/// unless the project's own account sends its SMS and calls - and on OneUptime Cloud not by one
 /// paid from a balance that is empty and does not recharge itself.
 pub fn can_channel_send_now(channel: Channel, channels: &Channels) -> bool {
     if channels_switched_off(channels).contains(&channel) {

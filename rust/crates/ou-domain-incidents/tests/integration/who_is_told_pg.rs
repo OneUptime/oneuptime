@@ -399,6 +399,23 @@ async fn a_policy_reaches_whom_its_levels_page_now_by_what_each_person_is_paged_
     assert!(!context.project_has_incident_on_call_rules);
     assert_eq!(context.incident_severities.len(), 1);
 
+    // An account of the project's own is any provider's.
+    sqlx::query(
+        r#"INSERT INTO "ProjectCallSMSConfig" ("version", "projectId", "name", "slug",
+               "providerType", "isProjectDefaultForSms", "providerConfig")
+           VALUES (1, $1, 'Ours', 'ours', 'Gateway', TRUE, $2)"#,
+    )
+    .bind(project)
+    .bind(serde_json::json!({ "url": "https://sms.example.com/send" }))
+    .execute(&pool)
+    .await?;
+    let own = read_project_context(&pool, &state, &server, project).await?;
+    assert!(own.channels.has_own_twilio_for_sms);
+    assert!(!own.channels.has_own_twilio_for_calls);
+    sqlx::query(r#"DELETE FROM "ProjectCallSMSConfig""#)
+        .execute(&pool)
+        .await?;
+
     let mut paging = Paging::new(&pool, &state, &server, &context, now);
     let resolved = paging
         .resolve_paging(

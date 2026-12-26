@@ -91,6 +91,7 @@ mod pg_and_valkey_stores;
 mod phone_numbers_pg;
 mod plivo_calls_pg;
 mod project_senders_pg;
+mod project_telephony_pg;
 mod provider_answers;
 mod provider_reports_pg;
 mod provider_requests;

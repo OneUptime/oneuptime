@@ -73,6 +73,7 @@ pub mod project_messaging;
 pub mod project_notices;
 mod project_sender_notice;
 pub mod project_sending;
+pub mod project_telephony;
 #[cfg(any(test, feature = "testkit"))]
 pub mod provider_webhooks;
 pub mod public_note_approval;
