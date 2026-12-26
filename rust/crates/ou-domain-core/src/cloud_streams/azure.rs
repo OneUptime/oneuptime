@@ -20,7 +20,7 @@ pub const AZURE_EVENT_HUBS_KAFKA_PORT: u16 = 9093;
 pub const AZURE_CLOUD_STREAM_MAX_NAMESPACES: usize = 64;
 /// The most partitions an event hub is read in.
 pub const AZURE_CLOUD_STREAM_MAX_PARTITIONS: i32 = 32;
-/// The most bytes of events one read takes, every event hub together.
+/// The most bytes of events one read takes of each event hub.
 pub const CLOUD_STREAM_EVENT_HUB_MAX_BYTES_PER_READ: i64 = 64 * 1024 * 1024;
 /// The most bytes one fetch asks for.
 pub const CLOUD_STREAM_EVENT_HUB_MAX_FETCH_BYTES: i32 = 4 * 1024 * 1024;
@@ -99,15 +99,21 @@ pub struct AzureCloudStreamState {
     pub host_subscription_id: String,
     /// Where each event hub was read to.
     pub offsets: StreamOffsets,
+    /// The namespaces the last read had no time for: the next one begins with them.
+    pub read_first: Vec<String>,
 }
 
 impl AzureCloudStreamState {
     /// As `streamState` keeps it.
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut state = json!({
             "hostSubscriptionId": self.host_subscription_id,
             "offsets": offsets_json(&self.offsets),
-        })
+        });
+        if !self.read_first.is_empty() {
+            state["readFirst"] = json!(self.read_first);
+        }
+        state
     }
 }
 
@@ -185,9 +191,21 @@ pub fn read_azure_cloud_stream_state(value: Option<&Value>) -> Option<AzureCloud
             offsets.insert(namespace.clone(), read);
         }
     }
+    let read_first = stored
+        .get("readFirst")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|namespace| is_azure_event_hubs_namespace(namespace))
+        .take(AZURE_CLOUD_STREAM_MAX_NAMESPACES)
+        .map(str::to_string)
+        .collect();
     Some(AzureCloudStreamState {
         host_subscription_id,
         offsets,
+        read_first,
     })
 }
 
@@ -240,7 +258,8 @@ mod tests {
             "offsets": {
                 "oneuptime-8f3c2a1b-eastus": {"0": 12, "1": 7.5, "01": 3, "-1": 4, "2": -1, "3": "9"},
                 "not a namespace!": {"0": 1}
-            }
+            },
+            "readFirst": ["oneuptime-8f3c2a1b-westus", "not a namespace!", 7]
         })));
         let state = state.ok_or("the state was not read")?;
         assert_eq!(
@@ -258,7 +277,8 @@ mod tests {
             state.to_json(),
             json!({
                 "hostSubscriptionId": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-                "offsets": {"oneuptime-8f3c2a1b-eastus": {"0": 12}}
+                "offsets": {"oneuptime-8f3c2a1b-eastus": {"0": 12}},
+                "readFirst": ["oneuptime-8f3c2a1b-westus"]
             })
         );
         assert_eq!(

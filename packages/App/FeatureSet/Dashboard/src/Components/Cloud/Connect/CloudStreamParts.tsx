@@ -215,11 +215,34 @@ export interface LiveStepProps {
   offSentence: string;
 }
 
-/*
- * The last step: what arrived and from where, why it was refused, or what
- * to wait for - said politely to a screen reader as it changes.
- */
-export const CloudStreamLiveStep: FunctionComponent<LiveStepProps> = (
+interface WarningProps {
+  part: "live" | "lost";
+  state?: string | undefined;
+  text: string;
+}
+
+// Something of the stream that should be seen to, and works meanwhile.
+const CloudStreamWarning: FunctionComponent<WarningProps> = (
+  props: WarningProps,
+): ReactElement => {
+  return (
+    <div
+      className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3"
+      role="status"
+      aria-live="polite"
+      data-testid={cloudStreamPart(props.part)}
+      data-state={props.state}
+    >
+      <Icon
+        icon={IconProp.Alert}
+        className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600"
+      />
+      <p className="text-sm text-amber-900">{props.text}</p>
+    </div>
+  );
+};
+
+const CloudStreamLiveState: FunctionComponent<LiveStepProps> = (
   props: LiveStepProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
@@ -273,6 +296,16 @@ export const CloudStreamLiveStep: FunctionComponent<LiveStepProps> = (
     );
   }
 
+  if (live.state === "behind") {
+    return (
+      <CloudStreamWarning
+        part="live"
+        state="behind"
+        text={drawCloudTemplate(translator, live.sentence)}
+      />
+    );
+  }
+
   if (live.state === "refused") {
     return (
       <div
@@ -316,6 +349,31 @@ export const CloudStreamLiveStep: FunctionComponent<LiveStepProps> = (
       <p className="text-sm text-gray-700">
         {drawCloudTemplate(translator, live.sentence)}
       </p>
+    </div>
+  );
+};
+
+/*
+ * The last step: what arrived and from where, why it was refused, or what
+ * to wait for, and what was lost - said politely to a screen reader as it
+ * changes.
+ */
+export const CloudStreamLiveStep: FunctionComponent<LiveStepProps> = (
+  props: LiveStepProps,
+): ReactElement => {
+  const translator: Translator = useTranslator();
+
+  if (!props.isOn || !props.live?.lost) {
+    return <CloudStreamLiveState {...props} />;
+  }
+
+  return (
+    <div className="space-y-3">
+      <CloudStreamLiveState {...props} />
+      <CloudStreamWarning
+        part="lost"
+        text={drawCloudTemplate(translator, props.live.lost)}
+      />
     </div>
   );
 };

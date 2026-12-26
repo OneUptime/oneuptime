@@ -839,6 +839,30 @@ impl StreamAdmission for EventHubsAdmission<'_> {
     }
 }
 
+/// What a read of connection `cid`'s event hubs did. While they hold more, the job goes back on
+/// its queue and reads on: until it is done no other read of the connection is queued.
+fn event_hubs_were_read(
+    cid: Uuid,
+    outcome: &CloudStreamReadOutcome,
+) -> Result<JobExecutionResult, HandlerError> {
+    // What it read is on the connection; the summary names no cloud data.
+    let summary = format!(
+        "{EVENT_HUBS_READ_ONE_JOB} {cid}: {}, {} events",
+        outcome.status.as_str(),
+        outcome.events
+    );
+    match outcome.read_on_after {
+        Some(wait) => Err(HandlerError::NotItsTurn {
+            wait,
+            reason: format!("{summary}, and there are more"),
+        }),
+        None => Ok(JobExecutionResult {
+            records_processed: u64::try_from(outcome.events).unwrap_or(u64::MAX),
+            summary,
+        }),
+    }
+}
+
 pub(super) fn payload_connection_id(payload: &Value, alt_key: &str) -> Option<Uuid> {
     let data = payload.get("data").unwrap_or(payload);
     data.get("connectionId")
@@ -1055,6 +1079,7 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
                     importer,
                 };
                 let previous_secret = self.deps.env.previous_encryption_secret();
+                let mail = self.deps.effective_mail_service();
                 let reading = StreamReadDeps {
                     pool: &self.deps.pool,
                     clouds,
@@ -1066,19 +1091,11 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
                         .valkey
                         .as_deref()
                         .map(|valkey| valkey as &dyn ou_cache::CacheBackend),
+                    mail: Some(mail.as_ref()),
                     encryption_secret: enc_secret,
                     previous_encryption_secret: previous_secret.as_deref(),
                 };
-                let outcome = read_azure(&reading, cid, now).await;
-                // What it read is on the connection; the summary names no cloud data.
-                Ok(JobExecutionResult {
-                    records_processed: u64::try_from(outcome.events).unwrap_or(u64::MAX),
-                    summary: format!(
-                        "{EVENT_HUBS_READ_ONE_JOB} {cid}: {}, {} events",
-                        outcome.status.as_str(),
-                        outcome.events
-                    ),
-                })
+                event_hubs_were_read(cid, &read_azure(&reading, cid, now).await)
             }
             other => Ok(JobExecutionResult {
                 records_processed: 0,
@@ -1127,9 +1144,28 @@ pub fn register_cloud_read_executor_with_audit(
 #[cfg(test)]
 mod coverage_push_tests {
     use super::*;
+    use crate::cloud_streams::reader::StreamReadStatus;
     use ou_workers::execution::JobDeadline;
     use ou_workers::queues::QueueName;
     use std::time::Duration;
+
+    #[test]
+    fn a_read_of_event_hubs_that_hold_more_goes_on_at_once() {
+        let mut outcome = CloudStreamReadOutcome {
+            status: StreamReadStatus::Read,
+            events: 40,
+            reason: None,
+            read_on_after: Some(Duration::ZERO),
+        };
+        let more = event_hubs_were_read(Uuid::nil(), &outcome);
+        assert!(
+            matches!(&more, Err(HandlerError::NotItsTurn { wait, .. }) if wait.is_zero()),
+            "{more:?}"
+        );
+        outcome.read_on_after = None;
+        let done = event_hubs_were_read(Uuid::nil(), &outcome).map(|done| done.records_processed);
+        assert_eq!(done.ok(), Some(40));
+    }
 
     #[tokio::test]
     async fn connection_reads_runners_helpers_enqueues_and_executors_coverage_push(

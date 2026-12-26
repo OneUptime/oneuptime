@@ -23,7 +23,8 @@ flowchart TB
 - **每个区域一个事件中心。** 诊断设置只能发送到资源所在区域的事件中心，因此命令会在你的资源所在的每个区域创建一个 Event Hubs 命名空间，全部放在同一个资源组中，并把每个资源的诊断设置指向其所在区域的事件中心。
 - **OneUptime 读取它们。** Azure Monitor 只发送到事件中心、存储账户或 Log Analytics 工作区，从不发送到你的地址：由 OneUptime 读取的事件中心，是你无需运行任何东西的方式。OneUptime 以连接自己的应用身份登录，该应用只能读取这些事件中心。
 - **读取把流式传输的指标交给流。** 当流在某个区域传送某种资源类型的关键指标时，连接的读取会停止写入流所携带的那些指标，因此不会有数据点被计算两次，并继续写入[流无法携带的那些](#到达的内容)。读取会继续发现资源、它们的状态和变更，并在 15 分钟没有事件后重新接手这些指标。
-- **OneUptime 无法读取时也不会丢失任何数据。** 事件会在事件中心里等待 OneUptime 读取，只要事件中心还保留着它们；OneUptime 会记住每个分区读到了哪里，从停下的地方继续。
+- **OneUptime 无法读取时，事件会等待。** OneUptime 会记住每个分区读到了哪里，从停下的地方继续。命令创建的事件中心会将事件保留 24 小时。连接滞后时会有提示，在丢失任何数据之前，项目所有者会收到电子邮件。
+- **每个区域都会轮到。** OneUptime 一次最多读取四个区域，只要还有事件，就会继续读取而不等待下一分钟。事件中心为其命名空间的每个吞吐量单位每秒提供约 2 MB，是其接收量的两倍。
 
 ## 开始之前
 
@@ -108,7 +109,7 @@ Key Vault 的 `AuditEvent`、存储账户的 `StorageRead`、`StorageWrite` 和 
 | --- | --- |
 | 第一个订阅中的资源组 `oneuptime-stream-<suffix>` | 存放事件中心，并以 `oneuptime-connection` 标签标记连接的 ID |
 | 每个区域一个 Event Hubs 命名空间 `oneuptime-<suffix>-<region>`，标准层，1 个吞吐量单位 | 接收其所在区域的诊断设置发送的内容 |
-| 每个命名空间中的事件中心 `oneuptime`，2 个分区 | 保存事件，直到 OneUptime 读取它们 |
+| 每个命名空间中的事件中心 `oneuptime`，2 个分区 | 将事件保留 24 小时，供 OneUptime 读取 |
 | 授予连接应用的 **Azure Event Hubs Data Receiver** 角色，仅作用于该资源组 | 让应用读取事件中心，别无其他 |
 | 每个资源上的诊断设置 `OneUptime-<suffix>` | 把资源的指标、日志或两者发送到其所在区域的事件中心 |
 | 流式传输日志时，存储账户的 Blob、文件、队列和表服务上各自的诊断设置 `OneUptime-<suffix>` | 把这些服务的日志发送到账户所在区域的事件中心 |
@@ -171,7 +172,7 @@ oneuptime_stream_stop
 | --- | --- |
 | 资源组 | `oneuptime-stream-<suffix>`，位于 OneUptime 读取事件中心的订阅中 |
 | Event Hubs 命名空间 | `oneuptime-<suffix>-<region>`，每个有待流式传输资源的区域一个 |
-| 事件中心 | `oneuptime`，位于每个命名空间中 |
+| 事件中心 | `oneuptime`，位于每个命名空间中，保留时间为 24 小时或更长：Azure 自身的默认值为 1 小时 |
 | 诊断设置 | 每个资源上的 `OneUptime-<suffix>`，发送到其所在区域的事件中心，使用命名空间的 `RootManageSharedAccessKey` 规则 |
 | 角色 | 授予连接应用的 **Azure Event Hubs Data Receiver**，作用于资源组 |
 
@@ -185,6 +186,14 @@ oneuptime_stream_stop
 
 :::details 连接显示流失败
 对话框和该行的工具提示会说明原因。如果应用无权读取事件中心，请再次运行命令：它会重新为应用授予角色。如果 OneUptime 无法访问它们，请检查命名空间是否接受来自互联网的连接，以及自托管的 OneUptime 能否访问端口 9093。
+:::
+
+:::details 连接显示流滞后或事件丢失
+**流滞后**表示某个区域的事件已在其事件中心等待 10 分钟或更久，**事件丢失**表示事件中心在 OneUptime 读取之前丢弃了一部分事件。该行的工具提示会列出这些区域。在一段无法读取的时间之后，OneUptime 会自行赶上。如果某个区域一直滞后，请减少流式传输的日志，例如繁忙存储账户的日志，或为其命名空间增加一个吞吐量单位，以便更快地读取。若需要更多时间，请让事件中心将事件保留更长时间，最长 7 天。由旧命令创建的事件中心只保留一小时。
+
+```bash
+az eventhubs eventhub update --resource-group oneuptime-stream-6f1c3a2e --namespace-name oneuptime-6f1c3a2e-eastus --name oneuptime --cleanup-policy Delete --retention-time 168
+```
 :::
 
 :::details 命令跳过了一些资源

@@ -61,7 +61,7 @@ pub async fn owners_of(
 }
 
 /// The day an email is kept for: days since 1970, so each change is told once a day.
-fn day_of(now: DateTime<Utc>) -> i32 {
+pub(crate) fn day_of(now: DateTime<Utc>) -> i32 {
     i32::try_from(now.timestamp().div_euclid(86_400)).unwrap_or(i32::MAX)
 }
 
@@ -156,43 +156,82 @@ pub async fn tell_owners_start_failed(
     let (owners, is_project_owner) =
         owners_of(pool, action.project_id, action.cloud_resource_id).await?;
     let (subject, body) = email_of(action, schedule_name, reason, retry);
-    let day = day_of(now);
+    let email = OwnersEmail {
+        project_id: action.project_id,
+        kind: DELIVERY_KIND,
+        resource_id: action.cloud_resource_id.unwrap_or(action.id),
+        event_id: action.id,
+        occurrence: day_of(now),
+        is_project_owner,
+        subject,
+        body,
+    };
+    email_owners(pool, mail, &email, &owners, now).await
+}
+
+/// An email to the owners of a record, which each of them gets once.
+#[derive(Debug, Clone)]
+pub(crate) struct OwnersEmail {
+    pub(crate) project_id: Uuid,
+    /// `OwnerNotificationDelivery.kind`.
+    pub(crate) kind: &'static str,
+    /// The record it is about.
+    pub(crate) resource_id: Uuid,
+    /// What happened to it, and which time: nobody is emailed twice about the same.
+    pub(crate) event_id: Uuid,
+    pub(crate) occurrence: i32,
+    /// Whether the project's owners are told, as the record has none of its own.
+    pub(crate) is_project_owner: bool,
+    pub(crate) subject: String,
+    /// HTML.
+    pub(crate) body: String,
+}
+
+/// Emails those of `owners` who were not emailed about it yet, and keeps whom it told. Returns
+/// how many were emailed.
+pub(crate) async fn email_owners(
+    pool: &PgPool,
+    mail: &MailService,
+    email: &OwnersEmail,
+    owners: &[Uuid],
+    now: DateTime<Utc>,
+) -> Result<u64, sqlx::Error> {
     let mut told = 0u64;
     for user_id in owners {
         let already: Option<i32> = sqlx::query_scalar(
             r#"SELECT 1 FROM "OwnerNotificationDelivery"
                WHERE "kind" = $1 AND "eventId" = $2 AND "occurrence" = $3 AND "userId" = $4"#,
         )
-        .bind(DELIVERY_KIND)
-        .bind(action.id)
-        .bind(day)
+        .bind(email.kind)
+        .bind(email.event_id)
+        .bind(email.occurrence)
         .bind(user_id)
         .fetch_optional(pool)
         .await?;
         if already.is_some() {
             continue;
         }
-        let email: Option<String> = sqlx::query_scalar(
+        let address: Option<String> = sqlx::query_scalar(
             r#"SELECT "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(user_id)
         .fetch_optional(pool)
         .await?
         .flatten();
-        let status = match email.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+        let status = match address.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
             Some(address) => {
                 let message = OutgoingEmail {
                     to_email: address.to_string(),
                     envelope: EmailEnvelope {
-                        subject: subject.clone(),
+                        subject: email.subject.clone(),
                         is_subject_literal: true,
-                        body: Some(body.clone()),
+                        body: Some(email.body.clone()),
                         ..Default::default()
                     },
                     ..Default::default()
                 };
                 let options = EmailSendOptions {
-                    project_id: Some(action.project_id.to_string()),
+                    project_id: Some(email.project_id.to_string()),
                     ..Default::default()
                 };
                 match mail.send(&message, &options).await {
@@ -202,8 +241,9 @@ pub async fn tell_owners_start_failed(
                     }
                     Err(error) => {
                         tracing::warn!(
-                            "Cloud savings: could not email user {user_id} that action {} was not started again: {error}",
-                            action.id
+                            "{}: could not email owner {user_id} about {}: {error}",
+                            email.kind,
+                            email.resource_id
                         );
                         "Failed"
                     }
@@ -220,13 +260,13 @@ pub async fn tell_owners_start_failed(
                ON CONFLICT DO NOTHING"#,
         )
         .bind(Uuid::new_v4())
-        .bind(action.project_id)
-        .bind(DELIVERY_KIND)
-        .bind(action.cloud_resource_id.unwrap_or(action.id))
-        .bind(action.id)
-        .bind(day)
+        .bind(email.project_id)
+        .bind(email.kind)
+        .bind(email.resource_id)
+        .bind(email.event_id)
+        .bind(email.occurrence)
         .bind(user_id)
-        .bind(is_project_owner)
+        .bind(email.is_project_owner)
         .bind(status)
         .bind(now)
         .execute(pool)

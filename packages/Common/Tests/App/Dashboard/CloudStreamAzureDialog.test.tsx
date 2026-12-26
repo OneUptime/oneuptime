@@ -1107,6 +1107,38 @@ describe("the dialog", () => {
     expect(part("live")).toHaveTextContent("port 9093");
   });
 
+  test("event hubs that are read too slowly say since when, and what was lost of them", () => {
+    const oldest: string = minutesAgo(90);
+    const lastAt: string = minutesAgo(200);
+
+    openDialog(
+      connection({
+        streamKeyCreatedAt: new Date(minutesAgo(300)),
+        streamState: { hostSubscriptionId: SUB_A, offsets: {} },
+        streamSummary: {
+          lastDeliveryAt: minutesAgo(1),
+          behind: [
+            { region: "eastus", since: oldest },
+            { region: "westeurope", since: minutesAgo(45) },
+          ],
+          lost: [{ region: "uksouth", events: 12, lastAt }],
+        } as JSONObject,
+      }),
+    );
+
+    const written: (iso: string) => string = (iso: string): string => {
+      return OneUptimeDate.getDateAsLocalShortDateTimeString(new Date(iso));
+    };
+
+    expect(part("live")).toHaveAttribute("data-state", "behind");
+    expect(part("live")).toHaveTextContent(
+      `Behind in eastus, westeurope: events from ${written(oldest)} on are still to be read`,
+    );
+    expect(part("lost")).toHaveTextContent(
+      `Events were lost in uksouth, last noticed ${written(lastAt)}: the event hubs let go of them before OneUptime read them.`,
+    );
+  });
+
   test("a connection that is turned off says its event hubs are not read", () => {
     openDialog(connection({ isEnabled: false }));
 

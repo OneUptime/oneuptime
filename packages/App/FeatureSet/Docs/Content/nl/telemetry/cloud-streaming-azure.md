@@ -23,7 +23,8 @@ flowchart TB
 - **Een Event Hub in elke regio.** Een diagnostische instelling stuurt alleen naar een Event Hub in de eigen regio van haar resource, dus de opdracht maakt een Event Hubs-namespace in elke regio waar uw resources staan, allemaal in één resourcegroep, en richt de diagnostische instelling van elke resource op die van haar regio.
 - **OneUptime leest ze.** Azure Monitor stuurt alleen naar een Event Hub, een opslagaccount of een Log Analytics-werkruimte, nooit naar een adres van u: een Event Hub die OneUptime leest, is de manier waarbij u niets hoeft te draaien. OneUptime meldt zich aan als de eigen app van de koppeling, die die Event Hubs mag lezen en verder niets.
 - **De leesacties laten gestreamde metrieken aan de stream over.** Zolang de stream de belangrijke metrieken van een resourcetype in een regio levert, schrijven de leesacties van de koppeling de metrieken die hij draagt niet meer, zodat geen datapunt dubbel telt, en blijven ze [de metrieken die hij niet kan dragen](#wat-er-binnenkomt) schrijven. De leesacties blijven resources, hun status en hun wijzigingen vinden, en nemen de metrieken terug na 15 minuten zonder event.
-- **Er gaat niets verloren zolang OneUptime niet kan lezen.** Events wachten in de Event Hubs tot OneUptime ze leest, zolang de Event Hubs ze bewaren, en OneUptime onthoudt tot waar het elke partitie heeft gelezen, zodat het verdergaat waar het was gebleven.
+- **Events wachten zolang OneUptime niet kan lezen.** OneUptime onthoudt tot waar het elke partitie heeft gelezen, zodat het verdergaat waar het was gebleven. De Event Hubs die de opdracht maakt, bewaren hun events 24 uur. De koppeling zegt wanneer ze achterloopt, en de projecteigenaren krijgen een e-mail voordat er iets verloren gaat.
+- **Elke regio komt aan de beurt.** OneUptime leest tot vier regio's tegelijk en leest, zolang er meer is, door zonder op de volgende minuut te wachten. Een Event Hub geeft per doorvoereenheid van zijn namespace ongeveer 2 MB per seconde, twee keer zoveel als hij aanneemt.
 
 ## Voordat u begint
 
@@ -108,7 +109,7 @@ De resourcegroep heet `oneuptime-stream-` gevolgd door de eerste 8 tekens van de
 | --- | --- |
 | Een resourcegroep, `oneuptime-stream-<suffix>`, in het eerste abonnement | Bevat de Event Hubs, getagd met de ID van de koppeling als `oneuptime-connection` |
 | Een Event Hubs-namespace in elke regio, `oneuptime-<suffix>-<region>`, in de laag Standard met 1 doorvoereenheid | Neemt aan wat de diagnostische instellingen van haar regio sturen |
-| Een Event Hub in elke namespace, `oneuptime`, met 2 partities | Bewaart de events tot OneUptime ze leest |
+| Een Event Hub in elke namespace, `oneuptime`, met 2 partities | Bewaart de events 24 uur, zodat OneUptime ze kan lezen |
 | De rol **Azure Event Hubs Data Receiver** voor de app van de koppeling, alleen op de resourcegroep | Laat de app de Event Hubs lezen, en verder niets |
 | Een diagnostische instelling op elke resource, `OneUptime-<suffix>` | Stuurt de metrieken, de logboeken of beide van de resource naar de Event Hub van haar regio |
 | Met logboeken, een diagnostische instelling op elk van de blob-, bestands-, wachtrij- en tabelservices van een opslagaccount, `OneUptime-<suffix>` | Stuurt de logboeken van de services naar de Event Hub van de regio van het account |
@@ -171,7 +172,7 @@ Maak met Terraform of de portal aan wat de opdracht aanmaakt, met deze namen:
 | --- | --- |
 | Resourcegroep | `oneuptime-stream-<suffix>`, in het abonnement waarin OneUptime de Event Hubs leest |
 | Event Hubs-namespace | `oneuptime-<suffix>-<region>`, één in elke regio van een resource om te streamen |
-| Event Hub | `oneuptime`, in elke namespace |
+| Event Hub | `oneuptime`, in elke namespace, met een bewaartijd van 24 uur of meer: de standaard van Azure zelf is 1 uur |
 | Diagnostische instelling | `OneUptime-<suffix>` op elke resource, naar de Event Hub van haar regio, met de regel `RootManageSharedAccessKey` van de namespace |
 | Rol | **Azure Event Hubs Data Receiver** voor de app van de koppeling, op de resourcegroep |
 
@@ -185,6 +186,14 @@ Controleer of de opdracht klaar is en heeft gezegd dat de Event Hub van een regi
 
 :::details De koppeling zegt Stream mislukt
 Het venster en de tooltip van de rij zeggen waarom. Als de app de Event Hubs niet mag lezen, voert u de opdracht opnieuw uit: die geeft de app haar rol opnieuw. Als OneUptime ze niet kon bereiken, controleert u of de namespaces verbindingen vanaf internet aannemen, en of een zelf gehoste OneUptime poort 9093 mag bereiken.
+:::
+
+:::details De koppeling zegt Stream loopt achter of Events verloren
+**Stream loopt achter** betekent dat events van een regio al 10 minuten of langer in haar Event Hub wachten, en **Events verloren** dat de Event Hub er een aantal losliet voordat OneUptime ze las. De tooltip van de rij noemt de regio's. Na een tijd waarin het niet kon lezen, loopt OneUptime vanzelf weer in. Blijft een regio achter, stream dan minder logs, zoals die van een druk opslagaccount, of geef haar namespace een extra doorvoereenheid, zodat ze sneller kan worden gelezen. Laat voor meer tijd de Event Hub zijn events langer bewaren, tot 7 dagen. Een Event Hub die een oudere opdracht maakte, bewaart ze maar een uur.
+
+```bash
+az eventhubs eventhub update --resource-group oneuptime-stream-6f1c3a2e --namespace-name oneuptime-6f1c3a2e-eastus --name oneuptime --cleanup-policy Delete --retention-time 168
+```
 :::
 
 :::details De opdracht heeft resources overgeslagen
