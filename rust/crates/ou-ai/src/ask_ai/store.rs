@@ -8,7 +8,6 @@
 //! makes as OneUptime moves `updatedAt` and `version` on, and is no one's change: who last
 //! changed the row stays as it is.
 
-use chrono::{DateTime, Utc};
 use ou_db_pg::{DbError, InteractionProps, PostgresErrorTranslator, MONOTONIC_UPDATED_AT_SQL};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -123,19 +122,6 @@ pub struct FinishedAnswer {
     pub tool_actions: Value,
     /// The cards they left.
     pub widgets: Value,
-}
-
-/// One test page's run, as the route that records it on an answer reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TestPageRun {
-    /// When it was sent.
-    pub created_at: DateTime<Utc>,
-    /// Who sent it.
-    pub created_by_user_id: Option<Uuid>,
-    /// The policy it tested, if it tested one.
-    pub on_call_duty_policy_id: Option<Uuid>,
-    /// `Test Page` for a test page.
-    pub user_notification_event_type: String,
 }
 
 /// One activity row of a run.
@@ -1132,49 +1118,5 @@ impl AskAiStore {
         .await
         .map_err(failed("AIConversationMessage"))?;
         Ok(content.flatten())
-    }
-
-    // --- Test pages ------------------------------------------------------------------------
-
-    /// A run of the project's on-call engine, as a test page's is read.
-    pub async fn test_page_run(
-        &self,
-        project_id: Uuid,
-        id: Uuid,
-    ) -> Result<Option<TestPageRun>, DbError> {
-        let row = sqlx::query(
-            r#"SELECT "createdAt", "createdByUserId", "onCallDutyPolicyId", "userNotificationEventType"
-               FROM "OnCallDutyPolicyExecutionLog"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(id)
-        .bind(project_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed("OnCallDutyPolicyExecutionLog"))?;
-        Ok(row.map(|row| TestPageRun {
-            created_at: row.try_get("createdAt").unwrap_or_else(|_| Utc::now()),
-            created_by_user_id: row.try_get("createdByUserId").ok().flatten(),
-            on_call_duty_policy_id: row.try_get("onCallDutyPolicyId").ok().flatten(),
-            user_notification_event_type: row
-                .try_get("userNotificationEventType")
-                .unwrap_or_default(),
-        }))
-    }
-
-    /// Whom each line of a run paged, oldest first.
-    pub async fn test_page_recipients(
-        &self,
-        execution_log_id: Uuid,
-    ) -> Result<Vec<Option<Uuid>>, DbError> {
-        sqlx::query_scalar(
-            r#"SELECT "alertSentToUserId" FROM "OnCallDutyPolicyExecutionLogTimeline"
-               WHERE "onCallDutyPolicyExecutionLogId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC, "_id" ASC"#,
-        )
-        .bind(execution_log_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed("OnCallDutyPolicyExecutionLogTimeline"))
     }
 }

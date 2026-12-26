@@ -155,6 +155,28 @@ impl From<DbError> for DomainError {
     }
 }
 
+/// The other way, for what another crate answers with: with the same status, in the same words.
+impl From<DomainError> for DbError {
+    fn from(error: DomainError) -> Self {
+        match error {
+            DomainError::BadData(m) | DomainError::RecordInAnotherEpisode(m) => Self::BadData(m),
+            DomainError::NotAuthenticated(m) => Self::NotAuthenticated(m),
+            DomainError::PaymentRequired(m) => Self::PaymentRequired(m),
+            DomainError::Forbidden(m) => Self::Forbidden(m),
+            DomainError::NotFound(m) => Self::NotFound(m),
+            DomainError::TenantNotFound(m) => Self::TenantNotFound(m),
+            DomainError::SsoRequired(m) => Self::SsoRequired(m),
+            DomainError::Conflict(m) => Self::Conflict(m),
+            DomainError::NotAuthorized(m) => Self::NotAuthorized(m),
+            DomainError::TooManyRequests(m) => Self::TooManyRequests(m),
+            DomainError::ServiceUnavailable(m) => Self::ServiceUnavailable(m),
+            DomainError::QueryTimeout(m) => Self::QueryTimeout(m),
+            DomainError::Internal(m) => Self::Database(m),
+            DomainError::Failed(m) => Self::Failed(m),
+        }
+    }
+}
+
 impl IntoResponse for DomainError {
     fn into_response(self) -> Response {
         let mut details = Map::new();

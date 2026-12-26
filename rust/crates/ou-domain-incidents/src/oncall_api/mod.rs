@@ -204,20 +204,6 @@ pub(super) const OVERRIDE_WRITE_PERMS: &[&str] = &[
     "EditOnCallDutyPolicyUserOverride",
 ];
 
-/// Who may read a test page's result besides who sent it and who it paged: who may read the
-/// project's on-call execution logs (`OnCallTestPageService.ts`,
-/// `ON_CALL_TEST_PAGE_RESULT_READ_PERMISSIONS`).
-pub(super) const TEST_PAGE_RESULT_READ_PERMS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "Viewer",
-    "OnCallAdmin",
-    "OnCallMember",
-    "OnCallViewer",
-    "ReadProjectOnCallDutyPolicyExecutionLog",
-];
-
 /// The refusal of a caller who may not do something in the project, in the words every
 /// route's is (`CommonAPI.assertResourceBelongsToProject`), so it tells nothing apart.
 pub(super) const NOT_AUTHORIZED: &str = "You are not authorized to access this project's data.";
