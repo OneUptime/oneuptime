@@ -918,8 +918,12 @@ pub(super) async fn handle_delete_item(
     }
 }
 
+/// `GET|POST /<record>/:id/markdown-files` (`BaseAPI.getMarkdownFiles`): the pictures the record's
+/// Markdown shows, as the caller may have them. Who is asking comes first: an anonymous request is
+/// answered 401, whatever the ID. Never kept: what comes back is the caller's.
 pub(super) async fn handle_markdown_files(
     state: &BaseApiState,
+    files: &dyn MarkdownFilesResolver,
     table: &'static PgTableDescriptor,
     id_param: String,
     headers: HeaderMap,
@@ -937,76 +941,12 @@ pub(super) async fn handle_markdown_files(
             req_id.as_deref(),
         );
     }
-    let Ok(id) = validate_uuid(&id_param) else {
-        return error_response(
-            &DbError::NotFound(format!("{} not found.", table.singular_name)),
-            req_id.as_deref(),
-        );
+    let answer = match validate_uuid(&id_param) {
+        Ok(id) => read_record_files(&state.service, files, table, id, &props).await,
+        Err(_) => Err(record_not_found(table)),
     };
-
-    let mut md_select = Map::new();
-    md_select.insert("_id".to_string(), Value::Bool(true));
-    if let Some(tenant_col) = table.tenant_column {
-        md_select.insert(tenant_col.to_string(), Value::Bool(true));
-    }
-    for col in table.columns() {
-        if col.column_type == Some("Markdown") {
-            md_select.insert(col.name.to_string(), Value::Bool(true));
-        }
-    }
-    let readable_select = state
-        .service
-        .rbac()
-        .without_unreadable_columns(table, &md_select, &props);
-
-    let record = match state
-        .service
-        .find_one_by_id(table, id, Some(&readable_select), &props)
-        .await
-    {
-        Ok(Some(r)) => r,
-        Ok(None) => {
-            return error_response(
-                &DbError::NotFound(format!("{} not found.", table.singular_name)),
-                req_id.as_deref(),
-            )
-        }
-        Err(e) => return error_response(&e, req_id.as_deref()),
-    };
-
-    let mut resolve_props = props;
-    if resolve_props.tenant_id.is_none() {
-        if let Some(tenant_col) = table.tenant_column {
-            let record_tenant = record
-                .get(tenant_col)
-                .and_then(|v| {
-                    v.as_str()
-                        .or_else(|| v.get("_id").and_then(Value::as_str))
-                        .or_else(|| v.get("value").and_then(Value::as_str))
-                })
-                .and_then(|s| Uuid::parse_str(s).ok())
-                .map(|u| u.to_string());
-            resolve_props.tenant_id = record_tenant;
-        }
-    }
-
-    let texts = table
-        .columns()
-        .iter()
-        .filter(|column| column.column_type == Some("Markdown"))
-        .filter_map(|column| record.get(column.name).and_then(Value::as_str));
-    let tokens = each_once(texts.flat_map(extract_inline_image_tokens));
-
-    let resolved = match &state.markdown_resolver {
-        Some(resolver) => resolver.resolve_tokens(&tokens, &resolve_props).await,
-        None => Ok((Vec::new(), tokens.clone())),
-    };
-    match resolved {
-        Ok((files, left_out)) => json_response(
-            StatusCode::OK,
-            json!({ "files": files, "leftOut": left_out }),
-            Vec::new(),
-        ),
+    match answer {
+        Ok(answer) => json_response(StatusCode::OK, answer, no_cache_headers()),
         Err(e) => error_response(&e, req_id.as_deref()),
     }
 }
@@ -1036,7 +976,7 @@ pub(super) fn record_ownership_ids(body: &Map<String, Value>) -> Option<Vec<Uuid
     ids.iter().map(|id| Uuid::parse_str(id).ok()).collect()
 }
 
-/// `Response.setNoCacheHeaders`: a record-ownership answer is never kept.
+/// `Response.setNoCacheHeaders`: what is the caller's alone is never kept.
 fn no_cache_headers() -> Vec<(HeaderName, HeaderValue)> {
     vec![
         (
