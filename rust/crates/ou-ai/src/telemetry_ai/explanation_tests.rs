@@ -82,6 +82,7 @@ fn explanation_prompt_span_attrs_changes_and_response_parser_cover_all_branches(
             version: Some("v2.0".to_string()),
             commit_sha: Some("abcdef0123456789".to_string()),
         }],
+        code_owners: None,
     };
     let prompt = build_exception_explanation_prompt(&ev);
     assert!(prompt.contains("Type: unknown"));

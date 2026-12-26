@@ -272,13 +272,25 @@ async fn a_new_exception_is_filed_routed_refreshed_and_quiet_after_a_dismissal()
     assert_eq!(evidence["exception"]["ownCodeFrames"][0]["lineNumber"], 42);
     assert!(insights(&pool, quiet_project).await?.is_empty());
 
-    // The next scan refreshes the open row.
+    // The next scan refreshes the open row, but for whose its files are: its triage found that.
+    let owners = json!({ "teamHandles": ["@acme/payments"] });
+    sqlx::query(
+        r#"UPDATE "AIInsight" SET evidence = jsonb_build_object('codeOwners', $2::jsonb)
+            WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .bind(&owners)
+    .execute(&pool)
+    .await?;
     let summary = scanner.scan_all_projects(&never_out_of_time).await;
     assert_eq!((summary.created, summary.refreshed), (0, 1));
     let rows = insights(&pool, project_id).await?;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].try_get::<i32, _>("occurrenceCount")?, 2);
     assert_eq!(rows[0].try_get::<String, _>("status")?, "ActionRequired");
+    let kept: Value = rows[0].try_get("evidence")?;
+    assert_eq!(kept["exception"]["totalOccurrenceCount"], 8);
+    assert_eq!(kept["codeOwners"], owners);
 
     // Dismissed: quiet for a week, then filed again.
     let insight_id: Uuid = rows[0].try_get("_id")?;

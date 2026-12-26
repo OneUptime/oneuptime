@@ -20,6 +20,7 @@ use crate::ask_ai::tools::all_tools;
 use crate::auto_remediation::{mcp_fix_runner, plan_runner, RemediationServices};
 use crate::code_fix::fix_from_incident::{auto_enqueue_from_recommended_investigation, FixSubject};
 use crate::code_fix::instrumentation_fix::enqueue_for_inconclusive_investigation;
+use crate::code_task::FileOwners;
 use crate::command_reach::CommandReach;
 use crate::external_mcp::toolkit::{
     ExternalMcpAccess, McpPurpose, McpRunToolkit, McpServerAllowance,
@@ -491,6 +492,8 @@ struct Briefing {
     reach: CommandReach,
     /// Why its incident is checked again, of a second investigation.
     again: Option<WhyAgain>,
+    /// Who owns the files its insight is about.
+    code_owners: Option<FileOwners>,
 }
 
 impl Briefing {
@@ -521,10 +524,15 @@ async fn brief(
 ) -> Result<Option<Briefing>, String> {
     let (pool, project_id) = (&services.pool, run.project_id);
     let again = why_again(pool, run, activity).await;
+    let mut code_owners = None;
     let summary = match run.subject_kind {
-        "insight" => insight_summary(pool, project_id, run.subject_id)
+        "insight" => insight_summary(readers, run.subject_id)
             .await
-            .map(|summary| summary.map(|text| (text, PromptOmissions::default()))),
+            .map(|finding| {
+                let (question, owners) = finding?;
+                code_owners = owners;
+                Some((question, PromptOmissions::default()))
+            }),
         kind => record_summary(pool, project_id, kind, run.subject_id).await,
     };
     let failed = |error| format!("Failed to build {} context: {error}", run.subject_kind);
@@ -614,6 +622,7 @@ async fn brief(
         extra_tools,
         reach,
         again,
+        code_owners,
     }))
 }
 
@@ -960,6 +969,7 @@ pub async fn run_agentic_investigation(
         run.llm_provider_id,
         fix_subject,
         briefing.again.as_ref(),
+        briefing.code_owners.as_ref(),
         covered.as_deref(),
         completed_at,
         &report,
@@ -1052,6 +1062,7 @@ async fn finalize_and_post_investigation_report(
     llm_provider_id: Option<Uuid>,
     fix_subject: Option<FixSubject>,
     again: Option<&WhyAgain>,
+    code_owners: Option<&FileOwners>,
     covered: Option<&CoveredAlerts>,
     completed_at: DateTime<Utc>,
     report: &str,
@@ -1163,7 +1174,7 @@ async fn finalize_and_post_investigation_report(
         posted = with_lead(&posted, &again.report_lead());
     }
     if subject_kind == "insight" {
-        if let Err(error) = keep_triage(pool, subject_id, report, &posted).await {
+        if let Err(error) = keep_triage(pool, subject_id, report, &posted, code_owners).await {
             tracing::error!(%run_id, "AI insights: could not keep a triage on its insight: {error}");
         }
     }
