@@ -209,6 +209,7 @@ impl TestPageWords<'_> {
                 "That key does nothing, so this test page is not acknowledged. Good bye.",
             ),
             answered: t.translate_text("You have acknowledged this test page. It works. Good bye"),
+            resolved: None,
         }
     }
 

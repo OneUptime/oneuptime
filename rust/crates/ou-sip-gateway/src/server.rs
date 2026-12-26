@@ -21,7 +21,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -30,11 +30,12 @@ use uuid::Uuid;
 
 use crate::callbacks::{is_valid_callback_url, verify_gateway_signature, Report};
 use crate::calls::CallsInProgress;
-use crate::client::{CallOutcome, DtmfCallback, SipCallInput, SipCallResult, SipClient};
+use crate::client::{CallOutcome, DtmfCallback, InEnglish, SipCallInput, SipCallResult, SipClient};
 use crate::js;
 use crate::registrar::{SipRegistrar, SipRegistrationStatus};
 use crate::sip_message::contains_sip_ctl;
 use crate::srtp::{scrub_sdp_crypto_keys, SipSrtpMode};
+use crate::talk::{KeyPressed, Keypad};
 use crate::transport::{SipEndpointConfig, SipTransportKind};
 use crate::tts::{TtsBackendKind, TtsEngine, TtsEngineConfig, TtsPreference, TtsVoicesInfo};
 use crate::GatewayError;
@@ -144,14 +145,11 @@ struct StatusCallback<'a> {
     status_message: &'a str,
     sip_status_code: u16,
     dtmf_digit: Option<&'a str>,
+    /// An older OneUptime does not know of this: it is told of no key that way, as it names no
+    /// address for one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    key_is_answered: bool,
     duration_seconds: u64,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DtmfActionCallback<'a> {
-    call_id: &'a str,
-    digit: &'a str,
 }
 
 #[derive(Serialize)]
@@ -280,6 +278,15 @@ pub fn resolve_sip_config(
 /// A JSON field read with `||` and used as text: its JavaScript string.
 fn truthy_string(value: Option<&Value>) -> Option<String> {
     value.filter(|value| js::truthy(value)).map(js::string_of)
+}
+
+/// Where the keys of a call go. A call whose keys are described otherwise ends with the first one,
+/// as that of an older OneUptime.
+fn keypad_of(value: Option<&Value>) -> Option<Keypad> {
+    let keypad = Keypad::deserialize(value?)
+        .map_err(|error| tracing::warn!("The keys of a call are not understood: {error}"))
+        .ok()?;
+    is_valid_callback_url(&keypad.url).then_some(keypad)
 }
 
 impl SipVoiceGatewayServer {
@@ -561,6 +568,12 @@ async fn route(
                 ));
             }
         }
+        let english = fields.get("english").and_then(|english| {
+            Some(InEnglish {
+                message: truthy_string(english.get("message"))?,
+                keypad: keypad_of(english.get("keypad")),
+            })
+        });
         let actions: Map<String, Value> = fields
             .get("actions")
             .and_then(Value::as_object)
@@ -599,7 +612,7 @@ async fn route(
                         let telling = calls.go_on();
                         tokio::spawn(async move {
                             let _telling = telling;
-                            let pressed = DtmfActionCallback {
+                            let pressed = KeyPressed {
                                 call_id: &call_id,
                                 digit: &digit,
                             };
@@ -616,7 +629,9 @@ async fn route(
             from,
             message,
             language: js::text_of(fields.get("language")),
-            english: truthy_string(fields.get("english").and_then(|call| call.get("message"))),
+            keypad: keypad_of(fields.get("keypad")),
+            english,
+            gateway_secret: state.config.gateway_secret.clone(),
             repeat_count: js::number_field(fields.get("repeatCount")),
             dtmf_timeout_ms: js::number_field(fields.get("dtmfTimeoutMs")),
             ring_timeout_ms: js::number_field(fields.get("ringTimeoutMs")),
@@ -671,6 +686,7 @@ async fn route(
                         status_message: &error.to_string(),
                         sip_status_code: 0,
                         dtmf_digit: None,
+                        key_is_answered: false,
                         duration_seconds: 0,
                     },
                     secret.as_deref(),
@@ -713,6 +729,7 @@ async fn execute_call(
                     .dtmf_digit
                     .as_deref()
                     .filter(|digit| !digit.is_empty()),
+                key_is_answered: result.key_is_answered,
                 duration_seconds: result.duration_seconds,
             },
             secret,

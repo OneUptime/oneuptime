@@ -7,6 +7,7 @@ mod asterisk;
 mod gateway;
 mod in_call;
 mod inbound;
+mod keypad;
 mod lossy_udp;
 mod node_vectors;
 mod oneuptime_away;

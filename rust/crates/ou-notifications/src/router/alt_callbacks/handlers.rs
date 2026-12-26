@@ -102,8 +102,9 @@ pub(super) struct ProviderRequest<'a> {
     pub(super) body: &'a Bytes,
 }
 
-/// Whether Telnyx, Vonage or Plivo made `request` about a message of `project_id` (a call, when
-/// `is_call`). `Err` is the answer to one it did not make, or whose signature cannot be checked.
+/// Whether Telnyx, Vonage, Plivo or the SIP voice gateway made `request` about a message of
+/// `project_id` (a call, when `is_call`). `Err` is the answer to one it did not make, or whose
+/// signature cannot be checked.
 pub(super) async fn signed_by_provider(
     state: &NotificationRouterState,
     request: &ProviderRequest<'_>,
@@ -115,8 +116,8 @@ pub(super) async fn signed_by_provider(
     let secrets = webhook_secrets(state, headers, project_id, provider, is_call).await?;
     let header = |name| header_str(headers, name);
     let now = Utc::now().timestamp();
-    // Without a key saved for Telnyx or Vonage, the token in the address, which only they were
-    // told, vouches for a request.
+    // Without a key saved for Telnyx or Vonage, or a secret for the SIP voice gateway, the token in
+    // the address, which only they were told, vouches for a request.
     let (is_signed, refusal) = match provider {
         TelephonyProviderKind::Telnyx => {
             let timestamp = header("telnyx-timestamp");
@@ -148,6 +149,16 @@ pub(super) async fn signed_by_provider(
                     .any(|url| verify_plivo_v3_signature(token, url, &form, nonce, signature))
             };
             (secrets.iter().any(signs), "invalid plivo signature")
+        }
+        TelephonyProviderKind::SipVoiceGateway => {
+            let signature = header("x-oneuptime-signature").unwrap_or_default();
+            let body = String::from_utf8_lossy(body);
+            let signs =
+                |secret: &String| verify_sip_voice_gateway_signature(&body, signature, secret);
+            (
+                secrets.is_empty() || secrets.iter().any(signs),
+                "invalid sip voice gateway signature",
+            )
         }
         _ => (false, "invalid signature"),
     };
@@ -1038,31 +1049,19 @@ pub async fn handle_sinch_voice_callback(
 pub async fn handle_sip_voice_gateway_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path((call_log_id, token)): Path<(String, String)>,
-    RawQuery(query): RawQuery,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
     let (store, log) = reported_call(&state, &headers, &call_log_id, &token).await?;
-    let (project, sip) = (
-        log.project_id.as_deref(),
-        TelephonyProviderKind::SipVoiceGateway,
-    );
-    let secrets = webhook_secrets(&state, &headers, project, sip, true).await?;
-    let sig = header_str(&headers, "x-oneuptime-signature").unwrap_or("");
-    let raw_body = String::from_utf8_lossy(&body);
-    // Parity with Node SipVoiceGatewayCallback.ts (#14454 Finding 2):
-    // When a shared secret is configured, verify HMAC; when no secret is configured,
-    // authenticate on the per-call statusCallbackToken alone.
-    if !secrets.is_empty()
-        && !secrets
-            .iter()
-            .any(|sec| verify_sip_voice_gateway_signature(&raw_body, sig, sec))
-    {
-        return Err(json_error(
-            StatusCode::FORBIDDEN,
-            "invalid sip voice gateway signature",
-        ));
-    }
+    let request = ProviderRequest {
+        headers: &headers,
+        uri: &uri,
+        body: &body,
+    };
+    let project = log.project_id.as_deref();
+    let sip = TelephonyProviderKind::SipVoiceGateway;
+    signed_by_provider(&state, &request, project, sip, true).await?;
 
     let parsed = serde_json::from_slice::<Value>(&body).ok();
     let raw_status = parsed
@@ -1094,7 +1093,11 @@ pub async fn handle_sip_voice_gateway_status_callback(
         sip_code.as_deref(),
         dtmf_digit,
     );
-    if let (Some(digit), Some(page)) = (dtmf_digit, log.user_on_call_log_timeline_id.as_deref()) {
+    // A key that the call asked about is answered already. An older gateway asks of none, and one
+    // that got no answer tells of the key here too.
+    let is_answered = parsed.as_ref().and_then(|said| said.get("keyIsAnswered"));
+    let to_answer = dtmf_digit.filter(|_| is_answered != Some(&Value::Bool(true)));
+    if let (Some(digit), Some(page)) = (to_answer, log.user_on_call_log_timeline_id.as_deref()) {
         let failed = |error: DbError| not_taken(&headers, &error);
         if digit == "3" {
             let refused = store.resolve_record_of_page(page).await.map_err(failed)?;
@@ -1108,7 +1111,7 @@ pub async fn handle_sip_voice_gateway_status_callback(
     }
 
     if let Some(status) = map_sip_voice_gateway_outcome(raw_status) {
-        let config = provider_config_of_query(query.as_deref());
+        let config = provider_config_of_query(uri.query());
         let report = ProviderReport {
             message: Some(&message),
             error_code: sip_code.as_deref(),

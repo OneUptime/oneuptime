@@ -339,7 +339,7 @@ async fn tts_lists_paired_piper_models_picks_by_language_and_speaks_a_tone() -> 
         language: Some("en-US"),
         english: None,
     };
-    let pcm = tts.speak(&speech).await?;
+    let pcm = tts.speak(&speech).await?.samples;
     assert!(pcm.len() >= 1600, "{}", pcm.len());
     Ok(())
 }
@@ -460,7 +460,7 @@ async fn piper_speaks_and_a_failing_piper_falls_back() -> TestResult {
         language: Some("en-US"),
         english: None,
     };
-    let spoken = engine(&piper).speak(&hello).await?;
+    let spoken = engine(&piper).speak(&hello).await?.samples;
     assert_eq!(spoken.len(), 4000);
     assert!(spoken.iter().all(|sample| *sample == 1000));
 

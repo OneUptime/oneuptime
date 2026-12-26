@@ -102,12 +102,14 @@ impl PageFacts {
         }
     }
 
-    /// What the call says in the translator's language, which who places it decides.
+    /// What the call says in the translator's language, which who places it decides, as whether
+    /// 3 resolves the record.
     pub(super) fn call(
         &self,
         content: &PageContent,
         translator: ServerTranslator,
         own: &CallMessage<'_>,
+        takes_resolve_key: bool,
     ) -> PageCall {
         let severity = severities_of(self.kind).in_language(&content.severity_name, &translator);
         let words = PageWords {
@@ -115,7 +117,12 @@ impl PageFacts {
             severity: &severity,
             ..self.words(content)
         };
-        words.call(own)
+        let call = words.call(own);
+        if takes_resolve_key {
+            words.with_resolve_key(call)
+        } else {
+            call
+        }
     }
 
     pub(super) fn email_record<'a>(

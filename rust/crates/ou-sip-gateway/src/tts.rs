@@ -82,6 +82,15 @@ pub struct Speech<'a> {
     pub english: Option<&'a str>,
 }
 
+/// The same as sound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spoken {
+    /// 8 kHz mono.
+    pub samples: Vec<i16>,
+    /// Whether it is the English of a text in another language.
+    pub in_english: bool,
+}
+
 /// Languages eSpeak-NG has a voice for, but does not read as people write them: of Japanese it
 /// knows no Kanji, and Arabic is written without the vowels it needs.
 const ESPEAK_DOES_NOT_READ: [&str; 2] = ["ja", "ar"];
@@ -210,7 +219,13 @@ fn primary_language(language: &str) -> String {
     primary.to_lowercase()
 }
 
-/// A voice that is asked to say something.
+/// Words, and the voice that is asked to say them.
+struct Way<'a> {
+    text: &'a str,
+    in_english: bool,
+    voice: Voice,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Voice {
     /// A model of Piper's, by its path.
@@ -385,10 +400,10 @@ impl TtsEngine {
         Some(path.to_string_lossy().into_owned())
     }
 
-    /// The words and the voice to say it in, the best first: in its own language with Piper, then
-    /// with eSpeak-NG, then in English. Whoever sends no English words for a language that nothing
-    /// reads still has it said by some voice.
-    fn ways<'a>(&self, speech: &Speech<'a>, info: &TtsVoicesInfo) -> Vec<(&'a str, Voice)> {
+    /// The ways to say it, the best first: in its own language with Piper, then with eSpeak-NG,
+    /// then in English. Whoever sends no English words for a language that nothing reads still has
+    /// it said by some voice.
+    fn ways<'a>(&self, speech: &Speech<'a>, info: &TtsVoicesInfo) -> Vec<Way<'a>> {
         let has_piper = info.active_engine == Some(TtsBackendKind::Piper);
         let spoken_in = |language: Option<&str>| {
             let model = self.pick_piper_model(language, &info.piper_voices);
@@ -400,14 +415,23 @@ impl TtsEngine {
                 .then(|| Voice::Espeak(language.map(str::to_string)));
             model.into_iter().chain(espeak)
         };
-        let of = |text: &'a str| move |voice: Voice| (text, voice);
+        let theirs = |voice| Way {
+            text: speech.text,
+            in_english: false,
+            voice,
+        };
+        let in_english = |voice| Way {
+            text: speech.english.unwrap_or(speech.text),
+            in_english: speech.english.is_some(),
+            voice,
+        };
 
-        let mut ways: Vec<_> = spoken_in(speech.language).map(of(speech.text)).collect();
+        let mut ways: Vec<_> = spoken_in(speech.language).map(theirs).collect();
         let is_english = speech
             .language
             .is_none_or(|language| primary_language(language) == "en");
-        if let Some(english) = speech.english.filter(|_| !is_english) {
-            ways.extend(spoken_in(Some("en")).map(of(english)));
+        if speech.english.is_some() && !is_english {
+            ways.extend(spoken_in(Some("en")).map(in_english));
         }
         if ways.is_empty() {
             let any = if info.espeak_available {
@@ -416,13 +440,13 @@ impl TtsEngine {
                 let model = self.pick_piper_model(None, &info.piper_voices);
                 model.filter(|_| has_piper).map(Voice::Piper)
             };
-            ways.extend(any.map(of(speech.english.unwrap_or(speech.text))));
+            ways.extend(any.map(in_english));
         }
         ways
     }
 
-    /// Speaks as 8 kHz mono samples (`synthesizeToPcm16Mono8k`), or says why nothing here can.
-    pub async fn speak(&self, speech: &Speech<'_>) -> Result<Vec<i16>, GatewayError> {
+    /// Speaks (`synthesizeToPcm16Mono8k`), or says why nothing here can.
+    pub async fn speak(&self, speech: &Speech<'_>) -> Result<Spoken, GatewayError> {
         let cleaned = |text: &str| {
             let text = if text.is_empty() {
                 "OneUptime alert notification."
@@ -434,12 +458,20 @@ impl TtsEngine {
         if self.engine_preference == TtsPreference::Only(TtsBackendKind::Synthetic) {
             let length = ou_config::js::utf16_len(&cleaned(speech.text)) as f64;
             let duration_ms = (length * 10.0).clamp(200.0, 1200.0);
-            return Ok(generate_sine_tone_pcm16(duration_ms, 440.0, 8000.0, 9000.0));
+            return Ok(Spoken {
+                samples: generate_sine_tone_pcm16(duration_ms, 440.0, 8000.0, 9000.0),
+                in_english: false,
+            });
         }
 
         let info = self.inspect();
         let mut failed = Vec::new();
-        for (text, voice) in self.ways(speech, &info) {
+        for Way {
+            text,
+            in_english,
+            voice,
+        } in self.ways(speech, &info)
+        {
             let text = cleaned(text);
             let spoken = match &voice {
                 Voice::Piper(model) => self.run_piper(&text, model).await,
@@ -447,7 +479,12 @@ impl TtsEngine {
             };
             let why = spoken.as_ref().err().map(ToString::to_string);
             self.remember(&voice, why.as_ref());
-            let Some(why) = why else { return spoken };
+            let Some(why) = why else {
+                return spoken.map(|samples| Spoken {
+                    samples,
+                    in_english,
+                });
+            };
             tracing::error!("A text could not be spoken with {voice:?}: {why}");
             if !failed.contains(&why) {
                 failed.push(why);
@@ -748,7 +785,7 @@ mod tests {
             language: Some("de-DE"),
             ..Speech::default()
         };
-        let samples = auto_espeak.speak(&german).await?;
+        let samples = auto_espeak.speak(&german).await?.samples;
         assert_eq!(samples.len(), 100);
         assert_eq!(samples[0], 1234);
 

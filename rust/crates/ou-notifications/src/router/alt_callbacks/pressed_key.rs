@@ -1,4 +1,5 @@
-//! The key somebody presses on a page's call through Telnyx, Vonage, Plivo or Sinch.
+//! The key somebody presses on a page's call through Telnyx, Vonage, Plivo or Sinch, or through
+//! OneUptime's own SIP voice gateway.
 //!
 //! A page gives an address for its keys, which takes them as Twilio signs and writes them. These
 //! providers do both in ways of their own, so a call through one of them has its keys sent here
@@ -50,7 +51,7 @@ pub(crate) fn pressed_key_url(
     let (_, answers) = notification.split_once('?')?;
     let is_asked_here = matches!(
         provider,
-        Kind::Telnyx | Kind::Vonage | Kind::Plivo | Kind::Sinch
+        Kind::Telnyx | Kind::Vonage | Kind::Plivo | Kind::Sinch | Kind::SipVoiceGateway
     );
     if !is_asked_here {
         return None;
@@ -81,6 +82,7 @@ fn key_of(provider: TelephonyProviderKind, body: &[u8]) -> Option<String> {
     let text = |pointer: &str| event.pointer(pointer).and_then(Value::as_str);
     let key = match provider {
         TelephonyProviderKind::Vonage => text("/dtmf/digits").map(str::to_owned),
+        TelephonyProviderKind::SipVoiceGateway => text("/digit").map(str::to_owned),
         TelephonyProviderKind::Sinch => match text("/menuResult/type") {
             Some("return" | "sequence") => text("/menuResult/value").map(str::to_owned),
             // None of the keys the call asked for.
@@ -258,7 +260,7 @@ mod tests {
 
         // Azure and a gateway tell of a key where they tell of the call, and Twilio signs for the
         // page's own address.
-        for provider in [Kind::AzureAcs, Kind::SipVoiceGateway, Kind::Twilio] {
+        for provider in [Kind::AzureAcs, Kind::Gateway, Kind::Twilio] {
             assert_eq!(address(provider, page, None, None), None, "{provider:?}");
         }
         // The question of a call that is no page keeps the address it has.
@@ -290,6 +292,11 @@ mod tests {
                 Some("*"),
             ),
             (Kind::Plivo, "Digits=".to_owned(), None),
+            (
+                Kind::SipVoiceGateway,
+                json!({ "callId": "call-1", "digit": "#" }).to_string(),
+                Some("#"),
+            ),
             (Kind::Vonage, vonage(json!("2"), false), Some("2")),
             (Kind::Vonage, vonage(json!(""), true), None),
             (Kind::Vonage, vonage(json!(null), true), None),

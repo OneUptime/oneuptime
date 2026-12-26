@@ -9,7 +9,7 @@ use axum::body::{to_bytes, Bytes};
 use axum::http::StatusCode;
 use axum::{Json, Router};
 use chrono::Utc;
-use ou_base_api::InMemoryAuthResolver;
+use ou_base_api::{InMemoryAuthResolver, ProjectAuthState};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
@@ -48,8 +48,11 @@ pub const GRACE: &str = "+15550002222";
 const ITS_SECRET: &str = "dGhlIHByb2plY3QncyBzZWNyZXQ=";
 const ANOTHERS_SECRET: &str = "YW5vdGhlciBwcm9qZWN0J3Mgc2VjcmV0";
 const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>"#;
+/// OneUptime's own gateway, which somebody runs next to their telephone system.
+const OWN_GATEWAY: &str = "SIP Voice Gateway";
 /// What a call about an incident asks, and says when no key is pressed.
 const QUESTION: &str = "Press 1 to acknowledge, or 2 to escalate.";
+const QUESTION_OF_OWN_GATEWAY: &str = "Press 1 to acknowledge, 2 to escalate, or 3 to resolve.";
 const NO_KEY: &str = "You did not press a key, so this incident is not acknowledged. Good bye.";
 
 /// The settings and the secrets a project saves for its account with `provider`, which signs its
@@ -71,6 +74,10 @@ fn account(provider: &str, secret: &str) -> TestResult<(Value, Value)> {
         "Vonage" => (
             json!({ "applicationId": "app-1", "fromNumber": from }),
             json!({ "privateKey": vonage_private_key()?, "signatureSecret": secret }),
+        ),
+        OWN_GATEWAY => (
+            json!({ "gatewayUrl": "https://sip.example.com", "fromNumber": from }),
+            json!({ "gatewaySecret": secret }),
         ),
         _ => (
             json!({ "applicationKey": "app-1", "fromNumber": from }),
@@ -255,8 +262,16 @@ impl World {
         .with_cache(Arc::clone(&cache))
         .with_twilio_base_url(address.as_str().trim_end_matches('/'))
         .with_alternative_dispatcher(AlternativeTelephonyDispatcher::new().asking_instead(address));
+        let members = InMemoryAuthResolver::new("page-keys");
+        members.add_project(ProjectAuthState {
+            project_id: project.to_string(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
         let state = IncidentsDomainState::new(
-            Arc::new(InMemoryAuthResolver::new("page-keys")),
+            Arc::new(members),
             Arc::new(PgIncidentsStore::new(pool.clone())),
             store,
             Arc::new(UnconfiguredAiDraftProvider),
@@ -366,7 +381,9 @@ impl World {
             fields.extend((!key.is_empty()).then_some(("Digits", key)));
             return Webhook::by(provider, secret, path, &fields);
         }
-        let event = if provider == "Vonage" {
+        let event = if provider == OWN_GATEWAY {
+            json!({ "callId": "call-1", "digit": key })
+        } else if provider == "Vonage" {
             json!({ "uuid": "call-1", "dtmf": { "digits": key, "timed_out": key.is_empty() } })
         } else {
             let kind = if key.is_empty() { "timeout" } else { "return" };
@@ -432,6 +449,7 @@ fn last_words(provider: &str, words: &str) -> Value {
         "Vonage" => {
             json!([{ "action": "talk", "text": words, "language": "en-US", "bargeIn": false }])
         }
+        OWN_GATEWAY => json!({ "say": words }),
         _ => json!({
             "instructions": [{ "name": "say", "text": words, "locale": "en-US" }],
             "action": { "name": "hangup" },
@@ -471,7 +489,12 @@ async fn keys_answer_a_page(provider: &'static str) -> TestResult {
     if provider != "Sinch" {
         for _ in 0..2 {
             let asked_again = world.hears(&asked_at, "7").await?.to_string();
-            for words in ["That key does nothing.", QUESTION] {
+            let question = if provider == OWN_GATEWAY {
+                QUESTION_OF_OWN_GATEWAY
+            } else {
+                QUESTION
+            };
+            for words in ["That key does nothing.", question] {
                 assert!(asked_again.contains(words), "{asked_again}");
             }
             asked_at = keys_go_to(&asked_again)?;
@@ -525,6 +548,59 @@ async fn a_key_pressed_on_a_call_through_vonage_answers_the_page() -> TestResult
 #[tokio::test]
 async fn a_key_pressed_on_a_call_through_sinch_answers_the_page() -> TestResult {
     keys_answer_a_page("Sinch").await
+}
+
+#[tokio::test]
+async fn a_key_pressed_on_a_call_through_the_sip_voice_gateway_answers_the_page() -> TestResult {
+    keys_answer_a_page(OWN_GATEWAY).await
+}
+
+/// A call through the SIP voice gateway takes 3 too, from whoever may resolve the incident.
+#[tokio::test]
+async fn a_three_resolves_the_incident_that_a_call_is_about() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new(OWN_GATEWAY).await?);
+    let state = json!({ "projectId": world.project, "name": "Resolved", "slug": "resolved", "color": "#16a34a", "order": 3, "isResolvedState": true });
+    let resolved = written(&world.pool, "IncidentState", state).await?;
+    // With what follows a move: the incident is in the state it was moved to.
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(
+        &mut hooks,
+        &IncidentsHookDeps::new(false).with_postgres(world.pool.clone()),
+    )?;
+    let records = SqlxPgExecutor::new(world.pool.clone(), None);
+    let config = PgServiceConfig {
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    let records = PgService::new(Arc::new(records), config);
+    world.state.set_record_service(Arc::new(records));
+    let (_, call) = world.page("API outage").await?;
+    let keys = keys_go_to(&call.to_string())?;
+    let is_resolved = async || -> TestResult<bool> {
+        let sql = r#"SELECT count(*) FROM "Incident" WHERE "currentIncidentStateId" = $1"#;
+        let count: i64 = sqlx::query_scalar(sql)
+            .bind(resolved)
+            .fetch_one(&world.pool)
+            .await?;
+        Ok(count == 1)
+    };
+
+    let not_allowed = "You are not allowed to resolve it, so it is still open. Good bye.";
+    let told = world.hears(&keys, "3").await?;
+    assert_eq!(told, last_words(OWN_GATEWAY, not_allowed));
+    assert!(!is_resolved().await?);
+
+    let owner =
+        json!({ "projectId": world.project, "teamId": world.team, "permission": "ProjectOwner" });
+    written(&world.pool, "TeamPermission", owner).await?;
+    // The gateway brings a key again whose answer it did not get.
+    for _ in 0..2 {
+        let told = world.hears(&keys, "3").await?;
+        assert_eq!(told, last_words(OWN_GATEWAY, "It is resolved. Good bye."));
+        assert!(is_resolved().await?);
+    }
+    assert_eq!(world.asked.lock().len(), 1, "Grace is not called");
+    Ok(())
 }
 
 /// Plivo is told the page and what the keys do, twice, in the voice the project chose.
