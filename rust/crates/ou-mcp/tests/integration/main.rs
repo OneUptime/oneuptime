@@ -9,6 +9,7 @@ mod docs_tools;
 mod mcp_events_and_webhooks;
 mod mcp_server_http;
 mod mcp_transport;
+mod node_catalogue;
 mod oauth_and_catalog;
 mod oauth_consent;
 mod oauth_http_flows;

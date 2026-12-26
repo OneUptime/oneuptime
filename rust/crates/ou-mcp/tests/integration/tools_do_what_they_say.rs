@@ -1170,10 +1170,7 @@ fn list_ai_insights_is_offered_read_only_in_the_closed_loop_sre_and_telemetry_to
             .any(|t| t.name == "list_ai_insights")
     };
     // `ai` names `closed-loop` where a request names its toolsets.
-    assert_eq!(
-        ou_mcp::catalog::normalize_toolset_name("ai"),
-        Some("closed-loop")
-    );
+    assert_eq!(ou_mcp::normalize_toolset_name("ai"), Some("closed-loop"));
     for toolset in ["closed-loop", "sre", "telemetry", "all"] {
         assert!(listed(Some(&[toolset]), read_only), "{toolset}");
     }

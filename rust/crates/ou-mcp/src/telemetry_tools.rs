@@ -23,7 +23,7 @@
 
 use crate::api_client::McpApiClient;
 use crate::catalog::{
-    sanitize_tool_suffix, McpOperation, McpToolAccess, McpToolDescriptor, McpToolFailure,
+    tool_name_form, McpOperation, McpToolAccess, McpToolDescriptor, McpToolFailure,
     ToolAnnotations, ToolExecutionContext, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
     MAX_SELECT_COLUMN_RETRIES,
 };
@@ -115,7 +115,7 @@ const SELECT_REFUSAL_MARKER: &str = "permissions to select on";
 /// read-only, as telemetry is sent by OpenTelemetry, never made by an agent.
 pub(crate) fn telemetry_tools_of(table: &ChTableDescriptor) -> Vec<McpToolDescriptor> {
     let plural = table.plural_name;
-    let plural_slug = sanitize_tool_suffix(plural);
+    let plural_slug = tool_name_form(plural);
     let time_column = table.default_sort_column;
     let read_permissions: Vec<String> = table
         .read_permissions()
