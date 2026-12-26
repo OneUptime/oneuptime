@@ -446,7 +446,11 @@ pub(super) async fn current_on_duty_escalation_policies(
     let mut on_duty: Vec<Value> = Vec::new();
 
     for project_id in &project_ids {
-        let policies = state.oncall_store.list_policies(project_id).await?;
+        // Nobody is on call for an archived policy: it pages nobody.
+        let policies = state
+            .oncall_store
+            .list_policies_in_service(project_id)
+            .await?;
         let teams: HashMap<String, TeamRecord> = state
             .oncall_store
             .list_teams(project_id)

@@ -184,6 +184,13 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             non_transactional: false,
         },
         SqlMigration {
+            timestamp: 1_809_357_715_000,
+            name: "EndOnCallTimeOfArchivedPolicies".to_string(),
+            sql: include_str!("../migrations/1809357715000-EndOnCallTimeOfArchivedPolicies.sql")
+                .to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
             timestamp: 1_809_357_720_000,
             name: "AddWorkflowApprovalsTable".to_string(),
             sql: include_str!("../migrations/1809357720000-AddWorkflowApprovalsTable.sql")

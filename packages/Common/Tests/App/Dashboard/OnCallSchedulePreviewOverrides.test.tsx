@@ -109,6 +109,7 @@ jest.mock("../../../UI/Components/Calendar/Calendar", () => {
 });
 
 import LayersPreview from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayersPreview";
+import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyPolicyEscalationRuleSchedule from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
 import OnCallDutyPolicyScheduleLayer from "../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
 import OnCallDutyPolicyScheduleLayerUser from "../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayerUser";
@@ -280,6 +281,10 @@ function matchesPolicyQuery(
 interface ScenarioOptions {
   overrides: Array<OverrideFixture>;
   attachedPolicyIds: Array<string>;
+  // Policies of attachedPolicyIds that are archived: they page nobody.
+  archivedPolicyIds?: Array<string>;
+  // Policies of attachedPolicyIds that page the next person in the rotation.
+  nextInRotationPolicyIds?: Array<string>;
 }
 
 function setupApi(options: ScenarioOptions): void {
@@ -312,6 +317,15 @@ function setupApi(options: ScenarioOptions): void {
           join.projectId = objectId(PROJECT_ID);
           join.onCallDutyPolicyScheduleId = objectId(SCHEDULE_ID);
           join.onCallDutyPolicyId = objectId(policyId);
+          join.pageNextInRotation =
+            options.nextInRotationPolicyIds?.includes(policyId) || false;
+          if (args?.select?.onCallDutyPolicy?.isArchived) {
+            const policy: OnCallDutyPolicy = new OnCallDutyPolicy();
+            policy.id = objectId(policyId);
+            policy.isArchived =
+              options.archivedPolicyIds?.includes(policyId) || false;
+            join.onCallDutyPolicy = policy;
+          }
           return join;
         });
 
@@ -492,6 +506,40 @@ describe("Schedule preview reflects the overrides that alert routing applies (is
     );
 
     expect(await getOnCallNowText()).not.toContain(USER_C_NAME);
+  });
+
+  test("an ARCHIVED policy pages nobody: the override of the one policy in service beside it is shown", async () => {
+    setupApi({
+      overrides: [activeOverride(POLICY_ID)],
+      attachedPolicyIds: [POLICY_ID, OTHER_POLICY_ID],
+      archivedPolicyIds: [OTHER_POLICY_ID],
+    });
+
+    renderPreview();
+
+    await waitFor(
+      async () => {
+        expect(await getOnCallNowText()).toContain(USER_B_NAME);
+      },
+      { timeout: 10000 },
+    );
+  });
+
+  test("a policy that pages only the NEXT person in the rotation does not count either", async () => {
+    setupApi({
+      overrides: [activeOverride(POLICY_ID)],
+      attachedPolicyIds: [POLICY_ID, OTHER_POLICY_ID],
+      nextInRotationPolicyIds: [OTHER_POLICY_ID],
+    });
+
+    renderPreview();
+
+    await waitFor(
+      async () => {
+        expect(await getOnCallNowText()).toContain(USER_B_NAME);
+      },
+      { timeout: 10000 },
+    );
   });
 });
 

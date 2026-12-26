@@ -1372,7 +1372,8 @@ async fn accept_pending_invitations_in_project(
 
 /// Opens missing `OnCallDutyPolicyTimeLog` entries for every escalation rule that now pages
 /// `(project_id, user_id)` — by direct user, accepted team, or current roster schedule
-/// (`EscalationRuleReach.openTimeLogsOfMember`). Best effort: logs on error.
+/// (`EscalationRuleReach.openTimeLogsOfMember`). A rule of an archived policy pages nobody.
+/// Best effort: logs on error.
 async fn open_on_call_time_logs_of_member(ctx: &HookContext<'_>, project_id: &str, user_id: &str) {
     let Some(pool) = ctx.service.primary_pool() else {
         return;
@@ -1411,9 +1412,11 @@ async fn open_on_call_time_logs_of_member(ctx: &HookContext<'_>, project_id: &st
 
     // 2a. Direct user escalation rules.
     if let Ok(user_rules) = sqlx::query_as::<_, (Uuid, Uuid)>(
-        r#"SELECT "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId"
-           FROM "OnCallDutyPolicyEscalationRuleUser"
-           WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+        r#"SELECT r."onCallDutyPolicyId", r."onCallDutyPolicyEscalationRuleId"
+           FROM "OnCallDutyPolicyEscalationRuleUser" r
+           JOIN "OnCallDutyPolicy" p
+             ON p."_id" = r."onCallDutyPolicyId" AND NOT p."isArchived"
+           WHERE r."projectId" = $1 AND r."userId" = $2 AND r."deletedAt" IS NULL"#,
     )
     .bind(pid)
     .bind(uid)
@@ -1428,11 +1431,13 @@ async fn open_on_call_time_logs_of_member(ctx: &HookContext<'_>, project_id: &st
     // 2b. Team escalation rules for accepted teams.
     if !team_ids.is_empty() {
         if let Ok(team_rules) = sqlx::query_as::<_, (Uuid, Uuid, Uuid)>(
-            r#"SELECT "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "teamId"
-               FROM "OnCallDutyPolicyEscalationRuleTeam"
-               WHERE "projectId" = $1
-                 AND "teamId" = ANY($2::uuid[])
-                 AND "deletedAt" IS NULL"#,
+            r#"SELECT r."onCallDutyPolicyId", r."onCallDutyPolicyEscalationRuleId", r."teamId"
+               FROM "OnCallDutyPolicyEscalationRuleTeam" r
+               JOIN "OnCallDutyPolicy" p
+                 ON p."_id" = r."onCallDutyPolicyId" AND NOT p."isArchived"
+               WHERE r."projectId" = $1
+                 AND r."teamId" = ANY($2::uuid[])
+                 AND r."deletedAt" IS NULL"#,
         )
         .bind(pid)
         .bind(&team_ids)
@@ -1451,6 +1456,8 @@ async fn open_on_call_time_logs_of_member(ctx: &HookContext<'_>, project_id: &st
                   r."onCallDutyPolicyEscalationRuleId",
                   r."onCallDutyPolicyScheduleId"
            FROM "OnCallDutyPolicyEscalationRuleSchedule" r
+           JOIN "OnCallDutyPolicy" p
+             ON p."_id" = r."onCallDutyPolicyId" AND NOT p."isArchived"
            JOIN "OnCallDutyPolicySchedule" s
              ON s."_id" = r."onCallDutyPolicyScheduleId"
            WHERE r."projectId" = $1
