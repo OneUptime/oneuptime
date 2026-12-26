@@ -10,7 +10,7 @@ use crate::executors::support::session_replay_session_blob_prefix;
 use crate::queues::QueueName;
 use crate::test_helpers::{capture_mail_service, seed_row, test_deps, unreachable_ch_client};
 use axum::body::Bytes;
-use chrono::{Duration as ChronoDuration, TimeZone, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use fred::interfaces::KeysInterface;
 use ou_blob::{BlobBackendConfig, BlobError, BlobStore};
 use ou_cache::{CacheBackend, CacheStructures, ValkeyCacheBackend};
@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 mod assigned_exceptions;
 mod finished_sessions;
+mod kept_months;
 mod pinned_copies;
 mod rule_minutes;
 mod waiting_sessions;
@@ -133,33 +134,18 @@ fn product_analytics_retention_calendar_months_tiers_and_buckets(
     assert_eq!(normalize_pa_retention_months(Some(13)), 13);
     assert_eq!(normalize_pa_retention_months(Some(25)), 25);
 
-    let mar31_2026 = Utc
-        .with_ymd_and_hms(2026, 3, 31, 15, 30, 0)
-        .single()
-        .ok_or("mar31")?;
-    let feb28_2026 = subtract_calendar_months(mar31_2026, 1);
-    assert_eq!(
-        feb28_2026.format("%Y-%m-%d %H:%M:%S").to_string(),
-        "2026-02-28 15:30:00"
-    );
-
-    let mar31_2024 = Utc
-        .with_ymd_and_hms(2024, 3, 31, 0, 0, 0)
-        .single()
-        .ok_or("mar31_2024")?;
-    let feb29_2024 = subtract_calendar_months(mar31_2024, 1);
-    assert_eq!(feb29_2024.format("%Y-%m-%d").to_string(), "2024-02-29");
-
-    let may15 = Utc
-        .with_ymd_and_hms(2026, 5, 15, 8, 0, 0)
-        .single()
-        .ok_or("may15")?;
-    assert_eq!(
-        subtract_calendar_months(may15, 13)
-            .format("%Y-%m-%d")
-            .to_string(),
-        "2025-04-15"
-    );
+    for (now, months, kept_since) in [
+        ("2026-11-18T09:30:00Z", 13, "2025-11-01T00:00:00Z"),
+        ("2026-12-26T14:00:00Z", 3, "2026-10-01T00:00:00Z"),
+        ("2026-12-31T23:59:59Z", 3, "2026-10-01T00:00:00Z"),
+        ("2027-01-01T00:00:00Z", 3, "2026-11-01T00:00:00Z"),
+        ("2024-03-31T15:30:00Z", 6, "2023-10-01T00:00:00Z"),
+        ("2026-05-15T08:00:00Z", 25, "2024-05-01T00:00:00Z"),
+    ] {
+        let first = product_analytics_kept_since(now.parse()?, months);
+        let expected: DateTime<Utc> = kept_since.parse()?;
+        assert_eq!(first, expected, "{months} months on {now}");
+    }
 
     let app_a = Uuid::parse_str("11111111-1111-1111-1111-111111111111")?;
     let app_b = Uuid::parse_str("22222222-2222-2222-2222-222222222222")?;
@@ -1679,6 +1665,7 @@ async fn r3_t6_12_pa_retention_isolates_table_failures_and_sets_ddl_timeout(
 
     let count = product_analytics_and_rum::enforce_product_analytics_retention(
         &deps,
+        Utc::now(),
         &JobDeadline::none(),
         &report,
     )
