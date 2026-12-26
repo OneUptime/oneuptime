@@ -339,6 +339,14 @@ impl DomainJobExecutor for LlmConnectionReadsExecutor {
             )
             .await
             .map_err(HandlerError::Failed)?;
+            // Once after an upgrade, when the reads are queued.
+            ou_ai::llm_connections::gone_tools::list_services_of_gone_tools(
+                &self.pool,
+                &self.clickhouse,
+                &out_of_time,
+            )
+            .await
+            .map_err(HandlerError::Failed)?;
             return Ok(JobExecutionResult {
                 records_processed: queued,
                 summary: format!("{}: queued {queued} AI connection read(s)", spec.name),

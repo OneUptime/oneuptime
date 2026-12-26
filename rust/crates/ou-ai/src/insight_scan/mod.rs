@@ -80,8 +80,9 @@ use std::collections::HashSet;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::ai_tool_services::restricted_ai_services;
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 pub use scanner::{InsightScanSummary, InsightScanner, ScannedProject};
@@ -275,9 +276,6 @@ pub(crate) async fn service_name_of(pool: &PgPool, primary_entity_id: Uuid) -> O
     .filter(|name| !name.is_empty())
 }
 
-/// The company AI tools whose conversations a connection imports (`isCompanyToolProvider`).
-const COMPANY_TOOL_PROVIDERS: [&str; 2] = ["claude-enterprise", "microsoft-365-copilot"];
-
 /// The project's services whose company AI tool's conversations only owners and admins read
 /// (`LlmConversationPrivacy.getRestrictedServiceIds`), a deleted connection's too, lower-cased:
 /// a detector leaves them out, since an insight is read by people who may not read those, and so
@@ -286,35 +284,10 @@ pub async fn restricted_service_ids(
     pool: &PgPool,
     project_id: Uuid,
 ) -> Result<HashSet<String>, String> {
-    let rows = sqlx::query(
-        r#"SELECT "serviceId", "provider", "conversationReaders"
-             FROM "LlmObservabilityConnection"
-            WHERE "projectId" = $1 AND "serviceId" IS NOT NULL"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| error.to_string())?;
-    let mut restricted = HashSet::new();
-    for row in &rows {
-        let service: Option<Uuid> = row
-            .try_get("serviceId")
-            .map_err(|error| error.to_string())?;
-        let provider: Option<String> =
-            row.try_get("provider").map_err(|error| error.to_string())?;
-        let readers: Option<String> = row
-            .try_get("conversationReaders")
-            .map_err(|error| error.to_string())?;
-        if let Some(service) = service {
-            let is_tool = provider
-                .as_deref()
-                .is_some_and(|provider| COMPANY_TOOL_PROVIDERS.contains(&provider));
-            if is_tool && readers.as_deref() != Some("everyone") {
-                restricted.insert(service.to_string());
-            }
-        }
-    }
-    Ok(restricted)
+    let services = restricted_ai_services(pool, project_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(services.iter().map(Uuid::to_string).collect())
 }
 
 /// A time as ClickHouse reads a `DateTime64(9)` parameter (UTC).

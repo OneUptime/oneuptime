@@ -13,13 +13,18 @@ use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use http_body_util::BodyExt;
+use ou_ai::llm_connections::gone_tools::list_services_of_gone_tools;
 use ou_analytics_api::caller::CallerResolver;
-use ou_analytics_api::scope::CallerContext;
+use ou_analytics_api::read_scope::{PgResourceScopeStore, ReadScopes};
+use ou_analytics_api::scope::{CallerContext, OperationKind};
 use ou_analytics_api::{analytics_router, AnalyticsApiError, AnalyticsApiState};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, ClickHouseClient, IngestBuffer, WalConfig};
+use ou_db_pg::ai_tool_services::keep_readers_of_deleted_connections;
+use ou_db_pg::server_products::ServerProductsSource;
+use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission};
 use ou_domain_platform::detection_rule_evaluator::evaluate_due_detection_rules;
 use ou_domain_platform::security_rule_library::all_library_rules;
 use ou_domain_platform::security_telemetry_scan::scan_telemetry_for_security_events;
@@ -28,6 +33,7 @@ use ou_monitor::evaluator::{
 };
 use ou_monitor::records::MonitorRecords;
 use ou_monitor::telemetry_monitor::TelemetryMonitorEvaluator;
+use ou_schema_ir::ChTableDescriptor;
 use ou_telemetry::auth::{
     InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter,
     TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType, TelemetryIngestionSwitch,
@@ -41,14 +47,15 @@ use ou_telemetry::service_resolution::{
     ServiceResolution, ServiceResolutionError, TelemetryServiceResolver, TelemetryServiceStore,
 };
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
-use ou_workers::execution::JobDeadline;
+use ou_workers::execution::{CronRunReport, JobDeadline};
 use ou_workers::executors::llm_budgets::{
     evaluate_llm_cost_budgets, LLM_BUDGET_ID_ATTRIBUTE, LLM_BUDGET_PERCENT_METRIC_NAME,
 };
+use ou_workers::executors::retention::{purge_soft_deleted_rows, PURGE_TIME_BUDGET};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use tower::ServiceExt;
@@ -898,6 +905,246 @@ async fn a_conversation_is_named_by_its_first_question_and_found_by_any() -> Tes
         assert_eq!(conversations(search).await?, all, "{search}");
     }
     assert!(conversations("refund").await?.is_empty());
+    Ok(())
+}
+
+/// Somebody who holds `role` in a project, held to what the server lets them read.
+struct Person {
+    project: Uuid,
+    role: &'static str,
+    scopes: ReadScopes,
+}
+
+#[async_trait]
+impl CallerResolver for Person {
+    async fn resolve_caller(
+        &self,
+        _request: &Parts,
+        _body: Option<&Value>,
+    ) -> Result<CallerContext, AnalyticsApiError> {
+        let project = self.project.to_string();
+        Ok(CallerContext {
+            tenant_id: Some(project.clone()),
+            user_id: Some(Uuid::nil().to_string()),
+            permissions: BTreeSet::from([self.role.to_string()]),
+            permission_rows: BTreeMap::from([(project, vec![UserPermission::allow(self.role)])]),
+            ..CallerContext::default()
+        })
+    }
+
+    async fn scope_to_table(
+        &self,
+        caller: CallerContext,
+        table: &ChTableDescriptor,
+        op: OperationKind,
+    ) -> Result<CallerContext, AnalyticsApiError> {
+        self.scopes.scope_to_table(caller, table, op).await
+    }
+}
+
+/// The chats that somebody who holds `role` finds in the project's list of conversations.
+async fn chats_read_by(
+    pool: &PgPool,
+    ch: &ClickHouseClient,
+    project: Uuid,
+    role: &'static str,
+) -> TestResult<Vec<String>> {
+    let person = Person {
+        project,
+        role,
+        scopes: ReadScopes::new(Arc::new(PgResourceScopeStore::new(pool.clone()))),
+    };
+    let state = AnalyticsApiState::new(ch.clone(), Arc::new(person));
+    let router = analytics_router(Arc::new(state));
+    let body = answer_of(&router, "/telemetry/llm/conversations", json!({})).await?;
+    let mut chats: Vec<String> = body["conversations"]
+        .as_array()
+        .ok_or("no list")?
+        .iter()
+        .map(|row| {
+            row["conversationId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    chats.sort();
+    Ok(chats)
+}
+
+/// What the upgrade runs on a server that has connections to AI tools already.
+const LISTS_AI_TOOLS: &str =
+    include_str!("../../../ou-db-pg/migrations/1809357770000-ListTheServicesOfAiTools.sql");
+
+/// What a company's people wrote to its AI tools is read by whom it was, also once the tool's
+/// connection was removed and its row is cleaned up (#18638).
+#[tokio::test]
+async fn a_removed_tool_s_chats_are_read_by_whom_they_were() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let project = seed_project(&pool).await?.project_id;
+    send_chats(&ch, project).await?;
+    // Four connections removed forty days ago, and what each service was made for. The first one's
+    // service was deleted with it, and the last one was removed by a server of another release.
+    let connections = [
+        ("openinference", "claude-enterprise", "admins"),
+        ("openllmetry", "microsoft-365-copilot", "everyone"),
+        ("opentelemetry", "openai", "admins"),
+        ("vercel", "claude-enterprise", "admins"),
+    ];
+    for (app, provider, readers) in connections {
+        if app == "vercel" {
+            sqlx::raw_sql(LISTS_AI_TOOLS).execute(&pool).await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "deletedAt")
+               VALUES ($1, 1, $2, $3, $3, CASE WHEN $4 THEN now() - interval '40 days' END)"#,
+        )
+        .bind(service_id(app))
+        .bind(project)
+        .bind(app)
+        .bind(app == "openinference")
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "LlmObservabilityConnection" ("version", "projectId", "name", "provider",
+                   "secrets", "serviceId", "conversationReaders", "deletedAt")
+               VALUES (1, $1, $2, $3, '', $4, $5, now() - interval '40 days')"#,
+        )
+        .bind(project)
+        .bind(app)
+        .bind(provider)
+        .bind(service_id(app))
+        .bind(readers)
+        .execute(&pool)
+        .await?;
+    }
+
+    let chats_read_by = async |role| chats_read_by(&pool, &ch, project, role).await;
+    let mut hooks = PgHookRegistry::new();
+    ou_ai::hooks::register_model_hooks(&mut hooks, &ServerProductsSource::default())?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let cloud = ExecutorDeps::new(
+        pool.clone(),
+        Arc::new(service),
+        Arc::new(LocalCacheBackend::new(1_000)),
+    )
+    .with_billing_enabled(true);
+    for is_cleaned_up in [false, true] {
+        if is_cleaned_up {
+            let report = CronRunReport::new();
+            let forever = JobDeadline::none();
+            purge_soft_deleted_rows(&cloud, &forever, &report, PURGE_TIME_BUDGET).await?;
+            assert!(report.into_failure().is_none());
+        }
+        let left: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "LlmObservabilityConnection""#)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(left, if is_cleaned_up { 0 } else { 4 });
+        assert_eq!(
+            chats_read_by("ProjectMember").await?,
+            ["chat-openllmetry", "chat-opentelemetry"]
+        );
+        assert_eq!(
+            chats_read_by("ProjectOwner").await?,
+            APPS.map(|app| format!("chat-{app}"))
+        );
+    }
+    Ok(())
+}
+
+/// A tool whose connection and whose service's row were gone before the upgrade is told by the
+/// traces it brought in. They are looked through until that has worked, and then no more (#18638).
+#[tokio::test]
+async fn a_tool_that_only_its_traces_tell_of_is_read_by_owners_and_admins() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let (_others, without_traces) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["LogItemV3"]).await?);
+    let project = seed_project(&pool).await?.project_id;
+    // Nothing is left of the first tool's connection. The second lets everyone read, and brings its
+    // chats in under another service now. The third let everyone read when it was cleaned up, soon
+    // after the upgrade. The last chat is of an app of the project's own.
+    let [gone, open, open_once] = [1, 2, 3].map(|_| Uuid::new_v4());
+    let chats = [
+        ("openinference", Some(gone)),
+        ("openllmetry", Some(open)),
+        ("opentelemetry", Some(open_once)),
+        ("vercel", None),
+    ]
+    .map(|(app, connection)| {
+        let call = chat_call(app, 1);
+        let call = match connection {
+            Some(id) => call.with(json!({ "oneuptime.llm.connection.id": id.to_string() })),
+            None => call,
+        };
+        (app, vec![call])
+    });
+    send(&ch, project, &chats).await?;
+    for (connection, app) in [(open, "its next one"), (open_once, "opentelemetry")] {
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, $3, $3)"#,
+        )
+        .bind(service_id(app))
+        .bind(project)
+        .bind(app)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "LlmObservabilityConnection" ("_id", "version", "projectId", "name",
+                   "provider", "secrets", "serviceId", "conversationReaders")
+               VALUES ($1, 1, $2, $3, 'claude-enterprise', '', $4, 'everyone')"#,
+        )
+        .bind(connection)
+        .bind(project)
+        .bind(app)
+        .bind(service_id(app))
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::raw_sql(LISTS_AI_TOOLS).execute(&pool).await?;
+    keep_readers_of_deleted_connections(&pool, &[open_once], true).await?;
+    sqlx::query(r#"DELETE FROM "LlmObservabilityConnection" WHERE "_id" = $1"#)
+        .bind(open_once)
+        .execute(&pool)
+        .await?;
+
+    let all = APPS.map(|app| format!("chat-{app}"));
+    let in_time = || false;
+    let look = async |clickhouse: &ClickHouseClient| {
+        list_services_of_gone_tools(&pool, clickhouse, &in_time).await
+    };
+    assert!(look(&without_traces).await.is_err());
+    assert_eq!(
+        chats_read_by(&pool, &ch, project, "ProjectMember").await?,
+        all
+    );
+    // It is tried again after ten minutes, and not when the job has no time left.
+    assert_eq!(look(&ch).await?, 0);
+    let ten_minutes_pass = r#"UPDATE "ou_ai_tool_unread_projects" SET "tried_at" = "tried_at" - interval '10 minutes'"#;
+    let tried = sqlx::query(ten_minutes_pass).execute(&pool).await?;
+    assert_eq!(tried.rows_affected(), 1);
+    assert_eq!(list_services_of_gone_tools(&pool, &ch, &|| true).await?, 0);
+    assert_eq!(look(&ch).await?, 2);
+
+    assert_eq!(
+        chats_read_by(&pool, &ch, project, "ProjectMember").await?,
+        all[1..]
+    );
+    for role in ["ProjectAdmin", "ProjectOwner"] {
+        assert_eq!(chats_read_by(&pool, &ch, project, role).await?, all);
+    }
+    // It has worked: no traces are read any more.
+    assert_eq!(look(&without_traces).await?, 0);
+    let left = sqlx::query(ten_minutes_pass).execute(&pool).await?;
+    assert_eq!(left.rows_affected(), 0);
     Ok(())
 }
 
