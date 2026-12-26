@@ -336,6 +336,12 @@ fn newest_migrations() -> Vec<SqlMigration> {
             sql: include_str!("../migrations/1809358494000-KeepWhenIssuesOpened.sql").to_string(),
             non_transactional: false,
         },
+        SqlMigration {
+            timestamp: 1_809_358_530_000,
+            name: "KeepItemsPeopleWroteOn".to_string(),
+            sql: include_str!("../migrations/1809358530000-KeepItemsPeopleWroteOn.sql").to_string(),
+            non_transactional: false,
+        },
     ]
 }
 

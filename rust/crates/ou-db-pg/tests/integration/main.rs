@@ -22,6 +22,7 @@ mod file_references;
 mod follow_up_turns;
 mod gathering_jobs;
 mod insights_by_subject;
+mod inventory_items;
 mod join_tables;
 mod kept_values;
 mod label_and_parent_scope;

@@ -231,7 +231,7 @@ Det finnes ingen endringsstrøm. Poll listeendepunktet med det intervallet som p
 
 For å lese en nettverksenhet på nytt nå, uten å vente på neste polling og neste kopi, trykker du på **Oppdater** på elementets kort **Eiendelsdetaljer**, eller sender `POST /api/network-device/{id}/refresh` med en nøkkel som har **Read Network Device** og **Edit Network Device**. Sonden poller den innen et minutt, Meraki-tilkoblingen leser organisasjonen på nytt, og elementet kopieres så snart den nye avlesningen er kommet inn.
 
-Et element som forsvinner mellom to kjøringer, har enten utløpt (et oppdaget element som var stille lenger enn vinduet sitt), eller fått den egne posten slettet. Et speilet element som har verdier i egendefinerte felt, arkiveres i stedet for å slettes når posten forsvinner, så spør med `"isArchived": true` for å se hva som er faset ut uten å miste eiendelsdataene knyttet til det.
+Et element som forsvinner mellom to kjøringer, har enten utløpt (et oppdaget element som var stille lenger enn vinduet sitt), eller fått den egne posten slettet. Et element som inneholder noe du har skrevet, for eksempel verdier i egendefinerte felt, arkiveres i stedet for å slettes, så spør med `"isArchived": true` for å se hva som er faset ut uten å miste eiendelsdataene knyttet til det.
 
 ## Skriv tilbake
 
@@ -270,7 +270,7 @@ Listen returnerer bare kolonnene `select` nevner, og `_id`. Legg til hver kolonn
 :::
 
 :::details Et element jeg forventet, mangler
-Arkiverte elementer utelates når du sender `"isArchived": false`. Et oppdaget element fjernes når det har vært stille lenger enn vinduet sitt, og et speilet forsvinner sammen med posten sin. Be om `"isArchived": true` for å se de arkiverte.
+Arkiverte elementer utelates når du sender `"isArchived": false`. Et oppdaget element fjernes når det har vært stille lenger enn vinduet sitt, og et speilet forsvinner sammen med posten sin; et du har skrevet på, arkiveres i stedet. Be om `"isArchived": true` for å se de arkiverte.
 :::
 
 ## Neste steg

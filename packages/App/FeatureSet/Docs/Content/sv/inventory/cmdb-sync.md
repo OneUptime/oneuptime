@@ -231,7 +231,7 @@ Det finns inget ändringsflöde. Polla listslutpunkten med det intervall som pas
 
 För att läsa en nätverksenhet igen nu, utan att vänta på dess nästa pollning och nästa kopia, trycker du på **Uppdatera** på objektets kort **Tillgångsdetaljer**, eller skickar `POST /api/network-device/{id}/refresh` med en nyckel som har **Read Network Device** och **Edit Network Device**. Dess sond pollar den inom en minut, dess Meraki-anslutning läser organisationen igen, och dess objekt kopieras så snart den nya avläsningen har kommit in.
 
-Ett objekt som försvinner mellan två körningar har antingen löpt ut (ett upptäckt objekt som var tyst längre än sitt fönster) eller fått sin egen post raderad. Ett speglat objekt som bär värden i anpassade fält arkiveras i stället för att raderas när dess post försvinner, så fråga med `"isArchived": true` för att se vad som har fasats ut utan att förlora de tillgångsdata som hör till det.
+Ett objekt som försvinner mellan två körningar har antingen löpt ut (ett upptäckt objekt som var tyst längre än sitt fönster) eller fått sin egen post raderad. Ett objekt som innehåller något du har skrivit, till exempel värden i anpassade fält, arkiveras i stället för att raderas, så fråga med `"isArchived": true` för att se vad som har fasats ut utan att förlora de tillgångsdata som hör till det.
 
 ## Skriv tillbaka
 
@@ -270,7 +270,7 @@ Listan returnerar bara de kolumner som `select` nämner, och `_id`. Lägg till v
 :::
 
 :::details Ett objekt som jag väntade mig saknas
-Arkiverade objekt utelämnas när du skickar `"isArchived": false`. Ett upptäckt objekt tas bort när det har varit tyst längre än sitt fönster, och ett speglat försvinner tillsammans med sin post. Be om `"isArchived": true` för att se de arkiverade.
+Arkiverade objekt utelämnas när du skickar `"isArchived": false`. Ett upptäckt objekt tas bort när det har varit tyst längre än sitt fönster, och ett speglat försvinner tillsammans med sin post; ett som du har skrivit på arkiveras i stället. Be om `"isArchived": true` för att se de arkiverade.
 :::
 
 ## Nästa steg

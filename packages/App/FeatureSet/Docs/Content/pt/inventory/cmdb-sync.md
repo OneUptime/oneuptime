@@ -231,7 +231,7 @@ Não há um feed de mudanças. Consulte o endpoint de lista no intervalo que pre
 
 Para ler um dispositivo de rede de novo agora, sem esperar a próxima consulta e a próxima cópia, clique em **Atualizar** no cartão **Detalhes do ativo** do item dele, ou envie `POST /api/network-device/{id}/refresh` com uma chave que tenha **Read Network Device** e **Edit Network Device**. A sonda dele o consulta em até um minuto, a conexão do Meraki lê a organização de novo, e o item é copiado assim que a nova leitura chega.
 
-Um item que desaparece entre execuções expirou (um item descoberto que ficou em silêncio além da sua janela) ou teve o seu registro de origem excluído. Um item espelhado que tem valores de campos personalizados é arquivado em vez de excluído quando o seu registro some, então consulte com `"isArchived": true` para ver o que foi desativado sem perder os dados de ativo ligados a ele.
+Um item que desaparece entre execuções expirou (um item descoberto que ficou em silêncio além da sua janela) ou teve o seu registro de origem excluído. Um item que contém algo que você escreveu, como valores de campos personalizados, é arquivado em vez de excluído, então consulte com `"isArchived": true` para ver o que foi desativado sem perder os dados de ativo ligados a ele.
 
 ## Gravar de volta
 
@@ -270,7 +270,7 @@ A lista só devolve as colunas que `select` cita, mais `_id`. Adicione a `select
 :::
 
 :::details Um item que eu esperava está faltando
-Os itens arquivados ficam de fora quando você envia `"isArchived": false`. Um item descoberto é removido depois de ficar em silêncio além da sua janela, e um espelhado sai junto com o seu registro. Peça `"isArchived": true` para ver os arquivados.
+Os itens arquivados ficam de fora quando você envia `"isArchived": false`. Um item descoberto é removido depois de ficar em silêncio além da sua janela, e um espelhado sai junto com o seu registro; um em que você escreveu algo é arquivado em vez disso. Peça `"isArchived": true` para ver os arquivados.
 :::
 
 ## Próximos passos

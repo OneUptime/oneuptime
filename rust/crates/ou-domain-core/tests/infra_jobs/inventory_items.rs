@@ -483,6 +483,8 @@ async fn the_item_of_a_record_that_is_gone_goes_with_it_unless_somebody_wrote_on
             json!({ "assetTag": "", "owner": null, "racks": [] }),
         ),
         ("gone-with-an-asset-tag", json!({ "assetTag": "SRV-99" })),
+        ("gone-and-described", Value::Null),
+        ("gone-and-linked", Value::Null),
     ] {
         let id = shop
             .record(
@@ -508,21 +510,31 @@ async fn the_item_of_a_record_that_is_gone_goes_with_it_unless_somebody_wrote_on
                 .await?;
         }
     }
-    // What the inventory drew between two of them.
-    for (from, to) in [("gone", "kept"), ("kept", "gone-with-an-asset-tag")] {
+    sqlx::query(r#"UPDATE "InventoryItem" SET "description" = 'Rack 4' WHERE "entityKey" = $1"#)
+        .bind(&keys["gone-and-described"])
+        .execute(&shop.pool)
+        .await?;
+    // What the inventory drew between two of them, and what a person did.
+    for (from, to, source) in [
+        ("gone", "kept", "discovered"),
+        ("kept", "gone-with-an-asset-tag", "discovered"),
+        ("gone-and-linked", "gone-with-empty-fields", "discovered"),
+        ("gone-and-linked", "kept", "manual"),
+    ] {
         sqlx::query(
-            r#"INSERT INTO "InventoryItemRelationship"
-                 ("projectId", "version", "fromEntityKey", "toEntityKey", "relationshipType")
-               VALUES ($1, 1, $2, $3, 'depends-on')"#,
+            r#"INSERT INTO "InventoryItemRelationship" ("projectId", "version", "fromEntityKey",
+                 "toEntityKey", "relationshipType", "source")
+               VALUES ($1, 1, $2, $3, 'depends-on', $4)"#,
         )
         .bind(shop.project)
         .bind(&keys[from])
         .bind(&keys[to])
+        .bind(source)
         .execute(&mut shop.conn)
         .await?;
     }
 
-    assert_eq!(shop.run().await?, 3);
+    assert_eq!(shop.run().await?, 5);
     let left: HashMap<String, Value> = shop.items(json!({})).await?;
     let is_archived = |name: &str| {
         left.get(&hosts[name].0.to_string())
@@ -532,11 +544,18 @@ async fn the_item_of_a_record_that_is_gone_goes_with_it_unless_somebody_wrote_on
     assert_eq!(is_archived("gone"), None);
     assert_eq!(is_archived("gone-with-empty-fields"), None);
     assert_eq!(is_archived("gone-with-an-asset-tag"), Some(json!(true)));
-    let drawn: Vec<String> =
-        sqlx::query_scalar(r#"SELECT "fromEntityKey" FROM "InventoryItemRelationship""#)
-            .fetch_all(&shop.pool)
-            .await?;
-    assert_eq!(drawn, [keys["kept"].clone()]);
+    assert_eq!(is_archived("gone-and-described"), Some(json!(true)));
+    assert_eq!(is_archived("gone-and-linked"), Some(json!(true)));
+    let drawn: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "fromEntityKey", "source" FROM "InventoryItemRelationship" ORDER BY "source""#,
+    )
+    .fetch_all(&shop.pool)
+    .await?;
+    let left = [("kept", "discovered"), ("gone-and-linked", "manual")];
+    assert_eq!(
+        drawn,
+        left.map(|(from, source)| (keys[from].clone(), source.to_string()))
+    );
     assert_eq!(shop.run().await?, 0, "archived once");
     Ok(())
 }

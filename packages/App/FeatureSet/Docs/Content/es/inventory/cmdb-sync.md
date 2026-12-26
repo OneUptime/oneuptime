@@ -231,7 +231,7 @@ No hay un flujo de cambios. Consulta el endpoint de lista con el intervalo que t
 
 Para volver a leer un dispositivo de red ahora, sin esperar a su próximo sondeo ni a la próxima copia, pulsa **Actualizar** en la tarjeta **Detalles del activo** de su elemento, o envía `POST /api/network-device/{id}/refresh` con una clave que tenga **Read Network Device** y **Edit Network Device**. Su sonda lo consulta en menos de un minuto, su conexión de Meraki vuelve a leer la organización y su elemento se copia en cuanto llega la nueva lectura.
 
-Un elemento que desaparece entre ejecuciones o bien caducó (un elemento descubierto que siguió en silencio más allá de su ventana), o bien se eliminó su registro de origen. Un elemento replicado que lleva valores de campos personalizados se archiva en lugar de eliminarse cuando desaparece su registro, así que consulta con `"isArchived": true` para ver lo que se retiró sin perder los datos de activo asociados.
+Un elemento que desaparece entre ejecuciones o bien caducó (un elemento descubierto que siguió en silencio más allá de su ventana), o bien se eliminó su registro de origen. Un elemento que contiene algo que escribiste, como valores de campos personalizados, se archiva en lugar de eliminarse, así que consulta con `"isArchived": true` para ver lo que se retiró sin perder los datos de activo asociados.
 
 ## Escribir de vuelta
 
@@ -270,7 +270,7 @@ La lista solo devuelve las columnas que nombra `select`, y `_id`. Añade a `sele
 :::
 
 :::details Falta un elemento que esperaba
-Los elementos archivados se omiten cuando envías `"isArchived": false`. Un elemento descubierto se elimina cuando lleva en silencio más tiempo que su ventana, y uno replicado se va con su registro. Pide `"isArchived": true` para ver los archivados.
+Los elementos archivados se omiten cuando envías `"isArchived": false`. Un elemento descubierto se elimina cuando lleva en silencio más tiempo que su ventana, y uno replicado se va con su registro; uno en el que escribiste algo se archiva en su lugar. Pide `"isArchived": true` para ver los archivados.
 :::
 
 ## Próximos pasos

@@ -28,8 +28,8 @@ flowchart TB
 
 | Källa | I API:t | Var det kommer ifrån | Hur länge det stannar |
 | --- | --- | --- | --- |
-| **Upptäckt** | `discovered` | OpenTelemetry-resursattribut, lästa när telemetri kommer in: en tjänst, en värd, ett Kubernetes-objekt eller en virtuell maskin som skickar telemetri. | Registreras på nytt med varje batch. Tas bort när det har varit tyst längre än fönstret för sin typ (se nedan). |
-| **Speglat** | `inventory` | En post som en OneUptime-pollare underhåller: nätverksenheter, molnresurser, IoT-enheter, serverlösa funktioner, RUM-applikationer, Docker-värdar, Podman-värdar och de enheter som en MDM-anslutning importerar. Kopieras var 15:e minut. En hanterad enhet kopieras varje gång dess anslutning läses. | Så länge posten finns. Radera posten, så försvinner objektet med den. |
+| **Upptäckt** | `discovered` | OpenTelemetry-resursattribut, lästa när telemetri kommer in: en tjänst, en värd, ett Kubernetes-objekt eller en virtuell maskin som skickar telemetri. | Registreras på nytt med varje batch. Tas bort när det har varit tyst längre än fönstret för sin typ, eller arkiveras om du har skrivit något på det (se nedan). |
+| **Speglat** | `inventory` | En post som en OneUptime-pollare underhåller: nätverksenheter, molnresurser, IoT-enheter, serverlösa funktioner, RUM-applikationer, Docker-värdar, Podman-värdar och de enheter som en MDM-anslutning importerar. Kopieras var 15:e minut. En hanterad enhet kopieras varje gång dess anslutning läses. | Så länge posten finns. Radera posten, så försvinner objektet med den, eller arkiveras om du har skrivit något på det. |
 | **Tillagt av dig** | `manual` | Tillagt av dig, för något OneUptime inte kan se: ett API från tredje part, en databas som en leverantör sköter, en appliance i ett rack. | Tills du raderar det. Inget får det att löpa ut. |
 
 Ett upptäckt eller speglat objekt kan inte byta namn eller få en annan typ: källan skulle skriva över ändringen vid nästa genomgång. Objektets sida **Inställningar** berättar i stället var en bestående ändring ska göras. Det du alltid kan lägga till på vilket objekt som helst, oavsett källa, är värden i anpassade fält: se [Anpassade inventariefält](/docs/inventory/custom-fields).
@@ -44,7 +44,7 @@ Ett upptäckt objekt har ett hjärtslag. Varje gång telemetri kommer in för de
 | **Nyligen** | Sett under det senaste dygnet. |
 | **Inaktuell** | Inte sett på mer än ett dygn. Sidan **Tystnat** listar dem. |
 
-Var tredje timme tar OneUptime bort de upptäckta objekt som har varit tysta längre än fönstret för sin typ, även de arkiverade, och deras värden i anpassade fält försvinner med dem. Speglade objekt och de du har lagt till tas aldrig bort på det här sättet.
+Var tredje timme tar OneUptime bort de upptäckta objekt som har varit tysta längre än fönstret för sin typ, även de arkiverade. Ett objekt som innehåller något du har skrivit (ett värde i ett anpassat fält, en beskrivning eller en relation som du har lagt till via API:et) arkiveras i stället, och är tillbaka i listan så snart det kommer telemetri för det igen. Speglade objekt och de du har lagt till tas aldrig bort på det här sättet.
 
 | Typ av objekt | Tas bort efter så här lång tid utan telemetri |
 | --- | --- |
@@ -145,7 +145,7 @@ OneUptime hittar en enhets objekt efter dess namn i Esper och sedan efter dess s
 
 En Android-enhet som inte har checkat in på 30 minuter är **Offline** och visar hur länge sedan den senast gjorde det; en iPhone, iPad eller Apple TV, som checkar in när Apples push-tjänst väcker den, ofta med timmar emellan, är **Offline** efter ett dygn. Objektets **Status** följer enhetens senaste incheckning, eller dess telemetri när den är nyare, så en enhet som har varit tyst i ett dygn finns på sidan **Tystnat**.
 
-En enhet som tas bort från Esper markeras som **Borttagen**, och dess objekt arkiveras: det försvinner från listan och väntar under **Avancerad → Arkiverad**. En enhet som kommer tillbaka till Esper kommer tillbaka till listan. 30 dagar efter att den försvann raderas enheten, och dess objekt likaså, såvida inte telemetri eller du har lagt till något i det.
+En enhet som tas bort från Esper markeras som **Borttagen**, och dess objekt arkiveras: det försvinner från listan och väntar under **Avancerad → Arkiverad**. En enhet som kommer tillbaka till Esper kommer tillbaka till listan. 30 dagar efter att den försvann raderas enheten, och dess objekt likaså, såvida inte telemetri också rapporterar det eller du har skrivit något på det. Ett objekt som du har skrivit på ligger kvar under **Avancerad → Arkiverad** tills du raderar det. Om enheten senare kommer tillbaka till Esper är objektet dess igen, tillbaka i listan med allt du skrev.
 
 ### Få ett larm när en enhet slutar checka in
 
@@ -280,7 +280,7 @@ Arkivering tar ett objekt ur listan medan det behåller sin identitet, sin histo
 För att arkivera objekt markerar du dem i **Alla objekt** och arkiverar dem på en gång, eller öppnar ett objekt och använder kortet **Arkivera** på dess sida **Inställningar**. Arkiverade objekt finns under **Inventarie → Avancerad → Arkiverad**, där du kan markera dem och återställa dem.
 
 > [!NOTE]
-> När en speglad enhet tas bort från sin egen post tar OneUptime också bort dess objekt, såvida objektet inte bär värden i anpassade fält som du har angett. De värdena är den enda kopian och det finns ingen ångra, så objektet arkiveras i stället för att raderas. Du hittar det under **Avancerad → Arkiverad** med allt du skrev kvar.
+> OneUptime raderar aldrig ett objekt som innehåller något du har skrivit: värden i anpassade fält, en beskrivning eller en relation som du har lagt till via API:et. Det är den enda kopian och det finns ingen ångra, så när objektets post raderas eller dess telemetri upphör arkiveras objektet i stället. Du hittar det under **Avancerad → Arkiverad** med allt du skrev kvar, tills du raderar det.
 
 ## Relationer och topologi
 

@@ -17,6 +17,7 @@ use crate::service_resolution::{
 use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
 use names::ItemName;
 use ou_config::js::{number_to_string, trim as js_trim};
+use ou_db_pg::inventory_items::{bring_back, IS_BACK_WITH_TELEMETRY_SQL};
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{FromRow, PgPool, Row};
@@ -491,6 +492,7 @@ const SEEN_AGAIN_AFTER: Duration = Duration::minutes(4);
 
 /// An item as it stands.
 struct HeldItem {
+    id: Uuid,
     entity_type: String,
     entity_key: String,
     display_name: Option<String>,
@@ -499,11 +501,14 @@ struct HeldItem {
     resource_type: Option<String>,
     resource_id: Option<Uuid>,
     last_seen_at: Option<DateTime<Utc>>,
+    /// Whether OneUptime archived it, until telemetry shows it again.
+    is_back_with_telemetry: bool,
 }
 
 impl FromRow<'_, PgRow> for HeldItem {
     fn from_row(row: &PgRow) -> Result<Self, sqlx::Error> {
         Ok(Self {
+            id: row.try_get("_id")?,
             entity_type: row.try_get("entityType")?,
             entity_key: row.try_get("entityKey")?,
             display_name: row.try_get("displayName")?,
@@ -512,6 +517,7 @@ impl FromRow<'_, PgRow> for HeldItem {
             resource_type: row.try_get("resourceType")?,
             resource_id: row.try_get("resourceId")?,
             last_seen_at: row.try_get("lastSeenAt")?,
+            is_back_with_telemetry: row.try_get("isBackWithTelemetry")?,
         })
     }
 }
@@ -527,7 +533,8 @@ impl HeldItem {
         entity.name.for_held(self.name(), learned)
     }
 
-    /// Whether `entity` and `labels` say anything of it that is not kept yet.
+    /// Whether `entity` and `labels` say anything of it that is not kept yet, as that it is there
+    /// at all of one OneUptime archived.
     fn lacks(&self, entity: &ExtractedRegistryEntity, labels: &[String]) -> bool {
         let learned = |key: &str| self.descriptive_attributes.as_ref()?.get(key)?.as_str();
         let held_labels: Vec<&str> = self
@@ -538,10 +545,11 @@ impl HeldItem {
             .flatten()
             .filter_map(Value::as_str)
             .collect();
-        entity
-            .descriptive_attributes
-            .iter()
-            .any(|(key, value)| learned(key) != Some(value))
+        self.is_back_with_telemetry
+            || entity
+                .descriptive_attributes
+                .iter()
+                .any(|(key, value)| learned(key) != Some(value))
             || labels
                 .iter()
                 .any(|label| !held_labels.contains(&label.as_str()))
@@ -562,26 +570,29 @@ async fn held_items(
         .iter()
         .map(|entity| entity.entity_key.as_str())
         .collect();
-    let items: Vec<HeldItem> = sqlx::query_as(
-        r#"SELECT "entityType", "entityKey", "displayName", "descriptiveAttributes", "labels",
-                  "resourceType", "resourceId", "lastSeenAt"
+    let sql = format!(
+        r#"SELECT "_id", "entityType", "entityKey", "displayName", "descriptiveAttributes", "labels",
+                  "resourceType", "resourceId", "lastSeenAt",
+                  {IS_BACK_WITH_TELEMETRY_SQL} AS "isBackWithTelemetry"
            FROM "InventoryItem"
            WHERE "projectId" = $1::uuid
              AND "entityKey" = ANY($2::text[])
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(&keys)
-    .fetch_all(pool)
-    .await?;
+             AND "deletedAt" IS NULL"#
+    );
+    let items: Vec<HeldItem> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(&keys)
+        .fetch_all(pool)
+        .await?;
     Ok(items
         .into_iter()
         .map(|item| ((item.entity_type.clone(), item.entity_key.clone()), item))
         .collect())
 }
 
-/// Writes what `entity` and `labels` say of the item `held`. What a person wrote on it stays,
-/// also when it was written since the item was read.
+/// Writes what `entity` and `labels` say of the item `held`, which is back in the list if only
+/// OneUptime took it out. What a person wrote on it stays, also when it was written since the item
+/// was read.
 async fn update_item(
     pool: &PgPool,
     project_id: &str,
@@ -590,6 +601,9 @@ async fn update_item(
     labels: Option<&Value>,
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
+    if held.is_back_with_telemetry {
+        bring_back(pool, held.id).await?;
+    }
     let descriptive = (!entity.descriptive_attributes.is_empty())
         .then(|| to_json(&entity.descriptive_attributes));
     let (resource_type, resource_id) = entity.resource_columns();
@@ -653,8 +667,9 @@ async fn update_item(
     Ok(())
 }
 
-/// Makes the item of `entity`, unless the project has as many of its kind as it may. One that
-/// was made since, or was deleted and is seen again, keeps its name and what is written on it.
+/// Makes the item of `entity`, unless the project has as many of its kind as it may: those that are
+/// silent, and archived because a person wrote on them, are not counted. One that was made since,
+/// or was deleted and is seen again, keeps its name and what is written on it.
 async fn insert_item(
     pool: &PgPool,
     project_id: &str,
@@ -669,6 +684,7 @@ async fn insert_item(
            WHERE "projectId" = $1::uuid
              AND "entityType" = $2
              AND "source" = 'discovered'
+             AND "autoArchivedAt" IS NULL
              AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
