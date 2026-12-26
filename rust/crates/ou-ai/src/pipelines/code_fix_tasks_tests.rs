@@ -178,7 +178,7 @@ async fn a_global_ai_agent_is_told_what_to_start_instead() -> TestResult {
     let alive = "/api/ai-agent/alive";
     let its_own = Some((agent_id.as_str(), "global-agent-key"));
     let (status, answer) = post_agent(&app, alive, json!({}), its_own).await?;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     // A Runner started with them knows this sentence, and logs it.
     assert_eq!(answer["message"], ou_security::GLOBAL_AI_AGENT_GONE_MESSAGE);
     assert_eq!(answer["message"], "This is a global AI agent, which OneUptime no longer uses: global Runners do its AI code fixes now. In the Admin Dashboard, open Settings > Global Runners, create a global Runner, and start this Runner with that Runner's ID and key instead.");
@@ -186,8 +186,8 @@ async fn a_global_ai_agent_is_told_what_to_start_instead() -> TestResult {
     // Who does not have its key learns nothing of it.
     let another = Some((agent_id.as_str(), "another-key"));
     let (status, answer) = post_agent(&app, alive, json!({}), another).await?;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(answer["message"], "Invalid aiAgentId or aiAgentKey.");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer["message"], "Invalid AI Agent ID or AI Agent Key");
     Ok(())
 }
 
