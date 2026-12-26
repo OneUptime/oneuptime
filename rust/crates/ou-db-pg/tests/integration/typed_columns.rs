@@ -3,7 +3,10 @@
 //! release's schema (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`).
 //! What each type reads of a text is held to Node's own answers in `src/typed_columns.rs`.
 
-use ou_db_pg::{DbError, InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    DbError, InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
+};
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -165,6 +168,55 @@ async fn a_secret_link_is_completed_and_kept() -> TestResult {
         );
         let kept = stored(&pool, "StatusPageSubscriber", &["subscriberWebhook"]).await?;
         assert!(!kept[0].as_deref().unwrap_or_default().contains("hooks"));
+    }
+    Ok(())
+}
+
+/// Whoever reads a secret may ask which records have one, as the list of a status page's webhook
+/// subscribers does. Nobody finds a record by what the secret says.
+#[tokio::test]
+async fn records_are_found_by_whether_they_have_a_secret() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = seeded(&pool).await?;
+    let subscribers = table("StatusPageSubscriber")?;
+    for (column, contact) in [
+        ("subscriberWebhook", "https://hooks.example.com/x"),
+        ("subscriberEmail", "jane@example.com"),
+        ("subscriberEmail", "john@example.com"),
+    ] {
+        let made = row(json!({
+            "projectId": PROJECT,
+            "statusPageId": STATUS_PAGE,
+            column: contact,
+        }));
+        service
+            .create(subscribers, made, &InteractionProps::root(), vec![])
+            .await?;
+    }
+    let mut member =
+        InteractionProps::for_user("33333333-3333-4333-8333-333333333333", Some(PROJECT));
+    member.user_tenant_access_permission.insert(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectMember")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    for (filter, expected) in [
+        (json!({ "_type": "NotNull", "value": null }), Ok(1)),
+        (json!({ "_type": "IsNull", "value": null }), Ok(2)),
+        (
+            json!("https://hooks.example.com/x"),
+            Err("Cannot query protected column 'subscriberWebhook' on Status Page Subscriber."),
+        ),
+    ] {
+        let query = row(json!({ "subscriberWebhook": filter }));
+        let found = service
+            .count_by(subscribers, query, None, &member, false)
+            .await
+            .map(|found| found.count)
+            .map_err(|refusal| refusal.to_string());
+        assert_eq!(found, expected.map_err(str::to_string), "{filter}");
     }
     Ok(())
 }

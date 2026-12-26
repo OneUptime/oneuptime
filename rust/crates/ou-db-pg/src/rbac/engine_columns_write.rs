@@ -2,10 +2,17 @@
 
 use super::*;
 
-/// Whether nobody filters or sorts by the column, whoever reads it: a secret, or a value stored
-/// encrypted or hashed, whose stored form says nothing of what it holds.
+/// Whether nobody sorts by the column or compares it in a filter, whoever reads it: a secret, or a
+/// value stored encrypted or hashed, whose stored form says nothing of what it holds.
 pub(crate) fn is_protected(col: &PgColumnDescriptor) -> bool {
     col.secret || col.hashed || col.encrypted || col.shown_once
+}
+
+/// Whether `filter` asks only whether a column is filled in, which whoever reads the column may
+/// ask of a protected one too: a status page's webhook subscribers are listed by it.
+fn asks_whether_filled_in(filter: &Value) -> bool {
+    let kind = filter.get("_type").and_then(Value::as_str);
+    matches!(kind, Some("IsNull" | "NotNull"))
 }
 
 /// Columns OneUptime fills in whose value a create leaves out whoever sends it
@@ -101,8 +108,16 @@ impl RbacEngine {
         if !is_read_pinned_to_caller {
             check_owner_only_filter(table, query)?;
         }
-        let check_filter_on =
-            |name: &str| self.check_filter_on(table, name, props, held, is_read_pinned_to_caller);
+        let check_filter_on = |name: &str, is_compared: bool| {
+            self.check_filter_on(
+                table,
+                name,
+                is_compared,
+                props,
+                held,
+                is_read_pinned_to_caller,
+            )
+        };
         let retired = sanitize_retired_query(table, query);
         for (key, val) in &retired.query {
             let composite = val
@@ -112,7 +127,7 @@ impl RbacEngine {
                 Some(("MultiSearch", filter)) => {
                     let fields = filter.get("fields").and_then(Value::as_array);
                     for field in fields.into_iter().flatten().filter_map(Value::as_str) {
-                        check_filter_on(field)?;
+                        check_filter_on(field, true)?;
                     }
                 }
                 Some(("FilterGroups", filter)) => {
@@ -137,12 +152,12 @@ impl RbacEngine {
                             Some(link) => self.check_link_table_relation_permission(
                                 relation, link, props, held,
                             )?,
-                            None => check_filter_on(relation)?,
+                            None => check_filter_on(relation, true)?,
                         }
                     }
                 }
                 _ => {
-                    check_filter_on(key)?;
+                    check_filter_on(key, !asks_whether_filled_in(val))?;
                     let related = find_relation(table, key).and_then(target_table_of);
                     if let (Some(target), Some(nested), None) =
                         (related, val.as_object(), composite)
@@ -165,12 +180,13 @@ impl RbacEngine {
 
     /// Holds a filter on the column or relation `name` to the caller's read of it: a relation by
     /// its own read, a person's own contact details only in the caller's own rows. A value that is
-    /// secret, or stored encrypted or hashed, is no filter for anybody. What is neither a column
+    /// secret, or stored encrypted or hashed, `is_compared` by nobody. What is neither a column
     /// nor a relation is left to the compiler, which refuses it.
     fn check_filter_on(
         &self,
         table: &PgTableDescriptor,
         name: &str,
+        is_compared: bool,
         props: &InteractionProps,
         held: &HeldPermissions,
         is_read_pinned_to_caller: bool,
@@ -195,7 +211,7 @@ impl RbacEngine {
         if !is_read_pinned_to_caller && is_owner_only_column(table.table_name, col.name) {
             return Err(owner_only_refusal(col.name, table));
         }
-        if is_protected(col) {
+        if is_compared && is_protected(col) {
             return Err(self.deny(
                 props,
                 format!(
@@ -335,7 +351,7 @@ impl RbacEngine {
                 {
                     return Err(self.deny(props, refusal));
                 }
-                if is_protected(col) {
+                if is_protected(col) && !asks_whether_filled_in(inner_val) {
                     return Err(self.deny(
                         props,
                         format!(
