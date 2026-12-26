@@ -81,9 +81,9 @@ pub struct FormProject {
 /// One of its forms.
 pub struct TestForm {
     pub id: Uuid,
-    share_key: Uuid,
+    pub share_key: Uuid,
     status_page_id: Uuid,
-    domain: String,
+    pub domain: String,
 }
 
 fn config() -> PlatformConfig {
