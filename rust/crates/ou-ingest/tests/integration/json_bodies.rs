@@ -103,7 +103,7 @@ async fn a_text_cut_in_an_emoji_and_a_number_past_any_double_are_taken(
             &secondary,
             "/kubernetes-cost/ingest",
             "KubernetesCostAllocationV1",
-            r#"{"clusterName":"prod","allocations":[{"namespace":"CUT","totalCost":12.5,"past":1e400}]}"#,
+            r#"{"clusterName":"prod","allocations":[{"windowStart":"2026-12-19T08:00:00Z","windowEnd":"2026-12-19T09:00:00Z","namespace":"CUT","totalCost":12.5,"past":1e400}]}"#,
         ),
     ] {
         let body = body

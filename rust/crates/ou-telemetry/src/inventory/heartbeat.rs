@@ -63,6 +63,15 @@ pub struct HeartbeatTarget {
     pub describe: &'static str,
 }
 
+/// `KubernetesClusterService.updateLastSeen`'s row.
+pub const KUBERNETES_CLUSTER: HeartbeatTarget = HeartbeatTarget {
+    table: "KubernetesCluster",
+    cache_namespace: "k8s-cluster-last-seen",
+    throttle_seconds: 60,
+    gated_by_columns: false,
+    describe: "kubernetes cluster",
+};
+
 /// `DockerSwarmClusterService.updateLastSeen`'s row.
 pub const DOCKER_SWARM_CLUSTER: HeartbeatTarget = HeartbeatTarget {
     table: "DockerSwarmCluster",
