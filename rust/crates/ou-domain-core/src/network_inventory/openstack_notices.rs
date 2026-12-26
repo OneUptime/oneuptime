@@ -141,39 +141,44 @@ pub(super) async fn openstack_notice_preview(
             DomainError::ServiceUnavailable(format!("Could not save preview token: {e}"))
         })?;
 
-        let proj_name_opt: Option<Option<String>> = sqlx::query_scalar(
-            r#"SELECT "name" FROM "OpenStackResource"
-               WHERE "openStackCloudId" = $1 AND "kind" = 'Project'
-                 AND "externalId" = $2 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(cloud_id)
-        .bind(&os_proj)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-        let is_project_in_cloud = proj_name_opt.is_some();
-        let project_name = proj_name_opt
-            .flatten()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| os_proj.clone());
+        let project_row: Option<Option<String>> = read_of(
+            sqlx::query_scalar(
+                r#"SELECT "name" FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1 AND "kind" = 'Project'
+                     AND "externalId" = $2 AND "deletedAt" IS NULL
+                   LIMIT 1"#,
+            )
+            .bind(cloud_id)
+            .bind(&os_proj)
+            .fetch_optional(pool)
+            .await,
+        )?;
+        let is_project_in_cloud = project_row.is_some();
+        let project_name = project_row.flatten().filter(|name| !name.trim().is_empty());
 
-        let instance_count: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)::bigint FROM "OpenStackResource"
-               WHERE "openStackCloudId" = $1 AND "kind" = 'Instance'
-                 AND "openStackProjectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(cloud_id)
-        .bind(&os_proj)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(0);
+        let instance_count: i64 = read_of(
+            sqlx::query_scalar(
+                r#"SELECT COUNT(*)::bigint FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1 AND "kind" = 'Instance'
+                     AND "openStackProjectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(cloud_id)
+            .bind(&os_proj)
+            .fetch_one(pool)
+            .await,
+        )?;
 
-        let subject = format!("OpenStack incident affecting {project_name}");
-        let markdown = format!(
-            "A fault in your OpenStack cloud affects **{project_name}** ({instance_count} instance(s)). You will receive another notice when service is restored."
-        );
+        // The words themselves, of what the project holds. Which part fails is only an example.
+        let example = write_notice(&json!({
+            "event": "Incident Opened",
+            "projectId": os_proj,
+            "projectName": project_name,
+            "partKind": "Hypervisor",
+            "partWords": "A compute host",
+            "regionName": null,
+            "holdings": { "instanceCount": instance_count.max(1) },
+            "occurredAt": now_of(&state).to_rfc3339_opts(SecondsFormat::Millis, true),
+        }));
 
         return Ok(Json(json!({
             "previewToken": preview_token,
@@ -184,8 +189,8 @@ pub(super) async fn openstack_notice_preview(
             "isProjectInCloud": is_project_in_cloud,
             "instanceCount": instance_count,
             "example": {
-                "subject": subject,
-                "markdown": markdown,
+                "subject": example.subject,
+                "markdown": example.markdown,
             },
         })));
     }
@@ -305,17 +310,18 @@ pub(super) async fn openstack_notice_turn_on(
                 .map_err(|e| DomainError::BadData(e.to_string()))?;
         }
 
-        let proj_exists: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)::bigint FROM "OpenStackResource"
-               WHERE "openStackCloudId" = $1 AND "kind" = 'Project'
-                 AND "externalId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(cloud_id)
-        .bind(&os_proj)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(0);
-        if proj_exists == 0 {
+        let is_project_in_cloud: bool = read_of(
+            sqlx::query_scalar(
+                r#"SELECT EXISTS (SELECT 1 FROM "OpenStackResource"
+                   WHERE "openStackCloudId" = $1 AND "kind" = 'Project'
+                     AND "externalId" = $2 AND "deletedAt" IS NULL)"#,
+            )
+            .bind(cloud_id)
+            .bind(&os_proj)
+            .fetch_one(pool)
+            .await,
+        )?;
+        if !is_project_in_cloud {
             return Err(DomainError::BadData(
                 "The OpenStack project for this notice was not found in this cloud.".to_string(),
             ));
