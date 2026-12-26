@@ -7,6 +7,7 @@ use ou_home::{
     DEFAULT_HSTS_MAX_AGE_SECONDS, DEFAULT_TRUSTED_PROXY_HOPS,
 };
 use ou_runtime::listen::{address, listen};
+use ou_runtime::printing::{self, print_last};
 use ou_runtime::{
     init_tracing, LogOutput, LogStream, RuntimeState, ShutdownController, ShutdownSignal,
     StartupGate,
@@ -330,6 +331,10 @@ async fn run_home_cli(
 
     let config =
         AppConfig::from_env(env, Some(AppRole::Home), cli.port).map_err(|e| e.to_string())?;
+    if !cli.check_config {
+        // What runs on does not wait for whoever reads its log.
+        printing::start_thread();
+    }
     init_tracing(LogOutput {
         service: "home",
         json: config.json_logs,
@@ -365,7 +370,7 @@ async fn main() -> ExitCode {
     let mut env = match EnvSource::from_process_env() {
         Ok(env) => env,
         Err(err) => {
-            eprintln!("{err}");
+            print_last(LogStream::Stderr, &err.to_string());
             return ExitCode::FAILURE;
         }
     };
@@ -379,11 +384,11 @@ async fn main() -> ExitCode {
     .await
     {
         Ok(out) => {
-            println!("{out}");
+            print_last(LogStream::Stdout, &out);
             ExitCode::SUCCESS
         }
         Err(err) => {
-            eprintln!("{err}");
+            print_last(LogStream::Stderr, &err);
             ExitCode::FAILURE
         }
     }

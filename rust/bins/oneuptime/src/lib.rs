@@ -18,6 +18,7 @@ use ou_cache::CacheMode;
 use ou_config::{AppConfig, AppRole, EnvSource, FeatureSet};
 use ou_runtime::faults::{self, essential, FAULT_EXIT_DEADLINE};
 use ou_runtime::listen::{address, listen};
+use ou_runtime::printing::{self, print_last};
 use ou_runtime::requests::AtWork;
 use ou_runtime::{
     init_tracing, GateState, GracefulShutdownBudget, LogOutput, LogStream, RuntimeState,
@@ -1313,6 +1314,8 @@ async fn run_args(
     let logs = if cli.command.is_some() || cli.check_config {
         LogStream::Stderr
     } else {
+        // What runs on does not wait for whoever reads its log.
+        printing::start_thread();
         LogStream::Stdout
     };
     let app_name = match config.role {
@@ -1489,16 +1492,16 @@ pub async fn run(enterprise: Enterprise) -> ExitCode {
     match &mut env {
         Ok(env) => match run_cli(std::env::args_os(), env, enterprise).await {
             Ok(output) => {
-                println!("{output}");
+                print_last(LogStream::Stdout, &output);
                 ExitCode::SUCCESS
             }
             Err(err) => {
-                eprintln!("{err}");
+                print_last(LogStream::Stderr, &err);
                 ExitCode::FAILURE
             }
         },
         Err(err) => {
-            eprintln!("{err}");
+            print_last(LogStream::Stderr, &err.to_string());
             ExitCode::FAILURE
         }
     }

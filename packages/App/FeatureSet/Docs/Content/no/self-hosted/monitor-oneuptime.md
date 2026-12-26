@@ -437,6 +437,7 @@ Navnene er de samme som i Node.js-utgivelsene, så dashbord og varsler som er la
 | `status.live.failed` | Teller | `1` | — | Svar på `/status/live` som sa ikke i live |
 | `status.dependency.check.count` | Teller | `1` | `dependency`, `outcome` | Svar på `/status/database`, `/status/analytics-database` og `/status/global-cache`, etter `dependency` og `outcome` |
 | `oneuptime.log.count` | Teller | `1` | `severity` | Linjer OneUptime logget, etter `severity` |
+| `oneuptime.log.dropped.count` | Counter | `1` | — | Lines OneUptime did not print, because its output was read more slowly than it logged |
 | `oneuptime.fault.count` | Teller | `1` | `error.class`, `error.type` | Feil OneUptime møtte, etter `error.class` og `error.type`, også de som holdes utenfor listen Problemer |
 | `otel.sdk.processor.log.processed` | Teller | `1` | `error.type` | Logglinjer sendt over OTLP; `error.type` sier `queue_full` eller `export_failed` for dem som gikk tapt |
 | `otel.sdk.processor.log.queue.size` | Måler | `1` | — | Logglinjer som venter på å bli sendt |

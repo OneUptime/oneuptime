@@ -19,10 +19,12 @@
 
 use crate::app_metrics::health::{self, FaultClass};
 use crate::hidden_values::without_values_kept_out;
+use crate::{printing, LogStream};
 use chrono::{DateTime, Utc};
 use ou_log_redaction::redact_log_string;
 use parking_lot::Mutex;
 use std::any::Any;
+use std::backtrace::{Backtrace, BacktraceStatus};
 use std::cell::Cell;
 use std::fmt;
 use std::future::Future;
@@ -88,13 +90,18 @@ pub fn stop_on_panic() {
             // Now: what they are kept out for may be over when the panic is logged.
             let hidden = without_values_kept_out(&said);
             let shown = redact_log_string(hidden.as_ref().unwrap_or(&said));
-            if shown == said {
+            let program = KEEPS_RUNNING_AS.get().copied();
+            if shown == said && !printing::has_thread() {
                 write(info);
             } else {
-                // `write` would print the credential in it.
-                eprintln!("panicked at {place}:\n{shown}");
+                // `write` would print the credential in it, and wait for whoever reads it.
+                let print = match program {
+                    Some(_) => printing::print,
+                    None => printing::print_last,
+                };
+                print(LogStream::Stderr, &as_printed(&place, &shown));
             }
-            let Some(program) = KEEPS_RUNNING_AS.get().copied() else {
+            let Some(program) = program else {
                 std::process::abort();
             };
             // A thread that is ending keeps nothing more.
@@ -102,6 +109,19 @@ pub fn stop_on_panic() {
             note(program, hidden.unwrap_or(said), place);
         }));
     });
+}
+
+/// A panic as Rust prints it: the thread, the place, what it `said`, and the calls that led to it
+/// where `RUST_BACKTRACE` asks for them.
+fn as_printed(place: &str, said: &str) -> String {
+    let thread = std::thread::current();
+    let name = thread.name().unwrap_or("<unnamed>");
+    let calls = Backtrace::capture();
+    let calls = match calls.status() {
+        BacktraceStatus::Captured => format!("\nstack backtrace:\n{calls}"),
+        _ => String::new(),
+    };
+    format!("thread '{name}' panicked at {place}:\n{said}{calls}")
 }
 
 /// Makes this process, a server, go on after a panic: what panicked ends, and the panic is
@@ -139,7 +159,8 @@ fn note(program: &'static str, said: String, at: String) {
             );
         });
     if let Err(err) = noted {
-        eprintln!("The panic above could not be counted: {err}");
+        let said = format!("The panic above could not be counted: {err}");
+        printing::print(LogStream::Stderr, &said);
     }
 }
 
@@ -297,11 +318,12 @@ pub fn exit_when_overdue() {
         .name("exit-when-overdue".to_string())
         .spawn(move || {
             std::thread::sleep(overdue);
-            eprintln!(
+            let said = format!(
                 "The {} did not stop within {} s of an error in its code. Exiting now.",
                 this_program(),
                 overdue.as_secs()
             );
+            printing::print_last(LogStream::Stderr, &said);
             std::process::exit(1);
         });
     if let Err(err) = watching {

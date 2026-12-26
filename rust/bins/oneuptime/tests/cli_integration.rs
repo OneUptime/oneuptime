@@ -122,6 +122,25 @@ fn oneuptime_binary_home_role_stops_cleanly_on_sigterm() -> Result<(), Box<dyn s
     Ok(())
 }
 
+/// Nobody reads the log of a container while its node is too busy to keep it. Neither the health
+/// check nor the end waits for that (#18362).
+#[cfg(unix)]
+#[test]
+fn a_server_answers_and_stops_while_nobody_reads_its_log() -> Result<(), Box<dyn std::error::Error>>
+{
+    let free = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = free.local_addr()?.port();
+    drop(free);
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime"));
+    server
+        .args(["--role", "home", "--port", &port.to_string()])
+        .env("BIND_HOST", "127.0.0.1")
+        .env("OPENTELEMETRY_PROMETHEUS_PORT", "off");
+    let ended = ou_runtime::testing::run_unread(server, port, "/status/live")?;
+    assert!(ended.success(), "{ended}");
+    Ok(())
+}
+
 /// The settings of a server whose PostgreSQL is at `url`, and which has no other datastore.
 #[cfg(unix)]
 fn postgres_settings(url: &str) -> Result<Vec<(&'static str, String)>, url::ParseError> {

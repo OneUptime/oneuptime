@@ -203,3 +203,27 @@ fn sigint_stops_it_with_0_too() -> TestResult {
     assert!(status.success(), "{status}: {printed}");
     Ok(())
 }
+
+/// Nobody reads the log of a container while its node is too busy to keep it. Neither the health
+/// check nor the end waits for that (#18362).
+#[test]
+fn it_answers_and_stops_while_nobody_reads_its_log() -> TestResult {
+    let port = free_port()?;
+    let app_port = app()?.to_string();
+    let key = ["Ab+c/d=e@f&g%h", "3b9f1c7e5a2d"].join("-");
+    // Nothing runs under this process id: no nginx is told of a certificate.
+    let pid_file = std::env::temp_dir().join("oneuptime-ingress-no-nginx.pid");
+    let sidecar = sidecar(
+        &[],
+        &[
+            ("SERVER_APP_HOSTNAME", "127.0.0.1"),
+            ("APP_PORT", &app_port),
+            ("ONEUPTIME_SECRET", &key),
+            ("PORT", &port.to_string()),
+            ("NGINX_PID_FILE", &pid_file.display().to_string()),
+        ],
+    );
+    let ended = ou_runtime::testing::run_unread(sidecar, port, "/status/live")?;
+    assert!(ended.success(), "{ended}");
+    Ok(())
+}
