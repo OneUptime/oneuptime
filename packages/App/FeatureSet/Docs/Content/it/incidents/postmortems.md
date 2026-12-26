@@ -115,6 +115,7 @@ Con **Scrivi una bozza di post-mortem quando un incidente viene risolto** attivo
 
 - Non sostituisce mai una nota già scritta.
 - Non scrive mai in un post-mortem già pubblicato, dove la bozza arriverebbe sulla pagina di stato senza revisione.
+- Se il vostro team scrive o pubblica il post-mortem mentre la bozza è in preparazione, il post-mortem resta com'è. La bozza viene conservata nella sua [cronologia delle versioni](#cronologia-delle-versioni) come **Draft by OneUptime AI**, da leggere o ripristinare, e il feed dell'incidente lo segnala.
 - Richiede che l'IA sia attiva per il progetto, e si ferma per la giornata non appena il progetto raggiunge i suoi limiti giornalieri di IA. Vedere [Post-mortem automatico](/docs/ai/ai-sre#post-mortem-automatico).
 - Se la trascrizione della chiamata dell'incidente è ancora in arrivo quando l'incidente viene risolto, attende che OneUptime AI la legga, così che la bozza tenga conto di ciò che si è detto nella chiamata: fino a sei ore mentre il provider prepara la trascrizione. Vedere [Registrare e trascrivere ogni chiamata](/docs/workspace-connections/video-calls#registrare-e-trascrivere-ogni-chiamata).
 

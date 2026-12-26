@@ -35,7 +35,8 @@ use crate::setup_actions::runner::{
 use crate::setup_actions::{setup_action, SetupActionContext};
 
 use super::actions::{decisions_of, pending_action_ids, PermissionMode};
-use super::page_context::{collapse_white_space, is_uuid_text, utf16_prefix, RequestedPageContext};
+use super::history::first_title;
+use super::page_context::{collapse_white_space, is_uuid_text, RequestedPageContext};
 use super::prompt::{requested_reader_language, requested_timezone};
 use super::store::{AskAiStore, RunEvent};
 use super::test_page::{
@@ -51,8 +52,6 @@ pub const MAX_USER_MESSAGE_LENGTH: usize = 8_000;
 pub const MAX_CONVERSATION_TITLE_LENGTH: usize = 100;
 /// The most answers a project's Ask AI writes at once (`MAX_CONCURRENT_RUNS_PER_PROJECT`).
 pub const MAX_CONCURRENT_RUNS_PER_PROJECT: i64 = 3;
-/// A conversation's first title: the start of its first question.
-const FIRST_TITLE_LENGTH: usize = 90;
 /// What a stopped answer says, and why its run ended (`STOPPED_BY_USER_TEXT`).
 pub const STOPPED_BY_USER_TEXT: &str = "Stopped by user.";
 /// The permission modes a conversation can be in (`AIChatPermissionMode`), the default first.
@@ -420,7 +419,7 @@ async fn send(
                 project_id,
                 user_id,
                 props,
-                &utf16_prefix(content, FIRST_TITLE_LENGTH),
+                &first_title(content),
                 requested_mode.unwrap_or(PERMISSION_MODES[0]),
                 requested_provider,
             )

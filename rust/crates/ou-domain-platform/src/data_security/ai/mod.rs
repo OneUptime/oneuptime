@@ -71,6 +71,7 @@ pub mod scan_tuning;
 pub mod scrub_action;
 pub mod scrub_plan;
 pub mod scrub_writer;
+mod shared_document;
 pub mod strict_answer;
 pub mod telemetry_fix_prompt;
 pub mod telemetry_fixes;
