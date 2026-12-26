@@ -22,7 +22,8 @@ import { formatList, Translator } from "Common/Types/Translator";
  * What removing one team membership does to the user's place in the project.
  * Mirrors the server: TeamMemberService takes a user off on-call duty and
  * drops their notification settings once they hold no ACCEPTED membership in
- * the project, and the project's Users list shows anyone with ANY membership,
+ * the project - and a user who never joined it, once no invitation is left to
+ * them either. The project's Users list shows anyone with ANY membership,
  * pending invitations included.
  */
 export enum TeamRemovalOutcome {

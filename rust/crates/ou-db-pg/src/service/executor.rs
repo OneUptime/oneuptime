@@ -14,6 +14,7 @@ use crate::query::{
 };
 use crate::query_timeout::{CancelOnTimeoutPool, TimedTransaction};
 use crate::read_replica::ReplicaReads;
+use crate::reads_with_delete::ReadsWithDelete;
 use crate::record_memory::{bytes_of, RecordMemory};
 use crate::record_rows::RowInsert;
 use crate::rule_emptied_limits;
@@ -25,7 +26,7 @@ use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use ou_wire::read_stored_json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{Connection, PgPool};
+use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
@@ -204,6 +205,8 @@ pub struct DeleteExecRequest {
     pub props: InteractionProps,
     /// The jobs that go with the delete, queued in the same transaction once a row is deleted.
     pub jobs: Vec<JobWithRecord>,
+    /// What is found out about other rows in the same transaction.
+    pub reads: Vec<Arc<dyn ReadsWithDelete>>,
 }
 
 /// The list [`PgExecutor::lock_list`] holds for a move: the rows of `table`, not deleted, that hold
@@ -895,6 +898,41 @@ async fn stored_columns(
     }
 }
 
+/// Deletes on `tx`, and answers how many rows it deleted: with what is found out about other rows
+/// before and after, and with the jobs that go with it once a row is deleted.
+async fn delete_in(tx: &mut TimedTransaction, req: &DeleteExecRequest) -> Result<u64, DbError> {
+    let (table, reads, jobs) = (req.table, req.reads.clone(), req.jobs.clone());
+    let (sql, params) = (req.compiled.sql.clone(), req.compiled.params.clone());
+    let refused =
+        move |e: sqlx::Error| PostgresErrorTranslator::translate_sqlx(&e, Some(table.table_name));
+    let deleted = tx.run(move |conn| {
+        Box::pin(async move {
+            let deleted: Result<u64, DbError> = async {
+                for read in &reads {
+                    read.before(conn).await?;
+                }
+                let deleted = bind_sqlx_params(sqlx::query(compiled_sql(&sql)), &params)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(refused)?
+                    .rows_affected();
+                for read in &reads {
+                    read.after(conn).await?;
+                }
+                if deleted > 0 {
+                    for job in &jobs {
+                        job.queue_on(conn).await.map_err(refused)?;
+                    }
+                }
+                Ok(deleted)
+            }
+            .await;
+            Ok(deleted)
+        })
+    });
+    deleted.await.map_err(database_error)?
+}
+
 /// Writes what goes with the row `id`, which `tx` found as `before` and has changed since.
 async fn write_with_record(
     tx: &mut TimedTransaction,
@@ -1218,33 +1256,26 @@ impl PgExecutor for SqlxPgExecutor {
     }
 
     async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {
-        let sql_owned = req.compiled.sql.clone();
-        let params_owned = req.compiled.params.clone();
-        let jobs = req.jobs.clone();
-        let res = self
-            .primary
-            .execute_with(move |conn| {
+        let refused = |e: sqlx::Error| {
+            PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
+        };
+        if req.jobs.is_empty() && req.reads.is_empty() {
+            let sql_owned = req.compiled.sql.clone();
+            let params_owned = req.compiled.params.clone();
+            let deleted = self.primary.execute_with(move |conn| {
                 Box::pin(async move {
-                    let delete =
-                        bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned);
-                    if jobs.is_empty() {
-                        return delete.execute(conn).await;
-                    }
-                    let mut tx = conn.begin().await?;
-                    let deleted = delete.execute(&mut *tx).await?;
-                    if deleted.rows_affected() > 0 {
-                        for job in &jobs {
-                            job.queue_on(&mut tx).await?;
-                        }
-                    }
-                    tx.commit().await?;
-                    Ok(deleted)
+                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
+                        .execute(conn)
+                        .await
                 })
-            })
-            .await;
-        let res = res
-            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
-        Ok(res.rows_affected())
+            });
+            return Ok(deleted.await.map_err(refused)?.rows_affected());
+        }
+        // Dropped on an error, which ends it at once: none of its locks outlives a failed delete.
+        let mut tx = self.primary.begin().await.map_err(database_error)?;
+        let deleted = delete_in(&mut tx, req).await?;
+        tx.commit().await.map_err(refused)?;
+        Ok(deleted)
     }
 
     async fn lock_list<'a>(

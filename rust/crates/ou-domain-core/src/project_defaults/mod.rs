@@ -18,11 +18,13 @@ mod security_case_ai_stamps;
 mod settings_rules;
 #[cfg(test)]
 mod tests;
+mod who_left;
 
 pub use async_guards::*;
 pub use leave_project::*;
 pub use security_case_ai_stamps::*;
 pub use settings_rules::*;
+pub(crate) use who_left::WhoLeft;
 
 use crate::set_up_with_record::CreatorSetUp;
 pub(super) use base64::engine::general_purpose::URL_SAFE_NO_PAD;

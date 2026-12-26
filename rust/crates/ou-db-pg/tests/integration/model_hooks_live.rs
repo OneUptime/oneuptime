@@ -3,6 +3,7 @@
 //! tables through the service its write runs through, and hears of a write PostgreSQL refuses.
 
 use async_trait::async_trait;
+use ou_db_pg::reads_with_delete::ReadsWithDelete;
 use ou_db_pg::record_rows::RowWithRecord;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, FailedStatement, FindBy, HookContext,
@@ -13,8 +14,9 @@ use ou_db_pg::{
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -584,5 +586,85 @@ async fn a_delete_for_good_finds_the_rows_deleted_before_and_so_do_its_hooks() -
     let mut expected = vec![lately_deleted, live];
     expected.sort();
     assert_eq!(left, expected);
+    Ok(())
+}
+
+/// Holds every label while one is deleted, and counts them before and after - where it does not
+/// refuse the delete after.
+#[derive(Debug, Default)]
+struct LabelsCounted {
+    refuses: bool,
+    counts: Mutex<Vec<i64>>,
+}
+
+impl LabelsCounted {
+    async fn count(&self, connection: &mut PgConnection) -> Result<(), DbError> {
+        let count = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Label""#)
+            .fetch_one(connection)
+            .await
+            .map_err(|error| DbError::Database(error.to_string()))?;
+        self.counts.lock().push(count);
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl ReadsWithDelete for LabelsCounted {
+    async fn before(&self, connection: &mut PgConnection) -> Result<(), DbError> {
+        sqlx::query(r#"SELECT 1 FROM "Label" FOR UPDATE"#)
+            .execute(&mut *connection)
+            .await
+            .map_err(|error| DbError::Database(error.to_string()))?;
+        self.count(connection).await
+    }
+
+    async fn after(&self, connection: &mut PgConnection) -> Result<(), DbError> {
+        if self.refuses {
+            return Err(DbError::BadData("One label is too few.".to_string()));
+        }
+        self.count(connection).await
+    }
+}
+
+/// What a delete finds out about other rows, it reads in its own transaction: before its row goes,
+/// and once it is gone. A refusal then is the delete's answer, keeps the row, and leaves nothing
+/// locked.
+#[tokio::test]
+async fn a_delete_reads_other_rows_in_its_own_transaction() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let made: Vec<Uuid> = sqlx::query_scalar(
+        r#"INSERT INTO "Label" (version, "projectId", name, slug, color)
+           SELECT 1, $1, name, name, '#000000' FROM UNNEST(ARRAY['one', 'two']) AS name
+           RETURNING _id"#,
+    )
+    .bind(Uuid::parse_str(PROJECT)?)
+    .fetch_all(&pool)
+    .await?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let delete = |labels: &Arc<LabelsCounted>| {
+        let mut delete = DeleteBy::by_id(made[0], InteractionProps::root());
+        delete.reads.push(labels.clone());
+        delete
+    };
+
+    let refusing = Arc::new(LabelsCounted {
+        refuses: true,
+        ..LabelsCounted::default()
+    });
+    let refused = service.delete_by(table("Label")?, delete(&refusing)).await;
+    let too_few = DbError::BadData("One label is too few.".to_string());
+    assert_eq!(refused, Err(too_few));
+    let free = sqlx::query(r#"SELECT 1 FROM "Label" FOR UPDATE"#).fetch_all(&pool);
+    let free = tokio::time::timeout(Duration::from_secs(20), free).await??;
+    assert_eq!(free.len(), 2);
+
+    let counted = Arc::new(LabelsCounted::default());
+    let deleted = service.delete_by(table("Label")?, delete(&counted)).await?;
+    assert_eq!(deleted, 1);
+    assert_eq!(*counted.counts.lock(), [2, 1]);
     Ok(())
 }
