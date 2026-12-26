@@ -189,6 +189,8 @@ pub struct CostsRead {
     pub warnings: Vec<String>,
     /// Whether it read everything it was asked for.
     pub complete: bool,
+    /// Whether it did not because the days asked for have more costs than one read takes.
+    pub is_too_large: bool,
     /// The days the records cover, when the connector read further back than asked.
     pub window: Option<Window>,
     /// Per account, whether its costs per resource could be read.

@@ -697,6 +697,10 @@ pub async fn read_cost_and_usage(
         &mut groups,
     )
     .await?;
+    if !billed {
+        // Nothing of it is kept, and each request more costs money.
+        return Ok((Vec::new(), false));
+    }
     let net = read_cost_metrics(
         clouds,
         keys,
@@ -727,7 +731,7 @@ pub async fn read_cost_and_usage(
             }
         })
         .collect();
-    Ok((records, billed && net))
+    Ok((records, net))
 }
 
 /// `listAwsOrganizationAccounts`: the organization's active accounts, in the order AWS lists
@@ -947,11 +951,17 @@ pub async fn read_costs(
             let last_read_at = state_text(state, "resourceCostsReadAt");
             aws_resources::due_window(now, last_read_at.as_deref())
         })
-        .flatten();
+        .flatten()
+        // Not with the older days of a read made in parts.
+        .filter(|due| due.end == window.end);
     let whole_window = Window {
         start: resource_window.map_or(window.start, |due| due.start.min(window.start)),
         end: window.end,
     };
+    // Days added for the costs per resource can be what was too much: they are not added to the
+    // next read, which asks for the same days again.
+    let is_widened = whole_window != window;
+    let given_up_at = is_widened.then(|| super::summary::iso(now));
     let ask = CostAsk {
         region,
         account_id: accounts.first().map_or("", String::as_str),
@@ -966,10 +976,13 @@ pub async fn read_costs(
         Err(error) => {
             let (state, message) = describe_cost_failure(&error);
             warnings.push(message.clone());
+            let is_spent = error == ReadError::BudgetSpent;
             return Ok(CostsRead {
                 accounts: AccountOutcome::all(&accounts, state, Some(&message)),
                 warnings,
                 complete: false,
+                is_too_large: is_spent && !is_widened,
+                resource_costs_read_at: given_up_at.filter(|_| is_spent),
                 ..CostsRead::default()
             });
         }
@@ -988,6 +1001,8 @@ pub async fn read_costs(
             ),
             warnings,
             complete: false,
+            is_too_large: !is_widened,
+            resource_costs_read_at: given_up_at,
             ..CostsRead::default()
         });
     }
@@ -1001,7 +1016,7 @@ pub async fn read_costs(
         accounts: AccountOutcome::all(&seen, CostState::Reading, None),
         warnings,
         complete: true,
-        window: (whole_window != window).then_some(whole_window),
+        window: is_widened.then_some(whole_window),
         records,
         ..CostsRead::default()
     };
@@ -1401,7 +1416,7 @@ mod tests {
         let now = DateTime::parse_from_rfc3339("2026-11-16T12:00:00Z")?.with_timezone(&Utc);
         let window = Window {
             start: NaiveDate::from_ymd_opt(2026, 11, 14).ok_or("date")?,
-            end: NaiveDate::from_ymd_opt(2026, 11, 16).ok_or("date")?,
+            end: NaiveDate::from_ymd_opt(2026, 11, 17).ok_or("date")?,
         };
         let budget = ReadBudget::new(40, std::time::Duration::from_secs(10));
         let gov_settings = ConnectionSettings {
@@ -1608,21 +1623,30 @@ mod tests {
         .await
         .is_err());
 
-        // CostExplorer page overflow -> incomplete
+        // CostExplorer page overflow -> incomplete. With days added for the costs per resource,
+        // the next read asks for the same days without those; then the days are too many.
         *mode.lock() = "overflow";
         let big_budget = ReadBudget::new(500, std::time::Duration::from_secs(20));
-        let ov = read_costs(
-            &clouds,
-            &base_settings,
-            &mut Map::new(),
-            window,
-            &[],
-            now,
-            &big_budget,
-        )
-        .await
-        .map_err(|e| e.message)?;
-        assert!(!ov.complete);
+        let mut st_ov = Map::new();
+        for is_too_large in [false, true] {
+            let ov = read_costs(
+                &clouds,
+                &base_settings,
+                &mut st_ov,
+                window,
+                &[],
+                now,
+                &big_budget,
+            )
+            .await
+            .map_err(|e| e.message)?;
+            assert!(!ov.complete);
+            assert_eq!(ov.is_too_large, is_too_large);
+            assert_eq!(ov.resource_costs_read_at.is_some(), !is_too_large);
+            if let Some(at) = ov.resource_costs_read_at {
+                st_ov.insert("resourceCostsReadAt".to_string(), json!(at));
+            }
+        }
 
         // GovCloud read_costs returns NotSetUp immediately
         let mut gov_settings = base_settings.clone();

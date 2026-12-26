@@ -28,6 +28,7 @@ pub mod azure_pacing;
 pub mod azure_savings;
 pub mod commitment_inventory;
 pub mod commitments;
+mod days_to_read;
 pub mod gcp;
 pub mod gcp_savings;
 pub mod lane;
