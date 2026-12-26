@@ -78,7 +78,7 @@ impl AiCreditCharger for BillingProviderAiCreditCharger {
         project_id: Uuid,
         amount_in_usd: f64,
         is_automatic: bool,
-    ) -> Result<(), ChargeError> {
+    ) -> Result<BalanceRecharged, ChargeError> {
         let project_id_str = project_id.to_string();
         self.provider
             .record_marketplace_balance_recharge(MarketplaceBalanceRecharge {
@@ -88,7 +88,6 @@ impl AiCreditCharger for BillingProviderAiCreditCharger {
                 is_automatic,
             })
             .await
-            .map(|_| ())
             .map_err(map_billing_error)
     }
 
@@ -230,8 +229,8 @@ pub(crate) mod tests {
     use async_trait::async_trait;
     use ou_ai::billing::{AiCreditCharger, CustomerCharge};
     use ou_billing::{
-        BillingError, BillingProvider, BillingSubscription, Invoice, InvoiceCharge,
-        InvoiceEmailOptions, InvoicePaymentResult, MarketplaceBalanceRecharge,
+        BalanceRecharged, BillingError, BillingProvider, BillingSubscription, Invoice,
+        InvoiceCharge, InvoiceEmailOptions, InvoicePaymentResult, MarketplaceBalanceRecharge,
         MarketplaceBalanceType, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
         NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
         SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
@@ -404,7 +403,7 @@ pub(crate) mod tests {
         async fn record_marketplace_balance_recharge(
             &self,
             recharge: MarketplaceBalanceRecharge<'_>,
-        ) -> Result<String, BillingError> {
+        ) -> Result<BalanceRecharged, BillingError> {
             if let Ok(mut guard) = self.marketplace_calls.lock() {
                 guard.push((
                     recharge.project_id.to_string(),
@@ -413,7 +412,7 @@ pub(crate) mod tests {
                     recharge.is_automatic,
                 ));
             }
-            Ok("00000000-0000-4000-8000-000000000777".to_string())
+            Ok(BalanceRecharged::Charged)
         }
     }
 
@@ -426,7 +425,7 @@ pub(crate) mod tests {
         let mp = charger
             .record_marketplace_recharge(project_id, 40.0, true)
             .await;
-        assert!(mp.is_ok(), "{mp:?}");
+        assert_eq!(mp, Ok(BalanceRecharged::Charged));
         if let Ok(calls) = provider.marketplace_calls.lock() {
             assert_eq!(
                 *calls,

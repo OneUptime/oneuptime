@@ -966,7 +966,7 @@ impl BillingProvider for EnterpriseBillingProvider {
     async fn record_marketplace_balance_recharge(
         &self,
         recharge: MarketplaceBalanceRecharge<'_>,
-    ) -> Result<String, BillingError> {
+    ) -> Result<BalanceRecharged, BillingError> {
         if !recharge.amount_in_usd.is_finite() || recharge.amount_in_usd <= 0.0 {
             return Err(BillingError::BadData("Invalid amount".to_string()));
         }
@@ -985,19 +985,9 @@ impl BillingProvider for EnterpriseBillingProvider {
                 marketplace,
             )));
         };
-        let charge_id = self
-            .marketplace
-            .record_charge(
-                purchase.id,
-                project_id,
-                purchase.marketplace,
-                recharge.balance_type.as_str(),
-                recharge.amount_in_usd,
-                recharge.is_automatic,
-            )
+        self.marketplace
+            .recharge_balance(&purchase, project_id, recharge)
             .await
-            .map_err(BillingError::Api)?;
-        Ok(charge_id.to_string())
     }
 
     async fn change_plan_full(

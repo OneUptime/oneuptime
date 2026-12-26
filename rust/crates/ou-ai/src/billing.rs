@@ -188,13 +188,14 @@ impl ChargeError {
 #[async_trait]
 pub trait AiCreditCharger: Send + Sync + fmt::Debug {
     /// Bills `amount_in_usd` through the project's cloud marketplace, with its next usage
-    /// report (`MarketplaceChargeService.recordBalanceRecharge`, balance type AI).
+    /// report (`MarketplaceChargeService.recordBalanceRecharge`, balance type AI). Who adds the
+    /// credits is as with [`AiCreditCharger::charge_customer`].
     async fn record_marketplace_recharge(
         &self,
         project_id: Uuid,
         amount_in_usd: f64,
         is_automatic: bool,
-    ) -> Result<(), ChargeError>;
+    ) -> Result<BalanceRecharged, ChargeError>;
 
     /// Whether the customer has a payment method on file (`BillingService.hasPaymentMethods`).
     async fn has_payment_methods(&self, customer_id: Option<&str>) -> Result<bool, ChargeError>;
@@ -676,7 +677,8 @@ impl AiBilling {
                     .await;
                 if let Err(ref err) = res {
                     owners_already_told_about_this_failure = true;
-                    if is_automatic {
+                    let is_known = !matches!(err, ChargeError::OutcomeUnknown(_));
+                    if is_automatic && is_known {
                         let bad_data = match err {
                             ChargeError::Failed(DbError::BadData(msg))
                             | ChargeError::Refused(msg) => Some(msg.as_str()),
@@ -693,7 +695,7 @@ impl AiBilling {
                         .await;
                     }
                 }
-                res.map(|()| BalanceRecharged::Charged)
+                res
             }
             None => {
                 let customer_id = project.payment_provider_customer_id.as_deref();

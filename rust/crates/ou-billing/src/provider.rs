@@ -271,13 +271,15 @@ pub trait BillingProvider: Send + Sync + fmt::Debug {
         Ok(0)
     }
 
-    /// Records a prepaid balance top-up against a project's active cloud marketplace
-    /// subscription (Node's `MarketplaceChargeService.recordBalanceRecharge`), returning
-    /// the created `MarketplaceCharge` UUID string.
+    /// Bills a recharge of one of a project's prepaid balances to the cloud marketplace that the
+    /// project pays through (Node's `MarketplaceChargeService.recordBalanceRecharge`). As with
+    /// [`BillingProvider::recharge_balance`], a provider that adds it to the balance itself says
+    /// so, and after any other whoever asked adds it. [`BillingError::PaymentOutcomeUnknown`]: it
+    /// was billed and added, or neither.
     async fn record_marketplace_balance_recharge(
         &self,
         _recharge: MarketplaceBalanceRecharge<'_>,
-    ) -> Result<String, BillingError> {
+    ) -> Result<BalanceRecharged, BillingError> {
         Err(BillingError::NotEnabled)
     }
 

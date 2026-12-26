@@ -28,7 +28,7 @@ use ou_app::database::AppDatabase;
 use ou_app::datastores::Datastores;
 use ou_app::enterprise::{EnterpriseContext, EnterpriseModule};
 use ou_auth::crypto_tokens::TokenSigningKey;
-use ou_billing::SubscriptionPlan;
+use ou_billing::{MarketplaceBalanceRecharge, MarketplaceBalanceType, SubscriptionPlan};
 use ou_cache::{DistributedLock, LocalCacheBackend, ServerCache, ValkeyCacheBackend};
 use ou_config::{AppConfig, AppRole, EnvSource};
 use ou_ee::cloud_marketplace_adapters::{
@@ -684,15 +684,15 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
     )
     .fetch_one(&pool)
     .await?;
-    let _ = store
-        .record_charge(
-            sub_id,
-            project_id,
-            CloudMarketplaceKind::Aws,
-            "sms",
-            5.0,
-            true,
-        )
+    let purchase = store.purchase(sub_id).await?.ok_or("no purchase")?;
+    let recharge = MarketplaceBalanceRecharge {
+        project_id: &project_id.to_string(),
+        balance_type: MarketplaceBalanceType::SmsOrCall,
+        amount_in_usd: 5.0,
+        is_automatic: true,
+    };
+    store
+        .recharge_balance(&purchase, project_id, recharge)
         .await?;
     // Linking a subscription another request already linked is atomically refused (#13902),
     // whichever project the second link was for.

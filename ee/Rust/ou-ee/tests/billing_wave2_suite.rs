@@ -46,11 +46,11 @@ use ou_app::ai_billing::BillingProviderAiCreditCharger;
 use ou_app::balance_recharges::ServerBalanceRecharges;
 use ou_auth::crypto_tokens::{JsonWebToken, ResellerClaims, TokenSigningKey};
 use ou_billing::{
-    payment_not_completed_message, BillingError, BillingProvider, BillingService, BillingSettings,
-    InvoiceCharge, InvoiceEmailOptions, LiveUsageAuthorization, MarketplaceBalanceRecharge,
-    MarketplaceBalanceType, MeteredPaymentCheck, MeteredPlanPrice, MeteredUsageWriteOptions,
-    NewCustomer, ProductType, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
-    SubscriptionPlan, SubscriptionPlans, SubscriptionStatus, Trial,
+    payment_not_completed_message, BalanceRecharged, BillingError, BillingProvider, BillingService,
+    BillingSettings, InvoiceCharge, InvoiceEmailOptions, LiveUsageAuthorization,
+    MarketplaceBalanceRecharge, MarketplaceBalanceType, MeteredPaymentCheck, MeteredPlanPrice,
+    MeteredUsageWriteOptions, NewCustomer, ProductType, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionPlan, SubscriptionPlans, SubscriptionStatus, Trial,
 };
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::{CacheBackend, LocalCacheBackend, ServerCache, ValkeyCacheBackend};
@@ -1163,7 +1163,7 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
         .bind(sub_row_id)
         .execute(&pool)
         .await?;
-    let ai_charge_id = enterprise
+    let recharged = enterprise
         .record_marketplace_balance_recharge(MarketplaceBalanceRecharge {
             project_id: &mp_pid_str,
             balance_type: MarketplaceBalanceType::Ai,
@@ -1171,12 +1171,21 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
             is_automatic: true,
         })
         .await?;
-    let balance_type: String =
-        sqlx::query_scalar(r#"SELECT "balanceType" FROM "MarketplaceCharge" WHERE _id = $1"#)
-            .bind(Uuid::parse_str(&ai_charge_id)?)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(balance_type, "AI");
+    let credited = BalanceRecharged::Credited {
+        amount_in_cents: 5000,
+        balance_in_cents: 5000,
+    };
+    assert_eq!(recharged, credited);
+    let charge: (Uuid, String, String, f64, bool) = sqlx::query_as(
+        r#"SELECT "marketplaceSubscriptionId", marketplace, "balanceType",
+                  "amountInUSD"::float8, "isAutomatic"
+             FROM "MarketplaceCharge" WHERE "projectId" = $1"#,
+    )
+    .bind(mp_project)
+    .fetch_one(&pool)
+    .await?;
+    let (aws, ai) = ("AWS".to_string(), "AI".to_string());
+    assert_eq!(charge, (sub_row_id, aws, ai, 50.0, true));
 
     // PgNotificationRechargeService (#13892): Stripe + Cloud Marketplace + refusals + owner email.
     let store = Arc::new(PgBillingStore::new(pool.clone()));
