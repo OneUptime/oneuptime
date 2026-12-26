@@ -1,7 +1,7 @@
 //! Cluster, resource, AI fix, MCP remediation, and planning lane execution.
 
 use super::decision::{entry, Reason};
-use super::rounds::{Round, Target};
+use super::rounds::{asks_before_fixing, Round, Target};
 use super::*;
 use crate::auto_remediation::breakers::get_rule_breaker_state;
 use crate::auto_remediation::command_policy::normalize_allowlist;
@@ -132,7 +132,7 @@ impl Subject<'_> {
         asking_rule: Option<&str>,
         llm_provider_id: Option<Uuid>,
     ) -> bool {
-        let asks_first = asking_rule.map(|rule| format!("AI rule \"{rule}\" asks before fixing"));
+        let asks_first = asking_rule.map(asks_before_fixing);
         let round = self
             .start_round(target, 1, asks_first.as_deref(), llm_provider_id)
             .await

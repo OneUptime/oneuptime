@@ -646,3 +646,54 @@ async fn each_round_uses_only_what_the_rules_that_let_it_start_name() -> TestRes
     }
     Ok(())
 }
+
+/// "Ask before fixing" is said of every fix, so the round after one that did not help asks too,
+/// whatever its target's mode (#20570).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_round_asks_where_an_ai_rule_asks_before_fixing() -> TestResult {
+    for on in BOTH {
+        let site = ou_testkit::or_skip!(Site::new(on, "BypassApproval").await?);
+        site.world.mcp_rule("Suggest", &[]).await?;
+        let first = site.round_for_the_incident().await?;
+        let change = on.changes().0;
+        let proposed = site.work(first, &[EXECUTE, PROPOSE], change).await?;
+        assert_eq!(proposed["status"], json!("Suggested"), "{on:?}: {proposed}");
+        site.approved_and_ran(first).await?;
+
+        let second = site.round_after_the_first_failed().await?;
+        let said = site.last_said("(round 2)").await?;
+        assert!(
+            said.contains("This round asks first because AI rule \"Fix checkout\" asks before fixing: nothing runs until you approve the plan"),
+            "{on:?}: {said}"
+        );
+        let proposed = site.work(second, &[EXECUTE, PROPOSE], change).await?;
+        assert_eq!(proposed["status"], json!("Suggested"), "{on:?}: {proposed}");
+        assert_eq!(proposed["executionMode"], json!("Suggest"));
+        let ran = site.agent.ran_scripts();
+        assert!(
+            !ran.iter().any(|script| script == change),
+            "{on:?}: {ran:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Somebody had the rule fix nothing any more once its first fix ran (#20570).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_round_follows_once_no_ai_rule_fixes_the_incident() -> TestResult {
+    for on in BOTH {
+        let site = ou_testkit::or_skip!(Site::new(on, "BypassApproval").await?);
+        let rule = site.world.mcp_rule("FullAuto", &[]).await?;
+        let first = site.round_for_the_incident().await?;
+        let ran = site.work(first, &[EXECUTE], on.changes().0).await?;
+        assert_eq!(ran["status"], json!("AutoExecuted"), "{on:?}: {ran}");
+
+        sqlx::query(r#"UPDATE "AutoRemediationRule" SET fixes = FALSE WHERE "_id" = $1"#)
+            .bind(rule)
+            .execute(&site.world.pool)
+            .await?;
+        assert_eq!(site.verify_in(16).await?.failed, 1);
+        assert_eq!(site.rounds().await?.len(), 1, "{on:?}");
+    }
+    Ok(())
+}

@@ -462,8 +462,9 @@ pub(super) async fn follow_up_mcp_fix(
 /// and its rollback settled (`startFollowUpClusterRemediation`).
 ///
 /// Capped at [`MAX_CLUSTER_REMEDIATION_ROUNDS`] rounds per cluster per subject. It runs on its own
-/// only under Bypass approval, and asks there too when `force_suggest` is true (e.g. rollback did
-/// not complete). It uses the LLM provider of the round before it.
+/// only under Bypass approval, and asks there too when an AI rule does, and when `force_suggest` is
+/// true (e.g. rollback did not complete). None starts once no AI rule lets OneUptime AI fix the
+/// subject. It uses the LLM provider of the round before it.
 #[allow(clippy::too_many_arguments)]
 pub async fn start_follow_up_cluster_remediation(
     pool: &PgPool,
@@ -553,21 +554,19 @@ pub(super) async fn follow_up_cluster_remediation(
         execution_ids: Vec::new(),
         budget: MAX_SUGGESTIONS_PER_SUBJECT,
     };
-    let target = Target::from(&status);
-    let llm_provider_id = subject.last_rounds_llm_provider(target).await?;
     let asks_first = force_suggest.then_some(force_suggest_reason.unwrap_or(UNDO_DID_NOT_COMPLETE));
-    let round = subject
-        .start_round(target, next_round, asks_first, llm_provider_id)
-        .await?;
-    Ok(round.is_started())
+    subject
+        .start_next_round(Target::from(&status), next_round, asks_first)
+        .await
 }
 
 /// Starts a follow-up resource remediation round after a previous resource fix failed verification
 /// and its rollback settled (`startFollowUpResourceRemediation`).
 ///
 /// Capped at [`MAX_RESOURCE_REMEDIATION_ROUNDS`] rounds per resource per subject. It runs on its
-/// own only under Bypass approval, and asks there too when `force_suggest` is true. It uses the
-/// LLM provider of the round before it.
+/// own only under Bypass approval, and asks there too when an AI rule does, and when
+/// `force_suggest` is true. None starts once no AI rule lets OneUptime AI fix the subject. It uses
+/// the LLM provider of the round before it.
 #[allow(clippy::too_many_arguments)]
 pub async fn start_follow_up_resource_remediation(
     pool: &PgPool,
@@ -665,13 +664,10 @@ pub(super) async fn follow_up_resource_remediation(
         execution_ids: Vec::new(),
         budget: MAX_SUGGESTIONS_PER_SUBJECT,
     };
-    let target = Target::from(&status);
-    let llm_provider_id = subject.last_rounds_llm_provider(target).await?;
     let asks_first = force_suggest.then_some(force_suggest_reason.unwrap_or(UNDO_DID_NOT_COMPLETE));
-    let round = subject
-        .start_round(target, next_round, asks_first, llm_provider_id)
-        .await?;
-    Ok(round.is_started())
+    subject
+        .start_next_round(Target::from(&status), next_round, asks_first)
+        .await
 }
 
 impl Subject<'_> {
