@@ -26,7 +26,9 @@ pub(crate) use note::{
 pub use note::{build_form_submission_note, FormNoteAnswer, FormNoteAnswerFormat};
 pub use saved_templates::register_form_template_hooks;
 pub use submission::*;
-pub(crate) use targets::{pg_create_target_internal_note, TargetInternalNoteInput};
+pub(crate) use targets::{
+    check_target_severity, pg_create_target_internal_note, TargetInternalNoteInput,
+};
 pub use validation::*;
 pub(crate) use validation::{clean_single_line_answer, is_whole_email_address};
 
