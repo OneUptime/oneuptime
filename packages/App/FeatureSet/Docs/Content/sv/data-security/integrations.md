@@ -24,7 +24,7 @@ flowchart TB
     issue --> flows["Arbetsflöden som<br/>bevakar problem"]
 ```
 
-Var och en av dessa körs när en utvärdering öppnar ett problem, eller öppnar ett igen. Var och en görs i mån av möjlighet: problemet är redan öppet och finns redan på sin tidslinje, så en integration som misslyckas loggas och hoppas över, och görs aldrig om så att den blir ett andra ärende eller ett andra larm. Det som var och en gjorde skrivs till problemets **Tidslinje**, och problemets sida länkar till ärendet, larmet och incidenten som det startade.
+Var och en av dessa körs när en utvärdering öppnar ett problem, eller öppnar ett igen, och ingen av dem väntar tills projektets andra datalager har kontrollerats. Det som ett problem startar skrivs tillsammans med problemet: om databasen inte svarar eller servern startar om just då försöker OneUptime igen i en kvart. Ärendet, larmet, incidenten och e-postmeddelandet kommer en gång varje gång problemet öppnas, och inte en gång till för att någon har löst eller tagit bort något av dem under tiden. Larmet för ett problem som stängs löses på samma sätt. Det som var och en gjorde, och det som inte gick att göra, skrivs till problemets **Tidslinje**, och problemets sida länkar till ärendet, larmet och incidenten som det startade.
 
 | Inställning | Standard | Vad den gör |
 | --- | --- | --- |
@@ -83,7 +83,7 @@ Datasäkerhet löser aldrig en incident, inte ens när dess problem har lösts: 
 
 Ett datalagers ägare är personer och team, på datalagrets sida **Ägare**. Det är dem ett problem är till för: de får e-postmeddelandet, och **Ingen äger detta känsliga datalager** misslyckas för ett känsligt datalager som inte har några.
 
-Med **Avisera ägare** påslaget skickar varje utvärdering som öppnar problem på ett datalager ett e-postmeddelande till dess ägare – personerna som äger det, och medlemmarna i de team som gör det, upp till 50 – med en rubrik som anger hur många nya problem datalagret har, till exempel ”Data Security: 2 new issues on orders-db”. Det listar varje nytt problems allvarlighetsgrad och titel och datalagrets känslighet, och länkar till datalagret. Det innehåller aldrig något prov.
+Med **Avisera ägare** påslaget skickar varje utvärdering som öppnar problem på ett datalager ett e-postmeddelande till dess ägare – personerna som äger det, och medlemmarna i de team som gör det, upp till 50 – med en rubrik som anger hur många nya problem datalagret har, till exempel ”Data Security: 2 new issues on orders-db”. Det listar varje nytt problems allvarlighetsgrad och titel och datalagrets känslighet, och länkar till datalagret. Det innehåller aldrig något prov. Problemets **Tidslinje** anger hur många av ägarna meddelandet gick till.
 
 Medan OneUptime AI själv arbetar med nya problem väntar e-postmeddelandet på dess analys, i upp till 10 minuter, och ger varje analyserat problem två rader till: dess bedömning och varför, och den kortaste vägen till åtgärdat. Varje ägare får de rader ägaren får läsa: en ägare som inte får läsa problemet får inga, och en rad som bygger på något ägaren inte får läsa utelämnas.
 

@@ -1434,7 +1434,7 @@ async fn sampler_pg_reconciler_edges_actions_refusals_and_telemetry_pr_cap() -> 
         assert!(known.unknown(said).is_empty(), "{said:?}");
     }
 
-    // 2. reconciler: resolve_issues_of_archived_store + expired Accepted risk reopens +
+    // 2. reconciler: resolve_issues_of_archived_stores + expired Accepted risk reopens +
     //    unexpired Accepted risk stays + Not an issue stays!
     let s1 = Uuid::new_v4();
     let s_arch = Uuid::new_v4();
@@ -1527,14 +1527,16 @@ async fn sampler_pg_reconciler_edges_actions_refusals_and_telemetry_pr_cap() -> 
             unread: &[],
             existing: &existing,
             contained_check_ids: &HashSet::new(),
+            tells_owners: false,
+            is_ai_working: false,
             now,
         })
         .await;
     assert_eq!(rec_out.opened.len(), 1); // Only expired Accepted reopened!
     let archived_closed = rec
-        .resolve_issues_of_archived_store(project_id, s_arch, now)
+        .resolve_issues_of_archived_stores(project_id, &[s_arch], now)
         .await?;
-    assert_eq!(archived_closed.len(), 1);
+    assert_eq!(archived_closed, 1);
 
     // 3. actions refusals + metric execute_scrub_finding!
     let u1 = Uuid::new_v4();

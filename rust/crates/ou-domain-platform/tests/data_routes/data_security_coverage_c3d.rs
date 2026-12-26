@@ -1335,10 +1335,12 @@ async fn ai_proposals_auto_apply_engine_access_reconciler_alerts_and_evaluator()
             unread: &[],
             existing: &existing,
             contained_check_ids: &contained,
+            tells_owners: false,
+            is_ai_working: false,
             now,
         })
         .await;
-    assert_eq!(rec_out.closed.len(), 3);
+    assert_eq!(rec_out.closed, 3);
     assert_eq!(rec_out.opened.len(), 2);
 
     // 7. evaluator::evaluate_project with SecurityEntityRisk external contribution!

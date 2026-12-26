@@ -1,8 +1,7 @@
 //! OneUptime AI's work on a Data Security issue, against a real PostgreSQL: an issue that opens
 //! is analyzed when the project's switches say so, the analysis is kept on the issue with its
 //! timeline's line and the record of what each kind of work did, and the owners' email waits for
-//! it and carries what each owner may read of it. With AI off the email goes at once, as it
-//! always did; with no provider the record says so, and the email goes without an analysis.
+//! it and carries what each owner may read of it. With AI off the email waits for nothing; with no provider the record says so, and the email goes without an analysis.
 
 use crate::support::{at, Harness, TestResult};
 use async_trait::async_trait;
@@ -12,6 +11,7 @@ use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_db_pg::DbError;
 use ou_domain_platform::data_security::evaluator::evaluate_project;
+use ou_workers::cron::HandlerError;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -182,10 +182,9 @@ async fn a_new_issue_is_analyzed_and_its_owners_email_waits_for_it_and_carries_i
     // The email waits for OneUptime AI's work, which is queued, one job per issue.
     assert!(h.mailbox.sent().is_empty(), "{:?}", h.mailbox.sent());
     let jobs = h.take_jobs().await?;
-    let notices = of(&jobs, "DataSecurity:NotifyOwners");
+    let notices = of(&jobs, "DataSecurity:EmailOwners");
     assert_eq!(notices.len(), 1, "{jobs:?}");
     assert_eq!(notices[0]["dataStoreId"], json!(store.to_string()));
-    assert_eq!(notices[0]["attempt"], json!("1"));
     let evaluations = of(&jobs, "DataSecurity:AiEvaluateIssue");
     let open = h
         .read(r#"SELECT "_id", "severity" FROM "DataSecurityIssue" WHERE "status" = 'Open' ORDER BY "_id""#)
@@ -194,14 +193,17 @@ async fn a_new_issue_is_analyzed_and_its_owners_email_waits_for_it_and_carries_i
     let notice = notices[0].clone();
 
     // Nothing is done yet: the email waits a minute more.
-    let said = h.job("DataSecurity:NotifyOwners", notice.clone()).await?;
-    assert!(said.contains("waits"), "{said}");
-    assert!(h.mailbox.sent().is_empty());
-    let jobs = h.take_jobs().await?;
-    assert_eq!(
-        of(&jobs, "DataSecurity:NotifyOwners")[0]["attempt"],
-        json!("2")
+    let Err(waits) = h.job("DataSecurity:EmailOwners", notice.clone()).await else {
+        return Err("the email did not wait".into());
+    };
+    assert!(
+        matches!(
+            waits.downcast_ref::<HandlerError>(),
+            Some(HandlerError::NotItsTurn { wait, .. }) if wait.as_secs() == 60
+        ),
+        "{waits}"
     );
+    assert!(h.mailbox.sent().is_empty());
 
     // The Critical issue is analyzed; the rest are worked on as the defaults say.
     let public = issue_of(&h, "public-read").await?;
@@ -347,7 +349,7 @@ async fn a_new_issue_is_analyzed_and_its_owners_email_waits_for_it_and_carries_i
     assert_eq!(record[1]["skipReason"], "NothingToDo");
 
     // Every issue worked on: the email goes, each owner reading what they may.
-    let said = h.job("DataSecurity:NotifyOwners", notice).await?;
+    let said = h.job("DataSecurity:EmailOwners", notice).await?;
     assert_eq!(said, format!("Emailed 2 owners of store {store}"));
     let sent = h.mailbox.sent();
     let to = |email: &str| {
@@ -387,7 +389,7 @@ async fn with_no_provider_the_record_says_so_and_the_email_goes_without_an_analy
     });
     evaluate_project(&h.deps, h.project, Utc::now()).await?;
     let jobs = h.take_jobs().await?;
-    let notice = of(&jobs, "DataSecurity:NotifyOwners")[0].clone();
+    let notice = of(&jobs, "DataSecurity:EmailOwners")[0].clone();
     for job in of(&jobs, "DataSecurity:AiEvaluateIssue") {
         h.ai_job("DataSecurity:AiEvaluateIssue", job.clone(), model.clone())
             .await?;
@@ -416,7 +418,7 @@ async fn with_no_provider_the_record_says_so_and_the_email_goes_without_an_analy
         (&kept[0]["aiVerdict"], &kept[0]["aiAnalysis"]),
         (&Value::Null, &Value::Null)
     );
-    let said = h.job("DataSecurity:NotifyOwners", notice).await?;
+    let said = h.job("DataSecurity:EmailOwners", notice).await?;
     assert_eq!(said, format!("Emailed 2 owners of store {store}"));
     let sent = h.mailbox.sent();
     assert_eq!(sent.len(), 2);
@@ -434,7 +436,7 @@ async fn with_ai_off_the_email_goes_at_once_and_nothing_is_worked_on() -> TestRe
     };
     let (store, _, _) = bucket(&h, false).await?;
     let model = Arc::new(Model::default());
-    evaluate_project(&h.deps, h.project, at("2026-12-17T08:00:00Z")).await?;
+    h.evaluate(at("2026-12-17T08:00:00Z")).await?;
     let sent = h.mailbox.sent();
     assert_eq!(sent.len(), 2, "{sent:?}");
     assert!(sent
@@ -443,10 +445,6 @@ async fn with_ai_off_the_email_goes_at_once_and_nothing_is_worked_on() -> TestRe
     let jobs = h.take_jobs().await?;
     assert!(
         of(&jobs, "DataSecurity:AiEvaluateIssue").is_empty(),
-        "{jobs:?}"
-    );
-    assert!(
-        of(&jobs, "DataSecurity:NotifyOwners").is_empty(),
         "{jobs:?}"
     );
     // Asked anyway, it does nothing and writes nothing.
@@ -546,13 +544,10 @@ async fn a_held_email_goes_after_ten_minutes_whatever_is_still_worked_on() -> Te
     let (store, _, _) = bucket(&h, true).await?;
     evaluate_project(&h.deps, h.project, Utc::now()).await?;
     let jobs = h.take_jobs().await?;
-    let mut notice = of(&jobs, "DataSecurity:NotifyOwners")[0].clone();
+    let mut notice = of(&jobs, "DataSecurity:EmailOwners")[0].clone();
     notice["openedAt"] =
         json!((Utc::now() - Duration::minutes(11)).to_rfc3339_opts(SecondsFormat::Millis, true));
-    notice["attempt"] = json!("9");
-    let said = h.job("DataSecurity:NotifyOwners", notice).await?;
+    let said = h.job("DataSecurity:EmailOwners", notice).await?;
     assert_eq!(said, format!("Emailed 2 owners of store {store}"));
-    // Sent: it waits no more.
-    assert!(of(&h.take_jobs().await?, "DataSecurity:NotifyOwners").is_empty());
     Ok(())
 }

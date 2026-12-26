@@ -699,7 +699,8 @@ async fn open_records(
             SecurityRecordKind::Alert => judgement.alerts_created = records.opened(),
             SecurityRecordKind::Incident => judgement.incidents_created = records.opened(),
         }
-        judgement.unwritten.add_each(kind.into(), records.unwritten);
+        let failures = records.unwritten.into_iter().map(|(_, failure)| failure);
+        judgement.unwritten.add_each(kind.into(), failures);
     }
 }
 

@@ -24,7 +24,7 @@ flowchart TB
     issue --> flows["Fluxos de<br/>trabalho que<br/>observam<br/>problemas"]
 ```
 
-Cada um deles roda quando uma avaliação abre um problema, ou o abre de novo. Cada um é de melhor esforço: o problema já está aberto e na linha do tempo dele, então uma integração que falha é registrada em log e ignorada, nunca repetida a ponto de gerar um segundo caso ou um segundo acionamento. O que cada um fez é gravado na **Linha do tempo** do problema, e a página do problema tem links para o caso, o alerta e o incidente que ele originou.
+Cada um deles roda quando uma avaliação abre um problema, ou o abre de novo, e nenhum espera que os outros repositórios do projeto sejam verificados. O que um problema inicia é gravado junto com o problema: se bem nesse momento o banco de dados não responder ou o servidor reiniciar, o OneUptime tenta de novo por quinze minutos. O caso, o alerta, o incidente e o e-mail vêm uma vez a cada vez que o problema abre, e não uma segunda vez porque alguém resolveu ou excluiu um deles nesse meio-tempo. O alerta de um problema que fecha é resolvido da mesma forma. O que cada um fez, e o que não pôde ser feito, é gravado na **Linha do tempo** do problema, e a página do problema tem links para o caso, o alerta e o incidente que ele originou.
 
 | Configuração | Padrão | O que faz |
 | --- | --- | --- |
@@ -83,7 +83,7 @@ A Segurança de dados nunca resolve um incidente, mesmo depois que o problema de
 
 Os proprietários de um repositório são pessoas e equipes, na página **Proprietários** do repositório. É para eles que um problema existe: eles recebem o e-mail, e **Este repositório sensível não tem proprietário** falha em um repositório sensível que não tem nenhum.
 
-Com **Notificar proprietários** ativado, cada avaliação que abre problemas em um repositório envia aos proprietários dele um único e-mail - as pessoas que são proprietárias e os membros das equipes que são, até 50 - com um título que diz quantos problemas novos o repositório tem, como "Data Security: 2 new issues on orders-db". Ele lista a gravidade e o título de cada problema novo e a sensibilidade do repositório, e leva ao repositório. Ele nunca contém uma amostra.
+Com **Notificar proprietários** ativado, cada avaliação que abre problemas em um repositório envia aos proprietários dele um único e-mail - as pessoas que são proprietárias e os membros das equipes que são, até 50 - com um título que diz quantos problemas novos o repositório tem, como "Data Security: 2 new issues on orders-db". Ele lista a gravidade e o título de cada problema novo e a sensibilidade do repositório, e leva ao repositório. Ele nunca contém uma amostra. A **Linha do tempo** do problema diz a quantos dos proprietários o e-mail foi enviado.
 
 Enquanto o OneUptime AI trabalha sozinho nos problemas novos, o e-mail espera a análise dele, por até 10 minutos, e dá a cada problema analisado mais duas linhas: o veredito e o porquê, e o caminho mais curto para a correção. Cada proprietário recebe as linhas que pode ler: um proprietário que não pode ler o problema não recebe nenhuma, e uma linha que se baseia em algo que ele não pode ler fica de fora.
 
