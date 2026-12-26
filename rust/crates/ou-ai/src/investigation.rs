@@ -861,6 +861,11 @@ pub async fn run_agentic_investigation(
                "toolCallCount" = $3,
                "totalTokens" = $4,
                "modelName" = NULLIF($5, ''),
+               "llmProviderType" = COALESCE(
+                   (SELECT call."llmType" FROM "LlmLog" call
+                     WHERE call."aiRunId" = $1 AND call."status" = 'Success'
+                     ORDER BY call."createdAt" DESC LIMIT 1),
+                   "llmProviderType"),
                "completedAt" = $6,
                "lastHeartbeatAt" = $6,
                "updatedAt" = $6,
