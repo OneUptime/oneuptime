@@ -273,7 +273,7 @@ La opción **Todos los valores** solo coincide cuando la ventana está realmente
 
 :::details El agente no informa
 - Compruebe que el servicio se está ejecutando: `sudo oneuptime-infrastructure-agent status`.
-- Lea su registro: `sudo oneuptime-infrastructure-agent logs -n 50`. Una línea `Metrics successfully pushed to OneUptime server` significa que OneUptime recibió un informe, no que lo aceptara: OneUptime responde antes de comprobar la clave secreta. Que la pestaña **Métricas** del monitor muestre gráficos del servidor indica que los aceptó.
+- Lea su registro: `sudo oneuptime-infrastructure-agent logs -n 50`. Una línea `Metrics successfully pushed to OneUptime server` significa que OneUptime comprobó la clave secreta y aceptó un informe. La pestaña **Métricas** del monitor muestra gráficos del servidor en cuanto OneUptime lo ha procesado.
 - El agente comprueba la clave secreta al iniciarse y se cierra si OneUptime la rechaza, registrando `Secret key is invalid`. Compare la clave con la de la página **Ajustes** del monitor, en **Restablecer clave secreta del monitor de servidor**. Mientras OneUptime no está disponible, el agente registra `The secret key could not be verified with OneUptime yet` y lo vuelve a intentar.
 - Asegúrese de que el servidor puede llegar a su URL de OneUptime por HTTPS y de que ningún cortafuegos bloquea las conexiones salientes.
 :::

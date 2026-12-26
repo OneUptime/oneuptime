@@ -273,7 +273,7 @@ De optie **Alle waarden** komt pas overeen als het venster echt met gegevens is 
 
 :::details De agent rapporteert niet
 - Controleer of de service draait: `sudo oneuptime-infrastructure-agent status`.
-- Lees het logboek: `sudo oneuptime-infrastructure-agent logs -n 50`. Een regel `Metrics successfully pushed to OneUptime server` betekent dat OneUptime een rapport heeft ontvangen, niet dat het dat heeft geaccepteerd: OneUptime antwoordt voordat het de geheime sleutel controleert. Dat het tabblad **Metrieken** van de monitor grafieken van de server toont, laat zien dat het ze heeft geaccepteerd.
+- Lees het logboek: `sudo oneuptime-infrastructure-agent logs -n 50`. Een regel `Metrics successfully pushed to OneUptime server` betekent dat OneUptime de geheime sleutel heeft gecontroleerd en een rapport heeft geaccepteerd. Het tabblad **Metrieken** van de monitor toont grafieken van de server zodra OneUptime het rapport heeft verwerkt.
 - De agent controleert de geheime sleutel bij het starten en stopt als OneUptime hem weigert, met de logregel `Secret key is invalid`. Vergelijk de sleutel met die op de pagina **Instellingen** van de monitor, onder **Geheime sleutel voor servermonitor opnieuw instellen**. Zolang OneUptime onbereikbaar is, logt de agent `The secret key could not be verified with OneUptime yet` en probeert hij het opnieuw.
 - Zorg dat de server uw OneUptime-URL via HTTPS kan bereiken en dat geen firewall uitgaande verbindingen blokkeert.
 :::

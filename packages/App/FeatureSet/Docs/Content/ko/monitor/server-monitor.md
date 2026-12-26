@@ -273,7 +273,7 @@ macOS에서는 한 디스크의 볼륨들이 여유 공간을 함께 쓰므로, 
 
 :::details 에이전트가 보고하지 않음
 - 서비스가 실행 중인지 확인합니다: `sudo oneuptime-infrastructure-agent status`.
-- 로그를 읽습니다: `sudo oneuptime-infrastructure-agent logs -n 50`. `Metrics successfully pushed to OneUptime server` 줄은 OneUptime이 보고서를 받았다는 뜻일 뿐, 받아들였다는 뜻은 아닙니다. OneUptime은 비밀 키를 확인하기 전에 응답하기 때문입니다. 보고서가 받아들여졌는지는 모니터의 **메트릭** 탭에 서버 차트가 그려지는지로 알 수 있습니다.
+- 로그를 읽습니다: `sudo oneuptime-infrastructure-agent logs -n 50`. `Metrics successfully pushed to OneUptime server` 줄은 OneUptime이 비밀 키를 확인하고 보고서를 받아들였다는 뜻입니다. OneUptime이 그 보고서를 처리하면 모니터의 **메트릭** 탭에 서버 차트가 그려집니다.
 - 에이전트는 시작할 때 비밀 키를 확인하고, OneUptime이 거부하면 `Secret key is invalid`를 로그에 남기고 종료합니다. 키를 모니터의 **설정** 페이지에 있는 **서버 모니터 비밀 키 재설정** 의 키와 비교하세요. OneUptime에 연결할 수 없는 동안에는 에이전트가 `The secret key could not be verified with OneUptime yet`를 로그에 남기고 다시 시도합니다.
 - 서버가 HTTPS로 OneUptime URL에 닿을 수 있는지, 방화벽이 나가는 연결을 막지 않는지 확인합니다.
 :::

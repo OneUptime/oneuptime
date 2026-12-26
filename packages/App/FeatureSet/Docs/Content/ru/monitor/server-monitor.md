@@ -273,7 +273,7 @@ Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binarie
 
 :::details Агент не отправляет отчёты
 - Проверьте, что служба работает: `sudo oneuptime-infrastructure-agent status`.
-- Прочитайте её журнал: `sudo oneuptime-infrastructure-agent logs -n 50`. Строка `Metrics successfully pushed to OneUptime server` означает, что OneUptime получил отчёт, но не что он его принял: OneUptime отвечает до проверки секретного ключа. Что отчёты приняты, показывает вкладка **Метрики** монитора, где строятся графики сервера.
+- Прочитайте её журнал: `sudo oneuptime-infrastructure-agent logs -n 50`. Строка `Metrics successfully pushed to OneUptime server` означает, что OneUptime проверил секретный ключ и принял отчёт. Вкладка **Метрики** монитора строит графики сервера, как только OneUptime обработает этот отчёт.
 - Агент проверяет секретный ключ при запуске и завершается, если OneUptime его отклоняет, записывая в журнал `Secret key is invalid`. Сравните ключ с ключом на странице **Настройки** монитора, в разделе **Сбросить секретный ключ серверного монитора**. Пока OneUptime недоступен, агент записывает в журнал `The secret key could not be verified with OneUptime yet` и пробует снова.
 - Убедитесь, что сервер может достучаться до вашего URL OneUptime по HTTPS и что брандмауэр не блокирует исходящие соединения.
 :::
