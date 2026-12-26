@@ -9,7 +9,7 @@ use ou_db_pg::DbError;
 
 use crate::email::EmailError;
 use crate::email_service::EmailSendError;
-use crate::messaging_push::{MessagingError, SignedWebhookDelivery};
+use crate::messaging_push::{is_whatsapp_not_now, MessagingError, SignedWebhookDelivery};
 use crate::slack::SlackError;
 use crate::teams::TeamsError;
 use crate::voice_sms::{twilio_error_code, TelephonyError};
@@ -138,9 +138,14 @@ impl TelephonyError {
 
 impl MessagingError {
     /// Whether the push, the WhatsApp or Telegram message or the webhook is worth another try.
-    pub const fn another_try(&self) -> AnotherTry {
+    pub fn another_try(&self) -> AnotherTry {
         match self {
             Self::Validation(_) | Self::SsrfBlocked(_) | Self::Crypto(_) => AnotherTry::Never,
+            Self::Provider {
+                provider, message, ..
+            } if provider == "WhatsApp" && is_whatsapp_not_now(message.as_bytes()) => {
+                AnotherTry::Soon
+            }
             Self::Provider { status_code, .. } => AnotherTry::after_status(*status_code),
             Self::NotReached(_) => AnotherTry::Soon,
             Self::Transport(_) => AnotherTry::Seldom,
@@ -287,8 +292,9 @@ mod tests {
                 assert_eq!(refused.another_try(), expected, "{provider} {status_code}");
             }
             let refused = MessagingError::Provider {
-                provider: "Meta WhatsApp".to_owned(),
+                provider: "WhatsApp".to_owned(),
                 status_code,
+                tries: 1,
                 message: message.clone(),
             };
             assert_eq!(refused.another_try(), expected, "WhatsApp {status_code}");
@@ -311,6 +317,20 @@ mod tests {
                 response_body: None,
             };
             assert_eq!(webhook.another_try(), expected, "a webhook {status_code}");
+        }
+    }
+
+    /// Meta says by its code that it is busy, whatever the status.
+    #[test]
+    fn a_whatsapp_message_that_came_too_fast_is_sent_again_and_one_that_is_wrong_is_not() {
+        for (code, expected) in [(130_429, Soon), (131_056, Soon), (132_001, Never)] {
+            let refused = MessagingError::Provider {
+                provider: "WhatsApp".to_owned(),
+                status_code: 400,
+                tries: 3,
+                message: format!(r#"{{"error":{{"code":{code}}}}}"#),
+            };
+            assert_eq!(refused.another_try(), expected, "{code}");
         }
     }
 
