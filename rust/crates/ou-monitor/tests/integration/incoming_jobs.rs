@@ -433,16 +433,6 @@ async fn requests_node_does_not_judge_change_nothing() -> TestResult {
         })
     };
 
-    // A monitor that is not being checked: handled, not judged.
-    let paused = seed_monitor(&pool, project, &heartbeat, UP).await?;
-    let paused_key = give_key(&pool, paused, &secret).await?;
-    sqlx::query(r#"UPDATE "Monitor" SET "disableActiveMonitoring" = true WHERE "_id" = $1"#)
-        .bind(paused)
-        .execute(&pool)
-        .await?;
-    assert_eq!(job.apply(&request(&paused_key)).await, Ok(None));
-    assert_eq!(kept(&pool, paused).await?.as_received, None);
-
     // A project that requires a secret, and a request without one.
     sqlx::query(r#"UPDATE "Project" SET "requireIncomingRequestSecret" = true WHERE "_id" = $1"#)
         .bind(project)
@@ -492,51 +482,70 @@ async fn requests_node_does_not_judge_change_nothing() -> TestResult {
     Ok(())
 }
 
-/// A master admin blocks a project and unblocks it later. What reports to it goes on meanwhile.
+/// A master admin blocks a project, or somebody turns a monitor off, and takes it back later.
+/// What reports to the monitor goes on meanwhile.
 #[tokio::test]
-async fn what_comes_to_a_blocked_project_is_kept_and_counts_once_it_is_unblocked() -> TestResult {
+async fn what_comes_while_nothing_is_judged_is_kept_and_counts_later() -> TestResult {
     let Some((_db, pool)) = fresh_pool().await? else {
         return Ok(());
     };
     let (secret, secrets) = secrets();
     let (store, state) = domain(&pool);
-    let project = seed_project(&pool, true).await?;
-    let monitor = seed_monitor(&pool, project, &node_steps("heartbeat")?, UP).await?;
-    let key = give_key(&pool, monitor, &secret).await?;
-    let now = Utc::now();
-    set_received(&pool, monitor, Some(now - ChronoDuration::minutes(10))).await?;
-    let block = |is_blocked: bool| {
-        sqlx::query(r#"UPDATE "Project" SET "isBlocked" = $2 WHERE "_id" = $1"#)
-            .bind(project)
-            .bind(is_blocked)
-            .execute(&pool)
-    };
-
-    // Kept, and not judged.
-    block(true).await?;
     let job = IncomingRequestJob::new(
         core_evaluator(&pool, &state),
         MonitorKeys::new(pool.clone(), secrets.clone()),
         SecretGate::new(pool.clone(), secrets.clone(), None),
     );
+    let project = seed_project(&pool, true).await?;
+    let heartbeat = node_steps("heartbeat")?;
+    let now = Utc::now();
     let arrived = now - ChronoDuration::seconds(30);
-    let request = json!({
-        "secretKey": key,
-        "requestHeaders": {},
-        "requestBody": "still here",
-        "ingestionTimestamp": iso(arrived),
-    });
-    let evaluation = job.apply(&request).await?.ok_or("an evaluation")?;
-    assert_eq!(evaluation.monitor_id, monitor.to_string());
-    assert_eq!(evaluation.criteria_met_id, None);
-    let row = kept(&pool, monitor).await?;
-    assert_eq!(row.first_measured_at, None);
-    let as_received = row.as_received.ok_or("the request as received")?;
-    assert_eq!(as_received["requestBody"], "still here");
-    assert_eq!(as_received["incomingRequestReceivedAt"], iso(arrived));
+    let mut monitors = Vec::new();
+    for (stop, has_evaluation) in [
+        (
+            r#"UPDATE "Project" SET "isBlocked" = $2
+               WHERE "_id" = (SELECT "projectId" FROM "Monitor" WHERE "_id" = $1)"#,
+            true,
+        ),
+        (
+            r#"UPDATE "Monitor" SET "disableActiveMonitoring" = $2 WHERE "_id" = $1"#,
+            false,
+        ),
+    ] {
+        let monitor = seed_monitor(&pool, project, &heartbeat, UP).await?;
+        let key = give_key(&pool, monitor, &secret).await?;
+        set_received(&pool, monitor, Some(now - ChronoDuration::minutes(10))).await?;
+        let stopped = |is_stopped: bool| {
+            sqlx::query(stop)
+                .bind(monitor)
+                .bind(is_stopped)
+                .execute(&pool)
+        };
 
-    // The next sweep, which knows no more of it than what was kept, does not take it for silent.
-    block(false).await?;
+        // Kept, and not judged: the monitor was not checked.
+        stopped(true).await?;
+        let request = json!({
+            "secretKey": key,
+            "requestHeaders": {},
+            "requestBody": "still here",
+            "ingestionTimestamp": iso(arrived),
+        });
+        let evaluation = job.apply(&request).await?;
+        let evaluation = evaluation.map(|one| (one.monitor_id, one.criteria_met_id));
+        let nothing_met = has_evaluation.then(|| (monitor.to_string(), None));
+        assert_eq!(evaluation, nothing_met, "{stop}");
+        let row = kept(&pool, monitor).await?;
+        assert_eq!((row.checked_at, row.first_measured_at), (None, None));
+        for latest in [row.readers_copy, row.as_received] {
+            let latest = latest.ok_or("the latest request")?;
+            assert_eq!(latest["requestBody"], "still here", "{stop}");
+            assert_eq!(latest["incomingRequestReceivedAt"], iso(arrived));
+        }
+        stopped(false).await?;
+        monitors.push(monitor);
+    }
+
+    // The next sweep, which knows no more of them than what was kept, takes none for silent.
     let sweep = CheckHeartbeat::new(
         pool.clone(),
         core_evaluator(&pool, &state),
@@ -544,8 +553,48 @@ async fn what_comes_to_a_blocked_project_is_kept_and_counts_once_it_is_unblocked
         Arc::new(LocalCacheBackend::new(100)),
     );
     let ctx = sweep_context(JobDeadline::none());
-    assert_eq!(sweep.sweep(&ctx, now).await?.judged, 1);
-    assert_eq!(status_of(&store, monitor).await?, UP);
+    assert_eq!(sweep.sweep(&ctx, now).await?.judged, 2);
+    for monitor in monitors {
+        assert_eq!(status_of(&store, monitor).await?, UP);
+    }
+    Ok(())
+}
+
+/// A request that says the same as the last one is written once in a while. The first one after a
+/// pause is written at once, with what came of it.
+#[tokio::test]
+async fn the_first_request_after_a_pause_is_shown_as_judged() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let (secret, secrets) = secrets();
+    let (_, state) = domain(&pool);
+    let job = IncomingRequestJob::new(
+        core_evaluator(&pool, &state).with_cache(Arc::new(LocalCacheBackend::new(100))),
+        MonitorKeys::new(pool.clone(), secrets.clone()),
+        SecretGate::new(pool.clone(), secrets.clone(), None),
+    );
+    let project = seed_project(&pool, true).await?;
+    let monitor = seed_monitor(&pool, project, &node_steps("heartbeat")?, UP).await?;
+    let key = give_key(&pool, monitor, &secret).await?;
+    for is_off in [true, false] {
+        sqlx::query(r#"UPDATE "Monitor" SET "disableActiveMonitoring" = $2 WHERE "_id" = $1"#)
+            .bind(monitor)
+            .bind(is_off)
+            .execute(&pool)
+            .await?;
+        let request = json!({
+            "secretKey": key,
+            "requestHeaders": {},
+            "requestBody": "ok",
+            "ingestionTimestamp": iso(Utc::now()),
+        });
+        job.apply(&request).await?;
+        let row = kept(&pool, monitor).await?;
+        let latest = row.readers_copy.ok_or("the latest request")?;
+        assert_eq!(latest["evaluationSummary"].is_object(), !is_off);
+        assert_eq!(row.checked_at.is_some(), !is_off);
+    }
     Ok(())
 }
 

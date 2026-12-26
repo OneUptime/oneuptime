@@ -812,14 +812,18 @@ async fn issue_14213_paused_monitors_record_not_evaluated_and_preserve_arrivals(
         let applied = incoming_job.apply_at(&payload, now).await?;
         assert_eq!(applied, None);
 
-        // Monitor row was NOT overwritten and status stayed UP.
-        let as_received: Option<Value> = sqlx::query_scalar(
-            r#"SELECT "incomingMonitorRequestAsReceived" FROM "Monitor" WHERE "_id" = $1"#,
+        // Kept as the monitor's latest request, without its key. The monitor was not checked.
+        let (as_received, checked_at): (Option<Value>, Option<DateTime<Utc>>) = sqlx::query_as(
+            r#"SELECT "incomingMonitorRequestAsReceived", "incomingRequestMonitorHeartbeatCheckedAt"
+               FROM "Monitor" WHERE "_id" = $1"#,
         )
         .bind(mid)
         .fetch_one(&pool)
         .await?;
-        assert_eq!(as_received, None);
+        let as_received = as_received.ok_or("the request as received")?;
+        assert_eq!(as_received["requestBody"]["status"], "paused-webhook");
+        assert!(!as_received.to_string().contains(&key));
+        assert_eq!(checked_at, None);
 
         // Internal heartbeat sweep re-check while paused must NOT log a duplicate not-evaluated row.
         let own_check = json!({
