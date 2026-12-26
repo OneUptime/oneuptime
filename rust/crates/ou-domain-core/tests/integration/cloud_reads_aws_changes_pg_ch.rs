@@ -285,7 +285,6 @@ impl World {
             &self.pool,
             self.connection_id,
             SECRET,
-            None,
             Some(&reading),
             now,
         )

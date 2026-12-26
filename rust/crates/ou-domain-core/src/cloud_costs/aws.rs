@@ -140,7 +140,7 @@ pub fn cost_region(settings: &ConnectionSettings) -> Option<&'static str> {
 }
 
 /// `getAwsOrganizationsRegion`.
-fn organizations_region(settings: &ConnectionSettings) -> &'static str {
+pub(crate) fn organizations_region(settings: &ConnectionSettings) -> &'static str {
     match connection_partition(settings) {
         "aws-us-gov" => "us-gov-west-1",
         "aws-cn" => "cn-northwest-1",

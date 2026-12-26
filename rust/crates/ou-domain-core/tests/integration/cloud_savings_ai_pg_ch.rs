@@ -61,7 +61,7 @@ async fn handle_aws(
     _body: Bytes,
 ) -> Response {
     let path = uri.path();
-    if path == "/probe" || path.starts_with("/aws/sts/") {
+    if path.starts_with("/aws/sts/") {
         return (
             StatusCode::OK,
             [("content-type", "text/xml")],
@@ -77,6 +77,11 @@ async fn handle_aws(
         .unwrap_or_default();
 
     let payload = match target {
+        "GraniteServiceVersion20100801.ListMetrics" => json!({ "Metrics": [{
+            "Namespace": "AWS/EC2",
+            "MetricName": "CPUUtilization",
+            "Dimensions": [{ "Name": "InstanceId", "Value": "i-0000000000000001" }],
+        }]}),
         "CostOptimizationHubService.ListRecommendations" => {
             json!({ "items": fake.recommendations.lock().clone() })
         }
@@ -515,17 +520,8 @@ async fn connection_read_proposes_acts_without_asking_and_expires_gone_savings()
         ),
     ];
 
-    let probe_url = format!("{base_url}/probe");
     let reading = build_reading(pool.clone(), clickhouse.clone(), base_url)?;
-    let ran = read_single_cloud_connection(
-        &pool,
-        conn_id,
-        SECRET,
-        Some(&probe_url),
-        Some(&reading),
-        now,
-    )
-    .await?;
+    let ran = read_single_cloud_connection(&pool, conn_id, SECRET, Some(&reading), now).await?;
     assert!(ran);
 
     let actions = load_actions(&pool, project_id).await?;

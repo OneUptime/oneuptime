@@ -341,6 +341,18 @@ async fn a4_t5_04_cloud_connection_test_enforces_external_id_probe_session_token
                     "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123456789012</Account><Arn>arn:aws:sts::123456789012:assumed-role/OneUptimeReadOnly/OneUptime</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>".to_string(),
                 );
             }
+            // The account's VM, which reports to CloudWatch.
+            if s.contains("AWS/EC2") {
+                let vm = json!({
+                    "Namespace": "AWS/EC2",
+                    "MetricName": "CPUUtilization",
+                    "Dimensions": [{ "Name": "InstanceId", "Value": "i-0a1b2c3d4e5f60718" }],
+                });
+                return (StatusCode::OK, json!({ "Metrics": [vm] }).to_string());
+            }
+            if s.contains("\"Namespace\"") {
+                return (StatusCode::OK, "{}".to_string());
+            }
             (StatusCode::BAD_REQUEST, "unexpected".to_string())
         }
     }));
@@ -372,9 +384,7 @@ async fn a4_t5_04_cloud_connection_test_enforces_external_id_probe_session_token
     .execute(&pool)
     .await?;
 
-    let client = LiveCloudConnectionClient::new(pool.clone())
-        .with_clouds(clouds.clone())
-        .with_probe_override_url(&base);
+    let client = LiveCloudConnectionClient::new(pool.clone()).with_clouds(clouds.clone());
     let ctx = ConnectionTestContext {
         project_id: Some(project_id_str.clone()),
         encryption_secret: None,
@@ -427,17 +437,13 @@ async fn a4_t5_04_cloud_connection_test_enforces_external_id_probe_session_token
         .await?;
     assert_eq!(res_fixed["status"], "pass", "{res_fixed}");
     assert_eq!(res_fixed["accounts"], json!(["123456789012"]));
+    assert_eq!(res_fixed["resourceCount"], 1, "{res_fixed}");
 
     // Subsequent read via shared Clouds now succeeds immediately with ONLY 1 AssumeRole (no re-probe)!
     let calls_after_fix = assume_calls.load(Ordering::SeqCst);
-    let read_ok = savings_aws::sign_in(
-        &clouds.with_aws_sts_override(&base),
-        &read_settings,
-        "us-east-1",
-        "",
-    )
-    .await
-    .map_err(|e| e.message)?;
+    let read_ok = savings_aws::sign_in(&clouds, &read_settings, "us-east-1", "")
+        .await
+        .map_err(|e| e.message)?;
     assert_eq!(read_ok.keys().access_key_id, "ASIATEMP123");
     assert_eq!(
         assume_calls.load(Ordering::SeqCst),

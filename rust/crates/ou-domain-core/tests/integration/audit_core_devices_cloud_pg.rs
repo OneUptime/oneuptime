@@ -52,6 +52,8 @@ use ou_domain_core::cloud_reads::readings::{
     collect as collect_readings, from_streamed, merge_collected_readings, write_from_payloads,
     write_from_payloads_with_streamed, write_reason, Collected, Held, WriteReason,
 };
+use ou_domain_core::cloud_savings::aws::AwsKeys;
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::cloud_tags::rules::Rule as CloudTagRule;
 use ou_domain_core::cloud_tags::suggestions::{
     find_missing as find_missing_cloud_tags, Subject as CloudTagSubject, CLOUDFORMATION_STACK_TAG,
@@ -111,6 +113,16 @@ fn make_rsa_pem() -> TestResult<String> {
             .collect::<Vec<_>>()
             .join("\n")
     ))
+}
+
+/// Every cloud, answered at a local address.
+fn clouds_at(base: &str) -> Result<Clouds, String> {
+    let of_the_server = AwsKeys {
+        access_key_id: "AKIASERVER".to_string(),
+        secret_access_key: "server-secret".to_string(),
+        session_token: None,
+    };
+    Clouds::local(base, of_the_server)
 }
 
 async fn insert_user(pool: &PgPool, email: &str, name: &str) -> TestResult<Uuid> {
@@ -234,7 +246,7 @@ async fn live_cloud_connection_client_tests_aws_azure_gcp_read_now_and_ai_access
         ou_domain_core::live_clients::derive_aws_external_id(&project_id.to_string());
     let stub = Router::new()
         .route(
-            "/",
+            "/aws/sts/{region}/",
             any(move |body: Bytes| {
                 let expected_ext_id = expected_ext_id.clone();
                 async move {
@@ -262,7 +274,18 @@ async fn live_cloud_connection_client_tests_aws_azure_gcp_read_now_and_ai_access
             }),
         )
         .route(
-            "/{tenant}/oauth2/v2.0/token",
+            "/aws/monitoring/{region}/",
+            any(|| async {
+                json!({"Metrics": [{
+                    "Namespace": "AWS/EC2",
+                    "MetricName": "CPUUtilization",
+                    "Dimensions": [{"Name": "InstanceId", "Value": "i-0a1b2c3d4e5f60718"}]
+                }]})
+                .to_string()
+            }),
+        )
+        .route(
+            "/azure-login/{tenant}/oauth2/v2.0/token",
             any(|Path(tenant): Path<String>| async move {
                 if tenant == "bad.tenant.test" {
                     return (
@@ -277,7 +300,7 @@ async fn live_cloud_connection_client_tests_aws_azure_gcp_read_now_and_ai_access
             }),
         )
         .route(
-            "/subscriptions",
+            "/azure/subscriptions",
             any(|| async {
                 (
                     StatusCode::OK,
@@ -292,14 +315,14 @@ async fn live_cloud_connection_client_tests_aws_azure_gcp_read_now_and_ai_access
             }),
         )
         .route(
-            "/subscriptions/{sub}/resources",
+            "/azure/subscriptions/{sub}/resources",
             any(|| async {
                 (
                     StatusCode::OK,
                     json!({
                         "value": [
-                            {"type": "Microsoft.Compute/virtualMachines", "location": "eastus"},
-                            {"type": "Microsoft.Web/sites", "location": "westus"}
+                            {"id": "/subscriptions/sub-1/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/web-01", "name": "web-01", "type": "Microsoft.Compute/virtualMachines", "location": "eastus"},
+                            {"id": "/subscriptions/sub-1/resourceGroups/web/providers/Microsoft.Web/sites/shop", "name": "shop", "type": "Microsoft.Web/sites", "location": "westus"}
                         ]
                     })
                     .to_string(),
@@ -307,7 +330,7 @@ async fn live_cloud_connection_client_tests_aws_azure_gcp_read_now_and_ai_access
             }),
         )
         .route(
-            "/token",
+            "/gcp-token",
             any(|| async {
                 (
                     StatusCode::OK,
@@ -316,14 +339,19 @@ async fn live_cloud_connection_client_tests_aws_azure_gcp_read_now_and_ai_access
             }),
         )
         .route(
-            "/v3/projects/{proj}/metricDescriptors",
+            "/gcp-monitoring/projects/{proj}/timeSeries",
             any(|Path(proj): Path<String>| async move {
                 if proj == "denied-proj" {
                     return (StatusCode::FORBIDDEN, "{}".to_string());
                 }
                 (
                     StatusCode::OK,
-                    json!({"metricDescriptors": [{"type": "compute.googleapis.com/instance/cpu/utilization"}]}).to_string(),
+                    json!({"timeSeries": [{
+                        "metric": {"type": "compute.googleapis.com/instance/cpu/utilization"},
+                        "resource": {"type": "gce_instance", "labels": {"project_id": proj, "instance_id": "4567", "zone": "europe-west1-b"}},
+                        "points": [{"interval": {"endTime": "2026-12-01T10:00:00Z"}, "value": {"doubleValue": 0.25}}]
+                    }]})
+                    .to_string(),
                 )
             }),
         );
@@ -335,7 +363,7 @@ async fn live_cloud_connection_client_tests_aws_azure_gcp_read_now_and_ai_access
     });
 
     let client = LiveCloudConnectionClient::new(pool.clone())
-        .with_probe_override_url(format!("http://{addr}"))
+        .with_clouds(clouds_at(&format!("http://{addr}"))?)
         .with_encryption_secrets(ENC_SECRET, None);
 
     let ctx = ConnectionTestContext {
@@ -2198,7 +2226,7 @@ async fn live_cloud_client_error_branches_fleet_reader_hosts_and_probe_capacity_
     )
     .is_err());
 
-    // 2. Local Axum driving EVERY AWS, Azure, and GCP error/warn branch in LiveCloudConnectionClient
+    // 2. Local Axum answering a test of a connection as each cloud refuses it, or has nothing
     let scenario = Arc::new(Mutex::new("ok".to_string()));
     let sc = Arc::clone(&scenario);
     let app = Router::new().fallback(any(move |uri: axum::http::Uri, body: Bytes| {
@@ -2225,7 +2253,7 @@ async fn live_cloud_client_error_branches_fleet_reader_hosts_and_probe_capacity_
                     _ => (StatusCode::OK, json!({"access_token": "az-tok", "expires_in": 3600}).to_string()),
                 };
             }
-            if rest == "subscriptions" {
+            if rest == "azure/subscriptions" {
                 return match mode.as_str() {
                     "az_sub_401" => (StatusCode::UNAUTHORIZED, "unauth".to_string()),
                     "az_sub_403" => (StatusCode::FORBIDDEN, "forbid".to_string()),
@@ -2238,7 +2266,7 @@ async fn live_cloud_client_error_branches_fleet_reader_hosts_and_probe_capacity_
             if rest.contains("/resources") {
                 return (StatusCode::OK, json!({"value": []}).to_string());
             }
-            if rest == "token" {
+            if rest == "gcp-token" {
                 return match mode.as_str() {
                     "gcp_tok_400" => (StatusCode::BAD_REQUEST, json!({"error": "invalid_grant", "error_description": "revoked"}).to_string()),
                     "gcp_tok_429" => (StatusCode::TOO_MANY_REQUESTS, json!({"error": "rate"}).to_string()),
@@ -2247,11 +2275,11 @@ async fn live_cloud_client_error_branches_fleet_reader_hosts_and_probe_capacity_
                     _ => (StatusCode::OK, json!({"access_token": "gcp-tok", "expires_in": 3600}).to_string()),
                 };
             }
-            if rest.contains("metricDescriptors") {
+            if rest.ends_with("/timeSeries") {
                 return match mode.as_str() {
                     "gcp_md_403" => (StatusCode::FORBIDDEN, "denied".to_string()),
                     "gcp_md_500" => (StatusCode::INTERNAL_SERVER_ERROR, "err".to_string()),
-                    _ => (StatusCode::OK, json!({"metricDescriptors": []}).to_string()),
+                    _ => (StatusCode::OK, "{}".to_string()),
                 };
             }
             (StatusCode::OK, "{}".to_string())
@@ -2264,7 +2292,7 @@ async fn live_cloud_client_error_branches_fleet_reader_hosts_and_probe_capacity_
     });
 
     let client = LiveCloudConnectionClient::new(pool.clone())
-        .with_probe_override_url(&base)
+        .with_clouds(clouds_at(&base)?)
         .with_encryption_secrets(ENC_SECRET, None);
     let ctx = ConnectionTestContext {
         project_id: Some(pid_str.clone()),
@@ -2319,12 +2347,13 @@ async fn live_cloud_client_error_branches_fleet_reader_hosts_and_probe_capacity_
         ("az_tok_401", "fail", "authentication"),
         ("az_tok_429", "fail", "rate-limited"),
         ("az_tok_500", "fail", "unavailable"),
-        ("az_tok_empty", "fail", "authentication"),
+        ("az_tok_empty", "fail", "settings"),
         ("az_sub_401", "fail", "authentication"),
         ("az_sub_403", "fail", "permission"),
         ("az_sub_429", "fail", "rate-limited"),
         ("az_sub_500", "fail", "unavailable"),
-        ("az_sub_empty", "warn", "permission"),
+        // An app that may read no subscription reads nothing.
+        ("az_sub_empty", "fail", "permission"),
         ("ok", "warn", ""),
     ] {
         *scenario.lock() = mode.to_string();
@@ -2335,7 +2364,7 @@ async fn live_cloud_client_error_branches_fleet_reader_hosts_and_probe_capacity_
         }
     }
 
-    // GCP token, missing project_id warn, metricDescriptors 403/500/empty warn
+    // GCP token, metrics refused, no metrics, a key without a project
     let pem = make_rsa_pem()?;
     let gcp_sa_no_proj = json!({
         "type": "service_account",
