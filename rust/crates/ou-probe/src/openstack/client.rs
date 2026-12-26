@@ -15,6 +15,7 @@ use crate::openstack::types::{
     OpenStackCollectionErrorCode, OpenStackServiceOutcome, OpenStackServiceType,
 };
 use async_trait::async_trait;
+use ou_openstack::instance_metrics::InstanceMetricsMode;
 use parking_lot::Mutex;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{Map, Value};
@@ -1272,11 +1273,11 @@ pub fn get_openstack_slow_service_every_minutes(collection_interval_in_minutes: 
 }
 
 pub fn is_openstack_summary_mode(
-    mode: &str,
+    mode: InstanceMetricsMode,
     instance_count: usize,
     instance_limit: Option<usize>,
 ) -> bool {
-    mode != "All"
+    mode != InstanceMetricsMode::All
         && instance_count > instance_limit.unwrap_or(OPENSTACK_SUMMARY_MODE_INSTANCE_LIMIT)
 }
 
