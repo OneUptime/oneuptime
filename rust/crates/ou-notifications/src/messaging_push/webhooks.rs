@@ -1,4 +1,5 @@
 use super::*;
+use crate::custom_channel::CUSTOM_CHANNEL_USER_AGENT;
 use crate::no_answer::WhyNoAnswer;
 use ou_runtime::job_places::WaitsOutside;
 use rustls::CertificateError as Problem;
@@ -371,7 +372,7 @@ pub struct SignedWebhookDelivery {
     pub response_body: Option<String>,
 }
 
-/// User-Agent of every outgoing webhook (Node `WebhookService.ts`).
+/// User-Agent of the webhooks of persons and projects (Node `WebhookService.ts`).
 pub const WEBHOOK_USER_AGENT: &str = "OneUptime-Webhook/1.0";
 /// What a message calls the server a webhook goes to.
 const WEBHOOK_ENDPOINT: &str = "Webhook endpoint";
@@ -778,7 +779,8 @@ pub async fn send_signed_webhook_checked(
     .await
 }
 
-/// Who a signed post goes to, which decides what is sent again, and when.
+/// Who a signed post goes to, which decides what is sent again, and when, and the name it is
+/// sent under.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Receiver {
     /// The webhook of a person or a project.
@@ -788,6 +790,14 @@ enum Receiver {
 }
 
 impl Receiver {
+    /// The `User-Agent` of its requests, which a firewall may let them in by.
+    const fn user_agent(self) -> &'static str {
+        match self {
+            Self::Webhook => WEBHOOK_USER_AGENT,
+            Self::CustomChannel => CUSTOM_CHANNEL_USER_AGENT,
+        }
+    }
+
     /// Whether one that answered `code` is asked again.
     const fn may_take_it_after(self, code: u16) -> bool {
         is_retryable_webhook_status(code) || (matches!(self, Self::CustomChannel) && code == 408)
@@ -858,7 +868,7 @@ async fn send_signed_post(post: SignedPost<'_>) -> Result<CheckedWebhookDelivery
     );
     headers.insert(
         http::header::USER_AGENT,
-        HeaderValue::from_static(WEBHOOK_USER_AGENT),
+        HeaderValue::from_static(to.user_agent()),
     );
     if let Some(ev) = event_type.filter(|s| !s.is_empty()) {
         headers.insert(
