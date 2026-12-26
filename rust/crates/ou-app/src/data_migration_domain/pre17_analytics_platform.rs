@@ -29,7 +29,7 @@ use ou_workers::execution::{
     PgCronLeaseStore,
 };
 use ou_workers::executors::telemetry::{
-    build_pa_retention_buckets, subtract_calendar_months, PaRetentionBucket,
+    build_pa_retention_buckets, product_analytics_kept_since, PaRetentionBucket,
 };
 use ou_workers::ExecutorDeps;
 use serde_json::Value;
@@ -854,7 +854,7 @@ fn ch_datetime64_ms(dt: DateTime<Utc>) -> String {
 }
 
 pub(crate) fn build_pa_keep_predicate(now: DateTime<Utc>, apps: &[(Uuid, Option<i32>)]) -> String {
-    let floor = subtract_calendar_months(now, PA_MAX_RETENTION_MONTHS);
+    let floor = product_analytics_kept_since(now, PA_MAX_RETENTION_MONTHS);
     let mut clauses = vec![format!(
         "startTime >= toDateTime64('{}', 3, 'UTC')",
         ch_datetime64_ms(floor)
@@ -863,7 +863,7 @@ pub(crate) fn build_pa_keep_predicate(now: DateTime<Utc>, apps: &[(Uuid, Option<
     for bucket in build_pa_retention_buckets(apps) {
         match bucket {
             PaRetentionBucket::Only { months, app_ids } => {
-                let cutoff = subtract_calendar_months(now, months);
+                let cutoff = product_analytics_kept_since(now, months);
                 for chunk in app_ids.chunks(PA_IDS_PER_CHUNK) {
                     let list = chunk
                         .iter()
@@ -880,7 +880,7 @@ pub(crate) fn build_pa_keep_predicate(now: DateTime<Utc>, apps: &[(Uuid, Option<
                 months,
                 excluded_app_ids,
             } => {
-                let cutoff = subtract_calendar_months(now, months);
+                let cutoff = product_analytics_kept_since(now, months);
                 if excluded_app_ids.is_empty() {
                     clauses.push(format!(
                         "NOT (startTime < toDateTime64('{}', 3, 'UTC'))",
@@ -1025,7 +1025,7 @@ async fn backfill_product_analytics_from_kept_sessions(
         .filter(|s| is_eight_digits(s));
 
     let now = Utc::now();
-    let floor = subtract_calendar_months(now, PA_MAX_RETENTION_MONTHS);
+    let floor = product_analytics_kept_since(now, PA_MAX_RETENTION_MONTHS);
 
     let app_rows = sqlx::query(
         r#"SELECT "_id", "productAnalyticsRetentionInMonths"
@@ -1288,6 +1288,34 @@ mod tests {
             assert_eq!(list[499], "live-497");
         }
         assert!(merge_test_pages_acknowledged_before(&existing, &["live-0".to_string()]).is_none());
+    }
+
+    /// The copy keeps the months that the job which enforces the retention keeps on that day.
+    #[test]
+    fn an_upgrade_copies_the_whole_months_an_application_keeps(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (short, long) = (Uuid::from_u128(3), Uuid::from_u128(25));
+        let choices = [(short, Some(3)), (long, Some(25))];
+        for (now, first_of_all, first_of_three, first_of_thirteen) in [
+            ("2026-12-31T23:59:59Z", "2024-12", "2026-10", "2025-12"),
+            ("2027-01-01T00:00:00Z", "2025-01", "2026-11", "2026-01"),
+        ] {
+            let since = |month: &str| format!("toDateTime64('{month}-01 00:00:00.000', 3, 'UTC')");
+            let expected = [
+                format!("startTime >= {}", since(first_of_all)),
+                format!(
+                    "NOT (startTime < {} AND rumApplicationId IN ('{short}'))",
+                    since(first_of_three)
+                ),
+                format!(
+                    "NOT (startTime < {} AND rumApplicationId NOT IN ('{short}', '{long}'))",
+                    since(first_of_thirteen)
+                ),
+            ];
+            let predicate = build_pa_keep_predicate(now.parse()?, &choices);
+            assert_eq!(predicate, expected.join(" AND "), "{now}");
+        }
+        Ok(())
     }
 
     #[test]

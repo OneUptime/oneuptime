@@ -5,7 +5,7 @@ use super::*;
 use crate::cron::HandlerError;
 use crate::execution::{CronRunReport, JobDeadline};
 use crate::executors::support::{failed, ExecutorDeps};
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, Months, NaiveTime, Utc};
 use futures::stream::{self, StreamExt};
 use ou_cache::{CacheBackend, CacheStructures};
 use ou_config::EnvSource;
@@ -84,30 +84,17 @@ pub fn normalize_pa_retention_months(raw: Option<i32>) -> i32 {
     }
 }
 
-/// Subtracts exact calendar months in UTC, clamping the day to the target month's
-/// last day (e.g. March 31 - 1 month = Feb 28/29), matching JS `setUTCMonth`.
-pub fn subtract_calendar_months(now: DateTime<Utc>, months: i32) -> DateTime<Utc> {
-    let total_months = now.year() * 12 + (now.month() as i32 - 1) - months.max(1);
-    let target_year = total_months.div_euclid(12);
-    let target_month = (total_months.rem_euclid(12) + 1) as u32;
-    let max_day = days_in_month(target_year, target_month);
-    let day = now.day().min(max_day);
-    let date =
-        NaiveDate::from_ymd_opt(target_year, target_month, day).unwrap_or_else(|| now.date_naive());
-    let naive_dt = date.and_time(now.time());
-    DateTime::<Utc>::from_naive_utc_and_offset(naive_dt, Utc)
-}
-
-pub(super) fn days_in_month(year: i32, month: u32) -> u32 {
-    let (next_y, next_m) = if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    };
-    NaiveDate::from_ymd_opt(next_y, next_m, 1)
-        .and_then(|d| d.pred_opt())
-        .map(|d| d.day())
-        .unwrap_or(28)
+/// The first moment that an application which keeps `months` still keeps: the start, in UTC, of
+/// the month that lies one less than that many before the running one. So a month is removed
+/// whole, on the first day of the month that ends its time, as the tables' own TTL removes it
+/// after 25 months (`getProductAnalyticsRetentionCutoff`).
+pub fn product_analytics_kept_since(now: DateTime<Utc>, months: i32) -> DateTime<Utc> {
+    let today = now.date_naive();
+    let this_month = today.with_day(1).unwrap_or(today);
+    let before = u32::try_from(months).unwrap_or_default().saturating_sub(1);
+    let first = this_month.checked_sub_months(Months::new(before));
+    let first = first.unwrap_or(this_month);
+    first.and_time(NaiveTime::MIN).and_utc()
 }
 
 /// Retention bucket: either specific custom-retention apps (`Only`) or every app
@@ -158,13 +145,14 @@ pub fn build_pa_retention_buckets(apps: &[(Uuid, Option<i32>)]) -> Vec<PaRetenti
 }
 
 /// Enforces per-application (and deleted/disabled default-13m) Product Analytics
-/// retention on `*Local ON CLUSTER` ClickHouse tables (`#14441`, `#16596`):
+/// retention on `*Local ON CLUSTER` ClickHouse tables (`#14441`, `#16596`), as of `now`:
 /// - Uses a long DDL HTTP request timeout (>= 300s) and `distributed_ddl_task_timeout`
 ///   so `ALTER TABLE ... DELETE` mutations do not time out at the 58s interactive ceiling.
 /// - Isolates per-table / per-bucket errors via `report.partial(...)` so remaining
 ///   tables and expired session replay blob cleanup always run.
 pub(super) async fn enforce_product_analytics_retention(
     deps: &ExecutorDeps,
+    now: DateTime<Utc>,
     deadline: &JobDeadline,
     report: &CronRunReport,
 ) -> Result<u64, HandlerError> {
@@ -214,7 +202,6 @@ pub(super) async fn enforce_product_analytics_retention(
 
     let db = ch.database();
     let cluster_clause = clickhouse_on_cluster_clause(deps, ch).await;
-    let now = Utc::now();
     let buckets = build_pa_retention_buckets(&apps);
     let mut mutations_issued = 0u64;
     let mut targets_ok = 0u64;
@@ -241,33 +228,28 @@ pub(super) async fn enforce_product_analytics_retention(
             PaRetentionBucket::AllBut { months, .. } => *months,
         };
 
-        let cutoff_dt = subtract_calendar_months(now, months);
-        let cutoff_ts = cutoff_dt.format("%Y-%m-%d %H:%M:%S").to_string();
-        // RumProductAnalyticsUserV1Local stores `month` (DateTime at 1st of month 00:00:00 UTC).
-        let cutoff_month = cutoff_dt.format("%Y-%m-01 00:00:00").to_string();
-
+        let kept_since = product_analytics_kept_since(now, months);
+        let cutoff = kept_since.format("%Y-%m-%d %H:%M:%S").to_string();
         let targets = [
             (
                 "RumProductAnalyticsEventV1",
                 "RumProductAnalyticsEventV1Local",
                 "time",
-                cutoff_ts.as_str(),
             ),
             (
                 "RumProductAnalyticsSessionV1",
                 "RumProductAnalyticsSessionV1Local",
                 "startTime",
-                cutoff_ts.as_str(),
             ),
+            // Its rows are those of a month, dated at its start.
             (
                 "RumProductAnalyticsUserV1",
                 "RumProductAnalyticsUserV1Local",
                 "month",
-                cutoff_month.as_str(),
             ),
         ];
 
-        let push_where = |stmt: &mut Statement, time_col: &str, cutoff: &str| {
+        let push_where = |stmt: &mut Statement, time_col: &str| {
             match &bucket {
                 PaRetentionBucket::Only { app_ids, .. } => {
                     stmt.push_sql("rumApplicationId IN ");
@@ -285,7 +267,7 @@ pub(super) async fn enforce_product_analytics_retention(
                 }
             }
             stmt.push_sql(&format!(" AND {time_col} < toDateTime("));
-            stmt.push_param(ChParamType::String, cutoff);
+            stmt.push_param(ChParamType::String, cutoff.as_str());
             stmt.push_sql(")");
         };
 
@@ -294,14 +276,14 @@ pub(super) async fn enforce_product_analytics_retention(
             ..QuerySettings::default()
         };
 
-        for (dist_table, local_table, time_col, cutoff) in targets {
+        for (dist_table, local_table, time_col) in targets {
             if deadline.has_passed() {
                 break;
             }
             let mut probe_stmt = Statement::from_sql("SELECT 1 AS found FROM ");
             probe_stmt.push_identifier(db);
             probe_stmt.push_sql(&format!(".{dist_table} WHERE "));
-            push_where(&mut probe_stmt, time_col, cutoff);
+            push_where(&mut probe_stmt, time_col);
             probe_stmt.push_sql(" LIMIT 1");
             let rows = match ch
                 .query_statement_rows::<ProbeRow>(&probe_stmt, &probe_settings)
@@ -325,7 +307,7 @@ pub(super) async fn enforce_product_analytics_retention(
             let mut delete_stmt = Statement::from_sql("ALTER TABLE ");
             delete_stmt.push_identifier(db);
             delete_stmt.push_sql(&format!(".{local_table}{cluster_clause} DELETE WHERE "));
-            push_where(&mut delete_stmt, time_col, cutoff);
+            push_where(&mut delete_stmt, time_col);
             match ddl_ch.execute_statement(&delete_stmt, &ddl_settings).await {
                 Ok(_) => {
                     mutations_issued = mutations_issued.saturating_add(1);

@@ -134,7 +134,8 @@ impl DomainJobExecutor for TelemetryExecutor {
                 self.compute_rules(RecordingRuleSource::Traces, ctx).await?
             }
             "Rum:EnforceProductAnalyticsRetention" => {
-                enforce_product_analytics_retention(&self.deps, &ctx.deadline, &ctx.report).await?
+                let (now, report) = (Utc::now(), &ctx.report);
+                enforce_product_analytics_retention(&self.deps, now, &ctx.deadline, report).await?
             }
             "Rum:FinalizeEndedSessions" => self.finish_sessions(FinalizeMode::Ended, ctx).await?,
             "Rum:FinalizeSessions" => self.finish_sessions(FinalizeMode::IdleTimeout, ctx).await?,
