@@ -35,7 +35,8 @@ const MAX_ACCESS_ENTRIES_PER_STORE: usize = 1000;
 const ACCESS_STORES_PER_BATCH: usize = 100;
 /// The most rows one statement writes.
 const ROWS_PER_STATEMENT: usize = 500;
-/// The most traced entries one project keeps (`MAX_TRACED_ACCESS_ENTRIES`).
+/// The most traced entries one project keeps (`MAX_TRACED_ACCESS_ENTRIES`). At the limit new ones
+/// are not added; those there are stay.
 const MAX_TRACED_ACCESS_ENTRIES: usize = 10_000;
 /// How far the service map's last sight of a call must move from its entry's last use before
 /// that is written again (`TRACED_USE_REFRESH_IN_MS`).
@@ -309,7 +310,7 @@ pub fn traced_entry(use_: &TracedUse) -> AccessEntry {
 /// shows. The map can name one call twice: the sighting it saw last is kept.
 fn plan_traced(uses: &[TracedUse], current: &[AccessRow], not_seen_since: DateTime<Utc>) -> Writes {
     let mut wanted: BTreeMap<(Uuid, String), AccessEntry> = BTreeMap::new();
-    for use_ in uses.iter().take(MAX_TRACED_ACCESS_ENTRIES) {
+    for use_ in uses {
         let entry = traced_entry(use_);
         let key = (use_.data_store_id, entry.key());
         if wanted
@@ -347,6 +348,10 @@ fn plan_traced(uses: &[TracedUse], current: &[AccessRow], not_seen_since: DateTi
         .filter(|row| !wanted.contains_key(&(row.data_store_id, row.access_key.clone())))
         .map(|row| row.id)
         .collect();
+    let kept = current.len() - writes.removed.len();
+    writes
+        .creates
+        .truncate(MAX_TRACED_ACCESS_ENTRIES.saturating_sub(kept));
     writes
 }
 
@@ -539,8 +544,8 @@ pub async fn sync_read_access(
 }
 
 /// `DataSecurityTracedAccess.sync`: the services seen using each store, as who can reach it.
-/// Only after a read of the service map that worked: one whose service no longer calls the
-/// store is removed.
+/// Only after a read of the whole service map: one whose service no longer calls the store is
+/// removed.
 pub async fn sync_traced_access(
     pool: &PgPool,
     project_id: Uuid,
@@ -678,5 +683,30 @@ mod tests {
         let stopped = plan_traced(&[], rows, at(-12));
         assert_eq!(stopped.removed, vec![known.id]);
         assert_eq!(plan_traced(&[use_at(0)], &[], at(-12)).creates.len(), 1);
+    }
+
+    #[test]
+    fn a_project_at_the_limit_keeps_the_entries_of_services_that_still_call() {
+        let store = Uuid::new_v4();
+        let uses: Vec<TracedUse> = (0..=MAX_TRACED_ACCESS_ENTRIES)
+            .map(|number| TracedUse {
+                data_store_id: store,
+                service_id: None,
+                service_name: format!("service {number}"),
+                seen_at: at(0),
+            })
+            .collect();
+        let rows: Vec<AccessRow> = uses
+            .iter()
+            .rev()
+            .take(2)
+            .map(|use_| AccessRow {
+                is_seen_in_traces: true,
+                ..row(store, &traced_entry(use_), at(0))
+            })
+            .collect();
+        let writes = plan_traced(&uses, &rows, at(-12));
+        assert!(writes.removed.is_empty());
+        assert_eq!(writes.creates.len(), MAX_TRACED_ACCESS_ENTRIES - rows.len());
     }
 }
