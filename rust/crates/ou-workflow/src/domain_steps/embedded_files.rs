@@ -9,6 +9,8 @@
 
 use ou_markdown::{get_inline_image_type_of_base64, is_base64_byte, InlineImageMimeType};
 
+use crate::js;
+
 /// A run of base64 at least this long is a file with no `data:` URL around it: text has no word
 /// this long, and a hash, a token or a key is far shorter.
 const MIN_ENCODED_RUN: usize = 1_024;
@@ -79,7 +81,7 @@ impl LeftOut {
         if self.images > 0 {
             said.push(format!(
                 "Left out {} embedded {} ({}): AI reads text, not images.",
-                with_thousands(self.images),
+                js::with_thousands(self.images),
                 if self.images == 1 { "image" } else { "images" },
                 size(self.image_bytes)
             ));
@@ -214,23 +216,10 @@ fn note(what: &str, name: Option<&str>, bytes: usize) -> String {
 fn size(bytes: usize) -> String {
     match bytes {
         1 => "1 byte".to_string(),
-        0..1_024 => format!("{} bytes", with_thousands(bytes)),
-        1_024..1_048_576 => format!("{} KB", with_thousands((bytes + 512) / 1_024)),
+        0..1_024 => format!("{} bytes", js::with_thousands(bytes)),
+        1_024..1_048_576 => format!("{} KB", js::with_thousands((bytes + 512) / 1_024)),
         _ => format!("{} MB", (bytes as f64 / 104_857.6).round() / 10.0),
     }
-}
-
-/// 1234567 as "1,234,567".
-fn with_thousands(value: usize) -> String {
-    let digits = value.to_string();
-    let mut written = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            written.push(',');
-        }
-        written.push(digit);
-    }
-    written
 }
 
 #[cfg(test)]

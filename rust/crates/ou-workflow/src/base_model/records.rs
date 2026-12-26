@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::components::CustomFieldMergeUpdate;
+use crate::step_log::StepLog;
 
 /// The IDs of the records a Many step acts on.
 async fn page_ids(
@@ -28,7 +29,7 @@ pub(super) async fn find(
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
     principal: &RunPrincipal,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> Result<Value, StepError> {
     let project_id = principal.project_id.as_str();
     let query = read_query(args, table, project_id)?;
@@ -298,7 +299,7 @@ async fn read_owners_on_create(
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
     principal: &RunPrincipal,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> (Vec<String>, Vec<String>) {
     let mut user_ids = Vec::new();
     let mut user_emails = Vec::new();
@@ -424,7 +425,7 @@ pub(super) async fn create_one(
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
     principal: &RunPrincipal,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> Result<Value, StepError> {
     let project_id = principal.project_id.as_str();
     let template_id = read_incident_template_id(table, args)?;
@@ -522,7 +523,7 @@ pub(super) async fn create_many(
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
     principal: &RunPrincipal,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> Result<Value, StepError> {
     let project_id = principal.project_id.as_str();
     let Some(list) = args.get("json-array").filter(js::is_truthy) else {
@@ -563,7 +564,7 @@ pub(super) async fn update(
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
     principal: &RunPrincipal,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> Result<Value, StepError> {
     let project_id = principal.project_id.as_str();
     let data = read_record(args, "data", "Data (JSON Object)", table)?;
@@ -627,7 +628,7 @@ pub(super) async fn delete(
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
     principal: &RunPrincipal,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> Result<Value, StepError> {
     let project_id = principal.project_id.as_str();
     let query = read_query(args, table, project_id)?;

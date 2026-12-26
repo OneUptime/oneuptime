@@ -14,17 +14,20 @@ use ou_workflow::components::IntegrationBackend;
 use ou_workflow::engine::{enqueue_workflow_run, EnqueuedWorkflowRun, WorkflowStore};
 use ou_workflow::types::{
     ExecuteWorkflowRequest, WorkflowError, WorkflowLogRecord, WorkflowRunAs, WorkflowStatus,
-    WorkflowStepTraceEntry, WorkflowVariableType,
+    WorkflowVariableType,
 };
 use ou_workflow::workflow_store::{status_text, workflow_graph};
 use ou_workflow::{
     ApprovalStore, InMemoryBaseModelStore, InMemoryWorkflowQueue, NoopOAuth2Refresher,
-    PgWorkflowStore, WorkflowEngine, WorkflowEngineConfig, WorkflowEngineParts,
+    PgWorkflowStore, RecordingIntegrationBackend, WorkflowEngine, WorkflowEngineConfig,
+    WorkflowEngineParts, WorkflowStepTrace, WorkflowStepTraceEntry,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
+
+use crate::workflow_engine_suite::lines_of;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
@@ -626,7 +629,7 @@ fn run(project: &str, workflow: &str, values: Value) -> WorkflowLogRecord {
         workflow_id: workflow.to_string(),
         workflow_status: WorkflowStatus::Scheduled,
         logs: "Workflow Scheduled.".to_string(),
-        step_trace: Vec::new(),
+        step_trace: WorkflowStepTrace::default(),
         trigger_values: values.into(),
         resume_data: None,
         resume_at: None,
@@ -703,18 +706,16 @@ async fn a_run_is_written_where_nodes_dashboard_reads_it() -> TestResult {
     running.started_at = Some(now);
     running.resume_at = Some(now + Duration::minutes(5));
     running.resume_data = Some(json!({ "pendingStack": ["log-1"] }));
-    running.step_trace = vec![WorkflowStepTraceEntry {
+    running.step_trace.push(WorkflowStepTraceEntry {
         node_id: "sleep-1".to_string(),
         component_id: "sleep".to_string(),
-        status: "Waiting".to_string(),
+        title: "Sleep".to_string(),
+        status: "Success".to_string(),
+        started_at: now,
+        completed_at: now,
         execute_port: "out".to_string(),
-        arguments: json!({}),
-        return_values: json!({}),
-        warnings: Vec::new(),
-        error_message: None,
-        finished_at: now,
-        stored: None,
-    }];
+        ..WorkflowStepTraceEntry::default()
+    });
     store.store.save_log(running).await?;
     let read = store.store.get_log(&log.id).await?.ok_or("the run")?;
     assert_eq!(read.workflow_status, WorkflowStatus::Waiting);
@@ -1365,7 +1366,7 @@ async fn what_a_run_did_before_it_waited_stays_on_its_row() -> TestResult {
             built_step("after", "send-email", json!({ "subject": "after" })),
         ],
         "edges": [
-            { "source": "start", "sourceHandle": "out", "target": "before" },
+            { "source": "start", "sourceHandle": "success", "target": "before" },
             { "source": "before", "sourceHandle": "out", "target": "wait" },
             { "source": "wait", "sourceHandle": "out", "target": "after" },
         ],
@@ -1480,7 +1481,7 @@ async fn a_run_can_be_run_again_only_with_what_it_started_with() -> TestResult {
             built_step("start", "manual", json!({})),
             built_step("say", "log", json!({ "value": "hi" })),
         ],
-        "edges": [{ "source": "start", "sourceHandle": "out", "target": "say" }],
+        "edges": [{ "source": "start", "sourceHandle": "success", "target": "say" }],
     });
     let workflow = seed_workflow(pool, &project, json!({ "graph": graph })).await?;
     let queue = Arc::new(InMemoryWorkflowQueue::default());
@@ -1528,5 +1529,63 @@ async fn a_run_can_be_run_again_only_with_what_it_started_with() -> TestResult {
             not_again,
         ]
     );
+    Ok(())
+}
+
+/// The log of a test run opens with who started it, in the queue as after the run. The name is
+/// theirs to choose, so it stays on that one line.
+#[tokio::test]
+async fn a_test_runs_log_opens_with_who_started_it() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let pool = &store.pool;
+    let project = seed_project(pool).await?;
+    let graph = json!({ "nodes": [built_step("start", "manual", json!({}))], "edges": [] });
+    let columns = json!({ "graph": graph, "isEnabled": false });
+    let workflow = seed_workflow(pool, &project, columns).await?;
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let engine = engine_on(
+        &store,
+        &queue,
+        Arc::new(RecordingIntegrationBackend::default()),
+    );
+    for (email, name, started_by) in [
+        ("ann@example.com", Some("Ann\n  Fox"), "Ann Fox"),
+        ("ben@example.com", None, "ben@example.com"),
+    ] {
+        let person = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO \"User\" (\"_id\", version, email, slug, name) VALUES ($1::uuid, 1, $2, $2, $3)",
+        )
+        .bind(&person)
+        .bind(email)
+        .bind(name)
+        .execute(pool)
+        .await?;
+        let request = ExecuteWorkflowRequest {
+            is_test_run: true,
+            started_by_user_id: Some(person),
+            ..start_of(&workflow, json!({}))
+        };
+        let queued = enqueue_workflow_run(&store.store, queue.as_ref(), request, None).await?;
+        let EnqueuedWorkflowRun::Scheduled { workflow_log_id } = queued else {
+            return Err(format!("not queued: {queued:?}").into());
+        };
+        let first = format!("Test run, started by {started_by} while this workflow is turned off.");
+        let waiting = RunRow::read(pool, &workflow_log_id).await?;
+        assert_eq!(
+            lines_of(&waiting.logs),
+            [&first, &format!("Workflow {workflow} Scheduled.")]
+        );
+
+        let job = queue.pop_front().ok_or("no job")?;
+        engine.execute(job.request).await?;
+        let ended = RunRow::read(pool, &workflow_log_id).await?;
+        assert_eq!(
+            lines_of(&ended.logs)[..2],
+            [first.as_str(), "Executing Component: start"]
+        );
+    }
     Ok(())
 }

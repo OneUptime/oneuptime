@@ -18,6 +18,7 @@ use crate::engine::{
     enqueue_workflow_run, EnqueuedWorkflowRun, QueuedWorkflowJob, WorkflowQueue, WorkflowStore,
 };
 use crate::redaction::{get_secret_workflow_variable_values, redact_secrets_from_string};
+use crate::step_trace::WorkflowStepTrace;
 use crate::template::{StorageMap, TemplateEngine};
 use crate::types::{
     ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError, WorkflowLogRecord, WorkflowRunAs,
@@ -249,7 +250,7 @@ pub(crate) async fn tell_if_not_scheduled(
                 "{}: Workflow could not be scheduled. {why}",
                 crate::run_queue::run_log_time(now)
             ),
-            step_trace: Vec::new(),
+            step_trace: WorkflowStepTrace::default(),
             trigger_values: JsValue::Null,
             resume_data: None,
             resume_at: None,

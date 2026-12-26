@@ -10,8 +10,10 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
 
+use crate::builder::switch_cases::{switch_case_condition, switch_case_label};
 use crate::components::ComponentRunOutcome;
 use crate::js;
+use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 
 /// A comparison that needs a value to compare with.
@@ -336,7 +338,7 @@ pub fn evaluate_condition(
 /// condition it cannot check fails the run, with what went wrong in the log.
 pub(crate) fn run_if_else(
     args: &Map<String, Value>,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let met = evaluate_condition(
         args.get("input-1"),
@@ -364,10 +366,10 @@ pub(crate) fn run_if_else(
 const RESERVED_CASE_IDS: [&str; 2] = ["default", "in"];
 
 /// How much of a comparison an error message quotes.
-const SENTENCE_VALUE_MAX_LENGTH: usize = 60;
+pub(crate) const SENTENCE_VALUE_MAX_LENGTH: usize = 60;
 
 /// One case as `parseSwitchCases` reads it: each field as text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SwitchCase {
     pub(crate) id: String,
     pub(crate) comparison: String,
@@ -470,20 +472,34 @@ fn list_case_numbers(count: usize) -> String {
     }
 }
 
+/// The cases to name things after (`getNamingCases`): as they are `configured`, not as this run
+/// filled them in, which can be with a secret variable. A case the settings do not have, as when
+/// a reference names the whole list, is named by its number alone.
+fn naming_cases(cases: &[SwitchCase], configured: Option<&Map<String, Value>>) -> Vec<SwitchCase> {
+    let Some(configured) = configured else {
+        return cases.to_vec();
+    };
+    let configured = parse_switch_cases(configured.get("cases")).unwrap_or_default();
+    let named = cases.iter().enumerate().map(|(index, case)| {
+        let as_configured = configured.get(index).filter(|named| named.id == case.id);
+        as_configured.cloned().unwrap_or_else(|| SwitchCase {
+            id: case.id.clone(),
+            ..SwitchCase::default()
+        })
+    });
+    named.collect()
+}
+
 /// The Switch / Case step: the first case whose comparison holds for the
-/// value to check (argument `value`) is taken; Default when none does.
+/// value to check (argument `value`) is taken; Default when none does. Its
+/// log and its reason name the cases as they are `configured`.
 ///
 /// Every case's comparison is checked before any case is compared, so a
 /// broken case stops every run, not only the ones whose value reaches it.
-///
-/// Node names each case in the log by its label ("Case 2 (is at least
-/// 500)") and says what the matched case compared, written from the step's
-/// configured settings before references are filled in. Components here are
-/// handed the filled-in arguments only, so the log names cases by number.
-/// The branch taken, the errors and their wording are Node's.
 pub(crate) fn run_switch(
     args: &Map<String, Value>,
-    logs: &mut Vec<String>,
+    configured: Option<&Map<String, Value>>,
+    logs: &mut StepLog,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let Some(cases) = parse_switch_cases(args.get("cases")) else {
         logs.push("Could not read the cases.".to_string());
@@ -493,14 +509,15 @@ pub(crate) fn run_switch(
         ));
     };
 
+    let named = naming_cases(&cases, configured);
     let mut operators = Vec::with_capacity(cases.len());
-    for (index, case) in cases.iter().enumerate() {
+    for (index, (case, named)) in cases.iter().zip(&named).enumerate() {
         let comparison = Value::String(case.comparison.clone());
         let Ok(operator) = resolve_operator(Some(&comparison)) else {
             let message = format!(
                 "Switch / Case cannot compare case {} with \"{}\". Open the step and choose a comparison for it, such as is equal to.",
                 index + 1,
-                shorten(&case.comparison, SENTENCE_VALUE_MAX_LENGTH)
+                shorten(&named.comparison, SENTENCE_VALUE_MAX_LENGTH)
             );
             logs.push("Could not check the cases.".to_string());
             logs.push(message.clone());
@@ -510,7 +527,7 @@ pub(crate) fn run_switch(
     }
 
     let value_to_check = args.get("value");
-    for (index, (case, operator)) in cases.iter().zip(operators).enumerate() {
+    for (index, ((case, operator), named)) in cases.iter().zip(operators).zip(&named).enumerate() {
         let value = Value::String(case.value.clone());
         let compare_as = Value::String(case.compare_as.clone());
         let matched = evaluate_resolved(
@@ -523,12 +540,16 @@ pub(crate) fn run_switch(
             },
         );
         let number = index + 1;
+        let label = switch_case_label(named, index);
         if !matched {
-            logs.push(format!("Case {number}: no match."));
+            logs.push(format!("Case {number} ({label}): no match."));
             continue;
         }
-        logs.push(format!("Case {number}: matched."));
-        let mut reason = format!("Case {number} matched.");
+        logs.push(format!("Case {number} ({label}): matched."));
+        let mut reason = match switch_case_condition(named) {
+            Some(condition) => format!("Case {number} matched: the value {condition}."),
+            None => format!("Case {number} matched."),
+        };
         if index > 0 {
             reason = format!("{reason} {} did not.", list_case_numbers(index));
         }
@@ -1064,7 +1085,7 @@ mod tests {
 
     #[test]
     fn if_else_takes_yes_or_no_and_says_why_it_could_not_check() {
-        let mut logs = Vec::new();
+        let mut logs = StepLog::default();
         let yes = run_if_else(
             &Map::from_iter([("input-1".to_string(), json!("a"))]),
             &mut logs,
@@ -1094,16 +1115,24 @@ mod tests {
     /// Runs a Switch / Case step: the port it took and its log, or the error
     /// and its log.
     fn switch(args: Value) -> (Result<String, String>, Vec<String>) {
-        let mut logs = Vec::new();
+        switch_configured(args, None)
+    }
+
+    fn switch_configured(
+        args: Value,
+        configured: Option<Value>,
+    ) -> (Result<String, String>, Vec<String>) {
+        let mut logs = StepLog::default();
         let args = args.as_object().cloned().unwrap_or_default();
-        let outcome = run_switch(&args, &mut logs);
+        let configured = configured.as_ref().and_then(Value::as_object);
+        let outcome = run_switch(&args, configured, &mut logs);
         let result = outcome
             .map(|outcome| {
                 assert_eq!(outcome.execute_port_reason.as_ref(), logs.last());
                 outcome.execute_port
             })
             .map_err(|err| err.to_string());
-        (result, logs)
+        (result, logs.to_vec())
     }
 
     #[test]
@@ -1118,29 +1147,80 @@ mod tests {
         assert_eq!(
             logs,
             [
-                "Case 1: no match.",
-                "Case 2: no match.",
-                "Case 3: matched.",
-                "Case 3 matched. Cases 1 and 2 did not."
+                "Case 1 (is less than 300): no match.",
+                "Case 2 (is less than 500): no match.",
+                "Case 3 (is greater than or equal to 500): matched.",
+                "Case 3 matched: the value is greater than or equal to 500. Cases 1 and 2 did not."
             ]
         );
         let (port, logs) = switch(json!({ "value": 404, "cases": cases }));
         assert_eq!(port, Ok("client".to_string()));
         assert_eq!(
             logs.last().map(String::as_str),
-            Some("Case 2 matched. Case 1 did not.")
+            Some("Case 2 matched: the value is less than 500. Case 1 did not.")
         );
         let (port, logs) = switch(json!({ "value": 200, "cases": cases }));
         assert_eq!(port, Ok("low".to_string()));
-        assert_eq!(logs, ["Case 1: matched.", "Case 1 matched."]);
+        assert_eq!(
+            logs,
+            [
+                "Case 1 (is less than 300): matched.",
+                "Case 1 matched: the value is less than 300."
+            ]
+        );
 
         let many = json!([{}, {}, {}, {}, { "comparison": "contains", "value": "b" }]);
         let (port, logs) = switch(json!({ "value": "abc", "cases": many }));
         assert_eq!(port, Ok("case-5".to_string()));
         assert_eq!(
             logs.last().map(String::as_str),
-            Some("Case 5 matched. Cases 1 to 4 did not.")
+            Some("Case 5 matched: the value contains “b”. Cases 1 to 4 did not.")
         );
+    }
+
+    /// As Node's step answered: a case is named as it is written in the settings, never by what a
+    /// variable in it holds.
+    #[test]
+    fn a_switch_names_its_cases_as_they_are_configured() {
+        let monitor = "{{local.components.incident-on-create-1.returnValues.model.monitor.name}}";
+        let configured = json!({ "cases": [
+            { "id": "a", "comparison": "==", "value": "{{local.variables.token}}" },
+            { "id": "b", "comparison": "contains", "value": format!("api {monitor}!") },
+        ] });
+        let run = |value: &str, token: &str, configured: &Value| {
+            let cases = json!([
+                { "id": "a", "comparison": "==", "value": token },
+                { "id": "b", "comparison": "contains", "value": "api hunter!" },
+            ]);
+            switch_configured(
+                json!({ "value": value, "cases": cases }),
+                Some(configured.clone()),
+            )
+        };
+        let (port, logs) = run("hunter2", "hunter2", &configured);
+        assert_eq!(port, Ok("a".to_string()));
+        assert_eq!(
+            logs,
+            [
+                "Case 1 (token): matched.",
+                "Case 1 matched: the value is equal to token."
+            ]
+        );
+        let (port, logs) = run("an api hunter!", "hunter3", &configured);
+        assert_eq!(port, Ok("b".to_string()));
+        assert_eq!(
+            logs,
+            [
+                "Case 1 (token): no match.",
+                "Case 2 (contains api monitor.name!): matched.",
+                "Case 2 matched: the value contains api monitor.name!. Case 1 did not."
+            ]
+        );
+        // A list of cases that is itself a variable.
+        let variable = json!({ "cases": "{{local.variables.cases}}" });
+        let (port, logs) = run("hunter2", "hunter2", &variable);
+        assert_eq!(port, Ok("a".to_string()));
+        assert_eq!(logs, ["Case 1 (Case 1): matched.", "Case 1 matched."]);
     }
 
     #[test]
@@ -1154,7 +1234,7 @@ mod tests {
         assert_eq!(
             logs,
             [
-                "Case 1: no match.",
+                "Case 1 (prod): no match.",
                 "The one case did not match, so the step took Default."
             ]
         );
