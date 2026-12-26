@@ -23,6 +23,9 @@ use crate::data_observability::event_monitor::{
 use crate::data_observability::js::clamp_utf16;
 use crate::data_observability::product_check::{LATE_TABLES_METRIC, PRODUCT_ID_ATTRIBUTE};
 use crate::data_observability::read_scope::{db, table};
+use crate::data_observability::record_monitor::{
+    left_as_it_is, LiveMonitor, MonitorTexts, RecordSays,
+};
 use crate::security_data_hooks::data_product::DEFAULT_SLA_TARGET_PERCENTAGE;
 use ou_db_pg::{CreateBy, DbError, InteractionProps, PgService, UpdateBy};
 use serde_json::{json, Map, Value};
@@ -82,6 +85,36 @@ pub fn data_product_monitor_name(product_name: &str) -> String {
     .into_owned()
 }
 
+/// What the monitor of a product says.
+fn data_product_texts(product_name: &str) -> MonitorTexts {
+    MonitorTexts {
+        query_title: format!("Late tables - {product_name}"),
+        query_description: format!("How many of {product_name}'s tables are late by its SLA."),
+        legend: product_name.to_string(),
+        incident_title: format!("[Data] {product_name} is late"),
+        incident_description: format!(
+            "A table of the data product {product_name} is late by its SLA. Its page in Data Observability lists which, and when each last changed."
+        ),
+        criteria_name: format!("{product_name} is late"),
+        criteria_description:
+            "Triggers when a check finds any of the data product's tables late by its SLA."
+                .to_string(),
+    }
+}
+
+/// What a product says of its monitor. It decides neither how far back the monitor reads nor how
+/// many late tables are too many, so a save leaves both alone.
+pub(super) fn product_says<'a>(product_id: &'a str, product_name: &str) -> RecordSays<'a> {
+    RecordSays {
+        metric_name: LATE_TABLES_METRIC,
+        attribute: (PRODUCT_ID_ATTRIBUTE, product_id),
+        rolling_time: None,
+        condition: None,
+        texts: data_product_texts(product_name),
+        texts_for: Box::new(data_product_texts),
+    }
+}
+
 /// `buildDataProductMonitorStep`, as `MonitorSteps` writes it: the step of the product's monitor,
 /// with the ids `new_id` makes. A check is an event: one that finds a table late is enough, and
 /// the ten-minute window holds two checks.
@@ -97,20 +130,11 @@ pub fn build_data_product_monitor_steps(
             metric_name: LATE_TABLES_METRIC,
             attribute: (PRODUCT_ID_ATTRIBUTE, product_id),
             rolling_time: "Past 10 Minutes",
-            query_title: format!("Late tables - {product_name}"),
-            query_description: format!("How many of {product_name}'s tables are late by its SLA."),
-            legend: product_name,
             unhealthy_status_id: &seed.degraded_monitor_status_id,
             online_status_id: &seed.online_monitor_status_id,
             incident_severity_id: &seed.incident_severity_id,
             alert_severity_id: &seed.alert_severity_id,
-            incident_title: format!("[Data] {product_name} is late"),
-            incident_description: format!(
-                "A table of the data product {product_name} is late by its SLA. Its page in Data Observability lists which, and when each last changed."
-            ),
-            criteria_name: format!("{product_name} is late"),
-            criteria_description:
-                "Triggers when a check finds any of the data product's tables late by its SLA.",
+            texts: data_product_texts(product_name),
         },
         new_id,
     )
@@ -231,17 +255,22 @@ pub async fn sync_data_product(
     let Some(product) = read_product(pool, project_id, product_id).await? else {
         return Err(DbError::BadData(PRODUCT_NOT_FOUND.to_string()));
     };
-    let monitor_id = sync_monitor(service, pool, project_id, product_id, &product, props).await?;
+    let (monitor_id, is_in_step) =
+        sync_monitor(service, pool, project_id, product_id, &product, props).await?;
     let service_level_objective_id = sync_slo(
         service, pool, project_id, product_id, &product, monitor_id, props,
     )
     .await?;
+    if !is_in_step {
+        return Err(left_as_it_is("data product"));
+    }
     Ok(ProductSync {
         monitor_id,
         service_level_objective_id,
     })
 }
 
+/// The product's monitor, made or changed, and whether it is in step with the product now.
 async fn sync_monitor(
     service: &PgService,
     pool: &PgPool,
@@ -249,29 +278,24 @@ async fn sync_monitor(
     product_id: Uuid,
     product: &Product,
     props: &InteractionProps,
-) -> Result<Uuid, DbError> {
-    let seed = read_product_seed(pool, project_id).await?;
+) -> Result<(Uuid, bool), DbError> {
     let name = data_product_monitor_name(&product.name);
     let shown_name = if product.name.is_empty() {
         "Data product"
     } else {
         product.name.as_str()
     };
-    let steps =
-        build_data_product_monitor_steps(&product_id.to_string(), shown_name, &seed, || {
-            Uuid::new_v4().to_string()
-        });
-    let monitors = table("Monitor")?;
-    if let Some(monitor_id) = live_record(pool, "Monitor", project_id, product.monitor_id).await? {
-        let data = Map::from_iter([
-            ("name".to_string(), json!(name)),
-            ("monitorSteps".to_string(), steps),
-        ]);
-        let mut update_by = UpdateBy::by_id(monitor_id, data, props.clone());
-        update_by.misc_data_props = numbers_taken_name();
-        service.update_by(monitors, update_by).await?;
-        return Ok(monitor_id);
+    let id_text = product_id.to_string();
+    if let Some(monitor) = LiveMonitor::read(pool, project_id, product.monitor_id).await? {
+        let says = product_says(&id_text, shown_name);
+        let is_in_step = monitor.follow(service, &name, &says, props).await?;
+        return Ok((monitor.id, is_in_step));
     }
+    let monitors = table("Monitor")?;
+    let seed = read_product_seed(pool, project_id).await?;
+    let steps = build_data_product_monitor_steps(&id_text, shown_name, &seed, || {
+        Uuid::new_v4().to_string()
+    });
     let description = format!(
         "Degraded while a table of the data product \"{}\" is late by its SLA, from Data Observability. Put it on a status page for the product's consumers to subscribe to.",
         product.name
@@ -288,7 +312,7 @@ async fn sync_monitor(
     let created = service.create_with(monitors, create_by).await?;
     let monitor_id = created_id(&created.record, "monitor")?;
     keep_on_product(service, product_id, "monitorId", monitor_id).await?;
-    Ok(monitor_id)
+    Ok((monitor_id, true))
 }
 
 async fn sync_slo(
