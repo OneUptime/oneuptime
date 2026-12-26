@@ -20,12 +20,18 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// The `number`-th record of a test: their first digits differ, which the records' own unique
 /// values are made from.
-fn id(number: u128) -> Uuid {
+pub(super) fn id(number: u128) -> Uuid {
     Uuid::from_u128(number << 104)
 }
 
 /// A record of `kind` with only what the database asks for, and with `more`.
-async fn stored(pool: &PgPool, kind: &str, id: Uuid, project: Uuid, more: Value) -> TestResult {
+pub(super) async fn stored(
+    pool: &PgPool,
+    kind: &str,
+    id: Uuid,
+    project: Uuid,
+    more: Value,
+) -> TestResult {
     let table = find_table(kind).ok_or_else(|| format!("no table {kind}"))?;
     let mut row = any_record(table, id, project, |column| !column.nullable);
     row.extend(more.as_object().cloned().unwrap_or_default());
@@ -34,7 +40,7 @@ async fn stored(pool: &PgPool, kind: &str, id: Uuid, project: Uuid, more: Value)
         .map_err(|error| format!("{kind}: {error}").into())
 }
 
-async fn give_label(pool: &PgPool, kind: &str, record: Uuid, label: Uuid) -> TestResult {
+pub(super) async fn give_label(pool: &PgPool, kind: &str, record: Uuid, label: Uuid) -> TestResult {
     let table = find_table(kind).ok_or_else(|| format!("no table {kind}"))?;
     let labels = LabelJoin::of(table).ok_or_else(|| format!("{kind} carries no labels"))?;
     let row = json!({ labels.source_fk: record, labels.target_fk: label });
@@ -61,7 +67,7 @@ async fn noted(
     Ok(rows.into_iter().collect())
 }
 
-fn service(pool: &PgPool) -> PgService {
+pub(super) fn service(pool: &PgPool) -> PgService {
     PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
@@ -78,7 +84,7 @@ async fn every_kind_with_telemetry_leaves_what_limited_it_when_it_is_deleted() -
         .iter()
         .filter(|table| has_telemetry(table.table_name))
         .collect();
-    assert_eq!(kinds.len(), 23);
+    assert_eq!(kinds.len(), 24);
     let (project, [first, second]) = (id(1), [id(2), id(3)]);
     stored(&pool, "Project", project, project, json!({})).await?;
     let mut expected = BTreeSet::new();

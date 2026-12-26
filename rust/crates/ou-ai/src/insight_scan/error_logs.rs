@@ -296,6 +296,7 @@ pub fn build_error_log_spike_detail(
 
 /// The insight of a spike in `about`, or in the project as a whole, naming `services`.
 fn error_log_spike_candidate(
+    project_id: Uuid,
     about: Option<&ErrorLogSpikeService>,
     decision: &ErrorLogSpikeDecision,
     prior_count: u64,
@@ -327,6 +328,10 @@ fn error_log_spike_candidate(
             }
         }),
         service_name: about.map(|service| service.service_name.clone()),
+        resource_id: match about {
+            Some(service) => Uuid::parse_str(&service.entity_id).ok(),
+            None => Some(project_id),
+        },
         telemetry_service_id: about.and_then(|service| service.service_id),
         telemetry_exception_id: None,
         trace_id: None,
@@ -339,6 +344,7 @@ fn error_log_spike_candidate(
 /// of the whole project but those `counts_set_apart` has of the entities set apart, its own
 /// excepted, and is filed when that is a spike too.
 pub fn error_log_spike_candidates(
+    project_id: Uuid,
     total: ErrorLogCounts,
     counts_set_apart: &HashMap<String, ErrorLogCounts>,
     services: &[ErrorLogSpikeService],
@@ -363,7 +369,7 @@ pub fn error_log_spike_candidates(
             .collect();
         decision
             .is_spike
-            .then(|| error_log_spike_candidate(about, &decision, told.prior, &named))
+            .then(|| error_log_spike_candidate(project_id, about, &decision, told.prior, &named))
     };
     if services.is_empty() {
         return candidate(None).into_iter().collect();
@@ -418,6 +424,7 @@ impl InsightDetector for ErrorLogSpikeDetector {
             });
         }
         Ok(error_log_spike_candidates(
+            ctx.project_id,
             total,
             &counts_set_apart,
             &services,
@@ -457,9 +464,12 @@ mod tests {
         assert!(evaluate_error_log_spike(150, 1200, f64::NAN).is_spike);
     }
 
+    const PROJECT: Uuid = Uuid::from_u128(0x18911);
+
     /// What is filed where nothing is set apart.
     fn filed(total: ErrorLogCounts, services: &[ErrorLogSpikeService]) -> Vec<InsightCandidate> {
-        error_log_spike_candidates(total, &HashMap::new(), services, &SetApart::default(), 1.0)
+        let (none, open) = (HashMap::new(), SetApart::default());
+        error_log_spike_candidates(PROJECT, total, &none, services, &open, 1.0)
     }
 
     fn lines(recent: u64, prior: u64) -> ErrorLogCounts {
@@ -471,6 +481,7 @@ mod tests {
         let project = filed(lines(400, 240), &[]);
         assert_eq!(project.len(), 1);
         assert_eq!(project[0].fingerprint, "error-log-spike:project");
+        assert_eq!(project[0].resource_id, Some(PROJECT));
         assert_eq!(
             project[0].title,
             "Error-log spike: 40.0x normal volume across the project"
@@ -499,6 +510,9 @@ mod tests {
         );
         assert_eq!(candidates[0].telemetry_service_id, Some(service_id));
         assert_eq!(candidates[1].telemetry_service_id, None);
+        assert_eq!(candidates[0].resource_id, Some(service_id));
+        // No id tells what this one is about.
+        assert_eq!(candidates[1].resource_id, None);
         assert_eq!(
             candidates[0].detail_markdown,
             "**Error-log spike detected**\n\n- Error/Fatal logs in the last 60 minutes: 400\n- Baseline: 10.00/hour over the prior 24h (240 total)\n- Spike multiplier: 40.0x\n\nTop contributing services in the spike window:\n- api: 300 error logs\n- host-1: 100 error logs"
@@ -529,8 +543,14 @@ mod tests {
             (Uuid::from_u128(2).to_string(), lines(300, 24)),
             (Uuid::from_u128(4).to_string(), lines(40, 216)),
         ]);
-        let filed =
-            error_log_spike_candidates(lines(1000, 480), &counts, &services, &set_apart, 1.0);
+        let filed = error_log_spike_candidates(
+            PROJECT,
+            lines(1000, 480),
+            &counts,
+            &services,
+            &set_apart,
+            1.0,
+        );
         let told: Vec<(&str, &serde_json::Value)> = filed
             .iter()
             .map(|insight| (insight.title.as_str(), &insight.evidence["logSpike"]))
@@ -567,14 +587,16 @@ mod tests {
         // Without payroll's lines the project has its usual 100 an hour.
         let counts = HashMap::from([(Uuid::from_u128(1).to_string(), lines(900, 0))]);
         let total = lines(1000, 2400);
-        let filed = error_log_spike_candidates(total, &counts, &services, &set_apart, 1.0);
+        let filed = error_log_spike_candidates(PROJECT, total, &counts, &services, &set_apart, 1.0);
         assert_eq!(filed.len(), 1);
         assert_eq!(filed[0].service_name.as_deref(), Some("payroll"));
         assert_eq!(filed[0].evidence["logSpike"]["recentErrorCount"], 1000);
 
         // The insight of the project as a whole counts none of it.
-        assert!(error_log_spike_candidates(total, &counts, &[], &set_apart, 1.0).is_empty());
-        let whole = error_log_spike_candidates(lines(1300, 2400), &counts, &[], &set_apart, 1.0);
+        let of_the_project =
+            |total| error_log_spike_candidates(PROJECT, total, &counts, &[], &set_apart, 1.0);
+        assert!(of_the_project(total).is_empty());
+        let whole = of_the_project(lines(1300, 2400));
         assert_eq!(whole[0].evidence["logSpike"]["recentErrorCount"], 400);
         assert_eq!(whole[0].evidence["logSpike"]["topServices"], json!([]));
     }

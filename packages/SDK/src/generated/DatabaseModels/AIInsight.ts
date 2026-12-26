@@ -15,6 +15,7 @@ export interface AIInsight {
   _id?: string | null;
   classification?: string | null;
   createdAt?: Date | null;
+  dataStoreId?: string | null;
   deletedAt?: Date | null;
   detailMarkdown?: string;
   evidence?: JSONValue | null;
@@ -29,6 +30,8 @@ export interface AIInsight {
   metricName?: string | null;
   occurrenceCount?: number;
   projectId?: string;
+  resourceId?: string | null;
+  resourceType?: string | null;
   serviceName?: string | null;
   severity?: string;
   status?: string;
@@ -49,6 +52,7 @@ export type AIInsightColumn =
   | "_id"
   | "classification"
   | "createdAt"
+  | "dataStoreId"
   | "deletedAt"
   | "detailMarkdown"
   | "evidence"
@@ -63,6 +67,8 @@ export type AIInsightColumn =
   | "metricName"
   | "occurrenceCount"
   | "projectId"
+  | "resourceId"
+  | "resourceType"
   | "serviceName"
   | "severity"
   | "status"
@@ -116,6 +122,7 @@ export const AIInsightDescriptor: DatabaseModelDescriptor<
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     classification: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { read: TABLE_READ } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
+    dataStoreId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { read: TABLE_READ } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     detailMarkdown: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, access: { read: TABLE_READ } },
     evidence: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
@@ -130,6 +137,8 @@ export const AIInsightDescriptor: DatabaseModelDescriptor<
     metricName: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 500, access: { read: TABLE_READ } },
     occurrenceCount: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { read: TABLE_READ } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
+    resourceId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { read: TABLE_READ } },
+    resourceType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
     serviceName: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 500, access: { read: TABLE_READ } },
     severity: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { read: TABLE_READ } },
     status: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { read: TABLE_READ } },

@@ -60,7 +60,36 @@ pub struct OwnedThrough {
     /// Whether a row whose key names no record at all is the project's (`includeUnattributed`):
     /// every grant scoped to Owned reaches it, and may make or leave one.
     pub includes_unattributed: bool,
+    /// What its rows say of the record their key names, for a model whose key may name one of a
+    /// kind without owners, or one that nobody could tell.
+    pub says_kind: Option<SaysKind>,
 }
+
+/// How the rows of a model say what kind of record they are about ([`OwnedThrough::says_kind`]).
+/// A row that says none is about something nobody could tell: no grant limited to owners or to
+/// labels reaches it, a block with labels leaves it out, and so does a read for everyone who may
+/// see a subject where an owner or a label sets anything apart from one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SaysKind {
+    /// The column that holds the kind, by its table: `"resourceType"`.
+    pub column: &'static str,
+    /// The kinds it may hold that have no owners, the project itself among them: every grant
+    /// scoped to Owned reaches the rows about one.
+    pub without_owners: &'static [&'static str],
+}
+
+impl SaysKind {
+    /// The rows that say one of `kinds`.
+    pub(crate) fn one_of(&self, kinds: impl Iterator<Item = &'static str>) -> ScopePredicate {
+        ScopePredicate::ColumnIn {
+            column: self.column.to_string(),
+            values: kinds.map(ToString::to_string).collect(),
+        }
+    }
+}
+
+/// The kind of a row that is about the project itself, and about no resource of it.
+pub const ABOUT_THE_PROJECT: &str = "Project";
 
 impl OwnedThrough {
     /// The same, of a model whose `key` lists the records its rows take their owners from.
@@ -111,6 +140,22 @@ impl OwnedThrough {
             ..self
         }
     }
+
+    /// The same, of a model whose rows say what kind of record their key names.
+    pub const fn saying_the_kind(self, says_kind: SaysKind) -> Self {
+        Self {
+            says_kind: Some(says_kind),
+            ..self
+        }
+    }
+
+    /// The kinds of record its key may name: its parents, and those without owners that its rows
+    /// say they are about.
+    pub fn kinds(&self) -> impl Iterator<Item = &'static str> {
+        let without_owners: &'static [&'static str] =
+            self.says_kind.map_or(&[], |says| says.without_owners);
+        self.parents.iter().chain(without_owners).copied()
+    }
 }
 
 macro_rules! declared {
@@ -124,6 +169,7 @@ macro_rules! declared {
             is_owner_table: false,
             includes_project_scope: false,
             includes_unattributed: false,
+            says_kind: None,
         }
     };
 }
@@ -139,6 +185,7 @@ macro_rules! owner_table {
             is_owner_table: true,
             includes_project_scope: false,
             includes_unattributed: false,
+            says_kind: None,
         }
     };
 }
@@ -500,7 +547,37 @@ pub const OWNED_THROUGH: &[OwnedThrough] = &[
     owner_table!("ProbeOwnerUser", "probeId", "Probe"),
     owner_table!("AIAgentOwnerTeam", "aiAgentId", "AIAgent"),
     owner_table!("AIAgentOwnerUser", "aiAgentId", "AIAgent"),
-    declared!("AIInsight", "telemetryServiceId", "Service").including_unattributed(),
+    declared!(
+        "AIInsight",
+        "resourceId",
+        "Service",
+        "Monitor",
+        "NetworkDevice",
+        "ServiceLevelObjective",
+        "Host",
+        "DockerHost",
+        "PodmanHost",
+        "KubernetesCluster",
+        "ProxmoxCluster",
+        "OpenStackCloud",
+        "CephCluster",
+        "StorageArray",
+        "DockerSwarmCluster",
+        "VMwareVCenter",
+        "XcpNgPool",
+        "IoTFleet",
+        "ServerlessFunction",
+        "CloudResource",
+        "RumApplication",
+        "DatabaseServer",
+        "DataStore",
+        "DataPipeline",
+        "DataAsset"
+    )
+    .saying_the_kind(SaysKind {
+        column: "resourceType",
+        without_owners: &[ABOUT_THE_PROJECT, "CloudAccount"],
+    }),
     declared!(
         "TelemetryException",
         "primaryEntityId",
@@ -878,8 +955,9 @@ fn owned_by(entry: OwnerTableEntry, user_id: Option<Uuid>, team_ids: Vec<Uuid>) 
 /// with owners of its own is narrowed by its id; a model that takes its owners from a parent
 /// (`owned_through`), by the key naming the parent - or either of the two keys of a link - owned
 /// by owner rows of the request's project, with the rows naming the project itself or no record
-/// at all where the model keeps those for the project. A model with owners but no owner tables
-/// to read them from, and a parent kind without any, reach no record.
+/// at all where the model keeps those for the project, and those that say they are about a kind
+/// without owners. A model with owners but no owner tables to read them from, and a parent kind
+/// without any, reach no record.
 pub fn owned_records_condition(
     table: &PgTableDescriptor,
     props: &InteractionProps,
@@ -910,9 +988,15 @@ pub fn owned_records_condition(
                 .collect(),
             or_null: model.includes_unattributed,
         };
-        return match model.or_key {
-            Some(or_key) => ScopePredicate::Or(vec![named_by(model.key), named_by(or_key)]),
-            None => named_by(model.key),
+        let mut reached: Vec<ScopePredicate> = model.keys().map(named_by).collect();
+        reached.extend(
+            model
+                .says_kind
+                .map(|says| says.one_of(says.without_owners.iter().copied())),
+        );
+        return match reached.len() {
+            1 => reached.remove(0),
+            _ => ScopePredicate::Or(reached),
         };
     }
     match OwnerTableRegistry::get(table.table_name) {
@@ -1666,8 +1750,29 @@ mod tests {
         anywhere.tenant_id = None;
         let exceptions = kept(condition("TelemetryException", &anywhere)?);
         assert_eq!(exceptions, Some((None, Vec::new(), false)));
-        let insights = kept(condition("AIInsight", &props)?);
-        assert_eq!(insights, Some((Some(project), Vec::new(), true)));
+        // An insight about a kind that has no owners, beside those about what is owned.
+        let ScopePredicate::Or(reached) = condition("AIInsight", &props)? else {
+            return Err("one condition".into());
+        };
+        let [ScopePredicate::InOwnedRecords {
+            column,
+            kinds,
+            also_ids,
+            or_null: false,
+            ..
+        }, without_owners] = &reached[..]
+        else {
+            return Err(format!("{reached:?}").into());
+        };
+        assert_eq!((column.as_str(), kinds.len()), ("resourceId", 23));
+        assert!(also_ids.is_empty());
+        assert_eq!(
+            *without_owners,
+            ScopePredicate::ColumnIn {
+                column: "resourceType".to_string(),
+                values: vec!["Project".to_string(), "CloudAccount".to_string()],
+            }
+        );
         // A parent kind with no owner tables gives nothing to own a row by.
         let notes = condition("SecurityCaseNote", &props)?;
         assert!(matches!(notes, ScopePredicate::InOwnedRecords { kinds, .. } if kinds.is_empty()));
@@ -1845,6 +1950,40 @@ mod tests {
         }
     }
 
+    /// What a row may say it is about: a kind with owners is one of the parents, by which it is
+    /// weighed, and each of the others is a table of its own project that has none.
+    #[test]
+    fn a_kind_a_row_may_say_has_owners_only_as_a_parent() {
+        let mut saying = 0;
+        for model in OWNED_THROUGH {
+            let Some(says) = model.says_kind else {
+                assert!(model.kinds().eq(model.parents.iter().copied()));
+                continue;
+            };
+            saying += 1;
+            let table = find_table(model.table_name);
+            let column = table.and_then(|table| table.find_column(says.column));
+            assert!(
+                column.is_some_and(|column| column.nullable),
+                "{}",
+                says.column
+            );
+            for parent in model.parents {
+                assert!(OwnerTableRegistry::has_owner_tables(parent), "{parent}");
+            }
+            for kind in says.without_owners {
+                assert!(!OwnerTableRegistry::has_owner_tables(kind), "{kind}");
+                let is_of_a_project = find_table(kind).is_some_and(|table| {
+                    *kind == ABOUT_THE_PROJECT || table.tenant_column == Some("projectId")
+                });
+                assert!(is_of_a_project, "{kind}");
+            }
+            let kinds: HashSet<_> = model.kinds().collect();
+            assert_eq!(kinds.len(), model.parents.len() + says.without_owners.len());
+        }
+        assert_eq!(saying, 1);
+    }
+
     /// A refusal names the records a model takes its owners from by its first parent's plural
     /// name, and plain records where it has none to name.
     #[test]
@@ -1860,6 +1999,7 @@ mod tests {
             is_owner_table: false,
             includes_project_scope: false,
             includes_unattributed: false,
+            says_kind: None,
         };
         assert_eq!(parents_plural_name(&orphan), "records");
         let unknown = OwnedThrough {

@@ -482,6 +482,7 @@ fn make_correlatable(
         source: CorrelatorSource::Candidate,
         insight_id: None,
         telemetry_service_id: Some(service_id.to_string()),
+        about: vec![service_id.to_string()],
         service_name: Some(service_name.to_string()),
         evidence: None,
         impact_priority_score: Some(score),

@@ -3082,6 +3082,33 @@ fn a_column_is_compared_with_another_of_its_row_times_a_factor(
     Ok(())
 }
 
+/// The rows that say one of some kinds: none that says another, or nothing.
+#[test]
+fn a_column_holds_one_of_some_values() -> Result<(), Box<dyn std::error::Error>> {
+    let says = |values: &[&str]| ScopePredicate::ColumnIn {
+        column: "resourceType".into(),
+        values: values.iter().map(ToString::to_string).collect(),
+    };
+    let known = says(&["Project", "Host"]);
+    let state = InMemoryState::default();
+    let reached = |row: Value, of: &ScopePredicate| eval_scope_pred(&state, &row_of(row), of);
+    assert!(reached(json!({ "resourceType": "Host" }), &known));
+    assert!(!reached(json!({ "resourceType": "Service" }), &known));
+    assert!(!reached(json!({ "resourceType": null }), &known));
+    assert!(!reached(json!({}), &known));
+    assert!(!reached(json!({ "resourceType": "Host" }), &says(&[])));
+
+    let mut binder = crate::query::ParamBinder::new();
+    let sql = known.compile("t0", &mut binder)?;
+    assert_eq!(sql, r#"(t0."resourceType" = ANY($1::text[]))"#);
+    let kinds = vec!["Project".to_string(), "Host".to_string()];
+    let params = [crate::query::SqlParam::TextArray(kinds)];
+    assert_eq!(binder.into_params(), params);
+    let mut binder = crate::query::ParamBinder::new();
+    assert_eq!(says(&[]).compile("t0", &mut binder)?, "FALSE");
+    Ok(())
+}
+
 /// Node's UpdatePermission.checkParentPermission, for a part of a private record: an update
 /// moving it under another private record is held as a create under that record. No part's
 /// own key is any member's to update in the Node release (each is `update: []`), so the rule

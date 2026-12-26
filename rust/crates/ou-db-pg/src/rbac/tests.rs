@@ -2292,6 +2292,85 @@ fn a_parent_read_is_optional_only_where_nodes_model_says_so(
     Ok(())
 }
 
+/// An AI insight is read by what it is about (#18911). A grant limited to labels reaches it through
+/// the record that carries one, and where that is of a kind no label sets apart; a block with
+/// labels leaves it out through the record, and where it does not say what it is about.
+#[test]
+fn an_insight_is_read_by_the_labels_of_what_it_is_about() -> Result<(), Box<dyn std::error::Error>>
+{
+    let rbac = RbacEngine::new();
+    let insights = find_table("AIInsight").ok_or("AIInsight")?;
+    let props = user_with_perms(P1, Vec::new());
+    let scope = |rows: Vec<UserPermission>| {
+        let held = HeldPermissions::from_rows(&rows, &[]);
+        rbac.build_record_scope_predicates(insights, &props, DatabaseRequestType::Read, &held)
+    };
+    let label_tables = |kinds: &[LabelJoin]| -> Vec<String> {
+        kinds.iter().map(|kind| kind.join_table.clone()).collect()
+    };
+    let member = || UserPermission::allow("ProjectMember");
+    assert_eq!(scope(vec![member()])?, Vec::new());
+
+    let granted = scope(vec![member().with_labels([L1])])?;
+    let [ScopePredicate::Or(ways)] = &granted[..] else {
+        return Err(format!("{granted:?}").into());
+    };
+    let (of_no_label, through) = ways.split_first().ok_or("no way")?;
+    assert_eq!(
+        *of_no_label,
+        ScopePredicate::ColumnIn {
+            column: "resourceType".to_string(),
+            values: vec!["DataPipeline".to_string(), "Project".to_string()],
+        }
+    );
+    let mut by_column = HashMap::new();
+    for way in through {
+        let ScopePredicate::KeyLinkedToAnyLabel {
+            column,
+            kinds,
+            label_ids,
+        } = way
+        else {
+            return Err(format!("{way:?}").into());
+        };
+        assert_eq!(*label_ids, [uuid(L1)?]);
+        by_column.insert(column.as_str(), label_tables(kinds));
+    }
+    let columns: BTreeSet<&str> = by_column.keys().copied().collect();
+    let named = BTreeSet::from(["dataStoreId", "resourceId", "telemetryServiceId"]);
+    assert_eq!(columns, named);
+    assert_eq!(by_column["dataStoreId"], ["DataStoreLabel"]);
+    for labels in [
+        "ServiceLabel",
+        "HostLabel",
+        "RumApplicationLabel",
+        "DatabaseServerLabel",
+        "CloudAccountLabel",
+    ] {
+        assert!(
+            by_column["resourceId"].contains(&labels.to_string()),
+            "{labels}"
+        );
+    }
+
+    let blocked = UserPermission::block("ProjectMember").with_labels([L2]);
+    let left = scope(vec![member(), blocked])?;
+    let says_a_kind = left.iter().find_map(|condition| match condition {
+        ScopePredicate::ColumnIn { column, values } => Some((column.as_str(), values.len())),
+        _ => None,
+    });
+    assert_eq!(says_a_kind, Some(("resourceType", 25)));
+    let weighed: BTreeSet<&str> = left
+        .iter()
+        .filter_map(|condition| match condition {
+            ScopePredicate::KeyLinkedToNoLabel { column, .. } => Some(column.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(weighed, named);
+    Ok(())
+}
+
 /// Announcements, read through the status pages they are on: within the caller's read of
 /// status pages - on one they read, on none their block on reading pages takes away - and
 /// refused without one, as Node's `BasePermission` holds them. A grant on announcements

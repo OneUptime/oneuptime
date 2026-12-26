@@ -2,13 +2,13 @@
 //!
 //! Whoever may read its service reads an insight, with its evidence and with what is made of it
 //! later: an answer of OneUptime AI, a digest, an incident. An owner or a label can set another
-//! service, an SLO, a RUM application or a cloud account apart from one of them. So an insight
-//! tells of those that are set apart from nobody. The order that findings are filed and fixed in,
-//! and which of them are one episode, still count everything.
+//! service, an SLO, a RUM application, a data store or a cloud account apart from one of them. So
+//! an insight tells of those that are set apart from nobody. The order that findings are filed and
+//! fixed in, and which of them are one episode, still count everything.
 
 use std::collections::HashSet;
 
-use ou_db_pg::read_audience_reader::for_project_with_telemetry;
+use ou_db_pg::read_audience_reader::read_insights_set_apart;
 use ou_db_pg::DbError;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -22,11 +22,7 @@ pub struct SetApart {
 impl SetApart {
     /// Those of `project_id`.
     pub async fn read(pool: &PgPool, project_id: Uuid) -> Result<Self, DbError> {
-        let readers = for_project_with_telemetry(pool, project_id).await?;
-        let telemetry = readers.telemetry_blocked_ids();
-        Ok(Self::of(
-            telemetry.iter().chain(&readers.cloud_account_blocked_ids),
-        ))
+        Ok(Self::of(read_insights_set_apart(pool, project_id).await?))
     }
 
     /// These resources.

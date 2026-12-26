@@ -17,6 +17,7 @@ use async_trait::async_trait;
 use ou_db_ch::{ChParamType, QueryGuardrailTier, QuerySettings, Statement, TimeoutOverflowMode};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
+use uuid::Uuid;
 
 use super::looks::LookSchedule;
 use super::{
@@ -734,6 +735,7 @@ pub fn metric_drift_candidate(finding: &MetricDriftFinding) -> InsightCandidate 
         severity: SEVERITY_LOW,
         evidence: json!({ "metricDrift": Value::Object(drift) }),
         service_name: None,
+        resource_id: Uuid::parse_str(&finding.primary_entity_id).ok(),
         telemetry_service_id: None,
         telemetry_exception_id: None,
         trace_id: None,
@@ -1160,6 +1162,7 @@ mod tests {
             candidate.fingerprint,
             "metric-drift:http.server.duration:svc-1"
         );
+        assert_eq!(candidate.resource_id, None);
         assert_eq!(
             candidate.title,
             "Metric drift: http.server.duration +63% week-over-week"

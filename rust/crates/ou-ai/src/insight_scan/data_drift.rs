@@ -184,6 +184,7 @@ pub fn data_drift_candidate(finding: &DataDriftFinding) -> InsightCandidate {
             "relativeChange": ou_telemetry::inventory::js::js_number_value(finding.relative_change),
         } }),
         service_name: None,
+        resource_id: Uuid::parse_str(&row.subject).ok(),
         telemetry_service_id: None,
         telemetry_exception_id: None,
         trace_id: None,
@@ -357,7 +358,9 @@ mod tests {
             table.metric_name.as_deref(),
             Some(DATA_TABLE_ROW_COUNT_METRIC_NAME)
         );
-        let mut check = row(DATA_CHECK_METRIC_NAME, "c-1", 3.0, 1.0, 150.0);
+        assert_eq!(table.resource_id, None);
+        let id = Uuid::from_u128(1);
+        let mut check = row(DATA_CHECK_METRIC_NAME, &id.to_string(), 3.0, 1.0, 150.0);
         check.subject_name = "null rate of orders.email".to_string();
         let check = data_drift_candidate(&DataDriftFinding {
             row: check,
@@ -367,6 +370,7 @@ mod tests {
             check.title,
             "Data check \"null rate of orders.email\" moved +200% in a week"
         );
+        assert_eq!(check.resource_id, Some(id));
         assert_eq!(
             read_data_drift_row(&json!({
                 "name": "n", "subject": "s", "subjectName": "t",
