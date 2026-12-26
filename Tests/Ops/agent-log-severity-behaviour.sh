@@ -3,7 +3,7 @@
 # Run the agents' log severity chain in the real collector, with each config
 # exactly as it ships, over the corpus of Tests/Ops/Utils/LogSeverityCorpus.js
 # (real log lines, many of them captured from the programs that write them),
-# and check the level every record leaves with.
+# and check the level and the time every record leaves with.
 #
 # Why this exists (issue #10972): container runtimes record no severity, so
 # the agents read one off the line, and for the lines they could not read
@@ -22,9 +22,14 @@
 # case must leave with the corpus's severity, at the number OneUptime's ingest
 # stores the word it names at (LOG_SEVERITY_NUMBER_BY_TEXT, issue #11228: the
 # collector's severityText is the word the chain lifted), no case may leave
-# twice or not at all, and the collector may log no error from the chain. With
+# twice or not at all, and the collector may log no error for a line. With
 # filters.logs.minSeverity=ERROR, what is below ERROR must be dropped at the
 # node and what has no severity kept.
+#
+# Every record must have the time its line was written at too (issue #20462):
+# containerd and Docker end a line's time in "Z", and Podman in the host's
+# offset from UTC in numbers. A time in another form than its layout is not
+# read, and the line is filed under the moment the agent read it.
 #
 # With the documented logs.extraOperators example set (issue #11225; on the
 # Kubernetes agent through its chart, on the container agents through their

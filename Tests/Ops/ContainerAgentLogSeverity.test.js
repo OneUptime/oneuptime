@@ -111,6 +111,7 @@ const {
   outputTargets,
   resolveSeverityNumber,
   severityKeywordsFromRegex,
+  timeLayoutAsJs,
   unescapeGoStringLiteral,
 } = require("./Utils/StanzaSeverity.js");
 
@@ -1908,18 +1909,28 @@ describe("agent-log-severity-behaviour.sh", () => {
           }),
         ).toBe(true);
 
+        const parser = operators.get(`parser-${layout}`);
+        const readTime = timeLayoutAsJs(parser.timestamp.layout);
+
         for (const line of file.lines) {
+          let time;
+
           if (layout === "docker") {
             expect(Object.keys(JSON.parse(line)).sort()).toEqual([
               "log",
               "stream",
               "time",
             ]);
+            time = JSON.parse(line).time;
           } else {
-            expect(
-              compileRe2AsJs(operators.get("parser-podman").regex).test(line),
-            ).toBe(true);
+            const read = compileRe2AsJs(parser.regex).exec(line);
+
+            expect(read).not.toBeNull();
+            time = read.groups.time;
           }
+
+          // Written in another form, the line leaves without its time.
+          expect(time).toMatch(readTime);
         }
       }
     },
@@ -1976,16 +1987,48 @@ describe("agent-log-severity-behaviour.sh", () => {
     }
   });
 
+  test("writes Podman's times as its hosts do, with their offset from UTC, and each at the moment the check asks for", () => {
+    const { cases, files } = writtenFiles("podman", "/logs");
+    const offsets = new Set();
+
+    for (const file of files) {
+      const id = file.path.split("/")[2];
+      const { times } = cases.find((entry) => {
+        return entry.id === id;
+      });
+
+      expect(times).toHaveLength(file.lines.length);
+
+      file.lines.forEach((line, n) => {
+        const [, second, nanos, offset] =
+          /^(\S{19})\.(\d{9})([+-]\d{2}:\d{2}) /.exec(line);
+
+        offsets.add(offset);
+        expect(times[n]).toBe(
+          `${Date.parse(`${second}${offset}`) / 1000}${nanos}`,
+        );
+      });
+    }
+
+    // A host in UTC, and hosts on both sides of it.
+    expect([...offsets].sort()).toEqual(["+00:00", "+05:45", "-03:30"]);
+  });
+
   /*
    * Issue #11228: a record at the right level can still carry a number
    * ingest gives the same word elsewhere. The collector's severityText is
    * the word the chain lifted, so its number must be the one table's.
+   *
+   * Issue #20462: and a record whose time its operator could not read is
+   * filed under the moment the agent read the line, with an error in the
+   * agent's log.
    */
-  test("fails a record whose number is not the one table's for the word it carries", () => {
+  test("fails a record whose number is not the one table's for the word it carries, one without its line's time, and an operator's error", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "log-severity-"));
     const casesFile = path.join(dir, "cases.json");
     const exportedFile = path.join(dir, "logs.json");
     const collectorLog = path.join(dir, "collector.log");
+    const written = "1795665738000001000";
     const exportOf = (record) => {
       return `${JSON.stringify({
         resourceLogs: [
@@ -2016,31 +2059,43 @@ describe("agent-log-severity-behaviour.sh", () => {
       fs.writeFileSync(
         casesFile,
         JSON.stringify([
-          { id: "case-0", name: "nginx [crit]", severity: "Error" },
+          {
+            id: "case-0",
+            name: "nginx [crit]",
+            severity: "Error",
+            times: [written],
+          },
         ]),
       );
       fs.writeFileSync(collectorLog, "");
 
-      // syslog's crit is ERROR2 (18): an Error at 17 is the wrong number.
-      fs.writeFileSync(
-        exportedFile,
-        exportOf({ severityText: "crit", severityNumber: 17 }),
-      );
-      expect(
-        quietly(() => {
+      const isAsItShouldBe = (record) => {
+        fs.writeFileSync(exportedFile, exportOf(record));
+
+        return quietly(() => {
           return behaviour.check(casesFile, exportedFile, collectorLog, "");
-        }),
+        });
+      };
+      const right = {
+        timeUnixNano: written,
+        severityText: "crit",
+        severityNumber: 18,
+      };
+
+      expect(isAsItShouldBe(right)).toBe(true);
+      // syslog's crit is ERROR2 (18): an Error at 17 is the wrong number.
+      expect(isAsItShouldBe({ ...right, severityNumber: 17 })).toBe(false);
+      // No time, and another line's.
+      expect(isAsItShouldBe({ ...right, timeUnixNano: undefined })).toBe(false);
+      expect(
+        isAsItShouldBe({ ...right, timeUnixNano: "1795665738000002000" }),
       ).toBe(false);
 
       fs.writeFileSync(
-        exportedFile,
-        exportOf({ severityText: "crit", severityNumber: 18 }),
+        collectorLog,
+        '2026-11-26T04:02:19.000Z\terror\thelper/transformer.go:160\tFailed to process entry\t{"operator_id": "parser-podman"}\n',
       );
-      expect(
-        quietly(() => {
-          return behaviour.check(casesFile, exportedFile, collectorLog, "");
-        }),
-      ).toBe(true);
+      expect(isAsItShouldBe(right)).toBe(false);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

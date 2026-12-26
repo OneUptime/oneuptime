@@ -296,6 +296,38 @@ function compileRe2AsJs(pattern) {
   return new RegExp(source.replace(/\(\?P</g, "(?<"), flags);
 }
 
+/** The directives of a stanza time layout that the agents' configs use. */
+const TIME_DIRECTIVES = {
+  "%Y": "\\d{4}",
+  "%m": "\\d{2}",
+  "%d": "\\d{2}",
+  "%H": "\\d{2}",
+  "%M": "\\d{2}",
+  "%S": "\\d{2}",
+  "%L": "\\d{1,9}",
+  "%j": "[+-]\\d{2}:\\d{2}",
+};
+
+/**
+ * The times a stanza time layout reads, as a JavaScript RegExp. What is no
+ * directive has to stand there as it is: the Z of "%LZ" is a letter.
+ */
+function timeLayoutAsJs(layout) {
+  const source = layout.replace(/%?[^%]/g, (part) => {
+    if (!part.startsWith("%")) {
+      return part.replace(/[.*+?^${}()|[\]\\]/, "\\$&");
+    }
+
+    if (!TIME_DIRECTIVES[part]) {
+      throw new Error(`a time directive no config used before: ${part}`);
+    }
+
+    return TIME_DIRECTIVES[part];
+  });
+
+  return new RegExp(`^${source}$`);
+}
+
 /**
  * The source of the group that opens at `start` (the index of its "("), read
  * to its balanced ")" — escaped parentheses and character classes skipped —
@@ -794,6 +826,7 @@ module.exports = {
   outputTargets,
   resolveSeverityNumber,
   severityKeywordsFromRegex,
+  timeLayoutAsJs,
   topLevelAlternatives,
   unescapeGoStringLiteral,
 };
