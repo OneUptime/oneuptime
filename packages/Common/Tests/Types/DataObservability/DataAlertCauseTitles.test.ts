@@ -184,6 +184,19 @@ describe("each cause, in the English the server always wrote", () => {
     );
   });
 
+  test("an alert or a change its reader may not open: told in general words", () => {
+    expectWorded(
+      wordDataAlertCauseTitle(DataAlertCauseTitleCode.UnnamedUpstreamAlert),
+      DataAlertCauseTitleCode.UnnamedUpstreamAlert,
+      "An alert upstream",
+    );
+    expectWorded(
+      wordDataAlertCauseTitle(DataAlertCauseTitleCode.UnnamedServiceChanged),
+      DataAlertCauseTitleCode.UnnamedServiceChanged,
+      "A change to a service that writes this table",
+    );
+  });
+
   test("a failed run: its pipeline's name, or a pipeline", () => {
     expectWorded(
       getFailedRunCauseTitle("nightly_orders"),

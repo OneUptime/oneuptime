@@ -230,7 +230,7 @@ const StoreSettingsPage: FunctionComponent<
         <></>
       )}
 
-      {settings.canRemove ? (
+      {settings.canEdit ? (
         <Card
           title="Remove from Data Observability"
           description="Stop reading this database and forget its tables, checks and history here. Data Security keeps it, with its connection."
@@ -239,16 +239,24 @@ const StoreSettingsPage: FunctionComponent<
               title: "Remove from Data Observability",
               buttonStyle: ButtonStyleType.DANGER_OUTLINE,
               icon: IconProp.Close,
+              disabled: !settings.canRemove,
               onClick: () => {
                 setDialog("remove");
               },
             },
           ]}
         >
-          <p className="text-sm text-gray-600">
-            {translator.translateText(
-              "To pause it and keep its history instead, use Stop Watching on its Overview.",
-            )}
+          <p
+            className="text-sm text-gray-600"
+            data-testid="data-observability-remove-words"
+          >
+            {settings.removeRefusal
+              ? translator.translateText(
+                  STORE_REFUSAL_SENTENCES[settings.removeRefusal],
+                )
+              : translator.translateText(
+                  "To pause it and keep its history instead, use Stop Watching on its Overview.",
+                )}
           </p>
         </Card>
       ) : (

@@ -8,23 +8,26 @@ use crate::data_observability::asset_facts::read_data_asset_columns;
 use crate::data_observability::attention::late_by_seconds;
 use crate::data_observability::js::{clamp_utf16, js_trim, json_number};
 use crate::data_observability::personal_data_columns::data_type_of_column_name;
-use crate::data_observability::read_scope::{db, iso, ReadScope};
+use crate::data_observability::read_scope::{
+    any_of, db, iso, query, readable_ids, row, table, ReadScope,
+};
 use crate::data_observability::stores::text_or_none;
+use crate::telemetry_reads::readable_services;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, QuerySettings, Statement,
 };
-use ou_db_pg::{DbError, PgService};
-use serde_json::{json, Value};
+use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 /// The most findings read for one table: a table has far fewer columns than this.
 const MAX_FINDINGS_PER_TABLE: i64 = 1_000;
 /// The most services whose errors are read.
 const MAX_WRITERS: i64 = 10;
-const MAX_EXCEPTIONS: i64 = 10;
+const MAX_EXCEPTIONS: u32 = 10;
 const MAX_LOGS: i64 = 20;
 const MAX_MESSAGE_LENGTH: usize = 400;
 const LOG_WINDOW_IN_HOURS: i64 = 24;
@@ -41,6 +44,8 @@ const MAX_USAGES_READ: i64 = 500;
 const MAX_AI_APP_TABLES: usize = 20;
 const MAX_JOBS_READ: i64 = 10_000;
 const MAX_SPEND_TABLES: usize = 20;
+/// The tables with a cost read at once, for a reader who may not read every one.
+const SPEND_TABLES_PER_READ: i64 = 1_000;
 const MAX_SPEND_TEAMS: usize = 10;
 /// The days without a read after which a table is unused.
 const UNUSED_AFTER_DAYS: i64 = 90;
@@ -247,12 +252,14 @@ fn error_logs_statement(
 }
 
 /// The open exceptions and the last day's error logs, of the services that write a table, that
-/// name it (`DataTableErrors.read`).
+/// name it (`DataTableErrors.read`): those of the services whose telemetry the caller may read,
+/// with how many services are left out as they may not.
 pub async fn table_errors(
+    service: &PgService,
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,
-    project_id: Uuid,
-    asset_id: Uuid,
+    (project_id, asset_id): (Uuid, Uuid),
+    reader: &InteractionProps,
     now: DateTime<Utc>,
 ) -> Result<Value, DbError> {
     let name: Option<String> = sqlx::query_scalar(
@@ -282,40 +289,45 @@ pub async fn table_errors(
     let name_of = |id: Uuid| service_names.get(&id).cloned().unwrap_or_default();
     let named: Vec<&String> = service_names.values().collect();
     if services.is_empty() || name.encode_utf16().count() < MIN_NAME_LENGTH {
-        return Ok(json!({ "services": named, "exceptions": [], "logs": [] }));
+        return Ok(json!({
+            "services": named, "servicesLeftOut": 0, "exceptions": [], "logs": [],
+        }));
     }
-    let exceptions = sqlx::query(
-        r#"SELECT "_id", "exceptionType", "message", "occuranceCount", "lastSeenAt", "primaryEntityId"
-           FROM "TelemetryException"
-           WHERE "projectId" = $1 AND "primaryEntityId" = ANY($2) AND "message" ILIKE $3
-             AND "isResolved" = false AND "isArchived" = false AND "deletedAt" IS NULL
-             AND "mergedIntoTelemetryExceptionId" IS NULL
-           ORDER BY "lastSeenAt" DESC NULLS LAST, "_id" ASC LIMIT $4"#,
+    let (of_exceptions, of_logs) = tokio::try_join!(
+        readable_services(pool, reader, "ExceptionItemV3", &services),
+        readable_services(pool, reader, "LogItemV3", &services),
+    )?;
+    let left_out = services
+        .iter()
+        .filter(|id| !of_exceptions.contains(id) || !of_logs.contains(id))
+        .count();
+    let exceptions: Vec<Value> = exceptions_naming(
+        service,
+        project_id,
+        &services_kept(&services, &of_exceptions),
+        &name,
+        reader,
     )
-    .bind(project_id)
-    .bind(&services)
-    .bind(holding(&name))
-    .bind(MAX_EXCEPTIONS)
-    .fetch_all(pool)
-    .await
-    .map_err(db)?
+    .await?
     .iter()
-    .map(|row| {
-        let text = |column: &str| {
-            row.try_get::<Option<String>, _>(column)
-                .map(Option::unwrap_or_default)
-        };
-        Ok(json!({
-            "id": row.try_get::<Uuid, _>("_id")?.to_string(),
-            "type": text("exceptionType")?,
-            "message": clamp_utf16(&text("message")?, MAX_MESSAGE_LENGTH),
-            "serviceName": name_of(row.try_get("primaryEntityId")?),
-            "count": row.try_get::<i32, _>("occuranceCount")?,
-            "lastSeenAt": row.try_get::<Option<DateTime<Utc>>, _>("lastSeenAt")?.map(iso),
-        }))
+    .map(|exception| {
+        let text = |column: &str| row::text(exception, column).unwrap_or_default();
+        json!({
+            "id": text("_id"),
+            "type": text("exceptionType"),
+            "message": clamp_utf16(text("message"), MAX_MESSAGE_LENGTH),
+            "serviceName": row::id(exception, "primaryEntityId").map(name_of).unwrap_or_default(),
+            "count": row::int(exception, "occuranceCount").unwrap_or(0),
+            "lastSeenAt": row::time(exception, "lastSeenAt").map(iso),
+        })
     })
-    .collect::<Result<Vec<Value>, sqlx::Error>>()
-    .map_err(db)?;
+    .collect();
+    let services = services_kept(&services, &of_logs);
+    if services.is_empty() {
+        return Ok(json!({
+            "services": named, "servicesLeftOut": left_out, "exceptions": exceptions, "logs": [],
+        }));
+    }
     let Some(clickhouse) = clickhouse else {
         return Err(DbError::Database(
             "ClickHouse is not connected.".to_string(),
@@ -345,7 +357,63 @@ pub async fn table_errors(
             }))
         })
         .collect();
-    Ok(json!({ "services": named, "exceptions": exceptions, "logs": logs }))
+    Ok(json!({
+        "services": named, "servicesLeftOut": left_out, "exceptions": exceptions, "logs": logs,
+    }))
+}
+
+/// Of `services`, the ones in `kept`, in their order.
+fn services_kept(services: &[Uuid], kept: &HashSet<Uuid>) -> Vec<Uuid> {
+    let kept = services.iter().filter(|id| kept.contains(id));
+    kept.copied().collect()
+}
+
+/// The open exceptions of these services whose message holds `name`, the latest first, of those
+/// the reader may read.
+async fn exceptions_naming(
+    service: &PgService,
+    project_id: Uuid,
+    services: &[Uuid],
+    name: &str,
+    reader: &InteractionProps,
+) -> Result<Vec<PgRow>, DbError> {
+    if services.is_empty() {
+        return Ok(Vec::new());
+    }
+    let select: Map<String, Value> = [
+        "_id",
+        "exceptionType",
+        "message",
+        "occuranceCount",
+        "lastSeenAt",
+        "primaryEntityId",
+    ]
+    .into_iter()
+    .map(|column| (column.to_string(), json!(true)))
+    .collect();
+    let found = service
+        .find_by(
+            table("TelemetryException")?,
+            query([
+                ("projectId", json!(project_id.to_string())),
+                ("primaryEntityId", any_of(services.iter().copied())),
+                ("message", json!({ "_type": "Search", "value": name })),
+                ("isResolved", json!(false)),
+                ("isArchived", json!(false)),
+                (
+                    "mergedIntoTelemetryExceptionId",
+                    json!({ "_type": "IsNull" }),
+                ),
+            ]),
+            Some(&select),
+            Some(&query([("lastSeenAt", json!("DESC"))])),
+            0,
+            MAX_EXCEPTIONS,
+            reader,
+            false,
+        )
+        .await?;
+    Ok(found.rows)
 }
 
 // ---- The dashboards built on it ---------------------------------------------
@@ -589,12 +657,23 @@ fn most_spent_first(a: (f64, f64), b: (f64, f64)) -> std::cmp::Ordering {
 }
 
 /// What the project's warehouse jobs spend, by team, the tables that cost most to write, and what
-/// is spent writing tables nobody reads (`DataWarehouseSpendSummary.read`).
+/// is spent writing tables nobody reads (`DataWarehouseSpendSummary.read`). With a `reader`, the
+/// tables are the ones they may read.
 pub async fn spend_summary(
+    service: &PgService,
     pool: &PgPool,
     project_id: Uuid,
+    reader: Option<&InteractionProps>,
     now: DateTime<Utc>,
-) -> Result<Value, sqlx::Error> {
+) -> Result<Value, DbError> {
+    let mut summary = spend_of_jobs(pool, project_id).await.map_err(db)?;
+    let tables = dearest_tables(service, pool, project_id, reader, now).await?;
+    summary.insert("topTables".to_string(), json!(tables));
+    Ok(Value::Object(summary))
+}
+
+/// What the project's warehouse jobs spend: in all, by team, and writing tables nobody reads.
+async fn spend_of_jobs(pool: &PgPool, project_id: Uuid) -> Result<Map<String, Value>, sqlx::Error> {
     let jobs = sqlx::query(
         r#"SELECT "team", "userName", "credits"::float8 AS "credits",
                   "bytesBilled"::float8 AS "bytesBilled", "failedRunCount", "writesOnlyUnusedTables"
@@ -647,59 +726,103 @@ pub async fn spend_summary(
         most_spent_first((a.credits, a.bytes_billed), (b.credits, b.bytes_billed))
     });
     teams.truncate(MAX_SPEND_TEAMS);
-    let cutoff = now - Duration::days(UNUSED_AFTER_DAYS);
-    let tables = sqlx::query(
-        r#"SELECT "_id", "assetKey", "name", "dataStoreName", "writeCredits"::float8 AS "credits",
-                  "writeBytesBilled"::float8 AS "bytesBilled", "unreadSince" <= $2 AS "isUnused"
-           FROM "DataAsset"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-             AND ("writeCredits" IS NOT NULL OR "writeBytesBilled" IS NOT NULL)
-           ORDER BY COALESCE("writeCredits", 0) DESC, COALESCE("writeBytesBilled", 0) DESC, "_id" ASC
-           LIMIT $3"#,
-    )
-    .bind(project_id)
-    .bind(cutoff)
-    .bind(MAX_SPEND_TABLES as i64)
-    .fetch_all(pool)
-    .await?;
-    let top_tables = tables
+    let by_team: Vec<Value> = teams
         .iter()
-        .map(|table| {
-            let text = |column: &str| table.try_get::<Option<String>, _>(column);
-            let amount = |column: &str| {
-                table
-                    .try_get::<Option<f64>, _>(column)
-                    .map(|amount| amount.map(json_number))
-            };
-            let key = text("assetKey")?.filter(|key| !key.is_empty());
-            Ok(json!({
-                "dataAssetId": table.try_get::<Uuid, _>("_id")?.to_string(),
-                "table": key.or(text("name")?).unwrap_or_default(),
-                "database": text("dataStoreName")?.unwrap_or_default(),
-                "credits": amount("credits")?,
-                "bytesBilled": amount("bytesBilled")?,
-                "isUnused": table.try_get::<Option<bool>, _>("isUnused")?.unwrap_or(false),
-            }))
-        })
-        .collect::<Result<Vec<Value>, sqlx::Error>>()?;
-    Ok(json!({
-        "credits": json_number(total.credits),
-        "bytesBilled": json_number(total.bytes_billed),
-        "jobCount": total.job_count,
-        "failingJobCount": failing,
-        "unusedJobCount": unused.job_count,
-        "unusedCredits": json_number(unused.credits),
-        "unusedBytesBilled": json_number(unused.bytes_billed),
-        "byTeam": teams
-            .iter()
-            .map(|(team, spend)| json!({
+        .map(|(team, spend)| {
+            json!({
                 "team": team,
                 "credits": json_number(spend.credits),
                 "bytesBilled": json_number(spend.bytes_billed),
                 "jobCount": spend.job_count,
-            }))
-            .collect::<Vec<_>>(),
-        "topTables": top_tables,
+            })
+        })
+        .collect();
+    Ok(query([
+        ("credits", json!(json_number(total.credits))),
+        ("bytesBilled", json!(json_number(total.bytes_billed))),
+        ("jobCount", json!(total.job_count)),
+        ("failingJobCount", json!(failing)),
+        ("unusedJobCount", json!(unused.job_count)),
+        ("unusedCredits", json!(json_number(unused.credits))),
+        ("unusedBytesBilled", json!(json_number(unused.bytes_billed))),
+        ("byTeam", json!(by_team)),
+    ]))
+}
+
+/// The tables that cost most to write, the dearest first, of those the `reader` may read when
+/// there is one.
+async fn dearest_tables(
+    service: &PgService,
+    pool: &PgPool,
+    project_id: Uuid,
+    reader: Option<&InteractionProps>,
+    now: DateTime<Utc>,
+) -> Result<Vec<Value>, DbError> {
+    let cutoff = now - Duration::days(UNUSED_AFTER_DAYS);
+    let page = match reader {
+        Some(_) => SPEND_TABLES_PER_READ,
+        None => MAX_SPEND_TABLES as i64,
+    };
+    let mut dearest = Vec::new();
+    let mut offset: i64 = 0;
+    loop {
+        let tables = sqlx::query(
+            r#"SELECT "_id", "assetKey", "name", "dataStoreName", "writeCredits"::float8 AS "credits",
+                      "writeBytesBilled"::float8 AS "bytesBilled", "unreadSince" <= $2 AS "isUnused"
+               FROM "DataAsset"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                 AND ("writeCredits" IS NOT NULL OR "writeBytesBilled" IS NOT NULL)
+               ORDER BY COALESCE("writeCredits", 0) DESC, COALESCE("writeBytesBilled", 0) DESC,
+                        "_id" ASC
+               LIMIT $3 OFFSET $4"#,
+        )
+        .bind(project_id)
+        .bind(cutoff)
+        .bind(page)
+        .bind(offset)
+        .fetch_all(pool)
+        .await
+        .map_err(db)?;
+        offset += page;
+        let ids = tables
+            .iter()
+            .map(|table| table.try_get("_id"))
+            .collect::<Result<Vec<Uuid>, _>>()
+            .map_err(db)?;
+        let readable = match reader {
+            Some(reader) => {
+                Some(readable_ids(service, "DataAsset", project_id, &ids, reader).await?)
+            }
+            None => None,
+        };
+        for (id, table) in ids.iter().zip(&tables) {
+            let is_readable = readable.as_ref().is_none_or(|ids| ids.contains(id));
+            if is_readable && dearest.len() < MAX_SPEND_TABLES {
+                dearest.push(dear_table(*id, table).map_err(db)?);
+            }
+        }
+        if dearest.len() >= MAX_SPEND_TABLES || (tables.len() as i64) < page {
+            break;
+        }
+    }
+    Ok(dearest)
+}
+
+fn dear_table(id: Uuid, table: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
+    let text = |column: &str| table.try_get::<Option<String>, _>(column);
+    let amount = |column: &str| {
+        table
+            .try_get::<Option<f64>, _>(column)
+            .map(|amount| amount.map(json_number))
+    };
+    let key = text("assetKey")?.filter(|key| !key.is_empty());
+    Ok(json!({
+        "dataAssetId": id.to_string(),
+        "table": key.or(text("name")?).unwrap_or_default(),
+        "database": text("dataStoreName")?.unwrap_or_default(),
+        "credits": amount("credits")?,
+        "bytesBilled": amount("bytesBilled")?,
+        "isUnused": table.try_get::<Option<bool>, _>("isUnused")?.unwrap_or(false),
     }))
 }
 

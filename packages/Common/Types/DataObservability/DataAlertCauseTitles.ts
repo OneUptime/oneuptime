@@ -22,6 +22,7 @@ import { fillTemplate, translationKey } from "../Translator";
  */
 export enum DataAlertCauseTitleCode {
   PrivateUpstreamAlert = "PrivateUpstreamAlert",
+  UnnamedUpstreamAlert = "UnnamedUpstreamAlert",
   PipelineFailed = "PipelineFailed",
   UnnamedPipelineFailed = "UnnamedPipelineFailed",
   ServiceRaisesError = "ServiceRaisesError",
@@ -30,6 +31,7 @@ export enum DataAlertCauseTitleCode {
   UnnamedServiceRaisesAnError = "UnnamedServiceRaisesAnError",
   WritesFailed = "WritesFailed",
   UnnamedServiceWritesFailed = "UnnamedServiceWritesFailed",
+  UnnamedServiceChanged = "UnnamedServiceChanged",
   ColumnChanged = "ColumnChanged",
   DatabaseUnreadable = "DatabaseUnreadable",
   UnnamedDatabaseUnreadable = "UnnamedDatabaseUnreadable",
@@ -43,7 +45,8 @@ export enum DataAlertCauseTitleCode {
  * Each code's sentence, in English. A name (a pipeline's, a service's, an
  * error's type, a database's) goes in as it is; a count is a number, which
  * the Dashboard writes in the sentence's digits. "Unnamed" sentences are
- * the ones the server writes when the record has no name to give.
+ * the ones the server writes when the record has no name to give, or is one
+ * its reader may not open.
  */
 export const DATA_ALERT_CAUSE_TITLES: Readonly<
   Record<DataAlertCauseTitleCode, string>
@@ -51,6 +54,8 @@ export const DATA_ALERT_CAUSE_TITLES: Readonly<
   [DataAlertCauseTitleCode.PrivateUpstreamAlert]: translationKey(
     "A private alert upstream",
   ),
+  [DataAlertCauseTitleCode.UnnamedUpstreamAlert]:
+    translationKey("An alert upstream"),
   [DataAlertCauseTitleCode.PipelineFailed]: translationKey(
     "{{pipeline}} failed",
   ),
@@ -73,6 +78,9 @@ export const DATA_ALERT_CAUSE_TITLES: Readonly<
   ),
   [DataAlertCauseTitleCode.UnnamedServiceWritesFailed]: translationKey(
     "A service: {{failed}} of {{total}} writes failed",
+  ),
+  [DataAlertCauseTitleCode.UnnamedServiceChanged]: translationKey(
+    "A change to a service that writes this table",
   ),
   [DataAlertCauseTitleCode.ColumnChanged]: translationKey("A column changed"),
   [DataAlertCauseTitleCode.DatabaseUnreadable]: translationKey(

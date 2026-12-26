@@ -2,18 +2,21 @@
 //! `DataObservabilityDatabaseAgents.ts`, at `9d77202ce4e`).
 //!
 //! A database server is the Databases product's record, so both are read as OneUptime, and only
-//! what choosing one needs is handed back.
+//! what choosing one needs is handed back, of the servers the caller is told of
+//! ([`DatabaseReach::readable_servers`]).
 
 use crate::data_observability::database_agents::{
     database_agent_engine_of_kind, DATABASE_SERVER_RESOURCE_TYPE,
 };
 use crate::data_observability::js::js_trim;
+use crate::data_observability::read_scope::{db, DatabaseReach};
 use chrono::{DateTime, Duration, Utc};
 use ou_database_agent::work::{
     database_agent_engine_of_system, read_database_agent_posture,
     DatabaseAgentDataObservabilityPosture, DatabaseAgentEngine, DATABASE_AGENT_MIN_WORK_VERSION,
     DATABASE_AGENT_SERVER_WIDE_WORK_VERSION,
 };
+use ou_db_pg::DbError;
 use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -186,13 +189,14 @@ pub fn agent_state_for_store(
     })
 }
 
-/// Every database server of the project with a Database Agent of its own, by name, with whether
-/// it can read a database now (`DataObservabilityDatabaseAgents.list`).
+/// Every database server of the project with a Database Agent of its own that the caller is told
+/// of, by name, with whether it can read a database now (`DataObservabilityDatabaseAgents.list`).
 pub async fn list_database_agents(
     pool: &PgPool,
     project_id: Uuid,
+    databases: &DatabaseReach<'_>,
     now: DateTime<Utc>,
-) -> Result<Vec<Value>, sqlx::Error> {
+) -> Result<Vec<Value>, DbError> {
     let rows = sqlx::query(
         r#"SELECT s."_id" AS "serverId", s."name", s."dbSystem", a."_id" AS "agentId",
                   a."agentVersion", a."posture", a."lastAliveAt", a."connectionStatus"
@@ -208,10 +212,26 @@ pub async fn list_database_agents(
     .bind(DATABASE_SERVER_RESOURCE_TYPE)
     .bind(MAX_AGENTS_LISTED)
     .fetch_all(pool)
-    .await?;
-    rows.iter()
-        .map(|row| AgentOfServer::from_row(row, now).map(|agent| agent.to_json()))
-        .collect()
+    .await
+    .map_err(db)?;
+    let agents = rows
+        .iter()
+        .map(|row| AgentOfServer::from_row(row, now))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db)?;
+    let servers: Vec<Uuid> = agents
+        .iter()
+        .map(|agent| agent.database_server_id)
+        .collect();
+    let told = databases.readable_servers(pool, &servers).await?;
+    Ok(agents
+        .iter()
+        .filter(|agent| {
+            told.as_ref()
+                .is_none_or(|told| told.contains(&agent.database_server_id))
+        })
+        .map(AgentOfServer::to_json)
+        .collect())
 }
 
 /// The servers named, each with its agent, by server (`readByServer`): a database's page and the

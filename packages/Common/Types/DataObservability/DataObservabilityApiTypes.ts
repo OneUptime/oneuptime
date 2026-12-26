@@ -617,6 +617,8 @@ export interface DataObservabilityStoreSettings {
    */
   connectionRefusal: DataObservabilityStoreRefusal | null;
   canRemove: boolean;
+  // Why the caller may not remove it, when they may not; an older server does not say.
+  removeRefusal?: DataObservabilityStoreRefusal | null | undefined;
   // Why the caller may not delete it, when they may not; null when they may.
   deleteRefusal: DataObservabilityStoreRefusal | null;
   /*
@@ -645,6 +647,8 @@ export enum DataObservabilityStoreRefusal {
   DataSecuritySamplesIt = "DataSecuritySamplesIt",
   // Data Security relies on the database: only its admins delete it.
   DataSecurityReliesOnIt = "DataSecurityReliesOnIt",
+  // It holds tables the caller's permission does not reach, and each goes with it.
+  TablesOutOfReach = "TablesOutOfReach",
 }
 
 // A database's new name, its new way in, or the tables it watches: any of them.
@@ -760,6 +764,11 @@ export interface DataObservabilityTableErrorLog {
 // The errors in the services that write a table, that name it.
 export interface DataObservabilityTableErrors {
   services: Array<string>;
+  /*
+   * How many of those services are left out, as the caller may not read
+   * their exceptions or their logs; an older server does not say.
+   */
+  servicesLeftOut?: number | undefined;
   exceptions: Array<DataObservabilityTableErrorException>;
   logs: Array<DataObservabilityTableErrorLog>;
 }

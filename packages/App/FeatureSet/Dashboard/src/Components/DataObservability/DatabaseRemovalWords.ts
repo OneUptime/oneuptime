@@ -27,6 +27,9 @@ export const STORE_REFUSAL_SENTENCES: Readonly<
   [DataObservabilityStoreRefusal.DataSecurityReliesOnIt]: translationKey(
     "Data Security relies on this database, so only someone who may delete Data Security's data stores can delete it. You can remove it from Data Observability instead.",
   ),
+  [DataObservabilityStoreRefusal.TablesOutOfReach]: translationKey(
+    "Removing or deleting this database takes every one of its tables with it, and your permission does not reach all of them. Ask someone whose permission does.",
+  ),
 };
 
 /*
