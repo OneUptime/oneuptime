@@ -11,6 +11,7 @@ mod call_sms_settings;
 mod cloud_connections;
 mod connection_tests;
 mod device_management;
+mod domains;
 mod hosts;
 mod infra;
 mod monitor_status;

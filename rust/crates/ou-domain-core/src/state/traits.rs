@@ -607,8 +607,14 @@ pub trait SettingsStore: Send + Sync {
     }
     /// Fetches an apex domain record.
     async fn get_domain(&self, id: &str) -> Result<Option<DomainRecord>, DomainError>;
-    /// Updates an apex domain record.
-    async fn upsert_domain(&self, domain: DomainRecord) -> Result<(), DomainError>;
+    /// Marks an apex domain as verified in the name of `caller`, once its TXT record was found.
+    /// A domain is verified by its name: one that is not as it was `looked_up` any more, renamed
+    /// or deleted meanwhile, is left as it is, and the answer is `false`.
+    async fn mark_domain_verified(
+        &self,
+        looked_up: &DomainRecord,
+        caller: &InteractionProps,
+    ) -> Result<bool, DomainError>;
     /// Fetches an ACME challenge by token.
     async fn get_acme_challenge(
         &self,
@@ -1780,8 +1786,12 @@ mod coverage_push_tests {
         async fn get_domain(&self, id: &str) -> Result<Option<DomainRecord>, DomainError> {
             self.0.get_domain(id).await
         }
-        async fn upsert_domain(&self, domain: DomainRecord) -> Result<(), DomainError> {
-            self.0.upsert_domain(domain).await
+        async fn mark_domain_verified(
+            &self,
+            looked_up: &DomainRecord,
+            caller: &InteractionProps,
+        ) -> Result<bool, DomainError> {
+            self.0.mark_domain_verified(looked_up, caller).await
         }
         async fn get_acme_challenge(
             &self,
@@ -2306,14 +2316,14 @@ mod coverage_push_tests {
         let _ = bare
             .get_custom_field_definition("IncidentCustomField", "cf1")
             .await?;
-        bare.upsert_domain(DomainRecord {
+        let domain = DomainRecord {
             id: "d1".into(),
             project_id: pid.into(),
             domain: "acme.test".into(),
             verification_token: "t".into(),
             is_verified: false,
-        })
-        .await?;
+        };
+        assert!(!bare.mark_domain_verified(&domain, &props).await?);
         let _ = bare.get_domain("d1").await?;
         let _ = bare.get_acme_challenge("tok").await?;
         bare.record_github_webhook("push", Value::Null).await?;
