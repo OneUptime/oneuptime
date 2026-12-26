@@ -186,6 +186,7 @@ De rechten van de sleutel, voor de standaarddatastream:
 - Een document dat Elasticsearch niet kan mappen, wordt genoemd in **Fout bekijken**, en de **Status** staat op **Sommige gebeurtenissen niet verzonden**. OneUptime verzendt het na vijf minuten opnieuw, daarna minder vaak, maximaal 7 dagen lang; er wachten maximaal 200 gebeurtenissen tegelijk.
 - Als Elasticsearch niet antwoordt, of de instellingen of elke gebeurtenis weigert, houdt de bestemming haar plaats vast en probeert ze het bij de volgende run opnieuw. Haar **Status** staat dan op **Mislukt**, en **Fout bekijken** laat zien wat Elasticsearch antwoordde. Na een uur krijgen je Beveiligingsbeheerders, of je Projecteigenaren als die er niet zijn, een e-mail.
 - Wat meer dan een dag geleden is binnengekomen en nog niet verzonden kon worden, wordt niet meer verzonden. **Fout bekijken** zegt hoeveel gebeurtenissen dat waren en wanneer ze binnenkwamen.
+- Een gebeurtenis die meer dan een dag nadat ze gebeurde binnenkomt, bijvoorbeeld van een laptop die offline was, wordt niet verzonden. **Fout bekijken** zegt hoeveel dat er waren en wanneer ze binnenkwamen.
 - Waarschuwingen die OneUptime uit Elastic Security heeft geïmporteerd, worden nooit naar Elastic Security teruggestuurd.
 
 ## Problemen oplossen

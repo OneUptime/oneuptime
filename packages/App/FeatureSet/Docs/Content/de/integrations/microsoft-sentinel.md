@@ -228,6 +228,7 @@ Die Beispieldatei, eine Zeile mit jeder Spalte der Tabelle:
 - Ein Ereignis, das Azure ablehnt, wird in **Fehler anzeigen** genannt, und der **Status** lautet **Einige Ereignisse nicht gesendet**. OneUptime sendet es nach fünf Minuten erneut, dann seltener, bis zu 7 Tage lang; bis zu 200 Ereignisse warten gleichzeitig.
 - Antwortet Azure nicht oder lehnt es die Einstellungen oder jedes Ereignis ab, behält das Ziel seine Stelle und versucht es beim nächsten Lauf erneut. Sein **Status** lautet dann **Fehlerhaft**, und **Fehler anzeigen** zeigt, was Azure geantwortet hat. Nach einer Stunde erhalten Ihre Sicherheits-Administratoren, oder Ihre Projektinhaber, wo es keinen gibt, eine E-Mail.
 - Was vor mehr als einem Tag eingetroffen ist und noch nicht gesendet werden konnte, wird nicht mehr gesendet. **Fehler anzeigen** nennt, wie viele Ereignisse das waren und wann sie eingetroffen sind.
+- Ein Ereignis, das mehr als einen Tag nach seinem Geschehen eintrifft, etwa von einem Laptop, der offline war, wird nicht gesendet. **Fehler anzeigen** nennt, wie viele das waren und wann sie eingetroffen sind.
 - Ein `403` heißt, dass der Anwendung **Monitoring Metrics Publisher** an der Regel fehlt, und ein `404` eine falsche unveränderliche ID oder einen falschen Stream.
 - Vorfälle, die OneUptime aus Microsoft Sentinel importiert hat, werden nie an Microsoft Sentinel zurückgesendet.
 

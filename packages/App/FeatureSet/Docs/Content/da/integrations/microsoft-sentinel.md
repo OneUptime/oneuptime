@@ -228,6 +228,7 @@ Eksempelfilen, én række med alle tabellens kolonner:
 - En hændelse, Azure afviser, nævnes i **Vis fejl**, og **Status** viser **Nogle hændelser ikke sendt**. OneUptime sender den igen efter fem minutter og derefter sjældnere, i op til 7 dage; op til 200 hændelser venter ad gangen.
 - Når Azure ikke svarer, eller afviser indstillingerne eller alle hændelser, beholder destinationen sin plads og prøver igen ved næste kørsel. Dens **Status** viser **Fejler**, og **Vis fejl** viser, hvad Azure svarede. Efter en time får dine Sikkerhedsadministratorer, eller dine Projektejere, hvor der ingen er, en e-mail.
 - Det, der kom ind for mere end et døgn siden og endnu ikke kunne sendes, sendes ikke længere. **Vis fejl** siger, hvor mange hændelser det var, og hvornår de kom ind.
+- En hændelse, der kommer ind mere end et døgn efter, at den skete, f.eks. fra en bærbar computer, der var offline, sendes ikke. **Vis fejl** siger, hvor mange der var, og hvornår de kom ind.
 - En `403` betyder, at programmet mangler **Monitoring Metrics Publisher** på reglen, og en `404` et forkert uforanderligt ID eller en forkert strøm.
 - Hændelser, som OneUptime har importeret fra Microsoft Sentinel, sendes aldrig tilbage dertil.
 

@@ -1,7 +1,8 @@
 //! `SecurityEvents:ForwardSecurityEvents` and what a SIEM does not take, on the test PostgreSQL
 //! and ClickHouse (#18737): an event Splunk refuses is said on the destination and sent again, a
 //! Splunk that refuses every event or the token keeps them all, what arrived more than a day
-//! before it could be sent is said, and nothing Splunk took is sent to it twice.
+//! before it could be sent or after it happened is said, and nothing Splunk took is sent to it
+//! twice.
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Timelike as _, Utc};
@@ -252,13 +253,23 @@ impl World {
 
     /// The events `numbers` arrive from `at` on, a quarter of a second after each other.
     async fn arrive_from(&self, at: DateTime<Utc>, numbers: Range<i64>) -> TestResult {
+        self.arrive_late(Duration::zero(), at, numbers).await
+    }
+
+    /// The same, of events that happened `before` they arrive.
+    async fn arrive_late(
+        &self,
+        before: Duration,
+        at: DateTime<Utc>,
+        numbers: Range<i64>,
+    ) -> TestResult {
         let mut rows = String::new();
         for (place, number) in numbers.enumerate() {
             let at = at + Duration::milliseconds(250 * place as i64);
             let row = json!({
                 "_id": format!("{number:08}-0000-7000-8000-000000000000"),
                 "projectId": self.project,
-                "time": format_clickhouse_datetime64(at),
+                "time": format_clickhouse_datetime64(at - before),
                 "createdAt": format_clickhouse_datetime(at),
                 "retentionDate": format_clickhouse_datetime(at + Duration::days(30)),
                 "eventUid": number.to_string(),
@@ -539,6 +550,57 @@ async fn what_arrived_more_than_a_day_ago_is_said_unless_the_destination_was_off
     let (said, result) = world.says().await?;
     assert_eq!(said, "");
     assert_eq!(result["skippedBacklog"], json!(true));
+    Ok(())
+}
+
+/// A laptop that was offline sends what happened meanwhile. What happened more than a day before
+/// is not sent on, and the destination says so.
+#[tokio::test]
+async fn what_arrived_more_than_a_day_after_it_happened_is_said() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let tables = [
+        "SecurityEventItemV1",
+        "SecurityEventLateArrivalV1",
+        "SecurityEventLateArrivalV1_mv",
+    ];
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+    let world = World::new(pool, ch).await?;
+    let at = world.cursor + Duration::seconds(5);
+    for (days, numbers) in [(0, 0..2), (3, 2..4), (400, 4..5)] {
+        let before = Duration::days(days) + Duration::hours(1);
+        world.arrive_late(before, at, numbers).await?;
+    }
+    let splunk = Splunk::that(Mood::Takes);
+    assert_eq!(world.run(&splunk).await?, (2, 0, false));
+    assert_eq!(*splunk.taken.lock(), [0, 1]);
+    let (said, result) = world.says().await?;
+    let from = at.format("%Y-%m-%d %H:%M UTC").to_string();
+    assert!(
+        said.starts_with(&format!("Not sent: 3 events that arrived from {from} to ")),
+        "{said}"
+    );
+    assert!(
+        said.ends_with(", more than a day after they happened."),
+        "{said}"
+    );
+    assert_eq!(
+        (&result["failure"], &result["notSent"]),
+        (&json!(""), &json!(3))
+    );
+
+    // They are counted once, and only those that are for the destination.
+    assert_eq!(world.run(&splunk).await?, (0, 0, false));
+    assert_eq!(world.says().await?.0, said);
+    sqlx::query(r#"UPDATE "SecurityEventDestination" SET "sendScope" = 'detections'"#)
+        .execute(&world.pool)
+        .await?;
+    let later = world.cursor + Duration::minutes(1);
+    world.sent_up_to(later, Utc::now()).await?;
+    world
+        .arrive_late(Duration::days(2), later + Duration::seconds(5), 5..7)
+        .await?;
+    assert_eq!(world.run(&splunk).await?, (0, 0, false));
+    assert_eq!(world.says().await?.1["notSent"], json!(3));
     Ok(())
 }
 
