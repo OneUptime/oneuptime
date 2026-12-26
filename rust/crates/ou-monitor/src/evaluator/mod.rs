@@ -308,8 +308,8 @@ pub struct StatusChange {
     pub is_operational: bool,
     pub starts_at: DateTime<Utc>,
     pub root_cause: String,
-    /// Node writes a move back to the default status as told to the
-    /// monitor's owners already, so they are not told of it.
+    /// Whether the monitor's owners know of it already. Of what a check changes
+    /// they do not: the one who switched the notification on is told.
     pub is_owner_notified: bool,
     /// Stored redacted check + evaluation log written to `MonitorStatusTimeline.statusChangeLog`.
     pub status_change_log: Option<Value>,

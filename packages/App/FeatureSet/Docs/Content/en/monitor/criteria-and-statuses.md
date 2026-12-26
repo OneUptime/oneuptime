@@ -338,7 +338,7 @@ The operational and offline statuses are marked **Built-in**: you can rename the
 
 Every status change is kept on the monitor's **Status Timeline**: when it started, how long it lasted, and **View Cause** for the criteria that set it. **Create Monitor Status Event** adds a status by hand. On a monitor that probes check, the next check that matches a criteria with a status sets that status again.
 
-Changing a monitor's status notifies its owners only when they have turned on **Monitor status changed** in their notification settings: it starts off. A monitor that goes back to its **Default Monitor Status** because no criteria matched notifies nobody. See [What is on for a new member](/docs/notifications/notification-settings#what-is-on-for-a-new-member).
+Changing a monitor's status notifies its owners only when they have turned on **Monitor status changed** in their notification settings: it starts off. See [What is on for a new member](/docs/notifications/notification-settings#what-is-on-for-a-new-member).
 
 ## Archiving a monitor status
 

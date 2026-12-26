@@ -269,6 +269,7 @@ fn big(path: &str) -> Answer {
         "/s500" => sized("500 Internal Server Error", Some("five"), 100),
         "/s404big" => chunked("404 Not Found", "four"),
         "/m8" => sized("200 OK", None, 8 * MIB),
+        "/m10" => sized("200 OK", None, 10 * MIB),
         "/m11" => sized("200 OK", None, 10 * MIB + 1),
         "/m6" => sized("200 OK", None, 6 * MIB),
         "/m6b" => sized("200 OK", None, 4 * MIB),
@@ -510,21 +511,27 @@ async fn a_body_over_a_limit_rejects_with_the_response_whatever_its_status() -> 
             ),
         ),
         (
-            format!("return await probe(() => axios.get('{}'));", url("/m8")),
-            body_error(
-                "Remote response exceeded the allowed serialized size.",
-                (200, "OK"),
-                json!({ "content-length": "8388608" }),
-                "",
-                get_config(&url("/m8"), max),
-            ),
-        ),
-        (
             format!("return await probe(() => axios.head('{}', {{ maxContentLength: 10 }}));", url("/cl100")),
             json!({ "ok": true, "status": 200, "statusText": "OK", "data": "" }),
         ),
     ] {
         assert_eq!(run(&script).await?, comparable(expected), "{script}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_answer_may_hold_the_ten_megabytes_of_a_run() -> TestResult {
+    let (port, _big) = server(big).await?;
+    for (path, read_as, bytes) in [
+        ("/m8", "text", 8 * 1024 * 1024),
+        ("/m10", "arraybuffer", 10 * 1024 * 1024),
+    ] {
+        let script = format!(
+            "const answer = await axios.get('http://127.0.0.1:{port}{path}', {{ responseType: '{read_as}' }});
+             return answer.data.length;"
+        );
+        assert_eq!(run(&script).await?, json!(bytes), "{path}");
     }
     Ok(())
 }

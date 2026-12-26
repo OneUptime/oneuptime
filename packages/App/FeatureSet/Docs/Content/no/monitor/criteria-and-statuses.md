@@ -338,7 +338,7 @@ Den driftsklare statusen og offline-statusen er merket **Innebygd**: du kan gi d
 
 Hver statusendring lagres på monitorens **Statustidslinje**: når den startet, hvor lenge den varte, og **Vis årsak** for kriteriet som satte den. **Opprett Statushendelse for monitor** legger til en status manuelt. På en monitor som sonder kontrollerer, setter neste kontroll som samsvarer med et kriterium med en status den statusen igjen.
 
-En statusendring varsler monitorens eiere bare hvis de har slått på **Monitorstatus endret** i varslingsinnstillingene sine: den er slått av fra start. En monitor som går tilbake til sin **Standard monitorstatus** fordi ingen kriterier samsvarte, varsler ingen. Se [Hva som er slått på for et nytt medlem](/docs/notifications/notification-settings#hva-som-er-slått-på-for-et-nytt-medlem).
+En statusendring varsler monitorens eiere bare hvis de har slått på **Monitorstatus endret** i varslingsinnstillingene sine: den er slått av fra start. Se [Hva som er slått på for et nytt medlem](/docs/notifications/notification-settings#hva-som-er-slått-på-for-et-nytt-medlem).
 
 ## Arkivere en monitorstatus
 

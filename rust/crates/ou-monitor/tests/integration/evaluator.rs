@@ -324,12 +324,12 @@ async fn a_check_sets_the_status_its_criteria_name_as_node_does() -> TestResult 
     let timeline = store.list_monitor_timeline(&monitor_id.to_string()).await?;
     assert_eq!(timeline.len(), 4);
     assert!(timeline[3].is_operational);
-    // Its owners told already, as Node writes a move back to the default.
+    // Its owners are to be told that it is back, though no incident ended.
     assert_eq!(
         timeline[3].root_cause.as_deref(),
         Some(default_status_root_causes::NO_CRITERIA_MET)
     );
-    assert!(timeline[3].is_owner_notified);
+    assert!(!timeline[3].is_owner_notified);
     // At the default status already: nothing more.
     let again = evaluator.evaluate_probe_response(&no_criteria, now).await?;
     assert_eq!(again.status_changed_to, None);
