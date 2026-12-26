@@ -689,9 +689,8 @@ export interface BaseTableProps<
   isCreateable: boolean;
   /*
    * Duplicate in each row's menu, for records that are one form each: the
-   * form opens filled in from the row (DuplicateRowValues). Records of more
-   * than one form have an onDuplicate instead, which opens the page's own
-   * dialog.
+   * form opens filled in from the row (DuplicateRowValues). For records of
+   * more than one form, ModelTable's duplicatePlan is the onDuplicate.
    */
   showDuplicateButton?: boolean | undefined;
   onDuplicate?: ((item: TBaseModel) => Promise<void> | void) | undefined;

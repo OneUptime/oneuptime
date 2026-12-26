@@ -14,6 +14,7 @@ import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import PageComponentProps from "../PageComponentProps";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import OnCallDutyPolicyDuplicatePlan from "../../Utils/DuplicatePlans/OnCallDutyPolicyDuplicatePlan";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import ObjectID from "Common/Types/ObjectID";
@@ -244,7 +245,7 @@ const OnCallDutyPage: FunctionComponent<
         showViewIdButton={true}
         isEditable={false}
         isCreateable={true}
-        showDuplicateButton={true}
+        duplicatePlan={OnCallDutyPolicyDuplicatePlan}
         isViewable={true}
         bulkActions={{
           buttons: [

@@ -269,6 +269,7 @@ describe("the short descriptions guard", () => {
     switch: sentenceOf("Turns widgets on and explains both states", 200),
     dialog: sentenceOf("Deletes the widget and explains it all", 175),
     sentence: sentenceOf("Resets {{name}} and explains it all", 165),
+    duplicate: sentenceOf("The copy has everything and says it all", 168),
     nested: sentenceOf("Invites them and explains the invitation", 155),
     mediumField: sentenceOf("A field that runs a little long", 180),
     // A column line a field asks for by name (hideColumnDescription: false).
@@ -377,6 +378,19 @@ export default function Widgets() {
   );
 }
 `,
+    [path.join(ROOT, DASHBOARD, "Utils", "WidgetDuplicatePlan.ts")]: `
+import Widget from "Common/Models/DatabaseModels/Widget";
+
+const WidgetDuplicatePlan: DuplicatePlan<Widget> = {
+  modelType: Widget,
+  description: translationKey("${LONG["duplicate"]}"),
+  fields: [],
+  leftOut: ["color"],
+  parts: [],
+};
+
+export default WidgetDuplicatePlan;
+`,
     [path.join(ROOT, DASHBOARD, "Pages", "WidgetCopy.ts")]: `
 export const WIDGET_LIMIT_DESCRIPTION: string = "${LONG["constant"]}";
 
@@ -460,6 +474,7 @@ export default function Users() {
     expect(kindOf(LONG["switch"]!)).toEqual(["switch"]);
     expect(kindOf(LONG["dialog"]!)).toEqual(["dialog"]);
     expect(kindOf(LONG["sentence"]!)).toEqual(["dialog"]);
+    expect(kindOf(LONG["duplicate"]!)).toEqual(["dialog"]);
     expect(kindOf(LONG["nested"]!)).toEqual(["dialog"]);
     expect(kindOf(LONG["mediumField"]!)).toEqual(["field"]);
     expect(kindOf(LONG["shownColumn"]!)).toEqual(["column"]);

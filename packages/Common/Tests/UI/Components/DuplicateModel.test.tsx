@@ -1,5 +1,9 @@
 import DuplicateModel from "../../../UI/Components/DuplicateModel/DuplicateModel";
-import { ModelField } from "../../../UI/Components/Forms/ModelForm";
+import {
+  DuplicatePart,
+  DuplicatePlan,
+  getCopyNameField,
+} from "../../../UI/Components/DuplicateModel/DuplicatePlan";
 import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSchemaType";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import "@testing-library/jest-dom";
@@ -24,9 +28,9 @@ import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/Database
 import Label from "../../../Models/DatabaseModels/Label";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import Workflow from "../../../Models/DatabaseModels/Workflow";
+import WorkflowVariable from "../../../Models/DatabaseModels/WorkflowVariable";
 import Route from "../../../Types/API/Route";
 import Search from "../../../Types/BaseDatabase/Search";
-import Select from "../../../Types/BaseDatabase/Select";
 import TableAccessControl from "../../../Types/Database/AccessControl/TableAccessControl";
 import CrudApiEndpoint from "../../../Types/Database/CrudApiEndpoint";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
@@ -35,6 +39,7 @@ import IconProp from "../../../Types/Icon/IconProp";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
+import LeaveGuard from "../../../UI/Utils/LeaveGuard";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import React from "react";
 
@@ -47,6 +52,9 @@ import React from "react";
  * the dialog with it filled in; Duplicate in the dialog makes the copy and
  * opens it. A refused copy keeps the dialog open with the reason and what
  * was typed. Nothing is looked up before Duplicate is pressed.
+ *
+ * What the copy is made of is its plan's to say: DuplicateRecord.test has the
+ * engine that makes it.
  */
 
 /*
@@ -86,6 +94,7 @@ jest.mock("../../../UI/Utils/Navigation", () => {
 const mockGetItem: MockFunction = getJestMockFunction();
 const mockGetList: MockFunction = getJestMockFunction();
 const mockCreate: MockFunction = getJestMockFunction();
+const mockDelete: MockFunction = getJestMockFunction();
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -99,6 +108,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       },
       create: (...args: Array<unknown>): unknown => {
         return mockCreate(...args);
+      },
+      deleteItem: (...args: Array<unknown>): unknown => {
+        return mockDelete(...args);
       },
     },
   };
@@ -126,32 +138,57 @@ class TestModel extends BaseModel {
   public changeThis?: string = "original";
 }
 
+@TableAccessControl({
+  create: [],
+  read: [Permission.ProjectOwner],
+  update: [],
+  delete: [],
+})
+@TableMetaData({
+  tableName: "Bar",
+  singularName: "Bar",
+  pluralName: "Bars",
+  icon: IconProp.Wrench,
+  tableDescription: "Another test model",
+})
+@CrudApiEndpoint(new Route("/otherTestModel"))
+class UnmakeableModel extends BaseModel {}
+
 const WORKFLOW_ID: ObjectID = new ObjectID(
   "0198c8ec-2a1d-7f0c-9e75-384194161002",
 );
 const COPY_ID: ObjectID = new ObjectID("0198c8ec-2a1d-7f0c-9e75-38419416ffff");
 const LIST_ROUTE: Route = new Route("/dashboard/project-1/workflows");
 
-const WORKFLOW_FIELDS_TO_DUPLICATE: Select<Workflow> = {
-  description: true,
-  graph: true,
-  labels: true,
+const WORKFLOW_PLAN: DuplicatePlan<Workflow> = {
+  modelType: Workflow,
+  description: "The copy starts off. Its owners stay with the original.",
+  fields: [getCopyNameField<Workflow>("New Workflow Name")],
+  leftOut: ["isEnabled"],
+  parts: [],
 };
 
-const WORKFLOW_FIELDS_TO_CHANGE: Array<ModelField<Workflow>> = [
-  {
-    field: {
-      name: true,
+const VARIABLES: DuplicatePart = {
+  modelType: WorkflowVariable,
+  recordColumn: "workflowId",
+};
+
+const FOO_PLAN: DuplicatePlan<TestModel> = {
+  modelType: TestModel,
+  description: "The copy starts turned off.",
+  fields: [
+    {
+      field: {
+        changeThis: true,
+      },
+      title: "Change This",
+      required: false,
+      placeholder: "You can change this",
     },
-    title: "New Workflow Name",
-    fieldType: FormFieldSchemaType.Text,
-    required: true,
-    placeholder: "New Workflow Name",
-    validation: {
-      minLength: 2,
-    },
-  },
-];
+  ],
+  leftOut: [],
+  parts: [],
+};
 
 function workflowNamed(name: string): Workflow {
   const workflow: Workflow = new Workflow();
@@ -175,34 +212,55 @@ interface GetItemArgs {
   id: ObjectID;
 }
 
+interface GetListArgs {
+  modelType: { new (): BaseModel };
+}
+
 interface CreateArgs {
+  modelType: { new (): BaseModel };
   model: BaseModel;
+}
+
+// Whether a read is the one of the name alone, for the name the copy starts with.
+function isNameLookup(args: unknown): boolean {
+  return Object.keys((args as GetItemArgs).select).join() === "name";
 }
 
 /*
  * The API as Duplicate meets it: the original is called `originalName` and
  * its description is "Runs at night"; the project's names that contain the
- * looked-up text are `projectNames`; a create answers with the copy, whose
- * id is COPY_ID.
+ * looked-up text are `projectNames`; its variables are called
+ * `variableNames`; a create answers with the copy, whose id is COPY_ID.
  */
 function serveWorkflow(data: {
   originalName: string;
   projectNames: Array<string>;
+  variableNames?: Array<string>;
 }): void {
   mockGetItem.mockImplementation(async (args: unknown): Promise<Workflow> => {
-    const { select } = args as GetItemArgs;
+    const original: Workflow = workflowNamed(data.originalName);
 
-    if (select["name"]) {
-      return workflowNamed(data.originalName);
+    if (!isNameLookup(args)) {
+      original.id = WORKFLOW_ID;
+      original.description = "Runs at night";
     }
 
-    const original: Workflow = new Workflow();
-    original.id = WORKFLOW_ID;
-    original.description = "Runs at night";
     return original;
   });
 
-  mockGetList.mockImplementation(async (): Promise<unknown> => {
+  mockGetList.mockImplementation(async (args: unknown): Promise<unknown> => {
+    if ((args as GetListArgs).modelType === WorkflowVariable) {
+      return listOf(
+        (data.variableNames || []).map((name: string): WorkflowVariable => {
+          const variable: WorkflowVariable = new WorkflowVariable();
+          variable.id = ObjectID.generate();
+          variable.workflowId = WORKFLOW_ID;
+          variable.name = name;
+          return variable;
+        }),
+      );
+    }
+
     return listOf(data.projectNames.map(workflowNamed));
   });
 
@@ -222,26 +280,62 @@ function serveWorkflow(data: {
   });
 }
 
+interface UnansweredCreate {
+  answer: () => Promise<void>;
+  refuse: (reason: string) => Promise<void>;
+}
+
+// The next create, answered or refused when the test says so.
+function holdCreate(): UnansweredCreate {
+  let resolveCreate: (value: unknown) => void = () => {};
+  let rejectCreate: (error: Error) => void = () => {};
+
+  mockCreate.mockImplementationOnce((): Promise<unknown> => {
+    return new Promise<unknown>(
+      (resolve: (value: unknown) => void, reject: (error: Error) => void) => {
+        resolveCreate = resolve;
+        rejectCreate = reject;
+      },
+    );
+  });
+
+  return {
+    answer: async (): Promise<void> => {
+      const copy: Workflow = new Workflow();
+      copy.id = COPY_ID;
+
+      await act(async () => {
+        resolveCreate({ data: copy });
+      });
+    },
+    refuse: async (reason: string): Promise<void> => {
+      await act(async () => {
+        rejectCreate(new Error(reason));
+      });
+    },
+  };
+}
+
+// The card of a workflow, its plan with what a test changes in it.
 function renderWorkflowDuplicate(
-  overrides: {
-    onDuplicateSuccess?: ((item: Workflow) => Promise<void> | void) | undefined;
-    navigateToOnSuccess?: Route | undefined;
-  } = {},
+  changes: Partial<DuplicatePlan<Workflow>> = {},
+  navigateToOnSuccess: Route | null = LIST_ROUTE,
 ): void {
   render(
     <DuplicateModel<Workflow>
-      modelType={Workflow}
+      plan={{ ...WORKFLOW_PLAN, ...changes }}
       modelId={WORKFLOW_ID}
-      fieldsToDuplicate={WORKFLOW_FIELDS_TO_DUPLICATE}
-      fieldsToChange={WORKFLOW_FIELDS_TO_CHANGE}
-      navigateToOnSuccess={
-        "navigateToOnSuccess" in overrides
-          ? overrides.navigateToOnSuccess
-          : LIST_ROUTE
-      }
-      {...(overrides.onDuplicateSuccess
-        ? { onDuplicateSuccess: overrides.onDuplicateSuccess }
-        : {})}
+      navigateToOnSuccess={navigateToOnSuccess || undefined}
+    />,
+  );
+}
+
+function renderFooDuplicate(): void {
+  render(
+    <DuplicateModel<TestModel>
+      plan={FOO_PLAN}
+      modelId={new ObjectID("foo")}
+      navigateToOnSuccess={LIST_ROUTE}
     />,
   );
 }
@@ -294,6 +388,7 @@ describe("DuplicateModel", () => {
     mockGetItem.mockReset();
     mockGetList.mockReset();
     mockCreate.mockReset();
+    mockDelete.mockReset();
     mockNavigate.mockReset();
     PermissionGate.clearPermissionPropsCache();
   });
@@ -303,21 +398,14 @@ describe("DuplicateModel", () => {
   });
 
   describe("the card", () => {
-    test("says what Duplicate does, on a card and its button", () => {
-      render(
-        <DuplicateModel
-          modelType={TestModel}
-          modelId={new ObjectID("foo")}
-          fieldsToDuplicate={{}}
-          fieldsToChange={[]}
-        />,
-      );
+    test("says what the copy has and what stays with the original, over its button", () => {
+      renderFooDuplicate();
 
       expect(screen.getByTestId("card-details-heading")?.textContent).toBe(
         "Duplicate Foo",
       );
       expect(screen.getByTestId("card-description")?.textContent).toBe(
-        "Duplicating this foo will create another foo exactly like this one.",
+        "The copy starts turned off.",
       );
       expect(screen.getByTestId("card-button")?.textContent).toBe(
         "Duplicate Foo",
@@ -335,6 +423,28 @@ describe("DuplicateModel", () => {
       expect(mockGetItem).not.toHaveBeenCalled();
       expect(mockGetList).not.toHaveBeenCalled();
       expect(mockCreate).not.toHaveBeenCalled();
+    });
+
+    test("says too what stays because this person may not copy it", () => {
+      renderWorkflowDuplicate({
+        parts: [
+          {
+            modelType: TestModel,
+            recordColumn: "workflowId",
+            staysWhenNotAllowed: "Its foos stay there too.",
+          },
+          {
+            // Nobody but OneUptime makes one.
+            modelType: UnmakeableModel,
+            recordColumn: "workflowId",
+            staysWhenNotAllowed: "Its bars stay there too.",
+          },
+        ],
+      });
+
+      expect(screen.getByTestId("card-description")?.textContent).toBe(
+        "The copy starts off. Its owners stay with the original. Its bars stay there too.",
+      );
     });
   });
 
@@ -496,23 +606,7 @@ describe("DuplicateModel", () => {
     });
 
     test("is not looked up when the dialog asks for no name", async () => {
-      render(
-        <DuplicateModel
-          modelType={TestModel}
-          modelId={new ObjectID("foo")}
-          fieldsToDuplicate={{}}
-          fieldsToChange={[
-            {
-              field: {
-                changeThis: true,
-              },
-              title: "Change This",
-              required: false,
-              placeholder: "You can change this",
-            },
-          ]}
-        />,
-      );
+      renderFooDuplicate();
 
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "Duplicate Foo" }));
@@ -531,10 +625,9 @@ describe("DuplicateModel", () => {
       mockGetItem.mockImplementation(
         async (args: unknown): Promise<Monitor> => {
           const monitor: Monitor = new Monitor();
+          monitor.name = "API Monitor";
 
-          if ((args as GetItemArgs).select["name"]) {
-            monitor.name = "API Monitor";
-          } else {
+          if (!isNameLookup(args)) {
             monitor.id = MONITOR_ID;
             monitor.description = "Checks the API";
           }
@@ -555,35 +648,26 @@ describe("DuplicateModel", () => {
 
       render(
         <DuplicateModel<Monitor>
-          modelType={Monitor}
+          plan={{
+            modelType: Monitor,
+            description: "Owners stay with the original.",
+            fields: [
+              getCopyNameField<Monitor>("New Monitor Name"),
+              {
+                field: {
+                  disableActiveMonitoring: true,
+                },
+                title: "Start with monitoring off",
+                fieldType: FormFieldSchemaType.Toggle,
+                defaultValue: true,
+                required: false,
+              },
+            ],
+            leftOut: [],
+            parts: [],
+          }}
           modelId={MONITOR_ID}
-          fieldsToDuplicate={{ description: true }}
           navigateToOnSuccess={new Route("/dashboard/project-1/monitors")}
-          fieldsToChange={[
-            {
-              field: {
-                name: true,
-              },
-              title: "New Monitor Name",
-              fieldType: FormFieldSchemaType.Text,
-              required: true,
-              placeholder: "New Monitor Name",
-              validation: {
-                minLength: 2,
-              },
-            },
-            {
-              field: {
-                disableActiveMonitoring: true,
-              },
-              title: "Disable Monitor",
-              description:
-                "Should the new monitor be disabled when it is duplicated?",
-              fieldType: FormFieldSchemaType.Toggle,
-              defaultValue: true,
-              required: false,
-            },
-          ]}
         />,
       );
 
@@ -636,13 +720,18 @@ describe("DuplicateModel", () => {
       const sent: Workflow = sentModel<Workflow>();
       expect(sent.name).toBe("Nightly Sync 2");
       /*
-       * The original read as fieldsToDuplicate asks - its labels with their
-       * archive switch, so an archived one stays behind.
+       * The original is read with every setting its plan does not leave out -
+       * its labels with their archive switch, so an archived one stays
+       * behind.
        */
-      expect((mockGetItem.mock.calls[1]![0] as GetItemArgs).select).toEqual({
-        ...WORKFLOW_FIELDS_TO_DUPLICATE,
+      const { select } = mockGetItem.mock.calls[1]![0] as GetItemArgs;
+
+      expect(select).toMatchObject({
+        description: true,
+        graph: true,
         labels: { _id: true, isArchived: true },
       });
+      expect(select).not.toHaveProperty("isEnabled");
       expect(sent.description).toBe("Runs at night");
 
       // The copy opens: its own page under the list's route.
@@ -690,13 +779,12 @@ describe("DuplicateModel", () => {
 
       mockGetItem.mockImplementation(
         async (args: unknown): Promise<Workflow> => {
-          const { select } = args as GetItemArgs;
+          const original: Workflow = workflowNamed("Nightly Sync");
 
-          if (select["name"]) {
-            return workflowNamed("Nightly Sync");
+          if (isNameLookup(args)) {
+            return original;
           }
 
-          const original: Workflow = new Workflow();
           original.id = WORKFLOW_ID;
           original.description = "Runs at night";
           original.labels = [live, archived];
@@ -764,54 +852,36 @@ describe("DuplicateModel", () => {
       expect(mockCreate).not.toHaveBeenCalled();
     });
 
-    test("hands the copy to onDuplicateSuccess before opening it", async () => {
-      serveWorkflow({ originalName: "Nightly Sync", projectNames: [] });
-      const order: Array<string> = [];
-      const onDuplicateSuccess: MockFunction = getJestMockFunction();
-      onDuplicateSuccess.mockImplementation(async () => {
-        order.push("onDuplicateSuccess");
+    test("opens the copy once its parts are added, and they are the copy's", async () => {
+      serveWorkflow({
+        originalName: "Nightly Sync",
+        projectNames: [],
+        variableNames: ["REGION", "RETRIES"],
       });
+
+      renderWorkflowDuplicate({ parts: [VARIABLES] });
+      await openDialog();
+
+      const createsWhenOpened: Array<number> = [];
       mockNavigate.mockImplementation(() => {
-        order.push("navigate");
+        createsWhenOpened.push(mockCreate.mock.calls.length);
       });
-
-      renderWorkflowDuplicate({ onDuplicateSuccess });
-      await openDialog();
       await pressDuplicateInDialog();
 
       await waitFor(() => {
-        expect(mockNavigate).toHaveBeenCalledTimes(1);
+        expect(createsWhenOpened).toEqual([3]);
       });
-
-      expect(onDuplicateSuccess).toHaveBeenCalledTimes(1);
-      expect(
-        (onDuplicateSuccess.mock.calls[0]![0] as Workflow).id?.toString(),
-      ).toBe(COPY_ID.toString());
-      expect(order).toEqual(["onDuplicateSuccess", "navigate"]);
-    });
-
-    test("opens nothing, and reports nothing, when the copy comes back without an id", async () => {
-      serveWorkflow({ originalName: "Nightly Sync", projectNames: [] });
-      mockCreate.mockImplementation(async (): Promise<unknown> => {
-        return { data: new Workflow() };
-      });
-
-      renderWorkflowDuplicate();
-      await openDialog();
-      await pressDuplicateInDialog();
-
-      await waitFor(() => {
-        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-      });
-      expect(mockCreate).toHaveBeenCalledTimes(1);
-      expect(mockNavigate).not.toHaveBeenCalled();
-      expect(screen.queryByText("Duplicate Error")).not.toBeInTheDocument();
+      expect(sentModel<WorkflowVariable>(1).name).toBe("REGION");
+      expect(sentModel<WorkflowVariable>(2).name).toBe("RETRIES");
+      expect(sentModel<WorkflowVariable>(2).workflowId?.toString()).toBe(
+        COPY_ID.toString(),
+      );
     });
 
     test("opens nothing when the card is given nowhere to go", async () => {
       serveWorkflow({ originalName: "Nightly Sync", projectNames: [] });
 
-      renderWorkflowDuplicate({ navigateToOnSuccess: undefined });
+      renderWorkflowDuplicate({}, null);
       await openDialog();
       await pressDuplicateInDialog();
 
@@ -887,9 +957,7 @@ describe("DuplicateModel", () => {
       serveWorkflow({ originalName: "Nightly Sync", projectNames: [] });
       mockGetItem.mockImplementation(
         async (args: unknown): Promise<Workflow | null> => {
-          return (args as GetItemArgs).select["name"]
-            ? workflowNamed("Nightly Sync")
-            : null;
+          return isNameLookup(args) ? workflowNamed("Nightly Sync") : null;
         },
       );
 
@@ -899,134 +967,200 @@ describe("DuplicateModel", () => {
 
       expect(
         await within(dialog()).findByText(
-          `Could not find Workflow with id ${WORKFLOW_ID.toString()}`,
+          "Workflow not found. It may have been deleted.",
         ),
       ).toBeInTheDocument();
       expect(mockCreate).not.toHaveBeenCalled();
       expect(mockNavigate).not.toHaveBeenCalled();
     });
 
-    test("a create that answers nothing is reported in the dialog", async () => {
-      serveWorkflow({ originalName: "Nightly Sync", projectNames: [] });
-      mockCreate.mockImplementation(async (): Promise<undefined> => {
-        return undefined;
-      });
-
-      renderWorkflowDuplicate();
-      await openDialog();
-      await pressDuplicateInDialog();
-
-      expect(
-        await within(dialog()).findByText("Could not create Workflow"),
-      ).toBeInTheDocument();
-      expect(mockNavigate).not.toHaveBeenCalled();
-    });
-
-    test("is still reported when the dialog was closed while the copy was being saved", async () => {
-      serveWorkflow({ originalName: "Nightly Sync", projectNames: [] });
-      let refuse: (error: Error) => void = () => {};
-      mockCreate.mockImplementationOnce((): Promise<never> => {
-        return new Promise<never>(
-          (_resolve: unknown, reject: (error: Error) => void) => {
-            refuse = reject;
-          },
-        );
-      });
-
-      renderWorkflowDuplicate();
-      await openDialog();
-      await pressDuplicateInDialog();
-
-      await act(async () => {
-        fireEvent.click(
-          within(dialog()).getByTestId("modal-footer-close-button"),
-        );
-      });
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-
-      await act(async () => {
-        refuse(new Error("Workflow with the same name already exists."));
-      });
-
-      expect(await screen.findByText("Duplicate Error")).toBeInTheDocument();
-      expect(screen.getByTestId("confirm-modal-description")).toHaveTextContent(
-        "Workflow with the same name already exists.",
-      );
-      expect(mockNavigate).not.toHaveBeenCalled();
-    });
-
-    test("a copy made after the dialog was closed still opens", async () => {
-      serveWorkflow({ originalName: "Nightly Sync", projectNames: [] });
-      let answer: (value: unknown) => void = () => {};
-      mockCreate.mockImplementationOnce((): Promise<unknown> => {
-        return new Promise<unknown>((resolve: (value: unknown) => void) => {
-          answer = resolve;
+    test.each([
+      ["nothing", undefined],
+      ["a copy without an id", { data: new Workflow() }],
+    ])(
+      "a create that answers %s is reported in the dialog",
+      async (_answer: string, answer: unknown) => {
+        serveWorkflow({ originalName: "Nightly Sync", projectNames: [] });
+        mockCreate.mockImplementation(async (): Promise<unknown> => {
+          return answer;
         });
-      });
+
+        renderWorkflowDuplicate();
+        await openDialog();
+        await pressDuplicateInDialog();
+
+        expect(
+          await within(dialog()).findByText("Could not create Workflow."),
+        ).toBeInTheDocument();
+        expect(mockNavigate).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  /*
+   * Closing the dialog, the page or the tab would stop nothing: whoever left
+   * would not hear that a copy was refused, or is not finished.
+   */
+  describe("while the copy is made", () => {
+    const REFUSAL: string = "Workflow with the same name already exists.";
+    let create: UnansweredCreate;
+
+    beforeEach(async () => {
+      serveWorkflow({ originalName: "Nightly Sync", projectNames: [] });
+      create = holdCreate();
 
       renderWorkflowDuplicate();
       await openDialog();
+      await act(async () => {
+        fireEvent.change(nameInput(), { target: { value: "Weekly Sync" } });
+      });
+    });
+
+    // A step to another page of the app, as a link of the menu takes it.
+    function goToIncidents(): MockFunction {
+      const step: MockFunction = getJestMockFunction();
+
+      LeaveGuard.whenLeaving("/dashboard/project-1/incidents", (): void => {
+        step();
+      });
+
+      return step;
+    }
+
+    test("the dialog stays as it was filled in, and cannot be closed until the copy is there", async () => {
       await pressDuplicateInDialog();
 
-      await act(async () => {
-        fireEvent.click(
-          within(dialog()).getByTestId("modal-footer-close-button"),
+      const ways: Array<HTMLElement> = [
+        within(dialog()).getByTestId("modal-footer-close-button"),
+        within(dialog()).getByTestId("close-button"),
+      ];
+
+      for (const way of ways) {
+        expect(way).toBeDisabled();
+      }
+
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(nameInput()).toHaveValue("Weekly Sync");
+
+      await create.refuse(REFUSAL);
+
+      expect(within(dialog()).getByText(REFUSAL)).toBeInTheDocument();
+
+      for (const way of ways) {
+        expect(way).not.toBeDisabled();
+      }
+    });
+
+    test("a step to another page waits, and is taken in place of the one to the copy", async () => {
+      await pressDuplicateInDialog();
+      const step: MockFunction = goToIncidents();
+      expect(step).not.toHaveBeenCalled();
+
+      await create.answer();
+
+      expect(step).toHaveBeenCalledTimes(1);
+      expect(mockNavigate).not.toHaveBeenCalled();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    test("that step is dropped when there is no copy, so that the reason is read", async () => {
+      await pressDuplicateInDialog();
+      const step: MockFunction = goToIncidents();
+
+      await create.refuse(REFUSAL);
+
+      expect(step).not.toHaveBeenCalled();
+      expect(within(dialog()).getByText(REFUSAL)).toBeInTheDocument();
+
+      // Nothing holds the page any more.
+      expect(goToIncidents()).toHaveBeenCalledTimes(1);
+    });
+
+    test("the browser asks before the tab is closed, and only then", async () => {
+      const asksBeforeClosing: () => boolean = (): boolean => {
+        return !window.dispatchEvent(
+          new Event("beforeunload", { cancelable: true }),
         );
-      });
+      };
 
-      const copy: Workflow = new Workflow();
-      copy.id = COPY_ID;
+      expect(asksBeforeClosing()).toBe(false);
 
-      await act(async () => {
-        answer({ data: copy });
-      });
+      await pressDuplicateInDialog();
+      expect(asksBeforeClosing()).toBe(true);
 
-      await waitFor(() => {
-        expect(mockNavigate).toHaveBeenCalledWith(
-          new Route(`/dashboard/project-1/workflows/${COPY_ID.toString()}`),
-          { forceNavigate: true },
-        );
-      });
+      await create.answer();
+
+      expect(mockNavigate).toHaveBeenCalledTimes(1);
+      expect(asksBeforeClosing()).toBe(false);
     });
   });
 
-  describe("after the copy exists", () => {
-    test("a failure of what follows is reported on its own and never retried from the dialog", async () => {
-      serveWorkflow({ originalName: "Nightly Sync", projectNames: [] });
-      const onDuplicateSuccess: MockFunction = getJestMockFunction();
-      onDuplicateSuccess.mockImplementation(async (): Promise<never> => {
-        throw new Error("Failed to duplicate schedule layers: Server Error");
+  describe("a copy that could not be finished", () => {
+    // The copy is made; what follows is refused.
+    function refuseVariables(): void {
+      serveWorkflow({
+        originalName: "Nightly Sync",
+        projectNames: [],
+        variableNames: ["REGION"],
+      });
+      const makeCopy: (args: unknown) => Promise<unknown> =
+        mockCreate.getMockImplementation() as (
+          args: unknown,
+        ) => Promise<unknown>;
+
+      mockCreate.mockImplementation(async (args: unknown): Promise<unknown> => {
+        if ((args as CreateArgs).modelType === WorkflowVariable) {
+          throw new Error("The database is read-only.");
+        }
+
+        return makeCopy(args);
+      });
+    }
+
+    test("is deleted again, and the dialog says so and what could not be added", async () => {
+      refuseVariables();
+
+      renderWorkflowDuplicate({ parts: [VARIABLES] });
+      await openDialog();
+      await act(async () => {
+        fireEvent.change(nameInput(), { target: { value: "Weekly Sync" } });
+      });
+      await pressDuplicateInDialog();
+
+      expect(
+        await within(dialog()).findByText(
+          "The copy was deleted again, as its workflow variables could not be added. The database is read-only.",
+        ),
+      ).toBeInTheDocument();
+      expect(mockDelete).toHaveBeenCalledTimes(1);
+      expect(
+        (mockDelete.mock.calls[0]![0] as { id: ObjectID }).id.toString(),
+      ).toBe(COPY_ID.toString());
+
+      // Nothing was made, so Duplicate can be pressed again.
+      expect(nameInput()).toHaveValue("Weekly Sync");
+      expect(mockNavigate).not.toHaveBeenCalled();
+      expect(screen.queryByText("Duplicate Error")).not.toBeInTheDocument();
+    });
+
+    test("is named when it cannot be deleted, and is never made a second time from the dialog", async () => {
+      refuseVariables();
+      mockDelete.mockImplementation(async (): Promise<never> => {
+        throw new Error("The database is read-only.");
       });
 
-      renderWorkflowDuplicate({ onDuplicateSuccess });
+      renderWorkflowDuplicate({ parts: [VARIABLES] });
       await openDialog();
       await pressDuplicateInDialog();
 
       expect(await screen.findByText("Duplicate Error")).toBeInTheDocument();
       expect(screen.getByTestId("confirm-modal-description")).toHaveTextContent(
-        "Failed to duplicate schedule layers: Server Error",
+        "Nightly Sync 2 is not finished: its workflow variables could not be added. Delete it, or add what is missing. The database is read-only.",
       );
-
-      // The dialog that made the copy is gone: pressing it again would make another.
       expect(
         screen.queryByRole("textbox", { name: "New Workflow Name" }),
       ).not.toBeInTheDocument();
-      expect(mockCreate).toHaveBeenCalledTimes(1);
       expect(mockNavigate).not.toHaveBeenCalled();
-    });
-
-    test("the error dialog closes with Close", async () => {
-      serveWorkflow({ originalName: "Nightly Sync", projectNames: [] });
-      const onDuplicateSuccess: MockFunction = getJestMockFunction();
-      onDuplicateSuccess.mockImplementation(async (): Promise<never> => {
-        throw new Error("Failed to duplicate schedule layers: Server Error");
-      });
-
-      renderWorkflowDuplicate({ onDuplicateSuccess });
-      await openDialog();
-      await pressDuplicateInDialog();
-
-      await screen.findByText("Duplicate Error");
 
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "Close" }));
@@ -1037,35 +1171,8 @@ describe("DuplicateModel", () => {
   });
 
   describe("the dialog", () => {
-    type RenderFooDuplicateFunction = (
-      navigateToOnSuccess: Route | undefined,
-    ) => void;
-
-    const renderFooDuplicate: RenderFooDuplicateFunction = (
-      navigateToOnSuccess: Route | undefined,
-    ): void => {
-      render(
-        <DuplicateModel
-          modelType={TestModel}
-          modelId={new ObjectID("foo")}
-          fieldsToDuplicate={{}}
-          fieldsToChange={[
-            {
-              field: {
-                changeThis: true,
-              },
-              title: "Change This",
-              required: false,
-              placeholder: "You can change this",
-            },
-          ]}
-          navigateToOnSuccess={navigateToOnSuccess}
-        />,
-      );
-    };
-
-    test("says what happens, with Duplicate and Cancel", async () => {
-      renderFooDuplicate(LIST_ROUTE);
+    test("says what the copy has and what stays, with Duplicate and Cancel", async () => {
+      renderFooDuplicate();
 
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "Duplicate Foo" }));
@@ -1075,10 +1182,10 @@ describe("DuplicateModel", () => {
       expect(
         within(confirmDialog).getByTestId("modal-title")?.textContent,
       ).toBe("Duplicate Foo");
-      // What happens once Duplicate is pressed - not a question.
+      // As the card says it: from a list, the dialog is all there is to read.
       expect(
         within(confirmDialog).getByTestId("modal-description")?.textContent,
-      ).toBe("The copy opens as soon as it is made.");
+      ).toBe("The copy starts turned off.");
       expect(
         within(confirmDialog).getByTestId("modal-description")?.textContent,
       ).not.toMatch(/are you sure/i);
@@ -1090,29 +1197,6 @@ describe("DuplicateModel", () => {
         within(confirmDialog).getByTestId("modal-footer-close-button")
           ?.textContent,
       ).toBe("Cancel");
-    });
-
-    /*
-     * A card given nowhere to go makes the copy and stays where it is
-     * ("opens nothing when the card is given nowhere to go"), so its dialog
-     * never says the copy opens - nor asks "Are you sure".
-     */
-    test("never promises to open a copy it will not open", async () => {
-      renderFooDuplicate(undefined);
-
-      await act(async () => {
-        fireEvent.click(screen.getByRole("button", { name: "Duplicate Foo" }));
-      });
-
-      const confirmDialog: HTMLElement = await screen.findByRole("dialog");
-      expect(
-        within(confirmDialog).getByTestId("modal-title")?.textContent,
-      ).toBe("Duplicate Foo");
-      expect(
-        within(confirmDialog).queryByTestId("modal-description"),
-      ).not.toBeInTheDocument();
-      expect(confirmDialog.textContent).not.toMatch(/opens as soon as/i);
-      expect(confirmDialog.textContent).not.toMatch(/are you sure/i);
     });
 
     test("Cancel closes it without saving anything", async () => {
@@ -1162,46 +1246,21 @@ describe("DuplicateModel", () => {
       expect(nameInput()).toHaveValue("Nightly Sync 2");
     });
   });
-  describe("a copy that is not exactly like its original", () => {
-    test("the card says what the page tells it to, in place of 'exactly like this one'", () => {
-      render(
-        <DuplicateModel
-          modelType={TestModel}
-          modelId={new ObjectID("foo")}
-          fieldsToDuplicate={{}}
-          fieldsToChange={[]}
-          description="The copy starts turned off."
-        />,
-      );
 
-      expect(screen.getByTestId("card-description")?.textContent).toBe(
-        "The copy starts turned off.",
-      );
-      expect(screen.getByTestId("card-button")?.textContent).toBe(
-        "Duplicate Foo",
-      );
-    });
-
+  describe("a copy its plan changes before it is saved", () => {
     test("prepareCopy adjusts the copy last, after the original's values and the dialog's", async () => {
       serveWorkflow({ originalName: "Nightly Sync", projectNames: [] });
 
       const prepared: Array<Workflow> = [];
 
-      render(
-        <DuplicateModel<Workflow>
-          modelType={Workflow}
-          modelId={WORKFLOW_ID}
-          fieldsToDuplicate={WORKFLOW_FIELDS_TO_DUPLICATE}
-          fieldsToChange={WORKFLOW_FIELDS_TO_CHANGE}
-          navigateToOnSuccess={LIST_ROUTE}
-          prepareCopy={(copy: Workflow): void => {
-            prepared.push(copy);
-            // Sees what the dialog asked, and has the last word.
-            copy.description = `${copy.name} (copy)`;
-            copy.isEnabled = false;
-          }}
-        />,
-      );
+      renderWorkflowDuplicate({
+        prepareCopy: (copy: Workflow): void => {
+          prepared.push(copy);
+          // Sees what the dialog asked, and has the last word.
+          copy.description = `${copy.name} (copy)`;
+          copy.isEnabled = false;
+        },
+      });
 
       await openDialog();
       await pressDuplicateInDialog();
@@ -1229,19 +1288,12 @@ describe("DuplicateModel", () => {
         release = resolve;
       });
 
-      render(
-        <DuplicateModel<Workflow>
-          modelType={Workflow}
-          modelId={WORKFLOW_ID}
-          fieldsToDuplicate={WORKFLOW_FIELDS_TO_DUPLICATE}
-          fieldsToChange={WORKFLOW_FIELDS_TO_CHANGE}
-          navigateToOnSuccess={LIST_ROUTE}
-          prepareCopy={async (copy: Workflow): Promise<void> => {
-            await gate;
-            copy.description = "Prepared after a read";
-          }}
-        />,
-      );
+      renderWorkflowDuplicate({
+        prepareCopy: async (copy: Workflow): Promise<void> => {
+          await gate;
+          copy.description = "Prepared after a read";
+        },
+      });
 
       await openDialog();
       await pressDuplicateInDialog();
@@ -1263,18 +1315,11 @@ describe("DuplicateModel", () => {
     test("a prepareCopy that fails saves nothing", async () => {
       serveWorkflow({ originalName: "Nightly Sync", projectNames: [] });
 
-      render(
-        <DuplicateModel<Workflow>
-          modelType={Workflow}
-          modelId={WORKFLOW_ID}
-          fieldsToDuplicate={WORKFLOW_FIELDS_TO_DUPLICATE}
-          fieldsToChange={WORKFLOW_FIELDS_TO_CHANGE}
-          navigateToOnSuccess={LIST_ROUTE}
-          prepareCopy={async (): Promise<void> => {
-            throw new Error("Could not read what the copy needs.");
-          }}
-        />,
-      );
+      renderWorkflowDuplicate({
+        prepareCopy: async (): Promise<void> => {
+          throw new Error("Could not read what the copy needs.");
+        },
+      });
 
       await openDialog();
       await pressDuplicateInDialog();

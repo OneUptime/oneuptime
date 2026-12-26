@@ -169,7 +169,7 @@ Para pausar um workflow sem excluí-lo, desligue **Habilitado**. O gatilho dele 
 - Arraste os blocos para movê-los. A disposição é salva.
 - Para excluir uma linha, arraste uma das pontas dela para fora do ponto e solte em uma área vazia do canvas.
 - Para excluir um bloco, clique nele e use **Excluir** no rodapé da caixa de diálogo de configurações. Selecionar um bloco ou uma linha e pressionar Backspace também o remove.
-- Não há como duplicar um único bloco. **Duplicar: Fluxo de trabalho** na página **Configurações** do workflow copia tudo. O nome da cópia vem preenchido, numerado a partir dos workflows do projeto ("Nightly Sync" é copiado como "Nightly Sync 2"), e a cópia se abre, desabilitada.
+- Não há como duplicar um único bloco. **Duplicar: Fluxo de trabalho** na página **Configurações** do workflow copia o workflow, com a descrição e os rótulos dele. As variáveis, **Executar como**, o segredo do webhook e os proprietários ficam no original. O nome da cópia vem preenchido, numerado a partir dos workflows do projeto ("Nightly Sync" é copiado como "Nightly Sync 2"), e a cópia se abre, desabilitada.
 - Empilhe os blocos de cima para baixo para que eles sejam lidos na direção em que rodam — as entradas ficam na borda de cima e as saídas na de baixo, então o fluxo desce naturalmente.
 
 ## Desfazer, refazer e histórico de versões

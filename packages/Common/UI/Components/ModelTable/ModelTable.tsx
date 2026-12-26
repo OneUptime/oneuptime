@@ -4,6 +4,11 @@ import {
   fetchDuplicateValues,
   getDuplicateFormFields,
 } from "./DuplicateRowValues";
+import { DuplicatePlan } from "../DuplicateModel/DuplicatePlan";
+import useDuplicateDialog, {
+  DuplicateDialog,
+  getCopyRouteInList,
+} from "../DuplicateModel/useDuplicateDialog";
 import ModelImportExportUtil, {
   ImportResult,
 } from "../../Utils/ModelImportExport";
@@ -217,6 +222,12 @@ export interface ComponentProps<TBaseModel extends BaseModel>
   rowSwitch?:
     | Omit<BulkSwitchActionsConfig<TBaseModel>, "modelType" | "modelAPI">
     | undefined;
+  /*
+   * Duplicate in each row's menu, for records that are more than one form: a
+   * dialog asks the copy's name, says what stays with the original, and
+   * opens the copy, made by the plan the record's Settings page copies by.
+   */
+  duplicatePlan?: DuplicatePlan<TBaseModel> | undefined;
 }
 
 const ModelTable: <TBaseModel extends BaseModel>(
@@ -241,6 +252,13 @@ const ModelTable: <TBaseModel extends BaseModel>(
   const privateRecordOptions: PermissionGateOptions | undefined =
     usePrivateRecordGateOptions(model);
   const translator: Translator = useTranslator();
+
+  const duplicateDialog: DuplicateDialog = useDuplicateDialog<TBaseModel>({
+    plan: props.duplicatePlan,
+    // As the table opens any of its records.
+    getCopyRoute:
+      props.onViewPage || getCopyRouteInList<TBaseModel>(props.viewPageRoute),
+  });
 
   /*
    * WHAT EACH ROW'S LABELS LOCK (#11259). A reader whose permission to
@@ -761,8 +779,16 @@ const ModelTable: <TBaseModel extends BaseModel>(
           />
         </Suspense>
       )}
+      {duplicateDialog.element}
       <BaseModelTable
         {...props}
+        {...(props.duplicatePlan
+          ? {
+              onDuplicate: async (item: TBaseModel): Promise<void> => {
+                await duplicateDialog.open(item.id as ObjectID);
+              },
+            }
+          : {})}
         columns={columns}
         filters={ruleCriteriaTable.filters}
         {...(rowSelectMoreFields
