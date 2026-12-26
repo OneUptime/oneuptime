@@ -20,7 +20,7 @@
 mod any_record;
 mod outage;
 
-pub use any_record::{any_record, store_record};
+pub use any_record::{any_record, holds_a_time_zone, store_record};
 pub use outage::Outage;
 
 use std::collections::HashSet;
