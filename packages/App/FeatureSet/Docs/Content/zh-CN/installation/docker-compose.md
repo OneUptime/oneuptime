@@ -55,7 +55,7 @@ flowchart TB
 
 新安装运行 `postgres:17`：`npm start` 会在 PostgreSQL 首次启动之前，在 `config.env` 中设置 `POSTGRES_VERSION=17`。`config.env` 中没有 `POSTGRES_VERSION` 的安装运行 `postgres:15`，直到 `npm run upgrade-postgres` 把它迁移到 PostgreSQL 17 和 `postgres-17` 卷，如[将 PostgreSQL 升级到更新的主要版本](#将-postgresql-升级到更新的主要版本)所述。独立快速开始运行 `postgres:15`。
 
-没有 Valkey 时，`app` 把本应由 Valkey 保存的内容放在自己的内存中。它在停止时把这些内容写入 PostgreSQL，因此重启或更新 OneUptime 不会丢失任何内容。如果它被强制终止，或其服务器发生故障，它正要呼叫的每个人仍会被呼叫：丢失的只是少数计数的最后几秒，而当时正在登录的人需要重新开始。以后为 OneUptime 配上 Valkey 时，下一次启动会把保存的内容移到那里。
+没有 Valkey 时，`app` 把本应由 Valkey 保存的内容放在自己的内存中。它在停止时把这些内容写入 PostgreSQL，因此重启或更新 OneUptime 不会丢失任何内容。如果它被强制终止，或其服务器发生故障，它正要呼叫的每个人仍会被呼叫：丢失的只是少数计数的最后几秒，而当时正在登录的人需要重新开始。以后为 OneUptime 配上 Valkey，或再把它关掉时，计数会一起移过去，而不能丢失的内容仍留在 PostgreSQL 中。
 
 > [!NOTE]
 > 要运行 `valkey` 服务，请在 `config.env` 中把 `ha` 加入 `COMPOSE_PROFILES`，并设置 `VALKEY_HOST=valkey`。它运行 [Valkey](https://valkey.io)，即 Redis 7.2 的 BSD 许可分支，通过 `VALKEY_*` 设置进行配置。任何支持 Redis 协议的服务器都可以使用：如果你愿意，可以把 `VALKEY_HOST` 指向托管的 Redis。这些设置在 13.0.0 之前名为 `REDIS_*`；旧名称仍然会被读取，容器也仍然响应主机名 `redis`。较旧的 `config.env` 无需修改：当其中的 `VALKEY_HOST` 或 `REDIS_HOST` 指向 `valkey` 服务而没有任何东西启动它时，`npm start` 会清空该设置并说明这一点。
@@ -1413,7 +1413,7 @@ DATABASE_PORT=6432
 
 | 配置档 | 新增内容 | 对应的 `config.env` 设置 |
 | --- | --- | --- |
-| `worker` | 专用 BullMQ 队列工作进程（`WORKER_REPLICAS`，默认为 `2`）。 | 设置 `DISABLE_QUEUE_WORKERS=true`，让 `app` 仅处理 API、界面与数据采集。 |
+| `worker` | 代替 `app` 运行后台任务的工作进程（`WORKER_REPLICAS`，默认为 `2`）。 | 设置 `DISABLE_QUEUE_WORKERS=true`，让 `app` 仅处理 API、界面与数据采集。 |
 | `critical-worker` | 只处理值班呼叫与升级、探测器的结果、遥测监视器的评估以及新事件的后续处理的工作进程，因此大量涌入的遥测数据不会拖慢它们（`CRITICAL_WORKER_REPLICAS`，默认为 `2`）。 | 设置 `WORKER_QUEUES=-critical`，让 `app` 和 `worker` 把这些队列留给它们。 |
 | `telemetry-writer` | 固定规模的 ClickHouse 汇聚写入层（`TELEMETRY_WRITER_REPLICAS`，默认为 `2`）。 | 设置 `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`。 |
 | `pgbouncer` | 监听内部端口 `6432` 的 PgBouncer 事务级连接池。 | 设置 `DATABASE_HOST=pgbouncer` 与 `DATABASE_PORT=6432`。 |
@@ -1663,7 +1663,13 @@ docker compose -f compose.quickstart.yml up -d
 
 与 `npm run update` 一样，新版本的数据库迁移会在应用启动时运行：`up -d` 最多等待它们 20 分钟，并在应用就绪后启动 `ingress`、`probe-1` 和 `global-runner`。如果它以 `dependency failed to start` 停止，而 `docker compose -f compose.quickstart.yml logs app` 仍显示 `Still applying`，请让迁移运行完，然后再次运行 `docker compose -f compose.quickstart.yml up -d`。
 
-从 18.4.0 之后的版本起，快速开始的 Valkey 把数据保存在 `valkey` 卷中，并像完整安装的 Valkey 一样从 `.env` 读取 `VALKEY_APPEND_ONLY`：不设置时为 `no`，Valkey 和以前一样不在磁盘上保存任何内容。在那里设置 `VALKEY_APPEND_ONLY=yes`，即可在 Valkey 重启后保留还没有人答复的工作流审批，以及速率限制等计数器。自带的 ClamAV 只有在 `.env` 中有 `COMPOSE_PROFILES=clamav` 时才会启动，再加上 `CLAMAV_HOST=clamav` 后，OneUptime 会用它扫描上传的文件。
+在 18.7 及更早的版本中，快速开始会运行一个 Valkey，里面保存着排队的任务和还没有人答复的工作流审批。新版本不需要它。从这些版本更新时，新版本会自行接管旧 Valkey 中还留着的内容，`up -d` 会为此让那个容器继续运行。一小时后，删除该容器：
+
+```bash
+docker compose -f compose.quickstart.yml rm --stop --force valkey
+```
+
+如果仍想让快速开始运行 Valkey，请在 `.env` 中设置 `COMPOSE_PROFILES=ha` 和 `VALKEY_HOST=valkey`；如果也运行 ClamAV，则设置 `COMPOSE_PROFILES=clamav,ha`。它不在磁盘上保存任何内容，因此重启后速率限制的计数器会重新开始计数。要把它们保留在它的 `valkey` 卷中，请在那里再设置 `VALKEY_APPEND_ONLY=yes`。自带的 ClamAV 只有在 `.env` 中有 `COMPOSE_PROFILES=clamav` 时才会启动，再加上 `CLAMAV_HOST=clamav` 后，OneUptime 会用它扫描上传的文件。
 
 新文件还会像完整安装一样，把它旁边的 `certs` 文件夹挂载到 ingress 中，并把 `TRUSTED_CA_CERTIFICATES_FILE` 指向的文件挂载到应用、ingress、探测器、全局 Runner 和 doctor 中：你自己的证书和你自己的证书颁发机构都可以通过 `.env` 使用。`certs` 文件夹不存在时，Docker 会创建一个空文件夹。如果你的 `.env` 已经设置了 `TRUSTED_CA_CERTIFICATES_FILE`（以前它不会传到任何容器），请在更新前把该文件放到位：在它不存在期间，`up -d` 会在替换任何容器之前以 Docker 的 `bind source path does not exist` 停止。
 

@@ -23,7 +23,7 @@
 6. **启动并检查。** 只有当 `ENCRYPTION_SECRET` 是加密其数据时所用的密钥时，OneUptime 才会启动。登录，找到你的监视器，然后在 Admin Dashboard 中打开 **OneUptime 健康状况**：它不会列出任何需要修复的问题。
 7. **切换 DNS，并把你的探测器指向新安装。** 保持旧安装停止：同一份数据的两个安装都会呼叫你的团队。
 
-在运行 Valkey 的地方（例如 Kubernetes），它保存缓存、计数器、锁和还没有人答复的工作流审批，其中的任何内容都不会迁移：请先让人答复这些审批。在没有 Valkey 的地方（例如 Docker Compose），审批保存在 PostgreSQL 中，会随它一起迁移。在新安装按你的预期运行几天之前，请保留旧安装、它的卷和它的备份。
+在运行 Valkey 的地方（例如 Kubernetes），它保存缓存、计数器和锁，其中的任何内容都不会迁移。在新安装按你的预期运行几天之前，请保留旧安装、它的卷和它的备份。
 
 在企业版上，Admin Dashboard 生成的备份可以在新安装上恢复，无论是在 Docker Compose 还是 Kubernetes 上，因此它们也能把一个安装从 Docker Compose 迁移到 Helm chart：请参阅[迁移到新服务器](/docs/installation/backups#迁移到新服务器)。它的第一步就是本页的第一步：密钥。
 

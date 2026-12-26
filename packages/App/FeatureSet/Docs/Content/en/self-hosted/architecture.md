@@ -108,7 +108,7 @@ The top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose
 - a job whose last three runs failed or ran out of time, with its last error. A run that fails is not run again: the job's next scheduled run is the retry.
 - a job whose last three runs were skipped because its previous run was still going: a run takes longer than the job's schedule allows, so the job runs less often than its schedule says.
 
-A job that has not started, or keeps failing, is something to fix when it is an on-call, escalation or heartbeat job, and worth a look otherwise. A job that is skipped is worth a look. A job its dispatcher runs only when it has work, such as an owner notification job, is never said not to run: its dispatcher is. On a new install, or after a Valkey restart that lost its data, a job with no run recorded is not named until three of its intervals have passed.
+A job that has not started, or keeps failing, is something to fix when it is an on-call, escalation or heartbeat job, and worth a look otherwise. A job that is skipped is worth a look. A job its dispatcher runs only when it has work, such as an owner notification job, is never said not to run: its dispatcher is. On a new install, a job with no run recorded is not named until three of its intervals have passed.
 
 A job that stopped runs again once its next run is queued: each server that takes jobs from the queues puts the next run of every job there as it starts, and puts a run that is gone there again within seconds of its due time. It logs each run it could not queue as an error, with `Could not queue the run of`. To see why a job fails, read the log of those servers for the job's name:
 

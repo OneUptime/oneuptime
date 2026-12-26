@@ -23,13 +23,13 @@ Docker Compose 把每个数据存储保存在一个以项目命名的 Docker 卷
 | `oneuptime_postgres` | 你设置的一切：项目、监视器、事件、值班策略、状态页、用户、上传的文件，以及服务器自身的设置。 | 一切。OneUptime 会像一台新服务器一样重新开始，没有任何账户。 | 用 `npm run restore` 恢复最近的备份（请参阅[备份与恢复](/docs/installation/docker-compose#备份与恢复)），或恢复企业版的备份（请参阅[恢复备份](/docs/installation/backups#恢复备份)）。 | 不会：它会像新服务器一样显示注册页面。在 PostgreSQL 没有响应期间，**OneUptime 健康状况** 会列出 **PostgreSQL**（`postgres`）。 |
 | `oneuptime_postgres-17` | PostgreSQL 17 的数据：`npm run upgrade-postgres` 把 `oneuptime_postgres` 保存的一切移到这里之后，`config.env` 中会写有 `POSTGRES_VOLUME=postgres-17`。 | 一切，与移动之前丢失 `oneuptime_postgres` 的后果相同。在你删除 `oneuptime_postgres` 之前，它仍保存着移动之前的数据，但不包含此后写入的内容。 | 用 `npm run restore` 恢复最近的备份，与 `oneuptime_postgres` 相同。 | 不会，与 `oneuptime_postgres` 相同。 |
 | `oneuptime_clickhouse` | 日志、指标、追踪、异常和监视器日志，以及 ClickHouse Keeper 对这些表的记录，ClickHouse 需要这些记录才能写入表。 | 遥测历史。OneUptime 启动时会创建空表，并从那时起保存新的遥测数据。 | 恢复 ClickHouse 备份（请参阅[在新服务器上恢复 ClickHouse](/docs/installation/move#在新服务器上恢复-clickhouse)），或从空表开始。 | 不会。在 ClickHouse 没有响应期间：**ClickHouse**（`clickhouse`）。磁盘写满时：**ClickHouse 磁盘**（`clickhouse-disk`）。 |
-| `oneuptime_valkey` | 什么都没有，除非 `COMPOSE_PROFILES` 中有 `ha` 从而运行 Valkey，并且设置了 `VALKEY_APPEND_ONLY=yes`：此时是 OneUptime 的缓存。 | 最多只有还没有人答复的工作流审批：等待运行的作业保存在 PostgreSQL 中。 | 无需恢复。OneUptime 会重新填充缓存。 | 不会。在 Valkey 没有响应期间：**Valkey**（`valkey`）。无法写入卷时：**Valkey 持久化**（`valkey-persistence-failed`）。 |
+| `oneuptime_valkey` | 什么都没有，除非 `COMPOSE_PROFILES` 中有 `ha` 从而运行 Valkey，并且设置了 `VALKEY_APPEND_ONLY=yes`：此时是 OneUptime 的缓存。 | 最多只有速率限制等计数器：等待运行的作业，以及其他一切不能丢失的内容，都保存在 PostgreSQL 中。 | 无需恢复。OneUptime 会重新填充缓存。 | 不会。在 Valkey 没有响应期间：**Valkey**（`valkey`）。无法写入卷时：**Valkey 持久化**（`valkey-persistence-failed`）。 |
 | `oneuptime_clamav` | ClamAV 的恶意软件特征库（当 `COMPOSE_PROFILES=clamav` 运行它时）。 | 重新下载特征库。在 ClamAV 响应之前，上传会被拒绝。 | 无需恢复：ClamAV 启动时会下载它们。 | 不会。 |
 | `oneuptime_sip-voice-gateway-voices` | 为 SIP 语音网关放入其中的 Piper 语音（当 `COMPOSE_PROFILES=sip-voice-gateway` 运行它时）。 | 这些语音。在重新放入之前，网关会用其镜像自带的 eSpeak-NG 播报通话。 | 重新放入 Piper 的 `.onnx` 文件及对应的 `.onnx.json` 文件（参见 [离线隔离网络短信与语音通话](/docs/self-hosted/air-gapped-sms-and-calls)）。 | 不会。 |
 | `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
 | `oneuptime_browser-runner-key` | `probe-1` 和 `browser-runner` 用来相互识别的密钥，每次启动时都会重新生成。 | 什么都不会丢失。 | 无需恢复。 | 不会。 |
 
-没有 Valkey 时，`app` 把本应由 Valkey 保存的内容放在自己的内存中。它在停止时把这些内容写入 PostgreSQL，因此重启或更新 OneUptime 不会丢失任何内容。如果它被强制终止，或其服务器发生故障，它正要呼叫的每个人仍会被呼叫：丢失的只是少数计数的最后几秒，而当时正在登录的人需要重新开始。以后为 OneUptime 配上 Valkey 时，下一次启动会把保存的内容移到那里。
+没有 Valkey 时，`app` 把本应由 Valkey 保存的内容放在自己的内存中。它在停止时把这些内容写入 PostgreSQL，因此重启或更新 OneUptime 不会丢失任何内容。如果它被强制终止，或其服务器发生故障，它正要呼叫的每个人仍会被呼叫：丢失的只是少数计数的最后几秒，而当时正在登录的人需要重新开始。以后为 OneUptime 配上 Valkey，或再把它关掉时，计数会一起移过去，而不能丢失的内容仍留在 PostgreSQL 中。
 
 `oneuptime` 文件夹中有两样东西同样重要：
 
@@ -44,7 +44,7 @@ chart 把每个数据存储保存在一个 PersistentVolumeClaim 上，其中 `<
 | --- | --- | --- | --- | --- |
 | `data-<release>-postgresql-0` | 内置的 PostgreSQL：你设置的一切，与 Docker Compose 上相同。 | 一切。OneUptime 会像一台新服务器一样重新开始，没有任何账户。 | 恢复最近的备份：你的云提供的卷快照、一份转储（请参阅 [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)），或企业版的备份（请参阅[恢复备份](/docs/installation/backups#恢复备份)）。 | 不会，与 Docker Compose 上相同。在 PostgreSQL 没有响应期间：**PostgreSQL**（`postgres`）。 |
 | `data-<release>-clickhouse-shard0-0` | 内置的 ClickHouse：遥测数据，以及其 Keeper 对这些表的记录。 | 遥测历史。 | 恢复 ClickHouse 备份：企业版的备份，或 ClickHouse 自己的备份（请参阅[在 Kubernetes 上恢复 ClickHouse](/docs/installation/move#在-kubernetes-上恢复-clickhouse)）。或者从空表开始，migrate Job 会在下一次 `helm upgrade` 时创建这些表。 | 不会。在 ClickHouse 没有响应期间：**ClickHouse**（`clickhouse`）。磁盘写满时：**ClickHouse 磁盘**（`clickhouse-disk`）。 |
-| `data-<release>-valkey-0` | 仅在设置 `valkey.master.persistence.enabled` 时：OneUptime 的缓存。 | 最多只有还没有人答复的工作流审批：等待运行的作业保存在 PostgreSQL 中。 | 无需恢复。 | 不会。在它没有响应期间：**Valkey**（`valkey`）。 |
+| `data-<release>-valkey-0` | 仅在设置 `valkey.master.persistence.enabled` 时：OneUptime 的缓存。 | 最多只有速率限制等计数器：等待运行的作业，以及其他一切不能丢失的内容，都保存在 PostgreSQL 中。 | 无需恢复。 | 不会。在它没有响应期间：**Valkey**（`valkey`）。 |
 | `<release>-postgresql-cnpg-1`、`-2`、`-3` | 使用 CloudNativePG 时：每个实例一份 PostgreSQL 副本。 | 丢失一个：没有损失，因为其他实例保存着相同的数据。丢失主实例的卷可能会丢失备用实例尚未收到的最后几次写入。全部丢失：一切。 | 丢失一个：CloudNativePG 会从其他实例重新构建该实例。全部丢失：恢复卷快照（请参阅 [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)）。 | 不会。在 PostgreSQL 没有响应期间：**PostgreSQL**（`postgres`）。 |
 | `data-volume-template-chi-…`，每个 ClickHouse 副本一个 | 使用 Altinity operator 时：每个副本一份遥测数据副本。 | 丢失一个：只要另一个副本保存着相同的数据，就没有损失。全部丢失：遥测历史。 | 丢失一个：副本在新卷上运行后，在 **OneUptime 健康状况 > ClickHouse** 上检查它是否已赶上。全部丢失：与内置的 ClickHouse 相同。 | **OneUptime 健康状况 > ClickHouse** 会列出落后或缺失的副本（企业版）。 |
 | `data-<release>-clickhouse-keeper-0`、`-1`、`-2` | 使用 Altinity operator 时：ClickHouse Keeper，它保存复制表的记录。 | 丢失一个：没有损失，因为另外两个仍能达成一致。丢失多个：ClickHouse 的表可能变为只读，新的遥测数据不会被保存。 | 丢失一个：新的 Keeper 会从另外两个赶上进度。丢失多个：Keeper 运行后，对每个只读的表运行 [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica)。 | **OneUptime 健康状况 > ClickHouse** 会显示只读副本和 Keeper 连接（企业版）。 |
@@ -175,7 +175,7 @@ An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), 
 
 很少需要，而且只在运行 Valkey 的地方才有用：Kubernetes，或 `COMPOSE_PROFILES` 中有 `ha` 的 Docker Compose。没有 Valkey 时，这个设置不起任何作用。Valkey 保存 OneUptime 的缓存，以及存在时间很短的计数器和锁。默认情况下，它不在磁盘上保存任何内容，因此服务器重启、镜像更新或崩溃导致的重启会清空它，OneUptime 会在运行中重新填充。等待运行的作业保存在 PostgreSQL 中，所以一个也不会丢失。
 
-如果希望还没有人答复的工作流审批和计数器（例如速率限制的计数器）在重启后保留，请启用它。使用 Docker Compose 时，在 `config.env` 中设置它，然后运行 `npm start`：
+如果希望计数器（例如速率限制的计数器）在重启后保留，请启用它。使用 Docker Compose 时，在 `config.env` 中设置它，然后运行 `npm start`：
 
 ```bash title="config.env"
 VALKEY_APPEND_ONLY=yes
