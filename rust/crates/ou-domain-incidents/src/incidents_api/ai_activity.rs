@@ -1,11 +1,13 @@
 //! `IncidentAlertAiActivityAPI` and related HTTP route handlers.
 
 use super::*;
-use crate::ai_activity::{canonical_log_kind, outcomes_window_start, AI_INSIGHTS_MAX_PREVENTIVE};
+use crate::ai_activity::{
+    canonical_log_kind, is_command_failed, outcomes_window_start, AI_INSIGHTS_MAX_PREVENTIVE,
+};
 use crate::ai_outcomes_data_security::{any_of, date_of, id_of, text_of, window_query};
 use crate::state::{AiActivityStoreExtras, AiHeldPageRow, AiPreventiveInsightRow};
 use ou_db_pg::ai_run_privacy::{AiRunCondition, AiRunReader};
-use ou_db_pg::table_permission::check_model_permissions;
+use ou_db_pg::table_permission::{check_model_permissions, may_read_columns};
 use ou_db_pg::ScopePredicate;
 
 pub(super) const AUTO_REMEDIATION_SUGGESTION_READ: TableAccess = TableAccess::from_ir(
@@ -14,6 +16,8 @@ pub(super) const AUTO_REMEDIATION_SUGGESTION_READ: TableAccess = TableAccess::fr
 );
 pub(super) const RUNNER_JOB_READ: TableAccess =
     TableAccess::from_ir(ir_table_permissions::RUNNER_JOB, DatabaseRequestType::Read);
+/// What a Runner job ran, which fewer people read than the job (not a Viewer).
+const COMMAND_TEXT_COLUMNS: [&str; 2] = ["payload", "script"];
 pub(super) const AI_AGENT_TASK_PULL_REQUEST_READ: TableAccess = TableAccess::from_ir(
     ir_table_permissions::AI_AGENT_TASK_PULL_REQUEST,
     DatabaseRequestType::Read,
@@ -70,6 +74,8 @@ pub(super) fn ai_activity_access_for(
         can_read_alerts: ALERT_READ.is_held(props, project_id),
         can_read_fixes: AUTO_REMEDIATION_SUGGESTION_READ.is_held(props, project_id),
         can_read_commands: RUNNER_JOB_READ.is_held(props, project_id),
+        can_read_command_text: find_table(RUNNER_JOB_READ.model.table_name)
+            .is_some_and(|jobs| may_read_columns(jobs, &COMMAND_TEXT_COLUMNS, &reader)),
         can_read_pages: is_held_and_on_plan(&ONCALL_EXECUTION_LOG_READ),
         can_read_pull_requests: is_held_and_on_plan(&AI_AGENT_TASK_PULL_REQUEST_READ),
         can_read_models: LLM_LOG_READ.is_held(props, project_id),
@@ -407,6 +413,24 @@ pub(super) async fn readable_ai_logs(
     Ok(logs)
 }
 
+/// Whether `log` is a command: a Runner job that OneUptime AI had run.
+fn is_command(log: &AiActivityLogEntry) -> bool {
+    canonical_log_kind(&log.kind) == "Command"
+}
+
+/// The ids of the Runner jobs among `logs` that `is_asked_for` keeps, lower-cased. The pages ask
+/// with them which jobs the caller may read, as Node does (`IncidentAlertAiLogsReader.readCommands`,
+/// `AiActivityFailedCommands`): what somebody's chat ran about an incident is theirs alone.
+fn ids_of_commands(
+    logs: &[AiActivityLogEntry],
+    is_asked_for: impl Fn(&AiActivityLogEntry) -> bool,
+) -> Vec<String> {
+    let commands = logs
+        .iter()
+        .filter(|log| is_command(log) && is_asked_for(log));
+    commands.map(|log| log.id.to_lowercase()).collect()
+}
+
 pub(super) async fn ai_activity_incident_logs(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -483,7 +507,10 @@ pub(super) async fn ai_activity_logs(
     let access = ai_activity_access_for(&props, &project_id);
     let subjects = readable_ai_subjects(&state, &props, &project_id, access).await?;
     let is_of_page = |log: &AiActivityLogEntry| log.subject_kind.eq_ignore_ascii_case(subject_kind);
-    let logs = readable_ai_logs(&state, &props, &project_id, &subjects, is_of_page).await?;
+    let mut logs = readable_ai_logs(&state, &props, &project_id, &subjects, is_of_page).await?;
+    let commands = ids_of_commands(&logs, |_| true);
+    let readable = readable_rows(&state, &props, &project_id, &RUNNER_JOB_READ, commands).await?;
+    logs.retain(|log| !is_command(log) || readable.contains(&log.id.to_lowercase()));
     let body_out = build_logs_response(
         subject_kind,
         &logs,
@@ -534,6 +561,9 @@ pub(super) async fn ai_activity_insights(
         log.subject_kind.eq_ignore_ascii_case(subject_kind) && log.created_at >= window_start
     };
     let logs = readable_ai_logs(&state, &props, &project_id, &subjects, is_of_page).await?;
+    let failed = ids_of_commands(&logs, is_command_failed);
+    let readable_failed =
+        readable_rows(&state, &props, &project_id, &RUNNER_JOB_READ, failed).await?;
     let mut extras = state
         .incidents_store
         .list_ai_activity_extras(&project_id)
@@ -571,6 +601,7 @@ pub(super) async fn ai_activity_insights(
         &service_names,
         &extras,
         access,
+        &readable_failed,
         caller_uid,
     );
     Ok(json_no_cache(&body_out))

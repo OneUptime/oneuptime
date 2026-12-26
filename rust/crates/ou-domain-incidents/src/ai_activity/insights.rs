@@ -108,7 +108,7 @@ fn partition_window_logs<'a>(
             "Investigation" => out.investigations.push((entry, subject)),
             "Fix" if access.can_read_fixes => out.fixes.push((entry, subject)),
             "FixTask" => out.fix_tasks.push((entry, subject)),
-            "Command" if access.can_read_commands => out.commands.push((entry, subject)),
+            "Command" => out.commands.push((entry, subject)),
             _ => {}
         }
     }
@@ -233,7 +233,14 @@ fn tally_fix_tasks(fix_tasks: &[LogWithSubject<'_>]) -> FixTaskTotals {
     totals
 }
 
-fn tally_commands(commands: &[LogWithSubject<'_>]) -> CommandTotals {
+/// How many commands failed and how many ran out of time, and the newest of the failed ones. A
+/// failed one is counted and listed only for a caller who may read it (`readable`, by the ids of
+/// the Runner jobs), and with what it ran only for one who may read that (`with_text`).
+fn tally_commands(
+    commands: &[LogWithSubject<'_>],
+    readable: &HashSet<String>,
+    with_text: bool,
+) -> CommandTotals {
     let mut failed = 0usize;
     let mut timed_out = 0usize;
     let mut failed_list: Vec<Value> = Vec::new();
@@ -242,7 +249,7 @@ fn tally_commands(commands: &[LogWithSubject<'_>]) -> CommandTotals {
     for (cmd, subj) in &sorted_cmds {
         if is_command_timed_out(cmd) {
             timed_out += 1;
-        } else if is_command_failed(cmd) {
+        } else if is_command_failed(cmd) && readable.contains(&cmd.id.to_lowercase()) {
             failed += 1;
             if failed_list.len() < AI_INSIGHTS_MAX_FAILED_COMMANDS {
                 let mut obj = Map::new();
@@ -251,7 +258,8 @@ fn tally_commands(commands: &[LogWithSubject<'_>]) -> CommandTotals {
                     "at".to_string(),
                     json!(cmd.completed_at.unwrap_or(cmd.created_at).to_rfc3339()),
                 );
-                if let Some(c) = clip_text(&cmd.summary, AI_LOGS_COMMAND_MAX_LENGTH) {
+                let ran = with_text.then(|| clip_text(&cmd.summary, AI_LOGS_COMMAND_MAX_LENGTH));
+                if let Some(c) = ran.flatten() {
                     obj.insert("command".to_string(), json!(c));
                 }
                 if let Some(code) = cmd.exit_code {
@@ -759,7 +767,8 @@ fn build_resource_hotspots(
 }
 
 /// Builds the full `IncidentAlertAiInsights` response for
-/// `POST /ai-activity/{incident,alert}/insights`.
+/// `POST /ai-activity/{incident,alert}/insights`. Every command is counted; the failed ones only
+/// where `readable_failed_commands` has their ids, lower-cased.
 #[allow(clippy::too_many_arguments)]
 pub fn build_insights_response(
     subject_kind: &str,
@@ -771,6 +780,7 @@ pub fn build_insights_response(
     service_names: &HashMap<String, String>,
     extras: &AiActivityStoreExtras,
     access: AiActivityAccess,
+    readable_failed_commands: &HashSet<String>,
     caller_user_id: Option<&str>,
 ) -> Value {
     let window_start = now - Duration::days(AI_INSIGHTS_WINDOW_DAYS);
@@ -783,7 +793,11 @@ pub fn build_insights_response(
     let inv_totals = tally_investigations(&part.investigations);
     let fix_totals = tally_fixes(&part.fixes, caller_user_id);
     let ft_totals = tally_fix_tasks(&part.fix_tasks);
-    let cmd_totals = tally_commands(&part.commands);
+    let cmd_totals = tally_commands(
+        &part.commands,
+        readable_failed_commands,
+        access.can_read_command_text,
+    );
 
     let problem_accs = group_problems(
         window_subjects,
