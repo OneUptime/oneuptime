@@ -6,7 +6,8 @@
 //!
 //! - one `DataAsset` per table: found ones created, known ones updated only when something they
 //!   show moved, missing ones marked dropped - but only from a complete collection, since a list
-//!   cut at its limit proves nothing about the tables past it;
+//!   cut at its limit proves nothing about the tables past it: those are noted as left out. That
+//!   the others were read too is the store's `tableHealthCollectedAt` ([`last_collected`]);
 //! - the table's timeline (`DataAssetFeed`): found, dropped, restored, and every column added,
 //!   removed, renamed, retyped or made nullable;
 //! - one metric row per table and measure (row count, size, seconds since the last change,
@@ -23,6 +24,8 @@
 //! The metrics are written before the known tables are: the next collection compares with what is
 //! written of a table, so a change that was noted first would never be told. What ClickHouse does
 //! not take of it is kept with the table ([`owed_changes`]).
+//!
+//! [`last_collected`]: ou_db_pg::last_collected
 
 mod lineage;
 mod owed_changes;
@@ -49,12 +52,14 @@ use crate::data_observability::metric_rows::{
 use crate::data_observability::personal_data_columns::{
     find_new_personal_data_columns, merge_new_personal_data_columns, NewPersonalDataColumn,
 };
+use crate::data_observability::skipped_tables::{SkippedTableRead, SkippedTables};
 use crate::data_observability::spend_ingest::record_warehouse_spend;
 use crate::data_observability::table_health::{
     CollectedLineageEdge, CollectedTable, TableHealthSnapshot, TableHealthTarget,
 };
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_database_agent::js::utf16_prefix;
+use ou_db_pg::last_collected::{last_collected_of_row_sql, LEFT_OUT};
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::{find_table, InteractionProps, PgService};
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg};
@@ -134,6 +139,8 @@ pub struct PreviousAssetState {
     pub is_dropped: bool,
     /// Whether its database has read it since it is watched.
     pub is_judged: bool,
+    /// Whether the collection before left it out.
+    pub is_left_out: bool,
     /// When it was last read.
     pub reads: ReadState,
     /// A change this small counts as none.
@@ -163,6 +170,8 @@ pub struct AssetPlan {
     pub is_restored: bool,
     /// The entity set name to write.
     pub entity_set_name: Option<String>,
+    /// Whether this collection left it out: it names the table and read nothing of it.
+    pub is_left_out: bool,
     /// Whether its row must be written.
     pub needs_write: bool,
 }
@@ -256,6 +265,7 @@ pub fn plan_asset_update(
     table: &CollectedTable,
     collected_at: DateTime<Utc>,
     seconds_since_stats_reset: Option<u64>,
+    is_left_out: bool,
 ) -> AssetPlan {
     let change_at = detect_change_time(previous, table, collected_at);
     let previous_change_at = previous.and_then(|p| p.last_changed_at);
@@ -286,12 +296,15 @@ pub fn plan_asset_update(
     );
     let columns_known = table.columns.is_some()
         || (table.columns_not_read && previous.is_some_and(|p| p.columns.is_some()));
-    let collection_state = json!({
+    let mut collection_state = json!({
         // A counter that went down was reset: the next collection compares with the new value.
         "writeCount": table.write_count,
         "readCount": reads.read_count,
         "columnsKnown": columns_known,
     });
+    if let (true, Some(state)) = (is_left_out, collection_state.as_object_mut()) {
+        state.insert(LEFT_OUT.to_string(), json!(true));
+    }
     let is_restored = previous.is_some_and(|p| p.is_dropped);
     let entity_set_name = table
         .entity_set_name
@@ -303,6 +316,7 @@ pub fn plan_asset_update(
         Some(previous) => {
             // Of a database watched again, a table in which nothing moved is judged again too.
             !previous.is_judged
+                || is_left_out != previous.is_left_out
                 || is_restored
                 || entity_set_name.is_some()
                 || !column_changes.is_empty()
@@ -324,6 +338,7 @@ pub fn plan_asset_update(
         collection_state,
         is_restored,
         entity_set_name,
+        is_left_out,
         needs_write,
     }
 }
@@ -479,6 +494,8 @@ async fn read_existing_assets(
                         .try_get::<Option<bool>, _>("isDropped")?
                         .unwrap_or(false),
                     is_judged: row.try_get("isJudged")?,
+                    is_left_out: state.as_ref().and_then(|s| s.get(LEFT_OUT))
+                        == Some(&Value::Bool(true)),
                     reads: ReadState {
                         read_count: stored_count(state.as_ref(), "readCount"),
                         last_read_at: row.try_get("lastReadAt")?,
@@ -772,6 +789,9 @@ const IS_STILL_WATCHED: &str = r#"EXISTS (SELECT FROM "DataStore" store
     WHERE store."_id" = "DataAsset"."dataStoreId"
       AND store."isTableHealthEnabled" = true AND store."isArchived" = false)"#;
 
+/// The row that an update of a table writes, as its statement names it.
+const ASSET: &str = r#""DataAsset""#;
+
 async fn update_asset(
     pool: &PgPool,
     asset_id: Uuid,
@@ -789,9 +809,12 @@ async fn update_asset(
         .columns
         .as_ref()
         .map(|columns| i32::try_from(columns.len()).unwrap_or(i32::MAX));
+    // One that is left out was collected the time before.
+    let last_collected = last_collected_of_row_sql(ASSET);
     sqlx::query(AssertSqlSafe(format!(
         r#"UPDATE "DataAsset"
-           SET "lastCollectedAt" = CASE WHEN {IS_STILL_WATCHED} THEN $2 END,
+           SET "lastCollectedAt" = CASE WHEN {IS_STILL_WATCHED}
+                                        THEN CASE WHEN $17 THEN COALESCE({last_collected}, $2) ELSE $2 END END,
                "collectionState" = $3,
                "rowCount" = $4,
                "sizeInBytes" = $5,
@@ -828,6 +851,7 @@ async fn update_asset(
     .bind(column_count)
     .bind(plan.entity_set_name.as_deref())
     .bind(plan.is_restored)
+    .bind(plan.is_left_out)
     .execute(pool)
     .await?;
     Ok(())
@@ -906,6 +930,23 @@ struct FoundTables<'a> {
     new_personal_data_columns: Vec<NewPersonalDataColumn>,
 }
 
+/// The tables of which their database does not say when they last changed, as it refuses it.
+fn refused_tables(skipped: Option<&SkippedTables>) -> HashSet<&str> {
+    skipped
+        .into_iter()
+        .flat_map(|skipped| &skipped.tables)
+        .filter(|table| table.read == SkippedTableRead::LastChange)
+        .map(|table| table.table.as_str())
+        .collect()
+}
+
+/// Whether a collection names `table` and read nothing of it.
+fn is_only_named(table: &CollectedTable) -> bool {
+    table.estimated_rows.is_none()
+        && table.seconds_since_change.is_none()
+        && table.columns.is_none()
+}
+
 /// What each table's collection means, with an asset made for each that is new. Nothing is
 /// written of the known ones yet.
 async fn find_tables<'a>(
@@ -913,6 +954,7 @@ async fn find_tables<'a>(
     store: &IngestStore,
     tables: &'a [CollectedTable],
     seconds_since_stats_reset: Option<u64>,
+    refused: &HashSet<&str>,
     existing: &'a [ExistingAsset],
     collected_at: DateTime<Utc>,
 ) -> FoundTables<'a> {
@@ -942,7 +984,13 @@ async fn find_tables<'a>(
         let previous = existing_by_key
             .get(key.as_str())
             .map(|asset| &asset.previous);
-        let plan = plan_asset_update(previous, table, collected_at, seconds_since_stats_reset);
+        let plan = plan_asset_update(
+            previous,
+            table,
+            collected_at,
+            seconds_since_stats_reset,
+            is_only_named(table) && refused.contains(table.name.as_str()),
+        );
         let asset_id = match previous {
             Some(previous) => previous.id,
             None => {
@@ -1152,6 +1200,7 @@ pub async fn record_snapshot(
         store,
         &snapshot.tables,
         snapshot.seconds_since_stats_reset,
+        &refused_tables(snapshot.skipped_tables.as_ref().and_then(Option::as_ref)),
         &existing,
         collected_at,
     )
@@ -1194,16 +1243,11 @@ pub async fn record_snapshot(
     .await;
     result.forgotten = forgotten_count;
 
+    let not_found = known_tables_not_found(&existing, &seen_keys, &forgotten_keys);
     if snapshot.is_complete {
-        result.dropped = mark_dropped_assets(
-            ctx,
-            store,
-            &existing,
-            &seen_keys,
-            &forgotten_keys,
-            collected_at,
-        )
-        .await;
+        result.dropped = mark_dropped_assets(ctx, store, &not_found, collected_at).await;
+    } else {
+        leave_out_assets(ctx.pool, store, &not_found).await;
     }
 
     if left_out > 0 {
@@ -1269,6 +1313,7 @@ mod tests {
             write_count: writes,
             is_dropped: false,
             is_judged: true,
+            is_left_out: false,
             reads: ReadState::default(),
             row_count_change_tolerance_percent: None,
             entity_set_name: None,
@@ -1300,28 +1345,53 @@ mod tests {
             None
         );
         // The interval learned is the time between the two changes.
-        let plan = plan_asset_update(Some(&known), &table(Some(10), Some(7)), now, None);
+        let plan = plan_asset_update(Some(&known), &table(Some(10), Some(7)), now, None, false);
         assert_eq!(
             (plan.last_changed_at, plan.update_interval_in_seconds),
             (Some(now), Some(3600))
         );
         assert!(plan.needs_write);
-        let still = plan_asset_update(Some(&known), &table(Some(10), Some(5)), now, None);
+        let still = plan_asset_update(Some(&known), &table(Some(10), Some(5)), now, None, false);
         assert!(!still.needs_write);
         // Nothing moved, but its database had not read it since it is watched again.
         let watched_again = PreviousAssetState {
             is_judged: false,
             ..known
         };
-        let again = plan_asset_update(Some(&watched_again), &table(Some(10), Some(5)), now, None);
+        let same = table(Some(10), Some(5));
+        let again = plan_asset_update(Some(&watched_again), &same, now, None, false);
         assert!(again.needs_write);
+        Ok(())
+    }
+
+    /// The time a table holds is when it was last collected only while it is left out, so each
+    /// turn is written, and nothing in between.
+    #[test]
+    fn a_table_is_written_when_it_is_left_out_and_when_it_is_collected_again(
+    ) -> Result<(), chrono::ParseError> {
+        let now = DateTime::parse_from_rfc3339("2026-01-01T01:00:00Z")?.to_utc();
+        let same = table(Some(10), Some(5));
+        for (was_left_out, is_left_out) in
+            [(false, false), (false, true), (true, true), (true, false)]
+        {
+            let known = PreviousAssetState {
+                is_left_out: was_left_out,
+                ..previous(Some(10), Some(5), Some(now))
+            };
+            let plan = plan_asset_update(Some(&known), &same, now, None, is_left_out);
+            assert_eq!(plan.needs_write, was_left_out != is_left_out);
+            assert_eq!(
+                plan.collection_state.get(LEFT_OUT),
+                is_left_out.then_some(&json!(true))
+            );
+        }
         Ok(())
     }
 
     #[test]
     fn the_metrics_of_a_table_leave_out_what_is_not_known() -> Result<(), chrono::ParseError> {
         let now = DateTime::parse_from_rfc3339("2026-01-01T01:00:00Z")?.to_utc();
-        let plan = plan_asset_update(None, &table(Some(2000), Some(1)), now, None);
+        let plan = plan_asset_update(None, &table(Some(2000), Some(1)), now, None, false);
         let names: Vec<&str> =
             table_metric_values(&table(Some(2000), Some(1)), &plan, now, None, None)
                 .iter()
@@ -1439,6 +1509,7 @@ mod tests {
             write_count: Some(5),
             is_dropped: false,
             is_judged: true,
+            is_left_out: false,
             reads: ReadState::default(),
             row_count_change_tolerance_percent: None,
             entity_set_name: None,

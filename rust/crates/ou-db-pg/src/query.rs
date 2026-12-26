@@ -16,6 +16,7 @@
 use crate::criteria_switch;
 use crate::deleted_resource_limits;
 use crate::empty_values::falls_back_to_its_default;
+use crate::last_collected;
 use crate::metadata::{
     find_column, find_relation, is_count_by_group_column, is_retired_column, list_order_spec,
     target_table_of, ListOrderSpec,
@@ -224,6 +225,7 @@ pub fn virtual_column_sql(table_name: &str, col_name: &str, alias: &str) -> Opti
 fn computed_column_sql(table_name: &str, col_name: &str, alias: &str) -> Option<String> {
     virtual_column_sql(table_name, col_name, alias)
         .or_else(|| criteria_switch::read_sql(table_name, col_name, alias))
+        .or_else(|| last_collected::read_sql(table_name, col_name, alias))
 }
 
 /// Formats a column for a `SELECT` projection list (`({computed_sql}) AS "col"` or `alias."col"`).
