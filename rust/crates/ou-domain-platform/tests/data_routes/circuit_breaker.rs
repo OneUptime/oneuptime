@@ -3,7 +3,7 @@
 use crate::common::{api_key_headers, TestResult};
 use crate::support::Platform;
 use axum::http::StatusCode;
-use serde_json::json;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 /// A pipeline that reads orders and refunds and writes revenue, orders' check failing, refunds
@@ -114,6 +114,168 @@ async fn a_run_stops_while_a_table_it_reads_has_a_failing_check() -> TestResult 
         (&state["stoppedAt"], &state["reasons"]),
         (&json!(null), &json!([]))
     );
+    Ok(())
+}
+
+/// 2,500 tables more than the fixture's two, of which 1,000 are judged at once: the one whose check
+/// fails has the last ID, and was seen the longest ago.
+#[tokio::test]
+async fn a_failing_check_on_the_last_of_more_tables_than_a_page_holds_stops_the_run() -> TestResult
+{
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    pipeline(&platform).await?;
+    platform
+        .run(&[
+            r#"INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "dataStoreName", "assetKey", "name")
+               SELECT CASE n WHEN 2500 THEN 'ffffffff-ffff-4fff-bfff-ffffffffffff' ELSE gen_random_uuid() END,
+                      1, '{project}', store."_id", store."name", 'raw.raw_' || n, 'raw_' || n
+               FROM "DataStore" store, generate_series(1, 2500) AS n"#,
+            r#"INSERT INTO "DataAssetLineage" ("version", "projectId", "upstreamDataAssetId", "downstreamDataAssetId",
+                                               "dataPipelineId", "edgeKey", "firstSeenAt", "lastSeenAt")
+               SELECT 1, '{project}', source."_id", revenue."_id", job."_id", source."name" || '>revenue',
+                      now() - interval '60 days',
+                      now() - CASE source."name" WHEN 'raw_2500' THEN interval '30 days' ELSE interval '1 day' END
+               FROM "DataAsset" source, "DataAsset" revenue, "DataPipeline" job
+               WHERE source."name" LIKE 'raw%' AND revenue."name" = 'revenue'"#,
+            r#"UPDATE "DataCheck" SET "lastRunStatus" = 'Passed'"#,
+            r#"INSERT INTO "DataCheck" ("version", "projectId", "dataStoreId", "dataAssetId", "name", "checkType",
+                                        "lastRunAt", "lastRunStatus")
+               SELECT 1, '{project}', source."dataStoreId", source."_id", 'not_null', 'dbt Test', now(),
+                      CASE source."name" WHEN 'raw_2500' THEN 'Failed' ELSE 'Passed' END
+               FROM "DataAsset" source WHERE source."name" LIKE 'raw%'"#,
+        ])
+        .await?;
+    let key = api_key_headers(platform.project);
+    let body = json!({ "pipeline": "airflow/load_revenue" });
+    let stop = platform.ask(&key, "/circuit-breaker", body.clone()).await?;
+    assert_eq!(stop["verdict"], "stop");
+    assert_eq!(
+        stop["answer"],
+        "Stop: load_revenue should not run. The check not_null is failing on raw.raw_2500 (Shop)."
+    );
+    // Every table is in the answer, each with its own checks counted: refunds alone has none.
+    let tables = stop["tables"].as_array().ok_or("no tables")?;
+    assert_eq!(tables.len(), 2_502);
+    let without_one: Vec<(&Value, &Value)> = tables
+        .iter()
+        .filter(|table| table["checkCount"] != 1)
+        .map(|table| (&table["table"], &table["checkCount"]))
+        .collect();
+    assert_eq!(without_one, [(&json!("public.refunds"), &json!(0))]);
+
+    platform
+        .run(&[r#"UPDATE "DataCheck" SET "lastRunStatus" = 'Passed'"#])
+        .await?;
+    let go = platform.ask(&key, "/circuit-breaker", body).await?;
+    assert_eq!(
+        go["answer"],
+        "Go: load_revenue may run. None of the 2502 tables it reads has a failing check."
+    );
+    Ok(())
+}
+
+/// Two failing checks, a dbt test and one whose alert is open, each older than the 2,500 of its
+/// table that pass.
+#[tokio::test]
+async fn a_failing_check_older_than_more_passing_ones_than_a_page_holds_stops_the_run() -> TestResult
+{
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    pipeline(&platform).await?;
+    platform
+        .run(&[
+            r##"INSERT INTO "MonitorStatus" ("version", "projectId", "name", "slug", "color", "priority")
+                VALUES (1, '{project}', 'Offline', 'offline', '#ff0000', 1)"##,
+            r#"INSERT INTO "Monitor" ("version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+               SELECT 1, '{project}', 'refunds_row_count', 'refunds-row-count', 'Metrics', status."_id"
+               FROM "MonitorStatus" status"#,
+            r##"INSERT INTO "AlertState" ("version", "projectId", "name", "color", "order", "isCreatedState")
+                VALUES (1, '{project}', 'Created', '#ff0000', 1, true)"##,
+            r##"INSERT INTO "AlertSeverity" ("version", "projectId", "name", "slug", "color", "order")
+                VALUES (1, '{project}', 'High', 'high', '#ff0000', 1)"##,
+            r#"INSERT INTO "Alert" ("version", "projectId", "title", "monitorId", "currentAlertStateId", "alertSeverityId")
+               SELECT 1, '{project}', 'Too few refunds', monitor."_id", state."_id", severity."_id"
+               FROM "Monitor" monitor, "AlertState" state, "AlertSeverity" severity"#,
+            r#"INSERT INTO "DataCheck" ("version", "projectId", "dataStoreId", "dataAssetId", "name", "checkType",
+                                        "monitorId", "lastRunAt", "lastRunStatus")
+               SELECT 1, '{project}', refunds."dataStoreId", refunds."_id", 'refunds_row_count', 'Row Count',
+                      monitor."_id", now(), 'Ran'
+               FROM "DataAsset" refunds, "Monitor" monitor WHERE refunds."name" = 'refunds'"#,
+            r#"UPDATE "DataCheck" SET "createdAt" = now() - interval '60 days'"#,
+            r#"INSERT INTO "DataCheck" ("version", "projectId", "dataStoreId", "dataAssetId", "name", "checkType",
+                                        "lastRunAt", "lastRunStatus")
+               SELECT 1, '{project}', source."dataStoreId", source."_id", 'passes_' || n, 'dbt Test', now(), 'Passed'
+               FROM "DataAsset" source, generate_series(1, 2500) AS n
+               WHERE source."name" IN ('orders', 'refunds')"#,
+        ])
+        .await?;
+    let key = api_key_headers(platform.project);
+    let body = json!({ "pipeline": "airflow/load_revenue" });
+    let stop = platform.ask(&key, "/circuit-breaker", body.clone()).await?;
+    assert_eq!(stop["verdict"], "stop");
+    assert_eq!(
+        stop["answer"],
+        "Stop: load_revenue should not run. The check orders_not_null is failing on public.orders (Shop). The check refunds_row_count is failing on public.refunds (Shop)."
+    );
+    for table in [0_usize, 1] {
+        assert_eq!(stop["tables"][table]["checkCount"], 2_501);
+        assert_eq!(stop["tables"][table]["failingCheckCount"], 1);
+    }
+
+    // While the alert is private, only who may see it is told of its check: the project's owner,
+    // whose key this is, and not a member it is private from.
+    platform
+        .run(&[r#"UPDATE "Alert" SET "isPrivate" = true"#])
+        .await?;
+    let owner = platform.ask(&key, "/circuit-breaker", body.clone()).await?;
+    assert_eq!(owner["answer"], stop["answer"]);
+    let member = platform.member("DataObservabilityMember").await?;
+    let member = platform.ask(&member, "/circuit-breaker", body).await?;
+    assert_eq!(
+        member["answer"],
+        "Stop: load_revenue should not run. The check orders_not_null is failing on public.orders (Shop)."
+    );
+    assert_eq!(member["tables"][1]["checkCount"], 2_501);
+    assert_eq!(member["tables"][1]["failingCheckCount"], 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_name_many_databases_share_is_judged_in_each_of_them() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    platform
+        .run(&[
+            r#"INSERT INTO "DataStore" ("version", "projectId", "name", "storeKey", "kind")
+               SELECT 1, '{project}', 'Shop ' || n, 'manual:' || n, 'PostgreSQL' FROM generate_series(1, 12) AS n"#,
+            r#"INSERT INTO "DataAsset" ("version", "projectId", "dataStoreId", "dataStoreName", "assetKey", "name")
+               SELECT 1, '{project}', store."_id", store."name", 'public.orders', 'orders' FROM "DataStore" store"#,
+            r#"INSERT INTO "DataCheck" ("version", "projectId", "dataStoreId", "dataAssetId", "name", "checkType",
+                                        "lastRunAt", "lastRunStatus")
+               SELECT 1, '{project}', orders."dataStoreId", orders."_id", 'not_null', 'dbt Test', now(), 'Failed'
+               FROM "DataAsset" orders ORDER BY orders."_id" DESC LIMIT 1"#,
+        ])
+        .await?;
+    let failing = platform
+        .read(
+            r#"SELECT store."name" FROM "DataCheck" data_check
+               JOIN "DataStore" store ON store."_id" = data_check."dataStoreId""#,
+        )
+        .await?;
+    let key = api_key_headers(platform.project);
+    for name in ["public.orders", "orders"] {
+        let stop = platform
+            .ask(&key, "/circuit-breaker", json!({ "tables": [name] }))
+            .await?;
+        assert_eq!(stop["verdict"], "stop", "{name}");
+        assert_eq!(stop["reasons"][0]["database"], failing[0]["name"]);
+        assert_eq!(stop["tables"].as_array().map(Vec::len), Some(12));
+        assert_eq!(stop["notFound"], json!([]));
+    }
     Ok(())
 }
 
