@@ -18,7 +18,7 @@
 //! the resources it was split into before.
 
 use super::accounts::TaggedResource;
-use super::aws::{array_of, send_json, text_of, JsonCall};
+use super::aws::{array_of, costs_of, send_json, text_of, JsonCall};
 use super::records::{CostRecord, CostState, ReadBudget, ReadError, Window};
 use crate::cloud_budgets::words::to_day;
 use crate::cloud_savings::aws::{error_code, AwsKeys};
@@ -160,6 +160,8 @@ pub struct ResourceCostAsk<'a> {
     pub region: &'a str,
     /// The services.
     pub services: &'a [String],
+    /// The account whose own costs are asked for, where the sign-in may read those of others too.
+    pub only_account: Option<&'a str>,
     /// The days.
     pub window: Window,
 }
@@ -176,16 +178,18 @@ pub async fn read(
     if ask.services.is_empty() {
         return Ok(Some(costs));
     }
+    let mut wanted = vec![
+        json!({"Dimensions": {"Key": "SERVICE", "Values": ask.services}}),
+        json!({"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}}}),
+    ];
+    wanted.extend(ask.only_account.map(costs_of));
     let mut token = String::new();
     for _ in 0..RESOURCE_COST_MAX_PAGES {
         let mut body = json!({
             "TimePeriod": {"Start": to_day(ask.window.start), "End": to_day(ask.window.end)},
             "Granularity": "DAILY",
             "Metrics": METRICS,
-            "Filter": {"And": [
-                {"Dimensions": {"Key": "SERVICE", "Values": ask.services}},
-                {"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}}},
-            ]},
+            "Filter": {"And": wanted},
             "GroupBy": [
                 {"Type": "DIMENSION", "Key": "SERVICE"},
                 {"Type": "DIMENSION", "Key": "RESOURCE_ID"},

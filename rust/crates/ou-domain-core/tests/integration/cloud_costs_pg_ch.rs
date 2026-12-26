@@ -290,13 +290,26 @@ fn security_token_service(fake: &FakeCloud, headers: &HeaderMap, body: &str) -> 
     ))
 }
 
+/// The only account whose costs a request of Cost Explorer asks for, if it names one.
+fn asked_account(request: &Value) -> Option<&str> {
+    let filter = &request["Filter"];
+    let parts = filter["And"].as_array();
+    parts
+        .map_or(std::slice::from_ref(filter), Vec::as_slice)
+        .iter()
+        .find(|part| part["Dimensions"]["Key"] == "LINKED_ACCOUNT")
+        .and_then(|part| part["Dimensions"]["Values"][0].as_str())
+}
+
 /// Cost Explorer's answer to `GetCostAndUsage`: the groups of each day asked for, by service
 /// and Region or by account and service, with the metrics the request asked for.
 fn cost_and_usage(costs: &[(&str, AwsCost)], request: &Value) -> Value {
     let (start, end) = asked_days(request);
     let is_by_account = request["GroupBy"][0]["Key"] == "LINKED_ACCOUNT";
+    let only = asked_account(request);
     let costs: Vec<&(&str, AwsCost)> = costs
         .iter()
+        .filter(|(account, _)| only.is_none_or(|only| only == *account))
         .filter(|(_, cost)| (start.as_str()..end.as_str()).contains(&cost.day.as_str()))
         .collect();
     let metrics: Vec<String> = request["Metrics"]
@@ -1638,6 +1651,63 @@ async fn a_connection_that_reads_its_organization_now_gives_each_account_its_cos
     w.read(connection, now + Duration::hours(13)).await?;
     assert_ne!(asked_from(&w.fake), Some(day_of(start)));
     assert_eq!(w.billed_to(member).await?, billed(20.0));
+    Ok(())
+}
+
+/// A connection that read an organization and reads its management account alone again leaves that
+/// account its own costs, also on the last days, which are read again, and the others' as they were
+/// (#19988).
+#[tokio::test]
+async fn a_management_account_read_alone_again_goes_on_with_its_own_costs() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    let w = world(pool, clickhouse).await?;
+    let now = Utc::now();
+    let today = now.date_naive();
+    let costs = |amount: f64| {
+        [first_read_start(today), today - Duration::days(2)]
+            .map(|day| AwsCost {
+                day: day_of(day),
+                service: "Amazon Elastic Compute Cloud - Compute",
+                region: "us-east-1",
+                billed: amount,
+                amortized: amount,
+                net: amount,
+            })
+            .to_vec()
+    };
+    *w.fake.aws_costs.lock() = costs(10.0);
+    *w.fake.aws_member_costs.lock() = costs(20.0);
+    *w.fake.aws_resource_costs.lock() = Some(Vec::new());
+    let reads = |scope: &str| {
+        json!({
+            "authMethod": "aws-role",
+            "roleArn": format!("arn:aws:iam::{AWS_ACCOUNT}:role/OneUptimeReader"),
+            "readScope": scope,
+            "resourceCosts": "on",
+        })
+    };
+    let billed = |amount: f64| vec![(String::new(), amount)];
+    let connection = w
+        .connection("aws", reads("organization"), json!({}))
+        .await?;
+    let read = w.read(connection, now).await?;
+    assert_eq!(read.state["costsOfOrganization"], json!(AWS_ACCOUNT));
+    let (management, _) = w.account("aws", AWS_ACCOUNT).await?;
+    let (member, _) = w.account("aws", AWS_MEMBER).await?;
+    assert_eq!(w.billed_to(management).await?, billed(20.0));
+
+    w.configure(connection, reads("account")).await?;
+    w.fake.seen.lock().clear();
+    w.read(connection, now + Duration::days(2)).await?;
+    let mut asked = w.fake.cost_requests();
+    asked.extend(w.fake.resource_cost_requests());
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    for request in &asked {
+        assert_eq!(asked_account(request), Some(AWS_ACCOUNT), "{request}");
+    }
+    assert_eq!(w.billed_to(management).await?, billed(20.0));
+    assert_eq!(w.billed_to(member).await?, billed(40.0));
     Ok(())
 }
 

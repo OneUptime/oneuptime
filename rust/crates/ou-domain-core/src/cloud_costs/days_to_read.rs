@@ -11,7 +11,8 @@
 //! - An account that shows up later - a project found in the organization or named since, or the
 //!   account the connection's role is in now - has the days before read next, for it alone.
 //! - An AWS connection that was for one account and reads its organization now, or another one,
-//!   begins anew.
+//!   begins anew. One that reads the management account alone again goes on with that account's own
+//!   costs.
 
 use super::lane::{
     is_first_costs_read, parse_time, CLOUD_COSTS_READ_VERSION, CLOUD_COSTS_RETRY_MINUTES,
@@ -31,6 +32,9 @@ use std::collections::BTreeSet;
 const STATE_KEY: &str = "costsToRead";
 /// The management account of the AWS Organization whose accounts' costs were read.
 const ORGANIZATION_KEY: &str = "costsOfOrganization";
+/// The management account that had its own costs read with its organization, once the connection
+/// reads one account again.
+const OWN_COSTS_KEY: &str = "costsOfAccountAlone";
 /// When costs were found first, while the months before may still follow.
 const FOUND_KEY: &str = "costsFoundAt";
 /// The days a read goes back before the one it follows: a cloud corrects its last days.
@@ -254,7 +258,9 @@ fn organization_of(settings: &ConnectionSettings) -> Option<String> {
 /// none. It does so once it knows the accounts, as only an account that is known is given costs.
 pub(super) fn begin_anew(settings: &ConnectionSettings, state: &mut Map<String, Value>) {
     let Some(organization) = organization_of(settings) else {
-        state.remove(ORGANIZATION_KEY);
+        if let Some(organization) = state.remove(ORGANIZATION_KEY) {
+            state.insert(OWN_COSTS_KEY.to_string(), organization);
+        }
         return;
     };
     let read = state.get(ORGANIZATION_KEY).and_then(Value::as_str);
@@ -273,6 +279,13 @@ pub(super) fn begin_anew(settings: &ConnectionSettings, state: &mut Map<String, 
     ] {
         state.remove(key);
     }
+}
+
+/// Whether `account_id`, read alone, is asked for its own costs only: it had those while its
+/// organization was read. Cost Explorer answers a management account the costs of all of its
+/// accounts, which are what one that was always read alone has.
+pub(super) fn is_for_its_own_costs(state: &Map<String, Value>, account_id: &str) -> bool {
+    state.get(OWN_COSTS_KEY).and_then(Value::as_str) == Some(account_id)
 }
 
 /// The accounts that `read` read for the first time and that may have costs from before its
@@ -701,8 +714,16 @@ mod tests {
         let another = after(&of("777788889999", "organization"), &anew);
         assert!(!another.contains_key("costsReadAt"), "{another:?}");
 
-        // For one account again, it is told apart from its organization's costs.
-        let alone = after(&of("111122223333", "account"), &anew);
+        // For one account again, it goes on with the costs that account had in its organization,
+        // and an organization read after that begins anew.
+        let mut alone = after(&of("111122223333", "account"), &anew);
+        assert!(is_for_its_own_costs(&alone, "111122223333"));
+        assert!(!is_for_its_own_costs(&alone, "444455556666"));
+        assert!(!is_for_its_own_costs(&anew, "111122223333"));
+        assert_eq!(after(&of("111122223333", "account"), &alone), alone);
+        let again = after(&organization, &alone);
+        assert!(!again.contains_key("costsReadAt"), "{again:?}");
+        alone.remove(OWN_COSTS_KEY);
         assert_eq!(alone, listed);
 
         // The next read is a first one anyway: when it is made stays.
