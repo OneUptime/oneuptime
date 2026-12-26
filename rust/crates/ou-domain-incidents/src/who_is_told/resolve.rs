@@ -14,7 +14,6 @@ use super::criteria::{
 use super::declarations::{declared_description, declared_incident_severity, declared_title};
 use super::episodes::{
     add_rule_labels, matching_episode_rules, plan_new_episode, read_episode_rules, EpisodeRule,
-    OpenedBy,
 };
 use super::model::{
     get_breaks, Criteria, Declaration, Episode, Event, GroupingRule, OwnerAddedBy, OwnerIds,
@@ -33,6 +32,7 @@ use super::record_rules::{
     read_enabled_rules, DraftRecord, InheritSource, RecordRule, RuleEngine, RuleMonitor,
 };
 use super::resources::{labels_of, RecordResources, ResourcesRead};
+use crate::grouping::NamedAfter;
 use crate::readiness::PersonReadiness;
 use crate::state::{DomainError, IncidentsDomainState};
 use sqlx::{PgPool, Row};
@@ -206,9 +206,6 @@ struct Opening<'a> {
     with_device_owners: bool,
     /// The policies it names: its criteria's.
     named_policy_ids: &'a [String],
-    /// Its monitor's name as it holds its monitor, for its episode's words: none for an
-    /// incident an alert incident rule declares, which holds its monitor by id only.
-    monitor_name: &'a str,
 }
 
 /// The alert an alert incident rule declares an incident from, as its create leaves it.
@@ -515,18 +512,6 @@ impl<'a> Resolve<'a> {
             owner_ids: None,
             ..labelled
         };
-        let opened_by = OpenedBy {
-            kind,
-            title: opening.title,
-            description: opening.description,
-            is_private,
-            monitor_name: opening.monitor_name,
-            severity_id: &severity_id,
-        };
-        let (grouping_rule, grouping_rule_meta) = self
-            .grouping_rule(&grouped, opened_by, opening.severity)
-            .await?
-            .unzip();
         let severity_name = match kind {
             RecordKind::Incident => &self.context.incident_severities,
             RecordKind::Alert => &self.context.alert_severities,
@@ -535,6 +520,18 @@ impl<'a> Resolve<'a> {
         .find(|severity| severity.id.eq_ignore_ascii_case(&severity_id))
         .map(|severity| severity.name.clone())
         .unwrap_or_default();
+        let opened_by = NamedAfter {
+            kind: kind.into(),
+            title: opening.title,
+            description: opening.description,
+            is_private,
+            monitor_name: &monitor.name,
+            severity_name: &severity_name,
+        };
+        let (grouping_rule, grouping_rule_meta) = self
+            .grouping_rule(&grouped, opened_by, opening.severity)
+            .await?
+            .unzip();
         Ok(ResolvedCardEvent {
             template_id: opening.template_id.to_string(),
             title: opening.title.to_string(),
@@ -568,7 +565,7 @@ impl<'a> Resolve<'a> {
     async fn grouping_rule(
         &mut self,
         record: &DraftRecord<'_>,
-        opened_by: OpenedBy<'_>,
+        opened_by: NamedAfter<'_>,
         severity: Uuid,
     ) -> Result<Option<(GroupingRule, ResolvedCardGroupingMeta)>, DomainError> {
         let kind = record.kind;
@@ -579,7 +576,7 @@ impl<'a> Resolve<'a> {
         let Some(rule) = first_matching_rule(&rules.grouping, record) else {
             return Ok(None);
         };
-        let unlabelled = plan_new_episode(rule, &opened_by);
+        let unlabelled = plan_new_episode(rule, opened_by, record.severity_id);
         let mut episode = unlabelled.clone();
         let adding = add_rule_labels(kind, &mut episode, &rules.episode_labels);
         let matched = matching_episode_rules(kind, &episode, &rules.episode_on_call);
@@ -696,7 +693,6 @@ impl<'a> Resolve<'a> {
             },
             with_device_owners: false,
             named_policy_ids: &[],
-            monitor_name: "",
         };
         Ok(Some(ResolvedCardDeclaration {
             rule: declaring,
@@ -741,7 +737,6 @@ impl<'a> Resolve<'a> {
             },
             with_device_owners: true,
             named_policy_ids: &template.on_call_policy_ids,
-            monitor_name: &monitor.name,
         };
         let mut opened = self.told(monitor, step_id, opening).await?;
         if kind == RecordKind::Alert {
