@@ -3727,19 +3727,16 @@ async fn audit_batch6_domains_monitors_subscribers_and_team_owned_rules() -> Tes
         .await?
         .record;
     let spd_id = Uuid::parse_str(spd.get("_id").and_then(Value::as_str).ok_or("spd_id")?)?;
-    assert_eq!(
-        service
-            .update_by(
-                spd_tbl,
-                UpdateBy::by_id(
-                    spd_id,
-                    row_obj(json!({ "subdomain": "status2" })),
-                    root.clone()
-                )
-            )
-            .await?,
-        1
-    );
+    // It keeps its subdomain, also when an update sends it again.
+    for (subdomain, is_taken) in [("status2", false), ("status", true)] {
+        let update = UpdateBy::by_id(
+            spd_id,
+            row_obj(json!({ "subdomain": subdomain })),
+            root.clone(),
+        );
+        let saved = service.update_by(spd_tbl, update).await;
+        assert_eq!(matches!(saved, Ok(1)), is_taken, "{subdomain}: {saved:?}");
+    }
     let form_id = seed(
         &pool,
         &pid,
