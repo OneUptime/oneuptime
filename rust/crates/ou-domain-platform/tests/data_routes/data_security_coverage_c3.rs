@@ -538,12 +538,13 @@ async fn flows_compute_copies_service_map_ai_providers_traced_access_and_retenti
     .fetch_all(&platform.pool)
     .await?;
 
-    let copies = copy_flows(&stores, now);
+    let day = Duration::days(1);
+    let copies = copy_flows(&stores, day, now);
     assert_eq!(copies.len(), 1);
     assert_eq!(copies[0].source, Some(store_prod_id));
     assert_eq!(copies[0].destination_store, Some(store_stg_id));
 
-    compute_project_flows(&platform.pool, Some(&ch), project_id, &stores, now).await?;
+    compute_project_flows(&platform.pool, Some(&ch), project_id, &stores, day, now).await?;
     let flow_kinds: Vec<String> = sqlx::query_scalar(
         r#"SELECT "kind" FROM "DataSecurityFlow" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
     )
@@ -563,7 +564,7 @@ async fn flows_compute_copies_service_map_ai_providers_traced_access_and_retenti
     assert_eq!(stale_left, 0);
 
     // Also verify graceful degradation when ClickHouse is None
-    compute_project_flows(&platform.pool, None, project_id, &stores, now).await?;
+    compute_project_flows(&platform.pool, None, project_id, &stores, day, now).await?;
     Ok(())
 }
 

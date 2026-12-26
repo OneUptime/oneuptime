@@ -4,6 +4,7 @@
 //! sensitive data nobody uses judges it, and its flow ends thirty days after that (#20415).
 
 use crate::support::{at, Harness, TestResult};
+use chrono::Duration;
 use ou_domain_platform::data_security::flows::compute_project_flows;
 use ou_domain_platform::data_security::store::read_stores;
 use serde_json::{json, Value};
@@ -62,7 +63,8 @@ async fn sources(h: &Harness) -> TestResult {
 
 async fn work_out_flows(h: &Harness, now: &str) -> TestResult {
     let stores = read_stores(&h.pool, h.project).await?;
-    compute_project_flows(&h.pool, None, h.project, &stores, at(now)).await?;
+    let day = Duration::days(1);
+    compute_project_flows(&h.pool, None, h.project, &stores, day, at(now)).await?;
     Ok(())
 }
 

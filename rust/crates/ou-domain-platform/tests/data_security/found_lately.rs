@@ -1,5 +1,6 @@
 //! How long what a scan found counts. The data in a store changes, and no scan reads all of it: what
 //! one saw counts for thirty days, and so does the copy that two stores were found to be (#20415).
+//! Where scans are further apart it counts until the next ones had their turn (#20517).
 
 use crate::cloud_responses::MockObjReader;
 use crate::support::{at, Harness, TestResult};
@@ -100,5 +101,51 @@ async fn a_copy_whose_data_was_replaced_ends_thirty_days_after_a_scan_last_found
         let expected = json!({ "copies": copies, "issue": issue, "kept": kept });
         assert_eq!(h.read(stands).await?, [expected], "day {number}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn nothing_closes_while_a_scan_that_runs_every_thirty_days_is_due() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    h.run(&[
+        r#"INSERT INTO "DataSecuritySetting" ("version", "projectId", "contentScanIntervalInHours")
+           VALUES (1, '{project}', 720)"#,
+    ])
+    .await?;
+    let [shop, test] = stores(&h).await?;
+    let open = r#"SELECT store."name",
+                         array_agg(issue."checkId"::text ORDER BY issue."checkId") AS "issues"
+                  FROM "DataStore" store
+                  JOIN "DataSecurityIssue" issue ON issue."dataStoreId" = store."_id"
+                  WHERE issue."status" = 'Open' AND issue."checkId"
+                      IN ('card-numbers-readable', 'production-data-in-non-production')
+                  GROUP BY 1 ORDER BY 1"#;
+    let cards = json!({ "name": "shop", "issues": ["card-numbers-readable"] });
+    let copied = json!({
+        "name": "test", "issues": ["card-numbers-readable", "production-data-in-non-production"],
+    });
+    scan(&h, shop, CUSTOMERS, day(0)).await?;
+    scan(&h, test, CUSTOMERS, day(0)).await?;
+    h.evaluate(day(0)).await?;
+    assert_eq!(h.read(open).await?, [cards.clone(), copied.clone()]);
+
+    // A month later both are due, and then one of them still is.
+    h.evaluate(day(30) + Duration::hours(1)).await?;
+    assert_eq!(h.read(open).await?, [cards.clone(), copied.clone()]);
+    scan(&h, shop, CUSTOMERS, day(30) + Duration::hours(2)).await?;
+    h.evaluate(day(30) + Duration::hours(2)).await?;
+    assert_eq!(h.read(open).await?, [cards.clone(), copied.clone()]);
+
+    // The test store was given made-up people. One scan may miss a card, and two do not.
+    scan(&h, test, MADE_UP, day(31)).await?;
+    h.evaluate(day(31)).await?;
+    assert_eq!(h.read(open).await?, [cards.clone(), copied]);
+    for store in [(shop, CUSTOMERS), (test, MADE_UP)] {
+        scan(&h, store.0, store.1, day(62)).await?;
+    }
+    h.evaluate(day(62)).await?;
+    assert_eq!(h.read(open).await?, [cards]);
     Ok(())
 }
