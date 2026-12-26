@@ -660,6 +660,72 @@ async fn filters_and_buckets_answer_as_node_does() -> TestResult {
     Ok(())
 }
 
+/// A JSON field and a list of numbers can be asked whether they hold anything, and a number is
+/// found by all of its digits: a time in nanoseconds has more of them than an `f64` holds.
+#[tokio::test]
+async fn fields_without_a_value_and_long_numbers_are_found() -> TestResult {
+    let (db, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let database = db.database();
+    let first = 1_778_752_800_000_000_001_u64;
+    let is_null = json!({ "_type": "IsNull" });
+    let not_null = json!({ "_type": "NotNull" });
+    for (table, field, values, filters) in [
+        (
+            "MonitorLogV4",
+            "logBody",
+            [json!("{}"), json!(""), json!("{\"a\":1}")],
+            [
+                (is_null.clone(), reads(&["r1", "r2"])),
+                (not_null.clone(), reads(&["r3"])),
+            ],
+        ),
+        (
+            "MetricItemV3",
+            "bucketCounts",
+            [json!([]), json!([]), json!([1, 2])],
+            [(is_null, reads(&["r1", "r2"])), (not_null, reads(&["r3"]))],
+        ),
+        (
+            "LogItemV3",
+            "timeUnixNano",
+            [json!(first), json!(first + 1), json!(first + 2)],
+            [
+                (json!(first), reads(&["r1"])),
+                (
+                    json!({ "_type": "GreaterThan", "value": first.to_string() }),
+                    reads(&["r2", "r3"]),
+                ),
+            ],
+        ),
+    ] {
+        let rows: String = ["r1", "r2", "r3"]
+            .into_iter()
+            .zip(values)
+            .map(|(id, value)| {
+                let mut row = json!({
+                    "_id": id,
+                    "projectId": "p1",
+                    "time": "2026-05-14 10:00:00.000000000",
+                    "createdAt": "2026-05-14 10:00:00",
+                    "retentionDate": "2099-01-01 00:00:00",
+                });
+                row[field] = value;
+                format!("{row}\n")
+            })
+            .collect();
+        client
+            .insert_json_each_row_bytes(&format!("{table}Local"), rows.as_bytes())
+            .await?;
+        let generator = StatementGenerator::new(find_ch_table(table).ok_or("no table")?, database);
+        for (asked, found) in filters {
+            let filter = generator.to_where_statement(&as_map(json!({ field: asked }))?, None);
+            let answer = read_ids(&client, database, table, filter).await?;
+            assert_eq!(answer, found, "{table}.{field}: {asked}");
+        }
+    }
+    Ok(())
+}
+
 /// Live ClickHouse verification of `__BoundWatchlist` predicates on
 /// `SecurityEventItemV1` (exact case-insensitive values, wildcards, IPv4/IPv6
 /// CIDR ranges, array columns, map attributes, negation, and

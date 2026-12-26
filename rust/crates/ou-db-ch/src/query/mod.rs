@@ -512,6 +512,11 @@ pub fn is_array_text_column(col: &ChColumnDescriptor) -> bool {
     col.column_type == "Array of Text"
 }
 
+/// Whether `col` holds a list, of texts or of numbers.
+fn holds_a_list(col: &ChColumnDescriptor) -> bool {
+    col.column_type.starts_with("Array of ")
+}
+
 /// Returns `true` when `col` is a `Text` column.
 pub fn is_text_column(col: &ChColumnDescriptor) -> bool {
     col.column_type == "Text"
@@ -642,6 +647,20 @@ pub fn wire_value_to_f64(value: &Value, context: &str) -> Result<f64, ClickHouse
         _ => Err(ClickHouseError::BadQuery(format!(
             "The filter for {context:?} needs a numeric value"
         ))),
+    }
+}
+
+/// The whole number `value` is, by all of its digits: a time in nanoseconds
+/// has more of them than an `f64` holds. `None` for one with a fraction and
+/// for what is no number, which `wire_value_to_f64` reads or refuses.
+fn whole_number(value: &Value) -> Option<i128> {
+    match unwrap_wire_scalar(value) {
+        Value::Number(number) => number
+            .as_i64()
+            .map(i128::from)
+            .or_else(|| number.as_u64().map(i128::from)),
+        Value::String(digits) => digits.trim().parse().ok(),
+        _ => None,
     }
 }
 

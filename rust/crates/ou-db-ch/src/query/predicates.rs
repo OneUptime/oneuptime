@@ -246,7 +246,11 @@ impl<'a> StatementGenerator<'a> {
         }
 
         // JSON / JSON Array flattening
-        if is_json_column(col) {
+        let asks_presence = matches!(
+            query_operator_kind(value),
+            Some(QueryOperatorKind::IsNull | QueryOperatorKind::NotNull)
+        );
+        if is_json_column(col) && !asks_presence {
             if is_query_operator(value) {
                 let op_name = value
                     .as_object()
@@ -369,7 +373,7 @@ impl<'a> StatementGenerator<'a> {
                     stmt,
                     col,
                     kind == K::NotNull,
-                    is_arr,
+                    holds_a_list(col),
                     is_txt,
                     table_alias,
                 );
@@ -683,7 +687,13 @@ impl<'a> StatementGenerator<'a> {
         is_txt: bool,
         table_alias: Option<&str>,
     ) {
-        if not_null {
+        if is_json_column(col) {
+            // Stored as text that is never NULL: one with nothing in it holds nothing.
+            stmt.push_sql(" AND ");
+            stmt.push_column_ref(col.key, table_alias);
+            stmt.push_sql(if not_null { " NOT IN " } else { " IN " });
+            stmt.push_sql("('', 'null', '{}', '[]')");
+        } else if not_null {
             if is_arr {
                 stmt.push_sql(" AND notEmpty(");
                 stmt.push_column_ref(col.key, table_alias);
