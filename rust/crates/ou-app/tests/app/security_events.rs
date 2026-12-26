@@ -6,6 +6,7 @@
 use axum::http::StatusCode;
 use chrono::{Duration, Utc};
 use ou_app::data_migration_domain::AppDomainDataMigrationRunner;
+use ou_cache::CacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
 use ou_domain_platform::detection_rule_evaluator::evaluate_due_detection_rules;
@@ -172,6 +173,11 @@ async fn the_guides_request_is_found_on_its_stack() -> TestResult {
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
         assert_eq!(answer.json()?, json!({ "ingested": ingested }));
     }
+    // A range of a length that none of the project's had marks what is sent from then on.
+    indicators(&clickhouse, project_id, &[("192.0.2.64/28", 70)]).await?;
+    let since = json!([{ "message": "from a range stored since", "src_ip": "192.0.2.70" }]);
+    let answer = post_json(&server.router, path, &since, &[token]).await?;
+    assert_eq!(answer.json()?, json!({ "ingested": 1 }));
 
     let rows = rows_once(
         &clickhouse,
@@ -179,7 +185,7 @@ async fn the_guides_request_is_found_on_its_stack() -> TestResult {
                 attributes['threat.matched'] AS matched, attributes['threat.feed'] AS feed,
                 attributes['threat.indicator_value'] AS indicator, attributes['threat.confidence'] AS confidence
          FROM SecurityEventItemV1 ORDER BY message",
-        4,
+        5,
     )
     .await?;
     let sources: Vec<(String, String)> =
@@ -235,6 +241,16 @@ async fn the_guides_request_is_found_on_its_stack() -> TestResult {
                 known
             ]),
             json!([
+                "from a range stored since",
+                "Base Event",
+                "Unknown",
+                "",
+                "",
+                "",
+                "Security Events",
+                ["true", "Known bad", "192.0.2.64/28", "70"]
+            ]),
+            json!([
                 "from nowhere known",
                 "Base Event",
                 "Unknown",
@@ -258,6 +274,9 @@ async fn the_guides_request_is_found_on_its_stack() -> TestResult {
     );
 
     let app = composition(&services, &settings).await?;
+    // Every server hears of the range through the cache they share.
+    let told = format!("threat-intel-range-lengths-generation-{project_id}");
+    assert!(app.datastores.app_cache().get(&told).await?.is_some());
     let deps = ExecutorDeps::new(
         pool.clone(),
         app.database.service(),
