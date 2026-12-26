@@ -5,8 +5,11 @@
 
 use crate::local_backend::{LocalCacheBackend, TimedEntry};
 use crate::own_keys::Held;
-use crate::valkey_backend::ValkeyCacheBackend;
+use crate::scripts::stream_entry;
+use crate::valkey_backend::{valkey_reply_to_i64, valkey_reply_to_string, ValkeyCacheBackend};
 use crate::CacheError;
+use fred::interfaces::LuaInterface;
+use fred::types::Value;
 use futures::stream::{self, StreamExt, TryStreamExt};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -31,7 +34,7 @@ pub struct CopiedValue {
 
 impl CopiedKey {
     /// What the key held and how long it still does, when it does and can be read.
-    fn read(self) -> Option<(String, Written, Duration)> {
+    fn read(self) -> Option<(String, WholeValue, Duration)> {
         let value = self.value.filter(|value| !value.left.is_zero())?;
         match serde_json::from_str(&value.text) {
             Ok(written) => Some((self.key, written, value.left)),
@@ -51,10 +54,10 @@ pub(crate) struct Copied {
     changed: Mutex<HashSet<String>>,
 }
 
-/// What a key holds, by Valkey's types.
+/// All that a key holds, by Valkey's types.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum Written {
+pub enum WholeValue {
     Text(String),
     Hash(HashMap<String, String>),
     Set(HashSet<String>),
@@ -63,7 +66,7 @@ enum Written {
     Stream(VecDeque<(String, Vec<(String, String)>)>),
 }
 
-impl Written {
+impl WholeValue {
     fn of(held: &Held) -> Self {
         match held {
             Held::Text(text) => Self::Text(text.clone()),
@@ -73,6 +76,35 @@ impl Written {
             Held::List(list) => Self::List(list.lock().clone()),
             Held::Stream(stream) => Self::Stream(stream.lock().clone()),
         }
+    }
+
+    /// What a Valkey answers of a key: its `kind` there, and its `items`. `None` for what cannot be
+    /// one.
+    fn answered(kind: &str, items: Vec<Value>) -> Option<Self> {
+        /// The items by twos.
+        fn pairs(items: Vec<String>) -> impl Iterator<Item = (String, String)> {
+            let mut items = items.into_iter();
+            std::iter::from_fn(move || Some((items.next()?, items.next()?)))
+        }
+        if kind == "stream" {
+            return Some(Self::Stream(
+                items.into_iter().filter_map(stream_entry).collect(),
+            ));
+        }
+        let items: Option<Vec<String>> = items.iter().map(valkey_reply_to_string).collect();
+        let items = items?;
+        Some(match kind {
+            "string" => Self::Text(items.into_iter().next()?),
+            "hash" => Self::Hash(pairs(items).collect()),
+            "set" => Self::Set(items.into_iter().collect()),
+            "zset" => {
+                let scored =
+                    pairs(items).map(|(member, score)| Some((member, score.parse().ok()?)));
+                Self::SortedSet(scored.collect::<Option<_>>()?)
+            }
+            "list" => Self::List(items.into()),
+            _ => return None,
+        })
     }
 
     fn hold(self) -> Held {
@@ -137,7 +169,51 @@ end
 redis.call('PEXPIRE', KEYS[1], ARGV[1])
 return 1";
 
+/// What `KEYS[1]` holds, if it holds anything: the kind, the milliseconds it is left, which are
+/// `-1` for one that does not expire, and its items.
+const READ_WHOLE_LUA: &str = "local kind = redis.call('TYPE', KEYS[1]).ok
+local items
+if kind == 'string' then
+  items = {redis.call('GET', KEYS[1])}
+elseif kind == 'hash' then
+  items = redis.call('HGETALL', KEYS[1])
+elseif kind == 'set' then
+  items = redis.call('SMEMBERS', KEYS[1])
+elseif kind == 'zset' then
+  items = redis.call('ZRANGE', KEYS[1], 0, -1, 'WITHSCORES')
+elseif kind == 'list' then
+  items = redis.call('LRANGE', KEYS[1], 0, -1)
+elseif kind == 'stream' then
+  items = redis.call('XRANGE', KEYS[1], '-', '+')
+else
+  return false
+end
+return {kind, redis.call('PTTL', KEYS[1]), items}";
+
 impl ValkeyCacheBackend {
+    /// All that `key` holds in Valkey, and how long it still does: `None` for one that does not
+    /// expire.
+    pub async fn read_whole(
+        &self,
+        key: &str,
+    ) -> Result<Option<(WholeValue, Option<Duration>)>, CacheError> {
+        let asked = self
+            .client
+            .eval(READ_WHOLE_LUA, vec![key.to_string()], Vec::<String>::new());
+        let answer: Value = self.answer("EVAL", key, asked).await?;
+        if answer.is_null() {
+            return Ok(None);
+        }
+        let mut parts = answer.into_array().into_iter();
+        let mut part = || parts.next().unwrap_or(Value::Null);
+        let (kind, left, items) = (part(), part(), part());
+        let value = valkey_reply_to_string(&kind)
+            .and_then(|kind| WholeValue::answered(&kind, items.into_array()))
+            .ok_or_else(|| CacheError::Backend(format!("what {key} holds cannot be read")))?;
+        let left = valkey_reply_to_i64(&left).and_then(|left| u64::try_from(left).ok());
+        Ok(Some((value, left.map(Duration::from_millis))))
+    }
+
     /// Takes over what a server kept in its own process before it was given this Valkey: how
     /// many keys. What is here already is newer, and stays.
     pub async fn take_over(&self, copies: Vec<CopiedKey>) -> Result<usize, CacheError> {
@@ -221,7 +297,7 @@ impl LocalCacheBackend {
         let written = held.into_iter().map(|(key, entry)| {
             let value = entry.map(|entry| {
                 Ok::<_, serde_json::Error>(CopiedValue {
-                    text: serde_json::to_string(&Written::of(&entry.value))?,
+                    text: serde_json::to_string(&WholeValue::of(&entry.value))?,
                     left: entry.expires_at.saturating_duration_since(now),
                 })
             });

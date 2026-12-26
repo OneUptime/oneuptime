@@ -8,9 +8,11 @@ use chrono::{DateTime, Utc};
 use fred::prelude::{Client, ClientLike, Expiration, KeysInterface, LuaInterface, SetOptions};
 use fred::types::{ClusterHash, CustomCommand};
 use hmac::{Hmac, Mac};
+use ou_cache::{CacheBackend, CacheStructures};
 use sha2::Sha256;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 use thiserror::Error;
 
 /// The daily byte counter's prefix: project and UTC day follow (`DAILY_PROJECT_BYTE_KEY_PREFIX`).
@@ -194,6 +196,8 @@ const ADD_MEMBERS_SCRIPT: &str = "local added = {}; for i = 2, #ARGV do added[i 
 #[derive(Clone)]
 pub struct ValkeyReplay {
     client: Client,
+    /// Where a set is asked for a member, when that is not Valkey itself.
+    sets: Option<Arc<dyn CacheBackend>>,
 }
 
 impl fmt::Debug for ValkeyReplay {
@@ -205,7 +209,15 @@ impl fmt::Debug for ValkeyReplay {
 impl ValkeyReplay {
     /// The commands on `client` (`ValkeyCacheBackend::client`).
     pub fn new(client: Client) -> Self {
-        Self { client }
+        Self { client, sets: None }
+    }
+
+    /// The same, but whether a set holds a member is asked of `cache`, the server's own, which
+    /// keeps the erased sessions where a Valkey that is emptied does not lose them (#18722).
+    #[must_use]
+    pub fn with_sets_in(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.sets = Some(cache);
+        self
     }
 
     /// Node answers as it does without a client while its client is not
@@ -251,6 +263,10 @@ impl ReplayValkey for ValkeyReplay {
     }
 
     async fn is_member(&self, key: &str, member: &str) -> Result<bool, ValkeyError> {
+        if let Some(sets) = &self.sets {
+            let held = sets.set_contains(key, member).await;
+            return held.map_err(|error| ValkeyError(error.to_string()));
+        }
         let held: i64 = self
             .connected()?
             .custom(

@@ -258,6 +258,7 @@ fn datastores() -> TestResult<Datastores> {
             tls: None,
         })?,
         cache: None,
+        left_in_valkey: None,
         blob: ou_blob::BlobStore::from_config(&ou_blob::BlobBackendConfig::Memory)?,
         local_cache: Arc::new(LocalCacheBackend::new(1024)),
     })

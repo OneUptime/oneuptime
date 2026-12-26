@@ -781,6 +781,7 @@ async fn installation() -> TestResult<Option<Installation>> {
             tls: None,
         })?,
         cache: None,
+        left_in_valkey: None,
         blob: ou_blob::BlobStore::from_config(&ou_blob::BlobBackendConfig::Memory)?,
         local_cache: Arc::new(ou_cache::LocalCacheBackend::new(1024)),
     };
@@ -1097,6 +1098,7 @@ async fn the_license_is_answered_as_nodes_global_config_api_answers_it() -> Test
                     tls: None,
                 })?,
                 cache: None,
+                left_in_valkey: None,
                 blob: ou_blob::BlobStore::from_config(&ou_blob::BlobBackendConfig::Memory)?,
                 local_cache: Arc::new(ou_cache::LocalCacheBackend::new(1024)),
             },

@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use copies::Copied;
 use failed_sign_ins::FailedSignInsCounted;
 use fred::prelude::*;
+use kept_outside::KeptOutside;
 use moka::notification::RemovalCause;
 use moka::ops::compute::{CompResult, Op};
 use moka::policy::EvictionPolicy;
@@ -138,18 +139,6 @@ fn prune_empty_channel(
             guard.shrink_to(target_cap);
         }
     }
-}
-
-/// Where a server without Valkey keeps what the next server needs when this one is killed.
-pub trait KeptStore: CacheBackend + AtomicCacheBackend + KeptSets + std::fmt::Debug {}
-
-impl<T: CacheBackend + AtomicCacheBackend + KeptSets + std::fmt::Debug> KeptStore for T {}
-
-/// The keys of `namespaces` are in `store`, and never in the memory.
-#[derive(Clone)]
-struct KeptOutside {
-    namespaces: &'static [&'static str],
-    store: Arc<dyn KeptStore>,
 }
 
 /// Single-node in-process cache, lock manager, and broadcast pub/sub backend.
@@ -308,19 +297,14 @@ impl LocalCacheBackend {
         namespaces: &'static [&'static str],
     ) -> Self {
         Self {
-            kept_outside: Some(KeptOutside { namespaces, store }),
+            kept_outside: Some(KeptOutside::new(store, namespaces)),
             ..self
         }
     }
 
     /// Where the value of `key` is, when it is not in this process's memory.
     fn kept_outside(&self, key: &str) -> Option<&dyn KeptStore> {
-        let kept = self.kept_outside.as_ref()?;
-        let is_kept = kept
-            .namespaces
-            .iter()
-            .any(|namespace| is_in_namespace(key, namespace));
-        is_kept.then(|| kept.store.as_ref())
+        self.kept_outside.as_ref()?.of(key)
     }
 
     /// Runs pending `moka` maintenance tasks (such as capacity eviction callbacks) immediately.
@@ -406,9 +390,8 @@ impl CacheBackend for LocalCacheBackend {
         keys: Vec<String>,
         args: Vec<String>,
     ) -> Result<Value, CacheError> {
-        if let Some(key) = keys.iter().find(|key| self.kept_outside(key).is_some()) {
-            let problem = format!("{key} is kept outside the process, where no script runs");
-            return Err(CacheError::Backend(problem));
+        if let Some(kept) = &self.kept_outside {
+            kept.refuse_script(&keys)?;
         }
         let _alone = self.scripts.write();
         let mut own = OwnKeys::new(&self.cache);

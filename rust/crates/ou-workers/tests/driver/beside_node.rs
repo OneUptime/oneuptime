@@ -116,8 +116,15 @@ async fn a_node_server_that_does_not_stop_keeps_the_scheduled_jobs_only_so_long(
     .await?;
     driving.stop(WITHIN).await?;
     assert!(probe.payloads()[0].get("isLate").is_none());
+
+    // Whoever asks is told of it for as long as it is there.
+    let workers = NodeWorkers::on(ValkeyCacheBackend::connect(&valkey).await?);
+    assert!(workers.any_server_runs().await?);
     node.quit().await?;
-    Ok(())
+    eventually("see that it has stopped", WITHIN, || async {
+        Ok(!workers.any_server_runs().await?)
+    })
+    .await
 }
 
 /// After a rollback within the hour, a Node server reads the workflows' schedules again.
