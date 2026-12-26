@@ -113,6 +113,7 @@ import {
   TokenRefreshOutcome,
   fetchTokenRefreshOutcome,
   getClientAuthenticationLabel,
+  getOAuthCredentialFieldsAtAnotherTokenUrl,
   getOAuthSettingsFormFields,
   getOAuthVariableCreateFormFields,
   getSecretFormField,
@@ -149,6 +150,7 @@ import FormFieldSchemaType from "../../../UI/Components/Forms/Types/FormFieldSch
 import { FormStep } from "../../../UI/Components/Forms/Types/FormStep";
 import FormValues from "../../../UI/Components/Forms/Types/FormValues";
 import { APP_API_URL } from "../../../UI/Config";
+import { getCredentialsAskedAgain } from "../../Helpers/CredentialsAskedAgain";
 
 const PROJECT_ID: ObjectID = new ObjectID(PROJECT_ID_STRING);
 const WORKFLOW_ID: ObjectID = new ObjectID(
@@ -1856,6 +1858,53 @@ describe("getOAuthVariableCreateFormFields", () => {
         expect(onCreate.stepId).toBe(setting.stepId);
       },
     );
+  });
+});
+
+/*
+ * A saved credential is sent only to the token URL it was entered for (#18850):
+ * the settings form asks for it at another one, and only there.
+ */
+describe("getOAuthCredentialFieldsAtAnotherTokenUrl", () => {
+  function askedAt(
+    grantType: OAuth2GrantType,
+    tokenUrl: string,
+  ): Record<string, boolean> {
+    return getCredentialsAskedAgain<WorkflowVariable>({
+      fields: getOAuthCredentialFieldsAtAnotherTokenUrl({ grantType }),
+      saved: { oauthTokenUrl: "https://id.example.com/token" },
+      changed: { oauthTokenUrl: tokenUrl },
+    });
+  }
+
+  test.each([OAuth2GrantType.ClientCredentials, OAuth2GrantType.RefreshToken])(
+    "asks for none of %s at the saved token URL, however it is spelled",
+    (grantType: OAuth2GrantType) => {
+      expect(askedAt(grantType, "https://id.example.com/token")).toEqual({});
+      expect(askedAt(grantType, "https://ID.example.com/token/")).toEqual({});
+    },
+  );
+
+  test("asks for what the grant needs at another one", () => {
+    const elsewhere: string = "https://id-2.example.com/token";
+
+    expect(askedAt(OAuth2GrantType.ClientCredentials, elsewhere)).toEqual({
+      "Client Secret": true,
+    });
+    // A public client has no secret, and may say there is none.
+    expect(askedAt(OAuth2GrantType.RefreshToken, elsewhere)).toEqual({
+      "Client Secret": false,
+      "Refresh Token": true,
+    });
+  });
+
+  test("asks under the token URL, and never as a new variable is made", () => {
+    for (const field of getOAuthCredentialFieldsAtAnotherTokenUrl({
+      grantType: OAuth2GrantType.RefreshToken,
+    })) {
+      expect(field.stepId).toBe("provider");
+      expect(field.doNotShowWhenCreating).toBe(true);
+    }
   });
 });
 

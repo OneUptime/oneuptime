@@ -158,7 +158,7 @@ At læse en transskription er AI-arbejde som en undersøgelse: Det kører kun, m
 
 Dette afsnit handler om at forbinde en udbyder med din egen apps tjenesteidentitet: en Zoom-app af typen Server-to-Server OAuth, en Google-tjenestekonto, en Microsoft Entra-appregistrering. En tjenesteidentitet afhænger aldrig af en person, så den bliver ved med at virke, uanset hvem der stopper. For at forbinde ved at logge ind i stedet, se [Forbind med ét klik](#forbind-med-ét-klik).
 
-Legitimationsoplysninger krypteres, når de gemmes, og returneres aldrig af API'en. Når du redigerer en forbindelse, beholder en legitimationsoplysning, der efterlades tom, den gemte.
+Legitimationsoplysninger krypteres, når de gemmes, og returneres aldrig af API'en. Når du redigerer en forbindelse, beholder en legitimationsoplysning, der efterlades tom, den gemte. En gemt legitimation sendes kun til den adresse, den blev indtastet for: ændres lejeren eller kontoen, skal den indtastes igen.
 
 **Start test meeting** i forbindelsesformularen, og **Test** i en forbindelses række, opretter et rigtigt møde med forbindelsens indstillinger og viser dets link. Det er det ene tjek, der beviser, at legitimationsoplysningerne, rettigheden hos udbyderen og værten virker sammen. Intet slås op nogen steder.
 

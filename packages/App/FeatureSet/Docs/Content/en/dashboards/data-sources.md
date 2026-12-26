@@ -69,7 +69,7 @@ Under **Authentication**, enter a **Username** and **Password**, or, for an HTTP
 Click **Create Data Source**, then **Test** on its row. OneUptime connects with the details you gave, and says whether it worked or what went wrong.
 :::
 
-To change a data source later, open it from the list. **Edit** on **Data Source Details** changes everything but its secrets; **Update Credentials** replaces the password, the token or the headers, and leaves the fields you keep empty as they were; **Test** checks it again.
+To change a data source later, open it from the list. **Edit** on **Data Source Details** changes everything but its secrets; **Update Credentials** replaces the password, the token or the headers, and leaves the fields you keep empty as they were; **Test** checks it again. A saved credential is only ever sent to the address it was entered for: changing the type, the URL, or the database's host or port asks for it again.
 
 ## Use it in a widget
 

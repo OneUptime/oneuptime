@@ -79,7 +79,7 @@ Innerhalb von ein, zwei Minuten zeigt die Zeile des Feeds **Zuletzt abgefragt**,
 | **Vorfallsschweregrad** | Wie **Warnungsschweregrad**, für Vorfälle. |
 | **Bei Treffer Erkennungsbefund schreiben** | Standardmäßig an: Jeder Treffer schreibt einen Befund in den Ereignisstrom. |
 
-Die Tokens, Schlüssel und Passwörter eines Feeds werden verschlüsselt und nach dem Speichern nie wieder angezeigt. Um sie zu ändern, wählen Sie **Anmeldedaten aktualisieren** in der Zeile des Feeds und dann **Bearer-Token**, **Benutzername und Passwort** oder **Keine Anmeldung**, was das Gespeicherte löscht: Ihre Wahl ersetzt die Anmeldung des Feeds, also löscht das Speichern eines Tokens ein gespeichertes Passwort, und umgekehrt. Eine Liste bietet kein Token an. Bei einem CrowdSec-Feed fragt **Anmeldedaten aktualisieren** nur nach einem neuen **Bouncer-API-Schlüssel**, und seine nächste Abfrage liest jede Entscheidung erneut.
+Die Tokens, Schlüssel und Passwörter eines Feeds werden verschlüsselt und nach dem Speichern nie wieder angezeigt. Um sie zu ändern, wählen Sie **Anmeldedaten aktualisieren** in der Zeile des Feeds und dann **Bearer-Token**, **Benutzername und Passwort** oder **Keine Anmeldung**, was das Gespeicherte löscht: Ihre Wahl ersetzt die Anmeldung des Feeds, also löscht das Speichern eines Tokens ein gespeichertes Passwort, und umgekehrt. Eine Liste bietet kein Token an. Bei einem CrowdSec-Feed fragt **Anmeldedaten aktualisieren** nur nach einem neuen **Bouncer-API-Schlüssel**, und seine nächste Abfrage liest jede Entscheidung erneut. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer die Adresse ändert, gibt sie erneut ein.
 
 ### Wie ein Feed abgefragt wird
 

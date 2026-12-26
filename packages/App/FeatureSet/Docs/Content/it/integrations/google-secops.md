@@ -248,7 +248,7 @@ In Google Cloud, crea un account di servizio nel progetto a cui è collegata la 
 
 ### Aggiungere la destinazione
 
-Apri **Prodotti → Eventi di sicurezza → Connessioni**. In **Invia al tuo SIEM**, fai clic su **Aggiungi destinazione**, scegli Google SecOps in **SIEM** e fai clic su **Avanti**. Scegli la **Regione**, inserisci il **Nome della risorsa dell'istanza** come per il connettore qui sopra e incolla la chiave in **JSON dell'account di servizio**.
+Apri **Prodotti → Eventi di sicurezza → Connessioni**. In **Invia al tuo SIEM**, fai clic su **Aggiungi destinazione**, scegli Google SecOps in **SIEM** e fai clic su **Avanti**. Scegli la **Regione**, inserisci il **Nome della risorsa dell'istanza** come per il connettore qui sopra e incolla la chiave in **JSON dell'account di servizio**. Una credenziale salvata viene inviata solo all'indirizzo per cui è stata inserita: cambiare l'indirizzo la richiede di nuovo.
 
 ### Inviare un evento di prova
 

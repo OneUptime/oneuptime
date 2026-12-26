@@ -174,7 +174,7 @@ Registrieren Sie eine Anwendung und geben Sie ihr einen geheimen Clientschlüsse
 
 ### Das Ziel hinzufügen
 
-Öffnen Sie **Produkte → Sicherheitsereignisse → Verbindungen**. Klicken Sie unter **An Ihr SIEM senden** auf **Ziel hinzufügen**, wählen Sie Microsoft Sentinel unter **SIEM** und klicken Sie auf **Weiter**. Tragen Sie die **Verzeichnis-ID (Tenant)**, die **Anwendungs-ID (Client)** und das **Client-Secret** ein, den **Logs-Ingestion-Endpunkt** von der Seite **Overview** des Datensammlungsendpunkts (oder der Regel) und die **Unveränderliche ID der Datensammlungsregel** aus der **JSON View** der Regel. **Stream** ist optional: Bleibt es leer, ist es `Custom-OneUptimeSecurityEvents_CL`.
+Öffnen Sie **Produkte → Sicherheitsereignisse → Verbindungen**. Klicken Sie unter **An Ihr SIEM senden** auf **Ziel hinzufügen**, wählen Sie Microsoft Sentinel unter **SIEM** und klicken Sie auf **Weiter**. Tragen Sie die **Verzeichnis-ID (Tenant)**, die **Anwendungs-ID (Client)** und das **Client-Secret** ein, den **Logs-Ingestion-Endpunkt** von der Seite **Overview** des Datensammlungsendpunkts (oder der Regel) und die **Unveränderliche ID der Datensammlungsregel** aus der **JSON View** der Regel. **Stream** ist optional: Bleibt es leer, ist es `Custom-OneUptimeSecurityEvents_CL`. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer die Adresse ändert, gibt sie erneut ein.
 
 ### Ein Testereignis senden und das Senden starten
 

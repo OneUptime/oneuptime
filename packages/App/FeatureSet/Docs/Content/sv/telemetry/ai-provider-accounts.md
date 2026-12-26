@@ -38,7 +38,7 @@ Ett kontos användning är det som det fakturerades för, en dag i taget. Den in
 
 ### Klistra in inloggningsuppgifterna
 
-Under **Autentiseringsuppgifter** fyller du i det som leverantören ber om. Hemligheter sparas krypterade och visas aldrig igen, varken i Dashboarden eller via API:et. **Namn** och de inställningar som de flesta låter vara finns under **Fler fält**.
+Under **Autentiseringsuppgifter** fyller du i det som leverantören ber om. Hemligheter sparas krypterade och visas aldrig igen, varken i Dashboarden eller via API:et. **Namn** och de inställningar som de flesta låter vara finns under **Fler fält**. En sparad inloggningsuppgift skickas bara till den adress den angavs för: ändras klientorganisationen eller dess moln måste den anges igen.
 
 ### Testa dem
 

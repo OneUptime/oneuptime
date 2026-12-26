@@ -159,7 +159,7 @@ In Splunk Web, open **Settings → Data inputs → HTTP Event Collector** and cl
 
 ### Add the destination
 
-Open **Products → Security Events → Connections**. Under **Send to your SIEM**, click **Add destination**, choose Splunk under **SIEM** and click **Next**. Fill in the **HEC URL** and paste the token into **HEC token**. **Index** and **Source type** are optional: left empty, events go to the token's default index with the sourcetype `oneuptime:security`.
+Open **Products → Security Events → Connections**. Under **Send to your SIEM**, click **Add destination**, choose Splunk under **SIEM** and click **Next**. Fill in the **HEC URL** and paste the token into **HEC token**. **Index** and **Source type** are optional: left empty, events go to the token's default index with the sourcetype `oneuptime:security`. A saved credential is only ever sent to the address it was entered for: changing the address asks for it again.
 
 ### Send a test event and start sending
 

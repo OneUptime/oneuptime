@@ -158,7 +158,7 @@ Ler uma transcrição é trabalho de IA como uma investigação: só roda enquan
 
 Esta seção trata de conectar um provedor com a identidade de serviço do seu próprio app: um app Server-to-Server OAuth do Zoom, uma conta de serviço do Google, um registro de aplicativo do Microsoft Entra. Uma identidade de serviço nunca depende de uma pessoa, então continua funcionando quem quer que saia. Para conectar fazendo login, consulte [Conectar com um clique](#conectar-com-um-clique).
 
-As credenciais são criptografadas em repouso e nunca são retornadas pela API. Quando você edita uma conexão, uma credencial deixada em branco mantém a que está salva.
+As credenciais são criptografadas em repouso e nunca são retornadas pela API. Quando você edita uma conexão, uma credencial deixada em branco mantém a que está salva. Uma credencial salva só é enviada para o endereço para o qual foi informada: alterar o locatário ou a conta faz com que ela seja pedida novamente.
 
 **Start test meeting** no formulário da conexão, e **Testar** na linha de uma conexão, criam uma reunião real com as configurações da conexão e mostram o link dela. É a única verificação que prova que as credenciais, a permissão do lado do provedor e o host funcionam juntos. Nada é publicado em lugar nenhum.
 

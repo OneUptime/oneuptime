@@ -38,7 +38,7 @@ Open **Products → AI / LLM → Connect**. Under **Your AI provider accounts**,
 
 ### Paste the credential
 
-On **Credentials**, fill in what the provider asks for. Secrets are stored encrypted and are never shown again, in the Dashboard or through the API. **Name** and the settings most people leave alone are under **More fields**.
+On **Credentials**, fill in what the provider asks for. Secrets are stored encrypted and are never shown again, in the Dashboard or through the API. **Name** and the settings most people leave alone are under **More fields**. A saved credential is only ever sent to the address it was entered for: changing the tenant or its cloud asks for it again.
 
 ### Test it
 

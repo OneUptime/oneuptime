@@ -38,6 +38,7 @@ import {
   readDataDashboardUsageSummary,
 } from "Common/Types/DataObservability/DataDashboardActivity";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
+import { askAgainAtAnotherAddress } from "Common/UI/Components/Forms/Utils/SavedCredentialField";
 import IconProp from "Common/Types/Icon/IconProp";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
@@ -375,6 +376,8 @@ const BiDashboardsPage: FunctionComponent<
             fieldType: FormFieldSchemaType.Password,
             required: true,
             placeholder: DATA_BI_TOOL_CREDENTIALS[DataBiTool.Metabase],
+            drawWriteOnlyOnEdit:
+              askAgainAtAnotherAddress<DataBiConnection>("DataBiConnection"),
           },
           {
             field: { isEnabled: true },

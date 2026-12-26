@@ -253,7 +253,7 @@ Il est conservé comme un événement informatif, `oneuptime-probe-traffic`, qui
 
 ### Connecter un produit de sécurité
 
-**Connexions** interroge un produit de sécurité pour vous et importe ses nouveaux enregistrements comme événements de sécurité. Une connexion conserve les paramètres du produit et un identifiant chiffré ; un worker l'interroge à l'intervalle que vous fixez et ignore les enregistrements déjà importés.
+**Connexions** interroge un produit de sécurité pour vous et importe ses nouveaux enregistrements comme événements de sécurité. Une connexion conserve les paramètres du produit et un identifiant chiffré ; un worker l'interroge à l'intervalle que vous fixez et ignore les enregistrements déjà importés. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier le serveur, la région ou le locataire le redemande.
 
 | Produit | Importe | Guide de configuration |
 | --- | --- | --- |

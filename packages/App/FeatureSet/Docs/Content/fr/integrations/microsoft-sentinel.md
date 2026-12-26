@@ -174,7 +174,7 @@ Inscrivez une application et donnez-lui un secret client, comme dans [Inscrire u
 
 ### Ajouter la destination
 
-Ouvrez **Produits → Événements de sécurité → Connexions**. Sous **Envoyer vers votre SIEM**, cliquez sur **Ajouter une destination**, choisissez Microsoft Sentinel sous **SIEM** et cliquez sur **Suivant**. Renseignez l'**ID de l'annuaire (tenant)**, l'**ID d'application (client)** et le **Secret client**, le **Point de terminaison d'ingestion des journaux** depuis la page **Overview** du point de terminaison de collecte de données (ou de la règle), et l'**ID immuable de la règle de collecte de données** depuis la **JSON View** de la règle. **Flux** est facultatif : vide, c'est `Custom-OneUptimeSecurityEvents_CL`.
+Ouvrez **Produits → Événements de sécurité → Connexions**. Sous **Envoyer vers votre SIEM**, cliquez sur **Ajouter une destination**, choisissez Microsoft Sentinel sous **SIEM** et cliquez sur **Suivant**. Renseignez l'**ID de l'annuaire (tenant)**, l'**ID d'application (client)** et le **Secret client**, le **Point de terminaison d'ingestion des journaux** depuis la page **Overview** du point de terminaison de collecte de données (ou de la règle), et l'**ID immuable de la règle de collecte de données** depuis la **JSON View** de la règle. **Flux** est facultatif : vide, c'est `Custom-OneUptimeSecurityEvents_CL`. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier l'adresse le redemande.
 
 ### Envoyer un événement de test et commencer l'envoi
 

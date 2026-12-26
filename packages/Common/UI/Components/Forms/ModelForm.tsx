@@ -798,6 +798,32 @@ const ModelForm: <TBaseModel extends BaseModel>(
     return Array.isArray(value) && value.length === 0;
   };
 
+  // Field.doesBlankRemoveStoredValue, asked of the fields drawn for a column.
+  const doesBlankRemoveStoredValue: (
+    fieldName: string,
+    values: FormValues<JSONObject>,
+  ) => boolean = (
+    fieldName: string,
+    values: FormValues<JSONObject>,
+  ): boolean => {
+    const rules: Array<(values: FormValues<TBaseModel>) => boolean> =
+      fields.flatMap((field: Field<TBaseModel>) => {
+        return field.doesBlankRemoveStoredValue &&
+          Object.keys(field.field || {})[0] === fieldName
+          ? [field.doesBlankRemoveStoredValue]
+          : [];
+      });
+
+    return (
+      rules.length > 0 &&
+      rules.every(
+        (removes: (values: FormValues<TBaseModel>) => boolean): boolean => {
+          return removes(values as unknown as FormValues<TBaseModel>);
+        },
+      )
+    );
+  };
+
   /*
    * How a write-only field is drawn on an edit: never required and never
    * filled with a default, since blank keeps the stored value, and saying
@@ -843,6 +869,16 @@ const ModelForm: <TBaseModel extends BaseModel>(
     };
   };
 
+  // What the record holds, as the edit read it, else what the form was handed.
+  const getStoredValues: () => FormValues<TBaseModel> =
+    (): FormValues<TBaseModel> => {
+      return (
+        storedValues.current ||
+        props.initialValues ||
+        ({} as FormValues<TBaseModel>)
+      );
+    };
+
   /*
    * Whether a write-only field has nothing stored to keep on this edit, so
    * it is asked for as on a new record (Field.hasNothingStoredWhenEditing):
@@ -856,11 +892,7 @@ const ModelForm: <TBaseModel extends BaseModel>(
       field.hasNothingStoredWhenEditing;
 
     if (typeof rule === "function") {
-      return rule(
-        storedValues.current ||
-          props.initialValues ||
-          ({} as FormValues<TBaseModel>),
-      );
+      return rule(getStoredValues());
     }
 
     return Boolean(rule);
@@ -1084,7 +1116,11 @@ const ModelForm: <TBaseModel extends BaseModel>(
               ? columnDefault ?? pickedColorDefaults.current[effectiveFieldKey]
               : undefined;
 
-          fieldsToSet.push({
+          // A write-only field whose stored value blank keeps.
+          const keepsStoredValue: boolean =
+            isWriteOnlyField(key) && !hasNothingStoredWhenEditing(field);
+
+          const drawn: ModelField<TBaseModel> = {
             ...field,
             ...(createDefault !== undefined
               ? { defaultValue: createDefault }
@@ -1100,13 +1136,23 @@ const ModelForm: <TBaseModel extends BaseModel>(
             props.formType !== FormType.Create
               ? { required: false }
               : {}),
-            ...(isWriteOnlyField(key) && !hasNothingStoredWhenEditing(field)
-              ? getWriteOnlyFieldProps(field)
-              : {}),
+            ...(keepsStoredValue ? getWriteOnlyFieldProps(field) : {}),
             field: {
               [key]: true,
             } as SelectFormFields<TBaseModel>,
-          });
+          };
+
+          fieldsToSet.push(
+            ...(field.drawWriteOnlyOnEdit && isWriteOnlyField(key)
+              ? field.drawWriteOnlyOnEdit({
+                  asked: field,
+                  field: drawn,
+                  keepsStoredValue: keepsStoredValue,
+                  getStoredValues: getStoredValues,
+                  translator: translator,
+                })
+              : [drawn]),
+          );
         }
       }
     }
@@ -2309,8 +2355,15 @@ const ModelForm: <TBaseModel extends BaseModel>(
       const valuesToSend: JSONObject = {};
 
       for (const key in getSelectFields()) {
-        // A write-only field left blank keeps what is stored (isWriteOnlyField).
+        /*
+         * A write-only field left blank keeps what is stored
+         * (isWriteOnlyField), unless it says that it removes it.
+         */
         if (isWriteOnlyField(key) && isBlankWriteOnlyValue(values[key])) {
+          if (doesBlankRemoveStoredValue(key, values)) {
+            valuesToSend[key] = null;
+          }
+
           continue;
         }
 

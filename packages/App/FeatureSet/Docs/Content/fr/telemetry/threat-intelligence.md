@@ -79,7 +79,7 @@ En une minute ou deux, la ligne du flux affiche **Dernière interrogation**, et 
 | **Gravité de l'incident** | Comme **Gravité de l'alerte**, pour les incidents. |
 | **Écrire un Detection Finding en cas de correspondance** | Activé par défaut : chaque correspondance écrit un constat dans le flux d'événements. |
 
-Les jetons, les clés et les mots de passe d'un flux sont chiffrés et ne sont plus jamais affichés après l'enregistrement. Pour les changer, choisissez **Mettre à jour les identifiants** dans la ligne du flux, puis **Jeton bearer**, **Nom d'utilisateur et mot de passe** ou **Sans connexion**, qui efface ce qui est enregistré : votre choix remplace la connexion du flux, donc enregistrer un jeton efface un mot de passe enregistré, et inversement. Une liste ne propose pas de jeton. Pour un flux CrowdSec, **Mettre à jour les identifiants** ne demande qu'une nouvelle **Clé API du bouncer**, et l'interrogation suivante relit chaque décision.
+Les jetons, les clés et les mots de passe d'un flux sont chiffrés et ne sont plus jamais affichés après l'enregistrement. Pour les changer, choisissez **Mettre à jour les identifiants** dans la ligne du flux, puis **Jeton bearer**, **Nom d'utilisateur et mot de passe** ou **Sans connexion**, qui efface ce qui est enregistré : votre choix remplace la connexion du flux, donc enregistrer un jeton efface un mot de passe enregistré, et inversement. Une liste ne propose pas de jeton. Pour un flux CrowdSec, **Mettre à jour les identifiants** ne demande qu'une nouvelle **Clé API du bouncer**, et l'interrogation suivante relit chaque décision. Un identifiant enregistré n'est jamais envoyé qu'à l'adresse pour laquelle il a été saisi : modifier l'adresse le redemande.
 
 ### Comment un flux est interrogé
 

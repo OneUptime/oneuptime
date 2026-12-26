@@ -10,18 +10,28 @@ import {
   getProviderChannelLabel,
   getProviderFieldSpecs,
   getProvidersByCategory,
+  isProviderMoved,
   isProviderTitleProductName,
+  isProviderValueBlank,
 } from "./CallAndSmsProviderFormFields";
+import { SavedCredentialNotice } from "../Forms/Utils/SavedCredentialField";
+import { JSONObject } from "../../../Types/JSON";
+import { removeStoredFieldName } from "../../../Utils/SavedCredentials";
 import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
 import Dropdown, { DropdownOption, DropdownValue } from "../Dropdown/Dropdown";
 import useTranslator from "../../Utils/UseTranslator";
-import { Translator } from "../../Utils/TranslateTemplate";
+import { translatableTerm, Translator } from "../../Utils/TranslateTemplate";
 
 export interface CallAndSmsProviderConfigEditorProps {
   channel?: TwilioMessageKind | undefined;
   excludeTwilio?: boolean | undefined;
   disableProviderSelection?: boolean | undefined;
   isEditing?: boolean | undefined;
+  /*
+   * The saved settings of a project's provider. At another address than
+   * theirs the editor asks for its credentials again.
+   */
+  savedConfig?: JSONObject | undefined;
   providerType: CallAndSmsProviderType;
   values: Record<string, string | number | boolean | undefined>;
   onProviderTypeChange: (providerType: CallAndSmsProviderType) => void;
@@ -73,6 +83,58 @@ const CallAndSmsProviderConfigEditor: FunctionComponent<
     });
   };
 
+  const isMoved: boolean = isProviderMoved({
+    providerType: props.providerType,
+    savedConfig: props.savedConfig,
+    values: props.values,
+  });
+
+  // Under a credential left blank at another address: enter it again, or remove it.
+  const renderAskedAgain: (
+    spec: CallAndSmsProviderFieldSpec,
+  ) => ReactElement = (spec: CallAndSmsProviderFieldSpec): ReactElement => {
+    if (
+      !isMoved ||
+      !spec.isSecret ||
+      !isProviderValueBlank(props.values, spec.key)
+    ) {
+      return <></>;
+    }
+
+    const removeKey: string = removeStoredFieldName(spec.key);
+    const isRemoved: boolean = props.values[removeKey] === true;
+
+    return (
+      <>
+        {!isRemoved ? (
+          <SavedCredentialNotice isNeeded={spec.required} />
+        ) : (
+          <></>
+        )}
+        {!spec.required ? (
+          <label className="mt-2 flex items-center justify-between rounded-md border border-gray-200 px-3 py-2">
+            <span className="text-sm font-medium text-gray-700">
+              {translator.translateTemplate("Remove the stored {{field}}", {
+                field: translatableTerm(spec.title),
+              })}
+            </span>
+            <input
+              type="checkbox"
+              checked={isRemoved}
+              data-testid={`provider-field-${removeKey}`}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                updateField(removeKey, e.target.checked);
+              }}
+              className="h-4 w-4 rounded border-gray-300 text-indigo-600"
+            />
+          </label>
+        ) : (
+          <></>
+        )}
+      </>
+    );
+  };
+
   const renderProviderButton: (
     providerType: CallAndSmsProviderType,
   ) => ReactElement = (providerType: CallAndSmsProviderType): ReactElement => {
@@ -118,7 +180,7 @@ const CallAndSmsProviderConfigEditor: FunctionComponent<
     const labelText: string =
       translator.translateText(spec.title) || spec.title;
     const placeholderText: string =
-      spec.isSecret && props.isEditing
+      spec.isSecret && props.isEditing && !isMoved
         ? translator.translateText("Leave blank to keep current value") ||
           "Leave blank to keep current value"
         : spec.exampleValue || "";
@@ -203,6 +265,7 @@ const CallAndSmsProviderConfigEditor: FunctionComponent<
             }}
             className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-xs text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none"
           />
+          {renderAskedAgain(spec)}
         </div>
       );
     }
@@ -232,6 +295,7 @@ const CallAndSmsProviderConfigEditor: FunctionComponent<
           }}
           className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none"
         />
+        {renderAskedAgain(spec)}
       </div>
     );
   };

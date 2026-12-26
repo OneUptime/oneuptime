@@ -69,7 +69,7 @@ Em **Autenticação**, informe um **Nome de usuário** e uma **Senha** ou, para 
 Clique em **Criar: Fonte de dados** e depois em **Testar** na linha dela. O OneUptime se conecta com os dados que você informou, e diz se funcionou ou o que deu errado.
 :::
 
-Para alterar uma fonte de dados depois, abra-a pela lista. **Editar** em **Data Source Details** altera tudo menos os segredos; **Atualizar credenciais** substitui a senha, o token ou os cabeçalhos, e deixa como estavam os campos que você deixar vazios; **Testar** verifica de novo.
+Para alterar uma fonte de dados depois, abra-a pela lista. **Editar** em **Data Source Details** altera tudo menos os segredos; **Atualizar credenciais** substitui a senha, o token ou os cabeçalhos, e deixa como estavam os campos que você deixar vazios; **Testar** verifica de novo. Uma credencial salva só é enviada para o endereço para o qual foi informada: alterar o tipo, a URL, ou o host ou a porta do banco de dados faz com que ela seja pedida novamente.
 
 ## Usar em um widget
 

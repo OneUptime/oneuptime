@@ -79,7 +79,7 @@ Inden for et minut eller to viser feedets række **Senest hentet**, og **Oversig
 | **Hændelsesalvor** | Som **Advarselsalvor**, for hændelser. |
 | **Skriv Detection Finding ved match** | Slået til som standard: hvert match skriver et fund ind i begivenhedsstrømmen. |
 
-Et feeds tokens, nøgler og adgangskoder krypteres og vises aldrig igen, når du har gemt dem. For at ændre dem vælger du **Opdater legitimationsoplysninger** i feedets række og derefter **Bearer-token**, **Brugernavn og adgangskode** eller **Ingen login**, som rydder det gemte: dit valg erstatter feedets login, så når du gemmer et token, ryddes en gemt adgangskode, og omvendt. En liste tilbyder intet token. For et CrowdSec-feed beder **Opdater legitimationsoplysninger** kun om en ny **Bouncer-API-nøgle**, og feedets næste hentning læser alle beslutninger igen.
+Et feeds tokens, nøgler og adgangskoder krypteres og vises aldrig igen, når du har gemt dem. For at ændre dem vælger du **Opdater legitimationsoplysninger** i feedets række og derefter **Bearer-token**, **Brugernavn og adgangskode** eller **Ingen login**, som rydder det gemte: dit valg erstatter feedets login, så når du gemmer et token, ryddes en gemt adgangskode, og omvendt. En liste tilbyder intet token. For et CrowdSec-feed beder **Opdater legitimationsoplysninger** kun om en ny **Bouncer-API-nøgle**, og feedets næste hentning læser alle beslutninger igen. En gemt legitimation sendes kun til den adresse, den blev indtastet for: ændres adressen, skal den indtastes igen.
 
 ### Sådan hentes et feed
 

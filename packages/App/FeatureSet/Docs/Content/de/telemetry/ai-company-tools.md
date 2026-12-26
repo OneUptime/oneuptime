@@ -42,7 +42,7 @@ Die Chats kommen so an wie die KI-Aufrufe Ihrer Apps, also gelten Scrub-Regeln, 
 
 ### Die Zugangsdaten einfügen
 
-Füllen Sie unter **Anmeldedaten** aus, was das Tool verlangt. Geheimnisse werden verschlüsselt gespeichert und nie wieder angezeigt.
+Füllen Sie unter **Anmeldedaten** aus, was das Tool verlangt. Geheimnisse werden verschlüsselt gespeichert und nie wieder angezeigt. Gespeicherte Zugangsdaten werden immer nur an die Adresse gesendet, für die sie eingegeben wurden: Wer den Tenant oder seine Cloud ändert, gibt sie erneut ein.
 
 ### Wählen, wer lesen darf
 

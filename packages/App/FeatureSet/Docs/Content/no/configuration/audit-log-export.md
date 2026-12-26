@@ -53,7 +53,7 @@ Klikk på **Skriv en testfil** eller **Send en testoppføring**. Lagring får fi
 Klikk på **Neste**, gi eksporten et navn, og klikk på **Start eksport**. De første oppføringene kommer i løpet av noen minutter.
 :::
 
-Eksportens rad viser hvordan det går: **Eksporterer**, **Feiler**, **Pauset**, **Venter på oppføringer** eller **Starter**. **Send en test** sender en test med de lagrede innstillingene, og **Rediger** endrer dem: Påloggingsinformasjon du lar stå tom, beholder den lagrede.
+Eksportens rad viser hvordan det går: **Eksporterer**, **Feiler**, **Pauset**, **Venter på oppføringer** eller **Starter**. **Send en test** sender en test med de lagrede innstillingene, og **Rediger** endrer dem: Påloggingsinformasjon du lar stå tom, beholder den lagrede. En lagret legitimasjon sendes bare til adressen den ble oppgitt for: endres adressen, må den oppgis på nytt.
 
 ## Mål
 
