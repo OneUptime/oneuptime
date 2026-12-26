@@ -415,7 +415,7 @@ const TELEMETRY_LEAK_SIGNALS: [&str; 8] = [
 /// The issues a telemetry fix's context fixes, each once (`getTelemetryLeakFixTaskContext` and
 /// `getTelemetryLeakFixIssueIds`): its leaks' issues, then its listed issues', when it is one - a
 /// service, a request and a leak.
-fn telemetry_leak_fix_issue_ids(value: Option<&Value>) -> Vec<String> {
+pub(super) fn telemetry_leak_fix_issue_ids(value: Option<&Value>) -> Vec<String> {
     let Some(fix) = value.and_then(Value::as_object) else {
         return Vec::new();
     };
