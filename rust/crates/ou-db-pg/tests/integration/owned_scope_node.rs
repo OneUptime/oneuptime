@@ -10,7 +10,8 @@
 //! kept in, also the two whose metadata in Node gave another name (#14704). Seven models that
 //! Node left out take their owners from another too (#18503): a status page's resources, rules and
 //! announcements, a host's log sessions and a service's source maps. So do sixteen that only have
-//! to name a record with owners (#18600), two of them links that name two (`orKey`).
+//! to name a record with owners (#18600), two of them links that name two (`orKey`). An AI insight
+//! takes them from the resource it is about, of whatever kind (#18911).
 
 use ou_db_pg::{
     find_table, has_owners, leaves_reads_alone, narrows_records, owned_through,

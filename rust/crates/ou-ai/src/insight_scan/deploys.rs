@@ -290,6 +290,7 @@ pub fn deploy_regression_candidate(
         severity: deploy_regression_severity(impact),
         evidence: json!({ "deployRegression": Value::Object(evidence) }),
         service_name: Some(service),
+        resource_id: None,
         telemetry_service_id: change.service_id,
         telemetry_exception_id: None,
         trace_id: None,

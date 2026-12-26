@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+mod about;
 mod turns;
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
@@ -121,12 +122,24 @@ async fn insights(
     sqlx::query(
         r#"SELECT "_id", "insightType", "status", "severity", "fingerprint", "title",
                   "detailMarkdown", "evidence", "occurrenceCount", "telemetryServiceId",
-                  "telemetryExceptionId", "serviceName", "createdByActorType"
+                  "telemetryExceptionId", "serviceName", "createdByActorType",
+                  "resourceType", "resourceId", "dataStoreId"
            FROM "AIInsight" WHERE "projectId" = $1 ORDER BY "createdAt" ASC"#,
     )
     .bind(project_id)
     .fetch_all(pool)
     .await
+}
+
+/// What an insight's row says it is about: the kind, the resource, and the data store of a table.
+type About = (Option<String>, Option<Uuid>, Option<Uuid>);
+
+fn about_of(row: &sqlx::postgres::PgRow) -> Result<About, sqlx::Error> {
+    Ok((
+        row.try_get("resourceType")?,
+        row.try_get("resourceId")?,
+        row.try_get("dataStoreId")?,
+    ))
 }
 
 #[tokio::test]
@@ -787,6 +800,10 @@ async fn spiking_exceptions_and_error_logs_are_counted_in_clickhouse() -> TestRe
         detail.contains("- Occurrences in the last 1h: 12"),
         "{detail}"
     );
+    for row in &rows {
+        let of_payments = (Some("Service".to_string()), Some(service_id), None);
+        assert_eq!(about_of(row)?, of_payments);
+    }
     let evidence: Value = spike.try_get("evidence")?;
     assert_eq!(evidence["exception"]["recentOccurrenceCount"], 12);
     assert_eq!(evidence["exception"]["totalOccurrenceCount"], 500);
@@ -2202,6 +2219,7 @@ async fn ai_insights_files_metric_and_data_drift_once_a_day() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
     let project_id = seed_project(&pool, true, false).await?;
+    let (store, table) = about::seed_table(&pool, project_id).await?;
     let now = Utc::now();
     let mut metrics = Vec::new();
     for index in 0..150 {
@@ -2223,7 +2241,7 @@ async fn ai_insights_files_metric_and_data_drift_once_a_day() -> TestResult {
                 "store-1",
                 "oneuptime.data.table.row_count",
                 now - Duration::days(days_ago) + Duration::minutes(index * 10),
-                json!({ "oneuptime.data.table.id": "t-1", "oneuptime.data.table.key": "public.orders" }),
+                json!({ "oneuptime.data.table.id": table, "oneuptime.data.table.key": "public.orders" }),
                 json!({ "metricPointType": "Gauge", "value": value }),
             ));
         }
@@ -2263,6 +2281,8 @@ async fn ai_insights_files_metric_and_data_drift_once_a_day() -> TestResult {
     assert_eq!(evidence["metricDrift"]["priorWeekMean"], 100);
     assert_eq!(evidence["metricDrift"]["recentSampleCount"], 150);
     assert_eq!(evidence["metricDrift"]["primaryEntityId"], "queue-worker");
+    // No resource of the project has that name for an id.
+    assert_eq!(about_of(drift)?, (None, None, None));
 
     let data = rows
         .iter()
@@ -2274,8 +2294,10 @@ async fn ai_insights_files_metric_and_data_drift_once_a_day() -> TestResult {
     );
     assert_eq!(
         data.try_get::<String, _>("fingerprint")?,
-        "data-drift:oneuptime.data.table.row_count:t-1"
+        format!("data-drift:oneuptime.data.table.row_count:{table}")
     );
+    let of_table = (Some("DataAsset".to_string()), Some(table), Some(store));
+    assert_eq!(about_of(data)?, of_table);
     let evidence: Value = data.try_get("evidence")?;
     assert_eq!(evidence["dataDrift"]["subject"], "public.orders");
     assert_eq!(evidence["dataDrift"]["recentMean"], 70);
@@ -3904,6 +3926,11 @@ async fn ai_insights_files_rum_frustration_spikes_and_web_vitals_regressions() -
         "previousAppVersion": "2.4.0",
     });
 
+    for row in &rows {
+        let of_storefront = (Some("RumApplication".to_string()), Some(storefront), None);
+        assert_eq!(about_of(row)?, of_storefront);
+    }
+
     let spike = of_type("RumFrustrationSpike").ok_or("no frustration spike filed")?;
     assert_eq!(
         spike.try_get::<String, _>("title")?,
@@ -4171,6 +4198,8 @@ async fn ai_insights_files_product_funnel_drops_of_saved_funnels_and_flows() -> 
         "Funnel conversion drop: Checkout (/cart -> checkout_started) fell -50.0pp in Storefront"
     );
     assert_eq!(saved.try_get::<String, _>("severity")?, "High");
+    let of_app = |app| (Some("RumApplication".to_string()), Some(app), None);
+    assert_eq!(about_of(saved)?, of_app(storefront));
     let evidence: Value = saved.try_get("evidence")?;
     let drop = &evidence["productFunnel"];
     assert_eq!(drop["funnelSource"], "saved-funnel");
@@ -4199,6 +4228,7 @@ async fn ai_insights_files_product_funnel_drops_of_saved_funnels_and_flows() -> 
         inferred.try_get::<String, _>("title")?,
         "Funnel conversion drop: /docs -> /docs/install (/docs -> /docs/install) fell -55.0pp in Docs"
     );
+    assert_eq!(about_of(inferred)?, of_app(docs));
     let evidence: Value = inferred.try_get("evidence")?;
     assert_eq!(
         evidence["productFunnel"]["funnelSource"],

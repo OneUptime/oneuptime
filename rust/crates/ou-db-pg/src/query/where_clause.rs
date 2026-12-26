@@ -127,6 +127,14 @@ pub enum ScopePredicate {
     /// All listed columns on the current table are `NULL` (Node's
     /// `ReadPermission.getGrantedLabelsCondition` unlinked-row branch).
     AllColumnsNull(Vec<String>),
+    /// The rows whose `column` is one of `values`: the insights about a kind of resource that has
+    /// no owners. A row where it is empty is none of them.
+    ColumnIn {
+        /// The column (`"resourceType"`).
+        column: String,
+        /// The values.
+        values: Vec<String>,
+    },
     /// The rows whose `column` is above another column of the same row times a factor (Node's
     /// `QueryHelper.greaterThanOtherColumnTimes`): a host's load above twice its cores. A row
     /// where either is empty is none of them.
@@ -237,6 +245,7 @@ impl ScopePredicate {
                 }
                 Ok(format!("({})", parts.join(" AND ")))
             }
+            Self::ColumnIn { column, values } => compile_column_in(alias, column, values, binder),
             Self::AboveOtherColumnTimes {
                 column,
                 other,
@@ -519,6 +528,21 @@ impl ScopePredicate {
             }
         }
     }
+}
+
+/// The rows aliased `alias` whose `column` is one of `values`.
+fn compile_column_in(
+    alias: &str,
+    column: &str,
+    values: &[String],
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    if values.is_empty() {
+        return Ok("FALSE".to_string());
+    }
+    let column = quote_ident(column)?;
+    let p = binder.push(SqlParam::TextArray(values.to_vec()));
+    Ok(format!("({alias}.{column} = ANY({p}::text[]))"))
 }
 
 /// Whether the record the SQL expression `named` names carries one of `label_ids`, in the join

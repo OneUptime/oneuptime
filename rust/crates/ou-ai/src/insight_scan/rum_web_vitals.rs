@@ -597,6 +597,7 @@ pub fn rum_web_vitals_candidate(
         severity: decision.severity,
         evidence: json!({ "rumWebVitals": Value::Object(evidence) }),
         service_name: Some(app.name.clone()),
+        resource_id: Uuid::parse_str(app.id.trim()).ok(),
         telemetry_service_id: None,
         telemetry_exception_id: None,
         trace_id: None,
@@ -1056,6 +1057,7 @@ mod tests {
             candidate.fingerprint,
             format!("rum-web-vitals:{APP}:lcp:/checkout")
         );
+        assert_eq!(candidate.resource_id, Uuid::parse_str(APP).ok());
         assert_eq!(
             candidate.title,
             "Web Vitals regression: LCP p75 2400\u{a0}ms -> 4500\u{a0}ms (Poor) on /checkout in Storefront"

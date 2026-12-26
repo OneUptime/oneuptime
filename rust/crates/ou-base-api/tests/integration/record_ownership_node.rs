@@ -135,6 +135,26 @@ async fn rust_answer(app: &Router, case: &Value) -> Result<Value, Box<dyn Error>
     }))
 }
 
+/// What Node's route answered, and what is new since: an AI insight about a monitor is for those
+/// who own the monitor (#18911).
+fn with_insights(body: &Value) -> Result<Value, Box<dyn Error>> {
+    let mut body = body.clone();
+    let tables = body["tables"].as_array_mut().ok_or("no tables")?;
+    let tests = tables
+        .iter()
+        .position(|table| table["tableName"] == "MonitorTest")
+        .ok_or("no tests of the monitor")?;
+    tables.insert(
+        tests,
+        json!({
+            "tableName": "AIInsight",
+            "key": "resourceId",
+            "operations": ["create", "read", "update", "delete"],
+        }),
+    );
+    Ok(body)
+}
+
 #[tokio::test]
 async fn each_caller_is_answered_as_node_answers_them() -> TestResult {
     let answers = answers()?;
@@ -148,7 +168,7 @@ async fn each_caller_is_answered_as_node_answers_them() -> TestResult {
             "cacheControl": case["cacheControl"],
             "pragma": case["pragma"],
             "expires": case["expires"],
-            "body": case["body"],
+            "body": with_insights(&case["body"])?,
         });
         assert_eq!(rust_answer(&app, case).await?, node, "{}", case["name"]);
     }
