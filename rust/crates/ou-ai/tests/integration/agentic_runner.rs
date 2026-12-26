@@ -737,6 +737,27 @@ async fn an_answer_cut_off_at_the_length_limit_is_continued() -> TestResult {
     Ok(())
 }
 
+/// A step that may read a project's MCP servers is offered their tools in words that name them.
+#[test]
+fn the_tools_of_mcp_servers_name_the_servers() {
+    let mut request = toolbox_step();
+    request.allowed_toolbox_tool_names = Some(vec![
+        "search_logs".to_string(),
+        "list_mcp_tools".to_string(),
+    ]);
+    let named = LLMToolDefinition {
+        name: "list_mcp_tools".to_string(),
+        description: "List the tools of kagent.".to_string(),
+        input_schema: json!({ "type": "object", "properties": { "server": { "type": "string" } } }),
+    };
+    request.toolbox_definitions = vec![named.clone()];
+    let offered = AgenticStepRunner::resolve_tools(&request).toolbox;
+    let names: Vec<&str> = offered.iter().map(|tool| tool.name.as_str()).collect();
+    assert_eq!(names, ["search_logs", "list_mcp_tools"]);
+    assert_eq!(offered[1].description, named.description);
+    assert_eq!(offered[1].input_schema, named.input_schema);
+}
+
 #[tokio::test]
 async fn tools_are_dispatched_and_refused_in_node_words() -> TestResult {
     let mut request = toolbox_step();

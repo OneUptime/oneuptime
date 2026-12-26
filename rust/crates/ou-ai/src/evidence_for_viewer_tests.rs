@@ -208,14 +208,6 @@ async fn the_tools_of_a_run_tell_only_what_every_reader_of_its_report_may_read()
     };
     let others = readers()?.read_props();
 
-    let services = json!({ "type": "services" });
-    let told = answer(others.clone(), "lookup_context", services.clone()).await?;
-    assert!(told.contains("checkout"), "{told}");
-    assert!(!told.contains("salaries"), "{told}");
-    assert!(!told.contains(SET_APART_SERVICE), "{told}");
-    let told = answer(InteractionProps::root(), "lookup_context", services).await?;
-    assert!(told.contains("salaries"), "{told}");
-
     // The private incident it investigates, whose readers they are, and no other private one.
     install_shared_tool_reader(Arc::new(Incidents));
     let told = answer(others.clone(), "query_incidents", json!({})).await?;

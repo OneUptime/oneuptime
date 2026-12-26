@@ -65,6 +65,7 @@ use ou_db_ch::{
     ClickHouseClient, ClickHouseError, CLICKHOUSE_AWAY_MESSAGE, CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS,
 };
 use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::InteractionProps;
 use ou_security::ClientIpResolver;
 use ou_wire::{
     build_error_response, is_valid_request_id, ErrorField, ExceptionCode, HEADER_REQUEST_ID,
@@ -321,6 +322,15 @@ impl AnalyticsApiState {
             "The credential names no project to read.",
         )
         .await
+    }
+
+    /// [`Self::read_scope_of`] for `props`: somebody the server has told apart already.
+    pub async fn read_scope_for(
+        &self,
+        props: &InteractionProps,
+        table: &str,
+    ) -> Result<(String, TelemetryReadScope), AnalyticsApiError> {
+        reads::read_scope_for(self, props, table).await
     }
 
     /// Returns the PostgreSQL pool attached to this state or its caller resolver.

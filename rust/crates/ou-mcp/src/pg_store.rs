@@ -246,6 +246,7 @@ impl PgMcpBackend {
                 .analytics
                 .as_deref()
                 .and_then(AnalyticsApiState::pg_pool),
+            asker: None,
             products: self.server_products.as_ref(),
             dashboard_base_url: self.dashboard_base_url.as_deref(),
             status_pages: None,

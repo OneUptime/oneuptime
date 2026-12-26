@@ -68,6 +68,7 @@ impl CallerResolver for NamedAskers {
 #[derive(Clone)]
 pub struct AnalyticsReads {
     router: Router,
+    state: Arc<AnalyticsApiState>,
 }
 
 /// The routes hold the server's keys: nothing of them is printed.
@@ -89,17 +90,26 @@ impl AnalyticsReads {
     pub fn of(state: &AnalyticsApiState, pool: &PgPool) -> Self {
         let mut state = state.clone();
         state.callers = askers_in(pool);
-        Self {
-            router: analytics_router(Arc::new(state)),
-        }
+        Self::reading(state)
     }
 
     /// The routes over `client` and `pool` alone, with nothing else of a server's.
     pub fn over_stores(client: ClickHouseClient, pool: &PgPool) -> Self {
-        let state = AnalyticsApiState::new(client, askers_in(pool)).with_pg_pool(pool.clone());
+        Self::reading(AnalyticsApiState::new(client, askers_in(pool)).with_pg_pool(pool.clone()))
+    }
+
+    fn reading(state: AnalyticsApiState) -> Self {
+        let state = Arc::new(state);
         Self {
-            router: analytics_router(Arc::new(state)),
+            router: analytics_router(Arc::clone(&state)),
+            state,
         }
+    }
+
+    /// What the routes read, for a read none of them makes: it holds itself to what its asker may
+    /// read ([`AnalyticsApiState::read_scope_for`]).
+    pub fn state(&self) -> &AnalyticsApiState {
+        &self.state
     }
 
     /// What the route `path`, such as `/telemetry/logs/histogram`, answers `asker` for `body`:

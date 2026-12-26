@@ -63,7 +63,7 @@ pub const DEFAULT_SCHEMA_REPAIR_ATTEMPTS: u32 = 1;
 pub const MAX_SCHEMA_REPAIR_ATTEMPTS: u32 = 2;
 
 /// Returns JSON-Schema `LLMToolDefinition` metadata for the 22 default read-only
-/// observability tools, with each tool's real schema from the unified 114-tool registry.
+/// observability tools, with each tool's real schema from the unified registry.
 pub fn build_observability_toolbox_definitions() -> Vec<LLMToolDefinition> {
     let by_name: HashMap<String, LLMToolDefinition> =
         crate::toolbox::build_full_toolbox_definitions(false, false)

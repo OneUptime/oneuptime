@@ -3,13 +3,12 @@
 //!    timelines, and investigations via Ask AI / `PgClickHouseToolExecutor` (`PgService` RBAC +
 //!    record privacy applied INSIDE SQL BEFORE `LIMIT` — eliminating LIMIT-before-RBAC starvation
 //!    past index 20).
-//! 2. `lookup_context` (`type: "attributeKeys"`) enforces both `telemetry_scopes` and
-//!    `without_company_ai_chats` (and `type: "services"` enforces label RBAC before `LIMIT`).
+//! 2. `lookup_context` (`type: "attributeKeys"`) names the attributes of the telemetry that whoever
+//!    asks may read, and those of a company's AI chats only to who may read them.
 
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_ai::ask_ai::tools::offered_tool_names;
 use ou_ai::hooks::register_model_hooks;
-use ou_ai::telemetry_read_scope::TelemetryScope;
 use ou_ai::toolbox::{
     ClickHouseQueryClient, HttpClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext,
 };
@@ -20,7 +19,7 @@ use ou_db_pg::{
     UserTenantAccessPermission, UserType,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -572,11 +571,11 @@ async fn viewer_scoped_pg_reads_enforce_privacy_and_labels_before_limit_past_ind
 }
 
 #[tokio::test]
-async fn lookup_context_attribute_keys_enforces_telemetry_scopes_and_company_ai_chat_privacy(
-) -> TestResult {
+async fn lookup_context_names_the_attributes_of_what_whoever_asks_may_read() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
+    crate::shared_reads::install();
     const CH_TABLES: [&str; 2] = ["LogItemV3", "SpanItemV3"];
     let Some((ch_db, ch)) = ou_db_ch::testing::fresh_clickhouse_tables(&CH_TABLES).await? else {
         return Ok(());
@@ -595,14 +594,35 @@ async fn lookup_context_attribute_keys_enforces_telemetry_scopes_and_company_ai_
     .execute(&pool)
     .await?;
 
+    for (service, name) in [
+        (allowed_svc, "Checkout"),
+        (hidden_svc, "Payroll"),
+        (ai_chat_svc, "Claude Chat"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", version, "projectId", name, slug) VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(service)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("service-{service}"))
+        .execute(&pool)
+        .await?;
+    }
+    let label = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "Service" ("_id", version, "projectId", name, slug) VALUES ($1, 1, $2, 'Claude Chat', $3)"#,
+        r##"INSERT INTO "Label" ("_id", version, "projectId", name, slug, color) VALUES ($1, 1, $2, 'shop', $3, '#000000')"##,
     )
-    .bind(ai_chat_svc)
+    .bind(label)
     .bind(project_id)
-    .bind(format!("claude-{ai_chat_svc}"))
+    .bind(format!("shop-{label}"))
     .execute(&pool)
     .await?;
+    sqlx::query(r#"INSERT INTO "ServiceLabel" ("serviceId", "labelId") VALUES ($1, $2)"#)
+        .bind(allowed_svc)
+        .bind(label)
+        .execute(&pool)
+        .await?;
     sqlx::query(
         r#"INSERT INTO "LlmObservabilityConnection"
                ("_id", version, "projectId", "serviceId", provider, secrets, name, "conversationReaders")
@@ -728,26 +748,9 @@ async fn lookup_context_attribute_keys_enforces_telemetry_scopes_and_company_ai_
         server.password.clone(),
         ch_db.database(),
     )?);
-
-    let mut scopes = BTreeMap::new();
-    scopes.insert(
-        "LogItemV3".to_string(),
-        TelemetryScope {
-            readable_ids: Some(vec![allowed_svc.to_string()]),
-            blocked_ids: Vec::new(),
-        },
-    );
-    scopes.insert(
-        "SpanItemV3".to_string(),
-        TelemetryScope {
-            readable_ids: Some(vec![allowed_svc.to_string(), ai_chat_svc.to_string()]),
-            blocked_ids: Vec::new(),
-        },
-    );
-
-    let scoped_non_admin = PgClickHouseToolExecutor::new(
+    let oneuptime = PgClickHouseToolExecutor::new(
         pool.clone(),
-        Some(Arc::clone(&ch_client)),
+        Some(ch_client),
         ToolCallerContext {
             project_id,
             user_id: None,
@@ -755,44 +758,52 @@ async fn lookup_context_attribute_keys_enforces_telemetry_scopes_and_company_ai_
             allow_mutations: false,
             shared_report_of: None,
         },
-    )
-    .with_telemetry_scopes(scopes.clone());
-
-    let log_keys = scoped_non_admin
-        .execute_observability_tool(
-            &pid,
-            "lookup_context",
-            &args_map(json!({ "type": "attributeKeys", "telemetryType": "Log" })),
-        )
-        .await?;
-    let log_json: Value = serde_json::from_str(&log_keys.text)?;
-    assert_eq!(log_json["attributeKeys"], json!(["allowed.log.key"]));
-
-    // Even when `ai_chat_svc` is in SpanItemV3's scope, non-admins do NOT see company AI chat keys!
-    let span_keys_non_admin = scoped_non_admin
-        .execute_observability_tool(
-            &pid,
-            "lookup_context",
-            &args_map(json!({ "type": "attributeKeys", "telemetryType": "Trace" })),
-        )
-        .await?;
-    let span_json: Value = serde_json::from_str(&span_keys_non_admin.text)?;
-    assert_eq!(span_json["attributeKeys"], json!(["allowed.span.key"]));
-
-    // An admin (`reading_company_ai_chats()`) DOES see the company AI chat span attribute key.
-    let scoped_admin = scoped_non_admin.reading_company_ai_chats();
-    let span_keys_admin = scoped_admin
-        .execute_observability_tool(
-            &pid,
-            "lookup_context",
-            &args_map(json!({ "type": "attributeKeys", "telemetryType": "Trace" })),
-        )
-        .await?;
-    let admin_json: Value = serde_json::from_str(&span_keys_admin.text)?;
-    assert_eq!(
-        admin_json["attributeKeys"],
-        json!(["allowed.span.key", "company.ai_chat.secret_key"])
     );
+    let labelled = oneuptime.clone().with_viewer_resource_access(
+        Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        )),
+        user_props(
+            project_id,
+            Uuid::new_v4(),
+            vec![UserPermission::allow("ProjectMember").with_labels([label.to_string()])],
+        ),
+    );
+    let of_the_chats = oneuptime.clone().reading_company_ai_chats();
+    for (who, tools, log_keys, span_keys) in [
+        (
+            "a person who reads one service",
+            &labelled,
+            "allowed.log.key",
+            "allowed.span.key",
+        ),
+        (
+            "OneUptime itself",
+            &oneuptime,
+            "allowed.log.key\nsecret.hidden_service.key",
+            "allowed.span.key",
+        ),
+        (
+            "OneUptime, of the company's AI chats too",
+            &of_the_chats,
+            "allowed.log.key\nsecret.hidden_service.key",
+            "allowed.span.key\ncompany.ai_chat.secret_key",
+        ),
+    ] {
+        for (telemetry, keys) in [("Log", log_keys), ("Trace", span_keys)] {
+            let arguments = json!({ "type": "attributeKeys", "telemetryType": telemetry });
+            let told = tools
+                .execute_observability_tool(&pid, "lookup_context", &args_map(arguments))
+                .await?;
+            let found = keys.lines().count();
+            assert_eq!(
+                told.text,
+                format!("{telemetry} attribute keys ({found} found)\n{keys}"),
+                "{who}"
+            );
+        }
+    }
 
     Ok(())
 }

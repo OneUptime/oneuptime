@@ -8,8 +8,8 @@
 //! - `toolbox/backends.rs` (`HttpClickHouseQueryClient`, `enqueue_kubectl_job`,
 //!   `enqueue_resource_command_job`, `test_resource_ai_access`)
 //! - `toolbox/profile_tools.rs`, `toolbox/clickhouse_analytics.rs` & `toolbox/clickhouse_tools.rs`
-//!   (profiles, security events, baseline anomaly, metrics/traces/logs/threat intel/feature flag
-//!   impact).
+//!   (profiles, `security_entity_activity`, `lookup_threat_intel`), and the telemetry's reads
+//!   shared with the MCP server.
 
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -18,7 +18,6 @@ use ou_ai::docs_tool_reads::{
     DocsPage, DocsSearchHit, DocsSection, DocsToolReader, DOCS_UNAVAILABLE_MESSAGE,
     MAX_DOCS_READ_CHARS,
 };
-use ou_ai::telemetry_read_scope::TelemetryScope;
 use ou_ai::toolbox::{
     enqueue_kubectl_job, enqueue_resource_command_job, test_resource_ai_access,
     ClickHouseQueryClient, EnqueueKubectlJobRequest, EnqueueResourceCommandJobRequest,
@@ -30,7 +29,7 @@ use ou_db_pg::{
     UserTenantAccessPermission,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -1134,7 +1133,7 @@ async fn toolbox_backends_http_ch_and_agent_dispatch_live_pg_ch() -> TestResult 
 }
 
 #[tokio::test]
-async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live() -> TestResult {
+async fn toolbox_clickhouse_profiles_security_events_and_shared_reads_live() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (ch_db, ch) = ou_testkit::or_skip!(
         ou_db_ch::testing::fresh_clickhouse_tables(&[
@@ -1184,54 +1183,6 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
                         "targetHost": "db-01",
                         "targetIp": "10.0.0.5"
                     }),
-                ]);
-            }
-            if sql.contains("FROM MetricBaselineHourly") {
-                if sql.contains("name = 'fallback_metric'") {
-                    return Err("UNKNOWN_TABLE: MetricBaselineHourly doesn't exist".to_string());
-                }
-                if sql.contains("name = 'insufficient_metric'") {
-                    return Ok(vec![
-                        json!({ "sampleCount": 1, "meanVal": 10.0, "stddevVal": 1.0 }),
-                    ]);
-                }
-                if sql.contains("name = 'zero_var_metric'") {
-                    return Ok(vec![
-                        json!({ "sampleCount": 10, "meanVal": 10.0, "stddevVal": 0.0 }),
-                    ]);
-                }
-                return Ok(vec![json!({
-                    "sampleCount": 20,
-                    "meanVal": 50.0,
-                    "stddevVal": 5.0,
-                    "medianVal": 49.0,
-                    "p95Val": 58.0
-                })]);
-            }
-            if sql.contains("FROM MetricItemV3") {
-                if sql.contains("stddevPop(value)") {
-                    if sql.contains("name = 'insufficient_metric'") {
-                        return Ok(vec![json!({ "sampleCount": 0 })]);
-                    }
-                    return Ok(vec![
-                        json!({ "sampleCount": 12, "meanVal": 50.0, "stddevVal": 5.0, "medianVal": 50.0, "p95Val": 57.0 }),
-                    ]);
-                }
-                if sql.contains("name = 'no_recent_metric'") {
-                    return Ok(vec![]);
-                }
-                if sql.contains("name = 'low_anom_metric'") {
-                    return Ok(vec![
-                        json!({ "name": "low_anom_metric", "recentAvg": 5.0, "recentMax": 6.0, "samples": 4 }),
-                    ]);
-                }
-                if sql.contains("name = 'normal_metric'") {
-                    return Ok(vec![
-                        json!({ "name": "normal_metric", "recentAvg": 52.0, "recentMax": 55.0, "samples": 4 }),
-                    ]);
-                }
-                return Ok(vec![
-                    json!({ "name": "high_anom_metric", "recentAvg": 95.0, "recentMax": 99.0, "samples": 4 }),
                 ]);
             }
             Ok(vec![])
@@ -1471,69 +1422,7 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
         sea.success && sea.text.contains("Critical") && sea.text.contains("not seen in window")
     );
 
-    // 3. baseline_anomaly
-    assert!(!run_tool(&exec, "baseline_anomaly", json!({})).await.success);
-    assert!(
-        !run_tool(
-            &exec,
-            "baseline_anomaly",
-            json!({ "metricName": "m", "sensitivity": "Extreme" })
-        )
-        .await
-        .success
-    );
-    assert!(
-        !run_tool(
-            &exec,
-            "baseline_anomaly",
-            json!({ "metricName": "m", "atTime": "not-iso" })
-        )
-        .await
-        .success
-    );
-
-    let mut scoped_map = BTreeMap::new();
-    scoped_map.insert("MetricItemV3".to_string(), TelemetryScope::nothing());
-    let scoped_exec = exec.clone().with_telemetry_scopes(scoped_map);
-    let scope_err = run_tool(
-        &scoped_exec,
-        "baseline_anomaly",
-        json!({ "metricName": "high_anom_metric" }),
-    )
-    .await;
-    assert!(
-        !scope_err.success
-            && scope_err
-                .error_message
-                .as_deref()
-                .unwrap_or("")
-                .contains("scoped to specific services")
-    );
-
-    for (metric, sens, expected_substr) in [
-        ("high_anom_metric", "High", "above expected range"),
-        ("low_anom_metric", "Low", "below expected range"),
-        ("normal_metric", "Medium", "within expected range"),
-        ("no_recent_metric", "Medium", "stopped reporting"),
-        ("zero_var_metric", "Medium", "zero variance"),
-        (
-            "insufficient_metric",
-            "Medium",
-            "insufficient baseline data",
-        ),
-        ("fallback_metric", "Medium", "MetricItemV3"),
-    ] {
-        let r = run_tool(&exec, "baseline_anomaly", json!({ "metricName": metric, "sensitivity": sens, "entityId": svc_id, "atTime": "2026-12-21T12:00:00Z" })).await;
-        assert!(
-            r.success && r.text.contains(expected_substr),
-            "baseline({metric}): ok={} text={} err={:?}",
-            r.success,
-            r.text,
-            r.error_message
-        );
-    }
-
-    // 4. Logs, metrics and traces
+    // 3. Logs, metrics and traces
     for agg in ["Avg", "Max", "Min", "Sum", "Count", "P95", "P99"] {
         assert!(
             run_tool(
@@ -1588,6 +1477,12 @@ async fn toolbox_clickhouse_profiles_security_events_and_baseline_anomaly_live()
         (
             "get_change_details",
             json!({ "changeId": Uuid::new_v4().to_string() }),
+        ),
+        ("baseline_anomaly", json!({ "metricName": "normal_metric" })),
+        ("query_feature_flag_impact", json!({})),
+        (
+            "lookup_context",
+            json!({ "type": "attributeKeys", "telemetryType": "Metric" }),
         ),
     ] {
         let unread = run_tool(&exec, tool, arguments).await;

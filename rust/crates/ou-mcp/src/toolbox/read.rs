@@ -10,6 +10,7 @@ use http::HeaderMap;
 use ou_ai::code_host_commits::CodeHostCommits;
 use ou_ai::code_task::RepositoryReaders;
 pub(crate) use ou_ai::tool_serialize::{saying_what_is_hidden, Page};
+use ou_analytics_api::scope::TelemetryReadScope;
 use ou_analytics_api::AnalyticsApiState;
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_sandbox::js::value::string_to_number;
@@ -39,6 +40,9 @@ pub(crate) struct Reader<'a> {
     pub(crate) pool: Option<&'a PgPool>,
     /// Where this installation serves its status pages, when it is known.
     pub(crate) status_pages: Option<&'a StatusPageAddresses>,
+    /// Whom the store is read for, when the server has told them apart already; else the caller's
+    /// credential says it.
+    pub(crate) asker: Option<&'a InteractionProps>,
     /// What repositories' histories are opened with, when this server reads them.
     pub(crate) code_commits: Option<&'a CodeHostCommits>,
     /// What repositories' files are read with, when this server reads them.
@@ -53,15 +57,27 @@ impl Reader<'_> {
     }
 
     /// The telemetry's store: what is read in it is held to the caller by the tool that reads it
-    /// ([`AnalyticsApiState::read_scope_of`]).
+    /// ([`Self::telemetry_scope`]).
     pub(crate) fn analytics(&self) -> Result<&AnalyticsApiState, ToolError> {
         self.analytics.ok_or_else(|| {
             ToolError::bad_data("This server has no telemetry store to read. Nothing was read.")
         })
     }
 
+    /// The project the caller reads telemetry in, and whose rows of `table` they may read there.
+    pub(crate) async fn telemetry_scope(
+        &self,
+        table: &str,
+    ) -> Result<(String, TelemetryReadScope), ToolError> {
+        let analytics = self.analytics()?;
+        Ok(match self.asker {
+            Some(asker) => analytics.read_scope_for(asker, table).await?,
+            None => analytics.read_scope_of(self.credential()?, table).await?,
+        })
+    }
+
     /// The caller's credential, as the headers of a request.
-    pub(crate) fn credential(&self) -> Result<HeaderMap, ToolError> {
+    fn credential(&self) -> Result<HeaderMap, ToolError> {
         header_map(&self.caller.headers)
             .ok_or_else(|| ToolError::bad_data("The credential cannot be sent."))
     }

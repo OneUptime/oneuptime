@@ -7,8 +7,6 @@
 
 mod definitions;
 
-pub(crate) use definitions::{DRAFT_RULE_DESCRIPTION, QUERY_PROPOSALS_DESCRIPTION};
-
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;

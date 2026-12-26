@@ -519,6 +519,71 @@ pub(crate) async fn server_tools_now(
         .map(|list| list.tools)
 }
 
+/// `list_mcp_tools` as a model is told of it (`buildListTool`), the servers named by `labels`.
+pub(crate) fn list_tools_definition(labels: &[&str]) -> LLMToolDefinition {
+    LLMToolDefinition {
+        name: LIST_MCP_TOOLS.to_string(),
+        description: format!("List the tools of the project's external MCP servers{}: each tool's name, what it does, its arguments as a JSON schema, and whether it only reads. Call it before {CALL_MCP_TOOL}.", named(labels)),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "server": server_argument("The server to list, by its name. Leave out to list every server.", labels),
+            },
+        }),
+    }
+}
+
+/// The tool `name` that calls one of the servers' tools: `what` it calls, and what else is said
+/// of it (`buildCallInputSchema`).
+pub(crate) fn call_tool_definition(
+    name: &str,
+    what: &str,
+    also: &str,
+    labels: &[&str],
+) -> LLMToolDefinition {
+    LLMToolDefinition {
+        name: name.to_string(),
+        description: format!("{what} of one of the project's external MCP servers{}.{also} Pass the server's name, the tool's name exactly as {LIST_MCP_TOOLS} gives it, and its arguments as a JSON object that follows the tool's schema.", named(labels)),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "server": server_argument("The server's name.", labels),
+                "tool": {"type": "string", "description": "The tool's name."},
+                "arguments": {"type": "object", "description": "The tool's arguments, as its input schema describes them. Use {} for a tool that takes none."},
+                "rationale": {"type": "string", "description": "One sentence on what you expect this call to tell you or change - shown to people on the incident, alert or conversation. Never sent to the server."},
+            },
+            "required": ["server", "tool"],
+        }),
+    }
+}
+
+/// `call_mcp_tool_with_approval` as a model is told of it.
+pub(crate) fn change_tool_definition(labels: &[&str]) -> LLMToolDefinition {
+    call_tool_definition(
+        CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME,
+        &format!("Call one tool that may change something - one that {LIST_MCP_TOOLS} does not mark [reads only] -"),
+        " The person is shown the call on a card and approves it before anything is sent.",
+        labels,
+    )
+}
+
+/// The servers, as a tool's words name them; nothing where none are given.
+fn named(labels: &[&str]) -> String {
+    match labels {
+        [] => String::new(),
+        labels => format!(" ({})", labels.join(", ")),
+    }
+}
+
+/// The argument that says which server; one of `labels` where they are given.
+fn server_argument(description: &str, labels: &[&str]) -> Value {
+    let mut argument = json!({"type": "string", "description": description});
+    if !labels.is_empty() {
+        argument["enum"] = json!(labels);
+    }
+    argument
+}
+
 impl McpRunToolkit {
     /// The servers of `project_id` that are on and allowed, or `None` when there are none.
     pub async fn for_run(
@@ -613,47 +678,28 @@ impl McpRunToolkit {
     /// `call_mcp_tool`, which only read, and - unless the conversation is Read-only -
     /// `call_mcp_tool_with_approval`.
     pub(crate) fn chat_tools(&self) -> Vec<LLMToolDefinition> {
-        let labels = self.server_labels();
-        let mut tools = vec![
-            LLMToolDefinition {
-                name: LIST_MCP_TOOLS.to_string(),
-                description: format!("List the tools of the project's external MCP servers ({}): each tool's name, what it does, its arguments as a JSON schema, and whether it only reads. Call it before {CALL_MCP_TOOL}.", labels.join(", ")),
-                input_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "server": {"type": "string", "description": "The server to list, by its name. Leave out to list every server.", "enum": labels},
-                    },
-                }),
-            },
-            self.calling(CALL_MCP_TOOL, "Call one tool marked [reads only]", ""),
-        ];
+        let mut tools = self.tools();
         if self.can_ask_to_change() {
-            tools.push(self.calling(
-                CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME,
-                &format!("Call one tool that may change something - one that {LIST_MCP_TOOLS} does not mark [reads only] -"),
-                " The person is shown the call on a card and approves it before anything is sent.",
-            ));
+            tools.push(change_tool_definition(&self.server_labels()));
         }
         tools
     }
 
-    /// A tool that calls one of the servers' tools: `what` it calls, and what else is said of it.
+    /// The tools a run and an answer in a chat app are offered (`buildTools`): `list_mcp_tools`,
+    /// and `call_mcp_tool`, which only reads.
+    pub fn tools(&self) -> Vec<LLMToolDefinition> {
+        let what = match self.purpose {
+            McpPurpose::Investigation | McpPurpose::Remediation => "Call one tool",
+            McpPurpose::Chat(_) | McpPurpose::ChatApp(_) => "Call one tool marked [reads only]",
+        };
+        vec![
+            list_tools_definition(&self.server_labels()),
+            self.calling(CALL_MCP_TOOL, what, ""),
+        ]
+    }
+
     fn calling(&self, name: &str, what: &str, also: &str) -> LLMToolDefinition {
-        let labels = self.server_labels();
-        LLMToolDefinition {
-            name: name.to_string(),
-            description: format!("{what} of one of the project's external MCP servers ({}).{also} Pass the server's name, the tool's name exactly as {LIST_MCP_TOOLS} gives it, and its arguments as a JSON object that follows the tool's schema.", labels.join(", ")),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "server": {"type": "string", "description": "The server's name.", "enum": labels},
-                    "tool": {"type": "string", "description": "The tool's name."},
-                    "arguments": {"type": "object", "description": "The tool's arguments, as its input schema describes them. Use {} for a tool that takes none."},
-                    "rationale": {"type": "string", "description": "One sentence on what you expect this call to tell you or change - shown to people on the incident, alert or conversation. Never sent to the server."},
-                },
-                "required": ["server", "tool"],
-            }),
-        }
+        call_tool_definition(name, what, also, &self.server_labels())
     }
 
     fn labels(&self) -> String {

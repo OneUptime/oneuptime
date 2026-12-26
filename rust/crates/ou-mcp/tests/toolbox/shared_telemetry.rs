@@ -594,7 +594,8 @@ async fn an_address_finds_the_logs_and_spans_it_is_hashed_in() -> TestResult {
 }
 
 /// What each reader is told of two projects' telemetry: the services whose logs, counts, spans
-/// and points it finds.
+/// and points it finds, whose attributes and feature flags are named, and whose metrics it has
+/// judged.
 #[tokio::test]
 async fn whoever_reads_is_told_of_what_they_may_see_alone() -> TestResult {
     let mut server = ou_testkit::or_skip!(Server::new().await?);
@@ -606,11 +607,17 @@ async fn whoever_reads_is_told_of_what_they_may_see_alone() -> TestResult {
         (PROJECT_A, PAYMENTS, "payments"),
         (PROJECT_B, BILLING, "billing"),
     ];
-    let logs = services
-        .map(|(project, service, name)| log(project, service, name, at, "ERROR", name, json!({})));
+    // Each names an attribute of its own.
+    let logs = services.map(|(project, service, name)| {
+        let attributes = json!({ name: "yes" });
+        log(project, service, name, at, "ERROR", name, attributes)
+    });
     insert(&client, "LogItemV3", &logs).await?;
     let spans = services.map(|(project, service, name)| {
-        span(project, service, trace, name, "", name, at, 10, false)
+        let mut span = span(project, service, trace, name, "", name, at, 10, false);
+        span["attributes"] = json!({ "feature_flag.key": name, "feature_flag.variant": "on" });
+        span["attributeKeys"] = json!(["feature_flag.key", "feature_flag.variant"]);
+        span
     });
     insert(&client, "SpanItemV3", &spans).await?;
     let points = services.map(|(project, service, name)| {
@@ -705,6 +712,29 @@ async fn whoever_reads_is_told_of_what_they_may_see_alone() -> TestResult {
             .map(|name| format!("{name}: {name}"))
             .collect();
         assert_eq!(found(told, "detail"), named, "{who}: changes");
+        let told = read("lookup_context", json!({ "type": "attributeKeys" })).await?;
+        assert_eq!(told, wanted.join("\n"), "{who}: attributes");
+        let told = read("query_feature_flag_impact", json!({})).await?;
+        assert_eq!(found(told, "flagKey"), wanted, "{who}: feature flags");
+        // A metric is judged by all that is measured of it: who does not read all of that names a
+        // service they read.
+        for (entity, is_judged) in [
+            (None, wanted.len() == 2),
+            (Some(CHECKOUT), true),
+            (Some(PAYMENTS), wanted.len() == 2),
+        ] {
+            let arguments = json!({ "metricName": "up", "entityId": entity });
+            match server.answer(&props, "baseline_anomaly", arguments).await? {
+                Ok(judged) => {
+                    let has_judged = judged.text.contains("verdict=insufficient baseline data");
+                    assert!(is_judged && has_judged, "{who}, {entity:?}: {judged:?}");
+                }
+                Err(why) => {
+                    assert!(!is_judged, "{who}, {entity:?}: {why}");
+                    assert!(why.contains("Pass entityId set to"), "{who}: {why}");
+                }
+            }
+        }
         // Another project's service is nothing, whoever asks for it by its id.
         for (tool, arguments, field) in [
             ("search_logs", json!({ "serviceId": BILLING }), "body"),
@@ -739,6 +769,9 @@ async fn whoever_reads_is_told_of_what_they_may_see_alone() -> TestResult {
         ("get_profile_hotspots", json!({})),
         ("recent_changes", json!({})),
         ("security_event_summary", json!({})),
+        ("lookup_context", json!({ "type": "attributeKeys" })),
+        ("baseline_anomaly", json!({ "metricName": "up" })),
+        ("query_feature_flag_impact", json!({})),
     ] {
         let refused = server.answer(&incidents, tool, arguments).await??;
         assert!(!refused.success, "{tool}: {refused:?}");

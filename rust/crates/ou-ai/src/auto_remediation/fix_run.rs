@@ -32,7 +32,7 @@ use crate::ai_context::{AiContextActivity, AiContextRule};
 use crate::ask_ai::history::strip_fabricated_citation_markers;
 use crate::ask_ai::prompt::{build_run_system_prompt, RunActs};
 use crate::command_reach::CommandReach;
-use crate::external_mcp::toolkit::{McpRunToolkit, CALL_MCP_TOOL, LIST_MCP_TOOLS};
+use crate::external_mcp::toolkit::{McpRunToolkit, CALL_MCP_TOOL};
 use crate::investigation::{Attempt, QueuedRunServices, RunTaken, ATTEMPT_SUPERSEDED};
 use crate::investigation_engine::{
     offered_tools, ActivityEvent, EngineLlm, EngineTools, RunActivity, RunTool,
@@ -191,11 +191,12 @@ async fn prepare_fix_step_request(
         .collect();
     let mut prompt_offered = offered_tools(services.clickhouse.is_some());
     prompt_offered.extend(reach.tools().into_iter().map(str::to_string));
-    if mcp.is_some() {
-        prompt_offered.push(LIST_MCP_TOOLS.to_string());
-        if mcp_call_tool.is_none() {
-            prompt_offered.push(CALL_MCP_TOOL.to_string());
-        }
+    let mut definitions = reach.definitions();
+    if let Some(mcp) = &mcp {
+        let mut server_tools = mcp.tools();
+        server_tools.retain(|tool| mcp_call_tool.is_none() || tool.name != CALL_MCP_TOOL);
+        prompt_offered.extend(server_tools.iter().map(|tool| tool.name.clone()));
+        definitions.extend(server_tools);
     }
     for name in &run_tool_names {
         if !prompt_offered.contains(name) {
@@ -247,6 +248,7 @@ async fn prepare_fix_step_request(
     step.max_tokens = 4_096;
     step.enable_observability_toolbox = true;
     step.allowed_toolbox_tool_names = Some(offered);
+    step.toolbox_definitions = definitions;
     step.inject_observability_instructions = false;
     step.extra_tools = tools.run_tool_definitions();
     // A fix through MCP servers calls any of their tools; what becomes of a change, its toolkit

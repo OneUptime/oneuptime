@@ -41,7 +41,7 @@ use crate::ask_ai::prompt::{build_system_prompt, ChatAppPrompt, PromptInputs};
 use crate::ask_ai::tools::{citation_label, offered_tool_names, ASK_AI_WORKFLOW_READS};
 use crate::external_mcp::toolkit::{
     may_use_servers, servers_for_answer, AnswerMcpServers, ExternalMcpAccess, McpChatApp,
-    McpPurpose, McpRunToolkit, CALL_MCP_TOOL, LIST_MCP_TOOLS,
+    McpPurpose, McpRunToolkit,
 };
 use crate::governance::{
     AIRunTimeLimitSource, AI_DISABLED_MESSAGE, CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES,
@@ -423,9 +423,11 @@ impl ChatAiAnswerer for LiveChatAiAnswerer {
             }
             None => AnswerMcpServers::default(),
         };
-        if mcp.toolkit.is_some() {
-            offered_tools.extend([LIST_MCP_TOOLS.to_owned(), CALL_MCP_TOOL.to_owned()]);
-        }
+        let server_tools = mcp
+            .toolkit
+            .as_ref()
+            .map_or_else(Vec::new, |toolkit| toolkit.tools());
+        offered_tools.extend(server_tools.iter().map(|tool| tool.name.clone()));
         offer_reader(&mut offered_tools);
 
         let mut system_prompt = build_system_prompt(&PromptInputs {
@@ -521,6 +523,7 @@ impl ChatAiAnswerer for LiveChatAiAnswerer {
         step.temperature = Some(TEMPERATURE);
         step.enable_observability_toolbox = !offered_tools.is_empty();
         step.allowed_toolbox_tool_names = Some(offered_tools);
+        step.toolbox_definitions = server_tools;
         step.inject_observability_instructions = false;
         step.run_limits = Some(limits);
         step.run_end = RunEnd::WithAnswer;
