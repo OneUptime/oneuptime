@@ -98,11 +98,12 @@ impl RecordRequest {
         })
     }
 
-    /// Makes the request as the caller, whose credential `headers` are, and says what came of
-    /// it (`formatToolResponse`).
+    /// Makes the request as the caller, whose credential `headers` are, a list sorted by the
+    /// columns in the order of `sort_order`, and says what came of it (`formatToolResponse`).
     pub(crate) async fn send(
         self,
         api: &dyn McpApiClient,
+        sort_order: &[String],
         headers: &[(String, String)],
     ) -> Result<Value, McpToolFailure> {
         let (one, many) = (self.table.singular_name, self.table.plural_name);
@@ -115,7 +116,7 @@ impl RecordRequest {
                 Ok(warned(answer, made.warning.as_deref()))
             }
             McpOperation::Read => {
-                let record = read_with_select_retry(api, path, self.body, headers).await?;
+                let record = read_with_select_retry(api, path, self.body, &[], headers).await?;
                 Ok(json!({
                     "success": true,
                     "operation": "read",
@@ -127,7 +128,8 @@ impl RecordRequest {
             McpOperation::List => {
                 let asked = |argument: &str| self.body.get(argument).cloned();
                 let (skip, limit) = (asked("skip"), asked("limit"));
-                let page = read_with_select_retry(api, path, self.body, headers).await?;
+                let page =
+                    read_with_select_retry(api, path, self.body, sort_order, headers).await?;
                 Ok(list_answer(kind, page, skip.as_ref(), limit.as_ref()))
             }
             McpOperation::Count => {

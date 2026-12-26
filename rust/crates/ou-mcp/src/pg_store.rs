@@ -793,7 +793,7 @@ impl PgMcpBackend {
                 tool.name
             )
         })?;
-        request.send(api, &headers).await
+        request.send(api, &ctx.sort_order, &headers).await
     }
 }
 

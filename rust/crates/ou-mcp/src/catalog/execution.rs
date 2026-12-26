@@ -42,6 +42,9 @@ pub struct ToolExecutionContext {
     pub can_write: bool,
     /// True if caller is an API key master admin.
     pub is_master_admin: bool,
+    /// The columns the call's `sort` names, in the order the call names them, which its
+    /// arguments, read into a [`Map`], do not keep. Empty when it names one at most.
+    pub sort_order: Vec<String>,
 }
 
 impl std::fmt::Debug for ToolExecutionContext {
@@ -63,6 +66,7 @@ impl std::fmt::Debug for ToolExecutionContext {
             .field("permissions", &self.permissions)
             .field("can_write", &self.can_write)
             .field("is_master_admin", &self.is_master_admin)
+            .field("sort_order", &self.sort_order)
             .finish()
     }
 }

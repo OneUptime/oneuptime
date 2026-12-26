@@ -190,13 +190,13 @@ async fn run(
     match tool.operation {
         McpOperation::List => {
             let path = format!("/api{crud_path}/get-list?skip={skip}&limit={limit}");
-            let page = read_with_select_retry(api, &path, body, &headers).await?;
+            let page = read_with_select_retry(api, &path, body, &ctx.sort_order, &headers).await?;
             let (skip, limit) = (json!(skip), json!(limit));
             Ok(list_answer(kind, page, Some(&skip), Some(&limit)))
         }
         McpOperation::Count => {
             let path = format!("/api{crud_path}/count");
-            let counted = read_with_select_retry(api, &path, body, &headers).await?;
+            let counted = read_with_select_retry(api, &path, body, &[], &headers).await?;
             Ok(count_answer(kind, &counted))
         }
         _ => Err(not_run().into()),
