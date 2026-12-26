@@ -449,6 +449,18 @@ fn refused(refusal: ChatRefusal) -> DomainError {
     }
 }
 
+/// Resolves the record that the page the notification `id` is of is about, as its person: what
+/// a key does that is pressed on a call which offers it.
+pub(crate) async fn resolve_record_of(
+    state: &IncidentsDomainState,
+    id: Uuid,
+) -> Result<CustomChannelActionAnswer, DomainError> {
+    let gone = || DomainError::BadData("This page is gone.".to_string());
+    let pool = state.incidents_store.pg_pool().ok_or_else(gone)?;
+    let notification = read_notification(pool, id).await?.ok_or_else(gone)?;
+    resolve(state, pool, &notification).await
+}
+
 /// Resolves the record the page is about as the person (`WorkspaceMemberActions`): with what
 /// they may do in the project now, read as they read it, moved into the project's resolved
 /// state by the state timeline row the Dashboard's state panel writes - so it is refused where

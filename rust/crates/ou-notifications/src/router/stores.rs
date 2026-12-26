@@ -643,7 +643,7 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         Ok(false)
     }
 
-    /// Applies a provider keypress (`"1"` acknowledge, `"2"`/`"3"` pass on) as a key pressed on
+    /// Applies a provider keypress (`"1"` acknowledge, `"2"` pass on) as a key pressed on
     /// Twilio's call is applied: by the incidents domain once the server has set it
     /// ([`PgNotificationDataStore::with_keypad_answers`]); else to `UserOnCallLogTimeline`
     /// through the records' service - so its hooks draw the run's chat message and the step's
@@ -655,6 +655,12 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         _digit: &str,
     ) -> Result<bool, DbError> {
         Ok(false)
+    }
+
+    /// Resolves the incident or alert a page is about, as its person, which the calls through a
+    /// SIP voice gateway offer as well. Nothing when it is resolved then, else why not.
+    async fn resolve_record_of_page(&self, _timeline_id: &str) -> Result<Option<String>, DbError> {
+        Ok(None)
     }
 
     /// Records a verified provider email delivery/bounce/spam event on `EmailLog`,

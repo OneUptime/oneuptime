@@ -79,6 +79,10 @@ impl OnCallKeypadAnswers for Keys {
         Ok(false)
     }
 
+    async fn resolve(&self, _: Uuid) -> Result<Option<String>, DbError> {
+        Ok(None)
+    }
+
     async fn press(&self, press: KeyPress<'_>) -> Result<Option<AfterKey>, DbError> {
         let key = press.key.map(str::to_owned);
         self.0.lock().push((press.timeline_id, key));
