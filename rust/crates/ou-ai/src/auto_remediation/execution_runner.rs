@@ -54,7 +54,7 @@ use super::command_tools::{
 };
 use super::feed::{say, FixNote};
 use super::fix_run::{run_fix, FixRun, FixRunEnd};
-use super::lasting_fix;
+use super::lasting_fix::{self, repositories_of_rule};
 use super::plan_runner::{
     complete_quietly, end_as_error, executed, mcp_servers, retry, rule_ai_context, signal_brief,
     PlanningFix,
@@ -235,6 +235,8 @@ pub(super) async fn execute_command_plan(
         mcp,
         mcp_call_tool: None,
         preferred_provider,
+        code_repositories: repositories_of_rule(pool, project_id, fix.auto_remediation_rule_id)
+            .await,
     };
 
     match run_fix(services, fix_run, attempt, move |analysis| async move {

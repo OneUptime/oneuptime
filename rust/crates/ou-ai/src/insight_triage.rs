@@ -25,6 +25,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::Json;
 use chrono::{DateTime, Duration, Utc};
+use ou_code_host::allowance::{CodeRepositoryAllowance, EVERY_CODE_REPOSITORY, NO_CODE_REPOSITORY};
 use ou_db_pg::server_products::ProductKey;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -645,6 +646,66 @@ const MAX_FAILED_TRIAGES: i64 = 3;
 /// How many insights one look reads (`TELEMETRY_AI_MAX_PROBLEMS_PER_SWEEP`).
 const MAX_INSIGHTS_PER_LOOK: i64 = 50;
 
+/// The service an insight was found in, of a row that has it as `serviceId`, `serviceName` and
+/// `labelIds`.
+fn service_of(insight: &sqlx::postgres::PgRow) -> Result<RuleService, sqlx::Error> {
+    Ok(RuleService {
+        id: insight.try_get("serviceId")?,
+        name: insight
+            .try_get::<Option<String>, _>("serviceName")?
+            .unwrap_or_default(),
+        label_ids: insight
+            .try_get::<Vec<Uuid>, _>("labelIds")?
+            .into_iter()
+            .collect(),
+    })
+}
+
+/// The code repositories the triage of an insight may read (`getTelemetryAiScope`). What a
+/// product's own AI works on is triaged with those that the matching rules of the product name,
+/// where they investigate it; what AI Insights works on, with every connected one. None when
+/// the insight or the rules cannot be read: a rule might have kept a repository out.
+pub(crate) async fn code_repositories_of_triage(
+    pool: &PgPool,
+    project_id: Uuid,
+    insight_id: Uuid,
+) -> CodeRepositoryAllowance {
+    let read = async {
+        let Some(insight) = sqlx::query(
+            r#"SELECT i."insightType", s."_id" AS "serviceId", s.name AS "serviceName",
+                      ARRAY(SELECT "labelId" FROM "ServiceLabel" WHERE "serviceId" = s."_id") AS "labelIds"
+                 FROM "AIInsight" i
+                 LEFT JOIN "Service" s ON s."_id" = i."telemetryServiceId" AND s."projectId" = $1
+                WHERE i."_id" = $2 AND i."projectId" = $1 AND i."deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(insight_id)
+        .fetch_optional(pool)
+        .await?
+        else {
+            return Ok(NO_CODE_REPOSITORY);
+        };
+        let Some(switches) = Switches::load(pool, project_id).await? else {
+            return Ok(NO_CODE_REPOSITORY);
+        };
+        let insight_type: String = insight.try_get("insightType")?;
+        Ok::<_, sqlx::Error>(match switches.who_works_on(&insight_type)? {
+            WorkedOnBy::Product(product) => {
+                let rules = telemetry_rules(pool, project_id, product.trigger).await?;
+                // What it fixes is no matter here: whether it does is asked when it does.
+                telemetry_work(&rules, &service_of(&insight)?, false)
+                    .map_or(NO_CODE_REPOSITORY, |work| work.investigation_repositories)
+            }
+            WorkedOnBy::AiInsights => EVERY_CODE_REPOSITORY,
+            WorkedOnBy::Nobody => NO_CODE_REPOSITORY,
+        })
+    };
+    read.await.unwrap_or_else(|error| {
+        tracing::error!(%project_id, %insight_id, "AI insights: could not read which code repositories the AI rules allow; triaging without code: {error}");
+        NO_CODE_REPOSITORY
+    })
+}
+
 /// Starts the triages the project's open insights wait for, the most severe first
 /// (`resweepUntriagedInsights`, `TelemetryAiRouting.sweepLane`). How many were queued.
 /// - What a product's own AI works on is triaged once, while it is still found, as the rules
@@ -753,16 +814,7 @@ pub async fn start_waiting_triages(
                         unread.insert(telemetry_rules(pool, project_id, product.trigger).await?)
                     }
                 };
-                let service = RuleService {
-                    id: insight.try_get("serviceId")?,
-                    name: insight
-                        .try_get::<Option<String>, _>("serviceName")?
-                        .unwrap_or_default(),
-                    label_ids: insight
-                        .try_get::<Vec<Uuid>, _>("labelIds")?
-                        .into_iter()
-                        .collect(),
-                };
+                let service = service_of(&insight)?;
                 let Some(work) =
                     telemetry_work(rules, &service, switches.is_fix_on(&insight_type)?)
                 else {
@@ -1081,6 +1133,9 @@ pub(crate) async fn keep_triage(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod repositories_tests;
 
 #[cfg(test)]
 mod tests {

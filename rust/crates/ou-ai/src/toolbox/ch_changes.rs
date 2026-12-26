@@ -558,8 +558,8 @@ impl PgClickHouseToolExecutor {
 
     /// `get_change_details`: fetches one `ChangeEventV1` row with resolved service name and
     /// structured attributes, and when a commit SHA is present + `code_commits` is wired,
-    /// resolves the connected repository and fetches shipped commits since the previous deploy,
-    /// PRs/MRs, authors, and touched files (`#16581`).
+    /// resolves the connected repository - one the run's AI rules allow - and fetches shipped
+    /// commits since the previous deploy, PRs/MRs, authors, and touched files (`#16581`).
     pub(super) async fn tool_ch_get_change_details_full(
         &self,
         args: &Value,
@@ -610,10 +610,11 @@ impl PgClickHouseToolExecutor {
                 .clone()
                 .or_else(crate::change_code::installed_code_host_commits);
             if let Some(commits_reader) = commits_reader {
+                let commits_reader = commits_reader.held_to(self.code_repositories.clone());
                 let (_pg_service, props) = self.pg_reader();
                 let lookup = ChangeCodeLookup {
                     db: commits_reader.db().as_ref(),
-                    commits: commits_reader.as_ref(),
+                    commits: &commits_reader,
                     project_id: self.caller.project_id,
                     props: &props,
                 };
