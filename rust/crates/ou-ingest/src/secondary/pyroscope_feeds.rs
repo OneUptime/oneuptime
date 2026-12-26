@@ -1071,7 +1071,6 @@ pub(super) async fn fivetran_webhook_ingest(
     if !verify_hmac_sha256_hex(key.secret_key.as_bytes(), &body, sig) {
         return Err(refuse());
     }
-    wait_for_room(body.len()).await.map_err(too_large_http)?;
     // Signed with the key: it is then checked as every ingest route's is.
     let policy = authenticate_http(
         state.key_store.as_ref(),
@@ -1080,6 +1079,8 @@ pub(super) async fn fivetran_webhook_ingest(
         TelemetryIngestSurface::SyncWebhooks,
     )
     .await?;
+    // Only now is it known which project it is one of.
+    wait_for_room(body.len()).await.map_err(too_large_http)?;
 
     let payload = read_json_http(&body)?.unwrap_or_else(|| json!({}));
     if let Some(ref feed_store) = state.feed_store {

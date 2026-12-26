@@ -611,6 +611,7 @@ async fn handle_otlp_post(
         lease: decode_lease,
     } = match unpack_within_budget(
         &decode_budget::global(),
+        &authorized.policy.project_id,
         signal,
         is_pb,
         &wire_bytes,

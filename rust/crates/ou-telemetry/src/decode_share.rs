@@ -22,6 +22,8 @@ tokio::task_local! {
 
 struct Share {
     budget: TelemetryDecodeByteBudget,
+    /// Whose request it is, once that is known.
+    project: Option<Arc<str>>,
     lease: DecodeByteLease,
     /// What the request takes as far as it is counted.
     counted: usize,
@@ -32,10 +34,15 @@ struct Share {
 }
 
 impl Share {
+    /// What it is a share of, and whose.
+    fn of_whom(&self) -> (TelemetryDecodeByteBudget, Option<Arc<str>>) {
+        (self.budget.clone(), self.project.clone())
+    }
+
     /// Gives back what it has.
     fn give_back(&mut self) {
         self.counted = 0;
-        self.lease = self.budget.empty_lease();
+        self.lease = self.budget.empty_lease(self.project.as_deref());
     }
 
     /// Counts `bytes` more. `false` where that is more than it has and there is no room for them.
@@ -59,7 +66,8 @@ pub async fn in_its_share<F: Future>(
 ) -> (F::Output, bool) {
     let share = Arc::new(Mutex::new(Share {
         budget: budget.clone(),
-        lease: budget.empty_lease(),
+        project: None,
+        lease: budget.empty_lease(None),
         counted: 0,
         is_unpacking: false,
         is_refused: false,
@@ -67,6 +75,12 @@ pub async fn in_its_share<F: Future>(
     let answer = SHARE.scope(Arc::clone(&share), request).await;
     let is_refused = share.lock().is_refused;
     (answer, is_refused)
+}
+
+/// Says that the request that is worked on is one of `project_id`: all of a project's requests
+/// leave a part of the budget to the others.
+pub fn share_is_of(project_id: &str) {
+    let _ = SHARE.try_with(|share| share.lock().project = Some(Arc::from(project_id)));
 }
 
 /// `work`, to be done on another thread, with the share of the request that is worked on here.
@@ -86,10 +100,9 @@ pub async fn wait_for_share(bytes: usize) -> Result<(), TelemetryDecodeBudgetTim
     };
     // Two requests that kept what they have could wait for each other.
     share.lock().give_back();
-    let budget = share.lock().budget.clone();
-    let lease = budget
-        .acquire(bytes, Some(DEFAULT_DECODE_BUDGET_TIMEOUT))
-        .await;
+    let (budget, project) = share.lock().of_whom();
+    let timeout = Some(DEFAULT_DECODE_BUDGET_TIMEOUT);
+    let lease = budget.acquire_of(project.as_deref(), bytes, timeout).await;
     let mut share = share.lock();
     share.is_refused = lease.is_err();
     share.lease = lease?;
@@ -106,8 +119,8 @@ pub async fn unpack_in_share<T, E>(
         return Ok(unpacking.await.map(|(unpacked, _)| unpacked));
     };
     share.lock().give_back();
-    let budget = share.lock().budget.clone();
-    let place = budget.place_to_unpack().await;
+    let (budget, project) = share.lock().of_whom();
+    let place = budget.place_to_unpack(project.as_deref()).await;
     share.lock().is_refused = place.is_err();
     let _place = place?;
     share.lock().is_unpacking = true;
@@ -204,6 +217,41 @@ mod tests {
         let unpacking = async { Err::<((), usize), _>("a broken body") };
         let (answer, is_refused) = in_its_share(&budget, unpack_in_share(unpacking)).await;
         assert_eq!((answer, is_refused), (Ok(Err("a broken body")), false));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_request_waits_for_the_others_of_its_project() -> Result<(), Box<dyn Error>> {
+        let budget = TelemetryDecodeByteBudget::new(8 * MB);
+        // As much as one project may have, of what is read and of the places to unpack.
+        let others = budget.acquire_of(Some("shop"), 6 * MB, None).await?;
+        let mut places = Vec::new();
+        for _ in 0..3 {
+            places.push(budget.place_to_unpack(Some("shop")).await?);
+        }
+        let waits = |project: &'static str, is_packed: bool| {
+            let request = async move {
+                share_is_of(project);
+                if is_packed {
+                    let unpacking = async { Ok::<_, &str>(((), MB)) };
+                    unpack_in_share(unpacking).await.is_ok()
+                } else {
+                    wait_for_share(MB).await.is_ok()
+                }
+            };
+            let answered = in_its_share(&budget, request);
+            async {
+                tokio::time::timeout(Duration::from_millis(50), answered)
+                    .await
+                    .is_err()
+            }
+        };
+        for is_packed in [false, true] {
+            assert!(waits("shop", is_packed).await);
+            assert!(!waits("bank", is_packed).await);
+        }
+        drop((others, places));
+        assert_eq!(budget.in_flight_bytes(), 0);
         Ok(())
     }
 
