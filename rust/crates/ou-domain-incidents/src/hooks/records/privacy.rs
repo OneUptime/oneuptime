@@ -215,7 +215,8 @@ impl NewRecord<'_> {
     }
 
     /// Opens to the project a record that was private only until the rules could be read. The
-    /// workflows that start on a create, which start for no private record, start now.
+    /// workflows that listen for a new record, which start for no private one, start once the
+    /// create's steps are done.
     async fn open(&self, created: &mut PgRow) -> Result<(), DbError> {
         let noun = self.noun();
         let said = format!(
@@ -232,18 +233,11 @@ impl NewRecord<'_> {
         ]);
         let public = object([("isPrivate", Value::Bool(false))]);
         let root = InteractionProps::root();
-        let opened = service
+        service
             .update_one_by(self.ctx.table, private, public, &root)
             .await?;
         created.insert("isPrivate".to_string(), Value::Bool(false));
         feeds::write_feed_entry(service, self.entry(said, GREEN_500), &root).await;
-        // The create itself starts them once its steps are done.
-        if self.is_resumed && opened > 0 {
-            let project_id = Some(self.record.project_id.clone());
-            service
-                .start_workflows_of_create(self.ctx.table, self.record_id, project_id)
-                .await;
-        }
         Ok(())
     }
 

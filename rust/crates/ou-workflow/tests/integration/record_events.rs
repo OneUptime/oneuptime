@@ -13,8 +13,9 @@ use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan
 use ou_config::EnvSource;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
-    find_table, InteractionProps, ListChange, ListChanges, PgRow, PgService, PgServiceConfig,
-    PlanType, SqlxPgExecutor, UpdateBy, WorkflowTriggerEmitter, WorkflowTriggerEvent,
+    find_table, DbError, InteractionProps, ListChange, ListChanges, PgRow, PgService,
+    PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, WorkflowTriggerEmitter,
+    WorkflowTriggerEvent,
 };
 use ou_testkit::TestPgDatabase;
 use ou_workers::queues::QueueName;
@@ -1292,6 +1293,97 @@ async fn a_run_whose_job_cannot_be_queued_is_refused() -> TestResult {
     let logs = run_logs(&pool, &project).await?;
     assert_eq!(logs.len(), 3);
     assert!(logs.iter().all(|log| log.status == STATUS_SCHEDULED));
+    Ok(())
+}
+
+/// Whoever goes on with a record's create tells of it again, and two servers may at the same time:
+/// each workflow that listens for it runs once, with one job.
+#[tokio::test]
+async fn a_new_records_workflows_start_once_however_often_it_is_told_of() -> TestResult {
+    let Some(app) = App::start(PgAuthSettings::default()).await? else {
+        return Ok(());
+    };
+    let pool = &app.pool;
+    let project = seed_project(pool, None, None, false).await?;
+    let listening = [
+        seed_workflow(pool, &project, "label-on-create", None, ON).await?,
+        seed_workflow(pool, &project, "label-on-create-or-update", None, ON).await?,
+    ];
+    let label = create_label(&app, &project, "Production").await?;
+    let started = run_logs(pool, &project).await?;
+    assert_eq!(started.len(), 2, "{started:?}");
+    let event = created("Label", Uuid::parse_str(&label)?, &project);
+    app.emitter.emit_create(event).await?;
+    assert_eq!(run_logs(pool, &project).await?, started);
+
+    let other = created("Label", Uuid::new_v4(), &project);
+    let told = || app.emitter.emit_create(other.clone());
+    let (a, b, c, d) = tokio::join!(told(), told(), told(), told());
+    for told in [a, b, c, d] {
+        told?;
+    }
+    let runs = run_logs(pool, &project).await?;
+    let queued = jobs(pool).await?;
+    assert_eq!((runs.len(), queued.len()), (4, 4), "{runs:?} {queued:?}");
+    for run in &runs {
+        job_of(&queued, run)?;
+    }
+    for workflow in &listening {
+        let records: BTreeSet<&str> = (runs.iter())
+            .filter(|run| run.workflow_id == *workflow)
+            .filter_map(|run| run.trigger_values.as_ref()?["data"]["_id"].as_str())
+            .collect();
+        assert_eq!(
+            records,
+            BTreeSet::from([label.as_str(), other.record_id.as_str()])
+        );
+    }
+    Ok(())
+}
+
+/// While the workflows cannot be read, or the queue takes no job, who tells of a new record hears
+/// that not all of its workflows started, and each starts once when it is told of again. A run that
+/// is refused is not one to try again.
+#[tokio::test]
+async fn a_new_records_workflows_that_do_not_start_for_now_start_later() -> TestResult {
+    let Some(app) = App::start(PgAuthSettings::default()).await? else {
+        return Ok(());
+    };
+    let pool = &app.pool;
+    let project = seed_project(pool, None, None, false).await?;
+    let workflow = seed_workflow(pool, &project, "label-on-create", None, ON).await?;
+    let event = created("Label", Uuid::new_v4(), &project);
+    for table in ["Workflow", "ou_jobs"] {
+        rename_table(pool, table, "away").await?;
+        let told = app.emitter.emit_create(event.clone()).await;
+        rename_table(pool, "away", table).await?;
+        assert!(
+            matches!(told, Err(DbError::Database(_))),
+            "{table}: {told:?}"
+        );
+        assert!(jobs(pool).await?.is_empty(), "{table}");
+    }
+    let waiting = run_logs(pool, &project).await?;
+    app.emitter.emit_create(event.clone()).await?;
+    assert_eq!(run_logs(pool, &project).await?, waiting);
+    let run = run_of(&waiting, &workflow)?;
+    let values = json!({ "data": { "_id": event.record_id } });
+    assert_scheduled(run, &values)?;
+    let queued = jobs(pool).await?;
+    assert_eq!(queued.len(), 1, "{queued:?}");
+    assert_queued(job_of(&queued, run)?, run, &values)?;
+
+    let blocked = seed_project(pool, None, None, true).await?;
+    seed_workflow(pool, &blocked, "label-on-create", None, ON).await?;
+    let event = created("Label", Uuid::new_v4(), &blocked);
+    app.emitter.emit_create(event).await?;
+    assert!(run_logs(pool, &blocked).await?.is_empty());
+    Ok(())
+}
+
+async fn rename_table(pool: &PgPool, from: &str, to: &str) -> TestResult {
+    let sql = format!("ALTER TABLE \"{from}\" RENAME TO \"{to}\"");
+    sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await?;
     Ok(())
 }
 
