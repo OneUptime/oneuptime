@@ -856,8 +856,8 @@ impl SnmpTrapHistory {
     }
 
     /// Keeps the `logs` of a trap: how many of them. One that a drop filter of its project
-    /// discards is not kept, and neither is one whose project's scrub rules cannot be read. What
-    /// cannot be kept is said in the server's log. The trap is judged all the same.
+    /// discards is not kept, and neither is one whose project's rules or retention cannot be
+    /// read. What cannot be kept is said in the server's log. The trap is judged all the same.
     async fn keep(&self, logs: Vec<LogItemV3>, now: DateTime<Utc>) -> usize {
         let mut rows = Vec::with_capacity(logs.len());
         let mut hidden = ScrubSidecars::default();

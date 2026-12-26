@@ -640,27 +640,36 @@ async fn otlp_http_all_signals_prefixes_encodings_and_error_codes() -> TestResul
         .await?;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
-    // 6. Fail-closed scrub store failure -> 503 + Retry-After: 5
-    h.scrub_store.set_unreadable("proj-1", true);
-    let resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/otlp/v1/logs")
-                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
-                .header("content-type", "application/x-protobuf")
-                .body(Body::from(sample_logs_pb()))?,
-        )
-        .await?;
-    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(
-        resp.headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok()),
-        Some("5")
-    );
-    h.scrub_store.set_unreadable("proj-1", false);
+    // 6. Scrub rules or settings of the project that cannot be read -> 503 + Retry-After: 5
+    for (are_rules, error) in [
+        (true, "scrub-rules-unavailable"),
+        (false, "project-settings-unavailable"),
+    ] {
+        h.scrub_store.set_unreadable("proj-1", are_rules);
+        h.pipeline_cfg.set_unreadable("proj-1", !are_rules);
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/otlp/v1/logs")
+                    .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                    .header("content-type", "application/x-protobuf")
+                    .body(Body::from(sample_logs_pb()))?,
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "{error}");
+        assert_eq!(
+            resp.headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok()),
+            Some("5")
+        );
+        let body = resp.into_body().collect().await?.to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&body)?;
+        assert_eq!(body["error"], error);
+    }
+    h.pipeline_cfg.set_unreadable("proj-1", false);
 
     // 7. Budget rate-limit -> 429 + Retry-After
     h.budget.set_project_total_limits(
@@ -871,25 +880,28 @@ async fn otlp_grpc_real_http2_server_all_4_signals_and_status_codes() -> TestRes
     assert!(saw_retry_info);
     h.shedder.clear_project("proj-1", BudgetSignal::Logs);
 
-    // 7. Fail-closed scrub unreadable -> UNAVAILABLE (14) WITH RetryInfo!
-    h.scrub_store.set_unreadable("proj-1", true);
-    let (_st, hdrs, trailers, _) = send_h2_grpc(
-        addr,
-        GRPC_PATH_LOGS,
-        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
-        encode_grpc_frame(&sample_logs_pb(), false),
-    )
-    .await?;
-    let code = trailers
-        .get("grpc-status")
-        .or_else(|| hdrs.get("grpc-status"))
-        .and_then(|v| v.to_str().ok());
-    assert_eq!(code, Some(GRPC_STATUS_UNAVAILABLE.to_string().as_str()));
-    assert!(trailers
-        .get("grpc-status-details-bin")
-        .or_else(|| hdrs.get("grpc-status-details-bin"))
-        .is_some());
-    h.scrub_store.set_unreadable("proj-1", false);
+    // 7. Scrub rules or settings that cannot be read -> UNAVAILABLE (14) WITH RetryInfo!
+    for are_rules in [true, false] {
+        h.scrub_store.set_unreadable("proj-1", are_rules);
+        h.pipeline_cfg.set_unreadable("proj-1", !are_rules);
+        let (_st, hdrs, trailers, _) = send_h2_grpc(
+            addr,
+            GRPC_PATH_LOGS,
+            &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+            encode_grpc_frame(&sample_logs_pb(), false),
+        )
+        .await?;
+        let code = trailers
+            .get("grpc-status")
+            .or_else(|| hdrs.get("grpc-status"))
+            .and_then(|v| v.to_str().ok());
+        assert_eq!(code, Some(GRPC_STATUS_UNAVAILABLE.to_string().as_str()));
+        assert!(trailers
+            .get("grpc-status-details-bin")
+            .or_else(|| hdrs.get("grpc-status-details-bin"))
+            .is_some());
+    }
+    h.pipeline_cfg.set_unreadable("proj-1", false);
 
     // 8. Corrupt gRPC frame -> INVALID_ARGUMENT (3)
     let (_st, hdrs, trailers, _) = send_h2_grpc(

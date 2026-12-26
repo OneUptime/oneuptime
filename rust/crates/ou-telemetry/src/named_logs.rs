@@ -14,13 +14,13 @@ use crate::otlp_codec::{
     format_retention_date, LogItemV3, ScalarEntityKeys, SecurityAddressVaultV1, SecurityUserVaultV1,
 };
 use crate::otlp_http::{
-    count_dropped, OtlpIngestService, PipelineConfigProvider, ProjectPipelineConfig,
+    count_dropped, IngestProcessError, OtlpIngestService, PipelineConfigProvider,
+    ProjectPipelineConfig,
 };
 use crate::pipeline_config::PgPipelineConfigProvider;
 use crate::pipelines::{
     bytes_of_log, CompiledDropFilter, CompiledPipeline, CompiledScrubRule, LogDropFilterService,
-    LogPipeline, LogPipelineService, LogScrubRuleService, ScrubRuleStore,
-    ScrubRulesUnreadableError, ScrubSidecars,
+    LogPipeline, LogPipelineService, LogScrubRuleService, ScrubRuleStore, ScrubSidecars,
 };
 use crate::scrub_rules::PgScrubRuleStore;
 use crate::security_vault::{
@@ -181,18 +181,18 @@ impl NamedLogFiler {
     }
 
     /// How `project_id` has its logs read, for one batch (`getLogProcessingContext`). Refused when
-    /// the project's scrub rules cannot be read (#12550): its logs are not stored without them.
-    /// Drop filters and pipelines that cannot be read are none, as on Node.
+    /// its scrub rules, drop filters, pipelines or retention cannot be read and never were
+    /// (#12550, #18869): the project's logs are not stored without them.
     pub async fn processing(
         &self,
         project_id: &str,
-    ) -> Result<NamedLogProcessing, ScrubRulesUnreadableError> {
+    ) -> Result<NamedLogProcessing, IngestProcessError> {
         let scrub_rules =
             LogScrubRuleService::load_compiled(self.scrub_rules.as_ref(), project_id).await?;
         let config = self
             .projects
             .get_project_config(project_id, BudgetSignal::Logs)
-            .await;
+            .await?;
         let times = times_read_by(&config.log_drop_filters)
             + times_read_by(&scrub_rules)
             + times_read_by(&config.log_pipelines);
@@ -234,12 +234,12 @@ impl NamedLogFiler {
         log: &mut LogItemV3,
         service_name: &str,
         now: DateTime<Utc>,
-    ) -> Result<i64, ServiceResolutionError> {
+    ) -> Result<i64, IngestProcessError> {
         let service = self.service(&log.project_id, service_name, now).await?;
         let project = self
             .projects
             .get_project_config(&log.project_id, BudgetSignal::Logs)
-            .await;
+            .await?;
         service.file(log);
         Ok(log_retention_days(
             &project,

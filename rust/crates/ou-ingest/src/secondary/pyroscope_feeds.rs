@@ -8,6 +8,7 @@ use host_collector::opamp::{
     NO_HOST_NAME_MESSAGE,
 };
 use ou_telemetry::decode_share::in_this_share;
+use ou_telemetry::otlp_http::SERVICE_UNRESOLVED_MESSAGE;
 use ou_telemetry::unpacked::{texts_bytes, Unpacked, UnpackedTooLarge};
 
 // ============================================================================
@@ -637,7 +638,12 @@ pub(super) async fn change_event_service(
     let config = otlp
         .pipeline_config
         .get_project_config(project_id, BudgetSignal::Metrics)
-        .await;
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "change events were refused");
+            let status = StatusCode::SERVICE_UNAVAILABLE;
+            json_refusal_with_retry_after(status, SERVICE_UNRESOLVED_MESSAGE, 5)
+        })?;
     let retention_days = resolve_telemetry_retention_days(
         TelemetryPillar::Metrics,
         None,
@@ -1509,6 +1515,7 @@ mod tests {
         let wal = Arc::new(WalBatchWriter::open(WalBatcherConfig::new(
             WalConfig::new(dir.path().to_path_buf()),
         ))?);
+        let projects = Arc::new(InMemoryPipelineConfigProvider::new());
         let otlp = Arc::new(OtlpIngestService {
             switch: Arc::new(TelemetryIngestionSwitch::new(false)),
             key_lookup: Arc::new(InMemoryKeyStore::default()),
@@ -1516,7 +1523,7 @@ mod tests {
             shedder: Arc::new(InMemoryQueueShedder::new()),
             budget_gate: Arc::new(InMemoryBudgetGate::new()),
             scrub_store: Arc::new(InMemoryScrubRuleStore::new()),
-            pipeline_config: Arc::new(InMemoryPipelineConfigProvider::new()),
+            pipeline_config: Arc::clone(&projects) as _,
             wal_writer: wal,
             encryption_secret: "feed-sec".to_string(),
             max_wire_bytes: 16 * 1024 * 1024,
@@ -1540,6 +1547,13 @@ mod tests {
             .map_err(|_| "an event of no service")?;
         assert!(entity.is_none());
         assert_eq!(days, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS);
+        // For how long its project keeps it cannot be read -> 503
+        projects.set_unreadable(&policy.project_id, true);
+        let refused = change_event_service(&state, &policy.project_id, "api").await;
+        assert_eq!(
+            refused.err().map(|refusal| refusal.status()),
+            Some(StatusCode::SERVICE_UNAVAILABLE)
+        );
 
         let metric_row =
             json!({"_id": "m1", "projectId": policy.project_id, "name": "oneuptime.data.check"});

@@ -113,7 +113,7 @@ pub(super) use ou_runtime::ingest_metrics::{
 pub(super) use parking_lot::Mutex;
 pub(super) use serde::Serialize;
 pub(super) use std::borrow::Cow;
-pub(super) use std::collections::HashMap;
+pub(super) use std::collections::{HashMap, HashSet};
 pub(super) use std::sync::atomic::{AtomicBool, Ordering};
 pub(super) use std::sync::{Arc, OnceLock};
 pub(super) use thiserror::Error;
@@ -187,22 +187,39 @@ pub struct ProjectPipelineConfig {
     pub max_retention_days: Option<i64>,
 }
 
+/// A project's settings for its telemetry - its filters, rules or pipelines, or how long it keeps
+/// it - cannot be read now, and this process never read them. What came in is not stored without
+/// them (#18869), but sent or tried again.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("the {what} of project {project_id} are not available")]
+pub struct SettingsUnreadableError {
+    /// The project.
+    pub project_id: String,
+    /// Which of its settings: "log drop filters".
+    pub what: &'static str,
+}
+
 /// Provider of per-project pipeline configurations.
 #[async_trait::async_trait]
 pub trait PipelineConfigProvider: Send + Sync {
     /// The configuration `signal`'s batches of `project_id` are ingested
-    /// with: none of a kind that cannot be read, as on Node.
+    /// with: what was read last while it cannot be read.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be read, and never was.
     async fn get_project_config(
         &self,
         project_id: &str,
         signal: BudgetSignal,
-    ) -> ProjectPipelineConfig;
+    ) -> Result<ProjectPipelineConfig, SettingsUnreadableError>;
 }
 
 /// In-memory `PipelineConfigProvider` for tests and local wiring.
 #[derive(Debug, Default)]
 pub struct InMemoryPipelineConfigProvider {
     configs: Mutex<HashMap<String, ProjectPipelineConfig>>,
+    unreadable: Mutex<HashSet<String>>,
 }
 
 impl InMemoryPipelineConfigProvider {
@@ -215,6 +232,17 @@ impl InMemoryPipelineConfigProvider {
     pub fn set_config(&self, project_id: impl Into<String>, config: ProjectPipelineConfig) {
         self.configs.lock().insert(project_id.into(), config);
     }
+
+    /// Whether the configuration of `project_id` cannot be read, as while a database is away.
+    pub fn set_unreadable(&self, project_id: impl Into<String>, unreadable: bool) {
+        let project_id = project_id.into();
+        let mut projects = self.unreadable.lock();
+        if unreadable {
+            projects.insert(project_id);
+        } else {
+            projects.remove(&project_id);
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -223,15 +251,18 @@ impl PipelineConfigProvider for InMemoryPipelineConfigProvider {
         &self,
         project_id: &str,
         _signal: BudgetSignal,
-    ) -> ProjectPipelineConfig {
-        self.configs
-            .lock()
-            .get(project_id)
-            .cloned()
-            .unwrap_or_else(|| ProjectPipelineConfig {
-                retention_days: 15,
-                ..ProjectPipelineConfig::default()
-            })
+    ) -> Result<ProjectPipelineConfig, SettingsUnreadableError> {
+        if self.unreadable.lock().contains(project_id) {
+            return Err(SettingsUnreadableError {
+                project_id: project_id.to_string(),
+                what: "settings",
+            });
+        }
+        let config = self.configs.lock().get(project_id).cloned();
+        Ok(config.unwrap_or_else(|| ProjectPipelineConfig {
+            retention_days: 15,
+            ..ProjectPipelineConfig::default()
+        }))
     }
 }
 
@@ -244,6 +275,9 @@ pub enum IngestProcessError {
     /// Fail-closed scrub rule unavailability -> HTTP 503 + Retry-After: 5 / gRPC UNAVAILABLE.
     #[error("{0}")]
     ScrubUnavailable(#[from] ScrubRulesUnreadableError),
+    /// The project's settings could not be read -> HTTP 503 + Retry-After: 5 / gRPC UNAVAILABLE.
+    #[error("{0}")]
+    SettingsUnavailable(#[from] SettingsUnreadableError),
     /// Bounded WAL / memory backpressure -> HTTP 503/429 + Retry-After: 5 / gRPC UNAVAILABLE.
     #[error("{0}")]
     Wal(#[from] WalWriterError),
@@ -257,7 +291,8 @@ pub enum IngestProcessError {
     TooLarge(#[from] UnpackedTooLarge),
 }
 
-/// What an ingest answers when it could not file a resource under its service.
+/// What an ingest answers when it could not file a resource under its service, or not read what
+/// its project has set for its telemetry.
 pub const SERVICE_UNRESOLVED_MESSAGE: &str =
     "Telemetry ingest temporarily unavailable. Please retry.";
 
@@ -762,10 +797,14 @@ fn refused_records_response(
                 serde_json::to_vec(&payload).unwrap_or_default(),
             )
         }
-        IngestProcessError::ServiceUnresolved(_) => {
+        IngestProcessError::ServiceUnresolved(_) | IngestProcessError::SettingsUnavailable(_) => {
             let retry_hdr = vec![(header::RETRY_AFTER, HeaderValue::from_static("5"))];
+            let error = match refusal {
+                IngestProcessError::ServiceUnresolved(_) => "service-unresolved",
+                _ => "project-settings-unavailable",
+            };
             let payload = serde_json::json!({
-                "error": "service-unresolved",
+                "error": error,
                 "message": SERVICE_UNRESOLVED_MESSAGE,
             });
             build_response(

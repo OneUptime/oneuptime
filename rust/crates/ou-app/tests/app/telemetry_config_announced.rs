@@ -67,7 +67,7 @@ impl Server {
             "MetricPipelineRule" => BudgetSignal::Metrics,
             _ => BudgetSignal::Traces,
         };
-        let config = self.config.get_project_config(project, signal).await;
+        let config = self.config.get_project_config(project, signal).await?;
         Ok(format!(
             "{:?}",
             (
