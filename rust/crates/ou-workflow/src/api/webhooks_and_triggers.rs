@@ -165,179 +165,16 @@ pub(super) fn is_empty_parsed_body(body: &Value) -> bool {
     }
 }
 
-/// qs's `arrayLimit`: a name repeated more often is an object of its values by index.
-pub(super) const QS_ARRAY_LIMIT: usize = 20;
-
-/// qs's `parameterLimit`: the parameters past it are not read.
-pub(super) const QS_PARAMETER_LIMIT: usize = 1000;
-
-/// A request's query as Express 4's `req.query` holds it, which qs parses (qs 6.17,
-/// `allowPrototypes: true`): a repeated name is the list of its values, or past
-/// [`QS_ARRAY_LIMIT`] an object of them by index; a name with no `=` is `""`; `+` is a
-/// space; a part that is no percent-encoded UTF-8 is kept as it came; and the parts past
-/// [`QS_PARAMETER_LIMIT`] are not read.
-///
-/// Not ported: qs's bracket syntax (`a[b]=c`, `a[]=1`), which nests values in objects
-/// and lists. Such a name is kept as it is written.
+/// A request's query as Express's `req.query` holds it, which qs parses (`filter[state]=open`).
 pub(super) fn express_query(raw: Option<&str>) -> Map<String, Value> {
-    qs_parse(raw.unwrap_or_default(), QS_ARRAY_LIMIT)
+    parse_query(raw.unwrap_or_default()).into()
 }
 
-/// qs's `parse` of `text` (see [`express_query`]) with the `arrayLimit` its caller sets.
-pub(super) fn qs_parse(text: &str, array_limit: usize) -> Map<String, Value> {
-    let mut query = Map::new();
-    for part in text.split('&').take(QS_PARAMETER_LIMIT) {
-        // qs splits at the first "]=" when there is one, else at the first "=".
-        let split_at = part.find("]=").map(|at| at + 1).or_else(|| part.find('='));
-        let (name, value) = match split_at {
-            Some(at) => (qs_decode(&part[..at]), qs_decode(&part[at + 1..])),
-            None => (qs_decode(part), String::new()),
-        };
-        if name.is_empty() || name == "__proto__" {
-            continue;
-        }
-        let combined = match query.remove(&name) {
-            None => Value::String(value),
-            Some(Value::Object(mut by_index)) => {
-                by_index.insert(by_index.len().to_string(), Value::String(value));
-                Value::Object(by_index)
-            }
-            Some(Value::Array(mut values)) => {
-                values.push(Value::String(value));
-                if values.len() > array_limit {
-                    let by_index = values
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, value)| (index.to_string(), value));
-                    Value::Object(by_index.collect())
-                } else {
-                    Value::Array(values)
-                }
-            }
-            Some(first) => Value::Array(vec![first, Value::String(value)]),
-        };
-        query.insert(name, combined);
-    }
-    query
-}
-
-/// qs's decoder: `+` as a space, then `decodeURIComponent`, or the text as it was when
-/// that throws.
-pub(super) fn qs_decode(text: &str) -> String {
-    let spaced = text.replace('+', " ");
-    decode_uri_component(&spaced).unwrap_or(spaced)
-}
-
-/// `decodeURIComponent`: nothing when it throws - a `%` not followed by two hex digits,
-/// or escapes that are no UTF-8.
-pub(super) fn decode_uri_component(text: &str) -> Option<String> {
-    let raw = text.as_bytes();
-    let mut bytes = Vec::with_capacity(raw.len());
-    let mut at = 0;
-    while at < raw.len() {
-        if raw[at] != b'%' {
-            bytes.push(raw[at]);
-            at += 1;
-            continue;
-        }
-        let hex = std::str::from_utf8(raw.get(at + 1..at + 3)?).ok()?;
-        bytes.push(u8::from_str_radix(hex, 16).ok()?);
-        at += 3;
-    }
-    String::from_utf8(bytes).ok()
-}
-
-/// StartServer's answer to JSON that does not parse, or whose top level is no object or
-/// list (`REQUEST_BODY_REFUSAL_MESSAGES.invalidJson`, Server/Utils/RequestBodyRefusal.ts).
-pub(super) const INVALID_JSON_BODY_MESSAGE: &str = "The request body is not valid JSON, so this did not finish. Check the JSON, and that the Content-Type header names what the body is, then send the request again.";
-
-/// StartServer's answer to a form with more fields than its parser reads
-/// (`REQUEST_BODY_REFUSAL_MESSAGES.tooManyFields`).
-pub(super) const TOO_MANY_FORM_FIELDS_MESSAGE: &str = "The form sent has more fields than OneUptime reads in one request, so this did not finish. Send fewer fields at once, or send the body as JSON.";
-
-/// A body a parser refused, answered as StartServer's error handler answers one: its
-/// status and `{ "error": <sentence> }`.
-pub(super) fn body_refusal(status: StatusCode, sentence: &str) -> Response {
-    (status, Json(json!({ "error": sentence }))).into_response()
-}
-
-/// The request's media type: its `Content-Type` without parameters, lower-cased.
-pub(super) fn media_type(headers: &HeaderMap) -> String {
-    let content_type = node_header_text(headers, "content-type").unwrap_or_default();
-    let media_type = content_type.split(';').next().unwrap_or_default();
-    media_type.trim().to_ascii_lowercase()
-}
-
-/// A request body as Node's parsers leave `req.body`: body-parser's strict JSON for
-/// `application/json`, its qs-parsed object for a form, and `{}` for any other type - or,
-/// where `reads_text` (the Webhook trigger's `WebhookRequestBody`), the JSON or else the
-/// text of a `text/plain` or `application/*+json` body.
-///
-/// Not ported: body-parser's charsets other than UTF-8 (read here as UTF-8), and the
-/// JSON value counts of `RequestBodyJson`, past which Node refuses JSON or keeps it as text.
-pub(super) fn parse_request_body(
-    headers: &HeaderMap,
-    raw: &[u8],
-    reads_text: bool,
-) -> Result<Value, Response> {
-    let media_type = media_type(headers);
-    let text = String::from_utf8_lossy(raw);
-    if media_type == "application/json" {
-        return strict_json_body(&text);
-    }
-    if media_type == "application/x-www-form-urlencoded" {
-        return form_body(&text);
-    }
-    let is_text = media_type == "text/plain"
-        || (media_type.starts_with("application/") && media_type.ends_with("+json"));
-    if reads_text && is_text {
-        return Ok(webhook_text_body(&text));
-    }
-    Ok(json!({}))
-}
-
-/// body-parser's JSON in its strict mode: an empty body is `{}`, and anything but an
-/// object or a list at the top level is refused, as JSON that does not parse is.
-pub(super) fn strict_json_body(text: &str) -> Result<Value, Response> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if text.is_empty() {
-        return Ok(json!({}));
-    }
-    match serde_json::from_str::<Value>(text) {
-        Ok(value) if value.is_object() || value.is_array() => Ok(value),
-        _ => Err(body_refusal(
-            StatusCode::BAD_REQUEST,
-            INVALID_JSON_BODY_MESSAGE,
-        )),
-    }
-}
-
-/// body-parser 1.20's extended form parser: refused past [`QS_PARAMETER_LIMIT`]
-/// parameters, and otherwise qs with an `arrayLimit` of the parameter count (at least
-/// 100), which no repeated name passes.
-pub(super) fn form_body(text: &str) -> Result<Value, Response> {
-    let parameters = text.matches('&').count() + 1;
-    if parameters > QS_PARAMETER_LIMIT {
-        return Err(body_refusal(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            TOO_MANY_FORM_FIELDS_MESSAGE,
-        ));
-    }
-    Ok(Value::Object(qs_parse(text, parameters.max(100))))
-}
-
-/// `WebhookRequestBody.fromText`: the text without its byte order mark, `{}` when blank,
-/// and the JSON it holds when that is an object or a list (how Amazon SNS posts JSON as
-/// text/plain), else the text as it is.
-pub(super) fn webhook_text_body(text: &str) -> Value {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if crate::js::js_trim(text).is_empty() {
-        return json!({});
-    }
-    match serde_json::from_str::<Value>(text) {
-        Ok(value) if value.is_object() || value.is_array() => value,
-        _ => Value::String(text.to_string()),
-    }
+/// A request's body as a route reads it (`req.body`), or the answer to one that cannot be read.
+pub(super) fn parse_request_body(headers: &HeaderMap, raw: &[u8]) -> Result<Value, Response> {
+    read_body(headers, raw, RequestBodyLimit::large())
+        .map(Value::from)
+        .map_err(IntoResponse::into_response)
 }
 
 pub(super) async fn handle_public_webhook_trigger(
@@ -358,7 +195,7 @@ pub(super) async fn handle_public_webhook_trigger(
                 "Workflow not found for the provided secret key.",
             );
         }
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => return error_answer(e),
     };
 
     // Refuse signed-webhook triggers (such as Huntress) on the unsigned webhook route!
@@ -370,9 +207,10 @@ pub(super) async fn handle_public_webhook_trigger(
         return json_err(StatusCode::BAD_REQUEST, SIGNED_WEBHOOK_WORKFLOW_MESSAGE);
     }
 
-    let parsed_body = match parse_request_body(&headers, &raw_body, true) {
-        Ok(body) => body,
-        Err(refusal) => return refusal,
+    let read = read_webhook_body(&headers, &raw_body, RequestBodyLimit::large());
+    let parsed_body = match read {
+        Ok(body) => Value::from(body),
+        Err(refusal) => return refusal.into_response(),
     };
 
     let query = express_query(raw_query.as_deref());
@@ -552,8 +390,8 @@ pub(super) async fn handle_huntress_webhook(
     // Node's raw body is what StartServer's JSON parser keeps, and only that parser keeps
     // one: it refuses JSON that does not parse before the handler runs.
     let raw_text = String::from_utf8_lossy(&raw_body);
-    let raw_text = if media_type(&headers) == "application/json" {
-        if let Err(refusal) = strict_json_body(&raw_text) {
+    let raw_text = if media_type_of(&headers) == "application/json" {
+        if let Err(refusal) = parse_request_body(&headers, &raw_body) {
             return refusal;
         }
         raw_text
@@ -572,7 +410,7 @@ pub(super) async fn handle_huntress_webhook(
             w
         }
         Ok(_) => return json_err(StatusCode::NOT_FOUND, HUNTRESS_NO_WORKFLOW_MESSAGE),
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => return error_answer(e),
     };
 
     let now = Utc::now();
@@ -609,7 +447,7 @@ pub(super) async fn handle_huntress_webhook(
         };
 
     // `JSON.parse(rawBody)`, which refuses the byte order mark the parser before it read past.
-    let Ok(body) = serde_json::from_str::<Value>(&raw_text) else {
+    let Some(body) = js_json::parse(&raw_text).map(Value::from) else {
         record_huntress_error(&state, &wf.id, HUNTRESS_INVALID_JSON_MESSAGE, now).await;
         return json_err(StatusCode::BAD_REQUEST, HUNTRESS_INVALID_JSON_MESSAGE);
     };
@@ -914,7 +752,7 @@ pub(super) async fn deliver_email(
     peer: Option<IpAddr>,
     raw_body: &[u8],
 ) -> Result<Response, Response> {
-    let body = parse_request_body(headers, raw_body, false)?;
+    let body = parse_request_body(headers, raw_body)?;
     verify_cluster_key(state, headers, peer, raw_query).await?;
     let secret_key = match body.get("secretKey") {
         Some(Value::String(key)) => crate::js::js_trim(key).to_lowercase(),
@@ -1002,7 +840,7 @@ pub(super) async fn model_trigger(
     (headers, peer): (&HeaderMap, Option<IpAddr>),
     raw_body: &[u8],
 ) -> Result<Response, Response> {
-    let body = parse_request_body(headers, raw_body, false)?;
+    let body = parse_request_body(headers, raw_body)?;
     let event = record_event.event.as_str();
     let table = match event {
         "on-create" | "on-update" | "on-delete" => find_model_table(&record_event.model_id, event),

@@ -16,7 +16,7 @@ pub(super) use axum::middleware::Next;
 pub(super) use axum::response::IntoResponse;
 pub(super) use axum::Json;
 pub(super) use bytes::Bytes;
-pub(super) use flate2::write::GzDecoder;
+pub(super) use flate2::write::{GzDecoder, ZlibDecoder};
 pub(super) use http_body_util::BodyExt as _;
 pub(super) use ou_config::EnvSource;
 pub(super) use ou_http_kit::trusting_process_roots;
@@ -1065,14 +1065,6 @@ impl io::Write for LimitedDecompressWriter {
     }
 }
 
-/// Whether a body is gzip as Node's `isGzip` (`AppBodyParsers.ts`) reads it: the
-/// `Content-Encoding` Node's HTTP parser hands over, every value joined with `", "`, *includes*
-/// `gzip`, case and all. So `x-gzip` and `gzip, br` are, and `GZIP` is not.
-fn is_gzip(headers: &HeaderMap) -> bool {
-    let mut named = headers.get_all(header::CONTENT_ENCODING).iter();
-    named.any(|value| value.as_bytes().windows(4).any(|word| word == b"gzip"))
-}
-
 /// Whether the `Content-Encoding` of `headers` says that the body is packed, in whatever way.
 fn says_packed(headers: &HeaderMap) -> bool {
     let is_packed = |value: &HeaderValue| {
@@ -1087,6 +1079,72 @@ fn says_packed(headers: &HeaderMap) -> bool {
 fn says_json(headers: &HeaderMap) -> bool {
     let content_type = headers.get(header::CONTENT_TYPE);
     is_json_body_content_type(content_type.and_then(|value| value.to_str().ok()))
+}
+
+/// How a request's body is packed, in the ways that are unpacked here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Packing {
+    Gzip,
+    Deflate,
+}
+
+impl Packing {
+    /// What the `Content-Encoding` of `headers` says, as Node reads it: gzip where it *includes*
+    /// `gzip`, case and all (`isGzip`, `AppBodyParsers.ts`), so `x-gzip` and `gzip, br` too, and
+    /// not `GZIP`; deflate where it is that one word, in any case (body-parser).
+    fn of(headers: &HeaderMap) -> Option<Self> {
+        let named: Vec<&[u8]> = headers
+            .get_all(header::CONTENT_ENCODING)
+            .iter()
+            .map(HeaderValue::as_bytes)
+            .collect();
+        let is_gzip = |value: &&[u8]| value.windows(4).any(|word| word == b"gzip");
+        match named.as_slice() {
+            values if values.iter().any(is_gzip) => Some(Self::Gzip),
+            [value] if value.trim_ascii().eq_ignore_ascii_case(b"deflate") => Some(Self::Deflate),
+            _ => None,
+        }
+    }
+}
+
+/// Unpacks a body, as it comes, into a [`LimitedDecompressWriter`].
+enum Unpacker {
+    Gzip(GzDecoder<LimitedDecompressWriter>),
+    Deflate(ZlibDecoder<LimitedDecompressWriter>),
+}
+
+impl Unpacker {
+    fn new(packing: Packing, writer: LimitedDecompressWriter) -> Self {
+        match packing {
+            Packing::Gzip => Self::Gzip(GzDecoder::new(writer)),
+            Packing::Deflate => Self::Deflate(ZlibDecoder::new(writer)),
+        }
+    }
+
+    fn unpacked(&mut self) -> &mut LimitedDecompressWriter {
+        match self {
+            Self::Gzip(decoder) => decoder.get_mut(),
+            Self::Deflate(decoder) => decoder.get_mut(),
+        }
+    }
+
+    fn write(&mut self, chunk: &[u8]) -> Result<(), GzipBodyError> {
+        let written = match self {
+            Self::Gzip(decoder) => decoder.write_all(chunk),
+            Self::Deflate(decoder) => decoder.write_all(chunk),
+        };
+        written.map_err(|_| self.unpacked().failure())
+    }
+
+    /// Ends the stream, checking what it says of itself at its end: what it held.
+    fn finish(&mut self) -> Result<&mut LimitedDecompressWriter, GzipBodyError> {
+        let ended = match self {
+            Self::Gzip(decoder) => decoder.try_finish(),
+            Self::Deflate(decoder) => decoder.try_finish(),
+        };
+        ended.map_err(|_| self.unpacked().failure())?;
+        Ok(self.unpacked())
+    }
 }
 
 /// Streaming gzip request body middleware configuration.
@@ -1119,32 +1177,34 @@ impl GzipRequestBody {
         }
 
         let writer = LimitedDecompressWriter::new(self.limit, is_json);
-        let mut decoder = GzDecoder::new(writer);
+        let mut unpacker = Unpacker::new(Packing::Gzip, writer);
 
         // Feed in 16 KiB slices so decompression bombs abort immediately without allocating full output.
         for chunk in compressed.chunks(16 * 1024) {
-            if decoder.write_all(chunk).is_err() {
-                return Err(decoder.get_mut().failure());
-            }
+            unpacker.write(chunk)?;
         }
-        Self::finish(decoder)
+        Ok(std::mem::take(&mut unpacker.finish()?.buf))
     }
 
-    /// Ends the stream (checking gzip's trailer) and hands back what it inflated to.
-    fn finish(mut decoder: GzDecoder<LimitedDecompressWriter>) -> Result<Vec<u8>, GzipBodyError> {
-        if decoder.try_finish().is_err() {
-            return Err(decoder.get_mut().failure());
-        }
-        Ok(std::mem::take(&mut decoder.get_mut().buf))
-    }
-
-    /// Streams an Axum HTTP `Body`, enforcing compressed cap, decompressed cap, and
+    /// Streams an Axum HTTP `Body` of gzip, enforcing compressed cap, decompressed cap, and
     /// incremental JSON value count chunk-by-chunk.
     pub async fn inflate_body(
         &self,
-        mut body: Body,
+        body: Body,
         declared_content_length: Option<usize>,
         is_json: bool,
+    ) -> Result<Vec<u8>, GzipBodyError> {
+        let writer = LimitedDecompressWriter::new(self.limit, is_json);
+        let unpacker = Unpacker::new(Packing::Gzip, writer);
+        self.unpack(body, declared_content_length, unpacker).await
+    }
+
+    /// [`Self::inflate_body`], packed as `unpacker` reads it.
+    async fn unpack(
+        &self,
+        mut body: Body,
+        declared_content_length: Option<usize>,
+        mut unpacker: Unpacker,
     ) -> Result<Vec<u8>, GzipBodyError> {
         if let Some(declared) = declared_content_length {
             if declared > self.limit.bytes {
@@ -1154,8 +1214,6 @@ impl GzipRequestBody {
             }
         }
 
-        let writer = LimitedDecompressWriter::new(self.limit, is_json);
-        let mut decoder = GzDecoder::new(writer);
         let mut compressed_bytes: usize = 0;
 
         while let Some(frame_res) = body.frame().await {
@@ -1170,15 +1228,13 @@ impl GzipRequestBody {
                     limit: self.limit.bytes,
                 });
             }
-            if decoder.write_all(&chunk).is_err() {
-                return Err(decoder.get_mut().failure());
-            }
+            unpacker.write(&chunk)?;
         }
 
         if compressed_bytes == 0 {
             return Ok(Vec::new());
         }
-        Self::finish(decoder)
+        Ok(std::mem::take(&mut unpacker.finish()?.buf))
     }
 
     /// Reads a body that is not compressed before its route does, as Node's body parsers
@@ -1202,8 +1258,8 @@ impl GzipRequestBody {
     ) -> Result<(Request<Body>, usize), Response<Body>> {
         let (parts, body) = req.into_parts();
         let is_json = says_json(&parts.headers);
-        let is_gzip = is_gzip(&parts.headers);
-        let mut tally = if is_gzip {
+        let packing = Packing::of(&parts.headers);
+        let mut tally = if packing.is_some() {
             JsonElementTally::of_packed_bytes(self.limit)
         } else {
             tally_of(self.limit, is_json)
@@ -1211,8 +1267,8 @@ impl GzipRequestBody {
         let sent = self.read_counting(body, &mut tally).await?;
         let memory = if sent.is_empty() {
             0
-        } else if is_gzip {
-            self.memory_unpacked(&sent, is_json)
+        } else if let Some(packing) = packing {
+            self.memory_unpacked(&sent, packing, is_json)
                 .map_err(IntoResponse::into_response)?
         } else if says_packed(&parts.headers) {
             // Some routes unpack what this guard does not: it may come to all that they take.
@@ -1223,21 +1279,20 @@ impl GzipRequestBody {
         Ok((Request::from_parts(parts, Body::from(sent)), memory))
     }
 
-    /// About how much memory gzip takes once it is unpacked and read. Nothing of it is kept.
-    fn memory_unpacked(&self, sent: &[u8], is_json: bool) -> Result<usize, GzipBodyError> {
+    /// About how much memory a packed body takes once it is unpacked and read. Nothing of it is
+    /// kept.
+    fn memory_unpacked(
+        &self,
+        sent: &[u8],
+        packing: Packing,
+        is_json: bool,
+    ) -> Result<usize, GzipBodyError> {
         let writer = LimitedDecompressWriter::that_counts(self.limit, is_json);
-        let mut decoder = GzDecoder::new(writer);
-        let mut unpack = || {
-            for chunk in sent.chunks(16 * 1024) {
-                decoder.write_all(chunk)?;
-            }
-            decoder.try_finish()
-        };
-        let is_unpacked = unpack().is_ok();
-        let unpacked = decoder.get_mut();
-        if !is_unpacked {
-            return Err(unpacked.failure());
+        let mut unpacker = Unpacker::new(packing, writer);
+        for chunk in sent.chunks(16 * 1024) {
+            unpacker.write(chunk)?;
         }
+        let unpacked = unpacker.finish()?;
         Ok(unpacked.tally.count().memory(unpacked.length))
     }
 
@@ -1270,15 +1325,16 @@ impl GzipRequestBody {
         Ok(Bytes::from(read))
     }
 
-    /// Axum middleware transparently inflating `Content-Encoding: gzip` request bodies
-    /// with decompression-bomb protection (`413` + `Connection: close`, or `400` on corrupt gzip).
+    /// Axum middleware transparently unpacking request bodies whose `Content-Encoding` says gzip
+    /// or deflate (`Packing::of`), with decompression-bomb protection (`413` +
+    /// `Connection: close`, or `400` for one that is not what the header says).
     ///
     /// A body that is not compressed is read here, and its values counted, before the route
     /// sees it ([`Self::read_body`]), whether it says its length or not: it is read no further
     /// than the chunk that passes the limit. Any body that can be JSON is counted, whatever its
     /// `Content-Type` says.
     pub async fn handle(self, req: Request<Body>, next: Next) -> Response<Body> {
-        if !is_gzip(req.headers()) {
+        let Some(packing) = Packing::of(req.headers()) else {
             let is_json = says_json(req.headers());
             let (parts, body) = req.into_parts();
             let read = match self.read_body(body, is_json).await {
@@ -1287,7 +1343,7 @@ impl GzipRequestBody {
             };
             let held = Request::from_parts(parts, Body::from(read));
             return next.run(held).await;
-        }
+        };
 
         let (mut parts, body) = req.into_parts();
         let declared_len = parts
@@ -1297,7 +1353,9 @@ impl GzipRequestBody {
             .and_then(|s| s.trim().parse::<usize>().ok());
         let is_json = says_json(&parts.headers);
 
-        match self.inflate_body(body, declared_len, is_json).await {
+        let writer = LimitedDecompressWriter::new(self.limit, is_json);
+        let unpacker = Unpacker::new(packing, writer);
+        match self.unpack(body, declared_len, unpacker).await {
             Ok(inflated) => {
                 parts.headers.remove(header::CONTENT_ENCODING);
                 parts

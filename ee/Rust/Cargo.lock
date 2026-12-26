@@ -5044,6 +5044,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-security",
  "ou-sqlx",
+ "ou-wire",
  "ou-workers",
  "parking_lot",
  "percent-encoding",

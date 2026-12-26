@@ -184,8 +184,9 @@ fn decode(text: &str) -> String {
     decode_uri_component(&spaced).unwrap_or(spaced)
 }
 
-/// `decodeURIComponent`: every `%XX` read as a byte, and the whole read as UTF-8, strictly.
-fn decode_uri_component(text: &str) -> Option<String> {
+/// `decodeURIComponent`: every `%XX` read as a byte, and the whole read as UTF-8, strictly. `None`
+/// where it throws.
+pub fn decode_uri_component(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
