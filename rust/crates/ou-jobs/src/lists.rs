@@ -8,9 +8,11 @@
 use crate::{EnqueueJob, JobError, PgJobQueue, JOBS_NOTIFY_CHANNEL};
 use chrono::{DateTime, Utc};
 use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
+use ou_runtime::own_telemetry::with_queueing_trace;
 use ou_wire::read_stored_json;
 use serde_json::{json, Value};
 use sqlx::Row;
+use std::borrow::Cow;
 use std::time::Duration;
 
 /// How often a list's job is tried before it is given up. The list outlives it: it gets another
@@ -144,7 +146,7 @@ impl PgJobQueue {
         // below are stored, so a list's ids are in the order in which its items can be read.
         let queued: Vec<bool> = sqlx::query_scalar(
             r#"INSERT INTO "ou_jobs" ("queue", "payload", "max_attempts", "waiting_dedup_key")
-               SELECT $1, jsonb_build_object('list', "list"), $3, "list"
+               SELECT $1, $4 || jsonb_build_object('list', "list"), $3, "list"
                FROM unnest($2::text[]) WITH ORDINALITY AS "lists"("list", "at")
                ORDER BY "at"
                ON CONFLICT ("queue", "waiting_dedup_key")
@@ -157,6 +159,8 @@ impl PgJobQueue {
         .bind(queue)
         .bind(&names)
         .bind(LIST_JOB_ATTEMPTS)
+        // Which trace queued the list's job: the first of those whose items it holds.
+        .bind(&*with_queueing_trace(Cow::Owned(json!({}))))
         .fetch_all(&mut *tx)
         .await?;
         sqlx::query(

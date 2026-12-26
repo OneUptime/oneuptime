@@ -4,6 +4,7 @@
 //! (used by `ServerAlerts:Standby`).
 
 use crate::queues::{QueueName, WorkerQueuesSetting, DEFAULT_JOB_TIMEOUT_MS};
+use crate::work_spans;
 use async_trait::async_trait;
 use chrono::{
     DateTime, Datelike, Duration as ChronoDuration, SecondsFormat, TimeZone, Timelike, Utc,
@@ -12,6 +13,7 @@ use ou_cache::CacheBackend;
 use ou_model_hooks::runbook::{parse_cron_field, DAY_NAMES, MONTH_NAMES};
 use ou_runtime::app_metrics::cron as cron_metrics;
 use ou_runtime::faults::caught;
+use ou_runtime::own_telemetry::{in_span, note_failure, note_in_span, note_success};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1145,16 +1147,25 @@ impl BasicCronEntry {
 
         loop {
             let started = Instant::now();
-            let ticked = caught(self.task.tick())
-                .await
-                .unwrap_or_else(|panicked| Err(panicked.to_string()));
-            let outcome = match ticked {
-                Ok(()) => cron_metrics::Outcome::Success,
-                Err(err) => {
-                    tracing::error!(job = %self.job_name, error = %err, "BasicCron tick failed");
-                    cron_metrics::Outcome::Error
+            let outcome = in_span(work_spans::of_timer(&self.job_name), async {
+                let ticked = caught(self.task.tick())
+                    .await
+                    .unwrap_or_else(|panicked| Err(panicked.to_string()));
+                let outcome = match ticked {
+                    Ok(()) => cron_metrics::Outcome::Success,
+                    Err(err) => {
+                        tracing::error!(job = %self.job_name, error = %err, "BasicCron tick failed");
+                        note_failure("CronRunError", &err, "");
+                        cron_metrics::Outcome::Error
+                    }
+                };
+                note_in_span("outcome", outcome.as_str());
+                if outcome == cron_metrics::Outcome::Success {
+                    note_success();
                 }
-            };
+                outcome
+            })
+            .await;
             cron_metrics::record_run(
                 &self.job_name,
                 cron_metrics::Runner::Timer,

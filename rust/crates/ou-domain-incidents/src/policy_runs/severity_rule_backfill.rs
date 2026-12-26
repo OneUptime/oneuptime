@@ -23,9 +23,11 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore, SemaphoreError};
 use ou_notifications::user_notification_rule_defaults::default_ladder_waits_for_channel;
 use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
+use ou_runtime::own_telemetry::with_queueing_trace;
 use ou_workers::queues::QueueName;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -787,14 +789,14 @@ async fn sweep(
 /// `AlertSeverityService.onCreateSuccess` did: it then runs within seconds rather than at the
 /// next five-minute tick. A failure is logged; the next tick picks the severity up anyway.
 pub async fn queue_backfill(pool: &PgPool, severity_id: &str) {
-    let payload = json!({ "jobName": JOB_NAME, "data": {} });
+    let payload = with_queueing_trace(Cow::Owned(json!({ "jobName": JOB_NAME, "data": {} })));
     let queued = sqlx::query(
         r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
            VALUES ($1, $2, 'queued', $3, NOW())
            ON CONFLICT DO NOTHING"#,
     )
     .bind(QueueName::Worker.as_str())
-    .bind(payload)
+    .bind(&*payload)
     .bind(format!("{JOB_NAME}:{severity_id}"))
     .execute(pool)
     .await;

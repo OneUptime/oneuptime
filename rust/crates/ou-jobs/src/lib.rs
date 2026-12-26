@@ -21,6 +21,7 @@ pub mod lock;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
+use ou_runtime::own_telemetry::with_queueing_trace;
 use ou_wire::{read_stored_json, storable_json, storable_text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -718,10 +719,11 @@ impl PgJobQueue {
     /// Counted in `queue.enqueue.count` by how it went.
     ///
     /// What PostgreSQL stores in no column, a null character, is replaced in the job's texts
-    /// ([`storable_json`]), here and in [`Self::enqueue_many`], so that no caller has to.
+    /// ([`storable_json`]), here and in [`Self::enqueue_many`], so that no caller has to. While
+    /// traces are sent, the job's data also says which one queued it ([`with_queueing_trace`]).
     pub async fn enqueue(&self, job: &EnqueueJob) -> Result<Option<i64>, JobError> {
         let delay_secs = job.delay.as_secs_f64();
-        let payload = storable_json(&job.payload);
+        let payload = with_queueing_trace(storable_json(&job.payload));
         let idempotency_key = job.idempotency_key.as_deref().map(storable_text);
         let waiting_dedup_key = job.waiting_dedup_key.as_deref().map(storable_text);
         let inserted = if job.waiting_dedup_key.is_some() && job.idempotency_key.is_none() {
@@ -1603,7 +1605,8 @@ where
     };
     for job in jobs {
         cols.queues.push(job.queue.clone());
-        cols.payloads.push(storable_json(&job.payload).into_owned());
+        let payload = with_queueing_trace(storable_json(&job.payload));
+        cols.payloads.push(payload.into_owned());
         cols.priorities.push(job.priority);
         cols.max_attempts.push(job.max_attempts.max(1));
         let storable =
@@ -1996,6 +1999,45 @@ mod tests {
             .await?;
         assert!(queue.enqueue(&job).await.is_err());
         assert_eq!(counted("error"), 1.0);
+        Ok(())
+    }
+
+    /// So that the job's own trace can go back to that of the request that queued it.
+    #[tokio::test]
+    async fn a_job_says_which_trace_queued_it() -> Result<(), Box<dyn std::error::Error>> {
+        use ou_runtime::own_telemetry::{own_telemetry_collector, take_queueing_trace};
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let queue = PgJobQueue::new(db.connect().await?);
+        queue.ensure_schema().await?;
+        let collector = own_telemetry_collector();
+        collector.configure(false, true, false, 1.0);
+        let tee = collector.tee_subscriber(tracing::Dispatch::none());
+        let _traces = tracing::subscriber::set_default(tee);
+
+        let job = EnqueueJob::new("Traced", json!({ "jobName": "Alone" }));
+        let queued = async {
+            queue.enqueue(&job).await?;
+            queue.enqueue_many(std::slice::from_ref(&job)).await?;
+            let items = vec![json!({ "id": 1 })];
+            let list = "one".to_string();
+            queue
+                .push_to_lists("Traced", &[ListItems { list, items }], 1)
+                .await
+        };
+        let request = tracing::info_span!(parent: None, "request");
+        tracing::Instrument::instrument(queued, request).await?;
+        queue.enqueue(&job).await?;
+        let request = collector.drain_spans(100);
+        let request = request.last().ok_or("the request made no span")?;
+        let queued_by = format!("00-{}-{}-01", request.trace_id, request.span_id);
+
+        let lease = Duration::from_secs(30);
+        for expected in [Some(&queued_by), Some(&queued_by), Some(&queued_by), None] {
+            let claimed = queue.claim_next("Traced", "worker-a", lease).await?;
+            let mut payload = claimed.ok_or("no job")?.payload;
+            assert_eq!(take_queueing_trace(&mut payload).as_ref(), expected);
+            assert_eq!(payload.get("_oneuptimeTraceContext"), None);
+        }
         Ok(())
     }
 

@@ -227,6 +227,7 @@ tokio-util = { version = "0.7", features = ["compat"] }
 tower = { version = "0.5", features = ["util"] }
 log = { version = "0.4", features = ["std"] }
 tracing = "0.1"
+tracing-core = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 unicode-normalization = "0.1"
 url = "2"

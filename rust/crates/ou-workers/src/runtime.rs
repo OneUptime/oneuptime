@@ -37,6 +37,7 @@ use ou_config::{ConfigWarning, EnvSource};
 use ou_jobs::{retry_backoff_for_attempt, ClaimedJob, EnqueueJob, NackOutcome};
 use ou_runtime::app_metrics::worker as worker_metrics;
 use ou_runtime::app_metrics::worker::QueueSizes;
+use ou_runtime::own_telemetry::{in_span, note_failure, take_queueing_trace};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -1005,6 +1006,7 @@ impl WorkerRuntime {
             UnknownJobAction::FailedUnrecoverable { reason } => {
                 let reason = self.no_executor_words(&job_name, reason);
                 say_job_failed(queue, &job_name, claimed.id, &reason);
+                note_failure("WorkerJobError", &reason, "");
                 let failure = job_failures::unrun_failure(
                     queue,
                     claimed,
@@ -1041,6 +1043,7 @@ impl WorkerRuntime {
             .await
     }
 
+    /// Works on a claimed job, in a trace of its own.
     pub(crate) async fn process_claimed_job_with_deadline(
         &self,
         queue: QueueName,
@@ -1048,10 +1051,31 @@ impl WorkerRuntime {
         fallback_job_name: Option<&str>,
         lease_deadline: Option<execution::JobDeadline>,
     ) -> Result<JobProcessOutcome, WorkerError> {
+        let queued_by = take_queueing_trace(&mut claimed.payload);
+        let (job_name, handler) =
+            self.resolve_claimed_job_handler(queue, &claimed.payload, fallback_job_name);
+        let span = work_spans::of_job(queue, &job_name, &claimed, queued_by.as_deref());
+        in_span(span, async {
+            let done = self
+                .work_on_claimed_job(queue, claimed, (job_name, handler), lease_deadline)
+                .await;
+            if let Err(error) = &done {
+                note_failure("WorkerError", &error.to_string(), "");
+            }
+            done
+        })
+        .await
+    }
+
+    async fn work_on_claimed_job(
+        &self,
+        queue: QueueName,
+        mut claimed: ClaimedJob,
+        (job_name, resolved_handler): (String, Option<Arc<dyn WorkerJobHandler>>),
+        lease_deadline: Option<execution::JobDeadline>,
+    ) -> Result<JobProcessOutcome, WorkerError> {
         let policy = queue.policy();
         let (base_backoff, max_backoff) = retry_backoff_of(&policy, &claimed.payload);
-        let (job_name, resolved_handler) =
-            self.resolve_claimed_job_handler(queue, &claimed.payload, fallback_job_name);
         let is_scheduled_run = claimed
             .payload
             .get("isScheduledRun")
@@ -1230,7 +1254,13 @@ impl WorkerRuntime {
                 }
             }
         };
-        counted.ended_with(res.as_ref().err());
+        match &res {
+            // Its queue runs it again: that is no failure.
+            Err(HandlerError::NotItsTurn { .. }) => {
+                counted.ended(worker_metrics::Outcome::Delayed);
+            }
+            _ => counted.ended_with(res.as_ref().err()),
+        }
 
         if lost_lease {
             // Another worker already reclaimed the lease; do not ack or fail the row we no longer own.

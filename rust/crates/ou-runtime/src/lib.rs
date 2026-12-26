@@ -686,6 +686,7 @@ pub async fn http_metrics_middleware(mut request: Request, next: Next) -> Respon
                 "http.route" = tracing::field::Empty,
                 "http.response.status_code" = tracing::field::Empty,
                 "otel.status_error" = tracing::field::Empty,
+                "otel.ended" = tracing::field::Empty,
             ))
         } else {
             None
@@ -707,10 +708,14 @@ pub async fn http_metrics_middleware(mut request: Request, next: Next) -> Respon
             span.record("http.route", route.as_str());
         }
         span.record("http.response.status_code", i64::from(status));
-        if status >= 500 {
-            let msg = format!("HTTP {status}");
-            span.record("otel.status_error", msg.as_str());
-        }
+        // An answer that is no failure says so, whatever was logged on the way to it.
+        let failure = if status >= 500 {
+            format!("HTTP {status}")
+        } else {
+            String::new()
+        };
+        span.record("otel.status_error", failure.as_str());
+        span.record("otel.ended", true);
     }
     if status >= 400
         && response
