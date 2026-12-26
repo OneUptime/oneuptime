@@ -3,6 +3,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::Compression;
+use ou_config::limits::MAX_GZIP_STREAMS;
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_ingest::auth::MemoryIngestBuffer;
 use ou_ingest::auth::{
@@ -20,7 +21,6 @@ use ou_ingest::wire::{
     write_ch_rows, write_rows_http, ProtoReader, ProtoWriter, WireCodecError,
 };
 use ou_jobs::EnqueueJob;
-use ou_security::http_guards::MAX_GZIP_STREAMS;
 use ou_telemetry::auth::{
     DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE, INVALID_INGESTION_TOKEN_MESSAGE,
     MISSING_INGESTION_TOKEN_MESSAGE,

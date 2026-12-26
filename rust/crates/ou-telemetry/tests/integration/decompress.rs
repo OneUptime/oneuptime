@@ -3,7 +3,7 @@ use std::io::Write;
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::Compression;
 use http::{HeaderMap, HeaderValue, StatusCode};
-use ou_security::http_guards::MAX_GZIP_STREAMS;
+use ou_config::limits::MAX_GZIP_STREAMS;
 use ou_telemetry::decompress::{
     build_raw_zstd_frame, check_content_length_header, check_wire_length, decompress_payload,
     decompress_payload_with_limit, is_zlib_wrapped, parse_content_encoding, parse_single_encoding,
