@@ -19,6 +19,7 @@ use aws_lc_rs::signature::{
 };
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use quick_xml::escape::unescape;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use sha1::Sha1;
@@ -226,7 +227,10 @@ pub fn parse_xml_strict(xml: &str) -> Result<XmlElement, AuthError> {
         ));
     }
 
-    let mut reader = Reader::from_str(xml);
+    // The document's own line ends are line feeds before anything is read (XML 1.0, 2.11). A
+    // carriage return written as a reference (`&#13;`) stays one.
+    let xml = xml.replace("\r\n", "\n").replace('\r', "\n");
+    let mut reader = Reader::from_str(&xml);
     reader.config_mut().check_end_names = true;
     reader.config_mut().allow_unmatched_ends = false;
 
@@ -360,8 +364,10 @@ fn build_element(
         let attr =
             attr_res.map_err(|e| AuthError::BadData(format!("Malformed XML attribute: {e}")))?;
         let key = String::from_utf8_lossy(attr.key.as_ref()).into_owned();
-        let val = attr
-            .unescape_value()
+        // A tab or a line end in a value is a space, unless it is written as a reference
+        // (XML 1.0, 3.3.3).
+        let raw = String::from_utf8_lossy(&attr.value).replace(['\t', '\n'], " ");
+        let val = unescape(&raw)
             .map_err(|e| AuthError::BadData(format!("Invalid XML attribute value: {e}")))?
             .into_owned();
         if key == "xmlns" {
@@ -550,42 +556,26 @@ fn c14n_elem(
 }
 
 fn push_escaped_c14n_attr(out: &mut String, s: &str) {
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
+    for c in s.chars() {
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '"' => out.push_str("&quot;"),
             '\t' => out.push_str("&#x9;"),
             '\n' => out.push_str("&#xA;"),
-            '\r' => {
-                if chars.peek() == Some(&'\n') {
-                    let _ = chars.next();
-                    out.push_str("&#xA;");
-                } else {
-                    out.push_str("&#xD;");
-                }
-            }
+            '\r' => out.push_str("&#xD;"),
             other => out.push(other),
         }
     }
 }
 
 fn push_escaped_c14n_text(out: &mut String, s: &str) {
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
+    for c in s.chars() {
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
-            '\r' => {
-                if chars.peek() == Some(&'\n') {
-                    let _ = chars.next();
-                    out.push('\n');
-                } else {
-                    out.push_str("&#xD;");
-                }
-            }
+            '\r' => out.push_str("&#xD;"),
             other => out.push(other),
         }
     }
@@ -1552,7 +1542,7 @@ mod tests {
             },
         );
         assert!(c14n_prefixed.contains("xmlns:p=\"urn:p\""));
-        assert!(c14n_prefixed.contains("p:k=\"a&#xA;b\""));
+        assert!(c14n_prefixed.contains("p:k=\"a&#xD;&#xA;b\""));
 
         assert!(parse_xml_strict("<a></a><b></b>").is_err());
         assert!(parse_xml_strict("<a>&bogus;</a>").is_err());
@@ -1755,6 +1745,32 @@ mod tests {
         )?;
         assert!(parse_reference_transforms(&missing_alg_tf).is_err());
 
+        Ok(())
+    }
+
+    /// The document's own line ends are line feeds, and spaces in an attribute's value; those
+    /// written as references stay what they are, in the signed form too. (The same document
+    /// read and written by xmldom and xml-crypto gives these texts.)
+    #[test]
+    fn line_ends_are_read_and_written_as_xml_says() -> Result<(), Box<dyn std::error::Error>> {
+        let doc = parse_xml_strict(
+            "<r a=\"one\r\ntwo\tthree\rfour\" b=\"&#13;&#10;&#9;\">x\r\ny\rz&#13;\nw<![CDATA[c\r\nd]]><!--e\r\nf--></r>",
+        )?;
+        assert_eq!(doc.attr("a"), Some("one two three four"));
+        assert_eq!(doc.attr("b"), Some("\r\n\t"));
+        let signed_form = canonicalize_xml(
+            &doc,
+            &C14nOptions {
+                exclusive: true,
+                with_comments: true,
+                inclusive_prefixes: Vec::new(),
+                omit_node_id: None,
+            },
+        );
+        assert_eq!(
+            signed_form,
+            "<r a=\"one two three four\" b=\"&#xD;&#xA;&#x9;\">x\ny\nz&#xD;\nwc\nd<!--e\nf--></r>"
+        );
         Ok(())
     }
 
