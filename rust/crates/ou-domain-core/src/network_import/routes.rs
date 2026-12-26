@@ -1,13 +1,14 @@
 //! What the import, naming and auto import routes do and answer
 //! (`NetworkDeviceDiscoveryImportAPI`, `NetworkDeviceNamingAPI`, `NetworkRuleRun`), for a server
 //! whose records are in PostgreSQL. Who may call each is asked here as Node asked it, beside
-//! what the routes ask of every caller.
+//! what the routes ask of every caller, and whether they may read what it is about: the scan an
+//! import was made of, or the devices it brings in.
 
 use super::auto_import::{AutoImporter, RunRefusal, AUTO_IMPORT_LOCK};
 use super::model::{ImportRow, ImportSource};
 use super::runner::ImportError;
 use super::start::Asker;
-use super::store;
+use super::store::{self, ListedImports};
 use crate::network_alert_policy_engine::MonitorPlanCheck;
 use crate::network_inventory::{
     assert_can_read_devices, assert_can_read_discovered_devices, assert_can_see_imports,
@@ -25,6 +26,7 @@ use ou_db_pg::table_permission::{
 };
 use ou_db_pg::{find_table, DatabaseRequestType, InteractionProps, PgService};
 use ou_jobs::lock::SharedLock;
+use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -49,6 +51,16 @@ impl From<ImportError> for DomainError {
             ImportError::Server(message) => Self::Internal(message),
         }
     }
+}
+
+/// Where what an import is made of is kept.
+fn table_of(source: ImportSource) -> Result<&'static PgTableDescriptor, DomainError> {
+    let name = match source {
+        ImportSource::Scan => "NetworkDeviceDiscoveryScan",
+        ImportSource::Devices => "NetworkDevice",
+        ImportSource::DiscoveredDevices => "NetworkEndpoint",
+    };
+    find_table(name).ok_or_else(|| DomainError::Internal(format!("No table {name} is known.")))
 }
 
 fn server(err: sqlx::Error) -> DomainError {
@@ -228,13 +240,43 @@ impl NetworkWork {
         }
     }
 
+    fn user_id(&self) -> Option<Uuid> {
+        let id = self.props.user_id.as_deref()?;
+        Uuid::parse_str(id.trim()).ok()
+    }
+
     fn view(&self, import: &ImportRow, all_results: bool) -> Value {
-        let user_id = self
-            .props
-            .user_id
-            .as_deref()
-            .and_then(|id| Uuid::parse_str(id.trim()).ok());
-        import.view(user_id, all_results)
+        import.view(self.user_id(), all_results)
+    }
+
+    /// Whether the caller reads every record of the project that an import of `source` may be
+    /// made of. Refused when they may read none.
+    fn reads_every(&self, source: ImportSource) -> Result<bool, DomainError> {
+        assert_can_see_source(&self.props, source)?;
+        Ok(self
+            .service
+            .reads_every_record(table_of(source)?, &self.props)?)
+    }
+
+    /// Those of `scans` that the caller reads.
+    async fn scans_read(&self, scans: &[Uuid]) -> Result<Vec<Uuid>, DomainError> {
+        let table = table_of(ImportSource::Scan)?;
+        Ok(self
+            .service
+            .ids_read_among(table, scans, &self.props)
+            .await?)
+    }
+
+    /// Whether the caller sees `import`: one of a scan, whoever reads the scan; any other, who
+    /// started it and whoever reads every record it may be made of.
+    async fn sees(&self, import: &ImportRow) -> Result<bool, DomainError> {
+        if self.reads_every(import.source())? {
+            return Ok(true);
+        }
+        Ok(match import.scan_id {
+            Some(scan) => !self.scans_read(&[scan]).await?.is_empty(),
+            None => self.user_id().is_some() && import.created_by_user_id == self.user_id(),
+        })
     }
 
     /// The import `id`, when it is the project's and the caller may see it
@@ -245,8 +287,11 @@ impl NetworkWork {
             .map_err(server)?
             .filter(|import| import.project_id == self.project_id)
             .ok_or_else(|| bad(IMPORT_NOT_FOUND))?;
-        assert_can_see_source(&self.props, import.source())?;
-        Ok(import)
+        if self.sees(&import).await? {
+            Ok(import)
+        } else {
+            Err(bad(IMPORT_NOT_FOUND))
+        }
     }
 
     /// Answers with an import as it is now.
@@ -270,11 +315,15 @@ impl NetworkWork {
         self.show_import(id, false).await
     }
 
-    /// The last import of a scan, if any.
+    /// The last import of a scan, if any that the caller may see.
     pub(crate) async fn latest_import(&self, scan_id: Uuid) -> Answer {
-        let latest = store::latest_of_scan(&self.pool, self.project_id, scan_id)
-            .await
-            .map_err(server)?;
+        let latest = if self.scans_read(&[scan_id]).await?.is_empty() {
+            None
+        } else {
+            store::latest_of_scan(&self.pool, self.project_id, scan_id)
+                .await
+                .map_err(server)?
+        };
         Ok(Json(json!({
             "import": latest.map(|import| self.view(&import, false)),
         })))
@@ -283,26 +332,40 @@ impl NetworkWork {
     /// The imports under way that the caller may see.
     pub(crate) async fn active_imports(&self) -> Answer {
         let may_see = |source: ImportSource| assert_can_see_source(&self.props, source).is_ok();
+        let of_others = [ImportSource::DiscoveredDevices, ImportSource::Devices];
         let sees_scans = may_see(ImportSource::Scan);
-        let sees_others =
-            may_see(ImportSource::DiscoveredDevices) || may_see(ImportSource::Devices);
-        if !sees_scans && !sees_others {
+        if !sees_scans && !of_others.into_iter().any(may_see) {
             assert_can_see_imports(&self.props)?;
         }
-        let active = store::active_imports(
-            &self.pool,
-            self.project_id,
-            sees_scans,
-            sees_others,
-            ACTIVE_LIST_LIMIT,
-        )
-        .await
-        .map_err(server)?;
-        let views: Vec<Value> = active
-            .iter()
-            .filter(|import| may_see(import.source()))
-            .map(|import| self.view(import, false))
-            .collect();
+        let mut listed = ListedImports {
+            of_scans: Some(Vec::new()),
+            of_others: false,
+            started_by: self.user_id(),
+        };
+        if sees_scans {
+            listed.of_scans = if self.reads_every(ImportSource::Scan)? {
+                None
+            } else {
+                let scans = store::scans_being_imported(&self.pool, self.project_id)
+                    .await
+                    .map_err(server)?;
+                Some(self.scans_read(&scans).await?)
+            };
+        }
+        for source in of_others {
+            listed.of_others |= may_see(source) && self.reads_every(source)?;
+        }
+        let active = store::active_imports(&self.pool, self.project_id, &listed, ACTIVE_LIST_LIMIT)
+            .await
+            .map_err(server)?;
+        let mut views = Vec::new();
+        for import in &active {
+            let source = import.source();
+            // The statement has left the scans' out that they do not read.
+            if may_see(source) && (source == ImportSource::Scan || self.sees(import).await?) {
+                views.push(self.view(import, false));
+            }
+        }
         Ok(Json(json!({ "imports": views })))
     }
 

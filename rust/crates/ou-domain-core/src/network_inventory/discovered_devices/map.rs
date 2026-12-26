@@ -66,7 +66,7 @@ pub(super) struct MapChange {
     unchanged_ids: Vec<Uuid>,
     /// Monitored: the map draws the network device itself, so there is nothing to hide.
     monitored_ids: Vec<Uuid>,
-    /// Gone since the list was read.
+    /// Gone since the list was read, or not the person's to read.
     not_found_ids: Vec<Uuid>,
 }
 

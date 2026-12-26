@@ -35,6 +35,8 @@ mod site_hierarchy;
 mod told_change;
 mod topology;
 
+pub(crate) use rbac::{assert_caller_may_read_row, enriched_props, pg_service_for};
+
 use openstack_cloud::*;
 use openstack_links::*;
 use session_file::log_session_file;

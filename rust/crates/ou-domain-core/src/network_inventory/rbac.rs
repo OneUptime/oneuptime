@@ -23,7 +23,7 @@ const VISIBILITY_ID_CHUNK_SIZE: usize = 200;
 
 /// Returns the hook-aware `PgService` attached to `state`, or constructs a `PgService` backed by
 /// `pool` with the server's encryption and billing configuration.
-pub(super) fn pg_service_for(state: &CoreDomainState, pool: &PgPool) -> Arc<PgService> {
+pub(crate) fn pg_service_for(state: &CoreDomainState, pool: &PgPool) -> Arc<PgService> {
     state.records.clone().unwrap_or_else(|| {
         Arc::new(build_pg_service(
             pool,
@@ -35,7 +35,7 @@ pub(super) fn pg_service_for(state: &CoreDomainState, pool: &PgPool) -> Arc<PgSe
 }
 
 /// Enriches `props` with team memberships and pins tenant scoping to `project_id`.
-pub(super) async fn enriched_props(
+pub(crate) async fn enriched_props(
     pool: &PgPool,
     props: &InteractionProps,
     project_id: &str,
@@ -196,7 +196,7 @@ pub(super) async fn caller_can_delete_row(
 
 /// Refuses a caller who may not read record `id` of `table_name` in `project_id`, returning
 /// `NotFound(not_found)` when the row does not exist or is hidden by label/`Owned`/tenant scope.
-pub(super) async fn assert_caller_may_read_row(
+pub(crate) async fn assert_caller_may_read_row(
     state: &CoreDomainState,
     table_name: &str,
     id: &str,

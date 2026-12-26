@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::network_parity::iso_from_ms;
+use crate::state::PacketCaptureRecord;
 use ou_base_api::wire_response::encode_row_for_wire;
 use ou_db_pg::FindBy;
 
@@ -1332,6 +1333,41 @@ pub(super) async fn probe_add_to_existing_monitors(
 // PacketCaptureAPI Handlers (Stop + Download with FileOwnership & Audit-Before-Bytes)
 // ============================================================================
 
+/// The project's capture `capture_id`, when the caller's grants of `permissions`, those the action
+/// asks for, reach it, and their read of captures does, where they hold one. One they do not reach
+/// is refused as one the project does not have.
+async fn require_packet_capture(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    capture_id: &str,
+    permissions: &[&str],
+) -> Result<PacketCaptureRecord, DomainError> {
+    let refusal = || DomainError::BadData(PACKET_CAPTURE_NOT_FOUND_MESSAGE.to_string());
+    let capture = state
+        .store
+        .get_packet_capture(project_id, capture_id)
+        .await?
+        .ok_or_else(refusal)?;
+    let Some(pool) = state.store.pg_pool() else {
+        return Ok(capture);
+    };
+    let captures = find_table("PacketCapture").ok_or_else(|| {
+        DomainError::Internal("PacketCapture table missing from schema.".to_string())
+    })?;
+    let id = Uuid::parse_str(&capture.id).map_err(|_| refusal())?;
+    let mut caller = enrich_props_for_project(pool, props, project_id).await?;
+    caller.is_multi_tenant_request = false;
+    let reached = pg_service_for_monitors(state, pool)
+        .ids_reached_by(captures, &[id], &caller, permissions)
+        .await?;
+    if reached.is_empty() {
+        Err(refusal())
+    } else {
+        Ok(capture)
+    }
+}
+
 /// Node's refusal of a capture that is no longer running.
 pub(super) fn capture_already_finished() -> DomainError {
     DomainError::BadData(PACKET_CAPTURE_ALREADY_FINISHED_MESSAGE.to_string())
@@ -1356,11 +1392,8 @@ pub(super) async fn packet_capture_stop(
         PACKET_CAPTURE_STOP_REFUSED_MESSAGE,
     )?;
 
-    let capture = state
-        .store
-        .get_packet_capture(&project_id, &cid)
-        .await?
-        .ok_or_else(|| DomainError::BadData(PACKET_CAPTURE_NOT_FOUND_MESSAGE.to_string()))?;
+    let stop = PACKET_CAPTURE_STOP_PERMISSIONS;
+    let capture = require_packet_capture(&state, &props, &project_id, &cid, stop).await?;
     // Only a running capture is asked to stop (Node's
     // `PacketCaptureService.requestStop`): its `stopRequestedAt` is set, the
     // first time only, and it stays Running until its probe, which reads
@@ -1413,11 +1446,8 @@ pub(super) async fn packet_capture_download(
         PACKET_CAPTURE_DOWNLOAD_REFUSED_MESSAGE,
     )?;
 
-    let capture = state
-        .store
-        .get_packet_capture(&project_id, &cid)
-        .await?
-        .ok_or_else(|| DomainError::BadData(PACKET_CAPTURE_NOT_FOUND_MESSAGE.to_string()))?;
+    let download = PACKET_CAPTURE_DOWNLOAD_PERMISSIONS;
+    let capture = require_packet_capture(&state, &props, &project_id, &cid, download).await?;
 
     if capture.status != "Completed" {
         return Err(DomainError::BadData(

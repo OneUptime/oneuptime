@@ -11,11 +11,14 @@ use super::runner::{ORIGIN_SCHEDULE, STATUS_UNDONE};
 use super::scheduler::{self, scheduled_hours_this_month, start_of_utc_month};
 use crate::DomainError;
 use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{find_table, InteractionProps, PgService};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
+
+/// What a schedule that is not there answers, and one that whoever asks does not read.
+pub(super) const SCHEDULE_NOT_FOUND: &str = "This schedule was not found.";
 
 /// The rows read for one summary, at most.
 const MAX_READ: i64 = 2000;
@@ -220,9 +223,11 @@ pub async fn read(
     }))
 }
 
-/// What an off-hours schedule picks now, and what it leaves running and why.
+/// What an off-hours schedule picks now, and what it leaves running and why: of the resources
+/// that `reader` reads through `service`.
 pub async fn preview(
     pool: &PgPool,
+    (service, reader): (&PgService, &InteractionProps),
     project_id: Uuid,
     schedule_id: Uuid,
     now: DateTime<Utc>,
@@ -230,14 +235,20 @@ pub async fn preview(
     let schedule = scheduler::load_schedule(pool, schedule_id, project_id)
         .await
         .map_err(read_failed)?
-        .ok_or_else(|| DomainError::NotFound("This schedule was not found.".to_string()))?;
+        .ok_or_else(|| DomainError::NotFound(SCHEDULE_NOT_FOUND.to_string()))?;
     let picks = scheduler::pick(pool, &schedule)
         .await
         .map_err(read_failed)?;
     let hours = schedule.hours();
+    let picked: Vec<Uuid> = picks.picked.iter().map(|it| it.resource_id).collect();
+    let resources = find_table("CloudResource")
+        .ok_or_else(|| DomainError::Internal("CloudResource is not a known table.".into()))?;
+    let read = service.ids_read_among(resources, &picked, reader).await?;
+    let read: HashSet<Uuid> = read.into_iter().collect();
     let resources: Vec<Value> = picks
         .picked
         .iter()
+        .filter(|picked| read.contains(&picked.resource_id))
         .map(|picked| {
             let mut resource = json!({
                 "cloudResourceId": picked.resource_id.to_string(),

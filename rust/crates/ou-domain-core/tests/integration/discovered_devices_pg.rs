@@ -3,12 +3,12 @@
 //! what hiding a device from the network map and showing it again writes.
 
 use super::network_pages_pg::{
-    ask, assert_answered_as_node_does, nobody_yet, server, server_for, sign_in, TestResult, OWNER,
-    PROJECT,
+    ask, assert_answered_as_node_does, nobody_yet, server, server_for, sign_in, sign_in_holding,
+    TestResult, OWNER, PROJECT,
 };
 use axum::Router;
 use ou_db_pg::testing::fresh_pool;
-use ou_db_pg::{PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor};
+use ou_db_pg::{PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor, UserPermission};
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -455,5 +455,67 @@ async fn a_person_sees_and_changes_what_their_roles_let_them() -> TestResult {
     let route = "/network-discovered-device/show-everything-on-map";
     let shown = ask(&app, &shows_devices, route, &json!({})).await?;
     assert_eq!(shown, (200, json!({ "changed": 4 })));
+    Ok(())
+}
+
+/// The network device that carries the label saw the devices 1, 4, 6, 11, 12 and 15 to 19.
+#[tokio::test]
+async fn a_role_limited_to_a_label_works_with_the_devices_it_reads() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    seen_devices(&pool).await?;
+    let people = nobody_yet();
+    let label = "70000000-0000-4000-8000-000000000001";
+    let holds = vec![
+        UserPermission::allow("ReadNetworkEndpoint").with_labels([label]),
+        UserPermission::allow("ReadNetworkTopologySuppression"),
+        UserPermission::allow("CreateNetworkTopologySuppression"),
+        UserPermission::allow("DeleteNetworkTopologySuppression"),
+        UserPermission::allow("CreateNetworkDevice"),
+    ];
+    let token = sign_in_holding(&people, OWNER, holds)?;
+    let app = server_for(&pool, people, None);
+
+    let list = json!({ "show": "all", "sort": "name", "limit": 100 });
+    let read = [18, 12, 19, 17, 15, 16, 11, 1, 6, 4];
+    // Those the page selects with one press, and those it lists.
+    assert_eq!(numbers(&app, &token, &list).await?, read);
+    let (status, page) = ask(&app, &token, "/network-discovered-device/list", &list).await?;
+    let rows = page["rows"].as_array().into_iter().flatten();
+    let rows: Vec<&Value> = rows.map(|row| &row["id"]).collect();
+    assert_eq!((status, json!(rows)), (200, json!(read.map(device))));
+
+    // The tenth is on the map, the third is off it.
+    let before = hidden_nodes(&pool, PROJECT).await?;
+    let asked = json!({ "endpointIds": [device(1), device(10), device(15)] });
+    let route = "/network-discovered-device/hide-from-map";
+    let (status, hidden) = ask(&app, &token, route, &asked).await?;
+    assert_eq!(status, 200, "{hidden}");
+    assert_eq!(hidden["changedIds"], json!([device(1), device(15)]));
+    assert_eq!(hidden["notFoundIds"], json!([device(10)]));
+    let mut off = before.clone();
+    off.extend([1, 15].map(|number| format!("endpoint:{}", device(number))));
+    assert_eq!(hidden_nodes(&pool, PROJECT).await?, off);
+    let asked = json!({ "endpointIds": [device(1), device(3), device(15)] });
+    let route = "/network-discovered-device/show-on-map";
+    let (status, shown) = ask(&app, &token, route, &asked).await?;
+    assert_eq!(status, 200, "{shown}");
+    assert_eq!(shown["notFoundIds"], json!([device(3)]));
+    assert_eq!(hidden_nodes(&pool, PROJECT).await?, before);
+
+    // An import of both has the one they read.
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    let settings = json!({ "alerting": "None" });
+    let asked = json!({ "endpointIds": [device(10), device(15)], "settings": settings });
+    let route = "/network-device-discovery-import/start-from-discovered-devices";
+    let (status, started) = ask(&app, &token, route, &asked).await?;
+    assert_eq!(status, 200, "{started}");
+    let hosts: Value = sqlx::query_scalar(r#"SELECT "hosts" FROM "NetworkDeviceDiscoveryImport""#)
+        .fetch_one(&pool)
+        .await?;
+    let hosts = hosts.as_array().into_iter().flatten();
+    let addresses: Vec<&Value> = hosts.map(|host| &host["ipAddress"]).collect();
+    assert_eq!(addresses, [&json!("10.0.0.110")]);
     Ok(())
 }

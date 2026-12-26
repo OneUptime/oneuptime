@@ -5,6 +5,9 @@ use super::monitor_routes::{assert_member_may_change_templates, require_project_
 use super::template_sync::{assert_can_delete_template_when_done, enqueue_run_template_changes};
 use ou_workers::executors::monitors::{stop_template_change, MONITOR_NOT_REACHED_STOPPED};
 
+/// `NetworkDeviceAutoImportRule`, for a server whose records are in memory.
+const AUTO_IMPORT_RULE: ModelPermissions =
+    ModelPermissions::from_ir(ou_schema_ir::table_permissions::NETWORK_DEVICE_AUTO_IMPORT_RULE);
 const TEMPLATE_CHANGE_NEEDS_USER_MESSAGE: &str = "Changing monitors' template acts as the person who asks for it, so it needs a person signed in to the project.";
 const MAX_MONITORS_PER_TEMPLATE_CHANGE: usize = 10_000;
 
@@ -564,11 +567,28 @@ pub(in super::super) async fn template_change_auto_import_monitors(
         DatabaseRequestType::Read,
         SEE_TEMPLATE_CHANGES_REFUSED_MESSAGE,
     )?;
+    let refusal = || DomainError::BadData(AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE.to_string());
     let rule = state
         .store
         .get_auto_import_rule(&project_id, &rid)
         .await?
-        .ok_or_else(|| DomainError::BadData(AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE.to_string()))?;
+        .ok_or_else(refusal)?;
+    let reads_the_rule = caller_can_reach_record(
+        &state,
+        &props,
+        &project_id,
+        RecordReachTarget {
+            table_name: "NetworkDeviceAutoImportRule",
+            record_id: &rule.id,
+            op: DatabaseRequestType::Read,
+            fallback_model: &AUTO_IMPORT_RULE,
+            fallback_label_ids: &[],
+        },
+    )
+    .await?;
+    if !reads_the_rule {
+        return Err(refusal());
+    }
     let changes = state
         .store
         .list_monitor_template_changes(&project_id)
