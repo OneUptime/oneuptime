@@ -871,23 +871,66 @@ impl ModelHooks for HolidayCalendarHooks {
     }
 }
 
-pub(super) fn validate_holiday_dates(starts_on: &str, ends_on: &str) -> Result<(), DbError> {
-    let start = NaiveDate::parse_from_str(starts_on.trim(), "%Y-%m-%d").map_err(|_| {
-        DbError::BadData("startsOn must be a calendar date (YYYY-MM-DD).".to_string())
-    })?;
-    let end = NaiveDate::parse_from_str(ends_on.trim(), "%Y-%m-%d").map_err(|_| {
-        DbError::BadData("endsOn must be a calendar date (YYYY-MM-DD).".to_string())
-    })?;
-    if end < start {
-        return refuse("endsOn must be on or after startsOn.");
+/// What is said of a holiday's day that is written in another form, or is no day.
+const HOLIDAY_DAY_FORM: &str = "Write a holiday's days as YYYY-MM-DD, such as 2026-12-25.";
+
+/// A day of a holiday, written `YYYY-MM-DD`. A reader of dates alone takes fewer digits too, and a
+/// short year for one of the first century.
+fn holiday_day(text: &str) -> Result<NaiveDate, DbError> {
+    let is_written_out = text.len() == 10
+        && text.bytes().enumerate().all(|(at, byte)| match at {
+            4 | 7 => byte == b'-',
+            _ => byte.is_ascii_digit(),
+        });
+    match NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+        Ok(day) if is_written_out => Ok(day),
+        _ => refuse(HOLIDAY_DAY_FORM),
     }
-    let span = (end - start).num_days() + 1;
-    if span > HOLIDAY_MAX_LENGTH_IN_DAYS {
+}
+
+/// Refuses days that make no holiday: the last before the first, or more than a year of them
+/// (`HolidayCalendarUtil.getProblem`).
+fn check_holiday_days(starts_on: &str, ends_on: &str) -> Result<(), DbError> {
+    let (first, last) = (holiday_day(starts_on)?, holiday_day(ends_on)?);
+    if last < first {
+        return refuse("A holiday's last day cannot be before its first day.");
+    }
+    if (last - first).num_days() >= HOLIDAY_MAX_LENGTH_IN_DAYS {
         return refuse(format!(
-            "A holiday can last at most {HOLIDAY_MAX_LENGTH_IN_DAYS} days."
+            "A holiday can last at most {HOLIDAY_MAX_LENGTH_IN_DAYS}\u{a0}days."
         ));
     }
     Ok(())
+}
+
+/// A day of a holiday as a write gives it, trimmed: `None` where it does not name it, and an empty
+/// text where it empties it.
+fn written_day(data: &PgRow, column: &str) -> Result<Option<String>, DbError> {
+    match data.get(column) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(String::new())),
+        Some(Value::String(day)) => Ok(Some(js::trim(day).to_string())),
+        // What is no text is no day.
+        Some(_) => refuse(HOLIDAY_DAY_FORM),
+    }
+}
+
+/// A day of a holiday as it is stored.
+fn stored_day<'a>(holiday: &'a PgRow, column: &str) -> &'a str {
+    js::trim(holiday.get(column).and_then(Value::as_str).unwrap_or(""))
+}
+
+/// The day `holidays` start on: the last one, too, of a holiday whose last day is emptied. One
+/// update writes one day, so they have to start on the same.
+fn first_day_of(holidays: &[PgRow]) -> Result<&str, DbError> {
+    let mut first_days = holidays.iter().map(|row| stored_day(row, "startsOn"));
+    let first = first_days.next().unwrap_or_default();
+    if first_days.any(|day| day != first) {
+        return refuse(
+            "Write each holiday's last day on its own: these holidays start on different days.",
+        );
+    }
+    Ok(first)
 }
 
 pub(super) struct HolidayHooks {
@@ -939,21 +982,12 @@ impl ModelHooks for HolidayHooks {
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         name_holiday(&mut create_by.data)?;
-        let starts_on = create_by
-            .data
-            .get("startsOn")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let ends_on = create_by
-            .data
-            .get("endsOn")
-            .and_then(Value::as_str)
-            .unwrap_or(&starts_on)
-            .trim()
-            .to_string();
-        validate_holiday_dates(&starts_on, &ends_on)?;
+        let starts_on = written_day(&create_by.data, "startsOn")?.unwrap_or_default();
+        // A holiday of one day can leave its last day out.
+        let ends_on = written_day(&create_by.data, "endsOn")?
+            .filter(|day| !day.is_empty())
+            .unwrap_or_else(|| starts_on.clone());
+        check_holiday_days(&starts_on, &ends_on)?;
         create_by
             .data
             .insert("startsOn".to_string(), json!(starts_on));
@@ -1018,28 +1052,32 @@ impl ModelHooks for HolidayHooks {
         if update_by.data.contains_key("name") {
             name_holiday(&mut update_by.data)?;
         }
+        let is_from_link = |row: &PgRow| row.get("isFromCalendarLink") == Some(&Value::Bool(true));
+        if !update_by.props.is_root && rows.iter().any(is_from_link) {
+            return refuse(
+                "Holidays synced from a calendar link cannot be edited directly. Update the linked calendar instead.",
+            );
+        }
+
+        let starts_on = written_day(&update_by.data, "startsOn")?;
+        let mut ends_on = written_day(&update_by.data, "endsOn")?;
+        if ends_on.as_deref() == Some("") {
+            // Without a last day it is a holiday of one day.
+            ends_on = match &starts_on {
+                Some(starts_on) => Some(starts_on.clone()),
+                None => Some(first_day_of(&rows)?.to_string()),
+            };
+        }
         let mut entries = Vec::new();
         for row in &rows {
-            if !update_by.props.is_root && row.get("isFromCalendarLink") == Some(&Value::Bool(true))
-            {
-                return refuse(
-                    "Holidays synced from a calendar link cannot be edited directly. Update the linked calendar instead.",
-                );
-            }
-            let starts = update_by
-                .data
-                .get("startsOn")
-                .and_then(Value::as_str)
-                .or_else(|| row.get("startsOn").and_then(Value::as_str))
-                .unwrap_or("");
-            let ends = update_by
-                .data
-                .get("endsOn")
-                .and_then(Value::as_str)
-                .or_else(|| row.get("endsOn").and_then(Value::as_str))
-                .unwrap_or(starts);
-            if update_by.data.contains_key("startsOn") || update_by.data.contains_key("endsOn") {
-                validate_holiday_dates(starts, ends)?;
+            if starts_on.is_some() || ends_on.is_some() {
+                // The holiday as the update leaves it.
+                let first = starts_on.as_deref();
+                let last = ends_on.as_deref();
+                check_holiday_days(
+                    first.unwrap_or_else(|| stored_day(row, "startsOn")),
+                    last.unwrap_or_else(|| stored_day(row, "endsOn")),
+                )?;
             }
             if let (Some(row_id), Some(cid)) = (
                 row.get("_id")
@@ -1050,6 +1088,11 @@ impl ModelHooks for HolidayHooks {
                     .and_then(|s| Uuid::parse_str(&s).ok()),
             ) {
                 entries.push((row_id, cid));
+            }
+        }
+        for (column, day) in [("startsOn", starts_on), ("endsOn", ends_on)] {
+            if let Some(day) = day {
+                update_by.data.insert(column.to_string(), json!(day));
             }
         }
         Ok(OnUpdate::with_carry_forward(
