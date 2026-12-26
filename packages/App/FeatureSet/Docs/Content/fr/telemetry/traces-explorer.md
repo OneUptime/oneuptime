@@ -127,6 +127,8 @@ Une opération, ce sont les spans d'un même nom dans un service, comme `GET /or
 | **Opération en échec** | Au moins 20 spans de l'opération ont échoué, 5 % ou plus d'entre eux, et les échecs les plus récents disent pourquoi, avec une exception ou un message d'erreur. | Corrige la cause de l'échec. |
 | **Traçage manquant** | Les traces ne disent pas pourquoi : chacun des 500 spans ou plus d'un service était la racine de sa trace, sans aucun span du service en dessous, une requête lente a passé 60 % ou plus de son temps (et 500 ms ou plus) dans un span sous lequel rien n'est tracé, ou les échecs d'une opération n'ont enregistré ni message d'erreur ni exception. | Ajoute le traçage qui manque. |
 
+Chaque heure, OneUptime lit en détail jusqu'à trois services pour chaque sorte de problème : trois avec des opérations lentes, trois avec des opérations en échec et trois sans spans à l'intérieur de leurs requêtes. Dans chacun, il regarde les deux opérations les plus lentes et les deux qui échouent le plus. Quand davantage de services ont un problème, les heures suivantes continuent avec ceux lus il y a le plus longtemps, et un service qui n'a pas encore été lu passe en premier.
+
 OneUptime AI n'ouvre de lui-même la pull request d'une opération en échec qu'une fois qu'il a trouvé le code en cause. Un échec qui vient d'ailleurs, comme une dépendance en panne, n'obtient aucune pull request, sauf si quelqu'un en demande une avec **Corriger avec l'IA**.
 
 ### L'activer

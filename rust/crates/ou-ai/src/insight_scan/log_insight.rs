@@ -35,15 +35,16 @@ use crate::code_fix::span_tree::normalize_span_name;
 
 /// The window each look reads: the last hour, as the Logs viewer opens on.
 pub const LOG_INSIGHT_WINDOW_MINUTES: i64 = 60;
-/// The services the first read lists, busiest first.
-pub const LOG_INSIGHT_MAX_SERVICES_READ: usize = 200;
+/// The services the first read lists, busiest first. The project's hosts and clusters are among
+/// them, so there is room for many more than it has services.
+pub const LOG_INSIGHT_MAX_SERVICES_READ: usize = 10_000;
 /// The severities an error log is logged at.
 pub const LOG_INSIGHT_ERROR_SEVERITIES: [&str; 2] = ["Error", "Fatal"];
 /// Error log: a service's fewest Error and Fatal lines in the hour for its messages to be read,
 /// and a message's for it to be filed.
 pub const LOG_INSIGHT_MIN_ERROR_LOGS: f64 = 20.0;
 pub const LOG_INSIGHT_MIN_ERROR_PATTERN_COUNT: f64 = 20.0;
-/// The services read for error logs on each look, the most errors first.
+/// The services read for error logs on each look.
 pub const LOG_INSIGHT_MAX_ERROR_SERVICES: usize = 3;
 /// A service's messages read on each look, and the error logs it keeps.
 pub const LOG_INSIGHT_ERROR_PATTERN_ROWS: u32 = 10;
@@ -62,7 +63,7 @@ pub const LOG_INSIGHT_MIN_FAILED_SAMPLE_SIZE: usize = 5;
 /// The newest minutes of the hour a failed request is not read from: a line it logged a moment
 /// ago may not be read in yet.
 pub const LOG_INSIGHT_INGEST_GRACE_MINUTES: i64 = 5;
-/// The services read for silent failures, the most failures first.
+/// The services read for silent failures on each look.
 pub const LOG_INSIGHT_MAX_SILENT_FAILURE_SERVICES: usize = 3;
 /// The failing operations of a service read for silent failures.
 pub const LOG_INSIGHT_SILENT_OPERATIONS_PER_SERVICE: usize = 2;
@@ -236,14 +237,14 @@ pub fn traced_log_percent(log_count: f64, traced_log_count: f64) -> f64 {
     log_count.min(traced) / log_count * 100.0
 }
 
-/// The readings past `gate`, heaviest by `weight` first, then the busiest, then by id, cut to
-/// `limit`: their ids (`byWeightThenId`, `withoutExcluded`, `toIds`).
+/// The readings past `gate`, heaviest by `weight` first, then the busiest, then by id: their ids
+/// (`byWeightThenId`, `withoutExcluded`, `toIds`). Which of them a look reads is
+/// [`super::turns`]'s to say.
 fn pick_services(
     readings: &[LogServiceReading],
     excluded_service_ids: &HashSet<String>,
     gate: impl Fn(&LogServiceReading) -> bool,
     weight: impl Fn(&LogServiceReading) -> f64,
-    limit: usize,
 ) -> Vec<String> {
     let mut kept: Vec<&LogServiceReading> = readings
         .iter()
@@ -260,7 +261,6 @@ fn pick_services(
             .then_with(|| read_id(&a.service_id).cmp(&read_id(&b.service_id)))
     });
     kept.into_iter()
-        .take(limit)
         .map(|reading| read_id(&reading.service_id))
         .collect()
 }
@@ -276,7 +276,6 @@ pub fn pick_error_log_services(
         excluded_service_ids,
         |reading| reading.error_log_count >= LOG_INSIGHT_MIN_ERROR_LOGS,
         |reading| reading.error_log_count,
-        LOG_INSIGHT_MAX_ERROR_SERVICES,
     )
 }
 
@@ -300,7 +299,6 @@ pub fn pick_no_trace_context_services(
         excluded_service_ids,
         is_missing_trace_context,
         |reading| reading.log_count,
-        LOG_INSIGHT_MAX_TRACE_CONTEXT_SERVICES,
     )
 }
 
@@ -320,7 +318,6 @@ pub fn pick_silent_failure_services(
                 && !is_missing_trace_context(reading)
         },
         |reading| reading.failed_span_count,
-        LOG_INSIGHT_MAX_SILENT_FAILURE_SERVICES,
     )
 }
 
@@ -334,7 +331,6 @@ pub fn pick_noisy_log_services(
         excluded_service_ids,
         |reading| reading.log_count >= LOG_INSIGHT_MIN_NOISY_SERVICE_LOGS,
         |reading| reading.log_count,
-        LOG_INSIGHT_MAX_NOISY_SERVICES,
     )
 }
 

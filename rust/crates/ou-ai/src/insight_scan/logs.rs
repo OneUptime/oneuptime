@@ -7,10 +7,11 @@
 //! 1. every service's logs over the hour - all of them, the errors and the ones with a trace id
 //!    (one read of three columns) - and its spans and failed spans from its traces (served by a
 //!    projection), joined by the service;
-//! 2. for the few services that pass the gates, at most: the messages of the three with the
-//!    most errors (and where their lines were logged), the failing operations of the three
-//!    whose failures may go unlogged (their most recent failed requests, then the service's
-//!    lines in those requests), and a sample of up to 100,000 lines of the three busiest.
+//! 2. for a few of the services that pass the gates, at most: the messages of three with errors
+//!    (and where their lines were logged), the failing operations of three whose failures may go
+//!    unlogged (their most recent failed requests, then the service's lines in those requests),
+//!    and a sample of up to 100,000 lines of three busy ones. They take turns
+//!    ([`super::turns`]), so that every service past a gate is read.
 //!
 //! Deterministic: no LLM anywhere here. Read as OneUptime with the project pinned, as every
 //! detector: the services whose telemetry holds a company AI tool's private chats are left out.
@@ -44,8 +45,10 @@ use super::log_insight::{
     LogInsightKind, LogInsightWindow, LogLoggingGap, LogPatternReading, LogServiceReading,
     LogSilenceVerdict, LOG_INSIGHT_ERROR_PATTERN_ROWS, LOG_INSIGHT_ERROR_SEVERITIES,
     LOG_INSIGHT_FAILED_SAMPLE_SIZE, LOG_INSIGHT_INGEST_GRACE_MINUTES,
-    LOG_INSIGHT_MAX_SERVICES_READ, LOG_INSIGHT_NOISY_PATTERN_ROWS, LOG_INSIGHT_NOISY_SAMPLE_SIZE,
-    LOG_INSIGHT_SAMPLE_TRACE_IDS, LOG_INSIGHT_SILENT_OPERATIONS_PER_SERVICE,
+    LOG_INSIGHT_MAX_ERROR_SERVICES, LOG_INSIGHT_MAX_NOISY_SERVICES, LOG_INSIGHT_MAX_SERVICES_READ,
+    LOG_INSIGHT_MAX_SILENT_FAILURE_SERVICES, LOG_INSIGHT_MAX_TRACE_CONTEXT_SERVICES,
+    LOG_INSIGHT_NOISY_PATTERN_ROWS, LOG_INSIGHT_NOISY_SAMPLE_SIZE, LOG_INSIGHT_SAMPLE_TRACE_IDS,
+    LOG_INSIGHT_SILENT_OPERATIONS_PER_SERVICE,
 };
 use super::log_pattern::{push_pattern_equality, push_pattern_expression};
 use super::trace_insight::{
@@ -56,7 +59,9 @@ use super::traces::{
     to_failed_span_sample, to_operation_reading, ClickHouseTraceReads, OperationRow, OperationSort,
     ServiceSpanHealth, SpanRow, TraceReads,
 };
+use super::turns::{services_past, PastGate, Turns};
 use super::{clickhouse_time, DetectorContext, InsightCandidate};
+use crate::telemetry_ai::lanes::TelemetryAiLane;
 
 /// The fewest characters a message's search words need to narrow a search
 /// (`SEARCH_TEXT_MIN_LENGTH`).
@@ -77,9 +82,6 @@ pub const LOG_EXCEPTION_ATTRIBUTE_KEYS: [&str; 3] = [
 pub const LOG_CODE_FILE_ATTRIBUTE_KEYS: [&str; 2] = ["code.filepath", "code.file.path"];
 pub const LOG_CODE_FUNCTION_ATTRIBUTE_KEYS: [&str; 2] = ["code.function", "code.function.name"];
 pub const LOG_CODE_LINE_ATTRIBUTE_KEYS: [&str; 2] = ["code.lineno", "code.line.number"];
-
-/// The most services the log health read groups (`LOG_HEALTH_MAX_ROWS`).
-const LOG_HEALTH_MAX_ROWS: u32 = 1000;
 
 /// The most code locations a message's read returns (`CODE_LOCATION_LIMIT`).
 const CODE_LOCATION_LIMIT: u32 = 3;
@@ -442,9 +444,10 @@ pub fn no_trace_context_evidence(
 }
 
 /// The look at a project's logs (Node's `LogProblemDetector.lookNow`): every finding of the three
-/// kinds, services that cannot be read left out.
+/// kinds in the services whose turn it is, services that cannot be read left out.
 pub async fn look_at_logs(
     reads: &dyn LogReads,
+    turns: &mut Turns,
     project_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<Vec<InsightCandidate>, String> {
@@ -462,39 +465,47 @@ pub async fn look_at_logs(
     let log_health = log_health?;
     // The traces only add what logs cannot say alone: without them the logs' own findings are
     // still read.
+    let spans_missing = span_health.is_err();
     let span_health = span_health.unwrap_or_else(|error| {
         tracing::error!(project_id = %project_id, error = %error, "LogProblemDetector: the project's spans could not be read - only what its logs say alone is looked for");
         Vec::new()
     });
     let readings = to_service_readings(&log_health, &span_health);
 
-    let errors = pick_error_log_services(&readings, &excluded);
-    let silent = pick_silent_failure_services(&readings, &excluded);
-    let no_trace_context = pick_no_trace_context_services(&readings, &excluded);
-    let noisy = pick_noisy_log_services(&readings, &excluded);
-    let mut service_ids: Vec<String> = Vec::new();
-    for id in errors
-        .iter()
-        .chain(&silent)
-        .chain(&no_trace_context)
-        .chain(&noisy)
-    {
-        if !service_ids.contains(id) {
-            service_ids.push(id.clone());
-        }
+    let mut gates = [
+        PastGate {
+            services: pick_error_log_services(&readings, &excluded),
+            reads: LOG_INSIGHT_MAX_ERROR_SERVICES,
+        },
+        PastGate {
+            services: pick_silent_failure_services(&readings, &excluded),
+            reads: LOG_INSIGHT_MAX_SILENT_FAILURE_SERVICES,
+        },
+        PastGate {
+            services: pick_no_trace_context_services(&readings, &excluded),
+            reads: LOG_INSIGHT_MAX_TRACE_CONTEXT_SERVICES,
+        },
+        PastGate {
+            services: pick_noisy_log_services(&readings, &excluded),
+            reads: LOG_INSIGHT_MAX_NOISY_SERVICES,
+        },
+    ];
+    // Only ids that are the project's services: a host's id is none, and takes no turn.
+    let names = reads
+        .service_names(project_id, &services_past(&gates))
+        .await?;
+    for gate in &mut gates {
+        gate.services.retain(|id| names.contains_key(id));
     }
-    if service_ids.is_empty() {
-        return Ok(Vec::new());
-    }
+    let [errors, silent, no_trace_context, noisy] = &gates;
 
-    // Only ids that are the project's services: a host's id is none.
-    let names = reads.service_names(project_id, &service_ids).await?;
     let readings_by_id: HashMap<&str, &LogServiceReading> = readings
         .iter()
         .map(|reading| (reading.service_id.as_str(), reading))
         .collect();
     let mut candidates = Vec::new();
-    for service_id in &service_ids {
+    let mut read: HashMap<String, bool> = HashMap::new();
+    for service_id in &turns.whose_turn(&gates) {
         let (Some(name), Some(reading)) = (
             names.get(service_id),
             readings_by_id.get(service_id.as_str()).copied(),
@@ -511,13 +522,16 @@ pub async fn look_at_logs(
             },
             window,
             reading,
-            has_errors: errors.contains(service_id),
-            may_fail_silently: silent.contains(service_id),
-            lacks_trace_context: no_trace_context.contains(service_id),
-            is_busy: noisy.contains(service_id),
+            has_errors: errors.services.contains(service_id),
+            may_fail_silently: silent.services.contains(service_id),
+            lacks_trace_context: no_trace_context.services.contains(service_id),
+            is_busy: noisy.services.contains(service_id),
         };
-        candidates.extend(look_at_service(reads, &look).await);
+        let (found, is_answered) = look_at_service(reads, &look).await;
+        candidates.extend(found);
+        read.insert(service_id.clone(), is_answered);
     }
+    turns.note(now, &gates, &read, spans_missing);
     Ok(candidates)
 }
 
@@ -536,9 +550,15 @@ struct ServiceLook<'a> {
 
 /// `lookAtService`: one service's findings - its error logs first, then the logging it lacks,
 /// then its noisy log, at most two, one and one. Each kind's read failing leaves the others.
-async fn look_at_service(reads: &dyn LogReads, look: &ServiceLook<'_>) -> Vec<InsightCandidate> {
+/// And whether every read was answered.
+async fn look_at_service(
+    reads: &dyn LogReads,
+    look: &ServiceLook<'_>,
+) -> (Vec<InsightCandidate>, bool) {
     let mut found: Vec<LogInsightEvidence> = Vec::new();
-    let failed = |kind: &str, error: String| {
+    let mut is_answered = true;
+    let mut failed = |kind: &str, error: String| {
+        is_answered = false;
         tracing::error!(
             project_id = %look.project_id,
             service_id = %look.service_id,
@@ -570,10 +590,11 @@ async fn look_at_service(reads: &dyn LogReads, look: &ServiceLook<'_>) -> Vec<In
             Err(error) => failed("noisy log", error),
         }
     }
-    found
+    let candidates = found
         .iter()
         .map(|evidence| build_candidate(look.service_id, look.service_name, evidence))
-        .collect()
+        .collect();
+    (candidates, is_answered)
 }
 
 /// `readErrorLogs`: a service's error logs worth filing, each with where its lines were logged.
@@ -805,7 +826,12 @@ impl LaneLook for LogLook {
             pool: ctx.pool,
             clickhouse,
         };
-        look_at_logs(&reads, ctx.project_id, ctx.now).await
+        let mut turns = Turns::load(ctx, TelemetryAiLane::Log).await?;
+        let found = look_at_logs(&reads, &mut turns, ctx.project_id, ctx.now).await?;
+        if let Some(cache) = ctx.kept {
+            turns.keep(cache, ctx.project_id).await;
+        }
+        Ok(found)
     }
 }
 
@@ -865,7 +891,7 @@ fn trace_window(start: DateTime<Utc>, end: DateTime<Utc>) -> TraceInsightWindow 
 /// `getServiceLogHealth`'s grouped rows, one per service - busiest first, then by id - cut to
 /// the limit (`toServiceLogHealth`).
 pub fn to_service_log_health(rows: &[Value], limit: usize) -> Vec<ServiceLogHealth> {
-    let mut by_service: Vec<ServiceLogHealth> = Vec::new();
+    let mut by_service: HashMap<String, ServiceLogHealth> = HashMap::new();
     for row in rows {
         let entity_id = text(row, "entityId").trim().to_lowercase();
         let count = number(row, "cnt");
@@ -874,33 +900,26 @@ pub fn to_service_log_health(rows: &[Value], limit: usize) -> Vec<ServiceLogHeal
         }
         let errors = number(row, "errorCnt");
         let traced = number(row, "tracedCnt");
-        let index = match by_service
-            .iter()
-            .position(|health| health.primary_entity_id == entity_id)
-        {
-            Some(index) => index,
-            None => {
-                by_service.push(ServiceLogHealth {
-                    primary_entity_id: entity_id,
-                    log_count: 0.0,
-                    error_log_count: 0.0,
-                    traced_log_count: 0.0,
-                });
-                by_service.len() - 1
-            }
-        };
-        let health = &mut by_service[index];
+        let health = by_service
+            .entry(entity_id)
+            .or_insert_with_key(|entity_id| ServiceLogHealth {
+                primary_entity_id: entity_id.clone(),
+                log_count: 0.0,
+                error_log_count: 0.0,
+                traced_log_count: 0.0,
+            });
         health.log_count += count;
         health.error_log_count += if errors.is_finite() { errors } else { 0.0 };
         health.traced_log_count += if traced.is_finite() { traced } else { 0.0 };
     }
-    by_service.sort_by(|a, b| {
+    let mut services: Vec<ServiceLogHealth> = by_service.into_values().collect();
+    services.sort_by(|a, b| {
         b.log_count
             .total_cmp(&a.log_count)
             .then_with(|| a.primary_entity_id.cmp(&b.primary_entity_id))
     });
-    by_service.truncate(limit);
-    by_service
+    services.truncate(limit);
+    services
 }
 
 /// `attributes['a']`, else `attributes['b']`, ... (`firstSetAttribute`): the attribute names are
@@ -1056,7 +1075,10 @@ impl LogReads for ClickHouseLogReads<'_> {
             .push_sql(" AND time < ")
             .push_param(ChParamType::DateTime64, clickhouse_time(window.end))
             .push_sql(" AND retentionDate >= now() GROUP BY entityId ORDER BY cnt DESC LIMIT ")
-            .push_param(ChParamType::UInt64, LOG_HEALTH_MAX_ROWS.to_string());
+            .push_param(
+                ChParamType::UInt64,
+                LOG_INSIGHT_MAX_SERVICES_READ.to_string(),
+            );
         Ok(to_service_log_health(
             &self.rows(&statement).await?,
             LOG_INSIGHT_MAX_SERVICES_READ,

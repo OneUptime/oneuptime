@@ -127,6 +127,8 @@ En operasjon er en tjenestes spans med samme navn, for eksempel `GET /orders`. O
 | **Feilende operasjon** | Minst 20 av operasjonens spans feilet, 5 % eller flere av dem, og de siste feilene sier hvorfor, med et unntak eller en feilmelding. | Retter årsaken til at den feiler. |
 | **Manglende sporing** | Sporene kan ikke si hvorfor: hver av en tjenestes 500 eller flere spans var roten i sporet sitt, uten noe span fra tjenesten under seg, en treg forespørsel brukte 60 % eller mer av tiden sin (og 500 ms eller mer) i ett span uten noe sporet under seg, eller en operasjons feil registrerte verken en feilmelding eller et unntak. | Legger til sporingen som mangler. |
 
+Hver time leser OneUptime opptil tre tjenester grundig for hver type problem: tre med trege operasjoner, tre med feilende operasjoner og tre uten spans inne i forespørslene sine. I hver ser den på de to tregeste operasjonene og de to som feiler mest. Har flere tjenester et problem, fortsetter de neste timene med dem det er lengst siden ble lest, og en tjeneste som ennå ikke er lest, kommer først.
+
 OneUptime AI åpner bare selv pull-forespørselen for en feilende operasjon når den finner koden som har skylden. En feil som kommer fra et annet sted, for eksempel en avhengighet som er nede, får ingen pull-forespørsel med mindre noen ber om en med **Fiks med AI**.
 
 ### Slå det på
