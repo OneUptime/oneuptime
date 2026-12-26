@@ -278,15 +278,30 @@ pub(super) fn build_evaluator_and_store(
     lock: Arc<dyn DistributedLock>,
 ) -> Result<(PgMonitorEvaluator, Arc<InMemoryCoreStore>), Box<dyn Error + Send + Sync>> {
     let store = Arc::new(InMemoryCoreStore::new());
+    let evaluator = PgMonitorEvaluator::new(
+        pool.clone(),
+        Arc::new(statuses_in(&store)),
+        records_on(pool)?,
+        lock,
+    );
+    Ok((evaluator, store))
+}
+
+/// Writes the monitors' statuses to `store`.
+pub(super) fn statuses_in(store: &Arc<InMemoryCoreStore>) -> CoreStatusWriter {
     let resolver = Arc::new(InMemoryAuthResolver::new(concat!(
         "wave2d",
         "-monitor-test"
     )));
-    let domain_state = Arc::new(CoreDomainState::with_in_memory_providers(
+    CoreStatusWriter::new(Arc::new(CoreDomainState::with_in_memory_providers(
         CoreDomainConfig::default(),
         resolver,
         store.clone(),
-    ));
+    )))
+}
+
+/// The monitors' incidents and alerts on `pool`, which have states as the server gives them.
+pub(super) fn records_on(pool: &PgPool) -> Result<MonitorRecords, Box<dyn Error + Send + Sync>> {
     let mut hooks = PgHookRegistry::new();
     let hook_impl = Arc::new(RecordStateHooks { pool: pool.clone() });
     for table in [
@@ -306,14 +321,11 @@ pub(super) fn build_evaluator_and_store(
             ..PgServiceConfig::default()
         },
     ));
-    let records = MonitorRecords::new(pool.clone(), service, &EnvSource::new());
-    let evaluator = PgMonitorEvaluator::new(
+    Ok(MonitorRecords::new(
         pool.clone(),
-        Arc::new(CoreStatusWriter::new(domain_state)),
-        records,
-        lock,
-    );
-    Ok((evaluator, store))
+        service,
+        &EnvSource::new(),
+    ))
 }
 
 pub(super) async fn seed_monitor(
