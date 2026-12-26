@@ -314,16 +314,16 @@ volumes:
 ```
 :::
 
-## What a probe needs to ping
+## Hvad en sonde skal bruge for at pinge
 
-The probe's image runs as user `65532`, not as root. Docker, and Kubernetes with most container runtimes, give a container the `NET_RAW` capability, and the image hands it on to `ping`, network discovery and packet captures. A probe started with one of the commands above needs nothing more.
+Sondens image kører som brugeren `65532`, ikke som root. Docker, og Kubernetes med de fleste containerruntimes, giver en container capability'en `NET_RAW`, og imaget giver den videre til `ping`, netværksopdagelse og pakkeopsamlinger. En sonde, der er startet med en af kommandoerne ovenfor, har ikke brug for andet.
 
-A probe that cannot ping says so on its page, under **Self-Checks**, with the reason. It needs one of these:
+En sonde, der ikke kan pinge, siger det på sin side under **Selvtjek** med begrundelsen. Den har brug for en af disse:
 
-- **The `NET_RAW` capability.** Add it with `--cap-add NET_RAW` in Docker, `cap_add` in Docker Compose or `securityContext.capabilities.add` in Kubernetes. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
-- **A `net.ipv4.ping_group_range` that includes its user.** With host networking the host's value counts: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`. In Kubernetes, set it under `securityContext.sysctls` of the probe's pod. This is enough for Ping and IP monitors and for discovery, not for packet captures.
+- **Capability'en `NET_RAW`.** Tilføj den med `--cap-add NET_RAW` i Docker, `cap_add` i Docker Compose eller `securityContext.capabilities.add` i Kubernetes. Med en Docker-udgivelse før 26 skal du udelade `no-new-privileges`: den holder capability'en fra enhver anden bruger end root.
+- **En `net.ipv4.ping_group_range`, der omfatter dens bruger.** Med værtsnetværk er det værtens værdi, der gælder: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`. I Kubernetes sætter du den under `securityContext.sysctls` i sondens pod. Det er nok til Ping- og IP-monitorer og til opdagelse, men ikke til pakkeopsamlinger.
 
-A receiver on a port below 1024, such as UDP 162 for SNMP traps, needs the `NET_BIND_SERVICE` capability in the same way, or a `net.ipv4.ip_unprivileged_port_start` no higher than the port.
+En modtager på en port under 1024, såsom UDP 162 til SNMP-traps, har på samme måde brug for capability'en `NET_BIND_SERVICE` eller en `net.ipv4.ip_unprivileged_port_start`, der ikke er højere end porten.
 
 ## Opdater en sonde
 

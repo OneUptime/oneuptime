@@ -51,7 +51,7 @@ sequenceDiagram
 | Сеть хоста | Позволяет зонду видеть собственные интерфейсы хоста и зеркальный порт. Без неё зонд видит только сеть своего контейнера. |
 | Возможность `NET_RAW` | Позволяет tcpdump захватывать пакеты. Docker выдаёт её по умолчанию. Стандарт Pod Security «restricted» в Kubernetes её убирает, поэтому добавьте её. |
 
-The official probe image runs as a user other than root (`65532`) and hands `NET_RAW` on to `tcpdump`, so the container needs no root. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
+Официальный образ зонда работает не от имени root, а от имени другого пользователя (`65532`), и передаёт `NET_RAW` программе `tcpdump`, поэтому контейнеру root не нужен. С выпуском Docker до 26 уберите `no-new-privileges`: этот параметр не даёт возможность никому, кроме root.
 
 :::tabs
 @tab Docker
@@ -212,7 +212,7 @@ spec:
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump не смог открыть интерфейс. Дайте контейнеру зонда возможность `NET_RAW`: `--cap-add NET_RAW` в Docker, `cap_add` в Docker Compose, `securityContext.capabilities.add` в Kubernetes.
 
-If the container has the capability and the capture still fails, the capability does not reach the probe: its image is older than release 18.8, or `no-new-privileges` keeps it out with a Docker release before 26. Update the image and leave out `no-new-privileges`, or run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
+Если у контейнера есть эта возможность, а захват всё равно не удаётся, значит, она не доходит до зонда: его образ старше выпуска 18.8 или с выпуском Docker до 26 её не пропускает `no-new-privileges`. Обновите образ и уберите `no-new-privileges` либо запустите и контейнер от имени root (`--user root` в Docker, `user: root` в Docker Compose, `securityContext.runAsUser: 0` в Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

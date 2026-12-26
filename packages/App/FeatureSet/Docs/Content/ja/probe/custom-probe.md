@@ -314,16 +314,16 @@ volumes:
 ```
 :::
 
-## What a probe needs to ping
+## プローブが ping するために必要なもの
 
-The probe's image runs as user `65532`, not as root. Docker, and Kubernetes with most container runtimes, give a container the `NET_RAW` capability, and the image hands it on to `ping`, network discovery and packet captures. A probe started with one of the commands above needs nothing more.
+プローブのイメージは root ではなく、ユーザー `65532` で実行されます。Docker と、ほとんどのコンテナランタイムを使う Kubernetes は、コンテナに `NET_RAW` ケーパビリティを付与し、イメージはそれを `ping`、ネットワークの検出、パケットキャプチャに渡します。上のコマンドのいずれかで起動したプローブには、ほかに何も必要ありません。
 
-A probe that cannot ping says so on its page, under **Self-Checks**, with the reason. It needs one of these:
+ping できないプローブは、そのページの **セルフチェック** に理由とともにそのことを表示します。次のいずれかが必要です。
 
-- **The `NET_RAW` capability.** Add it with `--cap-add NET_RAW` in Docker, `cap_add` in Docker Compose or `securityContext.capabilities.add` in Kubernetes. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
-- **A `net.ipv4.ping_group_range` that includes its user.** With host networking the host's value counts: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`. In Kubernetes, set it under `securityContext.sysctls` of the probe's pod. This is enough for Ping and IP monitors and for discovery, not for packet captures.
+- **`NET_RAW` ケーパビリティ。** Docker では `--cap-add NET_RAW`、Docker Compose では `cap_add`、Kubernetes では `securityContext.capabilities.add` で追加します。26 より前の Docker では `no-new-privileges` を外してください。これがあると、root 以外のユーザーはケーパビリティを使えません。
+- **そのユーザーを含む `net.ipv4.ping_group_range`。** ホストネットワークではホストの値が使われます: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`。Kubernetes では、プローブのポッドの `securityContext.sysctls` で設定します。Ping モニターと IP モニター、検出にはこれで十分ですが、パケットキャプチャには足りません。
 
-A receiver on a port below 1024, such as UDP 162 for SNMP traps, needs the `NET_BIND_SERVICE` capability in the same way, or a `net.ipv4.ip_unprivileged_port_start` no higher than the port.
+SNMP トラップの UDP 162 のような 1024 未満のポートで受信するには、同じように `NET_BIND_SERVICE` ケーパビリティか、そのポート以下の `net.ipv4.ip_unprivileged_port_start` が必要です。
 
 ## プローブを更新する
 

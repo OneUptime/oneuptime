@@ -314,16 +314,16 @@ volumes:
 ```
 :::
 
-## What a probe needs to ping
+## پراب برای پینگ به چه نیاز دارد
 
-The probe's image runs as user `65532`, not as root. Docker, and Kubernetes with most container runtimes, give a container the `NET_RAW` capability, and the image hands it on to `ping`, network discovery and packet captures. A probe started with one of the commands above needs nothing more.
+ایمیج پراب با کاربر `65532` اجرا می‌شود، نه با root. Docker، و Kubernetes با بیشتر محیط‌های اجرای کانتینر، قابلیت `NET_RAW` را به کانتینر می‌دهد، و ایمیج آن را به `ping`، کشف شبکه و ضبط بسته‌ها می‌سپارد. پرابی که با یکی از دستورهای بالا شروع شده به چیز دیگری نیاز ندارد.
 
-A probe that cannot ping says so on its page, under **Self-Checks**, with the reason. It needs one of these:
+پرابی که نتواند پینگ بفرستد این را در صفحهٔ خود، زیر **خودآزمایی‌ها**، با دلیلش می‌گوید. به یکی از این‌ها نیاز دارد:
 
-- **The `NET_RAW` capability.** Add it with `--cap-add NET_RAW` in Docker, `cap_add` in Docker Compose or `securityContext.capabilities.add` in Kubernetes. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
-- **A `net.ipv4.ping_group_range` that includes its user.** With host networking the host's value counts: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`. In Kubernetes, set it under `securityContext.sysctls` of the probe's pod. This is enough for Ping and IP monitors and for discovery, not for packet captures.
+- **قابلیت `NET_RAW`.** آن را در Docker با `--cap-add NET_RAW`، در Docker Compose با `cap_add` یا در Kubernetes با `securityContext.capabilities.add` بیفزایید. با نسخه‌ای از Docker پیش از 26، گزینهٔ `no-new-privileges` را کنار بگذارید: این گزینه قابلیت را از هر کاربری جز root دور نگه می‌دارد.
+- **یک `net.ipv4.ping_group_range` که کاربرش را در بر بگیرد.** با شبکهٔ میزبان، مقدار میزبان به حساب می‌آید: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`. در Kubernetes آن را زیر `securityContext.sysctls` در پادِ پراب تنظیم کنید. این برای مانیتورهای Ping و IP و برای کشف کافی است، نه برای ضبط بسته‌ها.
 
-A receiver on a port below 1024, such as UDP 162 for SNMP traps, needs the `NET_BIND_SERVICE` capability in the same way, or a `net.ipv4.ip_unprivileged_port_start` no higher than the port.
+گیرنده‌ای روی پورتی پایین‌تر از 1024، مانند UDP 162 برای تله‌های SNMP، به همین ترتیب به قابلیت `NET_BIND_SERVICE` نیاز دارد، یا به یک `net.ipv4.ip_unprivileged_port_start` که از آن پورت بالاتر نباشد.
 
 ## به‌روزرسانی پراب
 

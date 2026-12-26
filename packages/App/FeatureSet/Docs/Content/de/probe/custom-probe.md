@@ -314,16 +314,16 @@ volumes:
 ```
 :::
 
-## What a probe needs to ping
+## Was eine Sonde zum Pingen braucht
 
-The probe's image runs as user `65532`, not as root. Docker, and Kubernetes with most container runtimes, give a container the `NET_RAW` capability, and the image hands it on to `ping`, network discovery and packet captures. A probe started with one of the commands above needs nothing more.
+Das Image der Sonde läuft als Benutzer `65532`, nicht als root. Docker, und Kubernetes mit den meisten Container-Runtimes, gibt einem Container die Capability `NET_RAW`, und das Image reicht sie an `ping`, die Netzwerkerkennung und Paketmitschnitte weiter. Eine Sonde, die mit einem der Befehle oben gestartet wurde, braucht nichts weiter.
 
-A probe that cannot ping says so on its page, under **Self-Checks**, with the reason. It needs one of these:
+Eine Sonde, die nicht pingen kann, sagt das auf ihrer Seite unter **Selbstprüfungen**, mit dem Grund. Sie braucht eines davon:
 
-- **The `NET_RAW` capability.** Add it with `--cap-add NET_RAW` in Docker, `cap_add` in Docker Compose or `securityContext.capabilities.add` in Kubernetes. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
-- **A `net.ipv4.ping_group_range` that includes its user.** With host networking the host's value counts: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`. In Kubernetes, set it under `securityContext.sysctls` of the probe's pod. This is enough for Ping and IP monitors and for discovery, not for packet captures.
+- **Die Capability `NET_RAW`.** Fügen Sie sie mit `--cap-add NET_RAW` in Docker, `cap_add` in Docker Compose oder `securityContext.capabilities.add` in Kubernetes hinzu. Lassen Sie mit einem Docker-Release vor 26 `no-new-privileges` weg: Es hält die Capability von jedem Benutzer außer root fern.
+- **Eine `net.ipv4.ping_group_range`, die ihren Benutzer einschließt.** Mit Host-Networking zählt der Wert des Hosts: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`. In Kubernetes setzen Sie sie unter `securityContext.sysctls` des Pods der Sonde. Das reicht für Ping- und IP-Monitore und für die Erkennung, nicht für Paketmitschnitte.
 
-A receiver on a port below 1024, such as UDP 162 for SNMP traps, needs the `NET_BIND_SERVICE` capability in the same way, or a `net.ipv4.ip_unprivileged_port_start` no higher than the port.
+Ein Empfänger auf einem Port unter 1024, etwa UDP 162 für SNMP-Traps, braucht ebenso die Capability `NET_BIND_SERVICE` oder einen `net.ipv4.ip_unprivileged_port_start`, der nicht höher ist als der Port.
 
 ## Eine Sonde aktualisieren
 

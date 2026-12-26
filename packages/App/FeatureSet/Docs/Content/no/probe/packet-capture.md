@@ -51,7 +51,7 @@ Den som drifter sonden, slår på opptak der sonden kjører: dashbordet kan ikke
 | Vertsnettverk | Lar sonden se vertens egne grensesnitt, og en speilet port. Uten det ser sonden bare containerens nettverk. |
 | Capabilityen `NET_RAW` | Lar tcpdump ta opp. Docker gir den som standard. Kubernetes' Pod Security-standard «restricted» fjerner den, så legg den til. |
 
-The official probe image runs as a user other than root (`65532`) and hands `NET_RAW` on to `tcpdump`, so the container needs no root. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
+Det offisielle sonde-imaget kjører som en annen bruker enn root (`65532`) og gir `NET_RAW` videre til `tcpdump`, så containeren trenger ikke root. Med en Docker-utgivelse før 26 utelater du `no-new-privileges`: den holder capabilityen unna alle andre brukere enn root.
 
 :::tabs
 @tab Docker
@@ -212,7 +212,7 @@ Sonden kjører uten `PROBE_PACKET_CAPTURE_ENABLED=true`. Start den på nytt med 
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump kunne ikke åpne grensesnittet. Gi sondens container capabilityen `NET_RAW`: `--cap-add NET_RAW` med Docker, `cap_add` med Docker Compose, `securityContext.capabilities.add` med Kubernetes.
 
-If the container has the capability and the capture still fails, the capability does not reach the probe: its image is older than release 18.8, or `no-new-privileges` keeps it out with a Docker release before 26. Update the image and leave out `no-new-privileges`, or run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
+Hvis containeren har capabilityen og opptaket likevel mislykkes, når ikke capabilityen frem til sonden: imaget er eldre enn utgivelse 18.8, eller `no-new-privileges` holder den ute med en Docker-utgivelse før 26. Oppdater imaget og utelat `no-new-privileges`, eller kjør også containeren som root (`--user root` med Docker, `user: root` med Docker Compose, `securityContext.runAsUser: 0` med Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"
