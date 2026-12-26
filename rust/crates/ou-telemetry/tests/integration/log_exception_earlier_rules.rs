@@ -22,7 +22,9 @@ use ou_telemetry::auth::{
 use ou_telemetry::exception::{
     grouping_text_v1, keyed_fingerprint_v1, sha256_hex, ExceptionContent,
 };
-use ou_telemetry::otlp_codec::{decode_logs_json, LogItemV3, ScalarEntityKeys, TABLE_EXCEPTION_V3};
+use ou_telemetry::otlp_codec::{
+    decode_logs_json, LogItemV3, ScalarEntityKeys, SentAttributes, TABLE_EXCEPTION_V3,
+};
 use ou_telemetry::otlp_http::{
     InMemoryPipelineConfigProvider, OtlpIngestService, ProjectPipelineConfig,
 };
@@ -35,7 +37,7 @@ use ou_telemetry::service_resolution::{PgTelemetryServiceStore, TelemetryService
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -369,7 +371,7 @@ fn log_of(message: &str) -> LogItemV3 {
         session_id: String::new(),
         flags: None,
         attributes: BTreeMap::from([("exception.message".to_string(), message.to_string())]),
-        nested_attributes: BTreeSet::new(),
+        sent: SentAttributes::default(),
         attribute_keys: Vec::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),
