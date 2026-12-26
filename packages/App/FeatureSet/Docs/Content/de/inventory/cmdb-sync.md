@@ -45,7 +45,7 @@ Die nützlichen Spalten eines Inventarelements:
 | `descriptiveAttributes` | Alles andere, was an ihm beobachtet wurde: siehe [Asset-Details](#asset-details), [Asset-Attribute von Hosts](#asset-attribute-von-hosts) und [Asset-Attribute von Netzwerkgeräten](#asset-attribute-von-netzwerkgeräten) unten |
 | `customFields` | Ihre eigenen Felder, nach Feldname geschlüsselt |
 | `resourceType` / `resourceId` | Ein Verweis auf den reichhaltigeren OneUptime-Datensatz, falls es einen gibt |
-| `firstSeenAt` / `lastSeenAt` | Wann es zuerst und zuletzt beobachtet wurde |
+| `firstSeenAt` / `lastSeenAt` | Wann es zuerst und zuletzt beobachtet wurde. `lastSeenAt` rückt nur bei manchen Elementen vor: siehe [Aktuell bleiben](#aktuell-bleiben) |
 | `isArchived` | Ob es aus der aktiven Liste genommen wurde |
 
 ## Bevor Sie beginnen
@@ -225,15 +225,33 @@ Datumswerte in `customFields` sind ISO-8601-Zeichenketten in UTC, und der CSV-Ex
 
 ## Aktuell bleiben
 
-Es gibt keinen Änderungs-Feed. Fragen Sie den Listen-Endpunkt in einem Intervall ab, das Ihnen passt, und vergleichen Sie über `entityKey`. `lastSeenAt` sagt, wann ein Element zuletzt beobachtet wurde, was meist der günstigste Weg ist, zu sehen, was seit Ihrem letzten Lauf verstummt ist.
+Es gibt keinen Änderungs-Feed. Fragen Sie den Listen-Endpunkt in einem Intervall ab, das Ihnen passt, und vergleichen Sie über `entityKey`.
 
-Um ein Netzwerkgerät sofort erneut zu lesen, ohne auf seine nächste Abfrage und die nächste Kopie zu warten, klicken Sie auf **Aktualisieren** auf der Karte **Asset-Details** seines Elements, oder senden Sie `POST /api/network-device/{id}/refresh` mit einem Schlüssel, der **Edit Network Device** hat. Seine Sonde fragt es innerhalb einer Minute ab, seine Meraki-Verbindung liest die Organisation erneut, und sein Element wird kopiert, sobald der neue Lesevorgang eingetroffen ist.
+`lastSeenAt` rückt bei den Elementen vor, die die Telemetrie erkennt, jedes Mal, wenn Telemetrie für sie eintrifft, und bei verwalteten Geräten jedes Mal, wenn sie sich bei ihrer Geräteverwaltung melden. Bei ihnen ist es meist der günstigste Weg, zu sehen, was seit Ihrem letzten Lauf verstummt ist. Bei den anderen gespiegelten Elementen (Netzwerkgeräten, Cloud-Ressourcen, IoT-Geräten, Serverless-Funktionen, RUM-Anwendungen, Docker-Hosts und Podman-Hosts) und bei den von Ihnen hinzugefügten bleibt es bei dem Zeitpunkt, zu dem das Element angelegt wurde, so aktiv es auch ist. Nehmen Sie deren Zeilen nicht danach heraus: Ein solches Element ist weg, wenn es nicht mehr in der Liste steht oder archiviert ist.
+
+Um ein Netzwerkgerät sofort erneut zu lesen, ohne auf seine nächste Abfrage und die nächste Kopie zu warten, klicken Sie auf **Aktualisieren** auf der Karte **Asset-Details** seines Elements, oder senden Sie `POST /api/network-device/{id}/refresh` mit einem Schlüssel, der **Read Network Device** und **Edit Network Device** hat. Seine Sonde fragt es innerhalb einer Minute ab, seine Meraki-Verbindung liest die Organisation erneut, und sein Element wird kopiert, sobald der neue Lesevorgang eingetroffen ist.
 
 Ein Element, das zwischen zwei Läufen verschwindet, ist entweder abgelaufen (ein erkanntes Element, das länger als sein Zeitfenster still war), oder sein zugehöriger Datensatz wurde gelöscht. Ein gespiegeltes Element, das Werte benutzerdefinierter Felder trägt, wird archiviert statt gelöscht, wenn sein Datensatz verschwindet, also fragen Sie mit `"isArchived": true` ab, um zu sehen, was ausgemustert wurde, ohne die daran hängenden Asset-Daten zu verlieren.
 
 ## Zurückschreiben
 
-Dieselben Endpunkte nehmen Schreibzugriffe an, sodass eine Synchronisation Werte in `customFields` schreiben kann: etwa das Asset-Tag, das Ihre CMDB bereits führt, auf das passende OneUptime-Element geprägt. Der Schlüssel braucht dafür **Edit Inventory Item**.
+Eine Anfrage, die `customFields` schreibt, ersetzt die Werte aller benutzerdefinierten Felder des Elements: Jedes Feld, das sie auslässt, verliert seinen Wert, und eine Datei, die nur dieses Feld enthielt, wird mit ihm gelöscht. Um ein Feld zu schreiben und die anderen zu behalten, lesen Sie die `customFields` des Elements, ändern Sie darin Ihr Feld, und senden Sie alle:
+
+```bash
+ITEM='https://oneuptime.com/api/inventory-item/<item-id>'
+
+curl -sSf -X POST "$ITEM/get-item" \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "select": { "customFields": true } }' |
+  jq '{ data: { customFields: ((.customFields // {}) + { "Asset Tag": "IT-004821" }) } }' |
+  curl -sSf -X PUT "$ITEM" \
+    -H "ApiKey: $ONEUPTIME_API_KEY" \
+    -H 'Content-Type: application/json' \
+    -d @-
+```
+
+So trägt eine Synchronisation zum Beispiel das Asset-Tag, das Ihre CMDB bereits führt, am passenden OneUptime-Element ein. Der Schlüssel braucht dafür **Read Inventory Item** und **Edit Inventory Item**.
 
 Sie können auch Elemente für Dinge hinzufügen, die OneUptime nicht sehen kann, mit `POST /api/inventory-item`, einem `entityType` von `external.service`, `external.database` oder `appliance` und einem `displayName`. OneUptime ermittelt den Identitätsschlüssel für Sie, und diese Elemente laufen nie ab. Der Schlüssel braucht dafür **Create Inventory Item**.
 
@@ -243,8 +261,8 @@ Sie können auch Elemente für Dinge hinzufügen, die OneUptime nicht sehen kann
 In OneUptime Cloud funktionieren API-Schlüssel nur, solange das Projekt im Tarif **Growth** oder höher ist. Nichts wird gelöscht: Der Schlüssel funktioniert wieder so, wie er ist, sobald das Projekt wieder im Tarif ist. Siehe [API-Schlüssel und SCIM unterhalb ihres Tarifs](/docs/api-reference/api-reference#api-schlüssel-und-scim-unterhalb-ihres-tarifs).
 :::
 
-:::details Jede Anfrage antwortet mit 422 You do not have permissions
-Der Schlüssel hat keine Berechtigung, die das Inventar liest. Ein mit **Berechtigungen später wählen** angelegter Schlüssel kann nichts, bis er eine bekommt: Fügen Sie auf seiner Seite **Read Inventory Item** hinzu, wie unter [Bevor Sie beginnen](#bevor-sie-beginnen).
+:::details Jede Anfrage antwortet mit 422 You do not have permission to read inventory items
+Der Schlüssel hat keine Berechtigung, die das Inventar liest; der Rest der Meldung nennt die, mit denen er es dürfte. Ein mit **Berechtigungen später wählen** angelegter Schlüssel kann nichts, bis er eine bekommt: Fügen Sie auf seiner Seite **Read Inventory Item** hinzu, wie unter [Bevor Sie beginnen](#bevor-sie-beginnen).
 :::
 
 :::details Die Liste kommt ohne die Spalten zurück, die ich brauche

@@ -45,7 +45,7 @@ De nuttige kolommen van een inventarisitem:
 | `descriptiveAttributes` | Alles wat er verder op is waargenomen: zie [Assetgegevens](#assetgegevens), [Assetattributen van hosts](#assetattributen-van-hosts) en [Assetattributen van netwerkapparaten](#assetattributen-van-netwerkapparaten) hieronder |
 | `customFields` | Je eigen velden, op veldnaam |
 | `resourceType` / `resourceId` | Een verwijzing naar het uitgebreidere OneUptime-record, als dat er is |
-| `firstSeenAt` / `lastSeenAt` | Wanneer het voor het eerst en voor het laatst is waargenomen |
+| `firstSeenAt` / `lastSeenAt` | Wanneer het voor het eerst en voor het laatst is waargenomen. `lastSeenAt` schuift alleen voor sommige items op: zie [Actueel blijven](#actueel-blijven) |
 | `isArchived` | Of het uit de actieve lijst is gehaald |
 
 ## Voordat je begint
@@ -225,15 +225,33 @@ Datums in `customFields` zijn ISO-8601-tekenreeksen in UTC, en de CSV-export sch
 
 ## Actueel blijven
 
-Er is geen wijzigingsfeed. Vraag het lijstendpoint op met het interval dat je uitkomt, en vergelijk op `entityKey`. `lastSeenAt` vertelt wanneer een item voor het laatst is waargenomen, wat meestal de goedkoopste manier is om te zien wat sinds je vorige ronde stil is geworden.
+Er is geen wijzigingsfeed. Vraag het lijstendpoint op met het interval dat je uitkomt, en vergelijk op `entityKey`.
 
-Om een netwerkapparaat nu opnieuw te lezen, zonder op zijn volgende poll en de volgende kopie te wachten, klik je op **Vernieuwen** op de kaart **Assetgegevens** van zijn item, of stuur je `POST /api/network-device/{id}/refresh` met een sleutel die **Edit Network Device** heeft. Zijn sonde pollt het binnen een minuut, zijn Meraki-koppeling leest de organisatie opnieuw, en zijn item wordt gekopieerd zodra de nieuwe leesbeurt binnen is.
+`lastSeenAt` schuift op voor de items die telemetrie ontdekt, elke keer dat er telemetrie voor binnenkomt, en voor beheerde apparaten, telkens wanneer ze bij hun MDM inchecken. Voor die items is het meestal de goedkoopste manier om te zien wat sinds je vorige ronde stil is geworden. Voor de andere gespiegelde items (netwerkapparaten, cloudresources, IoT-apparaten, serverless functies, RUM-applicaties, Docker-hosts en Podman-hosts) en voor de items die jij hebt toegevoegd blijft het staan op het moment waarop het item is aangemaakt, hoe actief het ook is. Haal hun rijen er niet op basis daarvan uit: zo'n item is weg als het niet meer in de lijst staat, of als het gearchiveerd is.
+
+Om een netwerkapparaat nu opnieuw te lezen, zonder op zijn volgende poll en de volgende kopie te wachten, klik je op **Vernieuwen** op de kaart **Assetgegevens** van zijn item, of stuur je `POST /api/network-device/{id}/refresh` met een sleutel die **Read Network Device** en **Edit Network Device** heeft. Zijn sonde pollt het binnen een minuut, zijn Meraki-koppeling leest de organisatie opnieuw, en zijn item wordt gekopieerd zodra de nieuwe leesbeurt binnen is.
 
 Een item dat tussen twee rondes verdwijnt, is ofwel verlopen (een ontdekt item dat langer stil bleef dan zijn venster), ofwel is het eigen record verwijderd. Een gespiegeld item dat waarden van aangepaste velden draagt, wordt gearchiveerd in plaats van verwijderd wanneer zijn record verdwijnt, dus vraag op met `"isArchived": true` om te zien wat buiten gebruik is gesteld zonder de bijbehorende assetgegevens kwijt te raken.
 
 ## Terugschrijven
 
-Dezelfde endpoints accepteren schrijfacties, dus een synchronisatie kan waarden in `customFields` zetten: bijvoorbeeld de assettag die je CMDB al beheert, gestempeld op het bijbehorende OneUptime-item. De sleutel heeft daarvoor **Edit Inventory Item** nodig.
+Een verzoek dat `customFields` schrijft, vervangt de waarden van alle aangepaste velden van het item: elk veld dat het weglaat, verliest zijn waarde, en een bestand dat alleen dat veld bevatte, wordt ermee verwijderd. Om één veld te schrijven en de andere te behouden, lees je de `customFields` van het item, wijzig je daarin jouw veld en stuur je ze allemaal:
+
+```bash
+ITEM='https://oneuptime.com/api/inventory-item/<item-id>'
+
+curl -sSf -X POST "$ITEM/get-item" \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "select": { "customFields": true } }' |
+  jq '{ data: { customFields: ((.customFields // {}) + { "Asset Tag": "IT-004821" }) } }' |
+  curl -sSf -X PUT "$ITEM" \
+    -H "ApiKey: $ONEUPTIME_API_KEY" \
+    -H 'Content-Type: application/json' \
+    -d @-
+```
+
+Zo stempelt een synchronisatie bijvoorbeeld de assettag die je CMDB al beheert op het bijbehorende OneUptime-item. De sleutel heeft daarvoor **Read Inventory Item** en **Edit Inventory Item** nodig.
 
 Je kunt ook items toevoegen voor dingen die OneUptime niet kan zien, met `POST /api/inventory-item`, een `entityType` van `external.service`, `external.database` of `appliance`, en een `displayName`. OneUptime bepaalt de identiteitssleutel voor je, en die items verlopen nooit. De sleutel heeft daarvoor **Create Inventory Item** nodig.
 
@@ -243,8 +261,8 @@ Je kunt ook items toevoegen voor dingen die OneUptime niet kan zien, met `POST /
 In OneUptime Cloud werken API-sleutels alleen zolang het project op het abonnement **Growth** of hoger zit. Er wordt niets verwijderd: de sleutel werkt weer zoals hij is zodra het project terug op het abonnement is. Zie [API-sleutels en SCIM onder hun abonnement](/docs/api-reference/api-reference#api-sleutels-en-scim-onder-hun-abonnement).
 :::
 
-:::details Elk verzoek antwoordt 422 You do not have permissions
-De sleutel heeft geen machtiging die de inventaris leest. Een sleutel die met **Machtigingen later kiezen** is gemaakt, kan niets tot hij er een krijgt: voeg op zijn pagina **Read Inventory Item** toe, zoals in [Voordat je begint](#voordat-je-begint).
+:::details Elk verzoek antwoordt 422 You do not have permission to read inventory items
+De sleutel heeft geen machtiging die de inventaris leest; de rest van de melding noemt de machtigingen die hem zouden doorlaten. Een sleutel die met **Machtigingen later kiezen** is gemaakt, kan niets tot hij er een krijgt: voeg op zijn pagina **Read Inventory Item** toe, zoals in [Voordat je begint](#voordat-je-begint).
 :::
 
 :::details De lijst komt terug zonder de kolommen die ik nodig heb

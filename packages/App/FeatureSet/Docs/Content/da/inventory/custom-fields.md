@@ -11,7 +11,7 @@ OneUptime finder ud af, hvad der er i dit miljø. Brugerdefinerede felter regist
 
 ## Sådan fungerer brugerdefinerede felter
 
-Et felt defineres én gang for projektet, og hvert element kan have en værdi for det: dem, OneUptime har fundet, dem, det spejler, og dem, du har tilføjet manuelt. Et felt bliver til et filter over listen, en valgfri kolonne og en kolonne i CSV-eksporten. API'et læser og skriver de samme værdier, under hvert elements `customFields`.
+Et felt defineres én gang for projektet, og hvert element kan have en værdi for det: dem, OneUptime har fundet, dem, det spejler, og dem, du har tilføjet manuelt. Et felt bliver til et filter over listen, en valgfri kolonne og en kolonne i CSV-eksporten. API'et læser og skriver de samme værdier, under hvert elements `customFields`. En forespørgsel, der skriver dem, erstatter dem alle, så et felt, den udelader, mister sin værdi: se [Skriv tilbage](/docs/inventory/cmdb-sync#skriv-tilbage).
 
 ```mermaid title="Fra én definition til hvert element"
 flowchart TB

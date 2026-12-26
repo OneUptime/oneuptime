@@ -301,6 +301,8 @@ På `POST /api/incident` og ved oppdateringer av en hendelse er `customFields` e
 }
 ```
 
+En oppdatering erstatter verdiene i alle de egendefinerte feltene til hendelsen: hvert felt den utelater, mister verdien sin, og en fil som bare det feltet hadde, slettes med den. Vil du endre ett felt og beholde de andre, leser du hendelsens `customFields`, endrer ditt felt i dem og sender alle.
+
 Når en bruker eller en API-nøkkel oppretter eller oppdaterer en hendelse, må hver verdi forespørselen setter eller endrer, passe til feltet, ellers avvises forespørselen med en feil `400` som nevner feltet og verdien det fikk:
 
 | Felttype                                                           | Godtar                                                         |

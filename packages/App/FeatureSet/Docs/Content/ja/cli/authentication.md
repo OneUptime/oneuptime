@@ -208,7 +208,7 @@ oneuptime whoami --check
 OneUptime Cloud でプロジェクトが **Growth** プラン未満になっているため、API キーが動作しなくなっています。プロジェクトをアップグレードすれば同じキーが再び動作します。CLI で変更することはありません。
 :::
 
-:::details 「API error (422): You do not have permissions」というメッセージ
+:::details 「API error (422): You do not have permission to read incidents」というメッセージ
 キーの権限が、コマンドの求める範囲に届いていません。**プロジェクト設定 → 詳細 → API キー** にあるキーのページで、キーにロールか権限を与えてください。メッセージには、リクエストを通す権限が示されます。
 :::
 

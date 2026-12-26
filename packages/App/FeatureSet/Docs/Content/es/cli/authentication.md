@@ -208,7 +208,7 @@ La clave no es una clave de API de OneUptime, ha caducado o se restableció. Bú
 En OneUptime Cloud, el proyecto está por debajo del plan **Growth**, así que sus claves de API dejaron de funcionar. Mejore el plan del proyecto, y la misma clave vuelve a funcionar: no hay nada que cambiar en la CLI.
 :::
 
-:::details El mensaje "API error (422): You do not have permissions"
+:::details El mensaje "API error (422): You do not have permission to read incidents"
 Los permisos de la clave no alcanzan lo que pide el comando. Dé a la clave un rol o un permiso en su página en **Ajustes del proyecto → Avanzado → Claves de API**: el mensaje nombra los permisos que dejarían pasar la solicitud.
 :::
 

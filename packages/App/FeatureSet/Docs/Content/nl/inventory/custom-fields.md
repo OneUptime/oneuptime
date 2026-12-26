@@ -11,7 +11,7 @@ OneUptime ontdekt wat er in je omgeving zit. Aangepaste velden leggen vast wat g
 
 ## Hoe aangepaste velden werken
 
-Een veld wordt één keer voor het project gedefinieerd, en elk item kan er een waarde voor hebben: de items die OneUptime heeft ontdekt, die het spiegelt en die jij handmatig hebt toegevoegd. Een veld wordt een filter boven de lijst, een optionele kolom en een kolom van de CSV-export. De API leest en schrijft dezelfde waarden, onder `customFields` van elk item.
+Een veld wordt één keer voor het project gedefinieerd, en elk item kan er een waarde voor hebben: de items die OneUptime heeft ontdekt, die het spiegelt en die jij handmatig hebt toegevoegd. Een veld wordt een filter boven de lijst, een optionele kolom en een kolom van de CSV-export. De API leest en schrijft dezelfde waarden, onder `customFields` van elk item. Een verzoek dat ze schrijft, vervangt ze allemaal, dus een veld dat het weglaat, verliest zijn waarde: zie [Terugschrijven](/docs/inventory/cmdb-sync#terugschrijven).
 
 ```mermaid title="Van één definitie naar elk item"
 flowchart TB

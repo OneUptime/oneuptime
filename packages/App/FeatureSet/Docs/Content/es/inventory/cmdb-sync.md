@@ -45,7 +45,7 @@ Las columnas útiles de un elemento de inventario:
 | `descriptiveAttributes` | Todo lo demás que se observó en él: consulta [Detalles del activo](#detalles-del-activo), [Atributos de activo de los hosts](#atributos-de-activo-de-los-hosts) y [Atributos de activo de los dispositivos de red](#atributos-de-activo-de-los-dispositivos-de-red) más abajo |
 | `customFields` | Tus propios campos, indexados por nombre de campo |
 | `resourceType` / `resourceId` | Un puntero al registro más completo de OneUptime, cuando lo hay |
-| `firstSeenAt` / `lastSeenAt` | Cuándo se observó por primera y por última vez |
+| `firstSeenAt` / `lastSeenAt` | Cuándo se observó por primera y por última vez. `lastSeenAt` solo avanza en algunos elementos: consulta [Mantenerlo al día](#mantenerlo-al-día) |
 | `isArchived` | Si se ha sacado de la lista activa |
 
 ## Antes de empezar
@@ -225,15 +225,33 @@ Las fechas de `customFields` son cadenas ISO-8601 en UTC, y la exportación CSV 
 
 ## Mantenerlo al día
 
-No hay un flujo de cambios. Consulta el endpoint de lista con el intervalo que te convenga y compara por `entityKey`. `lastSeenAt` indica cuándo se observó un elemento por última vez, que suele ser la forma más barata de detectar lo que se ha quedado sin actividad desde tu última ejecución.
+No hay un flujo de cambios. Consulta el endpoint de lista con el intervalo que te convenga y compara por `entityKey`.
 
-Para volver a leer un dispositivo de red ahora, sin esperar a su próximo sondeo ni a la próxima copia, pulsa **Actualizar** en la tarjeta **Detalles del activo** de su elemento, o envía `POST /api/network-device/{id}/refresh` con una clave que tenga **Edit Network Device**. Su sonda lo consulta en menos de un minuto, su conexión de Meraki vuelve a leer la organización y su elemento se copia en cuanto llega la nueva lectura.
+`lastSeenAt` avanza en los elementos que descubre la telemetría, cada vez que llega telemetría para ellos, y en los dispositivos gestionados, cada vez que contactan con su gestor de dispositivos. En ellos suele ser la forma más barata de detectar lo que se ha quedado sin actividad desde tu última ejecución. En los demás elementos replicados (dispositivos de red, recursos en la nube, dispositivos IoT, funciones serverless, aplicaciones RUM, hosts Docker y hosts Podman) y en los que añadiste se queda en el momento en que se creó el elemento, por mucha actividad que tenga. No retires sus filas por ese valor: un elemento así ha desaparecido cuando ya no está en la lista o está archivado.
+
+Para volver a leer un dispositivo de red ahora, sin esperar a su próximo sondeo ni a la próxima copia, pulsa **Actualizar** en la tarjeta **Detalles del activo** de su elemento, o envía `POST /api/network-device/{id}/refresh` con una clave que tenga **Read Network Device** y **Edit Network Device**. Su sonda lo consulta en menos de un minuto, su conexión de Meraki vuelve a leer la organización y su elemento se copia en cuanto llega la nueva lectura.
 
 Un elemento que desaparece entre ejecuciones o bien caducó (un elemento descubierto que siguió en silencio más allá de su ventana), o bien se eliminó su registro de origen. Un elemento replicado que lleva valores de campos personalizados se archiva en lugar de eliminarse cuando desaparece su registro, así que consulta con `"isArchived": true` para ver lo que se retiró sin perder los datos de activo asociados.
 
 ## Escribir de vuelta
 
-Los mismos endpoints aceptan escrituras, así que una sincronización puede llevar valores a `customFields`: por ejemplo, la etiqueta de activo que ya gestiona tu CMDB, estampada en el elemento de OneUptime correspondiente. La clave necesita **Edit Inventory Item** para ello.
+Una solicitud que escribe `customFields` sustituye los valores de todos los campos personalizados del elemento: cada campo que omite pierde su valor, y un archivo que solo tenía ese campo se elimina con él. Para escribir un campo y conservar los demás, lee los `customFields` del elemento, cambia en ellos tu campo y envíalos todos:
+
+```bash
+ITEM='https://oneuptime.com/api/inventory-item/<item-id>'
+
+curl -sSf -X POST "$ITEM/get-item" \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "select": { "customFields": true } }' |
+  jq '{ data: { customFields: ((.customFields // {}) + { "Asset Tag": "IT-004821" }) } }' |
+  curl -sSf -X PUT "$ITEM" \
+    -H "ApiKey: $ONEUPTIME_API_KEY" \
+    -H 'Content-Type: application/json' \
+    -d @-
+```
+
+Así estampa una sincronización, por ejemplo, la etiqueta de activo que ya gestiona tu CMDB en el elemento de OneUptime correspondiente. La clave necesita **Read Inventory Item** y **Edit Inventory Item** para ello.
 
 También puedes añadir elementos para cosas que OneUptime no puede ver, con `POST /api/inventory-item`, un `entityType` de `external.service`, `external.database` o `appliance`, y un `displayName`. OneUptime calcula la clave de identidad por ti, y esos elementos nunca caducan. La clave necesita **Create Inventory Item** para eso.
 
@@ -243,8 +261,8 @@ También puedes añadir elementos para cosas que OneUptime no puede ver, con `PO
 En OneUptime Cloud, las claves de API solo funcionan mientras el proyecto está en el plan **Growth** o superior. No se elimina nada: la clave vuelve a funcionar tal cual en cuanto el proyecto vuelve al plan. Consulta [Claves de API y SCIM por debajo de su plan](/docs/api-reference/api-reference#claves-de-api-y-scim-por-debajo-de-su-plan).
 :::
 
-:::details Cada solicitud responde 422 You do not have permissions
-La clave no tiene ningún permiso que lea el inventario. Una clave creada con **Elegir los permisos más tarde** no puede hacer nada hasta que recibe uno: añade **Read Inventory Item** en su página, como en [Antes de empezar](#antes-de-empezar).
+:::details Cada solicitud responde 422 You do not have permission to read inventory items
+La clave no tiene ningún permiso que lea el inventario; el resto del mensaje nombra los que la dejarían pasar. Una clave creada con **Elegir los permisos más tarde** no puede hacer nada hasta que recibe uno: añade **Read Inventory Item** en su página, como en [Antes de empezar](#antes-de-empezar).
 :::
 
 :::details La lista vuelve sin las columnas que necesito

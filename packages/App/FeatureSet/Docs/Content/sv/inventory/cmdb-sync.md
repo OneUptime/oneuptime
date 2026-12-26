@@ -45,7 +45,7 @@ De användbara kolumnerna i ett inventarieobjekt:
 | `descriptiveAttributes` | Allt annat som har observerats på det: se [Tillgångsdetaljer](#tillgångsdetaljer), [Tillgångsattribut för värdar](#tillgångsattribut-för-värdar) och [Tillgångsattribut för nätverksenheter](#tillgångsattribut-för-nätverksenheter) nedan |
 | `customFields` | Dina egna fält, efter fältnamn |
 | `resourceType` / `resourceId` | En pekare till den rikare OneUptime-posten, när det finns en |
-| `firstSeenAt` / `lastSeenAt` | När det observerades första och senaste gången |
+| `firstSeenAt` / `lastSeenAt` | När det observerades första och senaste gången. `lastSeenAt` flyttas bara fram för vissa objekt: se [Håll det aktuellt](#håll-det-aktuellt) |
 | `isArchived` | Om det har tagits ur den aktiva listan |
 
 ## Innan du börjar
@@ -225,15 +225,33 @@ Datum i `customFields` är ISO-8601-strängar i UTC, och CSV-exporten skriver de
 
 ## Håll det aktuellt
 
-Det finns inget ändringsflöde. Polla listslutpunkten med det intervall som passar dig, och jämför på `entityKey`. `lastSeenAt` talar om när ett objekt senast observerades, vilket oftast är det billigaste sättet att upptäcka det som har tystnat sedan din senaste körning.
+Det finns inget ändringsflöde. Polla listslutpunkten med det intervall som passar dig, och jämför på `entityKey`.
 
-För att läsa en nätverksenhet igen nu, utan att vänta på dess nästa pollning och nästa kopia, trycker du på **Uppdatera** på objektets kort **Tillgångsdetaljer**, eller skickar `POST /api/network-device/{id}/refresh` med en nyckel som har **Edit Network Device**. Dess sond pollar den inom en minut, dess Meraki-anslutning läser organisationen igen, och dess objekt kopieras så snart den nya avläsningen har kommit in.
+`lastSeenAt` flyttas fram för de objekt som telemetrin upptäcker, varje gång telemetri kommer in för dem, och för hanterade enheter, varje gång de checkar in hos sin MDM. För dem är det oftast det billigaste sättet att upptäcka det som har tystnat sedan din senaste körning. För de andra speglade objekten (nätverksenheter, molnresurser, IoT-enheter, serverlösa funktioner, RUM-applikationer, Docker-värdar och Podman-värdar) och för dem du har lagt till stannar det på tidpunkten då objektet skapades, hur aktivt det än är. Ta inte bort deras rader efter det: ett sådant objekt är borta när det inte längre finns i listan, eller när det är arkiverat.
+
+För att läsa en nätverksenhet igen nu, utan att vänta på dess nästa pollning och nästa kopia, trycker du på **Uppdatera** på objektets kort **Tillgångsdetaljer**, eller skickar `POST /api/network-device/{id}/refresh` med en nyckel som har **Read Network Device** och **Edit Network Device**. Dess sond pollar den inom en minut, dess Meraki-anslutning läser organisationen igen, och dess objekt kopieras så snart den nya avläsningen har kommit in.
 
 Ett objekt som försvinner mellan två körningar har antingen löpt ut (ett upptäckt objekt som var tyst längre än sitt fönster) eller fått sin egen post raderad. Ett speglat objekt som bär värden i anpassade fält arkiveras i stället för att raderas när dess post försvinner, så fråga med `"isArchived": true` för att se vad som har fasats ut utan att förlora de tillgångsdata som hör till det.
 
 ## Skriv tillbaka
 
-Samma slutpunkter tar emot skrivningar, så en synkronisering kan skicka in värden i `customFields`: till exempel den tillgångsetikett som din CMDB redan äger, stämplad på det motsvarande OneUptime-objektet. Nyckeln behöver **Edit Inventory Item** för det.
+En begäran som skriver `customFields` ersätter värdena i alla objektets anpassade fält: varje fält som den utelämnar förlorar sitt värde, och en fil som bara det fältet hade raderas med det. Om du vill skriva ett fält och behålla de andra läser du objektets `customFields`, ändrar ditt fält i dem och skickar alla:
+
+```bash
+ITEM='https://oneuptime.com/api/inventory-item/<item-id>'
+
+curl -sSf -X POST "$ITEM/get-item" \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "select": { "customFields": true } }' |
+  jq '{ data: { customFields: ((.customFields // {}) + { "Asset Tag": "IT-004821" }) } }' |
+  curl -sSf -X PUT "$ITEM" \
+    -H "ApiKey: $ONEUPTIME_API_KEY" \
+    -H 'Content-Type: application/json' \
+    -d @-
+```
+
+Så stämplar en synkronisering till exempel den tillgångsetikett som din CMDB redan äger på det motsvarande OneUptime-objektet. Nyckeln behöver **Read Inventory Item** och **Edit Inventory Item** för det.
 
 Du kan också lägga till objekt för saker som OneUptime inte kan se, med `POST /api/inventory-item`, en `entityType` av `external.service`, `external.database` eller `appliance` och ett `displayName`. OneUptime räknar ut identitetsnyckeln åt dig, och de objekten löper aldrig ut. Nyckeln behöver **Create Inventory Item** för det.
 
@@ -243,8 +261,8 @@ Du kan också lägga till objekt för saker som OneUptime inte kan se, med `POST
 I OneUptime Cloud fungerar API-nycklar bara medan projektet har planen **Growth** eller högre. Inget raderas: nyckeln fungerar igen som den är så snart projektet är tillbaka på planen. Se [API-nycklar och SCIM under sin plan](/docs/api-reference/api-reference#api-nycklar-och-scim-under-sin-plan).
 :::
 
-:::details Varje begäran besvaras med 422 You do not have permissions
-Nyckeln har ingen behörighet som läser inventariet. En nyckel som skapats med **Välj behörigheter senare** kan ingenting förrän den får en: lägg till **Read Inventory Item** på dess sida, som i [Innan du börjar](#innan-du-börjar).
+:::details Varje begäran besvaras med 422 You do not have permission to read inventory items
+Nyckeln har ingen behörighet som läser inventariet; resten av meddelandet nämner dem som skulle släppa in den. En nyckel som skapats med **Välj behörigheter senare** kan ingenting förrän den får en: lägg till **Read Inventory Item** på dess sida, som i [Innan du börjar](#innan-du-börjar).
 :::
 
 :::details Listan kommer tillbaka utan de kolumner jag behöver

@@ -301,6 +301,8 @@ On `POST /api/incident` and on updates to an incident, `customFields` is an obje
 }
 ```
 
+An update replaces the values of all custom fields of the incident: each field it leaves out loses its value, and a file that only that field held is deleted with it. To change one field and keep the others, read the incident's `customFields`, change your field in them, and send them all.
+
 When a user or an API key creates or updates an incident, each value the request sets or changes must fit its field, or the request is refused with a `400` error that names the field and the value it was sent:
 
 | Field type                                           | Accepts                                                      |
