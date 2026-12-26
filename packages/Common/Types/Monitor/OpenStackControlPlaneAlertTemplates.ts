@@ -1743,6 +1743,7 @@ export function getOpenStackControlPlaneTemplateIds(
 const CLOUD_STOPPED_REPORTING_TEMPLATE_ID: string =
   "openstack-cloud-stopped-reporting";
 
+// Each service's own list of its workers. A test holds this to the templates that read one.
 const WORKER_TEMPLATE_IDS: ReadonlyArray<string> = [
   "openstack-compute-service-down",
   "openstack-scheduler-or-conductor-down",
@@ -1751,8 +1752,11 @@ const WORKER_TEMPLATE_IDS: ReadonlyArray<string> = [
   "openstack-block-storage-service-down",
   "openstack-orchestration-engine-down",
   "openstack-container-infra-conductor-down",
+  "openstack-share-service-down",
+  "openstack-bare-metal-conductor-down",
 ];
 
+// Every "... API Down" there is, which a test holds this to.
 const API_TEMPLATE_IDS: ReadonlyArray<string> = [
   "openstack-identity-api-down",
   "openstack-compute-api-down",
@@ -1764,6 +1768,13 @@ const API_TEMPLATE_IDS: ReadonlyArray<string> = [
   "openstack-container-infra-api-down",
   "openstack-rating-api-down",
   "openstack-bare-metal-api-down",
+  "openstack-shared-file-systems-api-down",
+  "openstack-load-balancer-api-down",
+  "openstack-database-api-down",
+  "openstack-dns-api-down",
+  "openstack-metric-api-down",
+  "openstack-object-store-api-down",
+  "openstack-key-manager-api-down",
 ];
 
 const CHILDREN_OF_PARENT_TEMPLATE: Readonly<

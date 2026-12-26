@@ -159,6 +159,7 @@ pub use deps::{
     DomainTxtRecords, HookCache, ModelHookDeps, ScheduleRosterRefresher,
     ScheduleRosterRefresherRelay, ServerEmailStatus, UserSeatLimitChecker, WorkflowChanges,
 };
+pub use openstack_alert_links::link_older_monitors;
 pub use ou_db_pg::archivable_values;
 use ou_db_pg::{HookRegistryError, ModelHooks, PgHookRegistry};
 pub use private_user_invitations::{
