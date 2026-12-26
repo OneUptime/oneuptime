@@ -39,7 +39,7 @@ Du behöver inte skicka något för de här. OneUptime registrerar dem utifrån 
 | En GitHub-driftsättning eller -release | Ett repository som är anslutet via GitHub-appen rapporterar att en driftsättning lyckades, misslyckades eller inaktiverades, eller att en release publicerades | `github` |
 
 - **Den första versionen som en tjänst rapporterar är dess utgångsläge, inte en driftsättning.** En tjänst som har körts i månader driftsätts inte i samma ögonblick som OneUptime börjar ta emot dess telemetri.
-- **En återgång till en version som har setts under de senaste 30 dagarna registreras inte,** eftersom den versionen inte är ny. En återgång som OneUptime AI kör registreras som en åtgärd.
+- **Att gå tillbaka till en version eller ett ReplicaSet som har setts under de senaste 30 dagarna registreras som en återgång,** när den nyare inte har skickat något på 5 minuter medan den tidigare rapporterar. En återgång som OneUptime AI kör registreras som en åtgärd.
 - **Efter 6 nya versioner eller ReplicaSets under en timme registreras inga fler förrän timmen är slut.** Annars skulle en "version" som ändras med varje podd, till exempel en tidsstämpel för bygget, registrera en driftsättning för varje podd.
 
 En driftsättning registreras bara för en tjänst som rapporterar `service.version`. Ange den, tillsammans med miljön och committen, i resursattributen för din OpenTelemetry-SDK eller collector:

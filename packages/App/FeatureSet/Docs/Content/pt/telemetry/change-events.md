@@ -39,7 +39,7 @@ Você não precisa enviar nada para que estas alterações sejam registradas. O 
 | Um deploy ou uma release do GitHub | Um repositório conectado pelo GitHub App informa que um deploy deu certo, falhou ou foi desativado, ou que uma release foi publicada | `github` |
 
 - **A primeira versão que um serviço reporta é a linha de base dele, não um deploy.** Um serviço que roda há meses não recebe um deploy no momento em que o OneUptime começa a receber a telemetria dele.
-- **Um rollback para uma versão vista nos últimos 30 dias não é registrado,** porque essa versão não é nova. Um rollback que a OneUptime AI executa é registrado como uma correção.
+- **Voltar a uma versão ou a um ReplicaSet vistos nos últimos 30 dias é registrado como um rollback,** quando a versão mais nova não envia nada por 5 minutos enquanto a anterior informa. Um rollback que a OneUptime AI executa é registrado como uma correção.
 - **Acima de 6 novas versões ou ReplicaSets em uma hora, o registro para até a hora terminar.** Caso contrário, uma "versão" que muda a cada pod, como um carimbo de data e hora do build, registraria um deploy para cada pod.
 
 Um deploy só é registrado para um serviço que reporta `service.version`. Defina-a, com o ambiente e o commit, nos atributos de recurso do seu SDK ou collector do OpenTelemetry:

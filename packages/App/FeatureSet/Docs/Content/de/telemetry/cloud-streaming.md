@@ -163,11 +163,11 @@ OneUptime beantwortet jede Zustellung so, wie Firehose es erwartet:
 | Antwort | Wann | Was Firehose tut |
 | --- | --- | --- |
 | `200` | Die Zustellung wurde angenommen, oder sie wurde schon früher angenommen | Macht weiter |
-| `400` | Es ist keine Firehose-Zustellung, die OneUptime lesen kann, etwa eine mit mehr als 10.000 Datensätzen | Sendet sie bis zu eine Stunde lang erneut |
+| `400` | Es ist keine Firehose-Zustellung, die OneUptime lesen kann, etwa eine, deren Inhalt nicht das JSON von Firehose ist | Sendet sie bis zu eine Stunde lang erneut |
 | `401` | Der Schlüssel gehört nicht zu denen der Verbindung | Sendet sie bis zu eine Stunde lang erneut |
 | `402` | Das Projekt kann nicht für Telemetrie abgerechnet werden | Sendet sie bis zu eine Stunde lang erneut |
 | `403` | Die Verbindung ist ausgeschaltet, oder das Projekt kann keine Telemetrie annehmen | Sendet sie bis zu eine Stunde lang erneut |
-| `413` | Die Anfrage ist größer als 4 MiB oder wird entpackt größer als 32 MiB | Bewahrt sie im Bucket auf |
+| `413` | Die Anfrage ist größer als 4 MiB, sie wird entpackt größer als 32 MiB, oder ihre Datensätze belegen mehr als 256 MiB Speicher | Bewahrt sie im Bucket auf |
 | `429` | Die Streams der Verbindung haben mehr als 600 Zustellungen in einer Minute gesendet, oder OneUptime speichert noch zuvor gesendete Telemetrie | Sendet sie später erneut |
 
 ## Fehlerbehebung

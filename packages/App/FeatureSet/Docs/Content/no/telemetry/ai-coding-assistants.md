@@ -192,7 +192,6 @@ Codex sender også målingene sine til OpenAI som standard: se [OpenAI Codex](/d
 - **Ingen administrasjonskoblinger mot kodeverktøy, bortsett fra Cursors.** OneUptime leser kontoene hos OpenAI, Anthropic, Azure, Bedrock og Vertex AI bak verktøyene, og et Cursor-teams Admin API ([Kontoer hos AI-leverandører](/docs/telemetry/ai-provider-accounts)), men ikke GitHubs Copilot-fakturering eller API-ene til Windsurf eller JetBrains.
 - **Kostnad er et anslag med mindre et verktøy rapporterer den.** En rapportert kostnad brukes som den er; ellers priser OneUptime tokens etter listepriser. Cursors `cursor.cost.usage` er selv et anslag.
 - **Identitet på loggposter leses ikke.** Codex' `user.email`, som den bare sender på logger, knyttes ikke til forbruket.
-- **Cursors `cursor.user.email` leses ikke ennå**, så Cursor-brukere vises som heltallet `cursor.user.id`.
 - **Codex-spans nevner ingen modell**, så OneUptime kan ikke prise dem: Codex viser tokens per person, og kostnaden bare i totalene.
 - **Verktøy endrer seg raskt.** Hvis denne siden sier at et verktøy ikke har noen eksport, sjekk den gjeldende dokumentasjonen før du bygger rundt en gateway.
 

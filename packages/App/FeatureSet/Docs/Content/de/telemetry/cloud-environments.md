@@ -126,7 +126,7 @@ Die Seite einer App hat eine **Übersicht** mit ihren Anfragen, Fehlern, ihrer L
 
 Eine Zahl, die die App nie gesendet hat, wird nicht als 0 angezeigt. Die Kacheln für Anfragen, Fehlerrate und Latenz einer App, die keine Traces gesendet hat, zeigen **Keine Traces empfangen**, und die Kachel **Instanzen** einer laufenden App, deren Telemetrie keine Instanz nennt, zeigt **Nicht gemeldet**. Bis die App Traces, Logs, eine Instanz und eine Version sendet, beginnt ihre **Übersicht** mit einer **Einrichtungsprüfung**: eine Zeile für jede Art von Telemetrie, **Empfangen**, **Nicht empfangen** oder **Einrichtung erforderlich**, und was noch hinzuzufügen ist.
 
-Eine App, die 30 Tage lang nichts sendet, wird mit ihren Revisionen entfernt, ebenso eine Revision, die 30 Tage lang keine Instanz meldet, es sei denn, die App führt sie noch aus. Bei einem selbst gehosteten OneUptime legt `CLOUD_APP_RETENTION_DAYS` die 30 fest.
+Eine App, die 30 Tage lang nichts sendet, wird mit ihren Revisionen entfernt, ebenso eine Revision, die 30 Tage lang keine Instanz meldet, es sei denn, die App führt sie noch aus. Die Tage zählen von der letzten Telemetrie der Umgebung zurück, eine verstummte Umgebung behält also ihre Apps. Bei einem selbst gehosteten OneUptime legt `CLOUD_APP_RETENTION_DAYS` die 30 fest.
 
 ## Was keine Cloud-Umgebung ist
 

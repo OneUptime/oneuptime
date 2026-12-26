@@ -192,7 +192,6 @@ Codex 默认还会把它的指标发送给 OpenAI：请参阅 [OpenAI Codex](/do
 - **除了 Cursor 的，没有编程工具的管理 API 连接器。** OneUptime 会读取这些工具背后的 OpenAI、Anthropic、Azure、Bedrock 和 Vertex AI 账户，以及 Cursor 团队的 Admin API（ [AI 提供商账户](/docs/telemetry/ai-provider-accounts) ），但不会读取 GitHub 的 Copilot 计费，以及 Windsurf 或 JetBrains 的 API。
 - **除非工具报告，否则成本是估算值。** 报告的成本会原样使用；否则 OneUptime 按标价为 token 计价。Cursor 的 `cursor.cost.usage` 本身就是估算值。
 - **不会读取日志记录上的身份。** Codex 只在日志上发送的 `user.email` 不会与支出关联。
-- **尚未读取 Cursor 的 `cursor.user.email`** ，因此 Cursor 用户显示为其整数 `cursor.user.id`。
 - **Codex 的 span 不指明模型** ，因此 OneUptime 无法为其计价：Codex 显示按人员的 token，其成本只出现在总数中。
 - **工具变化很快。** 如果本页说某个工具没有导出功能，请在围绕网关构建之前查看其最新文档。
 

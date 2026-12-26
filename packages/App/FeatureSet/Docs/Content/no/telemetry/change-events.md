@@ -39,7 +39,7 @@ Disse krever ikke at du sender noe. OneUptime registrerer dem ut fra telemetrien
 | En GitHub-utrulling eller -utgivelse | Et repository som er koblet til gjennom GitHub-appen, melder at en utrulling lyktes, mislyktes eller ble deaktivert, eller at en utgivelse ble publisert | `github` |
 
 - **Den første versjonen en tjeneste rapporterer, er utgangspunktet dens, ikke en utrulling.** En tjeneste som har kjørt i måneder, blir ikke rullet ut i det øyeblikket OneUptime begynner å motta telemetrien dens.
-- **En rollback til en versjon som er sett de siste 30 dagene, registreres ikke,** fordi den versjonen ikke er ny. En rollback som OneUptime AI kjører, registreres som en rettelse.
+- **Å gå tilbake til en versjon eller et ReplicaSet som er sett de siste 30 dagene, registreres som en rollback,** når den nyere ikke har sendt noe på 5 minutter mens den tidligere rapporterer. En rollback som OneUptime AI kjører, registreres som en rettelse.
 - **Utover 6 nye versjoner eller ReplicaSets i løpet av en time registreres ingen flere før timen er omme.** En "versjon" som endres med hver pod, for eksempel et byggetidsstempel, ville ellers registrert en utrulling for hver pod.
 
 En utrulling registreres bare for en tjeneste som rapporterer `service.version`. Sett den, sammen med miljøet og commiten, i ressursattributtene til OpenTelemetry-SDK-en eller -collectoren din:

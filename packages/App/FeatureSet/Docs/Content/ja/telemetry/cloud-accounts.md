@@ -322,7 +322,7 @@ aws iam create-access-key --user-name OneUptimeReadOnly
 | 読み取り間隔 | 10 分 | 5 分 | 5 分 |
 | 削除されたリソース | 完全な一覧に載らなくなるとアーカイブ | 完全な一覧に載らなくなるとアーカイブ | 完全な一覧に載らなくなるとアーカイブ |
 
-各読み取りは前回の続きから始まるため、各データ ポイントと各変更は一度だけ書き込まれます。セキュリティイベントで **クラウド監査ログ** を有効にすると、同じ読み取りでアカウントの監査ログも [セキュリティイベント](/docs/telemetry/security-events#クラウド-アカウントの監査ログを読み取る) として保存されます。新しい接続の最初の読み取りは一分以内に始まり、メトリクスは一時間分、変更は 2 時間分さかのぼります。中断のあとの読み取りは、さかのぼっても最大 6 時間です。メトリクスを報告するだけでどの一覧にも載らないリソースは、メトリクスが 7 日間なければアーカイブされます。 When OneUptime can't read an account, because its secret ran out or a role was taken away, its resources stay, as **Not reporting**: only the days in which the account is read count. When you delete a connection or turn it off, its resources are archived 7 days later. コストは一日に二回、支出を減らす方法とコミットメントは一日に一回読み取られます。
+各読み取りは前回の続きから始まるため、各データ ポイントと各変更は一度だけ書き込まれます。セキュリティイベントで **クラウド監査ログ** を有効にすると、同じ読み取りでアカウントの監査ログも [セキュリティイベント](/docs/telemetry/security-events#クラウド-アカウントの監査ログを読み取る) として保存されます。新しい接続の最初の読み取りは一分以内に始まり、メトリクスは一時間分、変更は 2 時間分さかのぼります。中断のあとの読み取りがさかのぼるのは、ほとんどのメトリクスで最大 6 時間、変更で最大 24 時間です。メトリクスを報告するだけでどの一覧にも載らないリソースは、メトリクスが 7 日間なければアーカイブされます。 When OneUptime can't read an account, because its secret ran out or a role was taken away, its resources stay, as **Not reporting**: only the days in which the account is read count. When you delete a connection or turn it off, its resources are archived 7 days later. コストは一日に二回、支出を減らす方法とコミットメントは一日に一回読み取られます。
 
 OneUptime の呼び出しは、クラウドの料金でお使いのクラウド アカウントに請求されます。リソースの一覧、変更やヘルス イベントの読み取り、支出を減らす方法の読み取り、Azure のコストの読み取りは無料です。費用がかかるのはメトリクスの読み取りと、AWS と Google Cloud のコストの読み取りです。テストは見つかったものの費用を見積もります。読み取り頻度を下げると費用も下がります。**その他の項目** の **メトリクスの読み取り間隔** を変更してください。
 

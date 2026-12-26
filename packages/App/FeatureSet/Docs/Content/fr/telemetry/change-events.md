@@ -39,7 +39,7 @@ Pour ceux-là, vous n'avez rien à envoyer. OneUptime les enregistre à partir d
 | Un déploiement ou une release GitHub | Un dépôt connecté par la GitHub App signale qu'un déploiement a réussi, a échoué ou a été désactivé, ou qu'une release a été publiée | `github` |
 
 - **La première version qu'un service signale est sa référence, pas un déploiement.** Un service qui tourne depuis des mois n'est pas déployé au moment où OneUptime commence à recevoir sa télémétrie.
-- **Un retour arrière vers une version vue au cours des 30 derniers jours n'est pas enregistré,** car cette version n'est pas nouvelle. Un retour arrière exécuté par OneUptime AI est enregistré comme un correctif.
+- **Revenir à une version ou à un ReplicaSet vus au cours des 30 derniers jours est enregistré comme un retour arrière,** une fois que la version plus récente n'a rien envoyé pendant 5 minutes alors que l'ancienne se signale. Un retour arrière exécuté par OneUptime AI est enregistré comme un correctif.
 - **Au-delà de 6 nouvelles versions ou nouveaux ReplicaSets en une heure, plus rien n'est enregistré jusqu'à la fin de l'heure.** Sinon, une « version » qui change avec chaque pod, comme un horodatage de build, enregistrerait un déploiement pour chaque pod.
 
 Un déploiement n'est enregistré que pour un service qui signale `service.version`. Définissez-la, avec l'environnement et le commit, dans les attributs de ressource de votre SDK ou de votre collector OpenTelemetry :

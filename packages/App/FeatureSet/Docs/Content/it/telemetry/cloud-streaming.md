@@ -163,11 +163,11 @@ OneUptime risponde a ogni consegna come Firehose si aspetta:
 | Risposta | Quando | Cosa fa Firehose |
 | --- | --- | --- |
 | `200` | La consegna è stata accettata, o era già stata accettata | Prosegue |
-| `400` | Non è una consegna Firehose che OneUptime sa leggere, ad esempio una con più di 10.000 record | La invia di nuovo per un'ora al massimo |
+| `400` | Non è una consegna Firehose che OneUptime sa leggere, ad esempio una il cui corpo non è il JSON di Firehose | La invia di nuovo per un'ora al massimo |
 | `401` | La chiave non è una di quelle della connessione | La invia di nuovo per un'ora al massimo |
 | `402` | Il progetto non può essere addebitato per la telemetria | La invia di nuovo per un'ora al massimo |
 | `403` | La connessione è disattivata, o il progetto non può accettare telemetria | La invia di nuovo per un'ora al massimo |
-| `413` | La richiesta supera 4 MiB, o decompressa supera 32 MiB | La conserva nel bucket |
+| `413` | La richiesta supera 4 MiB, decompressa supera 32 MiB, o i suoi record occupano più di 256 MiB di memoria | La conserva nel bucket |
 | `429` | I flussi della connessione hanno inviato più di 600 consegne in un minuto, oppure OneUptime sta ancora salvando la telemetria inviata prima | La invia di nuovo più tardi |
 
 ## Risoluzione dei problemi

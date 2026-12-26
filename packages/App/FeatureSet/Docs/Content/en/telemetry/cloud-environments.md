@@ -126,7 +126,7 @@ An app's page has an **Overview** with its requests, errors, latency, instances 
 
 A number the app never sent is not shown as 0. The requests, error rate and latency tiles of an app that has sent no traces read **No traces received**, and the **Instances** tile of a running app whose telemetry names no instance reads **Not reported**. Until the app sends traces, logs, an instance and a version, its **Overview** opens with a **Setup check**: a row for each kind of telemetry, **Received**, **Not received** or **Needs setup**, and what to add.
 
-An app that sends nothing for 30 days is removed with its revisions, and so is a revision no instance reports for 30 days, unless the app still runs it. On a self-hosted OneUptime, `CLOUD_APP_RETENTION_DAYS` sets the 30.
+An app that sends nothing for 30 days is removed with its revisions, and so is a revision no instance reports for 30 days, unless the app still runs it. The days are counted back from the environment's last telemetry, so an environment that has gone silent keeps its apps. On a self-hosted OneUptime, `CLOUD_APP_RETENTION_DAYS` sets the 30.
 
 ## What is not a cloud environment
 
