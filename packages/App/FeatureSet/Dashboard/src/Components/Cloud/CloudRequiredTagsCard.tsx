@@ -76,7 +76,7 @@ export const TAG_KEY_FIELD_DESCRIPTION: string = translationKey(
 );
 export const ALLOWED_VALUES_FIELD: string = translationKey("Allowed Values");
 export const ALLOWED_VALUES_FIELD_DESCRIPTION: string = translationKey(
-  "Separated by commas or one a line, whatever their case. * and ? make a pattern: prod-* takes prod-eu. At most 100 values, each at most 256 characters. Empty: any value.",
+  "Separated by commas or one a line, whatever their case. * and ? make a pattern: prod-* takes prod-eu. Empty: any value.",
 );
 export const ACCOUNT_FIELD: string = translationKey("Account");
 export const ACCOUNT_FIELD_DESCRIPTION: string = translationKey(
