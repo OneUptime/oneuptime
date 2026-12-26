@@ -350,20 +350,22 @@ async fn record_channels_pg_held_live_record_people_lead_invite_topic_archive_an
         WorkspaceEventType::Incident,
         inc_id.to_string(),
     );
-    // Without the ou_jobs table: SQL errors are caught and logged gracefully -> returns false
+    // Whether a message has to wait cannot be told while the jobs cannot be read (#18848).
     sqlx::query("DROP TABLE ou_jobs").execute(&pool).await?;
-    assert!(!held::is_waiting(&pool, &inc_rec).await);
-    assert!(!held::keep(&pool, &WorkspaceMessage::new(inc_rec.clone(), "m")).await);
-    // Empty record id -> follow-up key is None
-    assert!(!held::is_waiting(&pool, &empty_rec).await);
-    assert!(!held::keep(&pool, &WorkspaceMessage::new(empty_rec.clone(), "m")).await);
-    assert_eq!(held::next(&pool, &empty_rec).await?, held::Next::Nothing);
-    held::take(&pool, &empty_rec).await?;
+    assert!(held::is_waiting(&pool, &inc_rec).await.is_err());
+    let about = |record: &WorkspaceRecord| WorkspaceMessage::new(record.clone(), "m");
+    assert!(held::keep(&pool, &about(&inc_rec)).await.is_err());
+    // A record without an id has no follow-up job.
+    assert!(!held::is_waiting(&pool, &empty_rec).await?);
 
     ou_jobs::PgJobQueue::new(pool.clone())
         .ensure_schema()
         .await?;
-    assert!(!held::is_waiting(&pool, &inc_rec).await);
+    assert!(!held::is_waiting(&pool, &inc_rec).await?);
+    assert!(!held::keep(&pool, &about(&inc_rec)).await?);
+    let line = held::owed_line(&inc_rec);
+    assert_eq!(held::next(&pool, &line).await?, held::Next::Nothing);
+    held::take(&pool, &line).await?;
     let follow_key = ou_db_pg::workspace_messaging::record_created_follow_up_key(&inc_rec)
         .ok_or("expected follow up key")?;
     sqlx::query(
@@ -374,7 +376,7 @@ async fn record_channels_pg_held_live_record_people_lead_invite_topic_archive_an
     .bind(&follow_key)
     .execute(&pool)
     .await?;
-    assert!(held::is_waiting(&pool, &inc_rec).await);
+    assert!(held::is_waiting(&pool, &inc_rec).await?);
 
     // 2. record.rs: Alert, IncidentEpisode, AlertEpisode, ScheduledMaintenance, SecurityHunt, SLO
     assert!(RecordFacts::read(
@@ -974,7 +976,9 @@ async fn record_channels_pg_held_live_record_people_lead_invite_topic_archive_an
             u_nameless.to_string(),
         ],
     )];
-    rc.note_not_added(&alert_rec, &not_added).await;
+    let connections = rc.connections(&alert_rec.project_id).await?;
+    rc.note_not_added(&connections, &alert_rec, &not_added)
+        .await;
     rc.archive(&alert_rec, "Resolved!").await;
     rc.refresh_topic(&iep_rec).await?;
 
@@ -1218,12 +1222,12 @@ async fn record_channels_pg_held_live_record_people_lead_invite_topic_archive_an
     ));
 
     // Blocked project returns empty connections() + invalid UUID returns empty connections()
-    assert!(rc.connections("not-a-uuid").await.is_empty());
+    assert!(rc.connections("not-a-uuid").await?.is_empty());
     sqlx::query(r#"UPDATE "Project" SET "isBlocked" = TRUE WHERE "_id" = $1"#)
         .bind(project_id)
         .execute(&pool)
         .await?;
-    assert!(rc.connections(&project_id.to_string()).await.is_empty());
+    assert!(rc.connections(&project_id.to_string()).await?.is_empty());
 
     // Wave F3: rule_test Teams missing teamId, archive skipping Teams channels,
     // and closed-pool unavailable error helpers!
@@ -1264,7 +1268,8 @@ async fn record_channels_pg_held_live_record_people_lead_invite_topic_archive_an
         test_rule(&posts, &pool, r_teams_no_team, u1).await,
         Err(RuleTestError::Unavailable(_))
     ));
-    let _ = rc.connections(&project_id.to_string()).await;
+    // A project whose connections cannot be read is not one without any (#18848).
+    assert!(rc.connections(&project_id.to_string()).await.is_err());
 
     srv.abort();
     Ok(())

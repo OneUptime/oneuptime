@@ -12,8 +12,10 @@
 //! - How much of one kind of work it does at a time, shared fairly among probes or projects
 //!   ([`keyed_limiter`])
 //! - Long work that lets others have their turn on its thread ([`turns`])
+//! - A step that is done again until it works ([`again`])
 //! - The first line of every program's `main` ([`start_program`])
 
+pub mod again;
 pub mod answer_memory;
 pub mod app_metrics;
 pub mod faults;

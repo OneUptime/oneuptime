@@ -788,11 +788,19 @@ impl PgJobQueue {
 
         let id = row.map(|(id, _)| id);
         if id.is_some() {
-            sqlx::query("SELECT pg_notify($1, $2)")
+            let told = sqlx::query("SELECT pg_notify($1, $2)")
                 .bind(JOBS_NOTIFY_CHANNEL)
                 .bind(&job.queue)
                 .execute(&self.pool)
-                .await?;
+                .await;
+            // It is queued all the same: who is told that it is not would do its work once more.
+            if let Err(error) = told {
+                tracing::warn!(
+                    queue = %job.queue,
+                    %error,
+                    "no worker was told of a queued job: one takes it when it next looks"
+                );
+            }
         }
         Ok(id)
     }

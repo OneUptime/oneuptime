@@ -1,11 +1,12 @@
 //! The follow-up queue of records (`QueueName::RecordCreatedFollowUp`, Node's
 //! `RecordCreatedFollowUpRun`): what a new record, or a change of one, still needs once its write
-//! has answered. Six jobs:
+//! has answered. Its jobs:
 //!
 //! - `RecordCreatedFollowUp`, for a new record: whatever its create had left to do when its server
 //!   stopped, or a step of it failed; its on-call policies' pages; then its Slack, Microsoft Teams,
 //!   Mattermost and Matrix channels, opened as the project's rules say, with its Created message
-//!   first and what was said of it meanwhile after it.
+//!   first and what was said of it meanwhile after it. It is run again until the chats were told,
+//!   more often than another job is.
 //! - `RecordStateChangeFollowUp`: a state change whose writer could not wait for a workspace, such
 //!   as a monitor's evaluation, written in its record's feed and posted in its channels.
 //! - `RecordStateChangeSteps`: whatever a state change of a record sets off - the end of its pages,
@@ -18,6 +19,8 @@
 //!   get to all of them.
 //! - `DeclaredAlertsFollowUp`: the alerts an incident was declared from, acknowledged as whoever
 //!   declared it asked, where the server that did so did not get to all of them.
+//! - `WorkspacePostsOwed`: what was asked for in the chats and could not be done then, as what it
+//!   goes by could not be read.
 
 use crate::bullmq_cutover::kept_creates::create_kept_by_node;
 use crate::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
@@ -28,8 +31,9 @@ use fred::interfaces::LuaInterface;
 use ou_db_pg::hooks::CreateBy;
 use ou_db_pg::job_with_record::take_gathered;
 use ou_db_pg::workspace_messaging::{
-    record_created_follow_up_key, WorkspaceChannelNameSource, WorkspaceEventType,
-    WorkspaceMessageBlocks, WorkspaceMessaging, WorkspaceRecord, RECORD_FOLLOW_UP_QUEUE,
+    record_created_follow_up_key, NewRecordPost, WaitingPosts, WorkspaceChannelNameSource,
+    WorkspaceEventType, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessaging,
+    WorkspaceRecord, RECORD_FOLLOW_UP_QUEUE, TRIES_OF_OWED_POSTS,
 };
 use ou_db_pg::{find_table, InteractionProps, PgRow};
 use ou_delivery_ledger::as_last_attempt;
@@ -41,6 +45,7 @@ use ou_model_hooks::record_follow_up::{
 };
 use ou_model_hooks::state_changes::{RecordStates, StateChangePost};
 use ou_model_hooks::DashboardUrl;
+use ou_runtime::again::until_it_works;
 use ou_schema_ir::PgTableDescriptor;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -84,6 +89,32 @@ pub enum FollowUpHandlerKind {
     RecordChanged,
     /// The alerts an incident was declared from (`DeclaredAlertsFollowUp`).
     DeclaredAlerts,
+    /// What is still owed to the chats (`WorkspacePostsOwed`).
+    OwedPosts,
+}
+
+/// The runs the job of a new record has for all but what its chats are told.
+const TRIES_OF_ITS_CREATE: i32 = 5;
+
+/// How the job of a new record is run this time.
+#[derive(Debug, Clone, Copy)]
+struct ThisRun {
+    /// Whether its Created message is out already.
+    is_created_posted: bool,
+    /// Whether all but what its chats are told is done for the last time.
+    is_last_try: bool,
+    /// Whether what they are told is, too.
+    is_last_for_chats: bool,
+}
+
+impl ThisRun {
+    fn of(ctx: &WorkerJobContext) -> Self {
+        Self {
+            is_created_posted: ctx.payload.get(IS_CREATED_POSTED) == Some(&json!(true)),
+            is_last_try: ctx.attempt >= ctx.max_attempts.min(TRIES_OF_ITS_CREATE),
+            is_last_for_chats: ctx.attempt >= TRIES_OF_OWED_POSTS,
+        }
+    }
 }
 
 /// Queue consumer for `QueueName::RecordCreatedFollowUp`.
@@ -126,9 +157,7 @@ impl RecordCreatedFollowUpConsumer {
         let data = unwrap_data(&ctx.payload);
         match self.kind {
             FollowUpHandlerKind::RecordCreated => {
-                let is_created_posted = ctx.payload.get(IS_CREATED_POSTED) == Some(&json!(true));
-                self.follow_up_created(data, is_created_posted, ctx.is_last_attempt())
-                    .await
+                self.follow_up_created(data, ThisRun::of(ctx)).await
             }
             FollowUpHandlerKind::RecordStateChange => self.post_state_changes(data).await,
             FollowUpHandlerKind::RecordStateChangeSteps => {
@@ -159,6 +188,9 @@ impl RecordCreatedFollowUpConsumer {
                 }
                 None => Ok(()),
             },
+            FollowUpHandlerKind::OwedPosts => {
+                self.do_what_is_owed(data, ctx.is_last_attempt()).await
+            }
         }
     }
 }
@@ -319,12 +351,7 @@ fn name_source(record: WorkspaceEventType, row: &PgRow) -> WorkspaceChannelNameS
 }
 
 impl RecordCreatedFollowUpConsumer {
-    async fn follow_up_created(
-        &self,
-        data: &Value,
-        is_created_posted: bool,
-        is_last_try: bool,
-    ) -> Result<(), HandlerError> {
+    async fn follow_up_created(&self, data: &Value, this_run: ThisRun) -> Result<(), HandlerError> {
         let kind = data
             .get("recordType")
             .and_then(Value::as_str)
@@ -339,6 +366,47 @@ impl RecordCreatedFollowUpConsumer {
         let (Some(kind), Some(id)) = (kind, parse_uuid(data, &id_keys)) else {
             return Ok(());
         };
+        let mut are_chats_told = false;
+        let done = self
+            .follow_up_record(kind, id, data, this_run, &mut are_chats_told)
+            .await;
+        if done.is_err() && !are_chats_told {
+            self.run_until_chats_are_told(kind, id).await;
+        }
+        done
+    }
+
+    /// Gives the job of a new record, which runs now, the runs it takes to tell its chats when the
+    /// database does not answer for a while.
+    async fn run_until_chats_are_told(&self, kind: WorkspaceEventType, id: Uuid) {
+        let record = WorkspaceRecord::new("", kind, id.to_string());
+        let Some(key) = record_created_follow_up_key(&record) else {
+            return;
+        };
+        let given = until_it_works("giving the job of a new record more runs", || {
+            sqlx::query(
+                r#"UPDATE "ou_jobs" SET "max_attempts" = GREATEST("max_attempts", $3)
+                   WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" = 'running'"#,
+            )
+            .bind(RECORD_FOLLOW_UP_QUEUE)
+            .bind(key.clone())
+            .bind(TRIES_OF_OWED_POSTS)
+            .execute(&self.deps.pool)
+        });
+        if let Err(error) = given.await {
+            tracing::error!(record_id = %id, %error, "the job of a new record got no more runs");
+        }
+    }
+
+    /// Does what a new record still needs, each part whether or not another fails.
+    async fn follow_up_record(
+        &self,
+        kind: WorkspaceEventType,
+        id: Uuid,
+        data: &Value,
+        this_run: ThisRun,
+        are_chats_told: &mut bool,
+    ) -> Result<(), HandlerError> {
         let Some(mut row) = self.read(kind, id).await? else {
             return Ok(());
         };
@@ -356,7 +424,7 @@ impl RecordCreatedFollowUpConsumer {
                 let mut said = None;
                 if goes_on_with_create(kind) {
                     created = self
-                        .go_on_with_create(&record, id, &row, data, is_last_try)
+                        .go_on_with_create(&record, id, &row, data, this_run.is_last_try)
                         .await;
                     let Some(as_it_is_now) = self.read(kind, id).await? else {
                         return Ok(());
@@ -375,7 +443,7 @@ impl RecordCreatedFollowUpConsumer {
         let written = self.write_what_is_missing(&record, &row).await;
         let paged = self.start_on_call_policies(&record, is_quiet).await;
         let told = async {
-            let is_privacy_open = !is_last_try
+            let is_privacy_open = !this_run.is_last_try
                 && are_privacy_rules_unread(&self.deps.pool, &record)
                     .await
                     .map_err(failed)?;
@@ -384,10 +452,10 @@ impl RecordCreatedFollowUpConsumer {
                     "no channel hears of a new record whose privacy rules could not be read yet",
                 ));
             }
-            self.tell_channels(&record, &row, is_quiet, is_created_posted)
-                .await
+            self.tell_channels(&record, &row, is_quiet, this_run).await
         };
         let told = told.await;
+        *are_chats_told = told.is_ok();
         created.and(written).and(paged).and(told)
     }
 
@@ -667,70 +735,115 @@ impl RecordCreatedFollowUpConsumer {
         started.map_err(failed)
     }
 
-    /// Opens a new record's channels, posts its Created message in them and everywhere its rules
-    /// say, and then what was said about it meanwhile.
-    ///
-    /// A record that is resolved by now opens no channel: its resolve archived those it had, and
-    /// one opened now would stay. One whose grouping rule tells of its episode instead
-    /// (`is_quiet`) has no Created message either.
+    /// Tells a new record's chats of it, and then what was said about it meanwhile. When what that
+    /// goes by cannot be read, nothing more is done, for the job to go on there when it runs again.
+    /// Its last run does the rest all the same.
     async fn tell_channels(
         &self,
         record: &WorkspaceRecord,
         row: &PgRow,
         is_quiet: bool,
-        is_created_posted: bool,
+        this_run: ThisRun,
     ) -> Result<(), HandlerError> {
         let messaging = &self.messaging;
+        let is_last_try = this_run.is_last_for_chats;
         let is_resolved = self.is_resolved(record, row).await;
-        let mut members_not_added = Vec::new();
-        if !is_quiet && !is_resolved {
-            let is_private = row.get("isPrivate") == Some(&json!(true));
-            let name = name_source(record.event_type, row);
-            members_not_added = messaging
-                .open_record_channels(record, &name, is_private)
-                .await
-                .members_not_added;
+        let announced = match &is_resolved {
+            Ok(_) if is_quiet || this_run.is_created_posted => Ok(()),
+            Ok(is_resolved) => self.announce(record, row, *is_resolved, is_last_try).await,
+            Err(error) => Err(error.clone()),
+        };
+        if announced.is_err() && !is_last_try {
+            return announced;
         }
-        if !is_quiet && !is_created_posted {
-            let created = created_entry(
-                &self.deps.service,
-                &self.feeds.dashboard_url,
-                record.event_type,
-                &record.id,
-            )
-            .await
-            .map_err(failed)?;
-            if let Some(created) = created {
-                let mut message = entry_message(
-                    record.clone(),
-                    created.event_type,
-                    created.markdown,
-                    EntryAuthor::default(),
-                );
-                message.blocks = vec![WorkspaceMessageBlocks::CreatedCard];
-                message.announces_record = true;
-                messaging.post_message(&message).await;
-                self.note_created_posted(record).await?;
-            }
-        }
-        messaging
-            .note_members_not_added(record, &members_not_added)
-            .await;
-        messaging.post_held_messages(record).await.map_err(failed)?;
+        let waiting = WaitingPosts::OfNewRecord(record);
+        let posted = messaging.post_waiting(waiting, is_last_try).await;
+        posted.map_err(failed)?;
         self.draw_on_call_runs(record).await?;
         // Video calls requested by matching workspace notification rules, after the record's
         // channels, Created card, and held messages (Node's `IncidentService.followUpCreated` /
         // `AlertService.followUpCreated`, #15694). No call for resolved or quiet records.
         if !is_quiet
-            && !is_resolved
+            && is_resolved == Ok(false)
             && matches!(
                 record.event_type,
                 WorkspaceEventType::Incident | WorkspaceEventType::Alert
             )
         {
-            messaging.start_video_calls_for_record(record).await;
+            let started = messaging.start_video_calls_of_new_record(record).await;
+            started.map_err(failed)?;
+        }
+        announced
+    }
+
+    /// Opens a new record's channels, and posts its Created message in them and everywhere its
+    /// rules say. One that is resolved by now opens no channel: its resolve archived those it had,
+    /// and one opened now would stay.
+    async fn announce(
+        &self,
+        record: &WorkspaceRecord,
+        row: &PgRow,
+        is_resolved: bool,
+        is_last_try: bool,
+    ) -> Result<(), HandlerError> {
+        let created = self.created_message(record).await?;
+        let name = name_source(record.event_type, row);
+        let new = NewRecordPost {
+            record,
+            channels_named_from: (!is_resolved).then_some(&name),
+            is_private: row.get("isPrivate") == Some(&json!(true)),
+            created: created.as_ref(),
+            is_last_try,
+        };
+        let announced = self.messaging.announce_record(&new).await;
+        announced.map_err(failed)?;
+        if created.is_some() {
+            self.note_created_posted(record).await?;
         }
         Ok(())
+    }
+
+    /// The message that says what a new record is, with its card.
+    async fn created_message(
+        &self,
+        record: &WorkspaceRecord,
+    ) -> Result<Option<WorkspaceMessage>, HandlerError> {
+        let created = created_entry(
+            &self.deps.service,
+            &self.feeds.dashboard_url,
+            record.event_type,
+            &record.id,
+        )
+        .await
+        .map_err(failed)?;
+        Ok(created.map(|created| {
+            let mut message = entry_message(
+                record.clone(),
+                created.event_type,
+                created.markdown,
+                EntryAuthor::default(),
+            );
+            message.blocks = vec![WorkspaceMessageBlocks::CreatedCard];
+            message.announces_record = true;
+            message
+        }))
+    }
+
+    /// Does what was asked for in the chats and could not be done then: the message of an on-call
+    /// run is drawn, or what waits in the job is posted.
+    async fn do_what_is_owed(&self, data: &Value, is_last_try: bool) -> Result<(), HandlerError> {
+        if let Some(run_id) = parse_uuid(data, &["runId"]) {
+            return match &self.deps.on_call_policy_starter {
+                Some(starter) => starter.draw_run(run_id).await.map_err(failed),
+                None => Ok(()),
+            };
+        }
+        let Some(line) = data.get("line").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        let waiting = WaitingPosts::Owed(line);
+        let done = self.messaging.post_waiting(waiting, is_last_try).await;
+        done.map_err(failed)
     }
 
     /// Draws the messages of the runs that page about a record: they waited for its own.
@@ -744,41 +857,38 @@ impl RecordCreatedFollowUpConsumer {
         starter.draw_runs_of_record(table, id).await.map_err(failed)
     }
 
-    /// Whether a record with states is in a resolved one; `false` when that cannot be read.
-    async fn is_resolved(&self, record: &WorkspaceRecord, row: &PgRow) -> bool {
+    /// Whether a record with states is in a resolved one.
+    async fn is_resolved(
+        &self,
+        record: &WorkspaceRecord,
+        row: &PgRow,
+    ) -> Result<bool, HandlerError> {
         let Some(state_id) =
             timeline_of(record.event_type).and_then(|timeline| text(row, timeline.current_state))
         else {
-            return false;
+            return Ok(false);
         };
-        match RecordStates::read(&self.deps.service, record).await {
-            Ok(states) => states.get(state_id).is_some_and(|state| state.is_complete),
-            Err(error) => {
-                tracing::error!(
-                    record_id = %record.id,
-                    error = %error,
-                    "whether a new record is resolved already could not be read"
-                );
-                false
-            }
-        }
+        let states = RecordStates::read(&self.deps.service, record).await;
+        let states = states.map_err(failed)?;
+        Ok(states.get(state_id).is_some_and(|state| state.is_complete))
     }
 
     async fn note_created_posted(&self, record: &WorkspaceRecord) -> Result<(), HandlerError> {
         let Some(key) = record_created_follow_up_key(record) else {
             return Ok(());
         };
-        sqlx::query(
-            r#"UPDATE "ou_jobs"
-               SET "payload" = jsonb_set("payload", ARRAY[$3], 'true'::jsonb)
-               WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" = 'running'"#,
-        )
-        .bind(RECORD_FOLLOW_UP_QUEUE)
-        .bind(&key)
-        .bind(IS_CREATED_POSTED)
-        .execute(&self.deps.pool)
-        .await
-        .map_err(failed)?;
+        let noted = until_it_works("keeping that a record's Created message is out", || {
+            sqlx::query(
+                r#"UPDATE "ou_jobs"
+                   SET "payload" = jsonb_set("payload", ARRAY[$3], 'true'::jsonb)
+                   WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" = 'running'"#,
+            )
+            .bind(RECORD_FOLLOW_UP_QUEUE)
+            .bind(key.clone())
+            .bind(IS_CREATED_POSTED)
+            .execute(&self.deps.pool)
+        });
+        noted.await.map_err(failed)?;
         Ok(())
     }
 

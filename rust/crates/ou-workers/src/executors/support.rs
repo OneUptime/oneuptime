@@ -93,6 +93,12 @@ pub trait RecordOnCallPolicyStarter: Send + Sync {
     /// Draws the chat messages of the runs that page about a record: they come after the message
     /// that says what the record is.
     async fn draw_runs_of_record(&self, record_type: &str, record_id: Uuid) -> Result<(), String>;
+
+    /// Draws the chat message of one run, which could not be drawn when the run moved on. One that
+    /// draws none has nothing to do.
+    async fn draw_run(&self, _run_id: Uuid) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Which monitors an auto import rule's devices have from the template the rule uses: a change

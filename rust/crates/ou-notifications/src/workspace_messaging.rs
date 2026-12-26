@@ -17,14 +17,16 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, OnCallRunReader, PlaybookApproval, PlaybookApprovalDirectMessage,
-    PlaybookApprovalRendered, WorkspaceAccount, WorkspaceChannelNameSource,
-    WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage,
-    WorkspaceMessageBlocks, WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspacePostedMessage,
-    WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
+    ChannelMembersNotAdded, NewRecordPost, OnCallRunReader, PlaybookApproval,
+    PlaybookApprovalDirectMessage, PlaybookApprovalRendered, WaitingPosts, WorkspaceAccount,
+    WorkspaceChannelNameSource, WorkspaceChannelsCreated, WorkspaceEventType,
+    WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessagesOfMany,
+    WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
+    WorkspaceType, WorkspaceUpdateKind,
 };
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_http_kit::SsrfPolicy;
+use ou_runtime::again::until_it_works;
 use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -39,6 +41,7 @@ use crate::playbook_approval::{
 };
 use crate::record_channels::live::{blocks_json, blocks_of, content_hash, find};
 use crate::record_channels::post::{appended_blocks_drawn_in, LivePost};
+use crate::record_channels::reads::Connection;
 use crate::record_channels::record::channels_of;
 use crate::record_channels::RecordChannels;
 use crate::slack::SlackClient;
@@ -540,6 +543,21 @@ impl LiveWorkspaceMessaging {
         member_name(name.as_deref(), email.as_deref())
     }
 
+    /// The connections through which what the project's chats show already is changed; none when
+    /// they cannot be read.
+    async fn connections_to_update(&self, project_id: &str) -> Option<Vec<Connection>> {
+        let read = until_it_works("reading a project's connections to its chats", || {
+            self.records.connections(project_id)
+        });
+        match read.await {
+            Ok(connections) => Some(connections),
+            Err(why) => {
+                tracing::error!(project_id, %why, "what a chat shows could not be changed");
+                None
+            }
+        }
+    }
+
     /// Overrides the Slack client (e.g., to point at a local mock server in tests).
     #[must_use]
     pub fn with_slack_client(mut self, slack: SlackClient) -> Self {
@@ -756,10 +774,19 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         name: &WorkspaceChannelNameSource,
         is_private: bool,
     ) -> WorkspaceChannelsCreated {
-        if !record.event_type.has_record_channels() {
-            return WorkspaceChannelsCreated::default();
+        match self.records.read(record).await {
+            Ok(Some(reads)) => self.records.open(&reads, name, is_private).await,
+            Ok(None) => WorkspaceChannelsCreated::default(),
+            Err(why) => {
+                tracing::error!(record_id = %record.id, %why, "a record's channels were not opened");
+                WorkspaceChannelsCreated::default()
+            }
         }
-        self.records.open(record, name, is_private).await
+    }
+
+    async fn announce_record(&self, new: &NewRecordPost<'_>) -> Result<(), String> {
+        let announced = self.records.announce(new).await;
+        announced.map_err(|why| why.to_string())
     }
 
     async fn open_channels_for_rules_that_now_match(
@@ -767,8 +794,12 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         record: &WorkspaceRecord,
     ) -> Vec<WorkspaceRecordChannel> {
         match self.records.read(record).await {
-            Some(reads) => self.records.open_for_rules_that_now_match(&reads).await,
-            None => Vec::new(),
+            Ok(Some(reads)) => self.records.open_for_rules_that_now_match(&reads).await,
+            Ok(None) => Vec::new(),
+            Err(why) => {
+                tracing::error!(record_id = %record.id, %why, "a record's channels were not opened");
+                Vec::new()
+            }
         }
     }
 
@@ -777,8 +808,14 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         record: &WorkspaceRecord,
         members: &[ChannelMembersNotAdded],
     ) {
-        if !members.is_empty() {
-            self.records.note_not_added(record, members).await;
+        if members.is_empty() {
+            return;
+        }
+        let project_id = &record.project_id;
+        if let Some(connections) = self.connections_to_update(project_id).await {
+            self.records
+                .note_not_added(&connections, record, members)
+                .await;
         }
     }
 
@@ -787,10 +824,17 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
     }
 
     async fn post_held_messages(&self, record: &WorkspaceRecord) -> Result<(), String> {
-        self.records
-            .post_held_messages(record)
+        self.post_waiting(WaitingPosts::OfNewRecord(record), false)
             .await
-            .map_err(|error| error.to_string())
+    }
+
+    async fn post_waiting(
+        &self,
+        waiting: WaitingPosts<'_>,
+        is_last_try: bool,
+    ) -> Result<(), String> {
+        let posted = self.records.post_waiting(waiting, is_last_try).await;
+        posted.map_err(|why| why.to_string())
     }
 
     async fn post_messages_together(&self, messages: &WorkspaceMessagesOfMany) {
@@ -872,6 +916,12 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
             .await
     }
 
+    async fn draw_on_call_run_later(&self, run_id: &str) {
+        if let Ok(run_id) = Uuid::try_parse(run_id) {
+            self.records.draw_run_later(run_id);
+        }
+    }
+
     async fn post_playbook_approval(&self, approval: &PlaybookApproval) -> usize {
         let (Ok(project_id), Ok(run_id)) = (
             Uuid::try_parse(&approval.project_id),
@@ -895,24 +945,37 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
             None,
             self.approval_signing_key.get(),
         );
-        self.records
-            .post_everywhere(
+        let key = format!(
+            "{}{}",
+            playbook_approvals_key(&approval.run_id),
+            approval.step_index
+        );
+        let told = LivePost {
+            key: &key,
+            blocks: &blocks,
+            text: None,
+            data: json!({ "leadBlocks": blocks_json(&blocks) }),
+        };
+        // It reads everything before it posts anything.
+        let posted = until_it_works("posting a playbook's approval in the chats", || {
+            self.records.post_everywhere(
                 &record,
                 &[WorkspaceUpdateKind::ApprovalRequested],
                 false,
-                &LivePost {
-                    key: &format!(
-                        "{}{}",
-                        playbook_approvals_key(&approval.run_id),
-                        approval.step_index
-                    ),
-                    blocks: &blocks,
-                    text: None,
-                    data: json!({ "leadBlocks": blocks_json(&blocks) }),
-                },
+                &told,
             )
-            .await
-            .len()
+        });
+        match posted.await {
+            Ok(places) => places.len(),
+            Err(why) => {
+                tracing::error!(
+                    run_id = %approval.run_id,
+                    %why,
+                    "a security playbook's approval was not asked for in the chats"
+                );
+                0
+            }
+        }
     }
 
     async fn render_playbook_approval(
@@ -983,7 +1046,9 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                 return;
             }
         };
-        let connections = self.records.connections(project_id).await;
+        let Some(connections) = self.connections_to_update(project_id).await else {
+            return;
+        };
         for key in keys {
             let Some(step_index) = key
                 .strip_prefix(prefix.as_str())
@@ -1051,6 +1116,14 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         self.records.start_video_calls_for_record(record).await;
     }
 
+    async fn start_video_calls_of_new_record(
+        &self,
+        record: &WorkspaceRecord,
+    ) -> Result<(), String> {
+        let started = self.records.start_video_calls_now(record).await;
+        started.map_err(|why| why.to_string())
+    }
+
     async fn refresh_kept_message_blocks(
         &self,
         project_id: &str,
@@ -1078,7 +1151,9 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         if kept.is_empty() {
             return;
         }
-        let connections = self.records.connections(project_id).await;
+        let Some(connections) = self.connections_to_update(project_id).await else {
+            return;
+        };
         for copy in &kept {
             let Some(connection) = connections
                 .iter()

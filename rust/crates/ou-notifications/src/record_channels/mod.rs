@@ -10,6 +10,7 @@
 //! - [`destination`]: where a message goes.
 //! - [`channel_name`], [`open`], [`people`], [`invite`]: opening channels and inviting people.
 //! - [`held`], [`message_json`]: other messages wait for the record's Created card.
+//! - [`owed`]: what cannot be done yet is done by a job as soon as it can.
 //! - [`post`], [`lead`], [`card`], [`card_lines`], [`live`]: posting, and editing what was posted.
 //! - [`on_call_runs`]: the message that follows an on-call run.
 //! - [`teams_on_call`]: who is on call, mentioned in a new Microsoft Teams channel.
@@ -30,6 +31,7 @@ pub(crate) mod message_json;
 pub(crate) mod notification_text;
 pub(crate) mod on_call_runs;
 pub(crate) mod open;
+pub(crate) mod owed;
 pub(crate) mod people;
 pub(crate) mod post;
 pub(crate) mod reads;
@@ -46,7 +48,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ou_db_pg::workspace_messaging::{WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType};
+use ou_db_pg::workspace_messaging::{WorkspaceRecord, WorkspaceRecordChannel};
 use ou_db_pg::PgService;
 use ou_model_hooks::DashboardUrl;
 use ou_runtime::job_places::WaitsOutside;
@@ -56,7 +58,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use crate::workspace_bot_posts::{ChannelRefused, NewChannel, WorkspaceBotPosts};
-use reads::{Connection, Reads};
+use ou_runtime::again::until_it_works;
+use reads::{Connection, Reads, Unread};
 
 /// How many records' locks one server holds at once. Each holds a database connection while a
 /// workspace answers, so they never take the pool from everything else.
@@ -83,6 +86,8 @@ pub(crate) struct RecordChannels {
     topics: topic::Waiting,
     /// The records whose Created card waits to be drawn again on this server.
     cards: Arc<Mutex<HashSet<String>>>,
+    /// What waits on this server for the job queue to take it.
+    owed: owed::WaitingHere,
 }
 
 impl fmt::Debug for RecordChannels {
@@ -122,6 +127,7 @@ impl RecordChannels {
             run_locks: Arc::new(Semaphore::new(LOCKS_AT_ONCE)),
             topics: topic::Waiting::default(),
             cards: Arc::default(),
+            owed: owed::WaitingHere::default(),
         }
     }
 
@@ -145,7 +151,10 @@ impl RecordChannels {
         ou_runtime::requests::spawn(async move {
             // What changes from here on is drawn by the next one.
             this.cards.lock().remove(&key);
-            if let Err(error) = this.refresh_card(&record).await {
+            let drawn = until_it_works("drawing a record's Created card again", || {
+                this.refresh_card(&record)
+            });
+            if let Err(error) = drawn.await {
                 tracing::error!(
                     record_id = %record.id,
                     error = %error,
@@ -156,63 +165,58 @@ impl RecordChannels {
     }
 
     /// The project's connections a message can be posted through: those that hold a token. None for
-    /// a project blocked by a master admin, which posts nothing.
-    pub(crate) async fn connections(&self, project_id: &str) -> Vec<Connection> {
+    /// a project blocked by a master admin, which posts nothing. They are read at once: a project
+    /// without any costs one read.
+    pub(crate) async fn connections(&self, project_id: &str) -> Result<Vec<Connection>, Unread> {
         let Ok(id) = Uuid::try_parse(project_id) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        let mut connections = Vec::new();
-        for workspace_type in WorkspaceType::ALL {
-            match self.posts.project_auth(id, workspace_type).await {
-                Ok(Some(auth)) if !auth.auth_token.trim().is_empty() => {
-                    connections.push(Connection {
-                        workspace_type,
-                        auth,
-                    });
-                }
-                Ok(_) => {}
-                Err(error) => tracing::error!(
-                    project_id,
-                    workspace = workspace_type.as_str(),
-                    error = %error,
-                    "a project's workspace connection could not be read"
-                ),
-            }
+        let connections: Vec<Connection> = self
+            .posts
+            .project_auths(id)
+            .await
+            .map_err(Unread::of(reads::CONNECTIONS))?
+            .into_iter()
+            .filter(|(_, auth)| !auth.auth_token.trim().is_empty())
+            .map(|(workspace_type, auth)| Connection {
+                workspace_type,
+                auth,
+            })
+            .collect();
+        if connections.is_empty() {
+            return Ok(connections);
         }
-        if !connections.is_empty() && self.posts.is_project_blocked(id).await {
+        let is_blocked = self.posts.read_is_blocked(id).await;
+        if is_blocked.map_err(Unread::of(reads::PROJECT))? {
             tracing::debug!(
                 project_id,
                 "a blocked project's records open no channel and post nothing"
             );
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        connections
+        Ok(connections)
     }
 
     /// What a message about a record reads. None when there is nowhere to post it - no workspace is
-    /// connected - the record is gone, or it cannot be read, which is logged.
-    pub(crate) async fn read(&self, record: &WorkspaceRecord) -> Option<Reads> {
-        let connections = self.connections(&record.project_id).await;
+    /// connected - or the record is gone.
+    pub(crate) async fn read(&self, record: &WorkspaceRecord) -> Result<Option<Reads>, Unread> {
+        let connections = self.connections(&record.project_id).await?;
         if connections.is_empty() {
-            return None;
+            return Ok(None);
         }
-        Reads::read(&self.pool, record, connections)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::error!(
-                    event_type = record.event_type.as_str(),
-                    record_id = %record.id,
-                    error = %error,
-                    "a record could not be read to post about it in its channels"
-                );
-                None
-            })
+        Reads::read(&self.pool, record, connections).await
     }
 
     /// Holds what `key` names against other changes of it, on any server. None when another change
     /// still holds it after [`LOCK_WAIT`].
     pub(crate) async fn lock(&self, key: &str) -> Option<Lock> {
         self.lock_among(&self.locks, LOCK_WAIT, key).await
+    }
+
+    /// [`Self::lock`] for what is done again later when it cannot be held now.
+    async fn lock_or_again(&self, key: &str) -> Result<Lock, Unread> {
+        let lock = self.lock(key).await;
+        lock.ok_or_else(|| Unread::of("a record's messages")("another change still holds them"))
     }
 
     /// Holds an on-call run's messages. Posting them changes what a record's lock holds too, so

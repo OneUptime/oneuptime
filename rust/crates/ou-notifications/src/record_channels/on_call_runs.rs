@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::held;
 use super::live::{self, Kept};
 use super::post::LivePost;
-use super::reads::Connection;
+use super::reads::{Connection, Unread, WAITING};
 use super::RecordChannels;
 use crate::workspace_bot_posts::{BotPost, PostBlock};
 
@@ -78,6 +78,7 @@ impl RecordChannels {
             return Ok(());
         };
         let connections = self.connections(project_id).await;
+        let connections = connections.map_err(|why| why.to_string())?;
         if connections.is_empty() {
             return Ok(());
         }
@@ -104,24 +105,26 @@ impl RecordChannels {
 }
 
 impl Drawing<'_> {
-    async fn draw(&self, kept: Vec<Kept>) -> Result<(), sqlx::Error> {
+    async fn draw(&self, kept: Vec<Kept>) -> Result<(), Unread> {
         let (where_paged, announced): (Vec<Kept>, Vec<Kept>) =
             kept.into_iter().partition(is_where_paged);
         let mut shown_in: Vec<Place> = where_paged.iter().chain(&announced).map(place_of).collect();
         if announced.is_empty() {
-            shown_in.extend(self.announce().await);
+            shown_in.extend(self.announce().await?);
         } else {
             self.update_announced(&announced).await?;
         }
-        self.draw_where_paged(&where_paged, shown_in).await
+        self.draw_where_paged(&where_paged, shown_in).await?;
+        Ok(())
     }
 
     /// Posts the message where the record's updates go. The record's Created card is there first:
     /// until then the message waits, and is drawn with what the run came to by then.
-    async fn announce(&self) -> Vec<Place> {
+    async fn announce(&self) -> Result<Vec<Place>, Unread> {
         let run = self.run;
-        if held::is_waiting(&self.channels.pool, &run.record).await {
-            return Vec::new();
+        let is_waiting = held::is_waiting(&self.channels.pool, &run.record).await;
+        if is_waiting.map_err(Unread::of(WAITING))? {
+            return Ok(Vec::new());
         }
         // A first message says already what an alarm would, so it is seen as one is.
         let is_alarming = !run.alarms.is_empty();

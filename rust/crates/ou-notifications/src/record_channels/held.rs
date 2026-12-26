@@ -11,54 +11,95 @@
 //! none is lost with a server that stops, and a message is either added before the card is out or
 //! finds that it is. Each is taken off once it was posted, so one a worker was posting as it
 //! stopped may be posted twice, and none is left out.
+//!
+//! What could not be done when it was asked for ([`super::owed`]) waits in the same way, in a job
+//! of its own: one line for each record, which what is said of it meanwhile joins.
 
 use ou_db_pg::workspace_messaging::{
     record_created_follow_up_key, WorkspaceMessage, WorkspaceRecord, RECORD_FOLLOW_UP_QUEUE,
 };
+use ou_wire::storable_json;
 use serde_json::Value;
 use sqlx::PgPool;
 
 use super::message_json;
+use super::owed::Owed;
 
-/// Keeps `message` on its record's follow-up job while the record's Created card is not out: it is
-/// posted in its turn then. `false` when nothing of the record waits, for the caller to post it
-/// now; also when that cannot be told, as posting out of turn is better than not at all.
-pub(crate) async fn keep(pool: &PgPool, message: &WorkspaceMessage) -> bool {
-    let Some(key) = record_created_follow_up_key(&message.record) else {
-        return false;
-    };
-    let kept = sqlx::query(
-        r#"UPDATE "ou_jobs"
-           SET "payload" = jsonb_set("payload", '{held}',
-                   COALESCE("payload"->'held', '[]'::jsonb) || jsonb_build_array($3::jsonb)),
-               "updated_at" = NOW()
-           WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" IN ('queued', 'running')
-             AND COALESCE("payload"->>'isAnnounced', 'false') <> 'true'"#,
+/// What tells one that waits from another that says the same.
+pub(crate) const WAITS_AS: &str = "waitsAs";
+
+/// The key of the job in which what could not be done yet for a record waits.
+pub(crate) fn owed_line(record: &WorkspaceRecord) -> String {
+    format!(
+        "workspace-posts-owed:{}:{}",
+        record.event_type.as_str(),
+        record.id.to_lowercase()
     )
-    .bind(RECORD_FOLLOW_UP_QUEUE)
-    .bind(&key)
-    .bind(message_json::to_json(message))
-    .execute(pool)
-    .await;
-    match kept {
-        Ok(kept) => kept.rows_affected() > 0,
-        Err(error) => {
-            tracing::warn!(
-                record_id = %message.record.id,
-                error = %error,
-                "whether a record's channels have heard of it yet could not be read; a message about it is posted now"
-            );
-            false
-        }
-    }
 }
 
-/// Whether a record's Created message is still to come. `false` when that cannot be told.
-pub(crate) async fn is_waiting(pool: &PgPool, record: &WorkspaceRecord) -> bool {
+/// The lines a message about a record waits in, while something in them goes before it: the
+/// record's Created card first.
+pub(crate) fn lines_of(record: &WorkspaceRecord) -> Vec<String> {
+    let mut lines: Vec<String> = record_created_follow_up_key(record).into_iter().collect();
+    lines.push(owed_line(record));
+    lines
+}
+
+/// Keeps `message` behind what is to be said about its record first: its Created card, or what
+/// could not be posted when it was said. It is posted in its turn then. `false` when nothing
+/// waits, for the caller to post it now.
+pub(crate) async fn keep(pool: &PgPool, message: &WorkspaceMessage) -> Result<bool, sqlx::Error> {
+    let lines = lines_of(&message.record);
+    join(pool, &lines, &message_json::to_json(message)).await
+}
+
+/// Adds `waiting` to the first of `lines` in which something waits, unless it is there already
+/// ([`WAITS_AS`]). `false` when nothing waits in any.
+pub(crate) async fn join(
+    pool: &PgPool,
+    lines: &[String],
+    waiting: &Value,
+) -> Result<bool, sqlx::Error> {
+    let waiting = storable_json(waiting);
+    let joined = sqlx::query(
+        r#"WITH "line" AS (
+               SELECT "id" FROM "ou_jobs"
+               WHERE "queue" = $1 AND "idempotency_key" = ANY($2)
+                 AND "status" IN ('queued', 'running')
+                 AND COALESCE("payload"->>'isAnnounced', 'false') <> 'true'
+               ORDER BY array_position($2, "idempotency_key"::text)
+               LIMIT 1
+               FOR UPDATE)
+           UPDATE "ou_jobs" "job"
+           SET "payload" = CASE
+                   WHEN "job"."payload"->'held' @> jsonb_build_array(
+                            jsonb_build_object($4::text, $3::jsonb->$4::text))
+                   THEN "job"."payload"
+                   ELSE jsonb_set("job"."payload", '{held}',
+                            COALESCE("job"."payload"->'held', '[]'::jsonb)
+                                || jsonb_build_array($3::jsonb)) END,
+               "updated_at" = NOW()
+           FROM "line"
+           WHERE "job"."id" = "line"."id""#,
+    )
+    .bind(RECORD_FOLLOW_UP_QUEUE)
+    .bind(lines)
+    .bind(&*waiting)
+    .bind(WAITS_AS)
+    .execute(pool)
+    .await?;
+    Ok(joined.rows_affected() > 0)
+}
+
+/// Whether a record's Created message is still to come.
+pub(crate) async fn is_waiting(
+    pool: &PgPool,
+    record: &WorkspaceRecord,
+) -> Result<bool, sqlx::Error> {
     let Some(key) = record_created_follow_up_key(record) else {
-        return false;
+        return Ok(false);
     };
-    let waits: Result<bool, sqlx::Error> = sqlx::query_scalar(
+    sqlx::query_scalar(
         r#"SELECT EXISTS (
                SELECT 1 FROM "ou_jobs"
                WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" IN ('queued', 'running')
@@ -67,32 +108,21 @@ pub(crate) async fn is_waiting(pool: &PgPool, record: &WorkspaceRecord) -> bool 
     .bind(RECORD_FOLLOW_UP_QUEUE)
     .bind(&key)
     .fetch_one(pool)
-    .await;
-    waits.unwrap_or_else(|error| {
-        tracing::warn!(
-            record_id = %record.id,
-            error = %error,
-            "whether a record's channels have heard of it yet could not be read"
-        );
-        false
-    })
+    .await
 }
 
-/// What a record's line holds next.
+/// What a line holds next.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Next {
-    /// The first message that waits, to be posted; none when what waits cannot be read back.
-    Waiting(Option<Box<WorkspaceMessage>>),
+    /// The first that waits, to be done; none when it cannot be read back.
+    Waiting(Option<Owed>),
     /// Nothing waits, and from now on nothing does: a message about the record goes out at once.
     Nothing,
 }
 
-/// The first message that waits on the record's follow-up job. With none, the job says its record
-/// is announced in the same statement, so no message can join a line nobody posts.
-pub(crate) async fn next(pool: &PgPool, record: &WorkspaceRecord) -> Result<Next, sqlx::Error> {
-    let Some(key) = record_created_follow_up_key(record) else {
-        return Ok(Next::Nothing);
-    };
+/// The first that waits in the job `line` names. With none, the job says that its record is
+/// announced in the same statement, so no message can join a line nobody posts.
+pub(crate) async fn next(pool: &PgPool, line: &str) -> Result<Next, sqlx::Error> {
     let first: Option<Option<Value>> = sqlx::query_scalar(
         r#"UPDATE "ou_jobs"
            SET "payload" = CASE
@@ -103,27 +133,48 @@ pub(crate) async fn next(pool: &PgPool, record: &WorkspaceRecord) -> Result<Next
            RETURNING "payload"->'held'->0"#,
     )
     .bind(RECORD_FOLLOW_UP_QUEUE)
-    .bind(&key)
+    .bind(line)
     .fetch_optional(pool)
     .await?;
     Ok(match first.flatten() {
-        Some(message) => Next::Waiting(message_json::from_json(&message).map(Box::new)),
+        Some(waiting) => {
+            let first = Owed::from_json(&waiting);
+            if first.is_none() {
+                tracing::error!(
+                    line,
+                    "what waits to be posted in a chat cannot be read back"
+                );
+            }
+            Next::Waiting(first)
+        }
         None => Next::Nothing,
     })
 }
 
-/// Takes the first message off the record's follow-up job, once it was posted.
-pub(crate) async fn take(pool: &PgPool, record: &WorkspaceRecord) -> Result<(), sqlx::Error> {
-    let Some(key) = record_created_follow_up_key(record) else {
-        return Ok(());
-    };
+/// Takes the first off its line, once it was done.
+pub(crate) async fn take(pool: &PgPool, line: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"UPDATE "ou_jobs"
            SET "payload" = "payload" #- '{held,0}', "updated_at" = NOW()
            WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" IN ('queued', 'running')"#,
     )
     .bind(RECORD_FOLLOW_UP_QUEUE)
-    .bind(&key)
+    .bind(line)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Leaves `rest` in the place of the first of its line, whose other part was done.
+pub(crate) async fn leave(pool: &PgPool, line: &str, rest: &Value) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"UPDATE "ou_jobs"
+           SET "payload" = jsonb_set("payload", '{held,0}', $3), "updated_at" = NOW()
+           WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" IN ('queued', 'running')"#,
+    )
+    .bind(RECORD_FOLLOW_UP_QUEUE)
+    .bind(line)
+    .bind(&*storable_json(rest))
     .execute(pool)
     .await?;
     Ok(())
