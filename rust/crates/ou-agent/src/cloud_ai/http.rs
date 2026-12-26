@@ -15,6 +15,7 @@
 //! is read up to its size limit (anything beyond is dropped and `truncated` says so).
 
 use ou_config::EnvSource;
+use reqwest::header::CONTENT_LENGTH;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -42,6 +43,15 @@ impl CloudHttpMethod {
             CloudHttpMethod::Patch => "PATCH",
             CloudHttpMethod::Delete => "DELETE",
         }
+    }
+
+    /// Whether a request of this method is about what its body says, so that one without a body
+    /// has to say that it has none.
+    const fn is_about_its_body(self) -> bool {
+        matches!(
+            self,
+            CloudHttpMethod::Post | CloudHttpMethod::Put | CloudHttpMethod::Patch
+        )
     }
 }
 
@@ -163,6 +173,12 @@ async fn send_with(
     }
     if let Some(body) = request.body.clone() {
         builder = builder.body(body);
+    }
+    // Google Cloud and Azure ask every change for its length, also one without a body, and the
+    // library leaves that one's out on HTTP/1.1.
+    let has_no_body = request.body.as_deref().is_none_or(str::is_empty);
+    if has_no_body && request.method.is_about_its_body() {
+        builder = builder.header(CONTENT_LENGTH, "0");
     }
     let call = async {
         let mut response = builder.send().await.map_err(|error| {
@@ -379,6 +395,119 @@ pub fn is_header_safe(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_http_kit::testing::{run_again, TestCa};
+    use std::io;
+    use tokio::io::{
+        AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+    };
+    use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
+
+    /// Where the child of the test below finds its two servers.
+    const SERVERS: &str = "OU_AGENT_TEST_CLOUD_SERVERS";
+
+    /// A request's method and its body, and the lengths it has to state.
+    const REQUESTS: [(CloudHttpMethod, Option<&str>, &str); 7] = [
+        (CloudHttpMethod::Post, None, r#"["0"]"#),
+        (CloudHttpMethod::Post, Some(""), r#"["0"]"#),
+        (CloudHttpMethod::Post, Some("{}"), r#"["2"]"#),
+        (CloudHttpMethod::Put, None, r#"["0"]"#),
+        (CloudHttpMethod::Patch, None, r#"["0"]"#),
+        (CloudHttpMethod::Get, None, "[]"),
+        (CloudHttpMethod::Delete, None, "[]"),
+    ];
+
+    /// Answers the request on `stream` with its first line and the lengths it states.
+    async fn mirror(stream: impl AsyncRead + AsyncWrite + Unpin) -> io::Result<()> {
+        let mut stream = BufReader::new(stream);
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            if stream.read_line(&mut head).await? == 0 {
+                return Ok(());
+            }
+        }
+        let lengths: Vec<&str> = head
+            .lines()
+            .filter_map(|line| line.strip_prefix("content-length: "))
+            .collect();
+        let length = lengths.first().and_then(|length| length.parse().ok());
+        let mut body = vec![0_u8; length.unwrap_or(0)];
+        stream.read_exact(&mut body).await?;
+        let said = format!("{} {lengths:?}", head.lines().next().unwrap_or_default());
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{said}",
+            said.len()
+        );
+        stream.write_all(answer.as_bytes()).await?;
+        stream.shutdown().await
+    }
+
+    /// A server on 127.0.0.1 that answers with [`mirror`], over `tls` if there is one: its port.
+    async fn serve(tls: Option<TlsAcceptor>) -> io::Result<u16> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let tls = tls.clone();
+                tokio::spawn(async move {
+                    match tls {
+                        Some(tls) => mirror(tls.accept(stream).await?).await,
+                        None => mirror(stream).await,
+                    }
+                });
+            }
+        });
+        Ok(port)
+    }
+
+    /// The client the agent has for a cloud's API, and the one for the platform's own addresses,
+    /// in a process that trusts the test's certificate. The API offers HTTP/2 too, and the agent
+    /// speaks HTTP/1.1 to it whatever its HTTP library was built with.
+    #[tokio::test]
+    async fn a_change_without_a_body_states_a_length_of_0(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if let Ok(servers) = std::env::var(SERVERS) {
+            let send = cloud_transport(&EnvSource::new())?;
+            for server in servers.split(' ') {
+                for (method, body, lengths) in REQUESTS {
+                    let answer = send(CloudHttpRequest {
+                        method,
+                        url: format!("{server}/vm-1/stop"),
+                        headers: Vec::new(),
+                        body: body.map(str::to_string),
+                        timeout: Duration::from_secs(20),
+                        max_response_bytes: 1_000,
+                    })
+                    .await
+                    .map_err(|error| error.message)?;
+                    let arrived = format!("{} /vm-1/stop HTTP/1.1 {lengths}", method.as_str());
+                    assert_eq!(answer.body, arrived, "{server} with {body:?}");
+                }
+            }
+            return Ok(());
+        }
+
+        let ca = TestCa::new("A cloud's API")?;
+        let trusted = ca.pem_file()?;
+        let mut tls = ca.server_config(&["127.0.0.1"])?;
+        tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        let api = serve(Some(TlsAcceptor::from(Arc::new(tls)))).await?;
+        let platform = serve(None).await?;
+        let servers = format!("https://127.0.0.1:{api} http://127.0.0.1:{platform}");
+        run_again(
+            "cloud_ai::http::tests::a_change_without_a_body_states_a_length_of_0",
+            &[
+                (SERVERS, servers.into()),
+                (
+                    "NODE_EXTRA_CA_CERTS",
+                    trusted.path().as_os_str().to_os_string(),
+                ),
+            ],
+            &["SSL_CERT_FILE", "SSL_CERT_DIR"],
+        )
+        .await?;
+        Ok(())
+    }
 
     #[test]
     fn only_the_platforms_own_addresses_are_reached_without_a_proxy() {
