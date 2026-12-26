@@ -3308,7 +3308,8 @@ pub(crate) static CORE_JOBS: [JobSpec; 356] = [
         },
         queue: QueueName::Worker,
         timeout_ms: 1800000,
-        allow_overlap: false,
+        // One run queues a run for each project, and those do not wait for each other.
+        allow_overlap: true,
         is_enterprise: false,
     },
     JobSpec {
