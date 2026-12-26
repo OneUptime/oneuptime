@@ -7,8 +7,8 @@
 
 use async_trait::async_trait;
 use ou_db_pg::project_people::{
-    holder_ids, owners, person_select, users_holding, ProjectPerson, TeamPermissionRow,
-    PROJECT_OWNER,
+    holder_ids, known_among, owners, person_select, users_holding, ProjectPerson,
+    TeamPermissionRow, PROJECT_OWNER,
 };
 use ou_db_pg::{
     DbError, InteractionProps, PgHooks, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
@@ -17,6 +17,7 @@ use ou_schema_ir::PgTableDescriptor;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -381,6 +382,34 @@ async fn roster() -> Result<Option<Roster>, Box<dyn std::error::Error>> {
         membership_reads,
         _db: db,
     }))
+}
+
+/// Whom an answer of a project may name: its members, those it has invited and those who have left
+/// it. Another project knows none of them.
+#[tokio::test]
+async fn a_project_knows_its_members_those_it_invited_and_those_who_have_left() -> TestResult {
+    let roster = ou_testkit::or_skip!(roster().await?);
+    let pool = &roster.pool;
+    let [alice, dave, frank] = ["alice", "dave", "frank"].map(person);
+    let stranger = Uuid::new_v4();
+    let asked = [alice, dave, frank, stranger];
+    let known = |project: Uuid| async move { known_among(pool, project, &asked).await };
+
+    assert_eq!(known(PROJECT).await?, HashSet::from([alice, dave, frank]));
+    assert_eq!(known(OTHER_PROJECT).await?, HashSet::new());
+    assert_eq!(known_among(pool, PROJECT, &[]).await?, HashSet::new());
+
+    // frank leaves, and dave's invitation is taken back before he accepts it.
+    for gone in [frank, dave] {
+        execute(
+            pool,
+            r#"UPDATE "TeamMember" SET "deletedAt" = now() WHERE "userId" = $1::uuid"#,
+            &[json!(gone.to_string())],
+        )
+        .await?;
+    }
+    assert_eq!(known(PROJECT).await?, HashSet::from([alice, frank]));
+    Ok(())
 }
 
 fn emails(people: &[ProjectPerson]) -> Vec<String> {

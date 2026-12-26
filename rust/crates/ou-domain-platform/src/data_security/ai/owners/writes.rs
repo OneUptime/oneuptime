@@ -16,6 +16,7 @@
 use super::proposal::{read_owner_ref, NamedOwner, OwnerKind, OwnerRef, MAX_PROPOSED_OWNERS};
 use crate::caller_guard::caller_holds_any;
 use ou_database_agent::js::is_js_uuid;
+use ou_db_pg::project_people::known_among;
 use ou_db_pg::{find_table, DbError, DeleteBy, InteractionProps, PgService};
 use ou_model_hooks::feed::{member_name, pending_invitee_name, FEED_INVITEE_UNNAMED};
 use serde_json::{json, Map, Value};
@@ -169,14 +170,20 @@ pub fn read_owner_changes(changes: &Value) -> Result<Vec<OwnerRef>, String> {
 
 /// `nameOwners`: the owners with their names - a team by its own, a person as every line names
 /// people: someone only invited by the name typed with their invitation, a member by their name,
-/// else the part of their address before the "@". Never an address; a person who is gone has
-/// no name.
+/// else the part of their address before the "@". Never an address; a person who is gone, or whom
+/// the project does not know, has no name.
 pub async fn name_owners(
     service: &PgService,
     pool: &PgPool,
     project_id: Uuid,
     owners: &[OwnerRef],
 ) -> Result<Vec<NamedOwner>, sqlx::Error> {
+    let people: Vec<Uuid> = owners
+        .iter()
+        .filter(|owner| owner.kind == OwnerKind::User)
+        .filter_map(|owner| Uuid::parse_str(&owner.id).ok())
+        .collect();
+    let known = known_among(pool, project_id, &people).await?;
     let mut named: Vec<NamedOwner> = Vec::new();
     for owner in owners {
         let id = Uuid::parse_str(&owner.id).unwrap_or_default();
@@ -190,6 +197,7 @@ pub async fn name_owners(
             .await?
             .flatten()
             .unwrap_or_default(),
+            OwnerKind::User if !known.contains(&id) => String::new(),
             OwnerKind::User => {
                 let user: Option<(Option<String>, Option<String>)> = sqlx::query_as(
                     r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
