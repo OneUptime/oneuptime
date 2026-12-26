@@ -1,9 +1,9 @@
-//! An expression that `regex-automata` runs, and the memory it keeps from one match to the next.
+//! An expression that `regex-automata` runs, and the memory it keeps from one text to the next.
 //!
 //! While it reads a text it works out the states of a lazy DFA: some kilobytes for an expression
-//! people write, four megabytes at most. An expression keeps them for the next text, but only
-//! while the expressions of the whole server keep little enough together: people write as many
-//! patterns as they like.
+//! people write, four megabytes at most. They are there until the text is read to its end, for
+//! every match in it. An expression keeps them for the next text, but only while the expressions of
+//! the whole server keep little enough together: people write as many patterns as they like.
 
 use crate::backtrack::{AnchorKind, Flags, Node, LINE_TERMINATORS};
 use crate::case::CaseMatching;
@@ -34,7 +34,7 @@ const MOST_REPEATED: usize = 1_000;
 /// How deep its parts may sit in one another: `regex-automata` calls itself for each.
 const DEEPEST: usize = 128;
 
-/// How much memory all expressions may keep together from one match to the next.
+/// How much memory all expressions may keep together from one text to the next.
 const KEPT_LIMIT: usize = 64 * 1024 * 1024;
 
 /// How much they keep now.
@@ -58,7 +58,19 @@ impl Drop for Room {
     }
 }
 
-/// What an expression keeps from one match for the next: as many of them as there were matches at
+/// What an expression works out while it reads a text.
+pub(crate) trait WorkedOut {
+    /// How much memory it takes.
+    fn size(&self) -> usize;
+}
+
+impl WorkedOut for Cache {
+    fn size(&self) -> usize {
+        self.memory_usage()
+    }
+}
+
+/// What an expression keeps from one text for the next: as many of them as there were texts read at
 /// the same time.
 #[derive(Debug)]
 pub(crate) struct Kept<T>(Mutex<Vec<(T, Room)>>);
@@ -69,15 +81,52 @@ impl<T> Default for Kept<T> {
     }
 }
 
-impl<T> Kept<T> {
-    pub(crate) fn take(&self) -> Option<T> {
+impl<T: WorkedOut> Kept<T> {
+    /// What is worked out while a text is read, beginning with what was kept.
+    pub(crate) fn hold(&self) -> Held<'_, T> {
+        Held {
+            kept: self,
+            worked_out: None,
+        }
+    }
+
+    fn take(&self) -> Option<T> {
         self.0.lock().pop().map(|(kept, _)| kept)
     }
 
-    /// Keeps what takes so many bytes, when all expressions together have room for it.
-    pub(crate) fn put(&self, kept: T, bytes: usize) {
-        if let Some(room) = Room::take(bytes) {
-            self.0.lock().push((kept, room));
+    /// Keeps it for the next text, when all expressions together have room for it.
+    fn put(&self, worked_out: T) {
+        if let Some(room) = Room::take(worked_out.size()) {
+            self.0.lock().push((worked_out, room));
+        }
+    }
+}
+
+/// What an expression has worked out in the text that it reads: each match begins with what the ones
+/// before it needed, whatever the other expressions keep.
+pub(crate) struct Held<'a, T: WorkedOut> {
+    kept: &'a Kept<T>,
+    worked_out: Option<T>,
+}
+
+impl<T: WorkedOut> Held<'_, T> {
+    /// What it is so far: `new` when nothing was kept.
+    pub(crate) fn so_far(&mut self, new: impl FnOnce() -> T) -> &mut T {
+        let kept = self.kept;
+        let first = || kept.take().unwrap_or_else(new);
+        self.worked_out.get_or_insert_with(first)
+    }
+
+    /// Keeps nothing of it.
+    pub(crate) fn forget(&mut self) {
+        self.worked_out = None;
+    }
+}
+
+impl<T: WorkedOut> Drop for Held<'_, T> {
+    fn drop(&mut self) {
+        if let Some(worked_out) = self.worked_out.take() {
+            self.kept.put(worked_out);
         }
     }
 }
@@ -112,36 +161,12 @@ impl Automaton {
         })
     }
 
-    /// The first match in the part of a text that `input` says.
-    pub(crate) fn find(&self, input: &Input<'_>) -> Option<Match> {
-        self.search(|cache| self.regex.search_with(cache, input))
-    }
-
-    pub(crate) fn is_match(&self, text: &str) -> bool {
-        let input = Input::new(text).earliest(true);
-        self.search(|cache| self.regex.search_half_with(cache, &input))
-            .is_some()
-    }
-
-    /// Where that match and its groups are.
-    pub(crate) fn groups(&self, input: &Input<'_>) -> Option<MatchGroups> {
-        let mut captures = self.regex.create_captures();
-        self.search(|cache| self.regex.search_captures_with(cache, input, &mut captures));
-        captures.is_match().then(|| {
-            captures
-                .iter()
-                .map(|group| group.map(|span| (span.start, span.end)))
-                .collect()
-        })
-    }
-
-    fn search<T>(&self, search: impl FnOnce(&mut Cache) -> T) -> T {
-        let kept = self.kept.take();
-        let mut cache = kept.unwrap_or_else(|| self.regex.create_cache());
-        let found = search(&mut cache);
-        let bytes = cache.memory_usage();
-        self.kept.put(cache, bytes);
-        found
+    /// Reads one text.
+    pub(crate) fn reading(&self) -> Reading<'_> {
+        Reading {
+            regex: &self.regex,
+            worked_out: self.kept.hold(),
+        }
     }
 
     pub(crate) fn longest_word(&self) -> Option<usize> {
@@ -169,6 +194,42 @@ impl Automaton {
     #[cfg(test)]
     pub(crate) fn kept(&self) -> usize {
         self.kept.0.lock().iter().map(|(_, room)| room.0).sum()
+    }
+}
+
+/// An expression that reads one text.
+pub(crate) struct Reading<'a> {
+    regex: &'a Regex,
+    worked_out: Held<'a, Cache>,
+}
+
+impl Reading<'_> {
+    /// The first match in the part of the text that `input` says.
+    pub(crate) fn find(&mut self, input: &Input<'_>) -> Option<Match> {
+        let regex = self.regex;
+        let cache = self.worked_out.so_far(|| regex.create_cache());
+        regex.search_with(cache, input)
+    }
+
+    pub(crate) fn is_match(&mut self, text: &str) -> bool {
+        let regex = self.regex;
+        let cache = self.worked_out.so_far(|| regex.create_cache());
+        let input = Input::new(text).earliest(true);
+        regex.search_half_with(cache, &input).is_some()
+    }
+
+    /// Where that match and its groups are.
+    pub(crate) fn groups(&mut self, input: &Input<'_>) -> Option<MatchGroups> {
+        let regex = self.regex;
+        let cache = self.worked_out.so_far(|| regex.create_cache());
+        let mut captures = regex.create_captures();
+        regex.search_captures_with(cache, input, &mut captures);
+        captures.is_match().then(|| {
+            captures
+                .iter()
+                .map(|group| group.map(|span| (span.start, span.end)))
+                .collect()
+        })
     }
 }
 
@@ -297,10 +358,14 @@ impl Parts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::JsRegExp;
 
     type TestResult = Result<(), &'static str>;
 
     const TEXT: &str = "request 1f0c2d3e-0000-4000-8000-00000000abcd, 12 ms";
+
+    /// Held by a test that looks at what all expressions keep.
+    static KEPT_IS_LOOKED_AT: Mutex<()> = Mutex::new(());
 
     fn ids() -> Result<Automaton, &'static str> {
         let id = "([0-9a-f]{8})-(?:([0-9a-f]{4})-){3}[0-9a-f]{12}";
@@ -309,11 +374,12 @@ mod tests {
     }
 
     fn groups(ids: &Automaton) -> Option<MatchGroups> {
-        ids.groups(&Input::new(TEXT))
+        ids.reading().groups(&Input::new(TEXT))
     }
 
     #[test]
     fn expressions_keep_so_much_memory_together_for_their_next_match() -> TestResult {
+        let _alone = KEPT_IS_LOOKED_AT.lock();
         let found = Some(vec![Some((8, 44)), Some((8, 16)), Some((27, 31))]);
         let early = ids()?;
         assert_eq!(groups(&early), found);
@@ -331,16 +397,33 @@ mod tests {
         assert_eq!(groups(&late), found);
         assert_eq!(late.kept(), 0);
         drop(others);
-        assert!(late.is_match(TEXT));
+        assert!(late.reading().is_match(TEXT));
         assert!(late.kept() > 0);
         Ok(())
     }
 
     #[test]
+    fn a_pattern_finds_the_same_whatever_other_expressions_keep() -> TestResult {
+        let _alone = KEPT_IS_LOOKED_AT.lock();
+        let line =
+            "06:15:01 the queue of billing is not reached: connection timed out after 30 s\n";
+        let text = line.repeat(12_000);
+        let regex = JsRegExp::compile("(checkout|billing).*(error|timed out)", "i")
+            .map_err(|_| "not compiled")?;
+        let others = Room::take(KEPT_LIMIT - KEPT.load(Ordering::Relaxed));
+        let found = regex.match_ranges(&text).map_err(|_| "given up")?;
+        assert_eq!(found.len(), 12_000);
+        assert_eq!(regex.find_all(&text).len(), 12_000);
+        drop(others);
+        Ok(())
+    }
+
+    #[test]
     fn what_an_expression_kept_is_given_back_with_it() -> TestResult {
+        let _alone = KEPT_IS_LOOKED_AT.lock();
         let before = KEPT.load(Ordering::Relaxed);
         let ids = ids()?;
-        assert!(ids.find(&Input::new(TEXT)).is_some());
+        assert!(ids.reading().find(&Input::new(TEXT)).is_some());
         assert!(ids.kept() > 0);
         assert_eq!(KEPT.load(Ordering::Relaxed), before + ids.kept());
         drop(ids);
