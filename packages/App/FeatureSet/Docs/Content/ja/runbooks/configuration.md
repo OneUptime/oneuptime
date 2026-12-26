@@ -75,7 +75,9 @@ Runbook の権限は `Runbook` 権限グループにあります。
 - `CreateRunner`、`EditRunner`、`DeleteRunner`、`ReadRunner` — 自社インフラでステップを実行する Runner を管理します。（Runner への名前変更前は `*RunbookAgent` という名前でした。既存の付与は移行済みなので、割り当て直す必要はありません。）
 - `RunbookAdmin`、`RunbookMember`、`RunbookViewer`（ロール） — `RunbookAdmin` は Runbook、そのルール、それを実行する Runner を構築し、Runbook を実行します。`RunbookMember` は Runbook とその実行を開いて Runbook を実行します（実行を開始し、ステップを完了またはスキップし、実行をキャンセルします）が、Runbook や Runner の作成、変更、削除はしません。`RunbookViewer` は Runbook とその実行を読むだけで、何も実行しません。`RunbookAdmin` は上記の詳細な権限をすべてまとめたものです。
 
-ロールが実行できるのは、その範囲が届く Runbook です。一部のラベルに限定した `RunbookMember`、`RunbookAdmin`、`ProjectMember` の付与は、それらのラベルを持つ Runbook の実行を開始して進めます。 **Owned** に限定した付与は、そのチームが所有する Runbook の実行を開始して進めます。チームがラベルをブロックすると、それらの Runbook はそのチームの対象から外れます。`CreateRunbookExecution` と `EditRunbookExecution` はラベルを持たない実行に関する権限なので、プロジェクト内のすべての Runbook に届きます。 **Owned** に限定した場合は、そのチームが所有する Runbook に届きます。Runbook を開始する修復提案の承認も同じように確認されます。
+ロールが実行できるのは、その範囲が届く Runbook です。一部のラベルに限定した `RunbookMember`、`RunbookAdmin`、`ProjectMember` の付与は、それらのラベルを持つ Runbook の実行を開始して進めます。 **Owned** に限定した付与は、そのチームが所有する Runbook の実行を開始して進めます。`CreateRunbookExecution` と `EditRunbookExecution` はラベルを持たない実行に関する権限なので、プロジェクト内のすべての Runbook に届きます。 **Owned** に限定した場合は、そのチームが所有する Runbook に届きます。Runbook を開始する修復提案の承認も同じように確認されます。
+
+これらの権限のいずれかにラベル付きのブロックを設定すると、どの権限で実行する場合でも、そのラベルを持つ Runbook は対象から外れます。`EditRunbookExecution` のブロックが止めるのは実行を進めることだけで、開始は止めません。ブロックによって Runbook を実行できない人は、Runbook ルール、AI ルール、ワークフロー、プレイブックにその Runbook を開始させることも、それを実行するプレイブックのステップを承認することもできません。すでにその Runbook を開始するルール、ワークフロー、プレイブックは、ほかの部分を変更してもそのまま保持します。
 
 Runbook のスケジュールと Webhook は人がいなくても実行を開始するため、どちらを設定するにも Runbook を編集する権限と実行する権限が必要です。Webhook URL を表示する場合も同様です。オフにするには編集する権限だけが必要です。[Runbook のトリガー](/docs/runbooks/triggers#トリガーを設定できるユーザー) を参照してください。
 

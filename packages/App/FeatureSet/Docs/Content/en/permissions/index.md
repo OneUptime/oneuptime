@@ -187,7 +187,7 @@ Each team has two lists:
 Both are on the team's **Permissions** page. Few teams need a block, so block permissions are folded under **More settings** at the bottom of the page.
 
 > [!WARNING]
-> **Block always wins.** A block entry with no labels removes that capability outright for the team. A block entry with labels removes it only for resources carrying those labels — useful for "this team can edit monitors, except the ones labelled Production".
+> **Block always wins.** A block entry with no labels removes that capability outright for the team. A block entry with labels removes it only for resources carrying those labels — useful for "this team can edit monitors, except the ones labelled Production". A run of a runbook carries no labels, so for starting runs and moving them along, the runbook's labels count.
 
 A permission cannot carry restriction labels in both lists at once; OneUptime rejects the second one with an explanation.
 

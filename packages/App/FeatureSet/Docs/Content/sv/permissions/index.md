@@ -187,7 +187,7 @@ Varje team har två listor:
 Båda finns på teamets sida **Behörigheter**. Få team behöver en blockering, så blockerade behörigheter är hopfällda under **Fler inställningar** längst ned på sidan.
 
 > [!WARNING]
-> **Blockering vinner alltid.** En blockeringspost utan etiketter tar bort förmågan helt för teamet. En blockeringspost med etiketter tar bara bort den för resurser som bär de etiketterna — användbart för "det här teamet får redigera monitorer, utom de med etiketten Production".
+> **Blockering vinner alltid.** En blockeringspost utan etiketter tar bort förmågan helt för teamet. En blockeringspost med etiketter tar bara bort den för resurser som bär de etiketterna — användbart för "det här teamet får redigera monitorer, utom de med etiketten Production". En körning av ett runbook har inga etiketter, så för att starta körningar och föra dem vidare räknas runbookets etiketter.
 
 En behörighet kan inte bära begränsningsetiketter i båda listorna samtidigt; OneUptime avvisar den andra med en förklaring.
 

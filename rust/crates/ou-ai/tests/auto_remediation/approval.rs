@@ -686,6 +686,8 @@ struct LabelledFixes {
     search: Uuid,
     /// What somebody was given who runs the payments runbooks and no others.
     runs_payments: Vec<UserPermission>,
+    /// ...and who runs every runbook but the search ones, which a block takes away.
+    all_but_search: Vec<UserPermission>,
 }
 
 impl LabelledFixes {
@@ -722,7 +724,7 @@ impl LabelledFixes {
             .await?;
             fixes.push((label, fix));
         }
-        let [(label, payments), (_, search)] = fixes[..] else {
+        let [(label, payments), (blocked, search)] = fixes[..] else {
             return Err("two fixes".into());
         };
         // The incident is about payments: whoever reads it reads both fixes.
@@ -738,6 +740,10 @@ impl LabelledFixes {
                 label_ids: vec![label.to_string()],
                 ..UserPermission::allow("ProjectMember")
             }],
+            all_but_search: vec![
+                UserPermission::allow("ProjectMember"),
+                UserPermission::block("CreateRunbookExecution").with_labels([blocked.to_string()]),
+            ],
         })
     }
 
@@ -763,6 +769,9 @@ async fn a_fix_is_approved_on_its_card_only_by_who_may_run_its_runbook() -> Test
     let server = Server::new(&world);
     let fixes = LabelledFixes::new(&world).await?;
     let member = server.member(fixes.runs_payments.clone()).await?;
+    let blocked = server.member(fixes.all_but_search.clone()).await?;
+    let (_, answer) = server.press("approve", fixes.search, &blocked).await?;
+    assert_eq!(answer["message"], json!(RUN_REFUSED));
     let (status, answer) = server.press("approve", fixes.search, &member).await?;
     assert_eq!(
         (status, &answer["message"]),
@@ -852,6 +861,7 @@ async fn is_approved_in_chat_only_by_who_may_run_its_runbook(chat: WorkspaceType
         })
     };
     let member = in_chat(fixes.runs_payments.clone()).await?;
+    let blocked = in_chat(fixes.all_but_search.clone()).await?;
     let owner = in_chat(vec![UserPermission::allow("ProjectOwner")]).await?;
     let press = async |member: &ChatMember, action_id: &str, value: &str| {
         presses
@@ -873,10 +883,12 @@ async fn is_approved_in_chat_only_by_who_may_run_its_runbook(chat: WorkspaceType
     };
 
     let of_search = sent_by_the_dialog(fixes.search).await?;
-    for action in [VIEW_APPROVE_REMEDIATION, SUBMIT_APPROVE_REMEDIATION] {
-        match press(&member, action, &of_search).await {
-            RemediationPressOutcome::Answer { text, .. } => assert_eq!(text, RUN_REFUSED),
-            other => return Err(format!("{action}: {other:?}").into()),
+    for who in [&member, &blocked] {
+        for action in [VIEW_APPROVE_REMEDIATION, SUBMIT_APPROVE_REMEDIATION] {
+            match press(who, action, &of_search).await {
+                RemediationPressOutcome::Answer { text, .. } => assert_eq!(text, RUN_REFUSED),
+                other => return Err(format!("{action}: {other:?}").into()),
+            }
         }
     }
     let of_payments = sent_by_the_dialog(fixes.payments).await?;
