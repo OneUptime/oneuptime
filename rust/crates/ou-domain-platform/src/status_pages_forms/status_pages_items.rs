@@ -27,7 +27,6 @@ use ou_db_pg::page_addresses::CustomDomain;
 use ou_db_pg::typed_values::stored_url;
 use ou_http_kit::request_host::{normalize_request_host, request_host};
 use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
-use ou_wire::hold_bytes;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::sync::Arc;
@@ -334,18 +333,15 @@ pub(super) fn is_status_page_open_to_everyone(page: &StatusPageMasterPageRecord)
         && !(page.enable_master_password && page.has_master_password)
 }
 
+/// `file_id`, when that file is there and belongs to the project.
 pub(super) fn keep_owned_status_page_image<'a>(
     file_id: Option<&'a str>,
-    file: Option<&'a StatusPageMasterPageImage>,
+    file: Option<&StatusPageMasterPageImage>,
     project_id: &str,
-) -> Option<(&'a str, &'a StatusPageMasterPageImage)> {
+) -> Option<&'a str> {
     let id = file_id.filter(|s| !s.is_empty())?;
-    let img = file?;
-    let owned = img
-        .project_id
-        .as_deref()
-        .is_some_and(|owner| owner.eq_ignore_ascii_case(project_id));
-    owned.then_some((id, img))
+    let owner = file?.project_id.as_deref()?;
+    owner.eq_ignore_ascii_case(project_id).then_some(id)
 }
 
 pub(super) fn serialize_master_page_link(link: &StatusPageMasterPageLink) -> Value {
@@ -367,7 +363,6 @@ pub(super) fn opt_str_value(value: &Option<String>) -> Value {
 pub(super) fn build_master_page_payload(
     page: &StatusPageMasterPageRecord,
     allow_customizations: bool,
-    include_image_files: bool,
     status_page_branding_active: bool,
 ) -> Value {
     let public_title = page
@@ -509,10 +504,9 @@ pub(super) fn build_master_page_payload(
     }
 
     let mut response = Map::new();
-    for (id_key, rel_key, url_key, route_segment, file_id, file) in [
+    for (id_key, url_key, route_segment, file_id, file) in [
         (
             "logoFileId",
-            "logoFile",
             "logoUrl",
             "logo",
             page.logo_file_id.as_deref(),
@@ -520,7 +514,6 @@ pub(super) fn build_master_page_payload(
         ),
         (
             "darkThemeLogoFileId",
-            "darkThemeLogoFile",
             "darkThemeLogoUrl",
             "dark-theme-logo",
             page.dark_theme_logo_file_id.as_deref(),
@@ -528,7 +521,6 @@ pub(super) fn build_master_page_payload(
         ),
         (
             "coverImageFileId",
-            "coverImageFile",
             "coverImageUrl",
             "cover-image",
             page.cover_image_file_id.as_deref(),
@@ -536,31 +528,18 @@ pub(super) fn build_master_page_payload(
         ),
         (
             "faviconFileId",
-            "faviconFile",
             "faviconUrl",
             "favicon",
             page.favicon_file_id.as_deref(),
             page.favicon_file.as_ref(),
         ),
     ] {
-        if let Some((owned_id, img)) = keep_owned_status_page_image(file_id, file, &page.project_id)
-        {
+        if let Some(owned_id) = keep_owned_status_page_image(file_id, file, &page.project_id) {
             sp.insert(id_key.to_string(), object_id(owned_id));
-            if include_image_files {
-                let mut file_obj = Map::new();
-                file_obj.insert("_id".to_string(), Value::String(img.id.clone()));
-                file_obj.insert("name".to_string(), Value::String(img.name.clone()));
-                file_obj.insert("fileType".to_string(), Value::String(img.file_type.clone()));
-                if let Some(bytes) = &img.bytes {
-                    file_obj.insert("file".to_string(), hold_bytes(bytes));
-                }
-                sp.insert(rel_key.to_string(), Value::Object(file_obj));
-            } else {
-                response.insert(
-                    url_key.to_string(),
-                    Value::String(format!("/status-page-api/{route_segment}/{}", page.id)),
-                );
-            }
+            response.insert(
+                url_key.to_string(),
+                Value::String(format!("/status-page-api/{route_segment}/{}", page.id)),
+            );
         }
     }
 
@@ -587,6 +566,8 @@ pub(super) fn build_master_page_payload(
     Value::Object(response)
 }
 
+/// The page's settings, the same with GET and with POST. They name each image and the address it
+/// loads from.
 pub(super) async fn status_page_master_page(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
@@ -598,12 +579,11 @@ pub(super) async fn status_page_master_page(
             "Invalid ID format: \"{status_page_id}\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\")."
         )));
     }
-    let include_image_files = method != Method::GET;
     let allow_customizations =
         can_serve_status_page_customizations(&state, &headers, &status_page_id).await;
     let Some(page) = state
         .store
-        .get_status_page_master_page(&status_page_id, allow_customizations, include_image_files)
+        .get_status_page_master_page(&status_page_id, allow_customizations)
         .await?
     else {
         return Err(PlatformError::BadData(STATUS_PAGE_NOT_FOUND.to_string()));
@@ -615,7 +595,6 @@ pub(super) async fn status_page_master_page(
     let payload = build_master_page_payload(
         &page,
         allow_customizations,
-        include_image_files,
         state.is_status_page_branding_active(),
     );
     Ok(status_page_content::status_page_json(

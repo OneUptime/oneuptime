@@ -126,7 +126,6 @@ impl PlatformStore for InMemoryPlatformStore {
         &self,
         status_page_id: &str,
         include_customizations: bool,
-        include_image_files: bool,
     ) -> StoreResult<Option<StatusPageMasterPageRecord>> {
         let key = status_page_id.to_ascii_lowercase();
         if let Some(mut record) = self.status_page_master_pages.read().get(&key).cloned() {
@@ -138,19 +137,6 @@ impl PlatformStore for InMemoryPlatformStore {
                 record.custom_javascript = None;
                 record.header_html = None;
                 record.footer_html = None;
-            }
-            if !include_image_files {
-                for img in [
-                    &mut record.cover_image_file,
-                    &mut record.logo_file,
-                    &mut record.dark_theme_logo_file,
-                    &mut record.favicon_file,
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    img.bytes = None;
-                }
             }
             record.header_links.sort_by(|a, b| {
                 (a.order.is_none(), a.order, &a.id).cmp(&(b.order.is_none(), b.order, &b.id))

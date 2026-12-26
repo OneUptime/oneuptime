@@ -179,12 +179,12 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         normalized_host: &str,
     ) -> StoreResult<bool>;
     /// Loads the full master-page settings, header/footer links, SSO count,
-    /// attached forms, and image ownership/bytes for `status_page_id`.
+    /// attached forms, and image ownership for `status_page_id`. The images
+    /// themselves are read for the answers that send them (`images_of`).
     async fn get_status_page_master_page(
         &self,
         status_page_id: &str,
         include_customizations: bool,
-        include_image_files: bool,
     ) -> StoreResult<Option<StatusPageMasterPageRecord>>;
     /// The answer to an ACME HTTP-01 challenge (`AcmeChallenge.challenge`
     /// by its `token`).

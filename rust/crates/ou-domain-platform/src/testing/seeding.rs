@@ -886,9 +886,7 @@ mod tests {
         let _ = store
             .has_verified_status_page_custom_domain(page_id, "status.example.test")
             .await;
-        let _ = store
-            .get_status_page_master_page(page_id, true, false)
-            .await;
+        let _ = store.get_status_page_master_page(page_id, true).await;
         let _ = store.find_acme_challenge("tok").await;
         let _ = store.find_status_page_badge(page_id).await;
         let _ = store.get_subscriber(&Uuid::new_v4().to_string()).await;

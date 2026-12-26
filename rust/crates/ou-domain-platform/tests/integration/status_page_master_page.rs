@@ -361,40 +361,22 @@ async fn handles_get_vs_post_images_cross_project_ownership_and_cache_headers() 
     let cover_id = Uuid::new_v4().to_string();
     let foreign_favicon_id = Uuid::new_v4().to_string();
 
+    let image_of = |id: &str, project_id: &str| {
+        Some(StatusPageMasterPageImage {
+            id: id.to_string(),
+            project_id: Some(project_id.to_string()),
+        })
+    };
     let mut page = sample_master_page(&project);
     page.logo_file_id = Some(logo_id.clone());
-    page.logo_file = Some(StatusPageMasterPageImage {
-        id: logo_id.clone(),
-        project_id: Some(project.clone()),
-        name: "logo.png".to_string(),
-        file_type: "image/png".to_string(),
-        bytes: Some(vec![1, 2, 3]),
-    });
+    page.logo_file = image_of(&logo_id, &project);
     page.dark_theme_logo_file_id = Some(dark_logo_id.clone());
-    page.dark_theme_logo_file = Some(StatusPageMasterPageImage {
-        id: dark_logo_id.clone(),
-        project_id: Some(project.clone()),
-        name: "dark.png".to_string(),
-        file_type: "image/png".to_string(),
-        bytes: Some(vec![4, 5]),
-    });
+    page.dark_theme_logo_file = image_of(&dark_logo_id, &project);
     page.cover_image_file_id = Some(cover_id.clone());
-    page.cover_image_file = Some(StatusPageMasterPageImage {
-        id: cover_id.clone(),
-        project_id: Some(project.clone()),
-        name: "cover.png".to_string(),
-        file_type: "image/png".to_string(),
-        bytes: Some(vec![6, 7]),
-    });
+    page.cover_image_file = image_of(&cover_id, &project);
     // Favicon belongs to a DIFFERENT project -> must be stripped completely!
     page.favicon_file_id = Some(foreign_favicon_id.clone());
-    page.favicon_file = Some(StatusPageMasterPageImage {
-        id: foreign_favicon_id.clone(),
-        project_id: Some(other_project),
-        name: "stolen.ico".to_string(),
-        file_type: "image/x-icon".to_string(),
-        bytes: Some(vec![9, 9]),
-    });
+    page.favicon_file = image_of(&foreign_favicon_id, &other_project);
     store.seed_status_page_master_page(page.clone()).await?;
 
     let router = common::router(Arc::clone(&state));
@@ -456,7 +438,7 @@ async fn handles_get_vs_post_images_cross_project_ownership_and_cache_headers() 
     .await?;
     assert_eq!(not_mod.status, StatusCode::NOT_MODIFIED);
 
-    // POST inlines owned image bytes as Node Buffers, omits *Url, and sets no-store Cache-Control.
+    // POST names the images as GET does, without their bytes, and sets no-store Cache-Control.
     let post_resp = send(
         &router,
         Method::POST,
@@ -470,13 +452,8 @@ async fn handles_get_vs_post_images_cross_project_ownership_and_cache_headers() 
         post_resp.header("cache-control"),
         Some("no-store, no-cache, must-revalidate")
     );
-    let post_body = post_resp.json()?;
-    assert!(post_body.get("logoUrl").is_none());
-    assert_eq!(
-        post_body["statusPage"]["logoFile"]["file"],
-        json!({ "_type": "Buffer", "value": { "type": "Buffer", "data": [1, 2, 3] } })
-    );
-    assert!(post_body["statusPage"].get("faviconFile").is_none());
+    assert!(post_resp.header("etag").is_none());
+    assert_eq!(post_resp.json()?, body);
 
     // GET on an IP-allowlisted public page is NOT open to everyone -> no-store Cache-Control.
     let mut ip_page = sample_master_page(&project);
