@@ -6,7 +6,8 @@ use super::{
 };
 use crate::sso_hooks::{
     register_with_lock, LAST_SSO_PROVIDER_MESSAGE, NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE,
-    SERVER_LAST_SSO_PROVIDER_MESSAGE,
+    REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE, SERVER_LAST_SSO_PROVIDER_MESSAGE,
+    SERVER_REQUIRES_SSO_FOR_NEW_PROJECT_MESSAGE,
 };
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::testing::{fresh_database, fresh_pool};
@@ -18,6 +19,7 @@ use ou_testkit::{or_skip, TestPgDatabase};
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgPool};
 use std::collections::HashSet;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -150,11 +152,23 @@ impl Installation {
         first: Change,
         second: Change,
     ) -> TestResult<[Result<u64, DbError>; 2]> {
-        // Somebody works on the first one's record, so it is judged and then waits to be written.
+        let second = save(&self.servers[1], second);
+        let (first, second) = self.while_saving(first, second).await?;
+        Ok([first, second])
+    }
+
+    /// Saves `change` through the first server and does `meanwhile` while that is being saved.
+    /// What each of the two was told.
+    async fn while_saving<T>(
+        &self,
+        change: Change,
+        meanwhile: impl Future<Output = T>,
+    ) -> TestResult<(Result<u64, DbError>, T)> {
+        // Somebody works on its record, so it is judged and then waits to be written.
         let mut elsewhere = self.pool.begin().await?;
         let record = format!(
             r#"SELECT 1 FROM "{}" WHERE "_id" = '{}' FOR UPDATE"#,
-            first.table, first.id
+            change.table, change.id
         );
         sqlx::raw_sql(AssertSqlSafe(record))
             .execute(&mut *elsewhere)
@@ -166,12 +180,12 @@ impl Installation {
                 elsewhere.rollback().await?;
                 Ok::<_, Error>(())
             };
-            let (told, let_go) = tokio::join!(save(&self.servers[1], second), let_go);
+            let (told, let_go) = tokio::join!(meanwhile, let_go);
             let_go?;
             Ok::<_, Error>(told)
         };
-        let (first, second) = tokio::join!(save(&self.servers[0], first), meanwhile);
-        Ok([first, second?])
+        let (told, meanwhile) = tokio::join!(save(&self.servers[0], change), meanwhile);
+        Ok((told, meanwhile?))
     }
 
     /// Waits until a statement in this database waits for a lock of this kind.
@@ -238,6 +252,13 @@ fn ada() -> InteractionProps {
         global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
     });
     ada
+}
+
+/// A server admin, whom the server's own rule does not hold.
+fn admin() -> InteractionProps {
+    let mut admin = ada();
+    admin.is_master_admin = true;
+    admin
 }
 
 async fn create_project(
@@ -370,14 +391,12 @@ async fn the_changes_of_one_server_wait_for_each_other() -> TestResult {
     Ok(())
 }
 
-/// A new project that nothing requires single sign-on of waits for no change to it, and nobody's
-/// providers are read for it.
+/// Nobody's providers are read for a new project that nothing requires single sign-on of. A server
+/// admin's waits for no change to the server's rules either, which do not hold them.
 #[tokio::test]
-async fn a_new_project_waits_for_nobody_where_nothing_requires_single_sign_on() -> TestResult {
+async fn no_provider_is_read_for_a_new_project_that_needs_no_single_sign_on() -> TestResult {
     let installation = or_skip!(Installation::new(Duration::from_millis(100)).await?);
     let [impatient, _] = &installation.servers;
-    let lock = SsoChangeLock::default();
-    let _held = lock.hold(&installation.pool, SsoChange::Server).await?;
     installation
         .run(
             r#"ALTER TABLE "ProjectSSO" RENAME TO "ProjectSSOElsewhere";
@@ -387,19 +406,72 @@ async fn a_new_project_waits_for_nobody_where_nothing_requires_single_sign_on() 
     create_project(impatient, &ada(), "Gamma").await?;
     assert!(installation.has_project("Gamma").await?);
 
-    // A server admin is not held to the server's rule.
     installation
         .run(r#"UPDATE "GlobalConfig" SET "requireSsoForLogin" = true"#)
         .await?;
-    let mut admin = ada();
-    admin.is_master_admin = true;
-    create_project(impatient, &admin, "Delta").await?;
+    let lock = SsoChangeLock::default();
+    let _held = lock.hold(&installation.pool, SsoChange::Server).await?;
+    create_project(impatient, &admin(), "Delta").await?;
     assert!(installation.has_project("Delta").await?);
     Ok(())
 }
 
-/// Where the server requires it, a new project waits for a change to the server's rules, and
-/// such a change for new projects. New projects do not wait for each other.
+/// A project that is created as the server starts to require single sign-on of everybody never
+/// ends up without a way to sign in: the project is held to the rule, or the rule is refused
+/// because of the project.
+#[tokio::test]
+async fn no_new_project_slips_past_a_rule_that_starts_to_hold() -> TestResult {
+    let installation = or_skip!(Installation::new(LONGEST_WAIT).await?);
+    let [first, second] = &installation.servers;
+    let creator = ada();
+    let gamma = create_project(second, &creator, "Gamma");
+    let (rule, project) = installation.while_saving(SSO_FOR_EVERYBODY, gamma).await?;
+    assert_eq!(rule, Ok(1));
+    let words = SERVER_REQUIRES_SSO_FOR_NEW_PROJECT_MESSAGE;
+    assert_eq!(project, Err(refusal(words)));
+    assert!(!installation.has_project("Gamma").await?);
+
+    // The provider a project requires has to sign people in to it, whoever creates it.
+    let table = find_table("Project").ok_or("no such table")?;
+    let project = PgRow::from_iter([
+        ("name".to_string(), Value::from("Delta")),
+        (
+            "requireSsoWithSsoProviderId".to_string(),
+            Value::from(ENTRA_OFF.id.to_string()),
+        ),
+    ]);
+    let told = second.create(table, project, &admin(), Vec::new()).await;
+    let words = REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE;
+    assert_eq!(told.err(), Some(refusal(words)));
+
+    installation.run(AT_FIRST).await?;
+    let mut elsewhere = installation.pool.begin().await?;
+    sqlx::raw_sql(r#"LOCK TABLE "Project" IN SHARE MODE"#)
+        .execute(&mut *elsewhere)
+        .await?;
+    let meanwhile = async {
+        installation.somebody_waits_for("relation").await?;
+        let let_go = async {
+            installation.somebody_waits_for("advisory").await?;
+            elsewhere.rollback().await?;
+            Ok::<_, Error>(())
+        };
+        let (told, let_go) = tokio::join!(save(first, SSO_FOR_EVERYBODY), let_go);
+        let_go?;
+        Ok::<_, Error>(told)
+    };
+    let (project, rule) = tokio::join!(create_project(second, &creator, "Gamma"), meanwhile);
+    assert_eq!(project, Ok(()));
+    let rule = rule?;
+    assert!(
+        matches!(&rule, Err(DbError::BadData(words)) if words.starts_with(r#"The project "Gamma" has no SSO provider"#)),
+        "{rule:?}"
+    );
+    Ok(())
+}
+
+/// A new project waits for a change to the server's rules, and such a change for new projects.
+/// New projects do not wait for each other.
 #[tokio::test]
 async fn a_new_project_and_the_rules_it_is_held_to_do_not_change_at_once() -> TestResult {
     let installation = or_skip!(Installation::new(Duration::from_millis(100)).await?);

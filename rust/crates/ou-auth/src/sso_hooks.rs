@@ -760,39 +760,38 @@ impl SsoWorld {
 #[derive(Debug)]
 struct NewProjectRule {
     lock: SsoChangeLock,
-    /// It requires single sign-on itself.
+    /// It requires single sign-on itself, whatever the server does.
     requires_sso: bool,
     /// With this provider.
     required_provider_id: Option<Uuid>,
-    /// Its creator is held to the server's rule, as everybody but a server admin is.
-    is_held_to_server_rule: bool,
 }
 
 impl NewProjectRule {
-    fn of(create_by: &CreateBy, lock: SsoChangeLock) -> Self {
+    /// None for a project a server admin creates that asks nothing of single sign-on itself: the
+    /// server's rule does not hold them.
+    fn of(create_by: &CreateBy, lock: SsoChangeLock) -> Option<Self> {
         let CreateBy { data, props, .. } = create_by;
-        Self {
+        let requires_sso = data.get("requireSsoForLogin").and_then(Value::as_bool) == Some(true);
+        let required_provider_id = data
+            .get("requireSsoWithSsoProviderId")
+            .and_then(extract_uuid_value);
+        let is_held_to_server_rule = !props.is_root && !props.is_master_admin;
+        let is_held = requires_sso || required_provider_id.is_some() || is_held_to_server_rule;
+        is_held.then_some(Self {
             lock,
-            requires_sso: data.get("requireSsoForLogin").and_then(Value::as_bool) == Some(true),
-            required_provider_id: data
-                .get("requireSsoWithSsoProviderId")
-                .and_then(extract_uuid_value),
-            is_held_to_server_rule: !props.is_root && !props.is_master_admin,
-        }
+            requires_sso,
+            required_provider_id,
+        })
     }
 
     /// Holds `create_by` to it: refused now when nobody could sign in to the project, before
     /// anything is prepared for it, and asked again with its `INSERT`, when the server's rules
-    /// can no longer change meanwhile. On a server that does not require single sign-on, a
-    /// project that does not either waits for nobody, and nothing else is read for it.
+    /// can no longer change meanwhile. A server that starts to require single sign-on at that
+    /// moment is seen by the project, or sees it.
     async fn hold(self, pool: &PgPool, create_by: &mut CreateBy) -> Result<(), DbError> {
-        let is_asked_for_sso =
-            self.requires_sso || (self.is_held_to_server_rule && read_server_rule(pool).await?);
-        if is_asked_for_sso {
-            let mut connection = connect(pool).await?;
-            self.check(&mut connection).await?;
-            create_by.limits.push(Arc::new(self));
-        }
+        let mut connection = connect(pool).await?;
+        self.check(&mut connection).await?;
+        create_by.limits.push(Arc::new(self));
         Ok(())
     }
 }
@@ -809,10 +808,11 @@ impl CreateLimit for NewProjectRule {
     }
 
     async fn check(&self, connection: &mut PgConnection) -> Result<(), DbError> {
-        let world = SsoWorld::load_for_new_project(connection).await?;
-        if !self.requires_sso && !(self.is_held_to_server_rule && world.server_requires_sso) {
+        // No provider is read for a project that nothing requires single sign-on of.
+        if !self.requires_sso && !read_server_rule(&mut *connection).await? {
             return Ok(());
         }
+        let world = SsoWorld::load_for_new_project(connection).await?;
         let ways = world.ways_into_new_project();
         let refusal = match self.required_provider_id {
             Some(required_id) if ways.contains(&required_id) => return Ok(()),
@@ -979,8 +979,8 @@ impl ModelHooks for ProjectSsoLockoutHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        if let Some(pool) = ctx.service.primary_pool() {
-            let rule = NewProjectRule::of(&create_by, self.lock.clone());
+        let rule = NewProjectRule::of(&create_by, self.lock.clone());
+        if let (Some(rule), Some(pool)) = (rule, ctx.service.primary_pool()) {
             rule.hold(pool, &mut create_by).await?;
         }
         Ok(OnCreate::new(create_by))
