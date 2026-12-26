@@ -31,25 +31,26 @@ use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const PROJ: &str = "c0de0000-0000-4000-8000-000000000001";
+pub(crate) const PROJ: &str = "c0de0000-0000-4000-8000-000000000001";
 const OWNER: &str = "c0de0000-0000-4000-8000-0000000000a1";
 const MEMBER: &str = "c0de0000-0000-4000-8000-0000000000a2";
 const VIEWER: &str = "c0de0000-0000-4000-8000-0000000000a3";
 const OUTSIDER: &str = "c0de0000-0000-4000-8000-0000000000a4";
-const REPO_WEB: &str = "c0de0000-0000-4000-8000-0000000000b1";
+pub(crate) const REPO_WEB: &str = "c0de0000-0000-4000-8000-0000000000b1";
 const REPO_API: &str = "c0de0000-0000-4000-8000-0000000000b2";
-const TASK_LOGIN: &str = "c0de0000-0000-4000-8000-0000000000c1";
-const REPLY_LOGIN: &str = "c0de0000-0000-4000-8000-0000000000c2";
+pub(crate) const TASK_LOGIN: &str = "c0de0000-0000-4000-8000-0000000000c1";
+pub(crate) const REPLY_LOGIN: &str = "c0de0000-0000-4000-8000-0000000000c2";
 const TASK_CRASH: &str = "c0de0000-0000-4000-8000-0000000000c3";
 const TASK_LOOSE: &str = "c0de0000-0000-4000-8000-0000000000c4";
 const PULL_REQUEST: &str = "c0de0000-0000-4000-8000-0000000000d1";
 const SECRET: &str = "code-task-live-secret";
 
-struct Harness {
+pub(crate) struct Harness {
     _db: TestPgDatabase,
+    pub(crate) pool: PgPool,
     app: Router,
-    owner: String,
-    member: String,
+    pub(crate) owner: String,
+    pub(crate) member: String,
     viewer: String,
     outsider: String,
 }
@@ -91,7 +92,7 @@ async fn seed(pool: &PgPool) -> TestResult {
     Ok(())
 }
 
-async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
+pub(crate) async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
     let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
     };
@@ -161,7 +162,7 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
     let state = CodeTaskApiState::new(
         auth.clone(),
         service,
-        pool,
+        pool.clone(),
         store.clone(),
         store,
         usage,
@@ -169,6 +170,7 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
     );
     Ok(Some(Harness {
         _db: db,
+        pool,
         app: build_code_task_router(Arc::new(state)),
         owner,
         member,
@@ -208,7 +210,7 @@ impl Harness {
         Ok((status, json))
     }
 
-    async fn post(
+    pub(crate) async fn post(
         &self,
         path: &str,
         token: &str,

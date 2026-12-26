@@ -100,7 +100,7 @@ flowchart TB
 6. On a Runner of your own, the code agent builds and tests its change the way the repository's `AGENTS.md` says before anything is committed, and repairs what fails (see [Verification before the pull request](#verification-before-the-pull-request)).
 7. The Runner commits, pushes the branch, opens the pull request (for a request, only when it changed code), and deletes the workspace.
 
-The page the task was started from shows its live status. Every task is listed in its repository under **Products → Code**: its page is its conversation, and each turn's **Log** has a line for every file the Runner read or wrote and every command it ran.
+The page the task was started from shows its live status. Every task is listed in its repository under **Products → Code**: its page is its conversation, and each turn's **Log** has a line for every LLM call, every file the Runner read or wrote and every command it ran.
 
 A run makes as many LLM calls and production telemetry queries as its work needs, within its time limit: 120 minutes unless the project sets its own. The project can hold every run to less in **Limits per run**, under **More settings** on **Project Settings → AI → AI Features**; a run that reaches a limit finishes with a summary of the work so far. A Runner from before this release still stops a run at 40 LLM calls and 100,000 output tokens: upgrade it to lift them. Fix runs also count toward the project's daily AI limits, when the project sets them.
 
@@ -382,7 +382,11 @@ The task fails and says which server refused the credentials OneUptime signed in
 
 ## Privacy
 
-The clone of your repository lives in a workspace inside the Runner's container and is deleted when the run ends, whether it succeeded or not. The Runner never holds your LLM provider's API key: the OneUptime server makes the LLM calls for it, and runs the production telemetry queries too. OneUptime does not keep your repository and does not train on your code. The task's log keeps the first 300 characters of each step's output, so you can check what the Runner did, and that can include pieces of code. Run a self-hosted Runner with your own LLM provider (local Ollama included), and your code never leaves your infrastructure.
+The clone of your repository lives in a workspace inside the Runner's container and is deleted when the run ends, whether it succeeded or not. The Runner never holds your LLM provider's API key: the OneUptime server makes the LLM calls for it, and runs the production telemetry queries too. OneUptime does not keep your repository and does not train on your code.
+
+So that you can check what AI did, each turn's **Log** keeps pieces of your code: every message sent to the model, what the model answered, and what each tool was given and returned. It keeps up to 20,000 characters of each, and up to 10,000 of what a tool was given. Only Project Owners and Project Admins can read that text. Everyone else who can open the task sees each step without it, and the AI Logs never hold it. The log is deleted with its task: 90 days after the task's last message, unless the admin of a self-hosted installation sets another time. [Data Retention](/docs/telemetry/data-retention) says what is kept longer.
+
+Host OneUptime, the Runner and the model yourself (with Ollama, for example), and your code never leaves your infrastructure.
 
 ## Next steps
 
