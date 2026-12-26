@@ -387,7 +387,7 @@ Os valores mascarados não preservam o comprimento. Um campo mascarado é um mar
 
 Em _Mask all text_, o texto dentro de um elemento com a classe `oneuptime-unmask` é gravado tal como está: use-a para as palavras da interface da sua página, como botões, títulos e menus. Um elemento `oneuptime-mask` ou um dos seus seletores de ocultação adicionais dentro dele volta a ocultar o texto, os campos de formulário continuam ocultos e a classe não faz nada nos outros modos de ocultação. Uma página também pode pedir mais ocultação do que a sua política dá, no objeto global de arranque: `maskAllText: true` grava em _Mask all text_ diga a política o que disser, e `blockSelectors` junta-se aos seletores de bloqueio da política. Nenhum dos dois pode fazer uma gravação mostrar mais.
 
-Você também pode adicionar **Seletores de mascaramento adicionais** e **Seletores de bloqueio** na página **Política de reprodução** da sua aplicação, sem mudar o seu markup. Com o modo de mascaramento padrão, eles são a principal ferramenta para proteger conteúdo que o seu markup não declara como sensível.
+Você também pode adicionar **Seletores de mascaramento adicionais** e **Seletores de bloqueio** na página **Política de reprodução** da sua aplicação, sem mudar o seu markup. Com o modo de mascaramento padrão, eles são a principal ferramenta para proteger conteúdo que o seu markup não declara como sensível. Um seletor que não é CSS válido é recusado quando você o salva. Se o navegador de um visitante não consegue ler um seletor, como um navegador antigo com CSS mais novo, ele oculta mais, e não menos: mascara todo o texto no caso de um seletor de mascaramento e não grava nenhuma página no caso de um seletor de bloqueio.
 
 ### Manter páginas fora das gravações
 

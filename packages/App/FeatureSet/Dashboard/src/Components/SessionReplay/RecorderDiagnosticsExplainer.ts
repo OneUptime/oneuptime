@@ -23,7 +23,8 @@ import {
  *
  * The code table below is the recorder's ACTUAL vocabulary, read from the
  * debugLog/debugWarn call sites across Index.ts, Loader.ts, Config.ts,
- * Recorder.ts, NetworkRecorder.ts, Transport.ts and ProductAnalytics.ts.
+ * PageMasking.ts, Recorder.ts, NetworkRecorder.ts, Transport.ts and
+ * ProductAnalytics.ts.
  * Adding a code to the recorder without adding it here makes it fall
  * through to the unknown-code copy, which
  * App/Tests/Dashboard/RecorderDiagnosticsExplainer.test.ts pins.
@@ -299,6 +300,25 @@ export const RECORDER_DEBUG_CODE_COPY: Record<string, RecorderDebugCodeCopy> = {
     action: translationKey(
       "Turn product analytics events on under Analytics Settings.",
     ),
+  },
+
+  /* ---- PageMasking.ts ---- */
+  "mask-selector-unreadable": {
+    explanation: translationKey(
+      "This browser cannot read one of the mask selectors. It cannot tell what that one should hide, so it masks all text.",
+    ),
+    action: translationKey(
+      "The record's detail names the selector. Correct it under Additional mask selectors on the application's Replay Policy page.",
+    ),
+  },
+  "block-selector-unreadable": {
+    explanation: translationKey(
+      "This browser cannot read one of the block selectors. It cannot tell what that one should keep out, so it records no page.",
+    ),
+    action: translationKey(
+      "The record's detail names the selector. Correct it under Block selectors on the application's Replay Policy page, or in blockSelectors in the page's own code.",
+    ),
+    isOutcome: true,
   },
 
   /* ---- Recorder.ts ---- */

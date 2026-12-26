@@ -387,7 +387,7 @@ Maskerade värden bevarar inte längden. Ett maskerat fält är en platshållare
 
 Under _Mask all text_ spelas text i ett element med klassen `oneuptime-unmask` in som den står: använd den för sidans egna gränssnittsord, som knappar, rubriker och menyer. Ett `oneuptime-mask`-element eller någon av dina extra maskeringsselektorer inuti maskerar texten igen, formulärfält förblir maskerade, och i de andra maskeringslägena gör klassen ingenting. En sida kan också be om mer maskering än dess policy ger, på init-globalen: `maskAllText: true` spelar in under _Mask all text_ oavsett vad policyn säger, och `blockSelectors` läggs till policyns blockeringsselektorer. Ingen av dem kan få en inspelning att visa mer.
 
-Du kan också lägga till **Ytterligare maskeringsväljare** och **Blockeringsväljare** på din applikations sida **Uppspelningspolicy**, utan att ändra din markup. Med standardläget för maskering är de det främsta verktyget för att skydda innehåll som din markup inte deklarerar som känsligt.
+Du kan också lägga till **Ytterligare maskeringsväljare** och **Blockeringsväljare** på din applikations sida **Uppspelningspolicy**, utan att ändra din markup. Med standardläget för maskering är de det främsta verktyget för att skydda innehåll som din markup inte deklarerar som känsligt. En väljare som inte är giltig CSS avvisas när du sparar den. Om en besökares webbläsare inte kan läsa en väljare, till exempel en gammal webbläsare med nyare CSS, döljer den mer och inte mindre: den maskerar all text för en maskeringsväljare och spelar inte in någon sida för en blockeringsväljare.
 
 ### Håll sidor utanför inspelningar
 

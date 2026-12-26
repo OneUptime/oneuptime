@@ -30,8 +30,8 @@ pub(super) use crate::replay_artifacts::{
 pub(super) use crate::replay_liveness::{ApplicationLiveness, InMemoryApplicationLiveness};
 pub(super) use crate::replay_policy::{
     frustration_signals_config, is_origin_allowed, is_sampled, normalize_frustration_settings,
-    parse_masking_mode, FrustrationSignalsConfig, InMemorySessionReplayPolicySource,
-    SessionReplayGate, SessionReplayGatePolicy, SessionReplayPageRules, SessionReplayPolicyRefusal,
+    FrustrationSignalsConfig, InMemorySessionReplayPolicySource, SessionReplayGate,
+    SessionReplayGatePolicy, SessionReplayPageRules, SessionReplayPolicyRefusal,
 };
 pub(super) use crate::replay_valkey::{
     consume_target, daily_project_byte_key, decode_uri_component, is_session_erased,
@@ -65,6 +65,7 @@ pub(super) use http_body_util::BodyExt;
 pub(super) use ou_blob::{BlobError, BlobStore};
 pub(super) use ou_config::{js_json, ConfigWarning, EnvSource};
 pub(super) use ou_db_ch::IngestBuffer;
+use ou_model_hooks::rum_application::replay_settings::parse_masking_mode;
 pub(super) use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
 pub(super) use ou_runtime::ingest_metrics::{
     ingest_metrics_middleware, route_ending, IngestRoutes,
@@ -702,7 +703,7 @@ fn build_replay_chunk_envelope(
         .unwrap_or("sampled")
         .to_string();
 
-    let said_mode = obj.get("maskingMode");
+    let said_mode = obj.get("maskingMode").and_then(Value::as_str);
     let snapshot_part = obj.get("snapshotPart").and_then(Value::as_object);
     let snapshot_part_index = snapshot_part
         .and_then(|p| p.get("index"))
@@ -766,7 +767,7 @@ fn build_replay_chunk_envelope(
         fidelity_notices: read_string_array(obj.get("fidelityNotices"), 32, 128),
         capabilities: read_string_array(obj.get("capabilities"), 32, 64),
         masking_mode: parse_masking_mode(said_mode).to_string(),
-        has_hidden_texts: said_mode.and_then(Value::as_str) == Some("MaskAllText"),
+        has_hidden_texts: said_mode == Some("MaskAllText"),
         recorder_version: read_trimmed_str(obj.get("recorderVersion"), 32),
         rrweb_version: read_trimmed_str(obj.get("rrwebVersion"), 32),
         snapshot_part_index,
