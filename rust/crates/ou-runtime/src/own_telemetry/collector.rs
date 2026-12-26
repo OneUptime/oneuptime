@@ -1,6 +1,7 @@
 use super::spans::{innermost, EnteredSpan, OpenSpan, ACTIVE_SPAN_STACK};
 use super::*;
 use crate::hidden_values::hide_in_field;
+use crate::log_level::OPERATOR_NOTICE;
 use crate::log_lines::without_credential;
 use tracing_core::span::Current;
 
@@ -1260,6 +1261,9 @@ impl FieldCollectorVisitor {
     }
 
     fn add(&mut self, field: &Field, value: Value) {
+        if self.of_a_line && field.name() == OPERATOR_NOTICE {
+            return;
+        }
         let value = if self.of_a_line {
             without_credential(field.name(), value)
         } else {
@@ -1314,6 +1318,7 @@ mod tests {
     };
     use std::io::ErrorKind;
     use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::Layer as _;
 
     #[test]
     fn own_telemetry_helpers_cover_limits_ratios_headers_and_resources() {
@@ -1412,6 +1417,31 @@ mod tests {
             service_resource_attributes("svc", "1.0.0", None, "box-1", &empty_env, &no_sa);
         assert!(non_k8s.iter().any(|a| a.key == "host.name"));
         let _ = read_k8s_service_account_namespace();
+    }
+
+    #[test]
+    fn a_line_for_the_operator_is_sent_without_its_mark() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let collector = OwnTelemetryCollector::new();
+        collector.configure_with_ingest_ratio(true, true, false, 1.0, 1.0);
+        let (_switch, filter) = crate::log_level::filter_of_lines("error");
+        let printed = tracing_subscriber::fmt::layer().with_writer(std::io::sink);
+        let inner = tracing_subscriber::Registry::default().with(printed.with_filter(filter));
+        let tee = collector.tee_subscriber_filtering_events_by_inner(inner.into());
+        tracing::subscriber::with_default(tee, || {
+            tracing::info!(calls = 1, "all is well");
+            tracing::info!(operator_notice = true, calls = 2, "calls were refused");
+        });
+        let sent = collector.drain_logs(10);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].body, "calls were refused");
+        let named: Vec<&str> = sent[0]
+            .attributes
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect();
+        assert_eq!(named, ["calls", "log.target"]);
+        Ok(())
     }
 
     #[test]

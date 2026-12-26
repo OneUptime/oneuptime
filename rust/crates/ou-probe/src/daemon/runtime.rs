@@ -38,7 +38,12 @@ impl ProbeDaemon {
     ) -> Result<String, String> {
         // Each setting that fell back to its default is said once at start.
         for warning in &self.config.warnings {
-            tracing::warn!("{}: {}", warning.key, warning.message);
+            if warning.key == "NO_PROXY" {
+                // A host it leaves out is asked through the proxy after all.
+                tracing::warn!(operator_notice = true, "NO_PROXY: {}", warning.message);
+            } else {
+                tracing::warn!("{}: {}", warning.key, warning.message);
+            }
         }
         self.config.private_network.log();
         if let Some(warning) = self.config.inverted_monitor_batching_warning() {

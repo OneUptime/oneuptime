@@ -184,11 +184,15 @@ pub async fn run_startup_migrations(pool: &PgPool, step: &StartupStep<'_>) -> St
     let total = STARTUP_MIGRATIONS.len();
     for (index, name) in STARTUP_MIGRATIONS.into_iter().enumerate() {
         let place = format!("({} of {total})", index + 1);
-        tracing::info!("Applying startup migration {name} {place}.");
+        tracing::info!(
+            operator_notice = true,
+            "Applying startup migration {name} {place}."
+        );
         let started = Instant::now();
         match run_one(pool, step, name).await {
             Ok(outcome) => {
                 tracing::info!(
+                    operator_notice = true,
                     "Applied startup migration {name} {place} in {}.",
                     format_migration_duration(started.elapsed())
                 );
