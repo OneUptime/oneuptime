@@ -97,11 +97,11 @@ impl AiCreditCharger for ScriptedCharger {
         _project_id: Uuid,
         _amount_in_usd: f64,
         _is_automatic: bool,
-    ) -> Result<(), ChargeError> {
+    ) -> Result<BalanceRecharged, ChargeError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         match self.behavior.lock().clone() {
             ChargerBehavior::RefuseMarketplace(msg) => Err(ChargeError::Refused(msg)),
-            _ => Ok(()),
+            _ => Ok(BalanceRecharged::Charged),
         }
     }
 

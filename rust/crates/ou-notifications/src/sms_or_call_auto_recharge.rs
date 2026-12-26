@@ -600,7 +600,6 @@ impl SmsOrCallAutoRecharge {
                     is_automatic: asked_by == AskedBy::Message,
                 })
                 .await
-                .map(|_| BalanceRecharged::Charged)
                 .map_err(AutoRechargeError::from)
         } else {
             self.charge_card(project_id, project, amount_in_usd, asked_by)

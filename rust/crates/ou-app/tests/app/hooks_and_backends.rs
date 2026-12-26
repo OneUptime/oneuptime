@@ -1574,8 +1574,8 @@ impl BillingProvider for StubBillingProvider {
     async fn record_marketplace_balance_recharge(
         &self,
         _: MarketplaceBalanceRecharge<'_>,
-    ) -> Result<String, BillingError> {
-        Ok("mp-1".into())
+    ) -> Result<BalanceRecharged, BillingError> {
+        Ok(CREDITED)
     }
 }
 
@@ -1802,7 +1802,7 @@ async fn ai_billing_and_billing_provider_relay_cover_all_error_mappings_and_forw
                 is_automatic: false,
             })
             .await?,
-        "mp-1"
+        CREDITED
     );
     assert_eq!(relay.extend_trial("sub_1", 7, 100).await?, 123);
     assert!(relay.get_subscription("sub_1").await.is_err());

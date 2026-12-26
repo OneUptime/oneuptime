@@ -202,11 +202,11 @@ impl AiCreditCharger for StubCreditCharger {
         _project_id: Uuid,
         _amount_in_usd: f64,
         _is_automatic: bool,
-    ) -> Result<(), ChargeError> {
+    ) -> Result<BalanceRecharged, ChargeError> {
         if self.fail {
             Err(ChargeError::Refused("declined".to_string()))
         } else {
-            Ok(())
+            Ok(BalanceRecharged::Charged)
         }
     }
 

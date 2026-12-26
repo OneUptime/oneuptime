@@ -1,6 +1,7 @@
-//! A project's prepaid balances are recharged by card on a live PostgreSQL, with a stand-in for
-//! Stripe whose answers can be lost (#18233): whatever is lost, and wherever the server ends, the
-//! customer is charged once and the balance gets what was paid for, once.
+//! A project's prepaid balances are recharged on a live PostgreSQL (#18233): by card, with a
+//! stand-in for Stripe whose answers can be lost, and through a cloud marketplace. Whatever is
+//! lost, and wherever the server ends, the customer is charged once and the balance gets what was
+//! paid for, once.
 
 #[path = "support/identity.rs"]
 mod identity;
@@ -11,14 +12,17 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::Utc;
 use identity::Identities;
-use ou_ai::billing::RechargeGuard;
+use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::store::pg::PgAiStore;
+use ou_app::ai_billing::BillingProviderAiCreditCharger;
 use ou_billing::{
     BalanceRecharge, BalanceRecharged, BillingError, BillingProvider, InvoiceCharge,
-    InvoiceEmailOptions, MarketplaceBalanceType,
+    InvoiceEmailOptions, MarketplaceBalanceRecharge, MarketplaceBalanceType,
 };
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_ee::billing::{
     build_pg_billing_router, sign_stripe_webhook_payload, EnterpriseBillingProvider,
     PgBillingApiState, PgBillingStore, StripeBillingProvider, SETTLE_BALANCE_RECHARGES_JOB,
@@ -175,6 +179,66 @@ impl World {
             .body(Body::from(body))?;
         let api = build_pg_billing_router(Arc::new(state), Identities::new().auth());
         Ok(api.oneshot(request).await?.status())
+    }
+
+    /// The project pays through a cloud marketplace from now on.
+    async fn is_billed_by_a_marketplace(&self) -> TestResult {
+        sqlx::query(r#"UPDATE "Project" SET "billingMarketplace" = 'AWS' WHERE _id = $1"#)
+            .bind(self.project)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "MarketplaceSubscription"
+                   (_id, version, "projectId", marketplace, "externalSubscriptionId", status)
+               VALUES ($1, 1, $2, 'AWS', 'license-acme', 'Active')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(self.project)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Somebody recharges by hand, and the marketplace bills it.
+    async fn recharge_there(
+        &self,
+        balance: MarketplaceBalanceType,
+        usd: f64,
+    ) -> Result<BalanceRecharged, BillingError> {
+        let recharge = MarketplaceBalanceRecharge {
+            project_id: &self.project.to_string(),
+            balance_type: balance,
+            amount_in_usd: usd,
+            is_automatic: false,
+        };
+        let provider = &self.provider;
+        provider.record_marketplace_balance_recharge(recharge).await
+    }
+
+    /// What the marketplace is told to bill for a balance, in cents.
+    async fn billed_for(&self, balance: MarketplaceBalanceType) -> TestResult<i64> {
+        let cents = sqlx::query_scalar(
+            r#"SELECT coalesce(sum("amountInUSD") * 100, 0)::bigint FROM "MarketplaceCharge"
+                WHERE "projectId" = $1 AND "balanceType" = $2"#,
+        )
+        .bind(self.project)
+        .bind(balance.as_str())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(cents)
+    }
+
+    /// Until a statement waits for what another transaction holds.
+    async fn until_the_database_waits(&self) -> TestResult {
+        let waits = r#"SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock')"#;
+        for _ in 0..1000 {
+            if sqlx::query_scalar(waits).fetch_one(&self.pool).await? {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Err("nothing waits".into())
     }
 
     /// What was added to a balance since the start.
@@ -708,5 +772,139 @@ async fn nothing_is_charged_that_cannot_be_written_down() -> TestResult {
     assert!(world.stripe.take_asked().is_empty());
     let status = world.is_told_of(&invoice).await?;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    Ok(())
+}
+
+/// What a cloud marketplace bills for a balance is added to it with the charge, and by nobody
+/// else: whoever recharges, by hand or through the server's own parts, gets it once.
+#[tokio::test]
+async fn what_a_marketplace_bills_is_added_to_the_balance_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    world.is_billed_by_a_marketplace().await?;
+    for balance in BALANCES {
+        for cents in [2000, 4000] {
+            let answer = world.recharge_there(balance, 20.0).await;
+            assert_eq!(answer, credited(20, cents), "{balance:?}");
+            assert_eq!(world.billed_for(balance).await?, cents, "{balance:?}");
+            assert_eq!(world.added_to(balance).await?, cents, "{balance:?}");
+        }
+    }
+
+    let executor = SqlxPgExecutor::new(world.pool.clone(), None);
+    let service = Arc::new(PgService::new(
+        Arc::new(executor),
+        PgServiceConfig::default(),
+    ));
+    let locks = Arc::new(LocalCacheBackend::new(64));
+    let charger = BillingProviderAiCreditCharger::new(Arc::clone(&world.provider));
+    let ai = AiBilling::new(
+        Arc::new(PgAiStore::new(world.pool.clone(), Arc::clone(&service))),
+        RechargeGuard::new(Arc::clone(&world.cache), locks.clone()),
+        true,
+        Some(Arc::new(charger)),
+    );
+    let sms_or_call = SmsOrCallAutoRecharge::new(
+        world.pool.clone(),
+        service,
+        Arc::clone(&world.provider),
+        Arc::clone(&world.cache),
+        locks.clone(),
+        locks,
+    );
+    let afterwards = AT_THE_START + 4000 + 3050;
+    assert_eq!(ai.recharge_balance(world.project, 30.5).await?, afterwards);
+    let balance = sms_or_call.recharge_balance(world.project, 30.5).await?;
+    assert_eq!(i64::from(balance), afterwards);
+    for balance in BALANCES {
+        assert_eq!(world.billed_for(balance).await?, 7050, "{balance:?}");
+        assert_eq!(world.added_to(balance).await?, 7050, "{balance:?}");
+    }
+    assert_eq!(world.stripe.taken(), 0, "no card is charged");
+    Ok(())
+}
+
+/// What the database cannot add, or for a project that is gone, a marketplace does not bill.
+#[tokio::test]
+async fn a_marketplace_bills_nothing_that_could_not_be_added() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    world.is_billed_by_a_marketplace().await?;
+    sqlx::query(
+        r#"ALTER TABLE "Project" ADD CONSTRAINT "not_now" CHECK
+           ("aiCurrentBalanceInUSDCents" + "smsOrCallCurrentBalanceInUSDCents" < 2000) NOT VALID"#,
+    )
+    .execute(&world.pool)
+    .await?;
+    for balance in BALANCES {
+        let answer = world.recharge_there(balance, 20.0).await;
+        assert!(says(&answer, "nothing was charged"), "{answer:?}");
+        assert_eq!(world.billed_for(balance).await?, 0, "{balance:?}");
+        assert_eq!(world.added_to(balance).await?, 0, "{balance:?}");
+    }
+    sqlx::query(r#"DELETE FROM "Project" WHERE _id = $1"#)
+        .bind(world.project)
+        .execute(&world.pool)
+        .await?;
+    for balance in BALANCES {
+        let answer = world.recharge_there(balance, 20.0).await;
+        assert!(says(&answer, "nothing was charged"), "{answer:?}");
+        assert_eq!(world.billed_for(balance).await?, 0, "{balance:?}");
+    }
+    Ok(())
+}
+
+/// The server ends after it wrote the charge and before it raised the balance: nothing of the
+/// recharge is left, and whoever asks for it again is billed once.
+#[tokio::test]
+async fn a_marketplace_bills_nothing_when_the_server_ends_in_between() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    world.is_billed_by_a_marketplace().await?;
+    for balance in BALANCES {
+        let mut other = world.pool.begin().await?;
+        sqlx::query(r#"SELECT 1 FROM "Project" WHERE _id = $1 FOR UPDATE"#)
+            .bind(world.project)
+            .execute(&mut *other)
+            .await?;
+        let asking = world.clone();
+        let recharge = tokio::spawn(async move { asking.recharge_there(balance, 20.0).await });
+        world.until_the_database_waits().await?;
+        assert_eq!(world.billed_for(balance).await?, 0, "{balance:?}");
+        recharge.abort();
+        assert!(recharge.await.is_err(), "it was still waiting");
+        other.rollback().await?;
+
+        let answer = world.recharge_there(balance, 20.0).await;
+        assert_eq!(answer, credited(20, 2000), "{balance:?}");
+        assert_eq!(world.billed_for(balance).await?, 2000, "{balance:?}");
+        assert_eq!(world.added_to(balance).await?, 2000, "{balance:?}");
+    }
+    Ok(())
+}
+
+/// The database is gone before it says whether it kept a recharge. It kept the charge and what
+/// it adds, or neither, and whoever asked is told to look before they try again.
+#[tokio::test]
+async fn a_recharge_that_the_database_does_not_answer_for_is_not_called_failed() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    world.is_billed_by_a_marketplace().await?;
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION is_gone() RETURNS trigger LANGUAGE plpgsql AS
+               'BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NULL; END';
+           CREATE CONSTRAINT TRIGGER "gone_when_it_is_kept" AFTER INSERT ON "MarketplaceCharge"
+               DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION is_gone()"#,
+    )
+    .execute(&world.pool)
+    .await?;
+    for balance in BALANCES {
+        let answer = world.recharge_there(balance, 20.0).await;
+        let is_unknown = matches!(answer, Err(BillingError::PaymentOutcomeUnknown(_)));
+        assert!(is_unknown, "{answer:?}");
+        assert!(says(&answer, "look at the balance"), "{answer:?}");
+        assert_eq!(world.billed_for(balance).await?, 0, "{balance:?}");
+        assert_eq!(world.added_to(balance).await?, 0, "{balance:?}");
+    }
     Ok(())
 }
