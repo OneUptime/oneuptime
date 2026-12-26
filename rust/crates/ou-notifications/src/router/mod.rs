@@ -24,7 +24,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use ou_base_api::AuthResolver;
-use ou_cache::CacheBackend;
+use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::PgService;
@@ -304,6 +304,9 @@ pub struct NotificationRouterState {
     /// The people and channels in Slack that were said hello to, and the messages that were
     /// answered.
     pub seen_slack_events: SeenDeliveries,
+    /// Which messages are being saved as notes right now, so that two people reacting to one at
+    /// once save it once: all the servers of an installation share it.
+    pub note_claims: Option<Arc<dyn AtomicCacheBackend>>,
     /// The calls Azure said were answered, each spoken to once.
     pub answered_azure_calls: SeenDeliveries,
     pub email_event_secrets: EmailEventSecrets,
@@ -471,6 +474,7 @@ impl NotificationRouterState {
             cache: None,
             seen_teams_messages: SeenDeliveries::default(),
             seen_slack_events: SeenDeliveries::default(),
+            note_claims: None,
             answered_azure_calls: SeenDeliveries::default(),
             email_event_secrets: EmailEventSecrets::default(),
             seen_email_events: SeenDeliveries::default(),
