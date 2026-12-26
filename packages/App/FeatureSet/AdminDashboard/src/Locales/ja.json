@@ -3751,7 +3751,6 @@
   "Add to Team": "チームに追加",
   "Invited At": "招待日時",
   "Accepted Invitation At": "招待の承諾日時",
-  "test@example.com": "test@example.com",
   "SMS and Call Provider": "SMS と通話のプロバイダー",
   "What OneUptime sends SMS and calls through: the Twilio account below, or your own gateway. Projects with a Twilio config of their own still send through it.": "OneUptime が SMS と通話を送る経路です。下の Twilio アカウントか、独自のゲートウェイを使います。独自の Twilio 設定を持つプロジェクトは、引き続きその設定で送信します。",
   "Send Test": "テストを送信",

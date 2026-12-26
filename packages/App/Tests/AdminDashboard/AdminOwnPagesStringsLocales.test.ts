@@ -118,7 +118,6 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   US: "a Mailgun region's code, as Mailgun names it",
   "Client Credentials":
     "the OAuth 2.0 grant's name, as the identity providers' consoles write it",
-  "test@example.com": "an example address, typed over",
   "you@company.com": "an example address, typed over",
   "member@company.com": "an example address, typed over",
   "email@company.com": "an example address, typed over",

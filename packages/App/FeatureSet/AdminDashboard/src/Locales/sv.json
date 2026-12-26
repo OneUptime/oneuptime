@@ -3751,7 +3751,6 @@
   "Add to Team": "Lägg till i team",
   "Invited At": "Inbjuden",
   "Accepted Invitation At": "Inbjudan accepterad",
-  "test@example.com": "test@example.com",
   "SMS and Call Provider": "Leverantör av sms och samtal",
   "What OneUptime sends SMS and calls through: the Twilio account below, or your own gateway. Projects with a Twilio config of their own still send through it.": "Det OneUptime skickar sms och samtal genom: Twilio-kontot nedan eller din egen gateway. Projekt med en egen Twilio-konfiguration skickar fortfarande genom den.",
   "Send Test": "Skicka test",
