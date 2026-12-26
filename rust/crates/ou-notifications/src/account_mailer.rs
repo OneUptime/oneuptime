@@ -114,6 +114,15 @@ impl NotificationAccountMailer {
                 );
                 "SignupWelcomeEmail.hbs"
             }
+            AccountMailKind::AccountReady { is_master_admin } => {
+                vars.insert("dashboardLink".to_string(), Value::String(link));
+                if is_master_admin {
+                    vars.insert("isMasterAdmin".to_string(), Value::from("true"));
+                    let settings = format!("{home}/admin");
+                    vars.insert("adminDashboardLink".to_string(), Value::String(settings));
+                }
+                "SignupAccountReadyEmail.hbs"
+            }
             AccountMailKind::AccountAlreadyExists => {
                 let sign_in = if link.is_empty() {
                     format!("{home}/accounts/login")
