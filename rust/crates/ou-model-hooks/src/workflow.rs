@@ -9,6 +9,8 @@
 //! - Generates `webhookSecretKey` (UUID v4) on create (`PgService::protect_write_columns`
 //!   computes the keyed `webhookSecretKeyHash` and `incomingEmailSecretKeyHash` lookup hashes).
 //! - Denormalizes `triggerId` and `triggerArguments` from `graph`.
+//! - Gives a workflow whose graph starts with the Incoming Email trigger the key its address is
+//!   made of (`incomingEmailSecretKey`), however the graph was saved, unless it has one.
 //! - Holds a new Run Runbook step to the runbooks its writer's blocks leave them
 //!   ([`crate::runbook_access`]); one the graph held already stays.
 //! - Counts each save of a `graph` in the workflow's own `graphRevision`, and holds a save made to
@@ -23,7 +25,7 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use chrono::{DateTime, Utc};
-use ou_db_pg::relation_id::read_consistent;
+use ou_db_pg::relation_id::{read as read_id, read_consistent};
 use ou_db_pg::{
     find_table, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
     ModelHooks, OnCreate, OnUpdate, PgRow, PgService, UpdateBy, WriteSource,
@@ -54,6 +56,11 @@ const SERVER_ONLY_WORKFLOW_COLUMNS: &[&str] = &[
 ];
 
 const VALID_RUN_AS: &[&str] = &["Default", "ProjectOwner", "CustomRole"];
+
+/// The trigger that starts a workflow with an email to its address.
+const INCOMING_EMAIL_TRIGGER: &str = "incoming-email";
+/// The part of that address that is the workflow's own (`workflow-{key}@{inbound domain}`).
+const INCOMING_EMAIL_KEY: &str = "incomingEmailSecretKey";
 
 const GRAPH_REVISION_NOT_A_NUMBER_PROBLEM: &str = "miscDataProps.graphRevision is the Graph Revision you read the workflow at: a whole number, 0 or more.";
 const GRAPH_REVISION_WITHOUT_GRAPH_PROBLEM: &str = "miscDataProps.graphRevision says which graph a save of the graph was made to: send it with the graph.";
@@ -1185,6 +1192,13 @@ impl ModelHooks for WorkflowHooks {
         }
 
         if let Some((trigger_id, trigger_args)) = carry.graph_trigger {
+            let is_started_by_email = trigger_id.as_deref() == Some(INCOMING_EMAIL_TRIGGER);
+            if is_started_by_email && data.get(INCOMING_EMAIL_KEY).and_then(read_id).is_none() {
+                data.insert(
+                    INCOMING_EMAIL_KEY.to_string(),
+                    Value::String(Uuid::new_v4().to_string()),
+                );
+            }
             data.insert(
                 "triggerId".to_string(),
                 trigger_id.map_or(Value::Null, Value::String),
@@ -1443,10 +1457,10 @@ impl ModelHooks for WorkflowHooks {
             }
         }
         let props = &on_update.update_by.props;
-        for snapshot in &carry.graph_saves {
-            if !updated_ids.contains(&snapshot.workflow_id) {
-                continue;
-            }
+        let saved: Vec<&GraphSaveSnapshot> = (carry.graph_saves.iter())
+            .filter(|save| updated_ids.contains(&save.workflow_id))
+            .collect();
+        for &snapshot in &saved {
             let record = || {
                 let graph = &carry.new_graph;
                 record_workflow_graph_save(ctx.service, self.changes, snapshot, graph, props)
@@ -1465,8 +1479,32 @@ impl ModelHooks for WorkflowHooks {
                 );
             }
         }
+        let is_started_by_email = extract_trigger_from_graph(&carry.new_graph)
+            .is_some_and(|(trigger, _)| trigger.as_deref() == Some(INCOMING_EMAIL_TRIGGER));
+        if is_started_by_email {
+            for save in saved {
+                give_email_address(ctx, save.workflow_id).await?;
+            }
+        }
         Ok(())
     }
+}
+
+/// Gives the workflow `id` the key its Incoming Email trigger's address is made of, unless it has
+/// one (Node's `ensureIncomingEmailSecretKey`). The database writes it only where there is none:
+/// of two saves at once the first one's key stays, and so does one that was just reset.
+async fn give_email_address(ctx: HookContext<'_>, id: Uuid) -> Result<(), DbError> {
+    let without_one = Map::from_iter([
+        ("_id".to_string(), json!(id.to_string())),
+        (INCOMING_EMAIL_KEY.to_string(), json!({ "_type": "IsNull" })),
+    ]);
+    let key = Uuid::new_v4().to_string();
+    let given = Map::from_iter([(INCOMING_EMAIL_KEY.to_string(), Value::String(key))]);
+    let as_oneuptime = InteractionProps::root_no_hooks();
+    ctx.service
+        .update_one_by(ctx.table, without_one, given, &as_oneuptime)
+        .await?;
+    Ok(())
 }
 
 /// Marks a signing secret saved in the write that saves it: `on_before_update` leaves one in the
