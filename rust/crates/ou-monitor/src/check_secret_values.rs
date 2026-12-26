@@ -2,8 +2,8 @@
 //! and `MonitorSecretValueRedaction`, #10825).
 //!
 //! As a probe's check is taken in - a monitor's, once the monitor is read, and a Test Monitor
-//! run's, once its test is - the values of the Text secrets its steps name as
-//! `{{monitorSecrets.NAME}}` are hidden wherever they stand in it, before anything reads it:
+//! run's, once its test is - the values of the Text secrets its steps refer to, as in
+//! `{{monitorSecrets.NAME}}`, are hidden wherever they stand in it, before anything reads it:
 //! its criteria, the monitor's logs, the probe's latest check, an incident's root cause and the
 //! notifications that quote it, the test's kept result. It is done on the server, so a probe of
 //! any release leaks none.
@@ -16,11 +16,11 @@
 //! check echoes, when it holds a value, becomes its step's as configured: the placeholder, never
 //! the secret.
 
-use crate::probe_secrets::{referenced_secret_names, DecryptedMonitorSecret};
+use crate::probe_secrets::{secret_references, DecryptedMonitorSecret, SecretReference};
 use chrono::DateTime;
 use ou_log_redaction::{HiddenSecretValues, REDACTED};
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 /// Deep enough for any real check, shallow enough to bound the walk (`MAX_DEPTH`).
 const MAX_DEPTH: usize = 64;
@@ -56,40 +56,58 @@ const SCREENSHOTS_FIELD: &str = "screenshots";
 const TYPES_KEPT: &[&str] = &["ObjectID", "DateTime"];
 
 /// The values of `secrets` a check made with `monitor_steps` is reported without
-/// (`MonitorCheckSecretValues.getReferencedNames` and `getValuesToHide`): the Text ones with a
-/// value that a step names as `{{monitorSecrets.NAME}}`. A one-time code secret's seed is never
-/// filled in - the probe makes a code of it - and a secret no step names was never sent. A
-/// name read from the steps' JSON is the name as JSON writes it, so a name with a quote in it
-/// is matched so too.
+/// (`MonitorCheckSecretValues.getValuesToHide`): of the Text ones, each that can be filled into
+/// a step as a probe is handed it ([`secret_references`]). A one-time code secret's seed is never
+/// filled in - the probe makes a code of it - and a secret no step refers to was never sent.
 pub fn secret_values_to_hide(
     monitor_steps: &Value,
     secrets: &[DecryptedMonitorSecret],
 ) -> Vec<String> {
-    let text = monitor_steps.to_string();
-    let names: HashSet<String> = referenced_secret_names(&text).into_iter().collect();
-    if names.is_empty() {
-        return Vec::new();
-    }
-    secrets
-        .iter()
-        .filter(|secret| {
-            !secret.name.is_empty() && !secret.secret_value.is_empty() && !secret.is_totp()
-        })
-        .filter(|secret| {
-            names.contains(&secret.name) || names.contains(&as_json_writes_it(&secret.name))
-        })
+    let texts = secrets.iter().filter(|secret| {
+        !secret.name.is_empty() && !secret.secret_value.is_empty() && !secret.is_totp()
+    });
+    let known: BTreeSet<&str> = texts.clone().map(|secret| secret.name.as_str()).collect();
+    let mut referred_to = BTreeSet::new();
+    note_references_in(monitor_steps, &known, &mut referred_to);
+    texts
+        .filter(|secret| referred_to.contains(secret.name.as_str()))
         .map(|secret| secret.secret_value.clone())
         .collect()
 }
 
-/// `text` as JSON writes it inside a string, without the quotes.
-fn as_json_writes_it(text: &str) -> String {
-    let quoted = Value::String(text.to_string()).to_string();
-    quoted
-        .strip_prefix('"')
-        .and_then(|inner| inner.strip_suffix('"'))
-        .unwrap_or(&quoted)
-        .to_string()
+/// Notes which of the secrets with the names `known` a text of `value` refers to.
+fn note_references_in<'k>(
+    value: &Value,
+    known: &BTreeSet<&'k str>,
+    referred_to: &mut BTreeSet<&'k str>,
+) {
+    match value {
+        Value::String(text) => note_references(text, known, referred_to),
+        Value::Array(items) => {
+            for item in items {
+                note_references_in(item, known, referred_to);
+            }
+        }
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                note_references(name, known, referred_to);
+                note_references_in(value, known, referred_to);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+fn note_references<'k>(text: &str, known: &BTreeSet<&'k str>, referred_to: &mut BTreeSet<&'k str>) {
+    for reference in secret_references(text) {
+        if referred_to.len() == known.len() {
+            return;
+        }
+        match reference {
+            SecretReference::All => referred_to.extend(known),
+            SecretReference::Named(name) => referred_to.extend(known.get(name)),
+        }
+    }
 }
 
 /// A check with `values` hidden (`MonitorCheckSecretValues.hide` and
@@ -195,6 +213,7 @@ fn is_id_or_time(fields: &Map<String, Value>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::probe_secrets::populate_secrets_in_monitor_steps;
     use serde_json::json;
     use uuid::Uuid;
 
@@ -230,6 +249,95 @@ mod tests {
         let values = secret_values_to_hide(&steps, &secrets);
         assert_eq!(values, ["sk-live-0123456789", "quoted-secret-value"]);
         assert!(secret_values_to_hide(&json!({}), &secrets).is_empty());
+    }
+
+    /// The steps of a monitor that has one step, with these fields.
+    fn steps_with(fields: Value) -> Value {
+        json!({
+            "_type": "MonitorSteps",
+            "value": { "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": fields }] }
+        })
+    }
+
+    /// Whichever field a reference is in and however it is written, a check is read for the value
+    /// that the probe is handed in its place.
+    #[test]
+    fn each_value_that_is_filled_in_is_hidden() {
+        let secrets = [
+            secret("Api-Key", "sk-live-0123456789", "Text"),
+            secret("Api Key ", "another-secret-value", "Text"),
+            secret("Mfa", "JBSWY3DPEHPK3PXP", "TOTP"),
+        ];
+        let references = [
+            ("{{monitorSecrets.Api-Key}}", 1),
+            ("{{ monitorSecrets.Api-Key }}", 1),
+            ("{{monitorSecrets.Api Key }}", 1),
+            ("{{monitorSecrets}}", 2),
+            ("{{ monitorSecrets }}", 2),
+            ("{{{monitorSecrets.Api-Key}}}", 1),
+            ("{{ {{monitorSecrets.Api-Key}}", 1),
+            ("{{a}} {{monitorSecrets.Api-Key}} {{", 1),
+            ("{{monitorSecrets.Mfa}} {{monitorSecrets.none}}", 0),
+        ];
+        for (reference, most) in references {
+            let mut most_filled = 0;
+            for (monitor_type, fields) in [
+                ("API", json!({ "requestHeaders": { "X-Key": reference } })),
+                ("API", json!({ "requestHeaders": { reference: "yes" } })),
+                ("API", json!({ "requestBody": reference })),
+                (
+                    "API",
+                    json!({ "requestBody": format!(r#"{{"key": "{reference}"}}"#) }),
+                ),
+                (
+                    "API",
+                    json!({ "requestBody": reference, "requestBodyFormat": "Text" }),
+                ),
+                (
+                    "Website",
+                    json!({ "monitorDestination": { "_type": "URL", "value": reference } }),
+                ),
+                ("Synthetic Monitor", json!({ "customCode": reference })),
+                (
+                    "Network Device",
+                    json!({ "snmpMonitor": { "communityString": reference } }),
+                ),
+            ] {
+                let mut steps = steps_with(json!({ "aNote": "{{" }));
+                let step = steps.pointer_mut("/value/monitorStepsInstanceArray/0/value");
+                if let (Some(Value::Object(step)), Value::Object(fields)) = (step, fields) {
+                    step.extend(fields);
+                }
+                let hidden = secret_values_to_hide(&steps, &secrets);
+                populate_secrets_in_monitor_steps(&mut steps, Some(monitor_type), &secrets, true);
+                let step = &steps["value"]["monitorStepsInstanceArray"][0]["value"];
+                let filled = step["secretValuesToHide"].as_array();
+                let filled = filled.into_iter().flatten().filter_map(Value::as_str);
+                let filled: Vec<String> = filled.map(str::to_string).collect();
+                assert!(filled.iter().all(|value| hidden.contains(value)), "{steps}");
+                assert!(!hidden.contains(&"JBSWY3DPEHPK3PXP".to_string()));
+                most_filled = most_filled.max(filled.len());
+            }
+            assert_eq!(most_filled, most, "{reference}");
+        }
+    }
+
+    /// The steps are read once, however many references they have.
+    #[test]
+    fn many_references_are_read_in_a_time_in_line_with_their_number() {
+        const MANY: usize = 200_000;
+        let secrets = [secret("Key", "sk-live-0123456789", "Text")];
+        let hidden = |text: &str| {
+            let steps = steps_with(json!({ "requestBody": text }));
+            secret_values_to_hide(&steps, &secrets).len()
+        };
+        let opened = "{{monitorSecrets.".repeat(MANY);
+        let blanks = " ".repeat(MANY);
+        assert_eq!(hidden(&opened), 0);
+        assert_eq!(hidden(&format!("{opened}{blanks}}}}}")), 0);
+        assert_eq!(hidden(&format!("{opened}Key{blanks}}}}}")), 1);
+        assert_eq!(hidden(&"{{monitorSecrets}}".repeat(MANY)), 1);
+        assert_eq!(hidden(&"{".repeat(MANY)), 0);
     }
 
     const KEY: &str = "Sk_Live_Q1w2E3r4";

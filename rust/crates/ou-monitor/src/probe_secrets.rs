@@ -504,6 +504,52 @@ pub fn referenced_secret_names(text: &str) -> Vec<String> {
     each_once(names).into_iter().map(str::to_string).collect()
 }
 
+/// What a `{{...}}` refers to of the secrets a monitor may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SecretReference<'a> {
+    /// `{{monitorSecrets.NAME}}`: the secret with this name.
+    Named(&'a str),
+    /// `{{monitorSecrets}}`: all of them, as one JSON text.
+    All,
+}
+
+impl<'a> SecretReference<'a> {
+    /// Reads what is between the braces, with blanks around it or without.
+    fn read(inner: &'a str) -> Option<Self> {
+        let inner = inner.trim();
+        if inner == WHOLE_SECRETS_MAP {
+            return Some(Self::All);
+        }
+        let name = inner.strip_prefix(MONITOR_SECRETS_REFERENCE_PREFIX)?;
+        Some(Self::Named(name))
+    }
+}
+
+/// Every reference that can be filled in when `text` is a field of a step, whichever field that
+/// is. The body of a request is read on from each brace, and a name in it keeps its blanks, so
+/// here all fields are read that way too.
+pub(crate) fn secret_references(text: &str) -> impl Iterator<Item = SecretReference<'_>> {
+    placeholders(text).flat_map(|placeholder| {
+        let inner = placeholder.inner;
+        let end = inner.trim_end().len();
+        let opened_again = inner
+            .match_indices('{')
+            .filter(move |(at, _)| *at == 0 || inner[..*at].ends_with('{'))
+            .map(|(at, brace)| at + brace.len());
+        std::iter::once(0)
+            .chain(opened_again)
+            .flat_map(move |from| {
+                let written = &inner[from..];
+                let with_blanks = written
+                    .strip_prefix(MONITOR_SECRETS_REFERENCE_PREFIX)
+                    .filter(|_| end < inner.len())
+                    .map(SecretReference::Named);
+                let read = SecretReference::read(&written[..end.saturating_sub(from)]);
+                read.into_iter().chain(with_blanks)
+            })
+    })
+}
+
 /// Replaces `{{monitorSecrets.NAME}}` (and optionally `{{monitorSecrets}}`) in plain text
 /// in a single non-rescanning pass. Records filled values into `filled`.
 fn replace_secrets_in_text(
@@ -518,23 +564,25 @@ fn replace_secrets_in_text(
     let mut out = String::with_capacity(text.len());
     let mut pos = 0;
     for placeholder in placeholders(text) {
-        let trimmed_inner = placeholder.inner.trim();
         out.push_str(&text[pos..placeholder.start]);
-        if allow_whole_map && trimmed_inner == WHOLE_SECRETS_MAP {
-            for v in values.values() {
-                filled.insert(v.clone());
+        match SecretReference::read(placeholder.inner) {
+            Some(SecretReference::All) if allow_whole_map => {
+                for v in values.values() {
+                    filled.insert(v.clone());
+                }
+                let whole =
+                    serde_json::to_string_pretty(values).unwrap_or_else(|_| "{}".to_string());
+                out.push_str(&whole);
             }
-            let whole = serde_json::to_string_pretty(values).unwrap_or_else(|_| "{}".to_string());
-            out.push_str(&whole);
-        } else if let Some(name) = trimmed_inner.strip_prefix(MONITOR_SECRETS_REFERENCE_PREFIX) {
-            if let Some(secret_val) = values.get(name) {
-                filled.insert(secret_val.clone());
-                out.push_str(secret_val);
-            } else {
-                out.push_str(placeholder.text);
+            Some(SecretReference::Named(name)) => {
+                if let Some(secret_val) = values.get(name) {
+                    filled.insert(secret_val.clone());
+                    out.push_str(secret_val);
+                } else {
+                    out.push_str(placeholder.text);
+                }
             }
-        } else {
-            out.push_str(placeholder.text);
+            _ => out.push_str(placeholder.text),
         }
         pos = placeholder.end;
     }
@@ -707,16 +755,10 @@ fn take_room_for_secrets(
         if !has_secret_reference(text) {
             return Ok(());
         }
-        placeholders(text)
-            .map(|placeholder| placeholder.inner.trim())
-            .try_for_each(|inner| {
-                if inner == WHOLE_SECRETS_MAP {
-                    return room.take_json(values);
-                }
-                let name = inner.strip_prefix(MONITOR_SECRETS_REFERENCE_PREFIX);
-                let secret = name.and_then(|name| values.get(name));
-                room.take(secret.map_or(0, String::len))
-            })
+        secret_references(text).try_for_each(|reference| match reference {
+            SecretReference::All => room.take_json(values),
+            SecretReference::Named(name) => room.take(values.get(name).map_or(0, String::len)),
+        })
     };
     match value {
         Value::String(text) => take_for(text),
@@ -1239,6 +1281,17 @@ mod tests {
         };
         assert_eq!(filled(4), (Some(4 * 1024 * 1024), true));
         assert_eq!(filled(5), (Some(5 * 22), false));
+
+        // A JSON body is read on from each brace, and what that finds counts as well.
+        let fills = |times: usize| {
+            let body = "{{{monitorSecrets.Key}}".repeat(times);
+            let mut steps = sample_api_steps("https://example.com", json!({}), &body, None);
+            let secrets = std::slice::from_ref(&secret);
+            populate_secrets_in_monitor_steps(&mut steps, Some("API"), secrets, true);
+            let step = &steps["value"]["monitorStepsInstanceArray"][0]["value"];
+            step.get("secretValuesToHide").is_some()
+        };
+        assert_eq!([4, 5].map(fills), [true, false]);
     }
 
     /// A line is read once, and not once for each `{{` on it, closed or not.
