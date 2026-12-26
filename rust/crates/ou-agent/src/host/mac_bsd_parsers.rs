@@ -1,5 +1,6 @@
 //! What the commands of macOS, FreeBSD and OpenBSD print, read for the report (`mac_bsd`).
 
+use super::shared::parse_host_id;
 use super::*;
 use chrono::NaiveDateTime;
 
@@ -543,12 +544,13 @@ pub(super) fn add_interfaces(text: &str, interfaces: &mut Vec<Interface>) {
     }
 }
 
-/// The network part of the report: the interfaces of the machine itself that carried something.
-pub(super) fn network_metrics(interfaces: &[Interface]) -> NetworkMetrics {
-    let mut metrics = NetworkMetrics::default();
-    for (name, counters) in interfaces {
+/// The interfaces as the report has them.
+pub(super) fn network_interfaces(
+    interfaces: &[Interface],
+) -> impl Iterator<Item = NetworkInterfaceMetrics> + '_ {
+    interfaces.iter().map(|(name, counters)| {
         let counter = |heading: &str| counters.get(heading).copied().unwrap_or(0);
-        let interface = NetworkInterfaceMetrics {
+        NetworkInterfaceMetrics {
             interface_name: name.clone(),
             bytes_received: counter("Ibytes"),
             bytes_sent: counter("Obytes"),
@@ -559,25 +561,8 @@ pub(super) fn network_metrics(interfaces: &[Interface]) -> NetworkMetrics {
             drops_in: counter("Idrop"),
             // OpenBSD's heading is the second.
             drops_out: counter("Drop").max(counter("Odrop")),
-        };
-        let carried = [
-            (&mut metrics.total_bytes_received, interface.bytes_received),
-            (&mut metrics.total_bytes_sent, interface.bytes_sent),
-            (
-                &mut metrics.total_packets_received,
-                interface.packets_received,
-            ),
-            (&mut metrics.total_packets_sent, interface.packets_sent),
-        ];
-        if is_virtual_interface(name) || carried.iter().all(|(_, count)| *count == 0) {
-            continue;
         }
-        for (total, count) in carried {
-            *total = total.saturating_add(count);
-        }
-        metrics.interfaces.push(interface);
-    }
-    metrics
+    })
 }
 
 /// How many sockets `netstat -an` lists: all, those with a connection, and those that wait for one. A connection that
@@ -617,9 +602,4 @@ pub(super) fn parse_platform_uuid(text: &str) -> Option<String> {
         .find(|line| line.contains("\"IOPlatformUUID\""))?;
     let (_, id) = line.split_once('=')?;
     parse_host_id(id.trim().trim_matches('"'))
-}
-
-/// The id of a machine, in small letters as the report always had it, unless it is empty or all zeros.
-pub(super) fn parse_host_id(text: &str) -> Option<String> {
-    parse_host_id_text(text).map(|id| id.to_lowercase())
 }

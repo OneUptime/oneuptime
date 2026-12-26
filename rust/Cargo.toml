@@ -205,6 +205,9 @@ x509-parser = "0.18"
 webpki-roots = "0.26"
 # The host agent as a Windows service: it answers the service manager, and configure registers it (oneuptime-agent, #14469).
 windows-service = "0.8"
+# What the host agent asks Windows for in a report: its API and its management classes, WMI (ou-agent).
+winsafe = { version = "0.0.29", features = ["advapi", "psapi"] }
+wmi = { version = "0.18", default-features = false }
 # What a host collector config is, read as YAML before OneUptime sends it to hosts (ou-ingest host_collector::policy).
 yaml-rust2 = { version = "0.13", default-features = false }
 yrs = "0.28"
