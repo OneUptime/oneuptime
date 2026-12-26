@@ -421,7 +421,7 @@ pub struct LogRecordReadings<'a> {
     /// The record as stored, after the rules and the pipelines.
     pub stored: &'a LogItemV3,
     /// The project's log pipelines, which can name an exception's parts from other attributes.
-    pub pipelines: &'a [LogPipeline],
+    pub pipelines: &'a [CompiledPipeline<LogPipeline>],
     /// The project's scrub rules as they read before #11030, when they hold a Phone Number or SSN
     /// rule ([`crate::pipelines::with_own_phone_and_ssn_patterns`]).
     pub earlier_rules: Option<&'a [CompiledScrubRule]>,
@@ -462,7 +462,7 @@ pub(super) fn stored_by_earlier_rules(
         &mut uncounted,
     );
     if !readings.pipelines.is_empty() {
-        LogPipelineService::process_log(&mut row, readings.pipelines);
+        LogPipelineService::process(&mut row, readings.pipelines);
     }
     let earlier = extract_log_content(&row, severity_number)?.content;
     (earlier != *stored).then_some(earlier)
@@ -492,7 +492,7 @@ pub fn read_log_exception_contents(
         }
         let mut arrived_row = readings.arrived.clone();
         if !readings.pipelines.is_empty() {
-            LogPipelineService::process_log(&mut arrived_row, readings.pipelines);
+            LogPipelineService::process(&mut arrived_row, readings.pipelines);
         }
         if let Some(found) = extract_log_content(&arrived_row, severity_number) {
             arrived = found;

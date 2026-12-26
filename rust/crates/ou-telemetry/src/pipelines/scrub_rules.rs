@@ -1,12 +1,13 @@
 //! Scrubbing rule definitions, compilation, regex/HMAC/masking, and JSON traversal.
 
-use super::room_for_rules::RoomForRules;
+use super::room_for_rules::{RoomForRules, LONGEST_FOR_A_RECORD};
 use super::*;
+use crate::long_readings::read_now;
 use crate::project_rules::HeldRules;
 use crate::scrub_pattern_of_data_type::detectors_of_scrub_pattern;
 use ou_data_classifier::detector::DataTypeDetector;
 use ou_data_classifier::text_readings::find_detector_ranges;
-use ou_model_hooks::linear_pattern::{describe_pattern_problem_reason, LinearRefusal};
+use ou_model_hooks::linear_pattern::{describe_pattern_problem_reason, steps_of, LinearRefusal};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
@@ -471,6 +472,9 @@ const MAX_OWN_PATTERNS_MB: usize = 64;
 /// both again as it read before #11030.
 const COPIES_OF_A_RULE: usize = 6;
 
+/// What it takes to compile a scrub rule, as the bytes that are read meanwhile.
+const BYTES_TO_COMPILE: usize = 20_000;
+
 /// A project's rules, compiled for a batch that has the memory for them.
 ///
 /// # Errors
@@ -488,7 +492,7 @@ pub(super) fn compile_for_a_batch(
             reason: refused.to_string(),
         }
     })?;
-    let mut compiled = compile_scrub_rules(rules);
+    let mut compiled = read_now(rules.len(), BYTES_TO_COMPILE, || compile_scrub_rules(rules));
     for rule in &mut compiled {
         rule._memory = memory.clone();
     }
@@ -500,6 +504,7 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
     rules.sort_by_key(|r| r.sort_order);
     let builtins = builtin_scrub_regexes();
     let mut room_for_patterns = MAX_OWN_PATTERNS_MB * 1024 * 1024;
+    let overruns = Arc::default();
     let mut out = Vec::with_capacity(rules.len());
     for rule in rules {
         // A Sensitive Attribute Keys rule reads every key: it names none.
@@ -531,7 +536,8 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
                     continue;
                 }
                 number_detectors = detectors_of_scrub_pattern(pattern);
-                let own = OwnScrubPattern::of_rule(pattern, &rule.id, &mut room_for_patterns);
+                let room = &mut room_for_patterns;
+                let own = OwnScrubPattern::of_rule(pattern, &rule.id, room, &overruns);
                 (None, own)
             }
         };
@@ -584,6 +590,10 @@ pub fn with_own_phone_and_ssn_patterns(
 /// batch's work no further (Node's `PatternWork` allowance for a batch).
 pub const OWN_SCRUB_PATTERN_OVERRUNS_PER_BATCH: u32 = 8;
 
+/// How many texts of one batch the own patterns of all its project's rules may take too long to
+/// read together: after them every such rule hides what it reads whole.
+const MAX_OVERRUNS_OF_A_BATCH: u32 = 32;
+
 /// How many matches of a rule's own pattern are hidden one by one in a value. One with more is
 /// hidden whole.
 const MAX_OWN_MATCHES: usize = 1_000_000;
@@ -596,17 +606,28 @@ const MAX_LOGGED_SCRUB_PATTERNS: usize = 1_000;
 #[derive(Debug)]
 pub struct OwnScrubPattern {
     regex: Arc<JsRegExp>,
+    /// How many steps it compiles to.
+    steps: usize,
     /// How many texts it took too long to read, or matched too often.
     overruns: AtomicU32,
+    /// How many the patterns of the batch's rules did together.
+    overruns_of_batch: Arc<AtomicU32>,
 }
 
 impl OwnScrubPattern {
     /// The pattern of the rule `rule_id`; none for one that cannot be run, which the log says once.
-    fn of_rule(pattern: &str, rule_id: &str, room: &mut usize) -> Option<Self> {
+    fn of_rule(
+        pattern: &str,
+        rule_id: &str,
+        room: &mut usize,
+        overruns_of_batch: &Arc<AtomicU32>,
+    ) -> Option<Self> {
         match Self::compiled(pattern, room) {
             Ok(regex) => Some(Self {
                 regex,
+                steps: steps_of(pattern, false),
                 overruns: AtomicU32::new(0),
+                overruns_of_batch: Arc::clone(overruns_of_batch),
             }),
             Err(reason) => {
                 say_a_pattern_cannot_run(pattern, rule_id, &reason);
@@ -638,16 +659,24 @@ impl OwnScrubPattern {
         left.map(|_| regex).ok_or_else(no_room)
     }
 
+    /// How many steps it compiles to.
+    pub(crate) fn steps(&self) -> usize {
+        self.steps
+    }
+
     /// Every match in `text`; none told when finding them takes too long, when they are more than
     /// are hidden one by one, and once the batch's overruns are spent.
     fn ranges(&self, text: &str) -> Option<Vec<(usize, usize)>> {
-        if self.overruns.load(Ordering::Relaxed) >= OWN_SCRUB_PATTERN_OVERRUNS_PER_BATCH {
+        if self.overruns.load(Ordering::Relaxed) >= OWN_SCRUB_PATTERN_OVERRUNS_PER_BATCH
+            || self.overruns_of_batch.load(Ordering::Relaxed) >= MAX_OVERRUNS_OF_A_BATCH
+        {
             return None;
         }
         let found = self.regex.match_ranges_up_to(text, MAX_OWN_MATCHES + 1);
         let found = found.ok().filter(|found| found.len() <= MAX_OWN_MATCHES);
         if found.is_none() {
             self.overruns.fetch_add(1, Ordering::Relaxed);
+            self.overruns_of_batch.fetch_add(1, Ordering::Relaxed);
         }
         found
     }
@@ -1228,8 +1257,13 @@ pub(super) struct HiddenInRecord {
 impl HiddenInRecord {
     /// Nothing yet, in a record whose texts take `texts` bytes.
     pub(super) fn of(texts: usize, keeps_addresses: bool) -> Self {
+        Self::for_up_to(LONGEST_FOR_A_RECORD, texts, keeps_addresses)
+    }
+
+    /// As [`Self::of`], by rules that have `longest` for it.
+    pub(super) fn for_up_to(longest: Duration, texts: usize, keeps_addresses: bool) -> Self {
         Self {
-            room: RoomForRules::in_a_record(texts),
+            room: RoomForRules::for_up_to(longest, texts),
             addresses: keeps_addresses.then(Vec::new),
         }
     }
@@ -1266,3 +1300,27 @@ pub(super) fn scrub_value_under_keys(
 /// sits, and reading it with every rule of the project is a real cost. Longer ones are counted
 /// as skipped, never silently passed over.
 pub const MAX_REPLAY_SCANNED_TEXT_UNITS: usize = 64 * 1024;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_own_patterns_of_a_batch_share_what_takes_too_long(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mut room, overruns) = (usize::MAX, Arc::default());
+        let mut of_rule = |pattern| OwnScrubPattern::of_rule(pattern, "r", &mut room, &overruns);
+        // Reading so many letters with it takes more steps than there are for a text.
+        let slow = of_rule(r"b(?=a)(?:a?){900}").ok_or("a pattern")?;
+        let usual = of_rule("EMP-[0-9]{6}").ok_or("a pattern")?;
+        let long = format!("b{}", "a".repeat(12_000));
+
+        overruns.store(MAX_OVERRUNS_OF_A_BATCH - 2, Ordering::Relaxed);
+        assert_eq!(slow.ranges(&long), None);
+        assert_eq!(usual.ranges("EMP-123456"), Some(vec![(0, 10)]));
+        // The last one that there is for all of them.
+        assert_eq!(slow.ranges(&long), None);
+        assert_eq!(usual.ranges("EMP-123456"), None);
+        Ok(())
+    }
+}
