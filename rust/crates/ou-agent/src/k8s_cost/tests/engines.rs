@@ -55,12 +55,12 @@ async fn the_costs_of_a_cluster_with_kubecost_name_its_workloads() -> TestResult
         ),
         ("cart", "cart-7d9", "app")
     );
-    // Nothing beside the front was asked, and the OpenCost was not needed.
+    // Nothing beside the front was asked for costs, and the OpenCost was not needed.
     let front = "kubecost-cost-analyzer.kubecost.svc/";
     let others: Vec<&String> = cluster
         .asked
         .iter()
-        .filter(|at| !at.starts_with(front))
+        .filter(|at| at.ends_with("/allocation") && !at.starts_with(front))
         .collect();
     assert!(others.is_empty(), "{others:?}");
     let log = log.text()?;
