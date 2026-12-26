@@ -162,9 +162,11 @@ fn scope_descriptions_and_cloud_helpers_cover_all_branches() {
 
     let err = tool_error("denied".to_string());
     assert!(!err.success && err.error_message.as_deref() == Some("denied"));
-    assert!(command_item_schema(ROLLBACK_ON_A_RESOURCE)
-        .get("properties")
-        .is_some());
+    let schema = command_item_schema(ROLLBACK_ON_A_RESOURCE);
+    assert_eq!(
+        schema["properties"]["timeoutInMs"]["description"],
+        "Optional command timeout in milliseconds (1000..300000, for Kubectl at most 120000)."
+    );
 }
 
 type ChQueryHandler = Arc<dyn Fn(&str) -> Result<Vec<Value>, String> + Send + Sync>;

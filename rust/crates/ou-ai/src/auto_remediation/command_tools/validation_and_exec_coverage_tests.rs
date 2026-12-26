@@ -326,6 +326,17 @@ async fn validation_and_exec_covers_bash_kubectl_resource_refresh_revocation_and
         )
         .await?;
     assert_eq!(ok_k8s.policy_verdict, PolicyVerdict::RequiresApproval);
+    // The cluster's agent ends a kubectl after two minutes: a longer wish is held to that.
+    let mut patient = k8s_args(
+        &cluster_id.to_string(),
+        "kubectl rollout status deploy/api -n payments",
+        None,
+    );
+    patient.insert("timeoutInMs".to_string(), json!(300_000));
+    let patient = toolkit
+        .parse_and_validate_command(&patient, 1, false, None)
+        .await?;
+    assert_eq!(patient.timeout_in_ms, 120_000);
 
     // 4. ResourceCommand validation: credential field rejected, unknown resourceType, bad uuid, ineligible, denied cmd, write-scope refusal, rollback refusal
     assert!(toolkit
