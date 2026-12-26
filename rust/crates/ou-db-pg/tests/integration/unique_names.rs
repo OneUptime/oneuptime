@@ -1,6 +1,7 @@
 //! The unique rules the service holds are the models' own, a second record of a pair is refused in
 //! the words of its model (#18108), and a name a project requires to be unique is refused in the
-//! words that say which kind and which name (#16936).
+//! words that say which kind and which name (#16936), also to one of two that take it at the same
+//! moment (#20017).
 
 use ou_db_pg::testing::{any_record, store_record, TestingError};
 use ou_db_pg::unique_constraints::{
@@ -14,8 +15,10 @@ use ou_schema_ir::{find_pg_table, pg_tables, SchemaIrDocument, SchemaIrUniqueByE
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -277,6 +280,16 @@ fn row(value: Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
 }
 
+/// A monitor called `name`, as it is created.
+fn monitor(project: &str, name: &str) -> Map<String, Value> {
+    row(json!({
+        "projectId": project,
+        "name": name,
+        "monitorType": "Manual",
+        "currentMonitorStatusId": project
+    }))
+}
+
 /// What a write was refused with, and who it says has the name.
 fn refusal<T: std::fmt::Debug>(result: Result<T, DbError>) -> (String, Option<TakenBy>) {
     match result {
@@ -297,14 +310,6 @@ async fn a_name_the_project_requires_to_be_unique_is_refused_with_its_kind_and_t
     let keys = find_pg_table("ApiKey").ok_or("no ApiKey table")?;
     let owner = person(STRICT, "ProjectOwner");
     let root = InteractionProps::root();
-    let monitor = |project: &str, name: &str| {
-        row(json!({
-            "projectId": project,
-            "name": name,
-            "monitorType": "Manual",
-            "currentMonitorStatusId": project
-        }))
-    };
     let create = |data: Map<String, Value>, props: &InteractionProps| {
         let props = props.clone();
         async move {
@@ -398,5 +403,172 @@ async fn a_name_the_project_requires_to_be_unique_is_refused_with_its_kind_and_t
         create(monitor(LOOSE, "Web"), &person(LOOSE, "ProjectOwner")).await?;
     }
     assert_eq!(rename_all(LOOSE).await?, 2);
+    Ok(())
+}
+
+/// Waits until so many statements of this database wait for something that another one holds.
+async fn until_waiting(pool: &PgPool, statements: i64) -> Result<(), sqlx::Error> {
+    let waiting = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
+    while sqlx::query_scalar::<_, i64>(waiting)
+        .fetch_one(pool)
+        .await?
+        < statements
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
+/// What two writes to `table` come to that are made at the same moment: each has looked whether
+/// its name is free before either is written.
+pub(crate) async fn at_once<T>(
+    pool: &PgPool,
+    table: &str,
+    one: impl Future<Output = Result<T, DbError>>,
+    other: impl Future<Output = Result<T, DbError>>,
+) -> Result<[Result<T, DbError>; 2], Box<dyn std::error::Error>> {
+    let mut held = pool.begin().await?;
+    let hold = format!("LOCK TABLE \"{table}\" IN SHARE MODE");
+    sqlx::query(sqlx::AssertSqlSafe(hold))
+        .execute(&mut *held)
+        .await?;
+    let let_go = async {
+        until_waiting(pool, 2).await?;
+        held.commit().await
+    };
+    let all = async { tokio::join!(one, other, let_go) };
+    let (one, other, let_go) = tokio::time::timeout(Duration::from_secs(30), all).await?;
+    let_go?;
+    Ok([one, other])
+}
+
+/// Creates a monitor as the owner of its project, and returns its id.
+async fn added(service: &PgService, project: &str, name: &str) -> Result<String, DbError> {
+    let monitors = find_pg_table("Monitor").ok_or(DbError::BadData("no such table".into()))?;
+    let owner = person(project, "ProjectOwner");
+    let created = service.create(monitors, monitor(project, name), &owner, vec![]);
+    let id = created.await?.record["_id"].as_str().map(str::to_string);
+    Ok(id.unwrap_or_default())
+}
+
+/// Renames a monitor of the project that requires unique names as its owner, and returns its id.
+async fn renamed(service: &PgService, id: &str, name: &str) -> Result<String, DbError> {
+    let monitors = find_pg_table("Monitor").ok_or(DbError::BadData("no such table".into()))?;
+    let (query, data) = (row(json!({ "_id": id })), row(json!({ "name": name })));
+    let update_by = UpdateBy::new(query, data, person(STRICT, "ProjectOwner"));
+    assert_eq!(service.update_by(monitors, update_by).await?, 1);
+    Ok(id.to_string())
+}
+
+/// Two creates, two renames, and a create and a rename: whichever comes first gets the name, and
+/// the other is refused as one of a taken name is, with the ID of the monitor that has it.
+#[tokio::test]
+async fn of_two_that_take_one_name_at_the_same_moment_one_gets_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = &seeded_service(&pool).await?;
+    let first = added(service, STRICT, "First").await?;
+    let second = added(service, STRICT, "Second").await?;
+    let third = added(service, STRICT, "Third").await?;
+
+    let one = added(service, STRICT, "Billing");
+    let other = added(service, STRICT, " billing ");
+    let creates = at_once(&pool, "Monitor", one, other).await?;
+    let one = renamed(service, &first, "Checkout");
+    let other = renamed(service, &second, "CHECKOUT");
+    let renames = at_once(&pool, "Monitor", one, other).await?;
+    let one = added(service, STRICT, "Search");
+    let other = renamed(service, &third, "search");
+    let both = at_once(&pool, "Monitor", one, other).await?;
+
+    for (name, [one, other]) in [
+        ("billing", creates),
+        ("checkout", renames),
+        ("search", both),
+    ] {
+        let (saved, refused) = match (one, other) {
+            (Ok(id), refused @ Err(_)) | (refused @ Err(_), Ok(id)) => (id, refused),
+            both => return Err(format!("{name}: not one of the two is saved: {both:?}").into()),
+        };
+        let held: Vec<(String, String)> = sqlx::query_as(
+            r#"SELECT "_id"::text, "name" FROM "Monitor" WHERE lower(btrim("name")) = $1"#,
+        )
+        .bind(name)
+        .fetch_all(&pool)
+        .await?;
+        let [(id, shown)] = held.as_slice() else {
+            return Err(format!("{name}: {held:?}").into());
+        };
+        assert_eq!(*id, saved, "{name}");
+        let holder = TakenBy {
+            is_archived: false,
+            id: Some(saved),
+        };
+        let says = format!(
+            "Another monitor in this project is already called {}, and the project requires unique names. Pick another name.",
+            shown.trim()
+        );
+        assert_eq!(refusal(refused), (says, Some(holder)), "{name}");
+    }
+
+    // Names may repeat where the project does not require unique ones.
+    let one = added(service, LOOSE, "Billing");
+    let other = added(service, LOOSE, "Billing");
+    let [one, other] = at_once(&pool, "Monitor", one, other).await?;
+    assert_ne!(one?, other?);
+    Ok(())
+}
+
+/// A create that is under way keeps nobody waiting but one of its own name: not one of another
+/// name, of another kind or in another project.
+#[tokio::test]
+async fn a_write_waits_only_for_another_one_of_its_own_name() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = &seeded_service(&pool).await?;
+    let slow = Uuid::from_u128(5);
+    sqlx::query(r#"UPDATE "Project" SET "requireUniqueNames" = true"#)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", version, "projectId", name, slug, color, priority)
+           VALUES ($1, 1, $2::uuid, 'Slow', 'slow', '#ff0000', 2)"#,
+    )
+    .bind(slow)
+    .bind(STRICT)
+    .execute(&pool)
+    .await?;
+    let monitors = find_pg_table("Monitor").ok_or("no Monitor table")?;
+    let templates = find_pg_table("IncidentNoteTemplate").ok_or("no IncidentNoteTemplate table")?;
+    let owner = person(STRICT, "ProjectOwner");
+
+    // The first one stands still in the middle of its write, which needs the row of its status.
+    let mut held = pool.begin().await?;
+    sqlx::query(r#"SELECT 1 FROM "MonitorStatus" WHERE "_id" = $1 FOR UPDATE"#)
+        .bind(slow)
+        .execute(&mut *held)
+        .await?;
+    let mut web = monitor(STRICT, "Web");
+    web.insert("currentMonitorStatusId".to_string(), json!(slow));
+    let first = service.create(monitors, web, &owner, vec![]);
+    let meanwhile = async {
+        until_waiting(&pool, 1).await?;
+        added(service, STRICT, "Web 2").await?;
+        added(service, LOOSE, "Web").await?;
+        let template = json!({ "projectId": STRICT, "templateName": "Web", "templateDescription": "d", "note": "n" });
+        let template = service.create(templates, row(template), &owner, vec![]);
+        template.await?;
+        let let_go = async {
+            until_waiting(&pool, 2).await?;
+            held.commit().await
+        };
+        let (second, let_go) = tokio::join!(added(service, STRICT, "web"), let_go);
+        let_go?;
+        Ok::<_, Box<dyn std::error::Error>>(second)
+    };
+    let all = async { tokio::join!(first, meanwhile) };
+    let (first, second) = tokio::time::timeout(Duration::from_secs(30), all).await?;
+    let first = first?.record["_id"].as_str().map(str::to_string);
+    let (says, holder) = refusal(second?);
+    assert!(says.contains("already called Web, and"), "{says}");
+    assert_eq!(holder.and_then(|holder| holder.id), first);
     Ok(())
 }

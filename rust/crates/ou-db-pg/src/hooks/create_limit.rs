@@ -22,7 +22,7 @@ use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// What a create is decided by together with its `INSERT`.
+/// What a create is decided by together with its `INSERT`, or an update with its `UPDATE`.
 #[async_trait]
 pub trait CreateLimit: fmt::Debug + Send + Sync {
     /// The lock it is decided under: creates whose limits name the same lock are decided one

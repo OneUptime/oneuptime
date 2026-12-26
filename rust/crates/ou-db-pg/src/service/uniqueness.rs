@@ -1,15 +1,15 @@
 //! Unique-column, unique-together, and project-required unique-name enforcement.
 
+use super::required_names::NameHolder;
 use super::*;
 use crate::metadata::{find_column, find_table};
 use crate::props::{DbError, InteractionProps};
 use crate::query::{quote_ident, quote_table_ident};
 use crate::relation_id;
 use crate::unique_constraints::{
-    field_of_unique_columns, name_key_sql, normalize_unique_name_key, numbered_name,
-    required_name_taken_refusal, unique_column_by_specs, unique_columns_together_specs,
-    unique_when_required_spec, UniqueColumnBySpec, FREE_NAME_ATTEMPTS,
-    REQUIRED_NAMES_RENAMED_TOGETHER_REFUSAL,
+    field_of_unique_columns, normalize_unique_name_key, numbered_name, unique_column_by_specs,
+    unique_columns_together_specs, unique_when_required_spec, UniqueColumnBySpec,
+    FREE_NAME_ATTEMPTS, REQUIRED_NAMES_RENAMED_TOGETHER_REFUSAL,
 };
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use serde_json::{Map, Value};
@@ -27,17 +27,11 @@ struct UniqueConflictQuery<'a> {
     has_archived: bool,
 }
 
-/// The record that has a name a project holds unique (`RequiredUniqueNames.findHolder`).
-struct NameHolder {
-    id: Option<String>,
-    name: String,
-    is_archived: bool,
-}
-
 impl PgService {
     /// Enforces `@UniqueColumnBy` and `@UniqueColumnsTogether` for a create or one row of an
     /// update, and on a create `@UniqueNameWhenRequired` (`Project.requireUniqueNames`):
-    /// `check_unique_constraints_on_update` looks at a rename's rows together.
+    /// `check_unique_constraints_on_update` looks at a rename's rows together. Returns the name
+    /// that the create is to hold until its record is written, where the project requires it.
     pub(super) async fn check_unique_constraints_for_row(
         &self,
         table: &'static PgTableDescriptor,
@@ -45,7 +39,7 @@ impl PgService {
         props: &InteractionProps,
         exclude_id: Option<Uuid>,
         unique_by_columns: Option<&[&str]>,
-    ) -> Result<(), DbError> {
+    ) -> Result<Option<RequiredName>, DbError> {
         let singular = table.singular_name;
         let has_archived = find_column(table, "isArchived").is_some();
 
@@ -172,73 +166,76 @@ impl PgService {
             if let (Some(spec), Some(project_id)) =
                 (unique_when_required_spec(table.table_name), project_id)
             {
-                if let Some(name) = written_name(data, spec.column) {
+                let name = written_name(data, spec.column).and_then(|name| {
+                    RequiredName::new(table, spec.column, &project_id, name, None)
+                });
+                if let Some(name) = name {
                     if self.project_requires_unique_names(&project_id).await? {
-                        self.refuse_taken_required_name(table, &project_id, &name, None, props)
-                            .await?;
+                        self.refuse_taken_required_name(&name, props).await?;
+                        return Ok(Some(name));
                     }
                 }
             }
         }
 
-        Ok(())
+        Ok(None)
     }
 
     /// Refuses `name` when another record of its kind in the project has it, naming that record
     /// to a caller who may read it (`RequiredUniqueNames.refuseIfTaken`).
     async fn refuse_taken_required_name(
         &self,
-        table: &'static PgTableDescriptor,
-        project_id: &str,
-        name: &str,
-        exclude_id: Option<Uuid>,
+        name: &RequiredName,
         props: &InteractionProps,
     ) -> Result<(), DbError> {
-        let Some(spec) = unique_when_required_spec(table.table_name) else {
-            return Ok(());
-        };
-        let Some(holder) = self
-            .find_required_name_holder(table, spec.column, project_id, name, exclude_id)
-            .await?
-        else {
+        let Some(holder) = self.find_required_name_holder(name).await? else {
             return Ok(());
         };
         let taken_by = self
-            .taken_by(table, holder.id.as_deref(), holder.is_archived, props)
+            .taken_by(name.table, holder.id.as_deref(), holder.is_archived, props)
             .await;
-        let name = match taken_by.id {
+        let shown = match taken_by.id {
             Some(_) => &holder.name,
-            None => name,
+            None => &name.name,
         };
-        let kind = match table.singular_name {
-            "" => table.table_name,
-            singular => singular,
+        Err(name.refusal(shown, taken_by))
+    }
+
+    /// What a write is refused with when another one got its `name` first, which was free when it
+    /// was checked: `refusal`, in the words of that check, which name the record that has it.
+    pub(super) async fn word_lost_name(
+        &self,
+        name: Option<&RequiredName>,
+        refusal: DbError,
+        props: &InteractionProps,
+    ) -> DbError {
+        let (Some(name), DbError::NameTaken { .. }) = (name, &refusal) else {
+            return refusal;
         };
-        Err(DbError::NameTaken {
-            message: required_name_taken_refusal(kind, name, holder.is_archived),
-            key_columns: vec![spec.column.to_string()],
-            constraint: None,
-            taken_by: Some(Box::new(taken_by)),
-        })
+        match self.refuse_taken_required_name(name, props).await {
+            Err(taken @ DbError::NameTaken { .. }) => taken,
+            _ => refusal,
+        }
     }
 
     /// A rename held to the project's unique names (`RequiredUniqueNames.holdNameOnRename`):
     /// refused when another record of its kind has the new name, or when it would give several
     /// records the name. A row given its own name again, perhaps in another case, is no rename:
-    /// records that share a name already can still be saved.
+    /// records that share a name already can still be saved. Returns the name that the update is
+    /// to hold until its row is written.
     async fn check_required_name_on_update(
         &self,
         table: &'static PgTableDescriptor,
         rows: &[(Uuid, PgRow)],
         written_scalars: &PgRow,
         props: &InteractionProps,
-    ) -> Result<(), DbError> {
+    ) -> Result<Option<RequiredName>, DbError> {
         let Some(spec) = unique_when_required_spec(table.table_name).filter(|_| !props.is_root)
         else {
-            return Ok(());
+            return Ok(None);
         };
         let Some(name) = written_name(written_scalars, spec.column) else {
-            return Ok(());
+            return Ok(None);
         };
         let renamed: Vec<&(Uuid, PgRow)> = rows
             .iter()
@@ -255,26 +252,32 @@ impl PgService {
             }
             return match renamed.as_slice() {
                 [(row_id, _)] => {
-                    self.refuse_taken_required_name(table, &project_id, &name, Some(*row_id), props)
-                        .await
+                    let row = Some(*row_id);
+                    let name = RequiredName::new(table, spec.column, &project_id, name, row);
+                    if let Some(name) = &name {
+                        self.refuse_taken_required_name(name, props).await?;
+                    }
+                    Ok(name)
                 }
                 _ => Err(DbError::BadData(
                     REQUIRED_NAMES_RENAMED_TOGETHER_REFUSAL.to_string(),
                 )),
             };
         }
-        Ok(())
+        Ok(None)
     }
 
+    /// Holds the rows of an update to every unique rule of `table` that it touches. Returns the
+    /// name that it is to hold until the row it renames is written, where the project requires it.
     pub(super) async fn check_unique_constraints_on_update(
         &self,
         table: &'static PgTableDescriptor,
         row_ids: &[Uuid],
         written_scalars: &PgRow,
         props: &InteractionProps,
-    ) -> Result<(), DbError> {
+    ) -> Result<Option<RequiredName>, DbError> {
         if row_ids.is_empty() || written_scalars.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         // @UniqueColumnBy, as Node's `checkUniqueColumnByOnUpdate` holds it: OneUptime's own
         // writes are trusted, a column the table's hooks hold unique themselves is left to them
@@ -303,7 +306,7 @@ impl PgService {
             && unique_when_required_spec(table.table_name)
                 .is_some_and(|spec| written_name(written_scalars, spec.column).is_some());
         if unique_by_written.is_empty() && !touches_together && !touches_when_required {
-            return Ok(());
+            return Ok(None);
         }
 
         let mut needed_cols: BTreeSet<String> = BTreeSet::new();
@@ -336,7 +339,8 @@ impl PgService {
                 .unwrap_or_default();
             rows.push((row_id, snapshot));
         }
-        self.check_required_name_on_update(table, &rows, written_scalars, props)
+        let name = self
+            .check_required_name_on_update(table, &rows, written_scalars, props)
             .await?;
 
         // A row given its own value again, perhaps in another case, is no change and is never
@@ -387,7 +391,7 @@ impl PgService {
             )
             .await?;
         }
-        Ok(())
+        Ok(name)
     }
 
     async fn find_unique_column_conflict(
@@ -641,14 +645,16 @@ impl PgService {
         let max_length = find_column(table, spec.column)
             .and_then(|column| column.length)
             .and_then(|length| length.parse::<usize>().ok());
+        let picked = name.clone();
+        let Some(mut wanted) = RequiredName::new(table, spec.column, &project_id, name, exclude_id)
+        else {
+            return Ok(());
+        };
         for number in 1..=FREE_NAME_ATTEMPTS {
-            let candidate = numbered_name(&name, number, max_length);
-            let holder = self
-                .find_required_name_holder(table, spec.column, &project_id, &candidate, exclude_id)
-                .await?;
-            if holder.is_none() {
+            wanted.name = numbered_name(&picked, number, max_length);
+            if self.find_required_name_holder(&wanted).await?.is_none() {
                 if number > 1 {
-                    data.insert(spec.column.to_string(), Value::String(candidate));
+                    data.insert(spec.column.to_string(), Value::String(wanted.name));
                 }
                 return Ok(());
             }
@@ -656,54 +662,20 @@ impl PgService {
         Ok(())
     }
 
-    /// The record of the kind in the project that has `name`, one in service before an archived
-    /// one (`RequiredUniqueNames.findHolder`).
+    /// The other record that has `wanted`, wherever this service keeps its records.
     async fn find_required_name_holder(
         &self,
-        table: &'static PgTableDescriptor,
-        column: &str,
-        project_id: &str,
-        name: &str,
-        exclude_id: Option<Uuid>,
+        wanted: &RequiredName,
     ) -> Result<Option<NameHolder>, DbError> {
-        let has_archived = find_column(table, "isArchived").is_some();
         if let Some(pool) = self.executor.primary_pool() {
-            let Ok(project_id) = Uuid::parse_str(project_id) else {
-                return Ok(None);
-            };
-            let tbl = quote_table_ident(table.table_name)?;
-            let col_q = quote_ident(column)?;
-            let archived = if has_archived {
-                r#"COALESCE("isArchived", false)"#
-            } else {
-                "false"
-            };
-            let sql = format!(
-                r#"SELECT {archived}, "_id"::text, {col_q}::text FROM {tbl}
-                   WHERE "projectId" = $1 AND {key} = {wanted}
-                     AND ($3::uuid IS NULL OR "_id" <> $3) AND "deletedAt" IS NULL
-                   ORDER BY 1 ASC, "createdAt" ASC LIMIT 1"#,
-                key = name_key_sql(&format!("{col_q}::text")),
-                wanted = name_key_sql("$2::text"),
-            );
-            let row = sqlx::query_as::<_, (bool, String, String)>(sqlx::AssertSqlSafe(sql))
-                .bind(project_id)
-                .bind(name)
-                .bind(exclude_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?;
-            return Ok(row.map(|(is_archived, id, name)| NameHolder {
-                id: Some(id),
-                name,
-                is_archived,
-            }));
+            return wanted.holder(pool).await;
         }
-
+        let (table, column) = (wanted.table, wanted.column);
+        let has_archived = find_column(table, "isArchived").is_some();
         let mut query = Map::new();
         query.insert(
             "projectId".to_string(),
-            Value::String(project_id.to_string()),
+            Value::String(wanted.project_id.to_string()),
         );
         let mut sel = Map::new();
         sel.insert("_id".to_string(), Value::Bool(true));
@@ -716,18 +688,18 @@ impl PgService {
         let found = self
             .find_by(table, query, Some(&sel), None, 0, 10_000, &root, false)
             .await?;
-        let exclude_id = exclude_id.map(|id| id.to_string());
+        let renamed = wanted.renamed.map(|id| id.to_string());
         let mut holders: Vec<NameHolder> = found
             .rows
             .into_iter()
-            .filter(|row| is_same_name(row, column, name))
+            .filter(|row| is_same_name(row, column, &wanted.name))
             .map(|row| NameHolder {
                 id: row.get("_id").and_then(relation_id::read),
                 name: written_name(&row, column).unwrap_or_default(),
                 is_archived: row.get("isArchived") == Some(&Value::Bool(true)),
             })
-            .filter(|holder| match (&holder.id, &exclude_id) {
-                (Some(id), Some(excluded)) => !id.eq_ignore_ascii_case(excluded),
+            .filter(|holder| match (&holder.id, &renamed) {
+                (Some(id), Some(renamed)) => !id.eq_ignore_ascii_case(renamed),
                 _ => true,
             })
             .collect();
