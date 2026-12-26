@@ -68,6 +68,14 @@ pub(crate) struct Outage {
 }
 
 impl Outage {
+    /// That of a client that is connected, or not yet.
+    pub(crate) fn starting(is_connected: bool) -> Self {
+        Self {
+            is_away: AtomicBool::new(!is_connected),
+            hangs: Notify::new(),
+        }
+    }
+
     /// Whether Valkey is away: nothing is to be asked of it.
     pub(crate) fn is_now(&self) -> bool {
         self.is_away.load(Ordering::Acquire)
@@ -81,6 +89,8 @@ impl Outage {
 
 /// How Valkey went away.
 enum Away {
+    /// It was never there; fred goes on trying to connect.
+    NotYet,
     /// Its connection is down; fred makes it again.
     Lost,
     /// Its connection is up, and it gives no answer, or says that it cannot.
@@ -97,10 +107,22 @@ pub(crate) async fn follow_connection(
     mut lost: LostConnections,
 ) {
     let own_limit = client.perf_config().default_command_timeout;
-    while let Some(away) = until_away(&client, &out_of_date, &mut lost, own_limit).await {
+    let mut starts_without = outage.is_now();
+    loop {
+        let away = if std::mem::take(&mut starts_without) {
+            Away::NotYet
+        } else {
+            match until_away(&client, &out_of_date, &mut lost, own_limit).await {
+                Some(away) => away,
+                None => return,
+            }
+        };
         outage.is_away.store(true, Ordering::Release);
         limit_commands(&client, WAIT_WHILE_AWAY);
         match &away {
+            Away::NotYet => {
+                tracing::warn!("Valkey is not there yet: this server starts without it.");
+            }
             Away::Lost => {
                 tracing::warn!("The connection to Valkey is lost: this server goes on without it.");
             }

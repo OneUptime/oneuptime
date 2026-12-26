@@ -160,6 +160,9 @@ impl StartupGate {
 /// Callback type for synchronous liveness/readiness checks.
 pub type HealthCheckFn = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 
+/// What a server that is ready goes on without: a sentence for each, for anybody to read.
+pub type GoesOnWithoutFn = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+
 /// Process metadata, startup gate, health checks, and Prometheus counters.
 #[derive(Clone)]
 pub struct RuntimeState {
@@ -171,6 +174,7 @@ pub struct RuntimeState {
     http_requests_total: Arc<AtomicU64>,
     live_check: HealthCheckFn,
     ready_check: HealthCheckFn,
+    goes_on_without: GoesOnWithoutFn,
 }
 
 impl std::fmt::Debug for RuntimeState {
@@ -201,6 +205,7 @@ impl RuntimeState {
             http_requests_total: Arc::new(AtomicU64::new(0)),
             live_check: Arc::new(|| Ok(())),
             ready_check: Arc::new(|| Ok(())),
+            goes_on_without: Arc::new(Vec::new),
         }
     }
 
@@ -213,6 +218,12 @@ impl RuntimeState {
     /// Installs a custom readiness check callback.
     pub fn with_ready_check(mut self, check: HealthCheckFn) -> Self {
         self.ready_check = check;
+        self
+    }
+
+    /// Has `/status/ready` say what the server goes on without.
+    pub fn with_goes_on_without(mut self, goes_on_without: GoesOnWithoutFn) -> Self {
+        self.goes_on_without = goes_on_without;
         self
     }
 
@@ -311,6 +322,15 @@ fn ok_answer() -> Response {
     no_store_response((StatusCode::OK, Json(json!({ "status": "ok" }))).into_response())
 }
 
+/// What a server that is ready answers: that it is, and in `degraded` what it goes on `without`.
+fn ready_with(without: Vec<String>) -> Response {
+    if without.is_empty() {
+        return ok_answer();
+    }
+    let answer = Json(json!({ "status": "ok", "degraded": without }));
+    no_store_response((StatusCode::OK, answer).into_response())
+}
+
 /// `/status`, counted in `status.check.success` (Node's StatusAPI).
 async fn status_ok() -> Response {
     app_metrics::health::CHECK_SUCCESS.add(1.0, &[]);
@@ -372,7 +392,7 @@ fn ready_answer(state: &RuntimeState) -> Response {
                 .into_response(),
         ),
         GateState::Open => match (state.ready_check)() {
-            Ok(()) => ok_answer(),
+            Ok(()) => ready_with((state.goes_on_without)()),
             Err(reason) => retry_after_503(
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -1034,6 +1054,7 @@ mod tests {
     use axum::body::Body;
     use axum::routing::post;
     use http_body_util::BodyExt;
+    use serde_json::Value;
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
     use tower::ServiceExt;
@@ -1482,6 +1503,41 @@ mod tests {
             app_metrics::prometheus_text().contains("\n# TYPE status_ready_failed_total counter\n"),
             "served for Prometheus"
         );
+        Ok(())
+    }
+
+    /// A server that goes on without ClickHouse or Valkey is ready, and says so (#17777).
+    #[tokio::test]
+    async fn a_ready_server_says_what_it_goes_on_without() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let is_away = Arc::new(AtomicBool::new(true));
+        let away = Arc::clone(&is_away);
+        let state = RuntimeState::new("api", "OneUptime", "18.8.0", "abc1234")
+            .with_goes_on_without(Arc::new(move || {
+                let without = away.load(Ordering::SeqCst);
+                without
+                    .then(|| "ClickHouse does not answer.".to_string())
+                    .into_iter()
+                    .collect()
+            }));
+        state.gate().open();
+        let app = build_runtime_router(state, Router::new());
+        let ready = || {
+            let app = app.clone();
+            async move {
+                let request = Request::builder()
+                    .uri("/status/ready")
+                    .body(Body::empty())?;
+                let answer = app.oneshot(request).await?;
+                let status = answer.status();
+                let said: Value = serde_json::from_str(&read_body(answer).await)?;
+                Ok::<_, Box<dyn std::error::Error>>((status, said))
+            }
+        };
+        let degraded = json!({"status": "ok", "degraded": ["ClickHouse does not answer."]});
+        assert_eq!(ready().await?, (StatusCode::OK, degraded));
+        is_away.store(false, Ordering::SeqCst);
+        assert_eq!(ready().await?, (StatusCode::OK, json!({"status": "ok"})));
         Ok(())
     }
 

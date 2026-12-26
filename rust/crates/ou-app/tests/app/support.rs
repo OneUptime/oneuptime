@@ -522,6 +522,7 @@ pub async fn compose(env: &EnvSource, files: &Path, steps: Vec<BootStep>) -> Tes
             longest_retry: Duration::from_millis(20),
         },
         datastore_wait: Duration::from_secs(5),
+        clickhouse_tables: Default::default(),
         health_interval: Duration::from_millis(50),
         enterprise: None,
         migrations: None,

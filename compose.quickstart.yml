@@ -359,7 +359,6 @@ x-app-env: &app-env
   CLICKHOUSE_BACKGROUND_MAX_RESULT_ROWS: null
   CLICKHOUSE_BACKGROUND_MAX_ROWS_TO_READ: null
   CLICKHOUSE_CLUSTER_NAME: null
-  CLICKHOUSE_CONNECT_NON_FATAL: null
   CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS: null
   CLICKHOUSE_EXPORT_MAX_BYTES_TO_READ: null
   CLICKHOUSE_EXPORT_MAX_RESULT_ROWS: null
@@ -1135,8 +1134,10 @@ services:
         condition: service_completed_successfully
       postgres:
         condition: service_healthy
+      # The app starts without ClickHouse: checks, incidents and paging need
+      # only PostgreSQL.
       clickhouse:
-        condition: service_healthy
+        condition: service_started
     environment:
       <<: *app-env
       # How OneUptime tells this install from the full one, whose app says

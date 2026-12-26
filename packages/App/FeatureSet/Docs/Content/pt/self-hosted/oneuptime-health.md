@@ -89,7 +89,7 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 
 ### O ClickHouse não responde
 
-O ClickHouse guarda logs, métricas, traces e resultados de monitores. Enquanto ele não responde, nada disso é salvo. As causas mais comuns: o contêiner ou o pod dele parou, o disco dele está cheio, ou ele ficou sem memória.
+O ClickHouse guarda logs, métricas, traces e resultados de monitores. Enquanto ele não responde, nada disso é salvo. Os monitores de logs, métricas e traces esperam por ele. Todos os outros monitores, os incidentes e os acionamentos de plantão continuam. O OneUptime também inicia sem ele e passa a usá-lo assim que ele responde. As causas mais comuns: o contêiner ou o pod dele parou, o disco dele está cheio, ou ele ficou sem memória.
 
 :::tabs
 @tab Docker Compose
@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### O Valkey não responde
 
-O Valkey guarda o cache do OneUptime, os contadores dos seus limites de taxa e os seus bloqueios, e transmite as atualizações ao vivo. Enquanto ele não responde, as atualizações ao vivo param e ninguém consegue entrar, porque as tentativas não podem ser contadas. Os monitores, os acionamentos de plantão e os demais trabalhos em segundo plano continuam. As causas mais comuns: o contêiner ou o pod dele parou, ele ficou sem memória, ou a senha com que o OneUptime se conecta não é a do Valkey.
+O Valkey guarda o cache do OneUptime, os contadores dos seus limites de taxa e os seus bloqueios, e transmite as atualizações ao vivo. Enquanto ele não responde, as atualizações ao vivo param e ninguém consegue entrar, porque as tentativas não podem ser contadas. Os monitores, os acionamentos de plantão e os demais trabalhos em segundo plano continuam. O OneUptime também inicia sem ele e passa a usá-lo assim que ele responde. As causas mais comuns: o contêiner ou o pod dele parou, ele ficou sem memória, ou a senha com que o OneUptime se conecta não é a do Valkey.
 
 :::tabs
 @tab Docker Compose

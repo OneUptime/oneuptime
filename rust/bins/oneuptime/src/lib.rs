@@ -3,6 +3,7 @@
 mod boot_warnings;
 mod datastores;
 mod migrate;
+mod migrations_at_start;
 mod ops;
 
 use axum::extract::ConnectInfo;
@@ -16,6 +17,7 @@ use ou_app::datastore_wait::DatastoreWait;
 use ou_app::EnterpriseModule;
 use ou_cache::CacheMode;
 use ou_config::{AppConfig, AppRole, EnvSource, FeatureSet};
+use ou_db_ch::ReleaseTables;
 use ou_notifications::email_logos;
 use ou_runtime::faults::{self, essential, FAULT_EXIT_DEADLINE};
 use ou_runtime::listen::{address, listen};
@@ -44,9 +46,6 @@ pub const HTTP_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The longest the last send of OneUptime's own metrics may hold up a stop.
 const OWN_TELEMETRY_FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Pause before the server is composed again, where Valkey went away meanwhile.
-const VALKEY_BOOT_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// The Enterprise Edition's module, as an Enterprise build of the server
 /// hands it to [`run`] (`ee/Rust`), or `None` for the Community build
@@ -275,22 +274,12 @@ async fn build_stateless_docs_server(
     Ok((router, None))
 }
 
-/// How long the server waits for its datastores as it is put together: for
-/// Valkey as it is composed, and for each datastore as its boot steps run.
-#[derive(Debug, Clone, Copy)]
-struct DatastoreWaits {
-    /// The composition's own wait for Valkey.
-    valkey: Duration,
-    /// Each datastore's wait as the server boots.
-    boot: DatastoreWait,
-}
-
 async fn build_app_server_with_context(
     config: &AppConfig,
     env: &EnvSource,
     state: RuntimeState,
     enterprise: Enterprise,
-    waits: DatastoreWaits,
+    wait: DatastoreWait,
     shutdown_signal: ShutdownSignal,
     fatal_tx: Option<watch::Sender<Option<String>>>,
 ) -> Result<(Router, Option<ou_app::Routes>), String> {
@@ -306,49 +295,22 @@ async fn build_app_server_with_context(
     if is_stateless_docs_only(config) {
         return build_stateless_docs_server(config, env, state, enterprise).await;
     }
-    // Every role reads PostgreSQL first, and most ClickHouse: until each
-    // answers, the log and `/status/ready` say why not.
-    let mut boot_steps = vec![datastores::postgres_step(env, waits.boot, fatal_tx.clone())];
-    if datastores::waits_for_clickhouse(config, env) {
-        boot_steps.push(datastores::clickhouse_step(
-            env,
-            waits.boot,
-            fatal_tx.clone(),
-        ));
-    }
-    // What OneUptime Health's "Run the migrations again" runs: the migrations
-    // as this server's start runs them, where it applies them as it starts.
+    // Every role needs PostgreSQL: until it answers, the log and `/status/ready`
+    // say why not. The server goes on without ClickHouse and Valkey (#17777).
+    let mut boot_steps = vec![datastores::postgres_step(env, wait, fatal_tx.clone())];
+    let clickhouse_tables = ReleaseTables::default();
+    // What OneUptime Health's "Run the migrations again" runs, where this
+    // server applies them as it starts.
     let mut migrations = None;
     if config.run_database_migrations_on_boot {
-        migrations = Some(migrations_runner_for_env(env.clone()));
-        let migrate_env = env.clone();
-        let fatal = fatal_tx.clone();
-        boot_steps.push(ou_app::BootStep::new(
-            "the database migrations",
-            move || {
-                let env = migrate_env.clone();
-                let fatal = fatal.clone();
-                async move {
-                    let options = migrate::MigrateOptions {
-                        dry_run: false,
-                        allow_major_skip: false,
-                        in_server: true,
-                    };
-                    match migrate::run_migrate(&env, options).await {
-                        Ok(report) => Ok(report),
-                        Err(err) => {
-                            if let Some(tx) = fatal.as_ref().filter(|_| {
-                                err.starts_with(
-                                    ou_setup::key_check::ENCRYPTION_SECRET_MISMATCH_PROBLEM,
-                                )
-                            }) {
-                                tx.send_replace(Some(err.clone()));
-                            }
-                            Err(err)
-                        }
-                    }
-                }
-            },
+        let runner = migrations_at_start::runner(env.clone(), clickhouse_tables.clone());
+        migrations = Some(runner.clone());
+        boot_steps.push(migrations_at_start::boot_step(
+            env.clone(),
+            clickhouse_tables.clone(),
+            runner,
+            wait,
+            fatal_tx,
         ));
     } else {
         // Non-migrating runtime pods (e.g. Helm) must wait until the migrate
@@ -406,6 +368,12 @@ async fn build_app_server_with_context(
         if runs_startup_migrations_at_boot(config) {
             boot_steps.push(startup_migrations_boot_step(env.clone()));
         }
+        // The migrate job brings ClickHouse's tables to this release. While
+        // ClickHouse is away, the log says why.
+        let clickhouse_env = env.clone();
+        tokio::spawn(async move {
+            datastores::until_clickhouse_is_there(&clickhouse_env).await;
+        });
     }
     let server = ou_app::compose(ou_app::ServerInputs {
         config,
@@ -417,7 +385,8 @@ async fn build_app_server_with_context(
         files: ou_app::AppFiles::from_env(env),
         boot_steps,
         boot_policy: ou_app::BootPolicy::default(),
-        datastore_wait: waits.valkey,
+        datastore_wait: wait.time_for(datastores::VALKEY_HAS),
+        clickhouse_tables,
         health_interval: std::time::Duration::from_secs(5),
         // None from the Community build, which nothing in ee/ is linked
         // into: it runs the Community Edition, and refuses to start where
@@ -430,6 +399,8 @@ async fn build_app_server_with_context(
     Ok((server.router, Some(server.routes)))
 }
 
+/// [`build_app_server_with_context`] for a server that may be told to stop
+/// meanwhile: `None` then.
 async fn build_app_server_for_serve(
     config: &AppConfig,
     env: &EnvSource,
@@ -438,90 +409,20 @@ async fn build_app_server_for_serve(
     shutdown_signal: ShutdownSignal,
     fatal_tx: watch::Sender<Option<String>>,
 ) -> Result<Option<(Router, Option<ou_app::Routes>)>, String> {
-    if config.role == AppRole::Home || is_stateless_docs_only(config) {
-        return build_app_server_with_context(
-            config,
-            env,
-            state,
-            enterprise,
-            DatastoreWaits {
-                valkey: Duration::from_secs(1),
-                boot: DatastoreWait::from_env(env),
-            },
-            shutdown_signal,
-            Some(fatal_tx),
-        )
-        .await
-        .map(Some);
+    let composed = build_app_server_with_context(
+        config,
+        env,
+        state,
+        enterprise,
+        // One wait for all the datastores: DATASTORE_BOOT_WAIT_TIMEOUT_MS bounds it.
+        DatastoreWait::from_env(env),
+        shutdown_signal.clone(),
+        Some(fatal_tx),
+    );
+    tokio::select! {
+        () = shutdown_signal.wait() => Ok(None),
+        composed = composed => composed.map(Some),
     }
-
-    let valkey_target = if config.has_valkey_configured() {
-        match CacheMode::from_env(env).map_err(|error| format!("Valkey: {error}"))? {
-            CacheMode::Valkey { url, tls } => Some((url, tls)),
-            CacheMode::InProcess { .. } => None,
-        }
-    } else {
-        None
-    };
-
-    // One wait for all the datastores: DATASTORE_BOOT_WAIT_TIMEOUT_MS bounds it.
-    let boot_wait = DatastoreWait::from_env(env);
-    loop {
-        if let Some((url, tls)) = &valkey_target {
-            tokio::select! {
-                () = shutdown_signal.clone().wait() => return Ok(None),
-                answered = datastores::wait_for_valkey(url, tls, boot_wait, state.gate()) => answered?,
-            }
-        }
-
-        let composed = tokio::select! {
-            () = shutdown_signal.clone().wait() => return Ok(None),
-            res = build_app_server_with_context(
-                config,
-                env,
-                state.clone(),
-                enterprise.clone(),
-                DatastoreWaits {
-                    valkey: Duration::from_secs(10),
-                    boot: boot_wait,
-                },
-                shutdown_signal.clone(),
-                Some(fatal_tx.clone()),
-            ) => res,
-        };
-        match composed {
-            Ok(pair) => return Ok(Some(pair)),
-            Err(err) if valkey_target.is_some() && err.contains("could not be reached") => {
-                state.gate().set_waiting_for(err.clone());
-                tracing::warn!(
-                    error = %err,
-                    "Valkey connection lost during server composition; retrying"
-                );
-                tokio::select! {
-                    () = shutdown_signal.clone().wait() => return Ok(None),
-                    () = tokio::time::sleep(VALKEY_BOOT_RETRY_DELAY) => {}
-                }
-            }
-            Err(err) => return Err(err),
-        }
-    }
-}
-
-fn migrations_runner_for_env(env: EnvSource) -> ou_app::MigrationsRunner {
-    ou_app::MigrationsRunner::new(move || {
-        let env = env.clone();
-        Box::pin(async move {
-            migrate::run_migrate(
-                &env,
-                migrate::MigrateOptions {
-                    dry_run: false,
-                    allow_major_skip: false,
-                    in_server: true,
-                },
-            )
-            .await
-        })
-    })
 }
 
 /// Whether this process runs the startup migrations at its start besides the
@@ -570,10 +471,7 @@ pub async fn build_app_router(
         env,
         state,
         enterprise,
-        DatastoreWaits {
-            valkey: std::time::Duration::from_secs(300),
-            boot: DatastoreWait::from_env(env),
-        },
+        DatastoreWait::from_env(env),
         signal,
         None,
     )
@@ -2506,24 +2404,60 @@ mod tests {
         Ok(())
     }
 
+    /// What `/status/ready` at `addr` answers once it says `said`, which must be soon.
+    async fn ready_once_it_says(
+        addr: &str,
+        said: &str,
+        limit: Duration,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let deadline = tokio::time::Instant::now() + limit;
+        let mut text = String::new();
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(mut stream) = tokio::net::TcpStream::connect(addr).await {
+                stream
+                    .write_all(
+                        b"GET /status/ready HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                    )
+                    .await?;
+                let mut answered = Vec::new();
+                stream.read_to_end(&mut answered).await?;
+                text = String::from_utf8_lossy(&answered).into_owned();
+                if text.contains(said) {
+                    return Ok(text);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Err(format!("/status/ready never said {said:?}: {text}").into())
+    }
+
+    /// A server that starts while Valkey is away answers at once, gives Valkey a few seconds,
+    /// and then waits for PostgreSQL alone (#17777).
     #[tokio::test]
-    async fn valkey_down_at_boot_still_binds_http_for_liveness_and_reports_503_ready(
+    async fn a_server_that_starts_goes_on_without_a_valkey_that_is_away(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let closed = TcpListener::bind("127.0.0.1:0").await?;
-        let closed_valkey_port = closed.local_addr()?.port();
+        let closed = [
+            TcpListener::bind("127.0.0.1:0").await?,
+            TcpListener::bind("127.0.0.1:0").await?,
+            TcpListener::bind("127.0.0.1:0").await?,
+        ];
+        let [valkey, postgres, http] = [
+            closed[0].local_addr()?.port(),
+            closed[1].local_addr()?.port(),
+            closed[2].local_addr()?.port(),
+        ];
         drop(closed);
 
-        let probe_port_sock = TcpListener::bind("127.0.0.1:0").await?;
-        let http_port = probe_port_sock.local_addr()?.port();
-        drop(probe_port_sock);
-
         let env = EnvSource::from_pairs([
-            ("BIND_HOST", "127.0.0.1"),
-            ("VALKEY_HOST", "127.0.0.1"),
-            ("VALKEY_PORT", &closed_valkey_port.to_string()),
-            ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false"),
+            ("BIND_HOST", "127.0.0.1".to_string()),
+            ("VALKEY_HOST", "127.0.0.1".to_string()),
+            ("VALKEY_PORT", valkey.to_string()),
+            ("DATABASE_HOST", "127.0.0.1".to_string()),
+            ("DATABASE_PORT", postgres.to_string()),
+            ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false".to_string()),
+            ("BLOB_STORE_BACKEND", "memory".to_string()),
         ]);
-        let cfg = AppConfig::from_env(&env, Some(AppRole::Api), Some(http_port))?;
+        let cfg = AppConfig::from_env(&env, Some(AppRole::Api), Some(http))?;
         let state = RuntimeState::new("api", "OneUptime", "18.8.0", "dev");
         let gate = state.gate().clone();
         let shutdown = Arc::new(ShutdownController::new());
@@ -2541,19 +2475,15 @@ mod tests {
             .await
         });
 
-        // HTTP port must bind immediately even while Valkey is unreachable.
-        let addr = format!("127.0.0.1:{http_port}");
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        let mut live_stream = loop {
-            if let Ok(stream) = tokio::net::TcpStream::connect(&addr).await {
-                break stream;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "HTTP listener did not bind promptly while Valkey was down"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        };
+        // The HTTP port is open while Valkey is asked, and says so.
+        let addr = format!("127.0.0.1:{http}");
+        let asked = format!("Valkey (127.0.0.1:{valkey})");
+        let ready_text = ready_once_it_says(&addr, &asked, Duration::from_secs(4)).await?;
+        assert!(
+            ready_text.contains("503 Service Unavailable"),
+            "{ready_text}"
+        );
+        let mut live_stream = tokio::net::TcpStream::connect(&addr).await?;
         live_stream
             .write_all(b"GET /status/live HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
             .await?;
@@ -2562,28 +2492,12 @@ mod tests {
         let live_text = String::from_utf8_lossy(&live_buf);
         assert!(live_text.contains("200 OK"), "{live_text}");
 
-        // `/status/ready` reports 503 and names Valkey + host:port.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let mut ready_stream = tokio::net::TcpStream::connect(&addr).await?;
-        ready_stream
-            .write_all(
-                b"GET /status/ready HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-            )
-            .await?;
-        let mut ready_buf = Vec::new();
-        ready_stream.read_to_end(&mut ready_buf).await?;
-        let ready_text = String::from_utf8_lossy(&ready_buf);
-        assert!(
-            ready_text.contains("503 Service Unavailable"),
-            "{ready_text}"
-        );
-        assert!(
-            ready_text.contains("Valkey") && ready_text.contains(&closed_valkey_port.to_string()),
-            "{ready_text}"
-        );
+        let waits_for = format!("The server is starting: PostgreSQL (127.0.0.1:{postgres})");
+        let ready_text = ready_once_it_says(&addr, &waits_for, Duration::from_secs(20)).await?;
+        assert!(!ready_text.contains("Valkey"), "{ready_text}");
 
         shutdown.trigger(&gate);
-        let stopped = tokio::time::timeout(Duration::from_secs(2), server).await???;
+        let stopped = tokio::time::timeout(Duration::from_secs(5), server).await???;
         assert!(stopped.starts_with("stopped 127.0.0.1:"), "{stopped}");
         Ok(())
     }
@@ -2605,7 +2519,6 @@ mod tests {
             ("DATABASE_HOST", "127.0.0.1"),
             ("DATABASE_PORT", closed_postgres_port.as_str()),
             ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false"),
-            ("CLICKHOUSE_CONNECT_NON_FATAL", "true"),
             ("BLOB_STORE_BACKEND", "memory"),
         ]);
         let cfg = AppConfig::from_env(&env, Some(AppRole::Api), Some(http_port))?;
@@ -2629,28 +2542,7 @@ mod tests {
         let said = format!(
             "The server is starting: PostgreSQL (127.0.0.1:{closed_postgres_port}): connection refused (ECONNREFUSED)."
         );
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        let ready_text = loop {
-            let mut text = String::new();
-            if let Ok(mut stream) = tokio::net::TcpStream::connect(&addr).await {
-                stream
-                    .write_all(
-                        b"GET /status/ready HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-                    )
-                    .await?;
-                let mut buf = Vec::new();
-                stream.read_to_end(&mut buf).await?;
-                text = String::from_utf8_lossy(&buf).into_owned();
-                if text.contains(&said) {
-                    break text;
-                }
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "/status/ready never said why PostgreSQL does not answer: {text}"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        };
+        let ready_text = ready_once_it_says(&addr, &said, Duration::from_secs(10)).await?;
         assert!(
             ready_text.contains("503 Service Unavailable"),
             "{ready_text}"
@@ -2681,11 +2573,6 @@ mod tests {
             (
                 "RUN_DATABASE_MIGRATIONS_ON_BOOT".to_string(),
                 "false".to_string(),
-            ),
-            // This pod has no ClickHouse, and does not wait for one.
-            (
-                "CLICKHOUSE_CONNECT_NON_FATAL".to_string(),
-                "true".to_string(),
             ),
             ("BLOB_STORE_BACKEND".to_string(), "memory".to_string()),
             (
@@ -3074,7 +2961,6 @@ mod tests {
         let env = EnvSource::from_pairs([
             ("BIND_HOST", "127.0.0.1".to_string()),
             ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false".to_string()),
-            ("CLICKHOUSE_CONNECT_NON_FATAL", "true".to_string()),
             ("BLOB_STORE_BACKEND", "memory".to_string()),
             (
                 "DATABASE_HOST",
@@ -3099,7 +2985,6 @@ mod tests {
         let bad_env = EnvSource::from_pairs([
             ("BIND_HOST", "127.0.0.1".to_string()),
             ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false".to_string()),
-            ("CLICKHOUSE_CONNECT_NON_FATAL", "true".to_string()),
             ("BLOB_STORE_BACKEND", "memory".to_string()),
             (
                 "DATABASE_HOST",
@@ -3214,12 +3099,13 @@ mod tests {
         .await?;
         tokio::time::sleep(Duration::from_millis(300)).await;
 
-        // migrations_runner_for_env invokes run_migrate with in_server=true
-        let runner = migrations_runner_for_env(EnvSource::from_pairs([
+        // OneUptime Health's "Run the migrations again" says what is wrong
+        let nowhere = EnvSource::from_pairs([
             ("DATABASE_HOST", "127.0.0.1"),
             ("DATABASE_PORT", "1"),
             ("DATABASE_CONNECT_TIMEOUT_MS", "50"),
-        ]));
+        ]);
+        let runner = migrations_at_start::runner(nowhere, ReleaseTables::default());
         assert!(runner
             .run()
             .await
@@ -3470,7 +3356,6 @@ mod tests {
             ("BIND_HOST", "127.0.0.1"),
             ("BLOB_STORE_BACKEND", "invalid-backend"),
             ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false"),
-            ("CLICKHOUSE_CONNECT_NON_FATAL", "true"),
             ("OPENTELEMETRY_PROMETHEUS_PORT", "off"),
         ]);
         let mut bad_serve_cfg = AppConfig::from_env(&bad_serve_env, Some(AppRole::Api), None)?;
@@ -3504,7 +3389,6 @@ mod tests {
             ("BIND_HOST", "127.0.0.1".to_string()),
             ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false".to_string()),
             ("DATABASE_MIGRATION_WAIT_TIMEOUT_MS", "50".to_string()),
-            ("CLICKHOUSE_CONNECT_NON_FATAL", "true".to_string()),
             ("BLOB_STORE_BACKEND", "memory".to_string()),
             ("OPENTELEMETRY_PROMETHEUS_PORT", "off".to_string()),
             (
@@ -3595,7 +3479,6 @@ mod tests {
         let mut mismatch_env = seed_env.clone();
         mismatch_env.set("BIND_HOST", "127.0.0.1");
         mismatch_env.set("RUN_DATABASE_MIGRATIONS_ON_BOOT", "true");
-        mismatch_env.set("CLICKHOUSE_CONNECT_NON_FATAL", "true");
         mismatch_env.set("BLOB_STORE_BACKEND", "memory");
         mismatch_env.set("OPENTELEMETRY_PROMETHEUS_PORT", "off");
         mismatch_env.set("ENCRYPTION_SECRET", "boot-key-two");
@@ -3645,10 +3528,7 @@ mod tests {
             &ok_mig_env,
             ok_state,
             None,
-            DatastoreWaits {
-                valkey: Duration::from_secs(2),
-                boot: DatastoreWait::from_env(&ok_mig_env),
-            },
+            DatastoreWait::from_env(&ok_mig_env),
             ok_shutdown.subscribe(),
             None,
         )
@@ -3722,7 +3602,6 @@ mod tests {
         // on subscribe_otlp_service / subscribe_mqtt_broker.
         let mut sp_env = seed_env.clone();
         sp_env.set("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false");
-        sp_env.set("CLICKHOUSE_CONNECT_NON_FATAL", "true");
         sp_env.set("BLOB_STORE_BACKEND", "memory");
         sp_env.set("OPENTELEMETRY_PROMETHEUS_PORT", "off");
         let mut sp_cfg = AppConfig::from_env(&sp_env, Some(AppRole::StatusPage), None)?;
@@ -3733,10 +3612,7 @@ mod tests {
             &sp_env,
             RuntimeState::new("api", "OneUptime", "18.8.0", "dev"),
             None,
-            DatastoreWaits {
-                valkey: Duration::from_secs(2),
-                boot: DatastoreWait::from_env(&sp_env),
-            },
+            DatastoreWait::from_env(&sp_env),
             sp_shutdown.subscribe(),
             None,
         )

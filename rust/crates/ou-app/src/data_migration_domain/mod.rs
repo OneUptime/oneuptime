@@ -10,7 +10,9 @@ mod pre17_monitors_network;
 mod pre17_security_runbooks;
 mod repairs;
 
-use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::{
+    CacheBackend, DistributedLock, LocalCacheBackend, LockWhileAwayToo, ValkeyCacheBackend,
+};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -52,18 +54,17 @@ impl AppDomainDataMigrationRunner {
         encryption_secret: String,
         previous_encryption_secret: Option<String>,
     ) -> Self {
+        let local = Arc::new(LocalCacheBackend::new(1_024));
         let (cache, locks): (Arc<dyn CacheBackend>, Arc<dyn DistributedLock>) = match &valkey {
+            // A server migrates as it starts while Valkey is away too.
             Some(v) => (
                 Arc::clone(v) as Arc<dyn CacheBackend>,
-                Arc::clone(v) as Arc<dyn DistributedLock>,
+                Arc::new(LockWhileAwayToo::new(Arc::clone(v) as _, local)),
             ),
-            None => {
-                let local = Arc::new(LocalCacheBackend::new(1_024));
-                (
-                    Arc::clone(&local) as Arc<dyn CacheBackend>,
-                    local as Arc<dyn DistributedLock>,
-                )
-            }
+            None => (
+                Arc::clone(&local) as Arc<dyn CacheBackend>,
+                local as Arc<dyn DistributedLock>,
+            ),
         };
 
         let dashboard_url = DashboardUrl::from_env(env);

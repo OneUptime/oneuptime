@@ -564,10 +564,6 @@ const DatastoresSettings: SettingGroupDefinition = {
       defaultValue: "oneuptime",
     },
     {
-      name: "CLICKHOUSE_CONNECT_NON_FATAL",
-      type: SettingType.String,
-    },
-    {
       name: "CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS",
       type: SettingType.Integer,
       description:

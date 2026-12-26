@@ -7,6 +7,8 @@ use std::process::Stdio;
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
+mod postgresql_alone;
+
 #[test]
 fn oneuptime_binary_check_config_and_error_exit() -> Result<(), Box<dyn std::error::Error>> {
     let bin = env!("CARGO_BIN_EXE_oneuptime");
@@ -277,8 +279,12 @@ async fn a_refused_certificate_is_named_with_what_to_change(
 
     let database = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
     let postgres = postgres_settings(database.url())?;
+    // A server that starts migrates PostgreSQL without the other two (#17777). What the
+    // migrations leave as it is has a database of its own.
+    let untouched = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
     let cases = cases()?;
-    let (mut servers, mut all, mut said) = (Vec::new(), postgres.clone(), Vec::new());
+    let (mut servers, mut said) = (Vec::new(), Vec::new());
+    let mut all = postgres_settings(untouched.url())?;
     for (name, [host, port, ca], kind, cause) in [
         (
             "Valkey",
@@ -322,7 +328,7 @@ async fn a_refused_certificate_is_named_with_what_to_change(
             assert!(errors.contains(line), "{arguments:?}: {errors}");
         }
     }
-    let pool = sqlx::PgPool::connect(database.url()).await?;
+    let pool = sqlx::PgPool::connect(untouched.url()).await?;
     let tables: i64 =
         sqlx::query_scalar("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
             .fetch_one(&pool)

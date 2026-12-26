@@ -3,11 +3,13 @@
 # IMAGE_REGISTRY (config.env) pulls every image, the datastores' too, from your own registry under the same names: IMAGE_REGISTRY=registry.example.com runs registry.example.com/oneuptime/app:<tag> and registry.example.com/postgres:15. Empty pulls from Docker Hub. See config.example.env.
 # APP_TAG (config.env) also picks the edition: APP_TAG=release runs the Community Edition, APP_TAG=enterprise-release the Enterprise Edition. See config.example.env.
 
+# The app waits for PostgreSQL. It starts without ClickHouse: checks, incidents
+# and paging need only PostgreSQL.
 x-common-depends-on: &common-depends-on
   postgres:
     condition: service_healthy
   clickhouse:
-    condition: service_healthy
+    condition: service_started
 
 services:
   # Optional HA cache/pubsub: single-node Rust `app` runs in-process cache

@@ -392,8 +392,11 @@ impl ClickHouseClient {
             .map_or(0, |behind| behind.kept.lock().bytes)
     }
 
-    /// Whether ClickHouse answers.
+    /// Whether ClickHouse answers, and its tables can be written to.
     pub async fn is_there(&self) -> bool {
+        if self.may_insert().is_err() {
+            return false;
+        }
         let asked = tokio::time::timeout(ANSWERS_WITHIN, self.ping_at(&self.config.url));
         matches!(asked.await, Ok(Ok(())))
     }
@@ -402,7 +405,7 @@ impl ClickHouseClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::ClickHouseConfig;
+    use crate::client::{ClickHouseConfig, ReleaseTables};
     use crate::settings::InsertCompression;
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -573,6 +576,44 @@ mod tests {
         let rows = "{\"a\":1}\n{\"a\":2}\n{\"a\":3}\n".to_string();
         assert_eq!(server.taken(), [("MonitorLogV4".to_string(), rows)]);
         assert_eq!(client.bytes_behind(), 0);
+        Ok(())
+    }
+
+    /// #17777: ClickHouse answers, and its tables are not this release's yet.
+    #[tokio::test]
+    async fn nothing_is_written_or_read_until_the_tables_are_this_releases() -> TestResult {
+        let server = clickhouse(Does::Takes).await?;
+        let tables = ReleaseTables::default();
+        let client = server.client()?.needing(tables.clone());
+        let client = client.writing_behind_within(quick());
+        tables.are_missing("ClickHouse was away as this server started");
+
+        let kept = "{\"a\":1}\n";
+        client.insert_behind("MonitorLogV4", kept.into()).await?;
+        let patient = client.with_request_timeout(Duration::from_secs(1))?;
+        for refused in [
+            client
+                .insert_json_each_row_bytes("LogItemV3", b"{}\n")
+                .await,
+            client.execute("SELECT 1 FROM LogItemV3").await.map(drop),
+            patient.execute("TRUNCATE TABLE LogItemV3").await.map(drop),
+        ] {
+            assert!(
+                matches!(&refused, Err(ClickHouseError::Away(why)) if why.contains("was away")),
+                "{refused:?}"
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!((server.taken(), *server.sent.lock()), (Vec::new(), 0));
+        // What is wrong with ClickHouse itself can be asked all the while.
+        client.execute("SELECT 1").await?;
+        client.execute("SELECT 1 FROM system.disks").await?;
+        assert_eq!(*server.sent.lock(), 2);
+
+        tables.are_there();
+        finished(&client).await?;
+        let written = ("MonitorLogV4".to_string(), kept.to_string());
+        assert_eq!(server.taken().last(), Some(&written));
         Ok(())
     }
 

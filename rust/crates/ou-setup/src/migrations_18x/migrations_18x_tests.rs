@@ -1377,6 +1377,7 @@ async fn run_pending(pool: &PgPool) -> Result<DataMigrationReport, String> {
         encryption_secret: "sec",
         clickhouse: None,
         domain_runner: None,
+        without_clickhouse: false,
         lock_wait: Duration::from_secs(5),
     };
     run_data_migrations(pool, &RunRecorder::begin_job("18.8.0"), &step).await

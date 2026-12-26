@@ -89,7 +89,7 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 
 ### ClickHouse antwortet nicht
 
-ClickHouse enthält Logs, Metriken, Traces und Monitorergebnisse. Solange es nicht antwortet, wird nichts davon gespeichert. Die üblichen Ursachen: Sein Container oder Pod ist angehalten, sein Datenträger ist voll, oder ihm ist der Arbeitsspeicher ausgegangen.
+ClickHouse enthält Logs, Metriken, Traces und Monitorergebnisse. Solange es nicht antwortet, wird nichts davon gespeichert. Monitore für Logs, Metriken und Traces warten darauf. Alle anderen Monitore, Vorfälle und Bereitschaftsalarmierungen laufen weiter. OneUptime startet auch ohne es und nutzt es, sobald es antwortet. Die üblichen Ursachen: Sein Container oder Pod ist angehalten, sein Datenträger ist voll, oder ihm ist der Arbeitsspeicher ausgegangen.
 
 :::tabs
 @tab Docker Compose
@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey antwortet nicht
 
-Valkey enthält den Cache von OneUptime, die Zähler seiner Ratenbegrenzungen und seine Sperren und überträgt die Live-Updates. Solange es nicht antwortet, fallen die Live-Updates aus, und niemand kann sich anmelden, da sich die Versuche nicht zählen lassen. Monitore, Bereitschaftsalarmierungen und die übrigen Hintergrundjobs laufen weiter. Die üblichen Ursachen: Sein Container oder Pod ist angehalten, ihm ist der Arbeitsspeicher ausgegangen, oder das Passwort, mit dem sich OneUptime verbindet, ist nicht das von Valkey.
+Valkey enthält den Cache von OneUptime, die Zähler seiner Ratenbegrenzungen und seine Sperren und überträgt die Live-Updates. Solange es nicht antwortet, fallen die Live-Updates aus, und niemand kann sich anmelden, da sich die Versuche nicht zählen lassen. Monitore, Bereitschaftsalarmierungen und die übrigen Hintergrundjobs laufen weiter. OneUptime startet auch ohne es und nutzt es, sobald es antwortet. Die üblichen Ursachen: Sein Container oder Pod ist angehalten, ihm ist der Arbeitsspeicher ausgegangen, oder das Passwort, mit dem sich OneUptime verbindet, ist nicht das von Valkey.
 
 :::tabs
 @tab Docker Compose
