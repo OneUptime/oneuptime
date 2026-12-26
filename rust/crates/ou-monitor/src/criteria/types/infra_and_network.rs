@@ -1058,6 +1058,22 @@ fn judge_snmp_trap_varbind_filter(
 // 10. Probe Status
 // ============================================================================
 
+/// How many of the probes are behind: the count that the check kept or, for one from before it
+/// was kept, read from its probes (`ProbeStatusMonitorUtil.getBehindProbeCount`).
+pub(crate) fn behind_probe_count(response: &Value) -> Option<f64> {
+    let kept = ["behindProbeCount", "probesBehindCount"]
+        .iter()
+        .find_map(|name| response.get(*name).and_then(Value::as_f64));
+    kept.or_else(|| {
+        let probes = response.get("probes")?.as_array()?;
+        let says = |probe: &Value, what: &str| probe.get(what) == Some(&Value::Bool(true));
+        let behind = probes
+            .iter()
+            .filter(|probe| says(probe, "isConnected") && says(probe, "isBehind"));
+        Some(behind.count() as f64)
+    })
+}
+
 pub(super) fn judge_probe_status_filter(
     response: &Value,
     filter: &Map<String, Value>,
@@ -1077,24 +1093,7 @@ pub(super) fn judge_probe_status_filter(
         extra_check_on::DISCONNECTED_PROBES => {
             count(["disconnectedProbeCount", "disconnectedProbesCount"])
         }
-        // An evaluation from before the count was kept: the probes behind, from its probes
-        // (`ProbeStatusMonitorUtil.getBehindProbeCount`).
-        extra_check_on::PROBES_BEHIND => {
-            count(["behindProbeCount", "probesBehindCount"]).or_else(|| {
-                response
-                    .get("probes")
-                    .and_then(Value::as_array)
-                    .map(|probes| {
-                        probes
-                            .iter()
-                            .filter(|probe| {
-                                probe.get("isConnected") == Some(&Value::Bool(true))
-                                    && probe.get("isBehind") == Some(&Value::Bool(true))
-                            })
-                            .count() as f64
-                    })
-            })
-        }
+        extra_check_on::PROBES_BEHIND => behind_probe_count(response),
         _ => None,
     };
     cmp_num(check_on, val, threshold, ft)
