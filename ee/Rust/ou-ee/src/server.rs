@@ -332,7 +332,7 @@ impl EnterpriseAreaHook for HelpAndSupportInitArea {
     }
 
     async fn init(&self) -> Result<(), String> {
-        let _ = self.store.seed_help_and_support_from_env(&self.env).await;
+        self.store.seed_help_and_support_from_env(&self.env).await;
         let _ = self.store.load_help_and_support().await;
         Ok(())
     }
