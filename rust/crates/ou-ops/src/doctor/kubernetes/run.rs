@@ -1226,6 +1226,10 @@ impl KubeDoctorRun<'_, '_> {
                         &asked,
                     );
                 }
+                None if has_no_oneuptime(&asked) => {
+                    self.app_exec_failed = true;
+                    self.found.skip(older_image_finding(pod, &self.release));
+                }
                 None => {
                     self.app_exec_failed = true;
                     let (cause, fix) =

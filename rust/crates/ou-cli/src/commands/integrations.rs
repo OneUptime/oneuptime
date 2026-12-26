@@ -540,10 +540,9 @@ pub(super) async fn cmd_cloud_cost(
                 .post_api("/api/cloud-cost/breakdown", Value::Object(body), csv)
                 .await?;
             if csv {
-                return Ok((
-                    resp.body.as_str().unwrap_or_default().to_string(),
-                    CliExitCode::Success,
-                ));
+                let csv_text = resp.body.as_str().unwrap_or_default();
+                let left_to_print = runtime.live_stdout.write_file_text(csv_text);
+                return Ok((left_to_print, CliExitCode::Success));
             }
             let resp = client.holding(resp, "the costs", |answer| {
                 ["shares", "rest", "items"]
@@ -603,7 +602,8 @@ pub(super) async fn cmd_cloud_cost(
                     CliExitCode::Success,
                 ));
             }
-            Ok((csv_text.to_string(), CliExitCode::Success))
+            let left_to_print = runtime.live_stdout.write_file_text(csv_text);
+            Ok((left_to_print, CliExitCode::Success))
         }
     }
 }

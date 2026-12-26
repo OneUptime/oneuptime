@@ -1929,6 +1929,33 @@ async fn kubernetes_doctor_checks_the_gateway_otlp_grpc_port_in_the_cluster_and_
     Ok(())
 }
 
+/// REGRESSION (#18515): of an installation that still ran on Node.js the doctor said only that it
+/// could not run oneuptime in the app pod.
+#[tokio::test]
+async fn kubernetes_doctor_says_what_checks_a_release_from_before_18_8() -> TestResult {
+    let not_there = "error: Internal error occurred: error executing command in container: OCI runtime exec failed: exec failed: unable to start container process: exec: \"oneuptime\": executable file not found in $PATH: unknown\n";
+    let title = "The app pod ou-app-0 runs an image from before 18.8.0, without the oneuptime program that this CLI asks, so OneUptime could not say how its databases, migrations, queues and setup are";
+    for (image, version) in [
+        (
+            "registry.example.com:5000/oneuptime/app:enterprise-18.7.2",
+            "18.7.2",
+        ),
+        ("oneuptime/app:release", "<chart version>"),
+    ] {
+        let mut app = running_pod("ou-app-0", "ou-app", json!([]));
+        app["spec"]["containers"][0]["image"] = json!(image);
+        let answers = release_answers(&json!({ "items": [app] }), (1, "", not_there));
+        let kubectl = FakeKubectl::of(&answers)?;
+        let (code, report) = k8s_report(&kubectl, KubernetesDoctorArgs::default()).await?;
+        let unchecked =
+            entry_of(&report["skipped"], "server-unchecked").ok_or("no server-unchecked")?;
+        assert_eq!(unchecked["title"], title);
+        assert_eq!(unchecked["fix"], format!("Check it with the CLI of its version, which can from 18.5.0 on: npx @oneuptime/cli@{version} doctor --kubernetes. Or with diagnose.sh, which checks earlier releases too: curl -fsSL https://oneuptime.com/install/diagnose -o diagnose.sh, then bash diagnose.sh."));
+        assert_eq!(code, 2, "{report}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn kubernetes_doctor_says_why_the_otlp_grpc_port_was_not_checked() -> TestResult {
     let pods = pods_with_gateway(json!([]));

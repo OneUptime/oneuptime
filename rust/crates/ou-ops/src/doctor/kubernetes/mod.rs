@@ -906,6 +906,42 @@ fn app_exec_failure_of(
     }
 }
 
+/// Whether the app pod has no `oneuptime` to run (`isMissingBinary`): OneUptime ran on Node.js
+/// before 18.8.0.
+fn has_no_oneuptime(asked: &Finished) -> bool {
+    let said = asked.stderr.to_lowercase();
+    !asked.succeeded()
+        && [
+            "executable file not found",
+            "exec: \"oneuptime\":",
+            "exec: 'oneuptime':",
+            "oneuptime: not found",
+            "oneuptime: no such file or directory",
+        ]
+        .iter()
+        .any(|words| said.contains(words))
+}
+
+/// What is said of an app pod without `oneuptime`: what checks a OneUptime of its version.
+fn older_image_finding(pod: &Value, release: &str) -> Finding {
+    let app = format!("{release}-app");
+    let image = at(pod, &["spec", "containers"])
+        .and_then(Value::as_array)
+        .and_then(|containers| {
+            containers
+                .iter()
+                .find(|container| text_at(container, &["name"]) == app)
+        })
+        .map(|container| text_at(container, &["image"]))
+        .unwrap_or_default();
+    skipped_finding(
+        "server-unchecked",
+        "app",
+        format!("The app pod {} runs an image from before 18.8.0, without the oneuptime program that this CLI asks, so OneUptime could not say how its databases, migrations, queues and setup are", name_of(pod)),
+        format!("Check it with the CLI of its version, which can from 18.5.0 on: npx @oneuptime/cli@{} doctor --kubernetes. Or with diagnose.sh, which checks earlier releases too: curl -fsSL https://oneuptime.com/install/diagnose -o diagnose.sh, then bash diagnose.sh.", chart_version_of(image)),
+    )
+}
+
 /// `^command terminated with exit code \d+$`.
 fn is_exit_code_line(said: &str) -> bool {
     said.strip_prefix("command terminated with exit code ")

@@ -76,7 +76,7 @@ async fn login_follows_the_node_login_flow() -> TestResult {
         (out.exit_code, out.stderr.as_str()),
         (CliExitCode::AuthError, key_required)
     );
-    assert!(!rt.config.path().exists());
+    assert!(!rt.config.path()?.exists());
     assert!(server.sent().is_empty(), "{:?}", server.sent());
 
     // On a terminal: the warning in yellow on standard error, the success in green, then
@@ -105,7 +105,7 @@ async fn login_follows_the_node_login_flow() -> TestResult {
             "\x1b[33mPassing an API key as a command argument can expose it in shell history or process listings. Prefer interactive `oneuptime login`, `--api-key-stdin`, or ONEUPTIME_API_KEY.\x1b[39m",
         )
     );
-    let saved = rt.config.load();
+    let saved = rt.config.load()?;
     let context = saved.contexts.get("default").ok_or("not saved")?;
     assert_eq!(
         (context.api_url.as_str(), context.api_key.as_str()),
@@ -205,7 +205,7 @@ async fn login_follows_the_node_login_flow() -> TestResult {
             .starts_with("Authentication error: API error (400): Invalid API Key"),
         "{out:?}"
     );
-    assert!(!rt.config.load().contexts.contains_key("bad"));
+    assert!(!rt.config.load()?.contexts.contains_key("bad"));
     Ok(())
 }
 
