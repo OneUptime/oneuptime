@@ -10,7 +10,7 @@ use http_body_util::BodyExt as _;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
 use ou_cache::CacheBackend;
-use ou_db_pg::{PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
@@ -31,6 +31,7 @@ pub struct Server {
     pub pool: PgPool,
     pub project: String,
     pub valkey: Arc<Valkey>,
+    service_config: PgServiceConfig,
     app: Router,
 }
 
@@ -79,6 +80,13 @@ fn new_id() -> String {
 impl Server {
     /// A server with one project, or `None` where no PostgreSQL is set up for tests.
     pub async fn start() -> TestResult<Option<Self>> {
+        Self::start_with(|deps| deps).await
+    }
+
+    /// The same, its hooks with what `add` gives them besides.
+    pub async fn start_with(
+        add: impl FnOnce(ModelHookDeps) -> ModelHookDeps,
+    ) -> TestResult<Option<Self>> {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -86,12 +94,15 @@ impl Server {
         let hook_cache: Arc<dyn HookCache> = valkey.clone();
         let auth_cache: Arc<dyn CacheBackend> = valkey.clone();
         let mut hooks = PgHookRegistry::new();
-        register_model_hooks(
-            &mut hooks,
-            &ModelHookDeps::new()
-                .with_postgres(pool.clone())
-                .with_cache(hook_cache),
-        )?;
+        let deps = ModelHookDeps::new()
+            .with_postgres(pool.clone())
+            .with_cache(hook_cache);
+        register_model_hooks(&mut hooks, &add(deps))?;
+        let service_config = PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            hooks,
+            ..PgServiceConfig::default()
+        };
         let resolver = PgAuthResolver::with_signing_key(
             pool.clone(),
             PgAuthSettings {
@@ -109,11 +120,7 @@ impl Server {
         let app = BaseApiRouter::build(BaseApiConfig {
             executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             auth_resolver: Arc::new(resolver),
-            service_config: PgServiceConfig {
-                encryption_secret: SECRET.to_string(),
-                hooks,
-                ..PgServiceConfig::default()
-            },
+            service_config: service_config.clone(),
             hooks: HashMap::new(),
             markdown_files_resolver: None,
             mount_prefix: "/api".to_string(),
@@ -123,6 +130,7 @@ impl Server {
             pool,
             project: new_id(),
             valkey,
+            service_config,
             app,
         };
         server
@@ -132,6 +140,12 @@ impl Server {
             )
             .await?;
         Ok(Some(server))
+    }
+
+    /// The service the routes write through, for an update that no route makes.
+    pub fn service(&self) -> PgService {
+        let executor = SqlxPgExecutor::new(self.pool.clone(), None);
+        PgService::new(Arc::new(executor), self.service_config.clone())
     }
 
     /// Runs one statement with text values.

@@ -532,6 +532,16 @@ impl CustomDomainTableKind {
         }
     }
 
+    /// What somebody is told who gives a custom domain the subdomain of another address.
+    fn subdomain_is_fixed_message(self) -> String {
+        let kind = match self {
+            Self::StatusPage => "status page",
+            Self::Dashboard => "dashboard",
+            Self::Form => "form",
+        };
+        format!("A {kind} domain's subdomain cannot be changed. Add the domain you want, then delete this one.")
+    }
+
     pub(super) fn conflict_tables(self) -> &'static [&'static str] {
         match self {
             Self::StatusPage => &["DashboardDomain", "FormDomain"],
@@ -578,11 +588,21 @@ pub fn normalize_and_validate_subdomain(
     Ok(normalized)
 }
 
+/// The address of `subdomain` at `domain`: the domain itself without one.
+fn address_of(subdomain: &str, domain: &str) -> String {
+    if subdomain.is_empty() {
+        domain.to_string()
+    } else {
+        format!("{subdomain}.{domain}")
+    }
+}
+
 /// Shared custom-domain hooks for `StatusPageDomain`, `DashboardDomain`, and
 /// `FormDomain`: verifies the parent `Domain` is verified, normalizes/validates
 /// `subdomain`, computes `fullDomain`, enforces cross-kind uniqueness
 /// (`CustomDomainConflicts`), generates `cnameVerificationToken`, and resets
-/// SSL ordering flags on create.
+/// SSL ordering flags on create. The full domain is worked out then and never
+/// again, so an update that gives the domain another subdomain is refused.
 #[derive(Debug, Clone, Copy)]
 pub struct CustomDomainHooks {
     pub(super) kind: CustomDomainTableKind,
@@ -591,6 +611,25 @@ pub struct CustomDomainHooks {
 impl CustomDomainHooks {
     pub const fn new(kind: CustomDomainTableKind) -> Self {
         Self { kind }
+    }
+
+    /// Whether the custom domain `row` goes on at its address with `subdomain`: it is the one it
+    /// has already, or the one of its address, which a row can have lost while a changed
+    /// subdomain was still saved.
+    fn keeps_its_address(self, row: &PgRow, subdomain: &str) -> bool {
+        let stored = extract_str(row.get("subdomain"));
+        if normalize_and_validate_subdomain(stored.as_deref(), self.kind)
+            .is_ok_and(|stored| stored == subdomain)
+        {
+            return true;
+        }
+        let domain = row
+            .get("domain")
+            .and_then(|domain| extract_str(domain.get("domain")))
+            .map(|domain| domain.trim().to_ascii_lowercase());
+        domain.is_some_and(|domain| {
+            extract_str(row.get("fullDomain")) == Some(address_of(subdomain, &domain))
+        })
     }
 }
 
@@ -668,11 +707,7 @@ impl ModelHooks for CustomDomainHooks {
         let raw_subdomain = extract_str(create_by.data.get("subdomain"));
         let normalized_subdomain =
             normalize_and_validate_subdomain(raw_subdomain.as_deref(), self.kind)?;
-        let full_domain = if normalized_subdomain.is_empty() {
-            base_domain
-        } else {
-            format!("{normalized_subdomain}.{base_domain}")
-        };
+        let full_domain = address_of(&normalized_subdomain, &base_domain);
 
         // Cross-kind uniqueness (`CustomDomainConflicts.assertNameIsFree`).
         for &other_name in self.kind.conflict_tables() {
@@ -736,18 +771,30 @@ impl ModelHooks for CustomDomainHooks {
 
     async fn on_before_update(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         if update_by.data.contains_key("subdomain") {
+            let is_fixed = || DbError::BadData(self.kind.subdomain_is_fixed_message());
             if self.kind == CustomDomainTableKind::Form {
-                return Err(DbError::BadData(
-                    "A form domain's subdomain cannot be changed. Add the domain you want, then delete this one."
-                        .to_string(),
-                ));
+                return Err(is_fixed());
             }
             let raw_subdomain = extract_str(update_by.data.get("subdomain"));
             let normalized = normalize_and_validate_subdomain(raw_subdomain.as_deref(), self.kind)?;
+            let mut select = Map::from_iter(
+                ["subdomain", "fullDomain"].map(|column| (column.to_string(), json!(true))),
+            );
+            select.insert("domain".to_string(), json!({ "domain": true }));
+            let rows = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            if !rows
+                .iter()
+                .all(|row| self.keeps_its_address(row, &normalized))
+            {
+                return Err(is_fixed());
+            }
             update_by
                 .data
                 .insert("subdomain".to_string(), Value::String(normalized));
