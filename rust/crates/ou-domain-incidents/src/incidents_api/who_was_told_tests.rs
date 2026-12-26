@@ -308,6 +308,8 @@ async fn who_was_told_http_handlers_cover_incidents_alerts_runs_channels_privacy
             is_observer_page: false,
             triggered_by_workflow_id: None,
             triggered_by_workflow_name: None,
+            triggered_by_user_id: None,
+            page_again_number: 0,
         })
         .await;
     let _ = oncall_store

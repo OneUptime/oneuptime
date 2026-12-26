@@ -412,6 +412,8 @@ async fn wave11_link_pages_already_seen_and_in_memory_oncall_store_profiles_and_
             is_observer_page: true,
             triggered_by_workflow_id: None,
             triggered_by_workflow_name: None,
+            triggered_by_user_id: None,
+            page_again_number: 0,
         })
         .await;
     let _ = oncall_store

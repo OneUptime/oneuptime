@@ -2,6 +2,9 @@
 
 use super::*;
 use crate::policy_runs::acknowledgement_clocks::start_clock_of_answered_run;
+use crate::policy_runs::execute_pending::{
+    read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
+};
 
 impl PgOnCallStore {
     /// The monitor's last fire drill: Node keeps a drill on the runs it started
@@ -119,9 +122,9 @@ impl PgOnCallStore {
                    "acknowledgedAt", "createdAt", "testPageRecordKind", "pageMessage",
                    "createdByUserId", "testPageWalksEscalation", "isObserverPage",
                    "triggeredByWorkflowId", "triggeredByWorkflowName", "testPageSeverityId",
-                   "version", "createdByActorType", "updatedAt"{column})
+                   "triggeredByUserId", "pageAgainNumber", "version", "createdByActorType", "updatedAt"{column})
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                   $19, $20, $21, $22, $23, $24, 1, '{SYSTEM_ACTOR}', now(){value})
+                   $19, $20, $21, $22, $23, $24, $25, $26, 1, '{SYSTEM_ACTOR}', now(){value})
                ON CONFLICT ("_id") DO UPDATE SET
                    "status" = CASE
                        WHEN "OnCallDutyPolicyExecutionLog"."acknowledgedAt" IS NOT NULL THEN "OnCallDutyPolicyExecutionLog"."status"
@@ -198,7 +201,9 @@ impl PgOnCallStore {
                     .filter(|name| !name.is_empty())
                     .map(|name| fit(name, 100)),
             )
-            .bind(test_page_severity_id);
+            .bind(test_page_severity_id)
+            .bind(optional_id(log.triggered_by_user_id.as_deref())?)
+            .bind((log.page_again_number > 0).then_some(log.page_again_number));
         let written = query.fetch_one(&self.pool).await.map_err(failed)?;
         let status_before = written
             .try_get::<Option<String>, _>("statusBefore")
@@ -1159,6 +1164,31 @@ impl PgOnCallStore {
             );
         }
         Ok(true)
+    }
+
+    pub(super) async fn is_triggered_record_taken_impl(
+        &self,
+        project_id: &str,
+        record_kind: TriggeredRecordKind,
+        record_id: &str,
+        goes_on_until_answered: bool,
+    ) -> Result<bool, DomainError> {
+        let kind = match record_kind {
+            TriggeredRecordKind::Incident => PendingRecordKind::Incident,
+            TriggeredRecordKind::Alert => PendingRecordKind::Alert,
+            TriggeredRecordKind::IncidentEpisode => PendingRecordKind::IncidentEpisode,
+            TriggeredRecordKind::AlertEpisode => PendingRecordKind::AlertEpisode,
+            TriggeredRecordKind::TestPage => return Ok(false),
+        };
+        let (Some(project_id), Some(record_id)) = (uuid_of(project_id), uuid_of(record_id)) else {
+            return Ok(false);
+        };
+        let stage = read_record_lifecycle_state(&self.pool, project_id, kind, record_id).await?;
+        Ok(match stage {
+            RecordLifecycleState::Open => false,
+            RecordLifecycleState::Acknowledged => !goes_on_until_answered,
+            RecordLifecycleState::Resolved | RecordLifecycleState::Deleted => true,
+        })
     }
 
     pub(super) async fn start_ack_timeout_on_page_acknowledged_impl(

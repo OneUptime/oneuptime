@@ -208,6 +208,7 @@ pub(super) fn register(
                 project_llm: deps.project_llm.clone(),
                 feeds: deps.feeds(),
                 cache: deps.cache.clone(),
+                run_starter: deps.run_starter.clone(),
                 analytics: Arc::clone(&deps.measurement_and_analytics_sink),
                 form_follow_up_state_changes: deps.form_follow_up_state_changes.clone(),
             }),
@@ -229,6 +230,7 @@ pub(super) fn register(
                 postgres: deps.postgres.clone(),
                 feeds: deps.feeds(),
                 cache: deps.cache.clone(),
+                run_starter: deps.run_starter.clone(),
             }),
         )?;
     }
@@ -1170,6 +1172,18 @@ pub(super) async fn cancel_active_on_call_runs_for_records(
             );
         }
     }
+}
+
+/// Who moved a record to the state `created` names: the member the state row credits, else
+/// whoever asked for it. None for an API key, a workflow and OneUptime itself.
+pub(super) fn changed_by(created: &PgRow, props: &InteractionProps) -> Option<Uuid> {
+    let credited = id_of(created, "createdByUserId");
+    let user_id = if credited.is_empty() {
+        props.user_id.as_deref()
+    } else {
+        Some(credited.as_str())
+    };
+    user_id.and_then(|id| Uuid::parse_str(id).ok())
 }
 
 /// What the on-call runs a record's change writes tell its feed with

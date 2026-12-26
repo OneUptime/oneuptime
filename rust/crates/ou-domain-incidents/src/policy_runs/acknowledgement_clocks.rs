@@ -24,6 +24,28 @@ pub(crate) async fn start_clocks_of_record(
     start_clocks(pool, project_id, (kind, record_id), None, at).await
 }
 
+/// Stops the clocks of a record that is resolved, or that nobody has acknowledged any more.
+pub(crate) async fn stop_clocks_of_record(
+    pool: &PgPool,
+    project_id: Uuid,
+    kind: PendingRecordKind,
+    record_id: Uuid,
+) -> Result<(), DomainError> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "OnCallDutyPolicyExecutionLog"
+           SET "acknowledgementTimeoutStartedAt" = NULL, "updatedAt" = NOW()
+           WHERE "projectId" = $1 AND "{column}" = $2
+             AND "acknowledgementTimeoutStartedAt" IS NOT NULL AND "deletedAt" IS NULL"#,
+        column = kind.run_column()
+    )))
+    .bind(project_id)
+    .bind(record_id)
+    .execute(pool)
+    .await
+    .map_err(pg_err("acknowledgement_clocks"))?;
+    Ok(())
+}
+
 /// Starts a policy's clock again as somebody answers their page of its run at `at`
 /// (`onPageAcknowledged`): when the run is the policy's latest about the record, and the record
 /// is acknowledged and not resolved.

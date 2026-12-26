@@ -1047,6 +1047,8 @@ pub(super) async fn test_page_person(
         is_observer_page: false,
         triggered_by_workflow_id: None,
         triggered_by_workflow_name: None,
+        triggered_by_user_id: None,
+        page_again_number: 0,
     };
     state.oncall_store.upsert_execution_log(run.clone()).await?;
 

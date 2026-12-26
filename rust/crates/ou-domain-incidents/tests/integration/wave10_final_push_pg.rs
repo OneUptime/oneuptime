@@ -1397,7 +1397,7 @@ async fn wave10_policy_runs_shift_reminders_and_record_on_call_pg() -> TestResul
             .await?;
     assert_eq!(
         obs_msg.as_deref(),
-        Some("Execution completed because this page is already acknowledged.")
+        Some("Execution completed because this page is acknowledged.")
     );
     let del_msg: Option<String> =
         sqlx::query_scalar(r#"SELECT "statusMessage" FROM "UserOnCallLog" WHERE "_id" = $1"#)

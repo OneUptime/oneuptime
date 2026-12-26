@@ -247,6 +247,8 @@ async fn wake_waiting_execution_is_atomic_against_concurrent_wake_and_acknowledg
             is_observer_page: false,
             triggered_by_workflow_id: None,
             triggered_by_workflow_name: None,
+            triggered_by_user_id: None,
+            page_again_number: 0,
             passed_on_user_ids: Vec::new(),
             user_notification_event_count: 0,
         })
@@ -317,6 +319,8 @@ async fn wake_waiting_execution_is_atomic_against_concurrent_wake_and_acknowledg
             is_observer_page: false,
             triggered_by_workflow_id: None,
             triggered_by_workflow_name: None,
+            triggered_by_user_id: None,
+            page_again_number: 0,
             passed_on_user_ids: Vec::new(),
             user_notification_event_count: 0,
         })
@@ -372,6 +376,8 @@ async fn wake_waiting_execution_is_atomic_against_concurrent_wake_and_acknowledg
             is_observer_page: false,
             triggered_by_workflow_id: None,
             triggered_by_workflow_name: None,
+            triggered_by_user_id: None,
+            page_again_number: 0,
             passed_on_user_ids: Vec::new(),
             user_notification_event_count: 0,
         })
