@@ -67,7 +67,7 @@ Fate clic su **Crea monitor**. Il monitor si apre sulla sua pagina **Panoramica*
 | **Filtra per attributi** (in **Filtri e raggruppamento**) | Solo le serie i cui attributi soddisfano queste condizioni. | Nessun filtro |
 | **Raggruppa per** (in **Filtri e raggruppamento**) | Una serie per ogni valore unico di questi attributi (vedete [Avvisi per serie](#avvisi-per-serie-group-by)). | Una sola serie |
 
-Ogni query e ogni formula riceve una variabile (`a`, `b`, `c` e così via) nell'ordine in cui le aggiungete.
+Ogni query e ogni formula riceve una variabile (`a`, `b`, `c` e così via) nell'ordine in cui le aggiungete. Un criterio indica con questa variabile la query o la formula che confronta, e non viene salvato se il monitor non ne ha nessuna con quel nome. Un monitor salvato prima che OneUptime lo controllasse può avere ancora un criterio simile: viene invece valutato con la prima query, e la pagina del monitor e il log dei suoi controlli lo dicono finché non ne scegliete un'altra.
 
 ### Formule
 

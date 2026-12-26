@@ -598,6 +598,9 @@ async fn judge_step_async_inner(
 
     let mut verdict = StepVerdict::default();
     let mut summary = MonitorEvaluationSummary::new(ctx.monitor.now);
+    summary
+        .events
+        .extend(query_gone::events(ctx, response, &instances));
     let check = if is_stored_check {
         StepCheck::read_back(ctx, response)
     } else {

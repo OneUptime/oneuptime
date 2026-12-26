@@ -29,6 +29,7 @@ import TelemetryRuleRecipePicker from "./TelemetryRule/TelemetryRuleRecipePicker
 import TelemetryAlertRuleUtil, {
   TelemetryAlertRule,
 } from "Common/Types/Monitor/TelemetryAlertRule";
+import MetricConditionNames from "Common/Utils/Monitor/MetricConditionNames";
 import { PromQLMonitorComparison } from "Common/Utils/PromQL/PromQLMonitorExpression";
 import MonitorStepMetricViewConfigUtil from "Common/Types/Monitor/MonitorStepMetricViewConfigUtil";
 import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
@@ -869,6 +870,18 @@ return {
         return { label: REQUEST_BODY_FORMAT_TITLES[format], value: format };
       },
     );
+
+  // What a metric form changes, with what the criteria compare kept (#20119).
+  const changeMetricQueries: (change: () => void) => void = (
+    change: () => void,
+  ): void => {
+    MetricConditionNames.changeQueries({
+      step: monitorStep.data,
+      monitorType: props.monitorType,
+      change: change,
+    });
+    props.onChange?.(MonitorStep.clone(monitorStep));
+  };
 
   // A Metrics monitor's rule, when its criteria are one (TelemetryAlertRule).
   const metricRule: TelemetryAlertRule | null =
@@ -1988,8 +2001,9 @@ return {
               MonitorStepMetricMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepMetricMonitor) => {
-              monitorStep.setMetricMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setMetricMonitor(value);
+              });
             }}
             /*
              * A PromQL expression that ends in a comparison hands it to the
@@ -2036,8 +2050,9 @@ return {
               MonitorStepKubernetesMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepKubernetesMonitor) => {
-              monitorStep.setKubernetesMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setKubernetesMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2063,8 +2078,9 @@ return {
               MonitorStepDockerMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepDockerMonitor) => {
-              monitorStep.setDockerMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setDockerMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2090,8 +2106,9 @@ return {
               MonitorStepHostMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepHostMonitor) => {
-              monitorStep.setHostMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setHostMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2117,8 +2134,9 @@ return {
               MonitorStepPodmanMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepPodmanMonitor) => {
-              monitorStep.setPodmanMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setPodmanMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2144,8 +2162,9 @@ return {
               MonitorStepProxmoxMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepProxmoxMonitor) => {
-              monitorStep.setProxmoxMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setProxmoxMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2170,8 +2189,9 @@ return {
               MonitorStepOpenStackMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepOpenStackMonitor) => {
-              monitorStep.setOpenStackMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setOpenStackMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2197,8 +2217,9 @@ return {
               MonitorStepVMwareMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepVMwareMonitor) => {
-              monitorStep.setVMwareMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setVMwareMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2224,8 +2245,9 @@ return {
               MonitorStepXcpNgMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepXcpNgMonitor) => {
-              monitorStep.setXcpNgMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setXcpNgMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2251,8 +2273,9 @@ return {
               MonitorStepIoTMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepIoTMonitor) => {
-              monitorStep.setIoTMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setIoTMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2278,8 +2301,9 @@ return {
               MonitorStepDockerSwarmMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepDockerSwarmMonitor) => {
-              monitorStep.setDockerSwarmMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setDockerSwarmMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2305,8 +2329,9 @@ return {
               MonitorStepCephMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepCephMonitor) => {
-              monitorStep.setCephMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setCephMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);
@@ -2332,8 +2357,9 @@ return {
               MonitorStepStorageArrayMonitorUtil.getDefault()
             }
             onChange={(value: MonitorStepStorageArrayMonitor) => {
-              monitorStep.setStorageArrayMonitor(value);
-              props.onChange?.(MonitorStep.clone(monitorStep));
+              changeMetricQueries(() => {
+                monitorStep.setStorageArrayMonitor(value);
+              });
             }}
             onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
               monitorStep.setMonitorCriteria(criteria);

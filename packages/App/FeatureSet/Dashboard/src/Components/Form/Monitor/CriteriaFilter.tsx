@@ -15,6 +15,9 @@ import MetricFormulaConfigData from "Common/Types/Metrics/MetricFormulaConfigDat
 import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import MetricsViewConfig from "Common/Types/Metrics/MetricsViewConfig";
 import MetricUnitUtil, { UnitOption } from "Common/Utils/MetricUnitUtil";
+import MetricConditionNames, {
+  UnknownQuery,
+} from "Common/Utils/Monitor/MetricConditionNames";
 import {
   AnomalyDetectionSensitivity,
   CheckOn,
@@ -375,10 +378,14 @@ const CriteriaFilterElement: FunctionComponent<ComponentProps> = (
   const metricViewConfig: MetricsViewConfig | undefined =
     MonitorStepMetricViewConfigUtil.getMetricViewConfig(
       props.monitorStep?.data,
+      props.monitorType,
     );
 
   const metricVariables: Array<string> =
-    MonitorStepMetricViewConfigUtil.getMetricVariables(props.monitorStep?.data);
+    MonitorStepMetricViewConfigUtil.getMetricVariables(
+      props.monitorStep?.data,
+      props.monitorType,
+    );
 
   // now make this into dropdown options.
   const metricVariableOptions: Array<DropdownOption> = metricVariables.map(
@@ -390,15 +397,26 @@ const CriteriaFilterElement: FunctionComponent<ComponentProps> = (
     },
   );
 
-  let selectedMetricVariableOption: DropdownOption | undefined =
-    metricVariableOptions.find((i: DropdownOption) => {
-      return i.value === criteriaFilter?.metricMonitorOptions?.metricAlias;
+  /*
+   * What the condition names when the step has no such query or formula: it
+   * was deleted (#20119). The reader picks another one, so none is shown.
+   */
+  const unknownQuery: UnknownQuery | null =
+    MetricConditionNames.getUnknownQuery({
+      step: props.monitorStep?.data,
+      monitorType: props.monitorType,
+      condition: criteriaFilter,
     });
 
-  if (!selectedMetricVariableOption) {
-    // select first varoable.
-    selectedMetricVariableOption = metricVariableOptions[0];
-  }
+  // A condition that names none is about the first one.
+  const selectedMetricVariableOption: DropdownOption | undefined = unknownQuery
+    ? undefined
+    : metricVariableOptions.find((i: DropdownOption) => {
+        return MetricConditionNames.isSameName(
+          i.value,
+          criteriaFilter?.metricMonitorOptions?.metricAlias,
+        );
+      }) || metricVariableOptions[0];
 
   /*
    * Resolve the native unit of the currently selected metric alias so the
@@ -1302,6 +1320,14 @@ const CriteriaFilterElement: FunctionComponent<ComponentProps> = (
               <FilterDropdown
                 value={selectedMetricVariableOption}
                 options={metricVariableOptions}
+                error={
+                  unknownQuery
+                    ? translator.translateTemplate(
+                        'The monitor has no query or formula named "{{name}}". Choose what this condition compares.',
+                        { name: unknownQuery.name },
+                      )
+                    : undefined
+                }
                 onChange={(
                   value: DropdownValue | Array<DropdownValue> | null,
                 ) => {

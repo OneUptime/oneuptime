@@ -67,7 +67,7 @@ Cliquez sur **Créer un moniteur**. Le moniteur s'ouvre sur sa page **Vue d'ense
 | **Filtrer par attributs** (sous **Filtres et regroupement**) | Seulement les séries dont les attributs remplissent ces conditions. | Aucun filtre |
 | **Regrouper par** (sous **Filtres et regroupement**) | Une série par valeur unique de ces attributs – voir [Alertes par série](#alertes-par-série-group-by). | Une seule série |
 
-Chaque requête et chaque formule reçoit une variable – `a`, `b`, `c` et ainsi de suite – dans l'ordre où vous les ajoutez.
+Chaque requête et chaque formule reçoit une variable – `a`, `b`, `c` et ainsi de suite – dans l'ordre où vous les ajoutez. Un critère nomme par cette variable la requête ou la formule qu'il compare, et n'est pas enregistré si le moniteur n'en a aucune de ce nom. Un moniteur enregistré avant que OneUptime ne le vérifie peut encore avoir un tel critère : il est évalué avec la première requête à la place, et la page du moniteur ainsi que le journal de ses vérifications le disent jusqu'à ce que vous en choisissiez une autre.
 
 ### Formules
 

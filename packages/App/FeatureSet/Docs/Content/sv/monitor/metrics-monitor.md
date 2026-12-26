@@ -67,7 +67,7 @@ Klicka på **Skapa monitor**. Monitorn öppnas på sin sida **Översikt**, och d
 | **Filtrera på attribut** (under **Filter och gruppering**) | Bara serier vars attribut uppfyller dessa villkor. | Inget filter |
 | **Gruppera efter** (under **Filter och gruppering**) | En serie per unikt värde av dessa attribut (se [Larm per serie](#larm-per-serie-group-by)). | En serie |
 
-Varje fråga och formel får en variabel (`a`, `b`, `c` och så vidare) i den ordning du lägger till dem.
+Varje fråga och formel får en variabel (`a`, `b`, `c` och så vidare) i den ordning du lägger till dem. Ett kriterium anger frågan eller formeln som det jämför med den här variabeln, och sparas inte om monitorn saknar en med det namnet. En monitor som sparades innan OneUptime kontrollerade detta kan fortfarande ha ett sådant kriterium: det bedöms i stället efter den första frågan, och monitorns sida och loggen över dess kontroller säger det tills du väljer en annan.
 
 ### Formler
 

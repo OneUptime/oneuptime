@@ -136,6 +136,7 @@ import {
 import { TotpSecrets, readTotpSecrets } from "../../Utils/Totp/TotpParameters";
 import { readSecretValuesToHide } from "../../Utils/Monitor/MonitorSecretValuesToHide";
 import { getPromQLMonitorExpressionProblem } from "../../Utils/PromQL/PromQLMonitorExpression";
+import MetricConditionNames from "../../Utils/Monitor/MetricConditionNames";
 import MonitorRequestBody from "../../Utils/Monitor/MonitorRequestBody";
 import MonitorRequestBodyFormat, {
   MonitorRequestBodyFormatUtil,
@@ -1144,6 +1145,17 @@ export default class MonitorStep extends DatabaseProperty {
 
     if (criteriaError) {
       return criteriaError;
+    }
+
+    // A condition compares a query or formula the step has (#20119).
+    const metricNameError: string | null =
+      MetricConditionNames.getValidationError({
+        step: value.data,
+        monitorType: monitorType,
+      });
+
+    if (metricNameError) {
+      return metricNameError;
     }
 
     if (!value.data.requestType && monitorType === MonitorType.API) {

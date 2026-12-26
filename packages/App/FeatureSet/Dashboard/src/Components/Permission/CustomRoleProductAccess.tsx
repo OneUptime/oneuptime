@@ -1,10 +1,5 @@
 import ProductAccessMatrix from "./ProductAccessMatrix";
 import {
-  buildProductAccessLabelRefs,
-  serializeLabelIdsForUpdate,
-} from "./ProductAccessLabelSerializer";
-import {
-  CUSTOM_ROLE_STARTER_PRESETS,
   ProductAccessLabelRef,
   ProductAccessRow,
   UNIFIED_PRODUCT_ACCESS_PERMISSION_VALUES,
@@ -102,13 +97,11 @@ const CustomRoleProductAccess: FunctionComponent<ComponentProps> = (
     permission: Permission;
     scope: PermissionScope;
     labelIds: Array<string>;
-    labels?: Array<ProductAccessLabelRef> | undefined;
   }) => Promise<ProductAccessRow> = useCallback(
     async (data: {
       permission: Permission;
       scope: PermissionScope;
       labelIds: Array<string>;
-      labels?: Array<ProductAccessLabelRef> | undefined;
     }): Promise<ProductAccessRow> => {
       const row: CustomRolePermission = new CustomRolePermission();
       row.customRoleId = new ObjectID(customRoleIdStr);
@@ -131,19 +124,14 @@ const CustomRoleProductAccess: FunctionComponent<ComponentProps> = (
       const id: string =
         (response.data as CustomRolePermission | undefined)?.id?.toString() ||
         "";
-      const labelIds: Array<string> =
-        data.scope === PermissionScope.Labels ? [...data.labelIds] : [];
 
       return {
         id: id,
         permission: data.permission,
         isBlockPermission: false,
         scope: data.scope,
-        labelIds: labelIds,
-        labels:
-          data.scope === PermissionScope.Labels
-            ? buildProductAccessLabelRefs(labelIds, data.labels)
-            : [],
+        labelIds:
+          data.scope === PermissionScope.Labels ? [...data.labelIds] : [],
         isFromCustomRole: false,
       };
     },
@@ -155,14 +143,12 @@ const CustomRoleProductAccess: FunctionComponent<ComponentProps> = (
     permission: Permission;
     scope: PermissionScope;
     labelIds: Array<string>;
-    labels?: Array<ProductAccessLabelRef> | undefined;
   }) => Promise<ProductAccessRow> = useCallback(
     async (data: {
       id: string;
       permission: Permission;
       scope: PermissionScope;
       labelIds: Array<string>;
-      labels?: Array<ProductAccessLabelRef> | undefined;
     }): Promise<ProductAccessRow> => {
       await ModelAPI.updateById<CustomRolePermission>({
         modelType: CustomRolePermission,
@@ -171,23 +157,20 @@ const CustomRoleProductAccess: FunctionComponent<ComponentProps> = (
           scope: data.scope,
           labels:
             data.scope === PermissionScope.Labels
-              ? serializeLabelIdsForUpdate(data.labelIds)
+              ? data.labelIds.map((id: string): { _id: string } => {
+                  return { _id: id };
+                })
               : [],
         },
       });
-      const labelIds: Array<string> =
-        data.scope === PermissionScope.Labels ? [...data.labelIds] : [];
 
       return {
         id: data.id,
         permission: data.permission,
         isBlockPermission: false,
         scope: data.scope,
-        labelIds: labelIds,
-        labels:
-          data.scope === PermissionScope.Labels
-            ? buildProductAccessLabelRefs(labelIds, data.labels)
-            : [],
+        labelIds:
+          data.scope === PermissionScope.Labels ? [...data.labelIds] : [],
         isFromCustomRole: false,
       };
     },
@@ -233,7 +216,6 @@ const CustomRoleProductAccess: FunctionComponent<ComponentProps> = (
       lockReason={lockReason}
       refreshToggle={props.refreshToggle}
       onLevelChange={props.onLevelChange}
-      presets={CUSTOM_ROLE_STARTER_PRESETS}
     />
   );
 };

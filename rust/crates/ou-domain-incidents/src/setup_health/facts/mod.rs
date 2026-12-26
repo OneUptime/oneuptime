@@ -3,12 +3,12 @@
 //! (`attempt`) logged and left at what Node leaves them at, the others failing the answer.
 
 pub(super) use super::model::{
-    parse_moment, BalanceFact, CertificateEndingReason, CollectorResourceFact, ConnectionFact,
-    Dismissal, DomainCertificateFact, DomainCertificateNoticeFact, DomainFact, DomainParent, Facts,
-    FleetFacts, IngestionKeyFact, MonitorFact, MonitorWatch, OwnersFact, PolicyFact, ProbeFact,
-    ProjectSenderFact, RecordKind, ResponderFact, ResponderReason, RunnerFact, ScheduleFact,
-    StatusPageFact, WorkspaceFact, WorkspaceRuleFact, HOST_COLLECTOR_PINNED_VERSION,
-    SCHEDULE_GAP_LOOKAHEAD_IN_DAYS,
+    parse_moment, BalanceFact, CertificateEndingReason, CollectorResourceFact,
+    ConditionWithoutQueryFact, ConnectionFact, Dismissal, DomainCertificateFact,
+    DomainCertificateNoticeFact, DomainFact, DomainParent, Facts, FleetFacts, IngestionKeyFact,
+    MonitorFact, MonitorWatch, OwnersFact, PolicyFact, ProbeFact, ProjectSenderFact, RecordKind,
+    ResponderFact, ResponderReason, RunnerFact, ScheduleFact, StatusPageFact, WorkspaceFact,
+    WorkspaceRuleFact, HOST_COLLECTOR_PINNED_VERSION, SCHEDULE_GAP_LOOKAHEAD_IN_DAYS,
 };
 pub(super) use super::schedule::{
     expansion_window, is_after, is_before, schedule_reason_over_week, ScheduleInputs,
@@ -26,6 +26,7 @@ pub(super) use ou_config::EnvSource;
 use ou_db_pg::product_usage::read_product_usage;
 pub(super) use ou_db_pg::server_products::ProductKey;
 pub(super) use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_model_hooks::monitor_steps::metric_names::conditions_without_query;
 use ou_notifications::sending_health::ServerSendingChannel;
 use ou_notifications::sending_settings::mark_of_settings;
 pub(super) use serde_json::Value;
@@ -213,6 +214,21 @@ fn monitor_watches(monitor_type: Option<&str>, steps: Option<&Value>) -> Vec<Mon
         .collect()
 }
 
+/// The first condition of a monitor that names a query or formula it does not have, among the
+/// criteria that are on.
+fn condition_without_query(
+    monitor_type: Option<&str>,
+    steps: &Value,
+) -> Option<ConditionWithoutQueryFact> {
+    let conditions = conditions_without_query(monitor_type, steps);
+    let first = conditions.into_iter().find(|condition| condition.is_on)?;
+    Some(ConditionWithoutQueryFact {
+        criteria: first.criteria,
+        name: first.query.name,
+        judged_by: first.query.judged_by,
+    })
+}
+
 async fn read_monitors(pool: &PgPool, project: Uuid) -> Result<Vec<MonitorRow>, DomainError> {
     let rows = sqlx::query(
         r#"SELECT "_id"::text AS "id", "name", "monitorType", "disableActiveMonitoring",
@@ -250,6 +266,9 @@ async fn read_monitors(pool: &PgPool, project: Uuid) -> Result<Vec<MonitorRow>, 
                     is_telemetry_monitor: monitor_type
                         .as_deref()
                         .is_some_and(|kind| TELEMETRY_MONITOR_TYPES.contains(&kind)),
+                    condition_without_query: steps
+                        .as_ref()
+                        .and_then(|steps| condition_without_query(monitor_type.as_deref(), steps)),
                     watches: monitor_watches(monitor_type.as_deref(), steps.as_ref()),
                 },
             }

@@ -34,7 +34,7 @@ export const getCustomRolePermissionPickerType: (
 
 // The help under a single permission's picker, in place of the API's words.
 export const SINGLE_PERMISSION_FIELD_DESCRIPTION: string = translationKey(
-  "Pick one or more permissions for exactly what the role needs.",
+  "A single permission, for exactly what the role needs.",
 );
 
 /*

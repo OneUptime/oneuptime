@@ -281,6 +281,33 @@ pub fn monitor_not_checked_findings(facts: &Facts) -> Vec<Finding> {
     findings
 }
 
+/// A monitor with a condition that names a query or formula it does not have
+/// (`getMonitorConditionWithoutQueryFindings`).
+pub fn monitor_condition_without_query_findings(facts: &Facts) -> Vec<Finding> {
+    let judged = facts
+        .monitors
+        .iter()
+        .filter(|monitor| !monitor.is_turned_off);
+    judged
+        .filter_map(|monitor| {
+            let condition = monitor.condition_without_query.as_ref()?;
+            let values = Values::one("monitor", monitor.name.clone())
+                .with("name", condition.name.clone())
+                .with("criteria", condition.criteria.clone())
+                .with("judgedBy", condition.judged_by.clone());
+            let finding = NewFinding::new(
+                Check::MonitorConditionWithoutQuery,
+                Level::WorthFixing,
+                monitor_record(monitor),
+                Fix::MonitorCriteria,
+                WORDS_MONITOR_CONDITION_WITHOUT_QUERY,
+                values,
+            );
+            Some(finding.fix_record(monitor.id.clone()).build())
+        })
+        .collect()
+}
+
 /// A monitor turned off, and unchanged since, for more than 30 days
 /// (`getMonitorOffForLongFindings`).
 pub fn monitor_off_for_long_findings(facts: &Facts) -> Vec<Finding> {

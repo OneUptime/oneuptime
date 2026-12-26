@@ -47,7 +47,8 @@ fn steps_with(fixture: &Value, step: &Value, criteria: &Value) -> Value {
 fn refusal_of(monitor_type: &str, steps: &mut Value) -> Result<Option<String>, DbError> {
     let monitor_type = Some(monitor_type);
     match read_steps(steps).and_then(|()| check_runs_somewhere(monitor_type, steps)) {
-        Ok(()) => Ok(unreadable_value(monitor_type, steps)),
+        Ok(()) => Ok(unreadable_value(monitor_type, steps)
+            .or_else(|| metric_names::problem(monitor_type, steps, &[]))),
         Err(DbError::BadData(refusal)) => Ok(Some(refusal)),
         Err(other) => Err(other),
     }

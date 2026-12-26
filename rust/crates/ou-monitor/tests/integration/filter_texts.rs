@@ -109,11 +109,11 @@ const OWN_WORDS: [(&str, &str); 20] = [
         "Metric Value (a) returned no data points. (expected to be less than 0.00% using average).",
         "Metric Value (a) returned no data points; configured filter was not met.",
     ),
-    // A filter that names no metric of the monitor reads the first one, in the unit of that.
+    // A filter whose metric is gone reads the first one, in the unit of that, and says which.
     (
         "Metric Value (z) recorded latest 900000000 (min 900000000, max 900000000) across 4 data \
          points. (expected to be greater than 5000000000 using average).",
-        "Metric Value (z) recorded latest 900 MB (min 900 MB, max 900 MB) across 4 data points. \
+        "Metric Value (a) recorded latest 900 MB (min 900 MB, max 900 MB) across 4 data points. \
          (expected to be greater than 5 GB using average).",
     ),
     (

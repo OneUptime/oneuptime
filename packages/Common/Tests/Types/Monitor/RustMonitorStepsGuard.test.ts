@@ -11,11 +11,14 @@ import {
   PreviousCheckChangeType,
 } from "../../../Types/Monitor/CriteriaFilter";
 import CriteriaFilterValues from "../../../Types/Monitor/CriteriaFilterValues";
+import MonitorStep from "../../../Types/Monitor/MonitorStep";
+import MonitorStepMetricViewConfigUtil from "../../../Types/Monitor/MonitorStepMetricViewConfigUtil";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import Port from "../../../Types/Port";
 import RollingTime from "../../../Types/RollingTime/RollingTime";
 import RollingTimeUtil from "../../../Types/RollingTime/RollingTimeUtil";
+import MetricConditionNames from "../../../Utils/Monitor/MetricConditionNames";
 import MonitorStepsValuesUtil from "../../../Utils/Monitor/MonitorStepsValuesUtil";
 import SyntheticMonitorStepsUtil from "../../../Utils/Monitor/SyntheticMonitorStepsUtil";
 import {
@@ -251,9 +254,10 @@ const refusalOf: (
   steps: JSONValue,
 ): string | null => {
   const written: JSONObject = JSON.parse(JSON.stringify(steps)) as JSONObject;
+  let read: Array<MonitorStep> = [];
 
   try {
-    MonitorSteps.fromJSON(written);
+    read = MonitorSteps.fromJSON(written).data?.monitorStepsInstanceArray || [];
   } catch (err: unknown) {
     return (err as Error).message;
   }
@@ -265,7 +269,16 @@ const refusalOf: (
     MonitorStepsValuesUtil.getUnreadableValueError({
       monitorType: monitorType,
       monitorSteps: written,
-    })
+    }) ||
+    read
+      .map((step: MonitorStep): string | null => {
+        return MetricConditionNames.getValidationError({
+          step: step.data,
+          monitorType: monitorType,
+        });
+      })
+      .find(Boolean) ||
+    null
   );
 };
 
@@ -393,6 +406,63 @@ interface Case {
   criteria?: JSONObject;
 }
 
+/*
+ * Steps with a condition that compares what `name` names, of a monitor that
+ * has the queries "a" and "B" and the formula "$ratio".
+ */
+const comparing: (
+  monitorType: MonitorType,
+  name: JSONValue,
+  changes?: {
+    queries?: Array<string>;
+    queryLanguage?: string;
+    list?: string;
+    criteria?: JSONObject;
+  },
+) => Case = (
+  monitorType: MonitorType,
+  name: JSONValue,
+  changes: {
+    queries?: Array<string>;
+    queryLanguage?: string;
+    list?: string;
+    criteria?: JSONObject;
+  } = {},
+): Case => {
+  const named: (variable: string) => JSONObject = (
+    variable: string,
+  ): JSONObject => {
+    return { metricAliasData: { metricVariable: variable } };
+  };
+
+  return {
+    monitorType: monitorType,
+    step: {
+      [MonitorStepMetricViewConfigUtil.getMetricSubConfigKey(monitorType) ||
+      ""]: {
+        ...(changes.queryLanguage
+          ? { queryLanguage: changes.queryLanguage }
+          : {}),
+        metricViewConfig: {
+          queryConfigs: (changes.queries || ["a", "B"]).map(named),
+          formulaConfigs: changes.queries ? [] : [named("$ratio")],
+        },
+      },
+    },
+    criteria: {
+      [changes.list || "filters"]: [
+        {
+          checkOn: CheckOn.MetricValue,
+          filterType: FilterType.GreaterThan,
+          value: 5,
+          metricMonitorOptions: { metricAlias: name },
+        },
+      ],
+      ...changes.criteria,
+    },
+  };
+};
+
 const CASES: Array<Case> = [
   {},
   { criteria: { filterCondition: "XOR" } },
@@ -486,6 +556,28 @@ const CASES: Array<Case> = [
     step: { requestBody: "plain text", requestBodyFormat: "text" },
   },
   { step: { requestBody: "plain text" } },
+  // A condition on a metric names a query or a formula of its step (#20119).
+  ...["b", "a", "$A", " ratio ", "c", "", null, 5].map(
+    (name: JSONValue): Case => {
+      return comparing(MonitorType.Metrics, name);
+    },
+  ),
+  ...Object.values(MonitorType)
+    .filter((monitorType: MonitorType): boolean => {
+      return Boolean(
+        MonitorStepMetricViewConfigUtil.getMetricSubConfigKey(monitorType),
+      );
+    })
+    .map((monitorType: MonitorType): Case => {
+      return comparing(monitorType, "gone");
+    }),
+  { ...comparing(MonitorType.Metrics, "gone"), monitorType: MonitorType.Host },
+  comparing(MonitorType.Metrics, "gone", { queries: [] }),
+  comparing(MonitorType.Metrics, "gone", { queries: [""] }),
+  comparing(MonitorType.Metrics, "gone", { queries: ["a"] }),
+  comparing(MonitorType.Metrics, "gone", { queryLanguage: "PromQL" }),
+  comparing(MonitorType.Metrics, "gone", { list: "recoveryFilters" }),
+  comparing(MonitorType.Metrics, "gone", { criteria: { isEnabled: false } }),
   // A Synthetic step runs once for each browser and screen size it names.
   { monitorType: MonitorType.SyntheticMonitor },
   {

@@ -82,15 +82,13 @@ describe("a custom role's Add Role uses the one role field", () => {
 
   test("without Project Owner, opening on One area", () => {
     expect(table).toContain(
-      "getRolePickerFormField<CustomRolePermission>({ excludeRoles: PERMISSIONS_NEVER_IN_A_CUSTOM_ROLE, startOn: RoleReach.OneArea, isMultiSelect: !isEditingRow,",
+      "getRolePickerFormField<CustomRolePermission>({ excludeRoles: PERMISSIONS_NEVER_IN_A_CUSTOM_ROLE, startOn: RoleReach.OneArea, onChange: onRolePicked, isMoreFieldsShownFor: isScopeShownFor, }),",
     );
-    expect(table).toContain("onChange: onRolePicked,");
-    expect(table).toContain("isMoreFieldsShownFor: isScopeShownFor,");
   });
 
   test("it keeps the More fields room with the Scope's own question", () => {
     expect(table).toContain("isMoreFieldsShownFor: isScopeShownFor,");
-    expect(table).toContain('isScopeShownFor(values["permission"])');
+    expect(table).toContain('return isScopeShownFor(values["permission"]);');
     expect(table).toContain(
       'import { getPermissionScopeFields, getPermissionScopes, getRoleScopes, getScopeKeptOnPermissionChange, isScopeShownFor, isScopeShownForPermission, } from "@oneuptime/dashboard/Components/Permission/PermissionScopeChoice";',
     );

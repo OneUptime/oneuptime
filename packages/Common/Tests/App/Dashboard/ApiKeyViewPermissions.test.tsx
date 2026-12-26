@@ -360,7 +360,6 @@ async function openModal(trigger: HTMLElement): Promise<HTMLElement> {
   await waitFor(() => {
     expect(
       within(modal).queryAllByRole("radio").length > 0 ||
-        within(modal).queryAllByRole("checkbox").length > 0 ||
         within(modal).queryByPlaceholderText("Search permissions...") !== null,
     ).toBe(true);
   });
@@ -551,7 +550,7 @@ describe("what the key can do", () => {
     expect(
       within(modal).getByTestId("role-picker-reach-WholeProject"),
     ).toHaveAttribute("aria-pressed", "true");
-    expect(within(modal).getAllByRole("checkbox")).toHaveLength(4);
+    expect(within(modal).getAllByRole("radio")).toHaveLength(4);
     expect(within(modal).queryByText("Domain Roles")).toBeNull();
     expect(
       within(modal).queryByText(

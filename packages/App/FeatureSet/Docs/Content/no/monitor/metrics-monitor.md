@@ -67,7 +67,7 @@ Klikk på **Opprett monitor**. Monitoren åpnes på siden **Oversikt**, og den f
 | **Filtrer etter attributter** (under **Filtre og gruppering**) | Bare serier der attributtene oppfyller disse vilkårene. | Ingen filter |
 | **Grupper etter** (under **Filtre og gruppering**) | Én serie per unike verdi av disse attributtene (se [Varsler per serie](#varsler-per-serie-group-by)). | Én serie |
 
-Hver spørring og formel får en variabel (`a`, `b`, `c` og så videre) i den rekkefølgen du legger dem til.
+Hver spørring og formel får en variabel (`a`, `b`, `c` og så videre) i den rekkefølgen du legger dem til. Et kriterium nevner spørringen eller formelen det sammenligner, med denne variabelen, og lagres ikke når monitoren ikke har noen med det navnet. En monitor som ble lagret før OneUptime kontrollerte dette, kan fortsatt ha et slikt kriterium: Det vurderes i stedet etter den første spørringen, og siden til monitoren og loggen over sjekkene sier det til du velger en annen.
 
 ### Formler
 

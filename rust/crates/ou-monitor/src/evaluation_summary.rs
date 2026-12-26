@@ -137,6 +137,8 @@ pub enum MonitorEvaluationEventType {
     SeriesLeftOut,
     /// Nothing is heard any more of series that something is open for.
     SeriesSilent,
+    /// A condition names a query that the monitor does not have, and is judged by another.
+    QueryGone,
 }
 
 /// Something an evaluation did, or did not and why.

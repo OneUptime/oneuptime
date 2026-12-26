@@ -377,6 +377,7 @@ fn monitor_status_page_domain_certificate_and_ending_findings() {
             has_no_probe_on: true,
             are_all_probes_disconnected: false,
             is_telemetry_monitor: false,
+            condition_without_query: None,
             watches: Vec::new(),
         },
         MonitorFact {
@@ -388,6 +389,7 @@ fn monitor_status_page_domain_certificate_and_ending_findings() {
             has_no_probe_on: false,
             are_all_probes_disconnected: true,
             is_telemetry_monitor: false,
+            condition_without_query: None,
             watches: Vec::new(),
         },
         MonitorFact {
@@ -399,6 +401,7 @@ fn monitor_status_page_domain_certificate_and_ending_findings() {
             has_no_probe_on: false,
             are_all_probes_disconnected: false,
             is_telemetry_monitor: false,
+            condition_without_query: None,
             watches: Vec::new(),
         },
         MonitorFact {
@@ -410,6 +413,7 @@ fn monitor_status_page_domain_certificate_and_ending_findings() {
             has_no_probe_on: true,
             are_all_probes_disconnected: false,
             is_telemetry_monitor: false,
+            condition_without_query: None,
             watches: Vec::new(),
         },
         MonitorFact {
@@ -421,6 +425,7 @@ fn monitor_status_page_domain_certificate_and_ending_findings() {
             has_no_probe_on: false,
             are_all_probes_disconnected: false,
             is_telemetry_monitor: false,
+            condition_without_query: None,
             watches: Vec::new(),
         },
     ];
@@ -432,6 +437,31 @@ fn monitor_status_page_domain_certificate_and_ending_findings() {
     let mol = monitor_off_for_long_findings(&f);
     assert_eq!(mol.len(), 1);
     assert_eq!(mol[0].record.id, "m-off-long");
+
+    // A condition whose query is gone, on a monitor that is on and on one that is off.
+    let gone = ConditionWithoutQueryFact {
+        criteria: "High error rate".to_string(),
+        name: "b".to_string(),
+        judged_by: "a".to_string(),
+    };
+    for monitor in &mut f.monitors {
+        if ["m-no-probe", "m-off-long"].contains(&monitor.id.as_str()) {
+            monitor.condition_without_query = Some(gone.clone());
+        }
+    }
+    let without_query = monitor_condition_without_query_findings(&f);
+    let said: Vec<(&str, Fix, &str)> = without_query
+        .iter()
+        .map(|finding| {
+            (
+                finding.record.id.as_str(),
+                finding.fix,
+                finding.sentence.as_str(),
+            )
+        })
+        .collect();
+    let sentence = r#"Checkout has no query or formula "b", which its criteria "High error rate" compares. It is judged by "a" instead."#;
+    assert_eq!(said, [("m-no-probe", Fix::MonitorCriteria, sentence)]);
 
     // Status pages
     f.status_pages = vec![
@@ -697,6 +727,7 @@ fn owner_workspace_telemetry_ingestion_key_fleet_and_resource_watch_findings() {
         has_no_probe_on: false,
         are_all_probes_disconnected: false,
         is_telemetry_monitor: true,
+        condition_without_query: None,
         watches: vec![
             MonitorWatch {
                 kind: RecordKind::Host,

@@ -1360,7 +1360,7 @@ pub(crate) use telemetry::{
     compared, compared_as, compared_result, every_series_times, forecast_horizon_in_hours,
     is_anomaly_filter_type, is_forecast_filter_type, is_met_without_spans, judge_metric_value,
     judges_freshness, lag_of_series, option_number, percentile_of, query_of_condition,
-    waits_for_window, ComparedResult, MetricOutcome, MetricReadings, NotReturned,
+    unknown_query_of, waits_for_window, ComparedResult, MetricOutcome, MetricReadings, NotReturned,
     DEFAULT_PERCENTILE, EVERY_SERIES_TIMES, NOT_RETURNED,
 };
 

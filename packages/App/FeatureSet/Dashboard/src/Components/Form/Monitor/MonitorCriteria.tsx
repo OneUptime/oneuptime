@@ -26,6 +26,7 @@ import Button, {
 } from "Common/UI/Components/Button/Button";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
+import MetricConditionNames from "Common/Utils/Monitor/MetricConditionNames";
 import Icon from "Common/UI/Components/Icon/Icon";
 import React, {
   FunctionComponent,
@@ -167,9 +168,16 @@ const MonitorCriteriaElement: FunctionComponent<ComponentProps> = (
     }
 
     // A criteria that would not save stays open, where its problem is.
-    return !MonitorCriteriaInstance.getValidationError(
-      instance,
-      props.monitorType,
+    return (
+      !MonitorCriteriaInstance.getValidationError(
+        instance,
+        props.monitorType,
+      ) &&
+      !MetricConditionNames.getConditionsWithoutQuery({
+        step: props.monitorStep?.data,
+        monitorType: props.monitorType,
+        criteria: [instance],
+      }).length
     );
   };
 

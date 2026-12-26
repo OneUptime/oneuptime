@@ -36,6 +36,7 @@ import {
   SetupHealthCertificateReason,
   SetupHealthCheck,
   SetupHealthCollectorResourceFact,
+  SetupHealthConditionWithoutQuery,
   SetupHealthDashboardDomainFact,
   SetupHealthDismissal,
   SetupHealthDomainFact,
@@ -1693,6 +1694,37 @@ describe("monitors that are not checked, or off for long", () => {
         SetupHealthCheck.MonitorNotChecked,
       ),
     ).toEqual([]);
+  });
+
+  test("a condition whose query is gone is worth fixing, on the monitor's Criteria", () => {
+    const conditionWithoutQuery: SetupHealthConditionWithoutQuery = {
+      criteria: "High error rate",
+      name: "b",
+      judgedBy: "a",
+    };
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({
+        monitors: [
+          monitorFact({ conditionWithoutQuery }),
+          monitorFact({
+            id: BILLING,
+            conditionWithoutQuery,
+            isTurnedOff: true,
+          }),
+        ],
+      }),
+    );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      check: SetupHealthCheck.MonitorConditionWithoutQuery,
+      level: SetupHealthLevel.WorthFixing,
+      fix: SetupHealthFix.MonitorCriteria,
+      fixRecordId: CHECKOUT,
+    });
+    expect(findings[0]!.sentence).toBe(
+      'Checkout API has no query or formula "b", which its criteria "High error rate" compares. It is judged by "a" instead.',
+    );
   });
 
   test("a monitor off and unchanged for more than 30 days is a suggestion, on its overview", () => {

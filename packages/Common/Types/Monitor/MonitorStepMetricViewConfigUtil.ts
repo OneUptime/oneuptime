@@ -150,9 +150,10 @@ export default class MonitorStepMetricViewConfigUtil {
    */
   public static getMetricVariables(
     monitorStepData: MonitorStepType | undefined,
+    monitorType?: MonitorType | undefined,
   ): Array<string> {
     const metricViewConfig: MetricsViewConfig | undefined =
-      this.getMetricViewConfig(monitorStepData);
+      this.getMetricViewConfig(monitorStepData, monitorType);
 
     if (!metricViewConfig) {
       return [];
