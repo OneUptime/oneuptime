@@ -11,10 +11,7 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_data_classifier::content_fields::{DataStoreLocationKind, LocationFindings};
 use ou_data_classifier::finding_tally::{MAX_COUNTED_DISTINCT_VALUES, MAX_MASKED_SAMPLES};
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
-use ou_data_classifier::ner_model::{
-    get_model_warnings, read_model_resume_at, rotate_for_model, with_model_resume_at,
-    ModelTurnTracker, CONTENT_STORE_KEY,
-};
+use ou_data_classifier::ner_model::{get_model_warnings, ScanPlaces, ScanTurns, CONTENT_STORE_KEY};
 use ou_data_classifier::path_pattern::{object_extension, to_path_pattern};
 use ou_data_classifier::shadow_count::{merge_shadow_counts, ShadowCounts};
 use ou_data_classifier::unplaced_fields::{
@@ -892,35 +889,28 @@ pub async fn sample_storage_account(
     let prev_containers = previous_state
         .and_then(|s| s.get(CONTAINER_STATES_KEY))
         .and_then(Value::as_object);
-    let prev_val = previous_state.cloned().map(Value::Object);
-    let resume_at = read_model_resume_at(prev_val.as_ref());
-    let mut turn = ModelTurnTracker::new(setup.model.as_ref(), resume_at.clone());
-    let mut sampled: Vec<String> = containers
+    let sampled: Vec<String> = containers
         .iter()
         .take(MAX_CONTAINERS_PER_ACCOUNT)
         .cloned()
         .collect();
-    if turn.is_turning() {
-        sampled = rotate_for_model(&sampled, |name| name.as_str(), resume_at.as_deref());
-    }
+    let mut turns = ScanTurns::new(
+        sampled.clone(),
+        setup.model.as_ref(),
+        ScanPlaces::read(previous_state),
+    );
     let entries_per_container = (MAX_STATE_ENTRIES / sampled.len().max(1)).max(1);
     let mut next_containers = Map::new();
 
-    for (idx, container) in sampled.iter().enumerate() {
+    while let Some(turn) = turns.next_turn() {
+        let container = &sampled[turn];
         let reader = make_reader(container)?;
         let container_prev = prev_containers
             .and_then(|m| m.get(container.as_str()))
             .and_then(Value::as_object);
-        turn.begin();
         let part =
             sample_object_store_inner(reader.as_ref(), exclusions, container_prev, setup, false)
                 .await;
-        let next_container = if sampled.len() > 1 {
-            sampled.get((idx + 1) % sampled.len()).map(String::as_str)
-        } else {
-            None
-        };
-        turn.end(container, next_container);
         let prefix = format!("{container}/");
         merge_into(&mut merged, &part, &prefix);
         if let Some(capped) = cap_object_store_state(part.next_state, entries_per_container) {
@@ -941,13 +931,8 @@ pub async fn sample_storage_account(
             CONTAINER_STATES_KEY.to_string(),
             Value::Object(next_containers),
         );
-        let state_val = with_model_resume_at(
-            Some(&Value::Object(state)),
-            turn.next_resume_at().as_deref(),
-        );
-        if let Value::Object(map) = state_val {
-            merged.next_state = Some(map);
-        }
+        turns.places().write_to(&mut state);
+        merged.next_state = Some(state);
     }
     Ok(merged)
 }
@@ -2201,7 +2186,7 @@ mod tests {
 
         let containers: Vec<String> = (1..=11).map(|i| format!("c{i}")).collect();
         let mut acct_prev = Map::new();
-        acct_prev.insert("modelResumeAt".to_string(), json!("c2"));
+        acct_prev.insert("model".to_string(), json!({ "resumeAt": "c2" }));
         acct_prev.insert(
             "containers".to_string(),
             json!({"c1": {"etags": {"x.csv": {"etag": "e1", "readAt": now.to_rfc3339_opts(SecondsFormat::Millis, true)}}}}),

@@ -7,14 +7,19 @@
 //! its start. The columns are classified by their names and values: what is kept is where data
 //! was found, how much, and masked samples - never a value. Columns that cannot hold readable
 //! data (bytes, flags, ids, shapes) are skipped, and so is what the store's exclusions name.
+//!
+//! Which tables a scan reads, in what order, where it ends and what it makes of them is the same
+//! for every store that has tables ([`sample_tables`]); how one lists and reads them is its own
+//! ([`TableStore`]).
 
 use super::model_files::recognize_fields_async;
-use super::setup::ScanSetup;
+use super::setup::{ScanLimits, ScanSetup};
 use super::sql_server::SqlServerSession;
 use crate::data_observability::collection::ApprovedHosts;
 use crate::data_observability::table_health::{
     connection_secrets, open_session, sanitize_error_message,
 };
+use async_trait::async_trait;
 use chrono::Utc;
 use ou_data_classifier::content_fields::{
     classify_collected_fields, DataStoreLocationKind, FieldsScan, LocationFindings,
@@ -23,10 +28,7 @@ use ou_data_classifier::field_classifier::ModelRecognitions;
 use ou_data_classifier::field_collector::CollectedField;
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::js::JsString;
-use ou_data_classifier::ner_model::{
-    get_model_warnings, read_model_resume_at, rotate_for_model, with_model_resume_at,
-    ModelTurnTracker, CONTENT_STORE_KEY,
-};
+use ou_data_classifier::ner_model::{get_model_warnings, ScanPlaces, ScanTurns, CONTENT_STORE_KEY};
 use ou_data_classifier::shadow_count::{merge_shadow_counts, ShadowCounts};
 use ou_data_classifier::unplaced_fields::{UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN};
 use ou_data_classifier::FieldValue;
@@ -37,7 +39,7 @@ use std::collections::{BTreeMap, HashSet};
 /// The most characters of one value the database sends.
 pub(super) const MAX_VALUE_LENGTH: usize = 2_048;
 /// The most values read from one table: rows times columns.
-const MAX_CELLS_PER_TABLE: usize = 50_000;
+pub(super) const MAX_CELLS_PER_TABLE: usize = 50_000;
 /// The most columns of one table read.
 const MAX_COLUMNS_PER_TABLE: usize = 250;
 /// Tables listed for each one the scan may read, to choose from.
@@ -108,6 +110,48 @@ impl Table {
     fn qualified(&self) -> String {
         format!("{}.{}", self.schema, self.name)
     }
+}
+
+/// What a store gave of one of its tables.
+#[derive(Debug)]
+pub(super) struct TableSample {
+    /// Its columns with their values, each under the table's name.
+    pub(super) fields: Vec<CollectedField>,
+    /// How many rows were read.
+    pub(super) rows: usize,
+    /// How many characters of their values.
+    pub(super) characters: u64,
+    /// How many rows the table has, as far as is known.
+    pub(super) table_rows: i64,
+    /// Whether the scan's time or its bytes ended before the sample did.
+    pub(super) is_cut: bool,
+}
+
+/// Why a table was not read.
+#[derive(Debug)]
+pub(super) enum NotRead {
+    /// What went wrong, in words the store's page knows.
+    Failed(String),
+    /// The scan's time was over.
+    OutOfTime,
+    /// The store lets this server in no more: nothing else of it can be read.
+    Refused(String),
+}
+
+/// A store with tables that are sampled one after another.
+#[async_trait]
+pub(super) trait TableStore: Send {
+    /// What one of its tables is called.
+    fn name_of(&self, table: &Table) -> String;
+
+    /// A sample of a table's columns, within what is `left` of the scan's limits; none when it
+    /// has no column that may be read.
+    async fn sample(
+        &mut self,
+        table: &Table,
+        excluded: &Exclusions,
+        left: &ScanLimits,
+    ) -> Result<Option<TableSample>, NotRead>;
 }
 
 /// A column, with its type in lower case.
@@ -381,10 +425,11 @@ async fn read_rows(
 }
 
 /// What a store leaves out of its scans: a schema, a table, or a column, by name.
-struct Exclusions(HashSet<String>);
+#[derive(Debug)]
+pub(super) struct Exclusions(HashSet<String>);
 
 impl Exclusions {
-    fn read(exclusions: &[String]) -> Self {
+    pub(super) fn read(exclusions: &[String]) -> Self {
         Self(
             exclusions
                 .iter()
@@ -401,12 +446,17 @@ impl Exclusions {
             || self.0.contains(&name)
     }
 
-    fn holds_column(&self, table: &Table, column: &Column) -> bool {
+    pub(super) fn holds_column(&self, table: &Table, column: &str) -> bool {
         let (schema, name) = (table.schema.to_lowercase(), table.name.to_lowercase());
-        let column = column.name.to_lowercase();
+        let column = column.to_lowercase();
         self.0.contains(&format!("{schema}.{name}.{column}"))
             || self.0.contains(&format!("{name}.{column}"))
     }
+}
+
+/// How many tables a store lists for a scan to choose from.
+pub(super) fn tables_to_list(limits: &ScanLimits) -> usize {
+    (limits.max_tables.max(1) * TABLE_LISTING_FACTOR).min(MAX_LISTED_TABLES)
 }
 
 /// The tables read, those with rows first, and how many there are to read (`chooseTables`).
@@ -441,6 +491,8 @@ pub async fn sample_database(
     let limits = setup.limits;
     let mut result = ContentScanResult {
         is_complete: true,
+        // A scan that reads no table leaves the next one where it was to go on.
+        next_state: previous_state.cloned(),
         ..ContentScanResult::default()
     };
     // No time left: not even a connection is made.
@@ -450,7 +502,7 @@ pub async fn sample_database(
             vec!["The scan reached its time limit before it could connect.".to_string()];
         return Ok(result);
     }
-    let mut session = Session::open(engine, connection_string, approved)
+    let session = Session::open(engine, connection_string, approved)
         .await
         .map_err(|error| {
             format!(
@@ -458,57 +510,148 @@ pub async fn sample_database(
                 sanitize_error_message(&error, &secrets)
             )
         })?;
-    let wanted = (limits.max_tables.max(1) * TABLE_LISTING_FACTOR).min(MAX_LISTED_TABLES);
-    match session.tables(wanted).await {
+    let mut database = Database { session, secrets };
+    let sampled = match database.session.tables(tables_to_list(&limits)).await {
         Ok(listed) => {
             let excluded = Exclusions::read(exclusions);
             sample_tables(
-                &mut session,
+                &mut database,
                 listed,
                 &excluded,
                 previous_state,
                 setup,
-                &secrets,
                 &mut result,
             )
-            .await;
+            .await
         }
         Err(error) => {
             result.is_complete = false;
             result.warnings = vec![format!(
                 "Could not list the tables: {}",
-                sanitize_error_message(&error, &secrets)
+                sanitize_error_message(&error, &database.secrets)
             )];
+            Ok(())
         }
-    }
-    session.close().await;
-    Ok(result)
+    };
+    database.session.close().await;
+    sampled.map(|()| result)
 }
 
-async fn sample_tables(
+/// The tables of a database, read over one session.
+struct Database {
+    session: Session,
+    /// What no error of the database may show.
+    secrets: Vec<String>,
+}
+
+#[async_trait]
+impl TableStore for Database {
+    fn name_of(&self, table: &Table) -> String {
+        table.qualified()
+    }
+
+    async fn sample(
+        &mut self,
+        table: &Table,
+        excluded: &Exclusions,
+        left: &ScanLimits,
+    ) -> Result<Option<TableSample>, NotRead> {
+        let read = read_table(&mut self.session, table, excluded, left.max_rows_per_table);
+        match tokio::time::timeout(left.time_left(), read).await {
+            Ok(read) => read.map_err(|error| {
+                NotRead::Failed(format!(
+                    "Could not sample {}: {}",
+                    table.qualified(),
+                    sanitize_error_message(&error, &self.secrets)
+                ))
+            }),
+            Err(_) => Err(NotRead::OutOfTime),
+        }
+    }
+}
+
+/// A table's readable columns with a sample of its rows; none when it has no readable column.
+async fn read_table(
     session: &mut Session,
+    table: &Table,
+    excluded: &Exclusions,
+    max_rows: usize,
+) -> Result<Option<TableSample>, String> {
+    let columns: Vec<Column> = session
+        .columns(table)
+        .await?
+        .into_iter()
+        .filter(|column| {
+            !SKIPPED_TYPES.contains(&column.data_type.as_str())
+                && !excluded.holds_column(table, &column.name)
+        })
+        .take(MAX_COLUMNS_PER_TABLE)
+        .collect();
+    if columns.is_empty() {
+        return Ok(None);
+    }
+    let rows_wanted = max_rows.min(MAX_CELLS_PER_TABLE / columns.len()).max(1);
+    let rows = session.sample(table, &columns, rows_wanted).await?;
+    let name = table.qualified();
+    let mut characters = 0;
+    let fields = columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| CollectedField {
+            path: JsString::from(format!("{name}.{}", column.name).as_str()),
+            values: rows
+                .iter()
+                .map(|row| match row.get(index).and_then(Option::as_deref) {
+                    Some(text) => {
+                        characters += text.encode_utf16().count() as u64;
+                        FieldValue::from(text)
+                    }
+                    None => FieldValue::Null,
+                })
+                .collect(),
+        })
+        .collect();
+    Ok(Some(TableSample {
+        fields,
+        rows: rows.len(),
+        characters,
+        table_rows: table.estimated_rows,
+        is_cut: false,
+    }))
+}
+
+/// Which limit of its own a scan of `total` tables has reached, in words the store's page knows.
+fn limit_reached(limits: &ScanLimits, result: &ContentScanResult, total: usize) -> Option<String> {
+    let read = result.objects_read;
+    if limits.time_left().is_zero() {
+        Some(out_of_time(read, total))
+    } else if result.bytes_read >= limits.max_bytes_total {
+        Some(format!(
+            "The scan read its {} bytes after {read} of {total} tables.",
+            limits.max_bytes_total
+        ))
+    } else {
+        None
+    }
+}
+
+fn out_of_time(read: u64, total: usize) -> String {
+    format!("The scan reached its time limit after {read} of {total} tables.")
+}
+
+/// Samples the tables a store `listed`, but for those it leaves out: the ones the last scan did
+/// not get to first, until all are read or the scan reaches a limit. Fails only when the store
+/// refuses this server; anything else that goes wrong is a warning of a scan that is not complete.
+pub(super) async fn sample_tables(
+    store: &mut dyn TableStore,
     listed: Vec<Table>,
     excluded: &Exclusions,
     previous_state: Option<&Map<String, Value>>,
     setup: &ScanSetup,
-    secrets: &[String],
     result: &mut ContentScanResult,
-) {
+) -> Result<(), String> {
     let limits = setup.limits;
-    let (mut chosen, eligible) = choose_tables(listed, excluded, limits.max_tables);
-    let prev_val = previous_state.cloned().map(Value::Object);
-    let resume_at = read_model_resume_at(prev_val.as_ref());
-    let mut turn = ModelTurnTracker::new(setup.model.as_ref(), resume_at.clone());
-    if turn.is_turning() {
-        let names: Vec<String> = chosen.iter().map(Table::qualified).collect();
-        let indexed: Vec<(usize, String)> = names.into_iter().enumerate().collect();
-        let rotated = rotate_for_model(&indexed, |(_, name)| name.as_str(), resume_at.as_deref());
-        let original = chosen;
-        chosen = rotated
-            .into_iter()
-            .filter_map(|(i, _)| original.get(i).cloned())
-            .collect();
-    }
+    let (chosen, eligible) = choose_tables(listed, excluded, limits.max_tables);
     if eligible > chosen.len() {
         result.is_complete = false;
         warn(
@@ -520,166 +663,100 @@ async fn sample_tables(
             ),
         );
     }
+    let mut turns = ScanTurns::new(
+        chosen.iter().map(|table| store.name_of(table)).collect(),
+        setup.model.as_ref(),
+        ScanPlaces::read(previous_state),
+    );
     let mut fingerprints = FingerprintAccumulator::new(&setup.fingerprint_key);
     let mut estimated_records = 0.0;
     let mut consecutive_failures = 0;
-    let table_names: Vec<String> = chosen.iter().map(Table::qualified).collect();
-    for (idx, table) in chosen.iter().enumerate() {
-        let stopped = if Utc::now() >= limits.deadline {
-            Some(format!(
-                "The scan reached its time limit after {} of {} tables.",
-                result.objects_read,
-                chosen.len()
-            ))
-        } else if result.bytes_read >= limits.max_bytes_total {
-            Some(format!(
-                "The scan read its {} bytes after {} of {} tables.",
-                limits.max_bytes_total,
-                result.objects_read,
-                chosen.len()
-            ))
-        } else if consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
-            Some(format!(
-                "The scan stopped after {MAX_CONSECUTIVE_FAILURES} tables in a row could not be read."
-            ))
-        } else {
-            None
-        };
+    let mut is_cut = false;
+    while let Some(turn) = turns.next_turn() {
+        let table = &chosen[turn];
+        let stopped = limit_reached(&limits, result, chosen.len()).or_else(|| {
+            (consecutive_failures >= MAX_CONSECUTIVE_FAILURES).then(|| {
+                format!(
+                    "The scan stopped after {MAX_CONSECUTIVE_FAILURES} tables in a row could not be read."
+                )
+            })
+        });
         if let Some(why) = stopped {
-            turn.not_reached(&table_names[idx]);
             result.is_complete = false;
             warn(&mut result.warnings, why);
             break;
         }
-        let next_name = if table_names.len() > 1 {
-            table_names
-                .get((idx + 1) % table_names.len())
-                .map(String::as_str)
-        } else {
-            None
+        let left = ScanLimits {
+            max_bytes_total: limits.max_bytes_total.saturating_sub(result.bytes_read),
+            ..limits
         };
-        match read_table(session, table, excluded, limits.max_rows_per_table).await {
-            Ok(read) => {
+        match store.sample(table, excluded, &left).await {
+            Ok(sample) => {
                 consecutive_failures = 0;
-                let Some((columns, rows)) = read else {
-                    continue;
-                };
-                let records = note_table(
-                    table,
-                    next_name,
-                    &columns,
-                    &rows,
-                    setup,
-                    &mut turn,
-                    &mut fingerprints,
-                    result,
-                )
-                .await;
-                estimated_records += records;
+                if let Some(sample) = sample {
+                    is_cut |= sample.is_cut;
+                    let name = store.name_of(table);
+                    estimated_records +=
+                        note_table(name, sample, setup, &mut fingerprints, result).await;
+                }
             }
-            Err(error) => {
+            Err(NotRead::Failed(why)) => {
                 consecutive_failures += 1;
                 result.is_complete = false;
-                warn(
-                    &mut result.warnings,
-                    format!(
-                        "Could not sample {}: {}",
-                        table.qualified(),
-                        sanitize_error_message(&error, secrets)
-                    ),
-                );
+                warn(&mut result.warnings, why);
             }
+            Err(NotRead::OutOfTime) => {
+                result.is_complete = false;
+                let why = out_of_time(result.objects_read, chosen.len());
+                warn(&mut result.warnings, why);
+                break;
+            }
+            Err(NotRead::Refused(why)) => return Err(why),
+        }
+    }
+    if is_cut {
+        // Of the last table too, a part may be all that the scan had room for.
+        result.is_complete = false;
+        if let Some(why) = limit_reached(&limits, result, chosen.len()) {
+            warn(&mut result.warnings, why);
         }
     }
     for warning in get_model_warnings(setup.model.as_ref(), CONTENT_STORE_KEY) {
         warn(&mut result.warnings, warning);
     }
-    if turn.is_turning() || previous_state.is_some() {
-        let next_val = with_model_resume_at(prev_val.as_ref(), turn.next_resume_at().as_deref());
-        if let Value::Object(map) = next_val {
-            result.next_state = Some(map);
-        }
-    }
+    let mut state = previous_state.cloned().unwrap_or_default();
+    turns.places().write_to(&mut state);
+    result.next_state = Some(state);
     result.fingerprints = fingerprints.fingerprints();
     result.estimated_records = (result.objects_read > 0).then(|| estimated_records.round() as i64);
+    Ok(())
 }
 
-type SampledRows = Vec<Vec<Option<String>>>;
-
-/// A table's readable columns and a sample of its rows; none when it has no readable column.
-async fn read_table(
-    session: &mut Session,
-    table: &Table,
-    excluded: &Exclusions,
-    max_rows: usize,
-) -> Result<Option<(Vec<Column>, SampledRows)>, String> {
-    let columns: Vec<Column> = session
-        .columns(table)
-        .await?
-        .into_iter()
-        .filter(|column| {
-            !SKIPPED_TYPES.contains(&column.data_type.as_str())
-                && !excluded.holds_column(table, column)
-        })
-        .take(MAX_COLUMNS_PER_TABLE)
-        .collect();
-    if columns.is_empty() {
-        return Ok(None);
-    }
-    let rows_wanted = max_rows.min(MAX_CELLS_PER_TABLE / columns.len()).max(1);
-    let rows = session.sample(table, &columns, rows_wanted).await?;
-    Ok(Some((columns, rows)))
-}
-
-/// Takes in a table's sample: what was read of it, and what its columns hold. Returns how many of
-/// its rows hold sensitive data, scaled from the sample to the table.
-#[allow(clippy::too_many_arguments)]
+/// Takes in the sample of the table `name`: what was read of it, and what its columns hold.
+/// Returns how many of its rows hold sensitive data, scaled from the sample to the table.
 async fn note_table(
-    table: &Table,
-    next_table: Option<&str>,
-    columns: &[Column],
-    rows: &SampledRows,
+    name: String,
+    sample: TableSample,
     setup: &ScanSetup,
-    turn: &mut ModelTurnTracker,
     fingerprints: &mut FingerprintAccumulator,
     result: &mut ContentScanResult,
 ) -> f64 {
-    let name = table.qualified();
     result.objects_read += 1;
-    result.rows_read += rows.len() as u64;
+    result.rows_read += sample.rows as u64;
+    result.bytes_read += sample.characters;
     if result.read_log.len() < MAX_READ_LOG_ENTRIES {
-        result.read_log.push(name.clone());
+        result.read_log.push(name);
     }
-    let fields: Vec<CollectedField> = columns
-        .iter()
-        .enumerate()
-        .map(|(index, column)| CollectedField {
-            path: JsString::from(format!("{name}.{}", column.name).as_str()),
-            values: rows
-                .iter()
-                .map(|row| match row.get(index).and_then(Option::as_deref) {
-                    Some(text) => {
-                        result.bytes_read += text.encode_utf16().count() as u64;
-                        FieldValue::from(text)
-                    }
-                    None => FieldValue::Null,
-                })
-                .collect(),
-        })
-        .collect();
-    if rows.is_empty() {
+    if sample.rows == 0 {
         return 0.0;
     }
+    let fields = sample.fields;
     let recognitions = if setup.model.is_some() {
-        turn.begin();
         let owned_fields: Vec<(String, Vec<FieldValue>, bool)> = fields
             .iter()
             .map(|f| (f.path.to_string(), f.values.clone(), false))
             .collect();
-        let found =
-            recognize_fields_async(setup.model.as_ref(), CONTENT_STORE_KEY, owned_fields).await;
-        turn.end(&name, next_table);
-        found
+        recognize_fields_async(setup.model.as_ref(), CONTENT_STORE_KEY, owned_fields).await
     } else {
         None
     };
@@ -699,9 +776,9 @@ async fn note_table(
     result
         .plaintext_password_fields
         .extend(classified.plaintext_password_fields.into_iter().take(room));
-    let table_rows = table
-        .estimated_rows
-        .max(i64::try_from(rows.len()).unwrap_or(i64::MAX));
+    let table_rows = sample
+        .table_rows
+        .max(i64::try_from(sample.rows).unwrap_or(i64::MAX));
     classified.sensitive_share * table_rows as f64
 }
 
@@ -748,11 +825,7 @@ mod tests {
             chosen.iter().map(Table::qualified).collect::<Vec<_>>(),
             vec!["public.orders", "public.unknown"]
         );
-        let column = |name: &str| Column {
-            name: name.to_string(),
-            data_type: "text".to_string(),
-        };
-        assert!(excluded.holds_column(&table("public", "orders", 1), &column("Card")));
-        assert!(!excluded.holds_column(&table("public", "orders", 1), &column("email")));
+        assert!(excluded.holds_column(&table("public", "orders", 1), "Card"));
+        assert!(!excluded.holds_column(&table("public", "orders", 1), "email"));
     }
 }

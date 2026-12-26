@@ -370,6 +370,7 @@ async fn sample_store(
                 &settings,
                 &gcp_project,
                 &dataset_id,
+                &store.exclusions,
                 store.previous_state.as_ref(),
                 setup,
             )

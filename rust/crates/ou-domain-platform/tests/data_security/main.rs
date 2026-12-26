@@ -6,6 +6,7 @@ mod ai;
 mod ai_docs_types;
 mod closed_issues;
 mod cloud_responses;
+mod dataset_scans;
 mod discovery;
 mod entity_criticality;
 mod evaluation;

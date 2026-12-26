@@ -5,7 +5,7 @@ impl PgProbeWorkStore {
     /// (`POST /probe/data-security/work`), matching Node's `DataSecurity.ts::buildStoreWork`
     /// and `DataSecurityProbeClaim.ts`. Never sends raw connection strings — only
     /// `probeConnectionVariable` alongside project limits, custom data types,
-    /// disabled types, allowed values, HMAC fingerprint key, model resume cursor,
+    /// disabled types, allowed values, HMAC fingerprint key, where the last scan stopped,
     /// and proving shadow drafts.
     pub async fn claim_data_security_work(
         &self,
@@ -89,7 +89,13 @@ impl PgProbeWorkStore {
                 })
                 .unwrap_or_default();
             let content_scan_state: Option<Value> = row.try_get("contentScanState")?;
-            let model_resume_at = read_model_resume_at(content_scan_state.as_ref());
+            let places = [
+                ("resumeAt", read_place(content_scan_state.as_ref())),
+                (
+                    "modelResumeAt",
+                    read_place(content_scan_state.as_ref().and_then(|s| s.get("model"))),
+                ),
+            ];
 
             if let Entry::Vacant(entry) = settings_cache.entry(project_id) {
                 let loaded = self.load_data_security_project_config(project_id).await?;
@@ -124,9 +130,9 @@ impl PgProbeWorkStore {
                 "watchedTables": row.try_get::<Option<Value>, _>("watchedTables")?,
                 "watchedPaths": row.try_get::<Option<String>, _>("watchedPaths")?,
             });
-            if let Some(resume_at) = model_resume_at {
-                if let Some(obj) = item.as_object_mut() {
-                    obj.insert("modelResumeAt".to_string(), Value::String(resume_at));
+            for (key, place) in places {
+                if let Some(place) = place {
+                    item[key] = Value::String(place);
                 }
             }
             stores.push(item);
@@ -324,8 +330,8 @@ impl PgProbeWorkStore {
 /// Default scan time limit per store sent to the probe
 /// (`DATA_SECURITY_PROBE_SCAN_TIME_LIMIT_IN_SECONDS`).
 pub(super) const DATA_SECURITY_PROBE_SCAN_TIME_LIMIT_SECS: i64 = 600;
-/// Maximum `model.resumeAt` length kept in `DataStore.contentScanState` (`MAX_RESUME_NAME_LENGTH`).
-pub(super) const DATA_SECURITY_MAX_MODEL_RESUME_LEN: usize = 512;
+/// Maximum `resumeAt` length kept in `DataStore.contentScanState` (`MAX_RESUME_NAME_LENGTH`).
+pub(super) const DATA_SECURITY_MAX_PLACE_LEN: usize = 512;
 
 pub(super) struct DataSecurityProjectConfig {
     max_rows_per_table: i64,
@@ -450,13 +456,11 @@ pub(super) fn data_security_engine_of_kind(kind: Option<&str>) -> Option<&'stati
     }
 }
 
-pub(super) fn read_model_resume_at(state: Option<&Value>) -> Option<String> {
-    let resume = state?
-        .get("model")?
-        .as_object()?
-        .get("resumeAt")?
-        .as_str()?;
-    if resume.is_empty() || resume.len() > DATA_SECURITY_MAX_MODEL_RESUME_LEN {
+/// Where a store's next scan goes on, by a table's name: of its `contentScanState` where the scan
+/// does, of the `model` in it where the search for names and addresses does.
+pub(super) fn read_place(state: Option<&Value>) -> Option<String> {
+    let resume = state?.as_object()?.get("resumeAt")?.as_str()?;
+    if resume.is_empty() || resume.len() > DATA_SECURITY_MAX_PLACE_LEN {
         return None;
     }
     Some(resume.to_string())
@@ -583,13 +587,18 @@ mod tests {
         );
         assert_eq!(data_security_engine_of_kind(Some("Other")), None);
         assert_eq!(
-            read_model_resume_at(Some(&json!({ "model": { "resumeAt": "tbl.col" } }))).as_deref(),
-            Some("tbl.col")
+            read_place(Some(&json!({ "resumeAt": "public.orders" }))).as_deref(),
+            Some("public.orders")
         );
-        assert_eq!(
-            read_model_resume_at(Some(&json!({ "model": { "resumeAt": "" } }))),
-            None
-        );
+        for none in [
+            json!({ "resumeAt": "" }),
+            json!({ "resumeAt": "x".repeat(DATA_SECURITY_MAX_PLACE_LEN + 1) }),
+            json!({ "resumeAt": 4 }),
+            json!("public.orders"),
+        ] {
+            assert_eq!(read_place(Some(&none)), None, "{none}");
+        }
+        assert_eq!(read_place(None), None);
 
         // OpenStack credentials & job options & check key
         let app_cred = build_openstack_credential(

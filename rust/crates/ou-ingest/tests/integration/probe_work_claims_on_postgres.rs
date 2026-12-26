@@ -2472,7 +2472,7 @@ async fn data_security_work_claim_enriches_settings_custom_types_shadow_drafts_a
     .bind(format!("pg-{}", pg_store_id.simple()))
     .bind(probe_id)
     .bind(json!(["audit.*"]))
-    .bind(json!({ "model": { "resumeAt": "public.customers" } }))
+    .bind(json!({ "resumeAt": "public.orders", "model": { "resumeAt": "public.customers" } }))
     .execute(&pool)
     .await?;
 
@@ -2587,6 +2587,8 @@ async fn data_security_work_claim_enriches_settings_custom_types_shadow_drafts_a
     assert_eq!(pg_work["disabledDataTypeIds"], json!(["ip-address"]));
     assert_eq!(pg_work["allowedValues"], json!(["test@example.com"]));
     assert_eq!(pg_work["findNamesAndAddresses"], json!(false));
+    // Where the last scan stopped, and where its search for names and addresses did.
+    assert_eq!(pg_work["resumeAt"], json!("public.orders"));
     assert_eq!(pg_work["modelResumeAt"], json!("public.customers"));
     // Data Observability tells the probe's reads from other people's by when it began.
     let state: Value =

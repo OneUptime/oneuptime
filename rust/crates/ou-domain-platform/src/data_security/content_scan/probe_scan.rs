@@ -25,7 +25,7 @@ use ou_data_classifier::data_type_catalog::built_in_data_type;
 use ou_data_classifier::finding_tally::{DataTypeTallyJson, MAX_MASKED_SAMPLES};
 use ou_data_classifier::fingerprint::{FINGERPRINT_SLOTS, MAX_FINGERPRINTED_DATA_TYPES};
 use ou_data_classifier::masking::MAX_MASKED_SAMPLE_LENGTH;
-use ou_data_classifier::ner_model::{read_model_resume_at, with_model_resume_at};
+use ou_data_classifier::ner_model::ScanPlaces;
 use ou_data_classifier::shadow_count::read_shadow_counts;
 use ou_data_classifier::unplaced_fields::read_unplaced_fields;
 use ou_data_classifier::FieldClassification;
@@ -298,14 +298,12 @@ fn read_fingerprint(value: &Value) -> Option<Vec<u16>> {
         .collect()
 }
 
-/// Where the next scan's search for names and addresses goes on: a table's name, and nothing else
-/// a probe could put in a store's state (`readProbeModelTurn`).
+/// Where the next scan goes on, and its search for names and addresses: the names of tables, and
+/// nothing else a probe could put in a store's state (`readProbeModelTurn`).
 fn read_next_state(value: Option<&Value>) -> Option<Map<String, Value>> {
-    let resume_at = read_model_resume_at(value)?;
-    match with_model_resume_at(None, Some(&resume_at)) {
-        Value::Object(state) => Some(state),
-        _ => None,
-    }
+    let mut state = Map::new();
+    ScanPlaces::read(value?.as_object()).write_to(&mut state);
+    Some(state).filter(|state| !state.is_empty())
 }
 
 /// How exposed a search cluster is, as a probe found it (`readProbePosture`). A probe sees it from
@@ -483,7 +481,7 @@ mod tests {
     }
 
     #[test]
-    fn of_a_stores_state_a_probe_says_only_where_the_next_search_goes_on() -> Result<(), String> {
+    fn of_a_stores_state_a_probe_says_only_where_the_next_scan_goes_on() -> Result<(), String> {
         let state = |value: Value| {
             read(&json!({ "nextState": value }), false)
                 .map(|result| result.next_state.map(Value::Object))
@@ -496,7 +494,14 @@ mod tests {
             )?,
             Some(resumed)
         );
-        assert_eq!(state(json!({ "model": {} }))?, None);
+        let resumed = json!({ "resumeAt": "shop.orders", "model": { "resumeAt": "shop.people" } });
+        assert_eq!(state(resumed.clone())?, Some(resumed));
+        let resumed = json!({ "resumeAt": "shop.orders" });
+        assert_eq!(
+            state(json!({ "resumeAt": "shop.orders", "containers": {} }))?,
+            Some(resumed)
+        );
+        assert_eq!(state(json!({ "model": {}, "resumeAt": 4 }))?, None);
         assert_eq!(state(json!("shop.people"))?, None);
         Ok(())
     }
