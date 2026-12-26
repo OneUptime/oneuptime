@@ -889,6 +889,45 @@ async fn the_backups_at_the_destination_are_found_again() -> TestResult {
     Ok(())
 }
 
+/// ClickHouse writes its part of a backup as very many files: to find the backups, their folders
+/// are listed and each one's manifest is read, whatever else is in them.
+#[tokio::test]
+async fn the_files_in_the_backups_are_not_listed_to_find_them() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(true).await?;
+    let page = Page::of(&acme);
+    let mut manifests = Vec::new();
+    for _ in 0..2 {
+        let name = acme.back_up(true).await?.name.ok_or("a name")?;
+        for file in 0..250 {
+            let part = format!("oneuptime/{name}/clickhouse/data/{file}.bin");
+            acme.storage.write(&part, "x");
+        }
+        manifests.push(format!("GET oneuptime/{name}/manifest.json"));
+    }
+    // Neither a backup being written, nor another folder, is one.
+    acme.storage
+        .write("oneuptime/20260101T020000Z-abcdef12/postgres.dump", "x");
+    acme.storage.write("oneuptime/other/manifest.json", "{}");
+    acme.storage.take_requests();
+    assert_eq!(
+        page.post("find", json!({})).await?,
+        json!({ "found": 2, "added": 0, "updated": 0, "removed": 0, "unreadable": [] })
+    );
+    let requests = acme.storage.take_requests();
+    let of = |start: &str| {
+        let asked = requests.iter().filter(|request| request.starts_with(start));
+        asked.count()
+    };
+    assert_eq!(of("GET ?"), 1, "{requests:?}");
+    assert!(manifests.iter().all(|manifest| of(manifest) == 1));
+    assert_eq!(requests.len(), 4, "{requests:?}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a4_t5_06_backup_test_drops_secrets_on_target_override_and_azure_ignores_endpoint(
 ) -> TestResult {
