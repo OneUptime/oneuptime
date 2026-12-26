@@ -28,7 +28,7 @@ fn storefront_member() -> InteractionProps {
     ])
 }
 
-async fn run(pool: &PgPool, sql: String) -> TestResult {
+pub(crate) async fn run(pool: &PgPool, sql: String) -> TestResult {
     sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
         .execute(pool)
         .await?;
