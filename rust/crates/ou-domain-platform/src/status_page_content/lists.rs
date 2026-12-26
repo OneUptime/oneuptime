@@ -440,61 +440,39 @@ pub(crate) async fn shown_episodes(
             .iter()
             .filter_map(|row| id(row, "_id"))
             .collect();
-        if !inc_ids.is_empty() {
-            let members = state
-                .store
-                .read_content(&ContentRead::of(
-                    &EPISODE_MEMBER_SELECT,
-                    vec![
-                        Filter::IsAnyOf("incidentId", inc_ids),
-                        Filter::Is("projectId", project_id),
-                    ],
-                    NEWEST_FIRST,
-                ))
-                .await?;
-            let mut ep_ids: Vec<Uuid> = Vec::new();
-            let mut seen = HashSet::new();
-            for m in &members {
-                if let Some(eid) = id(m, "incidentEpisodeId") {
-                    if seen.insert(eid) {
-                        ep_ids.push(eid);
-                    }
-                }
-            }
-            if !ep_ids.is_empty() {
-                episodes = state
-                    .store
-                    .read_content(&ContentRead::of(
-                        episode_selection,
-                        vec![
-                            Filter::IsAnyOf("_id", ep_ids.clone()),
-                            Filter::Is("projectId", project_id),
-                            Filter::Flag("isVisibleOnStatusPage", true),
-                            Filter::IsNotTrue("isPrivate"),
-                        ],
-                        DECLARED_DESC,
-                    ))
-                    .await?;
-                let unresolved = unresolved_incident_state_ids(&incident_states);
-                if !unresolved.is_empty() {
-                    let active = state
-                        .store
-                        .read_content(&ContentRead::of(
-                            episode_selection,
-                            vec![
-                                Filter::IsAnyOf("_id", ep_ids),
-                                Filter::Is("projectId", project_id),
-                                Filter::Flag("isVisibleOnStatusPage", true),
-                                Filter::IsNotTrue("isPrivate"),
-                                Filter::IsAnyOf("currentIncidentStateId", unresolved),
-                            ],
-                            DECLARED_DESC,
-                        ))
-                        .await?;
-                    dedup_rows_by_id(&mut episodes, active);
-                }
-            }
-        }
+        let members = state
+            .store
+            .read_content(&ContentRead::of(
+                &EPISODE_MEMBER_SELECT,
+                vec![
+                    Filter::IsAnyOf("incidentId", inc_ids),
+                    Filter::Is("projectId", project_id),
+                ],
+                NEWEST_FIRST,
+            ))
+            .await?;
+        // The days are about what is over: an episode that is still open is listed however old
+        // its incidents are. Node looked for the open ones among those of the days.
+        let open =
+            open_episodes(state, project_id, &EPISODE_SUMMARY_TITLE, &incident_states).await?;
+        let ep_ids: HashSet<Uuid> = members
+            .iter()
+            .filter_map(|member| id(member, "incidentEpisodeId"))
+            .chain(open.iter().filter_map(|episode| id(episode, "_id")))
+            .collect();
+        episodes = state
+            .store
+            .read_content(&ContentRead::of(
+                episode_selection,
+                vec![
+                    Filter::IsAnyOf("_id", ep_ids.into_iter().collect()),
+                    Filter::Is("projectId", project_id),
+                    Filter::Flag("isVisibleOnStatusPage", true),
+                    Filter::IsNotTrue("isPrivate"),
+                ],
+                DECLARED_DESC,
+            ))
+            .await?;
     }
 
     let ep_uuids: Vec<Uuid> = episodes.iter().filter_map(|e| id(e, "_id")).collect();

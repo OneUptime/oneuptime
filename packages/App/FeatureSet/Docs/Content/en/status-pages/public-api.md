@@ -65,7 +65,7 @@ Wherever a path below says `{statusPageIdOrDomain}`, you can send the page's ID 
 The endpoints follow the page's own settings, in the **What your status page shows** card (see [Choosing what shows on the page](/docs/status-pages/index#choosing-what-shows-on-the-page)):
 
 - A list that is switched off refuses its endpoint, for example `Incidents are not enabled on this status page.`
-- Each list reaches back as far as its **Show the last … days** setting (14 by default). The incidents list also includes every incident that is not resolved yet, and the scheduled maintenance list every event that is still to come or in progress.
+- Each list reaches back as far as its **Show the last … days** setting (14 by default). The incidents list also includes every incident that is not resolved yet, the episodes list every episode that is not resolved yet, and the scheduled maintenance list every event that is still to come or in progress.
 - By its ID, an incident, episode, event or announcement is returned however old it is, so a link to an older one keeps working. One the page does not show at all, such as an incident on a monitor that is not on the page, comes back as an empty list, and so does an episode that is private or hidden from status pages. An episode none of whose incidents is on the page answers `404`.
 
 **Which incidents a page returns.** The incidents endpoint returns the incidents on the page's monitors, less the ones limited to other status pages, and less every incident not limited to this page if the page only shows incidents scoped to it (see [One Status Page per Audience](/docs/status-pages/one-status-page-per-audience)). Which pages an incident is limited to is never part of the response.
