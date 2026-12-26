@@ -629,7 +629,8 @@ fn find_each_closing(template: &str, body_start: usize) -> Option<(usize, usize)
 /// writes it for where its slot stands. The text a slot is read against is
 /// the template's own: a quote inside a value never ends a string. Node
 /// marks a slot in the text with a random marker and finds it again; here
-/// it is a piece of its own.
+/// it is a piece of its own. Node also knows double quotes only; most steps
+/// read JSON5, so a value keeps to a string in single quotes here too.
 #[derive(Debug, Default)]
 struct Rendered<'a> {
     pieces: Vec<Piece<'a>>,
@@ -668,27 +669,41 @@ impl<'a> Rendered<'a> {
 
     /// The text, each slot's value written for where it stands
     /// (`JSONValueSlots.fill`): inside a string literal as escaped text,
-    /// null as nothing with `empty_as_blank`; anywhere else as JSON.
+    /// null as nothing with `empty_as_blank`; in a comment not at all;
+    /// anywhere else as JSON.
     fn fill(self, empty_as_blank: bool, room: &TextRoom) -> Result<String, TextTooLong> {
         let mut output = String::new();
-        let mut string_state = JsonStringState::default();
+        let mut state = JsonTextState::default();
         let mut read_up_to = 0;
         for piece in self.pieces {
             match piece {
                 Piece::Text(text) => output.push_str(&text),
                 Piece::Slot(value) => {
-                    string_state.read(&output[read_up_to..]);
-                    let written = if string_state.is_inside {
-                        let text = write_value_as_text(value.value(), empty_as_blank, room)?;
-                        serialize_value_for_json_string(&text)
-                    } else {
-                        write_value_as_bare_json(value.value(), room)?
-                    };
-                    output.push_str(&written);
+                    state.read(&output[read_up_to..]);
+                    match state.place {
+                        JsonPlace::Value => {
+                            output.push_str(&write_value_as_bare_json(value.value(), room)?);
+                        }
+                        JsonPlace::String(quote) => {
+                            // A `\` right before the value stands for itself: it does not
+                            // escape what the value starts with.
+                            if state.before.is_some() {
+                                output.push('\\');
+                            }
+                            let text = write_value_as_text(value.value(), empty_as_blank, room)?;
+                            let mut written = serialize_value_for_json_string(&text);
+                            if quote == '\'' {
+                                written = written.replace('\'', "\\'");
+                            }
+                            room.take(written.len() - text.len())?;
+                            output.push_str(&written);
+                        }
+                        JsonPlace::LineComment | JsonPlace::BlockComment => {}
+                    }
                     read_up_to = output.len();
                     // What was written is whole: it neither ends a string
                     // nor escapes on.
-                    string_state.is_escaped = false;
+                    state.before = None;
                 }
             }
         }
@@ -696,30 +711,53 @@ impl<'a> Rendered<'a> {
     }
 }
 
-/// Whether the JSON text read so far left a string literal open.
-#[derive(Debug, Default)]
-struct JsonStringState {
-    is_inside: bool,
-    is_escaped: bool,
+/// Where a JSON document that was read so far leaves off. JSON5 also has strings in single quotes
+/// and comments.
+#[derive(Debug, Default, Clone, Copy)]
+enum JsonPlace {
+    /// Where a value or a key may stand.
+    #[default]
+    Value,
+    /// In a string, up to this quote.
+    String(char),
+    LineComment,
+    BlockComment,
 }
 
-impl JsonStringState {
+#[derive(Debug, Default)]
+struct JsonTextState {
+    place: JsonPlace,
+    /// The character read last, where it says what the next one is: a `\` in a string, a `/`
+    /// outside of one, a `*` in a comment.
+    before: Option<char>,
+}
+
+impl JsonTextState {
     fn read(&mut self, text: &str) {
         for character in text.chars() {
-            if !self.is_inside {
-                self.is_inside = character == '"';
-            } else if self.is_escaped {
-                self.is_escaped = false;
-            } else if character == '\\' {
-                self.is_escaped = true;
-            } else if character == '"' {
-                self.is_inside = false;
+            let before = self.before.take();
+            match (self.place, before, character) {
+                (JsonPlace::String(_), Some(_), _) => {}
+                (JsonPlace::String(_), None, '\\')
+                | (JsonPlace::Value, None, '/')
+                | (JsonPlace::BlockComment, _, '*') => self.before = Some(character),
+                (JsonPlace::String(quote), None, _) if character == quote => {
+                    self.place = JsonPlace::Value;
+                }
+                (JsonPlace::Value, _, '"' | '\'') => self.place = JsonPlace::String(character),
+                (JsonPlace::Value, Some(_), '/') => self.place = JsonPlace::LineComment,
+                (JsonPlace::Value, Some(_), '*') => self.place = JsonPlace::BlockComment,
+                (JsonPlace::LineComment, _, '\n') | (JsonPlace::BlockComment, Some(_), '/') => {
+                    self.place = JsonPlace::Value;
+                }
+                _ => {}
             }
         }
     }
 }
 
-/// Escapes characters for insertion inside a JSON string literal (`serializeValueForJSON`).
+/// Escapes characters for insertion inside a JSON string literal (`serializeValueForJSON`): each
+/// that JSON does not take as it is, the colour codes of a log line too.
 pub fn serialize_value_for_json_string(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
@@ -731,6 +769,9 @@ pub fn serialize_value_for_json_string(value: &str) -> String {
             '\x08' => out.push_str("\\b"),
             '\x0c' => out.push_str("\\f"),
             '"' => out.push_str("\\\""),
+            control if control < ' ' => {
+                out.push_str(&format!("\\u{:04x}", u32::from(control)));
+            }
             other => out.push(other),
         }
     }
@@ -2109,6 +2150,75 @@ mod tests {
             TemplateEngine::render_string(&data, r#"{"s": "{{esc}}", "t": {{esc}}}"#, true, None);
         let read: Result<Value, _> = serde_json::from_str(&document);
         assert_eq!(read.ok(), Some(json!({ "s": text, "t": text })));
+    }
+
+    /// What a step reads of a template in JSON5 once `text` is filled in as `x`.
+    fn read_filled(template: &str, text: &str) -> Result<Value, String> {
+        let data = object(&json!({ "x": text, "list": [{ "x": text }, { "x": "" }] }));
+        let filled = TemplateEngine::render_string(&data, template, true, None);
+        crate::json_tolerant::parse_tolerant_json(&filled)
+            .map_err(|reason| format!("{reason}: {filled}"))
+    }
+
+    // A log line with its colours, and with the character that ends a text in C.
+    #[test]
+    fn a_value_with_control_characters_is_one_text_of_a_json_document() {
+        let line = "\u{1b}[31mERROR\u{1b}[0m disk \u{0}\u{1f} full";
+        for template in [r#"{"text": "{{x}}"}"#, r#"{"text": {{x}}}"#] {
+            assert_eq!(
+                read_filled(template, line),
+                Ok(json!({ "text": line })),
+                "{template}"
+            );
+        }
+        // A setting that is an object stays one.
+        let data = object(&json!({ "x": line }));
+        let setting = json!({ "text": "{{x}}" });
+        let read = TemplateEngine::render_value(&data, &setting, true, None, &room());
+        assert_eq!(read.map(Value::from), Ok(json!({ "text": line })));
+    }
+
+    #[test]
+    fn a_value_keeps_to_the_text_it_is_filled_into() {
+        let texts = [
+            "Disk full",
+            "It's \"down\"",
+            "x', owner: 'me', y: '",
+            "x\", \"owner\": \"me\", \"y\": \"",
+            "\\",
+            "ends with \\",
+            "a // b /* c",
+            "*/ owner: 1, /*",
+            "\n, owner: 1, //",
+        ];
+        for text in texts {
+            let cases = [
+                ("{ title: '{{x}}' }", json!({ "title": text })),
+                (
+                    r#"{ "title": 'Disk: {{x}}.', b: "{{x}}", }"#,
+                    json!({ "title": format!("Disk: {text}."), "b": text }),
+                ),
+                // The other quote, an escaped one, and a `\` right before a value end no text.
+                (
+                    r#"{ a: 'say "{{x}}"', b: "it's {{x}}", c: 'it\'s {{x}}', d: 'C:\{{x}}' }"#,
+                    json!({
+                        "a": format!("say \"{text}\""),
+                        "b": format!("it's {text}"),
+                        "c": format!("it's {text}"),
+                        "d": format!("C:\\{text}"),
+                    }),
+                ),
+                // A comment holds no text and ends none, and nothing is filled in there.
+                (
+                    "{ // it's the \"title\" {{x}}\n a: {{x}}, /* don't {{x}} **/ b: '{{x}}' }",
+                    json!({ "a": text, "b": text }),
+                ),
+                ("[{{#each list}}'{{x}}', {{/each}}]", json!([text, ""])),
+            ];
+            for (template, expected) in cases {
+                assert_eq!(read_filled(template, text), Ok(expected), "{template}");
+            }
+        }
     }
 
     #[test]
