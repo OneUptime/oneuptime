@@ -73,7 +73,7 @@ pub const REDACTED_SUBSCRIPTION_TOKEN: &str = "[redacted]";
 // ============================================================================
 
 /// `text`'s length as JavaScript counts it: UTF-16 code units.
-fn js_length(text: &str) -> usize {
+pub(crate) fn js_length(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
