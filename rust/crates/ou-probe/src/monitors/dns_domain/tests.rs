@@ -483,11 +483,10 @@ fn test_rrsig_rdata(inception: u32, expiration: u32) -> Vec<u8> {
     rdata
 }
 
-/// Validating resolver for a correctly signed zone: every answer has AD set and the
-/// A answer carries its RRSIG.
-fn respond_signed_zone(query: &[u8]) -> Vec<u8> {
+/// What a signed zone has: its key, its DS record, and an A record with its RRSIG.
+fn signed_zone_answers(query: &[u8]) -> Vec<(u16, Vec<u8>)> {
     let now = Utc::now().timestamp() as u32;
-    let answers = match query_type(query) {
+    match query_type(query) {
         RRTYPE_DNSKEY => vec![(RRTYPE_DNSKEY, test_dnskey_rdata())],
         RRTYPE_DS => vec![(RRTYPE_DS, test_ds_rdata())],
         _ => vec![
@@ -497,15 +496,20 @@ fn respond_signed_zone(query: &[u8]) -> Vec<u8> {
                 test_rrsig_rdata(now - 3600, now + 10 * 86_400),
             ),
         ],
-    };
+    }
+}
+
+/// Validating resolver for a correctly signed zone: every answer has AD set.
+fn respond_signed_zone(query: &[u8]) -> Vec<u8> {
+    let answers = signed_zone_answers(query);
     answer_query(query, RESPONSE_FLAGS | FLAG_AD, &answers)
 }
 
 /// Validating resolver for a zone whose signatures do not verify: SERVFAIL unless the
-/// query sets CD (checking disabled).
+/// query sets CD (checking disabled), and then what the zone has, without AD.
 fn respond_bogus_zone(query: &[u8]) -> Vec<u8> {
     if query[3] & FLAG_CD != 0 {
-        answer_query(query, RESPONSE_FLAGS, &[(1, vec![1, 2, 3, 4])])
+        answer_query(query, RESPONSE_FLAGS, &signed_zone_answers(query))
     } else {
         answer_query(query, RESPONSE_FLAGS | 2, &[])
     }
@@ -881,12 +885,17 @@ async fn check_dnssec_validates_a_correctly_signed_zone() -> TestResult {
 
 #[tokio::test]
 async fn check_dnssec_detects_servfail_only_when_validating() -> TestResult {
-    // DNSKEY, DS, SOA, A SERVFAIL, A retry with CD (checking disabled), and NS enumeration.
-    let (addr, server) = start_udp_dns(6, respond_bogus_zone).await?;
+    // DNSKEY, DS, SOA and A, each SERVFAIL and then again with CD (checking disabled), and NS
+    // enumeration.
+    let (addr, server) = start_udp_dns(9, respond_bogus_zone).await?;
     let res = check_dnssec("bogus.example.com", &[addr], Duration::from_secs(5)).await;
 
+    // The zone is signed, and its chain is broken.
     assert!(!res.is_chain_valid);
-    assert!(res.dnskeys.is_empty());
+    assert_eq!(res.failure_cause, "DNSSEC chain validation failed.");
+    assert!(res.is_online && res.is_zone_signed && res.is_parent_ds_present);
+    assert_eq!(res.dnskeys.len(), 1);
+    assert!(res.days_until_signature_expiry.is_some());
     assert_eq!(
         res.resolver_checks,
         vec![DnssecResolverCheck {
@@ -898,7 +907,77 @@ async fn check_dnssec_detects_servfail_only_when_validating() -> TestResult {
     );
     let queries = joined(server).await??;
     let cd_bits: Vec<bool> = queries.iter().map(|q| q[3] & FLAG_CD != 0).collect();
-    assert_eq!(cd_bits, vec![false, false, false, false, true, false]);
+    assert_eq!(
+        cd_bits,
+        [false, true, false, true, false, true, false, true, false]
+    );
+    Ok(())
+}
+
+/// How a DNS server of a test answers a question.
+type Answering = fn(&[u8]) -> Vec<u8>;
+
+#[tokio::test]
+async fn a_dnssec_check_whose_questions_are_refused_does_not_say_that_the_zone_is_unsigned(
+) -> TestResult {
+    let cases: [(Answering, usize, &str, bool); 4] = [
+        (
+            |query| answer_query(query, RESPONSE_FLAGS | 5, &[]),
+            4,
+            "The DNS server 127.0.0.1 answered REFUSED when it was asked for the DNSKEY records of example.com.",
+            false,
+        ),
+        // Also without validation.
+        (
+            |query| answer_query(query, RESPONSE_FLAGS | 2, &[]),
+            8,
+            "The DNS server 127.0.0.1 answered SERVFAIL when it was asked for the DNSKEY records of example.com.",
+            false,
+        ),
+        // One that knows the zone's keys alone.
+        (
+            |query| match query_type(query) {
+                RRTYPE_DS => answer_query(query, RESPONSE_FLAGS | 4, &[]),
+                _ => respond_signed_zone(query),
+            },
+            4,
+            "The DNS server 127.0.0.1 answered NOTIMP when it was asked for the DS records of example.com.",
+            false,
+        ),
+        // One that says nothing about them.
+        (
+            |query| match query_type(query) {
+                RRTYPE_DNSKEY => Vec::new(),
+                _ => respond_signed_zone(query),
+            },
+            4,
+            "The DNS server 127.0.0.1 gave no answer about the DNSKEY records of example.com: DNS transport error: DNS UDP query timed out.",
+            true,
+        ),
+    ];
+    for (respond, queries, cause, is_timeout) in cases {
+        let (addr, server) = start_udp_dns(queries, respond).await?;
+        let timeout = Duration::from_millis(500);
+        let res = check_dnssec_with_ns_resolver("example.com", &[addr], timeout, None).await;
+        joined(server).await??;
+        assert_eq!(res.failure_cause, cause);
+        assert!(!res.is_online);
+        assert_eq!(res.is_timeout, Some(is_timeout), "{cause}");
+        // Who was asked is told all the same.
+        assert_eq!(res.resolver_checks.len(), 1, "{cause}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_name_that_does_not_exist_is_not_signed() -> TestResult {
+    let not_there = |query: &[u8]| answer_query(query, RESPONSE_FLAGS | 3, &[]);
+    let (addr, server) = start_udp_dns(4, not_there).await?;
+    let timeout = Duration::from_secs(5);
+    let res = check_dnssec_with_ns_resolver("nx.example.com", &[addr], timeout, None).await;
+    joined(server).await??;
+    assert!(res.is_online && !res.is_zone_signed && !res.is_chain_valid);
+    assert_eq!(res.failure_cause, "DNSSEC chain validation failed.");
     Ok(())
 }
 
