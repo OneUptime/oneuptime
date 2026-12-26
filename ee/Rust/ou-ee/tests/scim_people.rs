@@ -32,6 +32,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
@@ -951,6 +952,73 @@ async fn an_account_of_the_project_alone_follows_its_identity_provider() -> Test
     assert_eq!(scene.teams_of(id).await?, ["Staff"]);
     let (status, _) = scene.ask(Method::GET, &path, None).await?;
     assert_eq!(status, StatusCode::OK);
+    Ok(())
+}
+
+/// An address that another account takes while a request is at it is that account's, as one it had
+/// before: the person goes on signing in with their own, and the rest of what the identity provider
+/// sent is saved. A deleted account that is still on record keeps its address too.
+#[tokio::test]
+async fn an_address_somebody_else_takes_meanwhile_is_theirs() -> TestResult {
+    let Some(scene) = Scene::new(Setup::default()).await? else {
+        return Ok(());
+    };
+    let staff = scene.team("Staff", false).await?;
+    scene.default_team(staff).await?;
+    let ada = scene
+        .created(json!({ "userName": "ada@acme.test", "displayName": "Ada" }))
+        .await?;
+    let path = format!("Users/{ada}");
+
+    let mut elsewhere = scene.pool.begin().await?;
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, name, email, slug)
+           VALUES ($1, 1, 'Other', 'new@acme.test', 'other')"#,
+    )
+    .bind(Uuid::new_v4())
+    .execute(&mut *elsewhere)
+    .await?;
+    let taken_once_somebody_waits = async {
+        let waits = r#"SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock')"#;
+        let mut is_waited_for = false;
+        for _ in 0..500 {
+            is_waited_for = sqlx::query_scalar(waits).fetch_one(&scene.pool).await?;
+            if is_waited_for {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        elsewhere.commit().await?;
+        Ok::<bool, sqlx::Error>(is_waited_for)
+    };
+    let put = json!({ "userName": "new@acme.test", "displayName": "Ada L" });
+    let (answered, is_waited_for) = tokio::join!(
+        scene.ask(Method::PUT, &path, Some(put)),
+        taken_once_somebody_waits
+    );
+    assert!(is_waited_for?, "the request did not meet the other account");
+    let (status, answer) = answered?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (_, saved) = scene.ask(Method::GET, &path, None).await?;
+    assert_eq!(
+        (&saved["userName"], &saved["displayName"]),
+        (&json!("new@acme.test"), &json!("Ada L"))
+    );
+    assert_eq!(scene.address_of(ada).await?, "ada@acme.test");
+
+    let gone = scene.account("Gone", "gone@acme.test").await?;
+    sqlx::query(r#"UPDATE "User" SET "deletedAt" = now() WHERE _id = $1"#)
+        .bind(gone)
+        .execute(&scene.pool)
+        .await?;
+    let put = json!({ "userName": "gone@acme.test", "displayName": "Ada L" });
+    let (status, answer) = scene.ask(Method::PUT, &path, Some(put)).await?;
+    assert_eq!(
+        (status, &answer["userName"]),
+        (StatusCode::OK, &json!("gone@acme.test"))
+    );
+    assert_eq!(scene.address_of(ada).await?, "ada@acme.test");
     Ok(())
 }
 
