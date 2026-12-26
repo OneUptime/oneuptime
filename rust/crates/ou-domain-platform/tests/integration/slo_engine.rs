@@ -79,8 +79,7 @@ fn slo_target_validation_display_rounding_and_error_budget() -> TestResult {
 }
 
 #[test]
-fn slo_monitor_uptime_any_down_and_average_exclude_monitoring_off_and_pre_first_check() -> TestResult
-{
+fn slo_monitor_uptime_any_down_and_average_exclude_monitoring_off() -> TestResult {
     let t0 = dt(2026, 3, 1, 10, 0, 0)?;
     let t1 = dt(2026, 3, 1, 10, 30, 0)?;
     let t2 = dt(2026, 3, 1, 11, 0, 0)?;
@@ -133,13 +132,11 @@ fn slo_monitor_uptime_any_down_and_average_exclude_monitoring_off_and_pre_first_
 
     let mids = vec!["m1".to_string(), "m2".to_string()];
     let down_ids = vec!["offline".to_string()];
-    let mut fma = BTreeMap::new();
 
     let any_down = compute_time_sli(TimeSliInput {
         monitor_ids: &mids,
         timelines: &timelines,
         downtime_status_ids: &down_ids,
-        first_measured_at: &fma,
         window_start: t0,
         window_end: t3,
         now: t3,
@@ -155,7 +152,6 @@ fn slo_monitor_uptime_any_down_and_average_exclude_monitoring_off_and_pre_first_
         monitor_ids: &mids,
         timelines: &timelines,
         downtime_status_ids: &down_ids,
-        first_measured_at: &fma,
         window_start: t0,
         window_end: t3,
         now: t3,
@@ -165,27 +161,24 @@ fn slo_monitor_uptime_any_down_and_average_exclude_monitoring_off_and_pre_first_
     assert!((avg.total_seconds - 12600.0).abs() < 1e-6);
     assert!((avg.sli_percentage - (1.0 - 3600.0 / 12600.0) * 100.0).abs() < 1e-6);
 
-    // firstMeasuredAt excludes pre-first-check downtime (m1 first checked at 10:30 -> only 1800s down)
-    fma.insert("m1".to_string(), t1);
-    let after_fma = compute_time_sli(TimeSliInput {
+    // Only what lies in the window counts: m1 was down for 1800 of its last 5400 seconds.
+    let from_t1 = compute_time_sli(TimeSliInput {
         monitor_ids: &["m1".to_string()],
         timelines: &timelines,
         downtime_status_ids: &down_ids,
-        first_measured_at: &fma,
-        window_start: t0,
+        window_start: t1,
         window_end: t3,
         now: t3,
         mode: SloMultiMonitorMode::AnyDown,
     });
-    assert!((after_fma.bad_seconds - 1800.0).abs() < 1e-6);
-    assert!((after_fma.total_seconds - 5400.0).abs() < 1e-6);
+    assert!((from_t1.bad_seconds - 1800.0).abs() < 1e-6);
+    assert!((from_t1.total_seconds - 5400.0).abs() < 1e-6);
 
     // Empty / all monitoring-off -> 0 total seconds, 100% SLI
     let empty = compute_time_sli(TimeSliInput {
         monitor_ids: &[],
         timelines: &[],
         downtime_status_ids: &down_ids,
-        first_measured_at: &fma,
         window_start: t0,
         window_end: t3,
         now: t3,
@@ -198,7 +191,6 @@ fn slo_monitor_uptime_any_down_and_average_exclude_monitoring_off_and_pre_first_
         monitor_ids: &["m2".to_string()],
         timelines: &timelines,
         downtime_status_ids: &down_ids,
-        first_measured_at: &fma,
         window_start: t0,
         window_end: t1,
         now: t1,
@@ -647,7 +639,6 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
         monitor_names: BTreeMap::new(),
         downtime_status_ids: vec![],
         monitor_timelines: vec![],
-        monitor_first_measured_at: BTreeMap::new(),
         event_buckets: vec![
             SloEventBucket {
                 bucket_start: now - Duration::minutes(5),
@@ -692,7 +683,6 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
             ends_at: None,
             is_monitoring_off: false,
         }],
-        monitor_first_measured_at: BTreeMap::new(),
         event_buckets: vec![],
         metric_query_config: None,
         status: SloStatus::BudgetExhausted,
@@ -1209,7 +1199,6 @@ async fn slo_edge_cases_metric_filters_release_options_and_error_paths() -> Test
         monitor_names: BTreeMap::new(),
         downtime_status_ids: vec![],
         monitor_timelines: vec![],
-        monitor_first_measured_at: BTreeMap::new(),
         event_buckets: vec![],
         metric_query_config: None,
         status: SloStatus::Healthy,
@@ -1498,7 +1487,6 @@ fn report_slo(project_id: &str, timezone: Option<&str>) -> SloRecord {
         monitor_names: BTreeMap::new(),
         downtime_status_ids: vec![],
         monitor_timelines: vec![],
-        monitor_first_measured_at: BTreeMap::new(),
         event_buckets: vec![],
         metric_query_config: None,
         status: SloStatus::Healthy,

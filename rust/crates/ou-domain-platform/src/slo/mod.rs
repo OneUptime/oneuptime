@@ -1,6 +1,7 @@
 //! Complete Wave 5 SLO / SLI / Error Budget / Burn Rate / Policy Tier /
 //! Release Check / Monthly Report engine and Axum routes.
 
+mod monitored_time;
 mod recommended_adds;
 mod recommended_policy;
 mod recommended_rules;
@@ -9,6 +10,7 @@ mod report_reading;
 mod routes;
 mod setup;
 
+pub(crate) use monitored_time::read_monitored_time;
 pub use release_check::{
     decide_release_check, parse_release_check_options, ReleaseCheckDecision,
     ReleaseCheckMeasurement, ReleaseCheckOptions, ReleaseCheckVerdict,
@@ -317,7 +319,7 @@ pub(super) fn sum_interval_seconds(intervals: &[TimeInterval]) -> f64 {
 }
 
 /// Clips a monitor's timeline entries to `[window_start, window_end]` while
-/// excluding rows with `is_monitoring_off = true` and any time prior to `first_measured_at`.
+/// excluding rows with `is_monitoring_off = true`.
 /// Returns `(monitored_intervals, downtime_intervals, earliest_clipped_start)`.
 pub(super) fn extract_monitor_intervals(
     monitor_id: &str,
@@ -325,20 +327,14 @@ pub(super) fn extract_monitor_intervals(
     downtime_status_ids: &HashSet<&str>,
     window_start: DateTime<Utc>,
     window_end: DateTime<Utc>,
-    first_measured_at: Option<DateTime<Utc>>,
 ) -> (Vec<TimeInterval>, Vec<TimeInterval>, Option<DateTime<Utc>>) {
     let mut monitored = Vec::new();
     let mut downtime = Vec::new();
     let mut earliest: Option<DateTime<Utc>> = None;
 
-    let effective_floor = match first_measured_at {
-        Some(fma) if fma > window_start => fma,
-        _ => window_start,
-    };
-
     for row in timelines.iter().filter(|r| r.monitor_id == monitor_id) {
         let raw_end = row.ends_at.unwrap_or(window_end).min(window_end);
-        let raw_start = row.starts_at.max(effective_floor);
+        let raw_start = row.starts_at.max(window_start);
         if raw_end <= raw_start {
             continue;
         }
@@ -375,8 +371,6 @@ pub struct TimeSliInput<'a> {
     pub timelines: &'a [MonitorTimelineEntry],
     /// Status IDs classified as downtime.
     pub downtime_status_ids: &'a [String],
-    /// Optional `firstMeasuredAt` timestamp per monitor (prior time excluded).
-    pub first_measured_at: &'a BTreeMap<String, DateTime<Utc>>,
     /// Window start instant.
     pub window_start: DateTime<Utc>,
     /// Window end instant (clipped at `now`).
@@ -388,13 +382,12 @@ pub struct TimeSliInput<'a> {
 }
 
 /// Computes Monitor Uptime SLI (`AnyDown` or `MonitorSecondsAverage`), excluding
-/// `isMonitoringOff` intervals and time before `firstMeasuredAt`. All outputs are unrounded.
+/// `isMonitoringOff` intervals. All outputs are unrounded.
 pub fn compute_time_sli(input: TimeSliInput<'_>) -> TimeSliResult {
     let TimeSliInput {
         monitor_ids,
         timelines,
         downtime_status_ids,
-        first_measured_at,
         window_start,
         window_end,
         now,
@@ -418,15 +411,8 @@ pub fn compute_time_sli(input: TimeSliInput<'_>) -> TimeSliResult {
             let mut earliest: Option<DateTime<Utc>> = None;
 
             for mid in monitor_ids {
-                let fma = first_measured_at.get(mid).copied();
-                let (mon, down, e) = extract_monitor_intervals(
-                    mid,
-                    timelines,
-                    &dt_set,
-                    window_start,
-                    clipped_end,
-                    fma,
-                );
+                let (mon, down, e) =
+                    extract_monitor_intervals(mid, timelines, &dt_set, window_start, clipped_end);
                 all_monitored.extend(mon);
                 all_downtime.extend(down);
                 if let Some(ev) = e {
@@ -460,15 +446,8 @@ pub fn compute_time_sli(input: TimeSliInput<'_>) -> TimeSliResult {
             let mut total_seconds = 0.0;
 
             for mid in monitor_ids {
-                let fma = first_measured_at.get(mid).copied();
-                let (mon, down, _) = extract_monitor_intervals(
-                    mid,
-                    timelines,
-                    &dt_set,
-                    window_start,
-                    clipped_end,
-                    fma,
-                );
+                let (mon, down, _) =
+                    extract_monitor_intervals(mid, timelines, &dt_set, window_start, clipped_end);
                 let mon_sec = sum_interval_seconds(&mon);
                 if mon_sec <= 0.0 {
                     continue;

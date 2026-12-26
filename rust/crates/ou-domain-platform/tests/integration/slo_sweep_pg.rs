@@ -73,8 +73,10 @@ impl Slos {
         .await?;
         sqlx::query(
             r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType",
-                 "currentMonitorStatusId", "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, 'Checkout', $1::text, 'Website', $3, 'System', now(), now())"#,
+                 "currentMonitorStatusId", "firstMeasuredAt", "createdByActorType", "createdAt",
+                 "updatedAt")
+               VALUES ($1, 1, $2, 'Checkout', $1::text, 'Website', $3, now() - interval '1 day',
+                       'System', now(), now())"#,
         )
         .bind(monitor)
         .bind(project)

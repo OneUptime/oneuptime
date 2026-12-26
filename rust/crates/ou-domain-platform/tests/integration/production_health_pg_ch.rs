@@ -439,8 +439,8 @@ async fn the_slos_and_monitors_of_a_service_are_looked_at() -> TestResult {
         r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState")
            VALUES ('{up}', 1, '{project}', 'Operational', 'up', '#22c55e', 1, true, false),
                   ('{down}', 1, '{project}', 'Offline', 'down', '#ef4444', 2, false, true);
-           INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
-           VALUES ('{monitor}', 1, '{project}', 'Checkout page', 'page', 'Website', '{up}');
+           INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "firstMeasuredAt")
+           VALUES ('{monitor}', 1, '{project}', 'Checkout page', 'page', 'Website', '{up}', NOW() - interval '1 day');
            INSERT INTO "MonitorService" ("monitorId", "serviceId") VALUES ('{monitor}', '{service}');
            INSERT INTO "MonitorStatusTimeline" ("_id", "version", "projectId", "monitorId", "monitorStatusId", "startsAt", "endsAt")
            VALUES (gen_random_uuid(), 1, '{project}', '{monitor}', '{up}', NOW() - interval '1 day', NOW() - interval '5 minutes'),

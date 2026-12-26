@@ -589,20 +589,21 @@ async fn unified_slo_evaluator() -> TestResult {
 
     // 1. Monitor Uptime SLO with NO explicit downtimeMonitorStatuses -> Degraded MUST count as downtime!
     let monitor_id = Uuid::new_v4();
+    let now = Utc::now();
     sqlx::query(
         r#"INSERT INTO "Monitor" (
                "_id", "version", "projectId", "name", "slug", "monitorType",
-               "currentMonitorStatusId", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, 'API Monitor', $3, 'Website', $4, 'System', NOW(), NOW())"#,
+               "currentMonitorStatusId", "firstMeasuredAt", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'API Monitor', $3, 'Website', $4, $5, 'System', NOW(), NOW())"#,
     )
     .bind(monitor_id)
     .bind(project_id)
     .bind(format!("mon-{}", monitor_id.simple()))
     .bind(degraded_status)
+    .bind(now - Duration::hours(24))
     .execute(&pool)
     .await?;
 
-    let now = Utc::now();
     // 23 hours Operational + last 1 hour Degraded (all 60m & 5m burn = 100% bad!)
     sqlx::query(
         r#"INSERT INTO "MonitorStatusTimeline" (

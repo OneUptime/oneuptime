@@ -241,7 +241,7 @@ pub(crate) fn id_text(row: &PgRow, column: &str) -> Result<String, sqlx::Error> 
     Ok(row.try_get::<Uuid, _>(column)?.to_string())
 }
 
-fn ids_of(values: &[String]) -> Vec<Uuid> {
+pub(crate) fn ids_of(values: &[String]) -> Vec<Uuid> {
     values.iter().filter_map(|value| id_of(value)).collect()
 }
 
