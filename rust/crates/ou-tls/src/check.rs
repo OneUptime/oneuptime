@@ -8,11 +8,12 @@
 
 use crate::error::{ChainProblem, TlsError};
 use crate::limits::{self, Limits};
-use crate::name::{Host, NameMismatch};
+use crate::name::names;
 use crate::options::{Check, Options, Watcher};
 use crate::stream::Session;
 use openssl::ssl::{Error as SslError, Ssl, SslContext, SslMethod, SslRef, SslVerifyMode};
 use openssl::x509::{X509StoreContextRef, X509VerifyResult, X509};
+use ou_connect::{Host, NameMismatch};
 use parking_lot::Mutex;
 use std::io;
 use std::sync::Arc;
@@ -109,9 +110,11 @@ impl Judge {
                 found.judged = true;
                 found.name = match &host {
                     _ if check == Check::ChainOnly => None,
-                    Ok(host) => NameMismatch::between(host, context.current_cert())
-                        .map(TlsError::Name)
-                        .or_else(|| beyond_limits(host, context, &limited)),
+                    Ok(host) => {
+                        let names = context.current_cert().map(names).unwrap_or_default();
+                        let mismatch = NameMismatch::between(host, &names).map(TlsError::Name);
+                        mismatch.or_else(|| beyond_limits(host, context, &limited))
+                    }
                     Err(no_name) => Some(no_name.clone()),
                 };
             }

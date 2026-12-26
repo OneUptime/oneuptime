@@ -3,7 +3,7 @@
 //! A read ends when the container does, when the connection breaks, or when an API server is
 //! replaced. The next one goes on after the last line, so that each line is taken once.
 
-use super::api::{told, ApiError, KubernetesApi, ReadSince};
+use super::api::{ApiError, KubernetesApi, ReadSince};
 use super::lines::{parse_timestamped_line, BoundedLineSplitter, K8sLogEntry, LogSource};
 use super::pods::{Run, Runs};
 use super::shipper::{Queue, Standing};
@@ -11,6 +11,7 @@ use super::{stopping, K8sLogsConfig, Pace};
 use crate::severity::{
     derive_severity, should_drop_by_min_severity, LogStreamKind, MultilineRecombiner,
 };
+use crate::trust::told;
 use chrono::Utc;
 use reqwest::{Response, StatusCode};
 use std::collections::VecDeque;

@@ -15,13 +15,17 @@ workspace = true
 [features]
 # The connection strings people save, which the server and the probe read, and OpenSSL (ou-tls)
 # for the connections they ask for. The agent has settings of its own, and stays on rustls.
-openssl = ["dep:native-tls", "dep:ou-tls", "dep:url", "ou-postgres-relay/openssl"]
+openssl = ["dep:native-tls", "dep:ou-tls", "dep:url", "native-tls/openssl", "ou-postgres-relay/openssl"]
 
 [dependencies]
 chrono.workspace = true
 native-tls = { workspace = true, optional = true }
 ou-config.workspace = true
+# What made a TLS connection fail.
+ou-http-kit.workspace = true
 ou-postgres-relay.workspace = true
+# The engines, as the AI agent beside this reader knows them.
+ou-resource-policy.workspace = true
 ou-tls = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true

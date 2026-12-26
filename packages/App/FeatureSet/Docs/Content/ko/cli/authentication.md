@@ -229,7 +229,7 @@ OneUptime Cloud에서 프로젝트가 **Growth** 플랜보다 낮아서 API 키�
 :::
 
 :::details 서버의 인증서가 받아들여지지 않음
-`Error: Request failed to https://... The server's certificate was not accepted`는 서버가 보여 준 인증서를 CLI가 신뢰하지 않는다는 뜻입니다. 대개 회사 자체 인증 기관이 서명한 인증서이거나, TLS를 검사하는 프록시가 보여 주는 인증서입니다. 인증 기관의 인증서를 PEM 파일에 넣고 `NODE_EXTRA_CA_CERTS`를 그 경로로 설정하세요. CLI는 시스템의 인증서와 함께 그것을 신뢰합니다. `NODE_TLS_REJECT_UNAUTHORIZED=0`은 검사를 끄며, 무언가를 시험해 볼 때만 써야 합니다.
+`Error: Request failed to https://... The server's certificate was not accepted`는 서버가 보여 준 인증서를 CLI가 신뢰하지 않는다는 뜻입니다. 대개 회사 자체 인증 기관이 서명한 인증서이거나, TLS를 검사하는 프록시가 보여 주는 인증서입니다. 인증 기관의 인증서를 PEM 파일에 넣고 `NODE_EXTRA_CA_CERTS`를 그 경로로 설정하세요. CLI는 시스템의 인증서와 함께 그것을 신뢰합니다. `NODE_TLS_REJECT_UNAUTHORIZED=0`은 검사를 끄며, 무언가를 시험해 볼 때만 써야 합니다. The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## 다음 단계

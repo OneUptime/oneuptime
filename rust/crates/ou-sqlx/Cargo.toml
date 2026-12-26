@@ -11,8 +11,6 @@ workspace = true
 # MySQL's driver beside PostgreSQL's. Without TLS, MySQL's default login needs `mysql-rsa`: the
 # driver only encrypts with the server's public key, so RUSTSEC-2023-0071 (private keys) is not ours.
 mysql = ["sqlx-driver/mysql", "sqlx-driver/mysql-rsa"]
-# The driver's TLS by OpenSSL, for the programs that ask for it (ou-tls).
-tls-native-tls = ["sqlx-driver/tls-native-tls"]
 
 [dependencies]
 futures.workspace = true

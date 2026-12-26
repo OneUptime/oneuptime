@@ -1,16 +1,21 @@
 //! The crate `native-tls` for this workspace. `[patch.crates-io]` puts it in place of the
 //! original, so that the libraries that make their TLS connections through that one (reqwest,
-//! sqlx, fred, tiberius) make them with [`ou_tls`]: at the level of all others, trusting this
-//! process's roots unless told otherwise. The original has no way to set either.
+//! sqlx, fred, tiberius) make them with `ou-tls`, or in the agent and the command line, where
+//! only sqlx does, with `ou-rustls`: at the level of all others, trusting this process's roots
+//! unless told otherwise. The original has no way to set either.
 //!
 //! It has the part of the original's interface those libraries use. Where they hand it more
 //! than the original reads, it reads all: every certificate of a PEM text, and a private key
 //! in any form.
 
-use ou_connect::Tunnel;
-use ou_tls::{
+use library::{
     BlockingStream, Check, Connector, Handshake, Options, Roots, TlsError, Unfinished, Version,
 };
+use ou_connect::Tunnel;
+#[cfg(not(feature = "openssl"))]
+use ou_rustls as library;
+#[cfg(feature = "openssl")]
+use ou_tls as library;
 use std::error;
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -23,7 +28,7 @@ pub type Result<T> = result::Result<T, Error>;
 pub struct Error(io::Error);
 
 impl Error {
-    /// The error inside: one of the network, or one that holds an [`ou_tls::TlsError`]. It is no
+    /// The error inside: one of the network, or one that holds a [`TlsError`]. It is no
     /// `source`, or whoever prints an error with its causes would print the same words twice.
     pub fn get_ref(&self) -> &io::Error {
         &self.0
@@ -97,15 +102,15 @@ impl Peer {
 
 /// The certificate a client shows a server that asks for one, with its key.
 #[derive(Clone, Debug)]
-pub struct Identity(ou_tls::Identity);
+pub struct Identity(library::Identity);
 
 impl Identity {
     pub fn from_pkcs12(der: &[u8], password: &str) -> Result<Self> {
-        Ok(Self(ou_tls::Identity::from_pkcs12(der, password)?))
+        Ok(Self(library::Identity::from_pkcs12(der, password)?))
     }
 
     pub fn from_pkcs8(pem: &[u8], key: &[u8]) -> Result<Self> {
-        Ok(Self(ou_tls::Identity::from_pem(pem, key, None)?))
+        Ok(Self(library::Identity::from_pem(pem, key, None)?))
     }
 }
 
@@ -253,6 +258,9 @@ impl TlsConnectorBuilder {
             max_version: self.max_protocol.map(Protocol::version),
             alpn: self.alpn.clone(),
             server_name: self.no_sni.then(String::new),
+            // Without OpenSSL, only the driver of MySQL makes its connections here.
+            #[cfg(not(feature = "openssl"))]
+            mysql: true,
             ..Options::default()
         };
         let roots = built_in.with_der(added.map(Vec::as_slice));
@@ -446,6 +454,7 @@ impl<S> TlsStream<S> {
 
 impl<S: Read + Write> TlsStream<S> {
     /// How many decrypted bytes wait to be read.
+    #[cfg(feature = "openssl")]
     pub fn buffered_read_size(&self) -> Result<usize> {
         Ok(self.stream.buffered())
     }
@@ -501,7 +510,7 @@ impl TlsAcceptor {
     /// Always an error.
     pub fn new(_identity: Identity) -> Result<Self> {
         let reason = "this crate has no server's side".to_string();
-        Err(ou_tls::TlsError::Setup(reason).into())
+        Err(TlsError::Setup(reason).into())
     }
 
     pub fn accept<S>(&self, _stream: S) -> result::Result<TlsStream<S>, HandshakeError<S>>

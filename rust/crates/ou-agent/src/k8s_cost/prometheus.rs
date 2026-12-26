@@ -8,7 +8,8 @@ use super::{
     KubernetesCostAllocationIngestRow,
 };
 use crate::health::{CostPrometheusCluster, CostPrometheusHealth, HealthState};
-use crate::k8s_logs::api::{told, KubernetesApi};
+use crate::k8s_logs::api::KubernetesApi;
+use crate::trust::told;
 use chrono::{DateTime, Utc};
 use reqwest::Client;
 use serde_json::Value;

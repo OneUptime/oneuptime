@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/ou-config",
     "crates/ou-runtime",
+    "crates/ou-rustls",
     "crates/ou-wire",
     "crates/ou-schema-ir",
     "crates/ou-crypto",
@@ -118,6 +119,8 @@ cbc = { version = "0.1", features = ["alloc"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 crc32fast = "1"
+# The arithmetic of a key exchange without elliptic curves (ou-rustls).
+crypto-bigint = { version = "0.7", default-features = false }
 data-encoding = "2"
 encoding_rs = "0.8"
 fancy-regex = "0.21"
@@ -211,7 +214,8 @@ socket2 = "0.6"
 # uses sqlx itself, as sqlx-driver, and what sqlx does not export of its transactions (sqlx-core).
 sqlx = { package = "ou-sqlx", version = "18.8.0", path = "crates/ou-sqlx" }
 sqlx-core = { version = "0.9", default-features = false }
-sqlx-driver = { package = "sqlx", version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json"] }
+# Its TLS is `native-tls`, which is ours: see `[patch.crates-io]`.
+sqlx-driver = { package = "sqlx", version = "0.9", default-features = false, features = ["runtime-tokio", "tls-native-tls", "postgres", "uuid", "chrono", "json"] }
 stringprep = "0.1"
 subtle = "2"
 tempfile = "3"
@@ -234,6 +238,8 @@ url = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 # Your own certificate for HOST, read as the ingress serves it (oneuptime-ingress).
 x509-parser = "0.18"
+# The check inside rustls, for the check of our own around it (ou-rustls).
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std"] }
 webpki-roots = "0.26"
 # The same roots as whole certificates, which OpenSSL needs (ou-tls).
 webpki-root-certs = "1"
@@ -292,6 +298,7 @@ ou-probe = { version = "18.8.0", path = "crates/ou-probe" }
 ou-realtime = { version = "18.8.0", path = "crates/ou-realtime" }
 ou-runbook = { version = "18.8.0", path = "crates/ou-runbook" }
 ou-runtime = { version = "18.8.0", path = "crates/ou-runtime" }
+ou-rustls = { version = "18.8.0", path = "crates/ou-rustls" }
 ou-sandbox = { version = "18.8.0", path = "crates/ou-sandbox" }
 ou-js-step-sandbox = { version = "18.8.0", path = "crates/ou-js-step-sandbox" }
 ou-schema-ir = { version = "18.8.0", path = "crates/ou-schema-ir" }

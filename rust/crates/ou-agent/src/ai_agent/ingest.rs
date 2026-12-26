@@ -4,8 +4,10 @@
 use crate::framework::{parse_retry_after, MAX_RETRY_AFTER_SECS, MIN_RETRY_AFTER_SECS};
 use crate::otlp::gzip_bytes;
 use crate::posture::shown_limit;
+use crate::trust::no_tls_with_oneuptime;
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_http_kit::tls_error;
 use reqwest::header::{HeaderMap, CONTENT_TYPE, LOCATION, RETRY_AFTER};
 use reqwest::Client;
 use serde_json::{Map, Value};
@@ -262,7 +264,11 @@ impl IngestClient {
             let limit = shown_limit(limit);
             format!("No answer from OneUptime at {base} within {limit}")
         } else {
-            format!("Could not reach OneUptime at {base}: {}", root_cause(error))
+            let why = match tls_error(error) {
+                Some(reason) => no_tls_with_oneuptime(&reason),
+                None => root_cause(error),
+            };
+            format!("Could not reach OneUptime at {base}: {why}")
         })
     }
 }

@@ -14,6 +14,8 @@ testing = []
 
 [dependencies]
 openssl.workspace = true
+# Whether a certificate names a host.
+ou-connect.workspace = true
 parking_lot.workspace = true
 rustls-native-certs.workspace = true
 thiserror.workspace = true
