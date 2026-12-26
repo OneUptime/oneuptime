@@ -39,7 +39,7 @@ pub use mattermost_action_context::{
 use mattermost_channels::{find_channel, post_in_channel, teams_of_bot};
 pub use mattermost_channels::{MattermostBot, MattermostChannel};
 pub(crate) use mattermost_matrix::*;
-pub use mattermost_matrix::{answer_or_refusal, CheckedMattermostServer};
+pub use mattermost_matrix::{answer_or_refusal, json_answer, CheckedMattermostServer};
 
 use async_trait::async_trait;
 pub(super) use chrono::Utc;
