@@ -11,7 +11,7 @@ use ou_openstack::links::{
     LinkedHost, LinkedInstance, LinkedKubernetesCluster, LinkedKubernetesNode, LinkedService,
     ReachAcrossProducts, OPENSTACK_REACH_LIST_LIMIT,
 };
-use ou_telemetry::correlation::{entity_key, EntityType};
+use ou_telemetry::correlation::{canonicalize_entity_value, entity_key, EntityType};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -456,6 +456,8 @@ async fn read_kubernetes_nodes(
     Ok(nodes)
 }
 
+/// The services whose telemetry is of `names`, each as its items hold it, in lower case: the
+/// services themselves are spelled as they were first reported, or renamed since.
 async fn to_linked_services(
     pool: &PgPool,
     project_id: Uuid,
@@ -463,8 +465,8 @@ async fn to_linked_services(
 ) -> Result<Vec<LinkedService>, sqlx::Error> {
     let unique: Vec<String> = names
         .iter()
+        .map(|name| canonicalize_entity_value(name))
         .filter(|name| !name.is_empty())
-        .cloned()
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
@@ -474,7 +476,9 @@ async fn to_linked_services(
     let rows = sqlx::query(
         r#"SELECT "_id"::text AS "id", "name"
            FROM "Service"
-           WHERE "projectId" = $1 AND "name" = ANY($2::text[]) AND "deletedAt" IS NULL
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+             AND (LOWER("telemetryServiceName") = ANY($2::text[])
+                  OR ("telemetryServiceName" IS NULL AND LOWER("name") = ANY($2::text[])))
            LIMIT $3"#,
     )
     .bind(project_id)
