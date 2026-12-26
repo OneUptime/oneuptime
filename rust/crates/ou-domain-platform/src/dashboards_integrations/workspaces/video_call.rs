@@ -147,11 +147,7 @@ pub(in super::super) async fn video_call_connection_test(
                 );
             }
             Err(err) => {
-                tracing::warn!(error = %err, "Failed checking VideoCallConnection ownership.");
-                return json_error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed to verify video call connection.",
-                );
+                return db_error_response("Failed checking VideoCallConnection ownership.", &err);
             }
         };
 

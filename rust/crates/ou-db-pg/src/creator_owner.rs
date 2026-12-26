@@ -163,7 +163,7 @@ impl PgService {
                 "Undoing the create of a record its creator could not own failed."
             );
         }
-        Err(DbError::Database(format!(
+        Err(DbError::Failed(format!(
             "This {} was not created: your access lets you create only the {} you own, and you could not be made its owner. Please try again.",
             non_empty_or(table.singular_name, "record"),
             non_empty_or(table.plural_name, "records"),

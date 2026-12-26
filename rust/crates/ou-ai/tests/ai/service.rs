@@ -1212,7 +1212,7 @@ async fn a_failed_call_is_logged_in_words_that_quote_nothing(stores: &Stores) ->
     model.answer(Err(LlmError::Transport(unreachable.to_string())));
     let failed = service.execute_with_logging(ask("AI Chat")).await;
     assert!(
-        matches!(&failed, Err(DbError::Database(message)) if message == unreachable),
+        matches!(&failed, Err(DbError::Failed(message)) if message == unreachable),
         "{failed:?}"
     );
     let logs = stores.logs_of(PROJECT).await?;

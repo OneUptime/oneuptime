@@ -562,11 +562,7 @@ pub(crate) async fn post_draft_with_ai(
 
     match draft_detection_rule(llm, pool, project_id, user_id, description).await {
         Ok(draft) => Json(draft.to_json()).into_response(),
-        Err(error) => PlatformError::Thrown {
-            code: error.exception_code(),
-            message: error.to_string(),
-        }
-        .into_response(),
+        Err(error) => PlatformError::thrown(error).into_response(),
     }
 }
 

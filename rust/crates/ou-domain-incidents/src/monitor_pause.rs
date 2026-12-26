@@ -609,7 +609,7 @@ impl<'a> MonitorPauses<'a> {
                 {
                     return Ok(None);
                 }
-                Err(DbError::Database(message))
+                Err(DbError::Failed(message))
                     if message == MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE =>
                 {
                     tracing::warn!(

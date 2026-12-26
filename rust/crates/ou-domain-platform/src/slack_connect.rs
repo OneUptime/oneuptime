@@ -34,6 +34,8 @@ use ou_notifications::slack_home::{refresh_after_connect, SlackHomeRefreshContex
 use ou_notifications::workspace_app_health::{is_slack_client_error, SlackExchangeOutcome};
 use ou_notifications::workspace_app_outcomes;
 use ou_notifications::workspace_user_groups::organization::{self, OrganizationWorkspace};
+use ou_runtime::requests::answer_unexplained;
+use ou_wire::ErrorField;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -752,7 +754,7 @@ pub(crate) async fn install_url(
     .await
     {
         Ok(created) => created,
-        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err),
+        Err(err) => return answer_unexplained(err, ErrorField::Message),
     };
     // The app asks for no user scopes: OneUptime acts with the bot's token,
     // and Slack names who installed it all the same (`authed_user.id`).
@@ -832,7 +834,7 @@ pub(crate) async fn sign_in_url(
     .await
     {
         Ok(created) => created,
-        Err(err) => return json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err),
+        Err(err) => return answer_unexplained(err, ErrorField::Message),
     };
     let url = format!(
         "{SIGN_IN_AUTHORIZE_URL}?response_type=code&scope={}&client_id={}&redirect_uri={}&state={}",

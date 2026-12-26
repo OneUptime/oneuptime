@@ -180,7 +180,7 @@ async fn a_page_handed_over_before_it_is_written_is_refused() -> TestResult {
         .dispatch_page(PROJ, "run", MEMBER, "On-Call Page")
         .await
     {
-        Err(DomainError::Internal(message)) => assert_eq!(message, PAGE_NOT_WRITTEN_MESSAGE),
+        Err(DomainError::Failed(message)) => assert_eq!(message, PAGE_NOT_WRITTEN_MESSAGE),
         other => return Err(format!("{other:?}").into()),
     }
     Ok(())

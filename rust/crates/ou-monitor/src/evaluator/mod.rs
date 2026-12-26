@@ -361,7 +361,7 @@ impl MonitorStatusWriter for CoreStatusWriter {
             {
                 Ok(StatusWrite::AlreadySet)
             }
-            Err(DomainError::Internal(message))
+            Err(DomainError::Failed(message))
                 if message == MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE =>
             {
                 Ok(StatusWrite::Locked)

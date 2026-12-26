@@ -459,6 +459,13 @@ fn plain_answer(text: String) -> RemediationPressOutcome {
     }
 }
 
+/// What is said when a fix could not be approved for a reason of the server's own, which goes to
+/// its log.
+fn could_not_approve(suggestion_id: Uuid, error: &str) -> RemediationPressOutcome {
+    tracing::error!(%suggestion_id, %error, "could not approve remediation suggestion from chat");
+    plain_answer("Could not approve this fix right now. Please try again in a minute.".to_owned())
+}
+
 fn fix_subject_words(incident_id: Option<Uuid>, alert_id: Option<Uuid>) -> &'static str {
     if incident_id.is_some() {
         "the incident"
@@ -631,6 +638,9 @@ impl RemediationApprovalPresses for AiRemediationApprovalPresses {
                                 alert_id: loaded.fix.alert_id,
                             }
                         }
+                    }
+                    Err((http::StatusCode::INTERNAL_SERVER_ERROR, error)) => {
+                        could_not_approve(value.suggestion_id, &error)
                     }
                     Err((status, msg)) => {
                         if status == http::StatusCode::CONFLICT

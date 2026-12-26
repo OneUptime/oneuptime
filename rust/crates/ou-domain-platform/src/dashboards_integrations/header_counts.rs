@@ -132,10 +132,11 @@ pub(crate) fn map_db_error(err: DbError) -> PlatformError {
         | DbError::PaymentRequired(msg)
         | DbError::SsoRequired(msg) => PlatformError::NotAuthorized(msg),
         DbError::NotFound(msg) | DbError::TenantNotFound(msg) => PlatformError::NotFound(msg),
-        DbError::TooManyRequests(msg)
-        | DbError::Database(msg)
-        | DbError::ServiceUnavailable(msg)
-        | DbError::QueryTimeout(msg) => PlatformError::Internal(msg),
+        DbError::Database(why) => PlatformError::Internal(why),
+        said => PlatformError::Refused {
+            code: said.exception_code(),
+            message: said.to_string(),
+        },
     }
 }
 

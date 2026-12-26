@@ -189,10 +189,8 @@ async fn connected(
 
 fn unavailable(error: &sqlx::Error) -> Response {
     tracing::error!(error = %error, "the project's Slack connection could not be read or written");
-    PlatformError::Internal(
-        "The project's Slack connection could not be read. Please try again.".into(),
-    )
-    .into_response()
+    PlatformError::failed("The project's Slack connection could not be read. Please try again.")
+        .into_response()
 }
 
 /// Sets the keys of `fields` in the connection's `miscData`, and nothing else

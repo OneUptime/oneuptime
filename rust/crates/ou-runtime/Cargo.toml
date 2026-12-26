@@ -8,8 +8,9 @@ license.workspace = true
 workspace = true
 
 [features]
-# What a process prints to its log (`ou_runtime::testing`), for the tests of the crates above.
-testing = []
+# What a process prints to its log, and answers a request with (`ou_runtime::testing`), for the
+# tests of the crates above.
+testing = ["dep:tower"]
 
 [dependencies]
 ou-config.workspace = true
@@ -24,6 +25,7 @@ rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+tower = { workspace = true, optional = true }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

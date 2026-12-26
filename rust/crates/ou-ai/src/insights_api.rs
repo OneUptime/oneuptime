@@ -706,7 +706,7 @@ pub(crate) async fn ai_insight_deploy_regression_revert(
         .map_err(|_| AiError::BadData(INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE.to_string()))?;
 
     let code_tasks = state.code_tasks().ok_or_else(|| {
-        AiError::Internal("Code tasks are not configured on this server.".to_string())
+        AiError::Failed("Code tasks are not configured on this server.".to_string())
     })?;
     let code_repository_id = body.get("codeRepositoryId").and_then(Value::as_str);
 
@@ -878,7 +878,7 @@ async fn read_stored_connection(
     let service = state
         .pipeline_store
         .pg_service()
-        .ok_or_else(|| AiError::Internal("This server cannot read AI connections.".to_string()))?;
+        .ok_or_else(|| AiError::Failed("This server cannot read AI connections.".to_string()))?;
     let table = ou_db_pg::metadata::find_table("LlmObservabilityConnection").ok_or_else(|| {
         AiError::Internal("No table is named LlmObservabilityConnection.".to_string())
     })?;
@@ -967,7 +967,7 @@ pub(crate) async fn llm_observability_connection_test(
         };
     let transport = state
         .llm_connector_transport()
-        .ok_or_else(|| AiError::Internal("This server cannot reach AI providers.".to_string()))?;
+        .ok_or_else(|| AiError::Failed("This server cannot reach AI providers.".to_string()))?;
     let result = test_connection(&settings, transport.as_ref(), Utc::now(), None).await;
     Ok(Json(serde_json::to_value(result).unwrap_or(Value::Null)))
 }
@@ -993,9 +993,9 @@ pub(crate) async fn llm_observability_connection_read_now(
     let service = state
         .pipeline_store
         .pg_service()
-        .ok_or_else(|| AiError::Internal("This server cannot read AI connections.".to_string()))?;
+        .ok_or_else(|| AiError::Failed("This server cannot read AI connections.".to_string()))?;
     let pool = state.pipeline_store.pg_pool().cloned().ok_or_else(|| {
-        AiError::Internal("This server cannot queue a read of an AI connection.".to_string())
+        AiError::Failed("This server cannot queue a read of an AI connection.".to_string())
     })?;
     let table = ou_db_pg::metadata::find_table("LlmObservabilityConnection").ok_or_else(|| {
         AiError::Internal("No table is named LlmObservabilityConnection.".to_string())

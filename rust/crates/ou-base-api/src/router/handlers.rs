@@ -184,6 +184,10 @@ pub(super) fn csv_response(csv_text: String) -> Response {
 /// as the driver threw it) is answered as unexplained (`sendUnexplainedError`): its detail is
 /// the server's, and is kept in the log.
 pub fn route_error_answer(err: &DbError, request_id: Option<&str>) -> WireErrorResponse {
+    error_answer(err, ErrorField::Error, request_id)
+}
+
+fn error_answer(err: &DbError, field: ErrorField, request_id: Option<&str>) -> WireErrorResponse {
     match err {
         DbError::Database(detail) => {
             tracing::error!(
@@ -194,20 +198,21 @@ pub fn route_error_answer(err: &DbError, request_id: Option<&str>) -> WireErrorR
             build_error_response(
                 ExceptionCode::ServerException,
                 "",
-                ErrorField::Error,
+                field,
                 None,
                 request_id,
                 None,
             )
         }
-        other => other.to_wire_error(ErrorField::Error, request_id),
+        other => other.to_wire_error(field, request_id),
     }
 }
 
 /// What `Response.sendErrorResponse` answers a refusal of `UserMiddleware` or
 /// `McpDelegationAuthorization` with: the reason in `message`, beside what the exception adds.
+/// A failure of the database's own is unexplained here too, where Node showed the driver's words.
 pub fn middleware_error_answer(err: &DbError, request_id: Option<&str>) -> WireErrorResponse {
-    err.to_wire_error(ErrorField::Message, request_id)
+    error_answer(err, ErrorField::Message, request_id)
 }
 
 fn wire_response(wire: WireErrorResponse) -> Response {
@@ -238,7 +243,7 @@ pub(super) fn fault_of_db_error(err: &DbError) -> (FaultClass, &'static str) {
         DbError::Conflict(_) => (FaultClass::ExpectedDenial, "ConflictException"),
         DbError::NotAuthorized(_) => (FaultClass::ExpectedDenial, "NotAuthorizedException"),
         DbError::TooManyRequests(_) => (FaultClass::ExpectedDenial, "TooManyRequestsException"),
-        DbError::Database(_) => (FaultClass::CodeFault, "ServerException"),
+        DbError::Database(_) | DbError::Failed(_) => (FaultClass::CodeFault, "ServerException"),
         DbError::ServiceUnavailable(_) => {
             (FaultClass::Infrastructure, "ServiceUnavailableException")
         }

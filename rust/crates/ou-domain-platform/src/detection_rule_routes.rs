@@ -77,9 +77,10 @@ impl<'a> Asker<'a> {
         state: &'a PlatformDomainState,
         headers: &'a RequestHeaders,
     ) -> Result<Self, PlatformError> {
-        let pool = state.store.pg_pool().ok_or_else(|| {
-            PlatformError::Internal("The project's database is not reachable.".to_string())
-        })?;
+        let pool = state
+            .store
+            .pg_pool()
+            .ok_or_else(|| PlatformError::failed("The project's database is not reachable."))?;
         let props = headers.props()?;
         let project = props
             .normalized_tenant_id()
@@ -154,9 +155,10 @@ async fn clickhouse_rows(
     state: &PlatformDomainState,
     stmt: impl FnOnce(&ClickHouseClient) -> Statement,
 ) -> Result<Vec<Value>, PlatformError> {
-    let client = state.store.clickhouse_client().ok_or_else(|| {
-        PlatformError::Internal("The project's security events are not reachable.".to_string())
-    })?;
+    let client = state
+        .store
+        .clickhouse_client()
+        .ok_or_else(|| PlatformError::failed("The project's security events are not reachable."))?;
     let stmt = stmt(client);
     check_read_fits(&stmt).map_err(bad_data)?;
     client
