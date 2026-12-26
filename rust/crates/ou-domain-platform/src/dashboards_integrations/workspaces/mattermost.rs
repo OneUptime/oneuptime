@@ -25,8 +25,8 @@ use ou_crypto::encrypt as encrypt_secret;
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::PgService;
 use ou_notifications::chat_members::{
-    member_for_record, member_in_project, project_of_record, ChatMember, ChatRecordKind,
-    ChatRefusal, ChatWorkspace, TRY_AGAIN_MESSAGE,
+    assert_table_is_on, member_for_record, member_in_project, project_of_record, ChatMember,
+    ChatRecordKind, ChatRefusal, ChatWorkspace, TRY_AGAIN_MESSAGE,
 };
 use ou_notifications::chat_record_moves::{RecordMove, RecordMoves};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
@@ -1211,7 +1211,7 @@ async fn mattermost_connection_of(
 
 /// Hands a press on a public note's message to what decides public notes, as the member the
 /// Mattermost account is connected to in the note's project: that project, and what it came to.
-/// An error is what they are told instead.
+/// An error is what they are told instead, first of all that the record's product is off.
 async fn press_public_note(
     state: &PlatformDomainState,
     pool: &PgPool,
@@ -1222,15 +1222,13 @@ async fn press_public_note(
     let value = read_public_note_approval_value(&pressed.value, &state.config.token_signing_key)
         .ok_or_else(|| installation_brand().text(UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE))?;
     let workspace = ChatWorkspace::Mattermost(&pressed.team_id);
-    let member = member_in_project(
-        pool,
-        state.auth_resolver.as_deref(),
-        workspace,
-        value.project_id,
-        mattermost_user_of(payload),
-    )
-    .await;
-    let member = match member {
+    let products = state.server_products.read().clone();
+    let member = async {
+        assert_table_is_on(products.as_ref(), value.kind.record_kind().table()).await?;
+        let (auth, person) = (state.auth_resolver.as_deref(), mattermost_user_of(payload));
+        member_in_project(pool, auth, workspace, value.project_id, person).await
+    };
+    let member = match member.await {
         Ok(member) => member,
         Err(refusal) => {
             return Err(refused_in(state, pool, pressed, Some(value.project_id), &refusal).await);
@@ -1492,11 +1490,17 @@ async fn member_of_press(
     kind: ChatRecordKind,
     action: &str,
 ) -> Result<ChatMember, ChatRefusal> {
-    let auth = state.auth_resolver.as_deref();
-    let workspace = ChatWorkspace::Mattermost(&pressed.team_id);
-    let person = mattermost_user_of(payload);
-    let record_id = record_of(pressed);
-    member_for_record(pool, auth, workspace, person, kind, record_id, action).await
+    let products = state.server_products.read().clone();
+    member_for_record(
+        pool,
+        state.auth_resolver.as_deref(),
+        products.as_ref(),
+        ChatWorkspace::Mattermost(&pressed.team_id),
+        mattermost_user_of(payload),
+        (kind, record_of(pressed)),
+        action,
+    )
+    .await
 }
 
 /// The record a button or a form is about. What is no id names no record.

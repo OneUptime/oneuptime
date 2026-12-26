@@ -786,6 +786,43 @@ async fn who_is_not_connected_is_asked_to_connect_by_a_card() -> TestResult {
     Ok(())
 }
 
+/// While a product is switched off on the server, each button of its records' cards says so to
+/// whoever presses it, and does nothing else: nobody is asked to connect an account for it.
+#[tokio::test]
+async fn a_card_of_a_product_that_is_switched_off_says_so() -> TestResult {
+    let chat = ou_testkit::or_skip!(Chat::on_a_server_with("monitors", None).await?);
+    let w = &chat.on_call;
+    let [incident, alert, _, _, event] = w.one_of_each().await?;
+    for (record, action_id, product) in [
+        (incident, "AcknowledgeIncident", "Incidents"),
+        (incident, "ResolveIncident", "Incidents"),
+        (incident, "ViewAddIncidentNote", "Incidents"),
+        (incident, "ViewExecuteIncidentOnCallPolicy", "Incidents"),
+        (alert, "AcknowledgeAlert", "Alerts"),
+        (
+            event,
+            "MarkScheduledMaintenanceAsOngoing",
+            "Scheduled Maintenance",
+        ),
+    ] {
+        let button = button(action_id, &record.id.to_string());
+        let off = format!("{product} is switched off on this server. A server admin can switch");
+        // Fay has connected no account.
+        for account in ["U0ADA", "U0FAY"] {
+            let told = chat.answer_to(chat.presses(account, OPS, &button, false));
+            let told = told.await?;
+            assert_eq!(told["response_type"], "ephemeral");
+            assert!(said(&told).starts_with(&off), "{action_id}: {told}");
+            assert!(buttons(&told).is_empty(), "{action_id}: {told}");
+        }
+    }
+    w.settle().await;
+    assert!(chat.slack.sent("views.open").is_empty());
+    let acknowledged = w.moved_by(Kind::Incident, incident.id, State::Acknowledged);
+    assert!(acknowledged.await?.is_empty());
+    Ok(())
+}
+
 /// Every button a card or a message in Slack ever had, of this server and of older ones, does
 /// something: it opens a form, or whoever presses it is told what came of it. Only one that nobody
 /// knows any more is said to work no longer. Those that open a page ask nothing of the server.

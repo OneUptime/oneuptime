@@ -577,6 +577,31 @@ async fn who_is_not_connected_is_asked_to_connect_by_a_card_in_teams() -> TestRe
     Ok(())
 }
 
+/// While a product is switched off on the server, each button of its records' cards says so to
+/// whoever presses it, connected or not, and does nothing else.
+#[tokio::test]
+async fn a_card_of_a_product_that_is_switched_off_says_so_in_teams() -> TestResult {
+    let teams = ou_testkit::or_skip!(Teams::on_a_server_with("monitors", None).await?);
+    let w = &teams.on_call;
+    let [incident, alert, ..] = w.one_of_each().await?;
+    for (record, action_id, product) in [
+        (incident, "AcknowledgeIncident", "Incidents"),
+        (incident, "ResolveIncident", "Incidents"),
+        (incident, "ViewAddIncidentNote", "Incidents"),
+        (alert, "AcknowledgeAlert", "Alerts"),
+    ] {
+        let off = format!("{product} is switched off on this server. A server admin can switch");
+        for person in [ADA, FAY] {
+            let answer = teams.opens(person, action_id, record.id).await?;
+            assert!(told(&answer).starts_with(&off), "{action_id}: {answer}");
+            assert!(buttons(&answer).is_empty(), "{action_id}: {answer}");
+        }
+    }
+    let acknowledged = w.moved_by(Kind::Incident, incident.id, State::Acknowledged);
+    assert!(acknowledged.await?.is_empty());
+    Ok(())
+}
+
 /// Every button and every card in Teams that asks something of the server is answered: with a
 /// form, or by telling whoever pressed what came of it. Those of older cards do what they said.
 #[tokio::test]

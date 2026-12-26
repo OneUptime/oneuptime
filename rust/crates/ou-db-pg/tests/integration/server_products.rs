@@ -11,12 +11,12 @@
 
 use ou_config::EnvSource;
 use ou_db_pg::server_products::{
-    off_from_on, off_product_of_record_table, off_reason_in, parse_server_products_settings,
-    parse_server_products_starting_value, preset_of, product_off_message, products_of_record_table,
-    server_products_off, switchable_products, OffProduct, ProductKey, ServerProductOffReason,
-    ServerProducts, ServerProductsOff, ServerProductsPreset, ServerProductsSettings,
-    ServerProductsSource, OFF_PRODUCTS_CACHE_TTL_MS, PRODUCT_RECORD_TABLES,
-    TELEMETRY_INGESTION_PRODUCTS,
+    is_product_off_message, off_from_on, off_product_of_record_table, off_reason_in,
+    parse_server_products_settings, parse_server_products_starting_value, preset_of,
+    product_off_message, products_of_record_table, server_products_off, switchable_products,
+    OffProduct, ProductKey, ServerProductOffReason, ServerProducts, ServerProductsOff,
+    ServerProductsPreset, ServerProductsSettings, ServerProductsSource, OFF_PRODUCTS_CACHE_TTL_MS,
+    PRODUCT_RECORD_TABLES, TELEMETRY_INGESTION_PRODUCTS,
 };
 use ou_db_pg::{
     find_table, DbError, DeleteBy, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor,
@@ -240,7 +240,17 @@ fn a_refusal_says_what_node_says() -> TestResult {
             product: product(&case["product"])?,
             reason: reason(&case["reason"])?,
         };
-        assert_eq!(json!(product_off_message(off)), case["message"]);
+        let message = product_off_message(off);
+        assert_eq!(json!(message), case["message"]);
+        assert!(is_product_off_message(&message), "{message}");
+    }
+    // Words of something else, even about a product, are not taken for it.
+    for other in [
+        "",
+        "Not Authorized",
+        "Incidents is switched off on this server.",
+    ] {
+        assert!(!is_product_off_message(other), "{other}");
     }
     Ok(())
 }

@@ -14,6 +14,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_cache::LocalCacheBackend;
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
@@ -651,6 +652,41 @@ async fn somebody_who_may_not_act_in_the_project_now_saves_nothing_and_is_told_w
     // Told once: the next look leaves them be.
     assert_eq!(w.run().await?, 0);
     assert_eq!(w.said().len(), 2);
+    Ok(())
+}
+
+/// While Incidents is switched off on the server, a message that is pinned in an incident's
+/// channel is not saved: whoever pinned it is told so, connected or not.
+#[tokio::test]
+async fn a_pin_about_a_product_that_is_switched_off_saves_nothing_in_microsoft_teams() -> TestResult
+{
+    let (_db, mut w) = ou_testkit::or_skip!(world().await?);
+    let products = ServerProducts::new(Arc::clone(&w.service), "monitors", false);
+    let service = (*w.service).clone().with_server_products(products);
+    w.deps.service = Arc::new(service);
+    let now = Utc::now();
+    w.post(
+        INCIDENT_CHANNEL,
+        message(
+            "100",
+            "<p>Rolling back</p>",
+            now - Duration::minutes(5),
+            &[
+                reaction("📌", "aad-ada", "Ada", now - Duration::minutes(2)),
+                reaction("📌", "aad-zoe", "Zoe", now - Duration::minutes(1)),
+            ],
+        ),
+    );
+
+    assert_eq!(w.run().await?, 0);
+
+    assert!(w.notes("IncidentInternalNote").await?.is_empty());
+    let said = w.said();
+    assert_eq!(said.len(), 2, "{said:?}");
+    for (_, text) in &said {
+        let off = "Incidents is switched off on this server. A server admin can switch";
+        assert!(text.contains(off), "{said:?}");
+    }
     Ok(())
 }
 

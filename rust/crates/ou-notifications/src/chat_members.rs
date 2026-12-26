@@ -6,6 +6,8 @@
 //! The only link from a chat account to a OneUptime person is the account they connected
 //! (`WorkspaceUserAuthToken`), in a project connected to the same workspace. So:
 //!
+//! - what is asked of a record whose product is switched off on the server is refused before
+//!   anything else, whoever asks ([`assert_table_is_on`]);
 //! - an account that is not connected in the project is refused, and asked to connect;
 //! - a connected account acts as the member it belongs to in the project now: an accepted
 //!   membership read from the database rather than from anything kept of it, neither the
@@ -22,6 +24,7 @@
 use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_base_api::AuthResolver;
 use ou_db_pg::record_privacy::{kind_of, should_bypass_record_privacy};
+use ou_db_pg::server_products::{is_product_off_message, ServerProducts};
 use ou_db_pg::table_permission::refused_column;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceType};
 use ou_db_pg::{
@@ -591,19 +594,35 @@ pub async fn project_of_record(
         .await
 }
 
+/// Refuses what is asked in a chat of a record in `table_name` while its product is switched off
+/// on the server, in the words the Dashboard and the API use (Node's `WorkspaceProductRefusal`).
+/// It is asked before anything is read, so nobody is asked to connect an account first.
+pub async fn assert_table_is_on(
+    products: Option<&ServerProducts>,
+    table_name: &str,
+) -> Result<(), ChatRefusal> {
+    let Some(products) = products else {
+        return Ok(());
+    };
+    let is_on = products.assert_record_table_is_on(table_name).await;
+    is_on.map_err(|off| ChatRefusal::Said(off.to_string()))
+}
+
 /// The member `chat_user_id` acts as on the record `record_id` of `kind`: in the record's own
 /// project, which must be connected to `workspace` - a button acts in the project of the record
 /// it is about. A record that is gone, or of a project this workspace is not connected to, is
-/// answered as not found, so a press tells nothing of another project.
+/// answered as not found, so a press tells nothing of another project. While the records' product
+/// is off, that is what everybody is told.
 pub async fn member_for_record(
     pool: &PgPool,
     auth: Option<&dyn AuthResolver>,
+    products: Option<&ServerProducts>,
     workspace: ChatWorkspace<'_>,
     chat_user_id: &str,
-    kind: ChatRecordKind,
-    record_id: Uuid,
+    (kind, record_id): (ChatRecordKind, Uuid),
     action: &str,
 ) -> Result<ChatMember, ChatRefusal> {
+    assert_table_is_on(products, kind.table()).await?;
     let project_id = project_of_record(pool, kind, record_id).await;
     let Some(project_id) = project_id.map_err(|e| unreadable(&e))? else {
         return Err(not_found_refusal(kind, action));
@@ -762,6 +781,10 @@ pub fn write_refusal(error: DbError, action: &str) -> ChatRefusal {
             ChatRefusal::Said(format!("Could not {action}: {PICK_IT_AGAIN}"))
         }
         DbError::BadData(message) if is_column_refused => lacks_permission(message),
+        // A product that is off is no permission they lack.
+        DbError::Forbidden(message) if is_product_off_message(&message) => {
+            ChatRefusal::Said(message)
+        }
         DbError::NotAuthorized(message) | DbError::Forbidden(message) => lacks_permission(message),
         DbError::PaymentRequired(message) => ChatRefusal::Said(message),
         DbError::BadData(message) | DbError::NotFound(message) | DbError::Conflict(message) => {
@@ -1018,6 +1041,9 @@ pub(crate) async fn find_as_member(
 mod tests {
     use super::*;
     use ou_db_pg::refusal_message;
+    use ou_db_pg::server_products::{
+        product_off_message, OffProduct, ProductKey, ServerProductOffReason,
+    };
     use std::sync::Arc;
 
     #[test]
@@ -1074,6 +1100,25 @@ mod tests {
             write_refusal(DbError::BadData(gone), "declare the incident"),
             ChatRefusal::Said(
                 "Could not declare the incident: One of the values you picked (a monitor, label, on-call policy, severity or status) is not available in this project any more. Please pick it again.".to_owned()
+            )
+        );
+        // No permission is missing while the product is off: its own words say it all.
+        let off = product_off_message(OffProduct {
+            product: ProductKey::Incidents,
+            reason: ServerProductOffReason::SwitchedOff,
+        });
+        assert_eq!(
+            write_refusal(DbError::Forbidden(off.clone()), "acknowledge this incident"),
+            ChatRefusal::Said(off)
+        );
+        assert_eq!(
+            write_refusal(
+                DbError::Forbidden("Not from here.".to_owned()),
+                "acknowledge this incident"
+            ),
+            ChatRefusal::Said(
+                "You do not have permission to acknowledge this incident. Not from here."
+                    .to_owned()
             )
         );
         // Something passing is no answer about the person: they are asked to try again, and
@@ -1248,10 +1293,10 @@ mod tests {
             let res = member_for_record(
                 &pool,
                 None,
+                None,
                 ChatWorkspace::Slack("T1"),
                 "U1",
-                kind,
-                Uuid::new_v4(),
+                (kind, Uuid::new_v4()),
                 "open",
             )
             .await;

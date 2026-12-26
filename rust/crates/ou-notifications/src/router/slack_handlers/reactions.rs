@@ -8,7 +8,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::answer::{SlackPlace, SlackSender};
-use crate::chat_members::{connected_projects, member_in_project, ChatRefusal, ChatWorkspace};
+use crate::chat_members::{
+    assert_table_is_on, connected_projects, member_in_project, ChatRefusal, ChatWorkspace,
+};
 use crate::chat_reaction_notes::{MessagePlace, NoteAsked, NoteKind, Saving};
 use crate::connect_requests::{
     ConnectPress, WorkspacePendingAction, WorkspacePendingActionKind, WorkspacePendingMessage,
@@ -90,7 +92,12 @@ async fn save(
         return Ok(());
     }
     let (auth, person) = (state.auth_resolver.as_deref(), reaction.user_id.as_str());
-    let saving = match member_in_project(pool, auth, in_slack, record.project_id, person).await {
+    let member = async {
+        let table = record.kind.chat_kind().table();
+        assert_table_is_on(state.server_products.as_ref(), table).await?;
+        member_in_project(pool, auth, in_slack, record.project_id, person).await
+    };
+    let saving = match member.await {
         Ok(member) => match notes.may_add(&member, &note).await {
             Ok(()) => saver.save(&member, &note).await?,
             Err(refusal) => Some(Saving::refused(refusal, in_slack)?),

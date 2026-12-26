@@ -20,6 +20,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_markdown::{FeedMarkdown, MarkdownText};
 use ou_notifications::chat_ai::{
@@ -1560,5 +1561,62 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
         assert!(is_open(), "no form for {typed}");
     }
 
+    Ok(())
+}
+
+/// While Incidents is switched off on the server, a press on the message of an incident's public
+/// note is answered with that, connected or not, and decides nothing.
+#[tokio::test]
+async fn a_press_on_a_public_note_of_a_product_that_is_switched_off_says_so() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    // Nobody listens there.
+    let nowhere = "http://127.0.0.1:1";
+    let teams = ("TENANT_OFF", "AAD_ADA");
+    let seeded = seed_workspace_project(&pool, "T_OFF", "U_ADA", teams.0, teams.1, nowhere).await?;
+    let signing_key = "the-signing-key";
+    let note_presses = Arc::new(RecordedNotePresses::default());
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let products = ServerProducts::new(Arc::clone(&service), "monitors", false);
+    let state = NotificationRouterState {
+        slack_signing_secret: Some(SLACK_SECRET.to_owned()),
+        slack_client: Some(Arc::new(SlackClient::new(nowhere, false))),
+        token_signing_key: Some(signing_key.to_owned()),
+        public_note_approvals: Some(Arc::clone(&note_presses) as _),
+        server_products: Some(products),
+        ..NotificationRouterState::default()
+    }
+    .with_pg_stores(pool.clone(), service, None);
+    let app = router(state);
+    let note = PublicNoteApprovalValue {
+        kind: PublicNoteKind::Incident,
+        project_id: seeded.project_id,
+        record_id: seeded.incident_id,
+        note_id: Uuid::new_v4(),
+        submitted_at: "2026-12-23T01:00:00.000Z".to_owned(),
+        step_id: Uuid::new_v4().to_string(),
+        is_final: true,
+        is_edit: false,
+        text_digest: public_note_text_digest("We are investigating checkout errors."),
+    };
+    let note = encode_public_note_approval_value(&note, signing_key);
+    for (at, account) in [(1, "U_ADA"), (2, "U_NOBODY")] {
+        let press = json!({
+            "type": "block_actions",
+            "team": { "id": "T_OFF" },
+            "user": { "id": account },
+            "channel": { "id": "C_OPS" },
+            "actions": [{ "action_id": "ApprovePublicNote", "value": note }]
+        });
+        let (path, sent) = ("/api/slack/actions", press.to_string());
+        let told = signed_slack(&app, path, "application/json", &sent, at).await?;
+        assert_eq!(told.status, StatusCode::OK);
+        let told = told.text();
+        let off = "Incidents is switched off on this server. A server admin can switch";
+        assert!(told.contains(off), "{account}: {told}");
+    }
+    assert!(note_presses.0.lock().is_empty());
     Ok(())
 }

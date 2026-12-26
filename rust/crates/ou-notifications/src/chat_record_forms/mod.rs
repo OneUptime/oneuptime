@@ -29,8 +29,8 @@ pub(crate) use note::{notes_of, public_notes_of};
 use crate::chat_answers::{bold_link, ChatAnswer, PressedRecord};
 use crate::chat_create::ListChoice;
 use crate::chat_members::{
-    assert_may_create, create_as_member, not_found_refusal, read_as_member, unreadable, ChatMember,
-    ChatRecordKind, ChatRefusal,
+    assert_may_create, assert_table_is_on, create_as_member, not_found_refusal, read_as_member,
+    unreadable, ChatMember, ChatRecordKind, ChatRefusal,
 };
 use crate::chat_reader::{ChatReader, Row};
 use crate::connect_requests::WorkspaceConnectRequestAgainKind;
@@ -478,14 +478,9 @@ impl<'a> RecordForms<'a> {
 
     /// One form, when the products it is about are on.
     async fn about(&self, press: FormPress, id: Uuid) -> Result<FormAbout<'a>, ChatRefusal> {
-        if let Some(products) = self.products {
-            let runs = (press.form == RecordForm::OnCallPolicies).then_some(policies::RUNS);
-            for table in runs.into_iter().chain([press.kind.table()]) {
-                products
-                    .assert_record_table_is_on(table)
-                    .await
-                    .map_err(|off| ChatRefusal::Said(off.to_string()))?;
-            }
+        let runs = (press.form == RecordForm::OnCallPolicies).then_some(policies::RUNS);
+        for table in runs.into_iter().chain([press.kind.table()]) {
+            assert_table_is_on(self.products, table).await?;
         }
         Ok(FormAbout {
             forms: *self,
