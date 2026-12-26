@@ -17,8 +17,10 @@ use crate::service_resolution::SERVICE_COLORS;
 /// again when it hears of one.
 pub const CLOUD_STREAM_GENERATION_NAMESPACE: &str = "cloud-stream-connection-generation";
 
-const CONNECTION_FOR_SERVICE_SQL: &str = r#"SELECT c."projectId"::text AS project_id, c.name AS conn_name, c."serviceId"::text AS service_id, s.name AS service_name FROM "CloudConnection" c LEFT JOIN "Service" s ON s._id = c."serviceId" AND s."deletedAt" IS NULL WHERE c._id = $1::uuid AND c."deletedAt" IS NULL LIMIT 1"#;
-const FIND_SERVICE_BY_NAME_SQL: &str = r#"SELECT _id::text FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = LOWER($2) LIMIT 1"#;
+/// A connection, and its service by the name that telemetry finds that by: it stays when a person
+/// calls the service otherwise.
+const CONNECTION_FOR_SERVICE_SQL: &str = r#"SELECT c."projectId"::text AS project_id, c.name AS conn_name, c."serviceId"::text AS service_id, COALESCE(s."telemetryServiceName", s.name) AS service_name FROM "CloudConnection" c LEFT JOIN "Service" s ON s._id = c."serviceId" AND s."deletedAt" IS NULL WHERE c._id = $1::uuid AND c."deletedAt" IS NULL LIMIT 1"#;
+const FIND_SERVICE_BY_NAME_SQL: &str = r#"SELECT _id::text FROM "Service" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND (LOWER(name) = LOWER($2) OR LOWER("telemetryServiceName") = LOWER($2)) LIMIT 1"#;
 const CREATE_SERVICE_SQL: &str = r#"INSERT INTO "Service" ("projectId", name, slug, description, "telemetryServiceName", "serviceColor", version, "createdByActorType") VALUES ($1::uuid, $2, $3, $5, $2, $4, 1, 'System') RETURNING _id::text"#;
 const LINK_CONNECTION_SERVICE_SQL: &str = r#"UPDATE "CloudConnection" SET "serviceId" = $1::uuid WHERE _id = $2::uuid AND "deletedAt" IS NULL"#;
 
@@ -187,6 +189,15 @@ mod tests {
         assert_eq!(reused.as_deref(), Some("prod"));
         // The workflows that wait for a new service started on it once.
         assert_eq!(told.created("Service").len(), 1);
+
+        // A person calls the service otherwise: its telemetry finds it as before.
+        sqlx::query(
+            r#"UPDATE "Service" SET "name" = 'Production' WHERE "telemetryServiceName" = 'prod'"#,
+        )
+        .execute(&pool)
+        .await?;
+        let renamed = ensure_cloud_connection_service(&pool, &conn1.to_string()).await?;
+        assert_eq!(renamed.as_deref(), Some("prod"));
 
         // Second connection with the same name gets disambiguated ("prod 2").
         let second = ensure_cloud_connection_service(&pool, &conn2.to_string()).await?;
