@@ -391,7 +391,7 @@ pub async fn run_network_device_diagnostic(
                 None => reach.failure_cause.unwrap_or_default(),
             };
             let mut result = json!({ "isOnline": reach.is_online, "failureCause": cause });
-            if let Some(packets) = ping_response.filter(|_| reach.ping_fallback.is_none()) {
+            if let Some(packets) = ping_response {
                 result["pingResponse"] = json!(packets);
             }
             Some(json!({

@@ -261,6 +261,38 @@ async fn a_share_is_told_with_the_kind_of_profile_that_it_is_of() -> TestResult 
     Ok(())
 }
 
+/// Issue #18715: a probe that cannot send pings connects to a port of the device instead.
+#[tokio::test]
+async fn a_connection_made_in_place_of_a_ping_has_no_time_and_no_loss_to_tell() -> TestResult {
+    for is_reachable in [true, false] {
+        let check = json!({
+            "monitorType": "Network Device",
+            "check": {
+                "isOnline": is_reachable,
+                "pingResponse": { "isReachable": is_reachable },
+                "pingFallback": { "port": 80, "cause": "no-icmp-on-probe", "reason": "" },
+            },
+        });
+        for (check_on, was) in [
+            (
+                "ICMP Response Time (in ms)",
+                "ICMP response time was not recorded.",
+            ),
+            (
+                "ICMP Packet Loss (in %)",
+                "ICMP packet loss was not recorded.",
+            ),
+        ] {
+            let filter = json!({ "checkOn": check_on, "filterType": "Less Than", "value": 1 });
+            let told = told(&check, &filter, Utc::now()).await?;
+            assert_eq!(told["met"], false, "{told}");
+            let expected = format!("{was} (expected to be less than 1).");
+            assert_eq!(told["message"], expected, "{is_reachable}");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_log_says_what_each_filter_found_and_what_was_expected() -> TestResult {
     let (mut judged, mut others) = (0, Vec::new());
