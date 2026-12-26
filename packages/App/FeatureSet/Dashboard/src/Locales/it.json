@@ -39284,6 +39284,7 @@
   "Read numbers where present": "Read numbers where present",
   "Read on-call policies and schedules. Change nothing.": "Leggere le policy e le pianificazioni di reperibilità. Non modificare nulla.",
   "Read only": "Sola lettura",
+  "Read only {{read}} documents of {{index}}: the values of more of them would take over {{size}} MB of memory.": "La scansione ha letto solo {{read}} dei documenti di {{index}}: i valori di altri documenti occuperebbero più di {{size}} MB di memoria.",
   "Read operations": "Operazioni di lettura",
   "Read operations per second (IOPS) in the latest report, computed by the array itself. Shows a dash if it has not reported recently.": "Operazioni di lettura al secondo (IOPS) nell'ultimo rapporto, calcolate dall'array stesso. Mostra un trattino se non ha inviato dati di recente.",
   "Read operations per second across all protocols (dimension reads_per_sec, protocol all).": "Operazioni di lettura al secondo su tutti i protocolli (dimension reads_per_sec, protocol all).",

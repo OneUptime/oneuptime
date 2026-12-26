@@ -13,6 +13,7 @@ mod sampling;
 mod statements;
 #[cfg(test)]
 mod tests;
+mod warnings;
 
 pub use finalize::*;
 pub use sampling::*;

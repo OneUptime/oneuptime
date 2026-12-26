@@ -39284,6 +39284,7 @@
   "Read numbers where present": "خواندن اعداد در صورت وجود",
   "Read on-call policies and schedules. Change nothing.": "خواندن سیاست‌ها و زمان‌بندی‌های آنکال. بدون هیچ تغییری.",
   "Read only": "فقط خواندنی",
+  "Read only {{read}} documents of {{index}}: the values of more of them would take over {{size}} MB of memory.": "اسکن فقط {{read}} سند از {{index}} را خواند: مقدارهای سندهای بیشتر، بیش از {{size}} MB حافظه می‌گرفت.",
   "Read operations": "عملیات خواندن",
   "Read operations per second (IOPS) in the latest report, computed by the array itself. Shows a dash if it has not reported recently.": "عملیات خواندن در ثانیه (IOPS) در تازه‌ترین گزارش، که خود آرایه محاسبه کرده است. اگر اخیراً گزارشی نداده باشد، خط تیره نشان می‌دهد.",
   "Read operations per second across all protocols (dimension reads_per_sec, protocol all).": "عملیات خواندن در ثانیه در همهٔ پروتکل‌ها (dimension reads_per_sec، protocol all).",

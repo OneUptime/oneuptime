@@ -39284,6 +39284,7 @@
   "Read numbers where present": "Read numbers where present",
   "Read on-call policies and schedules. Change nothing.": "オンコールポリシーとスケジュールを閲覧できます。変更は一切できません。",
   "Read only": "読み取り専用",
+  "Read only {{read}} documents of {{index}}: the values of more of them would take over {{size}} MB of memory.": "{{index}} のドキュメントのうち {{read}} 件のみを読み取りました: さらに読み取ると、値が占めるメモリが {{size}} MB を超えます。",
   "Read operations": "読み取り操作",
   "Read operations per second (IOPS) in the latest report, computed by the array itself. Shows a dash if it has not reported recently.": "最新の報告での 1 秒あたりの読み取り操作数 (IOPS) で、アレイ自身が計算した値です。最近報告がない場合はダッシュを表示します。",
   "Read operations per second across all protocols (dimension reads_per_sec, protocol all).": "すべてのプロトコルにわたる 1 秒あたりの読み取り操作数です (dimension reads_per_sec, protocol all)。",

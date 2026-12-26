@@ -20,6 +20,7 @@ mod silent_relay;
 mod tls_database;
 pub mod tool_schemas;
 mod transaction_pooler;
+mod warnings;
 
 pub use captured_log::CapturedLog;
 pub use dashboard_routes::DashboardRoutes;
@@ -36,6 +37,7 @@ pub use tls_database::{DatabaseProtocol, TlsDatabase};
 pub use transaction_pooler::{PreparedStatements, TransactionPooler};
 use url::Url;
 use uuid::Uuid;
+pub use warnings::ScanWarnings;
 
 /// Where tests find PostgreSQL: a URL of the server's admin database.
 pub const PG_URL_VAR: &str = "OU_TEST_PG_URL";
