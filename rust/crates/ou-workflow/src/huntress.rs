@@ -17,6 +17,7 @@ use serde_json::{json, Map, Value};
 
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::js::{is_js_whitespace, js_trim, utf16_len, utf16_prefix};
+use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 
 /// The incident report events Huntress sends (`HuntressWebhookEventType`).
@@ -530,7 +531,7 @@ async fn resolve_incident_severity_id(
     project_id: &str,
     severity: &str,
     settings: &Map<String, Value>,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> String {
     let severities = match store.list_project_incident_severities(project_id).await {
         Ok(rows) => rows,
@@ -588,7 +589,7 @@ async fn resolve_organization_label_id(
     store: &dyn crate::components::BaseModelStore,
     project_id: &str,
     label_name: &str,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> String {
     match store
         .find_or_create_project_label(project_id, label_name)
@@ -1037,7 +1038,7 @@ mod tests {
 
         // Re-running with different case reuses the exact same organization label ID,
         // and explicit archived severity setting is honoured as configured.
-        harness.logs.clear();
+        harness.logs = StepLog::default();
         let comment_args = json!({
             "event": "comment-added",
             "report-id": "1234",
@@ -1064,7 +1065,7 @@ mod tests {
         );
 
         // Closed report produces closed note, missing configured severity falls back to rank order.
-        harness.logs.clear();
+        harness.logs = StepLog::default();
         let closed_args = json!({
             "event": "closed",
             "report-id": "1234",

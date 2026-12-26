@@ -1,6 +1,7 @@
 //! Shared workflow domain types, graph model, Run-As authority hierarchy,
 //! durable resume state, and error types.
 
+use crate::step_trace::WorkflowStepTrace;
 use chrono::{DateTime, Utc};
 use ou_config::js_json::{self, JsObject, JsValue};
 use ou_wire::storable_json;
@@ -563,61 +564,6 @@ impl UnhandledStepFailure {
     }
 }
 
-/// Structured trace record for one executed step.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkflowStepTraceEntry {
-    /// Node instance ID.
-    pub node_id: String,
-    /// Component catalog ID.
-    pub component_id: String,
-    /// Step outcome status (`"Success"`, `"Error"`, `"Waiting"`, `"DryRunSimulated"`).
-    pub status: String,
-    /// Output port taken.
-    pub execute_port: String,
-    /// Redacted step arguments.
-    pub arguments: Value,
-    /// Redacted step return values.
-    pub return_values: Value,
-    /// Warnings emitted by this step (redacted).
-    pub warnings: Vec<WorkflowStepTraceWarning>,
-    /// Optional error message (redacted).
-    pub error_message: Option<String>,
-    /// Timestamp when step finished.
-    pub finished_at: DateTime<Utc>,
-    /// The entry as the run's row holds it, once a resumed run has read it back from there. It is
-    /// written again as it is: it says more than the fields above, such as the shape of a value
-    /// too large to keep whole.
-    #[serde(skip)]
-    pub stored: Option<Map<String, Value>>,
-}
-
-/// A warning about a step, as its trace entry keeps it for the Steps view
-/// (`WorkflowStepTraceWarning`): the sentence, and for one about a setting, which setting and
-/// the `{{...}}` references in it that did not resolve - what marks the setting Did not resolve.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkflowStepTraceWarning {
-    /// What the warning says.
-    pub message: String,
-    /// The setting it is about.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub argument_id: Option<String>,
-    /// The references in that setting that did not resolve, as written.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unresolved_references: Vec<String>,
-}
-
-impl WorkflowStepTraceWarning {
-    /// A warning that says `message` and is about no setting.
-    pub fn saying(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            ..Self::default()
-        }
-    }
-}
-
 /// What a run that waits (`Sleep`, `RequestApproval`) goes on with. `WorkflowLog.resumeData` holds
 /// it as Node's runner writes it: each step's values under `returnValues`, and a step that failed
 /// by its own id.
@@ -720,8 +666,7 @@ impl ResumeState {
 }
 
 /// Persisted workflow execution log record (`WorkflowLog`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct WorkflowLogRecord {
     /// Log UUID.
     pub id: String,
@@ -733,8 +678,8 @@ pub struct WorkflowLogRecord {
     pub workflow_status: WorkflowStatus,
     /// Redacted, 512 KiB head+tail capped text log.
     pub logs: String,
-    /// Structured per-step trace entries (redacted).
-    pub step_trace: Vec<WorkflowStepTraceEntry>,
+    /// What each step did (redacted).
+    pub step_trace: WorkflowStepTrace,
     /// Initial trigger values (for `/workflow/manual/run-again/:workflowLogId`), in the order
     /// they came in.
     pub trigger_values: JsValue,
@@ -755,14 +700,11 @@ pub struct WorkflowLogRecord {
     /// Effective Run-As recorded on the run.
     pub run_as: WorkflowRunAs,
     /// User UUID who granted a raised Run-As setting (`WorkflowLog.runAsGivenByUserId`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_as_given_by_user_id: Option<String>,
     /// Project API key UUID that granted a raised Run-As setting (`WorkflowLog.runAsGivenByApiKeyId`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_as_given_by_api_key_id: Option<String>,
     /// Display name of the API key that granted a raised Run-As setting
     /// (`WorkflowLog.runAsGivenByApiKeyName`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_as_given_by_api_key_name: Option<String>,
     /// Whether this was a test run.
     pub is_test_run: bool,

@@ -195,7 +195,7 @@ fn email_graph(settings: Value) -> WorkflowGraph {
             ),
         ],
         edges: vec![
-            edge("manual-1", "out", "send-email-1"),
+            edge("manual-1", "success", "send-email-1"),
             edge("send-email-1", "success", "sent"),
             edge("send-email-1", "error", "failed"),
         ],

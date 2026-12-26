@@ -16,6 +16,7 @@ use tower::ServiceExt as _;
 
 use crate::runs_cut_off::{chain_of, is, work, LONG};
 use crate::workflow_api_parity::{state_with, TEST_CLUSTER_KEY};
+use crate::workflow_engine_suite::lines_of_step;
 use crate::workflow_store::{
     built_step, seed_project, seed_workflow, start, write_key, RunRow, Store, SECRET,
 };
@@ -118,7 +119,7 @@ async fn a_null_character_stops_no_run() -> TestResult {
         returned(2, "returnValue"),
         json!({ "sent": 3, "answered": 3, "made": "m\u{fffd}n" })
     );
-    assert!(row.logs.ends_with("m\u{fffd}n"), "{}", row.logs);
+    assert_eq!(lines_of_step(&row.logs, "say"), ["Value: ", "m\u{fffd}n"]);
     Ok(())
 }
 
@@ -160,7 +161,9 @@ async fn an_objects_keys_keep_the_order_they_were_sent_in() -> TestResult {
   "severity": "high",
   "host": "db1"
 }"#;
-    assert!(row.logs.ends_with(said), "{}", row.logs);
+    let mut lines = vec!["Value: "];
+    lines.extend(said.lines());
+    assert_eq!(lines_of_step(&row.logs, "say"), lines);
     // What the run is started with once more, too.
     let kept = row.trigger_values.ok_or("the kept values")?;
     let kept = ou_crypto::decrypt(&kept, SECRET)?;

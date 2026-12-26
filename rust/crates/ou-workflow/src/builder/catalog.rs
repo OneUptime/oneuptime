@@ -119,6 +119,8 @@ pub struct Port {
     pub id: String,
     /// What its card calls it.
     pub title: String,
+    /// When the run goes that way.
+    pub description: String,
 }
 
 /// A step or trigger a workflow can be made of (`ComponentMetadata`).

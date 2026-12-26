@@ -12,6 +12,7 @@
 use crate::components::{ChildWorkflowInvoker, ComponentRunContext, ComponentRunOutcome};
 use crate::engine::{enqueue_workflow_run, WorkflowQueue, WorkflowStore};
 use crate::js;
+use crate::step_log::StepLog;
 use crate::types::{
     ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError, WorkflowRunAs,
     WorkflowRunAsAuthority, MAX_WORKFLOW_CALL_DEPTH,
@@ -35,7 +36,7 @@ async fn start_child(
     args: &JsObject,
     workflow_id: &str,
     invoker: &dyn ChildWorkflowInvoker,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> ComponentRunOutcome {
     match queue_child(args, workflow_id, invoker, logs).await {
         Ok(()) => ComponentRunOutcome::ok("out", JsObject::new()),
@@ -50,7 +51,7 @@ async fn queue_child(
     args: &JsObject,
     workflow_id: &str,
     invoker: &dyn ChildWorkflowInvoker,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> Result<(), String> {
     let child_id = match args.get("workflowId").filter(js::is_truthy) {
         None => return Err("Workflow ID is required.".to_string()),
@@ -250,10 +251,14 @@ mod tests {
     }
 
     async fn step(args: Value, invoker: &Invoker) -> (String, Value, Vec<String>) {
-        let mut logs = Vec::new();
+        let mut logs = StepLog::default();
         let args: Map<String, Value> = args.as_object().cloned().unwrap_or_default();
         let outcome = start_child(&args.into(), PARENT, invoker, &mut logs).await;
-        (outcome.execute_port, outcome.return_values.into(), logs)
+        (
+            outcome.execute_port,
+            outcome.return_values.into(),
+            logs.to_vec(),
+        )
     }
 
     #[tokio::test]
