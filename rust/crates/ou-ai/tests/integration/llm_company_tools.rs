@@ -352,11 +352,35 @@ impl ChatSpanImporter for RefusingImporter {
     }
 }
 
-/// The server's trace ingest over the test's PostgreSQL, its WAL in `dir`.
-pub(super) fn trace_ingest(
+/// The server's importer, which waits until ClickHouse holds what it was given.
+pub(super) struct WrittenAtOnce {
+    importer: OtlpChatImporter,
+    wal: Arc<ou_telemetry::wal_writer::WalBatchWriter>,
+    clickhouse: ou_db_ch::ClickHouseClient,
+}
+
+#[async_trait]
+impl ChatSpanImporter for WrittenAtOnce {
+    async fn import_spans(
+        &self,
+        project_id: Uuid,
+        connection_id: Uuid,
+        payload: &Value,
+    ) -> Result<(), String> {
+        self.importer
+            .import_spans(project_id, connection_id, payload)
+            .await?;
+        let written = self.wal.flush_and_drain(&self.clickhouse).await;
+        written.map(|_| ()).map_err(|error| error.to_string())
+    }
+}
+
+/// The server's importer into its trace ingest over the test's datastores, its WAL in `dir`.
+pub(super) fn chat_importer(
     pool: &PgPool,
+    clickhouse: &ou_db_ch::ClickHouseClient,
     dir: &std::path::Path,
-) -> Result<Arc<ou_telemetry::OtlpIngestService>, Box<dyn std::error::Error>> {
+) -> Result<WrittenAtOnce, Box<dyn std::error::Error>> {
     use ou_telemetry::auth::{
         InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter,
         TelemetryIngestionSwitch,
@@ -369,10 +393,10 @@ pub(super) fn trace_ingest(
             clock.clone(),
         ),
     );
-    let wal = ou_telemetry::wal_writer::WalBatchWriter::open(
+    let wal = Arc::new(ou_telemetry::wal_writer::WalBatchWriter::open(
         ou_telemetry::wal_writer::WalBatcherConfig::new(ou_db_ch::WalConfig::new(dir.join("wal"))),
-    )?;
-    Ok(Arc::new(ou_telemetry::OtlpIngestService {
+    )?);
+    let ingest = ou_telemetry::OtlpIngestService {
         switch: Arc::new(TelemetryIngestionSwitch::new(false)),
         key_lookup: Arc::new(InMemoryKeyStore::new()),
         rpm_limiter: Arc::new(InMemoryRpmLimiter::new()),
@@ -390,7 +414,7 @@ pub(super) fn trace_ingest(
                 clock,
             ),
         ),
-        wal_writer: Arc::new(wal),
+        wal_writer: Arc::clone(&wal),
         encryption_secret: "llm-company-tools-secret".to_string(),
         max_wire_bytes: 8 * 1024 * 1024,
         max_decompressed_bytes: 16 * 1024 * 1024,
@@ -402,7 +426,12 @@ pub(super) fn trace_ingest(
                 Arc::new(ou_cache::LocalCacheBackend::new(100)),
             ),
         ),
-    }))
+    };
+    Ok(WrittenAtOnce {
+        importer: OtlpChatImporter::new(Arc::new(ingest)),
+        wal,
+        clickhouse: clickhouse.clone(),
+    })
 }
 
 /// The spans the project's span table holds, oldest first, with what a read of them sees.
@@ -503,7 +532,7 @@ async fn a_claude_enterprise_organization_is_read_into_ai_calls_scrubbed_and_nev
     ]));
     let api = organization(Arc::clone(&messages), ago(60));
     let dir = tempfile::tempdir()?;
-    let importer = OtlpChatImporter::draining(trace_ingest(&pool, dir.path())?, clickhouse.clone());
+    let importer = chat_importer(&pool, &clickhouse, dir.path())?;
     let stores = ReadStores {
         pool: &pool,
         service: &service,
@@ -1332,7 +1361,7 @@ async fn a_copilot_tenant_is_read_into_ai_calls_of_each_person_in_the_app_they_a
         })
     });
     let dir = tempfile::tempdir()?;
-    let importer = OtlpChatImporter::draining(trace_ingest(&pool, dir.path())?, clickhouse.clone());
+    let importer = chat_importer(&pool, &clickhouse, dir.path())?;
     let stores = ReadStores {
         pool: &pool,
         service: &service,

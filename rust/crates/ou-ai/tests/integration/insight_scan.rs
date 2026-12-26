@@ -1,7 +1,7 @@
 //! AI Insights' scan on Postgres and ClickHouse: what it files, routes, refreshes and leaves
 //! alone (#14466 finding 6).
 
-use super::llm_company_tools::trace_ingest;
+use super::llm_company_tools::chat_importer;
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
@@ -10,7 +10,7 @@ use ou_ai::adaptive_autonomy::kept::Kept;
 use ou_ai::agentic::ObservabilityToolExecutor;
 use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::insight_scan::InsightScanner;
-use ou_ai::llm_connections::chat_import::{ChatSpanImporter, OtlpChatImporter};
+use ou_ai::llm_connections::chat_import::ChatSpanImporter;
 use ou_ai::toolbox::{HttpClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::server_products::ServerProducts;
@@ -2699,8 +2699,8 @@ async fn a_deploy_that_only_telemetry_showed_is_found() -> TestResult {
     let (ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
     let project_id = seed_project(&pool, true, false).await?;
     let dir = tempfile::tempdir()?;
-    let ingest = trace_ingest(&pool, dir.path()).map_err(|error| error.to_string())?;
-    let ingest = OtlpChatImporter::draining(ingest, clickhouse.clone());
+    let ingest =
+        chat_importer(&pool, &clickhouse, dir.path()).map_err(|error| error.to_string())?;
     for version in ["v2.4.0", "v2.4.1"] {
         let now = Utc::now().timestamp_nanos_opt().unwrap_or_default();
         let says = |key: &str, text: &str| json!({ "key": key, "value": { "stringValue": text } });

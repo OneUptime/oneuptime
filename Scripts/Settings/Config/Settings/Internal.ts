@@ -204,7 +204,7 @@ const InternalSettings: SettingGroupDefinition = {
       name: "TELEMETRY_WAL_HANDOFF_URL",
       type: SettingType.Url,
       description:
-        "Where a pod hands the telemetry its write-ahead log still holds as it stops, when ClickHouse did not take it (#14872): the Kubernetes Service of its own Deployment, whose other pods keep it in their logs and write it to ClickHouse. The Helm chart sets it on the app's and the ingest's pods; Docker Compose keeps the log on a volume instead (TELEMETRY_WAL_DIR).",
+        "Where a pod hands the telemetry its write-ahead log still holds as it stops, when ClickHouse did not take it (#14872): the Kubernetes Service of pods that take telemetry, which keep it in their logs and write it to ClickHouse. The Helm chart sets it on the app's, the ingest's and the workers' pods; Docker Compose keeps the log on a volume instead (TELEMETRY_WAL_DIR).",
       owner: SettingOwner.Internal,
     },
     {
