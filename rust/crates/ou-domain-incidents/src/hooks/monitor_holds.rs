@@ -1,22 +1,23 @@
 //! The monitors an incident or a maintenance event holds follow an edit of it
-//! (`IncidentService` and `ScheduledMaintenanceService`'s update hooks), and a monitor follows
-//! its own switches (`MonitorService.onUpdateSuccess`): what each edit means for the monitors
-//! is [`crate::monitor_pause`]'s.
+//! (`IncidentService` and `ScheduledMaintenanceService`'s update hooks), an event's follow the
+//! delete of one of its states, and a monitor follows its own switches
+//! (`MonitorService.onUpdateSuccess`): what each edit means for the monitors is
+//! [`crate::monitor_pause`]'s.
 //!
 //! The edit is saved by the time its monitors are worked out, so what fails then is logged and
 //! never turned into the edit's failure.
 
 use super::{columns, id_of, refuse, IncidentsHookDeps};
 use crate::monitor_pause::{
-    apply_event_edit, apply_incident_edit, read_event, read_incident, sync_monitors, EventHold,
-    IncidentHold, MonitorEdit,
+    apply_event_edit, apply_incident_edit, hold_again_if_going_on, read_event, read_incident,
+    sync_monitors, EventHold, IncidentHold, MonitorEdit,
 };
 use crate::state::DomainError;
 use async_trait::async_trait;
 use ou_db_pg::relation_id::{is_present, read_consistent};
 use ou_db_pg::{
-    CarryForward, DbError, HookContext, HookRegistryError, ModelHooks, OnUpdate, PgHookRegistry,
-    UpdateBy,
+    CarryForward, DbError, DeleteBy, HookContext, HookRegistryError, ModelHooks, OnDelete,
+    OnUpdate, PgHookRegistry, UpdateBy,
 };
 use serde_json::Value;
 use sqlx::PgPool;
@@ -32,8 +33,8 @@ const MONITOR_STATUS_KEYS: [&str; 2] = ["changeMonitorStatusToId", "changeMonito
 pub const MONITOR_STATUS_LOCKED_AFTER_START_MESSAGE: &str =
     "Change Monitor Status to can no longer be changed: this event has already started.";
 
-/// Registers the hooks of an incident's and a maintenance event's edits. Without a database of
-/// their own to read there is nothing for them to do.
+/// Registers the hooks of an incident's and a maintenance event's edits, and of the delete of an
+/// event's state. Without a database of their own to read there is nothing for them to do.
 pub(super) fn register(
     registry: &mut PgHookRegistry,
     deps: &IncidentsHookDeps,
@@ -45,6 +46,10 @@ pub(super) fn register(
     registry.register_additional(
         "ScheduledMaintenance",
         Arc::new(EventEditHooks(pool.clone())),
+    )?;
+    registry.register_additional(
+        "ScheduledMaintenanceStateTimeline",
+        Arc::new(EventStateHooks(pool.clone())),
     )
 }
 
@@ -225,6 +230,80 @@ impl ModelHooks for EventEditHooks {
                     "ScheduledMaintenanceService.onUpdateSuccess: could not apply the edit of the monitors of scheduled maintenance {id}; the update itself is saved."
                 );
             }
+        }
+        Ok(())
+    }
+}
+
+/// `ScheduledMaintenanceStateTimeline`'s delete hooks for the monitors of the event. They run after
+/// the timeline's own, which put the event in the state it has then.
+#[derive(Debug)]
+struct EventStateHooks(PgPool);
+
+/// The event of a state that is deleted, as it was before.
+struct EventBefore {
+    event: Uuid,
+    project: Uuid,
+    held: EventHold,
+}
+
+#[async_trait]
+impl ModelHooks for EventStateHooks {
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let select = columns(&["_id", "projectId", "scheduledMaintenanceId"]);
+        let state = ctx
+            .service
+            .find_one_row_and_hold_delete_to_it(ctx.table, &mut delete_by, &select)
+            .await?
+            .row
+            .unwrap_or_default();
+        let (Ok(event), Ok(project)) = (
+            Uuid::parse_str(&id_of(&state, "scheduledMaintenanceId")),
+            Uuid::parse_str(&id_of(&state, "projectId")),
+        ) else {
+            return Ok(OnDelete::new(delete_by));
+        };
+        let held = read_event(&self.0, project, event).await.map_err(unread)?;
+        let before = held.map(|held| EventBefore {
+            event,
+            project,
+            held,
+        });
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            before.map(CarryForward::new).unwrap_or_default(),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(before) = on_delete.carry_forward.take::<EventBefore>() else {
+            return Ok(());
+        };
+        if deleted_ids.is_empty() {
+            return Ok(());
+        }
+        let EventBefore {
+            event,
+            project,
+            held,
+        } = before;
+        let held_again = hold_again_if_going_on(ctx.service, &self.0, project, event, &held).await;
+        if let Err(error) = held_again {
+            tracing::error!(
+                project_id = %project,
+                scheduled_maintenance_id = %event,
+                error = %error,
+                "Pausing the monitors of a maintenance event that is in progress again failed; a job pauses them soon."
+            );
         }
         Ok(())
     }
