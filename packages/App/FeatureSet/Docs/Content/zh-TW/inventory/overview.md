@@ -187,7 +187,7 @@ OneUptime 先依裝置在 Esper 中的名稱尋找其項目，再依其序號尋
 
 裝置大約每 8 小時向 Intune 簽入一次，它的上次簽入就是它最後一次簽入的時間：一天沒有簽入的裝置會顯示為 **離線**。它的應用程式是 Intune 在它上面探索到的應用程式，Microsoft Graph 只在其 beta 版本中列出它們：對於個人裝置，是 Intune 管理的應用程式。Intune 的群組是 Microsoft Entra 的群組，此權限不會讀取，因此裝置的群組就是它的裝置類別。不會讀取任何關於裝置使用者的資訊。
 
-Intune 以裝置擁有者取的名稱來命名裝置，因此兩台裝置可能同名：所有沒人改過名稱的 iPhone 都叫 `iPhone`。一個連線中兩台裝置共用的名稱，在資產清單中不屬於其中任何一台：每台裝置改用其序號命名，一旦沒有其他裝置使用這個名稱，就會取回自己的名稱。
+Intune 以裝置擁有者取的名稱來命名裝置，因此兩台裝置可能同名：所有沒人改過名稱的 iPhone 都叫 `iPhone`。如果另一台裝置也叫這個名稱，無論它們來自哪個裝置管理服務，資產清單都會在名稱後面加上序號：`iPhone (F2LXK1ABCD)`。一旦沒有其他裝置使用這個名稱，該裝置就又只顯示名稱。
 
 若要在裝置停止簽入時收到警示，請點選連線所在列的 **設定警示**，然後建立 **Intune Device Stopped Checking In**。它會為每台超過一天未向 Intune 簽入的裝置各開啟一則以該裝置命名的警示。週末關機的筆記型電腦看起來也一樣，所以如果一天對你的裝置來說太短，請調高監測器的閾值。與 Esper 的範本一樣， **Intune Security Patch Out of Date** 會為安全性修補程式等級超過 90 天的每台 Android 裝置發出警示。**Intune Low Battery**、**Intune Storage Nearly Full** 和 **Intune Connection Stopped Reading** 與 Esper 的範本一樣發出警示。Intune 只知道 iPhone 或 iPad 的電量，且是其上次簽入時的電量，因此 **Intune Low Battery** 針對這些裝置發出警示。
 

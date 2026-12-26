@@ -223,15 +223,23 @@ fn host_attributes(device: &StoredDevice, provider: Provider) -> BTreeMap<String
     .collect()
 }
 
-/// `getManagedDeviceHostDisplayName`.
-fn display_name(device: &StoredDevice) -> String {
+/// `getManagedDeviceHostDisplayName`: what the item of a device is called. The serial number stands
+/// behind a name that another device has too, as in the devices' alerts (`unique_name`).
+fn display_name(device: &StoredDevice, is_shared: bool) -> String {
+    const MOST: usize = 100;
     let alias = device.text("alias").trim();
-    let name = if alias.is_empty() {
-        host_name(device)
-    } else {
-        alias.to_string()
-    };
-    substring_utf16(&name, 100).to_string()
+    if !alias.is_empty() {
+        return substring_utf16(alias, MOST).to_string();
+    }
+    let name = host_name(device);
+    let fallback = fallback_host_name(device);
+    if !is_shared || fallback.is_empty() || fallback == name {
+        return substring_utf16(&name, MOST).to_string();
+    }
+    // A long name is cut, not the number that tells the devices apart.
+    let room = MOST.saturating_sub(fallback.encode_utf16().count() + 3);
+    let name = substring_utf16(&name, room).trim_end();
+    substring_utf16(&format!("{name} ({fallback})"), MOST).to_string()
 }
 
 /// `mergeManagedDeviceHostAttributes`: the host's attributes with what the service says now,
@@ -442,10 +450,24 @@ struct Hosts {
     /// The hosts with a serial number: the number, and the host.
     by_serial: Vec<(String, Uuid)>,
     /// Which device holds a host.
-    holders: HashMap<Uuid, Uuid>,
+    holders: HashMap<Uuid, Holder>,
+}
+
+/// The device that a host is.
+#[derive(Debug, Clone, Copy)]
+struct Holder {
+    device: Uuid,
+    /// Whether its device manager lists it still.
+    is_in_service: bool,
 }
 
 impl Hosts {
+    /// The device that has the host `key` names, unless it is `device`.
+    fn holder_of(&self, key: &str, device: Uuid) -> Option<Holder> {
+        let holder = self.holders.get(&self.named(key)?.id)?;
+        (holder.device != device).then_some(*holder)
+    }
+
     async fn find(
         pool: &PgPool,
         owner: Owner,
@@ -509,8 +531,8 @@ impl Hosts {
             by_id.insert(item.id, item);
         }
         let ids: Vec<Uuid> = by_id.keys().copied().collect();
-        let holders: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            r#"SELECT "inventoryItemId", "_id" FROM "ManagedDevice"
+        let holders: Vec<(Uuid, Uuid, bool)> = sqlx::query_as(
+            r#"SELECT "inventoryItemId", "_id", "removedAt" IS NULL FROM "ManagedDevice"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "inventoryItemId" = ANY($2)"#,
         )
         .bind(owner.project_id)
@@ -521,7 +543,16 @@ impl Hosts {
             by_id,
             by_key,
             by_serial,
-            holders: holders.into_iter().collect(),
+            holders: holders
+                .into_iter()
+                .map(|(item, device, is_in_service)| {
+                    let holder = Holder {
+                        device,
+                        is_in_service,
+                    };
+                    (item, holder)
+                })
+                .collect(),
         })
     }
 
@@ -532,7 +563,7 @@ impl Hosts {
     fn held_by_others(&self, device: Uuid) -> HashSet<Uuid> {
         self.holders
             .iter()
-            .filter(|(_, holder)| **holder != device)
+            .filter(|(_, holder)| holder.device != device)
             .map(|(item, _)| *item)
             .collect()
     }
@@ -564,9 +595,8 @@ async fn record_page(
         let recorded = if device.removed_at.is_some() {
             archive_removed(pool, device, &hosts, now).await
         } else {
-            let name = unique_host_name(device, shared);
             record_device(
-                pool, owner, provider, device, name, &key_of, &mut hosts, now,
+                pool, owner, provider, device, shared, &key_of, &mut hosts, now,
             )
             .await
             .map(|(how, is_new, is_released)| {
@@ -626,18 +656,22 @@ async fn record_device(
     owner: Owner,
     provider: Provider,
     device: &StoredDevice,
-    mut name: String,
+    shared: &HashSet<String>,
     key_of: &(dyn Fn(&str) -> String + Send + Sync),
     hosts: &mut Hosts,
     now: DateTime<Utc>,
 ) -> Result<(HostMatch, bool, bool), sqlx::Error> {
     let held_by_others = hosts.held_by_others(device.id);
+    let mut is_shared = shared.contains(&canonical(&host_name(device)));
+    let mut name = unique_host_name(device, shared);
     let mut key = key_of(&name);
     let fallback = fallback_host_name(device);
-    let is_name_taken = hosts
-        .named(&key)
-        .is_some_and(|item| held_by_others.contains(&item.id));
-    if is_name_taken && !fallback.is_empty() && canonical(&fallback) != canonical(&name) {
+    if let Some(holder) = hosts
+        .holder_of(&key, device.id)
+        .filter(|_| !fallback.is_empty() && canonical(&fallback) != canonical(&name))
+    {
+        // The item of a device that left goes by its name still, and is archived.
+        is_shared |= holder.is_in_service;
         key = key_of(&fallback);
         name = fallback;
     }
@@ -664,7 +698,7 @@ async fn record_device(
     }
     let item = choice.item_id.and_then(|id| hosts.by_id.get(&id));
     let desired = host_attributes(device, provider);
-    let shown = display_name(device);
+    let shown = display_name(device, is_shared);
     let (item_id, written_now) = match item {
         None => {
             if name.is_empty() {
@@ -684,7 +718,11 @@ async fn record_device(
         }
     };
     let is_new = item.is_none();
-    hosts.holders.insert(item_id, device.id);
+    let holder = Holder {
+        device: device.id,
+        is_in_service: true,
+    };
+    hosts.holders.insert(item_id, holder);
     let is_unchanged = device.inventory_item_id == Some(item_id)
         && device.inventory_match.as_deref() == Some(choice.how.as_str())
         && written_now == written
@@ -1228,6 +1266,11 @@ mod tests {
             )
             .fetch_one(&pool)
             .await?;
+            Self::connect_to(pool, project_id).await
+        }
+
+        /// One more device manager of the project.
+        async fn connect_to(pool: PgPool, project_id: Uuid) -> TestResult<Self> {
             let connection_id: Uuid = sqlx::query_scalar(
                 r#"INSERT INTO "DeviceManagementConnection"
                      ("projectId", "version", "name", "provider", "secrets")
@@ -1257,6 +1300,31 @@ mod tests {
             .execute(&self.pool)
             .await?;
             self.read().await
+        }
+
+        /// Enrols a phone that nobody renamed.
+        async fn enroll_iphone(&self, serial: &'static str) -> TestResult {
+            sqlx::query(
+                r#"INSERT INTO "ManagedDevice" ("projectId", "connectionId", "version",
+                     "providerDeviceId", "deviceName", "serialNumber", "platform", "lastCheckInAt")
+                   VALUES ($1, $2, 1, gen_random_uuid()::text, 'iPhone', $3, 'ios', now())"#,
+            )
+            .bind(self.owner.project_id)
+            .bind(self.owner.connection_id)
+            .bind(serial)
+            .execute(&self.pool)
+            .await?;
+            self.read().await
+        }
+
+        /// What the items in the list are called.
+        async fn names(&self) -> Result<Vec<String>, sqlx::Error> {
+            sqlx::query_scalar(
+                r#"SELECT "displayName" FROM "InventoryItem" WHERE NOT "isArchived"
+                   ORDER BY "displayName" COLLATE "C""#,
+            )
+            .fetch_all(&self.pool)
+            .await
         }
 
         /// A read of the connection, as far as the items go.
@@ -1412,6 +1480,63 @@ mod tests {
         .await?;
         assert_eq!(said, ["host.arch", "os.name", "os.version"]);
         Ok(())
+    }
+
+    /// Devices of one name are told apart by the serial number behind it, whichever connection they
+    /// are of, and go by the name alone once no other device has it. An alias and a name that a
+    /// person gave the item stay.
+    #[tokio::test]
+    async fn devices_of_one_name_are_told_apart_by_their_serial_numbers() -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let fleet = Fleet::connect(pool.clone()).await?;
+        fleet.enroll_iphone("S1").await?;
+        assert_eq!(fleet.names().await?, ["iPhone"]);
+        fleet.enroll_iphone("S2").await?;
+        assert_eq!(fleet.names().await?, ["iPhone (S1)", "iPhone (S2)"]);
+        let other = Fleet::connect_to(pool, fleet.owner.project_id).await?;
+        other.enroll_iphone("S3").await?;
+        assert_eq!(
+            fleet.names().await?,
+            ["iPhone (S1)", "iPhone (S2)", "iPhone (S3)"]
+        );
+
+        let rename =
+            r#"UPDATE "InventoryItem" SET "displayName" = 'Lobby' WHERE "displayName" = $1"#;
+        fleet.change(rename, "iPhone (S2)").await?;
+        let alias =
+            r#"UPDATE "ManagedDevice" SET "alias" = 'Front desk' WHERE "serialNumber" = $1"#;
+        fleet.change(alias, "S3").await?;
+        fleet.read().await?;
+        other.read().await?;
+        assert_eq!(fleet.names().await?, ["Front desk", "Lobby", "iPhone (S1)"]);
+
+        let leave = r#"UPDATE "ManagedDevice" SET "removedAt" = now() WHERE "serialNumber" = $1"#;
+        fleet.change(leave, "S2").await?;
+        let no_alias = r#"UPDATE "ManagedDevice" SET "alias" = NULL WHERE "serialNumber" = $1"#;
+        fleet.change(no_alias, "S3").await?;
+        fleet.read().await?;
+        other.read().await?;
+        assert_eq!(fleet.names().await?, ["iPhone", "iPhone (S3)"]);
+        fleet.change(leave, "S1").await?;
+        fleet.read().await?;
+        other.read().await?;
+        assert_eq!(fleet.names().await?, ["iPhone"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_name_is_cut_before_the_serial_number_behind_it() {
+        let mut device = device(1);
+        device
+            .columns
+            .insert("deviceName".to_string(), json!("Till ".repeat(20)));
+        assert_eq!(
+            display_name(&device, true),
+            format!("{} (S1)", "Till ".repeat(19).trim_end())
+        );
+        assert_eq!(display_name(&device, false), "Till ".repeat(20).trim_end());
     }
 
     /// A device renamed at its device manager is another host from then on. What somebody entered
