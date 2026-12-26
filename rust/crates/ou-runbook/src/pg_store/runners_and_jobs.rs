@@ -171,16 +171,6 @@ impl PgRunbookStore {
             .unwrap_or(false)
             || is_kubernetes_agent_runner_row(Some(&name), Some(&host_info));
         let conn_status_raw: Option<String> = row.try_get("connectionStatus")?;
-        let diagnostic_log_lines = host_info
-            .get("diagnosticLogLines")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToOwned::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
         let raw_key: String = row.try_get("key")?;
         let key = self
             .decrypt_secret_column(Some(raw_key.clone()))
@@ -203,7 +193,6 @@ impl PgRunbookStore {
             takes_code_fixes: row.try_get("takesCodeFixes")?,
             connection_status: connection_status_from_str(conn_status_raw.as_deref()),
             last_alive: row.try_get("lastAlive")?,
-            diagnostic_log_lines,
         })
     }
 
@@ -232,12 +221,6 @@ impl PgRunbookStore {
                 obj.insert(
                     "clusterIdentifier".to_string(),
                     Value::String(cluster.clone()),
-                );
-            }
-            if !runner.diagnostic_log_lines.is_empty() {
-                obj.insert(
-                    "diagnosticLogLines".to_string(),
-                    json!(runner.diagnostic_log_lines),
                 );
             }
         }

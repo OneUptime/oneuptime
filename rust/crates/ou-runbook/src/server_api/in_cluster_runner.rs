@@ -183,7 +183,6 @@ impl RunbookServerState {
             takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(asked.now),
-            diagnostic_log_lines: Vec::new(),
         });
         Ok(Registered {
             runner_id: id,

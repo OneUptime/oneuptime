@@ -964,7 +964,6 @@ async fn an_mcp_proxy_call_is_handed_its_own_projects_server_only() -> TestResul
         takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: None,
-        diagnostic_log_lines: Vec::new(),
     });
     let server = |project_id: Uuid| ExternalMcpServerConfig {
         id: Uuid::new_v4(),
@@ -1167,7 +1166,6 @@ async fn operator_routes_refuse_while_runbooks_product_is_switched_off_while_run
         takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(Utc::now()),
-        diagnostic_log_lines: Vec::new(),
     });
 
     // Switch ProductKey::Runbooks OFF (only monitors & incidents enabled).

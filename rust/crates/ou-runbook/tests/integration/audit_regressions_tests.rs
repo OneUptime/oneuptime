@@ -524,7 +524,6 @@ async fn gzip_ingest_body_inflation_across_runner_and_ai_agent_routes() -> TestR
         takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(Utc::now()),
-        diagnostic_log_lines: Vec::new(),
     });
     state.upsert_kubernetes_ai_agent(RegisteredKubernetesAiAgent {
         id: k8s_agent_id,
@@ -1363,7 +1362,6 @@ async fn pg_rotated_webhook_secret_and_agent_keys_return_500_on_db_error() -> Te
         takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Disconnected,
         last_alive: None,
-        diagnostic_log_lines: Vec::new(),
     });
     state.upsert_kubernetes_ai_agent(RegisteredKubernetesAiAgent {
         id: Uuid::new_v4(),

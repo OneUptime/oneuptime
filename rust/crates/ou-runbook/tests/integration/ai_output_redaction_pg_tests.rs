@@ -366,7 +366,6 @@ async fn an_ai_commands_output_is_stored_with_its_credentials_masked_whatever_it
             takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
-            diagnostic_log_lines: Vec::new(),
         })
         .await?;
     let runner_credentials = (runner.to_string(), RUNNER_KEY.to_string());

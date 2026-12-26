@@ -217,7 +217,6 @@ async fn pg_runbook_server_state_full_lifecycle_with_auth_valkey_and_worker_runt
             takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Disconnected,
             last_alive: None,
-            diagnostic_log_lines: Vec::new(),
         })
         .await?;
 
@@ -2152,7 +2151,6 @@ async fn pg_a_deleted_runner_is_turned_away_by_a_server_that_read_it_before() ->
             takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Disconnected,
             last_alive: None,
-            diagnostic_log_lines: Vec::new(),
         })
         .await?;
     let state = PgRunbookServerState::with_store(
