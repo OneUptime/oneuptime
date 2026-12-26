@@ -42,7 +42,7 @@ const PROVIDERS: [&str; 5] = [
 ];
 
 /// The fields of a request: of its body, of its query, or of both.
-pub(super) type Fields = Map<String, Value>;
+pub(crate) type Fields = Map<String, Value>;
 
 /// The canary a request says it is about, as the answer repeats it.
 #[derive(Debug, Clone, Default)]
@@ -95,7 +95,7 @@ fn media_type(headers: &HeaderMap) -> String {
 
 /// The fields of a request's body, as Node's body parsers and `readObjectBody` leave them: of
 /// JSON, or of a form. A body of any other type, and a list, has none.
-pub(super) fn read_body(headers: &HeaderMap, raw: &[u8]) -> Result<Fields, String> {
+pub(crate) fn read_body(headers: &HeaderMap, raw: &[u8]) -> Result<Fields, String> {
     let text = String::from_utf8_lossy(raw);
     match media_type(headers).as_str() {
         "application/x-www-form-urlencoded" => return Ok(read_query(&text)),
@@ -116,7 +116,7 @@ pub(super) fn read_body(headers: &HeaderMap, raw: &[u8]) -> Result<Fields, Strin
 /// The fields of a query, or of a form, as Express reads them (`qs`): a name sent twice holds a
 /// list of its values, and `analyzerConfig[passThreshold]` the `passThreshold` of an object. No
 /// setting of the gate lies deeper than that.
-pub(super) fn read_query(query: &str) -> Fields {
+pub(crate) fn read_query(query: &str) -> Fields {
     let mut fields = Fields::new();
     for (name, value) in form_urlencoded::parse(query.as_bytes()) {
         let value = Value::String(value.into_owned());

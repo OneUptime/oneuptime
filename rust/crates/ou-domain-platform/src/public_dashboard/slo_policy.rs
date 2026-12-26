@@ -324,6 +324,7 @@ pub fn format_public_slo_record(slo: &SloRecord) -> Value {
         SloStatus::Healthy => "Healthy",
         SloStatus::AtRisk => "At Risk",
         SloStatus::BudgetExhausted => "Budget Exhausted",
+        SloStatus::Waiting => "Waiting",
         SloStatus::Misconfigured => "Misconfigured",
         SloStatus::Paused => "Paused",
     };
