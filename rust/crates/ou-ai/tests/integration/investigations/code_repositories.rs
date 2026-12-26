@@ -50,7 +50,7 @@ impl World {
     }
 
     /// Triages a new exception, as a worker that claimed the run does.
-    async fn triage(&self, model: &Arc<ScriptedModel>) -> TestResult {
+    pub(super) async fn triage(&self, model: &Arc<ScriptedModel>) -> TestResult {
         let run: Uuid = sqlx::query_scalar(
             r#"WITH insight AS (
                    INSERT INTO "AIInsight" (version, "projectId", "insightType", status, severity,
