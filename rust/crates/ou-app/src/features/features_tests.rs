@@ -4,7 +4,12 @@ use crate::test_server::TestServer;
 use axum::body::Body;
 use axum::http::StatusCode;
 use http_body_util::BodyExt;
-use ou_ai::ProjectLlm;
+use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::daily_usage::AiDailyUsageCounter;
+use ou_ai::store::memory::{InMemoryAiStore, InMemoryProject};
+use ou_ai::store::LlmProviderRecord;
+use ou_ai::usage::AiUsage;
+use ou_ai::{AiService, LlmType, ProjectLlm};
 use ou_db_ch::ClickHouseClient;
 use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::policy_runs::run_message::{RunMessageConfig, RunMessageRefresher};
@@ -381,6 +386,103 @@ async fn ai_backed_runbook_step_executor_calls_real_project_llm_instead_of_echoi
         .error_message
         .as_deref()
         .is_some_and(|m| m.contains("No LLM provider configured")));
+    Ok(())
+}
+
+/// An LLM provider that keeps what it is sent.
+#[derive(Debug, Default)]
+struct KeepingProvider(parking_lot::Mutex<Vec<ou_ai::LLMCompletionRequest>>);
+
+#[async_trait::async_trait]
+impl ou_ai::LlmCompletionBackend for KeepingProvider {
+    async fn complete(
+        &self,
+        request: &ou_ai::LLMCompletionRequest,
+    ) -> Result<ou_ai::LLMCompletionResponse, ou_ai::LlmError> {
+        self.0.lock().push(request.clone());
+        Ok(ou_ai::LLMCompletionResponse {
+            content: "The pod ran out of memory.".to_string(),
+            tool_calls: None,
+            stop_reason: Some(ou_ai::llm::StopReason::Stop),
+            usage: None,
+            model_name: None,
+            reasoning: None,
+        })
+    }
+}
+
+/// As its Test and Ask AI are (#18803).
+#[tokio::test]
+async fn a_runbooks_ai_step_is_sent_with_every_setting_of_the_projects_provider(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let project_id = uuid::Uuid::new_v4();
+    let settings = serde_json::json!({
+        "temperature": 0.9,
+        "chat_template_kwargs": {"enable_thinking": false},
+        "route": "eu-west"
+    });
+    let store = Arc::new(InMemoryAiStore::new());
+    store.put_project(project_id, InMemoryProject::default());
+    store.put_provider(LlmProviderRecord {
+        id: uuid::Uuid::new_v4(),
+        project_id: Some(project_id),
+        llm_type: Some("OpenAI".to_string()),
+        model_name: Some("gpt-test".to_string()),
+        additional_params: Some(settings.clone()),
+        is_default: true,
+        ..LlmProviderRecord::default()
+    });
+    let provider = Arc::new(KeepingProvider::default());
+    let usage = AiUsage::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        AiDailyUsageCounter::without_valkey(),
+        false,
+    );
+    let billing = AiBilling::new(store.clone(), RechargeGuard::without_valkey(), false, None);
+    let ai = AiService::new(
+        store.clone(),
+        store.clone(),
+        store,
+        usage,
+        billing,
+        provider.clone(),
+    );
+
+    let step: RunbookStep = serde_json::from_value(serde_json::json!({
+        "id": "ai-1",
+        "type": "AI",
+        "title": "Diagnose crash",
+        "order": 1,
+        "payload": {"prompt": "Explain why the pod crashed.", "maxTokens": 1024, "temperature": 0.1}
+    }))?;
+    let context = AiStepExecutionContext {
+        project_id,
+        runbook_id: uuid::Uuid::new_v4(),
+        execution_id: uuid::Uuid::new_v4(),
+        runbook_name: "Triage CrashLoop",
+        incident_id: None,
+        alert_id: None,
+        scheduled_maintenance_id: None,
+        triggered_by_user_id: None,
+        previous_steps: &[],
+    };
+    let result = AiBackedRunbookStepExecutor::new(Arc::new(ai))
+        .execute_ai_step_with_context(&context, &step, &serde_json::Map::new())
+        .await;
+    assert!(result.success, "{result:?}");
+
+    let sent = provider.0.lock().clone();
+    assert_eq!(sent.len(), 1);
+    let body = ou_ai::build_provider_request_body(
+        &sent[0],
+        "gpt-test",
+        &ou_ai::RequestAdaptation::for_model(LlmType::OpenAI, "gpt-test"),
+    );
+    for (name, value) in settings.as_object().into_iter().flatten() {
+        assert_eq!(body.get(name), Some(value), "{name} of {body}");
+    }
     Ok(())
 }
 

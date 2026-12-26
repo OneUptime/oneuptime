@@ -807,7 +807,6 @@ pub async fn run_agentic_investigation(
     step.inject_observability_instructions = false;
     step.redact_tool_outputs = true;
     step.redact_output_secrets = true;
-    step.protect_request_parameters = true;
     // The lane's time limit comes first (Node's `lane: subjectType === "Alert" ? "Alert" :
     // "Incident"`).
     step.run_lane = run_lane;
