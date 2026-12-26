@@ -23,6 +23,7 @@ use ou_config::{EnvSource, FeatureSet};
 use ou_crypto::decrypt_with_rotation;
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::PgService;
+use ou_domain_incidents::readiness::DomainPagingMethods;
 use ou_domain_incidents::twilio::TwilioStatusCallbackSignatures;
 use ou_domain_platform::security_playbook_decision::PlatformPlaybookApprovalPresses;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
@@ -585,6 +586,10 @@ pub(super) fn base_api(context: &Context<'_>, builder: &mut Builder) {
         Some(Arc::clone(&shared.ai.ai_service)),
         // A saving's pull request starts its task through Code's own state (#14929).
         Some(Arc::clone(&shared.code_tasks)),
+        // Before a method is removed, On-Call Readiness says whether its person can still be paged.
+        Some(Arc::new(DomainPagingMethods::new(Arc::clone(
+            &shared.incidents.state.oncall_store,
+        )))),
     );
     builder.mount(feature_set, CORE_ROUTER, core);
     builder.wired(CORE_ROUTER, core_wiring);

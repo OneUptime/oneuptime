@@ -29,6 +29,8 @@ use ou_domain_core::cloud_parity::ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB;
 use ou_domain_core::hooks::register_model_hooks;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState};
+use ou_domain_incidents::pg::PgOnCallStore;
+use ou_domain_incidents::readiness::DomainPagingMethods;
 use ou_jobs::PgJobQueue;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -776,6 +778,9 @@ async fn r3_t2_10_user_notification_method_admin_security_10_channels_and_audit(
     );
     state.records = Some(Arc::clone(&records));
     state.mail = Some(mail);
+    state.paging_methods = Some(Arc::new(DomainPagingMethods::new(Arc::new(
+        PgOnCallStore::new(pool.clone(), ENC_SECRET, None),
+    ))));
     let app = build_router(Arc::new(state));
 
     // 1. Project API keys MUST be rejected across all 6 routes (human session required).
