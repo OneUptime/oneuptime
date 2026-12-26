@@ -740,7 +740,7 @@ Un'esecuzione del ciclo di vita riporta una volta ogni 30 minuti, e un template 
 
 Il silenzio non è un rientro. Un verdetto più vecchio di due intervalli e mezzo non viene più ripetuto, e nemmeno nulla una volta che la sonda si ferma, così un incidente aperto resta aperto anziché risultare risolto.
 
-While Keystone issues no token, a check can't read the catalog, which is what names the cloud's regions and services. `openstack_check_token_success` is then 0 for each region that the catalog named last or, if no check has had a token yet, for each region in the cloud's inventory. Until a region is known, it is one series without `openstack.region.name`, and opens one incident. A service that did not answer goes on reading 0, and a certificate goes on counting down, so what is open for them stays open until a check has a token again.
+Finché Keystone non emette un token, un controllo non può leggere il catalogo, che è ciò che nomina le regioni e i servizi del cloud. `openstack_check_token_success` vale allora 0 per ogni regione che il catalogo ha nominato per ultima o, se nessun controllo ha ancora avuto un token, per ogni regione dell'inventario del cloud. Finché non è nota alcuna regione, è una sola serie senza `openstack.region.name`, e apre un incidente. Un servizio che non ha risposto continua a valere 0 e un certificato continua il conto alla rovescia, quindi ciò che è aperto per loro resta aperto finché un controllo non ha di nuovo un token.
 
 ### Costruire su queste serie
 

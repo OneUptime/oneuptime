@@ -740,7 +740,7 @@ OneUptime इन्हें खुद लिखता है, क्लाउ�
 
 चुप्पी रिकवरी नहीं है। ढाई अंतराल से पुराना नतीजा अब नहीं बताया जाता, और प्रोब रुकने के बाद कुछ भी नहीं, इसलिए खुली घटना रिज़ॉल्व जैसी पढ़े जाने की जगह खुली रहती है।
 
-While Keystone issues no token, a check can't read the catalog, which is what names the cloud's regions and services. `openstack_check_token_success` is then 0 for each region that the catalog named last or, if no check has had a token yet, for each region in the cloud's inventory. Until a region is known, it is one series without `openstack.region.name`, and opens one incident. A service that did not answer goes on reading 0, and a certificate goes on counting down, so what is open for them stays open until a check has a token again.
+जब तक Keystone कोई टोकन जारी नहीं करता, तब तक कोई जाँच कैटलॉग नहीं पढ़ सकती, और कैटलॉग ही क्लाउड के रीजन और सेवाओं के नाम देता है। तब `openstack_check_token_success` हर उस रीजन के लिए 0 होता है जिसका नाम कैटलॉग ने आखिरी बार दिया था या, अगर अब तक किसी जाँच को टोकन नहीं मिला, तो क्लाउड की इन्वेंटरी के हर रीजन के लिए। जब तक कोई रीजन पता न हो, यह `openstack.region.name` के बिना एक ही सीरीज़ होती है और एक घटना खोलती है। जिस सेवा ने जवाब नहीं दिया वह 0 ही दिखाती रहती है, और प्रमाणपत्र की उलटी गिनती चलती रहती है, इसलिए उनके लिए जो खुला है वह तब तक खुला रहता है जब तक किसी जाँच को फिर से टोकन न मिले।
 
 ### इन सीरीज़ पर निर्माण
 
