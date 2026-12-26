@@ -96,7 +96,7 @@ Cachelagret kör [Valkey](https://valkey.io), den BSD-licensierade forken av Red
 
 ## Applikationens beräkningskraft
 
-Utöver datalagren dimensionerar du de tillståndslösa arbetslasterna. Tills du sätter deras `resources` körs var och en med **små requests och en minnesgräns**: 4 Gi för appen och varje sond, 3 Gi för workerna och telemetry writern och 2 Gi för ingress-gatewayen, utan CPU-gräns. Det du sätter i en arbetslasts `resources` ersätter allt detta, så sätt dess requests och gräns tillsammans. Var och en körs med en replik, utom telemetry writern, som har två.
+Utöver datalagren dimensionerar du de tillståndslösa arbetslasterna. Tills du sätter deras `resources` körs var och en med **små requests och en minnesgräns**: 4 Gi för appen, varje sond och dess `browser-runner`, 3 Gi för workerna och telemetry writern och 2 Gi för ingress-gatewayen, utan CPU-gräns. Det du sätter i en arbetslasts `resources` ersätter allt detta, så sätt dess requests och gräns tillsammans. Var och en körs med en replik, utom telemetry writern, som har två.
 
 | Arbetslast | Values-nyckel | Växer med |
 | --- | --- | --- |
@@ -166,12 +166,12 @@ Ta reda på hur mycket telemetri du skickar per dag och hur länge du behåller 
 | --- | --- | --- | --- | --- | --- | --- |
 | Upp till 7 GB | 15 dagar | `small` | 50Gi, profilens | 25Gi, profilens | 2,0 CPU:er, 4,1 GiB | `docker-compose.yml` |
 | Upp till 7 GB | 30 dagar | `small` | 100Gi | 25Gi, profilens | 2,0 CPU:er, 4,1 GiB | `docker-compose.yml` |
-| Upp till 30 GB | 15 dagar | `medium` | 200Gi, profilens | 100Gi, profilens | 10,2 CPU:er, 20,3 GiB | `docker-compose.yml` och `docker-compose.scale.yml` |
-| Upp till 30 GB | 30 dagar | `medium` | 400Gi | 100Gi, profilens | 10,2 CPU:er, 20,3 GiB | `docker-compose.yml` och `docker-compose.scale.yml` |
-| Upp till 30 GB | 90 dagar | `medium` | 1200Gi | 100Gi, profilens | 10,2 CPU:er, 20,3 GiB | `docker-compose.yml` och `docker-compose.scale.yml` |
-| Upp till 100 GB | 30 dagar | `large` | 1Ti på var och en av 2 shards, profilens | 500Gi, profilens | 44,5 CPU:er, 132,0 GiB | Ingen |
-| Upp till 100 GB | 90 dagar | `large` | 2Ti på var och en av 2 shards | 500Gi, profilens | 44,5 CPU:er, 132,0 GiB | Ingen |
-| Upp till 400 GB | 90 dagar | `petabyte` | 4Ti på var och en av 4 shards, profilens | 2Ti, profilens | 119,4 CPU:er, 349,0 GiB | Ingen |
+| Upp till 30 GB | 15 dagar | `medium` | 200Gi, profilens | 100Gi, profilens | 9,9 CPU:er, 19,8 GiB | `docker-compose.yml` och `docker-compose.scale.yml` |
+| Upp till 30 GB | 30 dagar | `medium` | 400Gi | 100Gi, profilens | 9,9 CPU:er, 19,8 GiB | `docker-compose.yml` och `docker-compose.scale.yml` |
+| Upp till 30 GB | 90 dagar | `medium` | 1200Gi | 100Gi, profilens | 9,9 CPU:er, 19,8 GiB | `docker-compose.yml` och `docker-compose.scale.yml` |
+| Upp till 100 GB | 30 dagar | `large` | 1Ti på var och en av 2 shards, profilens | 500Gi, profilens | 44,3 CPU:er, 131,3 GiB | Ingen |
+| Upp till 100 GB | 90 dagar | `large` | 2Ti på var och en av 2 shards | 500Gi, profilens | 44,3 CPU:er, 131,3 GiB | Ingen |
+| Upp till 400 GB | 90 dagar | `petabyte` | 4Ti på var och en av 4 shards, profilens | 2Ti, profilens | 119,0 CPU:er, 348,0 GiB | Ingen |
 
 ClickHouse-volymerna kommer från [lagringsformeln](#lagringsformel), inte från en uppmätt installation: följ din egen disk och justera, som [Mät innan du bestämmer dig](#mät-innan-du-bestämmer-dig) säger. Raderna `large` och `petabyte` kräver `highAvailability: true` på en ny installation: då körs ClickHouse på Altinity-operatorn, med profilens shards och två repliker av var och en. Deras volymer gäller varje replik, satta som `clickhouseOperator.altinity.persistence.size`, och PostgreSQL:s som `postgresOperator.cnpg.persistence.size`.
 

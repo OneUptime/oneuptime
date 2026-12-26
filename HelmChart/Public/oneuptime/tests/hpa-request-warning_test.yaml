@@ -139,6 +139,18 @@ tests:
         matchRegexRaw:
           pattern: "\\n  - nginx: set nginx\\.resources\\.requests\\.memory\\n"
 
+  - it: names the request a probe's browser runner is missing, which its HPA needs of every container
+    set:
+      autoscaling.enabled: true
+      probes.one.browserRunner.resources.limits.memory: 6Gi
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - probes\\.one\\.browserRunner: set probes\\.one\\.browserRunner\\.resources\\.requests\\.cpu\\n"
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "  - probes\\.one: set"
+
   - it: checks only what the HPA targets
     set:
       autoscaling.enabled: true

@@ -991,6 +991,7 @@ server's, which no profile sizes: they keep these.
 | App | `app.resources` | 500m, 1Gi | 4Gi |
 | Ingress gateway (nginx) | `nginx.resources` | 100m, 128Mi | 2Gi |
 | Each probe | `probes.<key>.resources` | 100m, 256Mi | 4Gi |
+| Each probe's browser runner | `probes.<key>.browserRunner.resources` | 100m, 256Mi | 4Gi |
 | Global Runner | `globalRunner.resources` | 100m, 256Mi | 1Gi |
 | Migration Job | `migrate.resources` | 250m, 512Mi | 2Gi |
 | Worker, when turned on | `worker.resources` | 250m, 512Mi | 3Gi |
@@ -1009,9 +1010,10 @@ memory limit caps what it uses. The test server runs Node.js, which sizes its
 heap to three quarters of the memory limit
 ([Example: the Node.js heap](#example-the-nodejs-heap)). The app's 4Gi is
 about five times what the Node.js app it replaced was measured to use with
-100 monitors, and a probe's 4Gi holds two synthetic checks at once. nginx
-starts a worker per core of its node, about 510 MiB in all on 32 cores, so
-its 2Gi holds a node of about 240 cores.
+100 monitors. A probe's synthetic monitors run in its browser runner, a
+container beside the probe whose 4Gi holds two checks at once. nginx starts a
+worker per core of its node, about 510 MiB in all on 32 cores, so its 2Gi
+holds a node of about 240 cores.
 
 ClamAV keeps its signatures in memory: 952 MiB measured with
 `clamav/clamav:1.4`. After each update it loads the new ones while the old
@@ -1072,17 +1074,21 @@ Configured per probe under `probes.<key>`.
 | `probes.<key>.holdResultsWhenOffline`             | Whether this probe holds the results of failed checks of public addresses while it has lost the internet access it had (`PROBE_HOLD_RESULTS_WHEN_OFFLINE`). Unset leaves the probe's own default (`true`); set to `false` to report every failed check as it is. Checks of private addresses and Test Monitor runs are reported either way, and an air-gapped probe that never reached the internet reports every check. | `nil` (probe default `true`) |
 | `probes.<key>.sendRecentLogs`                     | Whether this probe sends its recent warnings, errors, connection failures and startup settings with its check-ins (`PROBE_SEND_RECENT_LOGS`), for OneUptime Health > Global Probes to show. Unset leaves the probe's own default (`true`); set to `false` to keep them in the probe's own log. | `nil` (probe default `true`) |
 | `probes.<key>.syntheticMonitorScriptTimeoutInMs`  | Timeout for synthetic monitor scripts in milliseconds (`1`–`2147363647`). The upper bound reserves 120 seconds for browser and worker startup within Node.js's safe timer range. | `60000` |
-| `probes.<key>.syntheticMonitorMaxConcurrency`     | Maximum isolated synthetic browser processes per Probe; extra executions queue FIFO. Unset, the Probe runs as many at once as fit its memory limit after 384 MiB for itself, at up to `syntheticMonitorMaxProcessTreeRssBytes` each, up to 4: one at a time in 2Gi (the `small` profile's), two in 4Gi (`medium`'s, and a probe's with no profile and nothing set in its `resources`), four from 7Gi. With no memory limit, 4. The Probe logs what it chose when it starts, and warns when values you set need more memory than its limit leaves. | `nil` (fitted) |
-| `probes.<key>.syntheticMonitorMaxProcessTreeRssBytes` | Memory ceiling for each isolated worker and all browser descendants together, measured as their proportional set size (pages the browser's processes share count once). Unset, 1610612736 (1.5 GiB), or less where the Probe's memory limit leaves less for the checks that run at once; the Probe warns when that is under 1 GiB, as a browser usually takes 600 to 900 MiB. | `nil` (fitted) |
+| `probes.<key>.syntheticMonitorMaxConcurrency`     | Maximum isolated synthetic browser processes per Probe; extra executions queue FIFO. Unset, the browser runner runs as many at once as fit its own memory limit (`browserRunner.resources`) after 384 MiB for itself, at up to `syntheticMonitorMaxProcessTreeRssBytes` each, up to 4: one at a time in 2Gi (the `small` profile's), two in 4Gi (`medium`'s, and with no profile and nothing set), four from 7Gi (`large`'s and `petabyte`'s have 8Gi). With no memory limit, 4. The browser runner logs what it chose when it starts, and warns when values you set need more memory than its limit leaves. | `nil` (fitted) |
+| `probes.<key>.syntheticMonitorMaxProcessTreeRssBytes` | Memory ceiling for each isolated worker and all browser descendants together, measured as their proportional set size (pages the browser's processes share count once). Unset, 1610612736 (1.5 GiB), or less where the browser runner's memory limit leaves less for the checks that run at once; it warns when that is under 1 GiB, as a browser usually takes 600 to 900 MiB. | `nil` (fitted) |
 | `probes.<key>.syntheticMonitorMaxDiskBytes` | Writable disk ceiling for each isolated execution, including browser profiles, caches, IndexedDB, and OPFS. | `268435456` |
 | `probes.<key>.syntheticMonitorTempStorageSizeLimit` | Pod-level `emptyDir` ceiling for `/tmp`, providing a backstop across all concurrent synthetic executions. Increase this when raising concurrency or the per-run disk ceiling. | `2Gi` |
 | `probes.<key>.syntheticMonitorChromiumSandboxEnabled` | Require Chromium's OS sandbox. Enable only after installing a Playwright-compatible Localhost seccomp profile on every Probe node; launch fails closed when the sandbox is unavailable. | `false` |
+| `probes.<key>.browserRunner.enabled` | Run a browser runner beside the probe in each of its pods. It holds the browsers of the probe's synthetic monitors: with `false`, the probe cannot check them. | `true` |
+| `probes.<key>.browserRunner.port` | Port the browser runner listens on, on the pod's loopback address only. | `4100` |
+| `probes.<key>.browserRunner.resources` | The browser runner's resources (limits, requests). Its memory limit decides how many synthetic checks run at once: one in 2Gi, two in 4Gi, four from 7Gi. Empty: requests 100m CPU and 256Mi memory and a 4Gi memory limit, or the `scale` profile's; a higher memory limit in `probes.<key>.resources` then counts here too, because the browsers ran in the probe's container up to 18.7.6. | `nil` |
+| `probes.<key>.browserRunner.containerSecurityContext` | Laid over the chart-wide `containerSecurityContext`, or over `platform.preset`'s, for the browser runner. | `nil` |
 | `probes.<key>.customCodeMonitorScriptTimeoutInMs` | Timeout for custom code monitor scripts.                              | `60000` |
 | `probes.<key>.proxy.httpProxyUrl`                 | HTTP proxy URL for HTTP requests made by the probe (optional).        | `nil`   |
 | `probes.<key>.proxy.httpsProxyUrl`                | HTTPS proxy URL for HTTPS requests made by the probe (optional).      | `nil`   |
 | `probes.<key>.proxy.noProxy`                      | Comma-separated hosts that bypass the proxy (optional). A probe that sets none of these three takes the chart's [outbound proxy](#behind-an-outbound-proxy), when one is set. | `nil`   |
 | `probes.<key>.additionalContainers`              | Additional containers to add to the probe pod.                        | `nil`   |
-| `probes.<key>.resources`                          | Pod resources (limits, requests). Empty: requests 100m CPU and 256Mi memory and a 4Gi memory limit; see [Resources](#resources). | `nil`   |
+| `probes.<key>.resources`                          | The probe container's resources (limits, requests). Empty: requests 100m CPU and 256Mi memory and a 4Gi memory limit; see [Resources](#resources). Its synthetic monitors' browsers have `browserRunner.resources`. | `nil`   |
 | `probes.<key>.dnsConfig`                          | Per-probe [`dnsConfig`](https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#pod-dns-config) override. Unset by default — the probe inherits the chart-wide `dnsConfig` (see below). A per-probe value fully replaces the chart-wide default (not merged). | `nil` (inherits chart-wide) |
 | `probes.<key>.dnsPolicy`                          | Per-probe `dnsPolicy` override. Unset by default — inherits the chart-wide `dnsPolicy`. | `nil` (inherits chart-wide) |
 

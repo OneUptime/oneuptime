@@ -96,7 +96,7 @@ OneUptime 背景工作的佇列也保存在 PostgreSQL 中：探測器的結果�
 
 ## 應用程式的運算資源
 
-除了資料儲存，還要為無狀態工作負載決定規模。在您設定它們的 `resources` 之前，每個工作負載都以 **少量要求和一個記憶體限制** 執行：應用程式和每個探測器 4 Gi，Worker 和遙測寫入器 3 Gi，輸入閘道 2 Gi，沒有 CPU 限制。您在工作負載的 `resources` 中設定的內容會取代這一切，所以請同時設定它的要求和限制。每個工作負載只有一個複本，只有遙測寫入器有兩個。
+除了資料儲存，還要為無狀態工作負載決定規模。在您設定它們的 `resources` 之前，每個工作負載都以 **少量要求和一個記憶體限制** 執行：應用程式、每個探測器及其 `browser-runner` 4 Gi，Worker 和遙測寫入器 3 Gi，輸入閘道 2 Gi，沒有 CPU 限制。您在工作負載的 `resources` 中設定的內容會取代這一切，所以請同時設定它的要求和限制。每個工作負載只有一個複本，只有遙測寫入器有兩個。
 
 | 工作負載 | values 鍵 | 隨什麼成長 |
 | --- | --- | --- |
@@ -166,12 +166,12 @@ app:
 | --- | --- | --- | --- | --- | --- | --- |
 | 最多 7 GB | 15 天 | `small` | 50Gi，設定檔預設 | 25Gi，設定檔預設 | 2.0 個 CPU、4.1 GiB | `docker-compose.yml` |
 | 最多 7 GB | 30 天 | `small` | 100Gi | 25Gi，設定檔預設 | 2.0 個 CPU、4.1 GiB | `docker-compose.yml` |
-| 最多 30 GB | 15 天 | `medium` | 200Gi，設定檔預設 | 100Gi，設定檔預設 | 10.2 個 CPU、20.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 30 GB | 30 天 | `medium` | 400Gi | 100Gi，設定檔預設 | 10.2 個 CPU、20.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 30 GB | 90 天 | `medium` | 1200Gi | 100Gi，設定檔預設 | 10.2 個 CPU、20.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 100 GB | 30 天 | `large` | 2 個分片各 1Ti，設定檔預設 | 500Gi，設定檔預設 | 44.5 個 CPU、132.0 GiB | 無 |
-| 最多 100 GB | 90 天 | `large` | 2 個分片各 2Ti | 500Gi，設定檔預設 | 44.5 個 CPU、132.0 GiB | 無 |
-| 最多 400 GB | 90 天 | `petabyte` | 4 個分片各 4Ti，設定檔預設 | 2Ti，設定檔預設 | 119.4 個 CPU、349.0 GiB | 無 |
+| 最多 30 GB | 15 天 | `medium` | 200Gi，設定檔預設 | 100Gi，設定檔預設 | 9.9 個 CPU、19.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 30 GB | 30 天 | `medium` | 400Gi | 100Gi，設定檔預設 | 9.9 個 CPU、19.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 30 GB | 90 天 | `medium` | 1200Gi | 100Gi，設定檔預設 | 9.9 個 CPU、19.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 100 GB | 30 天 | `large` | 2 個分片各 1Ti，設定檔預設 | 500Gi，設定檔預設 | 44.3 個 CPU、131.3 GiB | 無 |
+| 最多 100 GB | 90 天 | `large` | 2 個分片各 2Ti | 500Gi，設定檔預設 | 44.3 個 CPU、131.3 GiB | 無 |
+| 最多 400 GB | 90 天 | `petabyte` | 4 個分片各 4Ti，設定檔預設 | 2Ti，設定檔預設 | 119.0 個 CPU、348.0 GiB | 無 |
 
 ClickHouse 的磁碟區大小來自 [儲存公式](#儲存公式)，而非實際測量的安裝：請觀察您自己的磁碟並調整，如 [先測量再決定](#先測量再決定) 所述。`large` 和 `petabyte` 列在新安裝上需要 `highAvailability: true`：它會在 Altinity operator 上執行 ClickHouse，使用設定檔的分片數，每個分片兩個副本。表中的磁碟區是每個副本的大小，以 `clickhouseOperator.altinity.persistence.size` 設定，PostgreSQL 的則以 `postgresOperator.cnpg.persistence.size` 設定。
 
