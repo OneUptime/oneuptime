@@ -39,6 +39,7 @@ pub mod srtp;
 mod transaction;
 pub mod transport;
 pub mod tts;
+mod way;
 pub mod webhook;
 
 pub use callbacks::{sign_gateway_body, verify_gateway_signature, SIGNATURE_HEADER};
