@@ -1050,7 +1050,7 @@ async fn record_channels_pg_held_live_record_people_lead_invite_topic_archive_an
         WorkspaceRecordChannel::new(WorkspaceType::Slack, "C_HUDDLE1", "huddle-chan");
     rule_owned_chan.notification_rule_ids = vec![rule_huddle_ok.to_string()];
     store_channels(&pool, &alert_rec, &[rule_owned_chan]).await?;
-    rc.start_video_calls_for_record(&alert_rec).await;
+    assert_eq!(rc.start_video_calls_for_record(&alert_rec).await, Ok(()));
 
     // 8. rule_test.rs: test_rule error paths (create channel invalid_auth / restricted_action, invite fail,
     //    existing channel not found Slack & Matrix, post fail, Teams chat empty / gone)

@@ -313,7 +313,7 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
             return Ok(());
         }
         // A state the update wrote is a change of the event's state, recorded on its timeline.
-        let _ = SCHEDULED_MAINTENANCE_STATE
+        SCHEDULED_MAINTENANCE_STATE
             .record_move(ctx, &on_update.update_by, updated_ids)
             .await?;
         let Some(snapshot) = on_update.carry_forward.take::<UpdatedMaintenanceSnapshot>() else {

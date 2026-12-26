@@ -485,11 +485,7 @@ pub(crate) async fn run_incident_state_change_follow_ups(
 }
 
 /// Whether `incident_id` is currently in a resolved state (`IncidentService.isIncidentResolved`).
-pub(crate) async fn is_incident_resolved(
-    pool: &PgPool,
-    project_id: Uuid,
-    incident_id: Uuid,
-) -> bool {
+async fn is_incident_resolved(pool: &PgPool, project_id: Uuid, incident_id: Uuid) -> bool {
     let current_state: Option<Option<Uuid>> = match sqlx::query_scalar(
         r#"SELECT "currentIncidentStateId" FROM "Incident"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,

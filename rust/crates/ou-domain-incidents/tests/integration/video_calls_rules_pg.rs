@@ -12,6 +12,10 @@
 //!   call; moving to Resolved starts nothing.
 //! - Incident updated (`Incident` update raising severity): starts newly matching rule's call once,
 //!   without duplicating on later updates.
+//! - A provider that does not answer keeps nobody waiting who acknowledges an incident or raises
+//!   its severity: `RecordVideoCalls` starts the calls behind the answer.
+//! - Rules that cannot be read for a moment: that job fails, and starts each call once when it is
+//!   run again.
 //! - Failure handling: broken Zoom connection logs `StartVideoCall` `Error` in
 //!   `WorkspaceNotificationLog` and writes dashboard-only `VideoCallFailed` red feed entry in
 //!   Node's exact wording without failing incident creation or posting `VideoCallFailed` to Slack.
@@ -30,7 +34,9 @@ use axum::{Json, Router};
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
-use ou_db_pg::workspace_messaging::{WorkspaceMessaging, WorkspaceMessagingRelay};
+use ou_db_pg::workspace_messaging::{
+    WorkspaceMessaging, WorkspaceMessagingRelay, TRIES_OF_OWED_POSTS,
+};
 use ou_db_pg::{
     find_table, CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy,
@@ -60,6 +66,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use tokio::net::TcpListener;
+use tokio::time::timeout;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -76,6 +83,8 @@ struct RecordedCall {
 struct FakeOutside {
     calls: Vec<RecordedCall>,
     next_id: usize,
+    /// Zoom takes a request and never answers it.
+    is_zoom_silent: bool,
     zoom_status: u16,
     zoom_body: Value,
     teams_event_status: u16,
@@ -87,6 +96,7 @@ impl Default for FakeOutside {
         Self {
             calls: Vec::new(),
             next_id: 0,
+            is_zoom_silent: false,
             zoom_status: 201,
             zoom_body: json!({ "id": 77001, "join_url": "https://zoom.us/j/77001" }),
             teams_event_status: 201,
@@ -119,6 +129,10 @@ async fn fake_outside(
     body: Bytes,
 ) -> impl IntoResponse {
     let parsed = parse_body(&body);
+    let is_silent = state.lock().is_zoom_silent && uri.path().starts_with("/zoom/");
+    if is_silent {
+        std::future::pending::<()>().await;
+    }
     let mut st = state.lock();
     st.next_id += 1;
     let next = st.next_id;
@@ -523,7 +537,14 @@ impl World {
         .await
     }
 
+    /// Runs the follow-up job of a new record, and then the one that starts its calls.
     async fn run_follow_up(&self, record_id: Uuid) -> TestResult {
+        self.follow_up_created(record_id).await?;
+        self.start_calls(record_id).await
+    }
+
+    /// Runs the follow-up job of a new record.
+    async fn follow_up_created(&self, record_id: Uuid) -> TestResult {
         let payload: Value = sqlx::query_scalar(
             r#"SELECT "payload" FROM "ou_jobs"
                WHERE "queue" = 'RecordCreatedFollowUp'
@@ -535,6 +556,35 @@ impl World {
         .bind(record_id.to_string())
         .fetch_one(&self.pool)
         .await?;
+        self.run_job(FollowUpHandlerKind::RecordCreated, payload)
+            .await
+    }
+
+    /// Runs the one job that waits to start a record's calls.
+    async fn start_calls(&self, record_id: Uuid) -> TestResult {
+        let payload = self.take_job_of_calls(record_id).await?;
+        self.run_job(FollowUpHandlerKind::RecordVideoCalls, payload)
+            .await
+    }
+
+    /// Takes the one job that waits to start a record's calls out of the queue: what it is told.
+    async fn take_job_of_calls(&self, record_id: Uuid) -> TestResult<Value> {
+        let waiting: Vec<Value> = sqlx::query_scalar(
+            r#"DELETE FROM "ou_jobs"
+               WHERE "queue" = 'RecordCreatedFollowUp'
+                 AND "payload"->>'jobName' = 'RecordVideoCalls'
+                 AND "payload"->'data'->>'recordId' = $1
+               RETURNING "payload""#,
+        )
+        .bind(record_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        let [payload] = <[Value; 1]>::try_from(waiting)
+            .map_err(|waiting| format!("{} jobs wait to start calls", waiting.len()))?;
+        Ok(payload)
+    }
+
+    async fn run_job(&self, kind: FollowUpHandlerKind, payload: Value) -> TestResult {
         let cache = Arc::new(LocalCacheBackend::new(1_000));
         let deps = ExecutorDeps::new(self.pool.clone(), Arc::clone(&self.service), cache)
             .with_env(EnvSource::from_pairs([
@@ -542,7 +592,7 @@ impl World {
                 ("HTTP_PROTOCOL", "https"),
             ]))
             .with_workspace_messaging(Arc::new(self.relay.clone()) as Arc<dyn WorkspaceMessaging>);
-        let consumer = RecordCreatedFollowUpConsumer::new(deps, FollowUpHandlerKind::RecordCreated);
+        let consumer = RecordCreatedFollowUpConsumer::new(deps, kind);
         consumer
             .run(WorkerJobContext::new(
                 "RecordCreatedFollowUp",
@@ -876,6 +926,7 @@ async fn notification_rules_start_calls_on_ongoing_state_transition_and_severity
             }),
         )
         .await?;
+    world.start_calls(incident).await?;
     let calls = world.incident_calls(incident).await?;
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert_eq!(calls[0].2, Some(ack_rule));
@@ -892,6 +943,7 @@ async fn notification_rules_start_calls_on_ongoing_state_transition_and_severity
         .service
         .update_by(inc_table, UpdateBy::new(query.clone(), data, props.clone()))
         .await?;
+    world.start_calls(incident).await?;
     let calls = world.incident_calls(incident).await?;
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert_eq!(calls[1].2, Some(sev1_rule));
@@ -903,6 +955,7 @@ async fn notification_rules_start_calls_on_ongoing_state_transition_and_severity
         .service
         .update_by(inc_table, UpdateBy::new(query, title_data, props))
         .await?;
+    world.start_calls(incident).await?;
     assert_eq!(world.incident_calls(incident).await?.len(), 2);
 
     // Transition to Resolved -> Resolved rule must NOT start a call.
@@ -916,6 +969,7 @@ async fn notification_rules_start_calls_on_ongoing_state_transition_and_severity
             }),
         )
         .await?;
+    assert!(world.start_calls(incident).await.is_err());
     assert_eq!(world.incident_calls(incident).await?.len(), 2);
 
     // Broken Zoom connection on new Sev1 incident -> logs Error and writes dashboard-only VideoCallFailed feed entry.
@@ -981,6 +1035,158 @@ async fn notification_rules_start_calls_on_ongoing_state_transition_and_severity
                 && c.body.to_string().contains("could not be started")),
         "VideoCallFailed must stay in the dashboard feed only"
     );
+    Ok(())
+}
+
+/// Whoever acknowledges an incident, or raises the severity of two at once, has their answer while
+/// Zoom gives none, and both incidents page. Behind it each has its call, once for all rules.
+#[tokio::test]
+async fn nobody_waits_for_a_provider_that_does_not_answer() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let zoom = world.create_zoom_oauth_connection("War Room").await?;
+    for (asked, value) in [
+        ("Incident State", world.state_acknowledged),
+        ("Incident Severity", world.sev1),
+    ] {
+        world
+            .create_rule(
+                asked,
+                "Incident",
+                "Slack",
+                json!({
+                    "filterCondition": "All",
+                    "filters": [{
+                        "checkOn": asked,
+                        "conditionType": "Contains Any",
+                        "value": [value.to_string()],
+                    }],
+                    "shouldStartVideoCall": true,
+                    "videoCallSource": zoom.to_string(),
+                }),
+            )
+            .await?;
+    }
+    let (project, sev1) = (world.project, world.sev1);
+    let (policy, rule) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug")
+           VALUES ('{policy}', 1, '{project}', 'Payments', 'payments');
+           INSERT INTO "IncidentOnCallRule"
+               ("_id", "version", "projectId", "name", "isEnabled", "pageAs", "whenToPage")
+           VALUES ('{rule}', 1, '{project}', 'Sev1', true, 'Responders', 'Right Away');
+           INSERT INTO "IncidentOnCallRuleIncidentSeverity" ("incidentOnCallRuleId", "incidentSeverityId")
+           VALUES ('{rule}', '{sev1}');
+           INSERT INTO "IncidentOnCallRuleOnCallDutyPolicy" ("incidentOnCallRuleId", "onCallDutyPolicyId")
+           VALUES ('{rule}', '{policy}');"#
+    )))
+    .execute(&world.pool)
+    .await?;
+    let mut incidents = Vec::new();
+    for title in ["Checkout down", "Sign-in down"] {
+        let incident = json!({
+            "projectId": project,
+            "title": title,
+            "incidentSeverityId": world.sev3,
+            "currentIncidentStateId": world.state_investigating,
+        });
+        let incident = world.create("Incident", incident).await?;
+        world.run_follow_up(incident).await?;
+        incidents.push(incident);
+    }
+    world.outside.lock().is_zoom_silent = true;
+
+    // Zoom has fifteen seconds for its answer.
+    let soon = Duration::from_secs(10);
+    let line = json!({
+        "projectId": project,
+        "incidentId": incidents[0],
+        "incidentStateId": world.state_acknowledged,
+    });
+    timeout(soon, world.create("IncidentStateTimeline", line)).await??;
+    let mut props = InteractionProps::root();
+    props.tenant_id = Some(project.to_string());
+    let both = Map::from_iter([("projectId".to_owned(), json!(project))]);
+    let raised = Map::from_iter([("incidentSeverityId".to_owned(), json!(sev1))]);
+    let table = find_table("Incident").ok_or("missing Incident")?;
+    let raised = UpdateBy::new(both, raised, props);
+    timeout(soon, world.service.update_by(table, raised)).await??;
+    let paged: i64 = sqlx::query_scalar(
+        r#"SELECT count(DISTINCT "triggeredByIncidentId") FROM "OnCallDutyPolicyExecutionLog""#,
+    )
+    .fetch_one(&world.pool)
+    .await?;
+    assert_eq!(paged, 2);
+
+    world.outside.lock().is_zoom_silent = false;
+    for incident in incidents {
+        assert!(world.incident_calls(incident).await?.is_empty());
+        world.start_calls(incident).await?;
+        assert_eq!(world.incident_calls(incident).await?.len(), 1);
+    }
+    Ok(())
+}
+
+/// The follow-up job of a new incident leaves its call to a job of its own. While the project's
+/// rules cannot be read, that one starts none and fails, to be run again. Then the call starts, and
+/// another run starts no second one.
+#[tokio::test]
+async fn a_call_starts_once_when_its_rule_can_be_read_again() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let zoom = world.create_zoom_oauth_connection("War Room").await?;
+    let rule = json!({
+        "filterCondition": "All",
+        "filters": [],
+        "shouldStartVideoCall": true,
+        "videoCallSource": zoom.to_string(),
+    });
+    let rule = world
+        .create_rule("Every incident", "Incident", "Slack", rule)
+        .await?;
+    let incident = json!({
+        "projectId": world.project,
+        "title": "Checkout down",
+        "incidentSeverityId": world.sev1,
+        "currentIncidentStateId": world.state_investigating,
+    });
+    let incident = world.create("Incident", incident).await?;
+    world.follow_up_created(incident).await?;
+    assert!(world.incident_calls(incident).await?.is_empty());
+    let tries: i32 = sqlx::query_scalar(
+        r#"SELECT "max_attempts" FROM "ou_jobs" WHERE "payload"->>'jobName' = 'RecordVideoCalls'"#,
+    )
+    .fetch_one(&world.pool)
+    .await?;
+    assert_eq!(tries, TRIES_OF_OWED_POSTS);
+
+    let job = world.take_job_of_calls(incident).await?;
+    let start = || world.run_job(FollowUpHandlerKind::RecordVideoCalls, job.clone());
+    let rename =
+        |from: &str, to: &str| AssertSqlSafe(format!(r#"ALTER TABLE "{from}" RENAME TO "{to}""#));
+    let (rules, away) = ("WorkspaceNotificationRule", "RulesOutOfReach");
+    sqlx::query(rename(rules, away))
+        .execute(&world.pool)
+        .await?;
+    let unread = start().await.map_err(|error| error.to_string());
+    assert!(
+        unread
+            .as_ref()
+            .is_err_and(|error| error.contains("notification rules")),
+        "{unread:?}"
+    );
+    assert!(world.incident_calls(incident).await?.is_empty());
+    sqlx::query(rename(away, rules))
+        .execute(&world.pool)
+        .await?;
+    for _ in 0..2 {
+        start().await?;
+        let calls = world.incident_calls(incident).await?;
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0].2, Some(rule));
+    }
     Ok(())
 }
 
