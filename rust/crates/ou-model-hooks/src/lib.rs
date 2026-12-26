@@ -625,6 +625,12 @@ pub fn register_model_hooks(
         Arc::new(xcp_ng_pool_collection::XcpNgPoolCollectionHooks),
     )?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
+    registry.register_additional(
+        "StatusPageResource",
+        Arc::new(resource_defaults::GroupSubscribersHooks::new(
+            deps.postgres.clone(),
+        )),
+    )?;
     owner_feeds::register_owner_feed_hooks(registry, deps)?;
     resource_feeds::register_resource_feed_hooks(registry, deps)?;
     discovered_names::register_discovered_name_hooks(registry)?;

@@ -131,6 +131,8 @@ flowchart TB
 
 **监视器组代表其中的每个监视器。** 页面上的资源要么是监视器，要么是监视器组。选择了某个监视器组的订阅者，会收到该组中任何监视器的事件、维护事件（包括其备注）和公告的通知，就像他们选择了那个监视器一样，状态页也是这样显示它们的。只选择了其他资源的人不会收到通知；同时选择了某个监视器和包含它的组的人，只会收到一条通知，而不是两条。
 
+**Whoever picked every resource of a group gets what you add to the group.** The subscribe form lists the page's resources group by group. A subscriber who has all the resources of a group also hears about one you add to it later, or move into it, and has nothing to update. A subscriber who left some of them out keeps exactly what they picked, and a resource in no group is added to nobody's picks.
+
 这些选择记录在订阅者记录上，分别为 **Is Subscribed to All Resources**（`isSubscribedToAllResources`，默认 true）、**Is Subscribed to All Event Types**（`isSubscribedToAllEventTypes`，默认 true）、**Subscribed to Resources** 和 **Subscribed to Event Types**。
 
 **订阅者只能在自己页面的资源中选择。** 无论由谁写入，**Subscribed to Resources** 指向的都是订阅者自己所在状态页的资源：页面上的访客、仪表板上的队友、API 密钥或工作流。访客从页面向他们展示的内容中选择，所以监视器已归档、因而被页面隐藏的资源是无法选择的。另一个状态页的资源，或页面对访客隐藏的资源，会像不匹配任何内容的 ID 一样，被一个指出字段和 ID 的 `400` 拒绝。更改只检查它所添加的资源，所以订阅会保留它已经指向的资源，例如在被选中之后其监视器才被归档的资源。订阅者只会通过自己页面的资源收到某个事件的通知。
