@@ -1211,15 +1211,16 @@ fn read_label_hex_escape(chars: &[char], pos: usize, digits: usize) -> Option<(c
 }
 
 mod datadog;
+mod splunk;
 
 use datadog::*;
+use splunk::*;
 
 mod splunk_and_sentry;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::TelemetryKeyPolicy;
     use crate::node_fixtures::{self, TestResult};
     use axum::body::Body;
     use axum::http::{Method, Request};
