@@ -340,7 +340,7 @@ pub(super) async fn handle_incoming_call_webhook(
         [(header::CONTENT_TYPE, "text/xml; charset=utf-8")],
         incoming_call::generate_hangup_twiml(
             Some(incoming_call::DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE),
-            None,
+            GreetingSpeech::NO_VOICE_CHOSEN,
         ),
     )
         .into_response()

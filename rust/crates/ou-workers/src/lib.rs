@@ -72,6 +72,7 @@ pub mod executors {
     pub mod instance_capacity;
     pub mod instance_health_notification;
     pub mod llm_budgets;
+    mod missed_calls;
     pub mod monitor_status_follow_up;
     pub mod monitor_status_timelines;
     pub mod monitors;

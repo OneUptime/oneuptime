@@ -64,7 +64,7 @@ use ou_notifications::push_support::{
 };
 use ou_notifications::remediation_approval::VIEW_APPROVE_REMEDIATION;
 use ou_notifications::router::incoming_call::{
-    generate_greeting_and_dial_twiml, generate_hangup_twiml, PgIncomingCallStore,
+    generate_greeting_and_dial_twiml, generate_hangup_twiml, GreetingSpeech, PgIncomingCallStore,
 };
 use ou_notifications::router::stores::{
     CallLogCallbackRecord, ClaimedTelegramRow, EmailDeliveryEventKind, GlobalTelegramConfig,
@@ -216,7 +216,7 @@ async fn pure_helpers_links_refusals_health_delivery_twiml_and_speech_fallback()
         "+15550002222",
         15,
         "https://app.test/cb?a=1&b=<2>\"3\"\t\n\r",
-        Some("fr"),
+        GreetingSpeech::NO_VOICE_CHOSEN,
     );
     assert!(dial.contains("&amp;"));
     assert!(dial.contains("&lt;"));
@@ -224,7 +224,15 @@ async fn pure_helpers_links_refusals_health_delivery_twiml_and_speech_fallback()
     assert!(dial.contains("&#x9;"));
     assert!(dial.contains("&#xA;"));
     assert!(dial.contains("&#xD;"));
-    let _hangup = generate_hangup_twiml(Some("Bye"), Some("es"));
+    let spanish = GreetingSpeech {
+        voice: Some("Polly.Lupe-Neural"),
+        language: Some("es-US"),
+    };
+    let hangup = generate_hangup_twiml(Some("Adiós"), spanish);
+    assert!(
+        hangup.contains(r#"<Say voice="Polly.Lupe-Neural" language="es-US">Adiós</Say><Hangup/>"#),
+        "{hangup}"
+    );
 
     // 7. Debug redaction impls on ProjectAuth & WorkspaceUserGroupError & Target
     let auth = ProjectAuth {

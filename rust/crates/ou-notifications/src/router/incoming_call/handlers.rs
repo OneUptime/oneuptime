@@ -14,6 +14,7 @@ use std::sync::Arc;
 use super::formats::{is_bare_digits, with_leading_plus};
 use super::webhook_auth::Webhook;
 use super::*;
+use crate::missed_calls::{NO_ONE_IS_AVAILABLE, POLICY_IS_DISABLED};
 use crate::router::alt_callbacks::provider_kind_of;
 use crate::router::stores::ProjectCallSmsConfigRecord;
 use crate::router::{parse_form_params, twilio_webhook_urls, NotificationRouterState};
@@ -252,6 +253,24 @@ async fn config_that_signed(
     Ok(config)
 }
 
+/// Writes `patch` to a call's log. When that fails the caller is served all the same, and the
+/// server's log says what the call's own does not.
+async fn write_call_log(
+    store: &dyn IncomingCallStore,
+    call_log_id: &str,
+    patch: &IncomingCallLogPatch,
+) {
+    if let Err(error) = store.update_call_log(call_log_id, patch).await {
+        tracing::error!(
+            call_log_id,
+            status = patch.status.as_deref(),
+            has_ended = patch.ended_at.is_some(),
+            %error,
+            "What became of an incoming call could not be written to its log. When it reached nobody, its policy's owners are not told."
+        );
+    }
+}
+
 /// `POST /incoming-call/voice` — handles a new incoming phone call routed by policy.
 pub(crate) async fn handle_incoming_call_voice(
     State(state): State<Arc<NotificationRouterState>>,
@@ -326,17 +345,17 @@ pub(crate) async fn handle_incoming_call_voice(
     };
 
     if !policy.is_enabled {
-        let _ = store
-            .update_call_log(
-                &call_log.id,
-                &IncomingCallLogPatch {
-                    status: Some("Failed".to_owned()),
-                    status_message: Some("Incoming call policy is disabled.".to_owned()),
-                    ended_at: Some(Utc::now()),
-                    ..IncomingCallLogPatch::default()
-                },
-            )
-            .await;
+        write_call_log(
+            store.as_ref(),
+            &call_log.id,
+            &IncomingCallLogPatch {
+                status: Some("Failed".to_owned()),
+                status_message: Some(POLICY_IS_DISABLED.to_owned()),
+                ended_at: Some(Utc::now()),
+                ..IncomingCallLogPatch::default()
+            },
+        )
+        .await;
         let policy_off = answer.spoken(
             None,
             INCOMING_CALL_POLICY_OFF_MESSAGE,
@@ -357,26 +376,17 @@ pub(crate) async fn handle_incoming_call_voice(
         };
 
     let Some((first_rule, responder)) = first else {
-        let _ = store
-            .update_call_log(
-                &call_log.id,
-                &IncomingCallLogPatch {
-                    status: Some("NoAnswer".to_owned()),
-                    status_message: Some("No on-call engineer available.".to_owned()),
-                    ended_at: Some(Utc::now()),
-                    ..IncomingCallLogPatch::default()
-                },
-            )
-            .await;
-        store
-            .notify_missed_call(
-                state.mail_service.as_ref(),
-                &state.twilio_public_base_url,
-                &policy,
-                &call_log,
-                "No on-call engineer was available to answer.",
-            )
-            .await;
+        write_call_log(
+            store.as_ref(),
+            &call_log.id,
+            &IncomingCallLogPatch {
+                status: Some("Failed".to_owned()),
+                status_message: Some(NO_ONE_IS_AVAILABLE.to_owned()),
+                ended_at: Some(Utc::now()),
+                ..IncomingCallLogPatch::default()
+            },
+        )
+        .await;
         let msg = answer.spoken(
             policy.no_one_available_message.as_deref(),
             DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
@@ -386,15 +396,15 @@ pub(crate) async fn handle_incoming_call_voice(
     };
 
     if first_rule.order != 1 {
-        let _ = store
-            .update_call_log(
-                &call_log.id,
-                &IncomingCallLogPatch {
-                    current_escalation_rule_order: Some(first_rule.order),
-                    ..IncomingCallLogPatch::default()
-                },
-            )
-            .await;
+        write_call_log(
+            store.as_ref(),
+            &call_log.id,
+            &IncomingCallLogPatch {
+                current_escalation_rule_order: Some(first_rule.order),
+                ..IncomingCallLogPatch::default()
+            },
+        )
+        .await;
     }
 
     let item = match store
@@ -583,7 +593,9 @@ async fn handle_incoming_call_dial_status_inner(
                 None => return answer.hangup(None, None),
             }
         }
-        IncomingCallAnswerFormat::Twiml | IncomingCallAnswerFormat::SipGatewayActions { .. } => {
+        IncomingCallAnswerFormat::Twiml { .. }
+        | IncomingCallAnswerFormat::Texml { .. }
+        | IncomingCallAnswerFormat::SipGatewayActions { .. } => {
             twilio_or_gateway_dial_result(&answer, &body, &params)
         }
     };
@@ -604,44 +616,48 @@ async fn handle_incoming_call_dial_status_inner(
     };
 
     let now = Utc::now();
-    let _ = store
-        .update_call_log_item(
-            &item.id,
-            &IncomingCallLogItemPatch {
-                status: Some(attempt_status.to_owned()),
-                dial_duration_in_seconds: Some(dial_duration_secs),
-                is_answered: Some(is_answered),
+    let attempt = IncomingCallLogItemPatch {
+        status: Some(attempt_status.to_owned()),
+        dial_duration_in_seconds: Some(dial_duration_secs),
+        is_answered: Some(is_answered),
+        ended_at: Some(now),
+    };
+    if let Err(error) = store.update_call_log_item(&item.id, &attempt).await {
+        tracing::error!(
+            call_log_id = %call_log.id,
+            attempt = %item.id,
+            status = attempt_status,
+            %error,
+            "How ringing somebody ended could not be written to an incoming call's log"
+        );
+    }
+
+    if is_answered {
+        write_call_log(
+            store.as_ref(),
+            &call_log.id,
+            &IncomingCallLogPatch {
+                status: Some("Completed".to_owned()),
+                answered_by_user_id: item.user_id.clone(),
                 ended_at: Some(now),
+                ..IncomingCallLogPatch::default()
             },
         )
         .await;
-
-    if is_answered {
-        let _ = store
-            .update_call_log(
-                &call_log.id,
-                &IncomingCallLogPatch {
-                    status: Some("Completed".to_owned()),
-                    answered_by_user_id: item.user_id.clone(),
-                    ended_at: Some(now),
-                    ..IncomingCallLogPatch::default()
-                },
-            )
-            .await;
         return answer.hangup(None, None);
     }
 
     if caller_hung_up {
-        let _ = store
-            .update_call_log(
-                &call_log.id,
-                &IncomingCallLogPatch {
-                    status: Some("CallerHungUp".to_owned()),
-                    ended_at: Some(now),
-                    ..IncomingCallLogPatch::default()
-                },
-            )
-            .await;
+        write_call_log(
+            store.as_ref(),
+            &call_log.id,
+            &IncomingCallLogPatch {
+                status: Some("CallerHungUp".to_owned()),
+                ended_at: Some(now),
+                ..IncomingCallLogPatch::default()
+            },
+        )
+        .await;
         return answer.hangup(None, None);
     }
 
@@ -655,16 +671,16 @@ async fn handle_incoming_call_dial_status_inner(
     )
     .await
     {
-        let _ = store
-            .update_call_log(
-                &call_log.id,
-                &IncomingCallLogPatch {
-                    current_escalation_rule_order: Some(next_rule.order),
-                    status: Some("Escalated".to_owned()),
-                    ..IncomingCallLogPatch::default()
-                },
-            )
-            .await;
+        write_call_log(
+            store.as_ref(),
+            &call_log.id,
+            &IncomingCallLogPatch {
+                current_escalation_rule_order: Some(next_rule.order),
+                status: Some("Escalated".to_owned()),
+                ..IncomingCallLogPatch::default()
+            },
+        )
+        .await;
         return dial_next_responder(
             &answer,
             store.as_ref(),
@@ -687,17 +703,17 @@ async fn handle_incoming_call_dial_status_inner(
             next_rule_with_responder(store.as_ref(), &policy.id, &policy.project_id, None, None)
                 .await
         {
-            let _ = store
-                .update_call_log(
-                    &call_log.id,
-                    &IncomingCallLogPatch {
-                        current_escalation_rule_order: Some(repeat_rule.order),
-                        repeat_count: Some(call_log.repeat_count + 1),
-                        status: Some("Escalated".to_owned()),
-                        ..IncomingCallLogPatch::default()
-                    },
-                )
-                .await;
+            write_call_log(
+                store.as_ref(),
+                &call_log.id,
+                &IncomingCallLogPatch {
+                    current_escalation_rule_order: Some(repeat_rule.order),
+                    repeat_count: Some(call_log.repeat_count + 1),
+                    status: Some("Escalated".to_owned()),
+                    ..IncomingCallLogPatch::default()
+                },
+            )
+            .await;
             return dial_next_responder(
                 &answer,
                 store.as_ref(),
@@ -712,25 +728,16 @@ async fn handle_incoming_call_dial_status_inner(
     }
 
     // Nobody answered and no repeats left.
-    let _ = store
-        .update_call_log(
-            &call_log.id,
-            &IncomingCallLogPatch {
-                status: Some("NoAnswer".to_owned()),
-                ended_at: Some(now),
-                ..IncomingCallLogPatch::default()
-            },
-        )
-        .await;
-    store
-        .notify_missed_call(
-            state.mail_service.as_ref(),
-            &state.twilio_public_base_url,
-            &policy,
-            &call_log,
-            "Every escalation rule went unanswered.",
-        )
-        .await;
+    write_call_log(
+        store.as_ref(),
+        &call_log.id,
+        &IncomingCallLogPatch {
+            status: Some("NoAnswer".to_owned()),
+            ended_at: Some(now),
+            ..IncomingCallLogPatch::default()
+        },
+    )
+    .await;
     let no_answer_msg = answer.spoken(
         policy.no_answer_message.as_deref(),
         DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE,
@@ -761,11 +768,12 @@ fn twilio_or_gateway_dial_result(
         "failed" => "failed",
         _ => "no-answer",
     };
-    let gateway_says_caller_hung_up = *answer != IncomingCallAnswerFormat::Twiml
-        && serde_json::from_slice::<Value>(body)
-            .ok()
-            .and_then(|payload| payload.get("callerHungUp").and_then(Value::as_bool))
-            == Some(true);
+    let gateway_says_caller_hung_up =
+        matches!(answer, IncomingCallAnswerFormat::SipGatewayActions { .. })
+            && serde_json::from_slice::<Value>(body)
+                .ok()
+                .and_then(|payload| payload.get("callerHungUp").and_then(Value::as_bool))
+                == Some(true);
     ProviderDialResult {
         status,
         caller_hung_up: matches!(call_status.as_str(), "completed" | "canceled")
