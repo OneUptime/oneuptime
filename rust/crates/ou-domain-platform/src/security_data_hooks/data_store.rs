@@ -42,8 +42,9 @@ use uuid::Uuid;
 pub const DELETED_STORE_WHY: &str = "its store was deleted";
 /// The two names a store's scan probe is written by.
 const SCAN_PROBE: [&str; 2] = ["scanProbeId", "scanProbe"];
-/// What a person may set about a store that changes what its checks say.
-const DECIDE_CHECKS: [&str; 6] = [
+/// What a person may set about a store that changes what its checks say, or whether it has any.
+const DECIDE_CHECKS: [&str; 7] = [
+    "isArchived",
     "environment",
     "sensitivityOverride",
     "isPublicByDesign",
@@ -785,6 +786,11 @@ impl ModelHooks for DataStoreHooks {
         for (project_id, issues) in closed {
             // Best effort, and the issues are gone with their timeline.
             resolve_for_closed_issues(ctx.service, pool, project_id, &issues, false).await;
+        }
+        if !deleted.is_empty() {
+            // What the project's other lists say of them goes with the evaluation.
+            let projects = project_ids_of(&carried.stores);
+            queue_data_security_evaluations(Some(pool), projects.iter().map(String::as_str)).await;
         }
         Ok(())
     }

@@ -6,6 +6,7 @@ mod ai;
 mod ai_docs_types;
 mod cloud_responses;
 mod discovery;
+mod entity_criticality;
 mod evaluation;
 mod flows;
 mod group_naming;
