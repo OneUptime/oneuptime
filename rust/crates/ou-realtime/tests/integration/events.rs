@@ -324,7 +324,13 @@ impl Cluster {
 
     /// A replica on its own connection to Valkey at `url`, its writes told on its bus.
     async fn replica(&self, url: &str) -> Result<Replica, Box<dyn std::error::Error>> {
-        let bus = RealtimeBus::with_pubsub(Arc::new(ValkeyCacheBackend::connect(url).await?));
+        let valkey = ValkeyCacheBackend::connect(url).await?;
+        self.replica_on(RealtimeBus::with_pubsub(Arc::new(valkey)))
+            .await
+    }
+
+    /// A replica on `bus`, its writes told there.
+    async fn replica_on(&self, bus: RealtimeBus) -> Result<Replica, Box<dyn std::error::Error>> {
         let config = PgServiceConfig {
             realtime_emitter: Some(Arc::new(RealtimeModelEventEmitter::new(&bus))),
             ..PgServiceConfig::default()
@@ -335,7 +341,6 @@ impl Cluster {
             identities: self.identities.clone(),
             resolver: self.resolver.clone(),
             service: service.clone(),
-            executor: self.executor.clone(),
         }));
         let server = RealtimeServer::with_components(
             provider,
@@ -361,6 +366,25 @@ impl Cluster {
 
     /// A project with a member signed in, and their token.
     async fn member(&self) -> Result<(String, String), Box<dyn std::error::Error>> {
+        let project = self.project();
+        let (_, token) = self.person(&project, "ProjectMember").await?;
+        Ok((project, token))
+    }
+
+    /// Gives `user` the one `permission` in the project.
+    fn let_have(&self, user: &str, project: &str, permission: &str) {
+        self.resolver.set_user_tenant_permissions(
+            user,
+            project,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow(permission)],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+    }
+
+    fn project(&self) -> String {
         let project = Uuid::new_v4().to_string();
         self.resolver.add_project(ProjectAuthState {
             project_id: project.clone(),
@@ -369,6 +393,15 @@ impl Cluster {
             is_subscription_unpaid: false,
             requires_sso: false,
         });
+        project
+    }
+
+    /// Somebody of the project who holds `permission` and is signed in, and their token.
+    async fn person(
+        &self,
+        project: &str,
+        permission: &str,
+    ) -> Result<(String, String), Box<dyn std::error::Error>> {
         let user = Uuid::new_v4().to_string();
         self.identities
             .upsert_user(UserRecord {
@@ -396,15 +429,7 @@ impl Cluster {
             .identities
             .create_session(&user, true, None, None)
             .await?;
-        self.resolver.set_user_tenant_permissions(
-            &user,
-            &project,
-            UserTenantAccessPermission {
-                permissions: vec![UserPermission::allow("ProjectMember")],
-                is_sso_sign_in_awaited: false,
-            },
-            Vec::new(),
-        );
+        self.let_have(&user, project, permission);
         let token = JsonWebToken::sign_user_login_token(
             &self.key,
             &UserSessionClaims {
@@ -421,7 +446,7 @@ impl Cluster {
             15 * 60,
             None,
         )?;
-        Ok((project, token))
+        Ok((user, token))
     }
 }
 
@@ -630,6 +655,127 @@ async fn a_postmortem_edit_on_one_replica_reaches_its_readers_on_every_replica()
     Ok(())
 }
 
+/// What takes from somebody the right to write a postmortem they have open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Loss {
+    IncidentMadePrivate,
+    OwnerTakenOff,
+    PermissionTakenAway,
+}
+
+/// Whoever loses the right to write a postmortem has the next thing they write in it refused,
+/// however long they have it open; whoever may read it no more leaves it, and hears no more of it.
+#[tokio::test]
+async fn an_open_postmortem_takes_no_more_from_who_may_write_it_no_more() -> TestResult {
+    let cluster = Cluster::new();
+    let replica = cluster.replica_on(RealtimeBus::in_memory()).await?;
+    let table = |name: &str| find_table(name).ok_or("no such table");
+    for loss in [
+        Loss::IncidentMadePrivate,
+        Loss::OwnerTakenOff,
+        Loss::PermissionTakenAway,
+    ] {
+        let project = cluster.project();
+        let (member, token) = cluster.person(&project, "ProjectMember").await?;
+        let (_, admins_token) = cluster.person(&project, "ProjectAdmin").await?;
+        let incident = Uuid::new_v4();
+        let owner = Uuid::new_v4();
+        let somebody = Uuid::new_v4().to_string();
+        let rows = [
+            (
+                "Incident",
+                json!({
+                    "_id": incident.to_string(),
+                    "projectId": project,
+                    "title": "Written together",
+                    "isPrivate": loss == Loss::OwnerTakenOff,
+                }),
+            ),
+            (
+                "IncidentOwnerUser",
+                json!({
+                    "_id": owner.to_string(),
+                    "projectId": project,
+                    "incidentId": incident.to_string(),
+                    "userId": if loss == Loss::OwnerTakenOff { &member } else { &somebody },
+                }),
+            ),
+        ];
+        for (name, row) in rows {
+            cluster
+                .executor
+                .seed_row(name, serde_json::from_value(row)?);
+        }
+
+        let mut open = page(replica.port, &token).await?;
+        let mut admins = page(replica.port, &admins_token).await?;
+        let document =
+            json!({ "tenantId": project, "incidentId": incident.to_string(), "stateVector": "" });
+        for ws in [&mut open, &mut admins] {
+            let join = client_events::JOIN_POSTMORTEM_DOCUMENT;
+            let answer = ask(ws, 1, join, document.clone()).await?;
+            assert_eq!(answer["canEdit"], json!(true), "{loss:?}: {answer}");
+        }
+        let written = || {
+            json!({
+                "tenantId": project,
+                "incidentId": incident.to_string(),
+                "update": edit_of(&incident.to_string()),
+            })
+        };
+        let update = client_events::POSTMORTEM_DOCUMENT_UPDATE;
+        let answer = ask(&mut open, 2, update, written()).await?;
+        assert_eq!(answer, json!({ "isSaved": true }), "{loss:?}");
+
+        let root = InteractionProps::root();
+        match loss {
+            Loss::IncidentMadePrivate => {
+                let private: PgRow = serde_json::from_value(json!({ "isPrivate": true }))?;
+                replica
+                    .service
+                    .update_one_by_id(table("Incident")?, incident, private, None, &root)
+                    .await?;
+            }
+            Loss::OwnerTakenOff => {
+                replica
+                    .service
+                    .delete_one_by_id(table("IncidentOwnerUser")?, owner, true, &root)
+                    .await?;
+            }
+            Loss::PermissionTakenAway => {
+                cluster.let_have(&member, &project, "Viewer");
+                let change = AccessChange::PermissionsChanged {
+                    user_id: Some(member.clone()),
+                    project_id: Some(project.clone()),
+                };
+                replica.server.announce_access_change(change).await;
+            }
+        }
+        let answer = ask(&mut open, 3, update, written()).await?;
+        assert_eq!(answer["isSaved"], json!(false), "{loss:?}: {answer}");
+
+        // Whoever may still read it hears what the others write, and nobody else.
+        let room = postmortem_document_room_id(&project, &incident.to_string());
+        let still_reads = loss == Loss::PermissionTakenAway;
+        let pages_in_it = if still_reads { 2 } else { 1 };
+        let rooms = replica.server.rooms();
+        let settled = async {
+            while rooms.sockets_in_room(&room).len() != pages_in_it {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), settled).await?;
+        let answer = ask(&mut admins, 2, update, written()).await?;
+        assert_eq!(answer, json!({ "isSaved": true }), "{loss:?}");
+        if still_reads {
+            heard_in(&mut open, &room).await?;
+        } else {
+            heard_nothing_in(&mut open, &room).await?;
+        }
+    }
+    Ok(())
+}
+
 /// An edit of `incident`'s postmortem, as a page sends it.
 fn edit_of(incident: &str) -> String {
     use base64::Engine as _;
@@ -726,7 +872,7 @@ async fn unchanged_updates_emit_nothing_while_real_and_db_computed_changes_emit_
     let mut cluster_rx = spy_bus.subscribe_cluster().await?;
 
     let service = Arc::new(PgService::new(
-        executor.clone(),
+        executor,
         PgServiceConfig {
             realtime_emitter: Some(Arc::new(RealtimeModelEventEmitter::new(&bus))),
             ..PgServiceConfig::default()
@@ -737,7 +883,6 @@ async fn unchanged_updates_emit_nothing_while_real_and_db_computed_changes_emit_
         identities: cluster.identities.clone(),
         resolver: cluster.resolver.clone(),
         service: service.clone(),
-        executor,
     }));
     let server = RealtimeServer::with_components(
         provider,
@@ -1271,7 +1416,6 @@ async fn analytics_model_events_deliver_by_service_scope_without_clickhouse_read
             identities: cluster.identities.clone(),
             resolver: cluster.resolver.clone(),
             service,
-            executor: cluster.executor.clone(),
         })
         .with_analytics_access(analytics_access.clone()),
     );

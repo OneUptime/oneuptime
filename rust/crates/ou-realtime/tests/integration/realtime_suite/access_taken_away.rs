@@ -210,6 +210,12 @@ impl Page {
         self.server.rooms().is_in_room(&self.socket_id, room)
     }
 
+    /// From now on the page's person may do `access` with every postmortem.
+    fn may_with_the_postmortem(&self, access: PostmortemAccess) {
+        let mut may = self.provider.inner.postmortem_access.lock();
+        may.insert(USER_1.to_string(), access);
+    }
+
     async fn hears(&mut self) -> Vec<String> {
         heard_until_quiet(&mut self.ws, 300).await
     }
@@ -408,6 +414,99 @@ async fn a_postmortem_is_not_handed_over_once_it_may_not_be_read() -> TestResult
             assert!(!answer.contains("stateVector"), "{name}: {answer}");
             assert!(!page.is_in(&room), "{name}");
         }
+    }
+    Ok(())
+}
+
+/// What may take an incident from its readers, as the pages are told of it.
+const CHANGES_OF_INCIDENTS: [(&str, ModelEventType); 4] = [
+    ("Incident", ModelEventType::Update),
+    ("Incident", ModelEventType::Delete),
+    ("IncidentOwnerTeam", ModelEventType::Delete),
+    ("IncidentOwnerUser", ModelEventType::Delete),
+];
+
+/// A postmortem is not handed to a page whose person may read it no more once the incident
+/// changed or lost an owner, wherever that comes while the join is decided.
+#[tokio::test]
+async fn a_postmortem_is_not_handed_over_once_its_incident_is_out_of_reach() -> TestResult {
+    let room = postmortem_document_room_id(TENANT_1, INCIDENT_1);
+    let document = json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1, "stateVector": ""});
+    let questions = [
+        Question::MayJoin,
+        Question::WhoReads,
+        Question::MayReadThePostmortem,
+    ];
+    for held in questions {
+        for (model, event_type) in CHANGES_OF_INCIDENTS {
+            let name = format!("{model} {event_type:?} at {held:?}");
+            let mut page = Page::open().await?;
+            page.provider.hold(held);
+            let event = client_events::JOIN_POSTMORTEM_DOCUMENT;
+            send_event(&mut page.ws, event, Some(1), document.clone()).await?;
+            page.provider.found().await?;
+            page.may_with_the_postmortem(PostmortemAccess::Denied);
+            page.server
+                .emit_model_event(TENANT_1, model, event_type, INCIDENT_1)
+                .await;
+            page.provider.let_go();
+
+            let answer = recv_text(&mut page.ws).await?;
+            assert!(answer.contains(r#""isJoined":false"#), "{name}: {answer}");
+            assert!(!page.is_in(&room), "{name}");
+        }
+    }
+    Ok(())
+}
+
+/// A change of an incident asks about the pages in its postmortem, and a lost owner about those
+/// in each of the project's: the ones whose person may read it no more leave it.
+#[tokio::test]
+async fn a_changed_incident_puts_out_who_may_read_its_postmortem_no_more() -> TestResult {
+    let room = postmortem_document_room_id(TENANT_1, INCIDENT_1);
+    let document = json!({"tenantId": TENANT_1, "incidentId": INCIDENT_1, "stateVector": ""});
+    let elsewhere = [
+        (TENANT_1, "Incident", ModelEventType::Update, INCIDENT_2),
+        (TENANT_2, "Incident", ModelEventType::Update, INCIDENT_1),
+        (
+            TENANT_2,
+            "IncidentOwnerUser",
+            ModelEventType::Delete,
+            INCIDENT_1,
+        ),
+        (TENANT_1, "Alert", ModelEventType::Update, INCIDENT_1),
+        (
+            TENANT_1,
+            "IncidentOwnerUser",
+            ModelEventType::Create,
+            INCIDENT_1,
+        ),
+    ];
+    for (model, event_type) in CHANGES_OF_INCIDENTS {
+        let name = format!("{model} {event_type:?}");
+        let mut page = Page::open().await?;
+        let event = client_events::JOIN_POSTMORTEM_DOCUMENT;
+        send_event(&mut page.ws, event, Some(1), document.clone()).await?;
+        assert_eq!(page.hears().await.len(), 1);
+
+        // Whoever may still read it stays in it, also when they may write it no more.
+        page.may_with_the_postmortem(PostmortemAccess::ReadOnly);
+        page.server
+            .emit_model_event(TENANT_1, model, event_type, INCIDENT_1)
+            .await;
+        assert!(page.is_in(&room), "{name}");
+
+        page.may_with_the_postmortem(PostmortemAccess::Denied);
+        for (tenant, model, event_type, id) in elsewhere {
+            page.server
+                .emit_model_event(tenant, model, event_type, id)
+                .await;
+            assert!(page.is_in(&room), "{name}, after {model} {event_type:?}");
+        }
+        page.server
+            .emit_model_event(TENANT_1, model, event_type, INCIDENT_1)
+            .await;
+        assert!(!page.is_in(&room), "{name}");
     }
     Ok(())
 }
