@@ -48782,7 +48782,7 @@
   "Telemetry added": "追加されたテレメトリ",
   "Telemetry and Schedule": "テレメトリとスケジュール",
   "Telemetry arrives in this project, but no monitor alerts on it.": "このプロジェクトにはテレメトリが届いていますが、それをアラートするモニターがありません。",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "到着時に展開後のサイズで今日の予算に計上されたテレメトリです。1 日の予算を使い切ると、予算がリセットされる {{resetsAt}} までそのシグナルは拒否されます。",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "使用量と同じく、保存時のサイズで今日の予算に計上されたテレメトリです。1 日の予算を使い切ると、予算がリセットされる {{resetsAt}} までそのシグナルは拒否されます。",
   "Telemetry from here is kept for its own retention, not the project's. Your plan does not include retention overrides: you can remove this one, but setting one again needs the {{planName}} plan.": "ここからのテレメトリは、プロジェクトのものではなく独自の保持期間で保持されています。ご利用のプランには保持期間の上書きが含まれていません。この上書きは削除できますが、再び設定するには {{planName}} プランが必要です。",
   "Telemetry ingest": "テレメトリの取り込み",
   "Telemetry ingestion is stopped on this server (DISABLE_TELEMETRY_INGESTION), so nothing new reaches it.": "このサーバーではテレメトリの取り込みが停止している (DISABLE_TELEMETRY_INGESTION) ため、新しいデータは届きません。",

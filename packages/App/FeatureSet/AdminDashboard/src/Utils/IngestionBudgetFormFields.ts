@@ -13,6 +13,7 @@ import {
   TELEMETRY_INGESTION_BUDGET_TOTAL_RATE_COLUMN,
   TelemetryIngestionBudgetSignal,
 } from "Common/Types/Telemetry/TelemetryIngestionBudget";
+import { translationKey } from "Common/Types/Translator";
 
 /*
  * The budget and rate fields of the Admin Dashboard's two Ingestion Budgets
@@ -43,6 +44,15 @@ export const RATE_LIMIT_TITLES: Record<TelemetryIngestionBudgetSignal, string> =
     [ProductType.Profiles]: "Profiles (MB per second)",
     [ProductType.SecurityEvents]: "Security Events (MB per second)",
   };
+
+/*
+ * The line under the title of the dialogs that set a daily budget, a
+ * signal's or the total, on both pages: a number from before 18.8 meant
+ * what arrived (#18806).
+ */
+export const DAILY_BUDGETS_COUNT_WHAT_IS_STORED: string = translationKey(
+  "Daily budgets count telemetry at the size it is stored in. Up to 18.7 they counted what arrived, often less, so one set before may have to be larger.",
+);
 
 export enum IngestionBudgetLevel {
   // Settings > Ingestion Budgets: the default every project gets.

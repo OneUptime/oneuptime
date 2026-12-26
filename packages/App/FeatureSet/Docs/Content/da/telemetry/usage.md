@@ -30,7 +30,7 @@ flowchart TB
 - **OneUptimes egen telemetri tælles ikke.** Målinger fra monitorer, advarsler, hændelser og SLO'er, målinger fra Dataobservabilitet og budgetmetrikkerne for sessionsafspilninger skrives af OneUptime selv.
 - **På OneUptime Cloud er det disse rækker, telemetri faktureres ud fra.** På en installation uden fakturering tælles forbrug uden omkostninger, og der opkræves intet for det, heller ikke hvis fakturering slås til senere.
 - **Undtagelser faktureres med det, de blev fundet i.** På OneUptime Cloud faktureres en undtagelse, der findes i et span, med **Spor**, og en, der findes i en protokolpost, med **Protokoller**. Protokoller og spor koster det samme pr. GB, så hver undtagelse faktureres én gang, til samme pris, og et projekt, der kun sender protokoller, faktureres aldrig for spor. En dag, der blev talt, før undtagelser fundet i protokoller flyttede til **Protokoller**, har dem stadig i **Spor**.
-- **Et budget tælles adskilt fra forbruget.** Et [indtagelsesbudget](/docs/telemetry/ingestion-budgets) tæller telemetri, efterhånden som den ankommer, dekomprimeret, så det kan stoppe en dags telemetri samme dag. Mens et er angivet, åbner denne side med dagens budgetter. Undtagelser har ikke deres eget budget: de tælles med i budgettet for de spor eller protokoller, de ankommer i.
+- **Et budget tæller de samme bytes, samme dag.** Et [indtagelsesbudget](/docs/telemetry/ingestion-budgets) tæller telemetri med den størrelse, den gemmes i, så snart den er gemt, så det kan stoppe en dags telemetri samme dag. Mens et er angivet, åbner denne side med dagens budgetter. Undtagelser har ikke deres eget budget: de tælles med i budgettet for de spor eller protokoller, de ankommer i.
 
 ## Før du begynder
 
@@ -96,7 +96,7 @@ Hvert punkt har disse attributter:
 | `resourceId` | Tjenestens eller ressourcens ID. |
 | `resourceName` | Dens navn, da punktet blev skrevet. |
 
-- **Talt, efterhånden som det ankommer.** Hvert punkt er ressourcens andel af det, der ankom, dekomprimeret, som indtagelsesbudgetter tæller det, så det kan vise mere end forbrugsrækkerne, som tæller det, der blev gemt.
+- **Talt, som det gemmes.** Hvert punkt er størrelsen af de rækker, ressourcens telemetri blev gemt i, som indtagelsesbudgetter og forbrugsrækkerne tæller den.
 - **Hvad der tælles.** De protokoller, spor, metrikker og profiler, der sendes over OTLP, tælles, og det gør protokollerne fra Fluent Bit, Fluentd eller syslog også, herunder den syslog, netværksenheder sender til en sonde. Sikkerhedshændelser og sessionsafspilninger gør ikke.
 - **Hvert punkt tilhører sin ressource.** Den, der må læse en tjenestes eller en ressources telemetri, læser dens punkter: en rolle, der er begrænset til nogle mærkater, ser kun deres.
 - **De koster intet.** Disse punkter tælles ikke mod noget budget eller som forbrug, og de opbevares lige så længe som monitormetrikker: 30 dage, medmindre instansadministratoren ændrer det. Metriknavne, der starter med `oneuptime.telemetry.usage.`, er reserveret til dem: metrikker, som dine applikationer sender under sådan et navn, kasseres.

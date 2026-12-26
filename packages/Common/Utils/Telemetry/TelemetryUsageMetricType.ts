@@ -81,7 +81,7 @@ class TelemetryUsageMetricTypeUtil {
   public static getDescription(metricType: TelemetryUsageMetricType): string {
     switch (metricType) {
       case TelemetryUsageMetricType.UsageBytes:
-        return `Telemetry bytes a service or resource sent in ${TELEMETRY_USAGE_METRIC_INTERVAL_MINUTES}${NO_BREAK_SPACE}minutes, decompressed, counted as they arrived, as ingestion budgets count them. One series per signal and resource: filter on the signal, resourceType and resourceName attributes. Written every ${TELEMETRY_USAGE_METRIC_INTERVAL_MINUTES}${NO_BREAK_SPACE}minutes while the project publishes its usage as metrics, and only for what sent anything. Not counted as usage, nor billed.`;
+        return `Telemetry bytes a service or resource sent in ${TELEMETRY_USAGE_METRIC_INTERVAL_MINUTES}${NO_BREAK_SPACE}minutes, at the size they are stored in, as ingestion budgets count them. One series per signal and resource: filter on the signal, resourceType and resourceName attributes. Written every ${TELEMETRY_USAGE_METRIC_INTERVAL_MINUTES}${NO_BREAK_SPACE}minutes while the project publishes its usage as metrics, and only for what sent anything. Not counted as usage, nor billed.`;
       default:
         throw new Error("Invalid TelemetryUsageMetricType value");
     }

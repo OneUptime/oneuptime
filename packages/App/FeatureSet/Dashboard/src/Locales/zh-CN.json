@@ -48782,7 +48782,7 @@
   "Telemetry added": "已添加的遥测",
   "Telemetry and Schedule": "遥测与计划",
   "Telemetry arrives in this project, but no monitor alerts on it.": "此项目正在接收遥测数据，但没有监视器针对它发出警报。",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "遥测数据在到达时按解压后的大小计入今天的预算。每日预算一旦用完，该信号就会被拒绝，直到预算在 {{resetsAt}} 重置。",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "遥测数据按存储的大小计入今天的预算，与用量相同。每日预算一旦用完，该信号就会被拒绝，直到预算在 {{resetsAt}} 重置。",
   "Telemetry from here is kept for its own retention, not the project's. Your plan does not include retention overrides: you can remove this one, but setting one again needs the {{planName}} plan.": "此处的遥测数据按其自身的保留期限保存，而不是按项目的保留期限。您的套餐不包含保留覆盖：您可以移除此覆盖，但再次设置需要 {{planName}} 套餐。",
   "Telemetry ingest": "遥测摄取",
   "Telemetry ingestion is stopped on this server (DISABLE_TELEMETRY_INGESTION), so nothing new reaches it.": "此服务器上的遥测数据摄取已停止（DISABLE_TELEMETRY_INGESTION），因此不会收到任何新数据。",

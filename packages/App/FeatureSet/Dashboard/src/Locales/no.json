@@ -48782,7 +48782,7 @@
   "Telemetry added": "Telemetri lagt til",
   "Telemetry and Schedule": "Telemetri og tidsplan",
   "Telemetry arrives in this project, but no monitor alerts on it.": "Det kommer telemetri inn i dette prosjektet, men ingen monitor varsler om den.",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "Telemetri telles mot dagens budsjetter etter hvert som den kommer inn, dekomprimert. Når et daglig budsjett er brukt opp, avvises det signalet til budsjettet tilbakestilles {{resetsAt}}.",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "Telemetri telles mot dagens budsjetter med størrelsen den lagres i, slik som forbruket. Når et daglig budsjett er brukt opp, avvises det signalet til budsjettet tilbakestilles {{resetsAt}}.",
   "Telemetry from here is kept for its own retention, not the project's. Your plan does not include retention overrides: you can remove this one, but setting one again needs the {{planName}} plan.": "Telemetri herfra oppbevares med sin egen oppbevaringstid, ikke prosjektets. Abonnementet ditt omfatter ikke overstyringer for oppbevaring: du kan fjerne denne, men for å angi en igjen trenger du {{planName}}-abonnementet.",
   "Telemetry ingest": "Telemetriinnsamling",
   "Telemetry ingestion is stopped on this server (DISABLE_TELEMETRY_INGESTION), so nothing new reaches it.": "Telemetri-inntak er stoppet på denne serveren (DISABLE_TELEMETRY_INGESTION), så ingenting nytt kommer inn.",

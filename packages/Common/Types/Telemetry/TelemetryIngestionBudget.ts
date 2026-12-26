@@ -16,9 +16,10 @@ import moment from "moment-timezone";
  *   - Each level may also set a per-second rate, so one burst cannot spend a
  *     day's budget in minutes.
  *
- * Bytes are counted as telemetry arrives, decompressed, in shared Valkey
- * counters (Server/Utils/Telemetry/TelemetryIngestionBudgetCounter), one per
- * scope, signal and budget day. This module is the vocabulary every side
+ * Bytes are counted at the size telemetry is stored in, as its usage is: a
+ * batch counts its own size, decompressed, until its rows are stored. The
+ * counters are in shared Valkey, one per scope, signal and budget day (the
+ * server's ou-telemetry, budget_gate.rs and batch_meter.rs). This module is the vocabulary every side
  * shares - the ingest gate, the worker, the API, the Dashboard and the Admin
  * Dashboard - so it is React-free and import-light.
  */

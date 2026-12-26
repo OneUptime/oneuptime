@@ -173,7 +173,7 @@ export default class TelemetryIngestionTeamLabelBudget extends BaseModel {
     type: TableColumnType.Number,
     title: "Logs Daily Budget (GB)",
     description:
-      "The most logs the team's or label's services may send in a budget day, in GB, counted decompressed as they arrive; once used up, their logs are dropped until the budget resets. At most the project's own budget. Empty: no logs budget of their own (the project's still applies).",
+      "The most logs the team's or label's services may send in a budget day, in GB, counted at the size they are stored in; once used up, their logs are dropped until the budget resets. At most the project's own budget. Empty: no logs budget of their own (the project's still applies).",
     example: 5,
   })
   public logsDailyIngestionBudgetInGB?: number = undefined;
@@ -184,7 +184,7 @@ export default class TelemetryIngestionTeamLabelBudget extends BaseModel {
     type: TableColumnType.Number,
     title: "Traces Daily Budget (GB)",
     description:
-      "The most traces the team's or label's services may send in a budget day, in GB, counted decompressed as they arrive; once used up, their traces are dropped until the budget resets. At most the project's own budget. Empty: no traces budget of their own (the project's still applies).",
+      "The most traces the team's or label's services may send in a budget day, in GB, counted at the size they are stored in; once used up, their traces are dropped until the budget resets. At most the project's own budget. Empty: no traces budget of their own (the project's still applies).",
     example: 5,
   })
   public tracesDailyIngestionBudgetInGB?: number = undefined;
@@ -195,7 +195,7 @@ export default class TelemetryIngestionTeamLabelBudget extends BaseModel {
     type: TableColumnType.Number,
     title: "Metrics Daily Budget (GB)",
     description:
-      "The most metrics the team's or label's services may send in a budget day, in GB, counted decompressed as they arrive; once used up, their metrics are dropped until the budget resets. At most the project's own budget. Empty: no metrics budget of their own (the project's still applies).",
+      "The most metrics the team's or label's services may send in a budget day, in GB, counted at the size they are stored in; once used up, their metrics are dropped until the budget resets. At most the project's own budget. Empty: no metrics budget of their own (the project's still applies).",
     example: 5,
   })
   public metricsDailyIngestionBudgetInGB?: number = undefined;
@@ -206,7 +206,7 @@ export default class TelemetryIngestionTeamLabelBudget extends BaseModel {
     type: TableColumnType.Number,
     title: "Profiles Daily Budget (GB)",
     description:
-      "The most profiles the team's or label's services may send in a budget day, in GB, counted decompressed as they arrive; once used up, their profiles are dropped until the budget resets. At most the project's own budget. Empty: no profiles budget of their own (the project's still applies).",
+      "The most profiles the team's or label's services may send in a budget day, in GB, counted at the size they are stored in; once used up, their profiles are dropped until the budget resets. At most the project's own budget. Empty: no profiles budget of their own (the project's still applies).",
     example: 5,
   })
   public profilesDailyIngestionBudgetInGB?: number = undefined;

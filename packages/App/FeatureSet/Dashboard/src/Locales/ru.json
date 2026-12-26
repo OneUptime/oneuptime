@@ -48782,7 +48782,7 @@
   "Telemetry added": "Добавленная телеметрия",
   "Telemetry and Schedule": "Телеметрия и расписание",
   "Telemetry arrives in this project, but no monitor alerts on it.": "В этот проект поступает телеметрия, но ни один монитор не оповещает о ней.",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "Телеметрия, учтённая в сегодняшних бюджетах по мере поступления, в распакованном виде. Когда дневной бюджет исчерпан, этот сигнал отклоняется до сброса бюджета ({{resetsAt}}).",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "Телеметрия, учтённая в сегодняшних бюджетах по размеру, в котором она хранится, как и использование. Когда дневной бюджет исчерпан, этот сигнал отклоняется до сброса бюджета ({{resetsAt}}).",
   "Telemetry from here is kept for its own retention, not the project's. Your plan does not include retention overrides: you can remove this one, but setting one again needs the {{planName}} plan.": "Телеметрия отсюда хранится по собственному сроку хранения, а не по сроку проекта. Ваш тариф не включает переопределения хранения: вы можете удалить это, но чтобы задать его снова, нужен тариф {{planName}}.",
   "Telemetry ingest": "Приём телеметрии",
   "Telemetry ingestion is stopped on this server (DISABLE_TELEMETRY_INGESTION), so nothing new reaches it.": "Приём телеметрии на этом сервере остановлен (DISABLE_TELEMETRY_INGESTION), поэтому ничего нового не поступает.",
