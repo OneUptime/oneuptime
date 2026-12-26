@@ -2,9 +2,9 @@
 //! health assessment, and Prometheus peaks).
 
 use super::super::collector::{
-    assess_cost_health, fetch_prometheus_memory_peaks, probe_engine_metrics_url,
-    scrape_target_from_metrics_url, CostHealthInput,
+    assess_cost_health, probe_engine_metrics_url, scrape_target_from_metrics_url, CostHealthInput,
 };
+use super::super::prometheus::{peaks_of, Series};
 use super::super::*;
 use axum::http::StatusCode;
 use axum::routing::get;
@@ -57,7 +57,7 @@ async fn k8s_cost_discovery_metrics_probe_health_corrections_and_prometheus() ->
     assert_eq!(grp.targets, vec!["opencost.svc:9003"]);
     assert!(scrape_target_from_metrics_url("not-a-url", "OpenCost").is_none());
 
-    // 6. Local mock HTTP server for probe_engine_metrics_url and fetch_prometheus_memory_peaks
+    // 6. Local mock HTTP server for probe_engine_metrics_url and peaks_of
     let app = Router::new()
         .route(
             "/metrics-ok",
@@ -117,33 +117,29 @@ async fn k8s_cost_discovery_metrics_probe_health_corrections_and_prometheus() ->
             .is_err()
     );
 
-    // fetch_prometheus_memory_peaks: ok, HTTP 502, status!=success, invalid URL
+    // peaks_of: ok, HTTP 502, status!=success, invalid URL
     let ws = we - chrono::Duration::hours(1);
-    let peaks =
-        fetch_prometheus_memory_peaks(&http, &format!("{base}/prom-ok"), "kubelet", ws, we).await;
+    let series = Series {
+        job: "kubelet".to_string(),
+        cluster: None,
+    };
+    let peaks = peaks_of(&http, &format!("{base}/prom-ok"), &series, ws, we).await?;
     assert_eq!(
         peaks.get(&peak_key("prod", "web-0", "app")),
         Some(&1_048_576.0)
     );
-    assert!(
-        fetch_prometheus_memory_peaks(&http, &format!("{base}/prom-fail"), "kubelet", ws, we)
-            .await
-            .is_empty()
-    );
-    assert!(fetch_prometheus_memory_peaks(
-        &http,
-        &format!("{base}/prom-bad-status"),
-        "kubelet",
-        ws,
-        we
-    )
-    .await
-    .is_empty());
-    assert!(
-        fetch_prometheus_memory_peaks(&http, "://bad-url", "kubelet", ws, we)
-            .await
-            .is_empty()
-    );
+    for (url, why) in [
+        (format!("{base}/prom-fail"), "answered HTTP 502"),
+        (
+            format!("{base}/prom-bad-status"),
+            "did not answer the question",
+        ),
+        ("://bad-url".to_string(), "did not answer"),
+    ] {
+        let failed = peaks_of(&http, &url, &series, ws, we).await.err();
+        let failed = failed.unwrap_or_default();
+        assert!(failed.contains(why), "{url}: {failed}");
+    }
 
     srv.abort();
     Ok(())
