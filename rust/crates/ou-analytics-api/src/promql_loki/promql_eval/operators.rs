@@ -63,6 +63,7 @@ impl Operator<'_> {
             BinaryOp::Div => return Some(left / right),
             BinaryOp::Mod => return Some(left % right),
             BinaryOp::Pow => return Some(left.powf(right)),
+            BinaryOp::Atan2 => return Some(left.atan2(right)),
             BinaryOp::Eq => left == right,
             BinaryOp::Neq => left != right,
             BinaryOp::Gt => left > right,
