@@ -4,6 +4,7 @@ pub(super) use crate::crypto_host::Hasher;
 pub(super) use crate::error::SandboxError;
 pub(super) use crate::host::{MemoryTracker, MAX_LOG_MESSAGE_CHARACTERS};
 pub(super) use crate::js::ast::{ClassField, FunctionCode};
+pub(super) use crate::js::clock;
 pub(super) use crate::js::date;
 pub(super) use crate::js::heap::{
     self, ArrayBufferCell, Charged, JsArrayData, JsObjectData, MapCell, ObjectProto, SetCell,
@@ -677,12 +678,14 @@ pub fn nesting_too_deep() -> SandboxError {
 /// What V8 throws when a value is too deep for `JSON.stringify` to walk.
 pub const TOO_DEEP_TO_COPY: &str = "RangeError: Maximum call stack size exceeded";
 
-/// Appends `text` to `out` unless `out` would pass `room` bytes: then `Err`
-/// with the bytes it would need.
-pub(crate) fn push_within(out: &mut String, text: &str, room: usize) -> Result<(), usize> {
+/// Appends `text` to `out` unless `out` would pass `room` bytes or the
+/// script's time is over. Then its next step fails as well, so whoever cannot
+/// fail itself may go on with what there is.
+pub(crate) fn push_within(out: &mut String, text: &str, room: usize) -> Result<(), SandboxError> {
+    clock::read(text.len())?;
     let needed = out.len().saturating_add(text.len());
     if needed > room || !heap::may_write(needed) {
-        return Err(needed);
+        return Err(heap::out_of_room(needed));
     }
     out.push_str(text);
     Ok(())

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Maximum console log messages captured per execution (`1,000`).
@@ -435,6 +435,8 @@ pub struct HostRuntime {
     deadline: Instant,
     /// Whether the script has waited on the host.
     waited: AtomicBool,
+    /// How the run ended, once its time was over.
+    over: OnceLock<SandboxError>,
     /// Console log buffer (`1,000` messages / `1 MiB` bytes).
     pub logs: Mutex<LogBuffer>,
     /// Captured metrics (`100` cap).
@@ -476,6 +478,7 @@ impl HostRuntime {
             busy_deadline,
             deadline,
             waited: AtomicBool::new(false),
+            over: OnceLock::new(),
             logs: Mutex::new(LogBuffer::default()),
             metrics: Mutex::new(Vec::new()),
             memory: Arc::new(MemoryTracker::new(memory_limit_bytes)),
@@ -514,20 +517,37 @@ impl HostRuntime {
     /// Checks the deadlines and the memory the script holds, and consumes
     /// `cost` fuel units.
     pub fn check_budget(&self, cost: u64) -> Result<(), SandboxError> {
-        let now = Instant::now();
-        let waited = self.memory.waited();
-        if now >= self.deadline + waited {
-            self.timers.cancel_all();
-            return Err(self.overall_timeout());
-        }
-        if now >= self.busy_deadline + waited && !self.waited.load(Ordering::Relaxed) {
-            self.timers.cancel_all();
-            return Err(SandboxError::Timeout {
-                timeout_ms: self.timeout_ms,
-            });
-        }
+        self.check_time()?;
         self.memory.check()?;
         self.fuel.consume(cost)
+    }
+
+    /// Fails once a deadline is past, and from then on: a step that was told so may have left
+    /// its work half done.
+    pub(crate) fn check_time(&self) -> Result<(), SandboxError> {
+        if let Some(over) = self.over.get() {
+            return Err(over.clone());
+        }
+        let now = Instant::now();
+        let waited = self.memory.waited();
+        let over = if now >= self.deadline + waited {
+            self.overall_timeout()
+        } else if now >= self.busy_deadline + waited && !self.waited.load(Ordering::Relaxed) {
+            SandboxError::Timeout {
+                timeout_ms: self.timeout_ms,
+            }
+        } else {
+            return Ok(());
+        };
+        self.timers.cancel_all();
+        Err(self.over.get_or_init(|| over).clone())
+    }
+
+    /// Why a step ended before it was done, if one did: the run had no time or
+    /// no memory left for it.
+    pub(crate) fn cut_short(&self) -> Option<SandboxError> {
+        let over = self.over.get().cloned();
+        over.or_else(|| self.memory.overrun().err())
     }
 
     /// Notes that the script waits on the host, from when on only the
