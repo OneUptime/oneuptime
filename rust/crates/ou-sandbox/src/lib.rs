@@ -26,7 +26,7 @@ pub use http_bridge::{
     DisabledHttpBridge, DnsLookup, HttpBridge, HttpBridgeAnswer, HttpBridgeRequest,
     HttpBridgeResponse, HttpBudgetTracker, HttpCallSize, PinnedHttpBridge, SanitizedAxiosConfig,
     TokioDnsLookup, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES, MAX_HTTP_RESPONSE_BYTES,
-    MAX_HTTP_URL_BYTES, MAX_PENDING_HTTP_REQUESTS, MAX_SERIALIZED_RESPONSE_BYTES,
+    MAX_HTTP_URL_BYTES, MAX_PENDING_HTTP_REQUESTS,
 };
 pub use js::eval::{MAX_RECURSION_DEPTH, NO_TOTP_CODES_MESSAGE};
 

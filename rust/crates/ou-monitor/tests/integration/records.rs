@@ -1204,7 +1204,8 @@ async fn a_monitor_goes_back_to_its_default_status_as_node_moves_it() -> TestRes
     );
     assert!(statuses.changes().is_empty());
 
-    // Slow, at another status: back to the default one, its owners told already.
+    // Slow, at another status: back to the default one. Node wrote it as told
+    // to the owners already; they hear of it as they heard of the other status.
     statuses.set(offline, offline);
     let second = evaluator.evaluate_probe_response(&slow, now).await?;
     assert_eq!(second.status_changed_to, Some(online.to_string()));
@@ -1214,7 +1215,7 @@ async fn a_monitor_goes_back_to_its_default_status_as_node_moves_it() -> TestRes
         change.root_cause,
         default_status_root_causes::NO_STATUS_CRITERIA_MET
     );
-    assert!(change.is_owner_notified);
+    assert!(!change.is_owner_notified);
     assert!(change.is_operational);
 
     // Fast, no criteria met, at another status whose latest timeline row is
@@ -1244,7 +1245,7 @@ async fn a_monitor_goes_back_to_its_default_status_as_node_moves_it() -> TestRes
         change.root_cause,
         default_status_root_causes::NO_CRITERIA_MET
     );
-    assert!(change.is_owner_notified);
+    assert!(!change.is_owner_notified);
 
     // Fast, at the default status: nothing is written, and what is open
     // resolves for Node's other reason.
