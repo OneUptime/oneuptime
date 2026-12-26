@@ -115,13 +115,15 @@ async fn an_episode_that_is_not_told_of_says_whether_it_is_hidden_or_has_no_moni
     let fixing = json!({ "name": "Fixing", "color": "#2563eb", "order": 2 });
     let fixing = json!({ "incidentStateId": shop.row("IncidentState", fixing).await? });
 
-    for (is_visible, member, reason) in [
-        (false, on_a_monitor, hidden),
-        (true, on_no_monitor, no_monitor),
+    for (is_visible, is_private, member, reason) in [
+        (false, false, on_a_monitor, hidden),
+        (true, true, on_a_monitor, hidden),
+        (true, false, on_no_monitor, no_monitor),
     ] {
         let episode = json!({
             "title": "Checkout outage",
             "isVisibleOnStatusPage": is_visible,
+            "isPrivate": is_private,
             "currentIncidentStateId": shop.state,
         });
         let episode = merged(episode, waiting(Kind::EpisodeCreated));
