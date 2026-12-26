@@ -88,9 +88,9 @@ pub(super) async fn reason_to_skip(
                 "Notifications skipped as scheduled maintenance is not published on status pages yet.",
             )
         }
-        Kind::AnnouncementCreated => return about_announcement(pool, id, now).await,
+        Kind::AnnouncementCreated => return about_announcement(pool, kind, id, now).await,
         // Its subscribers read of it as it is then, once it is shown.
-        Kind::AnnouncementUpdated => about_announcement(pool, id, now).await?.unwrap_or(
+        Kind::AnnouncementUpdated => about_announcement(pool, kind, id, now).await?.unwrap_or(
             "This announcement is not shown on status pages yet, so subscribers were not notified about this update.",
         ),
     };
@@ -232,25 +232,38 @@ async fn about_event(
     })
 }
 
+/// Whether the notification `kind` of an announcement that ends at `ends_at` comes too late. An
+/// update never does: an announcement that has ended is still read at its own link.
+pub(super) fn is_over(kind: Kind, ends_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    kind == Kind::AnnouncementCreated && ends_at.is_some_and(|at| at <= now)
+}
+
+/// When an announcement begins to be shown, and when it ends.
+type ShownBetween = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
 /// `None` when the announcement is not shown yet.
 async fn about_announcement(
     pool: &PgPool,
+    kind: Kind,
     id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<Option<&'static str>, sqlx::Error> {
-    let show_at: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
-        r#"SELECT "showAnnouncementAt" FROM "StatusPageAnnouncement"
+    let times: Option<ShownBetween> = sqlx::query_as(
+        r#"SELECT "showAnnouncementAt", "endAnnouncementAt" FROM "StatusPageAnnouncement"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(id)
     .fetch_optional(pool)
     .await?;
-    if show_at.flatten().is_some_and(|at| at > now) {
+    let (show_at, ends_at) = times.unwrap_or_default();
+    if show_at.is_some_and(|at| at > now) {
         return Ok(None);
     }
-    Ok(Some(
-        "No status pages attached to this announcement. Skipping notifications.",
-    ))
+    Ok(Some(if is_over(kind, ends_at, now) {
+        "This announcement has already ended, so its subscribers were not notified."
+    } else {
+        "No status pages attached to this announcement. Skipping notifications."
+    }))
 }
 
 /// Why the postmortem of an incident is not sent (Node's `IncidentPostmortemPublication`). Only

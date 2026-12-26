@@ -10,7 +10,7 @@ use super::sending::{
     asks_for_everybody, claim, cut_short_message, forget, take, Claimed, News, Notification, Place,
     Progress, Said,
 };
-use super::skip_reasons::{is_in_first_state, reason_to_skip, skip_pending_row};
+use super::skip_reasons::{is_in_first_state, is_over, reason_to_skip, skip_pending_row};
 use super::turn::{Ended, Turn};
 use super::*;
 use crate::cron::HandlerError;
@@ -355,7 +355,8 @@ impl<'a> Run<'a> {
         let now = Utc::now();
         let payload = load_event_payload(&deps.pool, kind, of.id, of.project_id, now).await;
         let Some(mut payload) = payload.map_err(failed)? else {
-            // Hidden, private, unpublished postmortem, future announcement, or zero monitors.
+            // Hidden, private, unpublished postmortem, future or ended announcement, or zero
+            // monitors.
             let reason = reason_to_skip(&deps.pool, kind, of.id, now).await;
             return match reason.map_err(failed)? {
                 Some(reason) => self.skip(&waiting, reason).await,
@@ -712,7 +713,9 @@ pub(super) async fn load_event_payload(
         Subject::Maintenance => {
             load_scheduled_maintenance_event_payload(pool, id, project_id, now).await?
         }
-        Subject::Announcement => load_announcement_event_payload(pool, id, project_id, now).await?,
+        Subject::Announcement => {
+            load_announcement_event_payload(pool, kind, id, project_id, now).await?
+        }
     };
     let Some(mut payload) = payload else {
         return Ok(None);
@@ -1034,12 +1037,13 @@ async fn load_scheduled_maintenance_event_payload(
 
 async fn load_announcement_event_payload(
     pool: &PgPool,
+    kind: SubscriberNotificationJobKind,
     id: Uuid,
     project_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<Option<EventNotificationPayload>, sqlx::Error> {
     let row = sqlx::query(
-        r#"SELECT "title", "description", "showAnnouncementAt"
+        r#"SELECT "title", "description", "showAnnouncementAt", "endAnnouncementAt"
            FROM "StatusPageAnnouncement"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
@@ -1047,8 +1051,8 @@ async fn load_announcement_event_payload(
     .fetch_optional(pool)
     .await?;
     let Some(r) = row else { return Ok(None) };
-    let show_at: Option<DateTime<Utc>> = r.try_get("showAnnouncementAt").ok().flatten();
-    if show_at.is_some_and(|dt| dt > now) {
+    let show_at: Option<DateTime<Utc>> = r.try_get("showAnnouncementAt")?;
+    if show_at.is_some_and(|dt| dt > now) || is_over(kind, r.try_get("endAnnouncementAt")?, now) {
         return Ok(None);
     }
     let pages: Vec<Uuid> = sqlx::query_scalar(
