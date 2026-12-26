@@ -13,7 +13,8 @@
 //! failing, so those that pass never stand in front of one that fails.
 
 use crate::data_observability::attention::{
-    check_health, columns, find, late_by_seconds, CHECK_HEALTH_COLUMNS,
+    check_health, checks_that_can_need_someone, columns, find, late_by_seconds,
+    CHECK_HEALTH_COLUMNS,
 };
 use crate::data_observability::js::js_trim;
 use crate::data_observability::metric_rows::{write_metric_rows, MetricRowsWriter};
@@ -23,12 +24,11 @@ use crate::data_observability::pipeline_schedule_check::{
 };
 use crate::data_observability::read_scope::{any_of, db, iso, query, row, table, ReadScope};
 use crate::data_observability::stores::compare_names;
-use crate::security_event_alerting::{unresolved_state_ids, SecurityRecordKind};
 use chrono::{DateTime, Utc};
 use ou_database_agent::js::{is_js_uuid, js_number, utf16_len};
-use ou_db_pg::data_check_health::{DataCheckHealth, DBT_TEST_CHECK_TYPE, DBT_TEST_FAILED_STATUS};
+use ou_db_pg::data_check_health::DataCheckHealth;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
-use ou_db_pg::{relation_id, DbError, PgRow, PgService, COUNT_BY_GROUP_MAX_GROUPS};
+use ou_db_pg::{relation_id, DbError, PgService, COUNT_BY_GROUP_MAX_GROUPS};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeSet, HashMap};
@@ -40,8 +40,8 @@ const MAX_TABLES: usize = 50;
 const MAX_REASONS: usize = 20;
 /// The longest name of a table or pipeline a request may give.
 const MAX_REFERENCE_LENGTH: usize = 500;
-/// How many tables, or checks that may be failing, are read at once: as many as one grouped count
-/// tells apart. Page follows page until all are read, so this limits no answer.
+/// How many tables are read at once: as many as one grouped count tells apart. Page follows page
+/// until all are read, so this limits no answer.
 const PAGE: usize = COUNT_BY_GROUP_MAX_GROUPS;
 /// The most pipelines of one name an answer tells apart.
 const MAX_BY_NAME: usize = 5;
@@ -715,94 +715,42 @@ impl CircuitBreaker<'_> {
             .collect())
     }
 
-    /// The failing checks of these tables, by table, that the caller may read. The database names
-    /// those that may be failing - a dbt test that failed last, or a check with an alert open - so
-    /// no number of others hides one. Each of them is then judged as the caller sees it, who may
-    /// not see every alert.
+    /// The failing checks of these tables, by table, as the caller sees them.
     async fn failing_checks(
         &self,
         tables: &[Uuid],
     ) -> Result<HashMap<Uuid, Vec<(String, Uuid)>>, DbError> {
-        let project_id = self.scope.project_id;
-        let open_states: Vec<Uuid> =
-            unresolved_state_ids(self.service, SecurityRecordKind::Alert, project_id)
-                .await
-                .map_err(DbError::Database)?
-                .iter()
-                .filter_map(|id| Uuid::parse_str(id).ok())
-                .collect();
-        let may_be_failing: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT data_check."_id" FROM "DataCheck" data_check
-               WHERE data_check."projectId" = $1 AND data_check."dataAssetId" = ANY($2)
-                 AND data_check."deletedAt" IS NULL AND data_check."isEnabled"
-                 AND data_check."dataReconciliationId" IS NULL
-                 AND ((data_check."checkType" = $3 AND data_check."lastRunStatus" = $4)
-                      OR EXISTS (SELECT 1 FROM "Alert" alert_row
-                                 WHERE alert_row."monitorId" = data_check."monitorId"
-                                   AND alert_row."projectId" = $1 AND alert_row."deletedAt" IS NULL
-                                   AND alert_row."currentAlertStateId" = ANY($5)))"#,
-        )
-        .bind(project_id)
-        .bind(tables)
-        .bind(DBT_TEST_CHECK_TYPE)
-        .bind(DBT_TEST_FAILED_STATUS)
-        .bind(&open_states)
-        .fetch_all(self.pool)
-        .await
-        .map_err(db)?;
         let mut select = columns(&CHECK_HEALTH_COLUMNS);
         select.extend(columns(&["name", "dataAssetId"]));
+        let checks = checks_that_can_need_someone(
+            self.service,
+            self.pool,
+            self.scope,
+            Some(tables),
+            &select,
+        )
+        .await?;
+        // Never "go" because the alerts could not be read.
+        let health = check_health(
+            self.service,
+            self.scope.project_id,
+            &checks,
+            self.scope.reader(),
+        )
+        .await?;
         let mut failing: HashMap<Uuid, Vec<(String, Uuid)>> = HashMap::new();
-        for page in may_be_failing.chunks(PAGE) {
-            let checks = find(
-                self.service,
-                "DataCheck",
-                query([
-                    ("projectId", json!(project_id.to_string())),
-                    ("_id", any_of(page.iter().copied())),
-                ]),
-                &select,
-                None,
-                u32::try_from(page.len()).unwrap_or(u32::MAX),
-                self.scope.check_props(),
-            )
-            .await?;
-            for check in self.failing_of(checks).await? {
-                if let (Some(id), Some(asset)) =
-                    (row::id(&check, "_id"), row::id(&check, "dataAssetId"))
-                {
-                    let name = row::text(&check, "name").unwrap_or_default().to_string();
-                    failing.entry(asset).or_default().push((name, id));
-                }
+        for check in &checks {
+            let (Some(id), Some(asset)) = (row::id(check, "_id"), row::id(check, "dataAssetId"))
+            else {
+                continue;
+            };
+            let is_failing = health
+                .get(&id)
+                .is_some_and(|answer| answer.health == DataCheckHealth::Failing);
+            if is_failing {
+                let name = row::text(check, "name").unwrap_or_default().to_string();
+                failing.entry(asset).or_default().push((name, id));
             }
-        }
-        Ok(failing)
-    }
-
-    /// Of these checks, the ones failing as the caller sees them. One read of open alerts takes a
-    /// limited number of them, so the checks it found none for are asked about again for as long as
-    /// it finds any for others.
-    async fn failing_of(&self, mut checks: Vec<PgRow>) -> Result<Vec<PgRow>, DbError> {
-        let mut failing = Vec::new();
-        while !checks.is_empty() {
-            // Never "go" because the alerts could not be read.
-            let health = check_health(
-                self.service,
-                self.scope.project_id,
-                &checks,
-                self.scope.reader(),
-            )
-            .await?;
-            let (found, rest): (Vec<PgRow>, Vec<PgRow>) = checks.into_iter().partition(|check| {
-                row::id(check, "_id")
-                    .and_then(|id| health.get(&id))
-                    .is_some_and(|answer| answer.health == DataCheckHealth::Failing)
-            });
-            if found.is_empty() {
-                break;
-            }
-            failing.extend(found);
-            checks = rest;
         }
         Ok(failing)
     }
