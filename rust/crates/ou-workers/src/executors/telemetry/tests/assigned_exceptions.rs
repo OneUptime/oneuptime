@@ -5,7 +5,7 @@ use crate::execution::CronRunReport;
 use crate::executors::telemetry::assigned_exceptions::{
     exception_name, message_to, Assignment, Facts,
 };
-use crate::test_helpers::CapturedEmails;
+use crate::test_helpers::{seed_person, CapturedEmails};
 use crate::user_notifications::EVENT_EXCEPTION_ASSIGNED;
 use ou_testkit::TestPgDatabase;
 use sqlx::PgPool;
@@ -58,35 +58,16 @@ impl Shop {
         Ok(seed_row(&self.pool, &self.project, table, row).await?)
     }
 
-    /// Somebody on the team "Members" and on a team of their own that holds `permissions`, each
-    /// for all the project unless it is limited to a label.
+    /// Somebody on the team "Members" and on a team of their own that holds `permissions`.
     async fn person(
         &self,
         name: &str,
         permissions: &[(Value, Option<&str>)],
     ) -> TestResult<String> {
-        let email = format!("{name}@example.com");
-        let person = self
-            .add("User", json!({ "name": name, "email": email }))
-            .await?;
-        let address = json!({
-            "userId": person, "email": email, "isVerified": true, "verificationCode": "123456",
-        });
-        self.add("UserEmail", address).await?;
-        let own = self.add("Team", json!({ "name": name })).await?;
-        for team in [&own, &self.members] {
-            let member = json!({ "teamId": team, "userId": person, "hasAcceptedInvitation": true });
-            self.add("TeamMember", member).await?;
-        }
-        for (permission, label) in permissions {
-            let mut permission = permission.clone();
-            permission["teamId"] = json!(own);
-            let held = self.add("TeamPermission", permission).await?;
-            if let Some(label) = label {
-                let limit = json!({ "teamPermissionId": held, "labelId": label });
-                self.add("TeamPermissionLabel", limit).await?;
-            }
-        }
+        let person = seed_person(&self.pool, &self.project, name, permissions).await?;
+        let member =
+            json!({ "teamId": self.members, "userId": person, "hasAcceptedInvitation": true });
+        self.add("TeamMember", member).await?;
         Ok(person)
     }
 

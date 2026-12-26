@@ -6,28 +6,21 @@ use crate::catalog::{
 };
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::{CronRunReport, JobDeadline};
+use crate::executors::postmortem_mentions::send_postmortem_mention_notifications;
+pub use crate::executors::postmortem_mentions::WorkerPostmortemMentionNotifier;
 use crate::executors::status_page_subscribers::{
     run_subscriber_notification_job, SubscriberNotificationJobKind,
 };
 use crate::executors::support::{failed, ExecutorDeps};
-use crate::user_notifications::{
-    NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
-    UserNotificationService, UserWhatsAppPayload, EVENT_POSTMORTEM_MENTION,
-};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{find_table, DeleteBy, InteractionProps, PgService};
 use ou_model_hooks::feed_posts::{entry_message, EntryAuthor};
-use ou_notifications::email_templates::EmailEnvelope;
-use ou_notifications::whatsapp_templates::{
-    build_whatsapp_template_message, clean_whatsapp_record_number, WhatsAppTemplateId,
-};
 use ou_realtime::postmortem::{
     PgPostmortemDocumentStore, PostmortemDocumentStore, PostmortemFeedCreated,
-    PostmortemFeedNotifier, PostmortemMentionDispatch, PostmortemMentionNotifier,
-    MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN, POSTMORTEM_EDITING_SESSION_IDLE_MS,
-    POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
+    PostmortemFeedNotifier, MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
+    POSTMORTEM_EDITING_SESSION_IDLE_MS, POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
 };
 use ou_realtime::{publish_postmortem_settle_effects, RealtimeBus};
 use serde_json::{json, Map, Value};
@@ -44,8 +37,6 @@ pub(crate) const RETENTION_TIME_BUDGET: StdDuration = StdDuration::from_secs(10 
 const RETENTION_CURSOR_TTL: StdDuration = StdDuration::from_secs(30 * 24 * 60 * 60);
 const EPISODE_TITLE_MAX_LENGTH: usize = 500;
 const MAX_EPISODE_TEXT_SYNC_ATTEMPTS: usize = 10;
-const POSTMORTEM_COMMENT_MENTION_BATCH: i64 = 200;
-const POSTMORTEM_EXCERPT_MAX_CHARS: usize = 280;
 
 /// Registers executors for the `ou-workers`-owned [`JobDomain::Incident`],
 /// [`JobDomain::Alert`], [`JobDomain::IncidentEpisode`], and
@@ -109,7 +100,8 @@ impl DomainJobExecutor for IncidentsExecutor {
                 settle_postmortem_documents(&self.deps, &ctx.deadline).await?
             }
             "PostmortemComment:SendMentionNotifications" => {
-                send_postmortem_mention_notifications(&self.deps, &ctx.deadline).await?
+                send_postmortem_mention_notifications(&self.deps, &ctx.deadline, &ctx.report)
+                    .await?
             }
             "Incident:SendNotificationToSubscribers" => {
                 run_subscriber_notification_job(
@@ -204,7 +196,7 @@ enum ResolvedRetentionKind {
     Alert,
 }
 
-fn parse_uuid_array_json(value: Option<&Value>) -> Vec<Uuid> {
+pub(super) fn parse_uuid_array_json(value: Option<&Value>) -> Vec<Uuid> {
     let Some(Value::Array(items)) = value else {
         return Vec::new();
     };
@@ -1250,334 +1242,6 @@ async fn delete_resolved_alerts(
     purge_resolved_records(deps, deadline, report, ResolvedRetentionKind::Alert).await
 }
 
-/// Bridges `ou-realtime`'s [`PostmortemMentionNotifier`] hook into `ou-workers`'s
-/// [`UserNotificationService`] so idle postmortem sessions settled by workers
-/// deliver real author-attributed mention notifications (#14085, #14118, #14089).
-#[derive(Debug, Clone)]
-pub struct WorkerPostmortemMentionNotifier {
-    deps: ExecutorDeps,
-}
-
-impl WorkerPostmortemMentionNotifier {
-    /// Creates a postmortem mention notifier backed by `deps`.
-    pub fn new(deps: ExecutorDeps) -> Self {
-        Self { deps }
-    }
-}
-
-#[async_trait]
-impl PostmortemMentionNotifier for WorkerPostmortemMentionNotifier {
-    async fn notify(&self, dispatch: &PostmortemMentionDispatch) -> Result<(), String> {
-        let Ok(project_id) = Uuid::parse_str(&dispatch.project_id) else {
-            return Ok(());
-        };
-        let Ok(incident_id) = Uuid::parse_str(&dispatch.incident_id) else {
-            return Ok(());
-        };
-        let author_id = dispatch
-            .mentioned_by_user_id
-            .as_deref()
-            .and_then(|s| Uuid::parse_str(s).ok());
-        let target_ids: Vec<Uuid> = dispatch
-            .user_ids
-            .iter()
-            .filter_map(|s| Uuid::parse_str(s).ok())
-            .collect();
-        deliver_postmortem_mention_notifications(
-            &self.deps,
-            project_id,
-            incident_id,
-            author_id,
-            &target_ids,
-            &dispatch.context_text,
-        )
-        .await
-        .map_err(|err| err.to_string())
-    }
-}
-
-fn clip_excerpt(raw: &str, max_chars: usize) -> String {
-    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = collapsed.chars();
-    let clipped: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{clipped}...")
-    } else {
-        clipped
-    }
-}
-
-async fn filter_postmortem_mention_recipients(
-    pool: &sqlx::PgPool,
-    project_id: Uuid,
-    incident_id: Uuid,
-    is_private: bool,
-    candidates: &[Uuid],
-    exclude_author: Option<Uuid>,
-) -> Vec<Uuid> {
-    let mut unique: Vec<Uuid> = Vec::new();
-    let mut seen = HashSet::new();
-    for &uid in candidates {
-        if exclude_author == Some(uid) {
-            continue;
-        }
-        if seen.insert(uid) {
-            unique.push(uid);
-        }
-    }
-    if unique.is_empty() {
-        return Vec::new();
-    }
-
-    // Filter to accepted members of the project first.
-    let accepted: Vec<Uuid> = match sqlx::query_scalar(
-        r#"SELECT DISTINCT "userId"
-           FROM "TeamMember"
-           WHERE "projectId" = $1
-             AND "userId" = ANY($2::uuid[])
-             AND "hasAcceptedInvitation" = TRUE
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(&unique)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(ids) => ids,
-        Err(err) => {
-            tracing::warn!(
-                %project_id,
-                %incident_id,
-                error = %err,
-                "Failed to resolve accepted project members for postmortem mention recipients"
-            );
-            return Vec::new();
-        }
-    };
-
-    if !is_private || accepted.is_empty() {
-        return accepted;
-    }
-
-    // For private incidents, restrict to owners, incident members, owner teams, or ProjectOwner/ProjectAdmin.
-    match sqlx::query_scalar(
-        r#"SELECT DISTINCT uid FROM (
-               SELECT "userId" AS uid FROM "IncidentOwnerUser"
-                WHERE "projectId" = $1 AND "incidentId" = $2 AND "deletedAt" IS NULL
-               UNION
-               SELECT "userId" AS uid FROM "IncidentMember"
-                WHERE "projectId" = $1 AND "incidentId" = $2 AND "deletedAt" IS NULL
-               UNION
-               SELECT tm."userId" AS uid
-                 FROM "IncidentOwnerTeam" iot
-                 JOIN "TeamMember" tm
-                   ON tm."teamId" = iot."teamId"
-                  AND tm."projectId" = $1
-                  AND tm."hasAcceptedInvitation" = TRUE
-                  AND tm."deletedAt" IS NULL
-                WHERE iot."projectId" = $1 AND iot."incidentId" = $2 AND iot."deletedAt" IS NULL
-               UNION
-               SELECT tm."userId" AS uid
-                 FROM "TeamMember" tm
-                 JOIN "TeamPermission" tp
-                   ON tp."teamId" = tm."teamId"
-                  AND tp."projectId" = $1
-                  AND tp."deletedAt" IS NULL
-                  AND COALESCE(tp."isBlockPermission", FALSE) = FALSE
-                WHERE tm."projectId" = $1
-                  AND tm."hasAcceptedInvitation" = TRUE
-                  AND tm."deletedAt" IS NULL
-                  AND tp."permission" IN ('ProjectOwner', 'ProjectAdmin')
-           ) AS allowed
-           WHERE uid = ANY($3::uuid[])"#,
-    )
-    .bind(project_id)
-    .bind(incident_id)
-    .bind(&accepted)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(ids) => ids,
-        Err(err) => {
-            tracing::warn!(
-                %project_id,
-                %incident_id,
-                error = %err,
-                "Failed to filter private incident postmortem mention recipients"
-            );
-            Vec::new()
-        }
-    }
-}
-
-async fn deliver_postmortem_mention_notifications(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    incident_id: Uuid,
-    author_user_id: Option<Uuid>,
-    mentioned_user_ids: &[Uuid],
-    raw_excerpt: &str,
-) -> Result<(), HandlerError> {
-    if mentioned_user_ids.is_empty() {
-        return Ok(());
-    }
-
-    let incident_row = sqlx::query(
-        r#"SELECT "title", "incidentNumber", "incidentNumberWithPrefix",
-                  COALESCE("isPrivate", FALSE) AS "isPrivate"
-           FROM "Incident"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(incident_id)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let Some(inc) = incident_row else {
-        return Ok(());
-    };
-    let is_private: bool = inc.try_get("isPrivate").unwrap_or(false);
-    let recipients = filter_postmortem_mention_recipients(
-        &deps.pool,
-        project_id,
-        incident_id,
-        is_private,
-        mentioned_user_ids,
-        author_user_id,
-    )
-    .await;
-    if recipients.is_empty() {
-        return Ok(());
-    }
-
-    let title: String = inc
-        .try_get::<Option<String>, _>("title")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "Incident".to_string());
-    let num: Option<i32> = inc.try_get("incidentNumber").ok().flatten();
-    let num_prefix: Option<String> = inc
-        .try_get::<Option<String>, _>("incidentNumberWithPrefix")
-        .ok()
-        .flatten()
-        .filter(|s| !s.trim().is_empty());
-    let incident_number_for_wa = num_prefix
-        .as_deref()
-        .map(clean_whatsapp_record_number)
-        .unwrap_or_else(|| {
-            num.map(|n| n.to_string())
-                .unwrap_or_else(|| "0".to_string())
-        });
-    let incident_name = match num_prefix {
-        Some(prefix) => format!("{prefix} ({title})"),
-        None => match num {
-            Some(n) => format!("#{n} ({title})"),
-            None => title.clone(),
-        },
-    };
-
-    let author_name = if let Some(uid) = author_user_id {
-        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-            r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(uid)
-        .fetch_optional(&deps.pool)
-        .await
-        .ok()
-        .flatten();
-        row.and_then(|(n, e)| {
-            n.filter(|s| !s.trim().is_empty())
-                .or_else(|| e.filter(|s| !s.trim().is_empty()))
-        })
-        .unwrap_or_else(|| "Someone".to_string())
-    } else {
-        "Someone".to_string()
-    };
-
-    let excerpt = clip_excerpt(raw_excerpt, POSTMORTEM_EXCERPT_MAX_CHARS);
-    let base_url = deps.public_base_url();
-    let postmortem_url =
-        format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}/postmortem");
-    let subject = format!("{author_name} mentioned you in the postmortem of {incident_name}");
-    let body_msg = if excerpt.is_empty() {
-        format!("{author_name} mentioned you in the postmortem of {incident_name}. View it at {postmortem_url}")
-    } else {
-        format!("{author_name} mentioned you in the postmortem of {incident_name}:\n\n\"{excerpt}\"\n\nView it at {postmortem_url}")
-    };
-
-    let notif_service = UserNotificationService::from_executor_deps(deps);
-    for uid in recipients {
-        let _ =
-            UserNotificationService::ensure_postmortem_mention_setting(&deps.pool, project_id, uid)
-                .await;
-
-        let mut vars = Map::new();
-        vars.insert("subject".to_string(), Value::String(subject.clone()));
-        vars.insert("message".to_string(), Value::String(body_msg.clone()));
-        vars.insert("body".to_string(), Value::String(body_msg.clone()));
-        vars.insert(
-            "ctaText".to_string(),
-            Value::String("View Postmortem".to_string()),
-        );
-        vars.insert("ctaUrl".to_string(), Value::String(postmortem_url.clone()));
-
-        let mention_wa = build_whatsapp_template_message(
-            WhatsAppTemplateId::IncidentNotePostedOwnerNotification,
-            [
-                ("incident_number", incident_number_for_wa.clone()),
-                ("incident_title", title.clone()),
-                ("incident_link", postmortem_url.clone()),
-            ],
-        );
-        let req = SendUserNotificationRequest {
-            project_id,
-            user_id: uid,
-            event_type: EVENT_POSTMORTEM_MENTION.to_string(),
-            channels: NotificationChannelsScope::All,
-            email_envelope: EmailEnvelope {
-                subject: subject.clone(),
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_string()),
-                vars,
-                body: None,
-                language: None,
-            },
-            sms_message: format!("OneUptime: {subject}. {postmortem_url}"),
-            call_message: format!("This is a notification from OneUptime. {subject}."),
-            push_title: subject.clone(),
-            push_body: if excerpt.is_empty() {
-                format!("Open the postmortem for {incident_name}.")
-            } else {
-                excerpt.clone()
-            },
-            push_url: Some(postmortem_url.clone()),
-            whatsapp: Some(UserWhatsAppPayload {
-                template_key: mention_wa.template_key,
-                body_template: mention_wa.body_template,
-                var_order: mention_wa.ordered_param_names,
-                vars: mention_wa.variables,
-                preview_text: mention_wa.preview_text,
-            }),
-            telegram_html: None,
-            workspace_markdown: Some(body_msg.clone()),
-            about: NotificationAbout {
-                project_id: Some(project_id),
-                user_id: Some(uid),
-                incident_id: Some(incident_id),
-                ..NotificationAbout::default()
-            },
-        };
-        if let Err(err) = notif_service.send_user_notification(&req).await {
-            tracing::warn!(
-                incident_id = %incident_id,
-                user_id = %uid,
-                "Failed to deliver postmortem mention notification: {err}"
-            );
-        }
-    }
-    Ok(())
-}
-
 /// Posts what is said of a postmortem in its incident's feed to the incident's channels in Slack
 /// and Microsoft Teams too, as every other entry of a feed is.
 #[derive(Debug, Clone)]
@@ -1664,104 +1328,12 @@ async fn settle_postmortem_documents(
     Ok(u64::try_from(settled.len()).unwrap_or(0))
 }
 
-fn parse_uuid_json_array(value: Option<Value>) -> Vec<Uuid> {
-    let Some(Value::Array(items)) = value else {
-        return Vec::new();
-    };
-    items
-        .into_iter()
-        .filter_map(|v| v.as_str().and_then(|s| Uuid::parse_str(s.trim()).ok()))
-        .collect()
-}
-
-/// Atomically claims pending `IncidentPostmortemComment` mentions (`FOR UPDATE SKIP LOCKED`),
-/// merges `mentionedUserIds` into `notifiedUserIds`, and notifies newly mentioned project
-/// members (respecting private incident access controls) via [`UserNotificationService`].
-async fn send_postmortem_mention_notifications(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let rows = sqlx::query(
-        r#"WITH claimed AS (
-               SELECT "_id", COALESCE("notifiedUserIds", '[]'::jsonb) AS "toldBefore"
-               FROM "IncidentPostmortemComment"
-               WHERE "deletedAt" IS NULL
-                 AND "isMentionNotificationPending" = TRUE
-               ORDER BY "_id" ASC
-               LIMIT $1
-               FOR UPDATE SKIP LOCKED
-           )
-           UPDATE "IncidentPostmortemComment" AS c
-           SET "isMentionNotificationPending" = FALSE,
-               "notifiedUserIds" = (
-                   SELECT COALESCE(jsonb_agg(DISTINCT elem), '[]'::jsonb)
-                   FROM jsonb_array_elements(
-                       COALESCE(c."notifiedUserIds", '[]'::jsonb)
-                       || COALESCE(c."mentionedUserIds", '[]'::jsonb)
-                   ) AS elem
-               ),
-               "updatedAt" = NOW(),
-               "version" = c."version" + 1
-           FROM claimed
-           WHERE c."_id" = claimed."_id"
-           RETURNING c."_id", c."projectId", c."incidentId", c."createdByUserId",
-                     c."note", c."mentionedUserIds", claimed."toldBefore""#,
-    )
-    .bind(POSTMORTEM_COMMENT_MENTION_BATCH)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut processed = 0u64;
-    for row in rows {
-        processed = processed.saturating_add(1);
-        if deadline.has_passed() {
-            continue;
-        }
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let incident_id: Uuid = row.try_get("incidentId").map_err(failed)?;
-        let author_id: Option<Uuid> = row.try_get("createdByUserId").ok().flatten();
-        let note: String = row.try_get("note").unwrap_or_default();
-        let mentioned = parse_uuid_json_array(row.try_get("mentionedUserIds").ok().flatten());
-        let told_before: HashSet<Uuid> =
-            parse_uuid_json_array(row.try_get("toldBefore").ok().flatten())
-                .into_iter()
-                .collect();
-
-        let to_tell: Vec<Uuid> = mentioned
-            .into_iter()
-            .filter(|uid| !told_before.contains(uid) && author_id != Some(*uid))
-            .collect();
-        if !to_tell.is_empty() {
-            if let Err(err) = deliver_postmortem_mention_notifications(
-                deps,
-                project_id,
-                incident_id,
-                author_id,
-                &to_tell,
-                &note,
-            )
-            .await
-            {
-                tracing::warn!(
-                    incident_id = %incident_id,
-                    "Failed to send postmortem comment mention notifications: {err}"
-                );
-            }
-        }
-    }
-    Ok(processed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::catalog::find_job_spec;
     use crate::execution::DeadlineReason;
-    use crate::test_helpers::{capture_mail_service, seed_row, test_deps};
+    use crate::test_helpers::{seed_row, test_deps};
     use chrono::Duration as ChronoDuration;
     use ou_cache::{CacheBackend, LocalCacheBackend};
     use ou_db_pg::{
@@ -1815,9 +1387,7 @@ mod tests {
     }
 
     #[test]
-    fn clip_excerpt_and_uuid_array_helpers_handle_edge_cases() {
-        assert_eq!(clip_excerpt("  hello   world  ", 20), "hello world");
-        assert_eq!(clip_excerpt("one two three four", 7), "one two...");
+    fn uuid_arrays_and_episode_texts_handle_edge_cases() {
         let id = Uuid::new_v4();
         assert_eq!(
             parse_uuid_array_json(Some(&json!([id.to_string(), "not-a-uuid"]))),
@@ -1858,12 +1428,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn live_resolved_retention_and_postmortem_mentions_with_private_filtering(
+    async fn live_resolved_retention_and_jobs_whose_time_is_up(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
         let now = Utc::now();
-        let (mail_svc, sent_emails) = capture_mail_service(&pool, false);
-        let deps = test_deps(pool.clone()).with_mail_service(mail_svc);
+        let deps = test_deps(pool.clone());
         let deadline = JobDeadline::with_timeout(Duration::from_secs(30));
 
         let proj_id = Uuid::parse_str(
@@ -2093,167 +1662,6 @@ mod tests {
                 .await?;
         assert_eq!(ep_count, 1);
 
-        // 2. Postmortem mentions: private incident filters to owner/member only, plus comment mention job & WorkerPostmortemMentionNotifier
-        let author = Uuid::parse_str(
-            &seed_row(
-                &pool,
-                "",
-                "User",
-                json!({ "email": "auth@example.com", "name": "Author" }),
-            )
-            .await?,
-        )?;
-        let owner = Uuid::parse_str(
-            &seed_row(
-                &pool,
-                "",
-                "User",
-                json!({ "email": "own@example.com", "name": "Owner" }),
-            )
-            .await?,
-        )?;
-        let non_owner = Uuid::parse_str(
-            &seed_row(
-                &pool,
-                "",
-                "User",
-                json!({ "email": "other@example.com", "name": "Other" }),
-            )
-            .await?,
-        )?;
-        let team_id = seed_row(&pool, &pid_str, "Team", json!({ "name": "Eng" })).await?;
-        for uid in [author, owner, non_owner] {
-            seed_row(
-                &pool,
-                &pid_str,
-                "TeamMember",
-                json!({ "teamId": team_id, "userId": uid, "hasAcceptedInvitation": true }),
-            )
-            .await?;
-        }
-        seed_row(
-            &pool,
-            &pid_str,
-            "UserEmail",
-            json!({ "userId": owner, "email": "own@example.com", "verificationCode": "1", "isVerified": true }),
-        )
-        .await?;
-        seed_row(
-            &pool,
-            &pid_str,
-            "UserEmail",
-            json!({ "userId": non_owner, "email": "other@example.com", "verificationCode": "1", "isVerified": true }),
-        )
-        .await?;
-
-        let priv_inc = Uuid::parse_str(
-            &seed_row(
-                &pool,
-                &pid_str,
-                "Incident",
-                json!({
-                    "title": "Private Sec Incident",
-                    "incidentNumber": 99,
-                    "isPrivate": true,
-                    "incidentSeverityId": inc_sev,
-                    "currentIncidentStateId": inc_open
-                }),
-            )
-            .await?,
-        )?;
-        seed_row(
-            &pool,
-            &pid_str,
-            "IncidentOwnerUser",
-            json!({ "incidentId": priv_inc, "userId": owner }),
-        )
-        .await?;
-
-        // Mention both owner and non_owner via WorkerPostmortemMentionNotifier -> only owner receives email!
-        let notifier = WorkerPostmortemMentionNotifier::new(deps.clone());
-        notifier
-            .notify(&PostmortemMentionDispatch {
-                project_id: pid_str.clone(),
-                incident_id: priv_inc.to_string(),
-                mentioned_by_user_id: Some(author.to_string()),
-                user_ids: vec![author.to_string(), owner.to_string(), non_owner.to_string()],
-                context_text: "Please review this private postmortem section.".to_string(),
-            })
-            .await
-            .map_err(|e| format!("notify err: {e}"))?;
-        // Invalid UUIDs are cleanly ignored
-        notifier
-            .notify(&PostmortemMentionDispatch {
-                project_id: "not-uuid".to_string(),
-                incident_id: priv_inc.to_string(),
-                mentioned_by_user_id: None,
-                user_ids: Vec::new(),
-                context_text: String::new(),
-            })
-            .await
-            .map_err(|e| format!("notify err: {e}"))?;
-        assert_eq!(sent_emails.lock().await.len(), 1);
-
-        // IncidentPostmortemComment mention job
-        seed_row(
-            &pool,
-            &pid_str,
-            "IncidentPostmortemComment",
-            json!({
-                "incidentId": priv_inc,
-                "createdByUserId": author,
-                "note": "Check timeline @owner",
-                "mentionedUserIds": [owner.to_string(), author.to_string()],
-                "notifiedUserIds": [],
-                "isMentionNotificationPending": true,
-                "isResolved": false
-            }),
-        )
-        .await?;
-        let comment_spec = find_job_spec("PostmortemComment:SendMentionNotifications", false)
-            .ok_or("comment mention spec missing")?;
-        let exec = IncidentsExecutor::new(deps.clone());
-        let ctx = WorkerJobContext::new(
-            comment_spec.name,
-            comment_spec.queue,
-            json!({}),
-            deadline.clone(),
-        );
-        let res = exec.execute(comment_spec, &ctx).await?;
-        assert_eq!(res.records_processed, 1);
-        assert_eq!(sent_emails.lock().await.len(), 2);
-
-        // Additional mention delivery branches: empty mentions, missing incident, prefix + no author + empty excerpt + public incident
-        deliver_postmortem_mention_notifications(&deps, proj_id, priv_inc, None, &[], "").await?;
-        deliver_postmortem_mention_notifications(
-            &deps,
-            proj_id,
-            Uuid::new_v4(),
-            None,
-            &[owner],
-            "",
-        )
-        .await?;
-        let pub_inc = Uuid::parse_str(
-            &seed_row(
-                &pool,
-                &pid_str,
-                "Incident",
-                json!({
-                    "title": "Public Inc",
-                    "incidentNumber": 100,
-                    "incidentNumberWithPrefix": "INC-100",
-                    "isPrivate": false,
-                    "incidentSeverityId": inc_sev,
-                    "currentIncidentStateId": inc_open
-                }),
-            )
-            .await?,
-        )?;
-        deliver_postmortem_mention_notifications(&deps, proj_id, pub_inc, None, &[owner], "")
-            .await?;
-        assert_eq!(sent_emails.lock().await.len(), 3);
-
         // Server-wide max retention + project without resolved states + keep_completed=false + chosen_pm_ids
         let proj_no_states = Uuid::parse_str(
             &seed_row(
@@ -2301,6 +1709,7 @@ mod tests {
         let settle_spec =
             find_job_spec("PostmortemDocument:Settle", false).ok_or("settle spec missing")?;
         let c = WorkerJobContext::new(settle_spec.name, settle_spec.queue, json!({}), deadline);
+        let exec = IncidentsExecutor::new(deps.clone());
         assert_eq!(exec.execute(settle_spec, &c).await?.records_processed, 0);
 
         let expired = JobDeadline::none();
@@ -2314,10 +1723,6 @@ mod tests {
             0
         );
         assert_eq!(settle_postmortem_documents(&deps, &expired).await?, 0);
-        assert_eq!(
-            send_postmortem_mention_notifications(&deps, &expired).await?,
-            0
-        );
 
         // Domain-crate-owned incident jobs return refusal error when executed here
         for refused_name in [
