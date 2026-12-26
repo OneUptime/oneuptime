@@ -690,7 +690,7 @@ async fn scrub_fallbacks_rollback_ai_writer_proposals_and_numeric_proof() -> Tes
         "expected rollback to delete created LogScrubRule"
     );
 
-    // 3. ai/proposals.rs: ScrubTelemetry WithoutAsking (succeeds + calls on_scrub_telemetry_made_without_asking!)
+    // 3. ai/proposals.rs: ScrubTelemetry WithoutAsking (succeeds, see change_made_without_asking.rs)
     //    AND FixIssueGroupInCode WithoutAsking (fails cleanly without code_tasks -> lines 610-638!)
     //    AND duplicate-waiting skip + dismissed-same-plan skip!
     let log_issue = Uuid::new_v4();

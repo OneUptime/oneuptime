@@ -24,7 +24,6 @@ ou-db-pg.workspace = true
 ou-markdown.workspace = true
 ou-message-queues.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
-ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 ou-telemetry.workspace = true
@@ -46,5 +45,7 @@ ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["
 # copied from the baseline (`ou_db_pg::testing`).
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
 ou-testkit.workspace = true
+ou-workers = { version = "18.8.0", path = "../ou-workers", features = ["testkit"] }
 tempfile.workspace = true

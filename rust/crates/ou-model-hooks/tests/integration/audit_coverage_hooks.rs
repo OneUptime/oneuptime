@@ -381,9 +381,8 @@ async fn openstack_notice_deliveries_and_scoped_rules_pg() -> TestResult {
     );
     assert_eq!(record_if_new(&pool, &[delivery]).await?, 0);
 
-    // 2. record_prepared_for_incident: bad UUIDs, malformed map, and valid map
-    record_prepared_for_incident(&service, &pool, "bad", &incident_id, &Map::new()).await;
-    record_prepared_for_incident(&service, &pool, &project_str, &incident_id, &Map::new()).await;
+    // 2. record_prepared_for_incident: malformed map, and valid map
+    record_prepared_for_incident(&service, &pool, project_id, incident_uuid, &Map::new()).await?;
     let valid_notices = json!({
         "openStackCloudId": cloud_id,
         "partKey": "compute:hv-1",
@@ -397,7 +396,8 @@ async fn openstack_notice_deliveries_and_scoped_rules_pg() -> TestResult {
     .as_object()
     .cloned()
     .ok_or("notices map")?;
-    record_prepared_for_incident(&service, &pool, &project_str, &incident_id, &valid_notices).await;
+    record_prepared_for_incident(&service, &pool, project_id, incident_uuid, &valid_notices)
+        .await?;
     let feed_count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "IncidentFeed" WHERE "incidentId" = $1 AND "incidentFeedEventType" = 'SubscriberNotificationSent'"#,
     )

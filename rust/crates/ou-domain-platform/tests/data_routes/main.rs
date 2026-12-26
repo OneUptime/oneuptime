@@ -13,6 +13,7 @@ mod alert_explanation;
 mod alert_investigation;
 mod alerts;
 mod bi;
+mod change_made_without_asking;
 mod check_from_sentence;
 mod checks_and_badges;
 mod circuit_breaker;
