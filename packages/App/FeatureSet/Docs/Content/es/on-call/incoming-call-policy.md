@@ -29,7 +29,7 @@ flowchart TB
 | --- | --- |
 | Una cuenta de Twilio, con su Account SID y su Auth Token | Los números y las llamadas de la política funcionan con ella, y Twilio se los cobra. |
 | El plan **Growth**, en OneUptime Cloud | Un proyecto lo necesita para tener su propia configuración de Twilio. |
-| Un servidor de OneUptime al que Twilio pueda llegar, si lo alojas tú | Twilio envía cada llamada a `https://<your host>/notification/incoming-call/voice`, y cómo terminó cada timbrado a `https://<your host>/notification/incoming-call/dial-status/...`. |
+| Un servidor de OneUptime al que Twilio pueda llegar, si lo alojas tú | Twilio envía cada llamada a `https://<your host>/notification/incoming-call/voice`, cómo terminó cada timbrado a `https://<your host>/notification/incoming-call/dial-status/...`, y el final de una llamada a `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** activado en el proyecto | El número de cada persona se verifica con un código enviado por SMS. |
 | Un número verificado para cada persona | Una regla solo hace sonar a quienes añadieron y verificaron un número para llamadas entrantes en el proyecto. |
 
@@ -142,7 +142,7 @@ Un número cuyas llamadas ya van a otro sitio lo indica con «Currently has a we
 3. Haz clic en **Reservar** junto a un número y confirma con **Reservar**. Twilio cobra el número a tu cuenta de Twilio.
 :::
 
-OneUptime configura el webhook de voz del número en `https://<your host>/notification/incoming-call/voice`, construido a partir de `HOST` y `HTTP_PROTOCOL` en una instalación autoalojada. Para pasar una política a otra cuenta de Twilio, libera primero sus números: la cuenta solo puede cambiar mientras la política no tiene ninguno.
+OneUptime configura el webhook de voz del número en `https://<your host>/notification/incoming-call/voice` y su webhook de cambios de estado de la llamada en `https://<your host>/notification/incoming-call/ended`, ambos construidos a partir de `HOST` y `HTTP_PROTOCOL` en una instalación autoalojada. Para pasar una política a otra cuenta de Twilio, libera primero sus números: la cuenta solo puede cambiar mientras la política no tiene ninguno.
 
 Para liberar un número, haz clic en **Liberar número** junto a él y confirma con **Liberar número**.
 
@@ -197,7 +197,7 @@ Cada llamada aparece en la página **Registros de llamadas** de la política, en
 | **Iniciado**, **Escalado** | La llamada sigue en curso: entró y está sonando un teléfono, o pasó a una regla posterior. |
 | **Completado** | Alguien contestó y se pasó la llamada. |
 | **Sin respuesta** | Se probaron todas las reglas de escalado y nadie contestó. Quien llamó oyó tu **Mensaje de sin respuesta**. |
-| **El llamante colgó** | Quien llamaba colgó mientras sonaba el teléfono de una persona. |
+| **El llamante colgó** | Quien llamaba colgó antes de que nadie contestara. |
 | **Fallido** | No se pudo hacer sonar a nadie: ninguna regla de escalado tenía a una persona de guardia con un número verificado para llamadas entrantes (quien llamó oyó tu **Mensaje de nadie disponible**), o **Contestar llamadas** está desactivado. |
 
 ## Llamadas perdidas
@@ -270,6 +270,10 @@ Los mensajes de una política son sus `greetingMessage`, `noAnswerMessage` y `no
 
 :::details La llamada se contesta, pero no suena a nadie
 El registro de llamadas dice **Fallido**. Comprueba que **Contestar llamadas** está activado en los **Ajustes** de la política, que la programación de guardia de cada regla tiene a alguien de guardia ahora mismo y que las personas a las que hacen sonar las reglas tienen un número verificado en **Ajustes de usuario** > **Avisos de guardia y llamadas** > **Números de teléfono entrantes**, en este proyecto. Las reglas solo hacen sonar a miembros del proyecto.
+:::
+
+:::details Quien llamaba colgó, y el registro de llamadas lo dice un día después
+El número se añadió antes de que OneUptime pidiera a Twilio que avisara del final de una llamada. En la consola de Twilio, abre el número y pon **Call status changes** en `https://<your host>/notification/incoming-call/ended`, con HTTP POST. Sin eso, una llamada en la que cuelgan mientras se lee un mensaje sigue en **Iniciado** o **Escalado** durante 26 horas. Después, OneUptime la cierra en el registro de llamadas y avisa a los propietarios de la política.
 :::
 
 :::details Las llamadas acaban en el buzón de voz

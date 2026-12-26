@@ -238,6 +238,7 @@ Voici les chemins externes, via la passerelle Nginx de OneUptime. Les paramètre
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | Acquittement par clavier |
 | POST | `/notification/incoming-call/voice` | Instructions facultatives des appels entrants |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | Résultats facultatifs du routage des appels entrants |
+| POST | `/notification/incoming-call/ended` | Fin facultative d'un appel entrant |
 
 OneUptime génère automatiquement les URL des SMS, de l'issue des appels et de l'acquittement. Ne remplacez pas leurs jetons par une URL de webhook statique. Pour les appels entrants, suivez [les politiques d'appels entrants](/docs/on-call/incoming-call-policy), qui configurent le webhook du numéro quand vous rattachez un numéro.
 

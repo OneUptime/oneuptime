@@ -238,6 +238,7 @@ sequenceDiagram
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | कीपैड से पुष्टि |
 | POST | `/notification/incoming-call/voice` | वैकल्पिक: आने वाली कॉल के निर्देश |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | वैकल्पिक: आने वाली कॉल की रूटिंग के नतीजे |
+| POST | `/notification/incoming-call/ended` | वैकल्पिक: आने वाली कॉल का अंत |
 
 SMS, कॉल के नतीजों और पुष्टि के URL OneUptime अपने आप बनाता है। उनके टोकन को किसी स्थिर वेबहुक URL से न बदलें। आने वाली कॉल के लिए [आने वाली कॉल नीतियाँ](/docs/on-call/incoming-call-policy) देखें, जो नंबर जोड़ते समय उस नंबर का वेबहुक कॉन्फ़िगर करती हैं।
 

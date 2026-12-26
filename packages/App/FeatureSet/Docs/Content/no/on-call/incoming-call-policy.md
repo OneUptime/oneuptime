@@ -29,7 +29,7 @@ flowchart TB
 | --- | --- |
 | En Twilio-konto, med Account SID og Auth Token | Policyens numre og anrop går gjennom den, og Twilio fakturerer dem til den. |
 | Planen **Growth** på OneUptime Cloud | Et prosjekt trenger den for å få sin egen Twilio-konfigurasjon. |
-| En OneUptime-server som Twilio kan nå, hvis du drifter den selv | Twilio sender hvert anrop til `https://<your host>/notification/incoming-call/voice`, og utfallet av hver oppringning til `https://<your host>/notification/incoming-call/dial-status/...`. |
+| En OneUptime-server som Twilio kan nå, hvis du drifter den selv | Twilio sender hvert anrop til `https://<your host>/notification/incoming-call/voice`, utfallet av hver oppringning til `https://<your host>/notification/incoming-call/dial-status/...`, og at et anrop er over, til `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** slått på i prosjektet | Nummeret til hver ingeniør verifiseres med en kode som sendes på SMS. |
 | Et verifisert nummer for hver ingeniør | En regel ringer bare personer som har lagt til og verifisert et nummer for innkommende anrop i prosjektet. |
 
@@ -142,7 +142,7 @@ Et nummer som allerede sender anropene sine et annet sted, sier "Currently has a
 3. Klikk på **Reserver** ved siden av et nummer, og bekreft med **Reserver**. Twilio belaster nummeret på Twilio-kontoen din.
 :::
 
-OneUptime setter nummerets voice-webhook til `https://<your host>/notification/incoming-call/voice`, bygget fra `HOST` og `HTTP_PROTOCOL` på en selvdriftet installasjon. For å flytte en policy til en annen Twilio-konto frigir du først numrene: kontoen kan bare endres mens policyen ikke har noen.
+OneUptime setter nummerets voice-webhook til `https://<your host>/notification/incoming-call/voice` og webhooken for endringer i anropsstatus til `https://<your host>/notification/incoming-call/ended`, begge bygget fra `HOST` og `HTTP_PROTOCOL` på en selvdriftet installasjon. For å flytte en policy til en annen Twilio-konto frigir du først numrene: kontoen kan bare endres mens policyen ikke har noen.
 
 For å frigi et nummer klikker du på **Frigi nummer** ved siden av det og bekrefter med **Frigi nummer**.
 
@@ -197,7 +197,7 @@ Hvert anrop står på policyens side **Anropslogger**, under **Grunnleggende** i
 | **Startet**, **Eskalert** | Anropet pågår fortsatt: det kom inn og en telefon ringer, eller det gikk videre til en senere regel. |
 | **Fullført** | Noen svarte, og innringeren ble satt over. |
 | **Ingen svar** | Alle eskaleringsregler ble prøvd, og ingen svarte. Innringeren hørte **Melding ved ingen svar**. |
-| **Innringer la på** | Innringeren la på mens telefonen til en ingeniør ringte. |
+| **Innringer la på** | Innringeren la på før noen svarte. |
 | **Mislyktes** | Ingen kunne ringes: ingen eskaleringsregel hadde en bruker på vakt med et verifisert nummer for innkommende anrop (innringeren hørte **Melding ved ingen tilgjengelige**), eller **Besvar anrop** er slått av. |
 
 ## Tapte anrop
@@ -270,6 +270,10 @@ En policys meldinger er `greetingMessage`, `noAnswerMessage` og `noOneAvailableM
 
 :::details Anropet besvares, men ingen ringes
 Anropsloggen sier **Mislyktes**. Sjekk at **Besvar anrop** er slått på under policyens **Innstillinger**, at vaktplanen i hver regel har noen på vakt akkurat nå, og at personene reglene ringer, har et verifisert nummer under **Brukerinnstillinger** > **Tilkallinger og anrop** > **Innkommende telefonnumre**, i dette prosjektet. Regler ringer bare medlemmer av prosjektet.
+:::
+
+:::details En innringer la på, og anropsloggen sier det først en dag senere
+Nummeret ble lagt til før OneUptime ba Twilio om å si fra når et anrop er over. Åpne nummeret i Twilio Console og sett **Call status changes** til `https://<your host>/notification/incoming-call/ended`, med HTTP POST. Uten den blir et anrop der innringeren legger på mens en melding leses opp, stående som **Startet** eller **Eskalert** i 26 timer. Deretter avslutter OneUptime det i anropsloggen og varsler eierne av policyen.
 :::
 
 :::details Anrop havner i talepostkassen

@@ -4,9 +4,11 @@
 //! unless they changed it. The write that ends such a call queues the job
 //! ([`ou_notifications::missed_calls`]). An owner is told once; one whose every channel failed is
 //! told by the next try of the job, which Node did not do.
+//!
+//! Two more jobs end the calls whose caller hung up while a text was read to them.
 
 use crate::catalog::{JobDomain, JobKind, JobSpec};
-use crate::cron::{HandlerError, WorkerJobContext};
+use crate::cron::{cron_time, HandlerError, WorkerJobContext};
 use crate::executors::owner_events::date_for;
 use crate::executors::owner_notifications::{
     load_user_locale_prefs, owners_told, resolve_resource_owners, start_telling_owner,
@@ -22,21 +24,40 @@ use crate::user_notifications::{
 use chrono::{DateTime, Utc};
 use futures::{stream, StreamExt};
 use ou_notifications::email_templates::EmailEnvelope;
-use ou_notifications::missed_calls::{MissedCallReason, TELL_OWNERS_OF_MISSED_CALL_JOB};
+use ou_notifications::missed_calls::{
+    self, CallEnd, MissedCallReason, END_CALL_JOB, END_FORGOTTEN_CALLS_JOB,
+    TELL_OWNERS_OF_MISSED_CALL_JOB,
+};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-/// The job. Node had none: it told the owners while the provider waited for its answer.
-pub(super) static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 1] = [JobSpec {
-    name: TELL_OWNERS_OF_MISSED_CALL_JOB,
-    domain: JobDomain::OwnerNotifications,
-    kind: JobKind::OneOff,
-    queue: QueueName::Worker,
-    timeout_ms: 300_000,
-    allow_overlap: false,
-    is_enterprise: false,
-}];
+/// The jobs. Node had none: it told the owners while the provider waited for its answer, and left
+/// a call open whose end no phone told of.
+pub(super) static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 3] = [
+    of_missed_calls(TELL_OWNERS_OF_MISSED_CALL_JOB, JobKind::OneOff),
+    of_missed_calls(END_CALL_JOB, JobKind::OneOff),
+    of_missed_calls(
+        END_FORGOTTEN_CALLS_JOB,
+        JobKind::ScheduledCron {
+            schedule: cron_time::EVERY_HOUR,
+            dev_schedule: None,
+            run_on_startup: false,
+        },
+    ),
+];
+
+const fn of_missed_calls(name: &'static str, kind: JobKind) -> JobSpec {
+    JobSpec {
+        name,
+        domain: JobDomain::OwnerNotifications,
+        kind,
+        queue: QueueName::Worker,
+        timeout_ms: 300_000,
+        allow_overlap: false,
+        is_enterprise: false,
+    }
+}
 
 /// What the owners' `OwnerNotificationDelivery` rows call it.
 const MISSED_CALL: &str = "IncomingCallMissed";
@@ -74,6 +95,23 @@ struct Attempt {
     rule: String,
     status: String,
     rang_for_seconds: Option<i64>,
+}
+
+/// Ends the call the job names, unless it has ended. This answers how many calls that were.
+pub(super) async fn end_call(
+    deps: &ExecutorDeps,
+    ctx: &WorkerJobContext,
+) -> Result<u64, HandlerError> {
+    let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
+    let end: CallEnd = serde_json::from_value(data.clone()).map_err(failed)?;
+    end.write(&deps.pool).await.map_err(failed)
+}
+
+/// Ends the calls nobody told the end of, and answers how many.
+pub(super) async fn end_forgotten_calls(deps: &ExecutorDeps) -> Result<u64, HandlerError> {
+    missed_calls::end_forgotten_calls(&deps.pool, Utc::now())
+        .await
+        .map_err(failed)
 }
 
 /// Runs the job, and answers how many owners it told.
@@ -280,7 +318,7 @@ impl MissedCall {
     /// How it ended, in a few words.
     fn result(&self) -> &'static str {
         match self.reason {
-            MissedCallReason::NoAnswer => "Nobody answered",
+            MissedCallReason::NoAnswer | MissedCallReason::EndNotTold => "Nobody answered",
             MissedCallReason::CallerHungUp => "Caller hung up before anyone answered",
             MissedCallReason::NoOneAvailable => "Nobody was available",
             MissedCallReason::PolicyDisabled => "Policy is disabled",
@@ -308,6 +346,7 @@ impl MissedCall {
                     .unwrap_or_default();
                 format!("The caller hung up{waited}, before anyone answered.")
             }
+            MissedCallReason::EndNotTold => self.status_message.clone(),
             MissedCallReason::NoOneAvailable => "Nobody was rung. No escalation rule had an on-call user with a verified incoming call number, so OneUptime played your No One Available Message to the caller and ended the call.".to_string(),
             MissedCallReason::PolicyDisabled => "Nobody was rung because this incoming call policy is disabled. The caller was told the service is disabled and the call ended.".to_string(),
             MissedCallReason::Failed => match self.status_message.trim() {
@@ -415,7 +454,7 @@ impl Attempt {
             .unwrap_or_default();
         match self.status.as_str() {
             "NoAnswer" => format!("No answer{rang_for}"),
-            "CallerHungUp" => format!("Caller hung up while ringing{rang_for}"),
+            "CallerHungUp" => format!("Caller hung up{rang_for}"),
             "Busy" => "Line busy".to_string(),
             "Failed" => "Call failed".to_string(),
             "Connected" | "Completed" => "Answered".to_string(),

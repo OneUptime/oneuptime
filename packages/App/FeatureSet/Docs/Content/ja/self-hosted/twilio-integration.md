@@ -238,6 +238,7 @@ sequenceDiagram
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | キーパッドでの確認応答 |
 | POST | `/notification/incoming-call/voice` | 任意: 着信の指示 |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | 任意: 着信のルーティング結果 |
+| POST | `/notification/incoming-call/ended` | 任意: 着信の終了 |
 
 SMS、通話の結果、確認応答の URL は OneUptime が自動で生成します。そのトークンを固定の Webhook URL に置き換えないでください。着信については [着信ポリシー](/docs/on-call/incoming-call-policy)の手順に従ってください。番号を割り当てると、その番号の Webhook が設定されます。
 

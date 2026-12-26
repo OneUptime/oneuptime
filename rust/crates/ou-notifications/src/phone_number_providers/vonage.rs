@@ -11,7 +11,8 @@ use super::{
     PhoneNumberError, ProviderSettings, MAX_OWNED_NUMBERS,
 };
 use crate::voice_sms::{
-    AvailableNumberSearch, AvailablePhoneNumber, OwnedPhoneNumber, PurchasedPhoneNumber,
+    AvailableNumberSearch, AvailablePhoneNumber, CallWebhooks, OwnedPhoneNumber,
+    PurchasedPhoneNumber,
 };
 
 const API_BASE_URL: &str = "https://rest.nexmo.com";
@@ -159,9 +160,9 @@ impl Vonage {
     pub(super) async fn assign(
         &self,
         id: &str,
-        webhook_url: &str,
+        webhooks: &CallWebhooks,
     ) -> Result<PurchasedPhoneNumber, PhoneNumberError> {
-        self.answer_calls_with(id, webhook_url).await?;
+        self.answer_calls_with(id, webhooks).await?;
         let (_, digits) = country_and_digits(id);
         Ok(PurchasedPhoneNumber {
             sid: id.to_owned(),
@@ -177,11 +178,11 @@ impl Vonage {
         Ok(())
     }
 
-    /// Has the application, and so `webhook_url`, take the calls of the number.
+    /// Has the application take the calls of the number, and `webhooks` hear of their end.
     pub(super) async fn answer_calls_with(
         &self,
         id: &str,
-        webhook_url: &str,
+        webhooks: &CallWebhooks,
     ) -> Result<(), PhoneNumberError> {
         let (country, digits) = country_and_digits(id);
         let settings = [
@@ -189,7 +190,7 @@ impl Vonage {
             ("msisdn", digits.as_str()),
             ("voiceCallbackType", "app"),
             ("voiceCallbackValue", self.application_id.as_str()),
-            ("voiceStatusCallback", webhook_url),
+            ("voiceStatusCallback", webhooks.ended.as_str()),
         ];
         self.ask(Method::POST, "/number/update", Sent::Form(&settings))
             .await?;

@@ -45,7 +45,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_markdown::email::render_email_markdown;
 use ou_notifications::email_templates::EmailEnvelope;
-use ou_notifications::missed_calls::TELL_OWNERS_OF_MISSED_CALL_JOB;
+use ou_notifications::missed_calls::{
+    END_CALL_JOB, END_FORGOTTEN_CALLS_JOB, TELL_OWNERS_OF_MISSED_CALL_JOB,
+};
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_from_map, WhatsAppTemplateId};
 use ou_runtime::job_places::WaitsOutside;
@@ -112,6 +114,18 @@ impl DomainJobExecutor for OwnerNotificationsExecutor {
                 summary: format!(
                     "{OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME}: probed {count} pending source(s)"
                 ),
+            });
+        }
+
+        let ended = match spec.name {
+            END_CALL_JOB => Some(missed_calls::end_call(&self.deps, ctx).await?),
+            END_FORGOTTEN_CALLS_JOB => Some(missed_calls::end_forgotten_calls(&self.deps).await?),
+            _ => None,
+        };
+        if let Some(ended) = ended {
+            return Ok(JobExecutionResult {
+                records_processed: ended,
+                summary: format!("{}: ended {ended} call(s)", spec.name),
             });
         }
 

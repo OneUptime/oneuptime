@@ -178,6 +178,11 @@ fn each_ending_says_what_the_caller_went_through() {
             "The caller hung up, before anyone answered.",
         ),
         (
+            ended(Reason::EndNotTold, "OneUptime was not told how this call ended. Most likely the caller hung up while a message was read to them."),
+            "Nobody answered",
+            "OneUptime was not told how this call ended. Most likely the caller hung up while a message was read to them.",
+        ),
+        (
             ended(Reason::NoOneAvailable, ""),
             "Nobody was available",
             "Nobody was rung. No escalation rule had an on-call user with a verified incoming call number, so OneUptime played your No One Available Message to the caller and ended the call.",
@@ -212,11 +217,7 @@ fn each_attempt_says_how_it_ended() {
     for (status, rang_for_seconds, result) in [
         ("NoAnswer", Some(30), "No answer after 30 seconds"),
         ("NoAnswer", None, "No answer"),
-        (
-            "CallerHungUp",
-            Some(11),
-            "Caller hung up while ringing after 11 seconds",
-        ),
+        ("CallerHungUp", Some(11), "Caller hung up after 11 seconds"),
         ("Busy", Some(2), "Line busy"),
         ("Failed", Some(1), "Call failed"),
         ("Connected", Some(42), "Answered"),
@@ -237,7 +238,7 @@ fn each_attempt_says_how_it_ended() {
         json!({
             "position": "1",
             "userName": "Unknown user",
-            "details": "Caller hung up while ringing after 11 seconds",
+            "details": "Caller hung up after 11 seconds",
         })
     );
 }

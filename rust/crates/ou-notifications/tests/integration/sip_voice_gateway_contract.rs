@@ -202,7 +202,8 @@ async fn live_pg_a_call_through_the_rust_gateway_is_answered_and_its_keypad_1_ac
     let (project, user, timeline) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     seed_page(&pool, project, user, timeline).await?;
 
-    // The app's notification routes, served as the gateway reaches them.
+    // The app's notification routes, served as the gateway reaches them. The incidents domain
+    // answers the keys of a page.
     let state = Arc::new(
         NotificationRouterState {
             alt_callback_secrets: AltProviderCallbackSecrets {
@@ -306,6 +307,7 @@ async fn live_pg_a_call_through_the_rust_gateway_is_answered_and_its_keypad_1_ac
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert!(message.contains("DTMF 1"), "{message}");
+    assert_eq!(*domain.asked.lock(), [("acknowledge", timeline)]);
 
     let seen = pbx_log
         .lock()

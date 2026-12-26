@@ -24,7 +24,7 @@ use crate::policy_phone_numbers::{NumberedPolicy, PolicyNumbers};
 use crate::router::answers;
 use crate::router::auth::{require_phone_number_caller, PhoneNumberAction, PhoneNumberCaller};
 use crate::router::NotificationRouterState;
-use crate::voice_sms::{AvailableNumberSearch, PurchasedPhoneNumber};
+use crate::voice_sms::{AvailableNumberSearch, CallWebhooks, PurchasedPhoneNumber};
 
 /// How many numbers a search finds at most.
 const FOUND_NUMBERS: u32 = 10;
@@ -386,11 +386,12 @@ impl<'a> NumberRequest<'a> {
 
     /// What answers the calls of every number: a call names the number it is to, and so the
     /// policy.
-    fn webhook_url(&self) -> String {
-        format!(
-            "{}/notification/incoming-call/voice",
-            self.state.twilio_public_base_url.trim_end_matches('/')
-        )
+    fn webhooks(&self) -> CallWebhooks {
+        let base = self.state.twilio_public_base_url.trim_end_matches('/');
+        CallWebhooks {
+            voice: format!("{base}/notification/incoming-call/voice"),
+            ended: format!("{base}/notification/incoming-call/ended"),
+        }
     }
 
     /// The policy `id` of the caller's project, which they may edit: a role in the project
@@ -459,7 +460,7 @@ impl<'a> NumberRequest<'a> {
             .map_err(|error| self.failed(&error))?;
         let provider = self.provider(&account)?;
         let bought = provider
-            .purchase(phone_number, &self.webhook_url())
+            .purchase(phone_number, &self.webhooks())
             .await
             .map_err(|error| self.not_done(error))?;
         match self.attach(policy, account_id, &bought).await {
@@ -491,7 +492,7 @@ impl<'a> NumberRequest<'a> {
             .map_err(|error| self.failed(&error))?;
         let assigned = self
             .provider(&account)?
-            .assign(phone_number_id, &self.webhook_url())
+            .assign(phone_number_id, &self.webhooks())
             .await
             .map_err(|error| self.not_done(error))?;
         let number_id = self

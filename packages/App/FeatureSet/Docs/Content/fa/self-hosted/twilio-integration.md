@@ -238,6 +238,7 @@ sequenceDiagram
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | تأیید با صفحه‌کلید |
 | POST | `/notification/incoming-call/voice` | اختیاری: دستورهای تماس ورودی |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | اختیاری: نتیجه‌های مسیریابی تماس ورودی |
+| POST | `/notification/incoming-call/ended` | اختیاری: پایان تماس ورودی |
 
 OneUptime نشانی‌های پیامک، نتیجهٔ تماس و تأیید را خودکار می‌سازد. توکن‌های آن‌ها را با یک نشانی وب‌هوک ثابت جایگزین نکنید. برای تماس‌های ورودی، [سیاست‌های تماس ورودی](/docs/on-call/incoming-call-policy) را دنبال کنید، که وقتی شماره‌ای را وصل می‌کنید وب‌هوک آن شماره را پیکربندی می‌کند.
 

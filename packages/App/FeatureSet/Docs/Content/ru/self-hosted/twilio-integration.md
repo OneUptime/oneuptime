@@ -238,6 +238,7 @@ sequenceDiagram
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | Подтверждение клавишей |
 | POST | `/notification/incoming-call/voice` | Необязательные инструкции для входящих звонков |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | Необязательные результаты маршрутизации входящих звонков |
+| POST | `/notification/incoming-call/ended` | Необязательное сообщение о конце входящего звонка |
 
 OneUptime сам формирует URL для SMS, результатов звонков и подтверждения. Не заменяйте их токены статическим URL вебхука. Для входящих звонков следуйте [политикам входящих звонков](/docs/on-call/incoming-call-policy): там вебхук номера настраивается при его подключении.
 

@@ -238,6 +238,7 @@ These are the external paths, through OneUptime's Nginx gateway. The placeholder
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | Keypad acknowledgement |
 | POST | `/notification/incoming-call/voice` | Optional incoming-call instructions |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | Optional incoming-call routing results |
+| POST | `/notification/incoming-call/ended` | Optional end of an incoming call |
 
 OneUptime generates the SMS, call outcome and acknowledgement URLs automatically. Do not replace their tokens with a static webhook URL. For incoming calls, follow [Incoming Call Policies](/docs/on-call/incoming-call-policy), which configures the number's webhook when you attach a number.
 

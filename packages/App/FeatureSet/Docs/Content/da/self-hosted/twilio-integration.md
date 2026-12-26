@@ -238,6 +238,7 @@ Det er de eksterne stier gennem OneUptimes Nginx-gateway. Pladsholderne er forsk
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | Kvittering via tastaturet |
 | POST | `/notification/incoming-call/voice` | Valgfrie instruktioner til indgående opkald |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | Valgfrie resultater af routing af indgående opkald |
+| POST | `/notification/incoming-call/ended` | Valgfri afslutning af et indgående opkald |
 
 OneUptime genererer automatisk URL'erne til SMS, opkaldsresultater og kvittering. Erstat ikke deres tokens med en fast webhook-URL. For indgående opkald følger du [politikker for indgående opkald](/docs/on-call/incoming-call-policy), der konfigurerer nummerets webhook, når du tilknytter et nummer.
 

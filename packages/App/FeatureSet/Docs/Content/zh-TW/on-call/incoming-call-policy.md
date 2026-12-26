@@ -29,7 +29,7 @@ flowchart TB
 | --- | --- |
 | 一個 Twilio 帳戶，及其 Account SID 和 Auth Token | 策略的號碼和通話都使用它，Twilio 也向它計費。 |
 | OneUptime Cloud 上的 **Growth** 方案 | 專案需要它才能擁有自己的 Twilio 設定。 |
-| 若自行託管，需要一台 Twilio 能存取的 OneUptime 伺服器 | Twilio 會把每通來電傳送到 `https://<your host>/notification/incoming-call/voice` ，並把每次響鈴的結果傳送到 `https://<your host>/notification/incoming-call/dial-status/...` 。 |
+| 若自行託管，需要一台 Twilio 能存取的 OneUptime 伺服器 | Twilio 會把每通來電傳送到 `https://<your host>/notification/incoming-call/voice` ，把每次響鈴的結果傳送到 `https://<your host>/notification/incoming-call/dial-status/...` ，並把通話結束的消息傳送到 `https://<your host>/notification/incoming-call/ended` 。 |
 | 專案中已開啟 **SMS** | 每位工程師的號碼都透過簡訊傳送的驗證碼進行驗證。 |
 | 每位工程師都有已驗證的號碼 | 規則只會呼叫在專案中新增並驗證了來電號碼的人。 |
 
@@ -142,7 +142,7 @@ OneUptime 會使用 Twilio 設定的 Auth Token 驗證每個請求上的 Twilio 
 3. 點選號碼旁邊的 **預訂** ，並以 **預訂** 確認。Twilio 會把號碼費用記入您的 Twilio 帳戶。
 :::
 
-OneUptime 會把號碼的語音 webhook 設為 `https://<your host>/notification/incoming-call/voice` ，在自行託管的安裝上由 `HOST` 和 `HTTP_PROTOCOL` 建構。若要把策略移到另一個 Twilio 帳戶，請先釋出其號碼：只有在策略沒有號碼時才能變更帳戶。
+OneUptime 會把號碼的語音 webhook 設為 `https://<your host>/notification/incoming-call/voice` ，並把通話狀態變更的 webhook 設為 `https://<your host>/notification/incoming-call/ended` ，在自行託管的安裝上兩者都由 `HOST` 和 `HTTP_PROTOCOL` 建構。若要把策略移到另一個 Twilio 帳戶，請先釋出其號碼：只有在策略沒有號碼時才能變更帳戶。
 
 若要釋出號碼，請點選其旁邊的 **釋出號碼** ，並以 **釋出號碼** 確認。
 
@@ -197,7 +197,7 @@ Twilio 以文字轉語音朗讀這些訊息，因此請依您希望聽到的樣�
 | **已發起** 、 **已升級** | 通話仍在進行：來電已到達、電話正在響鈴，或已轉到後面的規則。 |
 | **已完成** | 有人接聽，來電者已接通。 |
 | **無人接聽** | 所有上報規則都已嘗試，無人接聽。來電者聽到了您的 **無人接聽訊息** 。 |
-| **來電者已掛斷** | 工程師的電話正在響鈴時來電者掛斷了。 |
+| **來電者已掛斷** | 來電者在有人接聽之前掛斷了。 |
 | **失敗** | 無人可呼叫：沒有任何上報規則有擁有已驗證來電號碼的待命使用者（來電者聽到了您的 **無人可用訊息** ），或策略的 **接聽來電** 已關閉。 |
 
 ## 未接來電
@@ -270,6 +270,10 @@ Twilio 以文字轉語音朗讀這些訊息，因此請依您希望聽到的樣�
 
 :::details 來電已接聽，但沒有呼叫任何人
 通話日誌顯示 **失敗** 。請檢查策略 **設定** 中的 **接聽來電** 是否已開啟、每條規則的待命排程目前是否有人待命，以及規則呼叫的人是否在此專案的 **使用者設定** > **呼叫與來電** > **來電號碼** 下有已驗證的號碼。規則只會呼叫專案成員。
+:::
+
+:::details 來電者掛斷了，但通話日誌一天後才顯示
+該號碼是在 OneUptime 開始要求 Twilio 通知通話結束之前新增的。在 Twilio Console 中開啟該號碼，把 **Call status changes** 設為 `https://<your host>/notification/incoming-call/ended` ，並使用 HTTP POST。若不設定，來電者在朗讀訊息時掛斷的通話會在 26 小時內一直顯示為 **已發起** 或 **已升級** 。之後 OneUptime 會在通話日誌中結束它，並通知策略的擁有者。
 :::
 
 :::details 來電進入了語音信箱

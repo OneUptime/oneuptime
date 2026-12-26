@@ -771,35 +771,42 @@ impl TwilioClient {
             .collect())
     }
 
-    /// Buys a phone number, its calls answered by `voice_url`
+    /// Buys a phone number, its calls answered by `webhooks`
     /// (`TwilioCallProvider.purchaseNumber`).
     pub async fn purchase_number(
         &self,
         phone_number: &str,
-        voice_url: &str,
+        webhooks: &CallWebhooks,
     ) -> Result<PurchasedPhoneNumber, TelephonyError> {
         let url = self.account_url("IncomingPhoneNumbers.json");
         let form = [
             ("PhoneNumber", phone_number),
-            ("VoiceUrl", voice_url),
+            ("VoiceUrl", &webhooks.voice),
             ("VoiceMethod", "POST"),
+            ("StatusCallback", &webhooks.ended),
+            ("StatusCallbackMethod", "POST"),
         ];
         let answer = twilio_json(&self.send(&|client| client.post(&url).form(&form)).await?)?;
         named_number(&answer)
     }
 
-    /// Has `voice_url` answer the calls of a number the account owns already, and returns the
+    /// Has `webhooks` answer the calls of a number the account owns already, and returns the
     /// number as Twilio names it (`TwilioCallProvider.assignExistingNumber`).
     pub async fn assign_existing_number(
         &self,
         incoming_number_sid: &str,
-        voice_url: &str,
+        webhooks: &CallWebhooks,
     ) -> Result<PurchasedPhoneNumber, TelephonyError> {
         let url = self.account_url(&format!(
             "IncomingPhoneNumbers/{}.json",
             path_segment(incoming_number_sid)
         ));
-        let form = [("VoiceUrl", voice_url), ("VoiceMethod", "POST")];
+        let form = [
+            ("VoiceUrl", webhooks.voice.as_str()),
+            ("VoiceMethod", "POST"),
+            ("StatusCallback", &webhooks.ended),
+            ("StatusCallbackMethod", "POST"),
+        ];
         let answer = twilio_json(&self.send(&|client| client.post(&url).form(&form)).await?)?;
         named_number(&answer)
     }
@@ -946,6 +953,15 @@ pub struct OwnedPhoneNumber {
     pub friendly_name: String,
     /// Configured incoming voice webhook URL, if any.
     pub voice_url: Option<String>,
+}
+
+/// Where a provider sends what it has to say of the calls to a number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallWebhooks {
+    /// Asked what to do with a call.
+    pub voice: String,
+    /// Told that a call is over.
+    pub ended: String,
 }
 
 /// Purchased phone number handle.

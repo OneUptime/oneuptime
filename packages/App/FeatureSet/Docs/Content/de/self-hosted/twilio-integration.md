@@ -238,6 +238,7 @@ Dies sind die externen Pfade über das Nginx-Gateway von OneUptime. Die Platzhal
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | Bestätigung per Tastatur |
 | POST | `/notification/incoming-call/voice` | Optionale Anweisungen für eingehende Anrufe |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | Optionale Ergebnisse der Weiterleitung eingehender Anrufe |
+| POST | `/notification/incoming-call/ended` | Optionales Ende eines eingehenden Anrufs |
 
 OneUptime erzeugt die URLs für SMS, Anrufergebnisse und Bestätigung automatisch. Ersetzen Sie deren Tokens nicht durch eine statische Webhook-URL. Für eingehende Anrufe folgen Sie [Richtlinien für eingehende Anrufe](/docs/on-call/incoming-call-policy); dort wird der Webhook der Nummer konfiguriert, wenn Sie eine Nummer zuordnen.
 
