@@ -138,13 +138,13 @@ Jeder Serverprozess von OneUptime (die App und, wo sie getrennt laufen, der Work
 Der obere Bereich von **OneUptime-Zustand**, `npm run doctor` und `HelmChart/Public/diagnose.sh` melden, wenn:
 
 - ein Container oder Pod binnen einer Stunde 3-mal oder öfter neu gestartet ist, nach Läufen, die ohne sauberes Herunterfahren endeten, abstürzten oder nicht starten konnten. Ab 10-mal ist es etwas zu beheben. Ein Rolling Upgrade, ein Scale-out und `docker compose restart` zählen nicht: Sie stoppen jeden Prozess sauber oder starten neue Pods;
-- ein Prozess einer älteren Version, die mit Node.js läuft, in jedem seiner letzten drei Berichte mehr als 90 % seines Heaps belegt hat;
+- ein Prozess in jedem seiner letzten drei Berichte mehr als 90 % des Speicherlimits seines Containers belegt hat oder, aus einer älteren Version, die mit Node.js läuft, mehr als 90 % seines Heaps;
 - die Event-Loop eines Prozesses in jedem seiner letzten drei Berichte eine Sekunde oder länger blockiert war;
 - sich eine Weile kein Prozess einer Rolle gemeldet hat und die letzten nicht sauber beendet wurden.
 
 Ein Lauf, der ohne sauberes Herunterfahren endete, wurde zwangsweise beendet: meist, weil ihm der Arbeitsspeicher ausging, manchmal wegen eines fehlgeschlagenen Health-Checks oder eines verlorenen Knotens. Belegte er zuletzt 90 % oder mehr seines Arbeitsspeichers, sagt OneUptime, dass ihm der Speicher vermutlich ausging. So geben Sie einem Prozess mehr Arbeitsspeicher:
 
-- **Docker Compose:** Die Container von OneUptime haben kein Speicherlimit, geben Sie also dem Server mehr Arbeitsspeicher. Auf einem kleinen Server schalten Sie stattdessen das Low-RAM-Profil ein: Setzen Sie `ONEUPTIME_COMPOSE_OVERLAY=low-ram` und `SERVER_PRODUCTS=monitoring-and-status-pages` in `config.env` und führen Sie dann `npm start` aus. Was ein Container vor dem Stoppen protokolliert hat, lesen Sie mit `docker compose logs app`.
+- **Docker Compose:** Die Container von OneUptime haben kein Speicherlimit, geben Sie also dem Server mehr Arbeitsspeicher. Auf einem kleinen Server schalten Sie stattdessen das Low-RAM-Profil ein: Setzen Sie `ONEUPTIME_COMPOSE_OVERLAY=low-ram` und `SERVER_PRODUCTS=monitoring-and-status-pages` in `config.env` und führen Sie dann `npm start` aus. Mit diesem Profil hat jeder Container ein Speicherlimit: Um das der App zu erhöhen, setzen Sie `mem_limit` unter `app` in `docker-compose.override.yml` und führen Sie dann `npm start` aus. Was ein Container vor dem Stoppen protokolliert hat, lesen Sie mit `docker compose logs app`.
 - **Kubernetes:** Erhöhen Sie `app.resources.limits.memory` in Ihren Helm-Werten (für diese Pods dasselbe unter `worker`, `telemetryWriter` oder `ingest`) und führen Sie dann `helm upgrade` aus. Was ein Pod vor seinem letzten Neustart protokolliert hat, lesen Sie mit `kubectl logs --previous <pod>`.
 
 Ist Valkey ausgefallen, kann die Seite die Prozesse nicht aufführen, und OneUptime-Zustand führt sie unter den Prüfungen auf, die nicht laufen konnten.

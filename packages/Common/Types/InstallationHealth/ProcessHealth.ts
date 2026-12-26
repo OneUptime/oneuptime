@@ -40,9 +40,10 @@ import {
  *     ones. A host's first start, a start that comes with a new version and
  *     a restart after a clean stop are no restart here, so a rolling upgrade
  *     or `docker compose restart` says nothing;
- *   - process-heap-pressure: a process whose heap used more than
- *     PROCESS_MEMORY_PRESSURE_PERCENT of its limit in each of its last
- *     PROCESS_SAMPLES_KEPT reports;
+ *   - process-heap-pressure: a process that used more than
+ *     PROCESS_MEMORY_PRESSURE_PERCENT of its container's memory limit - or,
+ *     run by Node.js as the releases before 18.8.0 are, of its heap's - in
+ *     each of its last PROCESS_SAMPLES_KEPT reports;
  *   - process-event-loop-blocked: one whose event loop was blocked
  *     PROCESS_EVENT_LOOP_BLOCKED_MS or more in each of its last
  *     PROCESS_SAMPLES_KEPT reports;
@@ -172,6 +173,11 @@ export enum ProcessEnd {
 export interface ProcessSample {
   // Heap used, as a percent of its limit; null when it could not be read.
   heapPercent: number | null;
+  /*
+   * The memory it held, as a percent of its container's limit: null where
+   * the container has none, absent from a process of a release before 18.8.0.
+   */
+  memoryPercent?: number | null | undefined;
   // The longest the event loop was blocked since the report before, in ms.
   longestStallMs: number;
 }
@@ -375,6 +381,11 @@ export const PROCESS_RESTART_TIMES: Readonly<{ one: string; other: string }> = {
   other: translationKey("{{count}} times"),
 };
 
+export const PROCESS_MEMORY_PRESSURE_WORDS: string = translationKey(
+  "The {{role}} process on {{host}} used more than 90% of its container's memory limit ({{used}} of {{limit}}) in each of its last three reports. At the limit, the system ends the process, and it starts again.",
+);
+
+// The same of a process of a release before 18.8.0, which has a heap of its own.
 export const PROCESS_HEAP_PRESSURE_WORDS: string = translationKey(
   "The {{role}} process on {{host}} used more than 90% of its heap ({{used}} of {{limit}}) in each of its last three reports. When the heap runs out, the process crashes and restarts.",
 );
@@ -413,7 +424,7 @@ export const PROCESS_RESTARTING_FIX: string = translationKey(
 );
 
 export const PROCESS_MEMORY_FIX: string = translationKey(
-  "Give the process more memory: its Node.js heap and its container's memory limit.",
+  "Give the process more memory: raise its container's memory limit.",
 );
 
 // Where to read why a process stopped, by install.
@@ -440,10 +451,10 @@ export const PROCESS_LOG_FIXES: Readonly<{
 
 /*
  * How to give a process more memory, by install. OneUptime's services run
- * no Node.js any more, so no setting holds them to a heap (#14756): on
- * Kubernetes a container's memory limit holds a process, and on Docker
- * Compose, where OneUptime's containers have no memory limit, the server's
- * memory does.
+ * no Node.js any more, so no setting holds them to a heap (#14756): a
+ * container's memory limit does, where it has one, and else the server's
+ * memory. On Docker Compose only the low-RAM profile, or a limit somebody
+ * set, gives it one.
  */
 export const PROCESS_MEMORY_FIXES: Readonly<{
   dockerCompose: string;
@@ -451,26 +462,22 @@ export const PROCESS_MEMORY_FIXES: Readonly<{
   unknown: string;
   quickstart: string;
 }> = {
-  /*
-   * The low-RAM profile is turned on in config.env, which every npm script
-   * reads, not by typing COMPOSE_FILE before npm start, which the next npm
-   * start or npm run update forgets (#12848).
-   */
+  // npm start reads docker-compose.override.yml after the low-RAM profile (WithConfig.sh).
   dockerCompose: translationKey(
-    "Give the server more memory. On a small server, turn on the low-RAM profile instead: set ONEUPTIME_COMPOSE_OVERLAY=low-ram and SERVER_PRODUCTS=monitoring-and-status-pages in config.env, then run npm start.",
+    "Give it more memory: if its container has a memory limit, as with the low-RAM profile, raise mem_limit of {{service}} in docker-compose.override.yml and run npm start. If it has none, give the server more memory.",
   ),
   kubernetes: translationKey(
     "Give it more memory: raise {{component}}.resources.limits.memory in your Helm values, and run helm upgrade.",
   ),
   unknown: translationKey(
-    "Give it more memory: on Docker Compose, give the server more memory; on Kubernetes, raise {{component}}.resources.limits.memory in your Helm values.",
+    "Give it more memory: on Docker Compose, raise its container's memory limit if it has one, or give the server more memory; on Kubernetes, raise {{component}}.resources.limits.memory in your Helm values.",
   ),
   /*
    * The standalone quickstart's (#13059). It has no low-RAM profile, and
-   * its app no memory limit of its own.
+   * its app no memory limit but one somebody wrote into its file.
    */
   quickstart: translationKey(
-    "Give the server more memory, then run docker compose -f compose.quickstart.yml up -d.",
+    "Give it more memory: if you set mem_limit of {{service}} in compose.quickstart.yml, raise it there. If you did not, give the server more memory. Then run docker compose -f compose.quickstart.yml up -d.",
   ),
 };
 
@@ -740,6 +747,7 @@ export default class ProcessHealthUtil {
           .map((sample: Record<string, unknown>): ProcessSample => {
             return {
               heapPercent: readPercent(sample["heapPercent"]),
+              memoryPercent: readPercent(sample["memoryPercent"]),
               longestStallMs: readCount(sample["longestStallMs"]) || 0,
             };
           })
@@ -1186,18 +1194,38 @@ export default class ProcessHealthUtil {
     };
   }
 
-  // Whether a process used more than its share of its heap in each of its last reports.
-  public static isUnderHeapPressure(view: ProcessView): boolean {
+  // Whether a share was above PROCESS_MEMORY_PRESSURE_PERCENT in each of the last reports.
+  private static isUnderPressure(
+    view: ProcessView,
+    shareOf: (sample: ProcessSample) => number | null | undefined,
+  ): boolean {
     return (
       view.samples.length >= PROCESS_SAMPLES_KEPT &&
       view.samples
         .slice(-PROCESS_SAMPLES_KEPT)
         .every((sample: ProcessSample): boolean => {
-          return (
-            sample.heapPercent !== null &&
-            sample.heapPercent > PROCESS_MEMORY_PRESSURE_PERCENT
-          );
+          return (shareOf(sample) ?? 0) > PROCESS_MEMORY_PRESSURE_PERCENT;
         })
+    );
+  }
+
+  // Whether a process used more than its share of its heap in each of its last reports.
+  public static isUnderHeapPressure(view: ProcessView): boolean {
+    return ProcessHealthUtil.isUnderPressure(
+      view,
+      (sample: ProcessSample): number | null => {
+        return sample.heapPercent;
+      },
+    );
+  }
+
+  // The same of its container's memory limit.
+  public static isUnderMemoryPressure(view: ProcessView): boolean {
+    return ProcessHealthUtil.isUnderPressure(
+      view,
+      (sample: ProcessSample): number | null | undefined => {
+        return sample.memoryPercent;
+      },
     );
   }
 
@@ -1574,12 +1602,16 @@ export default class ProcessHealthUtil {
     }
 
     for (const view of fleet.running) {
-      if (ProcessHealthUtil.isUnderHeapPressure(view)) {
+      const isItsHeap: boolean = ProcessHealthUtil.isUnderHeapPressure(view);
+
+      if (isItsHeap || ProcessHealthUtil.isUnderMemoryPressure(view)) {
         specs.push({
           kind: ProcessFindingKind.HeapPressure,
           id: `${PROCESS_FINDING_IDS[ProcessFindingKind.HeapPressure]}-${view.role}-${view.hostname}`,
           isFix: false,
-          words: PROCESS_HEAP_PRESSURE_WORDS,
+          words: isItsHeap
+            ? PROCESS_HEAP_PRESSURE_WORDS
+            : PROCESS_MEMORY_PRESSURE_WORDS,
           fix: ProcessHealthUtil.getMemoryFix(fleet.installKind),
           values: {
             ...ProcessHealthUtil.getFixValues(
@@ -1588,8 +1620,12 @@ export default class ProcessHealthUtil {
               fleet.installKind,
             ),
             role: ProcessHealthUtil.getRoleName(view.role),
-            used: ProcessHealthUtil.formatBytes(view.heapUsedBytes || 0),
-            limit: ProcessHealthUtil.formatBytes(view.heapLimitBytes || 0),
+            used: ProcessHealthUtil.formatBytes(
+              (isItsHeap ? view.heapUsedBytes : view.rssBytes) || 0,
+            ),
+            limit: ProcessHealthUtil.formatBytes(
+              (isItsHeap ? view.heapLimitBytes : view.memoryLimitBytes) || 0,
+            ),
           },
         });
       }

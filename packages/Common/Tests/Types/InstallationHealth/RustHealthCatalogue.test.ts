@@ -89,6 +89,7 @@ import {
   INSTALLATION_HEALTH_UPDATE_WORDS,
 } from "../../../Types/InstallationHealth/UpdateAvailableHealth";
 import {
+  PROCESS_HEAP_PRESSURE_WORDS,
   PROCESS_LOG_FIXES,
   PROCESS_MEMORY_FIXES,
   PROCESS_MIXED_VERSIONS_BESIDE_NODE_WORDS,
@@ -852,6 +853,8 @@ const catalogue: () => Record<string, unknown> = (): Record<
         selfHeartbeatRefused: INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
         // What finishes a step of the server setup checklist (server_setup.rs).
         setupFix: INSTALLATION_HEALTH_SETUP_FIX,
+        // A process of an older release, with a heap of its own.
+        processHeapPressure: PROCESS_HEAP_PRESSURE_WORDS,
         // A datastore that took longer than its ping may.
         slowPing: INSTALLATION_HEALTH_SLOW_PING_WORDS.words,
         slowPingFix: INSTALLATION_HEALTH_SLOW_PING_WORDS.fix,

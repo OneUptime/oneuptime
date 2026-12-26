@@ -68,7 +68,8 @@ export const PROCESSES_COPY: {
   version: string;
   runningSince: string;
   heap: string;
-  heapOfLimit: string;
+  memory: string;
+  usedOfLimit: string;
   restartsLastHour: string;
   ended: string;
   probablyOutOfMemory: string;
@@ -94,7 +95,8 @@ export const PROCESSES_COPY: {
   version: translationKey("Version"),
   runningSince: translationKey("Running since"),
   heap: translationKey("Heap"),
-  heapOfLimit: translationKey("{{used}} of {{limit}}"),
+  memory: translationKey("Memory"),
+  usedOfLimit: translationKey("{{used}} of {{limit}}"),
   restartsLastHour: translationKey("Restarts in the last hour"),
   ended: translationKey("Ended"),
   probablyOutOfMemory: translationKey(
@@ -199,15 +201,25 @@ export const RunningProcessRow: FunctionComponent<{
 }> = (props: { process: ProcessRunning }): ReactElement => {
   const translator: Translator = useTranslator();
   const process: ProcessRunning = props.process;
-  const heap: string =
-    process.heapUsedBytes === null
-      ? ""
-      : process.heapLimitBytes
-        ? translator.translateTemplate(PROCESSES_COPY.heapOfLimit, {
-            used: ProcessHealthUtil.formatBytes(process.heapUsedBytes),
-            limit: ProcessHealthUtil.formatBytes(process.heapLimitBytes),
-          })
-        : ProcessHealthUtil.formatBytes(process.heapUsedBytes);
+  // "1.2 GB of 2 GB", or without a limit "1.2 GB"; nothing when it is not known.
+  const usedOf: (used: number | null, limit: number | null) => string = (
+    used: number | null,
+    limit: number | null,
+  ): string => {
+    if (used === null) {
+      return "";
+    }
+
+    return limit
+      ? translator.translateTemplate(PROCESSES_COPY.usedOfLimit, {
+          used: ProcessHealthUtil.formatBytes(used),
+          limit: ProcessHealthUtil.formatBytes(limit),
+        })
+      : ProcessHealthUtil.formatBytes(used);
+  };
+  // Only a process of a release before 18.8.0, which runs Node.js, has a heap.
+  const heap: string = usedOf(process.heapUsedBytes, process.heapLimitBytes);
+  const memory: string = usedOf(process.rssBytes, process.memoryLimitBytes);
 
   /*
    * The role and its host on one line, then its facts. A host's name too
@@ -244,6 +256,15 @@ export const RunningProcessRow: FunctionComponent<{
             label={PROCESSES_COPY.heap}
             value={heap}
             testId="process-heap"
+          />
+        ) : (
+          <></>
+        )}
+        {memory ? (
+          <Fact
+            label={PROCESSES_COPY.memory}
+            value={memory}
+            testId="process-memory"
           />
         ) : (
           <></>

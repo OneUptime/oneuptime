@@ -138,13 +138,13 @@ OneUptime 在这些队列上运行约 240 个计划任务：值班升级、心�
 **OneUptime 健康状况** 的顶部、`npm run doctor` 和 `HelmChart/Public/diagnose.sh` 会在以下情况时说明：
 
 - 某个容器或 Pod 在一小时内因运行未正常关闭就结束、崩溃或启动失败而重启了 3 次或更多。达到 10 次时，它就是需要修复的问题。滚动升级、扩容和 `docker compose restart` 不计在内：它们会正常停止每个进程，或启动新的 Pod；
-- 某个仍运行 Node.js 的旧版本进程在最近三次报告中每次都使用了超过 90% 的堆内存；
+- 某个进程在最近三次报告中每次都使用了超过其容器内存上限的 90%，或者仍运行 Node.js 的旧版本进程使用了超过 90% 的堆内存；
 - 某个进程的事件循环在最近三次报告中每次都被阻塞了一秒或更久；
 - 某个角色的进程已有一段时间没有报告，而且最后的那些进程没有正常停止。
 
 未正常关闭就结束的运行是被终止的：最常见的原因是内存耗尽，有时是健康检查失败或节点丢失。当它最后一次使用了 90% 或更多的内存时，OneUptime 会说明它可能耗尽了内存。要给进程更多内存：
 
-- **Docker Compose：** OneUptime 的容器没有内存上限，因此请为服务器分配更多内存。在小型服务器上，请改为开启低内存配置档：在 `config.env` 中设置 `ONEUPTIME_COMPOSE_OVERLAY=low-ram` 和 `SERVER_PRODUCTS=monitoring-and-status-pages`，然后运行 `npm start`。用 `docker compose logs app` 读取容器停止前记录的内容。
+- **Docker Compose：** OneUptime 的容器没有内存上限，因此请为服务器分配更多内存。在小型服务器上，请改为开启低内存配置档：在 `config.env` 中设置 `ONEUPTIME_COMPOSE_OVERLAY=low-ram` 和 `SERVER_PRODUCTS=monitoring-and-status-pages`，然后运行 `npm start`。使用该配置档时，每个容器都有内存上限：要调高应用的上限，请在 `docker-compose.override.yml` 的 `app` 下设置 `mem_limit`，然后运行 `npm start`。用 `docker compose logs app` 读取容器停止前记录的内容。
 - **Kubernetes：** 在你的 values 中调高 `app.resources.limits.memory`（对于那些 Pod，则是 `worker`、`telemetryWriter` 或 `ingest` 下的同名设置），然后运行 `helm upgrade`。用 `kubectl logs --previous <pod>` 读取 Pod 上次重启前记录的内容。
 
 Valkey 宕机时，该页面无法列出进程，OneUptime 健康状况会把它们列入无法运行的检查。

@@ -138,13 +138,13 @@ Hver serverprosess i OneUptime (appen, og worker, ingest og telemetry writer der
 Toppen av **OneUptime-tilstand**, `npm run doctor` og `HelmChart/Public/diagnose.sh` sier fra når:
 
 - en container eller pod har startet på nytt 3 ganger eller mer i løpet av en time etter kjøringer som endte uten en ren avslutning, krasjet eller ikke klarte å starte. Fra 10 ganger er det noe som må rettes. En rullerende oppgradering, en oppskalering og `docker compose restart` telles ikke: De stopper hver prosess rent, eller starter nye pods;
-- en prosess fra en eldre utgivelse, som kjører Node.js, brukte mer enn 90 % av heapen sin i hver av de tre siste rapportene;
+- en prosess brukte mer enn 90 % av containerens minnegrense i hver av de tre siste rapportene, eller, fra en eldre utgivelse, som kjører Node.js, mer enn 90 % av heapen sin;
 - hendelsesløkken til en prosess var blokkert i ett sekund eller mer i hver av de tre siste rapportene;
 - ingen prosess med en rolle har rapportert på en stund, og de siste stoppet ikke rent.
 
 En kjøring som endte uten en ren avslutning, ble drept: oftest fordi den gikk tom for minne, noen ganger på grunn av en mislykket helsesjekk eller en tapt node. Når den sist brukte 90 % eller mer av minnet sitt, sier OneUptime at den trolig gikk tom. Slik gir du en prosess mer minne:
 
-- **Docker Compose:** OneUptimes containere har ingen minnegrense, så gi serveren mer minne. På en liten server slår du heller på low-RAM-profilen: sett `ONEUPTIME_COMPOSE_OVERLAY=low-ram` og `SERVER_PRODUCTS=monitoring-and-status-pages` i `config.env`, og kjør deretter `npm start`. Les hva en container logget før den stoppet, med `docker compose logs app`.
+- **Docker Compose:** OneUptimes containere har ingen minnegrense, så gi serveren mer minne. På en liten server slår du heller på low-RAM-profilen: sett `ONEUPTIME_COMPOSE_OVERLAY=low-ram` og `SERVER_PRODUCTS=monitoring-and-status-pages` i `config.env`, og kjør deretter `npm start`. Med den profilen har hver container en minnegrense: øk appens ved å sette `mem_limit` under `app` i `docker-compose.override.yml`, og kjør deretter `npm start`. Les hva en container logget før den stoppet, med `docker compose logs app`.
 - **Kubernetes:** øk `app.resources.limits.memory` i verdiene dine (det samme under `worker`, `telemetryWriter` eller `ingest` for de podene), og kjør deretter `helm upgrade`. Les hva en pod logget før den siste omstarten, med `kubectl logs --previous <pod>`.
 
 Når Valkey er nede, kan ikke siden vise prosessene, og OneUptime-tilstand viser dem blant sjekkene den ikke kunne kjøre.
