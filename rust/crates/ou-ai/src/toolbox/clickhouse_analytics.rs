@@ -7,6 +7,7 @@ use super::rollback_and_code_writes::parse_ch_timestamp;
 use super::*;
 use crate::agentic::ToolExecutionOutcome;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Timelike, Utc};
+use ou_model_hooks::metric_name::stored_metric_name;
 use ou_telemetry::profile_frames::{frame_origin, FrameOrigin};
 use serde_json::{json, Value};
 use std::cmp::Reverse;
@@ -1152,6 +1153,7 @@ impl PgClickHouseToolExecutor {
                     .to_string(),
             );
         };
+        let stored_name = stored_metric_name(metric_name);
         let entity_id = super::action_tools::opt_arg_uuid(args, "entityId")?;
 
         let sensitivity = arg_str(args, "sensitivity").unwrap_or("Medium");
@@ -1198,7 +1200,7 @@ impl PgClickHouseToolExecutor {
 
         let current_start = at_time - ChronoDuration::minutes(BASELINE_CURRENT_WINDOW_MINUTES);
         let mut current_conds = vec![
-            format!("name = '{}'", ch_escape(metric_name)),
+            format!("name = '{}'", ch_escape(&stored_name)),
             format!(
                 "time >= parseDateTime64BestEffort('{}')",
                 ch_escape(&current_start.to_rfc3339())
@@ -1226,7 +1228,7 @@ impl PgClickHouseToolExecutor {
         let hour_of_week = compute_hour_of_week(at_time);
         let baseline_start = at_time - ChronoDuration::days(window_days);
         let mut hourly_conds = vec![
-            format!("name = '{}'", ch_escape(metric_name)),
+            format!("name = '{}'", ch_escape(&stored_name)),
             format!("hourOfWeek = {hour_of_week}"),
             format!(
                 "day >= parseDateTimeBestEffort('{}')",
@@ -1283,7 +1285,7 @@ impl PgClickHouseToolExecutor {
         if baseline_stats.is_none() {
             baseline_source = "MetricItemV3";
             let mut hist_conds = vec![
-                format!("name = '{}'", ch_escape(metric_name)),
+                format!("name = '{}'", ch_escape(&stored_name)),
                 format!(
                     "time >= parseDateTime64BestEffort('{}')",
                     ch_escape(&baseline_start.to_rfc3339())

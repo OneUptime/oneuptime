@@ -2389,7 +2389,8 @@ async fn a_counter_slo_counts_what_its_services_series_added() -> TestResult {
         project_id,
         checkout,
         json!({
-            "metricName": "http.server.requests",
+            // As its program writes it. It is stored in lower case.
+            "metricName": "HTTP.Server.Requests",
             "kind": "Counter",
             "goodFilter": "http.response.status_code:<500",
         }),
@@ -2500,7 +2501,7 @@ async fn a_metric_slo_of_a_gauge_says_it_has_no_events_to_count() -> TestResult 
         project_id,
         checkout,
         json!({
-            "metricName": "system.cpu.utilization",
+            "metricName": "System.CPU.Utilization",
             "kind": "Counter",
             "goodFilter": "@state:idle",
         }),
