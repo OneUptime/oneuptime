@@ -35,9 +35,10 @@ pub(crate) enum BodyRefusal {
     Records(IngestProcessError),
 }
 
-/// Unpacks `body` and waits until `budget` has room for it and its records.
+/// Unpacks `body`, sent for `project_id`, and waits until `budget` has room for it and its records.
 pub(crate) async fn unpack_within_budget<'a>(
     budget: &TelemetryDecodeByteBudget,
+    project_id: &str,
     signal: BudgetSignal,
     is_protobuf: bool,
     body: &'a [u8],
@@ -46,7 +47,7 @@ pub(crate) async fn unpack_within_budget<'a>(
 ) -> Result<UnpackedBody<'a>, BodyRefusal> {
     let is_packed = encoding != ContentEncoding::Identity;
     let place = if is_packed {
-        let place = budget.place_to_unpack().await;
+        let place = budget.place_to_unpack(Some(project_id)).await;
         Some(place.map_err(BodyRefusal::NoRoom)?)
     } else {
         None
@@ -63,7 +64,8 @@ pub(crate) async fn unpack_within_budget<'a>(
         Cow::Borrowed(body)
     };
     let taken = taken_bytes(signal, is_protobuf, &bytes)?;
-    let room = budget.acquire(taken, Some(DEFAULT_DECODE_BUDGET_TIMEOUT));
+    let timeout = Some(DEFAULT_DECODE_BUDGET_TIMEOUT);
+    let room = budget.acquire_of(Some(project_id), taken, timeout);
     let lease = room.await.map_err(BodyRefusal::NoRoom)?;
     drop(place);
     Ok(UnpackedBody { bytes, lease })
@@ -112,6 +114,7 @@ mod tests {
         let gzip = ContentEncoding::Gzip;
         let unpacking = unpack_within_budget(
             budget,
+            "shop",
             BudgetSignal::Traces,
             true,
             body,
@@ -172,6 +175,14 @@ mod tests {
         drop(before_it);
         let taken = unpacked(&budget, &body).await;
         assert!(taken.is_ok(), "{taken:?}");
+
+        // Beside others of its project, which hold as much as one may, a small one waits too.
+        let of_shop = budget.acquire_of(Some("shop"), 75 * 1024 * 1024, None);
+        let before_it = of_shop.await.map_err(|refusal| refusal.to_string())?;
+        let body = packed(&empty_spans(1))?;
+        let waiting = tokio::time::timeout(Duration::from_millis(300), unpacked(&budget, &body));
+        assert!(waiting.await.is_err(), "it did not wait");
+        assert_eq!(budget.in_flight_bytes(), before_it.bytes());
         Ok(())
     }
 }
