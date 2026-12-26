@@ -1,11 +1,16 @@
 //! Tells the owners of a probe once that it is behind on the polls of its network devices
 //! (Node's `NetworkDeviceProbeBehindNotice`): the monitors of these devices wait for it and page
-//! nobody meanwhile, so somebody has to hear of it.
+//! nobody meanwhile, so somebody has to hear of it. Whoever could not be told is told by a later
+//! run, as long as the probe is behind.
 
-use super::probe_status::{tell_owners_it_is_behind, ProbeFlipCandidate};
+use super::probe_status::{start_telling_owners_of_probe, ProbeFlipCandidate, ProbeNews};
+use crate::executors::owner_notifications::owners_told;
 use crate::executors::support::ExecutorDeps;
+use crate::notices_on_their_way;
+use crate::user_notifications::UserNotificationService;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_admin::global_probes_behind::{roughly, DevicePollCapacity, DevicePollCapacitySource};
+use ou_cache::{AtomicCacheBackend, CacheError};
 use ou_i18n::figures::format_number;
 use sqlx::Row;
 use std::time::Duration;
@@ -13,6 +18,9 @@ use uuid::Uuid;
 
 /// Longer than a probe stays behind.
 const TOLD_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// How long a run that stopped while it told them keeps the next ones from it: less than the five
+/// minutes between two runs.
+const BEING_TOLD_FOR: Duration = Duration::from_secs(4 * 60);
 
 /// A probe that is behind on the polls of its network devices, and what waits for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,8 +91,8 @@ fn what_it_needs(capacity: &DevicePollCapacity) -> String {
     }
 }
 
-/// Tells the owners of these probes, once for each time that a probe falls behind. Who runs the
-/// server hears of its global probes from OneUptime Health.
+/// Tells the owners of these probes, once for each time that a probe falls behind, and waits for
+/// nobody's mail server. Who runs the server hears of its global probes from OneUptime Health.
 pub async fn tell_owners_of_waiting_devices(
     deps: &ExecutorDeps,
     capacities: &dyn DevicePollCapacitySource,
@@ -134,14 +142,40 @@ async fn tell_once(
     );
     let claims = deps.effective_claims();
     if !claims
-        .set_if_absent(&key, "1".to_string(), TOLD_FOR)
+        .set_if_absent(&key, "1".to_string(), BEING_TOLD_FOR)
         .await?
     {
         return Ok(());
     }
     let capacity = capacities.capacity(behind.probe_id).await;
     let news = BehindNews::new(behind, capacity.as_ref());
-    tell_owners_it_is_behind(deps, &probe, &news).await?;
+    let service = UserNotificationService::from_executor_deps(deps);
+    let news = ProbeNews::Behind(&news);
+    let being_told = start_telling_owners_of_probe(deps, &service, &probe, news).await;
+    let probe_id = probe.id;
+    notices_on_their_way::start(async move {
+        let (_, not_told) = owners_told(being_told).await;
+        if !not_told.is_empty() {
+            tracing::warn!(%probe_id, "{} of the notices that a probe is behind on its network devices could not be given, and a later run tries again: {}", not_told.len(), not_told.join("; "));
+        }
+        if let Err(error) = note_told(&*claims, &key, not_told.is_empty()).await {
+            tracing::error!(%probe_id, %error, "could not note whether the owners of a probe were told that it is behind; a later run tells whoever was not");
+        }
+    });
+    Ok(())
+}
+
+/// Notes that everybody was told, or leaves the others to the next run: who was told is noted on
+/// their own row too, so that nobody is told twice.
+async fn note_told(
+    claims: &dyn AtomicCacheBackend,
+    key: &str,
+    is_everybody: bool,
+) -> Result<(), CacheError> {
+    claims.take(key).await?;
+    if is_everybody {
+        claims.set_if_absent(key, "1".to_string(), TOLD_FOR).await?;
+    }
     Ok(())
 }
 

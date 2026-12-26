@@ -410,7 +410,7 @@ fn a_channel_is_untested_again_when_the_server_starts_with_other_settings() -> T
 }
 
 /// A mail server that knows nobody called `gone`: where it listens.
-async fn mail_server() -> TestResult<String> {
+pub(super) async fn mail_server() -> TestResult<String> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port().to_string();
     tokio::spawn(async move {

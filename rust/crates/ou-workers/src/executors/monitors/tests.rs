@@ -1422,7 +1422,8 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
         new_status: "disconnected",
     };
     let service = UserNotificationService::from_executor_deps(&deps);
-    let told = start_telling_owners_of_probe(&deps, &service, &no_proj, pid).await;
+    let news = ProbeNews::Connection(pid);
+    let told = start_telling_owners_of_probe(&deps, &service, &no_proj, news).await;
     assert!(told.is_empty());
 
     let mut deps_billing = deps.clone();
@@ -1438,7 +1439,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
         new_status: "disconnected",
     };
     for deps in [&deps_billing, &deps] {
-        let told = start_telling_owners_of_probe(deps, &service, &global_probe, pid).await;
+        let told = start_telling_owners_of_probe(deps, &service, &global_probe, news).await;
         assert!(told.is_empty());
     }
 

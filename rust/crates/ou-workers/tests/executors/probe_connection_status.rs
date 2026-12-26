@@ -14,7 +14,7 @@ use ou_workers::execution::JobDeadline;
 use ou_workers::executors::monitors::{tell_owners_of_waiting_devices, DevicePollsBehind};
 use ou_workers::node_dates::dates_in_timezones;
 use ou_workers::user_notifications::UserNotificationService;
-use ou_workers::ExecutorDeps;
+use ou_workers::{notices_on_their_way, ExecutorDeps};
 use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::atomic::Ordering;
@@ -196,6 +196,12 @@ impl Lab {
         let shop = self.monitor("shop", &[(alpha, true)]).await?;
         self.is_owned_by(shop, ben).await?;
         Ok(alpha)
+    }
+
+    /// A run that finds the probe behind, and all that it tells people of it.
+    async fn finds_behind(&self, probe: &DevicePollsBehind) {
+        tell_owners_of_waiting_devices(&self.deps, &TooSlow, std::slice::from_ref(probe)).await;
+        notices_on_their_way::finish().await;
     }
 
     /// The job looks at the probes, and tells people of those it finds changed.
@@ -672,7 +678,7 @@ async fn the_owners_of_a_probe_that_is_behind_are_told_once() -> TestResult {
         waiting_devices: 3,
     };
     for (since, emails) in [(90, 1), (90, 0), (10, 1), (10, 0)] {
-        tell_owners_of_waiting_devices(&lab.deps, &TooSlow, &[behind(since)]).await;
+        lab.finds_behind(&behind(since)).await;
         let sent = lab.emails_to("ada@example.com");
         assert_eq!(sent.len(), emails, "{since}: {sent:?}");
         for (subject, text) in sent {
@@ -691,7 +697,64 @@ async fn the_owners_of_a_probe_that_is_behind_are_told_once() -> TestResult {
         .bind(alpha)
         .execute(&lab.pool)
         .await?;
-    tell_owners_of_waiting_devices(&lab.deps, &TooSlow, &[behind(1)]).await;
+    lab.finds_behind(&behind(1)).await;
     assert!(lab.emails_to("ada@example.com").is_empty());
+    Ok(())
+}
+
+/// The mail server is away when a probe falls behind, and then what is noted of Cem cannot be
+/// written: whoever was not told is told by the next run that finds the probe behind, and nobody
+/// twice.
+#[tokio::test]
+async fn whoever_did_not_hear_that_a_probe_is_behind_is_told_by_the_next_run() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let lab = Lab::new(pool).await?;
+    let ada = person(&lab.pool, lab.project, lab.members, "ada@example.com").await?;
+    let cem = person(&lab.pool, lab.project, lab.members, "cem@example.com").await?;
+    let alpha = probe(&lab.pool, lab.project, "alpha", None).await?;
+    for user in [ada, cem] {
+        lab.is_told_of(user, PROBE_STATUS).await?;
+        owned_by(&lab.pool, lab.project, alpha, user).await?;
+    }
+    let behind = DevicePollsBehind {
+        probe_id: alpha,
+        since: Utc::now() - Duration::minutes(90),
+        behind_by: None,
+        waiting_devices: 3,
+    };
+    let told_by_a_run = || async {
+        lab.finds_behind(&behind).await;
+        ["ada@example.com", "cem@example.com"].map(|email| lab.subjects_to(email).len())
+    };
+
+    lab.mailbox.is_away.store(true, Ordering::Relaxed);
+    assert_eq!(told_by_a_run().await, [0, 0]);
+    lab.mailbox.is_away.store(false, Ordering::Relaxed);
+
+    for statement in [
+        format!(
+            r#"CREATE FUNCTION fail_note() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN
+                   IF NEW."userId" = '{cem}' THEN
+                       RAISE EXCEPTION 'the test fails this note';
+                   END IF;
+                   RETURN NEW;
+               END $$"#
+        ),
+        r#"CREATE TRIGGER fail_note BEFORE INSERT OR UPDATE ON "OwnerNotificationDelivery"
+           FOR EACH ROW EXECUTE FUNCTION fail_note()"#
+            .to_string(),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&lab.pool)
+            .await?;
+    }
+    assert_eq!(told_by_a_run().await, [1, 0]);
+    sqlx::query(r#"DROP TRIGGER fail_note ON "OwnerNotificationDelivery""#)
+        .execute(&lab.pool)
+        .await?;
+
+    assert_eq!(told_by_a_run().await, [0, 1]);
+    assert_eq!(told_by_a_run().await, [0, 0]);
     Ok(())
 }
