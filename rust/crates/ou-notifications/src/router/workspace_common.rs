@@ -32,6 +32,7 @@ use crate::chat_members::{
     TRY_AGAIN_MESSAGE,
 };
 use crate::chat_pages::ChatPages;
+use crate::chat_reader::ChatReader;
 use crate::email_templates::ONEUPTIME_PRODUCT_NAME;
 use crate::playbook_approval::{
     read_press_value, slack_ticked_fields, target_field, ApprovalAnswer, ApprovalPress,
@@ -52,18 +53,6 @@ use crate::slack::SlackClient;
 use crate::workspace_app_outcomes::{self};
 use crate::workspace_broken_state::{connections_of, mark_connections_broken, BrokenNotice};
 
-pub(super) const SLACK_SUBCOMMANDS: &[&str] = &[
-    "incident",
-    "incidents",
-    "new",
-    "declare",
-    "maintenance",
-    "oncall",
-    "page",
-    "ask",
-    "help",
-];
-
 /// What a question asked in Slack or Microsoft Teams is answered with on a server that does
 /// not answer it with OneUptime AI yet (#15091): said outright, never a summary of the
 /// person's records in its place.
@@ -75,26 +64,48 @@ pub(super) fn database_of(state: &NotificationRouterState) -> Option<(&PgPool, &
     Some((store.pg_pool()?, store.pg_service()?.as_ref()))
 }
 
+/// What the installation calls itself.
+pub(super) fn product_name_of(state: &NotificationRouterState) -> &str {
+    state
+        .product_name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(ONEUPTIME_PRODUCT_NAME)
+}
+
+/// The server's own address, when it knows it.
+pub(super) fn base_url_of(state: &NotificationRouterState) -> Option<&str> {
+    let dashboard_url = state.broken_notice.dashboard_url.as_deref()?;
+    dashboard_url
+        .trim_end_matches('/')
+        .strip_suffix("/dashboard")
+}
+
+/// What `member` is shown is read through this; none without a database.
+pub(super) fn chat_reader_of<'a>(
+    state: &'a NotificationRouterState,
+    member: &'a ChatMember,
+) -> Option<ChatReader<'a>> {
+    let (pool, service) = database_of(state)?;
+    Some(ChatReader {
+        pool,
+        service,
+        member,
+        product_name: product_name_of(state),
+        base_url: base_url_of(state),
+    })
+}
+
 /// Paging from a chat as `member`; none without a database.
 pub(super) fn chat_pages_of<'a>(
     state: &'a NotificationRouterState,
     member: &'a ChatMember,
     workspace: WorkspaceType,
 ) -> Option<ChatPages<'a>> {
-    let (pool, service) = database_of(state)?;
-    let dashboard_url = state.broken_notice.dashboard_url.as_deref();
     Some(ChatPages {
-        pool,
-        service,
+        reader: chat_reader_of(state, member)?,
         products: state.server_products.as_ref(),
-        member,
         workspace,
-        product_name: state
-            .product_name
-            .as_deref()
-            .unwrap_or(ONEUPTIME_PRODUCT_NAME),
-        base_url: dashboard_url
-            .and_then(|url| url.trim_end_matches('/').strip_suffix("/dashboard")),
         on_call: &state.on_call_pages,
     })
 }
@@ -1085,39 +1096,6 @@ where
     Ok(true)
 }
 
-pub(super) fn suggest_subcommand(input: &str) -> Option<&'static str> {
-    let lower = input.to_ascii_lowercase();
-    let mut best: Option<(&'static str, usize)> = None;
-    for &cmd in SLACK_SUBCOMMANDS {
-        let dist = edit_distance(&lower, cmd);
-        if dist <= 3 && best.is_none_or(|(_, d)| dist < d) {
-            best = Some((cmd, dist));
-        }
-    }
-    best.map(|(cmd, _)| cmd)
-}
-
-fn edit_distance(a: &str, b: &str) -> usize {
-    let a_chars: Vec<char> = a.chars().collect();
-    let b_chars: Vec<char> = b.chars().collect();
-    let mut dp = vec![vec![0usize; b_chars.len() + 1]; a_chars.len() + 1];
-    for (i, row) in dp.iter_mut().enumerate() {
-        row[0] = i;
-    }
-    for (j, cell) in dp[0].iter_mut().enumerate() {
-        *cell = j;
-    }
-    for i in 1..=a_chars.len() {
-        for j in 1..=b_chars.len() {
-            let cost = usize::from(a_chars[i - 1] != b_chars[j - 1]);
-            dp[i][j] = (dp[i - 1][j] + 1)
-                .min(dp[i][j - 1] + 1)
-                .min(dp[i - 1][j - 1] + cost);
-        }
-    }
-    dp[a_chars.len()][b_chars.len()]
-}
-
 pub(super) fn slack_client_for_state(state: &NotificationRouterState) -> SlackClient {
     state.slack_client.as_deref().cloned().unwrap_or_default()
 }
@@ -1278,11 +1256,5 @@ mod tests {
             reaction_note(ChatRecordKind::Alert, true).0,
             "AlertInternalNote"
         );
-    }
-
-    #[test]
-    fn suggests_the_closest_subcommand() {
-        assert_eq!(suggest_subcommand("incdent"), Some("incident"));
-        assert_eq!(suggest_subcommand("zzzzzzzzzz"), None);
     }
 }

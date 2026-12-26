@@ -15,30 +15,27 @@
 mod about;
 mod answer;
 mod choices;
+mod command;
 mod form;
 mod page;
 mod people;
-mod shared_names;
 mod text;
 
 use ou_db_pg::server_products::ServerProducts;
-use ou_db_pg::table_permission::{check_model_permissions, ModelPermissions};
 use ou_db_pg::workspace_messaging::WorkspaceType;
-use ou_db_pg::{find_table, DatabaseRequestType, DbError, PgService};
 use serde_json::{Map, Value};
-use sqlx::PgPool;
 
-pub(crate) use about::PageSubject;
+pub(crate) use about::{record_of_channel, record_of_value, PageSubject};
 pub(crate) use answer::paging;
-pub(crate) use choices::Choice;
-pub(crate) use form::{is_ready, resolved_since, PageForm, SubmittedPage, OBSERVERS, RESPONDERS};
+pub(crate) use choices::{Choice, ChoiceKind};
+pub(crate) use command::PageAsked;
+pub(crate) use form::{PageForm, SubmittedPage, OBSERVERS, RESPONDERS};
 pub(crate) use page::{ChatPage, PagePlace};
-pub(crate) use people::{paged_names, targets_of, MentionedMember};
+pub(crate) use people::MentionedMember;
 pub(crate) use text::{MentionedGroup, MentionedPerson, PageText, PageToken};
 
-use crate::chat_members::{
-    try_find_readable, write_refusal, ChatMember, ChatRefusal, TRY_AGAIN_MESSAGE,
-};
+use crate::chat_members::{try_find_readable, ChatRefusal, TRY_AGAIN_MESSAGE};
+use crate::chat_reader::{ChatReader, Row};
 use crate::on_call_pages::OnCallPagesRelay;
 
 /// A page's run, whoever starts it.
@@ -47,22 +44,13 @@ const RUNS: &str = "OnCallDutyPolicyExecutionLog";
 /// The most rows a chat reads of one kind (`LIMIT_PER_PROJECT`).
 const MAX_ROWS: u32 = 10_000;
 
-/// A row as the member reads it.
-type Row = Map<String, Value>;
-
-/// Who pages in a chat, and where their project is read.
+/// Who pages in a chat.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ChatPages<'a> {
-    pub(crate) pool: &'a PgPool,
-    pub(crate) service: &'a PgService,
+    pub(crate) reader: ChatReader<'a>,
     /// Which products the server has on.
     pub(crate) products: Option<&'a ServerProducts>,
-    pub(crate) member: &'a ChatMember,
     pub(crate) workspace: WorkspaceType,
-    /// What the installation calls itself.
-    pub(crate) product_name: &'a str,
-    /// The server's own address, when it knows it.
-    pub(crate) base_url: Option<&'a str>,
     /// What sends the pages.
     pub(crate) on_call: &'a OnCallPagesRelay,
 }
@@ -94,16 +82,7 @@ impl ChatPages<'_> {
                 .await
                 .map_err(|error| ChatRefusal::Said(error.to_string()))?;
         }
-        find_table(table_name)
-            .ok_or_else(|| DbError::Database(format!("{table_name} is not in the schema")))
-            .and_then(|table| {
-                check_model_permissions(
-                    &ModelPermissions::for_table(table),
-                    &self.member.props,
-                    DatabaseRequestType::Create,
-                )
-            })
-            .map_err(|error| write_refusal(error, action))
+        self.reader.assert_may_create(table_name, action)
     }
 
     /// The rows the member may read, by name. A kind they may not read has none.
@@ -122,8 +101,8 @@ impl ChatPages<'_> {
             Map::new()
         };
         try_find_readable(
-            self.service,
-            self.member,
+            self.reader.service,
+            self.reader.member,
             table_name,
             query,
             &select,
@@ -136,12 +115,6 @@ impl ChatPages<'_> {
             ChatRefusal::Unavailable(TRY_AGAIN_MESSAGE.to_owned())
         })
     }
-}
-
-/// A row's text in `column`, trimmed; none when it is empty.
-fn text_of<'a>(row: &'a Row, column: &str) -> Option<&'a str> {
-    let text = row.get(column)?.as_str()?.trim();
-    (!text.is_empty()).then_some(text)
 }
 
 /// "A", "A and B", "A, B and C".
