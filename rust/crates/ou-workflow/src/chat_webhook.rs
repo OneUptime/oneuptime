@@ -113,7 +113,7 @@ impl NoAnswer {
     }
 
     /// How sure it is that nobody took the message. `None` when the next one would fail as well.
-    fn failure(&self) -> Option<Failure> {
+    pub(crate) fn failure(&self) -> Option<Failure> {
         match self {
             Self::NotSent(_) => None,
             Self::Failed(code) if code == ANSWER_TOO_LARGE => None,

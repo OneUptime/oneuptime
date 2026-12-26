@@ -1,11 +1,13 @@
 //! The cases of Node's `MattermostWebhook.test.ts` and `MattermostSendMessageToChannel.test.ts`.
 
+use std::collections::VecDeque;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_http_kit::WEBHOOK_PRIVATE_NETWORK_HINT;
+use ou_notifications::tries::WayOut;
 use ou_sandbox::SandboxError;
 use parking_lot::Mutex;
 use rcgen::{CertificateParams, KeyPair};
@@ -71,7 +73,12 @@ struct FakeMattermost {
 
 impl FakeMattermost {
     async fn answering(answer: Answer) -> io::Result<Self> {
-        Self::start(answer, None).await
+        Self::answering_in_turn(vec![answer]).await
+    }
+
+    /// One that gives each of `answers` once, and the last from then on.
+    async fn answering_in_turn(answers: Vec<Answer>) -> io::Result<Self> {
+        Self::start(answers, None).await
     }
 
     /// One that speaks TLS, with a certificate for [`TEST_HOST`] that signs itself.
@@ -87,17 +94,24 @@ impl FakeMattermost {
                 PrivateKeyDer::try_from(key.serialize_der())?,
             )?;
         let acceptor = TlsAcceptor::from(Arc::new(config));
-        Ok(Self::start(Answer::ok(), Some(acceptor)).await?)
+        Ok(Self::start(vec![Answer::ok()], Some(acceptor)).await?)
     }
 
-    async fn start(answer: Answer, tls: Option<TlsAcceptor>) -> io::Result<Self> {
+    async fn start(answers: Vec<Answer>, tls: Option<TlsAcceptor>) -> io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let received = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&received);
         tokio::spawn(async move {
+            let mut answers = VecDeque::from(answers);
             while let Ok((stream, _)) = listener.accept().await {
-                let (answer, tls, log) = (answer.clone(), tls.clone(), Arc::clone(&log));
+                let next = if answers.len() > 1 {
+                    answers.pop_front()
+                } else {
+                    answers.front().cloned()
+                };
+                let Some(answer) = next else { break };
+                let (tls, log) = (tls.clone(), Arc::clone(&log));
                 tokio::spawn(async move {
                     match tls {
                         Some(tls) => answer_one(tls.accept(stream).await?, &answer, &log).await,
@@ -181,6 +195,10 @@ async fn run(harness: &mut StepHarness, args: Value) -> Result<(String, Value), 
         policy: &policy,
         dns_lookup: dns.as_ref(),
         user_agent: TEST_AGENT,
+        tries: Tries {
+            first_wait: Duration::from_millis(1),
+            ..WayOut::OwnChatPost.tries()
+        },
     };
     let outcome =
         run_mattermost_send_message(&settings(args), &sender, &mut harness.context()).await?;
@@ -600,10 +618,11 @@ async fn an_answer_that_is_not_a_yes_takes_error_and_says_why() -> TestResult {
     ];
     let mut harness = StepHarness::new();
     for (answer, said) in cases {
+        let is_away = matches!(answer, Answer::Http(429 | 503, ..));
         let server = FakeMattermost::answering(answer).await?;
         let args = json!({ "webhook-url": server.url(), "text": "Deploy finished" });
         assert_eq!(failure(&mut harness, args).await?, said);
-        assert_eq!(server.bodies().len(), 1);
+        assert_eq!(server.bodies().len(), if is_away { 4 } else { 1 }, "{said}");
     }
 
     let gone = Answer::refusal(
@@ -687,6 +706,36 @@ fn a_reason_is_one_short_line_and_only_mattermosts_own() -> TestResult {
     Ok(())
 }
 
+/// A company's own server is away for a moment while it is updated. A message that it may have
+/// posted all the same is not sent again: the channel would have it twice.
+#[tokio::test]
+async fn a_message_is_sent_again_when_mattermost_surely_did_not_take_it() -> TestResult {
+    let mut harness = StepHarness::new();
+    for (answer, port, posts) in [
+        (Answer::said(503, ""), "success", 3),
+        (Answer::said(429, "limit exceeded"), "success", 3),
+        (Answer::said(504, ""), "error", 1),
+        (Answer::HangUp, "error", 1),
+    ] {
+        let answers = vec![answer.clone(), answer, Answer::ok()];
+        let server = FakeMattermost::answering_in_turn(answers).await?;
+        let args = json!({ "webhook-url": server.url(), "text": "Deploy finished" });
+        assert_eq!(run(&mut harness, args).await?.0, port);
+        assert_eq!(server.bodies().len(), posts);
+    }
+
+    // The run is over before another answer could come.
+    harness.remaining_ms = 4_000;
+    let away = FakeMattermost::answering(Answer::said(503, "")).await?;
+    let args = json!({ "webhook-url": away.url(), "text": "Deploy finished" });
+    assert_eq!(
+        failure(&mut harness, args).await?,
+        "Mattermost did not take the message: the server answered HTTP 503 Service Unavailable."
+    );
+    assert_eq!(away.bodies().len(), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_message_nothing_answered_takes_error_and_says_why() -> TestResult {
     let mut harness = StepHarness::new();
@@ -753,7 +802,7 @@ impl DnsLookup for EndlessLookup {
 #[tokio::test]
 async fn the_step_ends_inside_the_workflows_time() -> TestResult {
     assert_eq!(
-        [600_000, 12_000, 4_000, 3_999, 0].map(step_time),
+        [600_000, 12_000, 4_000, 3_999, 0].map(|run_has| step_time(Duration::from_millis(run_has))),
         [
             Some(Duration::from_secs(30)),
             Some(Duration::from_secs(10)),

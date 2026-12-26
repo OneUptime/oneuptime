@@ -29,7 +29,7 @@ pub struct RefusedTarget {
 
 impl RefusedTarget {
     /// The refusal of an address by what is written there.
-    pub(crate) fn as_written(words: String) -> Self {
+    pub fn as_written(words: String) -> Self {
         Self {
             words,
             may_pass: false,
@@ -37,7 +37,7 @@ impl RefusedTarget {
     }
 
     /// The refusal, in these `words`, of a host that DNS found, or did not find.
-    fn by_dns(policy: &SsrfPolicy, was_found: bool, words: String) -> Self {
+    pub fn by_dns(policy: &SsrfPolicy, was_found: bool, words: String) -> Self {
         Self {
             words,
             may_pass: policy.opaque_errors || !was_found,

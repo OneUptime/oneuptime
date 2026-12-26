@@ -33,11 +33,12 @@ use ou_notifications::project_messaging::MessageForProject;
 use ou_notifications::project_messaging::{PaidMessagingChannel, ProjectSendChecks, SendHeld};
 use ou_notifications::slack::{incoming_webhook_sections, SlackClient, SlackPostResult};
 use ou_notifications::teams::MicrosoftTeamsClient;
-use ou_notifications::tries::{Tries, WayOut};
+use ou_notifications::tries::{NotDone, Tries, WayOut};
 use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, telephony_failure_reason, CallAndSmsGatewayClient,
     CallAndSmsGatewayEvent, GatewayPayloadInput, TwilioClient, TwimlStep,
 };
+use ou_notifications::webhook_target::{RefusedTarget, MATTERMOST_SERVER_ADDRESS};
 use ou_runtime::job_places::WaitsOutside;
 use ou_sandbox::DnsLookup;
 use serde_json::{json, Map, Value};
@@ -336,8 +337,9 @@ pub struct LiveIntegrationBackend {
     enforce_provider_hosts: bool,
     /// Retry delays for signed outgoing webhooks (`send-webhook`).
     webhook_retry_delays: [Duration; 2],
-    /// How a message that a chat tool's webhook cannot take for the moment is sent again.
-    chat_webhook_tries: Tries,
+    /// The least that is waited before a chat is asked a second time, where a test has not the
+    /// time that the table of [`WayOut::tries`] gives it.
+    chat_first_wait: Option<Duration>,
     /// What OneUptime says it is to a chat tool's webhook.
     user_agent: String,
     /// What a `send-sms` or `make-call` step's text or call is held to for the workflow's
@@ -421,7 +423,7 @@ impl LiveIntegrationBackend {
             openstack_fix_proposer: None,
             production_health_reader: None,
             irc_tls_connector,
-            chat_webhook_tries: WayOut::ChatPost.tries(),
+            chat_first_wait: None,
             ssrf_policy: webhook_ssrf_policy_from_process_env(),
             smtp_ssrf_policy: None,
             dns_lookup: default_dns_lookup(),
@@ -715,10 +717,19 @@ impl LiveIntegrationBackend {
         self
     }
 
-    /// Overrides how a message is sent again that a chat tool's webhook could not take.
-    pub fn with_chat_webhook_tries(mut self, tries: Tries) -> Self {
-        self.chat_webhook_tries = tries;
+    /// Overrides the least that is waited before a chat is asked a second time.
+    pub fn with_chat_first_wait(mut self, wait: Duration) -> Self {
+        self.chat_first_wait = Some(wait);
         self
+    }
+
+    /// How a chat that is asked by `way` is asked again while it cannot answer.
+    fn chat_tries(&self, way: WayOut) -> Tries {
+        let tries = way.tries();
+        Tries {
+            first_wait: self.chat_first_wait.unwrap_or(tries.first_wait),
+            ..tries
+        }
     }
 
     /// `raw_url`, and the addresses a request to it may go to. A refusal calls it `label` and
@@ -727,18 +738,15 @@ impl LiveIntegrationBackend {
         &self,
         label: &str,
         raw_url: &str,
-    ) -> Result<(Url, Vec<IpAddr>), WorkflowError> {
+    ) -> Result<(Url, Vec<IpAddr>), RefusedTarget> {
         let url = Url::parse(raw_url)
-            .map_err(|_| WorkflowError::BadData(format!("{label} is not a URL.")))?;
+            .map_err(|_| RefusedTarget::as_written(format!("{label} is not a URL.")))?;
         let target = WebhookTarget {
             label,
             policy: &self.ssrf_policy,
             dns_lookup: self.dns_lookup.as_ref(),
         };
-        let addresses = target
-            .addresses_of(&url)
-            .await
-            .map_err(WorkflowError::BadData)?;
+        let addresses = target.addresses_of(&url).await?;
         Ok((url, addresses))
     }
 
@@ -754,7 +762,8 @@ impl LiveIntegrationBackend {
     ) -> Result<Value, WorkflowError> {
         let (url, addresses) = self
             .checked_url(&format!("{system} Webhook URL"), raw_url)
-            .await?;
+            .await
+            .map_err(|refused| WorkflowError::BadData(refused.words))?;
         let post = WebhookPost {
             url: &url,
             addresses,
@@ -766,7 +775,10 @@ impl LiveIntegrationBackend {
             is_direct: false,
         };
         let answer = match time_left {
-            Some(time_left) => post.send_in_tries(self.chat_webhook_tries, time_left).await,
+            Some(time_left) => {
+                let tries = self.chat_tries(WayOut::ChatPost);
+                post.send_in_tries(tries, time_left).await
+            }
             None => post.send().await,
         };
         let answer = answer.map_err(|none| {
@@ -1238,7 +1250,10 @@ impl LiveIntegrationBackend {
 
     async fn execute_webhook(&self, args: &Map<String, Value>) -> Result<Value, WorkflowError> {
         let url = required_str(args, &["url", "webhook-url", "webhookUrl"])?;
-        let (parsed_url, ips) = self.checked_url("Webhook URL", &url).await?;
+        let (parsed_url, ips) = self
+            .checked_url("Webhook URL", &url)
+            .await
+            .map_err(|refused| WorkflowError::BadData(refused.words))?;
         let secret = optional_str(args, &["secret", "signing-secret", "signingSecret"]);
         let event_type = optional_str(args, &["event-type", "eventType"]);
         let payload = args
@@ -1271,30 +1286,30 @@ impl LiveIntegrationBackend {
         }))
     }
 
-    /// Calls the API of a project's connected Mattermost server as its bot. What it says of a
-    /// call that got no answer names neither the address nor the bot's token.
+    /// Calls the API of a project's connected Mattermost server as its bot, once. What it says of
+    /// a call that got no answer names neither the address nor the bot's token.
     async fn call_mattermost_server(
         &self,
         method: Method,
         raw_url: &str,
         access_token: &str,
         body: Option<&Value>,
-    ) -> Result<BoundedResponse, WorkflowError> {
-        let (url, addresses) = self
-            .checked_url("Mattermost server address", raw_url)
-            .await?;
+    ) -> Result<BoundedResponse, NotDone<WorkflowError>> {
+        let checked = self.checked_url(MATTERMOST_SERVER_ADDRESS, raw_url).await;
+        let (url, addresses) = checked.map_err(|refused| {
+            NotDone::from(refused).map(|refused| WorkflowError::BadData(refused.words))
+        })?;
         let mut bearer =
             HeaderValue::from_str(&format!("Bearer {access_token}")).map_err(|_| {
-                WorkflowError::BadData("Invalid Mattermost access token header.".to_owned())
+                let words = "Invalid Mattermost access token header.";
+                NotDone::for_good(WorkflowError::BadData(words.to_owned()))
             })?;
         bearer.set_sensitive(true);
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, bearer);
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        // A lookup may be made again; a message would be posted twice.
-        let max_attempts = if method == Method::GET { 3 } else { 1 };
         let config = RetryConfig {
-            max_attempts,
+            max_attempts: 1,
             ..RetryConfig::default()
         };
         let request = PinnedRequest {
@@ -1311,7 +1326,8 @@ impl LiveIntegrationBackend {
             .await
             .map_err(|error| {
                 let none = NoAnswer::of(&error, &url);
-                WorkflowError::ServiceUnavailable(none.words("Mattermost", config.request_timeout))
+                let words = none.words("Mattermost", config.request_timeout);
+                NotDone::after(none.failure(), WorkflowError::ServiceUnavailable(words))
             })
     }
 }
@@ -1406,6 +1422,7 @@ impl IntegrationBackend for LiveIntegrationBackend {
                     policy: &self.ssrf_policy,
                     dns_lookup: self.dns_lookup.as_ref(),
                     user_agent: &self.user_agent,
+                    tries: self.chat_tries(WayOut::OwnChatPost),
                 };
                 run_mattermost_send_message(args, &sender, ctx).await
             }
