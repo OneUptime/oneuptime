@@ -17,6 +17,7 @@ use crate::executors::support::{failed, ExecutorDeps};
 use crate::receiving_coverage::ReceivingCoverage;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_telemetry::inventory::kubernetes::store::refresh_counts;
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -477,7 +478,8 @@ async fn cleanup_stale_kubernetes_resources(
             .map(|(_, _, last_seen)| *last_seen - ChronoDuration::minutes(stale_minutes))
             .collect();
 
-        // Each cluster's objects that went, so its inventory is marked changed.
+        // Each cluster's objects that went, so its inventory is marked changed, and its row says
+        // how many are left.
         let gone: Vec<(Uuid, i64)> = sqlx::query_as(
             r#"WITH gone AS (
                  DELETE FROM "KubernetesResource" AS r
@@ -512,6 +514,8 @@ async fn cleanup_stale_kubernetes_resources(
             total_deleted = total_deleted.saturating_add(u64::try_from(*count).unwrap_or(0));
         }
         mark_kubernetes_inventory_changed(&deps.pool, &changed).await?;
+        let changed: Vec<String> = changed.iter().map(Uuid::to_string).collect();
+        refresh_counts(&deps.pool, &changed).await.map_err(failed)?;
 
         let containers = sqlx::query(
             r#"DELETE FROM "KubernetesContainer" AS c
