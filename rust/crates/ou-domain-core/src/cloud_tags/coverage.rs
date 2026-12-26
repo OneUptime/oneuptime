@@ -9,9 +9,9 @@
 //!   them, never read out row by row;
 //! - the trend: the costs by week, and each account's daily count (`CloudTagCoverageDay`),
 //!   the last day of each week;
-//! - the resources that lack a tag: the first few thousand PostgreSQL names, priced by one
-//!   read of the costs, the costliest first, each with its findings and suggestions, read
-//!   again as the reader so no name they may not read is shown.
+//! - the resources that lack a tag, the costliest first: priced by one read of the costs, or,
+//!   where thousands lack one, found by going down the costs from the top; each with its
+//!   findings and suggestions, read again as the reader so no name they may not read is shown.
 
 use super::conditions::{
     cost_all_tags_condition, cost_tag_condition, resource_all_tags_condition,
@@ -36,7 +36,7 @@ use ou_model_hooks::required_tags::normalize_cloud_tag_key;
 use serde::{Serialize, Serializer};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 /// `POST /cloud-required-tag/coverage`, with `{ cloudAccountId }` for one account.
@@ -52,8 +52,9 @@ pub const TREND_WEEKS: i64 = 12;
 /// (`CLOUD_TAG_UNTAGGED_LIMIT`).
 pub const UNTAGGED_LIMIT: usize = 50;
 
-/// The resources without a required tag priced at most, to find the costliest
-/// (`CLOUD_TAG_UNTAGGED_PRICED`).
+/// Up to this many resources without a required tag are read and priced to find the costliest
+/// (`CLOUD_TAG_UNTAGGED_PRICED`). Where more lack one, the costliest are looked for among this
+/// many of the costliest resources first, then among the next.
 pub const UNTAGGED_PRICED: u32 = 2000;
 
 /// The accounts one page reads at most.
@@ -524,6 +525,26 @@ pub fn resource_spend_statement(
     statement
 }
 
+/// The resources that cost the most over `[start, end)` in one currency, the costliest first:
+/// `limit` of them, after the first `offset`.
+pub fn costliest_statement(
+    project_id: Uuid,
+    account_ids: &[String],
+    currency: &str,
+    (start, end): (DateTime<Utc>, DateTime<Utc>),
+    (offset, limit): (u32, u32),
+) -> Statement {
+    let mut statement = Statement::from_sql("SELECT resourceId AS resourceKey, sum(cost) AS total");
+    cost_where(&mut statement, project_id, account_ids);
+    statement.push_sql(" AND resourceId != '' AND currency = ");
+    statement.push_text_param(currency, ParamOptions::plain());
+    cost_days(&mut statement, start, end);
+    statement.push_sql(&format!(
+        " GROUP BY resourceKey ORDER BY total DESC, resourceKey LIMIT {limit} OFFSET {offset}"
+    ));
+    statement
+}
+
 /// `COST_QUERY_SETTINGS`: a minute at most, then an error - never a part read as the whole.
 fn cost_settings() -> QuerySettings {
     QuerySettings {
@@ -670,16 +691,24 @@ pub fn resource_count_sql(
 }
 
 /// `buildUntaggedSql`: the ids of the listed resources of these accounts that lack a required
-/// tag of their account, at most `limit`.
+/// tag of their account, at most `limit`: of all of them, or of those with these cost keys.
 pub fn untagged_sql(
     project_id: Uuid,
     accounts: &[AccountKey],
     rules: &[Rule],
+    cost_keys: Option<&[String]>,
     limit: u32,
 ) -> (String, Vec<SqlParam>) {
     let mut params = first_params(project_id, accounts);
     let covered = resource_covered_condition(accounts, rules, &mut params);
-    let where_sql = listed_resources_where(&mut params);
+    let mut where_sql = listed_resources_where(&mut params);
+    if let Some(cost_keys) = cost_keys {
+        let keys = cost_keys.iter().map(|key| key.to_lowercase()).collect();
+        let keys = params.push(SqlParam::TextArray(keys));
+        where_sql.push_str(&format!(
+            r#" AND lower(r."providerResourceId") = ANY({keys}::text[])"#
+        ));
+    }
     let sql = format!(
         r#"SELECT r."_id" AS "id", r."cloudProvider" AS "provider", r."providerResourceId" AS "providerResourceId"
         FROM "CloudResource" r
@@ -1140,6 +1169,128 @@ fn cost_resource_key(provider: &str, provider_resource_id: &str) -> String {
     }
 }
 
+/// A resource that lacks a required tag, how the costs name it, and what it cost over the
+/// period in the page's currency.
+struct Priced {
+    id: Uuid,
+    cost_key: String,
+    spend: Option<f64>,
+}
+
+/// What [`untagged_sql`] finds, not priced yet.
+async fn untagged_rows(
+    pool: &PgPool,
+    (sql, params): (String, Vec<SqlParam>),
+) -> Result<Vec<Priced>, sqlx::Error> {
+    let rows = bind_sqlx_params(sqlx::query(sqlx::AssertSqlSafe(sql)), &params)
+        .fetch_all(pool)
+        .await?;
+    rows.iter()
+        .map(|row| {
+            let provider: Option<String> = row.try_get("provider")?;
+            let id_in_cloud: Option<String> = row.try_get("providerResourceId")?;
+            Ok(Priced {
+                id: row.try_get("id")?,
+                cost_key: cost_resource_key(
+                    &provider.unwrap_or_default(),
+                    &id_in_cloud.unwrap_or_default(),
+                ),
+                spend: None,
+            })
+        })
+        .collect()
+}
+
+/// The resources that lack a required tag, each with what it cost.
+async fn all_untagged(
+    pool: &PgPool,
+    clickhouse: &ClickHouseClient,
+    project_id: Uuid,
+    accounts: &[AccountRow],
+    rules: &[Rule],
+    currency: &str,
+    (start, end): (DateTime<Utc>, DateTime<Utc>),
+) -> Result<Vec<Priced>, CoverageError> {
+    let keys: Vec<AccountKey> = accounts.iter().map(AccountRow::key).collect();
+    let sql = untagged_sql(project_id, &keys, rules, None, UNTAGGED_PRICED);
+    let mut found = untagged_rows(pool, sql).await?;
+    let cost_keys: BTreeSet<&String> = found
+        .iter()
+        .map(|resource| &resource.cost_key)
+        .filter(|key| !key.is_empty())
+        .collect();
+    let cost_keys: Vec<String> = cost_keys.into_iter().cloned().collect();
+    if cost_keys.is_empty() {
+        return Ok(found);
+    }
+    let account_ids: Vec<String> = accounts.iter().map(|account| account.id.clone()).collect();
+    let statement = resource_spend_statement(project_id, &account_ids, &cost_keys, start, end);
+    let mut spend_by_key: BTreeMap<String, f64> = BTreeMap::new();
+    for row in query_costs(clickhouse, &statement).await? {
+        if text(&row, "currencyCode") == currency {
+            *spend_by_key.entry(text(&row, "resourceKey")).or_default() +=
+                json_number(row.get("total"));
+        }
+    }
+    for resource in &mut found {
+        resource.spend = spend_by_key.get(&resource.cost_key).copied();
+    }
+    Ok(found)
+}
+
+/// Of thousands of resources that lack a required tag, the costliest. The database names them
+/// in no order, so the costs are gone down from the top until enough of them lack a tag to fill
+/// the list. Where too few of those that cost anything do, some that cost nothing follow.
+async fn costliest_untagged(
+    pool: &PgPool,
+    clickhouse: &ClickHouseClient,
+    project_id: Uuid,
+    accounts: &[AccountRow],
+    rules: &[Rule],
+    currency: &str,
+    period: (DateTime<Utc>, DateTime<Utc>),
+) -> Result<Vec<Priced>, CoverageError> {
+    let keys: Vec<AccountKey> = accounts.iter().map(AccountRow::key).collect();
+    let account_ids: Vec<String> = accounts.iter().map(|account| account.id.clone()).collect();
+    let mut found: Vec<Priced> = Vec::new();
+    let (mut offset, mut limit) = (0, UNTAGGED_PRICED);
+    loop {
+        let statement =
+            costliest_statement(project_id, &account_ids, currency, period, (offset, limit));
+        let costs: BTreeMap<String, f64> = query_costs(clickhouse, &statement)
+            .await?
+            .iter()
+            .map(|row| (text(row, "resourceKey"), json_number(row.get("total"))))
+            .collect();
+        let cost_keys: Vec<String> = costs.keys().cloned().collect();
+        let sql = untagged_sql(project_id, &keys, rules, Some(&cost_keys), limit);
+        for mut resource in untagged_rows(pool, sql).await? {
+            resource.spend = costs.get(&resource.cost_key).copied();
+            if resource.spend.is_some() {
+                found.push(resource);
+            }
+        }
+        if found.len() >= UNTAGGED_LIMIT * 2 {
+            return Ok(found);
+        }
+        if costs.len() < limit as usize {
+            break;
+        }
+        // The next look takes in twice as many: a few looks, however many resources cost money.
+        offset += limit;
+        limit = limit.saturating_mul(2);
+    }
+    let known: BTreeSet<Uuid> = found.iter().map(|resource| resource.id).collect();
+    let sql = untagged_sql(project_id, &keys, rules, None, UNTAGGED_PRICED);
+    let others = untagged_rows(pool, sql).await?;
+    found.extend(
+        others
+            .into_iter()
+            .filter(|resource| !known.contains(&resource.id)),
+    );
+    Ok(found)
+}
+
 /// `readUntagged`: the resources that lack a required tag, the costliest over the period
 /// first, each with what it lacks and what to put there; and how many lack one.
 #[allow(clippy::too_many_arguments)]
@@ -1151,7 +1302,7 @@ async fn read_untagged(
     accounts: &[AccountRow],
     rules: &[Rule],
     currency: &str,
-    (start, end): (DateTime<Utc>, DateTime<Utc>),
+    period: (DateTime<Utc>, DateTime<Utc>),
     props: &InteractionProps,
     counted_untagged: f64,
 ) -> Result<(Vec<Untagged>, u64), CoverageError> {
@@ -1159,69 +1310,35 @@ async fn read_untagged(
         return Ok((Vec::new(), 0));
     }
     let count = counted_untagged as u64;
-    let keys: Vec<AccountKey> = accounts.iter().map(AccountRow::key).collect();
-    let (sql, params) = untagged_sql(project_id, &keys, rules, UNTAGGED_PRICED);
-    let rows = bind_sqlx_params(sqlx::query(sqlx::AssertSqlSafe(sql)), &params)
-        .fetch_all(pool)
-        .await?;
-    if rows.is_empty() {
+    let mut found = if counted_untagged > f64::from(UNTAGGED_PRICED) {
+        costliest_untagged(
+            pool, clickhouse, project_id, accounts, rules, currency, period,
+        )
+        .await?
+    } else {
+        all_untagged(
+            pool, clickhouse, project_id, accounts, rules, currency, period,
+        )
+        .await?
+    };
+    if found.is_empty() {
         return Ok((Vec::new(), 0));
     }
-    // What each cost over the period, in the page's currency, by its cost key.
-    let mut ranked: Vec<Uuid> = Vec::with_capacity(rows.len());
-    let mut key_of_row: BTreeMap<Uuid, String> = BTreeMap::new();
-    for row in &rows {
-        let id: Uuid = row.try_get("id")?;
-        let provider = row
-            .try_get::<Option<String>, _>("provider")?
-            .unwrap_or_default();
-        let provider_resource_id = row
-            .try_get::<Option<String>, _>("providerResourceId")?
-            .unwrap_or_default();
-        let key = cost_resource_key(&provider, &provider_resource_id);
-        if !key.is_empty() {
-            key_of_row.insert(id, key);
-        }
-        ranked.push(id);
-    }
-    let mut cost_keys: Vec<String> = Vec::new();
-    for key in key_of_row.values() {
-        if !cost_keys.contains(key) {
-            cost_keys.push(key.clone());
-        }
-    }
-    let account_ids: Vec<String> = accounts.iter().map(|account| account.id.clone()).collect();
-    let mut spend_by_key: BTreeMap<String, f64> = BTreeMap::new();
-    if !cost_keys.is_empty() {
-        let spend_rows = query_costs(
-            clickhouse,
-            &resource_spend_statement(project_id, &account_ids, &cost_keys, start, end),
-        )
-        .await?;
-        for row in spend_rows {
-            if text(&row, "currencyCode") != currency {
-                continue;
-            }
-            *spend_by_key.entry(text(&row, "resourceKey")).or_default() +=
-                json_number(row.get("total"));
-        }
-    }
-    let spend_of = |id: &Uuid| {
-        key_of_row
-            .get(id)
-            .and_then(|key| spend_by_key.get(key))
-            .copied()
-    };
     // The costliest first; those with no cost read after them, each in its first order.
-    ranked.sort_by(|a, b| {
-        let spend_a = spend_of(a).unwrap_or(-1.0);
-        let spend_b = spend_of(b).unwrap_or(-1.0);
+    found.sort_by(|a, b| {
+        let spend_a = a.spend.unwrap_or(-1.0);
+        let spend_b = b.spend.unwrap_or(-1.0);
         spend_b
             .partial_cmp(&spend_a)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    found.truncate(UNTAGGED_LIMIT * 2);
+    let spend_by_id: BTreeMap<Uuid, f64> = found
+        .iter()
+        .filter_map(|resource| Some((resource.id, resource.spend?)))
+        .collect();
     // Read again as the reader: a name they may not read is never shown.
-    let wanted: Vec<Uuid> = ranked.iter().take(UNTAGGED_LIMIT * 2).copied().collect();
+    let wanted: Vec<Uuid> = found.iter().map(|resource| resource.id).collect();
     let readable = readable_resource_ids(service, project_id, &wanted, props).await?;
     let readable_ids: Vec<Uuid> = wanted
         .iter()
@@ -1251,7 +1368,7 @@ async fn read_untagged(
         .into_iter()
         .map(|entry| {
             let account = account_of(&entry.subject);
-            let spend = spend_of(&entry.subject.id).map(round_cost);
+            let spend = spend_by_id.get(&entry.subject.id).copied().map(round_cost);
             Untagged {
                 cloud_resource_id: entry.subject.id.to_string(),
                 name: if entry.subject.name.is_empty() {
@@ -1387,7 +1504,7 @@ mod tests {
             params.last(),
             Some(&SqlParam::Text(RESOURCE_KIND.to_string()))
         );
-        let (sql, _) = untagged_sql(Uuid::nil(), &accounts, &rules, 0);
+        let (sql, _) = untagged_sql(Uuid::nil(), &accounts, &rules, None, 0);
         assert!(sql.trim_end().ends_with("LIMIT 1"), "{sql}");
     }
 
