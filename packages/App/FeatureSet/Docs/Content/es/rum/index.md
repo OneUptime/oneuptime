@@ -36,7 +36,7 @@ Abre **Productos → Recursos → Monitoreo de usuarios reales**. **Todas las ap
 - **Ajustes**: **Reglas del propietario**, **Reglas de etiquetas** y el interruptor **Reproducción de sesiones** de todo el proyecto.
 - **Avanzado**: **Archivado**, las aplicaciones que archivaste.
 
-El menú lateral de una aplicación agrupa sus páginas así; **Desarrolladores** y **Avanzado** empiezan plegadas:
+El menú lateral de una aplicación agrupa sus páginas así. Solo **Básico** y **Observabilidad** empiezan abiertas. Todas las demás secciones empiezan plegadas, y una sección se abre sola cuando estás en una de sus páginas:
 
 | Sección | Páginas |
 | --- | --- |

@@ -36,7 +36,7 @@ Open **Producten → Bronnen → Real User Monitoring**. **Alle applicaties** to
 - **Instellingen**: **Eigenaarsregels**, **Labelregels** en de projectbrede schakelaar **Sessieherhaling**.
 - **Geavanceerd**: **Gearchiveerd**, de applicaties die je hebt gearchiveerd.
 
-Het zijmenu van een applicatie groepeert de pagina's zo; **Ontwikkelaars** en **Geavanceerd** staan eerst ingeklapt:
+Het zijmenu van een applicatie groepeert de pagina's zo. Alleen **Basis** en **Observability** staan eerst open. Alle andere secties staan eerst ingeklapt, en een sectie gaat vanzelf open wanneer je op een van haar pagina's bent:
 
 | Sectie | Pagina's |
 | --- | --- |

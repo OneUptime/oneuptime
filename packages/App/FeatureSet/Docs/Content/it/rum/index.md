@@ -36,7 +36,7 @@ Apri **Prodotti → Risorse → Monitoraggio degli utenti reali**. **Tutte le ap
 - **Impostazioni**: **Regole del proprietario**, **Regole etichette** e l'interruttore **Riproduzione delle sessioni** dell'intero progetto.
 - **Avanzato**: **Archiviato**, le applicazioni che hai archiviato.
 
-Il menu laterale di un'applicazione raggruppa le sue pagine così; **Sviluppatori** e **Avanzato** partono chiuse:
+Il menu laterale di un'applicazione raggruppa le sue pagine così. Solo **Base** e **Osservabilità** partono aperte. Tutte le altre sezioni partono chiuse, e una sezione si apre da sola quando ti trovi su una delle sue pagine:
 
 | Sezione | Pagine |
 | --- | --- |
