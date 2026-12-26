@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 
 use ou_runtime::app_metrics::http::{self, ClientTarget};
 use ou_runtime::job_places::WaitsOutside;
+use ou_runtime::own_telemetry::CallSpan;
 use parking_lot::RwLock;
+use reqwest::header::HeaderValue;
 use url::Url;
 
 /// Environment variables whose URLs point at OneUptime's own processes
@@ -167,30 +169,66 @@ pub trait MeasuredRequestExt {
 
 impl MeasuredRequestExt for reqwest::RequestBuilder {
     async fn send_measured(self) -> Result<reqwest::Response, reqwest::Error> {
-        let (client, built) = self.build_split();
-        let request = built?;
-        let method = request.method().as_str().to_string();
-        let target = classify_target(request.url().as_str());
-        let started = Instant::now();
-        let result = client.execute(request).outside().await;
-        let status = result.as_ref().map_or(0, |resp| resp.status().as_u16());
-        record_request_with_target(&method, target, status, started.elapsed());
-        result
+        send_as(self, None).await
     }
 
     async fn send_measured_as(
         self,
         target: ClientTarget,
     ) -> Result<reqwest::Response, reqwest::Error> {
-        let (client, built) = self.build_split();
-        let request = built?;
-        let method = request.method().as_str().to_string();
-        let started = Instant::now();
-        let result = client.execute(request).outside().await;
-        let status = result.as_ref().map_or(0, |resp| resp.status().as_u16());
-        record_request_with_target(&method, target, status, started.elapsed());
-        result
+        send_as(self, Some(target)).await
     }
+}
+
+/// Sends `request` to `target`, or to where its address is.
+async fn send_as(
+    request: reqwest::RequestBuilder,
+    target: Option<ClientTarget>,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let (client, built) = request.build_split();
+    let mut request = built?;
+    let method = request.method().as_str().to_string();
+    let target = target.unwrap_or_else(|| classify_target(request.url().as_str()));
+    let mut span = match target {
+        ClientTarget::Internal => span_of(&mut request),
+        ClientTarget::External => CallSpan::default(),
+    };
+    let started = Instant::now();
+    let result = client.execute(request).outside().await;
+    let status = result.as_ref().map_or(0, |resp| resp.status().as_u16());
+    record_request_with_target(&method, target, status, started.elapsed());
+    match &result {
+        Ok(_) => {
+            span.say("http.response.status_code", i64::from(status));
+            if status < 400 {
+                span.answered();
+            } else {
+                span.failed(&status.to_string(), "");
+            }
+        }
+        Err(error) if error.is_timeout() => span.failed("TimeoutError", &error.to_string()),
+        Err(error) if error.is_connect() => span.failed("ConnectError", &error.to_string()),
+        Err(error) => span.failed("RequestError", &error.to_string()),
+    }
+    result
+}
+
+/// The span of `request` to one of OneUptime's own services, which is told to go on from it. It
+/// is none where no trace is sent.
+fn span_of(request: &mut reqwest::Request) -> CallSpan {
+    let url = request.url();
+    let span = CallSpan::of_request(
+        request.method().as_str(),
+        url.scheme(),
+        url.host_str().unwrap_or_default(),
+        url.port_or_known_default().unwrap_or_default(),
+    );
+    let header = span.traceparent();
+    let header = header.and_then(|header| HeaderValue::from_str(&header).ok());
+    if let Some(header) = header {
+        request.headers_mut().insert("traceparent", header);
+    }
+    span
 }
 
 #[cfg(test)]
@@ -247,6 +285,51 @@ mod tests {
         assert!(is_internal_host("https://oneuptime.internal/status"));
         assert!(!is_internal_host("https://internal.svc.local/api"));
         configure_internal_hosts(BTreeSet::new());
+    }
+
+    /// The service that is asked goes on from the span of the request to it. Nobody else is told
+    /// of a trace.
+    #[tokio::test]
+    async fn a_request_to_another_service_of_oneuptime_is_a_span_of_its_trace() -> TestResult {
+        use ou_runtime::own_telemetry::{own_telemetry_collector, OtlpSpanStatus};
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/", listener.local_addr()?);
+        let told = |headers: axum::http::HeaderMap| async move {
+            let trace = headers.get("traceparent");
+            let trace = trace.and_then(|trace| trace.to_str().ok());
+            (StatusCode::NOT_FOUND, trace.unwrap_or("none").to_string())
+        };
+        let app = Router::new().route("/", get(told));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let client = crate::trusting_process_roots(reqwest::Client::builder()).build()?;
+        let ask = |target| client.get(&url).send_measured_as(target);
+
+        let collector = own_telemetry_collector();
+        collector.configure(false, true, false, 1.0);
+        let tee = collector.tee_subscriber(tracing::Dispatch::none());
+        let _traces = tracing::subscriber::set_default(tee);
+        assert_eq!(ask(ClientTarget::Internal).await?.text().await?, "none");
+        let answers = async {
+            let ours = ask(ClientTarget::Internal).await?.text().await?;
+            let theirs = ask(ClientTarget::External).await?.text().await?;
+            Ok::<_, reqwest::Error>((ours, theirs))
+        };
+        let request = tracing::info_span!("request");
+        let (ours, theirs) = tracing::Instrument::instrument(answers, request).await?;
+        assert_eq!(theirs, "none");
+
+        let mut spans = collector.drain_spans(100);
+        spans.retain(|span| matches!(span.name.as_str(), "GET" | "request"));
+        let [call, request] = spans.as_slice() else {
+            return Err(format!("not one call of a request: {spans:?}").into());
+        };
+        assert_eq!(ours, format!("00-{}-{}-01", request.trace_id, call.span_id));
+        assert_eq!(call.parent_span_id.as_ref(), Some(&request.span_id));
+        assert_eq!(call.status, OtlpSpanStatus::Error(String::new()));
+        let status = ("http.response.status_code".to_string(), 404.into());
+        assert!(call.attributes.contains(&status), "{call:?}");
+        server.abort();
+        Ok(())
     }
 
     #[tokio::test]

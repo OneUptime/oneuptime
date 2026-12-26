@@ -14,8 +14,10 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
+use ou_runtime::own_telemetry::{note_failure, note_success};
 use ou_telemetry::exception::sha256_hex;
 use parking_lot::RwLock;
+use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::agentic::LlmCompletionBackend;
@@ -48,7 +50,7 @@ use crate::store::{
     ProjectAiRow, ProjectAiStore,
 };
 use crate::telemetry::{
-    build_gen_ai_metric_record, GenAiMetricOutcome, GenAiRequestAttributesInput,
+    build_gen_ai_metric_record, span_of_call, GenAiMetricOutcome, GenAiRequestAttributesInput,
     GenAiResponseAttributesInput, GenAiTelemetrySink, LlmCallTelemetry, TracingGenAiTelemetrySink,
 };
 use crate::tokens::{count, AiTokenUsageSum};
@@ -1616,11 +1618,16 @@ impl ProjectLlm for AiService {
             cost_per_million_tokens,
             started_at,
         };
+        let span = span_of_call(model_name_for_error.as_deref());
         let failure = match self
             .send(&request, call, &mut log, &call_id, record_content)
+            .instrument(span.clone())
             .await
         {
-            Ok(answer) => return Ok(answer),
+            Ok(answer) => {
+                span.in_scope(note_success);
+                return Ok(answer);
+            }
             Err(failure) => failure,
         };
         // Only a safe first line of the provider's words is kept, without the provider's key:
@@ -1638,8 +1645,13 @@ impl ProjectLlm for AiService {
         log.status = LlmLogStatus::Error;
         log.status_message = Some(js_substring(&error_message, STATUS_MESSAGE_LENGTH));
         finish(&mut log, started_at);
-        self.telemetry
-            .record_span_attributes(&call_id, LlmCallTelemetry::get_failure_attributes(&failure));
+        span.in_scope(|| {
+            let attributes = LlmCallTelemetry::get_failure_attributes(&failure);
+            self.telemetry.record_span_attributes(&call_id, attributes);
+            let error_type = LlmCallTelemetry::get_error_type(&failure);
+            note_failure(&error_type, &error_message, "");
+        });
+        drop(span);
         self.telemetry.record_metrics(build_gen_ai_metric_record(
             &provider_type,
             model_name_for_error.as_deref(),

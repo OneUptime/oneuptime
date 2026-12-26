@@ -5,6 +5,7 @@ use crate::statement::Statement;
 use crate::wal::{LocalDiskWal, WalConfig, WalRecord};
 use ou_config::{ClickHouseReadEndpoint, EnvSource};
 use ou_runtime::app_metrics::database::{self as db_metrics};
+use ou_runtime::own_telemetry::{own_telemetry_collector, OtlpSpanStatus};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -715,6 +716,55 @@ async fn others_have_their_turn_while_many_rows_are_read() -> Result<(), Box<dyn
         most <= 200,
         "{most} rows between two turns of the other task"
     );
+    Ok(())
+}
+
+/// In the trace of a request each query is a span with its table, and without its values.
+#[tokio::test]
+async fn a_query_is_a_span_of_the_trace_it_is_asked_in() -> Result<(), Box<dyn std::error::Error>> {
+    let queries = AtomicUsize::new(0);
+    let (url, server) = spawn_custom_ch_server(move |_, _| {
+        if queries.fetch_add(1, Ordering::SeqCst) == 0 {
+            return ("200 OK", b"1\n".to_vec());
+        }
+        let refusal = b"Code: 60. DB::Exception: There is no such table. (UNKNOWN_TABLE)";
+        ("404 Not Found", refusal.to_vec())
+    })
+    .await?;
+    let client = ClickHouseClient::new(ClickHouseConfig::new(url))?;
+    let collector = own_telemetry_collector();
+    collector.configure(false, true, false, 1.0);
+    let tee = collector.tee_subscriber(tracing::Dispatch::none());
+    let _traces = tracing::subscriber::set_default(tee);
+    let ask = async {
+        let of_a_name = "SELECT count() FROM LogItemV3 WHERE body = 'a name'";
+        let known = client.query_with_settings(of_a_name, &[]).await;
+        let unknown = client.query_with_settings("SELECT 1 FROM Gone", &[]).await;
+        (known.is_ok(), unknown.is_ok())
+    };
+    let request = tracing::info_span!("request");
+    let answered = tracing::Instrument::instrument(ask, request).await;
+    server.abort();
+    assert_eq!(answered, (true, false));
+
+    let mut spans = collector.drain_spans(100);
+    let request = spans.pop_if(|last| last.name == "request");
+    let request = request.map(|request| request.span_id);
+    assert!(request.is_some());
+    let [known, unknown] = spans.as_slice() else {
+        return Err(format!("not the two queries: {spans:?}").into());
+    };
+    for (query, name) in [(known, "SELECT LogItemV3"), (unknown, "SELECT Gone")] {
+        assert_eq!((query.name.as_str(), query.kind), (name, 3));
+        assert_eq!(query.parent_span_id, request);
+        let database = ("db.system.name".to_string(), "clickhouse".into());
+        assert!(query.attributes.contains(&database), "{query:?}");
+    }
+    assert_eq!(known.status, OtlpSpanStatus::Unset);
+    assert!(!format!("{known:?}").contains("a name"), "{known:?}");
+    assert!(matches!(unknown.status, OtlpSpanStatus::Error(_)));
+    let code = ("db.response.status_code".to_string(), "60".into());
+    assert!(unknown.attributes.contains(&code), "{unknown:?}");
     Ok(())
 }
 
