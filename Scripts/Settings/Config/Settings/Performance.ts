@@ -779,7 +779,7 @@ const PerformanceSettings: SettingGroupDefinition = {
       name: "TELEMETRY_DECODE_MAX_INFLIGHT_BYTES",
       type: SettingType.Integer,
       description:
-        "Per-pod ceiling in bytes on concurrently decoded in-flight OTLP payloads.",
+        "How many bytes the telemetry requests that one pod reads at the same time may take in memory, with the records in them. A request that does not fit waits its turn.",
       defaultValue: "268435456",
       min: 1,
     },

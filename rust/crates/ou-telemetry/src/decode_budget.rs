@@ -1,26 +1,22 @@
-//! Per-pod decompressed-byte budget semaphore for OTLP telemetry decoding
+//! Per-pod byte budget for the telemetry requests that are read at the same time
 //! (Node's `TelemetryDecodeByteBudget.ts`, `#11739`, `#12284`, `#14693`).
 //!
-//! Each incoming OTLP/HTTP or OTLP/gRPC payload can inflate up to
-//! `MAX_DECOMPRESSED_OTLP_BODY_BYTES` (64 MiB), and decoded protobuf trees occupy
-//! roughly `3x` their wire protobuf length in memory. Without a process-wide
-//! byte ceiling, a burst of concurrent large exports can hold gigabytes of
-//! decompressed buffers and decoded object trees simultaneously and OOM-kill
-//! the pod.
+//! A request takes many times what it was sent as: its unpacked body, the records decoded from it
+//! and their rows. Without a process-wide byte ceiling, a burst of concurrent large requests can
+//! hold gigabytes simultaneously and OOM-kill the pod.
 //!
 //! [`TelemetryDecodeByteBudget`] enforces `TELEMETRY_DECODE_MAX_INFLIGHT_BYTES`
 //! (default 256 MiB) as a FIFO byte-weighted async semaphore:
-//! - Before decompression, each request reserves what it is unpacked to at most.
-//! - Immediately after decompression, the lease is adjusted via
-//!   [`DecodeByteLease::adjust`] to what the body and its records take, which
-//!   wakes queued waiters when small payloads release their unused headroom.
+//! - A request waits until there is room for what its body and its records take.
+//! - What a packed body comes to is known only once it is unpacked. That is done in one of a few
+//!   places ([`TelemetryDecodeByteBudget::place_to_unpack`]), which a request keeps until there is
+//!   room for it: the others wait as they were sent.
 //! - When nothing is currently in flight, a single payload larger than
 //!   `max_bytes` is still admitted so one oversized payload never deadlocks the
 //!   server.
 //! - Dropping a [`DecodeByteLease`] (or cancelling/timing out an `acquire`)
 //!   always releases accounted bytes and drains FIFO waiters cleanly.
 
-use crate::decompress::MAX_DECOMPRESSED_OTLP_BODY_BYTES;
 use ou_config::{ConfigWarning, EnvSource};
 use ou_runtime::app_metrics::telemetry_ingest;
 use parking_lot::{Mutex, RwLock};
@@ -28,6 +24,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
+use thiserror::Error;
 use tokio::sync::oneshot;
 
 /// Environment variable configuring the per-pod in-flight telemetry decode byte ceiling.
@@ -36,11 +33,8 @@ pub const TELEMETRY_DECODE_MAX_INFLIGHT_BYTES_ENV: &str = "TELEMETRY_DECODE_MAX_
 /// Default per-pod ceiling for in-flight decoded telemetry bytes (`256 MiB`).
 pub const DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES: usize = 256 * 1024 * 1024;
 
-/// Decoded in-memory multiplier per uncompressed protobuf byte (`#12284`).
-pub const PROTOBUF_DECODED_BYTES_PER_BODY_BYTE: usize = 3;
-
-/// Default estimate reserved for compressed bodies whose inflated size is unknown.
-pub const DEFAULT_COMPRESSED_DECODE_ESTIMATE_BYTES: usize = MAX_DECOMPRESSED_OTLP_BODY_BYTES;
+/// How many bodies at most are unpacked before there is room for them.
+const PLACES_TO_UNPACK: usize = 4;
 
 /// Default wait timeout when acquiring decode budget on an HTTP/gRPC ingest request.
 pub const DEFAULT_DECODE_BUDGET_TIMEOUT: Duration = Duration::from_secs(30);
@@ -62,59 +56,11 @@ pub fn telemetry_decode_max_inflight_bytes(
     usize::try_from(parsed).unwrap_or(DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES)
 }
 
-/// Estimates the initial decode-budget reservation before decompression.
-///
-/// Uncompressed requests reserve their exact body size (multiplied by
-/// [`PROTOBUF_DECODED_BYTES_PER_BODY_BYTE`] for protobuf); compressed requests
-/// reserve a conservative estimate capped at `max_decompressed_bytes`, which is
-/// shrunk immediately after decompression via [`DecodeByteLease::adjust`].
-pub fn estimate_initial_decode_bytes(
-    wire_len: usize,
-    is_compressed: bool,
-    is_protobuf: bool,
-    max_decompressed_bytes: usize,
-) -> usize {
-    let cap = max_decompressed_bytes.max(1);
-    let multiplier = if is_protobuf {
-        PROTOBUF_DECODED_BYTES_PER_BODY_BYTE
-    } else {
-        1
-    };
-    if is_compressed {
-        // Compressed payloads inflate noticeably (often 4-8x); reserve at least
-        // 4x the wire size * format multiplier, capped at the decompressed ceiling.
-        wire_len
-            .saturating_mul(4)
-            .saturating_mul(multiplier)
-            .max(wire_len)
-            .min(cap)
-    } else {
-        wire_len.saturating_mul(multiplier).min(cap)
-    }
-}
-
 /// Returned when [`TelemetryDecodeByteBudget::acquire`] times out waiting for
 /// decode headroom.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TelemetryDecodeBudgetTimeoutError {
-    /// Bytes requested.
-    pub requested_bytes: usize,
-    /// Timeout that elapsed.
-    pub timeout: Duration,
-}
-
-impl fmt::Display for TelemetryDecodeBudgetTimeoutError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "Timed out after {}ms waiting for {} bytes of telemetry decode budget.",
-            self.timeout.as_millis(),
-            self.requested_bytes
-        )
-    }
-}
-
-impl std::error::Error for TelemetryDecodeBudgetTimeoutError {}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("OneUptime is reading as many requests as it has memory for. Send this one again in a few seconds.")]
+pub struct TelemetryDecodeBudgetTimeoutError;
 
 struct Waiter {
     id: u64,
@@ -135,6 +81,18 @@ struct BudgetInner {
 }
 
 impl BudgetInner {
+    fn new(max_bytes: usize, record_metrics: bool) -> Arc<Self> {
+        Arc::new(Self {
+            max_bytes,
+            record_metrics,
+            state: Mutex::new(BudgetState {
+                in_flight: 0,
+                next_waiter_id: 1,
+                waiters: VecDeque::new(),
+            }),
+        })
+    }
+
     fn can_admit(&self, in_flight: usize, bytes: usize) -> bool {
         if in_flight == 0 {
             return true;
@@ -181,15 +139,16 @@ impl BudgetInner {
 #[derive(Clone)]
 pub struct TelemetryDecodeByteBudget {
     inner: Arc<BudgetInner>,
+    /// The places to unpack a body in, each counted as one.
+    places: Arc<BudgetInner>,
 }
 
 impl fmt::Debug for TelemetryDecodeByteBudget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let state = self.inner.state.lock();
         f.debug_struct("TelemetryDecodeByteBudget")
             .field("max_bytes", &self.inner.max_bytes)
-            .field("in_flight_bytes", &state.in_flight)
-            .field("waiting_count", &state.waiters.len())
+            .field("in_flight_bytes", &self.in_flight_bytes())
+            .field("waiting_count", &self.waiting_count())
             .finish()
     }
 }
@@ -209,15 +168,8 @@ impl TelemetryDecodeByteBudget {
             max_bytes
         };
         Self {
-            inner: Arc::new(BudgetInner {
-                max_bytes: limit,
-                record_metrics,
-                state: Mutex::new(BudgetState {
-                    in_flight: 0,
-                    next_waiter_id: 1,
-                    waiters: VecDeque::new(),
-                }),
-            }),
+            inner: BudgetInner::new(limit, record_metrics),
+            places: BudgetInner::new(PLACES_TO_UNPACK, record_metrics),
         }
     }
 
@@ -231,9 +183,29 @@ impl TelemetryDecodeByteBudget {
         self.inner.state.lock().in_flight
     }
 
-    /// Number of callers currently waiting in the FIFO queue.
+    /// Number of callers currently waiting, for a place or for bytes.
     pub fn waiting_count(&self) -> usize {
-        self.inner.state.lock().waiters.len()
+        let waiting = |queue: &BudgetInner| queue.state.lock().waiters.len();
+        waiting(&self.places) + waiting(&self.inner)
+    }
+
+    /// A place to unpack a body in, to see what it comes to. It is kept until there is room for
+    /// that. A request that has room already must not wait for one: those that have the places
+    /// wait for its room.
+    pub(crate) async fn place_to_unpack(
+        &self,
+    ) -> Result<DecodeByteLease, TelemetryDecodeBudgetTimeoutError> {
+        let timeout = Some(DEFAULT_DECODE_BUDGET_TIMEOUT);
+        self.places.acquire(1, timeout).await
+    }
+
+    /// A lease of nothing, to grow.
+    pub(crate) fn empty_lease(&self) -> DecodeByteLease {
+        DecodeByteLease {
+            inner: Arc::clone(&self.inner),
+            held_bytes: 0,
+            released: false,
+        }
     }
 
     /// Acquires `requested_bytes` of decode budget, waiting in FIFO order if
@@ -243,12 +215,23 @@ impl TelemetryDecodeByteBudget {
         requested_bytes: usize,
         timeout: Option<Duration>,
     ) -> Result<DecodeByteLease, TelemetryDecodeBudgetTimeoutError> {
+        self.inner.acquire(requested_bytes, timeout).await
+    }
+}
+
+impl BudgetInner {
+    /// [`TelemetryDecodeByteBudget::acquire`].
+    async fn acquire(
+        self: &Arc<Self>,
+        requested_bytes: usize,
+        timeout: Option<Duration>,
+    ) -> Result<DecodeByteLease, TelemetryDecodeBudgetTimeoutError> {
         let (waiter_id, mut rx) = {
-            let mut state = self.inner.state.lock();
-            if state.waiters.is_empty() && self.inner.can_admit(state.in_flight, requested_bytes) {
+            let mut state = self.state.lock();
+            if state.waiters.is_empty() && self.can_admit(state.in_flight, requested_bytes) {
                 state.in_flight = state.in_flight.saturating_add(requested_bytes);
                 return Ok(DecodeByteLease {
-                    inner: Arc::clone(&self.inner),
+                    inner: Arc::clone(self),
                     held_bytes: requested_bytes,
                     released: false,
                 });
@@ -266,7 +249,7 @@ impl TelemetryDecodeByteBudget {
 
         let wait_started = Instant::now();
         let mut guard = WaiterCancelGuard {
-            inner: Arc::clone(&self.inner),
+            inner: Arc::clone(self),
             waiter_id,
             bytes: requested_bytes,
             armed: true,
@@ -275,41 +258,32 @@ impl TelemetryDecodeByteBudget {
         let wait_result = match timeout.filter(|d| !d.is_zero()) {
             Some(limit) => match tokio::time::timeout(limit, &mut rx).await {
                 Ok(Ok(granted)) => Ok(granted),
-                Ok(Err(_closed)) => Err(TelemetryDecodeBudgetTimeoutError {
-                    requested_bytes,
-                    timeout: limit,
-                }),
+                Ok(Err(_closed)) => Err(TelemetryDecodeBudgetTimeoutError),
                 Err(_elapsed) => {
                     guard.disarm();
-                    self.inner.remove_waiter(waiter_id);
+                    self.remove_waiter(waiter_id);
                     // Handle the narrow race where `drain_waiters_locked` sent a
                     // grant just as the timeout fired so we never leak bytes.
                     if let Ok(granted) = rx.try_recv() {
-                        self.inner.release_bytes(granted);
+                        self.release_bytes(granted);
                     }
-                    Err(TelemetryDecodeBudgetTimeoutError {
-                        requested_bytes,
-                        timeout: limit,
-                    })
+                    Err(TelemetryDecodeBudgetTimeoutError)
                 }
             },
             None => rx
                 .await
-                .map_err(|_closed| TelemetryDecodeBudgetTimeoutError {
-                    requested_bytes,
-                    timeout: Duration::ZERO,
-                }),
+                .map_err(|_closed| TelemetryDecodeBudgetTimeoutError),
         };
 
         guard.disarm();
-        if self.inner.record_metrics {
+        if self.record_metrics {
             telemetry_ingest::DECODE_BUDGET_WAIT_DURATION
                 .record(wait_started.elapsed().as_secs_f64() * 1000.0, &[]);
         }
 
         let granted_bytes = wait_result?;
         Ok(DecodeByteLease {
-            inner: Arc::clone(&self.inner),
+            inner: Arc::clone(self),
             held_bytes: granted_bytes,
             released: false,
         })
@@ -362,19 +336,20 @@ impl DecodeByteLease {
         self.held_bytes
     }
 
-    /// Adjusts this lease's accounted size up or down once actual decompressed
-    /// bytes are known, waking queued waiters immediately if the lease shrinks.
-    /// `false`, with nothing changed, where the budget has no room for a larger one.
+    /// Makes this lease one of `bytes`, for a request that is read already and turns out to take
+    /// more than it waited for. All leases may come to twice the budget that way: held to the
+    /// budget itself, none could grow while others wait, as those take all that is given back.
+    /// `false`, with nothing changed, where there is no room.
     #[must_use]
-    pub fn adjust(&mut self, new_bytes: usize) -> bool {
+    pub(crate) fn grow(&mut self, bytes: usize) -> bool {
         let mut state = self.inner.state.lock();
         let others = state.in_flight.saturating_sub(self.held_bytes);
-        if new_bytes > self.held_bytes && !self.inner.can_admit(others, new_bytes) {
+        let max_bytes = self.inner.max_bytes.saturating_mul(2);
+        if others > 0 && others.saturating_add(bytes) > max_bytes {
             return false;
         }
-        state.in_flight = others.saturating_add(new_bytes);
-        self.held_bytes = new_bytes;
-        self.inner.drain_waiters_locked(&mut state);
+        state.in_flight = others.saturating_add(bytes);
+        self.held_bytes = bytes;
         true
     }
 
@@ -410,11 +385,11 @@ fn observe_global_budget_gauges(budget: &Arc<TelemetryDecodeByteBudget>) {
             .map(|inner| vec![(inner.state.lock().in_flight as f64, Vec::new())])
             .unwrap_or_default()
     });
-    let weak_waiting: Weak<BudgetInner> = Arc::downgrade(&budget.inner);
+    let weak_waiting = Arc::downgrade(budget);
     telemetry_ingest::DECODE_BUDGET_WAITING.observe(move || {
         weak_waiting
             .upgrade()
-            .map(|inner| vec![(inner.state.lock().waiters.len() as f64, Vec::new())])
+            .map(|budget| vec![(budget.waiting_count() as f64, Vec::new())])
             .unwrap_or_default()
     });
 }
@@ -482,10 +457,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fifo_admission_shrink_wakes_waiters_and_release_drains(
+    async fn fifo_admission_release_wakes_waiters_and_drains(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let budget = TelemetryDecodeByteBudget::new(100);
-        let mut lease1 = budget.acquire(80, None).await?;
+        let lease1 = budget.acquire(30, None).await?;
+        let first_to_end = budget.acquire(50, None).await?;
         assert_eq!(budget.in_flight_bytes(), 80);
 
         // Next waiter wants 50 bytes -> must wait because 80 + 50 > 100.
@@ -502,8 +478,8 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(budget.waiting_count(), 2);
 
-        // Shrinking lease1 from 80 -> 30 frees 50 bytes: wakes waiter2 (50) AND waiter3 (10) -> 30+50+10=90 <= 100!
-        assert!(lease1.adjust(30));
+        // The first to end frees 50 bytes: wakes waiter2 (50) AND waiter3 (10) -> 30+50+10=90 <= 100!
+        drop(first_to_end);
         let lease2 = waiter2.await??;
         let lease3 = waiter3.await??;
         assert_eq!(lease1.bytes(), 30);
@@ -583,19 +559,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn estimators_adjust_up_explicit_release_cancel_guard_and_global_budget(
+    async fn growth_explicit_release_cancel_guard_and_global_budget(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        assert_eq!(estimate_initial_decode_bytes(100, false, false, 1000), 100);
-        assert_eq!(estimate_initial_decode_bytes(100, false, true, 1000), 300);
-        assert_eq!(estimate_initial_decode_bytes(100, true, false, 1000), 400);
-        assert_eq!(estimate_initial_decode_bytes(100, true, true, 1000), 1000);
-
-        let err = TelemetryDecodeBudgetTimeoutError {
-            requested_bytes: 512,
-            timeout: Duration::from_millis(25),
-        };
-        assert!(err.to_string().contains("512 bytes"));
-
         let default_budget = TelemetryDecodeByteBudget::new(0);
         assert_eq!(
             default_budget.max_bytes(),
@@ -608,15 +573,15 @@ mod tests {
         assert!(format!("{lease:?}").contains("DecodeByteLease"));
 
         // Grow lease from 60 -> 80, then wait with no timeout + cancelled head waiter.
-        assert!(lease.adjust(80));
+        assert!(lease.grow(80));
         assert_eq!(budget.in_flight_bytes(), 80);
 
-        // A lease beside another grows no further than the budget, and keeps what it had.
+        // A lease beside another grows no further than twice the budget, and keeps what it had.
         let mut other = budget.acquire(10, None).await?;
-        assert!(!other.adjust(30));
+        assert!(!other.grow(130));
         assert_eq!((other.bytes(), budget.in_flight_bytes()), (10, 90));
-        assert!(other.adjust(20));
-        assert_eq!(budget.in_flight_bytes(), 100);
+        assert!(other.grow(120));
+        assert_eq!(budget.in_flight_bytes(), 200);
         drop(other);
 
         let b_cancel = budget.clone();
