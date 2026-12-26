@@ -50,6 +50,10 @@ use crate::router_support::{router, send, until, FakeProvider, Reply, TestResult
 const SLACK_SECRET: &str = "wave-e2-slack-signing-secret";
 const BOT_APP_ID: &str = "00000000-0000-0000-0000-00000000e202";
 
+/// A button press in Notification Logs: what was pressed, in which channel, by whom, and on
+/// which record.
+type LoggedPress = (String, Option<String>, Option<Uuid>, Option<Uuid>);
+
 fn slack_signature(
     secret: &str,
     timestamp: i64,
@@ -127,10 +131,10 @@ impl PublicNoteApprovalPresses for RecordedNotePresses {
         let answer = match press {
             PublicNotePress::StartReject => PublicNotePressed::AskForReason,
             PublicNotePress::Approve => {
-                PublicNotePressed::Answer(FeedMarkdown::as_markdown("You **approved** it."))
+                PublicNotePressed::Decided(FeedMarkdown::as_markdown("You **approved** it."))
             }
             PublicNotePress::Reject { .. } => {
-                PublicNotePressed::Answer(FeedMarkdown::as_markdown("You **rejected** it."))
+                PublicNotePressed::Decided(FeedMarkdown::as_markdown("You **rejected** it."))
             }
         };
         let pressed = (member.user_id, value.clone(), format!("{press:?}"));
@@ -1454,6 +1458,27 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
     ]
     .map(|press| (approver_id, asked.clone(), press.to_owned()));
     assert_eq!(*note_presses.0.lock(), pressed);
+
+    // Notification Logs name each press that did something, and where (#17478).
+    let logged: Vec<LoggedPress> = sqlx::query_as(
+        r#"SELECT "message", "channelId", "userId",
+                  COALESCE("incidentId", "scheduledMaintenanceId")
+           FROM "WorkspaceNotificationLog" WHERE "actionType" = 'ButtonPressed'
+           ORDER BY "createdAt""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    let did = [
+        ("mark_scheduled_maintenance_as_ongoing", None, sm_id),
+        ("approve_public_note", Some("C_OPS"), inc_id),
+        ("reject_public_note", Some("C_OPS"), inc_id),
+    ]
+    .map(|(button, channel, record)| {
+        let message = format!("User pressed button: {button}");
+        let channel = channel.map(str::to_owned);
+        (message, channel, Some(approver_id), Some(record))
+    });
+    assert_eq!(logged, did);
 
     // 4. `/oneuptime declare Checkout down` with trigger_id opens Declare Incident modal!
     let r = signed_slack(

@@ -1262,16 +1262,27 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
     }))
     .await?;
     assert_eq!(r.status, StatusCode::OK);
-    let rem_logs: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "WorkspaceNotificationLog" WHERE "projectId" = $1"#,
+    // Every press that did something is in Notification Logs, and none that was refused (#17478).
+    let pressed: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "message" FROM "WorkspaceNotificationLog"
+           WHERE "projectId" = $1 AND "actionType" = 'ButtonPressed' ORDER BY "createdAt""#,
     )
     .bind(project_a)
-    .fetch_one(&pool)
+    .fetch_all(&pool)
     .await?;
-    assert!(
-        rem_logs >= 2,
-        "expected remediation notification logs, got {rem_logs}"
-    );
+    let expected = [
+        "acknowledge_alert",
+        "resolve_alert",
+        "mark_scheduled_maintenance_as_ongoing",
+        "mark_scheduled_maintenance_as_complete",
+        "approve_security_playbook_step",
+        "reject_security_playbook_step",
+        "approve_security_playbook_step",
+        "dismiss_remediation",
+        "approve_remediation",
+    ]
+    .map(|button| format!("User pressed button: {button}"));
+    assert_eq!(pressed, expected);
 
     // --- Slack Slash Commands (/api/slack/command) ---
     mock_ai.set_outcome(ChatAiOutcome::Answered(ChatAiAnswer {
