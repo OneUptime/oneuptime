@@ -5,6 +5,7 @@
 //! or through its role with the project's own external id (`AwsSts.ts`), which is used
 //! only once the role is seen to require it.
 
+use super::cloud::{answer_to, json_answer, raw_answer_to, Answer, RawAnswer};
 pub(super) use super::cloud::{
     final_snapshot_name, js_number, js_string, kept_text, scrub, split_list, truthy, CloudError,
     ConnectionSettings, FailureKind, StepOutcome, ACTION_TAG_KEY, NO_BREAK_SPACE,
@@ -399,18 +400,16 @@ pub async fn send_json_1_1(
             Utc::now(),
         )
         .map_err(|e| CloudError::settings(format!("The AWS request could not be signed: {e}")))?;
-        let sent = clouds
+        let request = clouds
             .http
             .post(&url)
             .headers(headers)
             .header(reqwest::header::CONTENT_TYPE, "application/x-amz-json-1.1")
             .header("X-Amz-Target", target)
             .header(reqwest::header::ACCEPT, "application/json")
-            .body(payload.clone())
-            .send()
-            .await;
-        let response = match sent {
-            Ok(response) => response,
+            .body(payload.clone());
+        let answer = match answer_to(request).await {
+            Ok(answer) => answer,
             Err(error) => {
                 if safe_to_repeat && attempt < clouds.attempts {
                     clouds.pause(attempt).await;
@@ -419,14 +418,9 @@ pub async fn send_json_1_1(
                 return Err(CloudError::unreachable(provider_title, step, &error));
             }
         };
-        let status = response.status().as_u16();
-        let text = response.text().await.unwrap_or_default();
+        let Answer { status, text, .. } = answer;
         if (200..300).contains(&status) {
-            let parsed = if text.trim().is_empty() {
-                json!({})
-            } else {
-                serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({}))
-            };
+            let parsed = json_answer(provider_title, step, text.as_bytes())?;
             return Ok((parsed, call.subject));
         }
         let code = error_code(&text);
@@ -487,7 +481,7 @@ async fn send(
             Utc::now(),
         )
         .map_err(|e| CloudError::settings(format!("The AWS request could not be signed: {e}")))?;
-        let sent = clouds
+        let request = clouds
             .http
             .post(&url)
             .headers(headers)
@@ -496,11 +490,9 @@ async fn send(
                 "application/x-www-form-urlencoded; charset=utf-8",
             )
             .header(reqwest::header::ACCEPT, "application/xml")
-            .body(body.clone())
-            .send()
-            .await;
-        let response = match sent {
-            Ok(response) => response,
+            .body(body.clone());
+        let answer = match answer_to(request).await {
+            Ok(answer) => answer,
             Err(error) => {
                 if query.safe_to_repeat && attempt < clouds.attempts {
                     clouds.pause(attempt).await;
@@ -509,8 +501,7 @@ async fn send(
                 return Err(CloudError::unreachable(PROVIDER_TITLE, query.step, &error));
             }
         };
-        let status = response.status().as_u16();
-        let text = response.text().await.unwrap_or_default();
+        let Answer { status, text, .. } = answer;
         if (200..300).contains(&status) {
             return Ok(text);
         }
@@ -672,16 +663,14 @@ pub async fn send_aws_json(
             Utc::now(),
         )
         .map_err(|e| CloudError::settings(format!("The AWS request could not be signed: {e}")))?;
-        let sent = clouds
+        let request = clouds
             .http
             .post(&url)
             .headers(headers)
             .header(reqwest::header::ACCEPT, "application/json")
-            .body(payload.clone())
-            .send()
-            .await;
-        let response = match sent {
-            Ok(response) => response,
+            .body(payload.clone());
+        let answer = match answer_to(request).await {
+            Ok(answer) => answer,
             Err(error) => {
                 if safe_to_repeat && attempt < clouds.attempts {
                     clouds.pause(attempt).await;
@@ -690,13 +679,9 @@ pub async fn send_aws_json(
                 return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error));
             }
         };
-        let status = response.status().as_u16();
-        let text = response.text().await.unwrap_or_default();
+        let Answer { status, text, .. } = answer;
         if (200..300).contains(&status) {
-            return Ok(serde_json::from_str::<Value>(&text)
-                .ok()
-                .filter(Value::is_object)
-                .unwrap_or_else(|| json!({})));
+            return json_answer(PROVIDER_TITLE, step, text.as_bytes());
         }
         let code = error_code(&text);
         let throttled = THROTTLING_CODES.contains(&code.as_str()) || status == 429;
@@ -751,7 +736,7 @@ pub async fn send_aws_rest(
         .chain(keys.session_token.as_deref())
         .collect();
     let mut attempt = 0u32;
-    'retry: loop {
+    loop {
         attempt += 1;
         let headers = ou_notifications::sign_aws_sigv4_with_headers(
             method.as_str(),
@@ -770,63 +755,34 @@ pub async fn send_aws_rest(
         if !body.is_empty() || matches!(method, reqwest::Method::PUT | reqwest::Method::POST) {
             req = req.body(body.to_vec());
         }
-        let sent = req.send().await;
-        let mut response = match sent {
-            Ok(response) => response,
+        let answer = match raw_answer_to(req, max_body_bytes).await {
+            Ok(answer) => answer,
             Err(error) => {
                 if safe_to_repeat && attempt < clouds.attempts {
                     clouds.pause(attempt).await;
-                    continue 'retry;
+                    continue;
                 }
                 return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error));
             }
         };
-        let status = response.status().as_u16();
-        let resp_headers = response.headers().clone();
+        let RawAnswer {
+            status,
+            headers,
+            bytes,
+        } = answer;
         if (200..300).contains(&status) {
-            let bytes = match max_body_bytes {
-                Some(limit) => {
-                    let mut out: Vec<u8> = Vec::new();
-                    while out.len() < limit {
-                        match response.chunk().await {
-                            Ok(Some(chunk)) => {
-                                let remaining = limit.saturating_sub(out.len());
-                                let take = chunk.len().min(remaining);
-                                out.extend_from_slice(&chunk[..take]);
-                                if take < chunk.len() {
-                                    break;
-                                }
-                            }
-                            Ok(None) => break,
-                            Err(error) => {
-                                if safe_to_repeat && attempt < clouds.attempts {
-                                    clouds.pause(attempt).await;
-                                    continue 'retry;
-                                }
-                                return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error));
-                            }
-                        }
-                    }
-                    out
-                }
-                None => response
-                    .bytes()
-                    .await
-                    .map(|b| b.to_vec())
-                    .unwrap_or_default(),
-            };
             return Ok(AwsRestAnswer {
                 status,
-                headers: resp_headers,
+                headers,
                 bytes,
             });
         }
-        let error_type = resp_headers
+        let error_type = headers
             .get("x-amzn-errortype")
             .and_then(|v| v.to_str().ok())
             .map(|v| v.split(':').next().unwrap_or_default().trim().to_string())
             .unwrap_or_default();
-        let text = response.text().await.unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
         let code = Some(error_code(&text))
             .filter(|c| !c.is_empty())
             .unwrap_or(error_type);
@@ -835,7 +791,7 @@ pub async fn send_aws_rest(
             TRANSIENT_CODES.contains(&code.as_str()) || matches!(status, 500 | 502 | 503 | 504);
         if (throttled || (transient && safe_to_repeat)) && attempt < clouds.attempts {
             clouds.pause(attempt).await;
-            continue 'retry;
+            continue;
         }
         let error_body = if text.trim_start().starts_with('{')
             || text.trim_start().starts_with('<')
@@ -881,7 +837,7 @@ pub async fn read_s3_rest(
         )
     };
     let mut attempt = 0u32;
-    'retry: loop {
+    loop {
         attempt += 1;
         let call = sign_in(clouds, settings, region, account).await?;
         let keys = &call.keys;
@@ -900,50 +856,29 @@ pub async fn read_s3_rest(
             Utc::now(),
         )
         .map_err(|e| CloudError::settings(format!("The AWS request could not be signed: {e}")))?;
-        let sent = clouds.http.get(&url).headers(headers).send().await;
-        let mut response = match sent {
-            Ok(response) => response,
+        let request = clouds.http.get(&url).headers(headers);
+        let answer = match raw_answer_to(request, Some(max_body_bytes)).await {
+            Ok(answer) => answer,
             Err(error) => {
                 if attempt < clouds.attempts {
                     clouds.pause(attempt).await;
-                    continue 'retry;
+                    continue;
                 }
                 return Err(CloudError::unreachable("AWS S3", step, &error));
             }
         };
-        let status = response.status().as_u16();
+        let RawAnswer { status, bytes, .. } = answer;
         if (200..300).contains(&status) {
-            let mut bytes: Vec<u8> = Vec::new();
-            while bytes.len() < max_body_bytes {
-                match response.chunk().await {
-                    Ok(Some(chunk)) => {
-                        let remaining = max_body_bytes.saturating_sub(bytes.len());
-                        let take = chunk.len().min(remaining);
-                        bytes.extend_from_slice(&chunk[..take]);
-                        if take < chunk.len() {
-                            break;
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(error) => {
-                        if attempt < clouds.attempts {
-                            clouds.pause(attempt).await;
-                            continue 'retry;
-                        }
-                        return Err(CloudError::unreachable("AWS S3", step, &error));
-                    }
-                }
-            }
             return Ok(bytes);
         }
-        let text = response.text().await.unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes);
         let code = error_code(&text);
         let throttled = THROTTLING_CODES.contains(&code.as_str()) || status == 429;
         let transient =
             TRANSIENT_CODES.contains(&code.as_str()) || matches!(status, 500 | 502 | 503 | 504);
         if (throttled || transient) && attempt < clouds.attempts {
             clouds.pause(attempt).await;
-            continue 'retry;
+            continue;
         }
         return Err(classify(step, status, &text, &secrets));
     }

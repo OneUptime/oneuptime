@@ -48,8 +48,10 @@ use crate::cloud_parity::CloudAddedMetric;
 use crate::cloud_savings::azure::{
     explain_expired_secret, is_guid, is_resource_id, sign_in, sign_in_for,
 };
-use crate::cloud_savings::cloud::URI_COMPONENT;
-use crate::cloud_savings::cloud::{scrub, split_list, CloudError, ConnectionSettings, FailureKind};
+use crate::cloud_savings::cloud::{
+    answer_to, json_answer, scrub, split_list, Answer, CloudError, ConnectionSettings, FailureKind,
+    URI_COMPONENT,
+};
 use crate::cloud_savings::clouds::Clouds;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
@@ -314,15 +316,13 @@ pub(super) async fn get(
         if budget.spend().is_err() {
             return Err(budget_spent());
         }
-        let response = match clouds
+        let request = clouds
             .http
             .get(url)
             .bearer_auth(token)
-            .header(reqwest::header::ACCEPT, "application/json")
-            .send()
-            .await
-        {
-            Ok(response) => response,
+            .header(reqwest::header::ACCEPT, "application/json");
+        let answer = match answer_to(request).await {
+            Ok(answer) => answer,
             Err(error) => {
                 if attempt < clouds.attempts {
                     clouds.pause(attempt).await;
@@ -331,10 +331,11 @@ pub(super) async fn get(
                 return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error));
             }
         };
-        let status = response.status().as_u16();
-        let body = response.text().await.unwrap_or_default();
+        let Answer {
+            status, text: body, ..
+        } = answer;
         if (200..300).contains(&status) {
-            return Ok(serde_json::from_str(&body).unwrap_or(Value::Null));
+            return json_answer(PROVIDER_TITLE, step, body.as_bytes());
         }
         if matches!(status, 429 | 500 | 502 | 503 | 504) && attempt < clouds.attempts {
             clouds.pause(attempt).await;
@@ -939,21 +940,20 @@ async fn send_once(
     step: &str,
     secrets: &[&str],
 ) -> Result<Value, CallFailure> {
-    let response = match request.send().await {
-        Ok(response) => response,
-        Err(error) => {
-            return Err(CallFailure::Failed {
-                error: CloudError::unreachable(PROVIDER_TITLE, step, &error),
-                retry_after_ms: None,
-            })
-        }
+    let failed = |error| CallFailure::Failed {
+        error,
+        retry_after_ms: None,
     };
-    let status = response.status().as_u16();
-    let retry_after_ms =
-        read_rate_limit(response.headers(), Utc::now().timestamp_millis()).retry_after_ms;
-    let body = response.text().await.unwrap_or_default();
+    let Answer {
+        status,
+        headers,
+        text: body,
+    } = answer_to(request)
+        .await
+        .map_err(|error| failed(CloudError::unreachable(PROVIDER_TITLE, step, &error)))?;
+    let retry_after_ms = read_rate_limit(&headers, Utc::now().timestamp_millis()).retry_after_ms;
     if (200..300).contains(&status) {
-        return Ok(serde_json::from_str(&body).unwrap_or(Value::Null));
+        return json_answer(PROVIDER_TITLE, step, body.as_bytes()).map_err(failed);
     }
     Err(CallFailure::Failed {
         error: CloudError::from_status(
@@ -1652,6 +1652,7 @@ fn format_thousands(count: usize) -> String {
 mod tests {
     use super::*;
     use crate::cloud_savings::aws::AwsKeys;
+    use crate::cloud_savings::whole_answers_tests::cloud_that;
     use axum::extract::Path;
     use axum::http::StatusCode;
     use axum::routing::post as axum_post;
@@ -2213,6 +2214,24 @@ mod tests {
             .any(|w| w.contains("55 subscriptions")));
 
         srv.abort();
+        Ok(())
+    }
+
+    /// Resources that are missing from a whole listing are gone from their subscription.
+    #[tokio::test]
+    async fn a_listing_whose_next_page_breaks_off_is_not_taken_for_a_whole_one(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base, clouds) = cloud_that(|base| {
+            let first = json!({"value": [{"id": "vm-1"}], "nextLink": format!("{base}/next")});
+            let next = || (200, r#"{"value": [{"id": "vm-2"}, {"id"#.to_string(), 40);
+            vec![(200, first.to_string(), 0), next(), next(), next()]
+        })
+        .await?;
+        let budget = ReadBudget::new(10, std::time::Duration::from_secs(60));
+        let step = "resources request";
+        let listed = list_paged(&clouds, "token", "secret", &base, step, 5, &budget).await;
+        let why = listed.err().ok_or("it was taken for a whole one")?.message;
+        assert!(why.ends_with("the connection broke off"), "{why}");
         Ok(())
     }
 }

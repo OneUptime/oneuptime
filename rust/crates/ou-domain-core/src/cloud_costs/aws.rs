@@ -27,7 +27,9 @@ use super::records::{
 };
 use crate::cloud_budgets::words::to_day;
 use crate::cloud_savings::aws::{caller_identity, error_code, error_message, sign_in, AwsKeys};
-use crate::cloud_savings::cloud::{scrub, split_list, CloudError, ConnectionSettings, FailureKind};
+use crate::cloud_savings::cloud::{
+    answer_to, json_answer, scrub, split_list, Answer, CloudError, ConnectionSettings, FailureKind,
+};
 use crate::cloud_savings::clouds::Clouds;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_model_hooks::js;
@@ -282,18 +284,16 @@ pub(crate) async fn send_json_to(
             Utc::now(),
         )
         .map_err(|e| CloudError::settings(format!("The AWS request could not be signed: {e}")))?;
-        let sent = clouds
+        let request = clouds
             .http
             .post(&url)
             .headers(headers)
             .header("x-amz-target", target)
             .header(reqwest::header::CONTENT_TYPE, content_type.as_str())
             .header(reqwest::header::ACCEPT, "application/json")
-            .body(payload.clone())
-            .send()
-            .await;
-        let response = match sent {
-            Ok(response) => response,
+            .body(payload.clone());
+        let answer = match answer_to(request).await {
+            Ok(answer) => answer,
             Err(error) => {
                 if attempt < clouds.attempts {
                     clouds.pause(attempt).await;
@@ -302,13 +302,9 @@ pub(crate) async fn send_json_to(
                 return Err(CloudError::unreachable(provider_title, step, &error).into());
             }
         };
-        let status = response.status().as_u16();
-        let text = response.text().await.unwrap_or_default();
+        let Answer { status, text, .. } = answer;
         if (200..300).contains(&status) {
-            return Ok(serde_json::from_str::<Value>(&text)
-                .ok()
-                .filter(Value::is_object)
-                .unwrap_or_else(|| json!({})));
+            return Ok(json_answer(provider_title, step, text.as_bytes())?);
         }
         let code = error_code(&text);
         let throttled = THROTTLING_CODES.contains(&code.as_str()) || status == 429;
@@ -371,15 +367,13 @@ pub(crate) async fn read_rest(
             Utc::now(),
         )
         .map_err(|e| CloudError::settings(format!("The AWS request could not be signed: {e}")))?;
-        let sent = clouds
+        let request = clouds
             .http
             .get(&url)
             .headers(headers)
-            .header(reqwest::header::ACCEPT, "application/json")
-            .send()
-            .await;
-        let response = match sent {
-            Ok(response) => response,
+            .header(reqwest::header::ACCEPT, "application/json");
+        let answer = match answer_to(request).await {
+            Ok(answer) => answer,
             Err(error) => {
                 if attempt < clouds.attempts {
                     clouds.pause(attempt).await;
@@ -388,20 +382,19 @@ pub(crate) async fn read_rest(
                 return Err(CloudError::unreachable(provider_title, step, &error).into());
             }
         };
-        let status = response.status().as_u16();
+        let Answer {
+            status,
+            headers,
+            text,
+        } = answer;
         // A REST API names its error in a header as often as in its body.
-        let error_type = response
-            .headers()
+        let error_type = headers
             .get("x-amzn-errortype")
             .and_then(|value| value.to_str().ok())
             .map(|value| value.split(':').next().unwrap_or_default().to_string())
             .unwrap_or_default();
-        let text = response.text().await.unwrap_or_default();
         if (200..300).contains(&status) {
-            return Ok(serde_json::from_str::<Value>(&text)
-                .ok()
-                .filter(Value::is_object)
-                .unwrap_or_else(|| json!({})));
+            return Ok(json_answer(provider_title, step, text.as_bytes())?);
         }
         let code = Some(error_code(&text))
             .filter(|code| !code.is_empty())
@@ -464,17 +457,15 @@ pub(crate) async fn post_rest_to(
             Utc::now(),
         )
         .map_err(|e| CloudError::settings(format!("The AWS request could not be signed: {e}")))?;
-        let sent = clouds
+        let request = clouds
             .http
             .post(&url)
             .headers(headers)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(reqwest::header::ACCEPT, "application/json")
-            .body(payload.clone())
-            .send()
-            .await;
-        let response = match sent {
-            Ok(response) => response,
+            .body(payload.clone());
+        let answer = match answer_to(request).await {
+            Ok(answer) => answer,
             Err(error) => {
                 if attempt < clouds.attempts {
                     clouds.pause(attempt).await;
@@ -483,19 +474,18 @@ pub(crate) async fn post_rest_to(
                 return Err(CloudError::unreachable(provider_title, step, &error).into());
             }
         };
-        let status = response.status().as_u16();
-        let error_type = response
-            .headers()
+        let Answer {
+            status,
+            headers,
+            text,
+        } = answer;
+        let error_type = headers
             .get("x-amzn-errortype")
             .and_then(|value| value.to_str().ok())
             .map(|value| value.split(':').next().unwrap_or_default().to_string())
             .unwrap_or_default();
-        let text = response.text().await.unwrap_or_default();
         if (200..300).contains(&status) {
-            return Ok(serde_json::from_str::<Value>(&text)
-                .ok()
-                .filter(Value::is_object)
-                .unwrap_or_else(|| json!({})));
+            return Ok(json_answer(provider_title, step, text.as_bytes())?);
         }
         let code = Some(error_code(&text))
             .filter(|code| !code.is_empty())

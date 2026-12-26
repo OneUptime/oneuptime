@@ -43,7 +43,9 @@ use super::kafka_protocol::{
     KAFKA_ERROR_OFFSET_OUT_OF_RANGE, KAFKA_ERROR_TOPIC_AUTHORIZATION_FAILED, LATEST_OFFSET,
 };
 use crate::cloud_savings::azure::{sign_in, sign_in_for};
-use crate::cloud_savings::cloud::{scrub, CloudError, ConnectionSettings, URI_COMPONENT};
+use crate::cloud_savings::cloud::{
+    answer_to, json_answer, scrub, Answer, CloudError, ConnectionSettings, URI_COMPONENT,
+};
 use crate::cloud_savings::clouds::Clouds;
 use async_trait::async_trait;
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -927,15 +929,13 @@ async fn get_json(
     let mut attempt = 0u32;
     loop {
         attempt += 1;
-        let response = match clouds
+        let request = clouds
             .http
             .get(url)
             .bearer_auth(token)
-            .header(reqwest::header::ACCEPT, "application/json")
-            .send()
-            .await
-        {
-            Ok(response) => response,
+            .header(reqwest::header::ACCEPT, "application/json");
+        let answer = match answer_to(request).await {
+            Ok(answer) => answer,
             Err(error) => {
                 if attempt < clouds.attempts {
                     clouds.pause(attempt).await;
@@ -944,10 +944,9 @@ async fn get_json(
                 return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error));
             }
         };
-        let status = response.status().as_u16();
-        let text = response.text().await.unwrap_or_default();
+        let Answer { status, text, .. } = answer;
         if (200..300).contains(&status) {
-            return Ok(serde_json::from_str(&text).unwrap_or(Value::Null));
+            return json_answer(PROVIDER_TITLE, step, text.as_bytes());
         }
         if matches!(status, 429 | 500 | 502 | 503 | 504) && attempt < clouds.attempts {
             clouds.pause(attempt).await;
