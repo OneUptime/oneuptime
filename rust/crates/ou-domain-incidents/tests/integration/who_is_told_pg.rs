@@ -699,7 +699,7 @@ pub(crate) fn monitor_steps(
 }
 
 /// A monitor of `project`, in status `status`.
-async fn add_monitor(
+pub(crate) async fn add_monitor(
     pool: &PgPool,
     (project, status): (Uuid, Uuid),
     name: &str,

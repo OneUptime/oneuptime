@@ -481,8 +481,9 @@ async fn a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project() -> Test
         .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(message_of(&body), NOT_AUTHORIZED);
-    // A monitor referencing a foreign policy cannot be drilled even by a Project Admin, and nothing pages.
-    w.drill_monitor(&[POLICY, FOREIGN_POLICY]).await?;
+    // Another project's policy that a monitor names is never paged: a failure that names no
+    // other has nobody to page.
+    w.drill_monitor(&[FOREIGN_POLICY]).await?;
     let (status, body) = w
         .post(
             "/on-call-test-page/fire-drill/start",
@@ -490,14 +491,14 @@ async fn a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project() -> Test
             drill.clone(),
         )
         .await?;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(message_of(&body), NOT_AUTHORIZED);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(w.store.list_execution_logs(PROJ).await?.is_empty());
     assert!(w.store.list_execution_logs(OTHER_PROJ).await?.is_empty());
     assert!(w.dispatcher.sent().is_empty());
 
-    // A project member may edit policies, so tests one, and drills it once the monitor only references own-project policies.
-    w.drill_monitor(&[POLICY]).await?;
+    // A project member may edit policies, so tests one, and drills it: the policy of another
+    // project named next to it does not keep them from it, and is not paged.
+    w.drill_monitor(&[POLICY, FOREIGN_POLICY]).await?;
     let (status, body) = w
         .post("/on-call-test-page/page-policy", Who::Member, test)
         .await?;
@@ -523,6 +524,7 @@ async fn a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project() -> Test
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["startedByUserId"], MEMBER);
+    assert!(w.store.list_execution_logs(OTHER_PROJ).await?.is_empty());
     Ok(())
 }
 
