@@ -64,6 +64,32 @@ pub struct RegionWide {
     pub is_whole_cloud: bool,
 }
 
+impl RegionWide {
+    /// What people call the service of the API that failed (`OPENSTACK_SERVICE_TITLES`).
+    pub fn service_title(&self) -> &str {
+        match self.service.as_str() {
+            "identity" => "Identity (Keystone)",
+            "compute" => "Compute (Nova)",
+            "placement" => "Placement",
+            "network" => "Networking (Neutron)",
+            "volume" => "Block Storage (Cinder)",
+            "image" => "Images (Glance)",
+            "orchestration" => "Orchestration (Heat)",
+            "container-infra" => "Kubernetes Clusters (Magnum)",
+            "rating" => "Rating (CloudKitty)",
+            "baremetal" => "Bare Metal (Ironic)",
+            "sharev2" => "Shared File Systems (Manila)",
+            "load-balancer" => "Load Balancers (Octavia)",
+            "database" => "Databases (Trove)",
+            "key-manager" => "Key Manager (Barbican)",
+            "object-store" => "Object Storage (Swift)",
+            "gnocchi" => "Metrics (Gnocchi)",
+            "dns" => "DNS (Designate)",
+            other => other,
+        }
+    }
+}
+
 /// `getOpenStackRegionWide`: returns `Some` when the part is an `Api` row whose name is a known
 /// `OpenStackServiceType`.
 pub fn region_wide_of_part(
