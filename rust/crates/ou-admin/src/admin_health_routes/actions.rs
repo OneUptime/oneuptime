@@ -648,7 +648,7 @@ async fn record_health_action_with(
         completed_at: Some(Utc::now()),
     };
     let message = entry.message();
-    tracing::info!(action = kind, "{message}");
+    tracing::info!(operator_notice = true, action = kind, "{message}");
 
     if event_type.is_empty() {
         return;

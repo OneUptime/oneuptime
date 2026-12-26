@@ -10,7 +10,7 @@
 
 use crate::fleet_logs::{FleetLogs, Line};
 use crate::hidden_values::hide_in_field;
-use crate::log_level::log_level_switch;
+use crate::log_level::{log_level_switch, OPERATOR_NOTICE};
 use crate::requests::Asked;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_log_redaction::{is_sensitive_log_key, redact_log_string, REDACTED};
@@ -78,14 +78,15 @@ impl<S: Subscriber> Layer<S> for LogLines {
                 asked.note_error(&line.message);
             }
         }
-        if let Some(held) = self.held.filter(|_| is_held(line.level)) {
+        let is_held = |_: &&FleetLogs| line.is_for_operator || is_held(line.level);
+        if let Some(held) = self.held.filter(is_held) {
             held.hold(line.held());
         }
     }
 }
 
-/// Whether OneUptime Health shows a line of `level`: WARN and worse, and those below only while a
-/// master admin has raised this process's log level.
+/// Whether OneUptime Health shows a line of `level` that is not marked for the operator: WARN and
+/// worse, and those below only while a master admin has raised this process's log level.
 fn is_held(level: Level) -> bool {
     level <= Level::WARN
         || log_level_switch().is_some_and(|logs| logs.current_level() != logs.configured_level())
@@ -105,6 +106,8 @@ struct LogLine {
     asked: Option<Arc<Asked>>,
     request_id: Option<String>,
     reference: Option<String>,
+    /// Whether it is written whatever the log level is, for whoever runs OneUptime.
+    is_for_operator: bool,
 }
 
 impl LogLine {
@@ -130,6 +133,7 @@ impl LogLine {
                 (message, fields) => format!("{message} {fields}"),
             },
             others: said.others,
+            is_for_operator: said.is_for_operator,
             reference: request_id.as_deref().and_then(to_error_reference),
             request_id,
             asked,
@@ -252,6 +256,7 @@ struct Said {
     others: Vec<(String, Value)>,
     request_id: Option<String>,
     target: Option<String>,
+    is_for_operator: bool,
 }
 
 impl Said {
@@ -265,6 +270,8 @@ impl Said {
             "message" => self.message = text,
             // Its reference stands before the message.
             "request_id" => self.request_id = Some(text).filter(|id| !id.is_empty()),
+            // What lets the line through says nothing to who reads it.
+            OPERATOR_NOTICE => self.is_for_operator = true,
             // What a library that logs through the `log` crate says of its line.
             "log.target" => self.target = Some(text),
             name if name.starts_with("log.") => {}
@@ -307,8 +314,9 @@ impl Visit for Said {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::log_level::filter_of_lines;
     use crate::testing::PrintedLog;
-    use crate::{build_runtime_router, RuntimeState};
+    use crate::{build_runtime_router, log_filter_directives, RuntimeState};
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::response::{IntoResponse as _, Response};
@@ -504,6 +512,76 @@ mod tests {
         assert_eq!(without_time(&lines[0])?, r" WARN \u{1b}[31mred\u{7}");
         assert_eq!(lines[1], "\tand its cause");
         Ok(())
+    }
+
+    #[test]
+    fn a_line_for_the_operator_is_written_at_every_level_but_off() {
+        let log = || {
+            tracing::debug!("a detail");
+            tracing::info!("all is well");
+            tracing::info!(operator_notice = true, "a migration runs");
+            tracing::warn!("a queue is long");
+            tracing::warn!(operator_notice = true, calls = 2, "calls were refused");
+            tracing::error!("it failed");
+        };
+        let every = [
+            "DEBUG a detail",
+            "INFO all is well",
+            "INFO a migration runs",
+            "WARN a queue is long",
+            "WARN calls were refused calls=2",
+            "ERROR it failed",
+        ];
+        let levels: [(&str, &[usize]); 5] = [
+            ("DEBUG", &[]),
+            ("INFO", &[0]),
+            ("WARN", &[0, 1]),
+            ("ERROR", &[0, 1, 3]),
+            ("OFF", &[0, 1, 2, 3, 4, 5]),
+        ];
+        for (level, left_out) in levels {
+            let (directives, _) = log_filter_directives(None, Some(level));
+            for json_service in [None, Some("probe")] {
+                let printed = PrintedLog::default();
+                let writer = printed.clone();
+                let writer = BoxMakeWriter::new(move || writer.clone());
+                let logs: &'static FleetLogs = Box::leak(Box::default());
+                let (_switch, filter) = filter_of_lines(&directives);
+                let lines = LogLines::new(writer, json_service, Some(logs)).with_filter(filter);
+                let subscriber = Registry::default().with(lines);
+                tracing::subscriber::with_default(subscriber, log);
+
+                let expected: Vec<&str> = (0..every.len())
+                    .filter(|at| !left_out.contains(at))
+                    .map(|at| every[at])
+                    .collect();
+                let printed: Vec<String> = printed
+                    .lines()
+                    .iter()
+                    .map(|line| match serde_json::from_str::<Value>(line) {
+                        Ok(line) => [&line["level"], &line["message"]]
+                            .map(|part| part.as_str().unwrap_or_default().to_string())
+                            .join(" "),
+                        Err(_) => line.get(24..).unwrap_or_default().trim_start().to_string(),
+                    })
+                    .collect();
+                assert_eq!(printed, expected, "{level}");
+
+                // OneUptime Health holds the warnings, the errors and what is for the operator,
+                // the last apart from the others.
+                let mut held: Vec<String> = logs
+                    .lines()
+                    .iter()
+                    .map(|line| format!("{} {}", line.level, line.text))
+                    .collect();
+                held.sort();
+                let is_shown =
+                    |line: &&str| !matches!(*line, "DEBUG a detail" | "INFO all is well");
+                let mut expected: Vec<&str> = expected.into_iter().filter(is_shown).collect();
+                expected.sort_unstable();
+                assert_eq!(held, expected, "{level}");
+            }
+        }
     }
 
     #[tokio::test]

@@ -488,8 +488,9 @@ async fn a_failing_migration_names_its_statement_and_is_not_recorded() -> TestRe
 
 #[tokio::test]
 async fn migrations_take_turns_with_other_processes() -> TestResult {
-    ou_testkit::trace_everything();
     let (db, pool) = ou_testkit::or_skip!(empty_database().await?);
+    let log = ou_testkit::CapturedLog::default();
+    let _listening = log.listen();
     let baseline = tiny()?;
 
     // Another process holds the lock for the whole wait.
@@ -538,6 +539,13 @@ async fn migrations_take_turns_with_other_processes() -> TestResult {
     assert!(report.baseline_applied);
     assert!(report.lock_wait_ms >= 1);
     release.await??;
+
+    // Whoever waits for an upgrade reads that it waits, whatever the log level is.
+    let mut waits = log.lines();
+    waits.retain(|line| line.contains(" the lock"));
+    assert!(waits.len() >= 2, "{waits:?}");
+    let is_marked = |line: &String| line.contains(" operator_notice=true");
+    assert!(waits.iter().all(is_marked), "{waits:?}");
     Ok(())
 }
 
