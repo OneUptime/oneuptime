@@ -380,8 +380,8 @@ impl TemplateEngine {
     /// `[0]`/`[last]` indexing and the dotted-key fallback (e.g.
     /// `customFields.Release 1.2`), each segment read as the value's own key
     /// as JavaScript reads it. A list's items and `length` and a text's
-    /// characters and `length` are read too, and an item that is empty,
-    /// zero or false is not found, as in Node.
+    /// characters and `length` are read too. `[0]` and `[last]` do not find
+    /// an item that is null; Node found none that is 0, "" or false either.
     pub fn deep_find(obj: &JsObject, path: &str) -> Option<JsValue> {
         let room = TextRoom::of_megabytes(MAX_SETTINGS_MB);
         deep_find_in(Record::Map(obj), path, &room).map(Found::into_owned)
@@ -1243,9 +1243,8 @@ fn deep_find_step<'a>(
         } else {
             parse_int(index_text).and_then(|index| list_index(index, items.len()))
         }?;
-        // `list[index]` must be truthy: an item that is 0, "", false or
-        // null is not found.
-        let item = items.get(position).filter(js::is_truthy)?;
+        // An item that is null is not there; one that is 0, "" or false is.
+        let item = items.get(position).filter(|item| !item.is_null())?;
         return Some((Found::Data(item), index + 1));
     }
     match look_up(key) {
@@ -1891,11 +1890,11 @@ mod tests {
             ("a.b", Some(json!(5))),
             ("a.c", Some(Value::Null)),
             ("a.c.x", None),
-            // An item that is 0, "", false or null is not found by index.
-            ("a.d[0]", None),
+            // An item that is 0, "" or false is found by index, one that is null is not.
+            ("a.d[0]", Some(json!(0))),
             ("a.d[1]", Some(json!(1))),
-            ("a.d[2]", None),
-            ("a.d[3]", None),
+            ("a.d[2]", Some(json!(""))),
+            ("a.d[3]", Some(json!(false))),
             ("a.d[4]", None),
             ("a.d[5].e", Some(json!("x"))),
             ("a.d[6][0]", Some(json!([7, 8]))),
@@ -1907,7 +1906,7 @@ mod tests {
             ("a.d[+1]", Some(json!(1))),
             ("a.d[01]", Some(json!(1))),
             ("a.d[0x1]", Some(json!(1))),
-            ("a.d[-0]", None),
+            ("a.d[-0]", Some(json!(0))),
             ("a.d[-1]", None),
             // The dot splits the path: "d[1" and "5]" are keys.
             ("a.d[1.5]", None),
@@ -1933,6 +1932,7 @@ mod tests {
             ("constructor", None),
             ("[0]", Some(json!(10))),
             ("[last]", Some(json!(20))),
+            ("prims[last]", Some(json!(""))),
             // Keys with dots of their own, the fewest segments first.
             ("Release 1.2", Some(json!("v"))),
             ("items[0].Release 1.2", Some(json!("w"))),

@@ -960,6 +960,23 @@ mod tests {
         assert!(falsy.is_none());
     }
 
+    #[tokio::test]
+    async fn an_expression_reads_an_item_of_a_list_whatever_it_is() {
+        let check = json!({ "responseBody": r#"{"counts":[0,false,"",null,7]}"# });
+        for expression in [
+            "{{responseBody.counts[0]}} === 0",
+            "{{responseBody.counts[1]}} === false",
+            r#""{{responseBody.counts[2]}}" === """#,
+            "{{responseBody.counts[3]}} === null",
+            "{{responseBody.counts[last]}} > {{responseBody.counts[0]}}",
+        ] {
+            let met = evaluated("API", &check, expression, true).await;
+            assert!(met.is_some(), "{expression}");
+        }
+        let more = evaluated("API", &check, "{{responseBody.counts[0]}} > 0", true).await;
+        assert_eq!(more, None);
+    }
+
     /// An expression is not evaluated when its values are more text than there is room for.
     #[tokio::test]
     async fn an_expression_with_too_much_text_in_it_is_not_evaluated() {

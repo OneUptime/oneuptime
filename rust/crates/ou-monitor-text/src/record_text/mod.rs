@@ -378,7 +378,8 @@ impl<'a> Within<'_, 'a> {
 
 /// `VMUtil.deepFind`: what `path` names (`a.b`, `list[0]`, `list[last]`, a key holding dots) in
 /// `layers`, read as one object in which the keys of a layer hide those of the layers after it;
-/// `None` where Node finds `undefined`, and where there is no `room` to look on.
+/// `None` where nothing is, and where there is no `room` to look on. `list[0]` is what `list.0`
+/// is, also when the item is 0, false, empty or null, which Node did not find by its number.
 fn value_at<'a>(layers: &[&'a Json], path: &str, room: &TextRoom) -> Option<Cow<'a, Json>> {
     room.look_through(path.len()).ok()?;
     let paths: Vec<&str> = path.split('.').collect();
@@ -397,8 +398,7 @@ fn value_at<'a>(layers: &[&'a Json], path: &str, room: &TextRoom) -> Option<Cow<
                 "last" => items.len().checked_sub(1),
                 index => parse_int(index).and_then(|index| usize::try_from(index).ok()),
             };
-            let element = items.get(index?).filter(|item| item.is_truthy())?;
-            within = Within::Value(Cow::Borrowed(element));
+            within = Within::Value(Cow::Borrowed(items.get(index?)?));
             next += 1;
         } else if let Some(value) = within.look_up(key, room) {
             within = Within::Value(value);
