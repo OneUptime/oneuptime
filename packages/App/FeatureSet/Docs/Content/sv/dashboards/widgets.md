@@ -60,7 +60,7 @@ Använd den när linjens form berättar historien: svarstid, fel, genomströmnin
 
 ### Värde
 
-Ett stort tal med en sparkline: frågans värde över hela tidsintervallet, summerat för en summa eller ett antal, det högsta för ett maximum, det lägsta för ett minimum och annars medelvärdet. En pil jämför intervallets andra halva med den första, varje halva beräknad på samma sätt, färgad efter **Trendriktning**: om ett högre värde är bättre eller sämre, eller avläst från mätvärdets namn. Peka på pilen för att se båda halvornas värden, och på sparklinen för att läsa av en punkts värde och tid. **Varningströskel** gör bakgrunden gul och **Kritiskt tröskelvärde** röd när värdet når dem.
+Ett stort tal med en sparkline: frågans värde över hela tidsintervallet, summerat för en summa eller ett antal, det högsta för ett maximum, det lägsta för ett minimum och annars medelvärdet. En pil jämför intervallets andra halva med den första, varje halva beräknad på samma sätt, färgad efter **Trendriktning**: om ett högre värde är bättre eller sämre, eller avläst från mätvärdets namn. Peka på pilen för att se båda halvornas värden, och på sparklinen för att läsa av en punkts värde och tid. **Varningströskel** gör bakgrunden gul och **Kritiskt tröskelvärde** röd när värdet når dem. I frågans **Visningsinställningar** gör **Räkna om till takt per sekund** värdet till en takt, till exempel förfrågningar per sekund för ett antal förfrågningar, och **Enhet** anger enheten det skrivs i.
 
 Använd den när ett tal besvarar frågan: felfrekvensen, P95-svarstiden eller antalet förfrågningar som hanterats i dag.
 
