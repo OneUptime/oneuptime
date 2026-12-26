@@ -649,9 +649,9 @@ impl Run<'_> {
         if opens_cases {
             cases::put_in_line(&mut line, connection, definition, &fresh, &rows).await?;
         }
-        insert_at_once(clickhouse, &rows).await?;
         // Judged by the project's real-time rules a few seconds from now, once they can be read.
-        real_time::screen(&runs.deps.pool, connection.project_id, &rows).await;
+        real_time::screen(&runs.deps.pool, connection.project_id, &rows).await?;
+        insert_at_once(clickhouse, &rows).await?;
         result.ingested_count += rows.len() as u64;
         if opens_cases {
             cases::open_cases(runs, &mut line, connection, definition, &fresh).await;
@@ -682,7 +682,8 @@ pub(super) struct NewEvents {
 
 /// Looks `events` up and makes those that are not there ready to be stored as the connection's
 /// (`lookUpAndInsert`): a poll's records and the alerts a product sends through its connection
-/// alike. [`insert_at_once`] stores them, once their alerts are in line for their cases.
+/// alike. [`insert_at_once`] stores them, once their alerts are in line for their cases and the
+/// rules that run in real time are told of them.
 pub(super) async fn new_events_of(
     runs: &SecurityConnections,
     connection: &Connection,

@@ -4,6 +4,9 @@
 //! often the same telemetry is read, the sources' cursors and results. Node's
 //! `SecurityTelemetryScanner` is the reference.
 
+use crate::common::real_time::{
+    add_rule, close_queue, open_queue, stored, waiting, EVERY_EVENT, NOT_TOLD,
+};
 use chrono::{DateTime, Duration, SecondsFormat, SubsecRound, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
@@ -19,6 +22,7 @@ use ou_domain_platform::security_vault_lookups::clear_scrub_rule_cache;
 use ou_domain_platform::threat_intel::indicator_rows::{
     indicator_row, insert_indicator_rows, IndicatorRow,
 };
+use ou_jobs::PgJobQueue;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -1143,5 +1147,62 @@ async fn trace_scan_follows_requests_resolves_vaults_names_scrub_rules_and_trust
     );
     // Erased hashed user is NOT resolved from SecurityUserVaultV1 (fail-closed).
     assert_eq!(text(scrubbed, "principalUser"), erased_token);
+    Ok(())
+}
+
+/// The project's rules that run in real time hear of an event before it is stored (#18824).
+#[tokio::test]
+async fn what_the_rules_cannot_be_told_of_is_not_stored_and_read_again() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let project = seed_project(&pool).await?;
+    add_rule(&pool, project, EVERY_EVENT, 1).await?;
+    let now = Utc::now();
+    let cursor = now - Duration::minutes(9);
+    let source = turn_on(&pool, project, "traces", cursor).await?;
+    let attack = Span {
+        trace: "t-sqli",
+        id: "s-sqli",
+        kind: "SPAN_KIND_SERVER",
+        attributes: json!({
+            "url.full": "https://shop.example/items?id=1 union select password",
+            "http.request.method": "GET",
+            "http.response.status_code": "200",
+            "network.peer.address": "203.0.113.7",
+        }),
+    };
+    let row = span_row(project, Uuid::new_v4(), &attack, now - Duration::minutes(5));
+    store(&ch, "SpanItemV3", &[row]).await?;
+    let deps = deps(&pool, &ch);
+
+    close_queue(&pool).await?;
+    let summary = scan_telemetry_for_security_events(&deps, BUDGET).await?;
+    assert_eq!(summary.sources_failed, 1, "{summary:?}");
+    let (stands_at, error): (String, String) = sqlx::query_as(
+        r#"SELECT "cursor", "lastError" FROM "SecurityTelemetrySource" WHERE "_id" = $1"#,
+    )
+    .bind(source)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        stands_at,
+        cursor.to_rfc3339_opts(SecondsFormat::Millis, true)
+    );
+    assert!(error.contains(NOT_TOLD), "{error}");
+    assert!(stored(&ch, project).await?.is_empty());
+
+    open_queue(&pool).await?;
+    for events_found in [1, 0] {
+        let summary = scan_telemetry_for_security_events(&deps, BUDGET).await?;
+        assert_eq!(
+            (summary.sources_failed, summary.events_found),
+            (0, events_found),
+            "{summary:?}"
+        );
+    }
+    let stored = stored(&ch, project).await?;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(waiting(&pool).await?, stored);
     Ok(())
 }

@@ -6,10 +6,13 @@
 use crate::otlp_service::Pipeline;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use axum::response::Response;
 use chrono::NaiveDateTime;
 use http_body_util::BodyExt;
+use ou_db_pg::testing::fresh_pool;
 use ou_ingest::auth::{MemoryIngestBuffer, TelemetryKeyPolicy, TelemetryState};
 use ou_ingest::secondary;
+use ou_jobs::PgJobQueue;
 use ou_telemetry::otlp_http::ProjectPipelineConfig;
 use ou_telemetry::service_resolution::PgTelemetryServiceStore;
 use serde_json::{json, Value};
@@ -23,22 +26,30 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 /// What is sent, its headers and its body, the service it is filed under and the days it is kept.
 type Sent<'a> = (&'a [(&'a str, &'a str)], String, &'a str, i64);
 
-/// Posts `body` with these headers, and what it is answered.
+/// Posts `body` with these headers.
+async fn send(
+    app: &axum::Router,
+    query: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> TestResult<Response> {
+    let mut request = Request::post(format!("/security-events/v1/ingest{query}"))
+        .header("x-oneuptime-token", "sec-key");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let request = request.body(Body::from(body.to_string()))?;
+    Ok(app.clone().oneshot(request).await?)
+}
+
+/// The same, and what it is answered.
 async fn post(
     app: &axum::Router,
     query: &str,
     headers: &[(&str, &str)],
     body: &str,
 ) -> TestResult<(StatusCode, Value)> {
-    let mut request = Request::post(format!("/security-events/v1/ingest{query}"))
-        .header("x-oneuptime-token", "sec-key");
-    for (name, value) in headers {
-        request = request.header(*name, *value);
-    }
-    let response = app
-        .clone()
-        .oneshot(request.body(Body::from(body.to_string()))?)
-        .await?;
+    let response = send(app, query, headers, body).await?;
     let status = response.status();
     let bytes = response.into_body().collect().await?.to_bytes();
     Ok((status, serde_json::from_slice(&bytes)?))
@@ -257,5 +268,72 @@ async fn a_request_with_nothing_to_store_is_refused_and_one_that_cannot_be_filed
         );
         assert!(buffer.rows_for_table("SecurityEventItemV1").is_empty());
     }
+    Ok(())
+}
+
+/// The project's rules that run in real time hear of an event before it is stored (#18824): the
+/// sender of one they cannot be told of is asked for it again.
+#[tokio::test]
+async fn an_event_the_rules_cannot_be_told_of_is_not_stored_and_asked_for_again() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'SIEM', $2)"#,
+    )
+    .bind(project)
+    .bind(format!("siem-{project}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DetectionRule" ("version", "projectId", "name", "sigmaRuleYaml", "isRealTime")
+           VALUES (1, $1, 'Everything', $2, true)"#,
+    )
+    .bind(project)
+    .bind("title: Everything\ndetection:\n  s: {'message|exists': true}\n  condition: s")
+    .execute(&pool)
+    .await?;
+    let pipeline = Pipeline::over(Arc::new(PgTelemetryServiceStore::new(pool.clone())))?;
+    let (state, keys, buffer, _, _) = TelemetryState::in_memory();
+    let key = TelemetryKeyPolicy::server("k1", project.to_string(), "sec-key");
+    keys.upsert_key(key);
+    let mut state = state.with_otlp_service(Arc::clone(&pipeline.service));
+    state.pg_pool = Some(pool.clone());
+    let app = secondary::router(state);
+    let event = r#"{"message":"seen","vendor":"Microsoft","product":"Sysmon"}"#;
+
+    // Nobody can say which rules there are; then the queue takes no job.
+    for (fails, works_again) in [
+        (
+            r#"ALTER TABLE "DetectionRule" RENAME TO "Away""#,
+            r#"ALTER TABLE "Away" RENAME TO "DetectionRule""#,
+        ),
+        (
+            r#"ALTER TABLE "ou_jobs" ADD CONSTRAINT "closed" CHECK (false) NOT VALID"#,
+            r#"ALTER TABLE "ou_jobs" DROP CONSTRAINT "closed""#,
+        ),
+    ] {
+        sqlx::raw_sql(fails).execute(&pool).await?;
+        let answer = send(&app, "", &[], event).await?;
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE, "{fails}");
+        assert_eq!(answer.headers()["retry-after"], "5");
+        assert!(buffer.rows_for_table("SecurityEventItemV1").is_empty());
+        sqlx::raw_sql(works_again).execute(&pool).await?;
+    }
+
+    let taken = (StatusCode::OK, json!({ "ingested": 1 }));
+    assert_eq!(post(&app, "", &[], event).await?, taken);
+    let rows = buffer.rows_for_table("SecurityEventItemV1");
+    assert_eq!(rows.len(), 1);
+    let told: Vec<Value> = sqlx::query_scalar(
+        r#"SELECT "payload"->'data'->'events'->0->'id' FROM "ou_jobs"
+           WHERE "payload"->>'jobName' = 'DetectionRules:EvaluateRealTime'"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(told, [rows[0]["_id"].clone()]);
+    pool.close().await;
     Ok(())
 }

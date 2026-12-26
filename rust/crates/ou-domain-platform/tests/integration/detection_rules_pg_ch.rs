@@ -1024,14 +1024,14 @@ async fn rules_in_real_time_judge_the_events_of_a_write_once_they_can_be_read() 
     let now = Utc::now();
     let mut quiet = sign_in_event(project, "ana", "192.0.2.1", now, now);
     quiet["statusName"] = json!("Success");
-    assert_eq!(real_time::screen(&pool, project, &[quiet]).await, 0);
+    assert_eq!(real_time::screen(&pool, project, &[quiet]).await?, 0);
 
     let address = "203.0.113.7";
     let write: Vec<Value> = ["root", "ana", "bob"]
         .iter()
         .map(|user| sign_in_event(project, user, address, now, now))
         .collect();
-    assert_eq!(real_time::screen(&pool, project, &write).await, 1);
+    assert_eq!(real_time::screen(&pool, project, &write).await?, 1);
     let job = take_real_time_jobs(&pool).await?.remove(0);
     assert_eq!((job.events.len(), job.rules.len()), (3, 2));
 
@@ -1076,7 +1076,7 @@ async fn rules_in_real_time_judge_the_events_of_a_write_once_they_can_be_read() 
     // A window that reached its count fires no more for the events that come after.
     let after = [sign_in_event(project, "eve", address, now, now)];
     store_events(&ch, &after).await?;
-    real_time::screen(&pool, project, &after).await;
+    real_time::screen(&pool, project, &after).await?;
     for job in take_real_time_jobs(&pool).await? {
         evaluate_real_time(&deps, &job, budget).await?;
     }
@@ -1253,7 +1253,7 @@ async fn a_real_time_rule_opens_its_alert_and_case_from_the_job_its_events_queue
         .map(|user| sign_in_event(project, user, address, now, now))
         .collect();
     store_events(&ch, &write).await?;
-    assert_eq!(real_time::screen(&pool, project, &write).await, 1);
+    assert_eq!(real_time::screen(&pool, project, &write).await?, 1);
     // The rule that counts is judged by a job of its own, once its window had time to fill.
     let ends = worker.run(REAL_TIME_JOB).await?;
     assert!(
@@ -1364,7 +1364,7 @@ async fn a_real_time_job_that_fails_is_the_last_error_of_its_rules() -> TestResu
     let now = Utc::now();
     let write = [sign_in_event(project, "root", "203.0.113.7", now, now)];
     store_events(&ch, &write).await?;
-    assert_eq!(real_time::screen(&pool, project, &write).await, 1);
+    assert_eq!(real_time::screen(&pool, project, &write).await?, 1);
     for _ in 0..2 {
         let ended = without.run_next(REAL_TIME_JOB).await?;
         let Some(Err(failure)) = &ended else {
@@ -1410,7 +1410,7 @@ async fn a_real_time_job_that_fails_is_the_last_error_of_its_rules() -> TestResu
     // The next write's events are judged all the same.
     let write = [sign_in_event(project, "root", "203.0.113.8", now, now)];
     store_events(&ch, &write).await?;
-    real_time::screen(&pool, project, &write).await;
+    real_time::screen(&pool, project, &write).await?;
     assert!(worker.run(REAL_TIME_JOB).await?[0].is_ok());
     assert_eq!(runs_of(&pool, first).await?.last_error, None);
     assert_eq!(findings_of(&ch, first).await?.len(), 2);
@@ -1754,7 +1754,10 @@ async fn detection_rules_link_alerts_and_incidents_to_entities_and_queue_ai_tria
     let mut rt_ev = sign_in_event(project, "rt_intruder", "203.0.113.40", now, now);
     rt_ev["principalHost"] = json!("rt-other.acme.internal");
     rt_ev["observables"] = json!(["rt-other.acme.internal", "203.0.113.40"]);
-    assert_eq!(real_time::screen(&pool, project, &[rt_ev.clone()]).await, 1);
+    assert_eq!(
+        real_time::screen(&pool, project, &[rt_ev.clone()]).await?,
+        1
+    );
     store_events(&ch, &[rt_ev]).await?;
     let rt_job = take_real_time_jobs(&pool).await?.remove(0);
     let rt_summary = evaluate_real_time(&deps, &rt_job, StdDuration::from_secs(120)).await?;
