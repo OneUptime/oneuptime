@@ -25,6 +25,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
 use ou_crypto::encrypt as encrypt_secret;
 use ou_http_kit::ssrf::SsrfPolicy;
+use ou_notifications::chat_answers::ChatAnswer;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError};
 use ou_runtime::requests::answer_unexplained;
 use ou_wire::ErrorField;
@@ -41,8 +42,8 @@ use crate::connect_callback::{
 use crate::dashboards_integrations::{json_error_response, pinned_json_call, platform_origin};
 use crate::oauth_state::{
     self, ConnectCallbackError, ConnectProvider, ConnectRequestOutcome, ConnectStartPage,
-    WorkspaceOAuthFlow, WorkspaceOAuthStateRecord, CONNECT_REQUEST_OUTCOME_QUERY_PARAM,
-    CONNECT_REQUEST_QUERY_PARAM,
+    WorkspaceConnectRequestTeamsPlace, WorkspaceOAuthFlow, WorkspaceOAuthStateRecord,
+    CONNECT_REQUEST_OUTCOME_QUERY_PARAM, CONNECT_REQUEST_QUERY_PARAM,
 };
 use crate::state::PlatformDomainState;
 use crate::RequestHeaders;
@@ -62,6 +63,9 @@ const ANY_ORGANIZATION: &str = "organizations";
 
 /// Longer than any domain name can be (`MAX_TENANT_LENGTH`).
 const MAX_TENANT_LENGTH: usize = 253;
+
+/// Where a bot signs in whose app names no tenant of its own.
+const BOT_FRAMEWORK_TENANT: &str = "botframework.com";
 
 /// How many pages of teams one read follows (`MICROSOFT_TEAMS_MAX_PAGES`).
 const MAX_PAGES: usize = 500;
@@ -1331,10 +1335,18 @@ async fn finish_user_sign_in(
             match spent {
                 None => Some(ConnectRequestOutcome::Expired),
                 Some(request) => {
-                    let (outcome, _answer_text) =
+                    let (outcome, answer) =
                         oauth_state::complete_connect_request(state, pool, project, user, &request)
                             .await;
-                    Some(outcome)
+                    let is_told = match &request.teams {
+                        Some(place) => answer_where_pressed(app, place, &answer).await,
+                        None => true,
+                    };
+                    Some(if outcome.points_to_chat_answer() && !is_told {
+                        ConnectRequestOutcome::NotAnswered
+                    } else {
+                        outcome
+                    })
                 }
             }
         }
@@ -1362,6 +1374,29 @@ async fn finish_user_sign_in(
         &params,
     );
     Ok(oauth_state::redirect_response(&page))
+}
+
+/// Says `answer` in the conversation where somebody pressed a button before they connected their
+/// account. False when it was not said there.
+async fn answer_where_pressed(
+    app: &TeamsConnectApp,
+    place: &WorkspaceConnectRequestTeamsPlace,
+    answer: &ChatAnswer,
+) -> bool {
+    let Some((client_id, client_secret)) = app.credentials() else {
+        return false;
+    };
+    let teams = app.client();
+    let sent = async {
+        let tenant = app.app_tenant_id.as_deref().unwrap_or(BOT_FRAMEWORK_TENANT);
+        let token = teams.get_bot_access_token(tenant, client_id, client_secret);
+        answer.post_in_teams(&teams, &token.await?, place).await
+    }
+    .await;
+    if let Err(error) = &sent {
+        tracing::warn!(%error, "Could not answer in Microsoft Teams what was pressed there before the account was connected.");
+    }
+    sent.is_ok()
 }
 
 /// `MicrosoftTeamsUtil.refreshTeams`: the teams of the person's account, read

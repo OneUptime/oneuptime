@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_db_pg::PgService;
+use ou_markdown::FeedMarkdown;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -18,6 +19,7 @@ use crate::chat_ai::{
     ChatAiAnswerer, ChatAiOutcome, ChatAiRequest, ChatAiSurface, SLACK_AI_FAILED_TEXT,
     SLACK_AI_PLACEHOLDER_TEXT, SLACK_AI_SLASH_ACK_TEXT,
 };
+use crate::chat_answers::ChatAnswer;
 use crate::chat_commands::{self, CommandInput, CommandStyle};
 use crate::chat_members::{
     assert_may_create, connected_projects, create_as_member, find_readable, member_for_record,
@@ -47,6 +49,8 @@ use super::workspace_common::*;
 mod answer;
 mod form_origin;
 mod page;
+
+use answer::SlackPlace;
 
 /// `POST /api/slack/events`
 pub(crate) async fn handle_slack_events(
@@ -568,34 +572,23 @@ async fn submit_reject_public_note_modal(
         },
     )
     .await;
-    if let (PublicNoteApprovalPressed::Answer(answer), Some(channel_id)) =
-        (pressed, opened.channel_id.as_deref())
-    {
-        if let Some(token) = slack_bot_token_for_workspace(pool, state, workspace).await {
-            let text = slack_answer(&answer);
-            let blocks = build_slack_blocks(
-                &[SlackBlockInput::Markdown(answer.into_string())],
-                &HashMap::new(),
-                false,
-            )
-            .blocks;
-            if let Err(error) = slack
-                .chat_post_ephemeral(
-                    &token,
-                    channel_id,
-                    slack_user_id,
-                    &text,
-                    Some(&blocks),
-                    None,
-                )
-                .await
-            {
-                tracing::warn!(
-                    %error,
-                    "Could not tell in Slack what a public note's rejection came to."
-                );
-            }
-        }
+    let answer = match pressed {
+        Ok(PublicNoteApprovalPressed::Answer(answer)) => Some(ChatAnswer::of(answer)),
+        // A reason that was sent opens no form.
+        Ok(PublicNoteApprovalPressed::OpenRejectForm { .. }) => None,
+        Err(NotConnected { .. }) => Some(not_connected(workspace)),
+    };
+    let bot_token = slack_bot_token_for_workspace(pool, state, workspace).await;
+    if let (Some(answer), Some(bot_token)) = (answer, bot_token) {
+        let place = SlackPlace {
+            slack: slack.clone(),
+            bot_token,
+            slack_user_id: slack_user_id.to_owned(),
+            channel_id: opened.channel_id,
+            thread_ts: opened.thread_ts,
+            response_url: None,
+        };
+        place.answer(&answer).await;
     }
     (StatusCode::OK, Json(json!({ "response_action": "clear" }))).into_response()
 }
@@ -675,7 +668,11 @@ struct SlackActionContext<'a> {
     slack: &'a SlackClient,
 }
 
-async fn handle_single_slack_action(ctx: &SlackActionContext<'_>, act: &Value) -> Option<String> {
+/// Does what a pressed button asks, and says what whoever pressed it is told.
+async fn handle_single_slack_action(
+    ctx: &SlackActionContext<'_>,
+    act: &Value,
+) -> Option<ChatAnswer> {
     let raw_action_id = act.get("action_id").and_then(Value::as_str).unwrap_or("");
     let value = if raw_action_id == "oneuptime_overflow_actions" {
         act.pointer("/selected_option/value")
@@ -710,10 +707,25 @@ async fn handle_single_slack_action(ctx: &SlackActionContext<'_>, act: &Value) -
         action_id,
         value: action_val,
     };
-    if let Some(answer) = press_record_move(ctx.state, ctx.pool, ctx.service, on_a_record).await {
-        return Some(answer);
+    let moved = press_record_move(ctx.state, ctx.pool, ctx.service, on_a_record).await;
+    match moved {
+        Some(moved) => Some(moved.unwrap_or_else(|_| not_connected(ctx.workspace))),
+        None => press_of_another_kind(ctx, action_id, action_val, channel_id).await,
     }
+}
 
+/// What somebody who has not connected their account yet is told of a press.
+fn not_connected(workspace: ChatWorkspace<'_>) -> ChatAnswer {
+    ChatAnswer::plain(&ChatRefusal::NotConnected.text(workspace))
+}
+
+/// Does what a button that moves no record asks. None where nothing is said.
+async fn press_of_another_kind(
+    ctx: &SlackActionContext<'_>,
+    action_id: &str,
+    action_val: &str,
+    channel_id: Option<&str>,
+) -> Option<ChatAnswer> {
     if is_remediation_action(action_id) {
         let thread_ts = ctx
             .payload
@@ -730,8 +742,11 @@ async fn handle_single_slack_action(ctx: &SlackActionContext<'_>, act: &Value) -
         )
         .await;
         return match pressed {
-            RemediationPressed::Answer { markdown, .. } => Some(markdown),
-            RemediationPressed::Dialog { project_id, dialog } => {
+            Err(NotConnected { .. }) => Some(not_connected(ctx.workspace)),
+            Ok(RemediationPressed::Answer { markdown, .. }) => {
+                Some(ChatAnswer::of(FeedMarkdown::as_markdown(&markdown)))
+            }
+            Ok(RemediationPressed::Dialog { project_id, dialog }) => {
                 if let (Some(trigger), Some(bot_token)) = (
                     ctx.trigger_id,
                     bot_token_of(ctx.state, project_id, "Slack").await,
@@ -760,8 +775,11 @@ async fn handle_single_slack_action(ctx: &SlackActionContext<'_>, act: &Value) -
         )
         .await;
         return match pressed {
-            PlaybookPressed::Decided(answer) | PlaybookPressed::Refused(answer) => Some(answer),
-            PlaybookPressed::Form(form) => {
+            Err(NotConnected { .. }) => Some(not_connected(ctx.workspace)),
+            Ok(PlaybookPressed::Decided(answer) | PlaybookPressed::Refused(answer)) => {
+                Some(ChatAnswer::plain(&answer))
+            }
+            Ok(PlaybookPressed::Form(form)) => {
                 // Slack gives three seconds to open a form from a press.
                 if let (Some(trigger), Some(key), Some(bot_token)) = (
                     ctx.trigger_id,
@@ -791,11 +809,12 @@ async fn handle_single_slack_action(ctx: &SlackActionContext<'_>, act: &Value) -
         )
         .await
         {
-            PublicNoteApprovalPressed::Answer(answer) => Some(slack_answer(&answer)),
-            PublicNoteApprovalPressed::OpenRejectForm {
+            Err(NotConnected { .. }) => Some(not_connected(ctx.workspace)),
+            Ok(PublicNoteApprovalPressed::Answer(answer)) => Some(ChatAnswer::of(answer)),
+            Ok(PublicNoteApprovalPressed::OpenRejectForm {
                 project_id,
                 signed_value,
-            } => {
+            }) => {
                 if let (Some(trigger), Some(bot_token)) = (
                     ctx.trigger_id,
                     bot_token_of(ctx.state, project_id, "Slack").await,
@@ -814,7 +833,7 @@ async fn handle_single_slack_action(ctx: &SlackActionContext<'_>, act: &Value) -
     }
 
     let auth = ctx.state.auth_resolver.as_deref();
-    match action_id {
+    let said = match action_id {
         "AddIncidentNote" | "ViewAddIncidentNote" | "AddAlertNote" | "ViewAddAlertNote" => {
             let (kind, note_table) = note_of_form(action_id)?;
             let modal_id = if kind == ChatRecordKind::Alert {
@@ -861,61 +880,67 @@ async fn handle_single_slack_action(ctx: &SlackActionContext<'_>, act: &Value) -
                 Ok::<String, ChatRefusal>("Opened note dialog.".to_owned())
             }
             .await;
-            Some(opened.unwrap_or_else(|refusal| refusal.text(ctx.workspace)))
+            opened.unwrap_or_else(|refusal| refusal.text(ctx.workspace))
         }
-        "ShowOnCall" => Some(
+        "ShowOnCall" => {
             match member_in_workspace(ctx.pool, auth, ctx.workspace, ctx.slack_user_id).await {
-                Ok(member) => summarize_for_member(ctx.service, &member).await,
+                Ok(member) => {
+                    let summary = summarize_for_member(ctx.service, &member).await;
+                    // It has Slack's own marks, where one `*` is bold.
+                    return Some(ChatAnswer {
+                        markdown: summary.replace('*', "**"),
+                        text: summary,
+                    });
+                }
                 Err(refusal) => refusal.text(ctx.workspace),
-            },
-        ),
+            }
+        }
         "SwitchHomeProject" => {
             let new_pid = Uuid::try_parse(action_val.trim()).ok()?;
             // Only a project they are a member of, connected to this workspace.
-            Some(
-                match resolve_home_member(
-                    ctx.pool,
-                    auth,
-                    ctx.workspace,
-                    ctx.slack_user_id,
-                    Some(new_pid),
-                )
-                .await
-                {
-                    Ok(home) if home.member.project_id == new_pid => {
-                        if home.is_in_several_projects {
-                            remember_chosen_project(
-                                ctx.pool,
-                                "Slack",
-                                ctx.slack_user_id,
-                                home.member.project_id,
-                            )
-                            .await;
-                        }
-                        if let Some(bot_token) =
-                            bot_token_of(ctx.state, home.member.project_id, "Slack").await
-                        {
-                            let summary = summarize_for_member(ctx.service, &home.member).await;
-                            let view = home_view(
-                                &summary,
-                                Some(home.member.project_id),
-                                Some(home.member.project_id),
-                                &home.choices,
-                            );
-                            let _ = ctx
-                                .slack
-                                .views_publish(&bot_token, ctx.slack_user_id, &view)
-                                .await;
-                        }
-                        "Switched active OneUptime project.".to_owned()
-                    }
-                    Ok(_) => ChatRefusal::NotConnected.text(ctx.workspace),
-                    Err(refusal) => refusal.text(ctx.workspace),
-                },
+            match resolve_home_member(
+                ctx.pool,
+                auth,
+                ctx.workspace,
+                ctx.slack_user_id,
+                Some(new_pid),
             )
+            .await
+            {
+                Ok(home) if home.member.project_id == new_pid => {
+                    if home.is_in_several_projects {
+                        remember_chosen_project(
+                            ctx.pool,
+                            "Slack",
+                            ctx.slack_user_id,
+                            home.member.project_id,
+                        )
+                        .await;
+                    }
+                    if let Some(bot_token) =
+                        bot_token_of(ctx.state, home.member.project_id, "Slack").await
+                    {
+                        let summary = summarize_for_member(ctx.service, &home.member).await;
+                        let view = home_view(
+                            &summary,
+                            Some(home.member.project_id),
+                            Some(home.member.project_id),
+                            &home.choices,
+                        );
+                        let _ = ctx
+                            .slack
+                            .views_publish(&bot_token, ctx.slack_user_id, &view)
+                            .await;
+                    }
+                    "Switched active OneUptime project.".to_owned()
+                }
+                Ok(_) => ChatRefusal::NotConnected.text(ctx.workspace),
+                Err(refusal) => refusal.text(ctx.workspace),
+            }
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some(ChatAnswer::plain(&said))
 }
 
 /// `POST /api/slack/actions` and `POST /api/slack/interactive`
@@ -1010,34 +1035,27 @@ pub(crate) async fn handle_slack_actions(
         payload: &payload,
         slack: &slack,
     };
-    let mut message: Option<String> = None;
+    let mut answer: Option<ChatAnswer> = None;
     if let Some(actions) = payload.get("actions").and_then(Value::as_array) {
         for act in actions {
-            if let Some(answer) = handle_single_slack_action(&ctx, act).await {
-                message = Some(answer);
+            if let Some(told) = handle_single_slack_action(&ctx, act).await {
+                answer = Some(told);
             }
         }
     }
 
-    let Some(message) = message else {
+    let Some(answer) = answer else {
         return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
     };
     if let Some(url) = response_url {
         let _ = slack
-            .post_response_url(
-                url,
-                &json!({
-                    "response_type": "ephemeral",
-                    "replace_original": false,
-                    "text": message
-                }),
-            )
+            .post_response_url(url, &answer::to_the_presser(&answer))
             .await;
     }
 
     (
         StatusCode::OK,
-        Json(json!({ "ok": true, "message": message })),
+        Json(json!({ "ok": true, "message": answer.text })),
     )
         .into_response()
 }

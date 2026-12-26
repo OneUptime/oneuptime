@@ -5,8 +5,8 @@ use super::super::dashboard_pg_service;
 use super::mattermost::encode_path_segment;
 use super::{
     db_error_response, decrypt_platform_secret, extract_project_and_user_from_headers,
-    json_error_response, parse_json_body, pinned_json_call, upsert_workspace_project_token,
-    workspace_callers,
+    json_error_response, parse_json_body, pinned_json_call, platform_origin,
+    upsert_workspace_project_token, workspace_callers,
 };
 use crate::state::PlatformDomainState;
 use crate::RequestHeaders;
@@ -18,11 +18,16 @@ use axum::Json;
 use chrono::Utc;
 use ou_crypto::{constant_time_eq_bytes, encrypt as encrypt_secret};
 use ou_markdown::{FeedMarkdown, MarkdownText};
-use ou_notifications::chat_members::{member_props, ChatMember, ChatRecordKind, ChatWorkspace};
+use ou_notifications::chat_members::{
+    member_props, ChatMember, ChatRecordKind, ChatRefusal, ChatWorkspace,
+};
+use ou_notifications::chat_record_moves::{RecordMove, RecordMoves};
+use ou_notifications::connect_requests::WorkspacePendingActionKind;
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::matrix_markdown::matrix_text;
-use ou_notifications::router::{add_chat_record_note, execute_chat_record_move};
+use ou_notifications::router::add_chat_record_note;
 use ou_notifications::webhook_target::MATRIX_HOMESERVER_ADDRESS;
+use ou_notifications::workspace_message_time;
 use ou_runtime::requests::answer_unexplained;
 use ou_wire::ErrorField;
 use parking_lot::Mutex as SyncMutex;
@@ -452,24 +457,34 @@ async fn send_matrix_room_reply(
     tracing::warn!(%project_id, reason = %refused, "Could not send the answer to a Matrix command.");
 }
 
-fn matrix_ack_action_id(kind: ChatRecordKind) -> Option<&'static str> {
-    match kind {
-        ChatRecordKind::Incident => Some("AcknowledgeIncident"),
-        ChatRecordKind::Alert => Some("AcknowledgeAlert"),
-        ChatRecordKind::IncidentEpisode => Some("AcknowledgeIncidentEpisode"),
-        ChatRecordKind::AlertEpisode => Some("AcknowledgeAlertEpisode"),
-        _ => None,
-    }
+/// "Acknowledged this incident on behalf of @ada:matrix.example.com."
+fn done_for(did: &str, noun: &str, sender: &str) -> MarkdownText {
+    FeedMarkdown::builder()
+        .lit(did)
+        .text(noun)
+        .lit(" on behalf of ")
+        .text(sender)
+        .lit(".")
+        .build()
 }
 
-fn matrix_resolve_action_id(kind: ChatRecordKind) -> Option<&'static str> {
-    match kind {
-        ChatRecordKind::Incident => Some("ResolveIncident"),
-        ChatRecordKind::Alert => Some("ResolveAlert"),
-        ChatRecordKind::IncidentEpisode => Some("ResolveIncidentEpisode"),
-        ChatRecordKind::AlertEpisode => Some("ResolveAlertEpisode"),
-        _ => None,
+/// Moves the record of the room on as `button` does in the other chats, and says `done` - or who
+/// was first, and when.
+async fn move_from_matrix(
+    moves: &RecordMoves<'_>,
+    member: &ChatMember,
+    (kind, record_id): (ChatRecordKind, Uuid),
+    button: WorkspacePendingActionKind,
+    done: MarkdownText,
+) -> Result<MarkdownText, ChatRefusal> {
+    let mv = RecordMove::new(kind, button)
+        .ok_or_else(|| ChatRefusal::Said("unsupported record type.".to_owned()))?;
+    let moved = moves.run(member, &mv, record_id, None).await?;
+    if moved.is_done {
+        return Ok(done);
     }
+    let first = workspace_message_time::to_plain_text(&moved.answer.markdown);
+    Ok(FeedMarkdown::as_markdown(&first))
 }
 
 /// What `!help` is answered with.
@@ -536,22 +551,25 @@ async fn execute_matrix_appservice_command(
         .hooked_service
         .clone()
         .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, state)));
-    let moved = |action_id: Option<&'static str>, done: &'static str| {
-        let (service, answers, member) = (&service, &state.on_call_answers, &member);
-        async move {
-            let Some(action_id) = action_id else {
-                return Err("unsupported record type.".to_owned());
-            };
-            execute_chat_record_move(pool, service, answers, member, action_id, record_id, None)
-                .await
-                .map(|_| done)
-                .map_err(|refusal| refusal.text(workspace))
-        }
+    let base_url = platform_origin(state);
+    let moves = RecordMoves {
+        pool,
+        service: &service,
+        answers: &state.on_call_answers,
+        base_url: Some(&base_url),
     };
-
+    let (record, noun) = ((kind, record_id), kind.noun());
     let done = match command {
-        MatrixCommand::Ack => moved(matrix_ack_action_id(kind), "Acknowledged this ").await,
-        MatrixCommand::Resolve => moved(matrix_resolve_action_id(kind), "Resolved this ").await,
+        MatrixCommand::Ack => {
+            let done = done_for("Acknowledged this ", noun, sender);
+            let button = WorkspacePendingActionKind::Acknowledge;
+            move_from_matrix(&moves, &member, record, button, done).await
+        }
+        MatrixCommand::Resolve => {
+            let done = done_for("Resolved this ", noun, sender);
+            let button = WorkspacePendingActionKind::Resolve;
+            move_from_matrix(&moves, &member, record, button, done).await
+        }
         MatrixCommand::Note(text) => {
             let note = text.trim();
             if note.is_empty() {
@@ -560,35 +578,25 @@ async fn execute_matrix_appservice_command(
                 );
             }
             if note.chars().count() > MATRIX_MAX_NOTE_LENGTH {
-                Err(format!(
+                Err(ChatRefusal::Said(format!(
                     "Note text is too long (maximum {MATRIX_MAX_NOTE_LENGTH} characters)."
-                ))
+                )))
             } else {
                 add_chat_record_note(pool, &service, &member, kind, record_id, false, note)
                     .await
-                    .map(|_| "Added internal note to this ")
-                    .map_err(|refusal| refusal.text(workspace))
+                    .map(|_| done_for("Added internal note to this ", noun, sender))
             }
         }
         MatrixCommand::Help => return FeedMarkdown::as_markdown(MATRIX_COMMANDS),
     };
-
-    let noun = kind.noun();
-    match &done {
-        Ok(done) => FeedMarkdown::builder()
-            .lit(done)
-            .text(noun)
-            .lit(" on behalf of ")
-            .text(sender)
-            .lit(".")
-            .build(),
-        Err(refused) => FeedMarkdown::builder()
+    done.unwrap_or_else(|refusal| {
+        FeedMarkdown::builder()
             .lit("Could not update this ")
             .text(noun)
             .lit(": ")
-            .text(refused)
-            .build(),
-    }
+            .text(&refusal.text(workspace))
+            .build()
+    })
 }
 
 // ---------- Matrix Connect / Test / Sign-in / Appservice ----------
