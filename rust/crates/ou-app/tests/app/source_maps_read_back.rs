@@ -1,6 +1,6 @@
-//! A source map a team uploads after its build, and all that read it when an error of the web app
-//! comes in: the exception's page, AI's exception analysis, and Data Security, which says where in
-//! the code personal data leaks from (#17142).
+//! A source map a team uploads after its build, where it is kept, and all that read it when an
+//! error of the web app comes in: the exception's page, AI's exception analysis, and Data Security,
+//! which says where in the code personal data leaks from (#17142).
 
 use std::sync::Arc;
 
@@ -26,11 +26,13 @@ use ou_ingest::auth::{InMemoryTelemetryKeyStore, TelemetryKeyPolicy};
 use ou_ingest::source_maps::{self, SourceMapState};
 use ou_telemetry::source_maps::DEFAULT_MAX_BYTES_PER_RESOLVE;
 use serde_json::{json, Value};
+use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::support::TestResult;
+use crate::support::{compose, image, mounted, on_a_stack_of_its_own, Services, TestResult};
 
+const ENCRYPTION_SECRET: &str = concat!("source-maps-", "encryption-0123456789");
 const KEY: &str = "source-maps-test-key";
 const RELEASE: &str = "1.2.3";
 /// The map of `main.abc123.js`: column 46 of its one line is `onSelect` in line 6 of
@@ -55,16 +57,28 @@ impl CallerResolver for Owner {
     }
 }
 
+async fn shop(pool: &PgPool) -> TestResult<Uuid> {
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Shop', 'shop')"#,
+    )
+    .bind(project)
+    .execute(pool)
+    .await?;
+    Ok(project)
+}
+
 async fn post(
     router: Router,
     uri: &str,
+    key: &str,
     content_type: &str,
     body: impl Into<Body>,
 ) -> TestResult<Value> {
     let answer = router
         .oneshot(
             Request::post(uri)
-                .header("x-oneuptime-token", KEY)
+                .header("x-oneuptime-token", key)
                 .header("content-type", content_type)
                 .body(body.into())?,
         )
@@ -75,29 +89,8 @@ async fn post(
     Ok(body)
 }
 
-#[tokio::test]
-async fn an_uploaded_source_map_names_the_file_and_the_line_wherever_it_is_read() -> TestResult {
-    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["LogItemV3"]).await?);
-    let project = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Shop', 'shop')"#,
-    )
-    .bind(project)
-    .execute(&pool)
-    .await?;
-
-    let keys = InMemoryTelemetryKeyStore::new();
-    keys.upsert_key(TelemetryKeyPolicy::server(
-        Uuid::new_v4().to_string(),
-        project.to_string(),
-        KEY,
-    ));
-    let uploads = source_maps::router(SourceMapState::postgres(
-        Arc::new(keys),
-        BlobStore::from_config(&BlobBackendConfig::Memory)?,
-        pool.clone(),
-    ));
+/// Uploads [`MAP`] with the ingestion key `key`, as the shop's build does.
+async fn upload(router: Router, key: &str) -> TestResult<Value> {
     let part = |disposition: &str, value: &str| {
         format!("--form\r\nContent-Disposition: form-data; {disposition}\r\n\r\n{value}\r\n")
     };
@@ -108,13 +101,73 @@ async fn an_uploaded_source_map_names_the_file_and_the_line_wherever_it_is_read(
         "--form--\r\n".to_string(),
     ]
     .concat();
-    let uploaded = post(
-        uploads,
-        "/source-maps/v1/upload",
-        "multipart/form-data; boundary=form",
-        form,
-    )
-    .await?;
+    let content_type = "multipart/form-data; boundary=form";
+    post(router, "/source-maps/v1/upload", key, content_type, form).await
+}
+
+/// PostgreSQL has the only copy of an uploaded source map, as all that reads it and all that
+/// deletes it looks there: the server's file store, which is its own disk or its memory where the
+/// installation names none, gets nothing (#19195).
+#[test]
+fn an_uploaded_source_map_leaves_nothing_in_the_file_store() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let pool = services.db.connect().await?;
+        let project = shop(&pool).await?;
+        let key = Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"INSERT INTO "TelemetryIngestionKey"
+               ("version", "projectId", "name", "secretKey", "secretKeyHash", "keyType", "isEnabled")
+               VALUES (1, $1, 'Builds', $2, $3, 'Server', true)"#,
+        )
+        .bind(project)
+        .bind(ou_crypto::encrypt(&key, ENCRYPTION_SECRET))
+        .bind(ou_crypto::legacy_hash_bare(&key, ENCRYPTION_SECRET))
+        .execute(&pool)
+        .await?;
+        let folder = tempfile::tempdir()?;
+        let root_dir = folder.path().join("files");
+        let env = services.env(&[
+            ("BLOB_STORE_BACKEND", "local"),
+            ("BLOB_STORE_LOCAL_DIR", &root_dir.display().to_string()),
+            ("ENCRYPTION_SECRET", ENCRYPTION_SECRET),
+        ]);
+        let built = image()?;
+        let server = compose(&env, built.path(), Vec::new()).await?;
+        mounted(&server).await?;
+
+        let uploaded = upload(server.router.clone(), &key).await?;
+        assert_eq!(uploaded["sourceMaps"][0]["bundlePath"], "main.abc123.js");
+        let kept: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM "TelemetrySourceMapContent" WHERE "projectId" = $1"#,
+        )
+        .bind(project)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(kept, 1);
+        let store = BlobStore::from_config(&BlobBackendConfig::LocalFs { root_dir })?;
+        let files = store.list_prefix("").await?;
+        assert!(files.is_empty(), "{files:?}");
+        Ok(())
+    })
+}
+
+#[tokio::test]
+async fn an_uploaded_source_map_names_the_file_and_the_line_wherever_it_is_read() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["LogItemV3"]).await?);
+    let project = shop(&pool).await?;
+
+    let keys = InMemoryTelemetryKeyStore::new();
+    keys.upsert_key(TelemetryKeyPolicy::server(
+        Uuid::new_v4().to_string(),
+        project.to_string(),
+        KEY,
+    ));
+    let uploads = source_maps::router(SourceMapState::postgres(Arc::new(keys), pool.clone()));
+    let uploaded = upload(uploads, KEY).await?;
     let service = uploaded["serviceId"].as_str().ok_or("no service")?;
 
     // The exception's page.
@@ -132,6 +185,7 @@ async fn an_uploaded_source_map_names_the_file_and_the_line_wherever_it_is_read(
             AnalyticsApiState::new(ch.clone(), Arc::new(Owner(project))).with_pg_pool(pool.clone()),
         )),
         "/telemetry/exceptions/resolve-stack-trace",
+        KEY,
         "application/json",
         json!({
             "serviceId": service,

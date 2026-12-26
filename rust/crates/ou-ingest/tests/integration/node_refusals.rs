@@ -334,7 +334,7 @@ async fn ingest(backend: Backend) -> Result<Option<Ingest>, Box<dyn std::error::
             view: new_application_view(),
         },
     );
-    let maps = SourceMapState::new(store, BlobStore::from_config(&BlobBackendConfig::Memory)?);
+    let maps = SourceMapState::new(store);
     let app = axum::Router::new()
         .merge(secondary::router(state.clone()))
         .merge(compatible::router(state.clone()))

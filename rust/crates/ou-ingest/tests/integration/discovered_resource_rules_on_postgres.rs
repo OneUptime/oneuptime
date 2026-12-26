@@ -5,7 +5,6 @@
 //! made. Over a real PostgreSQL holding the Node release's schema (`OU_TEST_PG_URL`; skipped
 //! without it unless `OU_TEST_REQUIRE_SERVICES=1`).
 
-use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_ingest::kubernetes_cost::{
     find_or_create_cluster, kubernetes_cost_retention, KubernetesCostRetention,
@@ -72,10 +71,7 @@ async fn a_service_a_source_map_adds_takes_its_projects_rules() -> TestResult {
     };
     project(&pool).await?;
     let rules = rules_for_every_new(&pool, PROJECT, "Service").await?;
-    let store = PgSourceMapsStore::new(
-        pool.clone(),
-        BlobStore::from_config(&BlobBackendConfig::Memory)?,
-    );
+    let store = PgSourceMapsStore::new(pool.clone());
     let told = ou_db_pg::testing::ToldWorkflows::install(&pool);
     let service = store
         .resolve_or_create_service(PROJECT, "web-frontend")
@@ -96,10 +92,7 @@ async fn a_source_map_goes_to_the_service_its_telemetry_is_filed_under() -> Test
     project(&pool).await?;
     let shown_so = json!({ "name": "web-frontend", "telemetryServiceName": "shop" });
     let shown_so = seed(&pool, PROJECT, "Service", shown_so).await?;
-    let store = PgSourceMapsStore::new(
-        pool.clone(),
-        BlobStore::from_config(&BlobBackendConfig::Memory)?,
-    );
+    let store = PgSourceMapsStore::new(pool.clone());
     let uploaded = store
         .resolve_or_create_service(PROJECT, "web-frontend")
         .await?;

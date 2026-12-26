@@ -19,7 +19,7 @@
 //!   `/telemetry` so it never collides with the App's root
 //!   `/metrics/queue-size`).
 //! - Source Maps (`ou_ingest::source_maps`): `/source-maps/v1/upload` and
-//!   `/telemetry/source-maps/v1/upload` backed by `PgSourceMapsStore` and `ou-blob`.
+//!   `/telemetry/source-maps/v1/upload` backed by `PgSourceMapsStore`.
 //! - Session Replay and Product Analytics (`ou_ingest::session_replay`,
 //!   `ou_ingest::product_analytics`): `/session-replay/*` and
 //!   `/telemetry/session-replay/*` backed by PostgreSQL `RumApplication`
@@ -1348,20 +1348,16 @@ pub fn secondary_router(context: &Context<'_>) -> Router {
 }
 
 /// The source map upload routes (`/source-maps/v1/upload` and
-/// `/telemetry/source-maps/v1/upload`) backed by `PgSourceMapsStore` and
-/// `ou-blob`, held to the `SOURCE_MAP_*` limits (#14400).
+/// `/telemetry/source-maps/v1/upload`) backed by `PgSourceMapsStore`, held to
+/// the `SOURCE_MAP_*` limits (#14400).
 pub fn source_maps_router(context: &Context<'_>) -> Router {
     let mut warnings = Vec::new();
     let limits = ou_config::SourceMapLimits::from_env(context.env, &mut warnings);
     log_setting_warnings(&warnings);
     let key_store = telemetry_key_store(context);
-    let state = SourceMapState::postgres(
-        key_store,
-        context.datastores.blob.clone(),
-        context.datastores.postgres.clone(),
-    )
-    .with_ingestion_disabled(telemetry_ingestion_disabled(context.env))
-    .with_limits(limits);
+    let state = SourceMapState::postgres(key_store, context.datastores.postgres.clone())
+        .with_ingestion_disabled(telemetry_ingestion_disabled(context.env))
+        .with_limits(limits);
     source_maps::router(state)
 }
 

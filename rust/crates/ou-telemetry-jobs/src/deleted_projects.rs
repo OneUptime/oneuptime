@@ -52,6 +52,7 @@ pub const DELETE_TELEMETRY_OF_DELETED_PROJECTS: &str =
 pub const RUN_BUDGET: Duration = Duration::from_secs(40 * 60);
 
 /// What the blob store keeps of a project lies under these, each followed by the project's ID.
+/// Source maps are kept in PostgreSQL alone since #19195; what was copied there before goes too.
 const BLOB_PREFIXES: [&str; 2] = ["session-replay", "source-maps"];
 
 /// How long a run waits for changes of a table ClickHouse was asked for before, by an earlier
