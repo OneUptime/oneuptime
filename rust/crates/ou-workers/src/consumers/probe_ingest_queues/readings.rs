@@ -2,17 +2,19 @@
 //! array or cloud it is of: whatever the probe sent under those names is left out.
 
 use super::*;
-use ou_config::js_json;
-use ou_model_hooks::xcp_ng_events::XcpNgProbeMetricsPayload;
+use ou_model_hooks::xcp_ng_events::{
+    normalize_pool_identifier, ReportedXcpNgPool, XCP_NG_POOL_ID_ATTRIBUTE,
+    XCP_NG_POOL_NAME_ATTRIBUTE, XEN_ORCHESTRA_NAME_ATTRIBUTE,
+};
 use ou_runtime::job_places::WaitsOutside;
 use ou_telemetry::decode_budget::{self, DecodeByteLease};
 use ou_telemetry::otlp_codec::{
-    decode_metrics_json, AnyValue, CodecError, KeyValue, OtlpMetricsRequest, OtlpResource,
+    AnyValue, CodecError, KeyValue, OtlpMetricData, OtlpMetricsRequest, OtlpResource,
+    ResourceMetrics,
 };
-use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 /// About what a report's readings take in memory once they are decoded, for each byte of them.
@@ -27,6 +29,8 @@ const ROOM_WITHIN: Duration = Duration::from_secs(10);
 const LEFT_OUT: &[&str] = &["oneuptime.", "service."];
 /// A host is no part of a cluster, nor a container.
 const LEFT_OUT_OF_A_HOST: &[&str] = &["oneuptime.", "service.", "k8s.", "container."];
+/// A pool that is read from its hosts directly has no Xen Orchestra.
+const LEFT_OUT_OF_A_POOL: &[&str] = &["oneuptime.", "service.", XEN_ORCHESTRA_NAME_ATTRIBUTE];
 
 /// The attribute that holds an array's own identifier, for each platform a probe reads.
 const ARRAY_IDENTIFIERS: [(&str, &str); 3] = [
@@ -62,10 +66,7 @@ fn unreadable(field: &str, error: impl std::fmt::Display) -> HandlerError {
 
 /// The resources in the list `field` of a report, each as JSON. The list is the text that the
 /// probe sent, or its values in a job that an earlier build queued.
-pub(super) fn resources<'a>(
-    report: &'a Value,
-    field: &str,
-) -> Result<Vec<Cow<'a, str>>, HandlerError> {
+fn resources<'a>(report: &'a Value, field: &str) -> Result<Vec<Cow<'a, str>>, HandlerError> {
     let resources: Result<Vec<Cow<str>>, serde_json::Error> = match report.get(field) {
         Some(Value::String(list)) => serde_json::from_str(list)
             .map(|each: Vec<&RawValue>| each.into_iter().map(|one| one.get().into()).collect()),
@@ -96,42 +97,55 @@ pub(super) fn decoded<T: Default>(
     Ok((all, bytes))
 }
 
-/// What each of `resources` says of itself, without its readings.
-pub(super) fn without_readings(resources: &[Cow<str>]) -> Vec<Value> {
-    #[derive(Deserialize)]
-    struct Named {
-        #[serde(default)]
-        resource: Value,
+/// The pools that `metrics` are of, each once, with the name that the probe read for it.
+pub(super) fn reported_pools(metrics: &OtlpMetricsRequest) -> Vec<ReportedXcpNgPool> {
+    let mut pools: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for readings in &metrics.resource_metrics {
+        let Some(resource) = &readings.resource else {
+            continue;
+        };
+        let Some(id) = pool_identifier(&resource.attributes) else {
+            continue;
+        };
+        // One without a name goes by its identifier.
+        let name = text(&resource.attributes, XCP_NG_POOL_NAME_ATTRIBUTE)
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && normalize_pool_identifier(name) != id)
+            .map(str::to_string);
+        let known = pools.entry(id).or_default();
+        if known.is_none() {
+            *known = name;
+        }
     }
-    let named = resources.iter().map(|one| js_json::from_str::<Named>(one));
-    named
-        .flatten()
-        .map(|named| json!({ "resource": named.resource }))
+    pools
+        .into_iter()
+        .map(|(pool_identifier, reported_name)| ReportedXcpNgPool {
+            pool_identifier,
+            reported_name,
+        })
         .collect()
 }
 
-/// The readings that `prepare` leaves of each of `resources`, decoded as [`decoded`] does it, and
-/// how many bytes they are.
-pub(super) fn decoded_of_xcp_ng(
-    resources: &[Cow<str>],
-    prepare: impl Fn(&[Value]) -> XcpNgProbeMetricsPayload,
-) -> Result<(OtlpMetricsRequest, u64), HandlerError> {
-    const FIELD: &str = "resourceMetrics";
-    let (mut all, mut bytes) = (OtlpMetricsRequest::default(), 0_u64);
-    for resource in resources {
-        let resource: Value =
-            js_json::from_str(resource).map_err(|error| unreadable(FIELD, error))?;
-        let left = prepare(&[resource]).resource_metrics;
-        if left.is_empty() {
-            continue;
-        }
-        let export = serde_json::to_vec(&HashMap::from([(FIELD, left)]))
-            .map_err(|error| unreadable(FIELD, error))?;
-        bytes = bytes.saturating_add(u64::try_from(export.len()).unwrap_or(u64::MAX));
-        let one = decode_metrics_json(&export).map_err(|error| unreadable(FIELD, error))?;
-        all.resource_metrics.extend(one.resource_metrics);
+/// Leaves of `readings` only the points that say that a series has ended. `false` when it holds
+/// none.
+pub(super) fn only_ends_of_series(readings: &mut ResourceMetrics) -> bool {
+    for scope in &mut readings.scope_metrics {
+        scope.metrics.retain_mut(|metric| match &mut metric.data {
+            OtlpMetricData::Gauge(points)
+            | OtlpMetricData::Sum {
+                data_points: points,
+                ..
+            } => {
+                points.retain(|point| point.flags & 1 == 1 && point.value.is_none());
+                !points.is_empty()
+            }
+            _ => false,
+        });
     }
-    Ok((all, bytes))
+    readings
+        .scope_metrics
+        .retain(|scope| !scope.metrics.is_empty());
+    !readings.scope_metrics.is_empty()
 }
 
 /// What the resources that a probe read are called in OneUptime.
@@ -148,6 +162,12 @@ pub(super) enum Names {
         platform: String,
         attribute: &'static str,
         by_identifier: HashMap<String, String>,
+    },
+    /// The pools that an XCP-ng connection reads, by their identifiers, and the connection's own
+    /// name when it is a Xen Orchestra.
+    XcpNgPools {
+        read_by_it: HashSet<String>,
+        xen_orchestra: Option<String>,
     },
 }
 
@@ -184,8 +204,9 @@ impl Names {
         })
     }
 
-    /// Puts the name on a resource, in place of what the probe called it. `false` for an array
-    /// that does not say which one it is: its readings are not stored.
+    /// Puts the name on a resource, in place of what the probe called it. `false` for one whose
+    /// readings are not stored: an array that does not say which one it is, or a pool that the
+    /// connection does not read.
     pub(super) fn put_on(&self, resource: &mut Option<OtlpResource>) -> bool {
         let attributes = &mut resource.get_or_insert_default().attributes;
         match self {
@@ -215,6 +236,19 @@ impl Names {
                 ];
                 rename(attributes, LEFT_OUT, &names);
             }
+            Self::XcpNgPools {
+                read_by_it,
+                xen_orchestra,
+            } => {
+                let read = pool_identifier(attributes).filter(|id| read_by_it.contains(id));
+                if read.is_none() {
+                    return false;
+                }
+                let names = xen_orchestra
+                    .as_deref()
+                    .map(|name| (XEN_ORCHESTRA_NAME_ATTRIBUTE, name));
+                rename(attributes, LEFT_OUT_OF_A_POOL, names.as_slice());
+            }
         }
         true
     }
@@ -234,13 +268,23 @@ fn rename(attributes: &mut Vec<KeyValue>, left_out: &[&str], names: &[(&str, &st
     }));
 }
 
+/// The attribute `name`, if it is a text.
+fn text<'a>(attributes: &'a [KeyValue], name: &str) -> Option<&'a str> {
+    match &attributes.iter().find(|sent| sent.key == name)?.value {
+        AnyValue::String(text) => Some(text),
+        _ => None,
+    }
+}
+
+/// The identifier of a pool, which is the same however its letters' case is written.
+fn pool_identifier(attributes: &[KeyValue]) -> Option<String> {
+    let id = normalize_pool_identifier(text(attributes, XCP_NG_POOL_ID_ATTRIBUTE)?);
+    (!id.is_empty()).then_some(id)
+}
+
 /// The identifier of an array, as its vendor writes it on the chassis.
 fn array_identifier(attributes: &[KeyValue], attribute: &str) -> Option<String> {
-    let sent = attributes.iter().find(|sent| sent.key == attribute)?;
-    let AnyValue::String(sent) = &sent.value else {
-        return None;
-    };
-    let sent = sent.trim();
+    let sent = text(attributes, attribute)?.trim();
     let is_one = sent.len() <= MAX_ARRAY_IDENTIFIER
         && sent.starts_with(|first: char| first.is_ascii_alphanumeric())
         && sent
@@ -252,6 +296,7 @@ fn array_identifier(attributes: &[KeyValue], attribute: &str) -> Option<String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_telemetry::otlp_codec::decode_metrics_json;
 
     /// Its job gives up its place meanwhile.
     #[tokio::test(start_paused = true)]
@@ -265,6 +310,131 @@ mod tests {
         drop(others);
         let _room = room_for(&report).await?;
         assert_eq!(budget.in_flight_bytes(), 12 * 1024 * 1024);
+        Ok(())
+    }
+
+    /// Readings of a pool, as a probe reports them.
+    fn of_pool(attributes: &[(&str, &str)], points: Value) -> Value {
+        let attributes: Vec<Value> = attributes
+            .iter()
+            .map(|(key, text)| json!({ "key": key, "value": { "stringValue": text } }))
+            .collect();
+        json!({
+            "resource": { "attributes": attributes },
+            "scopeMetrics": [{
+                "metrics": [
+                    { "name": "xcp_host_status", "gauge": { "dataPoints": points } },
+                    { "name": "xcp_host_other", "gauge": { "dataPoints": [{ "asInt": "1" }] } }
+                ]
+            }]
+        })
+    }
+
+    fn metrics_of(report: &[Value]) -> Result<OtlpMetricsRequest, HandlerError> {
+        let report = json!({ "resourceMetrics": report });
+        let (metrics, _) = decoded(
+            &report,
+            "resourceMetrics",
+            decode_metrics_json,
+            |all, one| {
+                all.resource_metrics.extend(one.resource_metrics);
+            },
+        )?;
+        Ok(metrics)
+    }
+
+    #[test]
+    fn a_pool_is_reported_once_with_the_name_that_it_has() -> Result<(), HandlerError> {
+        let point = || json!([{ "asDouble": 1.5 }]);
+        let metrics = metrics_of(&[
+            of_pool(&[("xcp_ng.pool.id", "POOL-A")], point()),
+            of_pool(
+                &[
+                    ("xcp_ng.pool.id", " pool-a"),
+                    ("xcp_ng.pool.name", " Prod "),
+                ],
+                point(),
+            ),
+            of_pool(
+                &[("xcp_ng.pool.id", "pool-b"), ("xcp_ng.pool.name", "POOL-B")],
+                point(),
+            ),
+            of_pool(&[("xcp_ng.pool.name", "Nobody's")], point()),
+        ])?;
+        let pool = |id: &str, name: Option<&str>| ReportedXcpNgPool {
+            pool_identifier: id.to_string(),
+            reported_name: name.map(str::to_string),
+        };
+        assert_eq!(
+            reported_pools(&metrics),
+            [pool("pool-a", Some("Prod")), pool("pool-b", None)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_connection_stores_its_own_pools_under_its_own_name() -> Result<(), HandlerError> {
+        let sent = [
+            of_pool(
+                &[
+                    ("xcp_ng.pool.id", "POOL-A"),
+                    ("xcp_ng.pool.name", "Prod"),
+                    ("xen_orchestra.name", "another"),
+                    ("oneuptime.agent.version", "1.0"),
+                    ("service.name", "another"),
+                ],
+                json!([{ "asDouble": 1.0 }, { "flags": 1 }]),
+            ),
+            of_pool(&[("xcp_ng.pool.id", "pool-b")], json!([{ "flags": 1 }])),
+            of_pool(&[], json!([{ "flags": 1 }])),
+        ];
+        let named = |xen_orchestra: Option<&str>| -> Result<OtlpMetricsRequest, HandlerError> {
+            let names = Names::XcpNgPools {
+                read_by_it: HashSet::from(["pool-a".to_string()]),
+                xen_orchestra: xen_orchestra.map(str::to_string),
+            };
+            let mut metrics = metrics_of(&sent)?;
+            metrics
+                .resource_metrics
+                .retain_mut(|readings| names.put_on(&mut readings.resource));
+            Ok(metrics)
+        };
+        let attributes = |metrics: &OtlpMetricsRequest| -> Vec<(String, AnyValue)> {
+            let resources = metrics.resource_metrics.iter();
+            resources
+                .filter_map(|readings| readings.resource.clone())
+                .flat_map(|resource| resource.attributes)
+                .map(|attribute| (attribute.key, attribute.value))
+                .collect()
+        };
+        let attribute =
+            |key: &str, text: &str| (key.to_string(), AnyValue::String(text.to_string()));
+        let pool = [
+            attribute("xcp_ng.pool.id", "POOL-A"),
+            attribute("xcp_ng.pool.name", "Prod"),
+        ];
+
+        let by_hosts = named(None)?;
+        assert_eq!(attributes(&by_hosts), pool);
+        let mut metrics = named(Some("Paris"))?;
+        assert_eq!(
+            attributes(&metrics),
+            [&pool[..], &[attribute("xen_orchestra.name", "Paris")]].concat()
+        );
+
+        // Of a collection that failed, only that its series have ended.
+        metrics.resource_metrics.retain_mut(only_ends_of_series);
+        let left: Vec<_> = metrics
+            .resource_metrics
+            .iter()
+            .flat_map(|readings| &readings.scope_metrics)
+            .flat_map(|scope| &scope.metrics)
+            .map(|metric| (metric.name.as_str(), metric.data.number_points().len()))
+            .collect();
+        assert_eq!(left, [("xcp_host_status", 1)]);
+        let mut others = metrics_of(&[of_pool(&[], json!([{ "asInt": "1", "flags": 1 }]))])?;
+        others.resource_metrics.retain_mut(only_ends_of_series);
+        assert!(others.resource_metrics.is_empty());
         Ok(())
     }
 }
