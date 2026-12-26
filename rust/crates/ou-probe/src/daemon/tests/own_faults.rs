@@ -178,10 +178,11 @@ async fn an_error_in_the_code_of_one_check_fails_it_and_ends_nothing_else() -> T
 
     // The test of a monitor is answered.
     assert_eq!(daemon.poll_and_execute_monitor_tests_once().await?, 2);
-    let tests: Vec<Said> = told_of(&told, "test")
+    let mut tests: Vec<Said> = told_of(&told, "test")
         .iter()
         .map(|body| read_result(&body["probeMonitorResponse"]))
         .collect();
+    tests.sort_by(|one, other| one.0.cmp(&other.0));
     assert_eq!(tests, expected("test"));
 
     // A device is reported too, and gives its place back.

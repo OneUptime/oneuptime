@@ -537,36 +537,22 @@ impl ProbeDaemon {
             );
         }
 
-        // 3. Dedicated interactive monitor-test polling task.
-        {
-            let daemon = self.clone();
-            let wake = Arc::clone(&wakeups.monitor_tests);
-            let stop_sig = shutdown.clone();
-            bg_tasks.spawn(
-                async move {
-                    let mut test_tick = tokio::time::interval(daemon.poll_interval);
-                    test_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-                    let mut stop = Box::pin(stop_sig.wait());
-                    loop {
-                        tokio::select! {
-                            () = &mut stop => break,
-                            _ = test_tick.tick() => {}
-                            () = wake.notified() => {}
-                        }
-                        if let Err(err) = cron_runs::counted_carrying_on(
-                            true,
-                            cron_runs::MONITOR_TEST,
-                            Box::pin(daemon.poll_and_execute_monitor_tests_once()),
-                        )
-                        .await
-                        {
-                            tracing::debug!(error = %err, "monitor test poll failed");
-                        }
-                    }
-                }
+        // 3. What somebody waits for at a page: the tests of monitors, and the diagnostics of
+        // network devices.
+        let daemon = self.clone();
+        let wake = Arc::clone(&wakeups.monitor_tests);
+        let stop_sig = shutdown.clone();
+        bg_tasks.spawn(
+            async move { daemon.keep_monitor_tests_running(&wake, &stop_sig).await }
                 .with_current_subscriber(),
-            );
-        }
+        );
+        let daemon = self.clone();
+        let wake = Arc::clone(&wakeups.diagnostics);
+        let stop_sig = shutdown.clone();
+        bg_tasks.spawn(
+            async move { daemon.keep_diagnostics_running(&wake, &stop_sig).await }
+                .with_current_subscriber(),
+        );
     }
 
     fn spawn_auxiliary_and_capture_loops(
@@ -575,7 +561,7 @@ impl ProbeDaemon {
         bg_tasks: &mut JoinSet<()>,
         shutdown: &ShutdownSignal,
     ) {
-        // 4. Dedicated fast auxiliary task (pending work, diagnostics, packet captures, agentless).
+        // 4. Dedicated fast auxiliary task (pending work, agentless).
         {
             let daemon = self.clone();
             let wakeups = wakeups.clone();
