@@ -3,6 +3,7 @@
 //! tests' own, as people who signed in before the change.
 
 mod account_address;
+mod active_hours;
 mod after_create_columns;
 mod changed_api_keys;
 mod created_answers;

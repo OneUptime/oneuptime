@@ -15,7 +15,7 @@ use ou_db_pg::PgRow;
 use ou_schema_ir::{
     answer_envelope, find_pg_table, AnswerEnvelope, EnvelopeValue, PgTableDescriptor,
 };
-use ou_wire::with_signed_year;
+use ou_wire::{restriction_type_in_answer, with_signed_year};
 use serde_json::{json, Map, Value};
 
 /// Maximum recursion depth when encoding nested `Entity` / `EntityArray`
@@ -50,7 +50,7 @@ fn encode_field(table: &'static PgTableDescriptor, key: &str, value: Value, dept
     // (for example JSONB domain objects like `MonitorSteps`, or values already
     // passed in wrapped form during `create`).
     if is_already_typed_envelope(&value) {
-        return value;
+        return restriction_type_in_answer(value);
     }
 
     // Recursively encode hydrated relation objects / arrays (`Entity` / `EntityArray`).
@@ -156,6 +156,41 @@ mod tests {
             let expected = json!({ "_type": "DateTime", "value": wire });
             assert_eq!(encoded["endsAt"], expected);
         }
+    }
+
+    /// A schedule's layer, also where it comes with another record, and an on-call rule.
+    #[test]
+    fn active_hours_name_their_type_under_both_spellings() -> Result<(), &'static str> {
+        for kind in ["None", "Daily", "Weekly"] {
+            let stored = json!({
+                "_type": "RestrictionTimes",
+                "value": { "restrictionType": kind, "weeklyRestrictionTimes": [] },
+            });
+            let mut answered = stored.clone();
+            answered["value"]["restictionType"] = json!(kind);
+            let layer = json!({ "restrictionTimes": stored });
+            for (table, row, at) in [
+                (
+                    "OnCallDutyPolicyScheduleLayer",
+                    layer.clone(),
+                    "/restrictionTimes",
+                ),
+                (
+                    "OnCallDutyPolicyScheduleLayerUser",
+                    json!({ "onCallDutyPolicyScheduleLayer": layer }),
+                    "/onCallDutyPolicyScheduleLayer/restrictionTimes",
+                ),
+                (
+                    "AlertOnCallRule",
+                    json!({ "workingHours": stored }),
+                    "/workingHours",
+                ),
+            ] {
+                let encoded = encode_row_for_wire(find_pg_table(table).ok_or(table)?, row_of(row));
+                assert_eq!(Value::Object(encoded).pointer(at), Some(&answered));
+            }
+        }
+        Ok(())
     }
 
     #[test]

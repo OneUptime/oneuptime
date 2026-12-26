@@ -4,6 +4,7 @@
 //! - HTTP error response envelopes, `ExceptionCode` status mappings, and 5xx references
 //! - Pagination envelopes (`ListData`) and wire header sanitizers
 //! - Whole numbers, however a body writes them ([`numbers`])
+//! - The key that active hours name their type under ([`restriction_type`])
 //! - Stored JSON: made so that PostgreSQL takes it, and read back however deep it nests
 //!   ([`stored_json`])
 
@@ -12,6 +13,7 @@ pub mod error;
 pub mod numbers;
 pub mod object_type;
 pub mod pagination;
+pub mod restriction_type;
 pub mod sanitize;
 pub mod stored_json;
 
@@ -28,6 +30,10 @@ pub use pagination::{
     ListData, PaginationError, PaginationQuery, DEFAULT_LIMIT, HEADER_API_KEY,
     HEADER_FIELDS_LEFT_OUT, HEADER_MULTI_TENANT, HEADER_REQUEST_ID, HEADER_TENANT_ID,
     HEADER_WRITE_WARNING, LIMIT_INFINITY, LIMIT_MAX, LIMIT_PER_PROJECT,
+};
+pub use restriction_type::{
+    restriction_type_in_answer, LEGACY_RESTRICTION_TYPE_KEY, RESTRICTION_TYPE_KEY,
+    RESTRICTION_TYPE_KEYS_IN_ANSWERS,
 };
 pub use sanitize::{
     copy_safe_json_value, flatten_object, is_unsafe_path_segment, nest_json, UNSAFE_PATH_SEGMENTS,

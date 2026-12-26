@@ -621,3 +621,38 @@ async fn probes_and_watchlists_the_project_does_not_have_are_named() -> TestResu
     }
     Ok(())
 }
+
+/// A client reads the hours of a criteria back as it wrote them, whichever key of their type it
+/// knows (#18317).
+#[tokio::test]
+async fn active_hours_are_answered_as_they_were_sent() -> TestResult {
+    const HOURS: &str = "/monitorSteps/value/monitorStepsInstanceArray/0/value/monitorCriteria/value/monitorCriteriaInstanceArray/0/value/activeHours";
+    let Some((server, member)) = start().await? else {
+        return Ok(());
+    };
+    let at = |time: &str| json!({ "_type": "DateTime", "value": time });
+    let (start, end) = (
+        at("2026-01-05T09:00:00.000Z"),
+        at("2026-01-05T17:00:00.000Z"),
+    );
+    for named in [
+        json!({ "restrictionType": "Daily" }),
+        json!({ "restictionType": "Daily" }),
+        json!({ "restrictionType": "Daily", "restictionType": "Daily" }),
+    ] {
+        let mut hours = json!({ "_type": "RestrictionTimes", "value": named });
+        hours["value"]["dayRestrictionTimes"] = json!({ "startTime": start, "endTime": end });
+        let zone = "Europe/London";
+        let sent = steps(json!({ "activeHours": hours, "activeHoursTimezone": zone }));
+        let (status, created) = create(&server, &member, "Website", sent).await?;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        let monitor = created["_id"].as_str().ok_or("no monitor")?;
+        let path = format!("/monitor/{monitor}/get-item");
+        let select = json!({ "select": { "monitorSteps": true } });
+        let (_, read) = server.ask(&member, Method::POST, &path, select).await?;
+        for answered in [&created, &read] {
+            assert_eq!(answered.pointer(HOURS), Some(&hours));
+        }
+    }
+    Ok(())
+}
