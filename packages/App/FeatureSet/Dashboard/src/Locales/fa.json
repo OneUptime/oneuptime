@@ -1648,6 +1648,7 @@
   "A step pages a team's admins. OneUptime pages every member of the team.": "یک گام مدیران یک تیم را فرا می‌خواند. OneUptime همه اعضای تیم را فرا می‌خواند.",
   "A step pages its people in turn. OneUptime pages everyone in the step at once.": "یک گام افرادش را به نوبت فرا می‌خواند. OneUptime همه افراد آن گام را هم‌زمان فرا می‌خواند.",
   "A step pages its people more than once. OneUptime pages them once, and the whole policy can repeat.": "یک گام افرادش را بیش از یک بار فرا می‌خواند. OneUptime آن‌ها را یک بار فرا می‌خواند و کل سیاست می‌تواند تکرار شود.",
+  "A step pages only {{rotation}} in {{tool}}. OneUptime pages whoever is on call in the schedule {{schedule}}, which has other rotations too. To page that rotation alone, give it a schedule of its own.": "یک گام در {{tool}} فقط {{rotation}} را فرا می‌خواند. OneUptime کسی را فرا می‌خواند که در زمان‌بندی {{schedule}} آنکال است، و این زمان‌بندی چرخش‌های دیگری هم دارد. برای فراخواندن فقط همان چرخش، یک زمان‌بندی جداگانه به آن بدهید.",
   "A step pages something OneUptime cannot page. It is left out.": "یک گام چیزی را فرا می‌خواند که OneUptime نمی‌تواند فرا بخواند. این گام کنار گذاشته می‌شود.",
   "A step pages whoever is on call next. OneUptime pages whoever is on call now.": "یک گام نفر بعدی آنکال را فرا می‌خواند. OneUptime کسی را فرا می‌خواند که اکنون آنکال است.",
   "A step resolves the alert on its own. OneUptime leaves that to the people paged, so it is left out.": "یک گام هشدار را خودش برطرف می‌کند. OneUptime این کار را به افراد فراخوانده‌شده می‌سپارد، پس این گام کنار گذاشته می‌شود.",

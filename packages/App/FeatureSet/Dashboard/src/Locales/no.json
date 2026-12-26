@@ -1648,6 +1648,7 @@
   "A step pages a team's admins. OneUptime pages every member of the team.": "Et trinn varsler administratorene i et team. OneUptime varsler alle medlemmene i teamet.",
   "A step pages its people in turn. OneUptime pages everyone in the step at once.": "Et trinn varsler personene sine etter tur. OneUptime varsler alle i trinnet samtidig.",
   "A step pages its people more than once. OneUptime pages them once, and the whole policy can repeat.": "Et trinn varsler personene sine mer enn én gang. OneUptime varsler dem én gang, og hele policyen kan gjentas.",
+  "A step pages only {{rotation}} in {{tool}}. OneUptime pages whoever is on call in the schedule {{schedule}}, which has other rotations too. To page that rotation alone, give it a schedule of its own.": "Et trinn varsler bare {{rotation}} i {{tool}}. OneUptime varsler den som har vakt i vaktplanen {{schedule}}, som også har andre rotasjoner. Gi rotasjonen sin egen vaktplan for å varsle bare den.",
   "A step pages something OneUptime cannot page. It is left out.": "Et trinn varsler noe OneUptime ikke kan varsle. Det utelates.",
   "A step pages whoever is on call next. OneUptime pages whoever is on call now.": "Et trinn varsler den som har vakt neste gang. OneUptime varsler den som har vakt nå.",
   "A step resolves the alert on its own. OneUptime leaves that to the people paged, so it is left out.": "Et trinn løser varselet selv. OneUptime overlater det til personene som varsles, så det utelates.",

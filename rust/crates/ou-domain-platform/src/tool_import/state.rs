@@ -262,6 +262,32 @@ pub async fn read_imported_subscriber_ids(
     Ok(ids.into_iter().collect())
 }
 
+/// The names of the layers of each on-call schedule the project has, by the
+/// schedule's id.
+pub async fn read_layer_names(
+    pool: &PgPool,
+    project_id: &str,
+) -> Result<HashMap<String, Vec<String>>, DbError> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "onCallDutyPolicyScheduleId"::text, "name" FROM "OnCallDutyPolicyScheduleLayer"
+            WHERE "projectId" = $1 AND "deletedAt" IS NULL
+              AND "onCallDutyPolicyScheduleId" IS NOT NULL
+            ORDER BY "order", "_id""#,
+    )
+    .bind(uuid_of(project_id)?)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| database_error(&error))?;
+    let mut names: HashMap<String, Vec<String>> = HashMap::new();
+    for (schedule_id, name) in rows {
+        names
+            .entry(schedule_id)
+            .or_default()
+            .push(name.unwrap_or_default());
+    }
+    Ok(names)
+}
+
 /// The incident states OneUptime starts and ends incidents in, and the role
 /// that leads every incident: the first state from the top that carries
 /// each flag (`ResolvedStateUtil.getResolvedState`), and the primary role.
@@ -332,6 +358,9 @@ pub async fn read_state(
         };
         let records = read_named_records(pool, project, table).await?;
         state.existing_by_kind.insert(*kind, records);
+    }
+    if kinds.contains(&Kind::OnCallSchedule) {
+        state.layer_names_by_schedule_id = read_layer_names(pool, project_id).await?;
     }
     if kinds.contains(&Kind::Monitor) {
         state.existing_monitors = read_existing_monitors(pool, project).await?;

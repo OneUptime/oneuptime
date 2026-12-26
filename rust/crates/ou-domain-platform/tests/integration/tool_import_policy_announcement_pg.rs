@@ -3,7 +3,7 @@
 //! `On-Call Policy Owner` matches an imported owner team, opens the channel, and posts "On-Call
 //! Policy Created" once.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -274,6 +274,7 @@ async fn imported_on_call_policy_holds_announcement_until_owner_teams_exist_and_
             person_source_ids: Vec::new(),
             team_source_ids: vec!["team-payments".to_string()],
             schedule_source_ids: Vec::new(),
+            rotation_keys_by_schedule: BTreeMap::new(),
         }],
         repeat_times: 1,
         is_unreadable: None,

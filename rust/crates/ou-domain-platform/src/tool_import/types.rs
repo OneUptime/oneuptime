@@ -339,6 +339,7 @@ note_codes!(
     PolicyFirstStepWaits,
     PolicyWaitsForClose,
     PolicyNextOnCall,
+    PolicyOneRotation,
     PolicyTeamAdmins,
     PolicyBranch,
     PolicyChannelStep,
@@ -686,6 +687,10 @@ pub struct ImportedPolicyLevel {
     /// Schedules it pages.
     #[serde(default)]
     pub schedule_source_ids: Vec<String>,
+    /// Of a schedule it pages only some rotations of, by the schedule's id:
+    /// the keys of those rotations.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rotation_keys_by_schedule: BTreeMap<String, Vec<String>>,
 }
 
 /// An escalation policy.

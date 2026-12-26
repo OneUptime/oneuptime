@@ -53,7 +53,7 @@ use crate::tool_import::types::{
 };
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const KEY_ADVICE: &str = "Check that you copied the API ID and the whole API key from Integrations > API in Splunk On-Call.";
 
@@ -660,6 +660,7 @@ pub fn to_levels(
                 person_source_ids: Vec::new(),
                 team_source_ids: Vec::new(),
                 schedule_source_ids: Vec::new(),
+                rotation_keys_by_schedule: BTreeMap::new(),
             });
         }
         let Some(level) = levels.last_mut() else {
@@ -834,6 +835,7 @@ mod tests {
             person_source_ids: strings(people),
             team_source_ids: Vec::new(),
             schedule_source_ids: strings(schedules),
+            rotation_keys_by_schedule: BTreeMap::new(),
         }
     }
 

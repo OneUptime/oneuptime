@@ -63,7 +63,7 @@ Il report conta ciò che è stato creato, invitato e non importato, ed elenca og
 | Ruoli degli incidenti | Ruoli degli incidenti | Il ruolo principale corrisponde al Comandante dell'incidente di OneUptime, e gli altri ruoli vengono creati. OneUptime registra chi ha dichiarato ogni incidente, quindi il ruolo di segnalatore non serve. |
 | Campi personalizzati | Campi personalizzati dell'incidente | I campi a selezione singola diventano elenchi a discesa, quelli a selezione multipla elenchi a discesa a selezione multipla, quelli di testo e di link testo e quelli numerici numeri, con le loro opzioni. |
 
-Una rotazione con più persone reperibili contemporaneamente diventa una pianificazione di OneUptime per ogni persona reperibile, perché una pianificazione di OneUptime ha una sola persona reperibile alla volta. Ogni policy di reperibilità che avvisava la pianificazione le avvisa tutte.
+Una rotazione con più persone reperibili contemporaneamente diventa una pianificazione di OneUptime per ogni persona reperibile, perché una pianificazione di OneUptime ha una sola persona reperibile alla volta. Ogni policy di reperibilità che avvisava la pianificazione le avvisa tutte. Un passaggio che avvisa una sola rotazione di una pianificazione avvisa solo le pianificazioni di OneUptime che quella rotazione è diventata, e l'anteprima indica quando nella stessa pianificazione ci sono anche altre rotazioni.
 
 ## Cosa non viene importato
 
