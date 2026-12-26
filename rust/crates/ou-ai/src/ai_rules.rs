@@ -807,7 +807,7 @@ pub struct TelemetryWork {
 /// The repositories that rules allow together, given what each of them names
 /// (`getCodeRepositoryAllowance`): every connected one where a rule names none, and none
 /// without a rule.
-fn repositories_named<'r>(
+pub(crate) fn repositories_named<'r>(
     rules: impl IntoIterator<Item = &'r Vec<String>>,
 ) -> CodeRepositoryAllowance {
     let named: Vec<Value> = rules
@@ -820,16 +820,26 @@ fn repositories_named<'r>(
 /// The external MCP servers that rules allow together, given what each of them names
 /// (`getExternalMcpServerAllowance`): every one of the project's where a rule names none, and
 /// none without a rule.
-fn mcp_servers_named<'r>(rules: impl IntoIterator<Item = &'r HashSet<Uuid>>) -> McpServerAllowance {
+pub(crate) fn mcp_servers_named<'r, S>(rules: impl IntoIterator<Item = S>) -> McpServerAllowance
+where
+    S: IntoIterator<Item = &'r Uuid>,
+{
     let mut named = HashSet::new();
     for servers in rules {
-        if servers.is_empty() {
+        let mut servers = servers.into_iter().peekable();
+        if servers.peek().is_none() {
             return McpServerAllowance::Every;
         }
-        named.extend(servers.iter().copied());
+        named.extend(servers.copied());
     }
     McpServerAllowance::Only(named)
 }
+
+/// The code repositories that the rule `r` of a statement names, but for deleted ones.
+pub(crate) const NAMED_CODE_REPOSITORIES: &str = r#"ARRAY(SELECT c."_id" FROM "AutoRemediationRuleCodeRepository" j
+                          JOIN "CodeRepository" c ON c."_id" = j."codeRepositoryId"
+                         WHERE j."autoRemediationRuleId" = r."_id" AND c."deletedAt" IS NULL
+                         ORDER BY c."_id") AS "codeRepositoryIds""#;
 
 /// The external MCP servers that the rule `r` of a statement names, but for deleted ones.
 const NAMED_MCP_SERVERS: &str = r#"ARRAY(SELECT m."_id" FROM "AutoRemediationRuleExternalMcpServer" j
@@ -851,10 +861,7 @@ pub async fn telemetry_rules(
                          WHERE "autoRemediationRuleId" = r."_id") AS "serviceIds",
                   ARRAY(SELECT "labelId" FROM "AutoRemediationRuleServiceLabel"
                          WHERE "autoRemediationRuleId" = r."_id") AS "serviceLabelIds",
-                  ARRAY(SELECT c."_id" FROM "AutoRemediationRuleCodeRepository" j
-                          JOIN "CodeRepository" c ON c."_id" = j."codeRepositoryId"
-                         WHERE j."autoRemediationRuleId" = r."_id" AND c."deletedAt" IS NULL
-                         ORDER BY c."_id") AS "codeRepositoryIds",
+                  {NAMED_CODE_REPOSITORIES},
                   {NAMED_MCP_SERVERS}
              FROM "AutoRemediationRule" r
             WHERE r."projectId" = $1 AND r."triggerEntityType" = $2
@@ -1041,10 +1048,7 @@ pub async fn investigation_rules(
         r#"SELECT r."_id", r."name", r."onlyIfOpenAfterMinutes", r."llmProviderId",
                   r."aiContext",
                   {NAMED_MCP_SERVERS},
-                  ARRAY(SELECT c."_id" FROM "AutoRemediationRuleCodeRepository" j
-                          JOIN "CodeRepository" c ON c."_id" = j."codeRepositoryId"
-                         WHERE j."autoRemediationRuleId" = r."_id" AND c."deletedAt" IS NULL
-                         ORDER BY c."_id") AS "codeRepositoryIds",
+                  {NAMED_CODE_REPOSITORIES},
                   {}
              FROM "AutoRemediationRule" r
             WHERE r."projectId" = $1 AND r."triggerEntityType" = $2
@@ -1323,10 +1327,7 @@ pub async fn pull_request_rules(
         let sql = format!(
             r#"SELECT r."_id", r."name", r."fixes", r."openCodeFixPullRequests",
                       r."openTelemetryPullRequests", r."llmProviderId",
-                      ARRAY(SELECT c."_id" FROM "AutoRemediationRuleCodeRepository" j
-                              JOIN "CodeRepository" c ON c."_id" = j."codeRepositoryId"
-                             WHERE j."autoRemediationRuleId" = r."_id" AND c."deletedAt" IS NULL
-                             ORDER BY c."_id") AS "codeRepositoryIds",
+                      {NAMED_CODE_REPOSITORIES},
                       {}
                  FROM "AutoRemediationRule" r
                 WHERE r."projectId" = $1 AND r."triggerEntityType" = $2

@@ -1458,13 +1458,13 @@ async fn lasting_fix_and_mcp_rollback_live_pg_http() -> TestResult {
         "expected redactedPrivateRecord in {priv_plan}"
     );
 
-    // Turn automatic PR policy off so lasting_fix falls back to repositories_of_rule!
+    // Turn automatic PR policy off, so what the fix's own rule names decides.
     sqlx::query(
         r#"UPDATE "Project" SET "enableAutomaticIncidentRemediation" = FALSE, "enableAutomaticAlertRemediation" = FALSE WHERE "_id" = $1"#,
     )
     .bind(project_id).execute(&pool).await?;
 
-    // Deleted auto_remediation_rule_id -> repositories_of_rule -> NO_CODE_REPOSITORY -> NoMatchingRepository!
+    // The fix's rule was deleted: no repository.
     let mut del_rule_sug = cap_sug.clone();
     del_rule_sug.id = Uuid::new_v4();
     del_rule_sug.auto_remediation_rule_id = Some(Uuid::new_v4());
@@ -1478,7 +1478,7 @@ async fn lasting_fix_and_mcp_rollback_live_pg_http() -> TestResult {
         LastingFixOutcome::Skipped(LastingFixSkip::NoMatchingRepository)
     );
 
-    // Existing AutoRemediationRule with AutoRemediationRuleCodeRepository + Alert subject -> covers repositories_of_rule Ok(Some) + tell(ProductKey::Alerts)!
+    // The fix's rule names the repository, and the fix is an alert's.
     let lf_rule = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "AutoRemediationRule" ("_id", version, "projectId", name, "triggerEntityType", "isEnabled", fixes, "remediationAction", "executionMode")

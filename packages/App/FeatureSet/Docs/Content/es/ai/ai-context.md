@@ -53,7 +53,7 @@ Escribe lo que le contarías a alguien que se acaba de unir al equipo:
 Una regla de IA puede tener sus propias notas sobre los incidentes o las alertas que coinciden con ella: los servicios de un producto, sus responsables, dónde están sus logs. Escríbelas en el campo **Contexto de IA** de la regla, en **Más campos**, después de **Proveedor de LLM**. Una regla que solo ejecuta sus runbooks cada vez no le pide nada a OneUptime AI, así que no tiene contexto de IA que escribir.
 
 - Una investigación lee las notas del proyecto y luego las de cada regla de IA habilitada que investiga y coincide con el incidente o la alerta, en el orden de los nombres de las reglas.
-- Una corrección lee las notas del proyecto y luego las de su propia regla.
+- Una corrección lee las notas del proyecto y luego las de su propia regla. Una corrección mediante el agente de IA en un clúster o un host lee las de cada regla coincidente que corrige con OneUptime AI, en el orden de los nombres de las reglas.
 - La conversación sobre un incidente o una alerta lee las mismas notas que su investigación.
 
 ## Qué lo lee

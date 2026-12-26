@@ -53,7 +53,7 @@ Escreva o que você contaria a alguém que acabou de entrar na equipe:
 Uma regra de IA pode ter notas próprias sobre os incidentes ou alertas que ela abrange: os serviços de um produto, os responsáveis por eles, onde ficam os logs. Escreva-as no campo **Contexto de IA** da regra, em **Mais campos**, depois de **Provedor LLM**. Uma regra que só executa os seus runbooks todas as vezes não pede nada à OneUptime AI, então não tem contexto de IA para escrever.
 
 - Uma investigação lê as notas do projeto e depois as de cada regra de IA habilitada que investiga e corresponde ao incidente ou ao alerta, na ordem dos nomes das regras.
-- Uma correção lê as notas do projeto e depois as da sua própria regra.
+- Uma correção lê as notas do projeto e depois as da sua própria regra. Uma correção por meio do agente de IA em um cluster ou host lê as de cada regra correspondente que corrige com a OneUptime AI, na ordem dos nomes das regras.
 - A conversa sobre um incidente ou um alerta lê as mesmas notas que a investigação dele.
 
 ## O que o lê

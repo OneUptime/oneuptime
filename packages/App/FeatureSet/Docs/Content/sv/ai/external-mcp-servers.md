@@ -133,7 +133,7 @@ Varje AI-regel kan nämna de MCP-servrar som OneUptime AI får använda för det
 - **Ingen vald** – alla projektets påslagna servrar.
 - **Några valda** – bara de. På en AI-regel som åtgärdar utan att fråga är det också att nämna dess servrar som låter OneUptime AI göra deras ändringar utan att fråga.
 
-När flera regler som utreder matchar får OneUptime AI använda varje server som någon av dem tillåter; om reglerna inte kan läsas använder utredningen ingen MCP-server alls. En utredning som någon startar på en incident eller ett larm som ingen regel matchar får använda alla. Varje matchande regel som åtgärdar tar fram sin egen åtgärd via sina servrar, och de regler som inte nämner någon delar på en åtgärd via alla.
+När flera regler som utreder matchar får OneUptime AI använda varje server som någon av dem tillåter; om reglerna inte kan läsas använder utredningen ingen MCP-server alls. En utredning som någon startar på en incident eller ett larm som ingen regel matchar får använda alla. Varje matchande regel som åtgärdar tar fram sin egen åtgärd via sina servrar, och de regler som inte nämner någon delar på en åtgärd via alla. En åtgärd genom AI-agenten på ett kluster eller en värd får läsa via varje server som någon matchande regel som åtgärdar med OneUptime AI tillåter.
 
 ## Säkerhet
 
