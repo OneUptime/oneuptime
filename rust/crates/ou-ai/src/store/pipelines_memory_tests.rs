@@ -573,16 +573,21 @@ async fn in_memory_pipeline_store_covers_remediation_code_fix_prs_agents_insight
 
     assert!(store.link_run_to_repository("cf-1", "repo-1").await?);
     assert!(!store.link_run_to_repository("missing", "repo-1").await?);
-    assert!(
-        store
-            .agent_holds_active_code_fix_run("runner-1", "proj-1", Some("exc-1"))
-            .await?
-    );
-    assert!(
-        !store
-            .agent_holds_active_code_fix_run("runner-1", "proj-1", Some("other"))
-            .await?
-    );
+    for (exception_id, code_repository_id, held) in [
+        (Some("exc-1"), None, Some("cf-1")),
+        (Some("exc-1"), Some("repo-1"), Some("cf-1")),
+        (Some("other"), None, None),
+        (None, Some("repo-2"), None),
+    ] {
+        let run = store
+            .active_code_fix_run_of_agent("runner-1", "proj-1", exception_id, code_repository_id)
+            .await?;
+        assert_eq!(
+            run.as_deref(),
+            held,
+            "{exception_id:?} {code_repository_id:?}"
+        );
+    }
 
     // Seed exceptions, repos, agents, runners, GitHub installation
     store.seed_exception(CodeFixExceptionDetails {

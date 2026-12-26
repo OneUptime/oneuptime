@@ -1496,16 +1496,19 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         Ok(None)
     }
 
-    /// Whether `agent_id` currently holds an active (`Running`) `CodeFix` run in `project_id`
-    /// (optionally bound to `exception_id`), mirroring Node's `AIAgentDataAPI.holdsRunOfProject`.
-    async fn agent_holds_active_code_fix_run(
+    /// The active (`Running`) `CodeFix` run that `agent_id` holds in `project_id`, for a worker
+    /// that names none (Node's `AIAgentDataAPI.holdsRunOfProject`): a fix of `exception_id`, where
+    /// one is given; in `code_repository_id`, where one is given, or without a repository yet. Of
+    /// several it is the one in that repository, or else the last that was started.
+    async fn active_code_fix_run_of_agent(
         &self,
         agent_id: &str,
         project_id: &str,
         exception_id: Option<&str>,
-    ) -> Result<bool, DbError> {
-        let _ = (agent_id, project_id, exception_id);
-        Ok(false)
+        code_repository_id: Option<&str>,
+    ) -> Result<Option<String>, DbError> {
+        let _ = (agent_id, project_id, exception_id, code_repository_id);
+        Ok(None)
     }
 
     /// Lists non-deleted `"CodeRepository"` rows for `project_id`.

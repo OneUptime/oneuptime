@@ -1341,14 +1341,15 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
         Ok(self.tables.read().exceptions.get(exception_id).cloned())
     }
 
-    async fn agent_holds_active_code_fix_run(
+    async fn active_code_fix_run_of_agent(
         &self,
         agent_id: &str,
         project_id: &str,
         exception_id: Option<&str>,
-    ) -> Result<bool, DbError> {
+        code_repository_id: Option<&str>,
+    ) -> Result<Option<String>, DbError> {
         let tables = self.tables.read();
-        Ok(tables.runs.values().any(|run| {
+        let held = tables.runs.values().filter(|run| {
             run.project_id.eq_ignore_ascii_case(project_id)
                 && run.run_type.eq_ignore_ascii_case("CodeFix")
                 && (run.status.eq_ignore_ascii_case("Running")
@@ -1362,7 +1363,13 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
                         .as_deref()
                         .is_some_and(|id| id.eq_ignore_ascii_case(eid))
                 })
-        }))
+                && code_repository_id.is_none_or(|asked| {
+                    let works_in = run.code_repository_id.as_deref();
+                    works_in.is_none_or(|id| id.eq_ignore_ascii_case(asked))
+                })
+        });
+        let held = held.max_by_key(|run| (run.code_repository_id.is_some(), run.started_at));
+        Ok(held.map(|run| run.id.clone()))
     }
 
     async fn list_project_code_repositories(
