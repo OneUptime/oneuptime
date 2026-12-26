@@ -63,14 +63,14 @@ impl AuditEmitter for CapturingAuditEmitter {
     }
 }
 
-struct TestHarness {
-    app: Router,
-    resolver: Arc<InMemoryAuthResolver>,
+pub(super) struct TestHarness {
+    pub(super) app: Router,
+    pub(super) resolver: Arc<InMemoryAuthResolver>,
     cache: Arc<dyn CacheBackend>,
     audit: Arc<CapturingAuditEmitter>,
 }
 
-async fn build_harness(pool: PgPool, project_id: Uuid) -> TestResult<TestHarness> {
+pub(super) async fn build_harness(pool: PgPool, project_id: Uuid) -> TestResult<TestHarness> {
     let resolver = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
     resolver.add_project(ProjectAuthState {
         project_id: project_id.to_string(),
@@ -126,7 +126,7 @@ async fn build_harness(pool: PgPool, project_id: Uuid) -> TestResult<TestHarness
     })
 }
 
-async fn seed_project(pool: &PgPool, name: &str) -> TestResult<Uuid> {
+pub(super) async fn seed_project(pool: &PgPool, name: &str) -> TestResult<Uuid> {
     let id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "isBlocked", "enableAi",
@@ -157,7 +157,7 @@ async fn seed_user(pool: &PgPool, email: &str, name: &str) -> TestResult<Uuid> {
     Ok(id)
 }
 
-async fn seed_label(pool: &PgPool, project_id: Uuid, name: &str) -> TestResult<Uuid> {
+pub(super) async fn seed_label(pool: &PgPool, project_id: Uuid, name: &str) -> TestResult<Uuid> {
     let id = Uuid::new_v4();
     sqlx::query(
         r##"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
@@ -172,7 +172,7 @@ async fn seed_label(pool: &PgPool, project_id: Uuid, name: &str) -> TestResult<U
     Ok(id)
 }
 
-fn register_user(
+pub(super) fn register_user(
     resolver: &InMemoryAuthResolver,
     project_id: Uuid,
     user_id: Uuid,
@@ -205,7 +205,7 @@ fn register_user(
     Ok(jwt)
 }
 
-async fn post_user(
+pub(super) async fn post_user(
     app: &Router,
     path: &str,
     jwt: &str,
@@ -1262,11 +1262,7 @@ async fn r3_t2_05_per_record_rbac_openstack_network_inventory_and_connection_pro
             1,
             "{tag} needs-attention must only see host_a: {attn}"
         );
-        let seen_id = hosts[0]["_id"]
-            .as_str()
-            .or_else(|| hosts[0]["id"].as_str())
-            .unwrap_or("");
-        assert_eq!(seen_id, host_a.to_string());
+        assert_eq!(hosts[0]["_id"], host_a.to_string());
     }
 
     // Latency matrix for label_a_jwt sees ONLY mon_a, never mon_b.

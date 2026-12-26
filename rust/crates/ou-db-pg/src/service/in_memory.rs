@@ -245,6 +245,16 @@ pub(super) fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePr
         ScopePredicate::AllColumnsNull(cols) => cols
             .iter()
             .all(|col| row.get(col).is_none_or(Value::is_null)),
+        ScopePredicate::AboveOtherColumnTimes {
+            column,
+            other,
+            times,
+        } => {
+            let number = |column: &str| row.get(column).and_then(Value::as_f64);
+            number(column)
+                .zip(number(other))
+                .is_some_and(|(value, other)| value > times * other)
+        }
         ScopePredicate::KeyLinkedToNoLabel {
             column,
             kinds,

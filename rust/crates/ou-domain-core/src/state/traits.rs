@@ -1054,20 +1054,6 @@ pub trait NetworkInventoryStore: Send + Sync {
             })
         }))
     }
-    /// Evaluates hosts needing attention across Node's 10 health conditions (`#14156`).
-    async fn list_hosts_needing_attention(
-        &self,
-        project_id: &str,
-    ) -> Result<(Vec<Value>, bool), DomainError> {
-        let hosts: Vec<Value> = self
-            .list_hosts(project_id)
-            .await?
-            .into_iter()
-            .filter(|h| h.needs_attention)
-            .map(|h| json!({ "id": h.id, "hostname": h.hostname, "reason": h.attention_reason }))
-            .collect();
-        Ok((hosts, false))
-    }
     /// Fetches a discovery import job.
     async fn get_discovery_import(
         &self,

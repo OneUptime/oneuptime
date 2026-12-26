@@ -121,6 +121,17 @@ pub enum ScopePredicate {
     /// All listed columns on the current table are `NULL` (Node's
     /// `ReadPermission.getGrantedLabelsCondition` unlinked-row branch).
     AllColumnsNull(Vec<String>),
+    /// The rows whose `column` is above another column of the same row times a factor (Node's
+    /// `QueryHelper.greaterThanOtherColumnTimes`): a host's load above twice its cores. A row
+    /// where either is empty is none of them.
+    AboveOtherColumnTimes {
+        /// The column compared (`"latestLoadAverage15m"`).
+        column: String,
+        /// The column it is compared with (`"cpuCores"`).
+        other: String,
+        /// The factor.
+        times: f64,
+    },
     /// The rows whose `column` names no record carrying one of `label_ids`, and the rows whose
     /// `column` is empty (Node's `QueryHelper.linkedToNoneInAnyManyToMany`): a block with labels
     /// on a model without labels of its own leaves out the rows naming a record that carries one
@@ -202,6 +213,17 @@ impl ScopePredicate {
                     parts.push(format!("{alias}.{qcol} IS NULL"));
                 }
                 Ok(format!("({})", parts.join(" AND ")))
+            }
+            Self::AboveOtherColumnTimes {
+                column,
+                other,
+                times,
+            } => {
+                let (column, other) = (quote_ident(column)?, quote_ident(other)?);
+                let p = binder.push(SqlParam::F64(*times));
+                Ok(format!(
+                    "({alias}.{column} > {p}::float8 * {alias}.{other})"
+                ))
             }
             Self::NotHasAnyLabel {
                 join_table,
