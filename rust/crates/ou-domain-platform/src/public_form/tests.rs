@@ -1011,7 +1011,7 @@ async fn live_pg_create_incident_maintenance_and_alert_targets_with_template_and
         })),
         ..FormRecord::default()
     };
-    let inc_inputs = pg_load_form_build_inputs(Some(&pool), &inc_form).await?;
+    let inc_inputs = pg_load_form_build_inputs(Some(&pool), &inc_form, None).await?;
     let inc_built = build_public_form(&inc_form, &inc_inputs, false);
     let mut inc_answers = Map::new();
     inc_answers.insert("f_title".into(), json!("API Outage"));
@@ -1109,7 +1109,7 @@ async fn live_pg_create_incident_maintenance_and_alert_targets_with_template_and
         })),
         ..FormRecord::default()
     };
-    let sm_inputs = pg_load_form_build_inputs(Some(&pool), &sm_form).await?;
+    let sm_inputs = pg_load_form_build_inputs(Some(&pool), &sm_form, None).await?;
     let sm_built = build_public_form(&sm_form, &sm_inputs, false);
     let mut sm_answers = Map::new();
     sm_answers.insert("s_title".into(), json!("DB Upgrade"));
@@ -1171,7 +1171,7 @@ async fn live_pg_create_incident_maintenance_and_alert_targets_with_template_and
         })),
         ..FormRecord::default()
     };
-    let alert_inputs = pg_load_form_build_inputs(Some(&pool), &alert_form).await?;
+    let alert_inputs = pg_load_form_build_inputs(Some(&pool), &alert_form, None).await?;
     let alert_built = build_public_form(&alert_form, &alert_inputs, false);
     let mut alert_answers = Map::new();
     alert_answers.insert("a_title".into(), json!("Disk Full"));

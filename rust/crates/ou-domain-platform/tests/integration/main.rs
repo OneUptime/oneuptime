@@ -36,6 +36,7 @@ mod hooked_platform;
 mod ical_shortlink_import_ops;
 mod import_query_conversion;
 mod jobs_from_the_queue;
+mod long_choice_lists_pg;
 mod matrix_answers_pg;
 mod message_queue_topology;
 mod mounting;

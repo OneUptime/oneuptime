@@ -184,7 +184,7 @@ pub(super) async fn status_page_get_form(
 ) -> Result<Response, PlatformError> {
     limit_embedded_form(&state, &headers, FormRateLimitBucket::Read, &form_id).await?;
     let embedded = resolve_embedded_form(&state, &headers, &status_page_id, &form_id).await?;
-    let inputs = pg_load_form_build_inputs(state.store.pg_pool(), &embedded.form).await?;
+    let inputs = pg_load_form_build_inputs(state.store.pg_pool(), &embedded.form, None).await?;
     let built = build_public_form(&embedded.form, &inputs, state.config.captcha.is_enabled());
     Ok(no_cache_json_response(built.public_json))
 }
@@ -722,7 +722,7 @@ pub(super) async fn form_public_get(
     if form.require_sign_in {
         require_signed_in_form_session(&state, &form, &headers).await?;
     }
-    let inputs = pg_load_form_build_inputs(state.store.pg_pool(), &form).await?;
+    let inputs = pg_load_form_build_inputs(state.store.pg_pool(), &form, None).await?;
     let built = build_public_form(&form, &inputs, state.config.captcha.is_enabled());
     Ok(no_cache_json_response(built.public_json))
 }
@@ -844,7 +844,7 @@ pub(super) async fn form_custom_domain_get(
     if form.require_sign_in {
         require_signed_in_form_session(&state, &form, &headers).await?;
     }
-    let inputs = pg_load_form_build_inputs(state.store.pg_pool(), &form).await?;
+    let inputs = pg_load_form_build_inputs(state.store.pg_pool(), &form, None).await?;
     let built = build_public_form(&form, &inputs, state.config.captcha.is_enabled());
     Ok(no_cache_json_response(built.public_json))
 }
