@@ -35,8 +35,8 @@ pub(super) use ou_db_ch::{
     ParamOptions, QuerySettings, Statement,
 };
 pub(super) use ou_telemetry::llm_calls::{
-    message_text, messages_in_json, newest_question, scalar_to_string, LLM_COMPLETION_EVENT_NAMES,
-    LLM_INFERENCE_DETAILS_EVENT_NAME, LLM_PROMPT_EVENT_NAMES,
+    is_app_context, message_text, messages_in_json, newest_question, scalar_to_string,
+    LLM_COMPLETION_EVENT_NAMES, LLM_INFERENCE_DETAILS_EVENT_NAME, LLM_PROMPT_EVENT_NAMES,
 };
 pub(super) use serde::{Deserialize, Serialize};
 pub(super) use serde_json::{json, Map, Value};
@@ -393,6 +393,9 @@ pub struct LlmTranscriptStep {
     pub call: LlmTranscriptCallMeta,
     /// Text body.
     pub text: String,
+    /// What the app told the AI beside the person's words, in a step that shows these.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub context: String,
     /// Extracted reasoning text.
     pub reasoning: String,
     /// Media attachments.
@@ -415,7 +418,8 @@ pub struct LlmTranscriptStep {
 pub struct LlmTranscript {
     /// Ordered transcript steps.
     pub steps: Vec<LlmTranscriptStep>,
-    /// Initial system prompt (`""` if none).
+    /// Initial system prompt, and what the app told the AI beside it when the question behind that
+    /// did not arrive (`""` if none).
     pub instructions: String,
     /// One-line title (first user question, max 140 chars).
     pub title: String,

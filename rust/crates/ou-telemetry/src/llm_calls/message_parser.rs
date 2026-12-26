@@ -129,9 +129,18 @@ pub(super) fn read_answer(row: &SpanItemV3) -> AnswerReading {
 
 /// The newest question of the person in the call's prompt, as [`newest_question`] cuts it. Read
 /// it off the row as it is stored, after scrub rules and pipelines: what they hid in the prompt
-/// is hidden here too.
+/// is hidden here too. When only what their app put before it arrived, it is the start of that:
+/// what was said is recorded.
 pub(crate) fn newest_question_of_row(row: &SpanItemV3) -> String {
-    newest_question(&SpanReader::of_row(row, PREVIEW_MAX_JSON_LENGTH).input())
+    let input = SpanReader::of_row(row, PREVIEW_MAX_JSON_LENGTH).input();
+    let question = newest_question(&input);
+    if !question.is_empty() {
+        return question;
+    }
+    let mut parts = input.iter().flat_map(|message| &message.parts);
+    parts
+        .find(|part| part.part_type == LlmMessagePartType::AppContext)
+        .map_or(question, |context| to_preview(&context.text))
 }
 
 /// The newest message the person sent, as one line of about 300 characters; empty when no
@@ -1507,6 +1516,7 @@ fn message_of_event(
         .get("finish_reason")
         .map(|value| value.scalar_text())
         .unwrap_or_default();
+    let message = message.or_role(default_role);
     Some(message.or_finish_reason(&finish_reason))
 }
 

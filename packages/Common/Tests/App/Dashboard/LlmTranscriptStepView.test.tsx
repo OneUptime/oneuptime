@@ -189,6 +189,32 @@ describe("what the person said", () => {
     expect(document.querySelector("img")).toBeNull();
   });
 
+  test("what the app added stands closed under their words", () => {
+    renderStep(
+      makeStep(LlmTranscriptStepType.UserMessage, {
+        text: "What is in docs?",
+        context: "This is the Gemini CLI.\nToday's date is Friday.",
+      }),
+    );
+
+    const context: HTMLElement = screen.getByTestId("llm-step-context");
+
+    expect(screen.getByTestId("llm-step-text").textContent).toBe(
+      "What is in docs?",
+    );
+    expect(context).not.toHaveAttribute("open");
+    expect(context.querySelector("summary")).toHaveTextContent(
+      "Context the app added",
+    );
+    expect(context).toHaveTextContent("Today's date is Friday.");
+  });
+
+  test("a message the app added nothing to has nothing under it", () => {
+    renderStep(makeStep(LlmTranscriptStepType.UserMessage, { text: "Hi" }));
+
+    expect(screen.queryByTestId("llm-step-context")).not.toBeInTheDocument();
+  });
+
   test("a very long message is folded behind Show more", () => {
     const long: string = `${"word ".repeat(400)}END`;
 
