@@ -84,7 +84,7 @@ A self-hosted install has its own host in place of `oneuptime.com`.
 `[*]` reads every alert of a notification, so a notification of three alerts can open three incidents. Up to **Max incidents per request** alerts of one notification are read (`100` unless you change it). When more than 50 of them need a new incident at once, the first 50 get their own, and one more incident opens for the rest: its description names them, and it resolves with the last of them. Each alert's own `status` decides what happens to its incident: when one alert of a notification is resolved and two still fire, only the resolved alert's incident is closed. See [Receiving alerts from another system](/docs/monitor/incoming-request-monitor#receiving-alerts-from-another-system) for what each setting does.
 
 > [!WARNING]
-> Group by a value that differs from alert to alert inside one notification. Alertmanager's `fingerprint` is a hash of an alert's whole label set, so it always does. A label in your route's `group_by` never does: it is what puts the alerts in one notification. Grouping by `requestBody.alerts[*].labels.alertname` with the route below folds every alert of a notification into one incident, which takes the first alert's status.
+> Group by a value that is each alert's own. Alertmanager's `fingerprint` is one: it is a hash of an alert's whole label set. Alerts that share a value, such as `requestBody.alerts[*].labels.alertname`, share one incident. It stays open while one of them in the notification still fires. But OneUptime judges each notification by itself: with the route below, which sends each `instance` in a notification of its own, the recovery on one server resolves the incident while the alert still fires on another. Group by such a label only when your route puts all alerts that share it in one notification.
 
 On an OpenStack cloud, link the monitor to the cloud as well. An Incoming Request monitor's own settings name no cloud, so its incidents would reach **Incidents** and not the cloud. Open the monitor's **Overview → Linked Resources** and add the OpenStack cloud: each incident is then on that cloud's **Incidents** page too. [OpenStack by Deployment Tool](/docs/telemetry/openstack-deployment-tools) has the receiver for each tool that runs an Alertmanager, in the place that tool reads it from.
 
@@ -265,7 +265,6 @@ When the watchdog alert has not arrived for ten minutes, the watchdog monitor go
 - Check that no receiver sets `send_resolved: false`: Alertmanager then never sends a recovery.
 - The criteria's incident needs **Auto Resolve Incident**, under **More fields**.
 - **Field that signals recovery** must be `requestBody.alerts[*].status`, and **Value that means recovered** exactly `resolved`. The comparison is case-sensitive.
-- The alerts of a notification past **Max incidents per request** are not read at all, so their recoveries are missed too.
 - A recovery skipped because too many notifications were waiting (see below) leaves its incident open for good: Alertmanager repeats firing alerts, but never a recovery. Resolve such an incident by hand.
 :::
 
@@ -282,7 +281,7 @@ A reference to a field the notification does not have is left as written, braces
 :::
 
 :::details Too many incidents
-Group your route by fewer labels, or raise `group_interval`, so Alertmanager sends related alerts together. Lowering **Max incidents per request** caps the incidents of one notification, but the alerts past the cap are not read, so their recoveries are missed too.
+Group your route by fewer labels, or raise `group_interval`, so Alertmanager sends related alerts together. Lowering **Max incidents per request** caps the incidents of one notification, but the firing alerts past the cap open none, so nobody is paged for them.
 :::
 
 :::details A burst of notifications

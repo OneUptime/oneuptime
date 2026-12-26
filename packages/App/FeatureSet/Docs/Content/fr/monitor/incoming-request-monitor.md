@@ -367,7 +367,7 @@ Le regroupement appartient au critère dans lequel il est activé. Les autres cr
 
 Les chemins doivent commencer par le préfixe littéral `requestBody.`. Un chemin sans lui — `alerts[*].labels.alertname` — ne trouve de valeur dans aucune requête. L'enveloppe `{{ }}` est facultative : `requestBody.status` et `{{requestBody.status}}` se comportent de la même façon.
 
-- `[*]` se déploie sur un tableau — un incident par valeur **différente**. Deux éléments qui donnent la même valeur fusionnent en un seul incident, dont l'état (déclenché/résolu) est pris sur le **premier** élément correspondant. **Seul le premier `[*]` d'un chemin est un joker** ; `requestBody.groups[*].alerts[*].name` ne correspond à rien.
+- `[*]` se déploie sur un tableau — un incident par valeur **différente**. Les éléments qui ont la même valeur partagent un incident : il s'ouvre et reste ouvert tant que **l'un** d'eux est encore déclenché, et se résout quand **tous** ceux de la charge utile sont rétablis. **Seul le premier `[*]` d'un chemin est un joker** ; `requestBody.groups[*].alerts[*].name` ne correspond à rien.
 - `[0]` et `[last]` sélectionnent un seul élément, et peuvent suivre un `[*]`.
 - Les valeurs objet et tableau, les chaînes vides et les valeurs nulles sont ignorées. `0` et `false` sont des clés valides.
 - Le corps doit être un objet JSON ; une charge utile dont le niveau supérieur est un tableau n'est pas regroupée.
@@ -393,7 +393,7 @@ Une alerte que vous ajoutez vous-même à un critère commence elle aussi avec *
 
 Un rétablissement ne résout que les incidents et les alertes du critère qui le lit : celui dont **Champ qui signale le rétablissement** et **Valeur qui signifie rétabli** correspondent à la charge utile. Les incidents et les alertes d'un autre critère pour la même valeur restent ouverts, et ceux d'un critère qui laisse ces champs vides se résolvent à la main.
 
-**Incidents max par requête** plafonne l'extraction, pas seulement la création. Les clés au-delà du plafond sont aussi invisibles pour le rétablissement : dans une charge utile portant plus de clés différentes que le plafond, une alerte qui signale `resolved` au-delà de celui-ci ne fermera pas son incident.
+**Incidents max par requête** limite le nombre de valeurs d'une charge utile qui peuvent ouvrir un incident : les premières qui sont déclenchées, dans l'ordre de la charge utile. Une valeur compte une fois, quel que soit le nombre d'éléments qui l'ont. Les valeurs rétablies ne comptent pas, et leurs incidents sont résolus où qu'elles se trouvent dans la charge utile. Quand davantage de valeurs sont déclenchées, rien de nouveau ne s'ouvre pour les autres, et la carte **Résumé du moniteur** indique combien elles sont.
 
 > [!NOTE]
 > Un moniteur dont un critère regroupe par un champ de la charge utile évalue chaque requête qu'il reçoit, une à la fois et dans l'ordre d'arrivée : une rafale d'alertes et de rétablissements ouvre et résout donc l'incident et l'alerte de chaque valeur. Jusqu'à 1 000 requêtes, ou 16 Mo, attendent d'être évaluées ; au-delà, les plus anciennes en attente sont sautées, et la carte **Résumé du moniteur** indique combien. Elle indique aussi la limite atteinte, et une installation auto-hébergée peut modifier les deux : voir [Notes pour l'auto-hébergement](#notes-pour-lauto-hébergement). Un moniteur sans regroupement n'évalue que la plus récente des requêtes qui l'attendent.

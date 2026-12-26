@@ -84,7 +84,7 @@ Una instalación autoalojada tiene su propio host en lugar de `oneuptime.com`.
 `[*]` lee cada alerta de una notificación, así que una notificación de tres alertas puede abrir tres incidentes. De una notificación se leen como máximo las alertas que permite **Máximo de incidentes por solicitud** (`100` salvo que lo cambies). Cuando más de 50 de ellas necesitan un incidente nuevo a la vez, las 50 primeras reciben el suyo, y se abre un incidente más para el resto: su descripción las nombra, y se resuelve con la última de ellas. El `status` propio de cada alerta decide qué pasa con su incidente: cuando una alerta de una notificación se resuelve y dos siguen disparándose, solo se cierra el incidente de la alerta resuelta. Consulta [Recibir alertas de otro sistema](/docs/monitor/incoming-request-monitor#recibir-alertas-de-otro-sistema) para ver qué hace cada ajuste.
 
 > [!WARNING]
-> Agrupa por un valor que cambie de una alerta a otra dentro de una notificación. El `fingerprint` de Alertmanager es un hash de todo el conjunto de etiquetas de una alerta, así que siempre cambia. Una etiqueta del `group_by` de tu ruta nunca cambia: es lo que pone las alertas en una misma notificación. Agrupar por `requestBody.alerts[*].labels.alertname` con la ruta de abajo junta todas las alertas de una notificación en un incidente, que toma el estado de la primera alerta.
+> Agrupa por un valor que sea propio de cada alerta. El `fingerprint` de Alertmanager lo es: es un hash de todo el conjunto de etiquetas de una alerta. Las alertas que comparten un valor, como `requestBody.alerts[*].labels.alertname`, comparten un incidente. Sigue abierto mientras una de ellas siga disparándose en la notificación. Pero OneUptime evalúa cada notificación por separado: con la ruta de abajo, que envía cada `instance` en su propia notificación, la recuperación en un servidor resuelve el incidente mientras la alerta sigue disparándose en otro. Agrupa por una etiqueta así solo cuando tu ruta ponga en una misma notificación todas las alertas que la comparten.
 
 En una nube OpenStack, vincula también el monitor a la nube. Los ajustes propios de un monitor de solicitudes entrantes no nombran ninguna nube, así que sus incidentes llegarían a **Incidentes** y no a la nube. Abre **Vista general → Recursos vinculados** del monitor y añade la nube OpenStack: cada incidente aparece entonces también en la página **Incidentes** de esa nube. [OpenStack por herramienta de despliegue](/docs/telemetry/openstack-deployment-tools) tiene el receptor para cada herramienta que ejecuta un Alertmanager, en el lugar desde donde esa herramienta lo lee.
 
@@ -265,7 +265,6 @@ Cuando la alerta de vigilancia lleva diez minutos sin llegar, el monitor de vigi
 - Comprueba que ningún receptor configure `send_resolved: false`: entonces Alertmanager nunca envía una recuperación.
 - El incidente del criterio necesita **Resolver incidente automáticamente**, en **Más campos**.
 - **Campo que indica la recuperación** debe ser `requestBody.alerts[*].status`, y **Valor que significa recuperado** exactamente `resolved`. La comparación distingue mayúsculas y minúsculas.
-- Las alertas de una notificación por encima del **Máximo de incidentes por solicitud** no se leen en absoluto, así que sus recuperaciones también se pierden.
 - Una recuperación omitida porque esperaban demasiadas notificaciones (ver abajo) deja su incidente abierto para siempre: Alertmanager repite las alertas disparadas, pero nunca una recuperación. Resuelve ese incidente a mano.
 :::
 
@@ -282,7 +281,7 @@ Una referencia a un campo que la notificación no tiene se deja tal como está e
 :::
 
 :::details Demasiados incidentes
-Agrupa tu ruta por menos etiquetas, o sube `group_interval`, para que Alertmanager envíe juntas las alertas relacionadas. Bajar el **Máximo de incidentes por solicitud** limita los incidentes de una notificación, pero las alertas por encima del límite no se leen, así que sus recuperaciones también se pierden.
+Agrupa tu ruta por menos etiquetas, o sube `group_interval`, para que Alertmanager envíe juntas las alertas relacionadas. Bajar el **Máximo de incidentes por solicitud** limita los incidentes de una notificación, pero las alertas activas por encima del límite no abren ninguno, así que no se avisa a nadie de ellas.
 :::
 
 :::details Una ráfaga de notificaciones
