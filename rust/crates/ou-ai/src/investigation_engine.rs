@@ -768,7 +768,6 @@ impl ReportReader {
         request.store_content_previews = false;
         request.temperature = Some(0.0);
         request.request_retries = Some(0);
-        request.protect_request_parameters = true;
         request
     }
 
