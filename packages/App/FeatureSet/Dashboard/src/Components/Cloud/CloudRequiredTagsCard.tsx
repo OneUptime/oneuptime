@@ -1,7 +1,10 @@
 import CloudRequiredTag from "Common/Models/DatabaseModels/CloudRequiredTag";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import { parseCloudTagAllowedValues } from "Common/Types/Cloud/CloudRequiredTags";
+import {
+  CLOUD_REQUIRED_TAG_ALLOWED_VALUES_ERROR,
+  parseCloudTagAllowedValues,
+} from "Common/Types/Cloud/CloudRequiredTags";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -12,6 +15,7 @@ import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import Fields from "Common/UI/Components/Forms/Types/Fields";
+import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import Pill from "Common/UI/Components/Pill/Pill";
@@ -72,7 +76,7 @@ export const TAG_KEY_FIELD_DESCRIPTION: string = translationKey(
 );
 export const ALLOWED_VALUES_FIELD: string = translationKey("Allowed Values");
 export const ALLOWED_VALUES_FIELD_DESCRIPTION: string = translationKey(
-  "Separated by commas or one a line, whatever their case. * and ? make a pattern: prod-* takes prod-eu. Empty: any value.",
+  "Separated by commas or one a line, whatever their case. * and ? make a pattern: prod-* takes prod-eu. At most 100 values, each at most 256 characters. Empty: any value.",
 );
 export const ACCOUNT_FIELD: string = translationKey("Account");
 export const ACCOUNT_FIELD_DESCRIPTION: string = translationKey(
@@ -246,6 +250,16 @@ const CloudRequiredTagsCard: FunctionComponent<ComponentProps> = (
       required: false,
       placeholder: "payments, search, platform-*",
       dataTestId: "cloud-required-tag-values",
+      customValidation: (
+        values: FormValues<RequiredTagFormValues>,
+      ): string | null => {
+        try {
+          parseCloudTagAllowedValues(values.allowedValuesText || "");
+          return null;
+        } catch {
+          return CLOUD_REQUIRED_TAG_ALLOWED_VALUES_ERROR;
+        }
+      },
     },
   ];
 
@@ -285,18 +299,17 @@ const CloudRequiredTagsCard: FunctionComponent<ComponentProps> = (
   const save: (values: RequiredTagFormValues) => Promise<void> = async (
     values: RequiredTagFormValues,
   ): Promise<void> => {
-    const data: ReturnType<typeof fromRequiredTagFormValues> =
-      fromRequiredTagFormValues({
-        ...values,
-        cloudAccountId: fixedAccountId
-          ? fixedAccountId.toString()
-          : values.cloudAccountId,
-      });
-
     setIsSaving(true);
     setSaveError("");
 
     try {
+      const data: ReturnType<typeof fromRequiredTagFormValues> =
+        fromRequiredTagFormValues({
+          ...values,
+          cloudAccountId: fixedAccountId
+            ? fixedAccountId.toString()
+            : values.cloudAccountId,
+        });
       if (editing && editing !== "new" && editing.id) {
         await ModelAPI.updateById<CloudRequiredTag>({
           modelType: CloudRequiredTag,
