@@ -2,15 +2,21 @@
 //! heading, in Node's order: the Rust table is held to Node's
 //! `NotificationEmailRollupCategory.ts` (`ROLLUP_CATEGORY_BY_EVENT_TYPE`,
 //! `ROLLUP_CATEGORY_LABEL`, `ROLLUP_CATEGORY_ORDER`), with the event types'
-//! words read from `NotificationSettingEventType.ts`.
+//! words read from `NotificationSettingEventType.ts`. The emails that never
+//! roll up are those of `NotificationEmailRollupPolicy.ts`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use chrono::Utc;
+use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::rollup_category::{
-    rollup_category_for_event, rollup_category_label, rollup_category_rank,
-    ROLLUP_CATEGORY_BY_EVENT_TYPE, ROLLUP_CATEGORY_LABEL, ROLLUP_CATEGORY_ORDER,
+    may_roll_up, rollup_category_for_event, rollup_category_label, rollup_category_rank,
+    NEVER_ROLLED_UP_EVENT_TYPES, ROLLUP_CATEGORY_BY_EVENT_TYPE, ROLLUP_CATEGORY_LABEL,
+    ROLLUP_CATEGORY_ORDER,
 };
+use ou_notifications::telephony_config::{record_or_defer_owner_email, EmailRollupDecision};
+use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -83,13 +89,15 @@ struct Node {
     order: Vec<String>,
 }
 
-fn node() -> TestResult<Node> {
+/// The words of each event type, by its member's name.
+fn event_words() -> TestResult<BTreeMap<String, String>> {
     let events = node_file("NotificationSettingEventType.ts")?;
-    let event_words = enum_values(between(
-        &events,
-        "enum NotificationSettingEventType",
-        "\n}",
-    )?);
+    let members = between(&events, "enum NotificationSettingEventType", "\n}")?;
+    Ok(enum_values(members))
+}
+
+fn node() -> TestResult<Node> {
+    let event_words = event_words()?;
     let rollup = node_file("NotificationEmailRollupCategory.ts")?;
     let categories = enum_values(between(&rollup, "export enum RollupCategory", "\n}")?);
     let value_of = |name: &str| -> TestResult<String> {
@@ -236,4 +244,89 @@ fn the_emails_filed_by_their_words_before_are_filed_as_node_filed_them() {
     ] {
         assert_eq!(rollup_category_for_event(event), category, "{event}");
     }
+}
+
+#[test]
+fn what_cannot_wait_is_what_node_never_rolled_up() -> TestResult {
+    let event_words = event_words()?;
+    let policy = node_file("NotificationEmailRollupPolicy.ts")?;
+    let list = between(
+        &policy,
+        "export const NEVER_ROLLED_UP_EVENT_TYPES",
+        "\n  ]);",
+    )?;
+    let never = names_after(list, "NotificationSettingEventType.")
+        .iter()
+        .map(|name| event_words.get(name).ok_or_else(|| format!("no {name}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(never.len(), 11);
+    assert_eq!(NEVER_ROLLED_UP_EVENT_TYPES, never);
+    for words in event_words.values() {
+        assert_eq!(may_roll_up(words), !never.contains(&words), "{words}");
+    }
+    assert!(!may_roll_up("Not an event type"));
+    Ok(())
+}
+
+/// Four emails of a category within half an hour go out one by one, and the next waits for others.
+/// What cannot wait goes out at once however many there were, and is none of the four.
+#[tokio::test]
+async fn what_cannot_wait_is_neither_held_back_nor_counted() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project, ada) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ($1::uuid, 1, 'Shop', $1::uuid::text)"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug")
+           VALUES ($1::uuid, 1, $1::uuid::text || '@example.com', $1::uuid::text)"#,
+    )
+    .bind(ada)
+    .execute(&pool)
+    .await?;
+    let (envelope, now) = (EmailEnvelope::default(), Utc::now());
+    let is_held_back = |event: &'static str| {
+        let (pool, envelope) = (&pool, &envelope);
+        async move {
+            let address = "ada@example.com";
+            let sent =
+                record_or_defer_owner_email(pool, project, ada, address, event, envelope, now);
+            sent.await == EmailRollupDecision::DeferredToRollup
+        }
+    };
+
+    // Both are about incidents.
+    const CHANGED: &str =
+        "Send incident state changed notification when I am the owner of the incident";
+    const MISSED: &str = "Send notification when an incident I own misses an SLA deadline";
+    for (event, waits) in [
+        (CHANGED, false),
+        (CHANGED, false),
+        (CHANGED, false),
+        (MISSED, false),
+        (CHANGED, false),
+        (MISSED, false),
+        (CHANGED, true),
+        (MISSED, false),
+        (CHANGED, true),
+    ] {
+        assert_eq!(is_held_back(event).await, waits, "{event}");
+    }
+    for event in NEVER_ROLLED_UP_EVENT_TYPES {
+        for _ in 0..5 {
+            assert!(!is_held_back(event).await, "{event}");
+        }
+    }
+    let counted: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "eventType" FROM "UserNotificationEmailRollupItem" WHERE "projectId" = $1"#,
+    )
+    .bind(project)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(counted, [CHANGED; 6]);
+    Ok(())
 }
