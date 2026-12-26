@@ -226,6 +226,7 @@ docker exec oneuptime-ceph-ai-agent wget -qO- http://127.0.0.1:3877/status
 | `client.oneuptime-ai's caps do not allow this change`                  | Give it the fixes caps (see [Allowing fixes](#allowing-fixes)), or leave that change to a person.                                                                                   |
 | `... this agent is read-only`                                          | Set `ONEUPTIME_AI_ALLOW_WRITES=true` in `.env` and `docker compose up -d`.                                                                                                          |
 | `Killed (timeout ...): ceph produced no output at all`                 | The monitors are unreachable, or the command needs an active mgr (`pg`, `df`, `osd df`, `crash`, `orch`, `balancer`): check `ceph mgr stat`.                                        |
+| `Killed (timeout ...). The change may already have reached ...`        | Ceph may still apply what the agent asked for: look at `ceph status` and `ceph health detail` before anybody makes the change again.                                                |
 | `This cluster has no orchestrator backend (cephadm)`                   | Normal on clusters not managed by cephadm (Proxmox, Rook, packages): OneUptime AI uses the other commands.                                                                          |
 
 ## Monitoring several clusters

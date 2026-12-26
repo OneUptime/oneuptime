@@ -2,10 +2,22 @@
 //! environment it gives govc (Node's `GovcExecutor` settings): the endpoint as the URL govc
 //! wants, never plain http:// (the agent never sends its vCenter password unencrypted), a user
 //! name or password written into the endpoint dropped (the agent logs in with the variables
-//! only), and the AI login pair only as a whole.
+//! only), and the AI login pair only as a whole. How it runs a command is here too; what a person
+//! can do about one that failed is in `failures`.
 
+use crate::host_ai::vcenter_endpoint_protected_targets;
+use crate::resource_ai::{
+    exec_result_from_capture, never_ran, refusal_prefix, GuardedCommand, ResourceAiConfig,
+    ResourceCommandExecutionResult, PROTECTED_TARGETS_ENV,
+};
+use crate::spawn_sandbox::{self, SandboxRequest};
 use ou_config::EnvSource;
+use ou_resource_policy::govc::govc_inventory_name;
+use ou_resource_policy::ResourceCommandTier;
 use std::path::Path;
+use std::time::Duration;
+
+mod failures;
 
 /// The collector's settings, shared through the same .env.
 pub const VCENTER_ENDPOINT_ENV: &str = "VCENTER_ENDPOINT";
@@ -325,6 +337,75 @@ impl GovcSettings {
         }
         env
     }
+}
+
+/// Runs one command the policy allowed on vCenter, its arguments exactly as judged. When it fails
+/// and a person can do something about that, the error says what.
+pub(crate) async fn execute(
+    env: &EnvSource,
+    guarded: &GuardedCommand,
+    binary: &str,
+    timeout: Duration,
+) -> ResourceCommandExecutionResult {
+    let settings = resolve_govc_settings(env);
+    if let Some(problem) = settings.configuration_problem() {
+        let refused = refusal_prefix(Some(guarded.resource_type));
+        return never_ran(format!(
+            "{refused}: it cannot reach vCenter as configured. {problem}"
+        ));
+    }
+    let request = SandboxRequest {
+        binary: binary.to_string(),
+        args: guarded.args.clone(),
+        private_dirs: vec![GOVMOMI_HOME_DIR_NAME.to_string()],
+        timeout,
+        max_output_bytes: spawn_sandbox::MAX_OUTPUT_BYTES,
+    };
+    let captured = spawn_sandbox::capture(&request, |paths| {
+        settings.environment(paths.job.home(), paths.private_dir(GOVMOMI_HOME_DIR_NAME))
+    })
+    .await;
+    let is_change = guarded.tier != ResourceCommandTier::Read;
+    let is_out_of_time = captured.timed_out;
+    let failure = failures::GovcFailure::of(&captured.stderr);
+    let kind = guarded.resource_type;
+    let mut result = exec_result_from_capture(kind, "govc", binary, timeout, captured);
+    if is_out_of_time {
+        let has_printed = result.has_printed();
+        let why = failures::describe_time_limit(&settings, timeout, is_change, has_printed);
+        result.error = Some(why);
+        return result;
+    }
+    result.with_advice(failure.map(|failure| failure.advice(&settings, is_change)))
+}
+
+/// What the VMware agent says in its log as it starts, of settings that do something else than
+/// they seem to: a login in the address, an address by which it cannot tell the appliance, and a
+/// protected entry that fits every object of the vCenter.
+pub(crate) fn start_warnings(config: &ResourceAiConfig, env: &EnvSource) -> Vec<String> {
+    let settings = resolve_govc_settings(env);
+    let mut warnings = Vec::new();
+    if settings.endpoint_had_credentials {
+        warnings.push(format!(
+            "{VCENTER_ENDPOINT_ENV} contains a user name or password. The VMware AI agent ignores them and logs in with {} / {}; remove them from {VCENTER_ENDPOINT_ENV}.",
+            settings.username_variable, settings.password_variable
+        ));
+    }
+    // The appliance is protected by its name only, and an IP address names no VM.
+    let knows_no_appliance =
+        config.allow_writes && vcenter_endpoint_protected_targets(env).is_empty();
+    if let Some(host) = settings.host.filter(|_| knows_no_appliance) {
+        warnings.push(format!("{VCENTER_ENDPOINT_ENV} reaches vCenter by its IP address ({host}), so the VMware AI agent cannot tell which VM is the vCenter appliance and does not protect it on its own. Put the appliance's VM name in {PROTECTED_TARGETS_ENV}, unless it is there already."));
+    }
+    // `*` alone is meant as it is read; at the end of a path it reads as one folder of it.
+    let paths = config.protected_targets.iter();
+    for entry in paths.filter(|entry| entry.contains('/')) {
+        let name = govc_inventory_name(entry);
+        if !name.is_empty() && name.chars().all(|letter| letter == '*') {
+            warnings.push(format!("{PROTECTED_TARGETS_ENV} entry \"{entry}\" is read by the object's own name, its last path segment \"{name}\", because vCenter reaches one VM by many paths. So it protects every VM and host, and no fix will run. Name the VMs to protect (or a name glob such as db-*) instead."));
+        }
+    }
+    warnings
 }
 
 #[cfg(test)]

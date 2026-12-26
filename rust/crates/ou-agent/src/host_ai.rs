@@ -8,7 +8,8 @@
 //! change names is looked up in the host's `/proc` and refused when a unit it lives in is
 //! protected, or when it cannot be identified at all.
 //!
-//! How the agent starts the host's programs, and what it sees of the host, is in `on_host`.
+//! How the agent starts the host's programs, and what it sees of the host, is in `on_host`; what a
+//! person can do about a command that failed there, in `failures`.
 
 use crate::resource_ai::{merge_targets, GuardedCommand, ResourceAiConfig};
 use ou_config::EnvSource;
@@ -16,6 +17,7 @@ use ou_resource_policy::{get_write_scope_refusal, AiResourceType, ResourceComman
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod failures;
 mod on_host;
 
 pub(crate) use on_host::{await_hostname, probe_posture};

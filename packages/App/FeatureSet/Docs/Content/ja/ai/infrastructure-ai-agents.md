@@ -643,7 +643,7 @@ docker exec oneuptime-docker-ai-agent wget -qO- http://127.0.0.1:3877/status
 | 修正が `outside the targets` として、またはエージェントが対象を保護している(`protects`)ために拒否された | `ONEUPTIME_AI_WRITE_TARGETS` か `ONEUPTIME_AI_PROTECTED_TARGETS` を調整するか、その変更を人に任せます。 |
 | `OneUptime sent … as …, but this agent's policy reads it as …` | エージェントと OneUptime のバージョンが異なります。サーバーに合ったバージョンのエージェントイメージを実行します。 |
 | `pipes and redirects are not supported; run one command` | 想定どおりです。コマンドがシェルを経由することはありません。この拒否は、OneUptime AI にコマンドを一つずつ実行するよう伝えます。 |
-| `Killed (timeout …)` | リソースが時間内に応答しませんでした。出力がまったくない場合、エージェントはリソースに到達できていません。両者の間のネットワークを確認します。 |
+| `Killed (timeout …)` | リソースが時間内に応答しませんでした。出力がまったくない場合、エージェントはリソースに到達できていません。両者の間のネットワークを確認します。変更はその後も実行される可能性があります。確認方法はメッセージに書かれています。 |
 | 権限、ロール、cap が不足していることを示す Proxmox、vCenter、Ceph、データベースのエラー | 認証情報が絶対的な上限です。メッセージが示すものを付与する([認証情報と最小権限](#認証情報と最小権限) を参照)か、その変更を人に任せます。 |
 | XCP-ng プールのエージェントが何も実行しない。読み取りトークンが Xen Orchestra の管理者のもの(`belongs to a Xen Orchestra administrator`)か、ロールが変更を許可するユーザーのものであるため | トークンのユーザーには、組み込みの **Read only** ロールのコピーだけを与えてください。修正には別のユーザーのトークンである `ONEUPTIME_AI_XO_WRITE_TOKEN` を使います。 |
 | XCP-ng プールのエージェントが Xen Orchestra に接続できない。証明書にアドレスが記載されていないため(`the certificate names no address`) | Xen Orchestra は自分で作った証明書を使っていますが、ピン留めの有無にかかわらず、どの TLS クライアントもそれを検証できません。アドレスを記載した証明書を与え([Xen Orchestra の証明書](/docs/telemetry/xcp-ng#xen-orchestra-の証明書))、XCP-ng エージェントの `install.sh` を再実行してください。 |

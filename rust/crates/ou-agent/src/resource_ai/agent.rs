@@ -2,7 +2,7 @@
 //! itself and its resource, and what runs beside that loop.
 
 use super::client_and_proxmox::*;
-use super::executor::{execute_resource_guarded_command, executor_refusal, executor_warning};
+use super::executor::{execute_resource_guarded_command, executor_refusal, executor_warnings};
 use super::settings::{known_kinds, problems_of, shared_name_warning, NamedSettings};
 use super::*;
 use crate::ai_agent::ingest::{as_sentence, without_login, IngestOutcomeKind, IngestResponse};
@@ -82,7 +82,7 @@ fn noun_of(config: &ResourceAiConfig) -> &'static str {
 }
 
 /// The sentences of the agent's log that name its resource.
-fn words_of(config: &ResourceAiConfig, settings: &NamedSettings) -> AgentWords {
+pub(super) fn words_of(config: &ResourceAiConfig, settings: &NamedSettings) -> AgentWords {
     let (noun, name) = (noun_of(config), &config.resource_identifier);
     let variable = &settings.identity;
     AgentWords {
@@ -424,11 +424,9 @@ pub(super) async fn run_resource_ai_loop(
             None => return Ok(()),
         }
     }
-    let warnings = [
-        shared_name_warning(&config, &settings.identity),
-        executor_warning(&config, &ctx.env),
-    ];
-    for warning in warnings.into_iter().flatten() {
+    let of_its_name = shared_name_warning(&config, &settings.identity);
+    let of_its_executor = executor_warnings(&config, &ctx.env);
+    for warning in of_its_name.into_iter().chain(of_its_executor) {
         warn!("{warning}");
     }
     // Each request to OneUptime has a limit of its own; this one is for the rest.
