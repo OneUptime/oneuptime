@@ -77,6 +77,7 @@ mod test_server;
 mod trial_features;
 pub mod workers;
 pub mod workflow;
+mod written_behind;
 
 use std::path::PathBuf;
 use std::sync::Arc;

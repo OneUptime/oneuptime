@@ -3154,7 +3154,9 @@ version = "18.8.0"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "chrono",
+ "flate2",
  "hex",
  "ou-admin",
  "ou-ai",
@@ -3198,6 +3200,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "reqwest",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror",
@@ -3453,6 +3456,7 @@ name = "ou-db-ch"
 version = "18.8.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "chrono",
  "crc32fast",
  "flate2",
