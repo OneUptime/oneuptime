@@ -826,7 +826,6 @@ async fn sweep_job_keys_and_monitor_log_live_pg_ch() -> TestResult {
         probe_id,
         "s1",
         &json!({ "isOnline": true }),
-        true,
         now,
     )
     .await?;
