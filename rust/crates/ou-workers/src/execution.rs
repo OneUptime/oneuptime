@@ -164,23 +164,25 @@ impl JobDeadline {
     /// Creates a child deadline that ends automatically when `parent` ends, and can
     /// also be ended independently (e.g. when a cron run loses its distributed lease).
     pub fn child(parent: &Self, ends_at: Option<DateTime<Utc>>) -> Self {
-        let effective_end = ends_at.or(parent.inner.ends_at);
-        let child = Self::new(effective_end);
-        let parent_reason = {
-            let guard = parent.inner.reason.lock();
-            if let Some(reason) = guard.clone() {
-                Some(reason)
-            } else {
-                let mut children = parent.inner.children.lock();
-                children.retain(|weak| weak.strong_count() > 0);
-                children.push(Arc::downgrade(&child.inner));
-                None
-            }
-        };
-        if let Some(reason) = parent_reason {
-            child.end(reason);
-        }
+        let child = Self::new(ends_at.or(parent.inner.ends_at));
+        child.end_with(parent);
         child
+    }
+
+    /// Ends this deadline as soon as `other` ends, unless something ended it before.
+    pub(crate) fn end_with(&self, other: &Self) {
+        let ended = {
+            let guard = other.inner.reason.lock();
+            if guard.is_none() {
+                let mut children = other.inner.children.lock();
+                children.retain(|weak| weak.strong_count() > 0);
+                children.push(Arc::downgrade(&self.inner));
+            }
+            guard.clone()
+        };
+        if let Some(reason) = ended {
+            self.end(reason);
+        }
     }
 
     /// Timestamp when the job's time limit expires, if bounded.
@@ -1122,6 +1124,7 @@ pub async fn execute_scheduled_job(
         queue: params.queue,
         payload: params.payload,
         deadline: deadline.clone(),
+        shutdown: JobDeadline::none(),
         report: report.clone(),
         attempt: params.attempt,
         max_attempts: params.max_attempts,
@@ -1943,5 +1946,25 @@ mod deadline_tests {
             Some(DeadlineReason::LeaseLost("renew failed".to_string()))
         );
         assert_eq!(parent.tracked_children_len(), 0);
+    }
+
+    #[test]
+    fn a_deadline_ends_with_whichever_of_two_ends_first() {
+        let (job, server) = (JobDeadline::none(), JobDeadline::none());
+        let both = JobDeadline::child(&job, None);
+        both.end_with(&server);
+        assert!(!both.has_passed());
+
+        let stops = DeadlineReason::Shutdown("the server stops".to_string());
+        server.end(stops.clone());
+        assert_eq!(both.reason(), Some(stops.clone()));
+        assert!(!job.has_passed());
+        job.end(DeadlineReason::Timeout("too long".to_string()));
+        assert_eq!(both.reason(), Some(stops.clone()));
+
+        // One that has ended already ends it at once.
+        let late = JobDeadline::none();
+        late.end_with(&server);
+        assert_eq!(late.reason(), Some(stops));
     }
 }

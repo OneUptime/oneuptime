@@ -638,6 +638,8 @@ pub struct WorkerJobContext {
     pub payload: Value,
     /// Cooperative deadline for the run.
     pub deadline: crate::execution::JobDeadline,
+    /// Ends when the server begins to shut down ([`WorkerJobContext::deadline_or_shutdown`]).
+    pub(crate) shutdown: crate::execution::JobDeadline,
     /// Partial/multi-step error report flushed after cron lock release.
     pub report: crate::execution::CronRunReport,
     /// Attempt number (1-indexed).
@@ -661,10 +663,28 @@ impl WorkerJobContext {
             queue,
             payload,
             deadline,
+            shutdown: crate::execution::JobDeadline::none(),
             report: crate::execution::CronRunReport::new(),
             attempt: 1,
             max_attempts: 1,
         }
+    }
+
+    /// The same run on a server that ends `shutdown` as it begins to shut down.
+    #[must_use]
+    pub fn with_shutdown(mut self, shutdown: crate::execution::JobDeadline) -> Self {
+        self.shutdown = shutdown;
+        self
+    }
+
+    /// The job's deadline, which the server's shutdown ends as well: for a job queued once that
+    /// takes minutes, keeps what it has so far and leaves the rest to its next run. The shutdown
+    /// waits a while for the running jobs, so one that has to come to its end in this run looks
+    /// at `deadline` alone. A scheduled run hears nothing of the shutdown.
+    pub fn deadline_or_shutdown(&self) -> crate::execution::JobDeadline {
+        let deadline = crate::execution::JobDeadline::child(&self.deadline, None);
+        deadline.end_with(&self.shutdown);
+        deadline
     }
 
     /// The same run as attempt `attempt` of `max_attempts`.
