@@ -342,6 +342,9 @@ pub(super) struct IndexGroup {
     mapping_index: String,
     documents: u64,
     timestamp_field: Option<String>,
+    /// Whether any of its indices is open: a closed one keeps its documents, but shows them to
+    /// nobody.
+    pub(super) is_open: bool,
 }
 
 pub(super) fn is_backing_index(name: &str) -> bool {
@@ -473,13 +476,13 @@ pub(super) fn group_indices(
             mapping_index: newest.name.clone(),
             documents: backing.iter().map(|i| i.documents).sum(),
             timestamp_field: Some(stream.timestamp_field.clone()),
+            is_open: true,
         });
     }
 
     let mut patterns: HashMap<String, Vec<&ListedIndex>> = HashMap::new();
     for index in indices {
         if in_stream.contains(&index.name)
-            || !index.is_open
             || index.name.starts_with('.')
             || is_backing_index(&index.name)
         {
@@ -490,6 +493,8 @@ pub(super) fn group_indices(
     }
 
     for (pattern, mut members) in patterns {
+        let is_open = members.iter().any(|index| index.is_open);
+        members.retain(|index| index.is_open || !is_open);
         members.sort_by(|a, b| {
             b.created_at
                 .cmp(&a.created_at)
@@ -504,8 +509,13 @@ pub(super) fn group_indices(
             name: pattern,
             target: chosen.name.clone(),
             mapping_index: chosen.name.clone(),
-            documents: members.iter().map(|i| i.documents).sum(),
+            documents: if is_open {
+                members.iter().map(|i| i.documents).sum()
+            } else {
+                0
+            },
             timestamp_field: None,
+            is_open,
         });
     }
 
@@ -923,20 +933,22 @@ fn build_search_http_client(
         })
 }
 
+/// The index groups a scan reads, and those that it does not: closed ones, and those that there is
+/// no room for.
 fn select_eligible_search_groups(
     groups: Vec<IndexGroup>,
     exclusion_lines: &[String],
     max_tables: usize,
     warnings: &mut Vec<String>,
     is_complete: &mut bool,
-) -> Vec<IndexGroup> {
-    let mut eligible: Vec<IndexGroup> = groups
+) -> (Vec<IndexGroup>, Vec<IndexGroup>) {
+    let mut chosen: Vec<IndexGroup> = groups
         .into_iter()
         .filter(|g| !is_search_group_excluded(g, exclusion_lines))
         .collect();
-    let eligible_count = eligible.len();
-    eligible.sort_by_key(|g| i32::from(g.documents == 0));
-    let chosen: Vec<IndexGroup> = eligible.into_iter().take(max_tables).collect();
+    chosen.sort_by_key(|group| (!group.is_open, group.documents == 0));
+    let eligible_count = chosen.iter().filter(|group| group.is_open).count();
+    let left_out = chosen.split_off(eligible_count.min(max_tables));
 
     if eligible_count > chosen.len() {
         *is_complete = false;
@@ -949,7 +961,7 @@ fn select_eligible_search_groups(
             ),
         );
     }
-    chosen
+    (chosen, left_out)
 }
 
 async fn classify_search_group_sources(
@@ -1051,12 +1063,7 @@ pub(super) async fn sample_search_store(
 ) -> Result<ContentScanResult, String> {
     let secrets = search_connection_secrets(connection_string);
     let clean = |err: &str| sanitize_error_message(err, &secrets);
-    let mut result = ContentScanResult {
-        is_complete: true,
-        // A scan that reads no index leaves the next one where it was to go on.
-        next_state: next_state_at(&options.places),
-        ..ContentScanResult::default()
-    };
+    let mut result = ContentScanResult::before_reading(options);
     let mut warnings: Vec<String> = Vec::new();
     let mut acc = SearchScanAccumulator {
         fingerprints: FingerprintAccumulator::new(&options.fingerprint_key),
@@ -1104,11 +1111,13 @@ pub(super) async fn sample_search_store(
         .await,
     );
 
-    if groups.is_empty() {
+    if groups.is_empty() && !is_complete {
         result.warnings = warnings;
-        result.is_complete = is_complete;
+        result.is_complete = false;
         return Ok(result);
     }
+    let is_all_listed = is_complete;
+    let listed: HashSet<String> = groups.iter().map(|group| group.name.clone()).collect();
 
     // 4. Filter exclusions and pick up to `max_tables` index groups (non-empty first).
     let exclusion_lines: Vec<String> = options
@@ -1117,13 +1126,14 @@ pub(super) async fn sample_search_store(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let chosen = select_eligible_search_groups(
+    let (chosen, left_out) = select_eligible_search_groups(
         groups,
         &exclusion_lines,
         options.limits.max_tables,
         &mut warnings,
         &mut is_complete,
     );
+    let mut is_unread = vec![true; chosen.len()];
     let mut turns = ScanTurns::new(
         chosen.iter().map(|group| group.name.clone()).collect(),
         options.model.as_ref(),
@@ -1152,6 +1162,7 @@ pub(super) async fn sample_search_store(
         }
         if group.documents == 0 {
             consecutive_failures = 0;
+            is_unread[turn] = false;
             continue;
         }
 
@@ -1225,6 +1236,7 @@ pub(super) async fn sample_search_store(
 
         sources.truncate(wanted);
         consecutive_failures = 0;
+        is_unread[turn] = sources.is_empty();
         result.objects_read += 1;
         result.rows_read += sources.len() as u64;
         if result.read_log.len() < MAX_READ_LOG_ENTRIES {
@@ -1245,6 +1257,27 @@ pub(super) async fn sample_search_store(
         }
     }
 
+    let unread: Vec<&IndexGroup> = chosen
+        .iter()
+        .zip(is_unread)
+        .filter_map(|(group, is_unread)| is_unread.then_some(group))
+        .chain(&left_out)
+        .collect();
+    let is_unread = |field: &str| {
+        field
+            .split_once(LOCATION_SEPARATOR)
+            .is_some_and(
+                |(name, path)| match unread.iter().find(|group| group.name == name) {
+                    Some(group) => !is_search_field_excluded(group, path, &exclusion_lines),
+                    None => !is_all_listed && !listed.contains(name),
+                },
+            )
+    };
+    keep_unread_password_fields(
+        &mut acc.plaintext_password_fields,
+        &options.password_fields,
+        is_unread,
+    );
     for warning in get_model_warnings(options.model.as_ref(), CONTENT_STORE_KEY) {
         push_warning(&mut warnings, warning);
     }
@@ -1272,6 +1305,8 @@ fn search_bounded_timeout(deadline: DateTime<Utc>, preferred: Duration) -> Durat
         .max(Duration::from_secs(1))
 }
 
+/// Which engine the cluster is, and its index groups. The scan `is_complete` no more when it did not
+/// list all of them.
 async fn connect_and_list_search_groups(
     http: &Client,
     connection: &SearchConnection,
@@ -1340,7 +1375,24 @@ async fn connect_and_list_search_groups(
                     let s_parsed = serde_json::from_str::<Value>(&s_body).ok();
                     read_data_streams(s_parsed.as_ref())
                 }
-                _ => Vec::new(),
+                // One that knows no data streams, or shows none to this user.
+                Ok((s_code, _)) if s_code < 500 && s_code != 429 => Vec::new(),
+                failed => {
+                    *is_complete = false;
+                    let why = match failed {
+                        Ok((s_code, s_body)) => format_search_http_error(s_code, &s_body),
+                        Err(SearchGetError::Timeout(e) | SearchGetError::Transport(e)) => e,
+                        Err(SearchGetError::TooLarge) => "response too large".to_string(),
+                    };
+                    push_warning(
+                        warnings,
+                        format!(
+                            "Could not list the indices: the data streams are missing ({})",
+                            clean(&why)
+                        ),
+                    );
+                    Vec::new()
+                }
             };
             group_indices(&indices, &data_streams)
         }

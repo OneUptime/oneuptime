@@ -63,14 +63,24 @@ pub(super) fn is_sql_table_excluded(table: &TableToSample, excluded: &HashSet<St
 
 pub(super) fn is_sql_column_excluded(
     table: &TableToSample,
-    column: &ColumnToSample,
+    column: &str,
     excluded: &HashSet<String>,
 ) -> bool {
     let schema = table.schema.to_lowercase();
     let table_name = table.table.to_lowercase();
-    let col_name = column.name.to_lowercase();
+    let col_name = column.to_lowercase();
     excluded.contains(&format!("{schema}.{table_name}.{col_name}"))
         || excluded.contains(&format!("{table_name}.{col_name}"))
+}
+
+/// Whether a column known to hold passwords, by its name in a finding, is in one of the tables that
+/// a scan has not read, and not one that the exclusions name.
+fn is_in_unread(field: &str, unread: &[&TableToSample], excluded: &HashSet<String>) -> bool {
+    unread.iter().any(|table| {
+        field
+            .strip_prefix(&format!("{}.{}.", table.schema, table.table))
+            .is_some_and(|column| !is_sql_column_excluded(table, column, excluded))
+    })
 }
 
 pub(super) enum SqlSamplerSession {
@@ -898,12 +908,7 @@ pub(super) async fn sample_database(
     options: &CompiledScanOptions,
 ) -> Result<ContentScanResult, String> {
     let secrets = connection_secrets(connection_string);
-    let mut result = ContentScanResult {
-        is_complete: true,
-        // A scan that reads no table leaves the next one where it was to go on.
-        next_state: next_state_at(&options.places),
-        ..ContentScanResult::default()
-    };
+    let mut result = ContentScanResult::before_reading(options);
     let mut warnings: Vec<String> = Vec::new();
     let mut fingerprints = FingerprintAccumulator::new(&options.fingerprint_key);
     let mut locations: Vec<LocationFindings> = Vec::new();
@@ -948,25 +953,22 @@ pub(super) async fn sample_database(
         }
     };
 
-    let mut eligible: Vec<TableToSample> = listed
+    let mut chosen: Vec<TableToSample> = listed
         .into_iter()
         .filter(|t| !is_sql_table_excluded(t, &excluded))
         .collect();
-    let eligible_count = eligible.len();
     // Non-empty tables first, preserving catalog order within each group.
-    eligible.sort_by_key(|t| i32::from(t.estimated_rows == 0));
-    let chosen: Vec<TableToSample> = eligible
-        .into_iter()
-        .take(options.limits.max_tables)
-        .collect();
+    chosen.sort_by_key(|t| i32::from(t.estimated_rows == 0));
+    let left_out = chosen.split_off(options.limits.max_tables.min(chosen.len()));
+    let mut is_unread = vec![true; chosen.len()];
 
-    if eligible_count > chosen.len() {
+    if !left_out.is_empty() {
         is_complete = false;
         push_warning(
             &mut warnings,
             format!(
                 "{} tables were not sampled: the scan reads at most {} tables.",
-                eligible_count - chosen.len(),
+                left_out.len(),
                 options.limits.max_tables,
             ),
         );
@@ -1027,7 +1029,7 @@ pub(super) async fn sample_database(
                 .into_iter()
                 .filter(|col| {
                     !SKIPPED_SQL_TYPES.contains(&col.data_type.as_str())
-                        && !is_sql_column_excluded(table, col, &excluded)
+                        && !is_sql_column_excluded(table, &col.name, &excluded)
                 })
                 .take(MAX_COLUMNS_PER_TABLE)
                 .collect();
@@ -1050,9 +1052,11 @@ pub(super) async fn sample_database(
         match sample_res {
             Ok(None) => {
                 consecutive_failures = 0;
+                is_unread[turn] = false;
             }
             Ok(Some((columns, rows))) => {
                 consecutive_failures = 0;
+                is_unread[turn] = false;
                 result.objects_read += 1;
                 result.rows_read += rows.len() as u64;
                 if result.read_log.len() < MAX_READ_LOG_ENTRIES {
@@ -1135,6 +1139,17 @@ pub(super) async fn sample_database(
 
     session.close().await;
 
+    let unread: Vec<&TableToSample> = chosen
+        .iter()
+        .zip(is_unread)
+        .filter_map(|(table, is_unread)| is_unread.then_some(table))
+        .chain(&left_out)
+        .collect();
+    keep_unread_password_fields(
+        &mut plaintext_password_fields,
+        &options.password_fields,
+        |field| is_in_unread(field, &unread, &excluded),
+    );
     for warning in get_model_warnings(options.model.as_ref(), CONTENT_STORE_KEY) {
         push_warning(&mut warnings, warning);
     }

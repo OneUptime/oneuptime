@@ -16,6 +16,7 @@ use crate::data_security::data_type_proving::record_store_scan as record_proving
 use crate::data_security::field_suggestion_state::with_pending_fields;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_data_classifier::content_fields::LocationFindings;
+use ou_data_classifier::password_hashes::MAX_PLAINTEXT_PASSWORD_FIELDS;
 use ou_data_classifier::FieldClassification;
 use ou_database_agent::js::utf16_prefix;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
@@ -29,8 +30,8 @@ use uuid::Uuid;
 const FINDING_RETENTION_IN_DAYS: i64 = 90;
 /// The most findings one store keeps.
 const MAX_FINDINGS_PER_STORE: usize = 2_000;
-/// The plaintext password fields the store's scan state keeps.
-const MAX_PLAINTEXT_PASSWORD_FIELDS: usize = 50;
+/// Where a store's `contentScanState` keeps the fields that hold passwords as they were typed.
+pub(super) const PASSWORD_FIELDS_KEY: &str = "plaintextPasswordFields";
 
 /// The kind of a content scan (`DataSecurityScanKind`).
 pub const CONTENT: &str = "Content";
@@ -504,14 +505,12 @@ async fn record_scan_with_kind(
         let statement = r#"SELECT "contentScanState" FROM "DataStore" WHERE "_id" = $1"#;
         kept_object(pool, statement, scan.data_store_id).await?
     };
-    state.insert(
-        "plaintextPasswordFields".to_string(),
-        json!(result
-            .plaintext_password_fields
-            .iter()
-            .take(MAX_PLAINTEXT_PASSWORD_FIELDS)
-            .collect::<Vec<_>>()),
-    );
+    // By name: a scan may begin in the middle of a store, and an issue names the first of them.
+    let mut password_fields = result.plaintext_password_fields.clone();
+    password_fields.sort_unstable();
+    password_fields.dedup();
+    password_fields.truncate(MAX_PLAINTEXT_PASSWORD_FIELDS);
+    state.insert(PASSWORD_FIELDS_KEY.to_string(), json!(password_fields));
     let is_ai_enabled = if written > 0 || !result.unplaced_fields.is_empty() {
         let enabled: Option<Option<bool>> = sqlx::query_scalar(
             r#"SELECT "enableAi" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -580,6 +579,19 @@ async fn record_scan_with_kind(
         queue_finding_verdicts(pool, scan.project_id, scan.data_store_id).await;
     }
     Ok((written, created))
+}
+
+/// The fields of a store that hold passwords as they were typed, as its `contentScanState` keeps
+/// them.
+pub(crate) fn password_fields_of(state: Option<&Map<String, Value>>) -> Vec<String> {
+    state
+        .and_then(|state| state.get(PASSWORD_FIELDS_KEY))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
 }
 
 /// What the store keeps in the column that `statement` reads, empty where it keeps nothing.

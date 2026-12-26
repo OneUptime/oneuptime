@@ -448,12 +448,7 @@ pub async fn sample_bigquery_dataset(
             utf8_percent_encode(dataset_id, URI_COMPONENT)
         ),
     };
-    let mut result = ContentScanResult {
-        is_complete: true,
-        // A scan that reads no table leaves the next one where it was to go on.
-        next_state: previous_state.cloned(),
-        ..ContentScanResult::default()
-    };
+    let mut result = ContentScanResult::before_reading(previous_state);
     if setup.limits.max_tables == 0 {
         return Ok(result);
     }

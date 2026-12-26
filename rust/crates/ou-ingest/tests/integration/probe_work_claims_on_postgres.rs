@@ -2472,7 +2472,11 @@ async fn data_security_work_claim_enriches_settings_custom_types_shadow_drafts_a
     .bind(format!("pg-{}", pg_store_id.simple()))
     .bind(probe_id)
     .bind(json!(["audit.*"]))
-    .bind(json!({ "resumeAt": "public.orders", "model": { "resumeAt": "public.customers" } }))
+    .bind(json!({
+        "resumeAt": "public.orders",
+        "model": { "resumeAt": "public.customers" },
+        "plaintextPasswordFields": ["public.users.password"],
+    }))
     .execute(&pool)
     .await?;
 
@@ -2590,6 +2594,11 @@ async fn data_security_work_claim_enriches_settings_custom_types_shadow_drafts_a
     // Where the last scan stopped, and where its search for names and addresses did.
     assert_eq!(pg_work["resumeAt"], json!("public.orders"));
     assert_eq!(pg_work["modelResumeAt"], json!("public.customers"));
+    // The fields known to hold passwords, which the probe may not get to.
+    assert_eq!(
+        pg_work["plaintextPasswordFields"],
+        json!(["public.users.password"])
+    );
     // Data Observability tells the probe's reads from other people's by when it began.
     let state: Value =
         sqlx::query_scalar(r#"SELECT "contentScanState" FROM "DataStore" WHERE "_id" = $1"#)

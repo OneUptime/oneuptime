@@ -135,6 +135,13 @@ impl PgProbeWorkStore {
                     item[key] = Value::String(place);
                 }
             }
+            // Those in what the probe does not read this time stay the store's.
+            let password_fields = content_scan_state
+                .as_ref()
+                .and_then(|state| state.get("plaintextPasswordFields"));
+            if let Some(Value::Array(fields)) = password_fields {
+                item["plaintextPasswordFields"] = json!(fields);
+            }
             stores.push(item);
         }
 

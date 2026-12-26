@@ -3,6 +3,7 @@
 //! reaches one of its limits keeps what it found and leaves the rest to the next (#20403).
 
 use crate::cloud_responses::{conn_settings, make_gcp_sa_json, test_aws_keys};
+use crate::kept_passwords::about_passwords;
 use crate::support::{Harness, TestResult};
 use async_trait::async_trait;
 use axum::extract::Query;
@@ -377,6 +378,39 @@ async fn a_dataset_of_more_than_a_scans_bytes_is_read_over_several_scans() -> Te
     assert_eq!(
         found_in(&h).await?,
         ["customers.email", "invoices.email", "users.email"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn passwords_in_a_dataset_are_an_issue_while_the_scans_read_its_other_tables() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let logins = json!([{ "name": "password", "type": "STRING" }]);
+    let passwords = ["sunflower 7", "tulip 8", "Sommer!Regen"].map(|it| vec![json!(it)]);
+    let google = Google::start(vec![
+        ("accounts", logins, passwords.to_vec()),
+        addresses("invoices", 60),
+        addresses("users", 60),
+    ])
+    .await?;
+    let store = dataset(&h, json!([])).await?;
+    for _ in 0..2 {
+        google.scan(&h, store).await?;
+        h.evaluate(Utc::now()).await?;
+        assert_eq!(
+            about_passwords(&h).await?,
+            json!(["Open", "Plain-text passwords in accounts.password."])
+        );
+    }
+    assert_eq!(
+        h.read(r#"SELECT "readLog" FROM "DataSecurityScan" ORDER BY "startedAt""#)
+            .await?,
+        [
+            json!({ "readLog": ["accounts", "invoices"] }),
+            json!({ "readLog": ["users"] }),
+        ]
     );
     Ok(())
 }

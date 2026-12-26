@@ -25,6 +25,7 @@ use super::checks::{
     CheckedFinding, EvaluatedCheck, FINDING_FRESHNESS_IN_DAYS,
 };
 use super::cloud::principal_type;
+use super::content_scan::findings::password_fields_of;
 use super::entity_criticality::list_sensitive_stores;
 use super::flows::{compute_project_flows, flow_kind};
 use super::identities::{build_identities, write_identities, IdentityStore};
@@ -312,7 +313,9 @@ impl StoreEvaluation<'_> {
             is_ai_data: store.is_ai_data,
             residency_violations: residency_violations(self.residency, &placed),
             is_every_region_known: is_placed || !is_residency_judged(self.residency, &placed),
-            plaintext_password_fields: plaintext_password_fields(store),
+            plaintext_password_fields: password_fields_of(
+                store.content_scan_state.as_ref().and_then(Value::as_object),
+            ),
             // Only a store whose tables are collected can say: the others have no columns to
             // judge.
             new_personal_data_columns: store.table_health_collected_at.map(|_| {
@@ -412,20 +415,6 @@ fn keep_severity_of_exposure(
             checked.severity = checked.severity.max(known);
         }
     }
-}
-
-/// The password columns a content scan found holding plain text.
-fn plaintext_password_fields(store: &Store) -> Vec<String> {
-    store
-        .content_scan_state
-        .as_ref()
-        .and_then(|state| state.get("plaintextPasswordFields"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_string)
-        .collect()
 }
 
 async fn read_custom_types(
