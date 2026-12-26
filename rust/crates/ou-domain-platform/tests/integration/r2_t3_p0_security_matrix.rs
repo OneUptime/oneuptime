@@ -1123,10 +1123,17 @@ async fn r2_t3_04_matrix_and_mattermost_sign_in_links_are_dm_only_refuse_bots_ra
         assert_eq!(j["username"], json!("alice"));
     }
     assert_eq!(mm_dms.lock().len(), 5);
-    assert!(mm_dms
-        .lock()
-        .first()
-        .is_some_and(|m| m.contains("/api/mattermost/auth/user?state=")));
+    // Alice gave no name.
+    let first_dm = mm_dms.lock().first().cloned().unwrap_or_default();
+    assert!(
+        first_dm.starts_with(
+            "🔗 **Connect your Mattermost account to OneUptime**\n\n\
+             alice@dm.test asked to connect this Mattermost account to their OneUptime account in the project Project. Buttons on OneUptime's messages will then act as them.\n\n\
+             [Connect my account]("
+        ),
+        "{first_dm}"
+    );
+    assert!(first_dm.contains("/api/mattermost/auth/user?state="));
 
     let mm_6th = send_json(
         &router,

@@ -1693,7 +1693,11 @@ pub(crate) async fn update_subscription(
     }
 
     if !updated_fields.is_empty() {
-        state.store.upsert_subscriber_full(sub.clone()).await?;
+        let saved = sub.clone();
+        state
+            .store
+            .update_subscriber(saved, &updated_fields)
+            .await?;
         emit_subscriber_hooks(
             &state,
             SubscriberHookEvent {

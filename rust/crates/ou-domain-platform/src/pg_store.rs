@@ -39,7 +39,7 @@ use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::milestones::{ProjectMilestones, ProjectMilestonesRelay};
 use ou_db_pg::{AccessChangeRelay, PlanType};
 use ou_http_kit::ssrf::SsrfPolicy;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashSet};
@@ -904,6 +904,14 @@ impl PlatformStore for PgPlatformStore {
         subscriber: StatusPageSubscriberFull,
     ) -> StoreResult<()> {
         self.pg_upsert_subscriber_full(subscriber, &[], &[]).await
+    }
+
+    async fn update_subscriber(
+        &self,
+        subscriber: StatusPageSubscriberFull,
+        changed: &Map<String, Value>,
+    ) -> StoreResult<()> {
+        self.pg_update_subscriber(&subscriber, changed).await
     }
 
     async fn add_subscriber(
