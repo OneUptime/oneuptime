@@ -342,7 +342,6 @@ async fn build_workflow_command_plan(
         resources: vec![resource_target],
         held_resources: Vec::new(),
         breaker_tripped_resources: Vec::new(),
-        is_cluster_round: false,
     });
 
     let reason_trimmed = req.reason.trim();
