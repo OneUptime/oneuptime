@@ -20,7 +20,7 @@
 //!   served from `GlobalConfig`, gated by license entitlement for white-label.
 //! - `session_lengths`: [`SessionLengthProvider`] over [`PgSessionLengthStore`].
 //! - `register_model_hooks`: `EnterpriseLicense` lifecycle hooks.
-//! - `register_worker_jobs`: all **22** Enterprise worker jobs registered via
+//! - `register_worker_jobs`: all **23** Enterprise worker jobs registered via
 //!   [`crate::workers::register_enterprise_worker_jobs`].
 
 use std::fmt;
@@ -522,24 +522,23 @@ impl OneUptimeEnterprise {
         self.stripe
             .get_or_init(|| {
                 let raw = stripe_client(env)?;
-                let cache = Some(datastores.cache_backend());
+                let cache = datastores.cache_backend();
                 let public_url = public_url_from_env(env);
                 let mailer: Arc<dyn BillingMailer> =
                     Arc::new(NotificationBillingMailer::from_service(
                         pg_service,
                         env,
-                        cache,
+                        Some(Arc::clone(&cache)),
                         &public_url,
                         enterprise_features,
                     ));
-                let enterprise: Arc<dyn BillingProvider> =
-                    Arc::new(EnterpriseBillingProvider::new(
-                        raw,
-                        datastores.postgres.clone(),
-                        Some(mailer),
-                        public_url,
-                    ));
-                Some(enterprise)
+                let enterprise = EnterpriseBillingProvider::new(
+                    raw,
+                    datastores.postgres.clone(),
+                    Some(mailer),
+                    public_url,
+                );
+                Some(Arc::new(enterprise.with_cache(cache)) as Arc<dyn BillingProvider>)
             })
             .clone()
     }

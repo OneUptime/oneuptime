@@ -6,12 +6,12 @@ use chrono::{DateTime, Utc};
 use std::fmt;
 
 use crate::{
-    BillingError, BillingSubscription, ChangePlanOutcome, ChangePlanRequest,
-    CustomerBusinessDetails, ExtendTrialRequest, Invoice, InvoiceCharge, InvoiceEmailOptions,
-    InvoicePaymentResult, MarketplaceBalanceRecharge, MeteredPlanPrice, MeteredSubscription,
-    MeteredUsageWriteOptions, NewCustomer, PaymentIntentState, PaymentMethod, PlanSubscription,
-    ResellerCouponRequest, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
-    SubscriptionStatus, SubscriptionStatusPage,
+    BalanceRecharge, BalanceRecharged, BillingError, BillingSubscription, ChangePlanOutcome,
+    ChangePlanRequest, CustomerBusinessDetails, ExtendTrialRequest, Invoice, InvoiceCharge,
+    InvoiceEmailOptions, InvoicePaymentResult, MarketplaceBalanceRecharge, MeteredPlanPrice,
+    MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentIntentState, PaymentMethod,
+    PlanSubscription, ResellerCouponRequest, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
 };
 
 /// The payment provider core's `BillingService` calls (Node's `BillingProvider`),
@@ -248,6 +248,27 @@ pub trait BillingProvider: Send + Sync + fmt::Debug {
         _email: Option<InvoiceEmailOptions<'_>>,
     ) -> Result<(), BillingError> {
         self.generate_invoice_and_charge_customer(charge).await
+    }
+
+    /// Recharges one of a project's prepaid balances from its payment method. A provider that
+    /// keeps what each charge was for adds it to the balance itself, exactly once whatever
+    /// happens in between ([`BalanceRecharged::Credited`]); any other only charges, and whoever
+    /// asked adds it. [`BillingError::PaymentOutcomeUnknown`]: it may have been paid, and is
+    /// added later if it was.
+    async fn recharge_balance(
+        &self,
+        recharge: BalanceRecharge<'_>,
+    ) -> Result<BalanceRecharged, BillingError> {
+        self.generate_invoice_and_charge_customer_with_email(recharge.charge, Some(recharge.email))
+            .await
+            .map(|()| BalanceRecharged::Charged)
+    }
+
+    /// Finds out what became of the balance recharges that nobody has an answer for: one that
+    /// was paid is added to its balance, any other is taken back. Answers how many are settled;
+    /// an error names what is still open.
+    async fn settle_balance_recharges(&self) -> Result<u64, BillingError> {
+        Ok(0)
     }
 
     /// Records a prepaid balance top-up against a project's active cloud marketplace
@@ -508,6 +529,24 @@ mod tests {
                 .await,
             refused
         );
+        assert_eq!(
+            provider
+                .recharge_balance(BalanceRecharge {
+                    project_id: "proj-1",
+                    balance: crate::MarketplaceBalanceType::Ai,
+                    charge: InvoiceCharge {
+                        customer_id: "cus",
+                        item_text: "AI Balance Recharge",
+                        amount_in_usd: 25.0,
+                    },
+                    email: InvoiceEmailOptions::default(),
+                    fills_low_balance: false,
+                })
+                .await,
+            Err(BillingError::NotEnabled)
+        );
+        // It keeps no record of what it charged, so there is nothing to settle.
+        assert_eq!(provider.settle_balance_recharges().await, Ok(0));
         assert_eq!(
             provider
                 .record_marketplace_balance_recharge(MarketplaceBalanceRecharge {

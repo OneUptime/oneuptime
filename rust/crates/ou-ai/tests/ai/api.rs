@@ -24,6 +24,7 @@ use ou_ai::store::memory::InMemoryProject;
 use ou_ai::store::{LlmLogRecord, LlmLogStatus, ProjectAiRow, ProjectBillingDetails};
 use ou_ai::usage::AiUsage;
 use ou_base_api::{InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims};
+use ou_billing::BalanceRecharged;
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{UserPermission, UserTenantAccessPermission};
 use parking_lot::Mutex;
@@ -56,12 +57,12 @@ impl AiCreditCharger for Charger {
         Ok(true)
     }
 
-    async fn charge_customer(&self, _: &CustomerCharge) -> Result<(), ChargeError> {
+    async fn charge_customer(&self, _: &CustomerCharge) -> Result<BalanceRecharged, ChargeError> {
         *self.charges.lock() += 1;
         if *self.refuse.lock() {
             return Err(ChargeError::Refused("Declined".to_string()));
         }
-        Ok(())
+        Ok(BalanceRecharged::Charged)
     }
 }
 
