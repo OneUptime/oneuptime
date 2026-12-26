@@ -405,8 +405,8 @@ pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MsSqlSession
     let open = async {
         let tcp = connect_tcp(config, port).await.map_err(|failure| {
             DbError::coded(
-                format!("Failed to connect to {host}:{port} - {failure}"),
-                "ESOCKET",
+                format!("Failed to connect to {host}:{port} - {}", failure.message),
+                failure.code.as_deref().unwrap_or("ESOCKET"),
             )
         })?;
         let inspected =

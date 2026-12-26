@@ -102,7 +102,7 @@ mod tests {
     use super::*;
 
     /// The sentences that nothing in Rust writes.
-    const NOT_WRITTEN: [&str; 12] = [
+    const NOT_WRITTEN: [&str; 14] = [
         // Only read any more, in results from before: they name a release that was not the one.
         "ProbeTooOldForOneTimeCodesNamingRelease",
         "ProbeTooOldForRequestBodyNamingRelease",
@@ -112,6 +112,10 @@ mod tests {
         "NetworkError",
         "NoResponse",
         "PortNetworkError",
+        // Node's name for a connection that failed at each of a host's addresses. This probe names
+        // the addresses and what each said.
+        "AllConnectionAttemptsFailed",
+        "AllConnectionAttemptsFailedWithAttempts",
         // The probe has other words for a traceroute that could not run (issue #18151).
         "TracerouteCouldNotRun",
         "ClauseCannotSendIPv6",
