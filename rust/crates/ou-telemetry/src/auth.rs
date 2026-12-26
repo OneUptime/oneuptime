@@ -819,10 +819,13 @@ impl AuthRefusal {
             KeyLookupOutcome::ProjectBlocked(msg) => {
                 Err(Some(Self::thrown(StatusCode::FORBIDDEN, msg)))
             }
-            KeyLookupOutcome::Unavailable(_) => Err(Some(Self::thrown(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                UNEXPLAINED_SERVER_ERROR_MESSAGE,
-            ))),
+            KeyLookupOutcome::Unavailable(why) => {
+                ou_runtime::requests::failed_because(&why);
+                Err(Some(Self::thrown(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    UNEXPLAINED_SERVER_ERROR_MESSAGE,
+                )))
+            }
         }
     }
 

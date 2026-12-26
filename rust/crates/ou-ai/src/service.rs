@@ -1150,7 +1150,7 @@ impl AiService {
             self.projects
                 .deduct_ai_balance(request.project_id, total_cost)
                 .await?;
-            tokio::spawn(after_billed_call(
+            ou_runtime::requests::spawn(after_billed_call(
                 self.billing.clone(),
                 Arc::clone(&self.projects),
                 Arc::clone(&self.notifier),

@@ -1938,10 +1938,10 @@ Om één service op een eigen niveau te houden, stelt u de variabele ervan in `c
 :::
 
 :::details Een foutmelding geeft een referentie
-De referentie, zoals `1a2b3c4d`, is het begin van de id van het verzoek dat mislukte, en het antwoord van OneUptime op dat verzoek noemt de hele id in de header `X-Request-Id`. De ingress en de app schrijven de id allebei op hun regels van het verzoek: de ingress aan het eind van zijn toegangsregel, als `req=` en de id, en de app na het tijdstip en het niveau van elke regel die hij schrijft terwijl hij antwoordt, als `[ref 1a2b3c4d]`. De app schrijft een fout met de stack op een eigen regel die de referentie noemt, dus wie beide logs op de referentie doorzoekt, ziet wat er mislukte en waar:
+De referentie, zoals `1a2b3c4d`, is het begin van de id van het verzoek dat mislukte, en het antwoord van OneUptime op dat verzoek noemt de hele id in de header `X-Request-Id`. De ingress en de app schrijven de id allebei op hun regels van het verzoek: de ingress aan het eind van zijn toegangsregel, als `req=` en de id, en de app na het tijdstip en het niveau van elke regel die hij schrijft terwijl hij antwoordt, als `[ref 1a2b3c4d]`. Over een verzoek dat mislukte, schrijft de app ook een regel die zegt welk verzoek het was en wat er misging, dus wie beide logs op de referentie doorzoekt, ziet wat er mislukte en waarom:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i -A 20 1a2b3c4d
+sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i 1a2b3c4d
 ```
 
 Met `LOG_FORMAT=json` bevat elke regel van de app de referentie in het veld `reference`, en de hele id in `requestId`.

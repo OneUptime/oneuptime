@@ -641,7 +641,7 @@ impl SmsOrCallAutoRecharge {
             f64::from(balance_in_usd_cents) / 100.0,
         );
         let sender = self.clone();
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             sender.email_owners(project_id, &subject, &message).await;
         });
     }
@@ -763,7 +763,7 @@ impl SmsOrCallAutoRecharge {
             f64::from(balance_in_usd_cents) / 100.0,
             asked_by,
         );
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             if let Err(error) = client
                 .send_incoming_webhook(&webhook_url, &text, None)
                 .await

@@ -304,7 +304,7 @@ async fn post_answer(
         "copyTo": delivery.as_ref().and_then(Delivery::copy_to),
     });
     if let Some(delivery) = delivery {
-        tokio::spawn(send(Arc::clone(&state), delivery));
+        ou_runtime::requests::spawn(send(Arc::clone(&state), delivery));
     }
     Ok(Json(answer))
 }

@@ -177,7 +177,7 @@ impl<T: Default + Send + Sync + 'static> SharedRead<T> {
                 let shared = Arc::clone(self);
                 let clock = Arc::clone(clock);
                 // One read at a time: whoever finds one running leaves it to it.
-                tokio::spawn(async move {
+                ou_runtime::requests::spawn(async move {
                     if let Ok(_reading) = shared.reading.try_lock() {
                         let generation = shared.generation.load(Ordering::SeqCst);
                         shared.store(&clock, what, generation, read().await);

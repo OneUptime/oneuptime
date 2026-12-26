@@ -338,7 +338,7 @@ impl Sender {
     /// Sends `email`, once the request that made the change has gone on: nothing waits for it.
     fn send_later(&self, account: &str, email: AccountEmail) {
         let (sender, account) = (self.clone(), account.to_string());
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             if let Err(error) = sender.send(email).await {
                 tracing::error!(user_id = %account, %error, "an email about an account's change was not sent");
             }

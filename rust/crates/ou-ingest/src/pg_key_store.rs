@@ -311,7 +311,7 @@ impl CloudStreamActivityTracker {
         if let Some(seen) = should_write {
             let tracker = Arc::clone(self);
             let conn_id = key.to_string();
-            tokio::spawn(async move {
+            ou_runtime::requests::spawn(async move {
                 {
                     let _one_at_a_time = tracker.writing.lock().await;
                     Self::write_one(&pool, &conn_id, &seen, now).await;

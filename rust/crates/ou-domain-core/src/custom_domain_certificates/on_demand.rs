@@ -70,7 +70,7 @@ where
     T: Send + 'static,
     F: Future<Output = T> + Send + 'static,
 {
-    tokio::spawn(work).await.map_err(|err| {
+    ou_runtime::requests::spawn(work).await.map_err(|err| {
         tracing::error!("A certificate order stopped before it ended: {err}");
         OnDemandRefusal::Failed(DEFAULT_FAILURE_ERROR.to_string())
     })

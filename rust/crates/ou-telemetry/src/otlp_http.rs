@@ -452,7 +452,7 @@ fn otlp_ingest_route(method: &axum::http::Method, path: &str) -> Option<IngestRo
 pub(crate) fn stamp_key_used(svc: &Arc<OtlpIngestService>, ingestion_key_id: &str) {
     let key_lookup = Arc::clone(&svc.key_lookup);
     let ingestion_key_id = ingestion_key_id.to_string();
-    tokio::spawn(async move { key_lookup.mark_used(&ingestion_key_id).await });
+    ou_runtime::requests::spawn(async move { key_lookup.mark_used(&ingestion_key_id).await });
 }
 
 async fn handle_validate(

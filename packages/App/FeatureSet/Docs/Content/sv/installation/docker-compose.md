@@ -1938,10 +1938,10 @@ För att hålla en tjänst på en egen nivå sätter du dess variabel i `config.
 :::
 
 :::details Ett felmeddelande ger en referens
-Referensen, till exempel `1a2b3c4d`, är början på id:t för förfrågan som misslyckades, och OneUptimes svar på den förfrågan namnger hela id:t i sin header `X-Request-Id`. Både ingressen och appen skriver id:t på sina rader för förfrågan: ingressen i slutet av sin åtkomstrad, som `req=` följt av id:t, och appen efter tiden och nivån på varje rad den skriver medan den svarar, som `[ref 1a2b3c4d]`. Appen skriver ett fel med dess stack, på en egen rad som namnger referensen, så en sökning efter referensen i båda loggarna visar vad som misslyckades och var:
+Referensen, till exempel `1a2b3c4d`, är början på id:t för förfrågan som misslyckades, och OneUptimes svar på den förfrågan namnger hela id:t i sin header `X-Request-Id`. Både ingressen och appen skriver id:t på sina rader för förfrågan: ingressen i slutet av sin åtkomstrad, som `req=` följt av id:t, och appen efter tiden och nivån på varje rad den skriver medan den svarar, som `[ref 1a2b3c4d]`. Om en förfrågan som misslyckades skriver appen också en rad som säger vilken förfrågan det var och vad som gick fel, så en sökning efter referensen i båda loggarna visar vad som misslyckades och varför:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i -A 20 1a2b3c4d
+sh Scripts/Install/WithConfig.sh docker compose logs app ingress | grep -i 1a2b3c4d
 ```
 
 Med `LOG_FORMAT=json` har var och en av appens rader referensen i fältet `reference`, och hela id:t i `requestId`.

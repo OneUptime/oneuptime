@@ -552,7 +552,7 @@ impl RecordFeeds {
 /// run it on.
 pub async fn in_background(work: impl std::future::Future<Output = ()> + Send + 'static) {
     match tokio::runtime::Handle::try_current() {
-        Ok(runtime) => drop(runtime.spawn(work)),
+        Ok(runtime) => drop(ou_runtime::requests::spawn_on(&runtime, work)),
         Err(_) => work.await,
     }
 }

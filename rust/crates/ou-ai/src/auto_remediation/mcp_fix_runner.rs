@@ -342,7 +342,7 @@ async fn execute_mcp_fix(
     let ended = run_fix(services, run, attempt, move |analysis: String| async move {
         // Settled to its end on a task of its own: a server that stops meanwhile never leaves a
         // fix whose changes were made unsettled.
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             let calls = changes.calls.lock().await.clone();
             settle_after_run(&settling, &fix, calls, &analysis)
                 .await

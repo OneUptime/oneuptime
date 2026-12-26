@@ -485,7 +485,7 @@ pub(super) async fn monitor_pending_count(
     };
     let probe_id = probe.id.clone();
     let last = state.pending_counts.last(&probe_id).await;
-    let counting = tokio::spawn({
+    let counting = ou_runtime::requests::spawn({
         let state = state.clone();
         let probe_id = probe_id.clone();
         async move {

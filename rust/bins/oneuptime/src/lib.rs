@@ -19,7 +19,7 @@ use ou_config::{AppConfig, AppRole, EnvSource, FeatureSet};
 use ou_runtime::faults::{self, essential, FAULT_EXIT_DEADLINE};
 use ou_runtime::requests::AtWork;
 use ou_runtime::{
-    init_tracing_on, GateState, GracefulShutdownBudget, LogStream, RuntimeState,
+    init_tracing, GateState, GracefulShutdownBudget, LogOutput, LogStream, RuntimeState,
     ShutdownController, ShutdownSignal, StartupGate,
 };
 use std::ffi::{OsStr, OsString};
@@ -1306,7 +1306,19 @@ async fn run_args(
     } else {
         LogStream::Stdout
     };
-    init_tracing_on(config.json_logs, logs);
+    let app_name = match config.role {
+        AppRole::Home => "home",
+        AppRole::Probe => "probe",
+        _ => "api",
+    };
+    init_tracing(LogOutput {
+        service: match cli.command {
+            Some(Command::Migrate { .. }) => "migrate",
+            _ => app_name,
+        },
+        json: config.json_logs,
+        stream: logs,
+    });
     if legacy_npm_migrate {
         tracing::info!(
             "Received legacy 'npm run migrate' invocation (from an older Node release upgrade or restore script); routing to 'oneuptime migrate'."
@@ -1347,11 +1359,6 @@ async fn run_args(
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
 
-    let app_name = match config.role {
-        AppRole::Home => "home",
-        AppRole::Probe => "probe",
-        _ => "api",
-    };
     let commit = env
         .get_non_empty("GIT_SHA")
         .unwrap_or_else(|| "dev".to_string());

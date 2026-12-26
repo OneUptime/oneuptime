@@ -70,6 +70,9 @@ const {
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 const { CHANGED_DEFAULTS } = require("../../Scripts/Install/ChangedDefaults");
 const { DATA_DISK_URL } = require("../../Scripts/Install/DataDisk");
+// What the server prints of a request that failed, in both formats: its own tests hold it to
+// this file (rust/crates/ou-runtime/src/log_lines.rs).
+const PRINTED_BY_THE_SERVER = require("../../rust/crates/ou-runtime/tests/fixtures/printed_lines.json");
 const {
   APP_ANSWER_MARK,
   POSTGRES_MARK,
@@ -1975,6 +1978,43 @@ describe("--logs: each error's time, a window, and the lines of a reference (#12
     expect(result.output).not.toContain("newer failure");
     expect(result.output).not.toContain("Errors in the last");
   });
+
+  // Only the lines' level says that they are errors, and none names its reference in its words.
+  test.each(["text", "json"])(
+    "an error as the server prints it is shown, and found by its reference: LOG_FORMAT=%s",
+    async (format) => {
+      const docker = {
+        allLogs: PRINTED_BY_THE_SERVER[format]
+          .map((line) => {
+            return `app-1  | 2026-12-24T03:12:09.120456789Z ${line}`;
+          })
+          .join("\n"),
+      };
+      const shown = ["  app"]
+        .concat(
+          PRINTED_BY_THE_SERVER.text.map((line) => {
+            return `    ${line}`;
+          }),
+          [""],
+        )
+        .join("\n");
+
+      const errors = await runDoctor({ argv: ["--logs"], docker: docker });
+
+      expect(errors.output).toContain(
+        `Errors in the last hour, the last 5 of each service:\n${shown}`,
+      );
+
+      const named = await runDoctor({
+        argv: ["--logs", "--reference", "1a2b3c4d"],
+        docker: docker,
+      });
+
+      expect(named.output).toContain(
+        `Lines that name reference 1a2b3c4d, in the last 24 hours:\n${shown}`,
+      );
+    },
+  );
 
   test("--reference alone reads the logs as --logs does, and an upper-case reference is the same", async () => {
     const result = await runDoctor({

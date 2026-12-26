@@ -1412,7 +1412,7 @@ async fn pg_license_page_request_link(
         }
         let store = Arc::clone(&state.store);
         let now = Utc::now();
-        tokio::spawn(async move {
+        ou_runtime::requests::spawn(async move {
             if let Err(err) = send_request_link_emails(&store, &email, now).await {
                 tracing::error!(%err, "failed to send requested license page links");
             }

@@ -105,7 +105,7 @@ pub fn keep(pool: Option<&PgPool>, record: &WorkspaceRecord) -> KeptFollowUp {
         return KeptFollowUp(None);
     };
     let record_id = record.id.clone();
-    KeptFollowUp(Some(tokio::spawn(async move {
+    KeptFollowUp(Some(ou_runtime::requests::spawn(async move {
         for _ in 0..KEPT_AT_MOST_TIMES {
             tokio::time::sleep(KEPT_EVERY).await;
             let put_off = sqlx::query(

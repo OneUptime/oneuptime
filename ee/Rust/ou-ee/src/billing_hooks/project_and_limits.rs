@@ -128,7 +128,7 @@ async fn bill_last_usage(runtime: &BillingHookRuntime, pool: &PgPool, project_id
     let runtime = runtime.clone();
     let pool = pool.clone();
     // Not awaited: the delete goes on while the marketplace answers.
-    tokio::spawn(async move {
+    ou_runtime::requests::spawn(async move {
         let billing = CloudMarketplaceBilling {
             pool: &pool,
             adapters: &runtime.marketplace_adapters,

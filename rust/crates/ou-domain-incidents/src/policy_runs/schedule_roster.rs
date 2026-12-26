@@ -336,7 +336,7 @@ async fn groups_follow_the_roster(deps: &HandoffDeps<'_>, schedule_id: Uuid) {
         return;
     };
     let engine = Arc::clone(engine);
-    tokio::spawn(async move {
+    ou_runtime::requests::spawn(async move {
         let groups = groups_following_schedules(engine.pool(), &[schedule_id]).await;
         if !groups.is_empty() {
             engine

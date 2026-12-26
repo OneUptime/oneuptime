@@ -90,7 +90,9 @@ pub fn tell(outcome: WorkspaceAppOutcome) -> Option<JoinHandle<()>> {
         .unwrap_or_else(PoisonError::into_inner)
         .clone()?;
     let runtime = tokio::runtime::Handle::try_current().ok()?;
-    Some(runtime.spawn(async move { recorder.record(outcome).await }))
+    Some(ou_runtime::requests::spawn_on(&runtime, async move {
+        recorder.record(outcome).await
+    }))
 }
 
 /// A request from Slack, accepted or refused for its signature.
