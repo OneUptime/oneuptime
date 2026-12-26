@@ -45,13 +45,15 @@ pub struct Store {
     pub estimated_records: Option<i64>,
     /// What its content scans keep between them.
     pub content_scan_state: Option<Value>,
+    /// When a scan last read what it holds.
+    pub content_scanned_at: Option<DateTime<Utc>>,
     /// The columns added lately whose names say they hold personal data.
     pub new_personal_data_columns: Option<Value>,
     /// When its tables were last collected.
     pub table_health_collected_at: Option<DateTime<Utc>>,
     /// The service whose telemetry it is.
     pub service_id: Option<Uuid>,
-    /// Its values' fingerprints, by data type.
+    /// The fingerprints it keeps of its values, by data type.
     pub fingerprints: Option<Value>,
     /// When OneUptime first knew of it.
     pub first_seen_at: Option<DateTime<Utc>>,
@@ -82,6 +84,7 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Store {
             last_activity_at: row.try_get("lastActivityAt")?,
             estimated_records: row.try_get("estimatedRecords")?,
             content_scan_state: row.try_get("contentScanState")?,
+            content_scanned_at: row.try_get("contentScannedAt")?,
             new_personal_data_columns: row.try_get("newPersonalDataColumns")?,
             table_health_collected_at: row.try_get("tableHealthCollectedAt")?,
             service_id: row.try_get("serviceId")?,
@@ -94,7 +97,7 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Store {
     }
 }
 
-const STORE_COLUMNS: &str = r#""_id", "name", "storeKey", "kind", "provider", "region", COALESCE("environment", 'Unknown') AS "environment", "sensitivity", "sensitivityOverride", "posture", COALESCE("isPublicByDesign", false) AS "isPublicByDesign", COALESCE("isAiData", false) AS "isAiData", "lastActivityAt", "estimatedRecords"::bigint AS "estimatedRecords", "contentScanState", "newPersonalDataColumns", "tableHealthCollectedAt", "serviceId", "fingerprints", "firstSeenAt", "databaseServerId", "cloudResourceId", "dataTypeIds""#;
+const STORE_COLUMNS: &str = r#""_id", "name", "storeKey", "kind", "provider", "region", COALESCE("environment", 'Unknown') AS "environment", "sensitivity", "sensitivityOverride", "posture", COALESCE("isPublicByDesign", false) AS "isPublicByDesign", COALESCE("isAiData", false) AS "isAiData", "lastActivityAt", "estimatedRecords"::bigint AS "estimatedRecords", "contentScanState", "contentScannedAt", "newPersonalDataColumns", "tableHealthCollectedAt", "serviceId", "fingerprints", "firstSeenAt", "databaseServerId", "cloudResourceId", "dataTypeIds""#;
 
 impl Store {
     /// Its name, or nothing.

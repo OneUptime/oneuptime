@@ -14,6 +14,7 @@ use crate::data_security::ai::jobs::{
 };
 use crate::data_security::data_type_proving::record_store_scan as record_proving_store_scan;
 use crate::data_security::field_suggestion_state::with_pending_fields;
+use crate::data_security::fingerprints::{counted, kept};
 use crate::data_security::store_row::StoreRow;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_data_classifier::content_fields::LocationFindings;
@@ -503,8 +504,7 @@ async fn record_scan_with_kind(
     let mut state = if missed == 0 {
         result.next_state.clone().unwrap_or_default()
     } else {
-        let statement = r#"SELECT "contentScanState" FROM "DataStore" WHERE "_id" = $1"#;
-        kept_object(pool, statement, scan.data_store_id).await?
+        kept_state(pool, scan.data_store_id).await?
     };
     // By name: a scan may begin in the middle of a store, and an issue names the first of them.
     let mut password_fields = result.plaintext_password_fields.clone();
@@ -537,7 +537,7 @@ async fn record_scan_with_kind(
             ("contentScanState", Value::Object(state)),
             (
                 "fingerprints",
-                merged_fingerprints(pool, scan.data_store_id, result).await?,
+                merged_fingerprints(pool, scan.data_store_id, result, now).await?,
             ),
         ]
         .map(|(column, value)| (column.to_string(), value)),
@@ -594,33 +594,42 @@ pub(crate) fn password_fields_of(state: Option<&Map<String, Value>>) -> Vec<Stri
         .collect()
 }
 
-/// What the store keeps in the column that `statement` reads, empty where it keeps nothing.
-async fn kept_object(
-    pool: &PgPool,
-    statement: &'static str,
-    data_store_id: Uuid,
-) -> Result<Map<String, Value>, String> {
-    let kept: Option<Option<Value>> = sqlx::query_scalar(statement)
-        .bind(data_store_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| error.to_string())?;
+/// What the scans before this one kept of the store for the next.
+async fn kept_state(pool: &PgPool, data_store_id: Uuid) -> Result<Map<String, Value>, String> {
+    let kept: Option<Option<Value>> =
+        sqlx::query_scalar(r#"SELECT "contentScanState" FROM "DataStore" WHERE "_id" = $1"#)
+            .bind(data_store_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| error.to_string())?;
     Ok(match kept.flatten() {
         Some(Value::Object(kept)) => kept,
         _ => Map::new(),
     })
 }
 
-/// The store's fingerprints, those of the data types this scan found in place of the last ones.
+/// The store's fingerprints: those of the data types this scan found, and of the others the ones
+/// it has, as long as they count.
 async fn merged_fingerprints(
     pool: &PgPool,
     data_store_id: Uuid,
     result: &ContentScanResult,
+    now: DateTime<Utc>,
 ) -> Result<Value, String> {
-    let statement = r#"SELECT "fingerprints" FROM "DataStore" WHERE "_id" = $1"#;
-    let mut fingerprints = kept_object(pool, statement, data_store_id).await?;
+    let row: Option<(Option<Value>, Option<DateTime<Utc>>)> = sqlx::query_as(
+        r#"SELECT "fingerprints", "contentScannedAt" FROM "DataStore" WHERE "_id" = $1"#,
+    )
+    .bind(data_store_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let (column, scanned_at) = row.unwrap_or_default();
+    let mut fingerprints: Map<String, Value> = counted(column.as_ref(), scanned_at, now)
+        .into_iter()
+        .map(|(id, known)| (id.to_string(), kept(&json!(known.slots), known.found_at)))
+        .collect();
     for (data_type_id, fingerprint) in &result.fingerprints {
-        fingerprints.insert(data_type_id.clone(), json!(fingerprint));
+        fingerprints.insert(data_type_id.clone(), kept(&json!(fingerprint), now));
     }
     Ok(Value::Object(fingerprints))
 }
