@@ -3,8 +3,10 @@
 //! with links to the files attached to it. One saved from a chat message says who wrote it there,
 //! and the channel it was written in is not told again (`SavedChatMessageNote`).
 
+use crate::created_entries::moment;
 use crate::feed::{find_by_id, member_name, text_of, BLUE_500};
 use crate::record_entries::{RecordEntry, RecordFeeds};
+use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::{
     WorkspaceChannelToSkip, WorkspaceEventType, WorkspaceRecord, WorkspaceType,
 };
@@ -400,6 +402,17 @@ impl NoteTable {
     }
 }
 
+/// When a private note that was saved from a chat message is filed: when the message was posted.
+/// Any other note is filed as it is saved, a public one too, as its status page shows it from then
+/// on.
+fn filed_at(of: NoteTable, note: &PgRow) -> Option<DateTime<Utc>> {
+    if of.kind == NoteKind::Public {
+        return None;
+    }
+    SavedFrom::read(note)?;
+    moment(note, "postedAt")
+}
+
 impl RecordFeeds {
     /// Writes in its record's feed that the note `note` was posted, and posts it in the record's
     /// channels: `approved_by` are those whose approval published it.
@@ -433,6 +446,9 @@ impl RecordFeeds {
                 entry = entry.except_in(saved.channel(note));
                 if let Some(message) = note.get("savedFromChatMessage") {
                     entry = entry.saved_from(message.clone());
+                }
+                if let Some(at) = filed_at(of, note) {
+                    entry = entry.at(at);
                 }
             }
             self.write(service, &record, entry).await;
@@ -537,6 +553,27 @@ mod tests {
             ),
             "📄 updated **Public Note** for this [Incident INC-7](https://ou.test/i)\n\nBack up"
         );
+    }
+
+    #[test]
+    fn a_private_note_from_a_chat_message_is_filed_when_the_message_was_posted() {
+        let posted_at = "2026-03-01T14:03:00+00:00";
+        let written = row(json!({ "postedAt": posted_at }));
+        let mut saved = written.clone();
+        saved.insert(
+            "savedFromChatMessage".to_string(),
+            json!({ "workspaceType": "Slack", "authorName": "Ana Lee" }),
+        );
+        for of in NOTE_TABLES {
+            let is_private = of.table.ends_with("InternalNote");
+            assert_eq!(
+                filed_at(of, &saved).map(|at| at.to_rfc3339()).as_deref(),
+                is_private.then_some(posted_at),
+                "{}",
+                of.table
+            );
+            assert_eq!(filed_at(of, &written), None, "{}", of.table);
+        }
     }
 
     #[test]
