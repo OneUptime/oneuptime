@@ -39,7 +39,7 @@ use uuid::Uuid;
 use crate::daily_limits::to_iso_string;
 use crate::llm_connections::test_results::{from_error, TestFailure};
 use crate::llm_connections::{
-    merge_secrets, test_connection, validate_settings, Settings, TestedProvider,
+    changed_settings, test_connection, validate_settings, Settings, TestedProvider,
 };
 use crate::pipelines::{
     authenticate_user, authorize_resource_project, holds_any_permission, opt_str,
@@ -530,19 +530,23 @@ async fn read_settings_to_test(
             };
             // A refusal names the provider the request named, as Node's test answer does.
             let config = match body.get("config") {
-                Some(config) => parse(Some(config), "Settings")
-                    .map_err(|message| form(provider.clone(), message))?,
-                None => stored.config,
+                Some(config) => Some(
+                    parse(Some(config), "Settings")
+                        .map_err(|message| form(provider.clone(), message))?,
+                ),
+                None => None,
             };
             let provided = match body.get("secrets") {
                 Some(secrets) => parse(Some(secrets), "Credentials")
                     .map_err(|message| form(provider.clone(), message))?,
                 None => Map::new(),
             };
-            let secrets = merge_secrets(tested, &stored.secrets, &provided)
-                .map_err(|message| form(provider.clone(), message))?;
-            validate_settings(tested, config, secrets, true)
-                .map_err(|message| form(provider, message))
+            changed_settings(
+                tested,
+                (&stored.config, &stored.secrets),
+                (config, &provided),
+            )
+            .map_err(|message| form(provider, message))
         }
     }
 }

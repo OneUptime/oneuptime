@@ -73,7 +73,7 @@ async fn what_is_emptied_in_the_form_of_a_cloud_is_gone() -> TestResult {
             "azure",
             app,
             json!({ "clientSecret": "a made-up secret" }),
-            json!({ "subscriptionIds": "11111111-2222-4333-8444-000000000001", "cloud": "usgov" }),
+            json!({ "subscriptionIds": "11111111-2222-4333-8444-000000000001" }),
         ),
         (
             "gcp",
@@ -104,6 +104,46 @@ async fn what_is_emptied_in_the_form_of_a_cloud_is_gone() -> TestResult {
         let (config, kept_secrets) = kept(&api, &id).await?;
         assert_eq!(config, before, "{provider}");
         assert_eq!(kept_secrets, secrets, "{provider}");
+    }
+    Ok(())
+}
+
+/// The secret of an app is sent to its tenant's sign-in, which each cloud has its own of.
+#[tokio::test]
+async fn a_clouds_credential_goes_only_to_the_sign_in_it_was_entered_for() -> TestResult {
+    let api = or_skip!(started().await?);
+    let in_cloud = |cloud: Option<&str>, tenant: &str| {
+        let mut config = json!({
+            "tenantId": tenant,
+            "clientId": "11111111-2222-4333-8444-555555555555",
+        });
+        if let Some(cloud) = cloud {
+            config["cloud"] = json!(cloud);
+        }
+        config
+    };
+    let secret = json!({ "clientSecret": "a made-up secret" });
+    let first = in_cloud(None, "contoso.onmicrosoft.com");
+    let id = connect(&api, "azure", &first, &secret).await?;
+    let public = in_cloud(Some("public"), "Contoso.onmicrosoft.com");
+    ok(api.update(PATH, &id, sent(&public, &json!({}))).await?);
+    assert_eq!(kept(&api, &id).await?.1, secret);
+
+    let again = "Enter the client secret again: a saved client secret is only sent to the address it was entered for.";
+    let moves = [
+        in_cloud(Some("usgov"), "contoso.onmicrosoft.com"),
+        in_cloud(None, "fabrikam.onmicrosoft.com"),
+    ];
+    for elsewhere in moves {
+        let alone = sent(&elsewhere, &json!({}));
+        api.refuses_updates(PATH, &id, &[(alone, again)]).await?;
+        let another = json!({ "clientSecret": "another made-up secret" });
+        ok(api.update(PATH, &id, sent(&elsewhere, &another)).await?);
+        let (config, secrets) = kept(&api, &id).await?;
+        assert_eq!(config["tenantId"], elsewhere["tenantId"]);
+        let usual = json!("public");
+        assert_eq!(&config["cloud"], elsewhere.get("cloud").unwrap_or(&usual));
+        assert_eq!(secrets, another);
     }
     Ok(())
 }

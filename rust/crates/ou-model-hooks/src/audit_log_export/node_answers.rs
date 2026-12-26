@@ -10,7 +10,8 @@ use serde_json::json;
 use std::error::Error;
 
 /// Exports, and what Node stored of each or refused it with. One that is `stored` already is
-/// changed. `{{private key}}` is a key as a JSON text has it.
+/// changed: where that is a change of its address, its credential is given with it, as the server
+/// asks for (`crate::saved_credentials`). `{{private key}}` is a key as a JSON text has it.
 const NODE: &str = include_str!("../../tests/fixtures/node_audit_log_exports.json");
 /// The fields of the Dashboard's form, written by `RustConnectionFieldsGuard.test.ts`.
 const FORMS: &str = include_str!("../../tests/fixtures/audit_log_export_fields.json");

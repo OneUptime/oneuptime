@@ -6,7 +6,7 @@
 //! returned.
 
 use super::blocking_control;
-use super::connection::Connection;
+use super::connection::{check_saved_credentials, Connection};
 use super::crowdsec_own_address::lift_crowdsec_ban;
 use super::run::{RunOptions, RunType};
 use super::run_executor::RunRequest;
@@ -26,7 +26,7 @@ use axum::Json;
 use chrono::Utc;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{DatabaseRequestType, InteractionProps};
-use ou_security_connectors::catalog::{ConnectorField, FieldKind, PUSHED_ALERTS_NOTHING_TO_POLL};
+use ou_security_connectors::catalog::PUSHED_ALERTS_NOTHING_TO_POLL;
 use ou_security_connectors::settings::{
     definition_of, merge_secrets, parse_json_object, validate_credentials, validate_settings,
 };
@@ -459,34 +459,17 @@ impl Named {
             },
             // What a save would store: tested by another rule, settings could pass that cannot be
             // saved, or a cleared credential be reported as in use.
-            // A4-T5-05 (`#16527` parity): if the caller overrides any target endpoint / host /
-            // region / cloud / tenant / account config key relative to the saved connection, drop
-            // stored write-only secrets so saved credentials can never be exfiltrated to an
-            // attacker-supplied host.
-            Some(stored) => {
-                let definition = stored.provider.definition();
-                let incoming_config = match body.get("config") {
+            Some(stored) => ConnectorSettings {
+                provider: stored.provider,
+                config: match body.get("config") {
                     None => stored.config.clone(),
                     Some(_) => given("config", "Configuration")?,
-                };
-                let empty_secrets = Map::new();
-                let base_secrets = if target_config_changed(
-                    definition.config_fields,
-                    &stored.config,
-                    &incoming_config,
-                ) {
-                    &empty_secrets
-                } else {
-                    &stored.secrets
-                };
-                ConnectorSettings {
-                    provider: stored.provider,
-                    config: incoming_config,
-                    secrets: merge_secrets(definition, base_secrets, &secrets).map_err(bad_data)?,
-                    alerting_only: alerting_only.unwrap_or(stored.alerting_only),
-                    blocking: stored.blocking.clone(),
-                }
-            }
+                },
+                secrets: merge_secrets(stored.provider.definition(), &stored.secrets, &secrets)
+                    .map_err(bad_data)?,
+                alerting_only: alerting_only.unwrap_or(stored.alerting_only),
+                blocking: stored.blocking.clone(),
+            },
         };
         let is_as_stored = stored
             .as_ref()
@@ -497,96 +480,15 @@ impl Named {
             validate_credentials(settings)
         }
         .map_err(bad_data)?;
+        if let Some(stored) = &stored {
+            check_saved_credentials(&stored.config, &settings, &secrets).map_err(bad_data)?;
+        }
         Ok(Self {
             settings,
             connection,
             is_as_stored,
         })
     }
-}
-
-/// Whether a config key routes outbound requests or authenticates against a specific remote
-/// target host, endpoint, region, cloud, tenant, account, or workspace (`A4-T5-05`).
-fn is_target_routing_key(key: &str) -> bool {
-    let lower = key.trim().to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "url"
-            | "host"
-            | "hostname"
-            | "endpoint"
-            | "domain"
-            | "region"
-            | "cloud"
-            | "tenantid"
-            | "accountid"
-            | "instanceresourcename"
-            | "subscriptionid"
-            | "resourcegroup"
-            | "workspacename"
-            | "workspaceid"
-            | "site"
-            | "environment"
-            | "cluster"
-            | "zone"
-            | "server"
-    ) || lower.ends_with("url")
-        || lower.ends_with("endpoint")
-        || lower.ends_with("host")
-        || lower.ends_with("hostname")
-        || lower.ends_with("domain")
-        || lower.ends_with("region")
-        || lower.ends_with("cloud")
-        || lower.ends_with("resourcename")
-}
-
-fn normalized_target_value(value: Option<&Value>, is_url: bool) -> String {
-    let raw = match value {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(s)) => s.trim().to_string(),
-        Some(other) => other.to_string(),
-    };
-    if raw.is_empty() {
-        return raw;
-    }
-    if is_url {
-        raw.trim_end_matches('/').to_ascii_lowercase()
-    } else {
-        raw.to_ascii_lowercase()
-    }
-}
-
-/// Returns `true` when `incoming` alters any URL or target-routing configuration key relative
-/// to `stored` (`A4-T5-05`, `#16527` credential-exfiltration defense).
-pub(crate) fn target_config_changed(
-    config_fields: &[ConnectorField],
-    stored: &Map<String, Value>,
-    incoming: &Map<String, Value>,
-) -> bool {
-    for field in config_fields {
-        let is_url = matches!(field.kind, FieldKind::Url);
-        if !is_url && !is_target_routing_key(field.key) {
-            continue;
-        }
-        let old_val = normalized_target_value(stored.get(field.key), is_url);
-        let new_val = normalized_target_value(incoming.get(field.key), is_url);
-        if old_val != new_val {
-            return true;
-        }
-    }
-    for key in stored.keys().chain(incoming.keys()) {
-        if !is_target_routing_key(key) {
-            continue;
-        }
-        let is_url = key.to_ascii_lowercase().ends_with("url")
-            || key.to_ascii_lowercase().ends_with("endpoint");
-        let old_val = normalized_target_value(stored.get(key), is_url);
-        let new_val = normalized_target_value(incoming.get(key), is_url);
-        if old_val != new_val {
-            return true;
-        }
-    }
-    false
 }
 
 /// Whether a saved connection is tested with what it has (`overlaysStoredSettings`, the other way
@@ -619,37 +521,6 @@ fn values_of(config: &Map<String, Value>) -> BTreeMap<&str, String> {
         })
         .filter(|(_, text)| !text.is_empty())
         .collect()
-}
-
-#[cfg(test)]
-mod target_override_tests {
-    use super::*;
-
-    #[test]
-    fn a4_t5_05_target_config_changed_detects_endpoint_host_region_and_tenant_overrides() {
-        let mut stored = Map::new();
-        stored.insert("baseUrl".into(), json!("https://crowdsec.corp.example"));
-        stored.insert("region".into(), json!("us-east-1"));
-        stored.insert("tenantId".into(), json!("tenant-a"));
-        stored.insert("index".into(), json!("events"));
-
-        let mut same_target = stored.clone();
-        same_target.insert("baseUrl".into(), json!("https://crowdsec.corp.example/"));
-        same_target.insert("index".into(), json!("events-2"));
-        assert!(!target_config_changed(&[], &stored, &same_target));
-
-        let mut diff_url = stored.clone();
-        diff_url.insert("baseUrl".into(), json!("https://attacker.evil.example"));
-        assert!(target_config_changed(&[], &stored, &diff_url));
-
-        let mut diff_region = stored.clone();
-        diff_region.insert("region".into(), json!("eu-west-1"));
-        assert!(target_config_changed(&[], &stored, &diff_region));
-
-        let mut diff_tenant = stored.clone();
-        diff_tenant.insert("tenantId".into(), json!("tenant-b"));
-        assert!(target_config_changed(&[], &stored, &diff_tenant));
-    }
 }
 
 #[cfg(test)]

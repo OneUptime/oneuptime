@@ -112,6 +112,7 @@ pub mod runbook_rule;
 pub mod runbook_variable;
 pub mod runner;
 pub mod runner_job;
+pub mod saved_credentials;
 pub mod saved_monitor_steps;
 pub mod saved_views;
 pub mod scim_team_locks;
@@ -651,6 +652,7 @@ pub fn register_model_hooks(
     activation_milestones::register_activation_milestone_hooks(registry)?;
     settings_checks::register_settings_checks(registry)?;
     rule_criteria_hooks::register_rule_criteria_hooks(registry)?;
+    saved_credentials::register(registry)?;
     Ok(())
 }
 
@@ -794,6 +796,7 @@ mod tests {
         tables.push("RumSessionErasureRequest");
         tables.extend(settings_checks::checked_tables());
         tables.extend(rule_criteria_hooks::rule_tables());
+        tables.extend(saved_credentials::tables());
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);

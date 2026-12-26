@@ -8,7 +8,7 @@ use std::error::Error;
 
 /// Connections, and what Node's `LlmObservabilityConnectionService` stored of each or refused it
 /// with. One that is `stored` already is changed. `{{private key}}` is a key as a JSON text has
-/// it.
+/// it. Unlike Node, another address asks for the credential again.
 const NODE: &str = include_str!("../../tests/fixtures/node_llm_connections.json");
 
 /// A private key that nobody uses, as a JSON text in a JSON text has it.

@@ -12,6 +12,7 @@
 use super::common::{id_of, select, text_of};
 use super::security_blocklist_jobs::{queue_reconcile, queue_reconciles, ReconcileOptions};
 use super::SecurityDataHookDeps;
+use crate::security_connections::connection::check_saved_credentials;
 use async_trait::async_trait;
 use ou_config::EnvSource;
 use ou_db_pg::{
@@ -322,6 +323,8 @@ impl ModelHooks for SecurityEventConnectionHooks {
                 blocking: None,
             })
             .await?;
+        let was_at = parse_json_object(current.get("config"), "Configuration").map_err(bad_data)?;
+        check_saved_credentials(&was_at, &settings, &provided).map_err(bad_data)?;
         // Blocking turned on or off, or its settings changed while it blocks: the blocklist is
         // reconciled once the update is saved.
         let config = Value::Object(settings.config);

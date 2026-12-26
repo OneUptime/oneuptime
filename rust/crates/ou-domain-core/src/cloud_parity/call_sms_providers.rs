@@ -10,6 +10,9 @@ const CALLS_AND_SMS: &str = "Calls and SMS";
 const SMS_ONLY: &str = "SMS only";
 const CALLS_ONLY: &str = "Calls only";
 
+/// The webhook gateway of a project's own.
+pub(super) const GATEWAY: &str = "Gateway";
+
 const HTTP_METHODS: [&str; 3] = ["POST", "GET", "PUT"];
 const SINCH_REGIONS: [&str; 5] = ["us", "eu", "au", "br", "ca"];
 
@@ -68,9 +71,24 @@ pub(super) fn use_problem(provider: &str, used_for: &str) -> Option<String> {
     ))
 }
 
+/// What the form calls the credential `key` of a provider that is reached at an address of the
+/// project's own (`CallAndSmsProviderFormFields.ts`).
+pub(super) fn credential_title(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "authToken" => "API Token",
+        "password" | "authPassword" => "Password",
+        "oauth2ClientSecret" => "OAuth 2.0 Client Secret",
+        "accessKey" => "Access Key",
+        "sharedSecret" => "Shared Secret",
+        "sipPassword" => "SIP Password",
+        _ => return None,
+    })
+}
+
 /// Settles the settings of a provider other than Twilio before they are saved: an AWS role needs
-/// no access key, so none is kept, and a gateway without a secret gets one. Settings that could
-/// not send what they are used for are refused with what is missing.
+/// no access key, and an HTTP gateway that asks for no token no client secret, so none is kept,
+/// and a gateway without a secret gets one. Settings that could not send what they are used for
+/// are refused with what is missing.
 pub(super) fn settle_settings(
     provider: &str,
     used_for: &str,
@@ -82,7 +100,10 @@ pub(super) fn settle_settings(
         config.remove("accessKeyId");
         secrets.remove("secretAccessKey");
     }
-    if provider == "Gateway"
+    if provider == "HTTP Template" && ["", "none"].contains(&row_str(config, "tokenAuthMode")) {
+        secrets.remove("oauth2ClientSecret");
+    }
+    if provider == GATEWAY
         && !row_str(config, "url").is_empty()
         && row_str(secrets, "secret").is_empty()
     {

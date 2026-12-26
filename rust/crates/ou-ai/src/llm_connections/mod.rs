@@ -46,6 +46,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use ou_model_hooks::saved_credentials::{title_of, LLM_OBSERVABILITY_CONNECTION};
 use ou_security_connectors::catalog::{ConnectorField, FieldKind};
 use ou_security_connectors::settings::validate_fields;
 use ou_security_connectors::transport::GuardedTransport;
@@ -488,6 +489,29 @@ pub fn merge_secrets(
         }
     }
     Ok(merged)
+}
+
+/// What is stored of a saved connection once it is changed, which is also what a test of the
+/// change reads with: `config`, where it is sent, is all of the settings, and the `given`
+/// credentials go over the stored ones.
+///
+/// # Errors
+///
+/// What is wrong, for the person filling the form.
+pub(crate) fn changed_settings(
+    provider: TestedProvider,
+    (stored_config, stored_secrets): (&Map<String, Value>, &Map<String, Value>),
+    (config, given): (Option<Map<String, Value>>, &Map<String, Value>),
+) -> Result<Settings, String> {
+    let config = config.unwrap_or_else(|| stored_config.clone());
+    let secrets = merge_secrets(provider, stored_secrets, given)?;
+    let changed = validate_settings(provider, config, secrets, true)?;
+    LLM_OBSERVABILITY_CONNECTION.check_documents(
+        (stored_config, &changed.config),
+        (&changed.secrets, given),
+        |key| title_of(provider.secret_fields(), key),
+    )?;
+    Ok(changed)
 }
 
 /// A small real read of the account (`testConnection`): the last

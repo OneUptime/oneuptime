@@ -10,6 +10,7 @@ use crate::cloud_savings::azure::{is_guid, is_tenant};
 use crate::cloud_savings::cloud::{read_setting, split_list};
 use crate::network_controller::meraki::substring_utf16;
 use ou_db_pg::DbError;
+use ou_model_hooks::saved_credentials::CLOUD_CONNECTION;
 use ou_notifications::aws_sts::AwsStsClient;
 use ou_notifications::email_settings::is_aws_region;
 use ou_security_connectors::catalog::{ConnectorField, FieldKind};
@@ -420,7 +421,22 @@ pub(crate) fn changed_connection(
         .collect();
     let given = parsed(secrets, "Credentials")?;
     let secrets = merge_secrets_json(stored_secrets, &given, Some(&known), cloud.title)?;
-    checked(cloud, &config, &secrets).map_err(DbError::BadData)
+    let changed = checked(cloud, &config, &secrets).map_err(DbError::BadData)?;
+    let title_of = |key: &str| {
+        let field = cloud
+            .credentials
+            .iter()
+            .find(|field| field.shape.key == key);
+        field.map(|field| field.shape.title)
+    };
+    CLOUD_CONNECTION
+        .check_documents(
+            (stored_config, &changed.config),
+            (&changed.secrets, &given),
+            title_of,
+        )
+        .map_err(DbError::BadData)?;
+    Ok(changed)
 }
 
 #[cfg(test)]

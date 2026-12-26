@@ -281,20 +281,35 @@ async fn an_edit_merges_credentials_holds_the_product_and_one_connection_at_a_ti
     // A secret left blank is kept; the configuration sent replaces the stored one whole, and a
     // connection that stops blocking has its blocklist reconciled.
     update(json!({
-        "config": { "clientId": CLIENT_ID, "cloud": "us-2" },
+        "config": { "clientId": CLIENT_ID, "cloud": "us-1" },
         "secrets": json!({ "clientSecret": "" }).to_string(),
     }))
     .await?;
     assert_eq!(
         stored(&pool, id).await?.0,
-        json!({ "clientId": CLIENT_ID, "cloud": "us-2" })
+        json!({ "clientId": CLIENT_ID, "cloud": "us-1" })
     );
     assert_eq!(
         secrets_of(&service, id).await?,
         json!({ "clientSecret": "stored-secret" })
     );
     assert_eq!(reconciles_queued(&pool, project).await?, 1);
-    update(json!({ "secrets": json!({ "clientSecret": "new-secret" }).to_string() })).await?;
+    update(json!({ "secrets": json!({ "clientSecret": "another-secret" }).to_string() })).await?;
+    assert_eq!(
+        secrets_of(&service, id).await?,
+        json!({ "clientSecret": "another-secret" })
+    );
+    // Another cloud is another address: the secret goes only to the one it was entered for.
+    let elsewhere = json!({ "clientId": CLIENT_ID, "cloud": "us-2" });
+    assert_eq!(
+        refusal(update(json!({ "config": elsewhere, "secrets": "{}" })).await),
+        "Enter the client secret again: a saved client secret is only sent to the address it was entered for."
+    );
+    update(json!({
+        "config": elsewhere,
+        "secrets": json!({ "clientSecret": "new-secret" }).to_string(),
+    }))
+    .await?;
     assert_eq!(
         secrets_of(&service, id).await?,
         json!({ "clientSecret": "new-secret" })

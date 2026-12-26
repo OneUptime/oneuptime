@@ -289,7 +289,7 @@ async fn a_field_left_out_is_gone_and_a_credential_left_out_stays() -> TestResul
     );
 
     // As the form sends them: without the fields that were emptied.
-    let emptied = json!({ "host": "10.0.0.5", "systemId": "oneuptime" });
+    let emptied = json!({ "host": "10.0.0.5", "port": 2776, "systemId": "oneuptime" });
     ok(api
         .update(PATH, &id, json!({ "providerConfig": emptied }))
         .await?);

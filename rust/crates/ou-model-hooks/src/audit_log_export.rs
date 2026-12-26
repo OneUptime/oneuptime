@@ -4,6 +4,7 @@
 
 use crate::js;
 use crate::line_items::read_date;
+use crate::saved_credentials::{title_of, AUDIT_LOG_EXPORT};
 use crate::storage_names::{
     check_folder, has_control_or_space, is_amazon_s3_bucket, is_azure_access_key, is_azure_account,
     is_azure_container, is_cloud_storage_bucket, is_region, is_s3_compatible_bucket, is_sas_token,
@@ -252,14 +253,24 @@ impl ExportSettings {
             stored
         };
         let config = object_in(with_config, "config", "Configuration")?;
+        let given = object_in(written, "secrets", "Credentials")?;
         let secrets = merge_secret_values(
             destination.title,
             destination.secrets,
             &object_in(stored, "secrets", "Credentials")?,
-            &object_in(written, "secrets", "Credentials")?,
+            &given,
         )
         .map_err(DbError::BadData)?;
-        Self::checked(destination, &config, &secrets)
+        let settings = Self::checked(destination, &config, &secrets)?;
+        let was_at = object_in(stored, "config", "Configuration")?;
+        AUDIT_LOG_EXPORT
+            .check_documents(
+                (&was_at, &settings.config),
+                (&settings.secrets, &given),
+                |key| title_of(destination.secrets, key),
+            )
+            .map_err(DbError::BadData)?;
+        Ok(settings)
     }
 
     fn checked(
@@ -548,8 +559,18 @@ mod tests {
             Ok(Value::Object(data))
         };
         assert_eq!(
-            changed(json!({ "config": { "url": "https://logs.example.com/b" } }))?,
-            json!({ "config": { "url": "https://logs.example.com/b" }, "secrets": stored["secrets"] })
+            changed(json!({ "config": { "url": "https://LOGS.example.com/a/" } }))?,
+            json!({ "config": { "url": "https://LOGS.example.com/a/" }, "secrets": stored["secrets"] })
+        );
+        let another = json!({ "url": "https://logs.example.com/b" });
+        let refused = changed(json!({ "config": another }))
+            .err()
+            .unwrap_or_default();
+        assert!(refused.contains("Enter the credential and the signing secret again: "));
+        let given = json!({ "headerValue": "other", "signingSecret": null });
+        assert_eq!(
+            changed(json!({ "config": another, "secrets": given }))?,
+            json!({ "config": another, "secrets": "{\"headerValue\":\"other\"}" })
         );
         assert_eq!(
             changed(json!({ "secrets": { "headerValue": null, "signingSecret": "" } }))?,

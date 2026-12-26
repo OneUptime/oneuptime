@@ -103,9 +103,43 @@ async fn what_is_emptied_in_the_form_of_an_export_is_gone() -> TestResult {
             "{destination}"
         );
         // What stays empty is a credential that is kept: a form cannot show it.
-        ok(api.update(PATH, &id, sent(&plain, &json!({}))).await?);
+        let mut emptied = plain.clone();
+        if let Some(cloud) = filled.get("cloud") {
+            emptied["cloud"] = cloud.clone();
+        }
+        ok(api.update(PATH, &id, sent(&emptied, &json!({}))).await?);
+        assert_eq!(
+            kept(&api, &id).await?,
+            (emptied, secrets.clone()),
+            "{destination}"
+        );
+        // Another cloud is another address, which a credential is entered for again.
+        ok(api.update(PATH, &id, sent(&plain, &secrets)).await?);
         assert_eq!(kept(&api, &id).await?, (plain, secrets), "{destination}");
     }
+    Ok(())
+}
+
+/// Another address asks for the credential, another spelling of the same one does not.
+#[tokio::test]
+async fn an_exports_credential_goes_only_to_the_address_it_was_entered_for() -> TestResult {
+    let api = or_skip!(started().await?);
+    let at = |url: &str| json!({ "url": url, "headerName": "X-Api-Key" });
+    let header = json!({ "headerValue": "a made-up value" });
+    let export = new("webhook", &at("https://siem.example.com/audit"), &header);
+    let id = id_of(&ok(api.create(PATH, export).await?));
+    let another_spelling = at("https://SIEM.example.com:443/audit/");
+    ok(api
+        .update(PATH, &id, sent(&another_spelling, &json!({})))
+        .await?);
+    assert_eq!(kept(&api, &id).await?.1, header);
+    let elsewhere = at("https://siem-2.example.com/audit");
+    let refusal = "Enter the credential again: a saved credential is only sent to the address it was entered for.";
+    api.refuses_updates(PATH, &id, &[(sent(&elsewhere, &json!({})), refusal)])
+        .await?;
+    let another = json!({ "headerValue": "another made-up value" });
+    ok(api.update(PATH, &id, sent(&elsewhere, &another)).await?);
+    assert_eq!(kept(&api, &id).await?, (elsewhere, another));
     Ok(())
 }
 

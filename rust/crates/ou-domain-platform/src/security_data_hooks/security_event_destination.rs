@@ -11,7 +11,7 @@
 use super::common::select;
 use super::egress::Egress;
 use crate::security_event_forward::catalog::{
-    destination_definition, merge_destination_secrets, validate_settings_of, DestinationDefinition,
+    changed_settings, destination_definition, validate_settings_of, DestinationDefinition,
 };
 use async_trait::async_trait;
 use chrono::{SecondsFormat, Utc};
@@ -189,22 +189,26 @@ impl ModelHooks for SecurityEventDestinationHooks {
             "Configuration",
         )
         .map_err(bad_data)?;
-        let stored = parse_json_object(current.get("secrets"), "Credentials").map_err(bad_data)?;
-        let provided =
-            parse_json_object(update_by.data.get("secrets"), "Credentials").map_err(bad_data)?;
-        let secrets =
-            merge_destination_secrets(&definition, &stored, &provided).map_err(bad_data)?;
-        validate_settings_of(&definition, config.clone(), secrets.clone(), true)
-            .map_err(bad_data)?;
+        let read = |row: &Map<String, Value>, column: &str, label: &str| {
+            parse_json_object(row.get(column), label).map_err(bad_data)
+        };
+        let stored = (
+            &read(&current, "config", "Configuration")?,
+            &read(&current, "secrets", "Credentials")?,
+        );
+        let provided = read(&update_by.data, "secrets", "Credentials")?;
+        let changed =
+            changed_settings(&definition, stored, (config, &provided)).map_err(bad_data)?;
         if config_written {
-            self.assert_urls_allowed(&definition, &config).await?;
+            self.assert_urls_allowed(&definition, &changed.config)
+                .await?;
         }
         update_by
             .data
-            .insert("config".to_string(), Value::Object(config));
+            .insert("config".to_string(), Value::Object(changed.config));
         update_by.data.insert(
             "secrets".to_string(),
-            Value::String(Value::Object(secrets).to_string()),
+            Value::String(Value::Object(changed.secrets).to_string()),
         );
         Ok(OnUpdate::new(update_by))
     }
