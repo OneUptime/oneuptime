@@ -14,6 +14,7 @@ pub mod json_text;
 pub mod monitor_mapping;
 pub mod monitors;
 pub mod planner;
+pub mod policy_waits;
 pub mod runs;
 pub mod schedule_rules;
 pub mod state;
