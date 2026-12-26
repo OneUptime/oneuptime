@@ -393,9 +393,10 @@ impl ProbeDaemon {
         let executor = MonitorExecutor::from_config(&config);
         let lightweight_sem = Arc::new(Semaphore::new(config.max_concurrent_monitor_checks()));
         let synthetic_lane = SyntheticLane::new(
-            config.synthetic_max_concurrency.max(1),
+            config.synthetic_max_concurrency,
             config.synthetic_max_queue_size,
         );
+        synthetic_lane.set_capacity(executor.synthetic_checks_at_once());
         synthetic_lane.observe_slots();
         let device_poll_places = DevicePollPlaces::new(config.network_device_poll_concurrency);
         device_poll_places.observe();
@@ -463,7 +464,7 @@ impl ProbeDaemon {
         let monitor_total = self.config.max_concurrent_monitor_checks();
         let monitor_used = monitor_total.saturating_sub(self.lightweight_sem.available_permits());
         let synthetic_total = if playwright_ready {
-            self.config.synthetic_max_concurrency.max(1)
+            self.synthetic_lane.capacity()
         } else {
             0
         };
@@ -786,6 +787,8 @@ impl ProbeDaemon {
         in_flight: &mut JoinSet<()>,
         slot_freed: Option<Arc<Notify>>,
     ) -> Result<(usize, MonitorsDueHint), ProbeClientError> {
+        self.synthetic_lane
+            .set_capacity(self.executor.synthetic_checks_at_once());
         let now_ms = now_epoch_ms();
         if !self
             .pending_work
@@ -1432,6 +1435,7 @@ fn trap_receiver_sync_problem(error: &ProbeClientError) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod browser_slots;
     mod device_polls;
     mod first_checks;
     mod own_faults;
@@ -3566,6 +3570,8 @@ mod tests {
         holds_synthetic_limit: bool,
         lists_asked: Arc<AtomicUsize>,
         synthetic_limits_sent: Arc<Mutex<Vec<u64>>>,
+        /// The results of the checks.
+        told: Arc<Mutex<Vec<Value>>>,
     }
 
     impl SyntheticMonitorServer {
@@ -3632,7 +3638,14 @@ mod tests {
                     )
                     .route(
                         "/probe-ingest/probe/response/ingest-batch",
-                        post(|| async { Json(json!({ "ok": true })) }),
+                        post(
+                            |State(server): State<SyntheticMonitorServer>,
+                             Json(body): Json<Value>| async move {
+                                let results = body["probeMonitorResponses"].as_array().cloned();
+                                server.told.lock().extend(results.unwrap_or_default());
+                                Json(json!({ "ok": true }))
+                            },
+                        ),
                     )
                     .with_state(self.clone());
             Ok(format!("http://{}", serve(app).await?))
@@ -3711,6 +3724,7 @@ mod tests {
         let server = SyntheticMonitorServer::with_due(20, false);
         let runner = HeldRunner::default();
         let daemon = synthetic_lane_daemon(&server.serve().await?, &runner.serve().await?)?;
+        daemon.executor.sync_browser_runner_concurrency().await;
         let (queue_full, backpressure) = (
             rejected("waiter_queue_full"),
             rejected("claim_backpressure"),
@@ -3796,6 +3810,7 @@ mod tests {
         let server = SyntheticMonitorServer::with_due(10, true);
         let runner = HeldRunner::default();
         let daemon = synthetic_lane_daemon(&server.serve().await?, &runner.serve().await?)?;
+        daemon.executor.sync_browser_runner_concurrency().await;
         let (queue_full, backpressure) = (
             rejected("waiter_queue_full"),
             rejected("claim_backpressure"),
@@ -4035,6 +4050,7 @@ mod tests {
         *server.due.lock() = vec![monitor.clone(); 4];
         let runner = HeldRunner::default();
         let daemon = synthetic_lane_daemon(&server.serve().await?, &runner.serve().await?)?;
+        daemon.executor.sync_browser_runner_concurrency().await;
         let deferred = overlaps("Synthetic Monitor", "deferred");
         let mut in_flight = JoinSet::new();
 
