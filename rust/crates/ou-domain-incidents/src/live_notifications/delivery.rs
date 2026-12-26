@@ -523,7 +523,7 @@ impl LiveNotificationDispatcher {
     ) -> Result<String, String> {
         if let Some(refused) = ctx
             .channel_dispatcher
-            .refuse_for_blocked_project(DeliveryChannel::Push, &ctx.about)
+            .refuse_forbidden_push(&ctx.about)
             .await
         {
             return Err(refused.status_message);

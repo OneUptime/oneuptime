@@ -4,6 +4,7 @@
 //! in the Valkey the counts are kept in - here under keys of this test's own,
 //! taken out after.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,6 +23,7 @@ use ou_delivery_ledger::CustomChannelIdentity;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::custom_channel::CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE;
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::messaging_push::{ExpoPlatform, ExpoPushTarget, PushDeliveryLevel};
 use ou_runtime::app_metrics::notification::{
     CHANNEL, CUSTOM_CHANNEL_ID, CUSTOM_CHANNEL_NAME, ON_CALL_PAGE, OUTCOME, PROVIDER,
     PROVIDER_CONFIG, SEND_COUNT, SEND_DURATION,
@@ -106,9 +108,10 @@ fn page_email() -> EmailEnvelope {
 }
 
 /// A page deliberately not sent - here, for a project that is not there, as
-/// for one blocked, with the channel off or too little balance - is counted
-/// as not sent, never as failed: it is no failure of the server's (the Node
-/// release's `markNotSent`). An email page is counted where the mail
+/// for one blocked, with the channel off or too little balance, and a push
+/// while push is turned off for the whole server - is counted as not sent,
+/// never as failed: it is no failure of the server's (the Node release's
+/// `markNotSent`). An email page is counted where the mail
 /// service's answer is known, once, as the mail service writes the page's
 /// notification itself.
 #[tokio::test]
@@ -172,6 +175,26 @@ async fn a_page_not_sent_is_no_failure_and_an_email_page_is_counted_once() -> Te
         .await;
     assert!(out.sent, "{out:?}");
     assert_eq!(mailbox.sent.lock().len(), 1);
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "disablePushNotifications" = TRUE"#)
+        .execute(&pool)
+        .await?;
+    let push = sending_page(&pool, "userPushId").await?;
+    let phone = ExpoPushTarget {
+        to: "ExponentPushToken[phone]".to_string(),
+        title: "You are paged".to_string(),
+        body: "An incident was created.".to_string(),
+        url: None,
+        level: PushDeliveryLevel::Standard,
+        sound_name: None,
+        volume: None,
+        platform: ExpoPlatform::Ios,
+        category_id: None,
+        data: BTreeMap::new(),
+    };
+    let out = dispatcher
+        .send_push(phone, Some("ios"), Some("Phone"), &about_email(push))
+        .await;
+    assert!(!out.sent, "{out:?}");
     // What the page's run writes after, once its notification is settled,
     // counts nothing again.
     for email in [failed_email, sent_email] {
@@ -184,20 +207,20 @@ async fn a_page_not_sent_is_no_failure_and_an_email_page_is_counted_once() -> Te
     let statuses: Vec<String> = sqlx::query_scalar(
         r#"SELECT "status" FROM "UserOnCallLogTimeline" WHERE "_id" = ANY($1) ORDER BY "createdAt""#,
     )
-    .bind(vec![sms, failed_email, sent_email])
+    .bind(vec![sms, failed_email, sent_email, push])
     .fetch_all(&pool)
     .await?;
-    assert_eq!(statuses, ["Error", "Error", "Sent"]);
+    assert_eq!(statuses, ["Error", "Error", "Sent", "Error"]);
 
     let read = counted(&valkey, &ledger, &prefix, |read| {
         let pages = &read.on_call_pages_last_hour;
-        pages.sent + pages.failed + pages.not_sent >= 3
+        pages.sent + pages.failed + pages.not_sent >= 4
     })
     .await?;
     let pages = &read.on_call_pages_last_hour;
     assert_eq!(
         (pages.sent, pages.failed, pages.not_sent),
-        (1, 1, 1),
+        (1, 1, 2),
         "{read:?}"
     );
     assert_eq!(

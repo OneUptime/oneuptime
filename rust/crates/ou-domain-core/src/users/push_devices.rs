@@ -14,16 +14,13 @@ use ou_notifications::messaging_push::{
     PushDeliveryLevel,
 };
 use ou_notifications::push_support::CRITICAL_ALERT_SOUND_NAMES;
+use ou_notifications::push_switch::PUSH_TURNED_OFF_MESSAGE;
 use ou_notifications::user_notification_rule_defaults::{
     add_default_notification_rules_for_verified_method_with_options, DefaultLadderSource,
     VerifiedNotificationMethod,
 };
 use ou_workers::user_notifications::PushPresentation;
 use url::Url;
-
-/// Said while a master admin has push turned off for the whole server: nothing would reach a
-/// device.
-const PUSH_TURNED_OFF_MESSAGE: &str = "Push notifications are turned off on this server. Your administrator can turn them on in the Admin Dashboard, under Settings > Push Notifications.";
 
 const DEVICE_TOKEN_REQUIRED_MESSAGE: &str = "Device token is required";
 
