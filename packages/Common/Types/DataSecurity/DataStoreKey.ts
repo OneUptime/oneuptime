@@ -26,6 +26,36 @@ export function cloudDataStoreKey(data: {
   return `cloud:${data.provider}:${data.kind}:${id}`.slice(0, 500);
 }
 
+/*
+ * What a store is called in its own cloud, read from its provider's id: what
+ * a command there has to name, whatever people call the store in OneUptime.
+ * A snapshot's whole id, which may hold a colon; the server of an Azure SQL
+ * database, which is what its commands name; else the id's last part. Null
+ * for a store without an id.
+ */
+export function getDataStoreNameInCloud(data: {
+  kind: string | undefined;
+  providerResourceId: string | undefined;
+}): string | null {
+  const id: string = (data.providerResourceId || "").trim();
+  const lastPart: string = id.split(/[/:]/).pop() || "";
+
+  if (data.kind === DataStoreKind.AwsRdsSnapshot) {
+    return id.replace(/^.*?:(cluster-)?snapshot:/, "") || null;
+  }
+
+  if (data.kind === DataStoreKind.AzureSqlDatabase) {
+    const parts: Array<string> = id.split("/");
+    const servers: number = parts.findIndex((part: string): boolean => {
+      return part.toLowerCase() === "servers";
+    });
+
+    return (servers >= 0 && parts[servers + 1]) || lastPart || null;
+  }
+
+  return lastPart || null;
+}
+
 export function telemetryDataStoreKey(data: {
   serviceId: string;
   kind: DataStoreKind;

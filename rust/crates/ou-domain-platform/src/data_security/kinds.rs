@@ -530,6 +530,30 @@ pub fn cloud_store_key(provider: &str, kind: &str, provider_resource_id: &str) -
     utf16_prefix(&format!("cloud:{provider}:{kind}:{id}"), MAX_KEY_LENGTH).to_string()
 }
 
+/// What a store is called in its own cloud, read from its provider's id: what a request or a
+/// command there has to name, whatever people call the store here. A snapshot's whole id, which
+/// may hold a colon; the server of an Azure SQL database, which is what its commands name; else
+/// the id's last part. `None` for a store without an id.
+pub fn name_in_cloud<'a>(kind: &str, provider_resource_id: &'a str) -> Option<&'a str> {
+    let id = provider_resource_id.trim();
+    let last_part = || id.rsplit(['/', ':']).next().unwrap_or(id);
+    let name = match kind {
+        kind::AWS_RDS_SNAPSHOT => [":snapshot:", ":cluster-snapshot:"]
+            .iter()
+            .find_map(|mark| id.split_once(mark))
+            .map_or(id, |(_, name)| name),
+        kind::AZURE_SQL_DATABASE => {
+            let mut parts = id.split('/');
+            parts
+                .find(|part| part.eq_ignore_ascii_case("servers"))
+                .and_then(|_| parts.next())
+                .unwrap_or_else(last_part)
+        }
+        _ => last_part(),
+    };
+    (!name.is_empty()).then_some(name)
+}
+
 /// `telemetryDataStoreKey`: a service's telemetry of one signal.
 pub fn telemetry_store_key(service_id: &str, kind: &str) -> String {
     format!("telemetry:{service_id}:{kind}")
@@ -699,6 +723,78 @@ mod tests {
             cloud_store_key("aws", kind::AWS_S3_BUCKET, &"x".repeat(600)).len(),
             500
         );
+    }
+
+    #[test]
+    fn a_store_s_id_says_what_its_cloud_calls_it() {
+        // The Dashboard reads an id the same way (getDataStoreNameInCloud of DataStoreKey.ts).
+        for (of_kind, id, name) in [
+            (
+                kind::AWS_S3_BUCKET,
+                "arn:aws:s3:::acme-prod-7f3a",
+                "acme-prod-7f3a",
+            ),
+            (
+                kind::AWS_RDS_INSTANCE,
+                "arn:aws:rds:eu-west-1:111122223333:db:orders",
+                "orders",
+            ),
+            (
+                kind::AWS_RDS_SNAPSHOT,
+                "arn:aws:rds:eu-west-1:111122223333:snapshot:rds:orders-2026-12-01",
+                "rds:orders-2026-12-01",
+            ),
+            (
+                kind::AWS_RDS_SNAPSHOT,
+                "arn:aws:rds:eu-west-1:111122223333:cluster-snapshot:ledger-copy",
+                "ledger-copy",
+            ),
+            (
+                kind::AWS_RDS_SNAPSHOT,
+                "rds:orders-2026-12-01",
+                "rds:orders-2026-12-01",
+            ),
+            (
+                kind::AWS_DYNAMODB_TABLE,
+                "arn:aws:dynamodb:eu-west-1:111122223333:table/sessions",
+                "sessions",
+            ),
+            (
+                kind::AZURE_STORAGE_ACCOUNT,
+                "/subscriptions/0000/resourceGroups/Data/providers/Microsoft.Storage/storageAccounts/acmestore",
+                "acmestore",
+            ),
+            (
+                kind::AZURE_SQL_DATABASE,
+                "/subscriptions/0000/resourceGroups/Data/providers/Microsoft.Sql/Servers/acme-sql/databases/orders",
+                "acme-sql",
+            ),
+            (
+                kind::GCP_STORAGE_BUCKET,
+                "//storage.googleapis.com/acme-exports",
+                "acme-exports",
+            ),
+            (
+                kind::GCP_CLOUDSQL_INSTANCE,
+                "//cloudsql.googleapis.com/projects/acme/instances/orders",
+                "orders",
+            ),
+            (
+                kind::GCP_BIGQUERY_DATASET,
+                "//bigquery.googleapis.com/projects/acme/datasets/sales",
+                "sales",
+            ),
+            (kind::AWS_S3_BUCKET, " acme-prod-7f3a ", "acme-prod-7f3a"),
+        ] {
+            assert_eq!(name_in_cloud(of_kind, id), Some(name), "{of_kind}: {id}");
+        }
+        for of_kind in [
+            kind::AWS_S3_BUCKET,
+            kind::AWS_RDS_SNAPSHOT,
+            kind::AZURE_SQL_DATABASE,
+        ] {
+            assert_eq!(name_in_cloud(of_kind, ""), None, "{of_kind}");
+        }
     }
 
     #[test]
