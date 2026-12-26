@@ -13,6 +13,7 @@
 //! ([`resume_turn`], Node's `resumeTurn`).
 
 mod action_gate;
+mod refusals;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -87,7 +88,7 @@ use super::records_seen::{
 };
 use super::store::{AskAiStore, FinishedAnswer, ProjectAiSettings, RunCounts, RunEvent};
 use super::tool_choice::{self, QuestionTools};
-use super::tools::citation_label;
+use super::tools::{citation_label, kept_tools};
 use action_gate::{is_mcp_change, TurnActionGate};
 
 /// The AI Log's label for a turn's model calls (`OBSERVABILITY_CHAT_FEATURE`).
@@ -206,7 +207,7 @@ pub struct TurnRequest {
     pub language: Option<&'static str>,
     /// The person's time zone.
     pub timezone: Option<String>,
-    /// The tools offered to the person.
+    /// The reads offered to the person: also those they may not use, which are answered with why.
     pub offered_tools: Vec<String>,
     /// The shared thread it is asked in; `None` in a person's own conversation.
     pub shared_thread: Option<SharedThread>,
@@ -634,6 +635,10 @@ impl ObservabilityToolExecutor for TurnTools {
                 .run_action(action, arguments, tool_arguments, started, call_id)
                 .await);
         }
+        // One the person may not use reads nothing, and is answered with why.
+        if let Some(refused) = self.refuse_read(tool_name, arguments, started).await {
+            return Ok(refused);
+        }
         // The reads a workflow is built and changed with are Ask AI's own, read as the person.
         let workflow_read = self.run_workflow_read(tool_name, arguments).await;
         let incidents_read = self.run_incidents_read(tool_name, &tool_arguments).await;
@@ -688,18 +693,12 @@ impl ObservabilityToolExecutor for TurnTools {
                         .unwrap_or_else(|| outcome.text.clone()),
                     Err(error) => error.clone(),
                 };
-                turn.emit(RunEvent {
-                    event_type: "ToolCallFailed",
-                    tool_name: Some(tool_name.to_string()),
-                    tool_arguments: Some(tool_arguments),
-                    result_summary: Some(json!({
-                        "durationInMs": duration_in_ms,
-                        "errorMessage": error_message,
-                    })),
-                    ..RunEvent::default()
-                })
-                .await;
-                turn.keep_alive().await;
+                let summary = json!({
+                    "durationInMs": duration_in_ms,
+                    "errorMessage": error_message,
+                });
+                self.record_failure(tool_name, tool_arguments, summary)
+                    .await;
                 return failed;
             }
         };
@@ -1020,15 +1019,8 @@ impl TurnTools {
             if let Some(refusal) = outcome.refusal {
                 summary["refusal"] = json!(refusal.as_str());
             }
-            turn.emit(RunEvent {
-                event_type: "ToolCallFailed",
-                tool_name: Some(tool_name.to_string()),
-                tool_arguments: Some(tool_arguments),
-                result_summary: Some(summary),
-                ..RunEvent::default()
-            })
-            .await;
-            turn.keep_alive().await;
+            self.record_failure(tool_name, tool_arguments, summary)
+                .await;
             return ToolExecutionOutcome {
                 success: false,
                 text: outcome.text_for_llm,
@@ -1363,7 +1355,7 @@ async fn answer_mcp_servers(turn: &Turn) -> AnswerMcpServers {
     .await
 }
 
-/// The tools beside its actions which the turn offers: the person's that read, then page
+/// The tools beside its actions which the turn offers: those that read, then page
 /// infrastructure command tools for personal conversations, then the MCP servers', and what
 /// reads on in their long answers.
 fn turn_tool_names(
@@ -1419,7 +1411,10 @@ async fn run_loop(
         turn: Arc::clone(turn),
         mcp: mcp.clone(),
     }));
-    step.tool_chooser = Some(Arc::new(QuestionTools::on_page(turn.page.get().cloned())));
+    step.tool_chooser = Some(Arc::new(QuestionTools::new(
+        turn.page.get().cloned(),
+        kept_tools(&request.props, request.project_id),
+    )));
     step.resumed_usage = resumed;
     step.run_end = RunEnd::WithAnswer;
 

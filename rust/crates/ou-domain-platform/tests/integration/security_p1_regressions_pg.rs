@@ -465,6 +465,7 @@ async fn p1_16397_ai_triage_evidence_and_response_contracts_and_label_rbac() -> 
     .execute(&pool)
     .await?;
 
+    let events_pool = pool.clone();
     let state = build_pg_state(pool, None, Some(now))?;
     let router = common::router(state);
     let pid_str = project_id.to_string();
@@ -609,6 +610,48 @@ async fn p1_16397_ai_triage_evidence_and_response_contracts_and_label_rbac() -> 
             StatusCode::NOT_FOUND,
             "expected 404 on {uri}"
         );
+    }
+
+    // 5. Someone who may open the case has only those reads run again that they may use
+    // themselves: the cases (C1) reach the reader, which answers the owner alone here, while the
+    // incidents (C2) are refused before anything is read.
+    sqlx::query(
+        r#"INSERT INTO "AIRunEvent" (
+               "_id", "version", "projectId", "aiRunId", "sequence",
+               "eventType", "toolName", "toolArguments", "resultSummary", "citationId",
+               "createdByActorType", "createdAt", "updatedAt"
+           )
+           VALUES
+               ($1, 1, $3, $4, 4, 'ToolCallStarted', 'query_incidents', '{}'::jsonb, NULL, 'C2', 'System', $5, $5),
+               ($2, 1, $3, $4, 5, 'ToolCallCompleted', 'query_incidents', '{}'::jsonb, '{"rowCount":1,"durationInMs":45}'::jsonb, 'C2', 'System', $5, $5)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(triage_run_id)
+    .bind(now)
+    .execute(&events_pool)
+    .await?;
+    let viewer_hdrs = common::member_headers(&other_uid_str, &pid_str, "SecurityViewer");
+    for (citation, told) in [
+        ("C1", "Read as somebody else."),
+        ("C2", "Permission denied for tool: query_incidents"),
+    ] {
+        let refused = send_json(
+            &router,
+            Method::POST,
+            &format!("/api/security-case/{case_a}/ai-triage/evidence"),
+            &viewer_hdrs,
+            &json!({ "runId": triage_run_id.to_string(), "citationId": citation }),
+        )
+        .await?;
+        let text = refused.text()?;
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{citation}: {text}"
+        );
+        assert!(text.contains(told), "{citation}: {text}");
     }
 
     Ok(())

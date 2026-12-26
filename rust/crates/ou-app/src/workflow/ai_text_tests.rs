@@ -300,7 +300,9 @@ async fn a_steps_tools_read_what_the_workflow_may_read_and_nothing_private() -> 
     assert_eq!(as_a_role.len(), 3);
     for (told, tool) in as_a_role.iter().zip(["query_incidents", "search_logs"]) {
         assert!(
-            told.contains(&format!("Permission denied for tool: {tool}")),
+            told.contains(&format!(
+                "the current user does not have permission to use {tool}. "
+            )) && told.contains(" It needs one of these permissions: Project Owner, "),
             "{told}"
         );
     }

@@ -286,6 +286,52 @@ async fn a_busy_metric_is_told_to_the_end_of_its_window() -> TestResult {
 }
 
 #[tokio::test]
+async fn whoever_may_not_read_a_kind_of_telemetry_is_told_why_its_attributes_are_not() -> TestResult
+{
+    let mut server = ou_testkit::or_skip!(Server::new().await?);
+    let (_ch, client) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    server.clickhouse = Some(client);
+    let keys_of = |kind: &str| json!({ "type": "attributeKeys", "telemetryType": kind });
+    let kept_from_logs = person(vec![
+        UserPermission::allow("ProjectMember"),
+        UserPermission {
+            team_name: Some("Contractors".to_owned()),
+            ..UserPermission::block("ReadTelemetryServiceLog")
+        },
+    ]);
+    for (props, kind, why) in [
+        (
+            &kept_from_logs,
+            "Log",
+            "You are not authorized to read Log because Read Logs is in the \"Contractors\" team's permission block list.",
+        ),
+        (
+            &member(),
+            "SecurityEvent",
+            "to give you one of these permissions: Project Owner, Project Admin, Security Admin, Security Member, Security Viewer, Read Security Event.",
+        ),
+    ] {
+        let refused = server.answer(props, "lookup_context", keys_of(kind)).await??;
+        assert!(!refused.success, "{refused:?}");
+        assert!(
+            refused
+                .text
+                .starts_with("Refused: lookup_context was not allowed for the current user. ")
+                && refused.text.contains(why),
+            "{}",
+            refused.text
+        );
+    }
+    // The other kinds are looked up.
+    for kind in ["Metric", "Trace"] {
+        server
+            .told(&kept_from_logs, "lookup_context", keys_of(kind))
+            .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_metric_in_parts_keeps_its_end_and_what_sums_its_series_up() -> TestResult {
     let mut server = ou_testkit::or_skip!(Server::new().await?);
     let (_ch, client) = ou_testkit::or_skip!(fresh_clickhouse().await?);

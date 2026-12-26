@@ -229,7 +229,7 @@ pub async fn investigation_conversation_send_message(
         page_context: RequestedPageContext::Keep,
         language: requested_reader_language(body.get("language")),
         timezone: requested_timezone(body.get("timezone")),
-        offered_tools: offered_tool_names(&viewer.props, state.reads_telemetry()),
+        offered_tools: offered_tool_names(state.reads_telemetry()),
         shared_thread: Some(SharedThread::default()),
         may_use_mcp_servers: may_use_servers(&viewer.props),
         permission_mode,
@@ -332,7 +332,7 @@ pub async fn investigation_conversation_respond_to_approval(
         page_context: RequestedPageContext::Keep,
         language: requested_reader_language(body.get("language")),
         timezone: requested_timezone(body.get("timezone")),
-        offered_tools: offered_tool_names(&viewer.props, state.reads_telemetry()),
+        offered_tools: offered_tool_names(state.reads_telemetry()),
         shared_thread: Some(SharedThread::default()),
         may_use_mcp_servers: may_use_servers(&viewer.props),
         // Only a turn that asks for approval ever pauses.

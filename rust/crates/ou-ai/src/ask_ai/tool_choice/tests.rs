@@ -118,14 +118,15 @@ fn sent_for(question: &str) -> Vec<LLMToolDefinition> {
 }
 
 fn page(kind: &str, address: &str) -> QuestionTools {
-    QuestionTools::on_page(Some(PageContext {
+    let page = PageContext {
         kind: kind.to_string(),
         entity_id: None,
         entity_title: None,
         resource_type: None,
         subresource: None,
         page: Some(address.to_string()),
-    }))
+    };
+    QuestionTools::new(Some(page), HashSet::new())
 }
 
 fn call(name: &str, arguments: Value) -> LLMToolCall {
@@ -172,6 +173,45 @@ fn a_question_is_sent_the_tools_of_what_it_is_about() {
         );
         assert_eq!(sent.last(), Some(&GET_MORE_TOOLS), "{question}");
         assert!(sent.len() <= MAX_TOOLS + 1, "{question}: {}", sent.len());
+    }
+}
+
+#[test]
+fn a_tool_the_person_may_not_use_is_sent_as_to_an_owner_and_takes_no_place_of_theirs() {
+    let offered = toolbox();
+    let kept_when = |is_kept: &dyn Fn(&str) -> bool| -> HashSet<&'static str> {
+        ALL_AI_READ_TOOL_NAMES
+            .iter()
+            .chain(ALL_AI_WRITE_TOOL_NAMES)
+            .copied()
+            .filter(|name| is_kept(name))
+            .collect()
+    };
+    let few = ["query_monitors", "query_probes", "who_is_told"];
+    let most = kept_when(&|name| !few.contains(&name));
+    let of_security = kept_when(&|name| {
+        name.contains("security") || name.contains("data_store") || name == "lookup_threat_intel"
+    });
+    for (kept, always) in [(most, &few[..]), (of_security, &CORE[..])] {
+        let chooser = QuestionTools::new(None, kept.clone());
+        for (question, needed) in QUESTIONS {
+            let messages = conversation(vec![LLMMessage::user(question)]);
+            let sent = chooser.choose(&messages, &offered);
+            let sent = names(&sent);
+            // The tool the question is about is there to say why it was not used.
+            assert!(sent.contains(&needed), "{question}: {sent:?}");
+            let to_an_owner = sent_for(question);
+            assert!(
+                names(&to_an_owner).iter().all(|name| sent.contains(name)),
+                "{question}: {sent:?}"
+            );
+            assert!(
+                always.iter().all(|name| sent.contains(name)),
+                "{question}: {sent:?}"
+            );
+            let theirs = sent.iter().filter(|name| !kept.contains(**name)).count();
+            assert!(theirs <= MAX_TOOLS + 1, "{question}: {sent:?}");
+        }
     }
 }
 
