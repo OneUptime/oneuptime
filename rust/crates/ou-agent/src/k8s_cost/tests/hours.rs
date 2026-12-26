@@ -69,6 +69,79 @@ async fn three_hours_after_its_end_an_hour_is_sent_as_it_is() -> TestResult {
 }
 
 #[tokio::test]
+async fn every_hour_since_the_start_is_read_once_the_engine_answers() -> TestResult {
+    let engine = ("opencost/opencost", "", vec!["prod"]);
+    let mut world = World::with(&[OPENCOST], vec![engine]).await?;
+    // Windows of a second in place of an hour, and none from before the start.
+    world.more_settings = [
+        ("WINDOW_SECONDS", "1"),
+        ("ENGINE_SETTLE_SECONDS", "0"),
+        ("LOOKBACK_WINDOWS", "0"),
+    ]
+    .map(|(name, value)| (name, value.to_string()))
+    .to_vec();
+    let start = Utc::now().timestamp();
+    let settings = world.settings("auto", false);
+    world
+        .collect_until(settings, |cluster| {
+            cluster.are_engines_down = Utc::now().timestamp() < start + 4;
+            cluster.shipped.len() >= 4
+        })
+        .await?;
+    let cluster = world.cluster.lock();
+    let mut hours = Vec::new();
+    for sent in &cluster.shipped {
+        let row = sent.allocations.first().ok_or("no row")?;
+        hours.push(DateTime::parse_from_rfc3339(&row.window_start)?.timestamp());
+    }
+    // The agent may have started a second later than the test.
+    let first = hours.first().copied().ok_or("no hour")?;
+    assert!(first == start || first == start + 1, "{hours:?} {start}");
+    assert!(
+        hours.iter().copied().eq((first..).take(hours.len())),
+        "{hours:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn idle_costs_are_sent_unless_the_setting_says_no() -> TestResult {
+    for (installed, engine) in [
+        (OPENCOST, ("opencost/opencost", "", vec!["prod"])),
+        (KUBECOST_3, (KUBECOST, "/model", vec!["prod"])),
+    ] {
+        for is_wanted in [true, false] {
+            let mut world = World::with(&[installed], vec![engine.clone()]).await?;
+            world.cluster.lock().has_idle = true;
+            if !is_wanted {
+                world
+                    .more_settings
+                    .push(("INCLUDE_IDLE", "false".to_string()));
+            }
+            let settings = world.settings("auto", false);
+            world
+                .collect_until(settings, |cluster| !cluster.shipped.is_empty())
+                .await?;
+            let cluster = world.cluster.lock();
+            let sent = cluster.shipped.first().ok_or("nothing shipped")?;
+            let mut costs = Vec::new();
+            for row in &sent.allocations {
+                costs.push((row.namespace.as_str(), row.cpu_cost));
+            }
+            costs.sort_by_key(|(namespace, _)| *namespace);
+            let expected = [(IDLE, 4.0), ("shop", 1.5)];
+            let expected = if is_wanted {
+                &expected[..]
+            } else {
+                &expected[1..]
+            };
+            assert_eq!(costs, expected, "{installed}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_hour_without_costs_waits_for_what_kubecost_says_of_this_cluster() -> TestResult {
     let world = World::with(
         &[KUBECOST_3, OPENCOST],
