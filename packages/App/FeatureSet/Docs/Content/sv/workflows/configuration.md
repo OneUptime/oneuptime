@@ -214,7 +214,7 @@ Som standard körs ett arbetsflöde med behörigheterna ovan, och de flesta arbe
 
 - Standard: behörigheterna ovan.
 - Projektägare: det en **Projektägare** får göra i det här projektet, inklusive att ändra vem som är med i ett team och vad ett team får göra. Bara en Projektägare kan välja det.
-- En anpassad roll: exakt det som en av projektets anpassade roller tillåter. Bara den som skulle kunna ge ett team den rollen kan välja den.
+- En anpassad roll: exakt det som en av projektets anpassade roller tillåter. Bara den som skulle kunna ge ett team den rollen kan välja den. Ett **Kör Runbook**-steg startar då bara de runbooks som den rollen får köra, och ett **Föreslå en OpenStack-åtgärd**-steg kräver samma sak som att godkänna en åtgärd: behörighet att starta runbook-körningar i projektet.
 
 Oavsett vad arbetsflödet körs som läser ett steg aldrig inställningar som innehåller autentiseringsuppgifter, ser aldrig privata incidenter, larm eller episoder och ändrar aldrig API-nycklar, enkel inloggning eller SCIM-inställningar. När det ger ett team en behörighet eller en roll kan det bara ge det som det själv har, och saknas något nämner körningens logg behörigheten.
 

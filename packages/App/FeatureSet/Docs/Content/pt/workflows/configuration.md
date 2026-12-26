@@ -214,7 +214,7 @@ Por padrão, um workflow é executado com as permissões acima, e a maioria dos 
 
 - Padrão: as permissões acima.
 - Proprietário do projeto: o que um **Proprietário do projeto** pode fazer neste projeto, incluindo mudar quem está em uma equipe e o que uma equipe pode fazer. Só um Proprietário do projeto pode escolher essa opção.
-- Uma função personalizada: exatamente o que uma das funções personalizadas do projeto permite. Só quem poderia dar essa função a uma equipe pode escolhê-la.
+- Uma função personalizada: exatamente o que uma das funções personalizadas do projeto permite. Só quem poderia dar essa função a uma equipe pode escolhê-la. Um passo **Executar Runbook** inicia então apenas os runbooks que essa função pode executar, e um passo **Propor uma correção do OpenStack** exige o mesmo que aprovar uma correção: permissão para iniciar execuções de runbooks no projeto.
 
 Seja como for executado, um passo nunca lê configurações que guardam credenciais, nunca vê incidentes, alertas ou episódios privados e nunca altera chaves de API, login único ou configurações de SCIM. Quando dá a uma equipe uma permissão ou uma função, só pode dar o que ele mesmo tem, e se faltar algo, o log da execução nomeia a permissão.
 

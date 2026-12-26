@@ -4,15 +4,14 @@
 use super::*;
 use crate::test_server::TestServer;
 use crate::workflow::test_support::{
-    run_as_a_role, run_by_default, run_sql, seeded_server, TestResult, ADA, ALERT, CRITICAL,
-    PROJECT, TEAM, WORKFLOW,
+    run_as_a_role, run_as_the_owner, run_by_default, run_sql, seeded_server, TestResult, ADA,
+    ALERT, CRITICAL, PROJECT, TEAM, WORKFLOW,
 };
 use ou_db_pg::{PermissionScope, UserPermission};
 use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::state::{
     DispatchedNotification, OnCallStore, RecordingNotificationDispatcher, SystemClock,
 };
-use ou_workflow::WorkflowRunAs;
 use std::time::Duration;
 
 const INCIDENT: &str = "99999999-9999-4999-8999-999999999991";
@@ -121,13 +120,13 @@ async fn a_page_users_step_pages_its_person_through_a_run_with_its_line() -> Tes
     };
     let (backend, dispatcher) = backend(&server);
     let result = backend
-        .page_with_principal(
+        .page(
             OnCallPageRequest {
                 // Named twice, by either of what they are known by: paged once.
                 target_emails: strings(&["ADA@example.com", "bob@example.com"]),
                 ..page_of(PageTargetKind::Users, &[ADA])
             },
-            Some(&run_by_default()),
+            &run_by_default(),
         )
         .await?;
     assert!(result.succeeded, "{result:?}");
@@ -215,7 +214,7 @@ async fn policies_are_started_for_a_record_as_the_workflow() -> TestResult {
     seed_policies(&server).await?;
     let (backend, _) = backend(&server);
     let result = backend
-        .page_with_principal(
+        .page(
             OnCallPageRequest {
                 about: OnCallPageAbout::Incident {
                     incident_id: INCIDENT.to_string(),
@@ -226,7 +225,7 @@ async fn policies_are_started_for_a_record_as_the_workflow() -> TestResult {
                     &[SECONDARY, PRIMARY, SECONDARY, ARCHIVED],
                 )
             },
-            Some(&run_by_default()),
+            &run_by_default(),
         )
         .await?;
     assert_eq!(
@@ -241,9 +240,9 @@ async fn policies_are_started_for_a_record_as_the_workflow() -> TestResult {
     assert_eq!(result.incident_id.as_deref(), Some(INCIDENT));
 
     let one = backend
-        .page_with_principal(
+        .page(
             page_of(PageTargetKind::OnCallPolicies, &[PRIMARY]),
-            Some(&run_by_default()),
+            &run_by_default(),
         )
         .await?;
     assert_eq!(one.summary, "Started on-call policy Primary for Alert #8.");
@@ -311,12 +310,12 @@ async fn something_new_becomes_an_alert_that_starts_its_policies() -> TestResult
     .await?;
     let (backend, _) = backend(&server);
     let result = backend
-        .page_with_principal(
+        .page(
             OnCallPageRequest {
                 about: something_new("  Queue stuck ", None),
                 ..page_of(PageTargetKind::OnCallPolicies, &[PRIMARY, SECONDARY])
             },
-            Some(&run_by_default()),
+            &run_by_default(),
         )
         .await?;
     let alert = Uuid::parse_str(result.alert_id.as_deref().ok_or("no alert was made")?)?;
@@ -446,7 +445,7 @@ async fn a_page_that_can_reach_nobody_leaves_no_alert_behind() -> TestResult {
         ),
     ] {
         assert_eq!(
-            refusal(backend.page_with_principal(request, Some(&run)).await)?,
+            refusal(backend.page(request, &run).await)?,
             why
         );
     }
@@ -458,12 +457,12 @@ async fn a_page_that_can_reach_nobody_leaves_no_alert_behind() -> TestResult {
     assert_eq!(
         refusal(
             backend
-                .page_with_principal(
+                .page(
                     OnCallPageRequest {
                         about: new_alert(),
                         ..page_of(PageTargetKind::Users, &[ADA])
                     },
-                    Some(&run),
+                    &run,
                 )
                 .await
         )?,
@@ -488,19 +487,11 @@ async fn a_private_record_is_not_there_for_a_workflow() -> TestResult {
     )
     .await?;
     let (backend, dispatcher) = backend(&server);
-    let as_the_owner = RunPrincipal {
-        run_as: WorkflowRunAs::ProjectOwner,
-        grant: Some(ou_workflow::principal::RunAsGrant {
-            run_as: ou_workflow::principal::RunAsKind::ProjectOwner,
-            ..Default::default()
-        }),
-        ..run_by_default()
-    };
-    for run in [run_by_default(), as_the_owner] {
+    for run in [run_by_default(), run_as_the_owner()] {
         assert_eq!(
             refusal(
                 backend
-                    .page_with_principal(page_of(PageTargetKind::Users, &[ADA]), Some(&run))
+                    .page(page_of(PageTargetKind::Users, &[ADA]), &run)
                     .await
             )?,
             format!("Nobody was paged. No alert has the ID {ALERT}.")
@@ -508,14 +499,14 @@ async fn a_private_record_is_not_there_for_a_workflow() -> TestResult {
         assert_eq!(
             refusal(
                 backend
-                    .page_with_principal(
+                    .page(
                         OnCallPageRequest {
                             about: OnCallPageAbout::Incident {
                                 incident_id: INCIDENT.to_string(),
                             },
                             ..page_of(PageTargetKind::OnCallPolicies, &[PRIMARY])
                         },
-                        Some(&run),
+                        &run,
                     )
                     .await
             )?,
@@ -530,7 +521,7 @@ async fn a_private_record_is_not_there_for_a_workflow() -> TestResult {
 /// A run pages with what its workflow runs as and never more: a role that may not start an on-call
 /// run pages nobody, one that may start some teams' policies, or that does not see the project's
 /// policies, cannot page people by naming no policy, one that cannot read schedules cannot page
-/// one, and one whose role was not checked, or that is of no run at all, does nothing.
+/// one, and one whose role was not checked, or that is a run of another project, does nothing.
 #[tokio::test]
 async fn a_run_pages_with_what_its_workflow_runs_as() -> TestResult {
     let Some(server) = seeded_server().await? else {
@@ -551,7 +542,7 @@ async fn a_run_pages_with_what_its_workflow_runs_as() -> TestResult {
         page_ada(),
         page_of(PageTargetKind::OnCallPolicies, &[PRIMARY]),
     ] {
-        let page = backend.page_with_principal(request, Some(&reader)).await;
+        let page = backend.page(request, &reader).await;
         assert!(
             matches!(page, Err(WorkflowError::NotAuthorized(_))),
             "{page:?}"
@@ -577,7 +568,7 @@ async fn a_run_pages_with_what_its_workflow_runs_as() -> TestResult {
         "ReadAlert",
     ]));
     for role in [&some_teams_policies, &no_policies] {
-        let page = backend.page_with_principal(page_ada(), Some(role)).await;
+        let page = backend.page(page_ada(), role).await;
         assert!(
             matches!(page, Err(WorkflowError::NotAuthorized(_))),
             "{page:?}"
@@ -595,9 +586,9 @@ async fn a_run_pages_with_what_its_workflow_runs_as() -> TestResult {
     let schedule = Uuid::new_v4().to_string();
     let page = refusal(
         backend
-            .page_with_principal(
+            .page(
                 page_of(PageTargetKind::OnCallSchedules, &[&schedule]),
-                Some(&no_schedules),
+                &no_schedules,
             )
             .await,
     )?;
@@ -611,29 +602,20 @@ async fn a_run_pages_with_what_its_workflow_runs_as() -> TestResult {
         ..run_as_a_role(Vec::new())
     };
     assert_eq!(
-        refusal(backend.page_with_principal(page_ada(), Some(&unchecked)).await)?,
+        refusal(backend.page(page_ada(), &unchecked).await)?,
         "This workflow runs as the custom role Reporter, and who gave it those permissions was not checked when this run started, so this step can't act with them."
     );
     let elsewhere = RunPrincipal {
         project_id: Uuid::new_v4().to_string(),
         ..run_by_default()
     };
-    for page in [
-        backend.page(page_ada()).await,
-        backend.page_with_principal(page_ada(), None).await,
-        backend
-            .page_with_principal(page_ada(), Some(&elsewhere))
-            .await,
-    ] {
-        assert_eq!(refusal(page)?, NOBODY_ASKS);
-    }
+    let page = backend.page(page_ada(), &elsewhere).await;
+    assert_eq!(refusal(page)?, NOBODY_ASKS);
     assert_eq!(dispatcher.sent(), Vec::new());
     assert_eq!(count(&server, "OnCallDutyPolicyExecutionLog").await?, 0);
 
     // The role that may do just this much does it.
-    let page = backend
-        .page_with_principal(page_ada(), Some(&no_schedules))
-        .await?;
+    let page = backend.page(page_ada(), &no_schedules).await?;
     assert_eq!(page.summary, "Paged Ada Lovelace about Alert #8.");
     Ok(())
 }
@@ -648,9 +630,9 @@ async fn a_page_that_reaches_nobody_or_is_not_written_says_so() -> TestResult {
     seed_policies(&server).await?;
     let (backend, _) = backend(&server);
     let result = backend
-        .page_with_principal(
+        .page(
             page_of(PageTargetKind::Teams, &[EMPTY_TEAM]),
-            Some(&run_by_default()),
+            &run_by_default(),
         )
         .await?;
     let said = "Nobody was paged about Alert #8. Team Night shift has no members.";
@@ -670,10 +652,7 @@ async fn a_page_that_reaches_nobody_or_is_not_written_says_so() -> TestResult {
     )
     .await?;
     let refused = backend
-        .page_with_principal(
-            page_of(PageTargetKind::Teams, &[TEAM]),
-            Some(&run_by_default()),
-        )
+        .page(page_of(PageTargetKind::Teams, &[TEAM]), &run_by_default())
         .await;
     assert!(
         matches!(refused, Err(WorkflowError::Internal(_))),
