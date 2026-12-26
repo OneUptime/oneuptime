@@ -12,8 +12,8 @@ use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_telemetry_jobs::entity_jobs::{
-    compute_entity_key, compute_service_dependencies, COMPUTE_SERVICE_DEPENDENCIES_JOB,
-    PRUNE_STALE_ENTITIES_JOB,
+    compute_entity_key, compute_service_dependencies, prune_stale_entities,
+    COMPUTE_SERVICE_DEPENDENCIES_JOB, PRUNE_STALE_ENTITIES_JOB,
 };
 use ou_telemetry_jobs::liveness_sweeps::{
     link_apps_to_their_cloud_resources, prune_unseen_apps, CLOUD_CLEANUP_JOB,
@@ -24,6 +24,7 @@ use ou_telemetry_jobs::register_executors;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::execution::JobDeadline;
 use ou_workers::receiving_coverage::ReceivingCoverage;
+use serde_json::json;
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -390,6 +391,93 @@ async fn prune_takes_away_what_telemetry_no_longer_shows() -> TestResult {
     assert!(reg
         .job_overrides()
         .contains(&COMPUTE_SERVICE_DEPENDENCIES_JOB));
+    Ok(())
+}
+
+/// An item that somebody wrote on is archived when its telemetry stops, never deleted, with all it
+/// holds: also one that was archived already. One a person takes back stays in the list.
+#[tokio::test]
+async fn prune_archives_the_items_people_wrote_on() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pid = seed_project(&pool).await?;
+    let d = deps(&pool);
+    // Its key, its kind, its custom fields, its description, and whether it is archived.
+    for (key, kind, fields, description, is_archived) in [
+        ("empty", "host", json!({ "Asset tag": "" }), None, false),
+        ("empty-archived", "host", json!({}), None, true),
+        (
+            "described",
+            "k8s.cluster",
+            json!({}),
+            Some("The till's"),
+            false,
+        ),
+        ("linked", "service", json!({}), None, false),
+        ("tagged", "host", json!({ "Asset tag": "A-1" }), None, false),
+        (
+            "tagged-archived",
+            "host",
+            json!({ "Asset tag": "A-2" }),
+            None,
+            true,
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "InventoryItem" (
+                   "version", "projectId", "entityType", "entityKey", "displayName", "source",
+                   "customFields", "description", "isArchived", "archivedAt",
+                   "firstSeenAt", "lastSeenAt", "coarseLastSeenAt"
+               ) VALUES (1, $1, $3, $2, $2, 'discovered', $4, $5, $6,
+                         CASE WHEN $6 THEN NOW() - INTERVAL '2 days' END,
+                         NOW() - INTERVAL '90 days', NOW() - INTERVAL '31 days',
+                         NOW() - INTERVAL '31 days')"#,
+        )
+        .bind(pid)
+        .bind(key)
+        .bind(kind)
+        .bind(fields)
+        .bind(description)
+        .bind(is_archived)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "InventoryItemRelationship"
+             ("version", "projectId", "fromEntityKey", "toEntityKey", "relationshipType", "source")
+           VALUES (1, $1, 'appliance', 'linked', 'depends-on', 'manual')"#,
+    )
+    .bind(pid)
+    .execute(&pool)
+    .await?;
+    let items = async || -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"SELECT concat_ws(', ', "entityKey",
+                 CASE WHEN "isArchived" THEN 'archived' ELSE 'listed' END,
+                 "customFields" ->> 'Asset tag', "description")
+               FROM "InventoryItem" ORDER BY "entityKey""#,
+        )
+        .fetch_all(&pool)
+        .await
+    };
+
+    assert_eq!(prune_stale_entities(&d, &JobDeadline::none()).await?, 5);
+    let kept = [
+        "described, archived, The till's",
+        "linked, archived",
+        "tagged, archived, A-1",
+        "tagged-archived, archived, A-2",
+    ];
+    assert_eq!(items().await?, kept);
+
+    sqlx::query(
+        r#"UPDATE "InventoryItem" SET "isArchived" = FALSE, "archivedAt" = NULL
+           WHERE "entityKey" = 'tagged'"#,
+    )
+    .execute(&pool)
+    .await?;
+    assert_eq!(prune_stale_entities(&d, &JobDeadline::none()).await?, 0);
+    let taken_back = [kept[0], kept[1], "tagged, listed, A-1", kept[3]];
+    assert_eq!(items().await?, taken_back);
     Ok(())
 }
 

@@ -231,7 +231,7 @@ Es gibt keinen Änderungs-Feed. Fragen Sie den Listen-Endpunkt in einem Interval
 
 Um ein Netzwerkgerät sofort erneut zu lesen, ohne auf seine nächste Abfrage und die nächste Kopie zu warten, klicken Sie auf **Aktualisieren** auf der Karte **Asset-Details** seines Elements, oder senden Sie `POST /api/network-device/{id}/refresh` mit einem Schlüssel, der **Read Network Device** und **Edit Network Device** hat. Seine Sonde fragt es innerhalb einer Minute ab, seine Meraki-Verbindung liest die Organisation erneut, und sein Element wird kopiert, sobald der neue Lesevorgang eingetroffen ist.
 
-Ein Element, das zwischen zwei Läufen verschwindet, ist entweder abgelaufen (ein erkanntes Element, das länger als sein Zeitfenster still war), oder sein zugehöriger Datensatz wurde gelöscht. Ein gespiegeltes Element, das Werte benutzerdefinierter Felder trägt, wird archiviert statt gelöscht, wenn sein Datensatz verschwindet, also fragen Sie mit `"isArchived": true` ab, um zu sehen, was ausgemustert wurde, ohne die daran hängenden Asset-Daten zu verlieren.
+Ein Element, das zwischen zwei Läufen verschwindet, ist entweder abgelaufen (ein erkanntes Element, das länger als sein Zeitfenster still war), oder sein zugehöriger Datensatz wurde gelöscht. Ein Element, zu dem Sie etwas eingetragen haben, etwa Werte benutzerdefinierter Felder, wird archiviert statt gelöscht, also fragen Sie mit `"isArchived": true` ab, um zu sehen, was ausgemustert wurde, ohne die daran hängenden Asset-Daten zu verlieren.
 
 ## Zurückschreiben
 
@@ -270,7 +270,7 @@ Die Liste liefert nur die Spalten, die `select` nennt, und `_id`. Fügen Sie jed
 :::
 
 :::details Ein Element, das ich erwartet habe, fehlt
-Archivierte Elemente werden ausgelassen, wenn Sie `"isArchived": false` senden. Ein erkanntes Element wird entfernt, sobald es länger als sein Zeitfenster still war, und ein gespiegeltes verschwindet mit seinem Datensatz. Fragen Sie mit `"isArchived": true` ab, um die archivierten zu sehen.
+Archivierte Elemente werden ausgelassen, wenn Sie `"isArchived": false` senden. Ein erkanntes Element wird entfernt, sobald es länger als sein Zeitfenster still war, und ein gespiegeltes verschwindet mit seinem Datensatz; eines, zu dem Sie etwas eingetragen haben, wird stattdessen archiviert. Fragen Sie mit `"isArchived": true` ab, um die archivierten zu sehen.
 :::
 
 ## Nächste Schritte

@@ -270,6 +270,37 @@ async fn an_item_goes_by_the_name_its_source_gives_it() -> TestResult {
     Ok(())
 }
 
+/// OneUptime archives an item that people wrote on when its telemetry stops. It is back in the
+/// list as soon as there is telemetry of it again. One that a person archived stays archived.
+#[tokio::test]
+async fn an_item_oneuptime_archived_is_back_when_it_is_reported_again() -> TestResult {
+    let mut h = ou_testkit::or_skip!(harness().await?);
+    let clusters = ["archived-by-oneuptime", "archived-by-a-person"];
+    for name in clusters {
+        h.report(&[("k8s.cluster.name", name)]).await?;
+    }
+    sqlx::query(
+        r#"UPDATE "InventoryItem"
+           SET "customFields" = '{"Owner": "Ada"}', "isArchived" = TRUE, "archivedAt" = NOW(),
+               "autoArchivedAt" = CASE "displayName" WHEN 'archived-by-a-person'
+                                  THEN NOW() - INTERVAL '1 day' ELSE NOW() END"#,
+    )
+    .execute(&h.pool)
+    .await?;
+
+    for name in clusters {
+        h.report(&[("k8s.cluster.name", name)]).await?;
+    }
+    let columns = r#"i."displayName" AS "name", i."isArchived", i."archivedAt" IS NULL AS "isListed",
+                     i."customFields" ->> 'Owner' AS "owner""#;
+    let item = |name: &str, is_archived: bool| json!({ "name": name, "isArchived": is_archived, "isListed": !is_archived, "owner": "Ada" });
+    assert_eq!(
+        h.items("k8s.cluster", columns).await?,
+        [item(clusters[1], true), item(clusters[0], false)]
+    );
+    Ok(())
+}
+
 /// Labels two agents set on what they both report are joined, and those Node kept without
 /// their value are told in full.
 #[tokio::test]

@@ -231,7 +231,7 @@ Er is geen wijzigingsfeed. Vraag het lijstendpoint op met het interval dat je ui
 
 Om een netwerkapparaat nu opnieuw te lezen, zonder op zijn volgende poll en de volgende kopie te wachten, klik je op **Vernieuwen** op de kaart **Assetgegevens** van zijn item, of stuur je `POST /api/network-device/{id}/refresh` met een sleutel die **Read Network Device** en **Edit Network Device** heeft. Zijn sonde pollt het binnen een minuut, zijn Meraki-koppeling leest de organisatie opnieuw, en zijn item wordt gekopieerd zodra de nieuwe leesbeurt binnen is.
 
-Een item dat tussen twee rondes verdwijnt, is ofwel verlopen (een ontdekt item dat langer stil bleef dan zijn venster), ofwel is het eigen record verwijderd. Een gespiegeld item dat waarden van aangepaste velden draagt, wordt gearchiveerd in plaats van verwijderd wanneer zijn record verdwijnt, dus vraag op met `"isArchived": true` om te zien wat buiten gebruik is gesteld zonder de bijbehorende assetgegevens kwijt te raken.
+Een item dat tussen twee rondes verdwijnt, is ofwel verlopen (een ontdekt item dat langer stil bleef dan zijn venster), ofwel is het eigen record verwijderd. Een item met iets wat jij hebt ingevuld, zoals waarden van aangepaste velden, wordt gearchiveerd in plaats van verwijderd, dus vraag op met `"isArchived": true` om te zien wat buiten gebruik is gesteld zonder de bijbehorende assetgegevens kwijt te raken.
 
 ## Terugschrijven
 
@@ -270,7 +270,7 @@ De lijst geeft alleen de kolommen terug die `select` noemt, plus `_id`. Voeg elk
 :::
 
 :::details Een item dat ik verwachtte ontbreekt
-Gearchiveerde items worden weggelaten als je `"isArchived": false` stuurt. Een ontdekt item wordt verwijderd zodra het langer stil is dan zijn venster, en een gespiegeld item gaat mee met zijn record. Vraag om `"isArchived": true` om de gearchiveerde te zien.
+Gearchiveerde items worden weggelaten als je `"isArchived": false` stuurt. Een ontdekt item wordt verwijderd zodra het langer stil is dan zijn venster, en een gespiegeld item gaat mee met zijn record; een item waarbij jij iets hebt ingevuld, wordt in plaats daarvan gearchiveerd. Vraag om `"isArchived": true` om de gearchiveerde te zien.
 :::
 
 ## Volgende stappen

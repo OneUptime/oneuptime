@@ -7,14 +7,15 @@
 //! asked to read again is copied as soon as it was ([`copy_refreshed_device`]).
 //! An item is written only when its record says something new. Whether it is archived is
 //! never copied: that is what a person decided about the item. The item of a record that is
-//! gone goes with it. One on which somebody filled in custom fields is archived instead, once:
-//! it names no record any more, and whether it stays archived is up to people again.
+//! gone goes with it. One that somebody wrote on ([`written_by_a_person_sql`]) is archived instead,
+//! once: it names no record any more, and whether it stays archived is up to people again.
 
 use crate::network_device_facts::{network_device_attributes, RoleNames, DEVICE_VALUES};
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_cache::CacheBackend;
 use ou_db_ch::rollup::compute_entity_key;
+use ou_db_pg::inventory_items::written_by_a_person_sql;
 use ou_model_hooks::js;
 use ou_telemetry::entity_registry::coarse_last_seen_day;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -162,11 +163,11 @@ impl Source {
             .await
     }
 
-    /// A page of the kind's items after the item `after`, whether each one names a record, and
-    /// whether that is there. An archived record is: its item stays as it is.
+    /// A page of the kind's items after the item `after`, and whether the record of each is there.
+    /// An archived record is: its item stays as it is.
     async fn items(&self, pool: &PgPool, after: Uuid) -> Result<Vec<PgRow>, sqlx::Error> {
         let sql = format!(
-            r#"SELECT i."_id", i."customFields", i."resourceId" IS NOT NULL AS "namesRecord",
+            r#"SELECT i."_id",
                       EXISTS (SELECT 1 FROM "{}" AS r
                               WHERE r."_id" = i."resourceId" AND r."deletedAt" IS NULL) AS "hasRecord"
                FROM "InventoryItem" AS i
@@ -455,68 +456,50 @@ async fn role_names(
     Ok(names)
 }
 
-/// Takes away those of the items whose record is gone (`writeOrphans`). One with custom fields
-/// is archived, as nothing brings back what people wrote there, and names the record no more. One
-/// that names none was archived for that before: it is left as people want it, in the list or not.
+/// Takes away those of the items whose record is gone (`writeOrphans`). One that a person wrote on
+/// is archived, as nothing brings that back, and names the record no more. One that names none was
+/// archived for that before: it is left as people want it, in the list or not.
 async fn remove_orphans(pool: &PgPool, rows: &[PgRow]) -> Result<u64, sqlx::Error> {
-    let mut to_let_go: Vec<Uuid> = Vec::new();
-    let mut to_delete: Vec<Uuid> = Vec::new();
+    let mut orphans: Vec<Uuid> = Vec::new();
     for row in rows {
-        if row.try_get("hasRecord")? {
-            continue;
-        }
-        let id: Uuid = row.try_get("_id")?;
-        let custom_fields: Option<Value> = row.try_get("customFields")?;
-        if !custom_fields.as_ref().is_some_and(has_values) {
-            to_delete.push(id);
-        } else if row.try_get("namesRecord")? {
-            to_let_go.push(id);
+        if !row.try_get::<bool, _>("hasRecord")? {
+            orphans.push(row.try_get("_id")?);
         }
     }
-    let mut changed = 0;
-    if !to_let_go.is_empty() {
-        changed += sqlx::query(
-            r#"UPDATE "InventoryItem"
-               SET "resourceType" = NULL, "resourceId" = NULL, "isArchived" = TRUE,
-                   "archivedAt" = CASE WHEN "isArchived" THEN "archivedAt" ELSE now() END,
-                   "updatedAt" = now()
-               WHERE "_id" = ANY($1) AND "source" = 'inventory'"#,
-        )
-        .bind(&to_let_go)
+    if orphans.is_empty() {
+        return Ok(0);
+    }
+    let written = written_by_a_person_sql("i");
+    let archive = format!(
+        r#"UPDATE "InventoryItem" AS i
+           SET "resourceType" = NULL, "resourceId" = NULL, "isArchived" = TRUE,
+               "archivedAt" = CASE WHEN i."isArchived" THEN i."archivedAt" ELSE now() END,
+               "updatedAt" = now()
+           WHERE i."_id" = ANY($1) AND i."source" = 'inventory' AND i."resourceId" IS NOT NULL
+             AND {written}"#
+    );
+    let archived = sqlx::query(sqlx::AssertSqlSafe(archive))
+        .bind(&orphans)
         .execute(pool)
         .await?
         .rows_affected();
-    }
-    if !to_delete.is_empty() {
-        let deleted: i64 = sqlx::query_scalar(
-            r#"WITH gone AS (
-                   DELETE FROM "InventoryItem" WHERE "_id" = ANY($1) AND "source" = 'inventory'
-                   RETURNING "projectId", "entityKey"
-               ), unlinked AS (
-                   DELETE FROM "InventoryItemRelationship" AS l USING gone
-                   WHERE l."projectId" = gone."projectId"
-                     AND (l."fromEntityKey" = gone."entityKey" OR l."toEntityKey" = gone."entityKey")
-               )
-               SELECT count(*) FROM gone"#,
-        )
-        .bind(&to_delete)
+    let delete = format!(
+        r#"WITH gone AS (
+               DELETE FROM "InventoryItem" AS i
+               WHERE i."_id" = ANY($1) AND i."source" = 'inventory' AND NOT {written}
+               RETURNING i."projectId", i."entityKey"
+           ), unlinked AS (
+               DELETE FROM "InventoryItemRelationship" AS l USING gone
+               WHERE l."projectId" = gone."projectId"
+                 AND (l."fromEntityKey" = gone."entityKey" OR l."toEntityKey" = gone."entityKey")
+           )
+           SELECT count(*) FROM gone"#
+    );
+    let deleted: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(delete))
+        .bind(&orphans)
         .fetch_one(pool)
         .await?;
-        changed += deleted.unsigned_abs();
-    }
-    Ok(changed)
-}
-
-/// Whether any custom field is filled in (`hasCustomFieldValues`).
-fn has_values(custom_fields: &Value) -> bool {
-    custom_fields.as_object().is_some_and(|fields| {
-        fields.values().any(|value| match value {
-            Value::Null => false,
-            Value::String(text) => !text.is_empty(),
-            Value::Array(items) => !items.is_empty(),
-            _ => true,
-        })
-    })
+    Ok(archived + deleted.unsigned_abs())
 }
 
 /// Puts `TelemetryEntity:SyncInventoryEntities` on the worker's executors.
@@ -551,7 +534,6 @@ impl DomainJobExecutor for SyncInventoryEntities {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn a_place_is_read_as_a_run_kept_it() {
@@ -566,27 +548,6 @@ mod tests {
         let gone = format!("Toaster/records/{after}");
         for other in ["", "CloudResource", "CloudResource/items/7", &gone] {
             assert!(Place::read(other).is_none(), "{other}");
-        }
-    }
-
-    #[test]
-    fn a_custom_field_somebody_filled_in_is_a_value() {
-        for filled in [
-            json!({ "tag": "SW-99" }),
-            json!({ "n": 0 }),
-            json!({ "b": false }),
-            json!({ "l": ["a"], "x": null }),
-        ] {
-            assert!(has_values(&filled), "{filled}");
-        }
-        for empty in [
-            json!({}),
-            json!({ "tag": "" }),
-            json!({ "tag": null, "l": [] }),
-            json!("SW-99"),
-            Value::Null,
-        ] {
-            assert!(!has_values(&empty), "{empty}");
         }
     }
 }

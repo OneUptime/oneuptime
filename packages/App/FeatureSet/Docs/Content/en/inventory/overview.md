@@ -28,8 +28,8 @@ flowchart TB
 
 | Source | In the API | Where it comes from | How long it stays |
 | --- | --- | --- | --- |
-| **Discovered** | `discovered` | OpenTelemetry resource attributes, read as telemetry arrives: a service, host, Kubernetes object or virtual machine that sends telemetry. | Registered again with each batch. Removed once it has been silent for longer than its kind's window (see below). |
-| **Mirrored** | `inventory` | A record a OneUptime poller keeps: network devices, cloud resources, IoT devices, serverless functions, RUM applications, Docker hosts, Podman hosts and the devices a device manager connection imports. Copied every 15 minutes. A managed device, each time its connection is read. | As long as its record. Delete the record, and the item goes with it. |
+| **Discovered** | `discovered` | OpenTelemetry resource attributes, read as telemetry arrives: a service, host, Kubernetes object or virtual machine that sends telemetry. | Registered again with each batch. Removed once it has been silent for longer than its kind's window, or archived if you wrote something on it (see below). |
+| **Mirrored** | `inventory` | A record a OneUptime poller keeps: network devices, cloud resources, IoT devices, serverless functions, RUM applications, Docker hosts, Podman hosts and the devices a device manager connection imports. Copied every 15 minutes. A managed device, each time its connection is read. | As long as its record. Delete the record, and the item goes with it, or is archived if you wrote something on it. |
 | **Added by you** | `manual` | Added by you, for something OneUptime cannot see: a third-party API, a vendor-managed database, an appliance in a rack. | Until you delete it. Nothing expires it. |
 
 A discovered or mirrored item cannot be renamed or given another type: its source would overwrite the change on its next pass. The item's **Settings** page says where to make a lasting change instead. What you can always add to any item, whatever its source, is custom field values: see [Inventory Custom Fields](/docs/inventory/custom-fields).
@@ -44,7 +44,7 @@ A discovered item has a heartbeat. Each time telemetry arrives for it, its last-
 | **Recent** | Seen within the last day. |
 | **Stale** | Not seen for more than a day. The **Gone Quiet** page lists these. |
 
-Every three hours, OneUptime removes the discovered items that have been silent for longer than their kind's window, archived ones included, and their custom field values go with them. Mirrored items and the ones you added are never removed this way.
+Every three hours, OneUptime removes the discovered items that have been silent for longer than their kind's window, archived ones included. An item that holds something you wrote (a custom field value, a description, or a relationship you added through the API) is archived instead, and is back in the list as soon as telemetry arrives for it again. Mirrored items and the ones you added are never removed this way.
 
 | Kind of item | Removed after this long without telemetry |
 | --- | --- |
@@ -145,7 +145,7 @@ OneUptime finds a device's item by its name in Esper, then by its serial number,
 
 An Android device that has not checked in for 30 minutes is **Offline**, and says how long ago it last did; an iPhone, iPad or Apple TV, which checks in when Apple's push service wakes it, often hours apart, is **Offline** after a day. Its item's **Status** follows its last check-in, or its telemetry when that is newer, so a device silent for a day is on the **Gone Quiet** page.
 
-A device removed from Esper is marked **Removed**, and its item is archived: it leaves the list, and waits under **Advanced → Archived**. A device that comes back to Esper comes back to the list. 30 days after it left, the device is deleted, and so is its item, unless telemetry or you added something to it.
+A device removed from Esper is marked **Removed**, and its item is archived: it leaves the list, and waits under **Advanced → Archived**. A device that comes back to Esper comes back to the list. 30 days after it left, the device is deleted, and so is its item, unless telemetry reports it too or you wrote something on it. An item you wrote on stays under **Advanced → Archived** until you delete it. If the device comes back to Esper later, that item is its own again, back in the list with everything you wrote.
 
 ### Get an alert when a device stops checking in
 
@@ -280,7 +280,7 @@ Archiving takes an item out of the list while it keeps its identity, its history
 To archive items, select them in **All Items** and archive them in one go, or open an item and use the **Archive** card on its **Settings** page. Archived items are under **Inventory → Advanced → Archived**, where you can select them and unarchive them.
 
 > [!NOTE]
-> When a mirrored device is removed from its owning record, OneUptime removes its item too, unless the item carries custom field values you entered. Those values are the only copy and there is no undo, so the item is archived instead of deleted. You will find it under **Advanced → Archived** with everything you typed intact.
+> OneUptime never deletes an item that holds something you wrote: custom field values, a description, or a relationship you added through the API. That is the only copy and there is no undo, so when the item's record is deleted or its telemetry stops, the item is archived instead. You will find it under **Advanced → Archived** with everything you typed intact, until you delete it.
 
 ## Relationships and topology
 

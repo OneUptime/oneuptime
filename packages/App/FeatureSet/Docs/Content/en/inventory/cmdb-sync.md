@@ -231,7 +231,7 @@ There is no change feed. Poll the list endpoint at whatever interval suits you, 
 
 To read a network device again now, without waiting for its next poll and the next copy, press **Refresh** on its item's **Asset Details** card, or send `POST /api/network-device/{id}/refresh` with a key that has **Read Network Device** and **Edit Network Device**. Its probe polls it within a minute, its Meraki connection reads the organization again, and its item is copied as soon as the new reading lands.
 
-An item that disappears between runs has either aged out (a discovered item that stayed silent past its window) or had its owning record deleted. A mirrored item that carries custom field values is archived rather than deleted when its record goes, so query with `"isArchived": true` to see what has been retired without losing the asset data attached to it.
+An item that disappears between runs has either aged out (a discovered item that stayed silent past its window) or had its owning record deleted. An item that holds something you wrote, such as custom field values, is archived rather than deleted, so query with `"isArchived": true` to see what has been retired without losing the asset data attached to it.
 
 ## Write back
 
@@ -270,7 +270,7 @@ The list answers only the columns `select` names, and `_id`. Add each column you
 :::
 
 :::details An item I expected is missing
-Archived items are left out when you send `"isArchived": false`. A discovered item is removed once it has been silent past its window, and a mirrored one leaves with its record. Ask for `"isArchived": true` to see the archived ones.
+Archived items are left out when you send `"isArchived": false`. A discovered item is removed once it has been silent past its window, and a mirrored one leaves with its record; one you wrote on is archived instead. Ask for `"isArchived": true` to see the archived ones.
 :::
 
 ## Next steps

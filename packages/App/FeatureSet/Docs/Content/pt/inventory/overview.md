@@ -28,8 +28,8 @@ flowchart TB
 
 | Origem | Na API | De onde vem | Por quanto tempo fica |
 | --- | --- | --- | --- |
-| **Descoberto** | `discovered` | Atributos de recurso do OpenTelemetry, lidos à medida que a telemetria chega: um serviço, host, objeto do Kubernetes ou máquina virtual que envia telemetria. | Registrado de novo a cada lote. Removido depois de ficar em silêncio por mais tempo que a janela do seu tipo (veja abaixo). |
-| **Replicado** | `inventory` | Um registro que um coletor do OneUptime mantém: dispositivos de rede, recursos de nuvem, dispositivos IoT, funções serverless, aplicações RUM, hosts Docker, hosts Podman e os dispositivos que a conexão de um gerenciador de dispositivos importa. Copiado a cada 15 minutos. Um dispositivo gerenciado, a cada leitura da conexão dele. | Enquanto o seu registro existir. Exclua o registro e o item vai junto. |
+| **Descoberto** | `discovered` | Atributos de recurso do OpenTelemetry, lidos à medida que a telemetria chega: um serviço, host, objeto do Kubernetes ou máquina virtual que envia telemetria. | Registrado de novo a cada lote. Removido depois de ficar em silêncio por mais tempo que a janela do seu tipo, ou arquivado se você escreveu algo nele (veja abaixo). |
+| **Replicado** | `inventory` | Um registro que um coletor do OneUptime mantém: dispositivos de rede, recursos de nuvem, dispositivos IoT, funções serverless, aplicações RUM, hosts Docker, hosts Podman e os dispositivos que a conexão de um gerenciador de dispositivos importa. Copiado a cada 15 minutos. Um dispositivo gerenciado, a cada leitura da conexão dele. | Enquanto o seu registro existir. Exclua o registro e o item vai junto, ou é arquivado se você escreveu algo nele. |
 | **Adicionado por você** | `manual` | Adicionado por você, para algo que o OneUptime não consegue ver: uma API de terceiros, um banco de dados gerenciado por um fornecedor, um appliance em um rack. | Até você excluí-lo. Nada o faz expirar. |
 
 Um item descoberto ou espelhado não pode ser renomeado nem mudar de tipo: a sua origem sobrescreveria a mudança na próxima passagem. A página **Configurações** do item diz onde fazer uma mudança duradoura em vez disso. O que você sempre pode acrescentar a qualquer item, seja qual for a origem, são valores de campos personalizados: veja [Campos personalizados do inventário](/docs/inventory/custom-fields).
@@ -44,7 +44,7 @@ Um item descoberto tem pulsação. Cada vez que chega telemetria para ele, o hor
 | **Recente** | Visto no último dia. |
 | **Desatualizado** | Não visto há mais de um dia. A página **Em silêncio** lista esses itens. |
 
-A cada três horas, o OneUptime remove os itens descobertos que ficaram em silêncio por mais tempo que a janela do seu tipo, inclusive os arquivados, e os valores de campos personalizados deles vão junto. Itens espelhados e os que você adicionou nunca são removidos dessa forma.
+A cada três horas, o OneUptime remove os itens descobertos que ficaram em silêncio por mais tempo que a janela do seu tipo, inclusive os arquivados. Um item que contém algo que você escreveu (um valor de campo personalizado, uma descrição ou uma relação que você adicionou pela API) é arquivado em vez de removido, e volta à lista assim que a telemetria dele chega de novo. Itens espelhados e os que você adicionou nunca são removidos dessa forma.
 
 | Tipo de item | Removido após este tempo sem telemetria |
 | --- | --- |
@@ -145,7 +145,7 @@ O OneUptime encontra o item de um dispositivo pelo nome dele no Esper, depois pe
 
 Um dispositivo Android que não faz check-in há 30 minutos fica **Offline** e mostra há quanto tempo fez o último; um iPhone, iPad ou Apple TV, que faz check-in quando o serviço de push da Apple o acorda, muitas vezes com horas de intervalo, fica **Offline** depois de um dia. O **Status** do item dele segue o último check-in, ou a telemetria quando ela é mais recente, então um dispositivo em silêncio por um dia aparece na página **Em silêncio**.
 
-Um dispositivo removido do Esper é marcado como **Removido**, e o item dele é arquivado: sai da lista e fica aguardando em **Avançado → Arquivado**. Um dispositivo que volta ao Esper volta à lista. 30 dias depois de sair, o dispositivo é excluído, e o item dele também, a menos que a telemetria ou você tenham acrescentado algo a ele.
+Um dispositivo removido do Esper é marcado como **Removido**, e o item dele é arquivado: sai da lista e fica aguardando em **Avançado → Arquivado**. Um dispositivo que volta ao Esper volta à lista. 30 dias depois de sair, o dispositivo é excluído, e o item dele também, a menos que a telemetria também o reporte ou que você tenha escrito algo nele. Um item em que você escreveu algo fica em **Avançado → Arquivado** até você excluí-lo. Se o dispositivo voltar ao Esper mais tarde, esse item volta a ser o dele e está de novo na lista com tudo o que você escreveu.
 
 ### Receber um alerta quando um dispositivo deixar de fazer check-in
 
@@ -280,7 +280,7 @@ Arquivar tira um item da lista enquanto ele mantém a sua identidade, o seu hist
 Para arquivar itens, selecione-os em **Todos os itens** e arquive-os de uma vez, ou abra um item e use o cartão **Arquivar** da página **Configurações** dele. Os itens arquivados ficam em **Inventário → Avançado → Arquivado**, onde você pode selecioná-los e desarquivá-los.
 
 > [!NOTE]
-> Quando um dispositivo espelhado é removido do seu registro de origem, o OneUptime também remove o item dele, a menos que o item tenha valores de campos personalizados que você digitou. Esses valores são a única cópia e não há como desfazer, então o item é arquivado em vez de excluído. Você o encontra em **Avançado → Arquivado** com tudo o que digitou intacto.
+> O OneUptime nunca exclui um item que contém algo que você escreveu: valores de campos personalizados, uma descrição ou uma relação que você adicionou pela API. Essa é a única cópia e não há como desfazer, então, quando o registro do item é excluído ou a telemetria dele para, o item é arquivado em vez de excluído. Você o encontra em **Avançado → Arquivado** com tudo o que digitou intacto, até excluí-lo.
 
 ## Relações e topologia
 

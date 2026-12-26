@@ -26,6 +26,7 @@ use ou_databases::endpoint::{
 };
 use ou_databases::resolver::{call_target, ADDRESS_ATTRIBUTES, PORT_ATTRIBUTES};
 use ou_db_ch::{QueryGuardrailTier, QuerySettings, TimeoutOverflowMode};
+use ou_db_pg::inventory_items::{bring_back, IS_BACK_WITH_TELEMETRY_SQL};
 use serde_json::{Map, Value};
 use sqlx::types::Uuid;
 use sqlx::{PgPool, Row};
@@ -1252,8 +1253,9 @@ fn json_object(map: &BTreeMap<String, String>) -> Value {
 }
 
 /// `InventoryItemService.reconcileEntities` of the dependency nodes: an existing row is seen
-/// now, its descriptive attributes merged key by key and a name this rule generated renamed;
-/// a new row is made within the type's budget, named by its rule.
+/// now, back in the list if only OneUptime took it out, its descriptive attributes merged key by
+/// key and a name this rule generated renamed; a new row is made within the type's budget, named
+/// by its rule.
 async fn reconcile_nodes(
     pool: &PgPool,
     project_id: Uuid,
@@ -1262,18 +1264,21 @@ async fn reconcile_nodes(
 ) {
     let coarse_day = coarse_last_seen_day(now);
     let mut count_by_type: HashMap<&'static str, i64> = HashMap::new();
+    let select = format!(
+        r#"SELECT _id, "displayName", "descriptiveAttributes",
+                  {IS_BACK_WITH_TELEMETRY_SQL} AS "isBackWithTelemetry"
+           FROM "InventoryItem"
+           WHERE "projectId" = $1 AND "entityType" = $2 AND "entityKey" = $3
+             AND "deletedAt" IS NULL
+           LIMIT 1"#
+    );
     for node in nodes {
-        let existing = sqlx::query(
-            r#"SELECT _id, "displayName", "descriptiveAttributes" FROM "InventoryItem"
-               WHERE "projectId" = $1 AND "entityType" = $2 AND "entityKey" = $3
-                 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .bind(node.entity_type)
-        .bind(&node.entity_key)
-        .fetch_optional(pool)
-        .await;
+        let existing = sqlx::query(sqlx::AssertSqlSafe(select.as_str()))
+            .bind(project_id)
+            .bind(node.entity_type)
+            .bind(&node.entity_key)
+            .fetch_optional(pool)
+            .await;
         let existing = match existing {
             Ok(existing) => existing,
             Err(error) => {
@@ -1287,6 +1292,7 @@ async fn reconcile_nodes(
         };
         if let Some(row) = existing {
             let id: Option<Uuid> = row.try_get("_id").ok();
+            let is_back = row.try_get("isBackWithTelemetry").unwrap_or(false);
             let display_name: String = row
                 .try_get::<Option<String>, _>("displayName")
                 .ok()
@@ -1309,21 +1315,27 @@ async fn reconcile_nodes(
                 }
                 Value::Object(merged)
             });
-            let updated = sqlx::query(
-                r#"UPDATE "InventoryItem"
-                   SET "lastSeenAt" = GREATEST(COALESCE("lastSeenAt", $2), $2),
-                       "coarseLastSeenAt" = GREATEST(COALESCE("coarseLastSeenAt", $3), $3),
-                       "displayName" = COALESCE($4, "displayName"),
-                       "descriptiveAttributes" = COALESCE($5::jsonb, "descriptiveAttributes"),
-                       "updatedAt" = $2
-                   WHERE _id = $1"#,
-            )
-            .bind(id)
-            .bind(now)
-            .bind(coarse_day)
-            .bind(renamed)
-            .bind(descriptive)
-            .execute(pool)
+            let updated = async {
+                if let Some(id) = id.filter(|_| is_back) {
+                    bring_back(pool, id).await?;
+                }
+                sqlx::query(
+                    r#"UPDATE "InventoryItem"
+                       SET "lastSeenAt" = GREATEST(COALESCE("lastSeenAt", $2), $2),
+                           "coarseLastSeenAt" = GREATEST(COALESCE("coarseLastSeenAt", $3), $3),
+                           "displayName" = COALESCE($4, "displayName"),
+                           "descriptiveAttributes" = COALESCE($5::jsonb, "descriptiveAttributes"),
+                           "updatedAt" = $2
+                       WHERE _id = $1"#,
+                )
+                .bind(id)
+                .bind(now)
+                .bind(coarse_day)
+                .bind(renamed)
+                .bind(descriptive)
+                .execute(pool)
+                .await
+            }
             .await;
             if let Err(error) = updated {
                 tracing::error!(
@@ -1341,7 +1353,7 @@ async fn reconcile_nodes(
                 let counted: Result<i64, sqlx::Error> = sqlx::query_scalar(
                     r#"SELECT COUNT(*)::bigint FROM "InventoryItem"
                        WHERE "projectId" = $1 AND "entityType" = $2 AND source = 'discovered'
-                         AND "deletedAt" IS NULL"#,
+                         AND "autoArchivedAt" IS NULL AND "deletedAt" IS NULL"#,
                 )
                 .bind(project_id)
                 .bind(node.entity_type)
@@ -2252,6 +2264,27 @@ mod tests {
         .await?;
         assert_eq!(name_after.as_deref(), Some("orders @ 10.0.0.5:5432"));
         assert!(service_names(&pool, project_id, &[]).await?.is_empty());
+
+        // One OneUptime archived is back once it is called again, one a person archived is not.
+        let called = [mk_node(DATABASE_ENTITY, "entity-db-v4", &[], &[])];
+        for by_a_person in [false, true] {
+            sqlx::query(
+                r#"UPDATE "InventoryItem"
+                   SET "isArchived" = TRUE, "archivedAt" = now(),
+                       "autoArchivedAt" = CASE WHEN $1 THEN now() - interval '1 day' ELSE now() END
+                   WHERE "entityKey" = 'entity-db-v4'"#,
+            )
+            .bind(by_a_person)
+            .execute(&pool)
+            .await?;
+            reconcile_nodes(&pool, project_id, &called, now).await;
+            let is_archived: bool = sqlx::query_scalar(
+                r#"SELECT "isArchived" FROM "InventoryItem" WHERE "entityKey" = 'entity-db-v4'"#,
+            )
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(is_archived, by_a_person);
+        }
 
         // Seed InventoryItem service entities (plain key, alt key, blank displayName) + Service rows
         // to exercise service_entity_keys and service_names!

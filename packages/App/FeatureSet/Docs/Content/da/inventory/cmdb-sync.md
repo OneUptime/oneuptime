@@ -231,7 +231,7 @@ Der er intet ændringsfeed. Poll listeendpointet med det interval, der passer di
 
 For at læse en netværksenhed igen nu, uden at vente på dens næste polling og den næste kopi, trykker du på **Opdater** på dens elements kort **Aktivdetaljer**, eller du sender `POST /api/network-device/{id}/refresh` med en nøgle, der har **Read Network Device** og **Edit Network Device**. Dens sonde poller den inden for et minut, dens Meraki-forbindelse læser organisationen igen, og dens element kopieres, så snart den nye aflæsning er landet.
 
-Et element, der forsvinder mellem to kørsler, er enten udløbet (et fundet element, der var stille længere end sit vindue) eller har fået sin egen post slettet. Et spejlet element, der bærer værdier i brugerdefinerede felter, arkiveres i stedet for at blive slettet, når dets post forsvinder, så forespørg med `"isArchived": true` for at se, hvad der er udfaset, uden at miste de tilknyttede aktivdata.
+Et element, der forsvinder mellem to kørsler, er enten udløbet (et fundet element, der var stille længere end sit vindue) eller har fået sin egen post slettet. Et element, der indeholder noget, du har skrevet, f.eks. værdier i brugerdefinerede felter, arkiveres i stedet for at blive slettet, så forespørg med `"isArchived": true` for at se, hvad der er udfaset, uden at miste de tilknyttede aktivdata.
 
 ## Skriv tilbage
 
@@ -270,7 +270,7 @@ Listen returnerer kun de kolonner, `select` nævner, og `_id`. Tilføj hver kolo
 :::
 
 :::details Et element, jeg forventede, mangler
-Arkiverede elementer udelades, når du sender `"isArchived": false`. Et fundet element fjernes, når det har været stille længere end sit vindue, og et spejlet forsvinder sammen med sin post. Bed om `"isArchived": true` for at se de arkiverede.
+Arkiverede elementer udelades, når du sender `"isArchived": false`. Et fundet element fjernes, når det har været stille længere end sit vindue, og et spejlet forsvinder sammen med sin post; et, du har skrevet på, arkiveres i stedet. Bed om `"isArchived": true` for at se de arkiverede.
 :::
 
 ## Næste trin
