@@ -113,6 +113,7 @@ pub mod runbook_rule;
 pub mod runbook_variable;
 pub mod runner;
 pub mod runner_job;
+pub mod runner_job_timeout;
 pub mod saved_credentials;
 pub mod saved_monitor_steps;
 pub mod saved_views;

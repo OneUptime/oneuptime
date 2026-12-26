@@ -177,11 +177,10 @@ async fn only_the_step_the_run_waits_on_can_be_completed() -> TestResult {
         )
     };
 
+    let refused = |why: &str| Err(EngineError::Conflict(why.to_string()));
     // A step the run has not reached yet.
-    assert!(matches!(
-        act("second", None).await,
-        Err(EngineError::Conflict(_))
-    ));
+    let why = "Step \"Confirm second\" has not been reached yet. Only the step the execution is waiting on can be completed. This execution is waiting on \"Confirm first\".";
+    assert_eq!(act("second", None).await.map(|run| run.id), refused(why));
     // The step it waits on, at a version the run has moved past.
     let stale = act("first", Some(paused.version + 1)).await;
     assert!(
@@ -199,19 +198,15 @@ async fn only_the_step_the_run_waits_on_can_be_completed() -> TestResult {
         Some("checked the replica")
     );
     // Once it resumed, the run waits on nothing until it pauses again.
-    assert!(matches!(
-        act("second", None).await,
-        Err(EngineError::Conflict(_))
-    ));
+    let why = "Step \"Confirm second\" has not been reached yet. Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.";
+    assert_eq!(act("second", None).await.map(|run| run.id), refused(why));
 
     // A run that ended is not stepped.
     engine
         .cancel_execution(paused.id, project_id, None, now)
         .await?;
-    assert!(matches!(
-        act("second", None).await,
-        Err(EngineError::Conflict(_))
-    ));
+    let why = "Cannot update step on a Cancelled execution";
+    assert_eq!(act("second", None).await.map(|run| run.id), refused(why));
     Ok(())
 }
 

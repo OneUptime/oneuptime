@@ -21,7 +21,7 @@ use ou_base_api::{resolve_user_middleware, AuthRequestInput};
 use ou_config::js_json;
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::props::{DbError, InteractionProps, UserType};
-use ou_db_pg::{AuditEvent, AuditUpdate};
+use ou_db_pg::{extract_uuid, invalid_id_in_query, AuditEvent, AuditUpdate};
 use ou_model_hooks::cloud_cost_report::holds_any_of;
 use ou_model_hooks::runbook::RUNBOOK_RUN_PERMISSIONS;
 use ou_model_hooks::runbook_access::{
@@ -388,7 +388,7 @@ impl WebhookBudgetRefusal {
         match self {
             Self::RateLimited(retry_after) => json_error_with_retry_after(
                 StatusCode::TOO_MANY_REQUESTS,
-                json!({ "message": rate_limited }),
+                error_body(rate_limited),
                 retry_after,
             ),
             Self::CounterUnavailable => json_error(
@@ -399,8 +399,15 @@ impl WebhookBudgetRefusal {
     }
 }
 
+/// A refusal of one of these routes.
 pub(super) fn json_error(status: StatusCode, message: &str) -> Response {
-    (status, Json(json!({ "message": message }))).into_response()
+    (status, Json(error_body(message))).into_response()
+}
+
+/// What a refusal says: under `error`, as every route of the server has it, and under `message`,
+/// for those who read it there.
+pub(super) fn error_body(message: &str) -> Value {
+    json!({ "error": message, "message": message })
 }
 
 /// What a caller is answered when PostgreSQL could not be asked or told something for it: that
@@ -524,6 +531,9 @@ pub(super) fn map_engine_error(err: EngineError) -> Response {
         EngineError::ProjectMismatch => {
             json_error(StatusCode::UNPROCESSABLE_ENTITY, OTHER_PROJECT_MESSAGE)
         }
+        EngineError::LinkedRecordOfAnotherProject(_) => {
+            json_error(StatusCode::BAD_REQUEST, &err.to_string())
+        }
         EngineError::InvalidInputs(r) => map_inputs_refusal(r),
         // A step action the run's state refuses (Node's BadDataException).
         EngineError::Conflict(msg) => json_error(StatusCode::BAD_REQUEST, &msg),
@@ -560,6 +570,27 @@ pub(super) fn refusal_of(refused: &DbError) -> Response {
     let status =
         StatusCode::from_u16(refused.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     json_error(status, &refused.to_string())
+}
+
+/// Reads the ID `given` for `name`. What is no ID is refused, naming it.
+fn read_id(name: &str, given: &Value) -> Result<Uuid, Response> {
+    extract_uuid(given).map_err(|_not_an_id| refusal_of(&invalid_id_in_query(name, given)))
+}
+
+/// The records the body of a run's start links it to. A field that is missing, null or an empty
+/// text links it to none.
+fn linked_records(body: &Value) -> Result<Linked, Response> {
+    let linked = |field: &str| {
+        body.get(field)
+            .filter(|id| !id.is_null() && id.as_str() != Some(""))
+            .map(|id| read_id(field, id))
+            .transpose()
+    };
+    Ok(Linked {
+        incident: linked("incidentId")?,
+        alert: linked("alertId")?,
+        scheduled_maintenance: linked("scheduledMaintenanceId")?,
+    })
 }
 
 /// Refuses `principal` who may not move `run` along for the private record it is linked to. A
@@ -617,6 +648,10 @@ pub(super) async fn refuse_while_runbooks_off(state: &RunbookServerState) -> Res
     Ok(())
 }
 
+/// What whoever starts a run is told when the records it is to be linked to could not be read.
+const LINKED_RECORDS_UNREAD_MESSAGE: &str =
+    "OneUptime could not read what this run is linked to, so it did not start. Please try again.";
+
 pub(super) async fn handle_operator_run_runbook(
     State(state): State<Arc<RunbookServerState>>,
     Path(runbook_id_str): Path<String>,
@@ -637,8 +672,9 @@ pub(super) async fn handle_operator_run_runbook(
         );
     }
 
-    let Ok(runbook_id) = Uuid::parse_str(&runbook_id_str) else {
-        return json_error(StatusCode::BAD_REQUEST, "Invalid runbookId UUID.");
+    let runbook_id = match read_id("runbookId", &Value::String(runbook_id_str)) {
+        Ok(id) => id,
+        Err(refused) => return refused,
     };
 
     if body.len() > RUNBOOK_INPUTS_MAX_BYTES {
@@ -655,18 +691,10 @@ pub(super) async fn handle_operator_run_runbook(
     };
 
     let inputs_body = parsed_body.get("inputs").cloned();
-    let incident_id = parsed_body
-        .get("incidentId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let alert_id = parsed_body
-        .get("alertId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let scheduled_maintenance_id = parsed_body
-        .get("scheduledMaintenanceId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
+    let linked = match linked_records(&parsed_body) {
+        Ok(linked) => linked,
+        Err(refused) => return refused,
+    };
 
     let runbook = match state.load_runbook(runbook_id).await {
         Ok(runbook) => runbook,
@@ -700,44 +728,35 @@ pub(super) async fn handle_operator_run_runbook(
         }
     }
     if let Some(ref store) = state.pg_store {
-        if incident_id.is_some() || alert_id.is_some() || scheduled_maintenance_id.is_some() {
-            match store
-                .verify_linked_records_in_project(
-                    principal.project_id,
-                    incident_id,
-                    alert_id,
-                    scheduled_maintenance_id,
-                )
-                .await
-            {
-                Ok(true) => {
-                    for linked_id in [incident_id, alert_id, scheduled_maintenance_id]
-                        .into_iter()
-                        .flatten()
-                    {
-                        state
-                            .engine
-                            .register_linked_record(linked_id, principal.project_id);
-                    }
-                }
-                Ok(false) => {
-                    return json_error(StatusCode::UNPROCESSABLE_ENTITY, OTHER_PROJECT_MESSAGE);
-                }
-                Err(err) => {
-                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
+        let not_the_projects = store
+            .linked_record_of_another_project(
+                principal.project_id,
+                linked.incident,
+                linked.alert,
+                linked.scheduled_maintenance,
+            )
+            .await;
+        match not_the_projects {
+            Ok(None) => {
+                for linked_id in [linked.incident, linked.alert, linked.scheduled_maintenance]
+                    .into_iter()
+                    .flatten()
+                {
+                    state
+                        .engine
+                        .register_linked_record(linked_id, principal.project_id);
                 }
             }
+            Ok(Some(kind)) => {
+                return map_engine_error(EngineError::LinkedRecordOfAnotherProject(kind))
+            }
+            Err(error) => return storage_failed(&error, LINKED_RECORDS_UNREAD_MESSAGE),
         }
     }
 
     // The record a run is linked to is one its starter may read, and a private one takes a run
     // only from its owners.
     if let (Some(records), Some(props)) = (&state.linked_records, &principal.props) {
-        let linked = Linked {
-            incident: incident_id,
-            alert: alert_id,
-            scheduled_maintenance: scheduled_maintenance_id,
-        };
         let may_start = records.check_may_start(principal.project_id, linked, props);
         if let Err(refused) = may_start.await {
             return refusal_of(&refused);
@@ -756,9 +775,9 @@ pub(super) async fn handle_operator_run_runbook(
                 trigger_details: None,
                 inputs_body,
                 raw_body_len: Some(body.len()),
-                incident_id,
-                alert_id,
-                scheduled_maintenance_id,
+                incident_id: linked.incident,
+                alert_id: linked.alert,
+                scheduled_maintenance_id: linked.scheduled_maintenance,
                 triggered_by_user_id: principal.person_id,
             },
             Utc::now(),
@@ -846,8 +865,9 @@ pub(super) async fn handle_manual_step_action(
             RUNBOOK_ADVANCE_REFUSED_MESSAGE,
         );
     }
-    let Ok(execution_id) = Uuid::parse_str(&execution_id_str) else {
-        return json_error(StatusCode::BAD_REQUEST, "Invalid executionId UUID.");
+    let execution_id = match read_id("executionId", &Value::String(execution_id_str)) {
+        Ok(id) => id,
+        Err(refused) => return refused,
     };
     // Node looks the run and its step up before deciding anything: a run or
     // a step of it that is not there is one 404, whatever state the run is
@@ -904,8 +924,9 @@ pub(super) async fn handle_cancel_execution(
             RUNBOOK_ADVANCE_REFUSED_MESSAGE,
         );
     }
-    let Ok(execution_id) = Uuid::parse_str(&execution_id_str) else {
-        return json_error(StatusCode::BAD_REQUEST, "Invalid executionId UUID.");
+    let execution_id = match read_id("executionId", &Value::String(execution_id_str)) {
+        Ok(id) => id,
+        Err(refused) => return refused,
     };
     let run = match state.load_execution(execution_id).await {
         Ok(run) => run,

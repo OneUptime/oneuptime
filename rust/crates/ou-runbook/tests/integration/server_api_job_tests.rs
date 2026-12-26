@@ -3,6 +3,7 @@
 //! `KubernetesAiAgentIngress.ts` and `ResourceAiAgentIngress.ts`
 //! (packages/App/FeatureSet/Runbook/API).
 
+use crate::server_api_operator_tests::refusal;
 use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
@@ -217,7 +218,7 @@ async fn a_job_the_caller_does_not_hold_is_answered_as_node_answers() -> TestRes
             let (status, body) = agents.post(&caller, path, json!({})).await?;
             assert_eq!(
                 (status, body),
-                (StatusCode::BAD_REQUEST, json!({ "message": NOT_A_JOB_ID })),
+                (StatusCode::BAD_REQUEST, refusal(NOT_A_JOB_ID)),
                 "{}{path}",
                 caller.prefix
             );
@@ -230,7 +231,7 @@ async fn a_job_the_caller_does_not_hold_is_answered_as_node_answers() -> TestRes
             .await?;
         assert_eq!(
             (status, body),
-            (StatusCode::NOT_FOUND, json!({ "message": caller.lost })),
+            (StatusCode::NOT_FOUND, refusal(caller.lost)),
             "{}",
             caller.prefix
         );
@@ -272,7 +273,7 @@ async fn a_job_the_caller_does_not_hold_is_answered_as_node_answers() -> TestRes
         .await?;
     assert_eq!(
         (status, body),
-        (StatusCode::NOT_FOUND, json!({ "message": RUNNER_LOST }))
+        (StatusCode::NOT_FOUND, refusal(RUNNER_LOST))
     );
     let (status, body) = agents
         .post(
@@ -341,7 +342,7 @@ async fn a_held_job_is_renewed_and_its_result_taken_once() -> TestResult {
             .await?;
         assert_eq!(
             (status, body),
-            (StatusCode::NOT_FOUND, json!({ "message": caller.lost })),
+            (StatusCode::NOT_FOUND, refusal(caller.lost)),
             "{}",
             caller.prefix
         );
