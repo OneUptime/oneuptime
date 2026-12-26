@@ -2,11 +2,12 @@
 //! process for each operation, at warn, so that nothing silently pretends to post. In a
 //! binary of its own: what this process has said is the whole of what it checks.
 
+use async_trait::async_trait;
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, NotPortedWorkspaceMessaging, PlaybookApproval,
-    WorkspaceChannelNameSource, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage,
-    WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspaceMessagingRelay, WorkspaceRecord,
-    WorkspaceType,
+    ChannelMembersNotAdded, NotPortedWorkspaceMessaging, OnCallRunEnding, OnCallRunMessage,
+    OnCallRunReader, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceEventType,
+    WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany, WorkspaceMessaging,
+    WorkspaceMessagingRelay, WorkspaceRecord, WorkspaceType,
 };
 use parking_lot::Mutex;
 
@@ -33,6 +34,19 @@ impl log::Log for CaptureLogger {
 }
 
 static CAPTURE_LOGGER: CaptureLogger = CaptureLogger;
+
+/// A run there is nothing to tell of.
+struct NothingToTell;
+
+#[async_trait]
+impl OnCallRunReader for NothingToTell {
+    async fn read_run(
+        &self,
+        _told_as: Option<&OnCallRunEnding>,
+    ) -> Result<Option<OnCallRunMessage>, String> {
+        Ok(None)
+    }
+}
 
 /// Every call `messaging` answers, once.
 async fn call_everything(messaging: &dyn WorkspaceMessaging) -> TestResult {
@@ -69,7 +83,9 @@ async fn call_everything(messaging: &dyn WorkspaceMessaging) -> TestResult {
         .await;
     messaging.refresh_channel_topic(&record).await;
     messaging.refresh_announcement_card(&record).await;
-    messaging.refresh_on_call_policy_run_message("execution-log");
+    messaging
+        .draw_on_call_run("p", "run", &NothingToTell)
+        .await?;
     let approval = PlaybookApproval {
         project_id: "p".to_string(),
         run_id: "r".to_string(),
@@ -100,7 +116,7 @@ async fn each_operation_says_once_that_it_is_not_ported_and_posts_nothing() -> T
         "archive_record_channels",
         "refresh_channel_topic",
         "refresh_announcement_card",
-        "refresh_on_call_policy_run_message",
+        "draw_on_call_run",
         "post_playbook_approval",
         "refresh_playbook_approvals",
     ];

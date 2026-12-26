@@ -3,6 +3,7 @@
 use super::quiet_alerts::{is_paged_by_episode, leave_paging_to_episode};
 use super::schedule_on_call_policies_for_record;
 use crate::escalation::TriggeredRecordKind;
+use crate::policy_runs::run_message::runs_of_record;
 use async_trait::async_trait;
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::PgService;
@@ -70,6 +71,16 @@ impl RecordOnCallPolicyStarter for FollowUpPaging {
                 "{count} on-call policies of {record_type} {record_id} could not be started"
             )),
         }
+    }
+
+    async fn draw_runs_of_record(&self, record_type: &str, record_id: Uuid) -> Result<(), String> {
+        let run_ids = runs_of_record(&self.pool, record_type, record_id)
+            .await
+            .map_err(|err| err.to_string())?;
+        for run_id in run_ids {
+            self.run_feed.draw_run(run_id);
+        }
+        Ok(())
     }
 
     async fn is_paged_by_episode(&self, project_id: Uuid, alert_id: Uuid) -> Result<bool, String> {

@@ -19,12 +19,14 @@ use axum::{Json, Router};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::props::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, PlaybookApproval, PlaybookApprovalRendered, WorkspaceAccount,
-    WorkspaceChannelNameSource, WorkspaceChannelsCreated, WorkspaceInviteReason, WorkspaceMessage,
-    WorkspaceMessageBlocks, WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspaceMessagingRelay,
-    WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType,
+    ChannelMembersNotAdded, OnCallRunReader, PlaybookApproval, PlaybookApprovalRendered,
+    WorkspaceAccount, WorkspaceChannelNameSource, WorkspaceChannelsCreated, WorkspaceInviteReason,
+    WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessagesOfMany, WorkspaceMessaging,
+    WorkspaceMessagingRelay, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
+    WorkspaceType,
 };
 use ou_db_pg::SqlxPgExecutor;
 use ou_db_pg::{CreateBy, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig};
@@ -37,9 +39,12 @@ use ou_domain_incidents::call_transcripts::{
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::on_their_way;
+use ou_domain_incidents::paging_feed::PagingFeed;
+use ou_domain_incidents::record_on_call::FollowUpPaging;
 use ou_domain_incidents::state::{NotificationDispatcher, ReferenceAiDraftProvider};
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
@@ -273,9 +278,15 @@ impl WorkspaceMessaging for InviteTrackingRelay {
         self.inner.refresh_announcement_card(record).await;
     }
 
-    fn refresh_on_call_policy_run_message(&self, execution_log_id: &str) {
+    async fn draw_on_call_run(
+        &self,
+        project_id: &str,
+        run_id: &str,
+        reader: &dyn OnCallRunReader,
+    ) -> Result<(), String> {
         self.inner
-            .refresh_on_call_policy_run_message(execution_log_id);
+            .draw_on_call_run(project_id, run_id, reader)
+            .await
     }
 
     async fn post_playbook_approval(&self, approval: &PlaybookApproval) -> usize {
@@ -721,12 +732,28 @@ impl World {
     /// The worker's stores, posting through the relay as the app wires it.
     fn executor_deps(&self) -> ExecutorDeps {
         let cache = Arc::new(LocalCacheBackend::new(1_000));
+        let dashboard_url = DashboardUrl::new(true, "ou.test");
+        let chats: Arc<dyn WorkspaceMessaging> = Arc::new(self.relay.clone());
+        let feed = PagingFeed::new(
+            self.pool.clone(),
+            Arc::clone(&self.service),
+            dashboard_url.clone(),
+        );
+        let runs = OnCallRunFeedRelay::default();
+        runs.fill(Arc::new(feed.with_workspace_messaging(Arc::clone(&chats))));
+        let paging = FollowUpPaging::new(
+            self.pool.clone(),
+            Arc::clone(&self.service),
+            RecordFeeds::new(dashboard_url, Arc::clone(&chats)),
+            runs,
+        );
         ExecutorDeps::new(self.pool.clone(), Arc::clone(&self.service), cache)
             .with_env(EnvSource::from_pairs([
                 ("HOST", "ou.test"),
                 ("HTTP_PROTOCOL", "https"),
             ]))
-            .with_workspace_messaging(Arc::new(self.relay.clone()) as Arc<dyn WorkspaceMessaging>)
+            .with_on_call_policy_starter(Arc::new(paging))
+            .with_workspace_messaging(chats)
     }
 
     /// Runs the queued follow-up jobs of the monitor's status changes, oldest first, as the
@@ -1028,6 +1055,87 @@ async fn an_incident_opens_its_slack_channel_and_is_told_there_as_it_changes() -
     let archived = world.sent_soon("conversations.archive", 1).await;
     assert_eq!(archived.len(), 1, "{archived:?}");
     assert_eq!(archived[0]["channel"], channel);
+    Ok(())
+}
+
+/// #17047: a run that pages as its incident is created is told in the incident's channel after
+/// the message that says what the incident is, and that one message is edited as the run goes on.
+#[tokio::test]
+async fn a_run_is_told_after_its_new_incident_is_announced() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule("Slack", json!({ "shouldCreateNewChannel": true }))
+        .await?;
+    let ana = world.person("ana", "U_ANA").await?;
+    let incident = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({}),
+        )
+        .await?;
+    // Ana's page is written, and the run's hooks ask for its message.
+    let run = world.page(&incident, ana, false).await?;
+    let run_table = find_table("OnCallDutyPolicyExecutionLog").ok_or("no such table")?;
+    let say = |message: &str| {
+        json!({ "statusMessage": message })
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+    };
+    world
+        .service
+        .update_one_by_id(
+            run_table,
+            run,
+            say("Paging"),
+            None,
+            &InteractionProps::root(),
+        )
+        .await?;
+    on_their_way::finish().await;
+    assert!(world.sent("chat.postMessage").is_empty());
+
+    world.run_follow_up(&incident).await?;
+    on_their_way::finish().await;
+    let posts = world.sent("chat.postMessage");
+    let about_run = |post: &Value| words(post).contains("is paging for");
+    let told = posts.iter().position(about_run).ok_or("not told")?;
+    assert!(words(&posts[0]).contains("Checkout down"), "{posts:?}");
+    assert!(told > 0, "{posts:?}");
+    assert_eq!(posts[told]["channel"], "C1");
+    assert!(words(&posts[told]).contains("*ana*"), "{}", posts[told]);
+    assert_eq!(posts.iter().filter(|post| about_run(post)).count(), 1);
+
+    // The page went out: the message says so where it is.
+    world
+        .execute(format!(
+            r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline" SET "status" = 'Notification Sent'
+               WHERE "onCallDutyPolicyExecutionLogId" = '{run}'"#
+        ))
+        .await?;
+    world
+        .service
+        .update_one_by_id(
+            run_table,
+            run,
+            say("Paged"),
+            None,
+            &InteractionProps::root(),
+        )
+        .await?;
+    on_their_way::finish().await;
+    let edits = world.sent("chat.update");
+    let edited = edits
+        .iter()
+        .rfind(|edit| about_run(edit))
+        .ok_or("not edited")?;
+    assert_eq!(edited["channel"], "C1");
+    assert!(words(edited).contains("*ana*: paged once"), "{edited}");
+    assert_eq!(world.sent("chat.postMessage").len(), posts.len());
     Ok(())
 }
 

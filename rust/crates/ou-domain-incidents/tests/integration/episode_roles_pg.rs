@@ -142,7 +142,6 @@ impl WorkspaceMessaging for Recorder {
             .push(Asked::RefreshTopic(record.event_type, record.id.clone()));
     }
     async fn refresh_announcement_card(&self, _r: &WorkspaceRecord) {}
-    fn refresh_on_call_policy_run_message(&self, _id: &str) {}
     async fn post_playbook_approval(&self, _a: &PlaybookApproval) -> usize {
         0
     }

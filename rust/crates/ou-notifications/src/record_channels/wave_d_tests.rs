@@ -942,6 +942,7 @@ async fn record_channels_pg_held_live_record_people_lead_invite_topic_archive_an
         &dummy_conn(WorkspaceType::Slack),
         &kept_same,
         &unchanged_blocks,
+        None,
         &json!({ "threadRootMessageId": "1700.9", "extra": 1 }),
     )
     .await?;
@@ -950,6 +951,7 @@ async fn record_channels_pg_held_live_record_people_lead_invite_topic_archive_an
         &dummy_conn(WorkspaceType::Slack),
         &kept_same,
         &[PostBlock::Markdown("changed".to_owned())],
+        None,
         &json!({}),
     )
     .await?;

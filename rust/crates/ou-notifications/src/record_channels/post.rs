@@ -10,6 +10,7 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceMessagesOfMany, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
     WorkspaceType, WorkspaceUpdateKind,
 };
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::card::{self, CardState};
@@ -17,7 +18,7 @@ use super::card_lines;
 use super::destination::{Destination, DestinationKey, Place};
 use super::held::{self, Next};
 use super::lead::lead_with_author;
-use super::live;
+use super::live::{self, NewKept};
 use super::log::{self, Action, Entry};
 use super::notification_text::notification_text;
 use super::reads::{Connection, Reads};
@@ -86,6 +87,17 @@ fn named(place: &Place) -> (Vec<String>, Vec<String>, Vec<String>) {
         Place::ChannelId(id) => (Vec::new(), vec![id.clone()], Vec::new()),
         Place::Chat(id) => (Vec::new(), Vec::new(), vec![id.clone()]),
     }
+}
+
+/// A message kept in each place it is posted, to edit it later.
+#[derive(Debug, Clone)]
+pub(crate) struct LivePost<'a> {
+    pub(crate) key: &'a str,
+    pub(crate) blocks: &'a [PostBlock],
+    /// The line its notification shows; its first words for none.
+    pub(crate) text: Option<&'a str>,
+    /// What is kept with it (`WorkspaceLiveMessageData`).
+    pub(crate) data: Value,
 }
 
 /// What one channel is told about several records.
@@ -424,24 +436,27 @@ impl RecordChannels {
         posted
     }
 
-    /// Posts `blocks` wherever a record's rules send updates of `kinds`, and keeps each post under
-    /// `key` to edit it later: how many there are.
+    /// Posts a message wherever a record's rules send updates of `kinds`, and keeps each post to
+    /// edit it later: the channels and chats it was posted in. One that `is_key` is shown in the
+    /// channel too where it is posted in a thread, as the rules say.
     pub(crate) async fn post_everywhere(
         &self,
         record: &WorkspaceRecord,
         kinds: &[WorkspaceUpdateKind],
-        blocks: &[PostBlock],
-        key: &str,
-    ) -> usize {
-        let (Some(reads), Ok(project_id)) =
-            (self.read(record).await, Uuid::try_parse(&record.project_id))
-        else {
-            return 0;
+        is_key: bool,
+        told: &LivePost<'_>,
+    ) -> Vec<(WorkspaceType, String)> {
+        let Some(reads) = self.read(record).await else {
+            return Vec::new();
         };
         let mut message = WorkspaceMessage::new(record.clone(), "");
         message.update_kinds = Some(kinds.to_vec());
-        let text = notification_text(blocks);
-        let mut kept = 0;
+        message.broadcast_in_thread = is_key;
+        let text = told
+            .text
+            .map(str::to_string)
+            .or_else(|| notification_text(told.blocks));
+        let mut posted_in = Vec::new();
         for place in reads.destinations(&message, reads.facts.channels()) {
             let Some(connection) = reads.connection(place.workspace_type) else {
                 continue;
@@ -464,18 +479,67 @@ impl RecordChannels {
                 threads: threads.as_ref(),
                 is_broadcast: place.broadcasts,
                 rules: &rules,
-                ..BotPost::new(place.workspace_type, blocks)
+                ..BotPost::new(place.workspace_type, told.blocks)
             };
-            let sent = self.send(record, connection, &post, None).await;
-            if let Some(threads) = &threads {
-                self.keep_thread_roots(record, place.workspace_type, threads, &sent)
-                    .await;
-            }
-            self.keep_posts(project_id, key, &post, blocks, None, &sent)
-                .await;
-            kept += sent.len();
+            posted_in.extend(self.post_and_keep(record, connection, &post, told).await);
         }
-        kept
+        posted_in
+    }
+
+    /// Posts a message where `post` says, and keeps it there to edit it later (`postAndKeep`): the
+    /// channels and chats it was posted in. One that cannot be edited is kept as well, for it not
+    /// to be posted again.
+    pub(crate) async fn post_and_keep(
+        &self,
+        record: &WorkspaceRecord,
+        connection: &Connection,
+        post: &BotPost<'_>,
+        told: &LivePost<'_>,
+    ) -> Vec<(WorkspaceType, String)> {
+        let Ok(project_id) = Uuid::try_parse(&record.project_id) else {
+            return Vec::new();
+        };
+        let workspace_type = post.workspace_type;
+        let sent = self.send(record, connection, post, None).await;
+        if let Some(threads) = post.threads {
+            self.keep_thread_roots(record, workspace_type, threads, &sent)
+                .await;
+        }
+        let hash = live::content_hash(told.blocks);
+        for message in &sent {
+            let answers = post
+                .threads
+                .and_then(|threads| threads.get(&message.channel_id))
+                .filter(|_| !message.is_thread_gone);
+            let mut data = told.data.clone();
+            if let Some(answered) = answers {
+                data["parentMessageId"] = json!(answered);
+            }
+            // Posted in several parts, it has no one message to edit.
+            let is_one = message.first_thread_id.is_none();
+            let kept = NewKept {
+                project_id,
+                key: told.key,
+                workspace_type,
+                is_chat: post.chat_ids.contains(&message.channel_id),
+                channel_id: &message.channel_id,
+                channel_name: &message.channel_name,
+                team_id: post.team_id.or(message.team_id.as_deref()),
+                message_id: if is_one { &message.thread_id } else { "" },
+                content_hash: &hash,
+                data: &data,
+            };
+            if let Err(error) = live::insert(&self.pool, kept).await {
+                tracing::error!(
+                    %project_id,
+                    error = %error,
+                    "a workspace message was posted, but could not be kept to update it later"
+                );
+            }
+        }
+        sent.into_iter()
+            .map(|message| (workspace_type, message.channel_id))
+            .collect()
     }
 
     /// Posts messages about several records one change moved: a channel that hears of several of

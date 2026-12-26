@@ -104,8 +104,6 @@ impl WorkspaceMessaging for RecordingMessaging {
         self.refreshed_cards.lock().push(record.clone());
     }
 
-    fn refresh_on_call_policy_run_message(&self, _execution_log_id: &str) {}
-
     async fn post_playbook_approval(&self, _approval: &PlaybookApproval) -> usize {
         0
     }
