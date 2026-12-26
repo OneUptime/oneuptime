@@ -364,6 +364,7 @@ spec:
               value: "7851" # Port for the nodejs server for live and ready status
             - name: DISABLE_TELEMETRY
               value: {{ $.Values.nginx.disableTelemetryCollection | quote }}
+            {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name "nginx")) | nindent 12 }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.nginx.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" ($.Values.deployment.terminationGracePeriodSeconds | default 60) "PreStopSleepSeconds" $.Values.nginx.preStopSleepSeconds "DefaultPreStopSleepSeconds" ($.Values.deployment.preStopSleepSeconds | default 10) "ExtraEnv" $nginxExtraEnv) | nindent 12 }}
             {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $nginxExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $nginxExtraEnv }}

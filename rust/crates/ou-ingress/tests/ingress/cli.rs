@@ -23,7 +23,7 @@ use crate::support::{
 };
 
 /// `oneuptime-ingress` with `args`, running until the stop it returns is sent.
-fn start(args: &[&str], env: Env) -> (oneshot::Sender<()>, JoinHandle<i32>) {
+pub(super) fn start(args: &[&str], env: Env) -> (oneshot::Sender<()>, JoinHandle<i32>) {
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
     let (stop, stopped) = oneshot::channel::<()>();
     let running = tokio::spawn(async move {
@@ -36,7 +36,7 @@ fn start(args: &[&str], env: Env) -> (oneshot::Sender<()>, JoinHandle<i32>) {
 }
 
 /// Its exit status, once it has ended.
-async fn ended(running: JoinHandle<i32>) -> Result<i32, Failure> {
+pub(super) async fn ended(running: JoinHandle<i32>) -> Result<i32, Failure> {
     Ok(tokio::time::timeout(BOUND, running).await??)
 }
 
