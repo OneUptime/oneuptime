@@ -279,6 +279,8 @@ pub const EVENT_ON_CALL_SCHEDULE_OWNER_ADDED: &str =
     "Send notification when I am added as an owner of an on-call schedule";
 pub const EVENT_INCOMING_CALL_POLICY_OWNER_ADDED: &str =
     "Send notification when I am added as an owner of an incoming call policy";
+pub const EVENT_INCOMING_CALL_MISSED: &str =
+    "Send missed call notification when I am the owner of the incoming call policy";
 pub const EVENT_EXCEPTION_ASSIGNED: &str =
     "Send notification when an exception is assigned to me or to a team I am on";
 
