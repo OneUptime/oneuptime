@@ -299,16 +299,16 @@ rust/crates/ou-domain-platform/src/data_observability/circuit_breaker.rs
   record: UPDATE DataPipeline - Node: DataCircuitBreaker.record, without hooks
 
 rust/crates/ou-domain-platform/src/data_observability/collection.rs
-  claim_due_stores: UPDATE DataStore - Node: DataObservabilityRunner.claimDueStores, raw SQL
+  claim_due_stores: UPDATE DataStore - only when its tables are collected next, which nobody can watch
 
 rust/crates/ou-domain-platform/src/data_observability/database_agents.rs
-  claim_due_stores_for_agent: UPDATE DataStore - Node: DataObservabilityAgentCollect.claimDueTableHealthStoresForAgent, raw SQL
+  claim_due_stores_for_agent: UPDATE DataStore - only when its tables are collected next, which nobody can watch
 
 rust/crates/ou-domain-platform/src/data_observability/owed_metrics.rs
   has_its_value: UPDATE DataCheck - Node: DataCheckIngest.recordResults, without hooks
 
 rust/crates/ou-domain-platform/src/data_observability/probe_collections.rs
-  claim_due_stores: UPDATE DataStore - Node: DataObservabilityProbeClaim.claimDueTableHealthStoresForProbe, raw SQL
+  claim_due_stores: UPDATE DataStore - only when its tables are collected next, which nobody can watch
 
 rust/crates/ou-domain-platform/src/data_observability/product_check.rs
   write_product_update: UPDATE DataProduct - Node: DataProductCheck.checkProduct, without hooks
@@ -319,16 +319,10 @@ rust/crates/ou-domain-platform/src/data_observability/reconciliation_compare.rs
   write: UPDATE DataReconciliation, DataReconciliation - Node: DataReconciliationCompare.compareOne, without hooks
 
 rust/crates/ou-domain-platform/src/data_observability/store_routes.rs
-  collect_stores: UPDATE DataStore - Node: DataObservabilityAPI, without hooks
-  collect_store_now: UPDATE DataStore - Node: DataObservabilityAPI, without hooks
+  collect_stores: UPDATE DataStore - only when its tables are collected next, which nobody can watch
+  collect_store_now: UPDATE DataStore - the collection it asks for tells what it wrote there
   run_check_now: UPDATE DataCheck - Node: DataObservabilityAPI, without hooks
   run_reconciliation_now: UPDATE DataCheck - Node: DataObservabilityAPI, without hooks
-
-rust/crates/ou-domain-platform/src/data_observability/table_health_ingest/lineage.rs
-  update_store_table_health_status: UPDATE DataStore - Node: TableHealthIngest.recordSnapshot, without hooks
-  record_failure: UPDATE DataStore - Node: TableHealthIngest.recordFailure, without hooks
-  write_new_personal_data_columns: UPDATE DataStore - Node: TableHealthIngest.writeNewPersonalDataColumns, without hooks
-  link_database_server: UPDATE DataStore - Node: TableHealthIngest.linkDatabaseServer, without hooks
 
 rust/crates/ou-domain-platform/src/data_observability/trace_job_discovery.rs
   record_run: UPDATE DataPipeline - Node: OpenLineageIngest.recordRun, without hooks
@@ -347,22 +341,11 @@ rust/crates/ou-domain-platform/src/data_security/ai/shared_document.rs
   write_where_unchanged: UPDATE {table} - Node: ImpactAssessmentDrafter and RecordOfProcessingDrafter, without hooks
 
 rust/crates/ou-domain-platform/src/data_security/content_scan/claim.rs
-  claim_due_stores: UPDATE DataStore - Node: DataSecurityWorkerClaim.claimDueDataStoresForWorkers, raw SQL
-
-rust/crates/ou-domain-platform/src/data_security/declared_stores.rs
-  keep: UPDATE DataStore - Node: DeclaredDataStores.keep, without hooks
-  archive: UPDATE DataStore - Node: DeclaredDataStores.declareStore, without hooks
+  claim_due_stores: UPDATE DataStore - held while it is scanned; the end of the scan tells when it is due next
 
 rust/crates/ou-domain-platform/src/data_security/discovery.rs
-  update_columns: UPDATE DataStore - Node: DataSecurityDiscovery.upsert, without hooks
-  archive_gone: UPDATE DataStore - Node: DataSecurityDiscovery.archiveGone, without hooks
-  mark_seen: UPDATE DataStore - Node: DataStoreService.markSeen, raw SQL
-  mark_configuration_read: UPDATE DataStore - Node: DataStoreService.markConfigurationRead, raw SQL
-  ensure_telemetry_store: UPDATE DataStore - Node: DataSecurityDiscovery.ensureTelemetryStore, without hooks
+  mark_configuration_read: UPDATE DataStore - told by record_cloud_reads
   create: UPDATE DataStore - part of the create before it, which starts them
-
-rust/crates/ou-domain-platform/src/data_security/evaluator.rs
-  run: UPDATE DataStore - Node: DataSecurityEvaluator.evaluateStore, without hooks
 
 rust/crates/ou-domain-platform/src/data_security/exposure/assessment.rs
   save: UPDATE SecurityCase - Node: ExposureAssessmentDrafter.save, without hooks
@@ -384,7 +367,7 @@ rust/crates/ou-domain-platform/src/data_security/response/service.rs
   mark_issues_fixed_from_here: UPDATE DataSecurityIssue - Node: DataSecurityResponse.markIssuesFixedFromHere, without hooks
 
 rust/crates/ou-domain-platform/src/data_security/routes.rs
-  scan_store_now: UPDATE DataStore - Node: DataSecurityAPI, without hooks
+  scan_store_now: UPDATE DataStore - due now; the end of the scan tells when it is due next
 
 rust/crates/ou-domain-platform/src/data_security/telemetry/scrub_it.rs
   save_proven_scrub_it_rule: UPDATE {table_name} - the scrub rules have no workflows
@@ -480,7 +463,7 @@ rust/crates/ou-domain-platform/src/security_data_hooks/detection_rule.rs
   write: UPDATE DetectionRule - Node: DetectionRuleService.onUpdateSuccess, without hooks
 
 rust/crates/ou-domain-platform/src/security_data_hooks/probe_stores.rs
-  make_due_now: UPDATE DataStore - Node: DataStoreService.makeProbeStoresDueNow, raw SQL
+  make_due_now: UPDATE DataStore - due now; the end of the scan tells when it is due next
 
 rust/crates/ou-domain-platform/src/security_data_hooks/security_case.rs
   apply_case_stamps_without_hooks: UPDATE SecurityCase - Node: SecurityCaseService.recordChanges, without hooks
@@ -529,7 +512,7 @@ rust/crates/ou-domain-platform/src/slo_notifications.rs
   stamp_status_notification: UPDATE ServiceLevelObjective - Node: the job Slo:EvaluateSlos, without hooks
 
 rust/crates/ou-ingest/src/probe_work/data_and_snmp.rs
-  claim_data_security_work: UPDATE DataStore - Node: DataSecurityProbeClaim.claimDueDataStoresForProbe, raw SQL
+  claim_data_security_work: UPDATE DataStore - held while it is scanned; the end of the scan tells when it is due next
 
 rust/crates/ou-ingest/src/secondary_stores/pg_pipelines.rs
   upsert_pipeline: UPDATE DataPipeline - Node: OpenLineageIngest.upsertPipeline, without hooks

@@ -9,7 +9,8 @@
 //! 2. its exposure, and whose data it holds;
 //! 3. every applicable check, with the project's check settings and residency rules;
 //! 4. its issues, opened, updated and resolved;
-//! 5. its summary - open issues, worst severity, risk - for every list.
+//! 5. its summary - open issues, worst severity, risk - for every list, and for the workflows that
+//!    wait for a change of the store ([`super::store_row`]).
 //!
 //! Flows and copies are worked out first, because a copy of production data is evidence for a
 //! check. What a store's issues start when they open or become worse - alerts, incidents, cases,
@@ -46,6 +47,7 @@ use super::risk::{
 use super::row_changes::is_seen_since;
 use super::settings::settings_of;
 use super::store::{read_stores, Store, MAX_STORES_PER_EVALUATION};
+use super::store_row::StoreRow;
 use crate::data_observability::personal_data_columns::read_new_personal_data_columns;
 use crate::security_entity_risk::score::entity_risk_key;
 use chrono::{DateTime, Duration, Utc};
@@ -364,27 +366,26 @@ impl StoreEvaluation<'_> {
                 now,
             })
             .await;
-        let written = sqlx::query(
-            r#"UPDATE "DataStore"
-               SET "sensitivity" = $2, "dataTypeIds" = $3, "dataCategories" = $4,
-                   "subjectCountries" = $5, "exposure" = $6, "findingCount" = $7,
-                   "openIssueCount" = $8, "highestIssueSeverity" = $9, "riskScore" = $10,
-                   "lastActivityAt" = $11
-               WHERE "_id" = $1"#,
-        )
-        .bind(store.id)
-        .bind(computed.sensitivity.as_str())
-        .bind(json!(computed.data_type_ids))
-        .bind(json!(computed.data_categories))
-        .bind(json!(countries))
-        .bind(exposure)
-        .bind(i32::try_from(facts.findings.len()).unwrap_or(i32::MAX))
-        .bind(i32::try_from(output.open_issue_count).unwrap_or(i32::MAX))
-        .bind(output.highest_severity.map(Severity::as_str))
-        .bind(i32::try_from(output.highest_risk_score).unwrap_or(i32::MAX))
-        .bind(self.last_activity_at)
-        .execute(&deps.pool)
-        .await;
+        let row = StoreRow {
+            service: Some(&deps.service),
+            pool: &deps.pool,
+            id: store.id,
+            project_id: Some(self.project_id),
+        };
+        let written = row
+            .write(json!({
+                "sensitivity": computed.sensitivity.as_str(),
+                "dataTypeIds": computed.data_type_ids,
+                "dataCategories": computed.data_categories,
+                "subjectCountries": countries,
+                "exposure": exposure,
+                "findingCount": i32::try_from(facts.findings.len()).unwrap_or(i32::MAX),
+                "openIssueCount": i32::try_from(output.open_issue_count).unwrap_or(i32::MAX),
+                "highestIssueSeverity": output.highest_severity.map(Severity::as_str),
+                "riskScore": i32::try_from(output.highest_risk_score).unwrap_or(i32::MAX),
+                "lastActivityAt": self.last_activity_at,
+            }))
+            .await;
         let starting = [output.opened.as_slice(), output.worse.as_slice()].concat();
         opened_issues::start(&deps.pool, store.id, &starting).await;
         written.map_err(|error| error.to_string())?;

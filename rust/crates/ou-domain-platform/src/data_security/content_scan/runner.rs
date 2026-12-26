@@ -419,7 +419,7 @@ pub async fn scan_store(
         let why = TrialHeldBackFeature::DataSecurityScans.held_back_message();
         let now = Utc::now();
         let next = now + Duration::hours(setup.interval_in_hours);
-        record_failed_scan(ctx.service, scan, SKIPPED, &why, Some(next), now).await;
+        record_failed_scan(ctx.service, ctx.pool, scan, SKIPPED, &why, Some(next), now).await;
         return Ok(ScanOutcome::NotRead(why));
     }
     setup.shadow_detectors =
@@ -448,7 +448,7 @@ pub async fn scan_store(
             is_for_later,
         } => {
             let next = is_for_later.then(|| now + Duration::hours(setup.interval_in_hours));
-            record_failed_scan(ctx.service, scan, status, &why, next, now).await;
+            record_failed_scan(ctx.service, ctx.pool, scan, status, &why, next, now).await;
             Ok(ScanOutcome::NotRead(why))
         }
     }

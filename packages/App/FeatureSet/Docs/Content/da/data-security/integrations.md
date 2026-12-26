@@ -108,8 +108,11 @@ Et datalager uden ejere kan få dem fra OneUptime AI. Den læser, hvad der aller
 **Datalager** og **Datasikkerhedsproblem** er arbejdsgangsudløsere, hver med **Ved oprettelse**, **Ved opdatering**, **Ved oprettelse eller opdatering** og **Ved sletning**. Vælg dem i panelet **Tilføj udløser** under **OneUptime-ressourcer**.
 
 - **Datasikkerhedsproblem → Ved oprettelse** kører, når et problem åbnes for første gang. Læs dets alvorlighed i en blok af typen **Hvis / Ellers**, og send de kritiske til en kanal, eller opret en ticket i dit sagsstyringsværktøj.
-- **Datasikkerhedsproblem → Ved opdatering**, med **Felter, der skal overvåges** sat til dets status, kører, når et problem løses, accepteres eller åbnes igen.
+- **Datasikkerhedsproblem → Ved opdatering**, med **Felter, der holdes øje med** sat til dets status, kører, når et problem løses, accepteres eller åbnes igen.
 - **Datalager → Ved oprettelse** kører, når discovery finder et datalager, f.eks. for at fortælle et team om hver ny bucket.
+- **Datalager → Ved opdatering**, med **Eksponering** og **Følsomhed** under **Felter, der holdes øje med**, kører, når OneUptime ser, at et datalager nu er offentligt, eller at det indeholder mere følsomme data end før. Hold øje med **Arkiveret** for at få at vide, at et datalager er forsvundet fra din cloud, eller at det er tilbage.
+
+OneUptime gennemgår hvert datalager igen og igen. Det, der ændres ved hver gennemgang, starter kun en arbejdsgang, der holder øje med netop det felt: hvornår datalageret sidst blev set, læst, scannet eller brugt, hvornår det scannes næste gang, hvor meget det indeholder, og hvornår dets tabeller sidst blev indsamlet, hvor mange der var, og hvad der blev udeladt. En arbejdsgang uden **Felter, der holdes øje med** kører ved alle andre ændringer.
 
 Se [Arbejdsgangsudløsere](/docs/workflows/triggers) for de felter, hver udløser sender videre.
 

@@ -110,6 +110,9 @@ Un archivio senza proprietari può riceverli da OneUptime AI. Legge ciò che ind
 - **Problema di sicurezza dei dati → Alla creazione** viene eseguito quando un problema si apre per la prima volta. Leggine la gravità in un blocco **If / Else**, e pubblica quelli Critici in un canale o apri un ticket nel tuo tracker.
 - **Problema di sicurezza dei dati → All'aggiornamento**, con **Campi da osservare** impostato sul suo stato, viene eseguito quando un problema viene risolto, accettato o si riapre.
 - **Archivio dati → Alla creazione** viene eseguito quando la discovery trova un archivio, per esempio per avvisare un team di ogni nuovo bucket.
+- **Archivio dati → All'aggiornamento**, con **Esposizione** e **Sensibilità** in **Campi da osservare**, viene eseguito quando OneUptime rileva che un archivio ora è pubblico, o che contiene dati più sensibili di prima. Osserva **Archiviato** per sapere che un archivio è sparito dal tuo cloud, o che è tornato.
+
+OneUptime esamina ogni archivio di continuo. Ciò che cambia a ogni passaggio avvia solo un flusso di lavoro che osserva proprio quel campo: quando l'archivio è stato visto, letto, scansionato o usato l'ultima volta, quando sarà scansionato di nuovo, quanto contiene, e quando le sue tabelle sono state raccolte l'ultima volta, quante erano e che cosa è stato tralasciato. Un flusso di lavoro senza **Campi da osservare** viene eseguito per ogni altra modifica.
 
 Vedi [Trigger dei flussi di lavoro](/docs/workflows/triggers) per i campi che passa ogni trigger.
 

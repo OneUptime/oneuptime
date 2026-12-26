@@ -26,7 +26,7 @@ const FEED: &str = r#"SELECT store."name", feed."dataStoreFeedEventType" AS "typ
 
 /// An RDS instance of the cloud inventory, a database server, and two databases services talk to:
 /// one the Database product has already, by its name.
-async fn sources(h: &Harness) -> TestResult {
+pub(crate) async fn sources(h: &Harness) -> TestResult {
     h.run(&[
         r#"INSERT INTO "CloudAccount" ("version", "projectId", "name", "provider", "accountId")
            VALUES (1, '{project}', 'Main', 'aws', '111122223333')"#,

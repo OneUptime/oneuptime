@@ -126,7 +126,7 @@ pub async fn record_probe_scan(
         let why = utf16_prefix(error, MAX_ERROR_LENGTH);
         let hours = setup.interval_in_hours.min(FAILED_SCAN_RETRY_IN_HOURS);
         let next = now + Duration::hours(hours);
-        record_failed_scan(service, scan, FAILED, why, Some(next), now).await;
+        record_failed_scan(service, pool, scan, FAILED, why, Some(next), now).await;
         return Ok(ScanOutcome::NotRead(why.to_string()));
     }
 

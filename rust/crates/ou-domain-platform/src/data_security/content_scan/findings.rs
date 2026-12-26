@@ -14,6 +14,7 @@ use crate::data_security::ai::jobs::{
 };
 use crate::data_security::data_type_proving::record_store_scan as record_proving_store_scan;
 use crate::data_security::field_suggestion_state::with_pending_fields;
+use crate::data_security::store_row::StoreRow;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_data_classifier::content_fields::LocationFindings;
 use ou_data_classifier::password_hashes::MAX_PLAINTEXT_PASSWORD_FIELDS;
@@ -561,9 +562,8 @@ async fn record_scan_with_kind(
             with_pending_fields(prev_state.flatten().as_ref(), &result.unplaced_fields, now),
         );
     }
-    let stores = table("DataStore").map_err(|error| error.to_string())?;
-    service
-        .update_columns_by_id_without_hooks(stores, scan.data_store_id, columns)
+    store_row(service, pool, scan)
+        .write(Value::Object(columns))
         .await
         .map_err(|error| error.to_string())?;
     prune_old_findings(pool, scan.data_store_id, now).await;
@@ -629,6 +629,7 @@ async fn merged_fingerprints(
 /// `next_scan_at` puts the next one off, for a store nothing here will read any sooner.
 pub async fn record_failed_scan(
     service: &PgService,
+    pool: &PgPool,
     scan: ScanOf,
     status: &str,
     why: &str,
@@ -646,15 +647,18 @@ pub async fn record_failed_scan(
     if let Some(at) = next_scan_at {
         columns.insert("nextContentScanAt".to_string(), json!(iso(at)));
     }
-    let written = match table("DataStore") {
-        Ok(stores) => service
-            .update_columns_by_id_without_hooks(stores, scan.data_store_id, columns)
-            .await
-            .map(|_| ()),
-        Err(error) => Err(error),
-    };
-    if let Err(error) = written {
+    let store = store_row(service, pool, scan);
+    if let Err(error) = store.write(Value::Object(columns)).await {
         tracing::error!("DataSecurity: could not record a failed scan: {error}");
+    }
+}
+
+fn store_row<'a>(service: &'a PgService, pool: &'a PgPool, scan: ScanOf) -> StoreRow<'a> {
+    StoreRow {
+        service: Some(service),
+        pool,
+        id: scan.data_store_id,
+        project_id: Some(scan.project_id),
     }
 }
 
