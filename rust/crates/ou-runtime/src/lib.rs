@@ -11,6 +11,7 @@
 
 pub mod app_metrics;
 pub mod faults;
+pub mod fleet_logs;
 pub mod ingest_metrics;
 pub mod job_places;
 pub mod log_level;
@@ -849,7 +850,8 @@ pub fn init_tracing_on(json_logs: bool, stream: LogStream) {
 /// ([`log_level::apply_raised_log_level`]): they are filtered through the process's
 /// [`log_level::LogLevelSwitch`]. A separate per-layer filtered [`sqlx_slow_query_layer`]
 /// counts `sqlx::query` slow-statement warnings in `db.client.slow_query.count` even when
-/// `LOG_LEVEL` hides `WARN` lines from stdout. A later call changes nothing.
+/// `LOG_LEVEL` hides `WARN` lines from stdout. The warnings and errors are held for OneUptime
+/// Health to show too ([`fleet_logs`]). A later call changes nothing.
 pub fn init_tracing_with(json_logs: bool, stream: LogStream, directives: &str) {
     init_tracing_with_collector(json_logs, stream, directives, None);
 }
@@ -870,16 +872,21 @@ pub fn init_tracing_with_collector(
     app_metrics::process::starts_now();
     let (switch, filter) = log_level::LogLevelSwitch::new(directives);
     let logs = tracing_subscriber::fmt::layer().with_writer(writer);
+    // A probe and a Runner, which have a collector, send their own lines with their check-ins.
+    let hears = collector
+        .is_none()
+        .then(|| fleet_logs::Hears(fleet_logs::this_process()));
+    let heard = LogLineCounter.and_then(hears);
     let inner_dispatch = if json_logs {
         tracing::Dispatch::new(
             Registry::default()
-                .with(LogLineCounter.and_then(logs.json()).with_filter(filter))
+                .with(heard.and_then(logs.json()).with_filter(filter))
                 .with(sqlx_slow_query_layer()),
         )
     } else {
         tracing::Dispatch::new(
             Registry::default()
-                .with(LogLineCounter.and_then(logs).with_filter(filter))
+                .with(heard.and_then(logs).with_filter(filter))
                 .with(sqlx_slow_query_layer()),
         )
     };

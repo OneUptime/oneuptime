@@ -14,6 +14,7 @@
 
 use crate::app_metrics::health::RecordedFault;
 use crate::faults::Panicked;
+use crate::fleet_logs;
 use crate::NotedRoute;
 use axum::extract::Request;
 use axum::http::StatusCode;
@@ -67,11 +68,11 @@ pub async fn work_to_the_end(mut request: Request, next: Next) -> Response {
     let (_waits, client) = watch::channel(());
     request.extensions_mut().insert(Client(client));
 
-    let work = async move {
+    let work = fleet_logs::in_request(request_id.as_deref(), async move {
         let answer = next.run(request).await;
         drop(at_work);
         answer
-    };
+    });
     let ended = match tokio::spawn(work.in_current_span()).await {
         Ok(answer) => return answer,
         Err(ended) => ended,

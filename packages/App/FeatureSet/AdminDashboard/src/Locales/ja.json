@@ -6571,6 +6571,7 @@
   "Every replica": "すべてのレプリカ",
   "An error reference, such as 1a2b3c4d, or words in a line": "1a2b3c4d のようなエラーの参照、または行に含まれる語",
   "Valkey could not be read, so these are only the recent lines of the app process that answered, {{replica}}. Every process's lines are back once Valkey is.": "Valkey を読み取れなかったため、応答した app プロセス {{replica}} の最近の行だけを表示しています。Valkey が戻ると、すべてのプロセスの行が戻ります。",
+  "This OneUptime runs without Valkey, so these are the warnings and errors {{replica}} logged since it started, and those its global probes sent it.": "この OneUptime は Valkey なしで動作しているため、{{replica}} が起動してから記録した警告とエラー、およびグローバルプローブから送られたものを表示しています。",
   "Every OneUptime process's warnings and errors of the last day: the app, the workers, ingest, the telemetry writers, the status pages, the global probes and the global Runner.": "OneUptime のすべてのプロセスの、直近 1 日の警告とエラー。app、ワーカー、取り込み、テレメトリライター、ステータスページ、グローバルプローブ、グローバル Runner です。",
   "No lines match these filters.": "これらのフィルターに一致する行はありません。",
   "{{count}} lines, newest first.": "{{count}} 行。新しい順。",
