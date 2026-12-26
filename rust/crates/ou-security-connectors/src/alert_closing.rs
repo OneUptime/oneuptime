@@ -52,6 +52,13 @@ pub struct SourceAlertCloseResult {
     pub retryable: bool,
 }
 
+impl SourceAlertCloseResult {
+    /// How many alerts, from the first on, the product answered for before the closing stopped.
+    pub fn dealt_with(&self) -> usize {
+        self.closed + self.not_found + self.refused
+    }
+}
+
 /// Waits between tries; a test's waits nothing and notes what it was asked.
 #[async_trait]
 pub trait Pause: Send + Sync {

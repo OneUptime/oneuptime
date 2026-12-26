@@ -232,6 +232,7 @@ OneUptime می‌تواند یافته‌هایش را به Google SecOps هم �
 | رویداد امنیتی | نوع رویداد UDM |
 | --- | --- |
 | یک ورود | `USER_LOGIN` |
+| یک خروج | `USER_LOGOUT` |
 | اجرا، باز شدن، تزریق به یا پایان یک فرایند | `PROCESS_LAUNCH`, `PROCESS_OPEN`, `PROCESS_INJECTION`, `PROCESS_TERMINATION` |
 | فرایندی که دسترسی‌هایش را بالا برد | `PROCESS_PRIVILEGE_ESCALATION` |
 | هر فعالیت دیگر یک فرایند | `PROCESS_UNCATEGORIZED` |

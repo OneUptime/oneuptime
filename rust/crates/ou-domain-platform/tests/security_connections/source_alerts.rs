@@ -9,11 +9,13 @@ use ou_domain_platform::security_connections::source_alerts::{
     case_closed_job, SECURITY_CASE_SOURCE_ALERTS_JOB,
 };
 use ou_domain_platform::security_connections::SecurityConnections;
-use ou_jobs::PgJobQueue;
+use ou_jobs::{retry_backoff_for_attempt, PgJobQueue};
 use ou_security_connectors::alert_closing::Pause;
 use ou_security_connectors::testing::{answer, json_of, path_of, FakeApi};
+use ou_workers::JOB_BACKOFF_DELAY_FIELD;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -32,6 +34,14 @@ impl Pause for NoPause {
 
 /// A Chronicle whose alert updates answer `status`, noting each update's body.
 fn chronicle(status: u16, updates: Arc<Mutex<Vec<Value>>>) -> Arc<FakeApi> {
+    chronicle_that(move |_| status, updates)
+}
+
+/// The same, answering for each alert what `status_of` says.
+fn chronicle_that(
+    status_of: impl Fn(&str) -> u16 + Send + Sync + 'static,
+    updates: Arc<Mutex<Vec<Value>>>,
+) -> Arc<FakeApi> {
     FakeApi::new(move |request, _| {
         if request.url == GOOGLE_TOKEN_URI {
             return Ok(answer(
@@ -40,7 +50,9 @@ fn chronicle(status: u16, updates: Arc<Mutex<Vec<Value>>>) -> Arc<FakeApi> {
             ));
         }
         if path_of(request).ends_with("/legacy:legacyUpdateAlert") {
-            updates.lock().push(json_of(request));
+            let update = json_of(request);
+            let status = status_of(text(&update, "alertId"));
+            updates.lock().push(update);
             let body = if status == 200 {
                 json!({})
             } else {
@@ -182,7 +194,7 @@ async fn the_cases_job_queues_one_job_per_connection_that_closes_alerts() -> Tes
         .close_source_alerts_pausing(&case_job(&server, &case), true, &NoPause)
         .await?;
     let jobs = queued(&server).await?;
-    assert_eq!(jobs, [json!([connection_job(&server, &case), 5])]);
+    assert_eq!(jobs, [json!([connection_job(&server, &case), 7])]);
     // Nothing is asked of Google SecOps yet.
     assert!(api.requests().is_empty());
     Ok(())
@@ -294,7 +306,7 @@ async fn a_case_of_many_alerts_has_them_all_closed_portion_by_portion() -> TestR
         .await?;
     let mut second = first.clone();
     second["progress"] = json!({ "after": "de_1111", "closed": 1, "notFound": 0, "refused": 0 });
-    assert_eq!(queued(&server).await?, [json!([second, 5])]);
+    assert_eq!(queued(&server).await?, [json!([second, 7])]);
     // Tried again after it queued the next one, a job queues it no second time.
     runs.close_source_alerts_pausing(&first, false, &NoPause)
         .await?;
@@ -416,6 +428,142 @@ async fn a_failure_that_may_pass_is_handed_back_to_the_queue_and_written_on_the_
     Ok(())
 }
 
+/// From the first try of each job to its last, as long as the page on Google SecOps says: about an
+/// hour (#18738).
+#[tokio::test]
+async fn each_job_of_a_closing_is_tried_again_for_about_an_hour_with_waits_that_grow() -> TestResult
+{
+    let server = ou_testkit::or_skip!(server().await?);
+    let queue = PgJobQueue::new(server.pool.clone());
+    queue.ensure_schema().await?;
+    let case = closed_case(&server, true).await?;
+    // The case's own, the one it queues for the connection, and that one's next.
+    let project = server.project.to_string();
+    queue
+        .enqueue(&case_closed_job(&project, &case.id.to_string()))
+        .await?;
+    let runs = connections(&server, &chronicle(200, Arc::default())).with_alerts_per_close(1);
+    for job in [case_job(&server, &case), connection_job(&server, &case)] {
+        runs.close_source_alerts_pausing(&job, false, &NoPause)
+            .await?;
+    }
+    let jobs = server
+        .rows(r#"SELECT jsonb_build_array("payload", "max_attempts") FROM "ou_jobs""#)
+        .await?;
+    assert_eq!(jobs.len(), 3);
+    for job in jobs {
+        let first = job[0][JOB_BACKOFF_DELAY_FIELD]
+            .as_u64()
+            .map(Duration::from_millis)
+            .ok_or("a job that does not say how long it waits")?;
+        let tries = i32::try_from(job[1].as_i64().unwrap_or_default())?;
+        let waits: Vec<Duration> = (1..tries)
+            .map(|failed| retry_backoff_for_attempt(first, Duration::MAX, failed))
+            .collect();
+        assert!(waits.windows(2).all(|two| two[0] < two[1]), "{waits:?}");
+        let minutes = waits.iter().sum::<Duration>().as_secs() / 60;
+        assert!((50..=75).contains(&minutes), "{minutes} minutes: {waits:?}");
+    }
+    Ok(())
+}
+
+/// Google SecOps takes so many requests an hour and no more: what it closed is not closed again,
+/// and the closing goes on from there with all its tries (#18738).
+#[tokio::test]
+async fn a_closing_that_fails_on_the_way_goes_on_after_the_last_alert_it_closed() -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    PgJobQueue::new(server.pool.clone()).ensure_schema().await?;
+    let case = closed_case(&server, true).await?;
+    detection(&server, case.id, "de_3333", Some(case.connection)).await?;
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let is_full = Arc::new(AtomicBool::new(true));
+    let status_of = {
+        let is_full = Arc::clone(&is_full);
+        move |alert: &str| {
+            if alert != "de_1111" && is_full.load(Ordering::Relaxed) {
+                429
+            } else {
+                200
+            }
+        }
+    };
+    let runs = connections(&server, &chronicle_that(status_of, Arc::clone(&updates)));
+
+    // On its last try too: the product answered again.
+    let first = connection_job(&server, &case);
+    runs.close_source_alerts_pausing(&first, true, &NoPause)
+        .await?;
+    let mut next = first.clone();
+    next["progress"] = json!({ "after": "de_1111", "closed": 1, "notFound": 0, "refused": 0 });
+    assert_eq!(queued(&server).await?, [json!([next, 7])]);
+    let is_waiting = server
+        .rows(r#"SELECT to_jsonb("available_at" > NOW() + interval '30 seconds') FROM "ou_jobs""#)
+        .await?;
+    assert_eq!(is_waiting, [json!(true)]);
+    assert!(server.rows(FEED).await?.is_empty());
+
+    // Nothing more was closed: the queue waits, and after the last try the timeline says it.
+    let failed = runs
+        .close_source_alerts_pausing(&next, false, &NoPause)
+        .await;
+    assert!(
+        failed
+            .as_ref()
+            .is_err_and(|failure| failure.contains("HTTP 429")),
+        "{failed:?}"
+    );
+    assert_eq!(queued(&server).await?.len(), 1);
+    assert!(server.rows(FEED).await?.is_empty());
+    runs.close_source_alerts_pausing(&next, true, &NoPause)
+        .await?;
+    let given_up = said(&server).await?;
+    assert!(
+        given_up.ends_with(" It closed 1 before it stopped. 2 alerts are still open there."),
+        "{given_up}"
+    );
+    sqlx::query(r#"DELETE FROM "SecurityCaseFeed""#)
+        .execute(&server.pool)
+        .await?;
+
+    is_full.store(false, Ordering::Relaxed);
+    updates.lock().clear();
+    runs.close_source_alerts_pausing(&next, false, &NoPause)
+        .await?;
+    let ids: Vec<String> = updates
+        .lock()
+        .iter()
+        .map(|update| text(update, "alertId").to_string())
+        .collect();
+    assert_eq!(ids, ["de_2222", "de_3333"]);
+    assert_eq!(
+        said(&server).await?,
+        "Closed 3 alerts in **Google SecOps** through the connection **Production**."
+    );
+    Ok(())
+}
+
+/// Waiting does not make a client of settings that are none: the case says so at once (#18738).
+#[tokio::test]
+async fn a_connection_whose_settings_are_not_right_is_said_on_the_case_at_once() -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    let case = closed_case(&server, true).await?;
+    server
+        .change(
+            case.connection,
+            r#""config" = "config" || '{"region": "nowhere"}'::jsonb"#,
+        )
+        .await?;
+    let api = chronicle(200, Arc::default());
+    connections(&server, &api)
+        .close_source_alerts_pausing(&connection_job(&server, &case), false, &NoPause)
+        .await?;
+    assert!(api.requests().is_empty());
+    let said = said(&server).await?;
+    assert!(said.contains("Region must be a Google SecOps"), "{said}");
+    assert!(said.ends_with(" 2 alerts are still open there."), "{said}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_case_reopened_before_its_jobs_run_closes_nothing() -> TestResult {
     let server = ou_testkit::or_skip!(server().await?);
@@ -525,11 +673,7 @@ async fn closing_a_case_queues_the_closing_of_its_alerts_and_any_other_change_do
     assert!(queued(&server).await?.is_empty());
     update(case.closed_status).await?;
     let jobs = queued(&server).await?;
-    assert_eq!(jobs, [json!([case_job(&server, &case), 3])]);
-    assert_eq!(
-        case_closed_job(&server.project.to_string(), &case.id.to_string()).max_attempts,
-        3
-    );
+    assert_eq!(jobs, [json!([case_job(&server, &case), 7])]);
     // Closed again: nothing more.
     update(case.closed_status).await?;
     assert_eq!(queued(&server).await?.len(), 1);

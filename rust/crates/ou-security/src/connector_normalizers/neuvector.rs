@@ -64,6 +64,19 @@ pub const NEUVECTOR_WORKLOAD_ENTITY_ATTRIBUTE: &str = "neuvector.workload.entity
 /// The attribute carrying the event's kind (`NEUVECTOR_EVENT_KIND_ATTRIBUTE`).
 pub const NEUVECTOR_EVENT_KIND_ATTRIBUTE: &str = "neuvector.event_kind";
 
+/// The report about what a cluster exposes, by the name NeuVector gives it: it is about no
+/// connection.
+pub(crate) const EXPOSURE_REPORT: &str = "Exposure.Report";
+/// What NeuVector calls the end of a session of one of its users.
+pub(crate) const SIGN_OUTS: [&str; 2] = ["User.Logout", "User.Timeout"];
+/// What it calls everything about its users that is no sign-in and no sign-out.
+pub(crate) const NO_SIGN_INS: [&str; 4] = [
+    "User.Login.Unblocked",
+    "User.Password.Alert",
+    "User.Password.Reset",
+    "User.Resource.Access.Denied",
+];
+
 /// The most CVE ids kept per severity in the attributes.
 pub const NEUVECTOR_MAX_CVES_IN_ATTRIBUTES: usize = 50;
 /// The most CVE ids kept in the observables.
@@ -503,7 +516,7 @@ pub fn is_neuvector_event(payload: &JsObject) -> bool {
             || VULNERABILITY_REPORT_NAMES.contains(&name)
             || COMPLIANCE_NAMES.contains(&name)
             || ADMISSION_NAMES.contains(&name)
-            || (name == "Exposure.Report" && is_array(get("entries"))))
+            || (name == EXPOSURE_REPORT && is_array(get("entries"))))
     {
         return true;
     }
@@ -531,7 +544,7 @@ pub fn classify_neuvector_event(payload: &JsObject) -> NeuVectorEventKind {
     let notification = js_lower(js_trim(&read_string(payload, "notification")));
     let any_string = |keys: &[&str]| keys.iter().any(|key| is_string(get(key)));
 
-    if name == "Exposure.Report" || (notification == "exposure" && is_array(get("entries"))) {
+    if name == EXPOSURE_REPORT || (notification == "exposure" && is_array(get("entries"))) {
         return NeuVectorEventKind::ExposureReport;
     }
     if CONTAINMENT_EVENT_NAMES.contains(&name) {
@@ -1401,11 +1414,11 @@ fn normalize_exposure_report(payload: &JsObject) -> NormalizedEvent {
         stamped,
     );
     event.event_uid = uid;
-    event.activity_name = "Exposure.Report".to_string();
+    event.activity_name = EXPOSURE_REPORT.to_string();
     event.status_name = "Reported".to_string();
     event.message = message;
-    event.rule_id = "Exposure.Report".to_string();
-    event.rule_name = "Exposure.Report".to_string();
+    event.rule_id = EXPOSURE_REPORT.to_string();
+    event.rule_name = EXPOSURE_REPORT.to_string();
     event.principal_host = host_name.clone();
     event.target_host = host_name.clone();
     event.target_resource = cluster.clone();

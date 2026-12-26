@@ -232,6 +232,7 @@ OneUptime 也可以把找到的內容傳送到 Google SecOps，讓您的團隊�
 | 安全性事件 | UDM 事件類型 |
 | --- | --- |
 | 登入 | `USER_LOGIN` |
+| 登出 | `USER_LOGOUT` |
 | 程序啟動、開啟、注入或結束 | `PROCESS_LAUNCH`, `PROCESS_OPEN`, `PROCESS_INJECTION`, `PROCESS_TERMINATION` |
 | 提升了自身權限的程序 | `PROCESS_PRIVILEGE_ESCALATION` |
 | 其他任何程序活動 | `PROCESS_UNCATEGORIZED` |

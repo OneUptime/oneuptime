@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 
 const OCSF_FINDINGS_CATEGORY_UID: i64 = 2;
+const OCSF_VULNERABILITY_FINDING_CLASS_UID: i64 = 2002;
+const OCSF_COMPLIANCE_FINDING_CLASS_UID: i64 = 2003;
 const OCSF_AUTHENTICATION_CLASS_UID: i64 = 3002;
 const OCSF_PROCESS_ACTIVITY_CLASS_UID: i64 = 1007;
 const OCSF_NETWORK_ACTIVITY_CLASS_UID: i64 = 4001;
@@ -416,6 +418,10 @@ fn ecs_categories(record: &SecurityEventRecord) -> Vec<&'static str> {
         vec!["process"]
     } else if network.contains(&record.class_uid) {
         vec!["network"]
+    } else if record.class_uid == OCSF_VULNERABILITY_FINDING_CLASS_UID {
+        vec!["vulnerability"]
+    } else if record.class_uid == OCSF_COMPLIANCE_FINDING_CLASS_UID {
+        vec!["configuration"]
     } else if is_finding(record) {
         vec!["intrusion_detection"]
     } else {
@@ -699,5 +705,28 @@ mod tests {
             json!("{\"a.b\":\"1\"}")
         );
         assert!(document.get("process").is_none());
+    }
+
+    /// Who counts intrusion detections in Elastic Security counts no vulnerability scan and no
+    /// compliance check with them (#18745).
+    #[test]
+    fn a_finding_has_the_category_ecs_has_for_its_kind() {
+        for (class_uid, category) in [
+            (2002, "vulnerability"),
+            (2003, "configuration"),
+            (2004, "intrusion_detection"),
+            (2005, "intrusion_detection"),
+        ] {
+            let document = to_ecs_document(&SecurityEventRecord {
+                class_uid,
+                ..record()
+            });
+            assert_eq!(document["event"]["kind"], json!("alert"), "{class_uid}");
+            assert_eq!(
+                document["event"]["category"],
+                json!([category]),
+                "{class_uid}"
+            );
+        }
     }
 }
