@@ -170,7 +170,11 @@ impl DeclaredIncident<'_> {
                 .go_on_with_create(link_table, link_id, create, Value::Null)
                 .await
                 .map(drop),
-            None => service.create_with(link_table, create).await.map(drop),
+            None => match service.create_with(link_table, create).await {
+                // Somebody linked it in the meantime.
+                Ok(_) | Err(DbError::ValueTaken { .. }) => Ok(()),
+                Err(error) => Err(error),
+            },
         }
     }
 

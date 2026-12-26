@@ -513,7 +513,9 @@ impl PgService {
             ) => {
                 let standing = hooks.standing_record(ctx, &on_create.create_by).await?;
                 let Some(record) = standing else {
-                    return Err(taken);
+                    return Err(hooks
+                        .word_lost_create(ctx, &on_create.create_by, taken)
+                        .await);
                 };
                 return Ok(CreateResult {
                     record,
