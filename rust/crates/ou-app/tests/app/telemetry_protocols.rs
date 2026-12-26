@@ -13,7 +13,7 @@ use chrono::{DateTime, DurationRound, SecondsFormat, TimeDelta, Utc};
 use ou_app::features::Composition;
 use ou_app::ingest::build_otlp_runtime_for_composition;
 use ou_app::{workers, AppServer};
-use ou_cache::LocalCacheBackend;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::ClickHouseClient;
 use ou_domain_core::cloud_reads::aws_changes::CloudAuditRecord;
@@ -785,7 +785,8 @@ async fn time_once(pool: &PgPool, application: Uuid, column: &str) -> TestResult
 
 /// An application added under this server that records has the metrics of its budgets, and a
 /// monitor on them opens its alert once one is used up. The application says when it last
-/// recorded, and since when its recordings are refused (#17216).
+/// recorded, and since when its recordings are refused (#17216). What the server knows of a
+/// session under way is in the cache that all servers share (#17814).
 #[test]
 fn a_used_up_replay_budget_opens_the_alert_it_is_watched_with() -> TestResult {
     on_a_stack_of_its_own(|| async {
@@ -869,6 +870,8 @@ fn a_used_up_replay_budget_opens_the_alert_it_is_watched_with() -> TestResult {
         let valkey = workers.datastores.cache.as_ref().ok_or("a Valkey")?;
         let counters = ValkeyReplay::new(valkey.client().clone());
         let project = installation.project.to_string();
+        let session = format!("replay:session-carry:{project}:{application}:s-1");
+        assert!(valkey.get(&session).await?.is_some());
         let day = daily_project_byte_key(&project, Utc::now());
         let month = monthly_application_byte_key(&project, &application.to_string(), Utc::now());
         for (counter, bytes) in [(&day, 999_998), (&month, 1_288_490_187)] {
