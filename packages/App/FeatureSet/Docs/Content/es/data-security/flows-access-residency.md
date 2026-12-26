@@ -25,7 +25,7 @@ flowchart LR
 | **Host externo** | Un servicio llama a un host ajeno a tus sistemas. | Los servicios remotos del mapa de servicios, por la dirección a la que se les llama. |
 | **Copiar** | Un almacén contiene valores de otro. | Las huellas de los valores que encontró cada escaneo: dos almacenes comparten datos cuando sus huellas de un mismo tipo de datos se solapan en la mitad o más. |
 
-Un flujo lleva los tipos de datos que contiene su origen, y su sensibilidad. Un flujo está confirmado cuando un escaneo demostró que los datos están ahí, no solo que hay un camino hasta ellos: una copia siempre lo está, y un flujo de proveedor de IA lo está cuando las conversaciones de IA del servicio contienen datos confidenciales o restringidos. Un flujo que no se vuelve a ver en 30 días se descarta.
+Un flujo lleva los tipos de datos que contiene su origen, y su sensibilidad. Un flujo está confirmado cuando un escaneo demostró que los datos están ahí, no solo que hay un camino hasta ellos: una copia siempre lo está, y un flujo de proveedor de IA lo está cuando las conversaciones de IA del servicio contienen datos confidenciales o restringidos. Un flujo que no se vuelve a ver en 30 días se descarta. Una llamada se ve cuando el servicio la hace, y una copia, cuando los escaneos encuentran los valores compartidos en ambos almacenes. Por eso una copia termina 30 días después de que los datos desaparezcan de uno de ellos, y el problema sobre ella se resuelve solo.
 
 Tres comprobaciones leen los flujos. [Se copiaron datos de producción en un almacén que no es de producción](/docs/data-security/checks-and-issues#higiene-de-los-datos) falla en el destino de una copia. Una copia va desde el almacén de producción cuando solo uno de los dos está en producción y, si no, desde el almacén que OneUptime encontró primero. [Se están enviando datos sensibles a un proveedor de IA](/docs/data-security/checks-and-issues#ia) falla en las conversaciones de IA de un servicio cuando contienen datos sensibles, y nombra los proveedores a los que llegaron. [Datos sensibles que nadie ha usado en 90 días](/docs/data-security/checks-and-issues#higiene-de-los-datos) falla en un almacén con datos sensibles que no se ha visto usar a ningún servicio en 90 días.
 
@@ -35,7 +35,7 @@ Una copia se encuentra sin los valores de ninguno de los dos almacenes. Por cada
 
 - **Los valores pasan por un hash con una clave propia del proyecto** (HMAC-SHA256), así que nadie sin la clave puede probar un valor conocido contra una firma, y las firmas de dos proyectos nunca se pueden comparar.
 - **Solo 16 bits de cada mínimo salen del escaneo.** Ningún valor, ni ningún hash de un valor, se puede recuperar a partir de una firma.
-- **Una firma corresponde a un tipo de datos, no a un campo.** Un almacén tiene una por cada tipo de datos encontrado en él con confianza Alta, y nada más.
+- **Una firma corresponde a un tipo de datos, no a un campo.** Un almacén tiene una por cada tipo de datos encontrado en él con confianza Alta, y nada más. Se elimina cuando ningún escaneo ha encontrado el tipo allí en 30 días.
 
 ## Quién puede acceder a un almacén
 

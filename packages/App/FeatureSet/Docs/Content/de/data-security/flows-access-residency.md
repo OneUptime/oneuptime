@@ -25,7 +25,7 @@ flowchart LR
 | **Externer Host** | Ein Dienst ruft einen Host außerhalb Ihrer Systeme auf. | Die entfernten Dienste der Dienstkarte, nach der Adresse, unter der sie aufgerufen werden. |
 | **Kopieren** | Ein Datenspeicher enthält Werte eines anderen. | Fingerabdrücke der Werte, die jeder Scan gefunden hat: Zwei Datenspeicher teilen Daten, wenn sich ihre Fingerabdrücke eines Datentyps zur Hälfte oder mehr überschneiden. |
 
-Ein Datenfluss trägt die Datentypen, die seine Quelle enthält, und deren Sensibilität. Ein Datenfluss ist bestätigt, wenn ein Scan bewiesen hat, dass die Daten da sind, nicht nur, dass es einen Weg zu ihnen gibt: Eine Kopie ist es immer, und ein Datenfluss zu einem KI-Anbieter ist es, wenn die KI-Unterhaltungen des Dienstes vertrauliche oder eingeschränkte Daten enthalten. Ein Datenfluss, der 30 Tage lang nicht wieder gesehen wird, wird entfernt.
+Ein Datenfluss trägt die Datentypen, die seine Quelle enthält, und deren Sensibilität. Ein Datenfluss ist bestätigt, wenn ein Scan bewiesen hat, dass die Daten da sind, nicht nur, dass es einen Weg zu ihnen gibt: Eine Kopie ist es immer, und ein Datenfluss zu einem KI-Anbieter ist es, wenn die KI-Unterhaltungen des Dienstes vertrauliche oder eingeschränkte Daten enthalten. Ein Datenfluss, der 30 Tage lang nicht wieder gesehen wird, wird entfernt. Ein Aufruf gilt als gesehen, wenn der Dienst ihn macht, und eine Kopie, wenn die Scans die gemeinsamen Werte in beiden Datenspeichern finden. Eine Kopie endet also 30 Tage, nachdem die Daten aus einem der beiden verschwunden sind, und das Problem dazu wird von selbst gelöst.
 
 Drei Prüfungen lesen die Datenflüsse. [Produktionsdaten wurden in einen Nicht-Produktions-Datenspeicher kopiert](/docs/data-security/checks-and-issues#datenhygiene) schlägt am Ziel einer Kopie fehl. Eine Kopie verläuft vom Produktions-Datenspeicher aus, wenn nur einer der beiden in Produktion ist, und sonst von dem Datenspeicher, den OneUptime zuerst gefunden hat. [Sensible Daten werden an einen KI-Anbieter gesendet](/docs/data-security/checks-and-issues#ki) schlägt an den KI-Unterhaltungen eines Dienstes fehl, wenn sie sensible Daten enthalten, und nennt die Anbieter, die sie erreicht haben. [Sensible Daten, die seit 90 Tagen niemand genutzt hat](/docs/data-security/checks-and-issues#datenhygiene) schlägt an einem Datenspeicher mit sensiblen Daten fehl, wenn seit 90 Tagen kein Dienst gesehen wurde, der ihn nutzt.
 
@@ -35,7 +35,7 @@ Eine Kopie wird gefunden, ohne die Werte eines der beiden Datenspeicher zu kenne
 
 - **Die Werte werden mit einem eigenen Schlüssel des Projekts gehasht** (HMAC-SHA256), sodass niemand ohne den Schlüssel einen bekannten Wert gegen eine Skizze testen kann und sich die Skizzen zweier Projekte nie vergleichen lassen.
 - **Nur 16 Bit jedes Minimums verlassen den Scan.** Kein Wert und kein Hash eines Werts lässt sich aus einer Skizze zurücklesen.
-- **Eine Skizze gilt einem Datentyp, nicht einem Feld.** Ein Datenspeicher hat eine für jeden Datentyp, der darin mit hoher Konfidenz gefunden wurde, und nichts weiter.
+- **Eine Skizze gilt einem Datentyp, nicht einem Feld.** Ein Datenspeicher hat eine für jeden Datentyp, der darin mit hoher Konfidenz gefunden wurde, und nichts weiter. Sie entfällt, wenn 30 Tage lang kein Scan den Typ dort gefunden hat.
 
 ## Wer einen Datenspeicher erreichen kann
 

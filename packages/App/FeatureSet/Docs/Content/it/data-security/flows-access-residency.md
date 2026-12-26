@@ -25,7 +25,7 @@ flowchart LR
 | **Host esterno** | Un servizio chiama un host esterno ai tuoi sistemi. | I servizi remoti della mappa dei servizi, in base all'indirizzo a cui vengono chiamati. |
 | **Copia** | Un archivio contiene valori di un altro. | Le impronte dei valori trovati da ogni scansione: due archivi condividono dati quando le loro impronte di un tipo di dati si sovrappongono per metà o più. |
 
-Un flusso porta i tipi di dati che contiene la sua origine, e la loro sensibilità. Un flusso è confermato quando una scansione ha dimostrato che i dati ci sono, non solo che esiste un percorso per raggiungerli: una copia lo è sempre, e un flusso verso un provider di IA lo è quando le conversazioni IA del servizio contengono dati di livello Confidenziale o Ristretto. Un flusso non visto di nuovo per 30 giorni viene rimosso.
+Un flusso porta i tipi di dati che contiene la sua origine, e la loro sensibilità. Un flusso è confermato quando una scansione ha dimostrato che i dati ci sono, non solo che esiste un percorso per raggiungerli: una copia lo è sempre, e un flusso verso un provider di IA lo è quando le conversazioni IA del servizio contengono dati di livello Confidenziale o Ristretto. Un flusso non visto di nuovo per 30 giorni viene rimosso. Una chiamata è vista quando il servizio la fa, e una copia quando le scansioni trovano i valori comuni in entrambi gli archivi. Una copia termina quindi 30 giorni dopo che i dati sono spariti da uno dei due, e il problema che la riguarda si risolve da sé.
 
 Tre controlli leggono i flussi. [Dati di produzione sono stati copiati in un archivio non di produzione](/docs/data-security/checks-and-issues#igiene-dei-dati) non viene superato sulla destinazione di una copia. Una copia parte dall'archivio di produzione quando solo uno dei due è in produzione, e altrimenti dall'archivio che OneUptime ha trovato per primo. [Dati sensibili vengono inviati a un provider di IA](/docs/data-security/checks-and-issues#ia) non viene superato sulle conversazioni IA di un servizio quando contengono dati sensibili, e indica i provider che hanno raggiunto. [Dati sensibili che nessuno usa da 90 giorni](/docs/data-security/checks-and-issues#igiene-dei-dati) non viene superato su un archivio con dati sensibili che da 90 giorni nessun servizio è stato visto usare.
 
@@ -35,7 +35,7 @@ Una copia viene trovata senza i valori di nessuno dei due archivi. Per ogni tipo
 
 - **I valori vengono sottoposti a hash con una chiave propria del progetto** (HMAC-SHA256), così nessuno senza la chiave può confrontare un valore noto con uno sketch, e gli sketch di due progetti non possono mai essere confrontati.
 - **Solo 16 bit di ogni minimo escono dalla scansione.** Da uno sketch non si può risalire a nessun valore, né al suo hash.
-- **Uno sketch riguarda un tipo di dati, non un campo.** Un archivio ne ha uno per ogni tipo di dati trovato al suo interno con confidenza Alta, e niente di più.
+- **Uno sketch riguarda un tipo di dati, non un campo.** Un archivio ne ha uno per ogni tipo di dati trovato al suo interno con confidenza Alta, e niente di più. Viene rimosso quando nessuna scansione vi ha trovato il tipo per 30 giorni.
 
 ## Chi può raggiungere un archivio
 

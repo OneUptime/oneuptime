@@ -56,6 +56,7 @@ pub mod exposure;
 pub mod feed;
 pub mod field_suggestion_state;
 pub mod finding_verdict;
+mod fingerprints;
 pub mod fix_not_applied_notice;
 pub mod fix_pull_requests;
 pub mod fix_verification;

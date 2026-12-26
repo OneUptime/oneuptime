@@ -25,7 +25,7 @@ flowchart LR
 | **Ekstern vært** | En tjeneste kalder en vært uden for dine systemer. | Tjenestekortets eksterne tjenester, ud fra den adresse, de kaldes på. |
 | **Kopiér** | Et datalager indeholder værdier fra et andet. | Fingeraftryk af de værdier, hver scanning fandt: to datalagre deler data, når deres fingeraftryk af én datatype overlapper med halvdelen eller mere. |
 
-En datastrøm bærer de datatyper, dens kilde indeholder, og deres følsomhed. En datastrøm er bekræftet, når en scanning har bevist, at dataene er der, ikke kun at der er en vej til dem: en kopi er det altid, og en datastrøm til en AI-udbyder er det, når tjenestens AI-samtaler indeholder data på niveauet Fortrolig eller Begrænset. En datastrøm, der ikke ses igen i 30 dage, fjernes.
+En datastrøm bærer de datatyper, dens kilde indeholder, og deres følsomhed. En datastrøm er bekræftet, når en scanning har bevist, at dataene er der, ikke kun at der er en vej til dem: en kopi er det altid, og en datastrøm til en AI-udbyder er det, når tjenestens AI-samtaler indeholder data på niveauet Fortrolig eller Begrænset. En datastrøm, der ikke ses igen i 30 dage, fjernes. Et kald er set, når tjenesten foretager det, og en kopi, når scanningerne finder de fælles værdier i begge datalagre. En kopi slutter derfor 30 dage efter, at dataene er væk fra et af dem, og problemet om den løses af sig selv.
 
 Tre kontroller læser datastrømmene. [Produktionsdata blev kopieret til et datalager uden for produktion](/docs/data-security/checks-and-issues#datahygiejne) fejler på destinationen for en kopi. En kopi går fra produktionsdatalageret, når kun det ene af de to er i produktion, og ellers fra det datalager, OneUptime fandt først. [Følsomme data sendes til en AI-udbyder](/docs/data-security/checks-and-issues#ai) fejler på en tjenestes AI-samtaler, når de indeholder følsomme data, og nævner de udbydere, de nåede. [Følsomme data, som ingen har brugt i 90 dage](/docs/data-security/checks-and-issues#datahygiejne) fejler på et datalager med følsomme data, som ingen tjeneste er set bruge i 90 dage.
 
@@ -35,7 +35,7 @@ En kopi findes uden nogen af de to datalagres værdier. For hver datatype, en sc
 
 - **Værdierne hashes med en nøgle, som er projektets egen** (HMAC-SHA256), så ingen uden nøglen kan afprøve en kendt værdi mod en skitse, og to projekters skitser kan aldrig sammenlignes.
 - **Kun 16 bit af hvert minimum forlader scanningen.** Ingen værdi, og ingen hash af en værdi, kan læses tilbage fra en skitse.
-- **En skitse handler om en datatype, ikke et felt.** Et datalager har én for hver datatype, der er fundet i det med sikkerheden Høj, og intet mere.
+- **En skitse handler om en datatype, ikke et felt.** Et datalager har én for hver datatype, der er fundet i det med sikkerheden Høj, og intet mere. Den fjernes, når ingen scanning har fundet typen der i 30 dage.
 
 ## Hvem kan nå et datalager
 

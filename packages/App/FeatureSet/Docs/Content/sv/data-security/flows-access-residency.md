@@ -25,7 +25,7 @@ flowchart LR
 | **Extern värd** | En tjänst anropar en värd utanför dina system. | Tjänstekartans fjärrtjänster, efter adressen de anropas på. |
 | **Kopiera** | Ett datalager innehåller värden från ett annat. | Fingeravtryck av värdena som varje skanning hittade: två datalager delar data när deras fingeravtryck för en datatyp överlappar till hälften eller mer. |
 
-Ett flöde bär med sig de datatyper som dess källa innehåller, och deras känslighet. Ett flöde är bekräftat när en skanning har bevisat att dessa data finns där, inte bara att det finns en väg dit: en kopia är alltid bekräftad, och ett flöde till en AI-leverantör är det när tjänstens AI-konversationer innehåller data med känsligheten Konfidentiell eller Begränsad. Ett flöde som inte har setts igen på 30 dagar tas bort.
+Ett flöde bär med sig de datatyper som dess källa innehåller, och deras känslighet. Ett flöde är bekräftat när en skanning har bevisat att dessa data finns där, inte bara att det finns en väg dit: en kopia är alltid bekräftad, och ett flöde till en AI-leverantör är det när tjänstens AI-konversationer innehåller data med känsligheten Konfidentiell eller Begränsad. Ett flöde som inte har setts igen på 30 dagar tas bort. Ett anrop är sett när tjänsten gör det, och en kopia när skanningarna hittar de gemensamma värdena i båda datalagren. En kopia tar därför slut 30 dagar efter att dessa data har försvunnit från ett av dem, och problemet om den löses av sig självt.
 
 Tre kontroller läser flödena. [Produktionsdata kopierades till ett datalager utanför produktion](/docs/data-security/checks-and-issues#datahygien) misslyckas för målet för en kopia. En kopia går från produktionsdatalagret när bara ett av de två är i produktion, och annars från det datalager som OneUptime hittade först. [Känsliga data skickas till en AI-leverantör](/docs/data-security/checks-and-issues#ai) misslyckas för en tjänsts AI-konversationer när de innehåller känsliga data, och anger vilka leverantörer de nådde. [Känsliga data som ingen har använt på 90 dagar](/docs/data-security/checks-and-issues#datahygien) misslyckas för ett datalager med känsliga data som ingen tjänst har setts använda på 90 dagar.
 
@@ -35,7 +35,7 @@ En kopia hittas utan något av datalagrens värden. För varje datatyp som en sk
 
 - **Värdena hashas med en nyckel som är projektets egen** (HMAC-SHA256), så ingen utan nyckeln kan testa ett känt värde mot en skiss, och två projekts skisser kan aldrig jämföras.
 - **Bara 16 bitar av varje minimum lämnar skanningen.** Inget värde, och ingen hash av ett värde, kan läsas tillbaka ur en skiss.
-- **En skiss gäller en datatyp, inte ett fält.** Ett datalager har en för varje datatyp som har hittats i det med konfidensen Hög, och inget mer.
+- **En skiss gäller en datatyp, inte ett fält.** Ett datalager har en för varje datatyp som har hittats i det med konfidensen Hög, och inget mer. Den tas bort när ingen skanning har hittat typen där på 30 dagar.
 
 ## Vem som kan nå ett datalager
 

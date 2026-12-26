@@ -11,6 +11,7 @@ mod discovery;
 mod entity_criticality;
 mod evaluation;
 mod flows;
+mod found_lately;
 mod given_names;
 mod group_naming;
 mod grouping;

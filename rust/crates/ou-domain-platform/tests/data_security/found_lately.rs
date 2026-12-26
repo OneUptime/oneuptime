@@ -1,0 +1,104 @@
+//! How long what a scan found counts. The data in a store changes, and no scan reads all of it: what
+//! one saw counts for thirty days, and so does the copy that two stores were found to be (#20415).
+
+use crate::cloud_responses::MockObjReader;
+use crate::support::{at, Harness, TestResult};
+use chrono::{DateTime, Duration, Utc};
+use ou_domain_platform::data_security::content_scan::findings::{record_content_scan, ScanOf};
+use ou_domain_platform::data_security::content_scan::object_store::sample_object_store;
+use ou_domain_platform::data_security::content_scan::setup::scan_setup;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+/// Customers, and the cards they pay with.
+const CUSTOMERS: &str = "email,card_number
+ann@acme.org,4211 9533 8740 9805
+bob@acme.org,4490 4167 7552 7879
+cyd@acme.org,4830 5287 8886 4088
+dan@acme.org,4131 9529 5532 1407
+eve@acme.org,4054 7030 2008 5805
+fay@acme.org,4317 8900 4029 1498
+";
+/// People somebody made up.
+const MADE_UP: &str = "email,plan
+uma@acme.org,free
+val@acme.org,pro
+wes@acme.org,free
+xia@acme.org,free
+yan@acme.org,pro
+zoe@acme.org,free
+";
+
+/// A scan of `store` at `now`, a bucket that holds `csv`.
+async fn scan(h: &Harness, store: Uuid, csv: &str, now: DateTime<Utc>) -> TestResult {
+    let service = &h.deps.service;
+    let secret = service.encryption_secret();
+    let setup = scan_setup(&h.pool, h.project, secret, Utc::now()).await?;
+    let bucket = MockObjReader::with_file("people.csv", csv);
+    let result = sample_object_store(&bucket, &[], None, &setup).await;
+    let scan = ScanOf {
+        project_id: h.project,
+        data_store_id: store,
+        started_at: now,
+        probe_id: None,
+    };
+    record_content_scan(service, &h.pool, scan, &setup, &result, now).await?;
+    Ok(())
+}
+
+/// A production store, and one for tests.
+async fn stores(h: &Harness) -> TestResult<[Uuid; 2]> {
+    let [shop, test] = [Uuid::new_v4(), Uuid::new_v4()];
+    h.run(&[&format!(
+        r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+               "environment", "isArchived")
+           VALUES ('{shop}', 1, '{{project}}', 'shop', 'shop', 'AWS S3 Bucket', 'Production', false),
+                  ('{test}', 1, '{{project}}', 'test', 'test', 'AWS S3 Bucket', 'Test', false)"#
+    )])
+    .await?;
+    Ok([shop, test])
+}
+
+/// So many days after the first scan.
+fn day(number: i64) -> DateTime<Utc> {
+    at("2026-11-01T08:00:00Z") + Duration::days(number)
+}
+
+#[tokio::test]
+async fn a_copy_whose_data_was_replaced_ends_thirty_days_after_a_scan_last_found_it() -> TestResult
+{
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let [shop, test] = stores(&h).await?;
+    let stands = r#"SELECT (SELECT jsonb_agg(jsonb_build_array("dataTypeIds", "lastSeenAt" = '2026-11-01T08:00:00Z'))
+                            FROM "DataSecurityFlow") AS "copies",
+                           (SELECT "status" FROM "DataSecurityIssue"
+                            WHERE "checkId" = 'production-data-in-non-production') AS "issue",
+                           (SELECT jsonb_agg(id ORDER BY id) FROM jsonb_object_keys("fingerprints") id) AS "kept"
+                    FROM "DataStore" WHERE "name" = 'test'"#;
+    let all = json!(["credit-card-number", "email-address"]);
+    let cards = json!(["credit-card-number"]);
+
+    // The first scans find the customers in both. Then the test store is given made-up people, and
+    // no scan finds a card in it again.
+    for (number, holds, copies, issue, kept) in [
+        (0, CUSTOMERS, json!([[all, true]]), "Open", &all),
+        (1, MADE_UP, json!([[cards, true]]), "Open", &all),
+        (30, MADE_UP, json!([[cards, true]]), "Open", &all),
+        (
+            31,
+            MADE_UP,
+            Value::Null,
+            "Resolved",
+            &json!(["email-address"]),
+        ),
+    ] {
+        scan(&h, shop, CUSTOMERS, day(number)).await?;
+        scan(&h, test, holds, day(number)).await?;
+        h.evaluate(day(number)).await?;
+        let expected = json!({ "copies": copies, "issue": issue, "kept": kept });
+        assert_eq!(h.read(stands).await?, [expected], "day {number}");
+    }
+    Ok(())
+}
