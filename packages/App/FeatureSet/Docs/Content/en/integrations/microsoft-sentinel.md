@@ -228,6 +228,7 @@ The sample file, one row with every column of the table:
 - An event Azure refuses is named in **View Error**, and the **Status** reads **Some events not sent**. OneUptime sends it again after five minutes, then less often, for up to 7 days; up to 200 events wait at a time.
 - When Azure does not answer, or refuses the settings or every event, the destination keeps its place and tries again on the next run. Its **Status** reads **Failing**, and **View Error** says what Azure answered. After an hour, your Security Admins, or your Project Owners where there is none, get an email.
 - What arrived more than a day ago and could not be sent yet is no longer sent. **View Error** says how many events that was, and when they arrived.
+- An event that arrives more than a day after it happened, such as from a laptop that was offline, is not sent. **View Error** says how many there were, and when they arrived.
 - A `403` means the application lacks **Monitoring Metrics Publisher** on the rule, and a `404` a wrong immutable ID or stream.
 - Incidents OneUptime imported from Microsoft Sentinel are never sent back to it.
 

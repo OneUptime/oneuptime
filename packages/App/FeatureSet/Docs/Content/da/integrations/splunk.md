@@ -171,6 +171,7 @@ Klik på **Send en testhændelse**: én informativ hændelse går til Splunk med
 - En hændelse, Splunk afviser, nævnes i **Vis fejl**, og **Status** viser **Nogle hændelser ikke sendt**. OneUptime sender den igen efter fem minutter og derefter sjældnere, i op til 7 dage; op til 200 hændelser venter ad gangen.
 - Når Splunk ikke svarer, eller afviser indstillingerne eller alle hændelser, beholder destinationen sin plads og prøver igen ved næste kørsel. Dens **Status** viser **Fejler**, og **Vis fejl** viser, hvad Splunk svarede. Efter en time får dine Sikkerhedsadministratorer, eller dine Projektejere, hvor der ingen er, en e-mail.
 - Det, der kom ind for mere end et døgn siden og endnu ikke kunne sendes, sendes ikke længere. **Vis fejl** siger, hvor mange hændelser det var, og hvornår de kom ind.
+- En hændelse, der kommer ind mere end et døgn efter, at den skete, f.eks. fra en bærbar computer, der var offline, sendes ikke. **Vis fejl** siger, hvor mange der var, og hvornår de kom ind.
 - Notable events, som OneUptime har importeret fra Splunk, sendes aldrig tilbage dertil.
 
 ## Fejlfinding

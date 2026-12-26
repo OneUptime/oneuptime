@@ -5,8 +5,8 @@
 //! A SIEM that refused several in a row, and has taken none after them, refuses every event: the
 //! destination is failing, and once many were refused in a row the rest keep their place. An event
 //! refused for a week is left out, and so is one that as many wait beside as are kept. What arrived
-//! more than a day before it could be sent is skipped. Both are said on the destination for a week,
-//! whatever the runs after them do.
+//! more than a day before it could be sent is skipped, and so is what arrived more than a day after
+//! it happened. All of it is said on the destination for a week, whatever the runs after it do.
 
 use super::send::describe_text;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -138,6 +138,9 @@ pub(super) struct NotSent {
     left_out: Option<NeverTaken>,
     /// What arrived more than a day before it could be sent.
     skipped: Option<NeverTaken>,
+    /// What arrived more than a day after it happened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    came_late: Option<NeverTaken>,
     /// What was stored after the destination had to go on without it: nobody counts it.
     #[serde(skip_serializing_if = "Option::is_none")]
     stored_too_late: Option<NeverTaken>,
@@ -164,7 +167,8 @@ impl NotSent {
 
     fn count(&self) -> u64 {
         let never = |events: &Option<NeverTaken>| events.as_ref().map_or(0, |all| all.count);
-        self.waiting.len() as u64 + never(&self.left_out) + never(&self.skipped)
+        let left_out = never(&self.left_out);
+        self.waiting.len() as u64 + left_out + never(&self.skipped) + never(&self.came_late)
     }
 
     /// The events whose time to be sent again has come, the one it came for first at the front.
@@ -296,6 +300,16 @@ impl NotSent {
         }
     }
 
+    /// `count` events that arrived between two times had happened more than a day before.
+    pub(super) fn came_late(
+        &mut self,
+        count: u64,
+        arrived: (DateTime<Utc>, DateTime<Utc>),
+        now: DateTime<Utc>,
+    ) {
+        NeverTaken::add(&mut self.came_late, count, arrived, now);
+    }
+
     /// Events that arrived between two times were not stored when the destination went on.
     pub(super) fn stored_too_late(
         &mut self,
@@ -312,6 +326,7 @@ impl NotSent {
         for never in [
             &mut self.left_out,
             &mut self.skipped,
+            &mut self.came_late,
             &mut self.stored_too_late,
         ] {
             if never.as_ref().is_some_and(|all| now - all.last_at > A_WEEK) {
@@ -363,6 +378,13 @@ impl NotSent {
             let events = if all.count == 1 { "event" } else { "events" };
             let count = all.count;
             said.push(format!("Not sent: {count} {events} that arrived from {from} to {to}. OneUptime sends what arrived within the last day."));
+        }
+        if let Some(all) = &self.came_late {
+            let (from, to) = (moment(all.arrived_from), moment(all.arrived_to));
+            said.push(match all.count {
+                1 => format!("Not sent: 1 event that arrived at {to}, more than a day after it happened."),
+                count => format!("Not sent: {count} events that arrived from {from} to {to}, more than a day after they happened."),
+            });
         }
         if let Some(all) = &self.stored_too_late {
             let (from, to) = (moment(all.arrived_from), moment(all.arrived_to));
@@ -472,6 +494,30 @@ mod tests {
             ]
         );
         assert_eq!(NotSent::read(&Map::new()), NotSent::default());
+    }
+
+    /// What a laptop sends that was offline over a weekend is not sent on: it is counted and said.
+    #[test]
+    fn what_arrived_a_day_after_it_happened_is_said_for_a_week() {
+        let mut kept = NotSent::default();
+        kept.came_late(1, (at(-3), at(-3)), at(0));
+        assert_eq!(
+            kept.words("Splunk"),
+            "Not sent: 1 event that arrived at 2024-10-03 23:57 UTC, more than a day after it happened."
+        );
+        kept.came_late(4, (at(-2), at(-1)), at(1));
+        let mut result = Map::new();
+        kept.write(&mut result);
+        assert_eq!(result["notSent"], json!(5));
+        let mut read = NotSent::read(&result);
+        assert_eq!(read, kept);
+        read.tidy(at(1 + 7 * 24 * 60));
+        assert_eq!(
+            read.words("Splunk"),
+            "Not sent: 5 events that arrived from 2024-10-03 23:57 UTC to 2024-10-03 23:59 UTC, more than a day after they happened."
+        );
+        read.tidy(at(2 + 7 * 24 * 60));
+        assert_eq!((read.count(), read.words("Splunk")), (0, String::new()));
     }
 
     /// #18855: a destination that had to go on says for a week that events were stored too late.

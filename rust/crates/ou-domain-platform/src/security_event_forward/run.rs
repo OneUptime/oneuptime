@@ -308,6 +308,7 @@ impl Run<'_> {
             if !self.send_window(window_end).await? {
                 break;
             }
+            self.count_what_came_late(window_end).await;
             self.progress.cursor = window_end;
             self.progress.stopped = StoppedAt::default();
             self.progress.windows += 1;
@@ -336,6 +337,7 @@ impl Run<'_> {
                 let arrived = (old.from, old.to);
                 self.progress.not_sent.skipped(old.count, arrived, self.now);
             }
+            self.count_what_came_late(oldest).await;
         }
         tracing::warn!(destination_id = %self.destination.id, "SecurityEventForwarder: the destination fell more than a day behind; the events before were not sent");
         self.progress.stopped = std::mem::take(&mut self.progress.stopped).in_window_from(oldest);
@@ -343,6 +345,23 @@ impl Run<'_> {
         self.progress.sent_from = oldest;
         self.progress.skipped_backlog = true;
         Ok(())
+    }
+
+    /// Counts what arrived until `arrived_until` too long after it happened to be sent. The rest
+    /// is sent whether it can be counted or not.
+    async fn count_what_came_late(&mut self, arrived_until: DateTime<Utc>) {
+        let cursor = self.progress.cursor;
+        match self.arrivals.came_late(cursor, arrived_until).await {
+            Ok(None) => {}
+            Ok(Some(late)) => {
+                let arrived = (late.from, late.to);
+                let not_sent = &mut self.progress.not_sent;
+                not_sent.came_late(late.count, arrived, self.now);
+            }
+            Err(error) => {
+                tracing::error!(destination_id = %self.destination.id, error, "SecurityEventForwarder: the events that arrived more than a day after they happened could not be counted");
+            }
+        }
     }
 
     /// Sends the rest of the window that ends at `window_end`. False when the run stops in it.
