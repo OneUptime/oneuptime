@@ -1347,6 +1347,7 @@ mod tests {
     /// migration it applies, whatever the logger put before or after them.
     #[test]
     fn oneuptime_doctor_reads_the_server_s_wait_and_migration_lines() {
+        use ou_db_pg::migration_lock_wait::{waiting_clause, LockHolder};
         use ou_db_pg::migration_progress::{
             applied_line, applying_line, place_of, still_applying_line, SCHEMA_MIGRATION,
         };
@@ -1407,12 +1408,17 @@ mod tests {
         let place = place_of(3, 12);
         let name = "AddFooIndex1809230000000";
         let started = logged(&applying_line(SCHEMA_MIGRATION, name, &place));
-        let still = logged(&still_applying_line(
-            SCHEMA_MIGRATION,
-            name,
-            &place,
-            Duration::from_secs(270),
-        ));
+        let still_with = |waits: Option<&str>| {
+            let so_far = Duration::from_secs(270);
+            logged(&still_applying_line(
+                SCHEMA_MIGRATION,
+                name,
+                &place,
+                so_far,
+                waits,
+            ))
+        };
+        let still = still_with(None);
         let done = logged(&applied_line(
             SCHEMA_MIGRATION,
             name,
@@ -1421,13 +1427,28 @@ mod tests {
         ));
         let progress = migration_in_progress_of(&[started.clone(), still.clone()]);
         assert_eq!(
-            progress.map(|found| (found.kind, found.name, found.place)),
+            progress.map(|found| (found.kind, found.name, found.place, found.waits_for_lock)),
             Some((
                 "schema".to_string(),
                 name.to_string(),
-                " (3 of 12)".to_string()
+                " (3 of 12)".to_string(),
+                false
             ))
         );
+        // One that waits for a lock is told apart, whoever holds it (#18170).
+        let psql = LockHolder {
+            pid: 4321,
+            application: Some("psql".to_string()),
+            ..LockHolder::default()
+        };
+        for holders in [vec![psql], Vec::new()] {
+            let waits = still_with(Some(&waiting_clause(&holders)));
+            let progress = migration_in_progress_of(&[started.clone(), waits.clone()]);
+            assert!(
+                progress.is_some_and(|found| found.waits_for_lock),
+                "{waits}"
+            );
+        }
         assert_eq!(
             migration_in_progress_of(&[started.clone(), still, done]),
             None

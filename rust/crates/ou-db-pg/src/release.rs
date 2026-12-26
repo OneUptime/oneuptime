@@ -390,8 +390,7 @@ pub async fn apply_pending_bridge_migrations(
         before_applying(all_pending)
             .await
             .map_err(PgError::BeforeApplying)?;
-        let applied =
-            apply_bridge_migrations(&mut lock_conn, baseline, options.statement_lock).await?;
+        let applied = apply_bridge_migrations(&mut lock_conn, pool, baseline, options).await?;
         Ok((applied, true))
     }
     .await;
