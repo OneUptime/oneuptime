@@ -808,7 +808,12 @@ function runScript(scriptPath, options) {
         '    "compose stop "*) exit "${STUB_STOP_EXIT:-0}" ;;',
         '    "compose run "*" app migrate") exit "${STUB_MIGRATE_EXIT:-0}" ;;',
         `    "compose exec "*" valkey sh -s") cat > ${JSON.stringify(valkeyInput)}; if [ "\${STUB_VALKEY:-ok}" = "fail" ]; then exit 1; fi; printf "3\\n" ;;`,
-        '    "compose exec -T clickhouse test -f "*) if [ "${STUB_CH_FILE_BACKUP:-there}" = "missing" ]; then exit 1; fi ;;',
+        '    "compose exec -T clickhouse test -f "*)',
+        '      case "${STUB_CH_FILE_BACKUP:-there}" in',
+        "        missing) exit 1 ;;",
+        // One archive file: nothing is inside it, and only its own path is a file.
+        '        archive) case "$*" in *" -o -f "*.zip) ;; *) exit 1 ;; esac ;;',
+        "      esac ;;",
         "  esac",
         "  exit 0",
         "fi",
@@ -2797,7 +2802,7 @@ describe("ClickHouse's native backup is made, followed and restored (#12902)", (
     ]);
     // In ClickHouse's volume before it asks, and followed until restored.
     expect(run.calls).toContain(
-      "docker compose exec -T clickhouse test -f /var/lib/clickhouse/backups/clickhouse-31/.backup",
+      "docker compose exec -T clickhouse test -f /var/lib/clickhouse/backups/clickhouse-31/.backup -o -f /var/lib/clickhouse/backups/clickhouse-31",
     );
     expect(run.clickhouseStatements).toContain(
       "SELECT status, error FROM system.backups WHERE id = '9e8f7a6b-1c2d-4e3f-8a4b-5c6d7e8f9a0b' FORMAT TSVRaw",
@@ -2855,11 +2860,28 @@ describe("ClickHouse's native backup is made, followed and restored (#12902)", (
       `RESTORE DATABASE \`telemetry\` AS \`oneuptime_restore_<t>\` ${VAULTS_LEFT_OUT} FROM File('copies/clickhouse-31/') ASYNC`,
     );
     expect(given.calls).toContain(
-      "docker compose exec -T clickhouse test -f /var/lib/clickhouse/backups/copies/clickhouse-31/.backup",
+      "docker compose exec -T clickhouse test -f /var/lib/clickhouse/backups/copies/clickhouse-31/.backup -o -f /var/lib/clickhouse/backups/copies/clickhouse-31",
     );
     expect(before.status).toBe(0);
     expect(changesTo(before)[0]).toBe(
       `RESTORE DATABASE \`oneuptime\` AS \`oneuptime_restore_<t>\` ${VAULTS_LEFT_OUT} FROM File('ch-31/') ASYNC`,
+    );
+  });
+
+  // #19291: ClickHouse writes a File backup whose name ends like an archive as one file.
+  test("a File backup that is one archive file is found and restored", () => {
+    const run = nativeRestore({
+      args: ["--clickhouse-native-restore=File('clickhouse-{BACKUP}.zip')"],
+      env: { STUB_CH_FILE_BACKUP: "archive" },
+    });
+
+    expect(run.stderr).not.toContain("There is no native ClickHouse backup");
+    expect(run.status).toBe(0);
+    expect(run.calls).toContain(
+      "docker compose exec -T clickhouse test -f /var/lib/clickhouse/backups/clickhouse-31.zip/.backup -o -f /var/lib/clickhouse/backups/clickhouse-31.zip",
+    );
+    expect(changesTo(run)[0]).toBe(
+      `RESTORE DATABASE \`oneuptime\` AS \`oneuptime_restore_<t>\` ${VAULTS_LEFT_OUT} FROM File('clickhouse-31.zip') ASYNC`,
     );
   });
 

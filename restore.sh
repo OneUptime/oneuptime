@@ -743,9 +743,10 @@ if [ "$WITH_CLICKHOUSE" = "true" ]; then
     fi
 
     if [ "$CLICKHOUSE_RESTORE_MODE" = "native" ]; then
-        # A File backup is in ClickHouse's volume: it is there, or the restore stops before it starts.
+        # A File backup is in ClickHouse's volume, a folder with .backup in it or one archive file
+        # (File('clickhouse.zip')): it is there, or the restore stops before it starts.
         if CLICKHOUSE_NATIVE_FOLDER="$(backup_clickhouse_file_folder "$CLICKHOUSE_NATIVE_DESTINATION")" &&
-            ! docker compose exec -T clickhouse test -f "$CLICKHOUSE_NATIVE_FOLDER/.backup" < /dev/null; then
+            ! docker compose exec -T clickhouse test -f "$CLICKHOUSE_NATIVE_FOLDER/.backup" -o -f "$CLICKHOUSE_NATIVE_FOLDER" < /dev/null; then
             restore_fail "There is no native ClickHouse backup at $CLICKHOUSE_NATIVE_DESTINATION: ClickHouse's $CLICKHOUSE_NATIVE_FOLDER holds none. See what is there with docker compose exec clickhouse ls /var/lib/clickhouse/backups"
         fi
 
