@@ -1,5 +1,6 @@
 //! A grouping rule that pages for its episode instead of each alert, when PostgreSQL fails right
 //! after the episode is written or while it is opened again (#17512): somebody is paged, and once.
+//! Where a rule opens no episode at all, the feed of its record says so (#18217).
 
 use super::cut_creates_pg::service_on;
 use super::failed_starts_pg::{looking_away_first, run_sql};
@@ -10,8 +11,11 @@ use super::quiet_alerts_pg::on_a_deep_stack;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
+use ou_db_pg::testing::RecordedChannels;
+use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::{find_table, InteractionProps, PgService};
 use ou_domain_incidents::record_on_call::FollowUpPaging;
+use ou_model_hooks::feed::RED_500;
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_workers::execution::{
     InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks,
@@ -106,8 +110,23 @@ impl Storm {
             self.records.severity_column(): self.records.severity(Severity::Critical),
             "onCallDutyPolicies": policies_json(&[self.policy]),
         });
-        let created = self
-            .server
+        self.create_on(&self.server, data).await
+    }
+
+    /// Creates a record on `server` in the project's first state, which it names: so a record can
+    /// be created where no state is marked as the first, and no episode opened.
+    async fn create_in_first_state(&self, server: &PgService, title: &str) -> TestResult<Uuid> {
+        let data = json!({
+            "projectId": PROJECT,
+            "title": title,
+            self.records.severity_column(): self.records.severity(Severity::Critical),
+            self.records.state_column(): self.records.state(State::Created),
+        });
+        self.create_on(server, data).await
+    }
+
+    async fn create_on(&self, server: &PgService, data: Value) -> TestResult<Uuid> {
+        let created = server
             .create(
                 find_table(self.records.table()).ok_or("no table")?,
                 data.as_object().cloned().unwrap_or_default(),
@@ -155,32 +174,80 @@ impl Storm {
         .await
     }
 
-    /// Runs every follow-up job, also one that waits a moment to try again what failed, each to
-    /// a good end, and then the job that starts the runs nobody has started.
-    async fn run_jobs(&self) -> TestResult {
+    /// Runs every follow-up job, also one that waits a moment to try again what failed.
+    async fn follow_up(&self) -> TestResult<Vec<JobProcessOutcome>> {
         run_sql(
             &self.w,
             r#"UPDATE "ou_jobs" SET "available_at" = NOW() WHERE "status" = 'queued'"#,
         )
         .await?;
+        let mut ran = Vec::new();
         while let Some(outcome) = self
             .worker
             .process_next_job(QueueName::RecordCreatedFollowUp)
             .await
             .map_err(|err| err.to_string())?
         {
-            let is_good = matches!(
-                outcome,
-                JobProcessOutcome::OneOff {
-                    succeeded: true,
-                    ..
-                }
-            );
-            if !is_good {
-                return Err(format!("{outcome:?}").into());
-            }
+            ran.push(outcome);
+        }
+        Ok(ran)
+    }
+
+    /// Runs every follow-up job to a good end, and then the job that starts the runs nobody has
+    /// started.
+    async fn run_jobs(&self) -> TestResult {
+        let ran = self.follow_up().await?;
+        if !ran.iter().all(is_good) {
+            return Err(format!("{ran:?}").into());
         }
         self.w.run_job(1).await
+    }
+
+    /// Queues the job of a record whose server stopped before it let its job go.
+    async fn queue_unfinished(&self, record: Uuid) -> TestResult {
+        let job = json!({
+            "jobName": "RecordCreatedFollowUp",
+            "data": { "recordType": self.records.table(), "recordId": record },
+        });
+        run_sql(
+            &self.w,
+            &format!(
+                r#"INSERT INTO "ou_jobs" ("queue", "payload", "status")
+                   VALUES ('RecordCreatedFollowUp', '{job}', 'queued')"#
+            ),
+        )
+        .await
+    }
+
+    /// What the project's channels are asked to post from now on.
+    fn channels(&self) -> Arc<RecordedChannels> {
+        let channels = Arc::new(RecordedChannels::default());
+        self.w
+            .chats
+            .fill(Arc::clone(&channels) as Arc<dyn WorkspaceMessaging>);
+        channels
+    }
+
+    /// What the record's feed says of an episode that was not opened: each entry and its color.
+    async fn not_opened(&self, record: Uuid) -> TestResult<Vec<(String, String)>> {
+        let table = self.records.table();
+        let noun = table.to_lowercase();
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "feedInfoInMarkdown", "displayColor" FROM "{table}Feed"
+               WHERE "{noun}Id" = $1 AND "{noun}FeedEventType" = 'EpisodeNotOpened'"#
+        )))
+        .bind(record)
+        .fetch_all(&self.w.pool)
+        .await?)
+    }
+
+    /// The one entry it says so in, for `why`.
+    fn not_opened_for(&self, why: &str) -> Vec<(String, String)> {
+        let noun = self.records.table().to_lowercase();
+        let said = format!(
+            "⚠️ The **Checkout storm** grouping rule matched this {noun} but could not open an episode for it, so the {noun} is in no episode. You can add it to one from the {noun}s list.\n\n{why}"
+        );
+        vec![(said, RED_500.to_string())]
     }
 
     /// Whom the pages about the record and about its episode went to.
@@ -286,13 +353,33 @@ async fn worker_of(w: &OnCallWorld) -> TestResult<WorkerRuntime> {
     );
     let deps = ExecutorDeps::new(w.pool.clone(), Arc::clone(&w.service), cache)
         .with_env(env)
+        .with_workspace_messaging(Arc::new(w.chats.clone()))
         .with_on_call_policy_starter(Arc::new(paging));
     register_queue_consumers(&worker, &deps);
     Ok(worker)
 }
 
+fn is_good(outcome: &JobProcessOutcome) -> bool {
+    matches!(
+        outcome,
+        JobProcessOutcome::OneOff {
+            succeeded: true,
+            ..
+        }
+    )
+}
+
 fn names(names: &[&str]) -> Vec<String> {
     names.iter().map(ToString::to_string).collect()
+}
+
+/// The channels heard of the record, and nothing of the episode that was not opened for it.
+fn assert_not_posted(channels: &RecordedChannels) {
+    let posted = channels.posted();
+    let is_told_of = posted.iter().any(|message| message.announces_record);
+    assert!(is_told_of, "{posted:?}");
+    let posted = format!("{posted:?}");
+    assert!(!posted.contains("could not open an episode"), "{posted}");
 }
 
 /// Whatever the server could not read or write of a new episode once it was written: the episode
@@ -466,6 +553,111 @@ fn the_job_that_goes_on_with_an_alert_pages_for_it_when_its_episode_stays_resolv
                 "refused: {is_refused}"
             );
             assert_eq!(storm.is_open(episode).await?, !is_refused);
+        }
+        Ok(())
+    })
+}
+
+/// While an episode cannot be saved it is tried again, and the feed of its record says nothing.
+/// Once nothing tries any more, it says which rule opened none and what to do: in no words of the
+/// database, and in no channel.
+#[test]
+fn the_feed_says_that_no_episode_was_opened_once_nothing_tries_again() -> TestResult {
+    on_a_deep_stack(|| async {
+        for records in [Kind::Alert, Kind::Incident] {
+            let storm = ou_testkit::or_skip!(Storm::new(records).await?);
+            let channels = storm.channels();
+            let refuse = format!(
+                r#"CREATE TRIGGER refuse BEFORE INSERT ON "{}"
+                   FOR EACH ROW EXECUTE FUNCTION away.refuse()"#,
+                storm.episodes.table()
+            );
+            run_sql(&storm.w, &refuse).await?;
+            let record = storm.create("Checkout is slow").await?;
+            for run in 1..=5 {
+                let said = storm.not_opened(record).await?;
+                assert!(said.is_empty(), "{records:?}, before run {run}: {said:?}");
+                let ran = storm.follow_up().await?;
+                let failed = ran.iter().filter(|outcome| !is_good(outcome)).count();
+                assert_eq!(failed, 1, "{records:?}, run {run}: {ran:?}");
+            }
+            storm.run_jobs().await?;
+            assert_eq!(
+                storm.not_opened(record).await?,
+                storm.not_opened_for("OneUptime could not save the episode."),
+                "{records:?}"
+            );
+            assert_not_posted(&channels);
+        }
+        Ok(())
+    })
+}
+
+/// No try does better in a project where no state is marked as the first: the feed says so at once,
+/// and what to do about it. The job of a server that stopped right then does not say it again.
+#[test]
+fn the_feed_says_at_once_why_an_episode_was_refused() -> TestResult {
+    on_a_deep_stack(|| async {
+        for records in [Kind::Alert, Kind::Incident] {
+            let storm = ou_testkit::or_skip!(Storm::new(records).await?);
+            let channels = storm.channels();
+            let (table, noun) = (records.table(), records.table().to_lowercase());
+            let unmark = format!(r#"UPDATE "{table}State" SET "isCreatedState" = FALSE"#);
+            run_sql(&storm.w, &unmark).await?;
+            let record = storm
+                .create_in_first_state(&storm.w.service, "Checkout is slow")
+                .await?;
+            let said = storm.not_opened_for(&format!(
+                "Created {noun} state not found for this project. Please add created {noun} state from settings."
+            ));
+            assert_eq!(storm.not_opened(record).await?, said, "{records:?}");
+            storm.run_jobs().await?;
+            storm.queue_unfinished(record).await?;
+            storm.run_jobs().await?;
+            assert_eq!(storm.not_opened(record).await?, said, "{records:?}, again");
+            assert_not_posted(&channels);
+        }
+        Ok(())
+    })
+}
+
+/// What a later try puts right is not said: that the episode could not be saved, or that it was
+/// refused while another step of the same create, its owner rules, was left to do.
+#[test]
+fn an_episode_that_a_later_try_opens_leaves_no_such_entry() -> TestResult {
+    on_a_deep_stack(|| async {
+        for records in [Kind::Alert, Kind::Incident] {
+            let storm = ou_testkit::or_skip!(Storm::new(records).await?);
+            let (table, episodes) = (records.table(), storm.episodes.table());
+            let unsaved = (
+                format!(
+                    r#"CREATE TRIGGER refuse BEFORE INSERT ON "{episodes}"
+                       FOR EACH ROW EXECUTE FUNCTION away.refuse()"#
+                ),
+                format!(r#"DROP TRIGGER refuse ON "{episodes}""#),
+            );
+            let refused = (
+                format!(
+                    r#"UPDATE "{table}State" SET "isCreatedState" = FALSE;
+                       CREATE TABLE away."{table}OwnerRule" ()"#
+                ),
+                format!(
+                    r#"UPDATE "{table}State" SET "isCreatedState" = ("order" = 1);
+                       DROP TABLE away."{table}OwnerRule""#
+                ),
+            );
+            for (title, (fail, recover)) in [("Unsaved", unsaved), ("Refused", refused)] {
+                run_sql(&storm.w, &fail).await?;
+                let record = storm.create_in_first_state(&storm.server, title).await?;
+                run_sql(&storm.w, &recover).await?;
+                for when in ["after the first try", "after the next"] {
+                    let said = storm.not_opened(record).await?;
+                    assert!(said.is_empty(), "{records:?}, {title}, {when}: {said:?}");
+                    storm.run_jobs().await?;
+                }
+                let episode = storm.episode_of(record).await?;
+                assert!(storm.is_open(episode).await?, "{records:?}, {title}");
+            }
         }
         Ok(())
     })

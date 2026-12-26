@@ -4,6 +4,9 @@ use std::collections::HashMap;
 
 use super::*;
 use crate::policy_runs::ai_holds::{release_ai_holds_in_an_outage, start_released_runs};
+use ou_model_hooks::alert_feed::AlertFeedEventType;
+use ou_model_hooks::incident_feed::IncidentFeedEventType;
+use ou_model_hooks::record_entries::RecordEntry;
 
 #[async_trait]
 impl ModelHooks for RecordHooks {
@@ -417,7 +420,7 @@ impl ModelHooks for RecordHooks {
         if let Some(alert) = &new_alert {
             alert.rules_read_owners();
         }
-        let is_quiet = if let Some((pool, proj_uuid, rec_uuid)) = parsed_uuids {
+        let (is_quiet, not_opened) = if let Some((pool, proj_uuid, rec_uuid)) = parsed_uuids {
             self.page_and_group_created(
                 ctx,
                 pool,
@@ -432,7 +435,7 @@ impl ModelHooks for RecordHooks {
             .await
         } else {
             release_created_notification(self.postgres.as_ref(), names, &created).await;
-            false
+            (false, None)
         };
         if let (true, Some((pool, proj_uuid, rec_uuid))) =
             (new_alert.is_some_and(NewAlert::finish), parsed_uuids)
@@ -469,6 +472,7 @@ impl ModelHooks for RecordHooks {
             stage: starting_stage,
             begun,
             done: StepsDone { kept, is_quiet },
+            not_opened,
         });
         Ok(created)
     }
@@ -482,9 +486,10 @@ impl ModelHooks for RecordHooks {
         on_create: &mut OnCreate,
         created: &PgRow,
     ) {
-        let Some(CreatedRecord { stage, begun, done }) = on_create.carry_forward.take() else {
+        let Some(carried) = on_create.carry_forward.get_mut::<CreatedRecord>() else {
             return;
         };
+        let (stage, begun) = (carried.stage, std::mem::take(&mut carried.begun));
         let (project_id, record_id) = (id_of(created, "projectId"), id_of(created, "_id"));
         // One created resolved is over. One whose privacy rules are still to be read waits for them.
         if stage != StartingStage::Resolved && !is_privacy_open(&on_create.create_by) {
@@ -501,18 +506,22 @@ impl ModelHooks for RecordHooks {
         if self.record == Record::Alert && stage != StartingStage::Resolved {
             self.check_incidents_again(&project_id, &record_id).await;
         }
-        on_create.carry_forward = CarryForward::new(done);
     }
 
-    async fn on_create_end(
-        &self,
-        _ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
-        created: &PgRow,
-    ) {
+    async fn on_create_end(&self, ctx: HookContext<'_>, on_create: &mut OnCreate, created: &PgRow) {
+        let Some(CreatedRecord {
+            done, not_opened, ..
+        }) = on_create.carry_forward.take()
+        else {
+            return;
+        };
         let record = self
             .record
             .workspace(&id_of(created, "projectId"), &id_of(created, "_id"));
+        if let Some(said) = not_opened {
+            self.tell_not_opened(ctx, &record, on_create, said).await;
+        }
+        on_create.carry_forward = CarryForward::new(done);
         record_follow_up::let_go_when_done(self.postgres.as_ref(), &record, on_create).await;
     }
 
@@ -1068,8 +1077,9 @@ impl RecordHooks {
     }
 
     /// Pages the on-call policies of a record just created and groups it into an episode. Whether
-    /// it is quiet: an alert whose grouping rule tells of its episode instead. One whose privacy
-    /// rules are still to be read is put in none yet, and pages for itself.
+    /// it is quiet: an alert whose grouping rule tells of its episode instead. And what its feed
+    /// says once nothing tries again, where its rule could not open an episode for it. One whose
+    /// privacy rules are still to be read is put in none yet, and pages for itself.
     #[allow(clippy::too_many_arguments)]
     async fn page_and_group_created(
         &self,
@@ -1082,7 +1092,7 @@ impl RecordHooks {
         created: &PgRow,
         on_create: &OnCreate,
         stage: StartingStage,
-    ) -> bool {
+    ) -> (bool, Option<String>) {
         let is_resumed = on_create.resumed.is_some();
         let left = &on_create.steps_left;
         let creator = creator_to_own(&on_create.create_by.props);
@@ -1092,7 +1102,7 @@ impl RecordHooks {
             may_open_episode: stage == StartingStage::Open,
             is_resumed,
         };
-        let mut is_quiet = false;
+        let (mut is_quiet, mut not_opened) = (false, None);
         match self.record {
             Record::Incident => {
                 release_created_notification(self.postgres.as_ref(), names, created).await;
@@ -1126,6 +1136,9 @@ impl RecordHooks {
                         grouping_options,
                     )
                     .await;
+                    if let Err(failure) = &grouped {
+                        not_opened = failure.in_feed_of(names.noun);
+                    }
                     let outcome = left.or_left(
                         grouped.map(|(outcome, _)| Some(outcome)),
                         None,
@@ -1167,11 +1180,12 @@ impl RecordHooks {
                                 || self.page_reopened_episode(ctx, pool, alert, created).await;
                             suppress && is_paged
                         }
-                        Err(err) => {
+                        Err(failure) => {
                             tracing::error!(
-                                "Episode grouping failed in AlertService.onCreateSuccess: {err}"
+                                "Episode grouping failed in AlertService.onCreateSuccess: {failure}"
                             );
-                            left.leave();
+                            not_opened = failure.in_feed_of(names.noun);
+                            left.leave_unless_refused(&failure);
                             false
                         }
                     }
@@ -1239,7 +1253,7 @@ impl RecordHooks {
             self.let_held_pages_go_in_an_outage(ctx, pool, proj_uuid)
                 .await;
         }
-        is_quiet
+        (is_quiet, not_opened)
     }
 
     /// A new record that is not over: with enough others just before it, that looks like an outage,
@@ -1408,13 +1422,48 @@ impl RecordHooks {
             "Checking the incidents of a new alert again failed in AlertService.onCreateSuccess",
         );
     }
+
+    /// Writes `said` in the feed of a new record whose grouping rule could not open an episode for
+    /// it, unless the create goes on: that groups the record again. No channel hears of it: it is
+    /// about the project's setup. A create that goes on finds what one before it wrote.
+    async fn tell_not_opened(
+        &self,
+        ctx: HookContext<'_>,
+        record: &WorkspaceRecord,
+        on_create: &OnCreate,
+        said: String,
+    ) {
+        let left = &on_create.steps_left;
+        if left.are_any() && !is_last_try(&on_create.create_by) {
+            return;
+        }
+        let event_type = match self.record {
+            Record::Incident => IncidentFeedEventType::EPISODE_NOT_OPENED.as_str(),
+            Record::Alert => AlertFeedEventType::EPISODE_NOT_OPENED.as_str(),
+        };
+        let is_told = if on_create.resumed.is_some() {
+            let told = self
+                .feeds
+                .has_entry(ctx.service, record, event_type, |_| true)
+                .await;
+            left.or_left(told, true, WHAT_FEED_SAYS_UNREAD)
+        } else {
+            false
+        };
+        let entry = RecordEntry::new(event_type, said).color(RED_500);
+        if !is_told && !self.feeds.write(ctx.service, record, entry).await {
+            left.leave();
+        }
+    }
 }
 
-/// What a create hands to [`ModelHooks::after_create_owners`].
+/// What a create hands to [`ModelHooks::after_create_owners`] and [`ModelHooks::on_create_end`].
 struct CreatedRecord {
     stage: StartingStage,
     begun: AiBegun,
     done: StepsDone,
+    /// What its feed says once nothing tries again: its rule could not open an episode for it.
+    not_opened: Option<String>,
 }
 
 /// What OneUptime AI had begun for a record before its create ended.
