@@ -17,6 +17,7 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  */
 
 const getListMock: MockFunction = getJestMockFunction();
+const getItemMock: MockFunction = getJestMockFunction();
 const createMock: MockFunction = getJestMockFunction();
 const updateByIdMock: MockFunction = getJestMockFunction();
 
@@ -26,6 +27,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
     default: {
       getList: (...args: Array<unknown>) => {
         return getListMock(...args);
+      },
+      getItem: (...args: Array<unknown>) => {
+        return getItemMock(...args);
       },
       create: (...args: Array<unknown>) => {
         return createMock(...args);
@@ -119,15 +123,19 @@ describe.each([
       const row: RoleRow = new declared.rowType();
       row.id = new ObjectID(ROW_ID);
       row.userId = new ObjectID(userId);
-      row.incidentRole = new IncidentRole();
-      row.incidentRole.isPrimaryRole = role.isPrimaryRole;
-      row.incidentRole.canAssignMultipleUsers = role.canAssignMultipleUsers;
+
+      const heldRole: IncidentRole = new IncidentRole();
+      heldRole.isPrimaryRole = role.isPrimaryRole;
+      heldRole.canAssignMultipleUsers = role.canAssignMultipleUsers;
 
       createMock.mockImplementation(() => {
         return Promise.reject(new Error(REFUSAL));
       });
       getListMock.mockImplementation(() => {
         return Promise.resolve({ data: [row], count: 1, skip: 0, limit: 2 });
+      });
+      getItemMock.mockImplementation(() => {
+        return Promise.resolve(heldRole);
       });
     };
 
@@ -144,10 +152,14 @@ describe.each([
       getListMock.mockImplementation(() => {
         return Promise.resolve({ data: [], count: 0, skip: 0, limit: 2 });
       });
+      getItemMock.mockImplementation(() => {
+        return Promise.resolve(null);
+      });
     });
 
     afterEach(() => {
       getListMock.mockReset();
+      getItemMock.mockReset();
       createMock.mockReset();
       updateByIdMock.mockReset();
       jest.restoreAllMocks();
@@ -187,6 +199,15 @@ describe.each([
         expect(read.modelType).toBe(declared.rowType);
         expect(read.query[declared.recordField]?.toString()).toBe(RECORD_ID);
         expect(read.query["incidentRoleId"]?.toString()).toBe(ROLE_ID);
+        // The server tells who a role is for of the role itself only.
+        expect(read).toMatchObject({ select: { _id: true, userId: true } });
+        expect(read).not.toHaveProperty("select.incidentRole");
+        expect(getItemMock).toHaveBeenCalledTimes(1);
+        expect(getItemMock).toHaveBeenCalledWith({
+          modelType: IncidentRole,
+          id: new ObjectID(ROLE_ID),
+          select: { isPrimaryRole: true, canAssignMultipleUsers: true },
+        });
         expect(updateByIdMock).toHaveBeenCalledTimes(1);
         expect(updateByIdMock).toHaveBeenCalledWith({
           modelType: declared.rowType,

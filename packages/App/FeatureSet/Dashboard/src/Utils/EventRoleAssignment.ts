@@ -112,6 +112,25 @@ export const assignIncidentEpisodeRole: (data: {
 };
 
 /*
+ * Whether a role takes one person only. Asked of the role itself: the server
+ * does not tell these two columns through a row that gives the role.
+ */
+const isRoleForOnePerson: (roleId: ObjectID) => Promise<boolean> = async (
+  roleId: ObjectID,
+): Promise<boolean> => {
+  const role: IncidentRole | null = await ModelAPI.getItem<IncidentRole>({
+    modelType: IncidentRole,
+    id: roleId,
+    select: {
+      isPrimaryRole: true,
+      canAssignMultipleUsers: true,
+    },
+  });
+
+  return Boolean(role && (role.isPrimaryRole || !role.canAssignMultipleUsers));
+};
+
+/*
  * Giving a role on a record that was just declared, to whom its form says:
  * the person picked for it, or who declares the record. The on-call
  * policies the record starts page at once, and one of them may have given
@@ -121,11 +140,13 @@ export const assignIncidentEpisodeRole: (data: {
  */
 const giveRoleOnDeclare: (data: {
   userId: ObjectID;
+  roleId: ObjectID;
   give: () => Promise<void>;
   readHolders: () => Promise<Array<IncidentMember | IncidentEpisodeRoleMember>>;
   handOn: (memberId: ObjectID) => Promise<void>;
 }) => Promise<void> = async (data: {
   userId: ObjectID;
+  roleId: ObjectID;
   give: () => Promise<void>;
   readHolders: () => Promise<Array<IncidentMember | IncidentEpisodeRoleMember>>;
   handOn: (memberId: ObjectID) => Promise<void>;
@@ -135,12 +156,8 @@ const giveRoleOnDeclare: (data: {
   } catch (err) {
     const [holder, another]: Array<IncidentMember | IncidentEpisodeRoleMember> =
       await data.readHolders();
-    const role: IncidentRole | undefined = holder?.incidentRole;
-    const isForOnePerson: boolean = Boolean(
-      role && (role.isPrimaryRole || !role.canAssignMultipleUsers),
-    );
 
-    if (!holder?.id || another || !isForOnePerson) {
+    if (!holder?.id || another || !(await isRoleForOnePerson(data.roleId))) {
       throw err;
     }
 
@@ -161,6 +178,7 @@ export const giveIncidentRoleOnDeclare: (data: {
 }): Promise<void> => {
   await giveRoleOnDeclare({
     userId: data.userId,
+    roleId: data.roleId,
     give: (): Promise<void> => {
       return assignIncidentRole(data);
     },
@@ -177,10 +195,6 @@ export const giveIncidentRoleOnDeclare: (data: {
           select: {
             _id: true,
             userId: true,
-            incidentRole: {
-              isPrimaryRole: true,
-              canAssignMultipleUsers: true,
-            },
           },
           sort: {},
         });
@@ -204,6 +218,7 @@ export const giveIncidentEpisodeRoleOnDeclare: (data: {
 }): Promise<void> => {
   await giveRoleOnDeclare({
     userId: data.userId,
+    roleId: data.roleId,
     give: (): Promise<void> => {
       return assignIncidentEpisodeRole(data);
     },
@@ -220,10 +235,6 @@ export const giveIncidentEpisodeRoleOnDeclare: (data: {
           select: {
             _id: true,
             userId: true,
-            incidentRole: {
-              isPrimaryRole: true,
-              canAssignMultipleUsers: true,
-            },
           },
           sort: {},
         });
