@@ -9,8 +9,8 @@ use std::net::IpAddr;
 use ou_http_kit::{is_forbidden_hostname, SsrfPolicy};
 use url::{Host, Url};
 
-use crate::smtp_egress::{HostResolver, SystemResolver};
-use crate::webhook_target::{allowed_webhook_target, http_url, webhook_target};
+use crate::smtp_egress::SystemResolver;
+use crate::webhook_target::{allowed_webhook_target, found_addresses, http_url, RefusedTarget};
 
 /// `url` as it is asked, and the addresses its host has: at least one, and each allowed by
 /// `policy`. A request goes to one of these and does not look the host up again, since it could
@@ -22,17 +22,17 @@ pub(crate) async fn allowed_target(
     policy: &SsrfPolicy,
     called: &str,
     url: &str,
-) -> Result<(Url, Vec<IpAddr>), String> {
-    let (parsed, host) = http_url(policy, called, url)?;
+) -> Result<(Url, Vec<IpAddr>), RefusedTarget> {
+    let resolver = &SystemResolver;
+    let (parsed, host) = http_url(policy, called, url).map_err(RefusedTarget::as_written)?;
     // Unlike a webhook's, a provider's name is looked up when it has no dot, too: it can be in
     // the DNS of the server's own network and have a public address.
     let is_plain_name =
         matches!(parsed.host(), Some(Host::Domain(name)) if !is_forbidden_hostname(name));
     if !is_plain_name {
-        return allowed_webhook_target(policy, &SystemResolver, called, url).await;
+        return allowed_webhook_target(policy, resolver, called, url).await;
     }
-    let looked_up = SystemResolver.resolve(&host).await;
-    let addresses = webhook_target(policy, called).found(&host, looked_up)?;
+    let addresses = found_addresses(policy, called, &host, resolver).await?;
     Ok((parsed, addresses))
 }
 
@@ -42,6 +42,7 @@ mod tests {
     use ou_config::EnvSource;
 
     use crate::custom_channel::webhook_ssrf_policy;
+    use crate::webhook_target::webhook_target;
 
     const PRIVATE: &str = "Webhook URL points to a private network address and is not allowed. Self-hosted instances can allow this by setting ALLOW_PRIVATE_NETWORK_WEBHOOKS or PRIVATE_NETWORK_WEBHOOK_ALLOWLIST.";
     const FORBIDDEN: &str =
@@ -55,7 +56,8 @@ mod tests {
     }
 
     async fn refusal(policy: &SsrfPolicy, url: &str) -> Option<String> {
-        allowed_target(policy, "Webhook URL", url).await.err()
+        let refused = allowed_target(policy, "Webhook URL", url).await.err();
+        refused.map(String::from)
     }
 
     #[tokio::test]

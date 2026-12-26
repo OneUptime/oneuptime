@@ -204,7 +204,7 @@ async fn unreachable_telegram_error_never_carries_the_bot_token() -> TestResult 
         .await
         .err()
         .ok_or("unreachable")?;
-    assert!(matches!(&error, MessagingError::Transport(m) if !m.contains("AAH-secret")));
+    assert!(matches!(&error, MessagingError::NotReached(m) if !m.contains("AAH-secret")));
     assert!(error.to_string().contains("bot[REDACTED]"));
     Ok(())
 }
@@ -410,7 +410,7 @@ async fn unreachable_meta_is_a_transport_error() -> TestResult {
         .await
         .err()
         .ok_or("unreachable")?;
-    assert!(matches!(error, MessagingError::Transport(_)));
+    assert!(matches!(error, MessagingError::NotReached(_)));
     Ok(())
 }
 
@@ -489,6 +489,6 @@ async fn discord_url_is_checked_before_anything_is_sent() -> TestResult {
     assert!(matches!(error, MessagingError::Validation(_)));
     assert_eq!(server.hits(), 0);
     let unreachable = send_discord_webhook(&refused_url().await?, "hi", false).await;
-    assert!(matches!(unreachable, Err(MessagingError::Transport(_))));
+    assert!(matches!(unreachable, Err(MessagingError::NotReached(_))));
     Ok(())
 }

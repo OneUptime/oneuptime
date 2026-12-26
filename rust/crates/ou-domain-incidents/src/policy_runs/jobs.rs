@@ -431,13 +431,15 @@ impl DomainJobExecutor for UserOnCallExecutePending {
         Ok(JobExecutionResult {
             records_processed: report.processed(),
             summary: format!(
-                "{USER_ON_CALL_EXECUTE_PENDING}: {} dispatched, {} completed, {} merged, {} recovered, {} skipped, {} failed",
+                "{USER_ON_CALL_EXECUTE_PENDING}: {} dispatched, {} completed, {} merged, {} recovered, {} skipped, {} failed; {} notifications sent again, {} given up",
                 report.rules_dispatched,
                 report.completed,
                 report.merged_settled,
                 report.claims_recovered,
                 report.skipped,
-                report.failed
+                report.failed,
+                report.notifications_sent_again,
+                report.notifications_given_up
             ),
         })
     }

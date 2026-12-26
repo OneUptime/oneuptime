@@ -1095,7 +1095,11 @@ async fn user_on_call_pending_all_lifecycle_merge_claim_fallback_and_stuck_paths
     let stuck_before = Uuid::new_v4();
     let already_sent = Uuid::new_v4();
     for (tid, st, created_at) in [
-        (stuck_within, "Sending", now - ChronoDuration::minutes(25)),
+        (
+            stuck_within,
+            "Sending",
+            now - ChronoDuration::minutes(25 * 60 + 30),
+        ),
         (stuck_before, "Sending", now - ChronoDuration::hours(36)),
         (already_sent, "Sent", now - ChronoDuration::minutes(30)),
     ] {

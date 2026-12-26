@@ -113,11 +113,11 @@ impl ToolImportTransport for AddressTransport {
             self.resolver.as_ref(),
         )
         .await
-        .map_err(|message| {
-            refused(if message.is_empty() {
+        .map_err(|refusal| {
+            refused(if refusal.words.is_empty() {
                 format!("{} could not be reached.", self.tool_name)
             } else {
-                message
+                refusal.words
             })
         })?;
         let mut pinned: Vec<IpAddr> = Vec::new();

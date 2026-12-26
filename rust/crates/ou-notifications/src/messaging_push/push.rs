@@ -409,7 +409,7 @@ fn relay_error(status_code: u16, text: &str) -> MessagingError {
 
 /// A transport failure talking to Expo, with every push token in it scrubbed.
 pub(super) fn expo_transport_error(error: reqwest::Error) -> MessagingError {
-    MessagingError::Transport(scrub_expo_push_tokens(&error.to_string()))
+    unanswered(&error, scrub_expo_push_tokens(&error.to_string()))
 }
 
 /// How long the push relay may take to answer (Node `PUSH_RELAY_SEND_TIMEOUT_MS`): longer

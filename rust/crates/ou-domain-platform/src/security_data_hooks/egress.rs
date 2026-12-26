@@ -88,8 +88,8 @@ impl Egress {
             policy,
             self.resolver.as_ref(),
         )
-        .await
-        .map(|_| ())
+        .await?;
+        Ok(())
     }
 }
 

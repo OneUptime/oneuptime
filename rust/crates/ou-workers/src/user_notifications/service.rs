@@ -441,13 +441,11 @@ impl UserNotificationService {
             {
                 Self::record_summary_outcome(
                     summary,
-                    &ChannelDeliveryOutcome {
-                        sent: true,
-                        log_status: "Deferred".to_string(),
-                        status_message: "Deferred to email rollup.".to_string(),
-                        provider_id: None,
-                        cost_cents: 0,
-                    },
+                    &ChannelDeliveryOutcome::taken(
+                        "Deferred",
+                        "Deferred to email rollup.".to_string(),
+                        None,
+                    ),
                 );
                 continue;
             }
@@ -745,18 +743,7 @@ impl UserNotificationService {
                 Utc::now(),
             )
             .await;
-            let out = ChannelDeliveryOutcome {
-                sent: delivery.delivered,
-                log_status: if delivery.delivered {
-                    "Success".to_string()
-                } else {
-                    "Error".to_string()
-                },
-                status_message: delivery.status_message,
-                provider_id: delivery.mqtt_topic,
-                cost_cents: 0,
-            };
-            Self::record_summary_outcome(summary, &out);
+            Self::record_summary_outcome(summary, &delivery.into());
         }
     }
 

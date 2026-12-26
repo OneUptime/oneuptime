@@ -23,6 +23,7 @@ use ou_db_pg::{
 };
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_model_hooks::DashboardUrl;
+use ou_notifications::another_try::AnotherTry;
 use ou_notifications::custom_channel::{
     build_custom_channel_notification_payload, build_custom_channel_page_payload,
     build_custom_channel_test_payload, build_personal_webhook_payload, next_custom_channel_health,
@@ -1582,6 +1583,7 @@ async fn push_support_vapid_transports_and_dead_device_pg() -> TestResult {
             via_relay,
             server_failure: None,
             error_code: code.map(str::to_owned),
+            another_try: AnotherTry::Never,
         };
         let _ = push_provider(&res);
         let _ = push_failure_reason(&res);

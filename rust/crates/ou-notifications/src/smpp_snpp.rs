@@ -20,7 +20,7 @@ use crate::smpp_encoding::{segment_sms_message, SmppEncodedMessage};
 use crate::smpp_session::{
     SmppAccount, SmppBindMode, SmppReceipts, ENQUIRE_LINK_INTERVAL, RESPONSE_TIMEOUT,
 };
-use crate::voice_sms::{allowed_target, TelephonyError};
+use crate::voice_sms::{allowed_target, target_error, TelephonyError};
 use ou_delivery_ledger::DeliveryConfig;
 use ou_http_kit::{node_tls_config, node_tls_config_trusting, CertificateCheck};
 
@@ -809,14 +809,14 @@ pub async fn send_snpp_page(
     let tcp = tokio::time::timeout(req.timeout, TcpStream::connect(addr))
         .await
         .map_err(|_| {
-            TelephonyError::Transport(format!(
+            TelephonyError::NotReached(format!(
                 "SNPP connection to {}:{} failed (Connection timed out after {}ms).",
                 req.host,
                 req.port,
                 req.timeout.as_millis()
             ))
         })?
-        .map_err(|e| TelephonyError::Transport(format!("SNPP connect failed: {e}")))?;
+        .map_err(|e| TelephonyError::NotReached(format!("SNPP connect failed: {e}")))?;
 
     // Each answer of the server is waited for the account's timeout, as Node's `readLine`.
     if req.use_tls {
@@ -865,7 +865,7 @@ pub(crate) async fn resolve_validated_tcp_target(
     let called = format!("{label} server");
     let (_, addresses) = allowed_target(policy, &called, &url)
         .await
-        .map_err(TelephonyError::Validation)?;
+        .map_err(|refusal| target_error(&refusal, refusal.words.clone()))?;
     addresses
         .first()
         .map(|address| SocketAddr::new(*address, port))
@@ -895,7 +895,7 @@ pub(crate) async fn wrap_tls_trusting(
         Some(pem) => node_tls_config_trusting(check, pem),
         None => node_tls_config(check),
     }
-    .map_err(|e| TelephonyError::Transport(format!("{label}: TLS config failed: {e}")))?;
+    .map_err(|e| TelephonyError::NotReached(format!("{label}: TLS config failed: {e}")))?;
     config.alpn_protocols.clear();
     let connector = TlsConnector::from(Arc::new(config));
     // An IPv6 address without its brackets (`cleanHost`).
@@ -909,8 +909,8 @@ pub(crate) async fn wrap_tls_trusting(
     })?;
     tokio::time::timeout(timeout, connector.connect(server_name, tcp))
         .await
-        .map_err(|_| TelephonyError::Transport(format!("{label}: TLS handshake timed out")))?
-        .map_err(|e| TelephonyError::Transport(format!("{label}: TLS handshake failed: {e}")))
+        .map_err(|_| TelephonyError::NotReached(format!("{label}: TLS handshake timed out")))?
+        .map_err(|e| TelephonyError::NotReached(format!("{label}: TLS handshake failed: {e}")))
 }
 
 #[cfg(test)]

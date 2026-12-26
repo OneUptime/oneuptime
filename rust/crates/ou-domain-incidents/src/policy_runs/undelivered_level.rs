@@ -10,8 +10,9 @@
 //! Only on what is certain, since paging is what wakes somebody up:
 //!
 //! - every person's page at the level is done (Completed, or ended in Error) and was not
-//!   answered; every notification of those pages ended undelivered, at least one of them -
-//!   never the stuck check's verdict, which a send that finishes late writes over;
+//!   answered; every notification of those pages ended undelivered, at least one of them, or
+//!   did not go out yet and waits for its next try - never the stuck check's verdict, which a
+//!   send that finishes late writes over;
 //! - the level reached somebody as it paged: one that did not moved on at once already;
 //! - the run is still on that level, in the same pass, has finished paging it, and its wait
 //!   has not run out;
@@ -25,6 +26,7 @@
 use crate::escalation::{
     EscalationEngine, LevelWait, NotDeliveredLevel, PAGING_LEVEL_MESSAGE_START,
 };
+use crate::live_notifications::waits_for_its_next_try;
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, read_run, PendingRunRow, RecordLifecycleState,
 };
@@ -58,10 +60,13 @@ struct Notification {
 }
 
 impl Notification {
-    /// Whether it ended undelivered (`isOnCallNotificationNotDelivered`): an Error that is not
-    /// the stuck check's verdict.
+    /// Whether it did not reach the person (`isOnCallNotificationNotDelivered`): an Error that is
+    /// not the stuck check's verdict, or one that did not go out so far and is tried again. A
+    /// level does not wait for a provider that is away.
     fn is_not_delivered(&self) -> bool {
-        self.status == "Error" && !is_stuck_verdict(self.status_message.as_deref())
+        let line = self.status_message.as_deref();
+        (self.status == "Error" && !is_stuck_verdict(line))
+            || waits_for_its_next_try(Some(&self.status), line)
     }
 }
 

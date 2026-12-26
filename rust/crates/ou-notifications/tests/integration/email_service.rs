@@ -56,6 +56,7 @@ struct FakeStore {
     block_reads: AtomicUsize,
     fail_email_log: AtomicBool,
     fail_result: AtomicBool,
+    fail_settings: AtomicBool,
     fail_server_log: AtomicBool,
 }
 
@@ -67,6 +68,9 @@ fn broken(what: &str) -> DbError {
 impl EmailStore for FakeStore {
     async fn saved_server_email_settings(&self) -> Result<Option<ServerEmailSettings>, DbError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
+        if self.fail_settings.load(Ordering::SeqCst) {
+            return Err(DbError::Database("connection reset by peer".to_owned()));
+        }
         Ok(self.saved.lock().clone())
     }
 
@@ -587,6 +591,7 @@ async fn a_failure_is_kept_in_nodes_words_and_thrown_again() -> TestResult {
         ),
     ];
     for (failure, status, code) in cases {
+        let is_told = !failure.another_try().is_due();
         let h = harness(ServerEmailEnvironmentReading::default());
         h.transports.answer(Err(failure));
         let error = h
@@ -605,7 +610,12 @@ async fn a_failure_is_kept_in_nodes_words_and_thrown_again() -> TestResult {
         assert!(logs[0]
             .status_message
             .starts_with(&status[..status.len().min(490)]));
-        assert!(!h.store.results.lock()[0].1);
+        // The page is told of a refusal, and not of what may go out another time.
+        let results = h.store.results.lock().clone();
+        assert_eq!(
+            results.first().map(|result| result.1),
+            is_told.then_some(false)
+        );
     }
     Ok(())
 }
@@ -634,34 +644,30 @@ async fn a_mail_server_its_settings_refuse_is_kept_as_not_sent() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_log_that_cannot_be_written_fails_the_send_as_nodes_does() -> TestResult {
-    // The Email Log row of a sent email fails: Node's catch keeps the failure.
-    let h = harness(ServerEmailEnvironmentReading::default());
-    h.store.fail_email_log.store(true, Ordering::SeqCst);
-    let error = h
-        .service
-        .send(
-            &email("<p>Hi</p>"),
-            &for_project(Some(project_server(MailTransportType::Postmark))),
-        )
-        .await
-        .err()
-        .ok_or("sent")?;
-    assert!(matches!(error, EmailSendError::Store(_)), "{error:?}");
-    let results = h.store.results.lock().clone();
-    assert_eq!(
-        results,
-        vec![(
-            TIMELINE.to_string(),
-            false,
-            "The Email Log could not be written.".to_string()
-        )]
-    );
-    assert_eq!(h.store.email_logs.lock().len(), 2);
+async fn an_email_the_mail_service_took_is_sent_whatever_can_be_written_of_it() -> TestResult {
+    for (log_fails, result_fails) in [(true, false), (false, true), (true, true)] {
+        let h = harness(ServerEmailEnvironmentReading::default());
+        h.store.fail_email_log.store(log_fails, Ordering::SeqCst);
+        h.store.fail_result.store(result_fails, Ordering::SeqCst);
+        h.service
+            .send(
+                &email("<p>Hi</p>"),
+                &for_project(Some(project_server(MailTransportType::Postmark))),
+            )
+            .await?;
+        assert_eq!(h.transports.sent.lock().len(), 1);
+        let logs = h.store.email_logs.lock().clone();
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].status, MailStatus::Success);
+        let results = h.store.results.lock().clone();
+        assert_eq!(results.len(), 1);
+        assert!(results[0].1, "{results:?}");
+    }
 
-    // The page's timeline fails while a failure is kept: that failure is thrown.
+    // One that was refused says why, whatever can be written of that.
     let h = harness(ServerEmailEnvironmentReading::default());
     h.store.fail_result.store(true, Ordering::SeqCst);
+    h.store.fail_email_log.store(true, Ordering::SeqCst);
     h.transports.answer(Err(mail_failure("Refused.", false)));
     let error = h
         .service
@@ -672,8 +678,9 @@ async fn a_log_that_cannot_be_written_fails_the_send_as_nodes_does() -> TestResu
         .await
         .err()
         .ok_or("sent")?;
-    assert_eq!(error.to_string(), "The timeline could not be written.");
-    assert!(h.store.email_logs.lock().is_empty());
+    assert_eq!(error.to_string(), "Refused.");
+    assert_eq!(h.store.results.lock().len(), 1);
+    assert_eq!(h.store.email_logs.lock().len(), 1);
 
     // The server's own log never fails a send.
     let h = harness(ServerEmailEnvironmentReading::default());
@@ -683,6 +690,62 @@ async fn a_log_that_cannot_be_written_fails_the_send_as_nodes_does() -> TestResu
         .send(&email("<p>Hi</p>"), &EmailSendOptions::default())
         .await?;
     assert_eq!(h.store.server_logs.lock().len(), 1);
+    Ok(())
+}
+
+/// A page's email that may go out another time says nothing on the page: who sent it tries it
+/// again, and until then the page reads that. One that is refused for good is written there.
+#[tokio::test]
+async fn a_pages_email_is_an_error_only_when_no_other_try_can_help() -> TestResult {
+    let refused = |code: u16| EmailError::Smtp {
+        response_code: Some(code),
+        response: String::new(),
+        message: format!("The mail server answered {code}."),
+        refused_inline_images: false,
+    };
+    for (failure, is_told) in [
+        (refused(451), false),
+        (
+            EmailError::Transport("SMTP connect: refused".to_string()),
+            false,
+        ),
+        (
+            EmailError::Unanswered("SMTP read error: timed out".to_string()),
+            false,
+        ),
+        (refused(550), true),
+        (EmailError::OAuth("invalid_client".to_string()), true),
+    ] {
+        let h = harness(ServerEmailEnvironmentReading::default());
+        let words = failure.to_string();
+        h.transports.answer(Err(failure));
+        let sent = h
+            .service
+            .send(
+                &email("<p>Hi</p>"),
+                &for_project(Some(project_server(MailTransportType::Smtp))),
+            )
+            .await;
+        assert!(sent.is_err(), "{words}");
+        assert_eq!(
+            h.store.results.lock().len(),
+            usize::from(is_told),
+            "{words}"
+        );
+        // The project's Email Log keeps each try.
+        assert_eq!(h.store.email_logs.lock()[0].status, MailStatus::Error);
+    }
+
+    // The server's settings could not be read: nothing was handed to anybody.
+    let h = harness(ServerEmailEnvironmentReading::default());
+    h.store.fail_settings.store(true, Ordering::SeqCst);
+    let sent = h
+        .service
+        .send(&email("<p>Hi</p>"), &for_project(None))
+        .await;
+    let error = sent.err().ok_or("sent")?;
+    assert!(error.another_try().is_due(), "{error}");
+    assert!(h.store.results.lock().is_empty());
     Ok(())
 }
 

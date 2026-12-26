@@ -230,6 +230,24 @@ impl PagingFeed {
         let before = status_before.map(|before| (id, before.to_string()));
         notifications_status_written(self.deps(), &[id], status, before.as_slice()).await;
     }
+
+    /// The first try of the notification `id` failed, and it is tried again: told of now like one
+    /// that could not be sent.
+    pub(crate) async fn notification_waits(&self, id: Uuid) {
+        self.tell_of(id, OnCallPageNotificationEvent::Failed).await;
+    }
+
+    /// The notification `id`, told of as one that could not be sent, went out with a later try.
+    pub(crate) async fn notification_went_out_after_all(&self, id: Uuid) {
+        self.tell_of(id, OnCallPageNotificationEvent::SentLater)
+            .await;
+    }
+
+    async fn tell_of(&self, id: Uuid, event: OnCallPageNotificationEvent) {
+        for notification in read_notifications(&self.pool, &[id]).await {
+            add_notification_row_to_feed(self.deps(), &notification, event).await;
+        }
+    }
 }
 
 #[async_trait]

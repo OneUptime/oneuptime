@@ -261,6 +261,8 @@ async fn token_error(
         .await
     {
         Err(EmailError::OAuth(message)) => Ok(message),
+        // Said of what may be answered another time.
+        Err(EmailError::SignInNotAnswered(message)) => Ok(format!("for now: {message}")),
         other => Err(format!("expected an OAuth error, got {other:?}").into()),
     }
 }
@@ -287,7 +289,7 @@ async fn a_refused_token_request_reports_the_endpoints_words() -> TestResult {
     );
     assert_eq!(
         token_error(503, text).await?,
-        "token endpoint returned HTTP 503: Service Unavailable"
+        "for now: token endpoint returned HTTP 503: Service Unavailable"
     );
     Ok(())
 }
@@ -302,10 +304,10 @@ async fn a_token_answer_without_a_token_is_an_error() -> TestResult {
     }
     assert!(token_error(200, not_json)
         .await?
-        .starts_with("invalid token JSON:"));
+        .starts_with("for now: invalid token JSON:"));
     assert_eq!(
         token_error(200, empty_token).await?,
-        "token response missing access_token"
+        "for now: token response missing access_token"
     );
     Ok(())
 }
@@ -317,7 +319,10 @@ async fn an_unreachable_token_endpoint_is_an_error() -> TestResult {
     let result = service
         .get_access_token(&client_credentials(&url, "secret"))
         .await;
-    assert!(matches!(result, Err(EmailError::OAuth(_))), "{result:?}");
+    assert!(
+        matches!(result, Err(EmailError::SignInNotAnswered(_))),
+        "{result:?}"
+    );
     Ok(())
 }
 
@@ -487,7 +492,7 @@ async fn default_oauth_service_blocks_ssrf_token_urls() -> TestResult {
                 || words.starts_with("Could not resolve oauth token url host ")
         };
         assert!(
-            matches!(&res, Err(EmailError::OAuth(words)) if is_refusal(words)),
+            matches!(&res, Err(EmailError::OAuth(words) | EmailError::SignInNotAnswered(words)) if is_refusal(words)),
             "expected a refusal of {blocked_url}, got {res:?}"
         );
     }

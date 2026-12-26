@@ -93,9 +93,12 @@ pub enum TeamsError {
     /// Inbound Azure Bot Service JWT authentication failed.
     #[error("Bot Framework JWT verification failed: {0}")]
     InvalidBotToken(String),
-    /// Bot / Graph OAuth2 token acquisition failed.
+    /// Microsoft Entra ID refused to sign the app in.
     #[error("Microsoft Entra ID token exchange failed: {0}")]
     TokenExchange(String),
+    /// Microsoft Entra ID was not reached, was busy or answered without a token.
+    #[error("Microsoft Entra ID token exchange failed: {0}")]
+    SignInNotAnswered(String),
     /// Teams HTTP API returned an error status.
     #[error("Microsoft Teams API returned HTTP {status_code}: {message}")]
     Api {

@@ -10,14 +10,11 @@ use ou_notifications::messaging_push::{
 // A project's paid messaging - its channel switches, its balance and what each message costs -
 // which the Notification service's internal send routes and the workflows check too.
 use super::*;
-use ou_notifications::project_messaging::{
-    check_project_channel_gate_with_notice, deduct_project_messaging_balance, ChannelGateOutcome,
-    PaidMessagingChannel,
-};
+use ou_notifications::project_messaging::{deduct_project_messaging_balance, PaidMessagingChannel};
 use ou_notifications::push_receipts::{ExpoPushReceiptQueue, PendingExpoPushReceipt};
 use ou_notifications::push_support::{
     deactivate_gone_push_device, push_failure_reason, push_provider, send_push_to_device,
-    DevicePushMessage,
+    DevicePushMessage, SinglePushDispatchResult,
 };
 use ou_notifications::sending_health::{
     record_server_sending_outcome, ServerSendingChannel, ServerSendingOutcome,
@@ -147,6 +144,7 @@ impl ChannelDispatcher {
             )
             .await;
         delivery.end_as_sent(outcome.sent);
+        self.tell_page(about, &outcome).await;
         outcome
     }
 
@@ -169,7 +167,7 @@ impl ChannelDispatcher {
         {
             self.load_or_create_vapid_keys().await
         } else {
-            None
+            Ok(None)
         };
         let msg = DevicePushMessage {
             device_token: &device_token,
@@ -187,16 +185,21 @@ impl ChannelDispatcher {
             badge: presentation.badge.as_deref(),
             require_interaction: presentation.require_interaction,
         };
-        let dispatch = send_push_to_device(
-            &msg,
-            &self.expo_push_client,
-            vapid_keys.as_ref(),
-            &self.vapid_subject,
-            self.enforce_web_push_allowlist,
-            &self.webhook_ssrf_policy,
-        )
-        .outside()
-        .await;
+        let dispatch = match vapid_keys {
+            Ok(vapid_keys) => {
+                send_push_to_device(
+                    &msg,
+                    &self.expo_push_client,
+                    vapid_keys.as_ref(),
+                    &self.vapid_subject,
+                    self.enforce_web_push_allowlist,
+                    &self.webhook_ssrf_policy,
+                )
+                .outside()
+                .await
+            }
+            Err(error) => SinglePushDispatchResult::without_browser_keys(&error),
+        };
 
         delivery.set_provider(push_provider(&dispatch));
         delivery.set_failure_reason(push_failure_reason(&dispatch));
@@ -274,19 +277,13 @@ impl ChannelDispatcher {
             let _ = record_server_sending_outcome(&self.pool, &outcome).await;
         }
 
-        if let Some(tid) = about.user_on_call_log_timeline_id {
-            let tl_status = if sent { "Sent" } else { "Error" };
-            let _ = self
-                .record_send_result(tid, tl_status, &status_message)
-                .await;
-        }
-
         ChannelDeliveryOutcome {
             sent,
             log_status: log_status.to_string(),
             status_message,
             provider_id,
             cost_cents: 0,
+            another_try: dispatch.another_try,
         }
     }
 
@@ -322,6 +319,7 @@ impl ChannelDispatcher {
             )
             .await;
         delivery.end_as_sent(outcome.sent);
+        self.tell_page(about, &outcome).await;
         outcome
     }
 
@@ -343,26 +341,23 @@ impl ChannelDispatcher {
         let cost_cents = self.costs.whatsapp_default_cents;
         let should_charge = self.billing_enabled;
 
-        if let Some(blocked) = self
-            .check_whatsapp_project_gate(
-                to_number,
-                rendered_preview,
-                cost_cents,
-                should_charge,
-                about,
-                delivery,
-            )
+        let channel = PaidMessagingChannel::WhatsApp;
+        if let Some((log_status, not_sent)) = self
+            .held_for_project(channel, cost_cents, should_charge, about, delivery)
             .await
         {
-            return blocked;
+            return self
+                .unsent_whatsapp(to_number, rendered_preview, log_status, not_sent, about)
+                .await;
         }
 
-        let (access_token, phone_number_id) = match self
-            .load_whatsapp_credentials(to_number, rendered_preview, about)
-            .await
-        {
+        let (access_token, phone_number_id) = match self.load_whatsapp_credentials().await {
             Ok(creds) => creds,
-            Err(outcome) => return outcome,
+            Err(not_sent) => {
+                return self
+                    .unsent_whatsapp(to_number, rendered_preview, "Error", not_sent, about)
+                    .await
+            }
         };
 
         let log_id = self
@@ -431,15 +426,9 @@ impl ChannelDispatcher {
                     &ServerSendingOutcome::success(ServerSendingChannel::WhatsApp),
                 )
                 .await;
-                if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = self.record_send_result(tid, "Sent", &msg).await;
-                }
                 ChannelDeliveryOutcome {
-                    sent: true,
-                    log_status: "Sent".to_string(),
-                    status_message: msg,
-                    provider_id: Some(msg_id),
                     cost_cents: charged,
+                    ..ChannelDeliveryOutcome::taken("Sent", msg, Some(msg_id))
                 }
             }
             Err(err) => {
@@ -470,16 +459,11 @@ impl ChannelDispatcher {
                         .await;
                     }
                 }
-                if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = self.record_send_result(tid, "Error", &msg).await;
-                }
-                ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Error".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                }
+                let not_sent = NotSent {
+                    why: msg,
+                    another_try: err.another_try(),
+                };
+                ChannelDeliveryOutcome::unsent("Error", not_sent)
             }
         };
         if let Some(id) = log_id.filter(|id| !id.is_nil()) {
@@ -488,132 +472,33 @@ impl ChannelDispatcher {
         outcome
     }
 
-    async fn check_whatsapp_project_gate(
+    /// Logs a WhatsApp message that was handed to nobody.
+    async fn unsent_whatsapp(
         &self,
         to_number: &str,
-        rendered_preview: &str,
-        cost_cents: i32,
-        should_charge: bool,
+        message_text: &str,
+        log_status: &str,
+        not_sent: NotSent,
         about: &NotificationAbout,
-        delivery: &mut DeliveryDispatch,
-    ) -> Option<ChannelDeliveryOutcome> {
-        let pid = about.project_id?;
-        match check_project_channel_gate_with_notice(
-            &self.pool,
-            pid,
-            PaidMessagingChannel::WhatsApp,
-            cost_cents,
-            should_charge,
-            self.mail_service.as_ref(),
-            &self.public_base_url,
-        )
-        .await
-        {
-            Ok(ChannelGateOutcome::Allowed) => None,
-            Ok(ChannelGateOutcome::ProjectBlocked) => {
-                let msg = "Project is blocked.".to_string();
-                let _ = self
-                    .insert_whatsapp_log(
-                        &WhatsAppLogEntry {
-                            to_number,
-                            from_number: None,
-                            message_text: rendered_preview,
-                            status: "Error",
-                            status_message: &msg,
-                            cost_cents: 0,
-                            whatsapp_message_id: None,
-                            attempts: 0,
-                        },
-                        about,
-                    )
-                    .await;
-                self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
-                    .await;
-                Some(ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Error".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                })
-            }
-            Ok(ChannelGateOutcome::ChannelDisabled(msg)) => {
-                let _ = self
-                    .insert_whatsapp_log(
-                        &WhatsAppLogEntry {
-                            to_number,
-                            from_number: None,
-                            message_text: rendered_preview,
-                            status: "Error",
-                            status_message: &msg,
-                            cost_cents: 0,
-                            whatsapp_message_id: None,
-                            attempts: 0,
-                        },
-                        about,
-                    )
-                    .await;
-                self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
-                    .await;
-                Some(ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Error".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                })
-            }
-            Ok(ChannelGateOutcome::LowBalance { .. }) => {
-                let msg = PaidMessagingChannel::WhatsApp
-                    .low_balance_message()
-                    .to_string();
-                let _ = self
-                    .insert_whatsapp_log(
-                        &WhatsAppLogEntry {
-                            to_number,
-                            from_number: None,
-                            message_text: rendered_preview,
-                            status: "Low Balance",
-                            status_message: &msg,
-                            cost_cents: 0,
-                            whatsapp_message_id: None,
-                            attempts: 0,
-                        },
-                        about,
-                    )
-                    .await;
-                self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
-                    .await;
-                Some(ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Low Balance".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                })
-            }
-            Err(err) => {
-                let msg = clip_text(&err.to_string(), MAX_STATUS_MSG_LEN);
-                if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = self.record_send_result(tid, "Error", &msg).await;
-                }
-                Some(ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Error".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                })
-            }
+    ) -> ChannelDeliveryOutcome {
+        let entry = WhatsAppLogEntry {
+            to_number,
+            from_number: None,
+            message_text,
+            status: log_status,
+            status_message: &not_sent.why,
+            cost_cents: 0,
+            whatsapp_message_id: None,
+            attempts: 0,
+        };
+        if let Err(error) = self.insert_whatsapp_log(&entry, about).await {
+            tracing::warn!(%error, "Could not log a WhatsApp message that was not sent: {}", not_sent.why);
         }
+        ChannelDeliveryOutcome::unsent(log_status, not_sent)
     }
 
-    async fn load_whatsapp_credentials(
-        &self,
-        to_number: &str,
-        rendered_preview: &str,
-        about: &NotificationAbout,
-    ) -> Result<(String, String), ChannelDeliveryOutcome> {
+    /// The access token and the number's id of the server's WhatsApp account.
+    async fn load_whatsapp_credentials(&self) -> Result<(String, String), NotSent> {
         let creds: Option<(Option<String>, Option<String>)> = sqlx::query_as(
             r#"SELECT "metaWhatsAppAccessToken", "metaWhatsAppPhoneNumberId"
                FROM "GlobalConfig"
@@ -622,44 +507,16 @@ impl ChannelDispatcher {
         .bind(GLOBAL_CONFIG_ID)
         .fetch_optional(&self.pool)
         .await
-        .ok()
-        .flatten();
-
-        let err_msg = match creds {
-            Some((tok, pid)) => match (
-                self.decrypt_secret(tok),
-                pid.filter(|s| !s.trim().is_empty()),
-            ) {
-                (Some(t), Some(p)) => return Ok((t, p)),
-                _ => "WhatsApp credentials are incomplete.".to_string(),
-            },
-            None => "WhatsApp is not configured.".to_string(),
-        };
-        let _ = self
-            .insert_whatsapp_log(
-                &WhatsAppLogEntry {
-                    to_number,
-                    from_number: None,
-                    message_text: rendered_preview,
-                    status: "Error",
-                    status_message: &err_msg,
-                    cost_cents: 0,
-                    whatsapp_message_id: None,
-                    attempts: 0,
-                },
-                about,
-            )
-            .await;
-        if let Some(tid) = about.user_on_call_log_timeline_id {
-            let _ = self.record_send_result(tid, "Error", &err_msg).await;
-        }
-        Err(ChannelDeliveryOutcome {
-            sent: false,
-            log_status: "Error".to_string(),
-            status_message: err_msg,
-            provider_id: None,
-            cost_cents: 0,
-        })
+        .map_err(|error| {
+            NotSent::for_now(format!(
+                "Could not read this server's WhatsApp settings: {error}"
+            ))
+        })?;
+        let (token, number_id) =
+            creds.ok_or_else(|| NotSent::for_good("WhatsApp is not configured."))?;
+        self.decrypt_secret(token)
+            .zip(number_id.filter(|id| !id.trim().is_empty()))
+            .ok_or_else(|| NotSent::for_good("WhatsApp credentials are incomplete."))
     }
 
     async fn insert_whatsapp_log(
@@ -745,6 +602,7 @@ impl ChannelDispatcher {
             .send_telegram_measured(chat_id, message_text, parse_mode, about, &mut delivery)
             .await;
         delivery.end_as_sent(outcome.sent);
+        self.tell_page(about, &outcome).await;
         outcome
     }
 
@@ -761,187 +619,22 @@ impl ChannelDispatcher {
         // Telegram is free by default unless a per-message cost is configured.
         let should_charge = self.billing_enabled && cost_cents > 0;
 
-        if let Some(pid) = about.project_id {
-            match check_project_channel_gate_with_notice(
-                &self.pool,
-                pid,
-                PaidMessagingChannel::Telegram,
-                cost_cents,
-                should_charge,
-                self.mail_service.as_ref(),
-                &self.public_base_url,
-            )
+        let channel = PaidMessagingChannel::Telegram;
+        if let Some((log_status, not_sent)) = self
+            .held_for_project(channel, cost_cents, should_charge, about, delivery)
             .await
-            {
-                Ok(ChannelGateOutcome::Allowed) => {}
-                Ok(ChannelGateOutcome::ProjectBlocked) => {
-                    let msg = "Project is blocked.".to_string();
-                    let _ = self
-                        .insert_telegram_log(
-                            &TelegramLogEntry {
-                                to_chat_id: chat_id,
-                                from_bot_username: None,
-                                message_text,
-                                status: "Error",
-                                status_message: &msg,
-                                cost_cents: 0,
-                                telegram_message_id: None,
-                                attempts: 0,
-                            },
-                            about,
-                        )
-                        .await;
-                    self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
-                        .await;
-                    return ChannelDeliveryOutcome {
-                        sent: false,
-                        log_status: "Error".to_string(),
-                        status_message: msg,
-                        provider_id: None,
-                        cost_cents: 0,
-                    };
-                }
-                Ok(ChannelGateOutcome::ChannelDisabled(msg)) => {
-                    let _ = self
-                        .insert_telegram_log(
-                            &TelegramLogEntry {
-                                to_chat_id: chat_id,
-                                from_bot_username: None,
-                                message_text,
-                                status: "Error",
-                                status_message: &msg,
-                                cost_cents: 0,
-                                telegram_message_id: None,
-                                attempts: 0,
-                            },
-                            about,
-                        )
-                        .await;
-                    self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
-                        .await;
-                    return ChannelDeliveryOutcome {
-                        sent: false,
-                        log_status: "Error".to_string(),
-                        status_message: msg,
-                        provider_id: None,
-                        cost_cents: 0,
-                    };
-                }
-                Ok(ChannelGateOutcome::LowBalance { .. }) => {
-                    let msg = PaidMessagingChannel::Telegram
-                        .low_balance_message()
-                        .to_string();
-                    let _ = self
-                        .insert_telegram_log(
-                            &TelegramLogEntry {
-                                to_chat_id: chat_id,
-                                from_bot_username: None,
-                                message_text,
-                                status: "Low Balance",
-                                status_message: &msg,
-                                cost_cents: 0,
-                                telegram_message_id: None,
-                                attempts: 0,
-                            },
-                            about,
-                        )
-                        .await;
-                    self.record_not_sent(delivery, about.user_on_call_log_timeline_id, &msg)
-                        .await;
-                    return ChannelDeliveryOutcome {
-                        sent: false,
-                        log_status: "Low Balance".to_string(),
-                        status_message: msg,
-                        provider_id: None,
-                        cost_cents: 0,
-                    };
-                }
-                Err(err) => {
-                    let msg = clip_text(&err.to_string(), MAX_STATUS_MSG_LEN);
-                    if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = self.record_send_result(tid, "Error", &msg).await;
-                    }
-                    return ChannelDeliveryOutcome {
-                        sent: false,
-                        log_status: "Error".to_string(),
-                        status_message: msg,
-                        provider_id: None,
-                        cost_cents: 0,
-                    };
-                }
-            }
+        {
+            return self
+                .unsent_telegram(chat_id, message_text, log_status, not_sent, about)
+                .await;
         }
 
-        let cfg_row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-            r#"SELECT "telegramBotToken", "telegramBotUsername"
-               FROM "GlobalConfig"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(GLOBAL_CONFIG_ID)
-        .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten();
-
-        let (bot_token, bot_username) = match cfg_row {
-            Some((tok, uname)) => match self.decrypt_secret(tok) {
-                Some(t) => (t, uname),
-                None => {
-                    let msg = "Telegram bot token is not configured.".to_string();
-                    let _ = self
-                        .insert_telegram_log(
-                            &TelegramLogEntry {
-                                to_chat_id: chat_id,
-                                from_bot_username: None,
-                                message_text,
-                                status: "Error",
-                                status_message: &msg,
-                                cost_cents: 0,
-                                telegram_message_id: None,
-                                attempts: 0,
-                            },
-                            about,
-                        )
-                        .await;
-                    if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = self.record_send_result(tid, "Error", &msg).await;
-                    }
-                    return ChannelDeliveryOutcome {
-                        sent: false,
-                        log_status: "Error".to_string(),
-                        status_message: msg,
-                        provider_id: None,
-                        cost_cents: 0,
-                    };
-                }
-            },
-            None => {
-                let msg = "Telegram bot token is not configured.".to_string();
-                let _ = self
-                    .insert_telegram_log(
-                        &TelegramLogEntry {
-                            to_chat_id: chat_id,
-                            from_bot_username: None,
-                            message_text,
-                            status: "Error",
-                            status_message: &msg,
-                            cost_cents: 0,
-                            telegram_message_id: None,
-                            attempts: 0,
-                        },
-                        about,
-                    )
-                    .await;
-                if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = self.record_send_result(tid, "Error", &msg).await;
-                }
-                return ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Error".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                };
+        let (bot_token, bot_username) = match self.load_telegram_bot().await {
+            Ok(bot) => bot,
+            Err(not_sent) => {
+                return self
+                    .unsent_telegram(chat_id, message_text, "Error", not_sent, about)
+                    .await
             }
         };
 
@@ -981,15 +674,9 @@ impl ChannelDispatcher {
                     &ServerSendingOutcome::success(ServerSendingChannel::Telegram),
                 )
                 .await;
-                if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = self.record_send_result(tid, "Sent", &msg).await;
-                }
                 ChannelDeliveryOutcome {
-                    sent: true,
-                    log_status: "Sent".to_string(),
-                    status_message: msg,
-                    provider_id: Some(msg_id_str),
                     cost_cents: charged,
+                    ..ChannelDeliveryOutcome::taken("Sent", msg, Some(msg_id_str))
                 }
             }
             Err(err) => {
@@ -1019,18 +706,57 @@ impl ChannelDispatcher {
                         about,
                     )
                     .await;
-                if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = self.record_send_result(tid, "Error", &msg).await;
-                }
-                ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Error".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                }
+                let not_sent = NotSent {
+                    why: msg,
+                    another_try: err.another_try(),
+                };
+                ChannelDeliveryOutcome::unsent("Error", not_sent)
             }
         }
+    }
+
+    /// Logs a Telegram message that was handed to nobody.
+    async fn unsent_telegram(
+        &self,
+        to_chat_id: &str,
+        message_text: &str,
+        log_status: &str,
+        not_sent: NotSent,
+        about: &NotificationAbout,
+    ) -> ChannelDeliveryOutcome {
+        let entry = TelegramLogEntry {
+            to_chat_id,
+            from_bot_username: None,
+            message_text,
+            status: log_status,
+            status_message: &not_sent.why,
+            cost_cents: 0,
+            telegram_message_id: None,
+            attempts: 0,
+        };
+        if let Err(error) = self.insert_telegram_log(&entry, about).await {
+            tracing::warn!(%error, "Could not log a Telegram message that was not sent: {}", not_sent.why);
+        }
+        ChannelDeliveryOutcome::unsent(log_status, not_sent)
+    }
+
+    /// The token of the server's Telegram bot, and the bot's name when it is known.
+    async fn load_telegram_bot(&self) -> Result<(String, Option<String>), NotSent> {
+        let bot: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "telegramBotToken", "telegramBotUsername"
+               FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| {
+            NotSent::for_now(format!(
+                "Could not read this server's Telegram settings: {error}"
+            ))
+        })?;
+        bot.and_then(|(token, username)| Some((self.decrypt_secret(token)?, username)))
+            .ok_or_else(|| NotSent::for_good("Telegram bot token is not configured."))
     }
 
     async fn insert_telegram_log(
@@ -1147,6 +873,7 @@ impl ChannelDispatcher {
             .send_webhook_measured(webhook_url, secret, event_type, payload, about)
             .await;
         delivery.end_as_sent(outcome.sent);
+        self.tell_page(about, &outcome).await;
         outcome
     }
 
@@ -1180,9 +907,13 @@ impl ChannelDispatcher {
             )
             .outside()
             .await
-            .map_err(|e| e.to_string()),
-            Err(err) => Err(err),
+            .map_err(NotSent::from),
+            Err(refused) => Err(NotSent::from(refused)),
         };
+        let another_try = res.as_ref().map_or_else(
+            |not_sent| not_sent.another_try,
+            SignedWebhookDelivery::another_try,
+        );
 
         // The log is read by everyone who reads the project's notification logs, and a webhook's
         // address is its credential: the log keeps its scheme and host alone, and an error that
@@ -1224,7 +955,7 @@ impl ChannelDispatcher {
                     message,
                 )
             }
-            Err(err) => (false, "Error", None, None, 1, logged_error(&err)),
+            Err(NotSent { why, .. }) => (false, "Error", None, None, 1, logged_error(&why)),
         };
 
         if let Some(project_id) = about.project_id {
@@ -1277,19 +1008,13 @@ impl ChannelDispatcher {
             }
         }
 
-        if let Some(tid) = about.user_on_call_log_timeline_id {
-            let tl_status = if sent { "Sent" } else { "Error" };
-            let _ = self
-                .record_send_result(tid, tl_status, &status_message)
-                .await;
-        }
-
         ChannelDeliveryOutcome {
             sent,
             log_status: log_status.to_string(),
             status_message,
             provider_id: None,
             cost_cents: 0,
+            another_try,
         }
     }
 }

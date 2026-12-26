@@ -29,11 +29,12 @@ use ou_delivery_ledger::{
     CustomChannelIdentity, DeliveryConfig, DeliveryDispatch, DeliveryOutcome, DeliveryProvider,
 };
 use ou_http_kit::ssrf::SsrfPolicy;
+use ou_notifications::another_try::{AnotherTry, NotSent};
 use ou_notifications::blocked_projects::BlockedProjectCache;
 use ou_notifications::custom_channel::{
     record_custom_channel_health, send_custom_channel, webhook_ssrf_policy, CustomChannelConfig,
-    MqttChannelConfig, CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE, DEFAULT_MQTT_CLIENT_ID_PREFIX,
-    DEFAULT_MQTT_QOS, DEFAULT_MQTT_TOPIC_TEMPLATE,
+    CustomChannelDeliveryOutcome, MqttChannelConfig, CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE,
+    DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS, DEFAULT_MQTT_TOPIC_TEMPLATE,
 };
 use ou_notifications::email::EmailFileAttachment;
 use ou_notifications::email_log::{clip_text, EmailAbout};
@@ -41,8 +42,8 @@ use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEma
 use ou_notifications::email_store::{PgEmailStore, STUCK_NOTIFICATION_STATUS_MESSAGE};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::{
-    is_retryable_webhook_status, ExpoPushClient, SignedWebhookDelivery, TelegramClient,
-    WhatsAppClient,
+    is_retryable_webhook_status, ExpoPushClient, MessagingError, SignedWebhookDelivery,
+    TelegramClient, WhatsAppClient,
 };
 use ou_notifications::notification_records::NotificationRecords;
 // A project's paid messaging - its channel switches, its balance and what each message costs -
@@ -53,7 +54,8 @@ pub use ou_notifications::project_messaging::{
     PaidMessagingChannel,
 };
 use ou_notifications::push_support::{
-    build_expo_push_client, load_or_create_vapid_keys_with_pool, DEFAULT_VAPID_SUBJECT,
+    build_expo_push_client, load_or_create_vapid_keys_with_pool, VapidKeyPair,
+    DEFAULT_VAPID_SUBJECT,
 };
 use ou_notifications::router::stores::ProjectCallSmsConfigRecord;
 use ou_notifications::secret_messages::{without_answering_links, MESSAGE_NOT_LOGGED};
@@ -387,6 +389,62 @@ pub struct ChannelDeliveryOutcome {
     pub provider_id: Option<String>,
     /// Cost charged to the project in US cents (0 when unbilled or custom config).
     pub cost_cents: i32,
+    /// Whether a message that was not sent is worth another try.
+    pub another_try: AnotherTry,
+}
+
+impl ChannelDeliveryOutcome {
+    /// The provider took the message, and calls it `provider_id`.
+    fn taken(log_status: &str, status_message: String, provider_id: Option<String>) -> Self {
+        Self {
+            sent: true,
+            log_status: log_status.to_owned(),
+            status_message,
+            provider_id,
+            cost_cents: 0,
+            another_try: AnotherTry::Never,
+        }
+    }
+
+    /// The message did not go out.
+    fn unsent(log_status: &str, not_sent: NotSent) -> Self {
+        Self {
+            sent: false,
+            log_status: log_status.to_owned(),
+            status_message: not_sent.why,
+            provider_id: None,
+            cost_cents: 0,
+            another_try: not_sent.another_try,
+        }
+    }
+
+    /// What its page says of the message, sent or not.
+    ///
+    /// # Errors
+    ///
+    /// Why it was not sent.
+    pub fn result(self) -> Result<String, NotSent> {
+        if self.sent {
+            return Ok(self.status_message);
+        }
+        Err(NotSent {
+            why: self.status_message,
+            another_try: self.another_try,
+        })
+    }
+}
+
+impl From<CustomChannelDeliveryOutcome> for ChannelDeliveryOutcome {
+    fn from(delivery: CustomChannelDeliveryOutcome) -> Self {
+        if delivery.delivered {
+            return Self::taken("Success", delivery.status_message, delivery.mqtt_topic);
+        }
+        let not_sent = NotSent {
+            why: delivery.status_message,
+            another_try: delivery.another_try,
+        };
+        Self::unsent("Error", not_sent)
+    }
 }
 
 /// Optimistically transitions a `"UserOnCallLogTimeline"` row from `'Sending'`
@@ -476,11 +534,14 @@ pub trait SendResultObserver: Send + Sync + fmt::Debug {
     async fn send_result_written(&self, timeline_id: Uuid, status: &str, status_before: &str);
 }
 
-/// The words of a call's or an SMS's failure, `delivery` told why it failed as OneUptime
-/// Health > Delivery counts it (Twilio's code, or the HTTP status a provider answered).
-fn failed_with(delivery: &mut DeliveryDispatch, error: &TelephonyError) -> String {
+/// Why a call or an SMS was not taken, `delivery` told it as OneUptime Health > Delivery counts
+/// it (Twilio's code, or the HTTP status a provider answered).
+fn failed_with(delivery: &mut DeliveryDispatch, error: &TelephonyError) -> NotSent {
     delivery.set_failure_reason(telephony_failure_reason(error));
-    error.to_string()
+    NotSent {
+        why: error.to_string(),
+        another_try: error.another_try(),
+    }
 }
 
 /// The channel a direct message to a person in `workspace_type` is counted on, or `None` for
@@ -732,10 +793,25 @@ impl ChannelDispatcher {
             .bind(cid)
             .fetch_optional(&self.pool)
             .await
-            .ok()
-            .flatten()
         } else {
-            None
+            Ok(None)
+        };
+        let db_row = match db_row {
+            Ok(row) => row,
+            Err(error) if !webhook_url.trim().is_empty() => {
+                tracing::warn!(
+                    "[CustomChannel] The channel's settings could not be read, so its page goes \
+                     to the address it names: {error}"
+                );
+                None
+            }
+            Err(error) => {
+                let why = format!("Could not read the custom channel's settings: {error}");
+                return ChannelDeliveryOutcome::unsent(
+                    "Error",
+                    NotSent::for_now(clip_text(&why, MAX_STATUS_MSG_LEN)),
+                );
+            }
         };
 
         let (cfg, record_health) = if let (Some(cid), Some(row)) = (channel_id_opt, db_row) {
@@ -761,16 +837,11 @@ impl ChannelDispatcher {
                         Some(channel_name.as_str()),
                     ));
                 }
-                self.record_not_sent(&mut delivery, about.user_on_call_log_timeline_id, &msg)
-                    .await;
+                delivery.mark_not_sent();
                 delivery.end_untimed(DeliveryOutcome::NotSent);
-                return ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Error".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                };
+                let outcome = ChannelDeliveryOutcome::unsent("Error", NotSent::for_good(msg));
+                self.tell_page(about, &outcome).await;
+                return outcome;
             }
             let cfg = self.custom_channel_config_from_row(cid, &row);
             let prev_health = cfg.delivery_health.clone();
@@ -835,29 +906,10 @@ impl ChannelDispatcher {
             .await;
         }
 
-        if let Some(tid) = about.user_on_call_log_timeline_id {
-            let tl_status = if cc_delivery.delivered {
-                "Sent"
-            } else {
-                "Error"
-            };
-            let _ = self
-                .record_send_result(tid, tl_status, &cc_delivery.status_message)
-                .await;
-        }
-
         delivery.end_as_sent(cc_delivery.delivered);
-        ChannelDeliveryOutcome {
-            sent: cc_delivery.delivered,
-            log_status: if cc_delivery.delivered {
-                "Success".to_string()
-            } else {
-                "Error".to_string()
-            },
-            status_message: cc_delivery.status_message,
-            provider_id: cc_delivery.mqtt_topic,
-            cost_cents: 0,
-        }
+        let outcome = ChannelDeliveryOutcome::from(cc_delivery);
+        self.tell_page(about, &outcome).await;
+        outcome
     }
 
     /// Tells `observer` of each send result this dispatcher writes on an on-call page's
@@ -868,40 +920,25 @@ impl ChannelDispatcher {
         self
     }
 
-    /// Writes the send result of the on-call page's notification `timeline_id`
-    /// ([`record_timeline_send_result`]), and tells the observer when it was written.
-    async fn record_send_result(
-        &self,
-        timeline_id: Uuid,
-        status: &str,
-        status_message: &str,
-    ) -> Result<bool, sqlx::Error> {
-        self.write_send_result(timeline_id, status, status_message)
-            .await
+    /// Writes on the page's notification that its message was sent, or refused for good. One that
+    /// is worth another try is still on its way: who pages writes that it is tried again.
+    async fn tell_page(&self, about: &NotificationAbout, outcome: &ChannelDeliveryOutcome) {
+        if outcome.another_try.is_due() {
+            return;
+        }
+        let status = if outcome.sent { "Sent" } else { "Error" };
+        self.page_stands(about, status, &outcome.status_message)
+            .await;
     }
 
-    /// A notification deliberately not sent - its project blocked or not found, the channel
-    /// turned off, too little balance - which OneUptime Health counts as not sent, never as
-    /// failed (the Node release's `markNotSent`): the server did not fail it. Its on-call
-    /// page's notification, when it has one, says why.
-    async fn record_not_sent(
-        &self,
-        delivery: &mut DeliveryDispatch,
-        timeline_id: Option<Uuid>,
-        status_message: &str,
-    ) {
-        delivery.mark_not_sent();
-        if let Some(timeline_id) = timeline_id {
-            if let Err(err) = self
-                .write_send_result(timeline_id, "Error", status_message)
-                .await
-            {
-                tracing::error!(
-                    error = %err,
-                    timeline_id = %timeline_id,
-                    "Could not record why a page's notification was not sent."
-                );
-            }
+    /// Writes how the page's notification stands.
+    async fn page_stands(&self, about: &NotificationAbout, status: &str, message: &str) {
+        let Some(timeline_id) = about.user_on_call_log_timeline_id else {
+            return;
+        };
+        let written = self.write_send_result(timeline_id, status, message).await;
+        if let Err(error) = written {
+            tracing::error!(%timeline_id, %error, "Could not write what became of a page's message.");
         }
     }
 
@@ -929,7 +966,7 @@ impl ChannelDispatcher {
         timeline_id: Uuid,
         status: &str,
         status_message: &str,
-    ) -> Result<bool, sqlx::Error> {
+    ) -> Result<(), sqlx::Error> {
         let before =
             record_timeline_send_result_from(&self.pool, timeline_id, status, status_message)
                 .await?;
@@ -955,7 +992,7 @@ impl ChannelDispatcher {
                     .await;
             }
         }
-        Ok(before.is_some())
+        Ok(())
     }
 
     /// Attaches a cache backend: the push receipts to ask for, and what a call says once it is
@@ -1176,16 +1213,9 @@ impl ChannelDispatcher {
                     }),
                 None,
             );
-            if let Some(tid) = about.user_on_call_log_timeline_id {
-                let _ = self.record_send_result(tid, "Error", &msg).await;
-            }
-            return ChannelDeliveryOutcome {
-                sent: false,
-                log_status: "Error".to_string(),
-                status_message: msg,
-                provider_id: None,
-                cost_cents: 0,
-            };
+            let outcome = ChannelDeliveryOutcome::unsent("Error", NotSent::for_good(msg));
+            self.tell_page(about, &outcome).await;
+            return outcome;
         };
 
         // A state's or a severity's name is written in a shade of its colour that reads on
@@ -1208,25 +1238,19 @@ impl ChannelDispatcher {
         // The mail service writes the page's notification itself, and counts the email for
         // OneUptime Health > Delivery as it sends it.
         match mail.send(&outgoing, &options).await {
-            Ok(()) => ChannelDeliveryOutcome {
-                sent: true,
-                log_status: "Success".to_string(),
-                status_message: "Email sent successfully.".to_string(),
-                provider_id: None,
-                cost_cents: 0,
-            },
+            Ok(()) => ChannelDeliveryOutcome::taken(
+                "Success",
+                "Email sent successfully.".to_string(),
+                None,
+            ),
             Err(err) => {
-                let msg = clip_text(&err.to_string(), MAX_STATUS_MSG_LEN);
-                if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = self.write_send_result(tid, "Error", &msg).await;
-                }
-                ChannelDeliveryOutcome {
-                    sent: false,
-                    log_status: "Error".to_string(),
-                    status_message: msg,
-                    provider_id: None,
-                    cost_cents: 0,
-                }
+                let not_sent = NotSent {
+                    why: clip_text(&err.to_string(), MAX_STATUS_MSG_LEN),
+                    another_try: err.another_try(),
+                };
+                let outcome = ChannelDeliveryOutcome::unsent("Error", not_sent);
+                self.tell_page(about, &outcome).await;
+                outcome
             }
         }
     }
@@ -1298,9 +1322,7 @@ impl ChannelDispatcher {
         Ok(matches!(sender, Some(Ok(Some(_)))))
     }
 
-    async fn load_or_create_vapid_keys(
-        &self,
-    ) -> Option<ou_notifications::push_support::VapidKeyPair> {
+    async fn load_or_create_vapid_keys(&self) -> Result<Option<VapidKeyPair>, MessagingError> {
         let secret = self.encryption_secret.clone();
         let prev = self.previous_encryption_secret.clone();
         let enc_secret = secret.clone();
@@ -1326,8 +1348,6 @@ impl ChannelDispatcher {
             },
         )
         .await
-        .ok()
-        .flatten()
     }
 
     fn twilio_sms_status_callback_url(&self, log_id: Option<Uuid>, token: &str) -> Option<String> {
