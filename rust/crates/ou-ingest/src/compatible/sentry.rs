@@ -1,8 +1,18 @@
-use super::*;
+//! Sentry's endpoints (`POST /sentry/api/{sentryProjectId}/{envelope,store}`), for its SDKs as
+//! they are, as Node's `SentryEnvelope` read them.
 
-// ============================================================================
-// 5. Sentry (`POST /sentry/api/{sentryProjectId}/{envelope,store}`)
-// ============================================================================
+mod envelope;
+mod events;
+mod profiles;
+mod records;
+mod spans;
+mod stack_traces;
+#[cfg(test)]
+mod tests;
+mod values;
+
+use super::*;
+use envelope::{read_envelope, read_event, SentryTelemetry};
 
 #[derive(Debug, Deserialize, Default)]
 pub(super) struct SentryQuery {
@@ -129,12 +139,12 @@ pub(super) async fn resolve_sentry_materialize_context(
     (effective_res, ctx)
 }
 
-pub(super) async fn write_sentry_decoded(
+/// Stores what a request became, each signal counted at the bytes it came from.
+async fn store_telemetry(
     state: &TelemetryState,
-    policy: &crate::auth::TelemetryKeyPolicy,
+    policy: &TelemetryKeyPolicy,
     headers: &HeaderMap,
-    decoded: &DecodedSentryPayload,
-    payload_bytes: u64,
+    telemetry: &SentryTelemetry,
 ) -> Result<(), Response> {
     let otlp_handles_pg_exceptions = state
         .otlp_service
@@ -142,40 +152,29 @@ pub(super) async fn write_sentry_decoded(
         .is_some_and(|svc| svc.service_resolver.pg_pool().is_some());
 
     if otlp_handles_pg_exceptions || state.pg_pool.is_none() {
-        if !decoded.traces.resource_spans.is_empty() {
+        if !telemetry.traces.resource_spans.is_empty() {
             ingest_otlp_traces(
                 state,
                 policy,
                 headers,
-                &decoded.traces,
-                payload_bytes,
+                &telemetry.traces,
+                telemetry.trace_bytes,
                 OverBudget::Dropped,
             )
             .await?;
         }
-        if !decoded.logs.resource_logs.is_empty() {
+        if !telemetry.logs.resource_logs.is_empty() {
             ingest_otlp_logs(
                 state,
                 policy,
                 headers,
-                &decoded.logs,
-                payload_bytes,
+                &telemetry.logs,
+                telemetry.log_bytes,
                 OverBudget::Dropped,
             )
             .await?;
         }
-        if !decoded.profiles.resource_profiles.is_empty() {
-            ingest_otlp_profiles(
-                state,
-                policy,
-                headers,
-                &decoded.profiles,
-                payload_bytes,
-                OverBudget::Dropped,
-            )
-            .await?;
-        }
-        return Ok(());
+        return store_profiles(state, policy, headers, telemetry).await;
     }
 
     let Some(pool) = state.pg_pool.as_ref() else {
@@ -184,10 +183,10 @@ pub(super) async fn write_sentry_decoded(
     let svc_hdr = service_name_header(headers);
     let now = Utc::now();
 
-    if !decoded.traces.resource_spans.is_empty() {
+    if !telemetry.traces.resource_spans.is_empty() {
         let mut span_rows = Vec::new();
         let mut exc_pairs: Vec<(ExceptionItemV3, OccurrenceFingerprints)> = Vec::new();
-        for rs in &decoded.traces.resource_spans {
+        for rs in &telemetry.traces.resource_spans {
             let (effective_res, ctx) = resolve_sentry_materialize_context(
                 pool,
                 &policy.project_id,
@@ -225,8 +224,8 @@ pub(super) async fn write_sentry_decoded(
                 state,
                 policy,
                 headers,
-                &decoded.traces,
-                payload_bytes,
+                &telemetry.traces,
+                telemetry.trace_bytes,
                 OverBudget::Dropped,
             )
             .await?;
@@ -235,7 +234,7 @@ pub(super) async fn write_sentry_decoded(
             &policy.project_id,
             &policy.id,
             BudgetSignal::Traces,
-            payload_bytes,
+            telemetry.trace_bytes,
             OverBudget::Dropped,
         )
         .await?
@@ -263,11 +262,11 @@ pub(super) async fn write_sentry_decoded(
         }
     }
 
-    if !decoded.logs.resource_logs.is_empty() {
+    if !telemetry.logs.resource_logs.is_empty() {
         let mut log_rows = Vec::new();
         let mut exc_pairs: Vec<(ExceptionItemV3, OccurrenceFingerprints)> = Vec::new();
         let mut exc_stored_only: Vec<Vec<String>> = Vec::new();
-        for rl in &decoded.logs.resource_logs {
+        for rl in &telemetry.logs.resource_logs {
             let (effective_res, ctx) = resolve_sentry_materialize_context(
                 pool,
                 &policy.project_id,
@@ -307,8 +306,8 @@ pub(super) async fn write_sentry_decoded(
                 state,
                 policy,
                 headers,
-                &decoded.logs,
-                payload_bytes,
+                &telemetry.logs,
+                telemetry.log_bytes,
                 OverBudget::Dropped,
             )
             .await?;
@@ -317,7 +316,7 @@ pub(super) async fn write_sentry_decoded(
             &policy.project_id,
             &policy.id,
             BudgetSignal::Logs,
-            payload_bytes,
+            telemetry.log_bytes,
             OverBudget::Dropped,
         )
         .await?
@@ -345,18 +344,18 @@ pub(super) async fn write_sentry_decoded(
         }
     }
 
-    if !decoded.profiles.resource_profiles.is_empty() {
-        ingest_otlp_profiles(
-            state,
-            policy,
-            headers,
-            &decoded.profiles,
-            payload_bytes,
-            OverBudget::Dropped,
-        )
-        .await?;
-    }
+    store_profiles(state, policy, headers, telemetry).await
+}
 
+async fn store_profiles(
+    state: &TelemetryState,
+    policy: &TelemetryKeyPolicy,
+    headers: &HeaderMap,
+    telemetry: &SentryTelemetry,
+) -> Result<(), Response> {
+    for (profile, bytes) in &telemetry.profiles {
+        ingest_otlp_profiles(state, policy, headers, profile, *bytes, OverBudget::Dropped).await?;
+    }
     Ok(())
 }
 
@@ -399,10 +398,10 @@ pub(super) async fn sentry_envelope(
     }
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
-    let parsed = parse_sentry_envelope(&decoded).map_err(sentry_failure)?;
-    write_sentry_decoded(&state, &policy, &headers, &parsed, decoded.len() as u64).await?;
+    let telemetry = read_envelope(&decoded, Utc::now()).map_err(sentry_failure)?;
+    store_telemetry(&state, &policy, &headers, &telemetry).await?;
 
-    Ok(sentry_answer(parsed.event_id))
+    Ok(sentry_answer(telemetry.event_id))
 }
 
 pub(super) async fn sentry_store(
@@ -440,213 +439,18 @@ pub(super) async fn sentry_store(
     }
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
-    let ev = read_json(&decoded, &mut Unpacked::default())
-        .map_err(|err| sentry_failure(err.into()))?
-        .filter(Value::is_object)
-        .ok_or_else(|| sentry_failure("The body is not a JSON event.".to_string().into()))?;
-    Unpacked::default()
-        .records(sentry_records(&ev), 0)
-        .map_err(|err| sentry_failure(err.into()))?;
-    let event_id = sentry_event_id_or_new(&ev);
+    let telemetry = read_event(&decoded, Utc::now()).map_err(sentry_failure)?;
+    store_telemetry(&state, &policy, &headers, &telemetry).await?;
 
-    let mut parsed = DecodedSentryPayload {
-        event_id: Some(event_id.clone()),
-        ..DecodedSentryPayload::default()
-    };
-    translate_sentry_event_value(&ev, None, Utc::now(), &mut parsed);
-    write_sentry_decoded(&state, &policy, &headers, &parsed, decoded.len() as u64).await?;
-
-    Ok(sentry_answer(Some(event_id)))
+    Ok(sentry_answer(telemetry.event_id))
 }
 
-pub(super) fn sentry_failure(refusal: BodyRefusal) -> Response {
-    let body = json!({ "detail": refusal.to_string() });
-    (refusal.status(), Json(body)).into_response()
+fn sentry_failure(refusal: BodyRefusal) -> Response {
+    let detail = refusal.to_string();
+    (refusal.status(), Json(json!({ "detail": detail }))).into_response()
 }
 
 pub(super) fn sentry_answer(event_id: Option<String>) -> Response {
     let body = event_id.map_or_else(|| json!({}), |id| json!({ "id": id }));
     (StatusCode::OK, Json(body)).into_response()
-}
-
-pub(super) fn sentry_event_id(value: Option<&Value>) -> Option<String> {
-    normalize_hex_id(value?.as_str()?, 32)
-}
-
-pub(super) fn sentry_event_id_or_new(event: &Value) -> String {
-    sentry_event_id(event.get("event_id")).unwrap_or_else(|| Uuid::new_v4().simple().to_string())
-}
-
-/// How many records an item holds: itself, and the logs or the spans it lists.
-fn sentry_records(item: &Value) -> usize {
-    let listed = |list: &str| item.get(list).and_then(Value::as_array).map_or(0, Vec::len);
-    1 + listed("items") + listed("spans")
-}
-
-pub(super) fn parse_sentry_envelope(bytes: &[u8]) -> Result<DecodedSentryPayload, BodyRefusal> {
-    let first_nl = bytes
-        .iter()
-        .position(|&b| b == b'\n')
-        .unwrap_or(bytes.len());
-    let mut json = Unpacked::default();
-    let env_hdr = read_json(&bytes[..first_nl], &mut json)?
-        .filter(Value::is_object)
-        .ok_or_else(|| "The envelope header (its first line) is not a JSON object.".to_string())?;
-    let now = Utc::now();
-    let mut parsed = DecodedSentryPayload {
-        event_id: sentry_event_id(env_hdr.get("event_id")),
-        ..DecodedSentryPayload::default()
-    };
-
-    let mut pos = (first_nl + 1).min(bytes.len());
-    let mut item_number = 0usize;
-    let mut deferred_profiles: Vec<(Value, bool)> = Vec::new();
-    let mut unpacked = Unpacked::default();
-    while pos < bytes.len() {
-        while pos < bytes.len() && (bytes[pos] == b'\n' || bytes[pos] == b'\r') {
-            pos += 1;
-        }
-        if pos >= bytes.len() {
-            break;
-        }
-        let hdr_end = bytes[pos..]
-            .iter()
-            .position(|&b| b == b'\n')
-            .map_or(bytes.len(), |i| pos + i);
-        item_number += 1;
-        let item_hdr = read_json(&bytes[pos..hdr_end], &mut json)?
-            .filter(Value::is_object)
-            .ok_or_else(|| format!("The header of item {item_number} is not a JSON object."))?;
-        pos = (hdr_end + 1).min(bytes.len());
-
-        let item_type = item_hdr.get("type").and_then(Value::as_str).unwrap_or("");
-        let payload_slice = if let Some(len) = item_hdr.get("length").and_then(Value::as_u64) {
-            let end = usize::try_from(len)
-                .ok()
-                .and_then(|len| pos.checked_add(len))
-                .filter(|&e| e <= bytes.len())
-                .ok_or_else(|| {
-                    format!(
-                        "Item {item_number} says it is {len} bytes long, past the end of the envelope."
-                    )
-                })?;
-            let slice = &bytes[pos..end];
-            pos = end;
-            slice
-        } else {
-            let line_end = bytes[pos..]
-                .iter()
-                .position(|&b| b == b'\n')
-                .map_or(bytes.len(), |i| pos + i);
-            let slice = &bytes[pos..line_end];
-            pos = (line_end + 1).min(bytes.len());
-            slice
-        };
-
-        let Some(item_json @ Value::Object(_)) = read_json(payload_slice, &mut json)? else {
-            continue;
-        };
-        // Everything in the envelope has its own copy of the release and the environment its
-        // header names.
-        unpacked.records(sentry_records(&item_json), first_nl)?;
-        match item_type {
-            "event" => {
-                parsed
-                    .event_id
-                    .get_or_insert_with(|| sentry_event_id_or_new(&item_json));
-                translate_sentry_event_value(&item_json, Some(&env_hdr), now, &mut parsed);
-            }
-            "transaction" => {
-                parsed
-                    .event_id
-                    .get_or_insert_with(|| sentry_event_id_or_new(&item_json));
-                let mut tx_val = item_json;
-                if let Some(obj) = tx_val.as_object_mut() {
-                    obj.entry("type".to_string())
-                        .or_insert_with(|| Value::String("transaction".to_string()));
-                }
-                translate_sentry_event_value(&tx_val, Some(&env_hdr), now, &mut parsed);
-            }
-            "span" => translate_sentry_span_item(&item_json, Some(&env_hdr), now, &mut parsed),
-            "profile" => deferred_profiles.push((item_json, false)),
-            "profile_chunk" => deferred_profiles.push((item_json, true)),
-            "log" => translate_sentry_log_item(&item_json, Some(&env_hdr), now, &mut parsed),
-            "check_in" => translate_sentry_check_in(&item_json, Some(&env_hdr), now, &mut parsed),
-            "feedback" | "user_report" => {
-                translate_sentry_feedback(&item_json, Some(&env_hdr), now, &mut parsed);
-            }
-            _ => {}
-        }
-    }
-
-    // Translate deferred profiles AFTER all transactions so transaction_id -> (trace_id, span_id) correlates.
-    for (prof_json, is_chunk) in deferred_profiles {
-        translate_sentry_profile_item(&prof_json, is_chunk, Some(&env_hdr), now, &mut parsed);
-    }
-
-    Ok(parsed)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::http::HeaderValue;
-
-    #[test]
-    fn sentry_auth_key_and_envelope_parser_cover_all_item_types_and_errors() {
-        // sentry_auth_key variants: with Sentry prefix, without prefix, no space after Sentry, missing
-        let mut h = HeaderMap::new();
-        h.insert(
-            "x-sentry-auth",
-            HeaderValue::from_static("sentry_key=abc123"),
-        );
-        assert_eq!(sentry_auth_key(&h).as_deref(), Some("abc123"));
-        h.insert(
-            "x-sentry-auth",
-            HeaderValue::from_static("SentryX, sentry_key=xyz"),
-        );
-        assert_eq!(sentry_auth_key(&h).as_deref(), Some("xyz"));
-        assert_eq!(
-            extract_sentry_key(
-                &HeaderMap::new(),
-                &SentryQuery {
-                    sentry_key: Some("qkey".to_string())
-                }
-            )
-            .as_deref(),
-            Some("qkey")
-        );
-
-        // Multi-item envelope covering event, transaction, log, check_in, feedback, unknown, non-json payload
-        let log_body = r#"{"items":[{"body":"hello","level":"warn"}]}"#;
-        let envelope = format!(
-            "{{\"event_id\":\"11223344556677889900aabbccddeeff\"}}\n\
-             {{\"type\":\"transaction\"}}\n\
-             {{\"transaction\":\"GET /x\"}}\n\
-             {{\"type\":\"log\",\"length\":{}}}\n\
-             {}\n\
-             {{\"type\":\"check_in\"}}\n\
-             {{\"monitor_slug\":\"nightly\",\"status\":\"ok\"}}\n\
-             {{\"type\":\"feedback\"}}\n\
-             {{\"message\":\"nice\"}}\n\
-             {{\"type\":\"session\"}}\n\
-             {{\"sid\":\"1\"}}\n\
-             {{\"type\":\"attachment\"}}\n\
-             not-json\n",
-            log_body.len(),
-            log_body
-        );
-        let parsed = parse_sentry_envelope(envelope.as_bytes());
-        assert!(parsed.is_ok());
-        if let Ok(p) = parsed {
-            assert_eq!(p.traces.resource_spans.len(), 1);
-            assert_eq!(p.logs.resource_logs.len(), 3);
-        }
-
-        // Error cases: invalid item header, truncated item length
-        let bad_hdr = b"{}\nnot-json\n{}\n";
-        assert!(parse_sentry_envelope(bad_hdr).is_err());
-        let bad_len = b"{}\n{\"type\":\"event\",\"length\":9999}\n{}\n";
-        assert!(parse_sentry_envelope(bad_len).is_err());
-    }
 }

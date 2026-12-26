@@ -8,10 +8,12 @@ use axum::http::{Method, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use http_body_util::BodyExt;
+use ou_db_ch::IngestBuffer as _;
 use ou_ingest::auth::{CloudStreamConnection, OidcClaims, TelemetryKeyPolicy, TelemetryState};
 use ou_ingest::wire::{hmac_sha1_hex, hmac_sha256_hex, ProtoWriter};
 use ou_ingest::{compatible, secondary};
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
 use tower::ServiceExt;
 
 pub(crate) type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -255,7 +257,7 @@ fn splunk(text: &str, records: usize) -> [Sent; 3] {
 
 fn sentry(text: &str, records: usize) -> Sent {
     let item = "{\"type\":\"log\"}\n{\"items\":[{\"body\":\"paid\",\"level\":\"info\"}]}\n";
-    let header = json!({ "release": format!("shop@{text}") });
+    let header = json!({ "trace": { "release": format!("shop@{text}") } });
     let envelope = format!("{header}\n{}", item.repeat(records));
     sent(
         "/sentry/api/1/envelope/",
@@ -350,6 +352,33 @@ fn fluentd(text: &str, records: usize) -> Sent {
     sent("/fluentd/v1/logs", JSON, body, "LogItemV3")
 }
 
+/// Such a record as a log of Datadog's, as an event of Splunk's and as what a Sentry error has
+/// beside its message.
+fn nested_records(text: &str, records: usize) -> [Sent; 3] {
+    let record = nested(text, records);
+    let event = json!({ "message": "paid", "level": "info", "extra": record });
+    [
+        sent(
+            "/datadog/api/v2/logs",
+            JSON,
+            record.to_string().into_bytes(),
+            "LogItemV3",
+        ),
+        sent(
+            "/services/collector",
+            JSON,
+            json!({ "event": record }).to_string().into_bytes(),
+            "LogItemV3",
+        ),
+        sent(
+            "/sentry/api/1/store/",
+            JSON,
+            event.to_string().into_bytes(),
+            "LogItemV3",
+        ),
+    ]
+}
+
 /// A log of a Google Cloud project, whose message is at most 512 KB long.
 fn google_cloud(text: &str, records: usize) -> Sent {
     let name = &text[..200 * 1024];
@@ -374,6 +403,7 @@ fn requests(text: &str, records: usize) -> Vec<Sent> {
     requests.extend(pyroscope(text, records));
     requests.push(fluentd(text, records));
     requests.push(google_cloud(text, records));
+    requests.extend(nested_records(text, records));
     requests
 }
 
@@ -383,9 +413,11 @@ pub(crate) async fn answer(
     request: Sent,
 ) -> Result<(StatusCode, String, usize), Box<dyn std::error::Error>> {
     let (mut state, keys, stored, _, google) = TelemetryState::in_memory();
-    // They are filed under a service. What is stored through that one's log is not read here.
+    // Security events are filed under a service, and Sentry's records get their copies where they
+    // are stored.
     let pipeline = Pipeline::in_memory()?;
-    state.otlp_service = (request.table == SECURITY_EVENTS).then_some(pipeline.service);
+    let is_stored = request.table == SECURITY_EVENTS || request.uri.starts_with("/sentry/");
+    state.otlp_service = is_stored.then(|| Arc::clone(&pipeline.service));
     keys.upsert_key(TelemetryKeyPolicy::server(KEY_ID, PROJECT, KEY));
     keys.upsert_cloud_stream(CloudStreamConnection::aws("aws-1", PROJECT, KEY));
     let pusher = "push@acme.iam.gserviceaccount.com";
@@ -419,7 +451,8 @@ pub(crate) async fn answer(
     let answer = send()?.await?;
     let status = answer.status();
     let text = answer.into_body().collect().await?.to_bytes();
-    let rows = stored.rows_for_table(request.table).len();
+    let logged = pipeline.service.wal_writer.wal().read_pending().await?;
+    let rows = stored.rows_for_table(request.table).len() + logged.len();
     Ok((status, String::from_utf8_lossy(&text).into_owned(), rows))
 }
 
