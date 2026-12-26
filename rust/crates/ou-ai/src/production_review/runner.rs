@@ -18,12 +18,16 @@
 //!    status and its suggested changes on their lines.
 //! 6. The review kept on the task - its page in Code - and the task done, or queued again when
 //!    the pull request was asked about while it ran.
+//!
+//! No review is lost with its server: one that shuts down hands back what it still reads for, and
+//! the next tick queues again what a server left behind that went away without a word.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_cache::AtomicCacheBackend;
 use ou_code_host::github::app::check_runs::CheckRunContent;
 use ou_code_host::hosts::types::{
@@ -31,9 +35,11 @@ use ou_code_host::hosts::types::{
 };
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use ou_runtime::StartupGate;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use tokio::sync::OnceCell;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::ai::{self, ProductionReviewDiffInput};
@@ -49,7 +55,10 @@ use super::host::{
     ReviewHostError, ReviewedRepository,
 };
 use super::limits::PRODUCTION_REVIEW_LIMITS;
-use super::queue::{ProductionReviewQueue, ReviewRun};
+use super::queue::{
+    ProductionReviewQueue, ReviewRun, PRODUCTION_REVIEW_CLAIMS_PER_TICK,
+    PRODUCTION_REVIEW_RETRY_SECONDS,
+};
 use super::report::{
     has_production_signal, has_signal, posting as posting_of, sensitive_data_posting,
     ProductionReviewAiNote, ProductionReviewAiNoteCode, ProductionReviewDataImpactJson,
@@ -70,6 +79,7 @@ use super::task_context::{
 use crate::code_fix::github_review::GitHubTaskContext;
 use crate::code_fix::github_run_reply::build_run_url;
 use crate::code_fix::telemetry_scope::RepositoryServices;
+use crate::run_queue::HEARTBEAT_TIMEOUT_MINUTES;
 use crate::service::ProjectLlm;
 use crate::slo_budget::{resolve_slo_freeze_check_enforcement, SloFreezeCheckEnforcementInput};
 
@@ -78,6 +88,14 @@ const MAX_FILES_READ: usize = PRODUCTION_REVIEW_LIMITS.max_files_read;
 
 /// A repository's AI reads of the day are counted under this cache name (`AI_READS_NAMESPACE`).
 const AI_READS_NAMESPACE: &str = "production-review-ai-reads";
+
+/// How far into a tick a review still begins, and when the last one has to be through: before the
+/// ten minutes the tick's job has are up, which would cut it off.
+const REVIEWS_BEGIN_WITHIN: Duration = Duration::from_secs(4 * 60);
+pub const REVIEW_TICK_BUDGET: Duration = Duration::from_secs(9 * 60);
+
+/// How often a review says that it is worked on.
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Why a review did not post: kept on the task as its error message.
 pub const PRODUCTION_REVIEW_OFF_MESSAGE: &str =
@@ -294,6 +312,7 @@ pub struct ProductionReviewRunner {
     data: Option<Arc<dyn DataReads>>,
     counters: Option<Arc<dyn AtomicCacheBackend>>,
     products: Option<ServerProducts>,
+    gate: Option<StartupGate>,
     dashboard_url: String,
     product_name: String,
 }
@@ -456,6 +475,7 @@ impl ProductionReviewRunner {
             data: None,
             counters: None,
             products: None,
+            gate: None,
             dashboard_url: dashboard_url.into(),
             product_name: product_name.into(),
         }
@@ -482,8 +502,18 @@ impl ProductionReviewRunner {
         self
     }
 
-    /// `runDueReviews`: every review that is due, one after another. How many.
+    /// Begins no review, and hands back the one it reads for, once `gate` shuts the server down.
+    #[must_use]
+    pub fn with_gate(mut self, gate: StartupGate) -> Self {
+        self.gate = Some(gate);
+        self
+    }
+
+    /// `runDueReviews`: every review that is due, one after another, those among them that a
+    /// server left behind. How many.
     pub async fn run_due_reviews(&self) -> Result<usize, sqlx::Error> {
+        let began = Instant::now();
+        self.queue_silent_again().await?;
         // OneUptime AI reviews nothing while the server has Code switched off: a review that
         // is due waits, and runs once Code is on again.
         if let Some(products) = &self.products {
@@ -491,26 +521,92 @@ impl ProductionReviewRunner {
                 return Ok(0);
             }
         }
-        let claimed = self.queue.claim_due(Utc::now()).await?;
-        for run in &claimed {
-            self.run_claimed(run).await;
+        let mut done = 0;
+        while done < PRODUCTION_REVIEW_CLAIMS_PER_TICK
+            && began.elapsed() < REVIEWS_BEGIN_WITHIN
+            && !self
+                .gate
+                .as_ref()
+                .is_some_and(StartupGate::is_shutting_down)
+        {
+            let Some(run) = self.queue.claim_due(Utc::now()).await? else {
+                break;
+            };
+            self.run_claimed(&run, REVIEW_TICK_BUDGET.saturating_sub(began.elapsed()))
+                .await;
+            done += 1;
         }
-        Ok(claimed.len())
+        Ok(done)
     }
 
-    /// `runClaimed`: one claimed review, to its end. A failure worth trying again is tried a
-    /// little later; one that failed again is kept, with what starts a new one.
-    pub async fn run_claimed(&self, run: &ReviewRun) {
-        let request_number = run.review().map_or(0, |review| review.request_number());
-        if let Err(error) = self.review(run).await {
-            tracing::error!(run_id = %run.id, "Production review failed: {error}");
-            let provider = reviewed_pull_request(run.task_context.as_ref())
-                .map_or(CodeRepositoryType::GitHub, |reviewed| reviewed.provider);
-            let message =
-                production_review_failed_message(&self.product_name, provider.pull_request_term());
-            if let Err(fail_error) = self.queue.fail(run, request_number, &message, true).await {
-                tracing::error!(run_id = %run.id, "Could not record that a production review failed: {fail_error}");
+    /// Queues the reviews again whose server went away in the middle: it crashed, or was stopped
+    /// before it could hand them back. Each counts as one that failed, so a review no server gets
+    /// through ends too.
+    async fn queue_silent_again(&self) -> Result<(), sqlx::Error> {
+        let since = Utc::now() - ChronoDuration::minutes(HEARTBEAT_TIMEOUT_MINUTES);
+        for run in self.queue.silent(since).await? {
+            tracing::warn!(run_id = %run.id, "The server that worked on a production review went silent.");
+            self.came_to_nothing(&run, ChronoDuration::zero()).await;
+        }
+        Ok(())
+    }
+
+    /// `runClaimed`: one claimed review, to its end. One that fails, or is not through in
+    /// `time_left`, is tried a little later; one that failed again is kept, with what starts a new
+    /// one. A server that shuts down hands it back, for the next one to do it at once.
+    async fn run_claimed(&self, run: &ReviewRun, time_left: Duration) {
+        let _heartbeat = self.queue.keep_alive(run, HEARTBEAT_INTERVAL);
+        let posts = AtomicBool::new(false);
+        let reviewed = tokio::select! {
+            biased;
+            () = self.shuts_down_while_it_reads(&posts) => None,
+            reviewed = tokio::time::timeout(time_left, self.review(run, &posts)) => Some(reviewed),
+        };
+        let why = match reviewed {
+            Some(Ok(Ok(_))) => return,
+            Some(Ok(Err(error))) => error.to_string(),
+            Some(Err(_)) => format!("not through after {} seconds", time_left.as_secs()),
+            None => {
+                if let Err(error) = self.queue.hand_back(run).await {
+                    tracing::error!(run_id = %run.id, "Could not hand a production review back as the server shuts down: {error}");
+                }
+                return;
             }
+        };
+        tracing::error!(run_id = %run.id, "Production review failed: {why}");
+        self.came_to_nothing(
+            run,
+            ChronoDuration::seconds(PRODUCTION_REVIEW_RETRY_SECONDS),
+        )
+        .await;
+    }
+
+    /// Resolves once the server shuts down, unless the review `posts` by then what it found: that
+    /// takes a moment, and done again, some of it would be on the pull request twice.
+    async fn shuts_down_while_it_reads(&self, posts: &AtomicBool) {
+        match &self.gate {
+            Some(gate) => gate.wait_for_shutdown().await,
+            None => std::future::pending().await,
+        }
+        if posts.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// Has a review that came to nothing done again after `again_after`, or ends it when that was
+    /// tried before.
+    async fn came_to_nothing(&self, run: &ReviewRun, again_after: ChronoDuration) {
+        let request_number = run.review().map_or(0, |review| review.request_number());
+        let provider = reviewed_pull_request(run.task_context.as_ref())
+            .map_or(CodeRepositoryType::GitHub, |reviewed| reviewed.provider);
+        let message =
+            production_review_failed_message(&self.product_name, provider.pull_request_term());
+        if let Err(error) = self
+            .queue
+            .fail(run, request_number, &message, Some(again_after))
+            .await
+        {
+            tracing::error!(run_id = %run.id, "Could not record that a production review failed: {error}");
         }
     }
 
@@ -598,9 +694,14 @@ impl ProductionReviewRunner {
         })
     }
 
-    /// `review`: the review itself. Fails on a failure worth trying again - a host or a
-    /// database that could not be reached.
-    pub async fn review(&self, run: &ReviewRun) -> Result<ProductionReviewRunResult, ReviewFailed> {
+    /// `review`: the review itself, which sets `posts` before it writes anything to the pull
+    /// request. Fails on a failure worth trying again - a host or a database that could not be
+    /// reached.
+    pub async fn review(
+        &self,
+        run: &ReviewRun,
+        posts: &AtomicBool,
+    ) -> Result<ProductionReviewRunResult, ReviewFailed> {
         let review = run.review();
         let reviewed = reviewed_pull_request(run.task_context.as_ref());
         let github = GitHubTaskContext::read(run.task_context.as_ref());
@@ -797,6 +898,7 @@ impl ProductionReviewRunner {
                 now,
             ));
         }
+        posts.store(true, Ordering::SeqCst);
         self.post(
             run,
             &review,
@@ -1144,6 +1246,11 @@ impl ProductionReviewRunner {
                     update.comment_url = Some(comment.html_url.clone());
                     update.comment_posting = Some(posting);
                     report.comment_url = Some(comment.html_url).filter(|url| !url.is_empty());
+                    if review.comment_id() != update.comment_id {
+                        if let Err(error) = self.queue.keep_comment(run, update).await {
+                            tracing::warn!(run_id = %run.id, "Production review: its comment could not be kept before the review is through: {error}");
+                        }
+                    }
                 }
                 Err(error) => {
                     // A GitLab, Forgejo or Gitea that would not let the token comment keeps the

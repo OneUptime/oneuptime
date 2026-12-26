@@ -11,11 +11,15 @@
 //!   for it, `Queued`, or the ask added to the one it has (`requestNumber`). A burst of pushes
 //!   asks five times and is reviewed once: a review waits [`PRODUCTION_REVIEW_DEBOUNCE_SECONDS`]
 //!   after the latest ask before it is due.
-//! - [`ProductionReviewQueue::claim_due`] hands the worker the reviews that are due, each claimed
+//! - [`ProductionReviewQueue::claim_due`] hands the worker the next review that is due, claimed
 //!   `Queued` -> `Running` by one conditional update, so two workers never review one at once.
 //! - [`ProductionReviewQueue::finish`] keeps what the review found and, under the same lock,
 //!   marks it `Completed` - or `Queued` again, when it was asked again while it ran, so the
 //!   latest push is never left unreviewed.
+//! - A review whose server stops is `Queued` again: handed back by a server that shuts down
+//!   ([`ProductionReviewQueue::hand_back`]), or found silent, as one that failed is
+//!   ([`ProductionReviewQueue::fail`]). It only reads, and edits the comment it wrote
+//!   ([`ProductionReviewQueue::keep_comment`]), so doing it again is safe.
 //!
 //! The server does the work (the review runner); no Runner is ever handed one.
 
@@ -35,6 +39,7 @@ use super::task_context::{
 use crate::code_fix::task_number::next_task_number;
 use crate::code_task::present::{utf16_len, utf16_prefix};
 use crate::llm::is_js_white_space;
+use crate::run_queue::Heartbeat;
 
 /// How long a review waits after the latest ask, so a burst is reviewed once
 /// (`PRODUCTION_REVIEW_DEBOUNCE_SECONDS`).
@@ -45,7 +50,7 @@ pub const PRODUCTION_REVIEW_DEBOUNCE_SECONDS: i64 = 60;
 pub const PRODUCTION_REVIEW_RETRY_SECONDS: i64 = 120;
 pub const PRODUCTION_REVIEW_MAX_FAILED_ATTEMPTS: u64 = 2;
 
-/// How many reviews one tick looks at, and claims (`QUEUE_READ_SIZE`,
+/// How many reviews one tick looks at, and does (`QUEUE_READ_SIZE`,
 /// `PRODUCTION_REVIEW_CLAIMS_PER_TICK`).
 const QUEUE_READ_SIZE: i64 = 100;
 pub const PRODUCTION_REVIEW_CLAIMS_PER_TICK: usize = 10;
@@ -152,6 +157,20 @@ impl ReviewRun {
     pub fn review(&self) -> Option<ProductionReviewTaskContext> {
         ProductionReviewTaskContext::read(self.task_context.as_ref())
     }
+
+    /// Its context with `changes` made to its review.
+    fn context_with(&self, changes: Map<String, Value>) -> Value {
+        let mut context = match &self.task_context {
+            Some(Value::Object(context)) => context.clone(),
+            _ => Map::new(),
+        };
+        if let Some(review) = self.review() {
+            let mut review = review.as_map().clone();
+            review.extend(changes);
+            context.insert("productionReview".to_string(), Value::Object(review));
+        }
+        Value::Object(context)
+    }
 }
 
 /// The columns every step reads.
@@ -164,7 +183,7 @@ pub enum FinishOutcome {
     Completed,
     /// Asked again while it ran: queued for the newer ask.
     QueuedAgain,
-    /// Stopped, or taken back by the stale sweep, while it ran.
+    /// Stopped, or taken up by another server, while it ran.
     Gone,
 }
 
@@ -462,13 +481,14 @@ impl ProductionReviewQueue {
         ReviewRun::from_row(&row)
     }
 
-    /// `claimDue`: the reviews due now, claimed for this worker - `Queued`, past their wait,
-    /// oldest first, at most [`PRODUCTION_REVIEW_CLAIMS_PER_TICK`]. Each claim is one
-    /// conditional update on the status and the attempt count, so a review another worker took
-    /// is passed over. A queued review that names no pull request ends in error.
-    pub async fn claim_due(&self, now: DateTime<Utc>) -> Result<Vec<ReviewRun>, sqlx::Error> {
+    /// `claimDue`: the oldest review due now, claimed for this worker - `Queued`, past its wait.
+    /// The claim is one conditional update on the status and the attempt count, so a review
+    /// another worker took is passed over. One at a time, as its turn comes: a server that stops
+    /// leaves none it had not begun. A queued review that names no pull request ends in error.
+    pub async fn claim_due(&self, now: DateTime<Utc>) -> Result<Option<ReviewRun>, sqlx::Error> {
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT {RUN_COLUMNS} FROM "AIRun"
+            r#"SELECT "_id", COALESCE("attemptCount", 0) AS "attemptCount", "taskContext"
+               FROM "AIRun"
                WHERE "runType" = 'CodeFix' AND "codeFixTaskType" = '{PRODUCTION_REVIEW_TASK_TYPE}'
                  AND "status" = 'Queued' AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC
@@ -476,20 +496,17 @@ impl ProductionReviewQueue {
         )))
         .fetch_all(&self.pool)
         .await?;
-        let mut claimed = Vec::new();
         for row in &rows {
-            if claimed.len() >= PRODUCTION_REVIEW_CLAIMS_PER_TICK {
-                break;
-            }
-            let mut run = ReviewRun::from_row(row)?;
-            let Some(review) = run.review() else {
+            let id: Uuid = row.try_get("_id")?;
+            let task_context: Option<Value> = row.try_get("taskContext")?;
+            let Some(review) = ProductionReviewTaskContext::read(task_context.as_ref()) else {
                 sqlx::query(
                     r#"UPDATE "AIRun"
                        SET "status" = 'Error', "completedAt" = $2, "errorMessage" = $3,
                            "version" = "version" + 1, "updatedAt" = now()
                        WHERE "_id" = $1 AND "status" = 'Queued' AND "deletedAt" IS NULL"#,
                 )
-                .bind(run.id)
+                .bind(id)
                 .bind(now)
                 .bind(NO_PULL_REQUEST_TO_REVIEW_MESSAGE)
                 .execute(&self.pool)
@@ -499,26 +516,67 @@ impl ProductionReviewQueue {
             if due_at(&review, now) > now {
                 continue;
             }
-            let won = sqlx::query(
+            let claimed = sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"UPDATE "AIRun"
                    SET "status" = 'Running', "startedAt" = $3, "lastHeartbeatAt" = $3,
                        "attemptCount" = $2 + 1, "version" = "version" + 1, "updatedAt" = now()
                    WHERE "_id" = $1 AND "status" = 'Queued' AND COALESCE("attemptCount", 0) = $2
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(run.id)
-            .bind(run.attempt_count)
+                     AND "deletedAt" IS NULL
+                   RETURNING {RUN_COLUMNS}"#
+            )))
+            .bind(id)
+            .bind(row.try_get::<i32, _>("attemptCount")?)
             .bind(now)
-            .execute(&self.pool)
-            .await?
-            .rows_affected();
-            if won == 1 {
-                run.status = Some("Running".to_string());
-                run.attempt_count += 1;
-                claimed.push(run);
+            .fetch_optional(&self.pool)
+            .await?;
+            if let Some(claimed) = claimed {
+                return ReviewRun::from_row(&claimed).map(Some);
             }
         }
-        Ok(claimed)
+        Ok(None)
+    }
+
+    /// Says every `every` that the claimed review `run` is worked on, for as long as what this
+    /// answers is held.
+    pub(super) fn keep_alive(&self, run: &ReviewRun, every: StdDuration) -> Heartbeat {
+        let (pool, id, attempt) = (self.pool.clone(), run.id, run.attempt_count);
+        Heartbeat::start(async move {
+            let mut beats = tokio::time::interval(every);
+            // The first tick is at once: the review was just claimed.
+            beats.tick().await;
+            loop {
+                beats.tick().await;
+                let beat = sqlx::query(
+                    r#"UPDATE "AIRun" SET "lastHeartbeatAt" = now()
+                       WHERE "_id" = $1 AND "status" = 'Running' AND "attemptCount" = $2"#,
+                )
+                .bind(id)
+                .bind(attempt)
+                .execute(&pool)
+                .await;
+                if let Err(error) = beat {
+                    tracing::warn!(run_id = %id, "could not say that a production review is worked on: {error}");
+                }
+            }
+        })
+    }
+
+    /// The reviews of a server nothing was heard of since `since`: it went away in the middle.
+    pub(super) async fn silent(&self, since: DateTime<Utc>) -> Result<Vec<ReviewRun>, sqlx::Error> {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT {RUN_COLUMNS} FROM "AIRun"
+               WHERE "runType" = 'CodeFix' AND "codeFixTaskType" = '{PRODUCTION_REVIEW_TASK_TYPE}'
+                 AND "status" = 'Running' AND "deletedAt" IS NULL
+                 AND COALESCE("lastHeartbeatAt", "startedAt", "createdAt") < $1
+               ORDER BY "createdAt" ASC
+               LIMIT {QUEUE_READ_SIZE}"#
+        )))
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(ReviewRun::from_row)
+        .collect()
     }
 
     /// `finish`: keeps what a review found and ends it - `Completed`, or `Queued` again when the
@@ -549,25 +607,14 @@ impl ProductionReviewQueue {
         update: &ProductionReviewContextUpdate,
         error_message: Option<&str>,
     ) -> Result<FinishOutcome, sqlx::Error> {
-        let Some(current) = self.read(run.id).await? else {
+        let Some(current) = self.at_work(run).await? else {
             return Ok(FinishOutcome::Gone);
         };
-        if current.status.as_deref() != Some("Running") {
-            return Ok(FinishOutcome::Gone);
-        }
-        let review = current.review();
-        let mut task_context = match current.task_context.clone() {
-            Some(Value::Object(context)) => context,
-            _ => Map::new(),
-        };
-        if let Some(review) = &review {
-            let mut merged = review.as_map().clone();
-            merged.extend(update.defined_fields());
-            merged.insert("failedAttempts".to_string(), json!(0));
-            task_context.insert("productionReview".to_string(), Value::Object(merged));
-        }
-        let asked_again = review
-            .as_ref()
+        let mut changes = update.defined_fields();
+        changes.insert("failedAttempts".to_string(), json!(0));
+        let task_context = current.context_with(changes);
+        let asked_again = current
+            .review()
             .is_some_and(|review| review.request_number() > request_number);
         let now = Utc::now();
         sqlx::query(
@@ -580,7 +627,7 @@ impl ProductionReviewQueue {
         )
         .bind(current.id)
         .bind(if asked_again { "Queued" } else { "Completed" })
-        .bind(Value::Object(task_context))
+        .bind(task_context)
         .bind(outcome)
         .bind((!asked_again).then_some(now))
         .bind(utf16_prefix(
@@ -596,19 +643,19 @@ impl ProductionReviewQueue {
         })
     }
 
-    /// `fail`: a review that failed - its host or the database could not be reached - is tried
-    /// again a little later, a few times when `is_retryable`; then it ends with why. A later
-    /// push asks again either way.
+    /// `fail`: a review that came to nothing - its host or the database could not be reached, or
+    /// its server went away - is tried again after `again_after`, a few times; then it ends with
+    /// why, as it does at once with none. A later push asks again either way.
     pub async fn fail(
         &self,
         run: &ReviewRun,
         request_number: u64,
         error_message: &str,
-        is_retryable: bool,
+        again_after: Option<Duration>,
     ) -> Result<(), sqlx::Error> {
         let lock = self.lock_review_of(run).await;
         let failed = self
-            .fail_under_lock(run, request_number, error_message, is_retryable)
+            .fail_under_lock(run, request_number, error_message, again_after)
             .await;
         self.unlock(lock).await;
         failed
@@ -619,14 +666,11 @@ impl ProductionReviewQueue {
         run: &ReviewRun,
         request_number: u64,
         error_message: &str,
-        is_retryable: bool,
+        again_after: Option<Duration>,
     ) -> Result<(), sqlx::Error> {
-        let Some(current) = self.read(run.id).await? else {
+        let Some(current) = self.at_work(run).await? else {
             return Ok(());
         };
-        if current.status.as_deref() != Some("Running") {
-            return Ok(());
-        }
         let review = current.review();
         let asked_again = review
             .as_ref()
@@ -637,29 +681,16 @@ impl ProductionReviewQueue {
             review.as_ref().map_or(0, |review| review.failed_attempts()) + 1
         };
         let try_again = asked_again
-            || (is_retryable && failed_attempts < PRODUCTION_REVIEW_MAX_FAILED_ATTEMPTS);
+            || (again_after.is_some() && failed_attempts < PRODUCTION_REVIEW_MAX_FAILED_ATTEMPTS);
         let now = Utc::now();
-        let mut task_context = match current.task_context.clone() {
-            Some(Value::Object(context)) => context,
-            _ => Map::new(),
-        };
-        if let Some(review) = &review {
-            let mut kept = review.as_map().clone();
-            kept.insert("failedAttempts".to_string(), json!(failed_attempts));
-            if !asked_again {
-                // Due RETRY_SECONDS from now: `requestedAt` is when the wait starts, and the
-                // wait is DEBOUNCE_SECONDS.
-                kept.insert(
-                    "requestedAt".to_string(),
-                    json!(iso(now
-                        + Duration::seconds(
-                            PRODUCTION_REVIEW_RETRY_SECONDS - PRODUCTION_REVIEW_DEBOUNCE_SECONDS
-                        ))),
-                );
-            }
-            task_context.insert("productionReview".to_string(), Value::Object(kept));
+        let mut changes = Map::new();
+        changes.insert("failedAttempts".to_string(), json!(failed_attempts));
+        if let Some(wait) = again_after.filter(|_| !asked_again) {
+            // `requestedAt` is when the wait starts, and the wait is DEBOUNCE_SECONDS.
+            let requested_at = now + wait - Duration::seconds(PRODUCTION_REVIEW_DEBOUNCE_SECONDS);
+            changes.insert("requestedAt".to_string(), json!(iso(requested_at)));
         }
-        let task_context = Value::Object(task_context);
+        let task_context = current.context_with(changes);
         if try_again {
             sqlx::query(
                 r#"UPDATE "AIRun"
@@ -688,18 +719,67 @@ impl ProductionReviewQueue {
         Ok(())
     }
 
-    /// `requeueStale`: a review whose worker stopped heartbeating (it died mid-review) is
-    /// queued again - a review only reads, so doing it again is safe. Whether it was.
-    pub async fn requeue_stale(&self, run_id: Uuid) -> Result<bool, sqlx::Error> {
-        let moved = sqlx::query(
+    /// Queues the review again that this server claimed and has not finished as it shuts down: the
+    /// next server does it at once, and it does not count as failed. Whether it was.
+    pub(super) async fn hand_back(&self, run: &ReviewRun) -> Result<bool, sqlx::Error> {
+        let handed_back = sqlx::query(
             r#"UPDATE "AIRun"
                SET "status" = 'Queued', "version" = "version" + 1, "updatedAt" = now()
-               WHERE "_id" = $1 AND "status" = 'Running' AND "deletedAt" IS NULL"#,
+               WHERE "_id" = $1 AND "status" = 'Running' AND "attemptCount" = $2
+                 AND "deletedAt" IS NULL"#,
         )
-        .bind(run_id)
+        .bind(run.id)
+        .bind(run.attempt_count)
         .execute(&self.pool)
         .await?;
-        Ok(moved.rows_affected() == 1)
+        Ok(handed_back.rows_affected() == 1)
+    }
+
+    /// Keeps the comment of `update`, which a review just wrote, before the review is through: cut
+    /// off from here on, it is done again, and edits this comment.
+    pub(super) async fn keep_comment(
+        &self,
+        run: &ReviewRun,
+        update: &ProductionReviewContextUpdate,
+    ) -> Result<(), sqlx::Error> {
+        let lock = self.lock_review_of(run).await;
+        let kept = self.keep_comment_under_lock(run, update).await;
+        self.unlock(lock).await;
+        kept
+    }
+
+    async fn keep_comment_under_lock(
+        &self,
+        run: &ReviewRun,
+        update: &ProductionReviewContextUpdate,
+    ) -> Result<(), sqlx::Error> {
+        let Some(current) = self.at_work(run).await? else {
+            return Ok(());
+        };
+        let comment = ProductionReviewContextUpdate {
+            comment_id: update.comment_id,
+            comment_url: update.comment_url.clone(),
+            comment_posting: update.comment_posting,
+            ..ProductionReviewContextUpdate::default()
+        };
+        sqlx::query(
+            r#"UPDATE "AIRun"
+               SET "taskContext" = $2, "version" = "version" + 1, "updatedAt" = now()
+               WHERE "_id" = $1 AND "status" = 'Running' AND "deletedAt" IS NULL"#,
+        )
+        .bind(current.id)
+        .bind(current.context_with(comment.defined_fields()))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The run as it is now, while `run` is the attempt that works on it.
+    async fn at_work(&self, run: &ReviewRun) -> Result<Option<ReviewRun>, sqlx::Error> {
+        Ok(self.read(run.id).await?.filter(|current| {
+            current.status.as_deref() == Some("Running")
+                && current.attempt_count == run.attempt_count
+        }))
     }
 
     /// The run as it is now.

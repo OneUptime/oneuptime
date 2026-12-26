@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -1853,16 +1854,19 @@ async fn int_batch_10c_covers_profile_evidence_ai_memory_lasting_fix_review_star
     .execute(&pool)
     .await?;
     let empty_res = pr_runner
-        .review(&ReviewRun {
-            id: empty_rev_run_id,
-            project_id,
-            status: Some("Running".to_string()),
-            attempt_count: 1,
-            task_context: Some(json!({})),
-            task_outcome: None,
-            code_repository_id: None,
-            created_at: Some(now),
-        })
+        .review(
+            &ReviewRun {
+                id: empty_rev_run_id,
+                project_id,
+                status: Some("Running".to_string()),
+                attempt_count: 1,
+                task_context: Some(json!({})),
+                task_outcome: None,
+                code_repository_id: None,
+                created_at: Some(now),
+            },
+            &AtomicBool::new(false),
+        )
         .await
         .map_err(|e| format!("empty review: {e:?}"))?;
     assert!(empty_res.report.is_none());
@@ -1902,7 +1906,7 @@ async fn int_batch_10c_covers_profile_evidence_ai_memory_lasting_fix_review_star
         .await?
         .ok_or("missing queued review run")?;
     let skip_res = pr_runner
-        .review(&missing_repo_run)
+        .review(&missing_repo_run, &AtomicBool::new(false))
         .await
         .map_err(|e| format!("skip review: {e:?}"))?;
     assert!(skip_res.skipped_because.is_some());

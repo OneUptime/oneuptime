@@ -40,9 +40,12 @@ use ou_code_host::hosts::http::{
     CodeHostTransport,
 };
 use ou_code_host::hosts::types::CodeHostChangedFile;
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_runtime::StartupGate;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -53,6 +56,16 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 struct GitLab {
     answers: Vec<(CodeHostHttpMethod, String, u16, String)>,
     asked: Mutex<Vec<(CodeHostHttpMethod, String, Option<Value>)>>,
+    /// What happens as a request arrives, once: its method, and what its address holds.
+    happens: Mutex<Option<(CodeHostHttpMethod, &'static str, Happens)>>,
+}
+
+#[derive(Debug, Clone)]
+enum Happens {
+    /// The server that asks shuts down.
+    ServerShutsDown(StartupGate),
+    /// It gets no answer any more, and the test is told.
+    NoAnswer(Arc<Notify>),
 }
 
 impl GitLab {
@@ -64,8 +77,14 @@ impl GitLab {
                     (method, key.to_string(), status, body.to_string())
                 })
                 .collect(),
-            asked: Mutex::new(Vec::new()),
+            ..Self::default()
         })
+    }
+
+    /// Has `happens` happen as a request of `method` to an address that holds `key` arrives.
+    fn at(&self, method: CodeHostHttpMethod, key: &'static str, happens: Happens) -> TestResult {
+        *self.happens.lock().map_err(|_| "poisoned")? = Some((method, key, happens));
+        Ok(())
     }
 
     /// How many requests of `method` were sent to an address whose path ends with `path`.
@@ -113,6 +132,22 @@ impl CodeHostTransport for GitLab {
                     .as_deref()
                     .and_then(|body| serde_json::from_str(body).ok()),
             ));
+        }
+        let happens = self.happens.lock().ok().and_then(|mut happens| {
+            happens
+                .take_if(|(method, key, _)| *method == request.method && request.url.contains(*key))
+        });
+        match happens {
+            Some((_, _, Happens::ServerShutsDown(gate))) => {
+                gate.begin_shutdown();
+                // No answer is there at once.
+                tokio::task::yield_now().await;
+            }
+            Some((_, _, Happens::NoAnswer(asked))) => {
+                asked.notify_one();
+                std::future::pending::<()>().await;
+            }
+            None => {}
         }
         let (status, body) = self
             .answers
@@ -422,12 +457,20 @@ impl Harness {
         &self,
         trigger: ProductionReviewTrigger,
     ) -> Result<Uuid, Box<dyn std::error::Error>> {
+        self.ask_about(12, trigger).await
+    }
+
+    async fn ask_about(
+        &self,
+        pull_request_number: u64,
+        trigger: ProductionReviewTrigger,
+    ) -> Result<Uuid, Box<dyn std::error::Error>> {
         let run = self
             .queue
             .request(&ProductionReviewRequest {
                 project_id: self.project_id,
                 code_repository_id: self.repository_id,
-                pull_request_number: 12,
+                pull_request_number,
                 pull_request_title: "Mask the email".to_string(),
                 head_sha: "c".repeat(40),
                 is_from_fork: false,
@@ -443,6 +486,16 @@ impl Harness {
             })
             .await?;
         Ok(run.id)
+    }
+
+    /// Nothing was heard of the server of the review `id` for `minutes`.
+    async fn silent_for(&self, id: Uuid, minutes: i64) -> TestResult {
+        sqlx::query(r#"UPDATE "AIRun" SET "lastHeartbeatAt" = $2 WHERE "_id" = $1"#)
+            .bind(id)
+            .bind(Utc::now() - chrono::Duration::minutes(minutes))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     async fn run_row(
@@ -495,6 +548,12 @@ fn gitlab_with(merge_request: Value) -> Arc<GitLab> {
             CodeHostHttpMethod::Post,
             "/merge_requests/12/notes",
             201,
+            json!({ "id": 900 }),
+        ),
+        (
+            CodeHostHttpMethod::Put,
+            "/merge_requests/12/notes/900",
+            200,
             json!({ "id": 900 }),
         ),
         (
@@ -682,5 +741,129 @@ async fn the_sensitive_data_section_is_read_by_oneuptime_ai_once_for_the_same_po
             .len(),
         1
     );
+    Ok(())
+}
+
+/// The server was killed after it wrote the note, and before the check: the next one takes the
+/// review up once nothing was heard of the first for twelve minutes (#18708).
+#[tokio::test]
+async fn a_review_left_running_by_a_server_that_is_gone_is_done_by_the_next_one() -> TestResult {
+    let Some(h) = harness(true).await? else {
+        return Ok(());
+    };
+    sqlx::query(r#"UPDATE "CodeRepository" SET "isProductionReviewFailOnLeakEnabled" = TRUE"#)
+        .execute(&h.pool)
+        .await?;
+    let task = h.ask(ProductionReviewTrigger::OneUptime).await?;
+    let gitlab = gitlab_with(open_merge_request());
+    let asked = Arc::new(Notify::new());
+    gitlab.at(
+        CodeHostHttpMethod::Post,
+        "/statuses/",
+        Happens::NoAnswer(Arc::clone(&asked)),
+    )?;
+    let server = h.runner_reading(gitlab, Arc::new(OnePoint::default()));
+    tokio::select! {
+        done = server.run_due_reviews() => return Err(format!("it went on: {done:?}").into()),
+        () = asked.notified() => {}
+    }
+
+    // Until then it may be at work still.
+    let gitlab = gitlab_with(open_merge_request());
+    let next = h.runner_reading(Arc::clone(&gitlab), Arc::new(OnePoint::default()));
+    h.silent_for(task, 11).await?;
+    assert_eq!(next.run_due_reviews().await?, 0);
+    assert_eq!(h.run_row(task).await?.0, "Running");
+
+    h.silent_for(task, 13).await?;
+    assert_eq!(next.run_due_reviews().await?, 1);
+    let (status, error, context, outcome) = h.run_row(task).await?;
+    assert_eq!((status.as_str(), error.as_str()), ("Completed", ""));
+    assert_eq!(outcome["productionReview"]["posting"], json!("Review"));
+    assert_eq!(context["productionReview"]["failedAttempts"], json!(0));
+    // Its check, and the one note, which the first server wrote.
+    let requests = |method, key| gitlab.bodies(method, key).len();
+    assert_eq!(requests(CodeHostHttpMethod::Post, "/statuses/"), 1);
+    assert_eq!(requests(CodeHostHttpMethod::Put, "/notes/900"), 1);
+    assert_eq!(requests(CodeHostHttpMethod::Post, "/notes"), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_review_no_server_gets_through_ends_saying_what_starts_a_new_one() -> TestResult {
+    let Some(h) = harness(true).await? else {
+        return Ok(());
+    };
+    // Only status pages are switched on, so none is done in between.
+    let code_is_off = ServerProducts::new(Arc::clone(&h.service), "status-pages", false);
+    let runner = h
+        .runner(gitlab_with(open_merge_request()))
+        .with_server_products(code_is_off);
+    let task = h.ask(ProductionReviewTrigger::OneUptime).await?;
+    for status in ["Queued", "Error"] {
+        assert!(h.queue.claim_due(Utc::now()).await?.is_some(), "{status}");
+        h.silent_for(task, 13).await?;
+        assert_eq!(runner.run_due_reviews().await?, 0);
+        assert_eq!(h.run_row(task).await?.0, status);
+    }
+    assert_eq!(
+        h.run_row(task).await?.1,
+        "OneUptime could not finish this production review, even after trying again. A push to the merge request, or Review again, starts a new one."
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_shuts_down_hands_back_the_review_it_reads_for() -> TestResult {
+    let Some(h) = harness(true).await? else {
+        return Ok(());
+    };
+    let task = h.ask(ProductionReviewTrigger::OneUptime).await?;
+    let gate = StartupGate::new("OneUptime", "postgres");
+    let gitlab = gitlab_with(open_merge_request());
+    gitlab.at(
+        CodeHostHttpMethod::Get,
+        "/merge_requests/12/diffs",
+        Happens::ServerShutsDown(gate.clone()),
+    )?;
+    let server = h.runner(Arc::clone(&gitlab)).with_gate(gate);
+    server.run_due_reviews().await?;
+    let (status, _, context, _) = h.run_row(task).await?;
+    assert_eq!(status, "Queued");
+    // That is no failure of the review.
+    assert_eq!(context["productionReview"]["failedAttempts"], Value::Null);
+
+    // This server begins none any more; the next one does it at once.
+    assert_eq!(server.run_due_reviews().await?, 0);
+    assert!(gitlab.bodies(CodeHostHttpMethod::Post, "/notes").is_empty());
+    let gitlab = gitlab_with(open_merge_request());
+    let next = h.runner(Arc::clone(&gitlab));
+    assert_eq!(next.run_due_reviews().await?, 1);
+    assert_eq!(h.run_row(task).await?.0, "Completed");
+    let notes = gitlab.bodies(CodeHostHttpMethod::Post, "/merge_requests/12/notes");
+    assert_eq!(notes.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_shuts_down_ends_the_review_it_posts_and_begins_no_other() -> TestResult {
+    let Some(h) = harness(true).await? else {
+        return Ok(());
+    };
+    let task = h.ask(ProductionReviewTrigger::OneUptime).await?;
+    let waits = h.ask_about(13, ProductionReviewTrigger::OneUptime).await?;
+    let gate = StartupGate::new("OneUptime", "postgres");
+    let gitlab = gitlab_with(open_merge_request());
+    gitlab.at(
+        CodeHostHttpMethod::Post,
+        "/merge_requests/12/notes",
+        Happens::ServerShutsDown(gate.clone()),
+    )?;
+    let server = h.runner(Arc::clone(&gitlab)).with_gate(gate);
+    assert_eq!(server.run_due_reviews().await?, 1);
+    let (status, _, context, _) = h.run_row(task).await?;
+    assert_eq!(status, "Completed");
+    assert_eq!(context["productionReview"]["commentId"], json!(900));
+    assert_eq!(h.run_row(waits).await?.0, "Queued");
     Ok(())
 }

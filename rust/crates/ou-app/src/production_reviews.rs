@@ -32,6 +32,7 @@ use ou_db_pg::server_products::ServerProducts;
 use ou_domain_platform::data_observability::staging_comparison::StagingTableComparison;
 use ou_domain_platform::data_observability::store_scanner::server_database_host_guard;
 use ou_domain_platform::production_review::data_reads::ProductionReviewDataReads;
+use ou_runtime::StartupGate;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
@@ -121,6 +122,8 @@ pub struct ReviewJobs<'a> {
     pub profiles: Arc<dyn TelemetryReads>,
     /// The products this server keeps on: nothing is polled or reviewed while Code is off.
     pub server_products: ServerProducts,
+    /// Shuts the server down: the review it works on is handed to the next one.
+    pub gate: StartupGate,
     /// Where the Dashboard is (`https://host/dashboard`), which a review links to.
     pub dashboard_url: String,
     /// The name the installation goes by, which a review's comment and check run carry.
@@ -154,6 +157,7 @@ pub fn register_executors(
         llm,
         profiles,
         server_products,
+        gate,
         dashboard_url,
         product_name,
     } = jobs;
@@ -219,7 +223,8 @@ pub fn register_executors(
     )
     .with_data_reads(Arc::new(data))
     .with_counters(datastores.atomic_cache())
-    .with_server_products(server_products);
+    .with_server_products(server_products)
+    .with_gate(gate);
     executors.register_job(
         REVIEW_PULL_REQUESTS_JOB_NAME,
         Arc::new(ReviewPullRequestsExecutor { runner }),
@@ -258,7 +263,8 @@ impl DomainJobExecutor for FindPullRequestsToReviewExecutor {
 }
 
 /// `AIAgent:ReviewPullRequestsInProduction`: every minute, the reviews that are due, one after
-/// another - each claimed by one conditional update, so two workers never review one at once.
+/// another - each claimed by one conditional update, so two workers never review one at once -
+/// and with them those that a server left behind when it stopped.
 #[derive(Debug)]
 struct ReviewPullRequestsExecutor {
     runner: ProductionReviewRunner,
