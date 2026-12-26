@@ -35,6 +35,7 @@ use crate::evidence_redaction::{
 use crate::grouping::{
     collect_recoveries, decide_for_matched_criteria, is_grouping_configured, GroupingDecision,
 };
+use crate::handed_out_secrets::{handed_out_with, KEPT_FOR as HANDED_OUT_KEPT_FOR};
 use crate::heartbeat_state::{
     HeartbeatEvaluation, HeartbeatKind, HeartbeatWrite, MonitorHeartbeatState,
     SERVER_REPORT_WRITE_EVERY_SECONDS,
@@ -69,7 +70,6 @@ use crate::probe_agreement::{
 };
 use crate::probe_secrets::{
     load_project_all_monitor_secrets, load_secrets_for_monitors, steps_reference_secrets,
-    DecryptedMonitorSecret, MonitorSecretCache,
 };
 use crate::receiving_coverage::ReceivingCoverage;
 use crate::record_text::MonitorIdentity;
@@ -98,7 +98,7 @@ use ou_markdown::escape::{FeedMarkdown, MarkdownArg};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -459,6 +459,7 @@ struct CheckedMonitor {
     pause_reason: Option<PauseReason>,
     /// Whether it says that no probe can check it (`noProbeCanCheckReason`).
     says_nobody_checks: bool,
+    updated_at: DateTime<Utc>,
 }
 
 impl CheckedMonitor {
@@ -493,15 +494,13 @@ pub fn find_step_to_judge<'a>(
     reported.or(steps.first()).copied()
 }
 
-/// `check` with the values of `secrets` that `monitor_steps` name hidden, the destination it
-/// echoes its step's as configured (`MonitorCheckSecretValues.hide`); as it came when there is
-/// nothing to hide.
+/// `check` with the `values` of secrets hidden, the destination it echoes its step's as
+/// configured (`MonitorCheckSecretValues.hide`); as it came when there is nothing to hide.
 fn hide_check_secret_values<'c>(
     monitor_steps: &Value,
-    secrets: &[DecryptedMonitorSecret],
+    values: &BTreeSet<String>,
     check: &'c Value,
 ) -> Cow<'c, Value> {
-    let values = secret_values_to_hide(monitor_steps, secrets);
     let hidden = HiddenSecretValues::compile(values.iter().map(String::as_str));
     if hidden.is_empty() {
         return Cow::Borrowed(check);
@@ -749,8 +748,9 @@ pub struct PgMonitorEvaluator {
     receiving_coverage: Option<ReceivingCoverage>,
     realtime_emitter: Option<Arc<dyn RealtimeEventEmitter>>,
     probe_result_order: ProbeResultOrder,
-    /// What reads the monitors' secrets, to hide their values in the checks made with them.
-    secret_reader: Option<MonitorSecretReader>,
+    /// What the monitors' secrets are encrypted with, to hide their values in the checks made
+    /// with them.
+    key_secrets: Option<KeySecrets>,
     /// Optional steady-state write fence throttling redundant `MonitorProbe.lastMonitoringLog`
     /// JSONB TOAST updates (`MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS`, `#14693`).
     last_log_fence: Option<ProbeLastLogWriteFence>,
@@ -769,14 +769,6 @@ pub struct PgMonitorEvaluator {
     series_behind_status: Arc<dyn CacheBackend>,
 }
 
-/// What reads the monitors' secrets for [`PgMonitorEvaluator`]: the keys they are encrypted
-/// with, and the short-lived copy Node's `MonitorSecretService` keeps of them.
-#[derive(Clone)]
-struct MonitorSecretReader {
-    key_secrets: KeySecrets,
-    cache: Arc<MonitorSecretCache>,
-}
-
 impl std::fmt::Debug for PgMonitorEvaluator {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PgMonitorEvaluator")
@@ -787,7 +779,7 @@ impl std::fmt::Debug for PgMonitorEvaluator {
             .field("has_heartbeat_state", &self.heartbeat_state.is_some())
             .field("has_receiving_coverage", &self.receiving_coverage.is_some())
             .field("has_realtime_emitter", &self.realtime_emitter.is_some())
-            .field("reads_monitor_secrets", &self.secret_reader.is_some())
+            .field("reads_monitor_secrets", &self.key_secrets.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -825,7 +817,7 @@ impl PgMonitorEvaluator {
             receiving_coverage,
             realtime_emitter: None,
             probe_result_order: ProbeResultOrder::default(),
-            secret_reader: None,
+            key_secrets: None,
             last_log_fence: None,
             metric_list,
             hashing_projects: Arc::default(),
@@ -856,10 +848,7 @@ impl PgMonitorEvaluator {
     /// (`MonitorCheckSecretValues`, #10825). Without it, a check is read as it came. The tokens
     /// that a scrub rule leaves in the place of addresses are made with them too.
     pub fn with_secret_values_hidden(mut self, key_secrets: KeySecrets) -> Self {
-        self.secret_reader = Some(MonitorSecretReader {
-            key_secrets,
-            cache: Arc::new(MonitorSecretCache::new()),
-        });
+        self.key_secrets = Some(key_secrets);
         self
     }
 
@@ -1132,70 +1121,91 @@ impl PgMonitorEvaluator {
         }
     }
 
-    /// `check`, made for the monitor `monitor_id` with `monitor_steps`, with the values of the
-    /// Text secrets its steps name hidden (`MonitorCheckSecretValues.hideInMonitorCheck`): of the
-    /// secrets the monitor may use. As it came when its steps name none - which costs no query -
-    /// or when this evaluator reads no secrets.
+    /// `check`, made for the monitor `monitor_id`, with the values of the Text secrets it was
+    /// made with hidden (`MonitorCheckSecretValues.hideInMonitorCheck`): those that its probe was
+    /// handed, and those that its steps name, of the secrets the monitor may use, as they are
+    /// now. As it came when there are none, or when this evaluator reads no secrets.
     async fn with_monitor_secret_values_hidden<'c>(
         &self,
         monitor_id: Uuid,
-        monitor_steps: &Value,
+        monitor: &CheckedMonitor,
         check: &'c Value,
+        now: DateTime<Utc>,
     ) -> Result<Cow<'c, Value>, EvaluationError> {
-        let Some(reader) = &self.secret_reader else {
+        let Some(key_secrets) = &self.key_secrets else {
             return Ok(Cow::Borrowed(check));
         };
-        if !steps_reference_secrets(monitor_steps) {
+        let names_secrets = steps_reference_secrets(&monitor.steps);
+        // A check that was made before the steps were changed may have been made with one.
+        let unchanged_for = (now - monitor.updated_at).to_std().unwrap_or_default();
+        if !names_secrets && unchanged_for > HANDED_OUT_KEPT_FOR {
             return Ok(Cow::Borrowed(check));
         }
-        let secrets = load_secrets_for_monitors(
-            &self.pool,
-            &reader.key_secrets,
-            Some(&reader.cache),
-            &[monitor_id],
-            None,
-        )
-        .await?
-        .remove(&monitor_id)
-        .unwrap_or_default();
-        Ok(hide_check_secret_values(monitor_steps, &secrets, check))
+        let mut values = match id_in(check, "probeId") {
+            Some(probe_id) => {
+                let ids = (monitor_id, probe_id);
+                self.values_handed_out(key_secrets, ids, now).await?
+            }
+            None => BTreeSet::new(),
+        };
+        if names_secrets {
+            let secrets = load_secrets_for_monitors(&self.pool, key_secrets, &[monitor_id], None)
+                .await?
+                .remove(&monitor_id)
+                .unwrap_or_default();
+            values.extend(secret_values_to_hide(&monitor.steps, &secrets));
+        }
+        Ok(hide_check_secret_values(&monitor.steps, &values, check))
+    }
+
+    /// The values of secrets that a probe was handed of late with a monitor or a monitor test,
+    /// both by their ids. A read that fails fails the check, and it is tried again.
+    async fn values_handed_out(
+        &self,
+        key_secrets: &KeySecrets,
+        ids: (Uuid, Uuid),
+        now: DateTime<Utc>,
+    ) -> Result<BTreeSet<String>, EvaluationError> {
+        let cache = self.series_behind_status.as_ref();
+        let values = handed_out_with(cache, key_secrets, ids, now).await;
+        values.map_err(|error| {
+            EvaluationError::Telemetry(format!("the secrets it was made with: {error}"))
+        })
     }
 
     /// A Test Monitor run's `check` with the values of the secrets it ran with hidden
-    /// (`MonitorCheckSecretValues.hideInMonitorTestCheck`), as its probe's fetch filled them in
-    /// (`loadSecretsForMonitorTest`): its monitor's while the monitor is in the test's project,
-    /// and for a monitor not saved yet those every monitor of the project may use. As it came
-    /// when its steps name none, or when this evaluator reads no secrets.
+    /// (`MonitorCheckSecretValues.hideInMonitorTestCheck`): those that its probe was handed, and
+    /// those that it would be handed now (`loadSecretsForMonitorTest`), its monitor's while the
+    /// monitor is in the test's project, and for a monitor not saved yet those every monitor of
+    /// the project may use. As it came when its steps name none, or when this evaluator reads no
+    /// secrets.
     pub async fn hide_monitor_test_secret_values(
         &self,
+        (test_id, probe_id): (Uuid, Uuid),
         project_id: Uuid,
         monitor_id: Option<Uuid>,
         monitor_steps: &Value,
         check: &Value,
     ) -> Result<Value, EvaluationError> {
-        let Some(reader) = &self.secret_reader else {
+        let Some(key_secrets) = &self.key_secrets else {
             return Ok(check.clone());
         };
         if !steps_reference_secrets(monitor_steps) {
             return Ok(check.clone());
         }
         let secrets = match monitor_id {
-            Some(monitor_id) => load_secrets_for_monitors(
-                &self.pool,
-                &reader.key_secrets,
-                None,
-                &[monitor_id],
-                Some(project_id),
-            )
-            .await?
-            .remove(&monitor_id)
-            .unwrap_or_default(),
-            None => {
-                load_project_all_monitor_secrets(&self.pool, &reader.key_secrets, project_id)
+            Some(monitor_id) => {
+                load_secrets_for_monitors(&self.pool, key_secrets, &[monitor_id], Some(project_id))
                     .await?
+                    .remove(&monitor_id)
+                    .unwrap_or_default()
             }
+            None => load_project_all_monitor_secrets(&self.pool, key_secrets, project_id).await?,
         };
-        Ok(hide_check_secret_values(monitor_steps, &secrets, check).into_owned())
+        let ids = (test_id, probe_id);
+        let mut values = self.values_handed_out(key_secrets, ids, Utc::now()).await?;
+        values.extend(secret_values_to_hide(monitor_steps, &secrets));
+        Ok(hide_check_secret_values(monitor_steps, &values, check).into_owned())
     }
 
     /// Applies one probe's check (Node's `ProbeMonitorResponse`, as the probe

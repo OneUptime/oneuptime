@@ -20,7 +20,7 @@ use ou_config::{each_once, TextRoom, TextTooLong};
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use sqlx::{PgConnection, PgPool, Row};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -138,34 +138,22 @@ impl MonitorSecretCache {
 pub async fn load_secrets_for_monitors(
     pool: &PgPool,
     key_secrets: &KeySecrets,
-    cache: Option<&MonitorSecretCache>,
     monitor_ids: &[Uuid],
     scoped_project_id: Option<Uuid>,
 ) -> Result<HashMap<Uuid, Vec<DecryptedMonitorSecret>>, sqlx::Error> {
-    let of_every_project = cache.filter(|_| scoped_project_id.is_none());
-    let (mut out, missing) = cached_secrets(of_every_project, monitor_ids);
-    if !missing.is_empty() {
-        let mut conn = pool.acquire().await?;
-        let read = read_secrets(
-            &mut conn,
-            key_secrets,
-            of_every_project,
-            &missing,
-            scoped_project_id,
-        );
-        out.extend(read.await?);
-    }
-    Ok(out)
+    let mut conn = pool.acquire().await?;
+    read_secrets(&mut conn, key_secrets, None, monitor_ids, scoped_project_id).await
 }
 
-/// [`load_secrets_for_monitors`] on a connection that the caller has, for monitors of any project.
+/// [`load_secrets_for_monitors`] on a connection that the caller has, for monitors of any project,
+/// and as they were up to half a minute ago.
 pub(crate) async fn load_secrets_for_monitors_on(
     conn: &mut PgConnection,
     key_secrets: &KeySecrets,
     cache: &MonitorSecretCache,
     monitor_ids: &[Uuid],
 ) -> Result<HashMap<Uuid, Vec<DecryptedMonitorSecret>>, sqlx::Error> {
-    let (mut out, missing) = cached_secrets(Some(cache), monitor_ids);
+    let (mut out, missing) = cached_secrets(cache, monitor_ids);
     if !missing.is_empty() {
         out.extend(read_secrets(conn, key_secrets, Some(cache), &missing, None).await?);
     }
@@ -174,7 +162,7 @@ pub(crate) async fn load_secrets_for_monitors_on(
 
 /// The secrets of `monitor_ids` that `cache` holds, and the monitors it does not know.
 fn cached_secrets(
-    cache: Option<&MonitorSecretCache>,
+    cache: &MonitorSecretCache,
     monitor_ids: &[Uuid],
 ) -> (HashMap<Uuid, Vec<DecryptedMonitorSecret>>, Vec<Uuid>) {
     let mut out: HashMap<Uuid, Vec<DecryptedMonitorSecret>> = HashMap::new();
@@ -185,7 +173,7 @@ fn cached_secrets(
         if !seen.insert(mid) {
             continue;
         }
-        if let Some(cached) = cache.and_then(|c| c.get(mid, now)) {
+        if let Some(cached) = cache.get(mid, now) {
             if !cached.is_empty() {
                 out.insert(mid, cached);
             }
@@ -196,7 +184,7 @@ fn cached_secrets(
     (out, missing)
 }
 
-/// Reads the secrets of the monitors `missing` in the cache, and keeps them there.
+/// Reads the secrets of the monitors `missing` in `cache`, and keeps them there.
 async fn read_secrets(
     conn: &mut PgConnection,
     key_secrets: &KeySecrets,
@@ -777,18 +765,19 @@ fn take_room_for_secrets(
 /// `monitorSteps` JSON value (`MonitorUtil.populateSecretsInMonitorSteps`).
 ///
 /// Mutates `monitor_steps` in place so probes receive live secret values and TOTP
-/// parameters matching Node's exact behavior.
+/// parameters matching Node's exact behavior. Answers which values it filled in.
 pub fn populate_secrets_in_monitor_steps(
     monitor_steps: &mut Value,
     monitor_type: Option<&str>,
     secrets: &[DecryptedMonitorSecret],
     hand_secret_values_to_hide: bool,
-) {
+) -> BTreeSet<String> {
+    let mut filled_in = BTreeSet::new();
     let Some(steps) = monitor_steps
         .pointer_mut("/value/monitorStepsInstanceArray")
         .and_then(Value::as_array_mut)
     else {
-        return;
+        return filled_in;
     };
 
     let mut text_values: BTreeMap<String, String> = BTreeMap::new();
@@ -827,6 +816,7 @@ pub fn populate_secrets_in_monitor_steps(
             );
         } else if !text_values.is_empty() {
             fill_step_fields(data, monitor_type, &text_values, &mut filled);
+            filled_in.extend(filled.iter().cloned());
         }
 
         // 3. Attach TOTP parameters for referenced/quoted TOTP secrets.
@@ -854,6 +844,7 @@ pub fn populate_secrets_in_monitor_steps(
             );
         }
     }
+    filled_in
 }
 
 fn collect_step_totp_names(
@@ -1171,7 +1162,9 @@ mod tests {
             },
         ];
 
-        populate_secrets_in_monitor_steps(&mut steps, Some("API"), &secrets, true);
+        let filled_in = populate_secrets_in_monitor_steps(&mut steps, Some("API"), &secrets, true);
+        let text_values = ["pa\"ss\\word\nline2", "sk_live_12345"].map(str::to_string);
+        assert_eq!(filled_in, BTreeSet::from(text_values));
         let step = &steps["value"]["monitorStepsInstanceArray"][0]["value"];
         assert_eq!(
             step["monitorDestination"]["value"],

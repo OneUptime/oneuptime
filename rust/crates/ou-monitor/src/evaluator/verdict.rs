@@ -1185,7 +1185,7 @@ impl PgMonitorEvaluator {
                       "currentMonitorStatusId", "firstMeasuredAt", "minimumProbeAgreement",
                       COALESCE("keepResponseContent", true) AS "keepResponseContent",
                       ("noProbeCanCheckReason" IS NOT NULL) AS "saysNobodyChecks",
-                      {key_column} AS "storedKey",
+                      "updatedAt", {key_column} AS "storedKey",
                       "isArchived", "disableActiveMonitoring",
                       "disableActiveMonitoringBecauseOfManualIncident",
                       "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent"
@@ -1252,6 +1252,7 @@ impl PgMonitorEvaluator {
             refusal,
             pause_reason,
             says_nobody_checks: row.try_get("saysNobodyChecks")?,
+            updated_at: row.try_get("updatedAt")?,
         })
     }
 

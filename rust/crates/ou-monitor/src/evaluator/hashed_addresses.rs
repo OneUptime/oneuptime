@@ -116,8 +116,8 @@ impl PgMonitorEvaluator {
         signal: HashedAddressSignal,
         filters: Option<&Value>,
     ) -> Result<HashedAddresses, sqlx::Error> {
-        let reader = self.secret_reader.as_ref();
-        let Some(reader) = reader.filter(|_| filters.is_some_and(names_address)) else {
+        let key_secrets = self.key_secrets.as_ref();
+        let Some(key_secrets) = key_secrets.filter(|_| filters.is_some_and(names_address)) else {
             return Ok(HashedAddresses::default());
         };
         let project = format!("{project_id} {signal:?}");
@@ -130,7 +130,7 @@ impl PgMonitorEvaluator {
                 is_hashing
             }
         };
-        let hashed_in = is_hashing.then(|| (project_id, reader.key_secrets.clone()));
+        let hashed_in = is_hashing.then(|| (project_id, key_secrets.clone()));
         Ok(HashedAddresses { hashed_in })
     }
 }

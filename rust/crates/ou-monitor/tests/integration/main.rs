@@ -70,6 +70,7 @@ mod recorded_histograms;
 mod records;
 mod records_in_the_log;
 mod renamed_resources;
+mod replaced_secrets;
 mod resource_parts;
 mod root_causes;
 mod scraped_histograms;

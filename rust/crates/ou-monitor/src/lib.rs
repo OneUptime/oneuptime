@@ -40,6 +40,7 @@ mod email_threads;
 pub mod evaluation_summary;
 pub mod evaluator;
 pub mod grouping;
+mod handed_out_secrets;
 pub mod heartbeat_state;
 pub mod history;
 pub mod incoming_email_sweep;
