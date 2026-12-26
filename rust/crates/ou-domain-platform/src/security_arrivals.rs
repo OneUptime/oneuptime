@@ -267,8 +267,8 @@ pub(crate) fn may_wait_for_details(cursor: DateTime<Utc>, clock: DateTime<Utc>) 
 const READS_SINCE_KEY: &str = "readsSince";
 const READ_UP_TO_KEY: &str = "readUpTo";
 
-/// Since when a source or a destination reads: since it was turned on, which puts its `cursor` at
-/// that moment. What arrived before was never for it.
+/// Since when a source or a destination reads: since it was made, or turned on again. Both put the
+/// `cursor` of a source at that moment. What arrived before was never for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReadsSince(Option<DateTime<Utc>>);
 
@@ -286,6 +286,11 @@ impl ReadsSince {
         } else {
             Some(cursor)
         })
+    }
+
+    /// For one whose run comes to the moment `on_again` it was turned on again.
+    pub(crate) fn since(on_again: DateTime<Utc>) -> Self {
+        Self(Some(on_again))
     }
 
     /// Writes it into the result of a run that got to `cursor`.

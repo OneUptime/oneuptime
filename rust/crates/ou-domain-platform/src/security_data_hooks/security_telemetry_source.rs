@@ -3,7 +3,7 @@
 //! moment it is turned on - when it is made, and each time it is turned back on, with the last
 //! error cleared - never the telemetry of before.
 
-use super::common::{id_of, select, table};
+use super::common::{id_of, read_from_now_once_on, select, table};
 use async_trait::async_trait;
 use chrono::{SecondsFormat, Utc};
 use ou_db_pg::{CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, UpdateBy};
@@ -94,12 +94,7 @@ impl ModelHooks for SecurityTelemetrySourceHooks {
         _ctx: HookContext<'_>,
         update_by: &mut UpdateBy,
     ) -> Result<(), DbError> {
-        if update_by.data.get("isEnabled") == Some(&Value::Bool(true)) {
-            update_by
-                .data
-                .insert("cursor".to_string(), json!(now_text()));
-            update_by.data.insert("lastError".to_string(), Value::Null);
-        }
+        read_from_now_once_on(update_by);
         Ok(())
     }
 }

@@ -6,13 +6,14 @@
 //! are merged over the stored ones (a value replaces the stored one, `""` or none keeps it,
 //! `null` takes it away). What it sends is the detections or every event, its SIEM is fixed once
 //! it is made, and it sends what arrives from the moment it is saved, never the project's
-//! history.
+//! history. What arrives while it is turned off is not sent once it is on again.
 
 use super::common::select;
 use super::egress::Egress;
 use crate::security_event_forward::catalog::{
     changed_settings, destination_definition, validate_settings_of, DestinationDefinition,
 };
+use crate::security_event_forward::turned_off::noted_sql;
 use async_trait::async_trait;
 use chrono::{SecondsFormat, Utc};
 use ou_db_pg::{
@@ -211,6 +212,22 @@ impl ModelHooks for SecurityEventDestinationHooks {
             Value::String(Value::Object(changed.secrets).to_string()),
         );
         Ok(OnUpdate::new(update_by))
+    }
+
+    /// Notes on each destination the update turns off, or on again, that and when it did: a run
+    /// sends what arrived until then, and nothing of what arrived while it was off.
+    async fn on_update_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if let Some(is_on) = update_by.data.get("isEnabled").and_then(Value::as_bool) {
+            let noted = noted_sql(is_on, Utc::now());
+            update_by
+                .row_write_sql
+                .insert("lastSendResult".to_string(), noted);
+        }
+        Ok(())
     }
 }
 

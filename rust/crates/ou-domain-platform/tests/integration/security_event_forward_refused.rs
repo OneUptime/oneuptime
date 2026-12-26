@@ -2,15 +2,20 @@
 //! and ClickHouse (#18737): an event Splunk refuses is said on the destination and sent again, a
 //! Splunk that refuses every event or the token keeps them all, what arrived more than a day
 //! before it could be sent or after it happened is said, and nothing Splunk took is sent to it
-//! twice.
+//! twice. What arrives while the destination is turned off is neither sent nor said, and what had
+//! to be sent before it was is one of the two (#20569).
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Timelike as _, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::{
+    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UpdateBy,
+};
 use ou_domain_platform::security_arrivals::iso;
+use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_event_forward::forward_security_events;
 use ou_domain_platform::security_event_forward::send::{
     DestinationAnswer, DestinationRequest, DestinationTransport,
@@ -140,7 +145,26 @@ impl DestinationTransport for Splunk {
     }
 }
 
+/// A Splunk beside which somebody turns the destination off and on again as it is sent events.
+#[derive(Debug)]
+struct SwitchedMeanwhile<'a> {
+    splunk: &'a Splunk,
+    world: &'a World,
+}
+
+#[async_trait]
+impl DestinationTransport for SwitchedMeanwhile<'_> {
+    async fn post(&self, request: DestinationRequest) -> Result<DestinationAnswer, String> {
+        for is_on in [false, true] {
+            let saved = self.world.save(is_on).await;
+            saved.map_err(|error| error.to_string())?;
+        }
+        self.splunk.post(request).await
+    }
+}
+
 /// A project with a Security Admin whose events go to a Splunk.
+#[derive(Debug)]
 struct World {
     pool: PgPool,
     ch: ClickHouseClient,
@@ -203,9 +227,13 @@ impl World {
             }
             insert.execute(&pool).await?;
         }
+        let mut hooks = PgHookRegistry::new();
+        let hook_deps = SecurityDataHookDeps::new(Some(pool.clone()), None);
+        register_model_hooks(&mut hooks, &hook_deps)?;
         let service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig {
+                hooks,
                 encryption_secret: "forward-refused-test-encryption-secret".to_string(),
                 ..PgServiceConfig::default()
             },
@@ -248,6 +276,36 @@ impl World {
         .bind(last_attempt_at)
         .execute(&self.pool)
         .await?;
+        Ok(())
+    }
+
+    /// Somebody saves the destination with its switch on or off.
+    async fn save(&self, is_on: bool) -> TestResult {
+        let table = find_table("SecurityEventDestination").ok_or("no SecurityEventDestination")?;
+        let of = |entries: Value| entries.as_object().cloned().unwrap_or_default();
+        let update = UpdateBy::new(
+            of(json!({ "projectId": self.project.to_string() })),
+            of(json!({ "isEnabled": is_on })),
+            InteractionProps::root(),
+        );
+        self.deps.service.update_by(table, update).await?;
+        Ok(())
+    }
+
+    /// Somebody turned the destination off at one time, and on again at another.
+    async fn was_off(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> TestResult {
+        for (is_on, end, at) in [(false, "from", from), (true, "to", to)] {
+            self.save(is_on).await?;
+            // The save goes by the clock, which a test does not wait for.
+            sqlx::query(
+                r#"UPDATE "SecurityEventDestination"
+                   SET "lastSendResult" = jsonb_set("lastSendResult", $1, to_jsonb($2::text))"#,
+            )
+            .bind(["turnedOff", "-1", end].map(str::to_string).to_vec())
+            .bind(iso(at))
+            .execute(&self.pool)
+            .await?;
+        }
         Ok(())
     }
 
@@ -294,7 +352,7 @@ impl World {
     }
 
     /// A run: how many events were taken and refused, and whether the destination fails.
-    async fn run(&self, splunk: &Splunk) -> TestResult<(u64, u64, bool)> {
+    async fn run(&self, splunk: &dyn DestinationTransport) -> TestResult<(u64, u64, bool)> {
         let budget = std::time::Duration::from_secs(60);
         let run = forward_security_events(&self.deps, splunk, budget).await?;
         assert_eq!(run.destinations, 1);
@@ -540,16 +598,127 @@ async fn what_arrived_more_than_a_day_ago_is_said_unless_the_destination_was_off
     sqlx::query(r#"UPDATE "SecurityEventDestination" SET "lastSendResult" = NULL"#)
         .execute(&world.pool)
         .await?;
+    let turned_off = old - Duration::minutes(59);
     world
-        .sent_up_to(old - Duration::hours(1), old - Duration::minutes(59))
+        .sent_up_to(old - Duration::hours(1), turned_off)
         .await?;
-    sqlx::query(r#"UPDATE "SecurityEventDestination" SET "updatedAt" = now()"#)
-        .execute(&world.pool)
-        .await?;
+    world.was_off(turned_off, Utc::now()).await?;
     world.run(&splunk).await?;
     let (said, result) = world.says().await?;
     assert_eq!(said, "");
     assert_eq!(result["skippedBacklog"], json!(true));
+    Ok(())
+}
+
+/// The last run could not send what arrived just before somebody turned the destination off, for
+/// two hours.
+#[tokio::test]
+async fn what_arrives_while_a_destination_is_off_is_neither_sent_nor_said() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["SecurityEventItemV1"]).await?);
+    let world = World::new(pool, ch).await?;
+    let now = Utc::now();
+    let ago = |minutes: i64| now - Duration::minutes(minutes);
+    world.sent_up_to(ago(140), ago(131)).await?;
+    for (minutes, numbers) in [(135, 0..2), (60, 2..4), (5, 4..6)] {
+        world.arrive_from(ago(minutes), numbers).await?;
+    }
+    world.was_off(ago(130), ago(10)).await?;
+    let splunk = Splunk::that(Mood::Takes);
+    assert_eq!(world.run(&splunk).await?, (4, 0, false));
+    assert_eq!(world.run(&splunk).await?, (0, 0, false));
+    assert_eq!(*splunk.taken.lock(), [0, 1, 4, 5]);
+    let (said, result) = world.says().await?;
+    assert_eq!(said, "");
+    assert_eq!(
+        [&result["notSent"], &result["turnedOff"]],
+        [&json!(0), &json!([])]
+    );
+    Ok(())
+}
+
+/// It was off for three days. What waited to be sent when it was turned off is too old by now,
+/// and is all it says that it was not sent.
+#[tokio::test]
+async fn a_destination_that_was_off_for_days_says_what_waited_from_before() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["SecurityEventItemV1"]).await?);
+    let world = World::new(pool, ch).await?;
+    let now = Utc::now();
+    let before = now - Duration::days(3) - Duration::seconds(i64::from(now.second()));
+    let turned_off = before + Duration::minutes(5);
+    world
+        .sent_up_to(before - Duration::minutes(10), turned_off)
+        .await?;
+    for (at, numbers) in [
+        (before, 0..2),
+        (now - Duration::days(2), 2..4),
+        (now - Duration::hours(1), 4..6),
+        (now - Duration::minutes(5), 6..8),
+    ] {
+        world.arrive_from(at, numbers).await?;
+    }
+    let on_again = now - Duration::minutes(10);
+    world.was_off(turned_off, on_again).await?;
+    let splunk = Splunk::that(Mood::Takes);
+    assert_eq!(world.run(&splunk).await?, (2, 0, false));
+    assert_eq!(world.run(&splunk).await?, (0, 0, false));
+    assert_eq!(*splunk.taken.lock(), [6, 7]);
+    let (said, result) = world.says().await?;
+    let moment = before.format("%Y-%m-%d %H:%M UTC");
+    assert_eq!(
+        said,
+        format!("Not sent: 2 events that arrived from {moment} to {moment}. OneUptime sends what arrived within the last day.")
+    );
+    assert_eq!(result["notSent"], json!(2));
+    Ok(())
+}
+
+/// OneUptime was away for hours, and the destination is saved again and again, as its form sends
+/// the switch each time.
+#[tokio::test]
+async fn a_destination_that_stays_on_is_sent_everything() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["SecurityEventItemV1"]).await?);
+    let world = World::new(pool, ch).await?;
+    let now = Utc::now();
+    let ago = |minutes: i64| now - Duration::minutes(minutes);
+    world.sent_up_to(ago(180), ago(180)).await?;
+    for (minutes, numbers) in [(170, 0..2), (90, 2..4), (5, 4..6)] {
+        world.arrive_from(ago(minutes), numbers).await?;
+    }
+    let splunk = Splunk::that(Mood::Takes);
+    // A run covers an hour.
+    for _ in 0..4 {
+        world.save(true).await?;
+        world.run(&splunk).await?;
+    }
+    assert_eq!(*splunk.taken.lock(), Vec::from_iter(0..6));
+    assert_eq!(world.says().await?.0, "");
+    Ok(())
+}
+
+/// What a run writes of its place and at its end leaves what a save notes beside it.
+#[tokio::test]
+async fn a_destination_turned_off_while_a_run_sends_still_says_when() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["SecurityEventItemV1"]).await?);
+    let world = World::new(pool, ch).await?;
+    // Three requests, and the place is written before the last of them.
+    world.arrive(0..1100).await?;
+    let splunk = Splunk::that(Mood::Takes);
+    let switched = SwitchedMeanwhile {
+        splunk: &splunk,
+        world: &world,
+    };
+    assert_eq!(world.run(&switched).await?, (1100, 0, false));
+    let times = world.says().await?.1["turnedOff"].as_array().map(Vec::len);
+    assert_eq!((times, *splunk.requests.lock()), (Some(3), 3));
+    assert_eq!(world.run(&splunk).await?, (0, 0, false));
     Ok(())
 }
 

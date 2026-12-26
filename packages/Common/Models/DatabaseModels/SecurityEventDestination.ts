@@ -194,7 +194,8 @@ export default class SecurityEventDestination extends BaseModel {
     type: TableColumnType.Boolean,
     canReadOnRelationQuery: true,
     title: "Enabled",
-    description: "Whether events are sent to this destination.",
+    description:
+      "Whether events are sent to this destination. Events that arrive while it is turned off are not sent later.",
     defaultValue: true,
     isDefaultValueColumn: true,
   })
@@ -261,7 +262,7 @@ export default class SecurityEventDestination extends BaseModel {
     required: false,
     title: "Last Send Result",
     description:
-      "What the last attempt sent, and the window it came from: events delivered, and events the SIEM refused, which OneUptime sends again.",
+      "What the last attempt sent, and the window it came from: events delivered, and events the SIEM refused, which OneUptime sends again. Also when the destination was turned off, which the next attempt leaves out.",
   })
   public lastSendResult?: JSONObject = undefined;
 

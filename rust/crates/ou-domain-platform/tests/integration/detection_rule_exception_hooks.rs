@@ -228,6 +228,57 @@ async fn an_exception_is_checked_tidied_and_held_to_a_hundred_a_rule() -> TestRe
     Ok(())
 }
 
+/// A security source's `cursor` and `lastError`, as `table` holds them.
+async fn place_of(
+    pool: &PgPool,
+    table: &PgTableDescriptor,
+    id: Uuid,
+) -> TestResult<(String, Option<String>)> {
+    let read = format!(
+        r#"SELECT "cursor", "lastError" FROM "{}" WHERE "_id" = $1"#,
+        table.table_name
+    );
+    let read = sqlx::query_as(sqlx::AssertSqlSafe(read)).bind(id);
+    Ok(read.fetch_one(pool).await?)
+}
+
+/// A source that failed and was turned off reads from when it is turned on again, and its error is
+/// gone. One that is saved while it is on goes on where it was (#20569).
+async fn reads_from_when_it_is_turned_on(
+    pool: &PgPool,
+    service: &PgService,
+    table: &'static PgTableDescriptor,
+    id: Uuid,
+) -> TestResult {
+    let root = InteractionProps::root();
+    let save =
+        || service.update_one_by_id(table, id, record(json!({ "isEnabled": true })), None, &root);
+    let failed = |is_on: bool| {
+        let failed = format!(
+            r#"UPDATE "{}" SET "isEnabled" = $2, "cursor" = '2020-01-01T00:00:00.000Z',
+                   "lastError" = 'ClickHouse could not be read' WHERE "_id" = $1"#,
+            table.table_name
+        );
+        sqlx::query(sqlx::AssertSqlSafe(failed))
+            .bind(id)
+            .bind(is_on)
+            .execute(pool)
+    };
+    failed(false).await?;
+    let turned_on = Utc::now() - Duration::seconds(1);
+    save().await?;
+    let (cursor, error) = place_of(pool, table, id).await?;
+    assert!(chrono::DateTime::parse_from_rfc3339(&cursor)?.with_timezone(&Utc) >= turned_on);
+    assert_eq!(error, None);
+
+    failed(true).await?;
+    save().await?;
+    let (cursor, error) = place_of(pool, table, id).await?;
+    assert_eq!(cursor, "2020-01-01T00:00:00.000Z");
+    assert_eq!(error.as_deref(), Some("ClickHouse could not be read"));
+    Ok(())
+}
+
 /// `SecurityLogSource` (`SecurityLogSourceService`): one "Your logs" source a project, reading
 /// from the moment it is made and from each time it is turned back on, its error then cleared.
 #[tokio::test]
@@ -283,23 +334,7 @@ async fn your_logs_is_one_source_a_project_and_reads_from_when_it_is_turned_on()
         "Your logs are already a security source in this project. Turn the existing one on or off instead."
     );
 
-    // Off, with an error; turned back on, it reads from then and the error is gone.
-    sqlx::query(
-        r#"UPDATE "SecurityLogSource" SET "isEnabled" = false, "cursor" = '2020-01-01T00:00:00.000Z', "lastError" = 'ClickHouse could not be read' WHERE "_id" = $1"#,
-    )
-    .bind(id)
-    .execute(&pool)
-    .await?;
-    let turned_on = Utc::now() - Duration::seconds(1);
-    service
-        .update_one_by_id(table, id, record(json!({ "isEnabled": true })), None, &root)
-        .await?;
-    let row = read(pool.clone()).await?;
-    let cursor: String = row.get("cursor");
-    let cursor = chrono::DateTime::parse_from_rfc3339(&cursor)?.with_timezone(&Utc);
-    assert!(cursor >= turned_on);
-    assert!(row.get::<Option<String>, _>("lastError").is_none());
-    Ok(())
+    reads_from_when_it_is_turned_on(&pool, &service, table, id).await
 }
 
 /// The severity from which a threat in the logs opens a case was any text, and one OneUptime does
@@ -404,7 +439,13 @@ async fn telemetry_is_one_source_of_each_kind_and_reads_from_when_it_is_turned_o
             Vec::new(),
         )
         .await?;
-    Ok(())
+    let id = made
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or("no id")?;
+    reads_from_when_it_is_turned_on(&pool, &service, table, id).await
 }
 
 /// `SecurityCaseNote` (`SecurityCaseNoteService`): a note is a line on its case's timeline,
