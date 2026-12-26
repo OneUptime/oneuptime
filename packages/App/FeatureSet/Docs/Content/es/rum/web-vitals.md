@@ -132,7 +132,7 @@ La tarjeta califica cada valor con los límites de Core Web Vitals que publica G
 | FCP | menos de 1800 ms | de 1800 a 3000 ms | 3000 ms o más |
 | TTFB | menos de 800 ms | de 800 a 1800 ms | 1800 ms o más |
 
-La tarjeta muestra la **media** del intervalo seleccionado, no el percentil 75 que informan las herramientas de campo de Google. Es a propósito: OneUptime lee los percentiles de un histograma a partir de sus buckets, así que un percentil solo es tan preciso como sus buckets, mientras que la media sale de la suma y el recuento exactos del histograma. Con los buckets predeterminados de OpenTelemetry (`0, 5, 10, 25, 50, …`), cada valor de CLS cae en el primer bucket, y un percentil 75 marcaría 2,5 para una página que apenas se mueve.
+La tarjeta muestra la **media** del intervalo seleccionado, no el percentil 75 que informan las herramientas de campo de Google. Es a propósito: OneUptime lee los percentiles de un histograma a partir de sus buckets, así que un percentil solo es tan preciso como sus buckets, mientras que la media sale de la suma y el recuento exactos del histograma. Con los buckets predeterminados de OpenTelemetry (`0, 5, 10, 25, 50, …`), cada valor de CLS cae en el primer bucket, y un percentil 75 marcaría 2,5 para una página que apenas se mueve. Cada valor cuenta una sola vez, cuando se midió, por mucho tiempo que su pestaña siga abierta.
 
 > [!TIP]
 > Lee la tarjeta como una tendencia. Para el percentil 75, registra con los límites de buckets de arriba y luego representa la métrica en la página **Métricas** con la agregación **P75**. Un monitor de métricas ofrece la misma opción.
@@ -292,7 +292,7 @@ Registrar la URL concreta en lugar del patrón de la ruta crea una serie tempora
 
 ## Alertar sobre un vital
 
-La página **Recomendaciones** de la aplicación ofrece un monitor listo para usar para cada vital. Cada uno lee la media de cinco minutos de su métrica y se dispara cuando alcanza el límite de deficiente de Google:
+La página **Recomendaciones** de la aplicación ofrece un monitor listo para usar para cada vital. Cada uno lee la media de lo que se midió en los últimos cinco minutos y se dispara cuando alcanza el límite de deficiente de Google:
 
 | Recomendación | Métrica | Se dispara en | Gravedad |
 | --- | --- | --- | --- |

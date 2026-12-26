@@ -365,7 +365,7 @@ npm install @opentelemetry/api-logs @opentelemetry/sdk-logs \
 ```ts
 import { LoggerProvider, BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
-import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { AggregationTemporality, MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { logs } from "@opentelemetry/api-logs";
 import { metrics } from "@opentelemetry/api";
@@ -394,6 +394,7 @@ metrics.setGlobalMeterProvider(
         exporter: new OTLPMetricExporter({
           url: `${ONEUPTIME_URL}/otlp/v1/metrics`,
           headers,
+          temporalityPreference: AggregationTemporality.DELTA,
         }),
         exportIntervalMillis: 30000,
       }),
@@ -402,7 +403,7 @@ metrics.setGlobalMeterProvider(
 );
 ```
 
-같은 `resource` 객체로 만드세요. 그러면 로그와 메트릭도 같은 애플리케이션 아래에 분류됩니다.
+같은 `resource` 객체로 만드세요. 그러면 로그와 메트릭도 같은 애플리케이션 아래에 분류됩니다. `temporalityPreference`를 쓰면 각 내보내기에 이전 내보내기 이후에 측정된 것만 담기므로 각 측정값이 한 번만 전송됩니다.
 
 로그 파이프라인은 코드가 기록한 레코드만 보냅니다. 알아 둘 만한 일이 일어나는 곳마다 레코드를 기록하세요.
 

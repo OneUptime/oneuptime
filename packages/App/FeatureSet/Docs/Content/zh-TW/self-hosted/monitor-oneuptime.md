@@ -104,7 +104,7 @@ OneUptime 會自行在端點後面加上 `/v1/traces`、`/v1/metrics` 和 `/v1/l
 
 把它傳送到 OneUptime Cloud 上的專案（以 `https://oneuptime.com/otlp` 作為端點），或你自己的第二個安裝上的專案。在該專案中建立一把伺服器 [擷取金鑰](/docs/telemetry/ingestion-keys)，並以 `x-oneuptime-token=YOUR_INGESTION_KEY` 傳送它。對於這個 OneUptime 上的專案，Admin Dashboard 的開關會為你建立專案和金鑰：請參閱 [傳送到這個 OneUptime](#傳送到這個-oneuptime)。
 
-把指標時間性設為 `delta`：專案的圖表會把每個步長的資料點相加，因此只有從差量中，它們才能準確讀出一個時間範圍的計數和百分位數。服務會出現在 **遙測** 下，各自以自己的名稱列出。在 [指標瀏覽器](/docs/telemetry/metrics-explorer) 中把任何指標繪製成圖表，或用 [PromQL](/docs/telemetry/promql) 查詢它，[下方警示](#起步用的警示) 中的名稱都能照原樣使用。若要收到通知，請建立監看 PromQL 運算式的 [指標監測器](/docs/monitor/metrics-monitor)。
+把指標時間性設為 `delta`：專案的圖表會把計數器在每個步長的資料點相加，因此只有從差量中，它們才能數出一個時間範圍內發生了多少次。服務會出現在 **遙測** 下，各自以自己的名稱列出。在 [指標瀏覽器](/docs/telemetry/metrics-explorer) 中把任何指標繪製成圖表，或用 [PromQL](/docs/telemetry/promql) 查詢它，[下方警示](#起步用的警示) 中的名稱都能照原樣使用。若要收到通知，請建立監看 PromQL 運算式的 [指標監測器](/docs/monitor/metrics-monitor)。
 
 ### OpenTelemetry Collector
 

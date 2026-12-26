@@ -437,6 +437,23 @@ Het doorzoeken van de body past bij platte-tekstlogs zoals ruwe stdout, journald
 
 Detectie staat standaard aan. Bij een zelf gehoste installatie zet je hem uit door `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` in te stellen op de service `app` — en ook op de `worker` als je de aparte worker van de Helm-chart draait.
 
+## Lopende totalen en delta's
+
+Een OpenTelemetry-SDK verstuurt tellers en histogrammen als lopende totalen, tenzij je iets anders instelt: elke export bevat alles sinds je proces is gestart. Met deze variabele bevat elke export wat er sinds de vorige is gebeurd, een delta:
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime leest beide. Het verschil zit in wat een grafiek en een [metrics-monitor](/docs/monitor/metrics-monitor) je kunnen vertellen:
+
+| Metriek | Als lopende totalen | Als delta's |
+| --- | --- | --- |
+| Een histogram, zoals de duur van een verzoek | Het gemiddelde, het aantal en de percentielen van een tijdsbereik zijn die van wat erin is gemeten. De laagste en de hoogste waarde worden uit de buckets gelezen. | Hetzelfde, met de exacte laagste en hoogste waarde. |
+| Een teller, zoals geplaatste bestellingen | Een grafiek toont het totaal sinds de start. **Omzetten naar snelheid per seconde** in de [Metriekverkenner](/docs/telemetry/metrics-explorer) laat zien hoe snel het groeit. | **Sum** is hoeveel het er waren in elke stap van de grafiek. |
+
+Een webpagina kan het best delta's versturen, zoals in [Browserconfiguratie](/docs/rum/browser-setup#logs-en-metrieken-toevoegen), omdat het tabblad tussen twee exports urenlang kan slapen. Houd lopende totalen aan wanneer je collector de metrics ook naar Prometheus stuurt, dat ze zo verwacht.
+
 ## Problemen oplossen
 
 :::details Er verschijnen geen gegevens en de exporter logt `401`

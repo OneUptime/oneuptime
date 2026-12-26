@@ -437,6 +437,23 @@ Søket i brødteksten passer for logger i ren tekst som rå stdout, journald ell
 
 Gjenkjenningen er på som standard. På en selvhostet installasjon slår du den av ved å sette `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` på tjenesten `app` — og også på `worker` hvis du kjører Helm-chartets dedikerte worker.
 
+## Løpende summer og deltaer
+
+En OpenTelemetry-SDK sender tellere og histogrammer som løpende summer hvis du ikke ber om noe annet: hver eksport inneholder alt siden prosessen din startet. Med denne variabelen inneholder hver eksport det som har skjedd siden den forrige, en delta:
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime leser begge deler. Forskjellen er hva et diagram og en [målingsmonitor](/docs/monitor/metrics-monitor) kan fortelle deg:
+
+| Måling | Som løpende summer | Som deltaer |
+| --- | --- | --- |
+| Et histogram, som varigheten til en forespørsel | Gjennomsnittet, antallet og persentilene for et tidsrom er de for det som ble målt i det. Den laveste og den høyeste verdien leses fra bøttene. | Det samme, med nøyaktig laveste og høyeste verdi. |
+| En teller, som bestillinger | Et diagram viser summen siden starten. **Gjør om til rate per sekund** i [Målingsutforsker](/docs/telemetry/metrics-explorer) viser hvor fort den vokser. | **Sum** er hvor mange det var i hvert trinn av diagrammet. |
+
+En nettside bør sende deltaer, som i [Nettleseroppsett](/docs/rum/browser-setup#legg-til-logger-og-målinger), fordi fanen kan sove i timevis mellom to eksporter. Behold løpende summer når collectoren din også sender målingene til Prometheus, som forventer dem.
+
 ## Feilsøking
 
 :::details Ingen data vises, og eksportøren logger `401`

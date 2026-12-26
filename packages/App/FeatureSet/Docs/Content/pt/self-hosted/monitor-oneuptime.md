@@ -104,7 +104,7 @@ O próprio OneUptime acrescenta `/v1/traces`, `/v1/metrics` e `/v1/logs` ao endp
 
 Envie para um projeto no OneUptime Cloud, com `https://oneuptime.com/otlp` como endpoint, ou numa segunda instalação sua. Crie uma [chave de ingestão](/docs/telemetry/ingestion-keys) de servidor nesse projeto, e envie-a como `x-oneuptime-token=YOUR_INGESTION_KEY`. Para um projeto neste OneUptime, a opção do Admin Dashboard cria o projeto e a chave dele para você: veja [Enviar para este OneUptime](#enviar-para-este-oneuptime).
 
-Defina a temporalidade das métricas como `delta`: os gráficos do projeto somam os pontos de cada passo, então só leem com exatidão as contagens e os percentis de um intervalo de tempo a partir de deltas. Os serviços aparecem em **Telemetria**, cada um com o próprio nome. Faça o gráfico de qualquer métrica no [Explorador de métricas](/docs/telemetry/metrics-explorer), ou consulte-a com [PromQL](/docs/telemetry/promql), onde os nomes dos [alertas abaixo](#alertas-para-começar) funcionam como estão. Para ser avisado, crie um [monitor de métricas](/docs/monitor/metrics-monitor) que acompanhe uma expressão PromQL.
+Defina a temporalidade das métricas como `delta`: os gráficos do projeto somam os pontos de um contador em cada passo, então só a partir de deltas contam o que aconteceu em um intervalo de tempo. Os serviços aparecem em **Telemetria**, cada um com o próprio nome. Faça o gráfico de qualquer métrica no [Explorador de métricas](/docs/telemetry/metrics-explorer), ou consulte-a com [PromQL](/docs/telemetry/promql), onde os nomes dos [alertas abaixo](#alertas-para-começar) funcionam como estão. Para ser avisado, crie um [monitor de métricas](/docs/monitor/metrics-monitor) que acompanhe uma expressão PromQL.
 
 ### Um OpenTelemetry Collector
 

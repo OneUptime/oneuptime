@@ -687,14 +687,8 @@ impl MetricRollupRouter {
         gen: &StatementGenerator<'_>,
         interval: AggregationInterval,
     ) -> Result<CompiledQuery, ClickHouseError> {
-        let where_stmt = gen.to_where_statement(&req.query, Some("MetricItemV3"))?;
-        let read_filter = gen.read_filter_sql(Some("MetricItemV3"));
-        let source = gen.aggregate_source(
-            req,
-            &["value", "sum", "count", "min", "max"],
-            &where_stmt,
-            &read_filter,
-        );
+        let (figure, rows) = self.measured_rows_of(req, gen, interval)?;
+        let source = gen.source_of_rows(req, &figure.columns(), &rows);
         gen.to_grouped_statement(AggregateShape {
             req,
             interval,
@@ -714,12 +708,8 @@ impl MetricRollupRouter {
         level: f64,
         interval: AggregationInterval,
     ) -> Result<CompiledQuery, ClickHouseError> {
-        let metric_name = req
-            .query
-            .get("name")
-            .and_then(|v| wire_value_to_string(v).ok())
-            .unwrap_or_default();
-        let samples = PercentileSamples::of_metric(&metric_name, level);
+        let samples = PercentileSamples::of_metric(&metric_name_of(req), level);
+        let (_, rows) = self.measured_rows_of(req, gen, interval)?;
 
         // Beside each sample: its time, its group and its keys' values, out of the attributes of
         // its series.
@@ -738,10 +728,7 @@ impl MetricRollupRouter {
         source.push_sql(", arrayJoin(__samples) AS __sample FROM (SELECT ");
         push_identifier_list(&mut source, &kept);
         source.push_sql(&format!(", {} FROM ", samples.select));
-        source.push_identifier(&self.database);
-        source.push_sql(".MetricItemV3 WHERE TRUE");
-        source.append(&gen.to_where_statement(&req.query, None)?);
-        source.push_sql(&gen.read_filter_sql(None));
+        source.append(&rows);
         if let Some(scrape) = samples.scrape {
             source.push_sql(&format!(" GROUP BY {scrape}, "));
             push_identifier_list(&mut source, &kept);
@@ -756,6 +743,42 @@ impl MetricRollupRouter {
             ranks_by_column: false,
         })
     }
+
+    /// The points of `req`, each step of `interval` with what was measured in it, and the figure
+    /// that is asked of them.
+    fn measured_rows_of(
+        &self,
+        req: &AggregateRequest,
+        gen: &StatementGenerator<'_>,
+        interval: AggregationInterval,
+    ) -> Result<(MeasuredFigure, Statement), ClickHouseError> {
+        let mut table = Statement::new();
+        table.push_identifier(&self.database);
+        table.push_sql(".MetricItemV3");
+        let points = MeasuredPoints::of_request(table, req, gen)?;
+        let figure = MeasuredFigure::of(req.aggregation_type, &metric_name_of(req));
+
+        let step_of = req.aggregation_timestamp_column_name.as_str();
+        let start = build_bucket_start_statement(interval, "time", req.timezone.as_deref())?;
+        let steps = match &start {
+            // The steps of another time than that of the points are not theirs.
+            _ if step_of != "time" => MeasuredSteps::Points,
+            Some(start) => MeasuredSteps::From(start),
+            None => MeasuredSteps::Whole,
+        };
+        let mut kept = vec![step_of];
+        kept.extend(req.group_by.iter().map(String::as_str));
+        if !req.group_by_attribute_keys.is_empty() {
+            kept.push("attributes");
+        }
+        Ok((figure, measured_rows(&points, steps, figure, &kept)))
+    }
+}
+
+fn metric_name_of(req: &AggregateRequest) -> String {
+    let name = req.query.get("name");
+    name.and_then(|name| wire_value_to_string(name).ok())
+        .unwrap_or_default()
 }
 
 fn push_identifier_list(stmt: &mut Statement, columns: &[&str]) {

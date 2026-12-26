@@ -912,8 +912,26 @@ export function buildQuerySeries(
    * of change: `(yi - y(i-1)) / Δt`. Negative deltas — which happen
    * when the agent restarts and the counter resets to 0 — clamp to 0
    * so the chart doesn't show a spurious dive.
+   *
+   * The Sum and the Count of a histogram are no such readings: each is
+   * what was measured in its step already, so its rate is that amount
+   * over the length of the step.
    */
-  if (queryConfig.transformAsRate) {
+  const measuredPer: AggregationInterval | undefined = result.measuredPer;
+
+  if (queryConfig.transformAsRate && measuredPer) {
+    for (const series of chartSeries) {
+      series.data = series.data.map((point: { x: Date; y: number }) => {
+        const end: Date = AggregationIntervalUtil.getBucketEnd({
+          bucketStart: point.x,
+          interval: measuredPer,
+          timezone: AggregationIntervalUtil.getListedReaderTimezone(),
+        });
+        const seconds: number = (end.getTime() - point.x.getTime()) / 1000;
+        return { x: point.x, y: point.y / seconds };
+      });
+    }
+  } else if (queryConfig.transformAsRate) {
     for (const series of chartSeries) {
       const sortedPoints: typeof series.data = [...series.data].sort(
         (a: { x: Date; y: number }, b: { x: Date; y: number }) => {

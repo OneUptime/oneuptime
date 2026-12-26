@@ -6,9 +6,10 @@
 use crate::client::ClickHouseError;
 use crate::mutable_metric::is_mutable_metric_name;
 use crate::query::{
-    build_bucket_timestamp_select_statement, push_aggregate_page, push_attribute_group_values,
-    wire_value_to_string, AggregateRequest, AggregateShape, AggregationInterval, AggregationType,
-    CompiledQuery, CountRequest, StatementGenerator, COUNT_RESULT,
+    build_bucket_start_statement, build_bucket_timestamp_select_statement, push_aggregate_page,
+    push_attribute_group_values, wire_value_to_string, AggregateRequest, AggregateShape,
+    AggregationInterval, AggregationType, CompiledQuery, CountRequest, StatementGenerator,
+    COUNT_RESULT,
 };
 use crate::settings::QuerySettings;
 use crate::statement::{
@@ -20,11 +21,13 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+mod measured;
 mod metrics;
 mod spans_logs;
 #[cfg(test)]
 mod tests;
 
+pub use measured::{measured_rows, MeasuredFigure, MeasuredPoints, MeasuredSteps};
 use metrics::{schema_table, EntityMvSpec, MvWindow, ENTITY_MV_SPECS};
 pub use metrics::{MetricAggregatePlan, MetricRollupRouter, MetricRouteTarget, MetricRoutingHints};
 pub use spans_logs::{
@@ -311,29 +314,39 @@ pub fn distribution_aware_aggregation_expression(
 }
 
 /// Per-row `(midpoint, weight)` sample fanout for `quantileExactWeighted` over
-/// OTel `Histogram`, `ExponentialHistogram`, `Summary`, and scalar fallback rows.
+/// OTel `Histogram`, `ExponentialHistogram`, `Summary`, and scalar fallback rows. An exponential
+/// histogram counts the values that were 0, and those below 0, in buckets of their own. All that
+/// is known of the measurements of a distribution without buckets is their mean.
 pub fn percentile_sample_fanout_expression(level: f64) -> String {
     format!(
         "multiIf(\
-            metricPointType = 'Histogram' AND notEmpty(bucketCounts), \
+            metricPointType = 'Histogram' AND notEmpty(bucketCounts) AND notEmpty(explicitBounds), \
             arrayMap(i -> tuple(\
                 multiIf(\
-                    empty(explicitBounds), toFloat64(coalesce(value, sum, 0)), \
                     i = 1, explicitBounds[1] / 2.0, \
                     i > length(explicitBounds), explicitBounds[length(explicitBounds)] * 1.5, \
                     (explicitBounds[i - 1] + explicitBounds[i]) / 2.0\
                 ), \
                 toFloat64(bucketCounts[i])\
             ), arrayEnumerate(bucketCounts)), \
-            metricPointType = 'ExponentialHistogram' AND notEmpty(positiveBucketCounts), \
-            arrayMap(i -> tuple(\
-                pow(pow(2.0, pow(2.0, -toFloat64(coalesce(scale, 0)))), toFloat64(coalesce(positiveOffset, 0)) + toFloat64(i) - 0.5), \
-                toFloat64(positiveBucketCounts[i])\
-            ), arrayEnumerate(positiveBucketCounts)), \
+            metricPointType = 'ExponentialHistogram' AND \
+            (notEmpty(positiveBucketCounts) OR coalesce(zeroCount, 0) > 0 OR notEmpty(negativeBucketCounts)), \
+            arrayConcat(\
+                arrayMap(i -> tuple(\
+                    pow(pow(2.0, pow(2.0, -toFloat64(coalesce(scale, 0)))), toFloat64(coalesce(positiveOffset, 0)) + toFloat64(i) - 0.5), \
+                    toFloat64(positiveBucketCounts[i])\
+                ), arrayEnumerate(positiveBucketCounts)), \
+                [tuple(0.0, toFloat64(coalesce(zeroCount, 0)))], \
+                arrayMap(i -> tuple(\
+                    -pow(pow(2.0, pow(2.0, -toFloat64(coalesce(scale, 0)))), toFloat64(coalesce(negativeOffset, 0)) + toFloat64(i) - 0.5), \
+                    toFloat64(negativeBucketCounts[i])\
+                ), arrayEnumerate(negativeBucketCounts))\
+            ), \
             metricPointType = 'Summary' AND notEmpty(summaryQuantiles) AND length(summaryQuantiles) = length(summaryValues), \
             [tuple(toFloat64(summaryValues[if(arrayFirstIndex(q -> q >= {level}, summaryQuantiles) > 0, arrayFirstIndex(q -> q >= {level}, summaryQuantiles), length(summaryValues))]), 1.0)], \
+            isNotNull(count) AND isNotNull(coalesce(sum, value)), \
+            [tuple(toFloat64(coalesce(sum, value)) / toFloat64(count), toFloat64(count))], \
             isNotNull(value), [tuple(toFloat64(value), 1.0)], \
-            isNotNull(sum) AND coalesce(count, 0) > 0, [tuple(toFloat64(sum) / toFloat64(count), toFloat64(count))], \
             CAST([], 'Array(Tuple(Float64, Float64))')\
         )"
     )

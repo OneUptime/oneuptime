@@ -104,7 +104,7 @@ OneUptime は、エンドポイントに `/v1/traces`、`/v1/metrics`、`/v1/log
 
 `https://oneuptime.com/otlp` をエンドポイントとして OneUptime Cloud 上のプロジェクトに、または自前の二つ目のインストール上のプロジェクトに送ります。そのプロジェクトでサーバー用の [取り込みキー](/docs/telemetry/ingestion-keys) を作成し、`x-oneuptime-token=YOUR_INGESTION_KEY` として送ります。この OneUptime 上のプロジェクトの場合は、Admin Dashboard のスイッチがプロジェクトとキーを作ります。 [この OneUptime に送る](#この-oneuptime-に送る) を参照してください。
 
-メトリクスのテンポラリティは `delta` に設定します。プロジェクトのグラフは各ステップの点を合計するため、ある期間の件数とパーセンタイルを正確に読めるのは差分からだけです。サービスは **テレメトリ** に、それぞれの名前で表示されます。 [メトリクスエクスプローラー](/docs/telemetry/metrics-explorer) で任意のメトリクスをグラフにするか、 [PromQL](/docs/telemetry/promql) でクエリします。PromQL では、 [以下のアラート](#最初に設定するアラート) の名前がそのまま使えます。知らせを受けるには、PromQL の式を監視する [メトリクス モニター](/docs/monitor/metrics-monitor) を作成します。
+メトリクスのテンポラリティは `delta` に設定します。プロジェクトのグラフはカウンターの点をステップごとに合計するため、ある期間に起きたことを数えられるのは差分からだけです。サービスは **テレメトリ** に、それぞれの名前で表示されます。 [メトリクスエクスプローラー](/docs/telemetry/metrics-explorer) で任意のメトリクスをグラフにするか、 [PromQL](/docs/telemetry/promql) でクエリします。PromQL では、 [以下のアラート](#最初に設定するアラート) の名前がそのまま使えます。知らせを受けるには、PromQL の式を監視する [メトリクス モニター](/docs/monitor/metrics-monitor) を作成します。
 
 ### OpenTelemetry Collector
 

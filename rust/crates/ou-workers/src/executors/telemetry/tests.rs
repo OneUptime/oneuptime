@@ -237,7 +237,8 @@ fn recording_rule_concurrency_defaults_to_8_and_enforces_min_1() {
         ("Max", "max(value)"),
         ("other", "sum(value)"),
     ] {
-        let read = minutes.of_metric("orders", aggregation, &[]).sql;
+        let window = (Utc::now() - ChronoDuration::minutes(5), Utc::now());
+        let read = minutes.of_metric("orders", aggregation, window, &[]).sql;
         assert!(read.contains(of_values), "{aggregation}: {read}");
     }
     for agg in [

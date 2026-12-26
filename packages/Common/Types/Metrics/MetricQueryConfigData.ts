@@ -82,7 +82,10 @@ export default interface MetricQueryConfigData {
    * the right view for OTel cumulative counters (e.g. `system.disk.io`,
    * `system.network.io`) — without it, the chart plots monotonically
    * growing bytes-since-process-start. Negative deltas (counter resets
-   * on agent restart) are clamped to 0.
+   * on agent restart) are clamped to 0. The Sum and the Count of a
+   * histogram are what was measured in each step already
+   * (`AggregatedResult.measuredPer`): each is divided by the length of
+   * its step.
    */
   transformAsRate?: boolean | undefined;
   /*

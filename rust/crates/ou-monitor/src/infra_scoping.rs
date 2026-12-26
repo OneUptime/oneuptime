@@ -6,8 +6,11 @@ use crate::criteria_types::monitor_type;
 use crate::metric_eval::convert_metric_unit;
 use crate::metric_zero_fill::{MetricCatalog, MetricCatalogEntry};
 use crate::platform_filter_labels::{openstack_labels, storage_array_labels, FilterLabel};
-use chrono::{DateTime, Utc};
-use ou_db_ch::{is_mutable_metric_name, AggregationInterval, PercentileSamples};
+use chrono::{DateTime, Duration, Utc};
+use ou_db_ch::{
+    is_mutable_metric_name, measured_rows, AggregationInterval, AggregationType, MeasuredFigure,
+    MeasuredPoints, MeasuredSteps, PercentileSamples, Statement,
+};
 pub use ou_monitor_text::rolling_time::parse_rolling_time_seconds;
 use ou_telemetry::canonicalize_entity_value;
 use serde_json::{json, Map, Value};
@@ -281,20 +284,27 @@ pub(crate) fn longest_bucket_ms(bucket_secs: i64) -> i64 {
     }
 }
 
-/// The time a row is counted at, in milliseconds: the start of its step, or `read_at` for all
-/// rows of a window that is read as one value. A week starts on Monday, a month and a year on
-/// their first day.
-fn bucket_ms_sql(bucket_secs: Option<i64>, read_at: DateTime<Utc>) -> String {
-    let step = match bucket_secs {
-        None => return read_at.timestamp_millis().to_string(),
-        Some(WEEK_SECS) => "1 WEEK".to_string(),
-        Some(MONTH_SECS) => "1 MONTH".to_string(),
-        Some(YEAR_SECS) => "1 YEAR".to_string(),
-        Some(secs) => format!("{secs} SECOND"),
+/// The start of the step a row is in, or none for the rows of a window that is read as one
+/// value. A week starts on Monday, a month and a year on their first day.
+fn step_start_sql(bucket_secs: Option<i64>) -> Option<String> {
+    let step = match bucket_secs? {
+        WEEK_SECS => "1 WEEK".to_string(),
+        MONTH_SECS => "1 MONTH".to_string(),
+        YEAR_SECS => "1 YEAR".to_string(),
+        secs => format!("{secs} SECOND"),
     };
-    format!(
-        "toUnixTimestamp64Milli(toDateTime64(toStartOfInterval(time, INTERVAL {step}, 'UTC'), 3, 'UTC'))"
-    )
+    Some(format!(
+        "toDateTime64(toStartOfInterval(time, INTERVAL {step}, 'UTC'), 3, 'UTC')"
+    ))
+}
+
+/// The time a row is counted at, in milliseconds: the start of its step, or `read_at` for all
+/// rows of a window that is read as one value.
+fn bucket_ms_sql(bucket_secs: Option<i64>, read_at: DateTime<Utc>) -> String {
+    match step_start_sql(bucket_secs) {
+        Some(start) => format!("toUnixTimestamp64Milli({start})"),
+        None => read_at.timestamp_millis().to_string(),
+    }
 }
 
 /// The attributes a metric query is grouped by, each one once: those of `groupByAttributeKeys`,
@@ -977,30 +987,65 @@ pub(crate) async fn load_metric_catalog(
         .collect()
 }
 
+/// The rows of a metric that a statement reads.
+#[derive(Debug, Clone, Copy)]
+pub struct MetricRows<'a> {
+    /// The metric they are of: a percentile of a Prometheus histogram's buckets is told by it.
+    pub metric_name: &'a str,
+    /// What they are taken by, but for their time.
+    pub conditions: &'a [String],
+    /// When the time they are from begins, on each of the days it is read of.
+    pub starts: &'a [DateTime<Utc>],
+    /// How long that time is.
+    pub lasting: Duration,
+    /// Whether only what each series said last in every time bucket counts.
+    pub only_latest: bool,
+}
+
+impl MetricRows<'_> {
+    /// What `aggregation` is worked out from: of a histogram that is sent as running totals, what
+    /// was measured in each time bucket.
+    fn measured(
+        &self,
+        aggregation: AggregationType,
+        bucket_secs: Option<i64>,
+        kept: &[&str],
+    ) -> String {
+        let has_value = METRIC_ROW_HAS_VALUE_SQL.to_string();
+        let conditions = self.conditions.iter().chain([&has_value]);
+        let conditions: String = conditions.map(|one| format!(" AND {one}")).collect();
+        let points = MeasuredPoints::of_each_day(
+            Statement::from_sql(METRIC_ROWS),
+            &Statement::from_sql(conditions),
+            self.starts,
+            self.lasting,
+        );
+        let start = step_start_sql(bucket_secs).map(Statement::from_sql);
+        let steps = match &start {
+            // Which points a series sent last is only told where each is by itself.
+            _ if self.only_latest => MeasuredSteps::Points,
+            Some(start) => MeasuredSteps::From(start),
+            None => MeasuredSteps::Whole,
+        };
+        let figure = MeasuredFigure::of(aggregation, self.metric_name);
+        measured_rows(&points, steps, figure, kept).sql
+    }
+}
+
 /// Builds the distribution-aware ClickHouse SQL query for `MetricItemV3` (`#14431` Finding 2),
 /// supporting `Avg`, `Sum`, `Count`, `Min`, `Max`, `P50`, `P75`, `P90`, `P95`, `P99`,
 /// `groupByAttributeKeys`, and `aggregatesWholeWindow` (single `Total` bucket).
 ///
 /// Uses the exact `MetricItemV3` column names (`explicitBounds`, `scale`, `positiveOffset`,
-/// `positiveBucketCounts`, `bucketCounts`, `summaryQuantiles`, `summaryValues`). `metric_name` is
-/// the metric the clauses take: a percentile of a Prometheus histogram's buckets is told by it.
+/// `positiveBucketCounts`, `bucketCounts`, `summaryQuantiles`, `summaryValues`).
 pub fn build_distribution_metric_sql(
-    metric_name: &str,
-    where_clauses: &[String],
+    rows: &MetricRows<'_>,
     agg_type: Option<&str>,
     group_by: &[String],
     bucket_secs: Option<i64>,
     now: DateTime<Utc>,
 ) -> String {
-    let data_points = distribution_metric_select(
-        metric_name,
-        where_clauses,
-        agg_type,
-        group_by,
-        bucket_secs,
-        now,
-        false,
-    );
+    let data_points = distribution_metric_select(rows, agg_type, group_by, bucket_secs, now, false);
     format!("{data_points} ORDER BY bucketMs DESC LIMIT {MAX_METRIC_QUERY_ROWS}")
 }
 
@@ -1008,35 +1053,32 @@ pub fn build_distribution_metric_sql(
 /// `aggVal` at `bucketMs`, with the attributes it is grouped by as `g_0`, `g_1` and so on. With
 /// `reads_kept_until` each also says until when its rows are kept, as `keptUntil`.
 pub(crate) fn distribution_metric_select(
-    metric_name: &str,
-    where_clauses: &[String],
+    rows: &MetricRows<'_>,
     agg_type: Option<&str>,
     group_by: &[String],
     bucket_secs: Option<i64>,
     now: DateTime<Utc>,
     reads_kept_until: bool,
 ) -> String {
-    let agg_norm = agg_type
-        .map(|s| s.trim().to_ascii_lowercase())
-        .unwrap_or_else(|| "avg".to_string());
-
-    let percentile_level: Option<f64> = match agg_norm.as_str() {
-        "p50" => Some(0.50),
-        "p75" => Some(0.75),
-        "p90" => Some(0.90),
-        "p95" => Some(0.95),
-        "p99" => Some(0.99),
-        _ => None,
+    let aggregation = distribution_aggregation(agg_type);
+    let mut kept = Vec::new();
+    if !group_by.is_empty() {
+        kept.push("attributes");
+    }
+    if reads_kept_until {
+        kept.push("retentionDate");
+    }
+    let measured = rows.measured(aggregation, bucket_secs, &kept);
+    let latest = if rows.only_latest {
+        let latest = latest_reading_clause(&measured, group_by, bucket_secs, now);
+        format!(" WHERE {latest}")
+    } else {
+        String::new()
     };
-
-    let mut all_where = where_clauses.to_vec();
-    all_where.push(METRIC_ROW_HAS_VALUE_SQL.to_string());
-    let where_sql = all_where.join(" AND ");
-
     let bucket_expr = bucket_ms_sql(bucket_secs, now);
 
-    if let Some(level) = percentile_level {
-        let samples = PercentileSamples::of_metric(metric_name, level);
+    if let Some(level) = aggregation.percentile_level() {
+        let samples = PercentileSamples::of_metric(rows.metric_name, level);
         let mut read = vec!["time".to_string(), samples.select];
         let mut select_cols = vec![
             format!("{bucket_expr} AS bucketMs"),
@@ -1062,7 +1104,7 @@ pub(crate) fn distribution_metric_select(
             .map(|scrape| format!(" GROUP BY {scrape}, time"))
             .unwrap_or_default();
         return format!(
-            "SELECT {} FROM (SELECT {} FROM MetricItemV3 WHERE {where_sql}{by_scrape}) \
+            "SELECT {} FROM (SELECT {} FROM {measured}{latest}{by_scrape}) \
              ARRAY JOIN __samples AS __sample WHERE {} GROUP BY {}",
             select_cols.join(", "),
             read.join(", "),
@@ -1071,13 +1113,13 @@ pub(crate) fn distribution_metric_select(
         );
     }
 
-    let agg_expr = match agg_norm.as_str() {
-        "sum" => "sum(toFloat64(coalesce(sum, value, 0)))",
-        "count" => "toFloat64(sum(coalesce(count, 1)))",
-        "min" | "minimum" | "minimum value" => {
+    let agg_expr = match aggregation {
+        AggregationType::Sum => "sum(toFloat64(coalesce(sum, value, 0)))",
+        AggregationType::Count => "toFloat64(sum(coalesce(count, 1)))",
+        AggregationType::Min => {
             "min(multiIf(isNotNull(min), toFloat64(min), isNotNull(sum) AND coalesce(count, 0) > 0, toFloat64(sum) / toFloat64(count), toFloat64(value)))"
         }
-        "max" | "maximum" | "maximum value" => {
+        AggregationType::Max => {
             "max(multiIf(isNotNull(max), toFloat64(max), isNotNull(sum) AND coalesce(count, 0) > 0, toFloat64(sum) / toFloat64(count), toFloat64(value)))"
         }
         // Avg (weighted mean for histograms, plain avg for scalar rows)
@@ -1098,18 +1140,33 @@ pub(crate) fn distribution_metric_select(
         select_cols.push(KEPT_UNTIL_SQL.to_string());
     }
     format!(
-        "SELECT {} FROM MetricItemV3 WHERE {where_sql} GROUP BY {}",
+        "SELECT {} FROM {measured}{latest} GROUP BY {}",
         select_cols.join(", "),
         group_cols.join(", "),
     )
 }
 
-/// The clause that leaves, of the rows of `table` that `where_clauses` take, those that say what
-/// each series said last in every time bucket. A row that `has_value` does not take says nothing.
+/// The aggregation a query names; one without a known name is averaged.
+fn distribution_aggregation(agg_type: Option<&str>) -> AggregationType {
+    let name = agg_type.unwrap_or_default().trim().to_ascii_lowercase();
+    match name.as_str() {
+        "sum" => AggregationType::Sum,
+        "count" => AggregationType::Count,
+        "min" | "minimum" | "minimum value" => AggregationType::Min,
+        "max" | "maximum" | "maximum value" => AggregationType::Max,
+        "p50" => AggregationType::P50,
+        "p75" => AggregationType::P75,
+        "p90" => AggregationType::P90,
+        "p95" => AggregationType::P95,
+        "p99" => AggregationType::P99,
+        _ => AggregationType::Avg,
+    }
+}
+
+/// The clause that leaves, of the rows that a read `from` a table takes, those that say what each
+/// series said last in every time bucket.
 pub(crate) fn latest_reading_clause(
-    table: &str,
-    where_clauses: &[String],
-    has_value: &str,
+    from: &str,
     group_by: &[String],
     bucket_secs: Option<i64>,
     now: DateTime<Utc>,
@@ -1121,10 +1178,8 @@ pub(crate) fn latest_reading_clause(
         .collect();
     format!(
         "({bucket}, time{series}) GLOBAL IN (\
-            SELECT {bucket} AS readIn, max(time){series} FROM {table} \
-            WHERE {} AND {has_value} GROUP BY readIn{series}\
-        )",
-        where_clauses.join(" AND ")
+            SELECT {bucket} AS readIn, max(time){series} FROM {from} GROUP BY readIn{series}\
+        )"
     )
 }
 

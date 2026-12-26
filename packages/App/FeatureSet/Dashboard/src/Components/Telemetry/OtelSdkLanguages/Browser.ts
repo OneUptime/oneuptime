@@ -37,6 +37,10 @@ import {
  *   and nothing here needs them), processors and readers given in the
  *   providers' options, an options object for each processor,
  *   resourceFromAttributes, and the Logs API in @opentelemetry/api.
+ * - An exporter sends running totals unless asked for deltas. A tab may sleep
+ *   for hours between two exports, and a delta says by itself what is new.
+ *   Both OTLP exporters take the SDK's own AggregationTemporality
+ *   (exporter-metrics-otlp-http 0.301.2, OTLPMetricExporterOptions).
  * - defaultResource() adds telemetry.sdk.language (webjs), from which
  *   OneUptime tells the service's language; a resource given to a provider
  *   replaces the default one rather than adding to it.
@@ -154,7 +158,7 @@ export function browserSnippets(
           "import { XMLHttpRequestInstrumentation } from '@opentelemetry/instrumentation-xml-http-request';",
         ],
         signals.metrics && [
-          "import { MeterProvider, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';",
+          "import { AggregationTemporality, MeterProvider, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';",
           "import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-proto';",
         ],
         signals.logs && [
@@ -208,6 +212,8 @@ export function browserSnippets(
           "      exporter: new OTLPMetricExporter({",
           "        url: '<YOUR_ONEUPTIME_URL>/v1/metrics',",
           "        headers,",
+          "        // Each measurement once, not again with every export.",
+          "        temporalityPreference: AggregationTemporality.DELTA,",
           "      }),",
           "    }),",
           "  ],",

@@ -13,7 +13,7 @@ use ou_db_ch::ClickHouseClient;
 use ou_domain_platform::slo_metric_counting::count_metric_steps;
 use ou_domain_platform::state::{SloMetricKind, SloMetricQueryConfig};
 use ou_ingest::wire::ProtoWriter;
-use ou_monitor::infra_scoping::build_distribution_metric_sql;
+use ou_monitor::infra_scoping::{build_distribution_metric_sql, MetricRows};
 use ou_testkit::TestClickHouseDatabase;
 use serde_json::{json, Map};
 use sqlx::PgPool;
@@ -76,9 +76,9 @@ fn scrape(ms: i64, statuses: [(&str, f64, f64); 2]) -> Vec<Vec<u8>> {
     entries
 }
 
-/// A native histogram with bounds of its own, whose first and last two buckets are empty: 3
-/// checkouts took up to half a second and 7 up to one.
-fn checkouts(ms: i64) -> Vec<u8> {
+/// A native histogram with bounds of its own, whose first and last two buckets are empty: so many
+/// checkouts took up to half a second, and so many up to one.
+fn checkouts(ms: i64, [fast, slow]: [f64; 2]) -> Vec<u8> {
     let zigzag = |value: i64| ((value << 1) ^ (value >> 63)) as u64;
     let doubles = |values: &[f64]| -> Vec<u8> {
         values
@@ -87,15 +87,15 @@ fn checkouts(ms: i64) -> Vec<u8> {
             .collect()
     };
     let histogram = message(|histogram| {
-        histogram.write_f64_field(2, 10.0);
-        histogram.write_f64_field(3, 6.5);
+        histogram.write_f64_field(2, fast + slow);
+        histogram.write_f64_field(3, fast * 0.3 + slow * 0.8);
         histogram.write_varint_field(4, zigzag(-53));
         let span = message(|span| {
             span.write_varint_field(1, zigzag(1));
             span.write_varint_field(2, 2);
         });
         histogram.write_bytes_field(11, &span);
-        histogram.write_bytes_field(13, &doubles(&[3.0, 7.0]));
+        histogram.write_bytes_field(13, &doubles(&[fast, slow]));
         histogram.write_varint_field(15, ms as u64);
         histogram.write_bytes_field(16, &doubles(&[0.1, 0.5, 1.0, 5.0]));
     });
@@ -228,14 +228,15 @@ impl Shop {
             format!("name = '{}'", asked.metric),
         ];
         let group_by: Vec<String> = asked.group_by.iter().map(ToString::to_string).collect();
-        let sql = build_distribution_metric_sql(
-            asked.metric,
-            &clauses,
-            Some(asked.name),
-            &group_by,
-            Some(60),
-            asked.end,
-        );
+        let rows = MetricRows {
+            metric_name: asked.metric,
+            conditions: &clauses,
+            starts: &[asked.start],
+            lasting: asked.end - asked.start,
+            only_latest: false,
+        };
+        let (name, minute) = (Some(asked.name), Some(60));
+        let sql = build_distribution_metric_sql(&rows, name, &group_by, minute, asked.end);
         let rows = rows_once(&self.clickhouse, &sql, 1).await?;
         let figures = rows.iter().map(|row| {
             let pod = row["g_0"].as_str().unwrap_or_default();
@@ -312,7 +313,8 @@ fn an_slo_counts_the_requests_of_a_service_that_prometheus_scrapes() -> TestResu
             second.timestamp_millis(),
             [("200", 160.0, 130.0), ("500", 15.0, 1.0)],
         ));
-        entries.push(checkouts(second.timestamp_millis()));
+        entries.push(checkouts(first.timestamp_millis(), [40.0, 0.0]));
+        entries.push(checkouts(second.timestamp_millis(), [43.0, 7.0]));
         shop.is_sent(&entries).await?;
         shop.has_stored(entries.len()).await?;
 
@@ -345,19 +347,19 @@ fn an_slo_counts_the_requests_of_a_service_that_prometheus_scrapes() -> TestResu
         });
         assert_eq!(counted, (60.0, 65.0));
 
-        // Half of the checkouts took up to the third bound: the middle of its bucket.
+        // Half of the checkouts between them took up to the third bound: the middle of its bucket.
         let of_checkouts = [
             format!("projectId = '{}'", shop.project),
             "name = 'checkout_seconds'".to_string(),
         ];
-        let median = build_distribution_metric_sql(
-            "checkout_seconds",
-            &of_checkouts,
-            Some("p50"),
-            &[],
-            None,
-            now,
-        );
+        let checkouts = MetricRows {
+            metric_name: "checkout_seconds",
+            conditions: &of_checkouts,
+            starts: &[range.0],
+            lasting: range.1 - range.0,
+            only_latest: false,
+        };
+        let median = build_distribution_metric_sql(&checkouts, Some("p50"), &[], None, now);
         let read = rows_once(&shop.clickhouse, &median, 1).await?;
         assert_eq!(read[0]["aggVal"], 0.75);
         Ok(())
@@ -388,8 +390,12 @@ fn a_percentile_is_one_on_a_chart_to_a_monitor_and_to_ask_ai() -> TestResult {
             let mut so_far = 0;
             for (bound, count) in ["0.1", "0.5", "1", "2", "+Inf"].into_iter().zip(requests) {
                 so_far += count;
-                let sample = sample(f64::from(so_far), at.timestamp_millis());
-                entries.push(entry(&scraped, &[("pod", pod), ("le", bound)], sample));
+                // 900 slow requests that each pod had answered a minute before.
+                let slow = if bound == "+Inf" { 900 } else { 0 };
+                for (at, count) in [(at - TimeDelta::minutes(1), slow), (at, slow + so_far)] {
+                    let sample = sample(f64::from(count), at.timestamp_millis());
+                    entries.push(entry(&scraped, &[("pod", pod), ("le", bound)], sample));
+                }
             }
             histograms.push(json!({
                 "attributes": [{ "key": "pod", "value": { "stringValue": pod } }],

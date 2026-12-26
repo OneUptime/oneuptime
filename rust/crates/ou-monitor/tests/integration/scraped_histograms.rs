@@ -1,6 +1,7 @@
 //! Prometheus sends a histogram as a counter for each of its buckets. A monitor reads a percentile
 //! of one as the time its requests took, as a chart of the same metric does, and never as how many
-//! requests there were.
+//! requests there were. These counters, and the histograms of OpenTelemetry's SDKs, go on from the
+//! start of a service: a monitor judges what was measured in its time.
 
 use crate::anomalies::{averages_of, unusual, Project};
 use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
@@ -18,7 +19,11 @@ type TestResult = Result<(), TestError>;
 /// The bounds of the buckets in seconds. What took longer than the last is in one more.
 const BOUNDS: [&str; 5] = ["0.1", "0.5", "1", "2", "+Inf"];
 
+/// How many seconds the requests of each bucket took.
+const TOOK: [f64; 5] = [0.05, 0.3, 0.75, 1.5, 3.0];
+
 /// What one scrape read of a pod: how many requests it had answered in the time of each bucket.
+#[derive(Clone, Copy)]
 struct Scrape<'a> {
     pod: &'a str,
     at: DateTime<Utc>,
@@ -30,6 +35,19 @@ impl Scrape<'_> {
         let mut row = project.row(service, "time", self.at, fields);
         row["timeUnixNano"] = json!(self.at.timestamp_nanos_opt());
         row
+    }
+
+    /// The same requests as the counters of a pod tell them that had answered 900 slow ones before:
+    /// what a minute before says and what this scrape does.
+    fn since_the_one_before(self) -> [Self; 2] {
+        let before = Self {
+            at: self.at - ChronoDuration::minutes(1),
+            requests: [0, 0, 0, 0, 900],
+            ..self
+        };
+        let mut now = self;
+        now.requests[4] += 900;
+        [before, now]
     }
 
     /// As Prometheus sends it: a counter for each bucket, of all requests up to its bound. They
@@ -56,30 +74,52 @@ impl Scrape<'_> {
 
     /// As OpenTelemetry sends it, in one.
     fn as_one(&self, project: &Project, service: Uuid, metric: &str) -> Value {
+        let took = self.requests.into_iter().zip(TOOK);
+        let sum: f64 = took.map(|(requests, took)| requests as f64 * took).sum();
         let histogram = json!({
             "name": metric,
             "metricPointType": "Histogram",
             "attributes": { "pod": self.pod },
             "count": self.requests.iter().sum::<i64>(),
-            "sum": 40.0,
-            "value": 40.0,
+            "sum": sum,
+            "value": sum,
             "explicitBounds": [0.1, 0.5, 1.0, 2.0],
             "bucketCounts": self.requests,
         });
         self.row(project, service, histogram)
     }
+
+    /// The same, with all requests since the service was started a month ago.
+    fn as_total(&self, project: &Project, service: Uuid, metric: &str) -> Value {
+        let mut row = self.as_one(project, service, metric);
+        let started = project.now - ChronoDuration::weeks(4);
+        row["aggregationTemporality"] = json!("Cumulative");
+        row["startTimeUnixNano"] = json!(started.timestamp_nanos_opt());
+        row["startTime"] = json!(started.format("%Y-%m-%d %H:%M:%S%.9f").to_string());
+        row
+    }
 }
 
-/// A step that reads the percentile of a metric over the five minutes before a check.
-fn percentile_of(
+/// A condition on the figure a monitor reads.
+fn is(value: f64) -> Value {
+    json!({
+        "checkOn": "Metric Value",
+        "filterType": "Equal To",
+        "value": value,
+        "metricMonitorOptions": { "metricAlias": "a" }
+    })
+}
+
+/// A step that reads a figure of a metric over the five minutes before a check.
+fn figure_of(
     service: Uuid,
     metric: &str,
-    percentile: &str,
+    aggregation: &str,
     group_by: &[&str],
 ) -> (&'static str, Value) {
     let (key, mut config) = averages_of(service, metric, group_by);
     config["metricViewConfig"]["queryConfigs"][0]["metricQueryData"]["filterData"]
-        ["aggegationType"] = json!(percentile);
+        ["aggegationType"] = json!(aggregation);
     (key, config)
 }
 
@@ -160,10 +200,14 @@ async fn a_percentile_is_the_time_requests_took_as_on_the_chart() -> TestResult 
         "http.server.request.duration",
         // Sent whole, though its name is that of a bucket.
         "requests_by_time_bucket",
+        "http.client.request.duration",
     ];
     let mut rows = Vec::new();
     for scrape in &scrapes {
-        rows.extend(scrape.as_buckets(&project, service, metrics[0]));
+        for counters in scrape.since_the_one_before() {
+            rows.extend(counters.as_buckets(&project, service, metrics[0]));
+            rows.push(counters.as_total(&project, service, metrics[3]));
+        }
         rows.push(scrape.as_one(&project, service, metrics[1]));
         rows.push(scrape.as_one(&project, service, metrics[2]));
     }
@@ -187,21 +231,13 @@ async fn a_percentile_is_the_time_requests_took_as_on_the_chart() -> TestResult 
                 pods.into_iter().zip(of_pods).collect::<Vec<_>>(),
                 "{case} by pod"
             );
-            let is = |value: f64| {
-                json!({
-                    "checkOn": "Metric Value",
-                    "filterType": "Equal To",
-                    "value": value,
-                    "metricMonitorOptions": { "metricAlias": "a" }
-                })
-            };
-            let step = percentile_of(service, metric, percentile, &[]);
+            let step = figure_of(service, metric, percentile, &[]);
             let opened = project
                 .incidents_of(monitor_type::METRICS, step, is(of_all))
                 .await?;
             assert_eq!(opened, 1, "{case} is {of_all}");
             for (pod, value) in ["pod-a", "pod-b"].into_iter().zip(of_pods) {
-                let step = percentile_of(service, metric, percentile, &["pod"]);
+                let step = figure_of(service, metric, percentile, &["pod"]);
                 let monitor = project
                     .monitor(monitor_type::METRICS, step, is(value))
                     .await?;
@@ -238,42 +274,150 @@ async fn an_unusual_percentile_is_told_by_the_time_of_the_weeks_before() -> Test
     // Of a hundred requests, by the time they took: P95 is 0.3, 0.75 and 3 seconds.
     let (fast, usual, slow) = ([90, 8, 2, 0, 0], [90, 4, 6, 0, 0], [50, 0, 0, 0, 50]);
     let mut rows = Vec::new();
-    let mut scrape = |metric: &str, at: DateTime<Utc>, hundreds: i64, requests: [i64; 5]| {
-        let scrape = Scrape {
+    let metrics = [
+        ["steady_seconds_bucket", "slower_seconds_bucket"],
+        ["steady.duration", "slower.duration"],
+    ];
+    for (service_is, latest) in [usual, slow].into_iter().enumerate() {
+        // A scrape before each hour, and one before the reading, say what the pod had by then.
+        let weeks_before = [2, 1].into_iter().flat_map(|weeks| {
+            (-1..12).map(move |number| {
+                let at = hour - ChronoDuration::weeks(weeks) + ChronoDuration::minutes(5 * number);
+                (at, if number % 2 == 0 { fast } else { usual })
+            })
+        });
+        let now = [
+            (reading - ChronoDuration::minutes(1), slow),
+            (reading, latest),
+        ];
+        let mut scrape = Scrape {
             pod: "pod-a",
-            at,
-            requests: requests.map(|requests| requests * hundreds),
+            at: hour,
+            requests: [50_000, 0, 0, 0, 50_000],
         };
-        rows.extend(scrape.as_buckets(&project, service, metric));
-    };
-    let metrics = ["steady_seconds_bucket", "slower_seconds_bucket"];
-    for metric in metrics {
-        for (weeks, number) in [2, 1]
-            .into_iter()
-            .flat_map(|weeks| (0..12).map(move |number| (weeks, number)))
-        {
-            let at = hour - ChronoDuration::weeks(weeks) + ChronoDuration::minutes(5 * number);
-            let requests = if number % 2 == 0 { fast } else { usual };
-            scrape(metric, at, 1_000 * (3 - weeks) + number, requests);
+        for (at, answered) in weeks_before.chain(now) {
+            scrape.at = at;
+            for (requests, more) in scrape.requests.iter_mut().zip(answered) {
+                *requests += more;
+            }
+            let [buckets, whole] = metrics.map(|metrics| metrics[service_is]);
+            rows.extend(scrape.as_buckets(&project, service, buckets));
+            rows.push(scrape.as_total(&project, service, whole));
         }
     }
-    scrape(metrics[0], reading, 50_000, usual);
-    scrape(metrics[1], reading, 50_000, slow);
     project.insert("MetricItemV3", &rows).await?;
 
-    for group_by in [&[][..], &["pod"][..]] {
-        for (metric, filter_type, incidents) in [
-            (metrics[0], "Anomalous", 0),
-            (metrics[1], "Anomalously High", 1),
-            (metrics[1], "Anomalously Low", 0),
-        ] {
-            let step = percentile_of(service, metric, "P95", group_by);
-            let condition = unusual("Metric Value", filter_type);
-            let opened = project
-                .incidents_of(monitor_type::METRICS, step, condition)
-                .await?;
-            assert_eq!(opened, incidents, "{metric} by {group_by:?}: {filter_type}");
+    // A percentile of a histogram that is sent whole is compared with no weeks before.
+    for ([steady, slower], aggregation) in metrics.into_iter().zip(["P95", "Avg"]) {
+        for group_by in [&[][..], &["pod"][..]] {
+            for (metric, filter_type, incidents) in [
+                (steady, "Anomalous", 0),
+                (slower, "Anomalously High", 1),
+                (slower, "Anomalously Low", 0),
+            ] {
+                let step = figure_of(service, metric, aggregation, group_by);
+                let condition = unusual("Metric Value", filter_type);
+                let opened = project
+                    .incidents_of(monitor_type::METRICS, step, condition)
+                    .await?;
+                let case = format!("{aggregation} of {metric} by {group_by:?}: {filter_type}");
+                assert_eq!(opened, incidents, "{case}");
+            }
         }
+    }
+    Ok(())
+}
+
+/// A service has answered a million requests at once since it was started a month ago. In the last
+/// five minutes there were a hundred, and they took 3 seconds: that is what a monitor reads.
+#[tokio::test]
+async fn a_monitor_judges_the_requests_of_its_time() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let service = Uuid::new_v4();
+    let metric = "http.server.request.duration";
+    let rows = [(6, [1_000_000, 0, 0, 0, 0]), (1, [1_000_000, 0, 0, 0, 100])].map(
+        |(minutes_ago, requests)| {
+            let scrape = Scrape {
+                pod: "pod-a",
+                at: project.now - ChronoDuration::minutes(minutes_ago),
+                requests,
+            };
+            scrape.as_total(&project, service, metric)
+        },
+    );
+    project.insert("MetricItemV3", &rows).await?;
+
+    for (aggregation, value) in [
+        ("Avg", 3.0),
+        ("P50", 3.0),
+        ("P95", 3.0),
+        ("Count", 100.0),
+        ("Sum", 300.0),
+    ] {
+        let step = figure_of(service, metric, aggregation, &[]);
+        let opened = project
+            .incidents_of(monitor_type::METRICS, step, is(value))
+            .await?;
+        assert_eq!(opened, 1, "{aggregation} is {value}");
+    }
+    Ok(())
+}
+
+/// A page measures a web vital once, and says it again with every export for as long as its tab is
+/// open. In the average of five minutes a slow page counts as often as a fast one.
+#[tokio::test]
+async fn a_web_vital_counts_once_however_long_its_tab_stays_open() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let service = Uuid::new_v4();
+    let metric = "web_vital.lcp";
+    let ago = |seconds: i64| project.now - ChronoDuration::seconds(seconds);
+    let sent = |opened: i64, at: i64, measured: &[f64]| {
+        let (opened, at) = (ago(opened), ago(at));
+        let sum: f64 = measured.iter().sum();
+        let mut row = project.row(
+            service,
+            "time",
+            at,
+            json!({
+                "name": metric,
+                "metricPointType": "Histogram",
+                "aggregationTemporality": "Cumulative",
+                "attributes": { "app.route": "/pay" },
+                "count": measured.len(),
+                "sum": sum,
+                "value": sum,
+            }),
+        );
+        row["timeUnixNano"] = json!(at.timestamp_nanos_opt());
+        row["startTimeUnixNano"] = json!(opened.timestamp_nanos_opt());
+        row["startTime"] = json!(opened.format("%Y-%m-%d %H:%M:%S%.9f").to_string());
+        row
+    };
+    // Every half minute: one opened yesterday, one opened within the five minutes, and one in
+    // which three pages were loaded one after the other.
+    let yesterday = (0..20).map(|export| sent(86_400, 20 + 30 * export, &[9_000.0]));
+    let slow = (0..7).map(|export| sent(270, 20 + 30 * export, &[4_000.0]));
+    let fast = [
+        sent(120, 80, &[1_000.0]),
+        sent(120, 50, &[1_000.0; 2]),
+        sent(120, 20, &[1_000.0; 3]),
+    ];
+    let rows: Vec<Value> = yesterday.chain(slow).chain(fast).collect();
+    project.insert("MetricItemV3", &rows).await?;
+
+    for (aggregation, value) in [("Avg", 1_750.0), ("Count", 4.0)] {
+        let (key, mut config) = figure_of(service, metric, aggregation, &[]);
+        // One value of all five minutes, not one a minute.
+        config["aggregatesWholeWindow"] = json!(true);
+        let step = (key, config);
+        let opened = project
+            .incidents_of(monitor_type::METRICS, step, is(value))
+            .await?;
+        assert_eq!(opened, 1, "{aggregation} is {value}");
     }
     Ok(())
 }

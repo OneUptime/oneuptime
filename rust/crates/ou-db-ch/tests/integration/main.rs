@@ -5,6 +5,7 @@ mod grouped_metrics_live;
 mod on_cluster_live;
 mod query_generator;
 mod rollup_and_client;
+mod running_totals_live;
 mod schema_live;
 mod schema_refusals_live;
 mod settings_from_env;

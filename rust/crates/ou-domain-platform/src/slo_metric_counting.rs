@@ -196,7 +196,9 @@ fn increases_statement(
         |err: ClickHouseError| format!("The metric's search could not be compiled: {err}");
 
     // The growth of each series: a cumulative series' steps between its points (and its first
-    // point when it started in the read range), or a delta series' points themselves.
+    // point when it started in the read range), or a delta series' points themselves. A series
+    // that starts at its first point has been counting for nobody knows how long: whoever sent it
+    // saw it then for the first time.
     let mut stmt = Statement::from_sql(
         "SELECT arrayJoin(if(isCumulative, arrayConcat(arraySlice([seriesPoints[1]], 1, startedInRead), \
          arrayMap((current, previous) -> if(current.2 >= previous.2, \
@@ -239,7 +241,7 @@ fn increases_statement(
         ChParamType::DateTime64,
         format_clickhouse_datetime64(read_from),
     );
-    stmt.push_sql(", 0)) AS startedInRead FROM ");
+    stmt.push_sql(" AND min(startTime) < min(time), 0)) AS startedInRead FROM ");
     stmt.push_identifier(database);
     stmt.push_sql(".MetricItemV3 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id.to_string());

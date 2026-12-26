@@ -365,7 +365,7 @@ npm install @opentelemetry/api-logs @opentelemetry/sdk-logs \
 ```ts
 import { LoggerProvider, BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
-import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { AggregationTemporality, MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { logs } from "@opentelemetry/api-logs";
 import { metrics } from "@opentelemetry/api";
@@ -394,6 +394,7 @@ metrics.setGlobalMeterProvider(
         exporter: new OTLPMetricExporter({
           url: `${ONEUPTIME_URL}/otlp/v1/metrics`,
           headers,
+          temporalityPreference: AggregationTemporality.DELTA,
         }),
         exportIntervalMillis: 30000,
       }),
@@ -402,7 +403,7 @@ metrics.setGlobalMeterProvider(
 );
 ```
 
-इन्हें उसी `resource` ऑब्जेक्ट से बनाएँ, ताकि इनके लॉग और मेट्रिक्स भी उसी एप्लिकेशन के तहत दर्ज हों।
+इन्हें उसी `resource` ऑब्जेक्ट से बनाएँ, ताकि इनके लॉग और मेट्रिक्स भी उसी एप्लिकेशन के तहत दर्ज हों। `temporalityPreference` से हर एक्सपोर्ट में वही होता है जो पिछले एक्सपोर्ट के बाद मापा गया, इसलिए हर माप एक ही बार भेजा जाता है।
 
 लॉग पाइपलाइन सिर्फ़ वे रिकॉर्ड भेजती है जो आपका कोड लिखता है, इसलिए जहाँ भी जानने लायक कुछ हो, वहाँ एक रिकॉर्ड लिखें:
 

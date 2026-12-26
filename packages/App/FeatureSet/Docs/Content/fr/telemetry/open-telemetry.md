@@ -437,6 +437,23 @@ L'analyse du corps convient aux logs en texte brut comme stdout, journald ou sys
 
 La détection est activée par défaut. Sur une installation auto-hébergée, désactivez-la en définissant `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` sur le service `app` — et aussi sur le `worker`, si vous utilisez le worker dédié du chart Helm.
 
+## Totaux cumulés et deltas
+
+Un SDK OpenTelemetry envoie les compteurs et les histogrammes sous forme de totaux cumulés, sauf réglage contraire : chaque export contient tout ce qui s'est passé depuis le démarrage de votre processus. Avec cette variable, chaque export contient ce qui s'est passé depuis le précédent, un delta :
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime lit les deux. La différence tient à ce qu'un graphique et un [moniteur de métriques](/docs/monitor/metrics-monitor) peuvent vous dire :
+
+| Métrique | En totaux cumulés | En deltas |
+| --- | --- | --- |
+| Un histogramme, comme une durée de requête | La moyenne, le nombre et les percentiles d'une période sont ceux de ce qui y a été mesuré. La valeur la plus basse et la plus haute sont lues dans les buckets. | La même chose, avec la valeur la plus basse et la plus haute exactes. |
+| Un compteur, comme les commandes passées | Un graphique trace le total depuis le démarrage. **Convertir en taux par seconde** dans l'[Explorateur de métriques](/docs/telemetry/metrics-explorer) montre à quelle vitesse il croît. | **Sum** est le nombre qu'il y en a eu dans chaque pas du graphique. |
+
+Une page web devrait envoyer des deltas, comme dans [Configuration navigateur](/docs/rum/browser-setup#ajouter-journaux-et-métriques), car son onglet peut rester en veille des heures entre deux exports. Gardez les totaux cumulés quand votre collector envoie aussi les métriques à Prometheus, qui les attend.
+
 ## Dépannage
 
 :::details Aucune donnée n'apparaît et l'exportateur journalise `401`

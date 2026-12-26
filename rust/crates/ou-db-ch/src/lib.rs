@@ -72,8 +72,9 @@ pub use read_refusals::{ReadLimit, CLICKHOUSE_AWAY_MESSAGE, CLICKHOUSE_AWAY_RETR
 pub use rollup::{
     classic_histogram_fanout_expression, compute_entity_key,
     distribution_aware_aggregation_expression, is_classic_histogram_bucket_name, key_for_container,
-    key_for_host, key_for_k8s_cluster, key_for_service, percentile_sample_fanout_expression,
-    rollup_aggregation_expression, LogProjectionRouter, LogProjectionTarget, LogQueryPlan,
+    key_for_host, key_for_k8s_cluster, key_for_service, measured_rows,
+    percentile_sample_fanout_expression, rollup_aggregation_expression, LogProjectionRouter,
+    LogProjectionTarget, LogQueryPlan, MeasuredFigure, MeasuredPoints, MeasuredSteps,
     MetricAggregatePlan, MetricRollupRouter, MetricRouteTarget, MetricRoutingHints,
     MinuteRollupEdge, MinuteRollupRange, MinuteRollupSplit, PercentileSamples, RollupWindowPlan,
     SpanProjectionRouter, SpanProjectionTarget, SpanQueryPlan, DISTRIBUTION_POINT_TYPES,

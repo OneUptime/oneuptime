@@ -104,7 +104,7 @@ OneUptime 会自行在端点后加上 `/v1/traces`、`/v1/metrics` 和 `/v1/logs
 
 把它发送到 OneUptime Cloud 上的项目（以 `https://oneuptime.com/otlp` 作为端点），或者你自己的第二个安装上的项目。在该项目中创建一个服务器[摄取密钥](/docs/telemetry/ingestion-keys)，并以 `x-oneuptime-token=YOUR_INGESTION_KEY` 的形式发送它。对于此 OneUptime 上的项目，Admin Dashboard 的开关会为你创建项目及其密钥：请参阅[发送到此 OneUptime](#发送到此-oneuptime)。
 
-把指标时间性设为 `delta`：项目的图表会把每个步长内的数据点相加，因此只有使用增量，它们才能准确读出某个时间范围内的计数和百分位数。这些服务会显示在 **遥测** 下，各自使用自己的名称。可以在[指标浏览器](/docs/telemetry/metrics-explorer)中为任意指标绘制图表，或者用 [PromQL](/docs/telemetry/promql) 查询它，[下面的警报](#起步警报)中的名称可以原样使用。要接收通知，请创建一个监视 PromQL 表达式的[指标监视器](/docs/monitor/metrics-monitor)。
+把指标时间性设为 `delta`：项目的图表会把计数器在每个步长内的数据点相加，因此只有使用增量，它们才能数出某个时间范围内发生了多少次。这些服务会显示在 **遥测** 下，各自使用自己的名称。可以在[指标浏览器](/docs/telemetry/metrics-explorer)中为任意指标绘制图表，或者用 [PromQL](/docs/telemetry/promql) 查询它，[下面的警报](#起步警报)中的名称可以原样使用。要接收通知，请创建一个监视 PromQL 表达式的[指标监视器](/docs/monitor/metrics-monitor)。
 
 ### OpenTelemetry Collector
 

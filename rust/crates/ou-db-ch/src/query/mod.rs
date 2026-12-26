@@ -272,9 +272,8 @@ pub fn validate_and_canonicalize_timezone(raw: &str) -> Result<String, ClickHous
     Ok(name.to_string())
 }
 
-/// Appends the bucket timestamp `SELECT` expression (with optional IANA timezone
-/// via bound `toTimeZone(toDateTime(toStartOfInterval(..., {tz}), {tz}), 'UTC')`)
-/// aliased as `alias`.
+/// Appends the bucket timestamp `SELECT` expression ([`build_bucket_start_statement`], or the
+/// first time of all where nothing is cut) aliased as `alias`.
 pub fn build_bucket_timestamp_select_statement(
     interval: AggregationInterval,
     ts_expr: &str,
@@ -282,17 +281,29 @@ pub fn build_bucket_timestamp_select_statement(
     timezone: Option<&str>,
 ) -> Result<Statement, ClickHouseError> {
     let valid_alias = bare_identifier(alias)?;
+    let start = build_bucket_start_statement(interval, ts_expr, timezone)?;
+    let mut stmt = start.unwrap_or_else(|| Statement::from_sql(format!("min({ts_expr})")));
+    stmt.push_sql(&format!(" as {valid_alias}"));
+    Ok(stmt)
+}
+
+/// The start of the time bucket that `ts_expr` is in, with optional IANA timezone via bound
+/// `toTimeZone(toDateTime(toStartOfInterval(..., {tz}), {tz}), 'UTC')`. `None` for a total,
+/// which cuts nothing.
+pub(crate) fn build_bucket_start_statement(
+    interval: AggregationInterval,
+    ts_expr: &str,
+    timezone: Option<&str>,
+) -> Result<Option<Statement>, ClickHouseError> {
     let resolved_tz = match timezone {
         Some(tz) => Some(validate_and_canonicalize_timezone(tz)?),
         None => None,
     };
-
-    let mut stmt = Statement::new();
     if interval.is_total() {
-        stmt.push_sql(&format!("min({ts_expr}) as {valid_alias}"));
-        return Ok(stmt);
+        return Ok(None);
     }
 
+    let mut stmt = Statement::new();
     // A day, week, month or year starts at the reader's midnight in their
     // zone, UTC included, as in Node (`buildBucketTimestampStatement`): this
     // form answers a DateTime where the UTC grid answers a Date for a week,
@@ -304,15 +315,12 @@ pub fn build_bucket_timestamp_select_statement(
         stmt.push_param(ChParamType::String, zone.clone());
         stmt.push_sql("), ");
         stmt.push_param(ChParamType::String, zone);
-        stmt.push_sql(&format!("), 'UTC') as {valid_alias}"));
-        return Ok(stmt);
+        stmt.push_sql("), 'UTC')");
+        return Ok(Some(stmt));
     }
 
-    stmt.push_sql(&format!(
-        "{} as {valid_alias}",
-        interval.build_utc_bucket_expr(ts_expr)
-    ));
-    Ok(stmt)
+    stmt.push_sql(&interval.build_utc_bucket_expr(ts_expr));
+    Ok(Some(stmt))
 }
 
 /// Top-K ranking metric (`"max"` or `"avg"`).

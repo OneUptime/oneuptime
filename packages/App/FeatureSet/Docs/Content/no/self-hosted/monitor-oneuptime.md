@@ -104,7 +104,7 @@ OneUptime legger selv `/v1/traces`, `/v1/metrics` og `/v1/logs` til endepunktet.
 
 Send den til et prosjekt på OneUptime Cloud, med `https://oneuptime.com/otlp` som endepunkt, eller på en egen ekstra installasjon. Opprett en Server-[inntaksnøkkel](/docs/telemetry/ingestion-keys) i det prosjektet, og send den som `x-oneuptime-token=YOUR_INGESTION_KEY`. For et prosjekt på denne OneUptime oppretter bryteren i Admin Dashboard prosjektet og nøkkelen for deg: se [Send den til denne OneUptime](#send-den-til-denne-oneuptime).
 
-Sett temporaliteten for målingene til `delta`: Prosjektets diagrammer legger sammen punktene i hvert trinn, så de leser antall og persentiler for et tidsrom nøyaktig bare fra deltaer. Tjenestene vises under **Telemetri**, hver under sitt eget navn. Vis en hvilken som helst måling i et diagram i [Målingsutforsker](/docs/telemetry/metrics-explorer), eller spør etter den med [PromQL](/docs/telemetry/promql), der navnene i [varslene nedenfor](#varsler-å-begynne-med) virker som de er. For å få beskjed oppretter du en [målingsmonitor](/docs/monitor/metrics-monitor) som følger med på et PromQL-uttrykk.
+Sett temporaliteten for målingene til `delta`: Prosjektets diagrammer legger sammen punktene til en teller i hvert trinn, så bare fra deltaer teller de det som skjedde i et tidsrom. Tjenestene vises under **Telemetri**, hver under sitt eget navn. Vis en hvilken som helst måling i et diagram i [Målingsutforsker](/docs/telemetry/metrics-explorer), eller spør etter den med [PromQL](/docs/telemetry/promql), der navnene i [varslene nedenfor](#varsler-å-begynne-med) virker som de er. For å få beskjed oppretter du en [målingsmonitor](/docs/monitor/metrics-monitor) som følger med på et PromQL-uttrykk.
 
 ### En OpenTelemetry Collector
 

@@ -365,7 +365,7 @@ npm install @opentelemetry/api-logs @opentelemetry/sdk-logs \
 ```ts
 import { LoggerProvider, BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
-import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { AggregationTemporality, MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { logs } from "@opentelemetry/api-logs";
 import { metrics } from "@opentelemetry/api";
@@ -394,6 +394,7 @@ metrics.setGlobalMeterProvider(
         exporter: new OTLPMetricExporter({
           url: `${ONEUPTIME_URL}/otlp/v1/metrics`,
           headers,
+          temporalityPreference: AggregationTemporality.DELTA,
         }),
         exportIntervalMillis: 30000,
       }),
@@ -402,7 +403,7 @@ metrics.setGlobalMeterProvider(
 );
 ```
 
-Costruiscile con lo stesso oggetto `resource`, così i loro log e le loro metriche vengono archiviati sotto la stessa applicazione.
+Costruiscile con lo stesso oggetto `resource`, così i loro log e le loro metriche vengono archiviati sotto la stessa applicazione. Con `temporalityPreference` ogni esportazione contiene ciò che è stato misurato dopo la precedente, così ogni misurazione viene inviata una sola volta.
 
 Una pipeline di log invia solo i record che il tuo codice scrive, quindi scrivine uno ovunque accada qualcosa che valga la pena sapere:
 

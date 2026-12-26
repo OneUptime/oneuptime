@@ -18,7 +18,7 @@ use super::payload::Normal;
 use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
 use crate::infra_scoping::{
     ch_quote, ch_ts, distribution_metric_select, scalar_metric_select, table_of_metric,
-    FinishedPods,
+    FinishedPods, MetricRows,
 };
 use crate::telemetry_monitor::json_f64;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
@@ -360,11 +360,8 @@ impl MetricHistory<'_> {
 /// The query's data points in the judged hour of the day, on every earlier day of the window,
 /// as one row a day and a series (`MetricBaselineService.getDataPointRows`).
 fn rows_statement(query: &HistoryQuery<'_>, judged: JudgedHour, window: BaselineWindow) -> String {
-    let hours: Vec<String> = judged
-        .earlier_starts(window.days)
-        .into_iter()
-        .map(in_hour_from)
-        .collect();
+    let starts = judged.earlier_starts(window.days);
+    let hours: Vec<String> = starts.iter().copied().map(in_hour_from).collect();
     let mut clauses = query.metric_clauses();
     clauses.extend(query.scope_clauses.iter().cloned());
     let in_hours = format!("({})", hours.join(" OR "));
@@ -373,23 +370,22 @@ fn rows_statement(query: &HistoryQuery<'_>, judged: JudgedHour, window: Baseline
             .finished_pods
             .map(|pods| pods.left_out_of_hours(&in_hours)),
     );
-    clauses.push(in_hours);
     clauses.push("retentionDate >= now()".to_string());
     let bucket_secs = Some(query.data_point_secs);
     // Every data point has a time of its own.
     let now = DateTime::<Utc>::UNIX_EPOCH;
     let (metric, aggregation, group_by) = (query.metric_name, query.aggregation, query.group_by);
     let data_points = if query.is_in_rollup() {
-        distribution_metric_select(
-            metric,
-            &clauses,
-            aggregation,
-            group_by,
-            bucket_secs,
-            now,
-            true,
-        )
+        let rows = MetricRows {
+            metric_name: metric,
+            conditions: &clauses,
+            starts: &starts,
+            lasting: ChronoDuration::hours(1),
+            only_latest: false,
+        };
+        distribution_metric_select(&rows, aggregation, group_by, bucket_secs, now, true)
     } else {
+        clauses.push(in_hours);
         let table = table_of_metric(query.project_id, metric);
         scalar_metric_select(
             &table,

@@ -104,7 +104,7 @@ OneUptime lägger själv till `/v1/traces`, `/v1/metrics` och `/v1/logs` till sl
 
 Skicka telemetrin till ett projekt på OneUptime Cloud, med `https://oneuptime.com/otlp` som slutpunkt, eller på en egen andra installation. Skapa en [intagningsnyckel](/docs/telemetry/ingestion-keys) av typen Server i det projektet och skicka den som `x-oneuptime-token=YOUR_INGESTION_KEY`. För ett projekt på den här OneUptime skapar reglaget i administratörspanelen projektet och dess nyckel åt dig: se [Skicka telemetrin till den här OneUptime](#skicka-telemetrin-till-den-här-oneuptime).
 
-Sätt mätvärdenas temporalitet till `delta`: projektets diagram summerar punkterna i varje steg, så de läser antal och percentiler för ett tidsintervall exakt bara ur deltavärden. Tjänsterna visas under **Telemetri**, var och en under sitt eget namn. Rita valfritt mätvärde i [Mätvärdesutforskaren](/docs/telemetry/metrics-explorer), eller fråga efter det med [PromQL](/docs/telemetry/promql), där namnen i [larmen nedan](#larm-att-börja-med) fungerar som de är. Skapa en [metrikmonitor](/docs/monitor/metrics-monitor) som bevakar ett PromQL-uttryck, så får du veta.
+Sätt mätvärdenas temporalitet till `delta`: projektets diagram summerar en räknares punkter i varje steg, så bara ur deltavärden räknar de det som hände i ett tidsintervall. Tjänsterna visas under **Telemetri**, var och en under sitt eget namn. Rita valfritt mätvärde i [Mätvärdesutforskaren](/docs/telemetry/metrics-explorer), eller fråga efter det med [PromQL](/docs/telemetry/promql), där namnen i [larmen nedan](#larm-att-börja-med) fungerar som de är. Skapa en [metrikmonitor](/docs/monitor/metrics-monitor) som bevakar ett PromQL-uttryck, så får du veta.
 
 ### En OpenTelemetry Collector
 
