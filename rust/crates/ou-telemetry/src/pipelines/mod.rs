@@ -66,6 +66,7 @@ pub(super) use ou_data_classifier::text_scanner::{find_sensitive_values_with, Te
 pub(super) use ou_data_classifier::{classify_field, FieldValue, Scanner};
 pub(super) use ou_model_hooks::linear_pattern::{linear_regexp, JsRegExp};
 use ou_runtime::faults::caught;
+use ou_security::log_parsers::matches_security_log_prefilter;
 pub(super) use parking_lot::Mutex;
 pub(super) use regex_automata::meta::Regex;
 pub(super) use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -657,8 +658,8 @@ pub struct CompiledDropFilter {
     pub rule: DropFilterRule,
     /// Pre-compiled filter AST (`empty_query_matches: false`).
     pub compiled: CompiledFilter,
-    /// True when this is one of OneUptime's default OpenStack drop filters in a
-    /// project where Security Events reads logs (so security-prefilter lines are kept).
+    /// True when this is one of OneUptime's default OpenStack drop filters in a project where
+    /// Security Events reads logs: the lines its scan reads are kept.
     pub keeps_security_events_lines: bool,
 }
 
@@ -670,30 +671,6 @@ pub fn is_openstack_default_drop_filter(rule: &DropFilterRule) -> bool {
         && OPENSTACK_DEFAULT_DROP_FILTERS
             .iter()
             .any(|filter| filter.filter_query == q)
-}
-
-/// Fast security-log prefilter detector preserving security-relevant log lines
-/// (SSH/sudo/audit/WAF/CloudTrail/K8s audit/OpenStack audit/SQLi/traversal)
-/// against default OpenStack drop filters.
-pub fn matches_security_log_prefilter(body: &str) -> bool {
-    let lower = body.to_ascii_lowercase();
-    const MARKERS: &[&str] = &[
-        "failed password",
-        "accepted publickey",
-        "authentication failure",
-        "sudo:",
-        "cef:0|",
-        "leef:",
-        "audit.k8s.io/v1",
-        "cloudtrail",
-        "cadf:",
-        "keystone.auth",
-        "union select",
-        "../etc/passwd",
-        "access denied",
-        "unauthorized",
-    ];
-    MARKERS.iter().any(|m| lower.contains(m))
 }
 
 /// Shared fail-safe sampling decision (`DropFilterSampling.ts`):
