@@ -369,3 +369,19 @@ fn a_call_in_progress_is_not_cut_by_sigterm_and_no_new_one_is_taken() -> TestRes
     assert!(status.success(), "{status:?}");
     Ok(())
 }
+
+/// Nobody reads the log of a container while its node is too busy to keep it. Neither the health
+/// check nor the end waits for that (#18362).
+#[test]
+fn it_answers_and_stops_while_nobody_reads_its_log() -> TestResult {
+    let port = free_port()?;
+    let mut gateway = command_with_clean_env();
+    gateway
+        .env("PORT", port.to_string())
+        .env("BIND_HOST", "127.0.0.1")
+        .env("GATEWAY_SECRET", "process-secret")
+        .env("TTS_ENGINE", "synthetic");
+    let ended = ou_runtime::testing::run_unread(gateway, port, "/healthz")?;
+    assert!(ended.success(), "{ended}");
+    Ok(())
+}
