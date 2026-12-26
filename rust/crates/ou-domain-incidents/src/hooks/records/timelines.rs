@@ -1,6 +1,7 @@
 //! `TimelineHooks` and `ScheduledMaintenanceStateTimelineHooks`.
 
 use super::*;
+use crate::episode_causes::STATE_CHANGED_BY_EPISODE;
 
 /// A row of an incident's or an alert's state timeline (`IncidentStateTimelineService`,
 /// `AlertStateTimelineService`).
@@ -308,7 +309,10 @@ impl ModelHooks for TimelineHooks {
                 steps
                     .page(feed, &self.run_starter, change, is_current)
                     .await;
-                self.run_starter.acknowledge_episodes_in_background(change);
+                // The episode that took it along moved first.
+                if created.get("rootCause") != Some(&json!(STATE_CHANGED_BY_EPISODE)) {
+                    self.run_starter.acknowledge_episodes_in_background(change);
+                }
 
                 match self.record {
                     Record::Incident => {
@@ -389,13 +393,11 @@ impl ModelHooks for TimelineHooks {
         }
         match &self.postgres {
             Some(pool) if incident_stage.is_acknowledged => {
-                let incident = LeadingIncident {
-                    incident: by,
-                    steps,
-                };
-                lifecycle::follow_incident(ctx, pool, &self.feeds, incident);
+                lifecycle::follow_incident(ctx, pool, &self.feeds, by, steps).await;
             }
-            _ => steps.end().await,
+            _ => {
+                steps.end().await;
+            }
         }
         // A workspace rule conditioned on a later state (for example, Acknowledged) may now match:
         // start its video call while the incident is still open (`startVideoCallsOnStateTransition`,

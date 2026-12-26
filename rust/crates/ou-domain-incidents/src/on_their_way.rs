@@ -2,8 +2,8 @@
 //! notification that is sent, and what follows a page, such as the chat message that says how
 //! far its run is. Nobody waits for them, neither the request that opens an incident nor the job
 //! that runs every minute, so a provider that does not answer holds up nobody else's page. Node
-//! never waits for one either. The alerts linked to an incident follow it here too, once somebody
-//! moved it.
+//! never waits for one either. What follows for the members of an episode and the alerts linked to
+//! an incident, once somebody moved it, is done here too.
 //!
 //! A server that stops waits for them, and for what else tells people ([`finish`]). A notification
 //! it cannot wait for stays "Sending", and the job that runs every minute sends it again, here or
