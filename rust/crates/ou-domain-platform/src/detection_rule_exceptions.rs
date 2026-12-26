@@ -2,13 +2,15 @@
 //! `Types/SecurityEvent/DetectionRuleException.ts` read it: an entity (a user, a host, an
 //! address or range), a value of one field, or a window of time. A run reads only the events no
 //! exception of its rule skips: the exceptions that apply to what it reads become one `NOT (...)`
-//! its every read ANDs in.
+//! its every read ANDs in. Nor does it read the events of **Send a test attack**, which only the
+//! test itself judges ([`events_to_judge`]).
 
 use crate::security_value_match::{any_element, or_all, text_matches_value, WILDCARD};
 use chrono::{DateTime, Utc};
 use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ParamOptions, Statement};
 use ou_db_pg::query::escape_like_literal;
 use ou_security::sigma::fields::{resolve_field, SigmaField};
+use ou_telemetry::security_event_rows::SETUP_TEST_PRODUCT_NAME;
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -297,6 +299,22 @@ pub fn exceptions_filter(exceptions: &[DetectionRuleException]) -> Option<Statem
         stmt.append(&skipped);
         stmt
     })
+}
+
+/// The condition that an event is none of **Send a test attack**, whose own rule reads the others
+/// (`security_setup`).
+pub fn is_no_test_event() -> Statement {
+    Statement::from_sql(format!("productName != '{SETUP_TEST_PRODUCT_NAME}'"))
+}
+
+/// The events a rule judges, whenever it runs: those that no exception skips, and none of a test
+/// attack.
+pub fn events_to_judge(exceptions: &[DetectionRuleException]) -> Statement {
+    let mut stmt = is_no_test_event();
+    if let Some(filter) = exceptions_filter(exceptions) {
+        stmt.push_sql(" AND ").append(&filter);
+    }
+    stmt
 }
 
 /// `(first) AND (second)`, either alone when the other is none (`andRestrictions`).
@@ -705,6 +723,20 @@ mod tests {
         assert!(sql.contains("arrayExists"), "{sql}");
         assert!(sql.contains("IN "), "{sql}");
         assert!(exceptions_filter(&[exception(KIND_VALUE)]).is_none());
+    }
+
+    #[test]
+    fn a_rule_judges_no_test_attack_whether_or_not_it_has_exceptions() {
+        let no_test = "productName != 'OneUptime setup test'";
+        assert_eq!(events_to_judge(&[]).sql, no_test);
+        let mut user = exception(KIND_ENTITY);
+        user.entity_type = Some("User".into());
+        user.value = Some("svc-backup".into());
+        let judged = events_to_judge(std::slice::from_ref(&user));
+        let skipped = exceptions_filter(&[user]).unwrap_or_default();
+        assert_eq!(judged.sql, format!("{no_test} AND {}", skipped.sql));
+        assert_eq!(judged.params, skipped.params);
+        assert!(!judged.params.is_empty());
     }
 
     #[test]

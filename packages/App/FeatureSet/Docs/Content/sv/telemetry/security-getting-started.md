@@ -22,7 +22,7 @@ För att sätta upp säkerhet krävs rollen Projektägare, Projektadministratör
 
 ### Skicka en testattack
 
-Klicka på **Skicka en testattack**. Ett dussin misslyckade inloggningar från en dokumentationsadress går igenom den riktiga bearbetningen: de lagras, brute force-regeln fångar dem och ett ärende öppnas. Ingen larmas, och inget SIEM tar emot dem.
+Klicka på **Skicka en testattack**. Ett dussin misslyckade inloggningar från en dokumentationsadress går igenom den riktiga bearbetningen: de lagras, brute force-regeln fångar dem och ett ärende öppnas. Ingen larmas, och inget SIEM tar emot dem. De här händelserna hör bara till testet: dina andra regler, flöden med hotunderrättelser och monitorer räknar dem inte, och **Kör på tidigare händelser** utelämnar dem.
 
 ### Öppna ärendet
 
