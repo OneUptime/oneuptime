@@ -1,6 +1,8 @@
-//! Whom a page reaches after they joined a project and added ways to be reached (#17130): the
-//! first pass of an on-call run and the pass of every minute after it, over PostgreSQL.
+//! Whom a page reaches after they joined a project and added ways to be reached (#17130), and
+//! where it goes when none of their rules is for it (#18279): the first pass of an on-call run and
+//! the pass of every minute after it, over PostgreSQL.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
@@ -19,10 +21,14 @@ use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::policy_runs::user_on_call_pending::{
     execute_pending_user_on_call_logs, UserOnCallPendingDeps,
 };
+use ou_domain_incidents::readiness;
 use ou_domain_incidents::state::{
     EscalationRuleRecord, ManualClock, NotificationDispatcher, OnCallPolicyRecord, OnCallStore,
 };
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
+use ou_domain_incidents::who_is_told::model::Channel;
+use ou_domain_incidents::who_is_told::people::{read_fallback_channels, FallbackChannels};
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
@@ -78,6 +84,8 @@ impl MailTransports for Mail {
 
 struct World {
     pool: PgPool,
+    /// Where the push services of phones and browsers answer.
+    push: String,
     project: Uuid,
     service: Arc<PgService>,
     cache: Arc<dyn CacheBackend>,
@@ -139,7 +147,7 @@ impl World {
             EmailRenderSettings::default(),
             "https://admin.example.com".to_string(),
         );
-        let expo = expo().await?;
+        let push = push_services().await?;
         let live = Arc::new(
             LiveNotificationDispatcher::new(
                 pool.clone(),
@@ -150,10 +158,16 @@ impl World {
             )
             .with_cache(Arc::clone(&cache))
             .with_expo_push_client(ExpoPushClient::new(
-                format!("{expo}/send"),
-                format!("{expo}/receipts"),
+                format!("{push}/send"),
+                format!("{push}/receipts"),
                 Some("expo-test-token".to_string()),
-            )),
+            ))
+            .with_webhook_ssrf_policy(SsrfPolicy {
+                allow_private_networks: true,
+                allowed_protocols: vec!["http".to_string(), "https".to_string()],
+                allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+                ..SsrfPolicy::default()
+            }),
         );
         let store: Arc<dyn OnCallStore> = Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None));
         let dispatcher: Arc<dyn NotificationDispatcher> = live.clone();
@@ -164,6 +178,7 @@ impl World {
         );
         Ok(Some(Self {
             pool,
+            push,
             project,
             service,
             cache,
@@ -230,13 +245,18 @@ impl World {
     }
 
     async fn phone(&self, person: Uuid) -> TestResult<Uuid> {
+        self.device(person, "iOS", PHONE).await
+    }
+
+    async fn device(&self, person: Uuid, kind: &str, token: &str) -> TestResult<Uuid> {
         Ok(sqlx::query_scalar(
             r#"INSERT INTO "UserPush" ("version", "projectId", "userId", "deviceToken", "deviceType", "deviceName", "isVerified")
-               VALUES (1, $1, $2, $3, 'iOS', 'Phone', true) RETURNING "_id""#,
+               VALUES (1, $1, $2, $3, $4, 'Device', true) RETURNING "_id""#,
         )
         .bind(self.project)
         .bind(person)
-        .bind(PHONE)
+        .bind(token)
+        .bind(kind)
         .fetch_one(&self.pool)
         .await?)
     }
@@ -368,8 +388,8 @@ impl World {
     }
 }
 
-/// Expo's push service, which takes every message.
-async fn expo() -> TestResult<String> {
+/// Expo's push service and a browser's, which take every message.
+async fn push_services() -> TestResult<String> {
     let app = Router::new()
         .fallback(|| async { Json(json!({ "data": [{ "status": "ok", "id": "ticket" }] })) });
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -416,6 +436,117 @@ async fn a_page_goes_to_the_first_address_and_every_way_added_later() -> TestRes
         let pages = world.page(kind, severity, ann).await?;
         assert_eq!(pages, (ways.clone(), Vec::new()), "{kind:?}");
     }
+    Ok(())
+}
+
+/// A page that none of its person's rules is for goes to every phone, browser and address they
+/// have: which of them is at hand is not known. What says beforehand how they are paged - the
+/// dialog of a test page, "Who is told" and Readiness - names the same, and the log names each
+/// channel once.
+#[tokio::test]
+async fn a_page_without_a_rule_goes_to_every_device_and_address() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let ann = world.joined("ann@example.com").await?;
+    let second = world.address(ann, "ann.second@example.com").await?;
+    let old_phone = "ExponentPushToken[ann-old-phone]";
+    let browser = json!({
+        "endpoint": format!("{}/browser", world.push),
+        "keys": {
+            "p256dh": "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM",
+            "auth": "tBHItJI5svbpez7KI4CCXg"
+        }
+    })
+    .to_string();
+    for (kind, token) in [("Android", old_phone), ("iOS", PHONE), ("Web", &browser)] {
+        world.device(ann, kind, token).await?;
+    }
+    sqlx::query(r#"DELETE FROM "UserNotificationRule" WHERE "userId" = $1"#)
+        .bind(ann)
+        .execute(&world.pool)
+        .await?;
+
+    let mut ways = [
+        "ann@example.com",
+        "ann.second@example.com",
+        old_phone,
+        PHONE,
+        &browser,
+    ]
+    .map(str::to_string)
+    .to_vec();
+    ways.sort();
+    let pages = world
+        .page(TriggeredRecordKind::Incident, "Minor", ann)
+        .await?;
+    assert_eq!(pages, (ways, Vec::new()));
+    let said: Vec<String> =
+        sqlx::query_scalar(r#"SELECT "statusMessage" FROM "OnCallDutyPolicyExecutionLogTimeline""#)
+            .fetch_all(&world.pool)
+            .await?;
+    assert_eq!(
+        said,
+        ["No notification rule configured for Minor; notified via fallback (Push, Email)."]
+    );
+
+    // The dialog of a test page.
+    let (project, person) = (world.project.to_string(), ann.to_string());
+    let minor: Uuid =
+        sqlx::query_scalar(r#"SELECT "_id" FROM "IncidentSeverity" WHERE "name" = 'Minor'"#)
+            .fetch_one(&world.pool)
+            .await?;
+    let shown = world
+        .store
+        .list_user_paging_rules_for_severity(
+            &project,
+            &person,
+            "Incident",
+            Some(&minor.to_string()),
+        )
+        .await?;
+    let shown: Vec<_> = shown.fallback.iter().map(|m| m.channel.as_str()).collect();
+    assert_eq!(shown, ["Push", "Push", "Push", "Email", "Email"]);
+
+    // "Who is told": email reaches them until the pages to both addresses do not arrive.
+    let first: Uuid =
+        sqlx::query_scalar(r#"SELECT "_id" FROM "UserEmail" WHERE "email" = 'ann@example.com'"#)
+            .fetch_one(&world.pool)
+            .await?;
+    for (not_arrived, undelivered) in [
+        (vec![], vec![]),
+        (vec![first], vec![]),
+        (vec![first, second], vec![Channel::Email]),
+    ] {
+        let not_arrived: HashSet<String> = not_arrived.iter().map(Uuid::to_string).collect();
+        let told =
+            read_fallback_channels(&world.pool, world.project, ann, false, false, &not_arrived);
+        assert_eq!(
+            told.await?,
+            FallbackChannels {
+                channels: vec![Channel::Push, Channel::Email],
+                undelivered,
+            }
+        );
+    }
+
+    // Readiness.
+    let facts = world.store.readiness_facts(&project, &[person]).await?;
+    let settings = world.store.get_project_readiness_settings(&project).await?;
+    let ready = readiness::assess(
+        facts.first().ok_or("nothing is known of her")?,
+        &settings,
+        Vec::new(),
+        Vec::new(),
+    );
+    assert!(
+        ready
+            .reasons
+            .iter()
+            .any(|reason| reason.ends_with(" - pages fall back to Push, Email")),
+        "{:?}",
+        ready.reasons
+    );
     Ok(())
 }
 
