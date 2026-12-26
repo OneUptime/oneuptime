@@ -226,7 +226,8 @@ impl Held {
                 .into_iter()
                 .flatten()
                 .filter(|(_, rows)| rows.is_none())
-                .map(|(name, _)| json!({ "name": name }))
+                // What defines it is not this user's to see.
+                .map(|(name, _)| json!({ "name": name, "create_table_query": "" }))
                 .collect();
         }
         let count = match between(sql, "name = '", '\'') {

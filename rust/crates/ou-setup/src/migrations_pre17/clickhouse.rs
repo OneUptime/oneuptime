@@ -29,7 +29,7 @@ use crate::migrations_pre17::url_scrubber_sql::{
     redacted_address_sql, redacted_path_sql, scrubbed_address_sql, scrubbed_map_sql,
 };
 use chrono::{DateTime, Utc};
-use ou_db_ch::schema::ObjectKind;
+use ou_db_ch::schema::{normalize_type, ObjectKind};
 use ou_db_ch::ClickHouseError;
 use ou_db_pg::milestones::ActivationMilestone;
 use serde_json::Value;
@@ -243,56 +243,6 @@ async fn get_create_table_query(
         .map(str::to_string))
 }
 
-fn normalize_type(ty: &str) -> String {
-    ty.chars()
-        .filter(|c| !c.is_whitespace())
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
-}
-
-fn extract_state_tokens(sql: &str) -> BTreeSet<String> {
-    let bytes = sql.as_bytes();
-    let mut out = BTreeSet::new();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
-            let start = i;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            let ident = &sql[start..i];
-            if ident.ends_with("State") && bytes.get(i) == Some(&b'(') {
-                out.insert(ident.to_ascii_lowercase());
-            }
-        } else {
-            i += 1;
-        }
-    }
-    out
-}
-
-fn extract_to_target_table(statement: &str) -> Option<&str> {
-    let marker = " TO __OU_DATABASE__.";
-    let pos = statement.find(marker)?;
-    let rest = &statement[pos + marker.len()..];
-    let end = rest
-        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .unwrap_or(rest.len());
-    let name = &rest[..end];
-    (!name.is_empty()).then_some(name)
-}
-
-fn extract_from_source_table(statement: &str) -> Option<&str> {
-    let marker = "FROM __OU_DATABASE__.";
-    let pos = statement.find(marker)?;
-    let rest = &statement[pos + marker.len()..];
-    let end = rest
-        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .unwrap_or(rest.len());
-    let name = &rest[..end];
-    (!name.is_empty()).then_some(name)
-}
-
 // ============================================================================
 // 1. DropPreclusteredAnalyticsBackupTables (#87)
 // ============================================================================
@@ -349,41 +299,6 @@ async fn drop_preclustered_analytics_backup_tables(
 // 2. ConvertAnalyticsTablesToCluster (#90)
 // ============================================================================
 
-async fn target_has_aggregate_type_drift(
-    ctx: ClickHouseMigrationContext<'_>,
-    target_table: &str,
-) -> Result<bool, String> {
-    let Some(target_obj) = ctx.baseline.find_object(target_table) else {
-        return Ok(false);
-    };
-    let live = column_types(ctx, target_table).await?;
-    if live.is_empty() {
-        return Ok(false);
-    }
-    for col in target_obj.column_definitions() {
-        let expected_norm = normalize_type(
-            col.definition
-                .split(" DEFAULT ")
-                .next()
-                .unwrap_or(&col.definition)
-                .split(" CODEC(")
-                .next()
-                .unwrap_or(&col.definition),
-        );
-        if !expected_norm.starts_with("aggregatefunction(")
-            && !expected_norm.starts_with("simpleaggregatefunction(")
-        {
-            continue;
-        }
-        if let Some(live_ty) = live.get(&col.name) {
-            if normalize_type(live_ty) != expected_norm {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
-}
-
 async fn convert_analytics_tables_to_cluster(
     ctx: ClickHouseMigrationContext<'_>,
 ) -> Result<(), String> {
@@ -398,12 +313,15 @@ async fn convert_analytics_tables_to_cluster(
     {
         let mv_name = obj.name();
         let step: Result<(), String> = async {
-            let target_table = extract_to_target_table(obj.statement());
-            if let Some(target_tbl) = target_table {
-                if target_has_aggregate_type_drift(ctx, target_tbl).await? {
+            if let Some(target_obj) = obj
+                .fills_table()
+                .and_then(|name| ctx.baseline.find_object(name))
+            {
+                let live = column_types(ctx, target_obj.name()).await?;
+                if !target_obj.has_aggregate_types(&live) {
                     tracing::info!(
                         view = mv_name,
-                        target = target_tbl,
+                        target = target_obj.name(),
                         "ConvertAnalyticsTablesToCluster: deferring view until target aggregate types migrate"
                     );
                     return Ok(());
@@ -420,24 +338,7 @@ async fn convert_analytics_tables_to_cluster(
                 return Ok(());
             };
 
-            let live_lower = live_ddl.to_ascii_lowercase();
-            let mut drifted = false;
-            if let Some(src) = extract_from_source_table(obj.statement()) {
-                if !live_lower.contains(&src.to_ascii_lowercase()) {
-                    drifted = true;
-                }
-            }
-            if let Some(dst) = target_table {
-                if !live_lower.contains(&dst.to_ascii_lowercase()) {
-                    drifted = true;
-                }
-            }
-            for state_fn in extract_state_tokens(obj.statement()) {
-                if !live_lower.contains(&format!("{state_fn}(")) {
-                    drifted = true;
-                    break;
-                }
-            }
+            let mut drifted = !obj.is_defined_by(&live_ddl);
             if !drifted {
                 let live_cols = column_types(ctx, mv_name).await?;
                 if obj.columns().iter().any(|c| !live_cols.contains_key(c)) {
