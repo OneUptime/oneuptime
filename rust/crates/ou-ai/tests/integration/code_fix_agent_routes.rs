@@ -502,8 +502,8 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         (
             "/api/ai-agent-data/get-repository-token",
             json!({ "codeRepositoryId": repo_id }),
-            StatusCode::FORBIDDEN,
-            None,
+            StatusCode::BAD_REQUEST,
+            Some("Code repository not found"),
         ),
         (
             "/api/ai-agent-data/get-code-repositories",
@@ -556,7 +556,7 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["message"], json!("Exception not found"));
 
-    let (st, _) = post_json(
+    let (st, body) = post_json(
         &app,
         "/api/ai-agent-task-log/create-log",
         json!({
@@ -568,7 +568,8 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         }),
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["message"], json!("Task not found"));
 
     // 6. Claiming Global Runner reads exception details, repositories (with commands ZEROED!),
     //    repository token, instrumentation/github/code task details, logs, LLM (with `run_command` stripped!),
@@ -3200,6 +3201,120 @@ async fn every_route_for_code_fixes_tells_of_a_wrong_key_alike() -> TestResult {
             answer["message"], "Invalid AI Agent ID or AI Agent Key",
             "{route}"
         );
+    }
+    Ok(())
+}
+
+/// A worker acts for the run it claimed alone. Any other is answered as one that is not there:
+/// another project's, another worker's, one that waits to be claimed, one that is over.
+#[tokio::test]
+async fn a_run_that_a_worker_does_not_hold_is_answered_as_a_missing_one() -> TestResult {
+    let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
+        &default_provider(),
+    ));
+    let project_id = Uuid::new_v4().to_string();
+    let (app, runner_id, runner_key) = runner_app(&store, &project_id, None);
+    let repo = repository(&project_id, "GitHub", Some("4242"));
+    store.seed_code_repository(repo.clone());
+
+    let elsewhere = Uuid::new_v4().to_string();
+    let another = Uuid::new_v4().to_string();
+    let mut waiting = AiRunRecord::new(
+        Uuid::new_v4().to_string(),
+        project_id.clone(),
+        "CodeFix",
+        "Queued",
+    );
+    waiting.code_fix_task_type = Some("FixException".to_string());
+    let mut over = AiRunRecord::new(
+        Uuid::new_v4().to_string(),
+        project_id.clone(),
+        "CodeFix",
+        "Completed",
+    );
+    over.code_fix_task_type = Some("FixException".to_string());
+    over.ai_agent_id = Some(runner_id.clone());
+    let (waiting_id, over_id) = (waiting.id.clone(), over.id.clone());
+    store.create_run(waiting).await?;
+    store.create_run(over).await?;
+    let not_held = [
+        Uuid::new_v4().to_string(),
+        running_run(&store, &elsewhere, &runner_id, "FixException", None).await?,
+        running_run(&store, &project_id, &another, "FixException", None).await?,
+        waiting_id,
+    ];
+
+    let no_task = "Task not found";
+    let no_task_to_open_for =
+        "OneUptime could not find this task. It may have finished, or belong \
+                               to another worker.";
+    for (route, asked, words) in [
+        (
+            "ai-agent-task/update-task-status",
+            json!({"status": "InProgress"}),
+            no_task,
+        ),
+        (
+            "ai-agent-task-log/create-log",
+            json!({"severity": "Information", "message": "Reading the code"}),
+            no_task,
+        ),
+        (
+            "ai-agent-data/record-pull-request",
+            json!({
+                "codeRepositoryId": repo.id,
+                "pullRequestUrl": "https://github.com/acme/web/pull/7",
+                "title": "Fix the checkout",
+            }),
+            no_task,
+        ),
+        (
+            "ai-agent-data/get-instrumentation-task-details",
+            json!({}),
+            no_task,
+        ),
+        ("ai-agent-data/get-github-task-details", json!({}), no_task),
+        ("ai-agent-data/get-code-task-details", json!({}), no_task),
+        (
+            "ai-agent-data/post-github-review",
+            json!({"body": "Looks good"}),
+            no_task,
+        ),
+        (
+            "ai-agent-data/get-repository-token",
+            json!({"codeRepositoryId": repo.id}),
+            "Code repository not found",
+        ),
+        (
+            "ai-agent-data/open-pull-request",
+            json!({
+                "codeRepositoryId": repo.id,
+                "headRefName": "oneuptime/fix-checkout",
+                "baseRefName": "main",
+                "title": "Fix the checkout",
+                "body": "Guards a null cart.",
+            }),
+            no_task_to_open_for,
+        ),
+    ] {
+        // A run that is over still takes its status, its log and its pull request.
+        let is_a_report = route.ends_with("-status")
+            || route.ends_with("-log")
+            || route.ends_with("/record-pull-request");
+        let over = (!is_a_report).then_some(&over_id);
+        for run_id in not_held.iter().chain(over) {
+            let mut request = asked.clone();
+            request["aiAgentId"] = json!(runner_id);
+            request["aiAgentKey"] = json!(runner_key);
+            request["taskId"] = json!(run_id);
+            let (status, answer) = post_json(&app, &format!("/api/{route}"), request).await?;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "{route} {run_id}: {answer}"
+            );
+            assert_eq!(answer["message"], json!(words), "{route} {run_id}");
+        }
     }
     Ok(())
 }
