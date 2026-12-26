@@ -28,6 +28,7 @@ use crate::state::{
     OnCallRuleKind, OnCallRuleRecord, OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore,
 };
 use chrono::{DateTime, Duration, Utc};
+use ou_cache::CacheBackend;
 use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
 use ou_notifications::rules::{
     get_on_call_page_merged_line, OnCallPageCoverKind, OnCallPageCoverName,
@@ -888,11 +889,23 @@ pub(crate) enum PersonPaged {
 }
 
 /// Core Wave 4 Escalation Chain Execution Engine.
-#[derive(Debug)]
 pub struct EscalationEngine {
     oncall_store: Arc<dyn OnCallStore>,
     dispatcher: Arc<dyn NotificationDispatcher>,
     clock: Arc<dyn DomainClock>,
+    /// Where a move and a level are marked while they are under way, for the job that goes on
+    /// with what stopped part way.
+    cache: Option<Arc<dyn CacheBackend>>,
+}
+
+impl std::fmt::Debug for EscalationEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EscalationEngine")
+            .field("oncall_store", &self.oncall_store)
+            .field("dispatcher", &self.dispatcher)
+            .field("clock", &self.clock)
+            .finish_non_exhaustive()
+    }
 }
 
 /// How working-hours holds are decided when starting or scheduling an execution.

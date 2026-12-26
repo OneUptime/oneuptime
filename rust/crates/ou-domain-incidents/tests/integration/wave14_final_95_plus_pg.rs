@@ -3676,6 +3676,7 @@ async fn wave16_pg_triggers_lifecycle_ai_holds_backfill_handoff_reminders_and_tr
     let ai_deps_1 = ReviewAiHoldsDeps {
         pool: &pool,
         service: &svc,
+        cache: &LocalCacheBackend::new(16),
         oncall_store: Arc::clone(&oncall_store),
         dispatcher: Arc::clone(&disp_rec),
         run_message_config: &run_msg_cfg,
@@ -3722,6 +3723,7 @@ async fn wave16_pg_triggers_lifecycle_ai_holds_backfill_handoff_reminders_and_tr
         ReviewAiHoldsDeps {
             pool: &pool,
             service: &svc,
+            cache: &LocalCacheBackend::new(16),
             oncall_store: Arc::clone(&oncall_store),
             dispatcher: Arc::clone(&disp_rec),
             run_message_config: &run_msg_cfg,
