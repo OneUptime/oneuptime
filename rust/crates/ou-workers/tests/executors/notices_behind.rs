@@ -457,12 +457,21 @@ async fn a_run_that_is_cut_off_leaves_nobody_half_told() -> TestResult {
     held.rollback().await?;
     world.are_told(&[ADA, BEN, CAT], 1).await?;
 
-    // The next run tells nobody again.
+    // The next run tells nobody again. That somebody was told is written a moment after it.
     world.start(INCIDENT_CREATED).await?;
-    let told: Vec<(String, i32)> =
-        sqlx::query_as(r#"SELECT status, attempts FROM "OwnerNotificationDelivery""#)
-            .fetch_all(&pool)
-            .await?;
+    let all_are_written = async {
+        loop {
+            let told: Vec<(String, i32)> =
+                sqlx::query_as(r#"SELECT status, attempts FROM "OwnerNotificationDelivery""#)
+                    .fetch_all(&pool)
+                    .await?;
+            if told.iter().all(|(status, _)| status != "Sending") {
+                return Ok::<_, sqlx::Error>(told);
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let told = timeout(SOON, all_are_written).await??;
     assert_eq!(told, vec![("Sent".to_string(), 1); 3]);
     world.are_told(&[ADA, BEN, CAT], 1).await
 }
