@@ -23,7 +23,7 @@ use ou_admin::status_health::InstallationHealthLevel;
 use ou_admin::valkey_health::{read_valkey_health, VALKEY_HEALTH_CHECK};
 use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState};
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, UserSessionClaims};
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, CacheStructures, ValkeyCacheBackend};
 use ou_config::setup::InstallKind;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use serde_json::json;
@@ -1214,16 +1214,18 @@ async fn an_app_replica_refusing_probe_work_is_found_from_its_view() -> TestResu
         .to_string()
     };
     let key = format!("probe-scheduling-metrics-test-{}", Uuid::new_v4().simple());
-    let views = json!({
-        "app-1": view("app-1", now - 5_000, true),
-        "app-2": view("app-2", now - 5_000, false),
-        // Written by a replica that stopped a minute ago.
-        "app-3": view("app-3", now - 60_000, true),
-    });
     let cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(100));
-    cache
-        .set(&key, views.to_string(), std::time::Duration::from_secs(60))
-        .await?;
+    for (replica, at, is_refusing_now) in [
+        ("app-1", now - 5_000, true),
+        ("app-2", now - 5_000, false),
+        // Written by a replica that stopped a minute ago.
+        ("app-3", now - 60_000, true),
+    ] {
+        let view = view(replica, at, is_refusing_now);
+        cache
+            .hash_set_with_expiry(&key, replica, &view, std::time::Duration::from_secs(60))
+            .await?;
+    }
 
     let report = PgInstallationHealthFindings::new(pool)
         .with_cache(Arc::clone(&cache))
