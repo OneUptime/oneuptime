@@ -21,6 +21,7 @@ use crate::data_observability::table_health::{
 use async_trait::async_trait;
 use ou_data_source_reader::sql_server::tiberius_row;
 use ou_database_agent::rows::{Cell, Row};
+use ou_http_kit::{AnswerSize, CountedAnswers};
 use std::collections::HashMap;
 use tiberius::{
     AuthMethod, Client as TdsClient, Config as TdsConfig, EncryptionLevel, Query as TdsQuery,
@@ -336,7 +337,7 @@ const SQL_SERVER_CONNECTION_CLOSED: &str =
 
 /// SQL Server catalog session (`SqlServerCatalog`).
 pub struct SqlServerCatalog {
-    client: Option<TdsClient<Compat<TcpStream>>>,
+    client: Option<TdsClient<Compat<CountedAnswers<TcpStream>>>>,
 }
 
 impl SqlServerCatalog {
@@ -380,6 +381,7 @@ impl SqlServerCatalog {
                     .await
                     .map_err(|e| e.to_string())?;
                 let _ = tcp.set_nodelay(true);
+                let tcp = CountedAnswers::new(tcp, AnswerSize::of_an_answer());
                 TdsClient::connect(config, tcp.compat_write())
                     .await
                     .map_err(|e| e.to_string())
