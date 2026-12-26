@@ -3,9 +3,15 @@
 //! Read privacy filtering (`incidentId` / `alertId`) is enforced by `ou-db-pg`'s
 //! `record_privacy` layer. This hook observes transitions into terminal statuses
 //! (`Completed`, `Failed`, `TimedOut`, `Cancelled`).
+//!
+//! A run is written round the service by whatever starts it, which tells the audit log itself
+//! ([`record_run_started`]).
 
 use async_trait::async_trait;
-use ou_db_pg::{CarryForward, DbError, HookContext, ModelHooks, OnUpdate, UpdateBy};
+use ou_db_pg::{
+    find_table, CarryForward, DbError, HookContext, InteractionProps, ModelHooks, OnUpdate,
+    PgService, UpdateBy,
+};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -15,6 +21,26 @@ pub const TERMINAL_STATUSES: &[&str] = &["Completed", "Failed", "TimedOut", "Can
 /// Returns `true` if `status` is one of `RunbookExecution`'s terminal states.
 pub fn is_terminal_status(status: &str) -> bool {
     TERMINAL_STATUSES.contains(&status)
+}
+
+/// Whose doing a run is that names `triggered_by_user_id`: the person who started it, or approved
+/// what did, else OneUptime's own, as a schedule's or a rule's is (Node's
+/// `RunbookStarter.getCreateProps`).
+pub fn run_started_by(triggered_by_user_id: Option<Uuid>) -> InteractionProps {
+    triggered_by_user_id.map_or_else(InteractionProps::root, InteractionProps::root_for_person)
+}
+
+/// Tells the audit log that `by` started the run `run_id`, once it is written.
+pub async fn record_run_started(
+    service: &PgService,
+    (run_id, project_id): (Uuid, Uuid),
+    by: &InteractionProps,
+) {
+    if let Some(runs) = find_table("RunbookExecution") {
+        service
+            .record_create_in_audit_log(runs, run_id, Some(project_id), by)
+            .await;
+    }
 }
 
 #[derive(Debug, Clone)]

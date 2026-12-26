@@ -8,6 +8,7 @@ use axum::http::{Request, StatusCode};
 use chrono::Utc;
 use http_body_util::BodyExt as _;
 use ou_config::EnvSource;
+use ou_db_pg::InteractionProps;
 use ou_runbook::{
     generate_webhook_secret_key, read_runbook_steps, run_claimed_job_lifecycle, ManualStepAction,
     Runbook, RunbookExecutionStatus, RunbookStepType, RunnerConfig, RunnerIngestClient,
@@ -114,6 +115,7 @@ async fn what_node_wrote_about_a_start_is_there_after_the_run_goes_on() -> TestR
     let run = row(&pool, "RunbookExecution", run).await?;
 
     let engine = server.state.engine();
+    let nobody = InteractionProps::root();
     for (step, then) in [("check", "WaitingForManualStep"), ("confirm", "Completed")] {
         engine
             .complete_or_skip_manual_step(
@@ -122,7 +124,7 @@ async fn what_node_wrote_about_a_start_is_there_after_the_run_goes_on() -> TestR
                 step,
                 ManualStepAction::Complete,
                 None,
-                None,
+                &nobody,
                 None,
                 Utc::now(),
             )

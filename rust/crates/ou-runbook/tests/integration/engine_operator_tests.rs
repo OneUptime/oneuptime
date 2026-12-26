@@ -2,7 +2,9 @@
 //! another project's runbook or run, a disabled runbook, a manual step the
 //! run is not waiting on.
 
+use crate::run_audit_tests::audit_log_of;
 use chrono::{DateTime, Utc};
+use ou_db_pg::InteractionProps;
 use ou_runbook::engine::{
     get_runbook_step_wait, move_approvals_before_their_steps, EngineError, ManualStepAction,
     RunbookStepWait, APPROVAL_AFTER_LAST_STEP_TITLE,
@@ -90,21 +92,22 @@ async fn another_projects_runbook_is_neither_run_nor_rekeyed() -> TestResult {
     let stranger = Uuid::new_v4();
     let rb = runbook(owner, vec![manual_step("first")]);
     engine.upsert_runbook(rb.clone());
+    let audit = audit_log_of(&engine);
 
     let started = engine
         .start_execution(start_request(&rb, stranger), now)
         .await;
     assert!(matches!(started, Err(EngineError::ProjectMismatch)));
-    let rekeyed = engine.set_webhook_secret(rb.id, stranger, "stolen".to_string(), None, now);
+    let rekeyed = engine.set_webhook_secret(rb.id, stranger, "stolen".to_string());
     assert!(matches!(rekeyed, Err(EngineError::ProjectMismatch)));
     assert_eq!(
         engine.get_runbook(rb.id).and_then(|r| r.webhook_secret_key),
         None
     );
-    assert!(engine.audit_logs().is_empty());
+    assert!(audit.events().is_empty());
 
     // The owner may rotate it.
-    let key = engine.set_webhook_secret(rb.id, owner, "fresh".to_string(), None, now)?;
+    let key = engine.set_webhook_secret(rb.id, owner, "fresh".to_string())?;
     assert_eq!(key, "fresh");
     Ok(())
 }
@@ -132,8 +135,9 @@ async fn another_projects_run_is_neither_cancelled_nor_stepped() -> TestResult {
     let stranger = Uuid::new_v4();
     let paused = paused_run(&engine, owner, now).await?;
 
+    let nobody = InteractionProps::root();
     let cancelled = engine
-        .cancel_execution(paused.id, stranger, None, now)
+        .cancel_execution(paused.id, stranger, &nobody, now)
         .await;
     assert!(matches!(cancelled, Err(EngineError::ProjectMismatch)));
     let stepped = engine
@@ -143,7 +147,7 @@ async fn another_projects_run_is_neither_cancelled_nor_stepped() -> TestResult {
             "first",
             ManualStepAction::Complete,
             None,
-            None,
+            &nobody,
             None,
             now,
         )
@@ -164,6 +168,7 @@ async fn only_the_step_the_run_waits_on_can_be_completed() -> TestResult {
     let now = Utc::now();
     let project_id = Uuid::new_v4();
     let paused = paused_run(&engine, project_id, now).await?;
+    let nobody = InteractionProps::root();
     let act = |step_id: &'static str, expected_version: Option<u64>| {
         engine.complete_or_skip_manual_step(
             paused.id,
@@ -171,7 +176,7 @@ async fn only_the_step_the_run_waits_on_can_be_completed() -> TestResult {
             step_id,
             ManualStepAction::Complete,
             expected_version,
-            None,
+            &nobody,
             Some("checked the replica".to_string()),
             now,
         )
@@ -203,7 +208,7 @@ async fn only_the_step_the_run_waits_on_can_be_completed() -> TestResult {
 
     // A run that ended is not stepped.
     engine
-        .cancel_execution(paused.id, project_id, None, now)
+        .cancel_execution(paused.id, project_id, &nobody, now)
         .await?;
     let why = "Cannot update step on a Cancelled execution";
     assert_eq!(act("second", None).await.map(|run| run.id), refused(why));
@@ -252,6 +257,7 @@ async fn pre_step_approval_pauses_before_running_and_allows_skipping_later_auto_
     let now = Utc::now();
     let project_id = Uuid::new_v4();
     let approver = Uuid::new_v4();
+    let by_approver = InteractionProps::root_for_person(approver);
 
     let s1 = auto_step("s1", Some(1));
     let mut s2 = auto_step("s2", Some(2));
@@ -296,7 +302,7 @@ async fn pre_step_approval_pauses_before_running_and_allows_skipping_later_auto_
             "s3",
             ManualStepAction::Skip,
             Some(paused.version),
-            Some(approver),
+            &by_approver,
             Some("not needed".to_string()),
             now,
         )
@@ -323,7 +329,7 @@ async fn pre_step_approval_pauses_before_running_and_allows_skipping_later_auto_
             "s2",
             ManualStepAction::Complete,
             Some(after_skip.version),
-            Some(approver),
+            &by_approver,
             Some("approved".to_string()),
             now,
         )

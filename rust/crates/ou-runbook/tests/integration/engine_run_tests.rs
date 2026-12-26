@@ -3,6 +3,7 @@
 //! results it records (`StepExecutors.ts`).
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_db_pg::InteractionProps;
 use ou_runbook::engine::WorkerStepExecutor;
 use ou_runbook::{
     InMemoryRunbookQueue, Runbook, RunbookExecution, RunbookExecutionEngine,
@@ -592,7 +593,7 @@ async fn a_run_cancelled_while_its_step_runs_stays_cancelled() -> TestResult {
         worker.started.notified().await;
         let cancelled = h
             .engine
-            .cancel_execution(execution.id, h.project_id, None, h.now)
+            .cancel_execution(execution.id, h.project_id, &InteractionProps::root(), h.now)
             .await;
         worker.release.notify_one();
         cancelled

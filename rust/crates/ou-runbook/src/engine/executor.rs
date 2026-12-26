@@ -1,4 +1,5 @@
 use super::*;
+use ou_model_hooks::runbook_execution::run_started_by;
 
 /// Why a run that could not be queued failed.
 const RUN_NOT_QUEUED_MESSAGE: &str =
@@ -20,7 +21,7 @@ impl RunbookExecutionEngine {
             linked_record_projects: RwLock::new(HashMap::new()),
             project_secrets: RwLock::new(HashMap::new()),
             runbook_variables: RwLock::new(HashMap::new()),
-            audit_logs: RwLock::new(Vec::new()),
+            records: RwLock::new(None),
             runner_heartbeats: RwLock::new(HashMap::new()),
             job_claimers: RwLock::new(HashMap::new()),
             pg_store: RwLock::new(None),
@@ -210,11 +211,6 @@ impl RunbookExecutionEngine {
         }
     }
 
-    /// Lists all recorded audit entries.
-    pub fn audit_logs(&self) -> Vec<RunbookAuditEntry> {
-        self.audit_logs.read().clone()
-    }
-
     /// Counts active runs started by webhook for a runbook (for `RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS`).
     pub fn count_active_webhook_runs(&self, runbook_id: Uuid) -> usize {
         self.executions
@@ -228,14 +224,12 @@ impl RunbookExecutionEngine {
             .count()
     }
 
-    /// Updates a runbook's webhook secret key and emits an audit log entry.
+    /// Updates a runbook's webhook secret key.
     pub fn set_webhook_secret(
         &self,
         runbook_id: Uuid,
         project_id: Uuid,
         new_secret: String,
-        actor_user_id: Option<Uuid>,
-        now: DateTime<Utc>,
     ) -> Result<String, EngineError> {
         let mut guard = self.runbooks.write();
         let rb = guard
@@ -245,24 +239,27 @@ impl RunbookExecutionEngine {
             return Err(EngineError::ProjectMismatch);
         }
         rb.webhook_secret_key = Some(new_secret.clone());
-        drop(guard);
-
-        self.record_audit(RunbookAuditEntry {
-            timestamp: now,
-            project_id,
-            resource_id: runbook_id,
-            actor_user_id,
-            action: "runbook.webhook_secret.reset".to_string(),
-            details: json!({ "rotated": true }),
-        });
         Ok(new_secret)
     }
 
-    /// Validates project ownership, inputs, and runbook state, then creates a `Scheduled`
-    /// execution and dispatches it onto the `Runbook` queue.
+    /// [`start_execution_by`](Self::start_execution_by) for the person the request names, or for
+    /// OneUptime itself where it names no one.
     pub async fn start_execution(
         &self,
         req: StartRunbookRequest,
+        now: DateTime<Utc>,
+    ) -> Result<RunbookExecution, EngineError> {
+        let by = run_started_by(req.triggered_by_user_id);
+        self.start_execution_by(req, &by, now).await
+    }
+
+    /// Validates project ownership, inputs, and runbook state, then creates a `Scheduled`
+    /// execution, tells the audit log that `by` started it, and dispatches it onto the `Runbook`
+    /// queue.
+    pub async fn start_execution_by(
+        &self,
+        req: StartRunbookRequest,
+        by: &InteractionProps,
         now: DateTime<Utc>,
     ) -> Result<RunbookExecution, EngineError> {
         let runbook = self
@@ -355,6 +352,7 @@ impl RunbookExecutionEngine {
 
         // The run is kept before it is queued: a fast worker finds it.
         self.keep_new_run(&execution).await?;
+        self.record_start(&execution, by).await;
         if let Err(error) = self.queue_run(execution.id, Duration::ZERO, now).await {
             let mut failed = execution;
             failed.status = RunbookExecutionStatus::Failed;
@@ -369,18 +367,6 @@ impl RunbookExecutionEngine {
             }
             return Err(error);
         }
-
-        self.record_audit(RunbookAuditEntry {
-            timestamp: now,
-            project_id: execution.project_id,
-            resource_id: execution.id,
-            actor_user_id: execution.triggered_by_user_id,
-            action: "runbook.start".to_string(),
-            details: json!({
-                "runbookId": execution.runbook_id,
-                "triggerType": execution.trigger_type,
-            }),
-        });
 
         Ok(execution)
     }
@@ -488,7 +474,7 @@ impl RunbookExecutionEngine {
         }
     }
 
-    /// Does what a person asked for at a step: completes or skips the step the run waits on, which
+    /// Does what `by` asked for at a step: completes or skips the step the run waits on, which
     /// has the run go on, or skips a later one ahead of its turn. When two people act on a run at
     /// the same moment, one of them does and the other is told that the run changed.
     #[allow(clippy::too_many_arguments)]
@@ -499,7 +485,7 @@ impl RunbookExecutionEngine {
         step_id: &str,
         action: ManualStepAction,
         expected_version: Option<u64>,
-        actor_user_id: Option<Uuid>,
+        by: &InteractionProps,
         note: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<RunbookExecution, EngineError> {
@@ -526,14 +512,14 @@ impl RunbookExecutionEngine {
         {
             state.status = RunbookStepExecutionStatus::Pending;
             state.approved_at = Some(now);
-            state.approved_by_user_id = actor_user_id;
+            state.approved_by_user_id = person_of(by);
         } else {
             state.status = match action {
                 ManualStepAction::Complete => RunbookStepExecutionStatus::Completed,
                 ManualStepAction::Skip => RunbookStepExecutionStatus::Skipped,
             };
             state.completed_at = Some(now);
-            state.completed_by_user_id = actor_user_id;
+            state.completed_by_user_id = person_of(by);
         }
         if let Some(note) = note.as_ref().filter(|note| !note.is_empty()) {
             state.note = Some(note.clone());
@@ -545,42 +531,40 @@ impl RunbookExecutionEngine {
         if !self.save_run(&mut after, Some(before.version), now).await? {
             return Err(EngineError::Conflict(RUN_CHANGED_MESSAGE.to_string()));
         }
-        if has_run_go_on {
-            if let Err(error) = self.queue_run(execution_id, Duration::ZERO, now).await {
-                self.put_pause_back(before, after.version, now).await;
-                return Err(error);
-            }
-        }
-
-        let audit_action = match action {
-            ManualStepAction::Complete => "runbook.step.complete",
-            ManualStepAction::Skip => "runbook.step.skip",
+        let queued = if has_run_go_on {
+            self.queue_run(execution_id, Duration::ZERO, now).await
+        } else {
+            Ok(())
         };
-        self.record_audit(RunbookAuditEntry {
-            timestamp: now,
-            project_id,
-            resource_id: execution_id,
-            actor_user_id,
-            action: audit_action.to_string(),
-            details: json!({
-                "stepId": step_id,
-                "note": note,
-                "version": after.version,
-            }),
-        });
-
-        Ok(after)
+        // A run that waits for its person again is as it was.
+        let is_undone = queued.is_err()
+            && self
+                .put_pause_back(before.clone(), after.version, now)
+                .await;
+        if !is_undone {
+            self.record_step(&before, &after, by).await;
+        }
+        queued.map(|()| after)
     }
 
     /// Has a run that could not be queued wait for its person again, so that they can simply act
-    /// again, unless a worker took it up after all.
-    async fn put_pause_back(&self, mut paused: RunbookExecution, version: u64, now: DateTime<Utc>) {
-        if let Err(error) = self.save_run(&mut paused, Some(version), now).await {
-            tracing::error!(
-                execution_id = %paused.id,
-                %error,
-                "a runbook's run could not be queued to go on, and could not be paused again either"
-            );
+    /// again, unless a worker took it up after all. Answers whether it waits again.
+    async fn put_pause_back(
+        &self,
+        mut paused: RunbookExecution,
+        version: u64,
+        now: DateTime<Utc>,
+    ) -> bool {
+        match self.save_run(&mut paused, Some(version), now).await {
+            Ok(is_paused) => is_paused,
+            Err(error) => {
+                tracing::error!(
+                    execution_id = %paused.id,
+                    %error,
+                    "a runbook's run could not be queued to go on, and could not be paused again either"
+                );
+                false
+            }
         }
     }
 }

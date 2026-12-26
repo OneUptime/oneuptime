@@ -1111,7 +1111,7 @@ impl Subject<'_> {
         let started = match runbook.can_start(self.pool).await? {
             false => None,
             true => start_runbook_execution_in_pg(
-                self.pool,
+                (self.pool, None),
                 self.project_id,
                 runbook.id,
                 self.incident_id(),
