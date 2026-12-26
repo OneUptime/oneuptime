@@ -418,8 +418,10 @@ async fn settle_in_flight_claim(
 }
 
 /// Gives `claim` back, so that its rule runs again. When only the answer to the write was lost
-/// (`owed`), the rule's notifications are stored and nobody sends them: they go with it. `false`
-/// when it is another claim by now, or [`send_again`] sent one of them already.
+/// (`owed`), the rule's notifications are stored and nobody sends them: they go with it, and so
+/// do its lines about methods that cannot be used, which are "Error" as they are written; those
+/// of a fallback name the rules. `false` when it is another claim by now, or [`send_again`] sent
+/// one of them already.
 async fn give_back(
     pool: &PgPool,
     log_id: Uuid,
@@ -432,9 +434,10 @@ async fn give_back(
         let rule = Uuid::parse_str(&claim.rule_id).ok();
         sqlx::query(
             r#"DELETE FROM "UserOnCallLogTimeline"
-               WHERE "userNotificationLogId" = $1 AND "createdAt" >= $3
-                 AND "userNotificationRuleId" IS NOT DISTINCT FROM $2
-                 AND "status" = 'Sending' AND "version" = 1"#,
+               WHERE "userNotificationLogId" = $1 AND "createdAt" >= $3 AND "version" = 1
+                 AND (("status" = 'Sending' AND "userNotificationRuleId" IS NOT DISTINCT FROM $2)
+                      OR ("status" = 'Error'
+                          AND ($2::uuid IS NULL OR "userNotificationRuleId" = $2)))"#,
         )
         .bind(log_id)
         .bind(rule)

@@ -644,6 +644,31 @@ describe("a person's or a target's line, as a code (readOnCallTestPageStepLine)"
         channels: [OnCallPageChannel.WhatsApp],
       },
     ],
+    // A rule of theirs names a method that cannot be used (#17996).
+    [
+      "rules by methods that cannot be used, paged by fallback",
+      "Every notification rule for Sev1 (EU) names a method that cannot be used (Push, SMS); notified via fallback (Email). Ask them to verify it, or to register it again, in User Settings > Notification Methods.",
+      {
+        code: OnCallTestPageLineCode.UnusableMethodsFallsBack,
+        channels: [OnCallPageChannel.Push, OnCallPageChannel.SMS],
+      },
+    ],
+    [
+      "rules by a method that cannot be used, and no fallback",
+      "Every notification rule for Sev1 names a method that cannot be used (Custom Channel), and this project does not fall back on people's verified methods, so this page was not delivered. A server admin can set it right in the Admin Dashboard, under Settings > Notifications > Custom Channels.",
+      {
+        code: OnCallTestPageLineCode.UnusableMethodsNoFallback,
+        channels: [OnCallPageChannel.CustomChannel],
+      },
+    ],
+    [
+      "rules by a method that cannot be used, and nothing to fall back to",
+      "Every notification rule for Sev1 names a method that cannot be used (Push), and Jane Doe has no verified notification method on a channel that is on, so this page could not be delivered. Ask them to verify it, or to register it again, in User Settings > Notification Methods.",
+      {
+        code: OnCallTestPageLineCode.UnusableMethodsNothingToFallBackTo,
+        channels: [OnCallPageChannel.Push],
+      },
+    ],
   ] as Array<[string, string, OnCallTestPageLine]>)(
     "%s",
     (_name: string, statusMessage: string, expected: OnCallTestPageLine) => {
@@ -827,6 +852,9 @@ describe("every code a reader gives is one the enum names, and every code is giv
       "Every notification rule for Sev1 goes through a channel that is switched off (SMS); notified via fallback (Email).",
       "Every notification rule for Sev1 goes through a channel that is switched off (SMS), and this project does not fall back on people's verified methods, so this page was not delivered.",
       "Every notification rule for Sev1 goes through a channel that is switched off (SMS), and Jane Doe has no verified notification method on a channel that is on, so this page could not be delivered.",
+      "Every notification rule for Sev1 names a method that cannot be used (Push); notified via fallback (Email).",
+      "Every notification rule for Sev1 names a method that cannot be used (Push), and this project does not fall back on people's verified methods, so this page was not delivered.",
+      "Every notification rule for Sev1 names a method that cannot be used (Push), and Jane Doe has no verified notification method on a channel that is on, so this page could not be delivered.",
     ]) {
       add(
         readOnCallTestPageStepLine({

@@ -229,6 +229,7 @@ impl LiveNotificationDispatcher {
         for due in due {
             let target = due.method.and_then(|(channel, id)| {
                 methods
+                    .usable
                     .iter()
                     .find(|method| method.channel == channel && method.method_id == id)
             });

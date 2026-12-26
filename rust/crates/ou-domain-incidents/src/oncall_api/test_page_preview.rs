@@ -446,34 +446,39 @@ fn nothing_by_rules(rules: &TestPageUserPagingRules, settings: &ProjectReadiness
             "message": "Opted out of pages of this severity, so the test sends nothing.",
         });
     }
-    let mut channels_off: Vec<&str> = Vec::new();
-    for method in rules.methods.iter().filter(|method| method.is_verified) {
+    let mut channels: Vec<&str> = Vec::new();
+    for method in &rules.methods {
         let channel = channel_of(method);
-        if !channels_off.contains(&channel) {
-            channels_off.push(channel);
+        if !channels.contains(&channel) {
+            channels.push(channel);
         }
     }
-    if !channels_off.is_empty() {
-        let (code, becomes) = if !settings.is_fallback_enabled {
+    if !channels.is_empty() {
+        let (why, rules_do) = if rules.methods.iter().all(|method| method.is_verified) {
+            ("ChannelsOff", "goes through a channel that is off")
+        } else {
+            ("UnusableMethods", "names a method that cannot be used")
+        };
+        let (ending, becomes) = if !settings.is_fallback_enabled {
             (
-                "ChannelsOffNoFallback",
+                "NoFallback",
                 "and this project does not fall back to verified methods, so nothing is sent.",
             )
         } else if rules.fallback.is_empty() {
             (
-                "ChannelsOffNothingToFallBackTo",
+                "NothingToFallBackTo",
                 "and no other verified method can be used instead, so nothing is sent.",
             )
         } else {
             (
-                "ChannelsOffFallsBack",
+                "FallsBack",
                 "so their other verified methods are used instead.",
             )
         };
         return json!({
-            "code": code,
-            "channels": channels_off,
-            "message": format!("Every on-call rule for this severity goes through a channel that is off ({}), {becomes}", channels_off.join(", ")),
+            "code": format!("{why}{ending}"),
+            "channels": channels,
+            "message": format!("Every on-call rule for this severity {rules_do} ({}), {becomes}", channels.join(", ")),
         });
     }
     let (code, message) = match rules.fallback.len() {

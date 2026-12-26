@@ -306,13 +306,17 @@ export const WARNING_SENTENCES: Readonly<
 
 /*
  * A person whose every rule for the severity goes through a channel that is
- * off (#18293): what a test does, and what became of a test or a real page.
+ * off (#18293), or names a method that cannot be used (#17996): what a test
+ * does, and what became of a test or a real page.
  */
 export const CHANNELS_OFF_SENTENCES: Readonly<
   Record<
     | OnCallTestPageWarningCode.ChannelsOffFallsBack
     | OnCallTestPageWarningCode.ChannelsOffNoFallback
-    | OnCallTestPageWarningCode.ChannelsOffNothingToFallBackTo,
+    | OnCallTestPageWarningCode.ChannelsOffNothingToFallBackTo
+    | OnCallTestPageWarningCode.UnusableMethodsFallsBack
+    | OnCallTestPageWarningCode.UnusableMethodsNoFallback
+    | OnCallTestPageWarningCode.UnusableMethodsNothingToFallBackTo,
     string
   >
 > = {
@@ -325,6 +329,16 @@ export const CHANNELS_OFF_SENTENCES: Readonly<
   [OnCallTestPageWarningCode.ChannelsOffNothingToFallBackTo]: translationKey(
     "Every on-call rule for this severity goes through a channel that is off ({{channels}}), and no other verified method can be used instead, so nothing is sent.",
   ),
+  [OnCallTestPageWarningCode.UnusableMethodsFallsBack]: translationKey(
+    "Every on-call rule for this severity names a method that cannot be used ({{channels}}), so their other verified methods are used instead.",
+  ),
+  [OnCallTestPageWarningCode.UnusableMethodsNoFallback]: translationKey(
+    "Every on-call rule for this severity names a method that cannot be used ({{channels}}), and this project does not fall back to verified methods, so nothing is sent.",
+  ),
+  [OnCallTestPageWarningCode.UnusableMethodsNothingToFallBackTo]:
+    translationKey(
+      "Every on-call rule for this severity names a method that cannot be used ({{channels}}), and no other verified method can be used instead, so nothing is sent.",
+    ),
 };
 
 /*
@@ -748,6 +762,9 @@ export function getWarningSentence(
     case OnCallTestPageWarningCode.ChannelsOffFallsBack:
     case OnCallTestPageWarningCode.ChannelsOffNoFallback:
     case OnCallTestPageWarningCode.ChannelsOffNothingToFallBackTo:
+    case OnCallTestPageWarningCode.UnusableMethodsFallsBack:
+    case OnCallTestPageWarningCode.UnusableMethodsNoFallback:
+    case OnCallTestPageWarningCode.UnusableMethodsNothingToFallBackTo:
       return (
         getChannelsOffSentence(
           translator,
@@ -1311,6 +1328,9 @@ export function getResultLineSentence(
     case OnCallTestPageLineCode.ChannelsOffFallsBack:
     case OnCallTestPageLineCode.ChannelsOffNoFallback:
     case OnCallTestPageLineCode.ChannelsOffNothingToFallBackTo:
+    case OnCallTestPageLineCode.UnusableMethodsFallsBack:
+    case OnCallTestPageLineCode.UnusableMethodsNoFallback:
+    case OnCallTestPageLineCode.UnusableMethodsNothingToFallBackTo:
       return getChannelsOffSentence(
         translator,
         CHANNELS_OFF_SENTENCES[OnCallTestPageWarningCode[line.code]],
