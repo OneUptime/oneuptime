@@ -27,6 +27,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::audience_scope::{leave_out_accounts, scope_to_audience};
+
 /// Sentinel resource ID matching zero rows when a caller's readable ID set is empty
 /// (`TelemetryReadScopeUtil.NO_RESOURCE_ID`).
 pub const NO_RESOURCE_ID: &str = "00000000-0000-0000-0000-000000000000";
@@ -333,6 +335,9 @@ pub struct ProjectReadScope {
     pub readable_resource_ids: Option<Vec<String>>,
     /// Resource IDs explicitly blocked in this project (label blocks & LLM privacy).
     pub blocked_resource_ids: Vec<String>,
+    /// The cloud accounts a label block takes away in this project, with what was changed in them.
+    #[serde(default)]
+    pub blocked_cloud_account_ids: Vec<String>,
     /// Columns denied to this caller for reads in this project.
     pub denied_columns: BTreeSet<String>,
 }
@@ -390,6 +395,9 @@ pub struct CallerContext {
     pub writable_resource_ids: Option<Vec<String>>,
     /// Resource IDs explicitly blocked by label-scoped block rules.
     pub blocked_resource_ids: Vec<String>,
+    /// The cloud accounts those rules block: a change made in one names no resource of its own.
+    #[serde(default)]
+    pub blocked_cloud_account_ids: Vec<String>,
     /// Company AI tool services restricted to owners/admins (`LlmConversationPrivacy`).
     /// The shipped resolver blocks them in a span table's scope itself, project
     /// by project ([`crate::read_scope::ReadScopes`]), and leaves this empty.
@@ -433,6 +441,7 @@ impl std::fmt::Debug for CallerContext {
             .field("readable_resource_ids", &self.readable_resource_ids)
             .field("writable_resource_ids", &self.writable_resource_ids)
             .field("blocked_resource_ids", &self.blocked_resource_ids)
+            .field("blocked_cloud_account_ids", &self.blocked_cloud_account_ids)
             .field(
                 "llm_restricted_service_ids",
                 &self.llm_restricted_service_ids,
@@ -1693,38 +1702,11 @@ pub fn authorize_and_scope_query_with_columns(
         };
 
         effective_scope.apply_to_query(query, owned.fk_column)?;
+        leave_out_accounts(table, &caller.blocked_cloud_account_ids, query);
         return Ok(effective_scope);
     }
 
     Ok(read_scope)
-}
-
-/// What OneUptime's own request, or a server admin's, reaches of `table`: every row, unless it
-/// reads for an audience. Then the rows of a resource that an owner or a label sets apart from one
-/// of its readers are left out (`ModelPermission.getRootScope`). What it writes is not held to them.
-fn scope_to_audience(
-    caller: &CallerContext,
-    table: &ChTableDescriptor,
-    op: OperationKind,
-    query: &mut Map<String, Value>,
-) -> Result<TelemetryReadScope, ScopeError> {
-    let (Some(audience), Some(owned), false) = (
-        caller.audience(),
-        owned_through_for_table(table.table_name),
-        op.is_write(),
-    ) else {
-        return Ok(TelemetryReadScope::unrestricted());
-    };
-    let mut scope = TelemetryReadScope {
-        readable_ids: None,
-        blocked_ids: audience.telemetry_blocked_ids(),
-    }
-    .with_blocked_services(&caller.blocked_resource_ids);
-    if owned.llm_privacy {
-        scope = scope.with_blocked_services(&caller.llm_restricted_service_ids);
-    }
-    scope.apply_to_query(query, owned.fk_column)?;
-    Ok(scope)
 }
 
 /// Multi-tenant read authorization and per-project OR scoping
@@ -1784,9 +1766,9 @@ fn authorize_and_scope_multi_tenant_read(
             serde_json::json!({ "_type": "Includes", "value": surviving_ids }),
         );
 
-        let all_project_wide = surviving
-            .iter()
-            .all(|(_, s)| s.as_telemetry_scope().is_project_wide());
+        let all_project_wide = surviving.iter().all(|(_, s)| {
+            s.as_telemetry_scope().is_project_wide() && s.blocked_cloud_account_ids.is_empty()
+        });
         if all_project_wide || owned.is_none() {
             return Ok(TelemetryReadScope::unrestricted());
         }
@@ -1832,6 +1814,7 @@ fn authorize_and_scope_multi_tenant_read(
                 }
             }
             scope.apply_to_query(&mut branch, owned.fk_column)?;
+            leave_out_accounts(table, &proj_scope.blocked_cloud_account_ids, &mut branch);
             or_branches.push(Value::Object(branch));
         }
 
@@ -1893,6 +1876,7 @@ fn authorize_and_scope_multi_tenant_read(
             read_scope = read_scope.with_blocked_services(&caller.llm_restricted_service_ids);
         }
         read_scope.apply_to_query(query, owned.fk_column)?;
+        leave_out_accounts(table, &caller.blocked_cloud_account_ids, query);
     }
     Ok(read_scope)
 }

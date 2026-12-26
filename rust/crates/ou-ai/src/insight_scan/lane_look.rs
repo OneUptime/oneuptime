@@ -100,6 +100,7 @@ impl InsightDetector for LookKindDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::insight_scan::SetApart;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use chrono::Utc;
@@ -158,6 +159,7 @@ mod tests {
             kept: None,
             sensitivity_multiplier: 1.0,
             suppressed_fingerprints: &[],
+            set_apart: &SetApart::default(),
         };
         let looks = Arc::new(AtomicUsize::new(0));
         let look = SharedLook::new(Counting {

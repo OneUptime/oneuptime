@@ -1144,7 +1144,7 @@ async fn int_llm_connections_insight_store_fix_rules_and_resource_telemetry() ->
         now,
         UpsertOptions {
             skip_correlation: true,
-            window_minutes: None,
+            ..UpsertOptions::default()
         },
     )
     .await;

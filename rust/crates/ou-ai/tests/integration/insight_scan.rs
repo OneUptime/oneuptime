@@ -24,6 +24,8 @@ mod turns;
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
+mod set_apart;
+
 fn products(pool: &PgPool, starting_value: &str) -> ServerProducts {
     ServerProducts::new(
         Arc::new(PgService::new(

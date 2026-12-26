@@ -8,22 +8,23 @@
 //! partial is not used: a p99 over part of an hour is wrong, not smaller. Only for a service
 //! that regressed, the slowest operation with real traffic, its slowest span's trace and that
 //! trace's span-tree findings and code locations are read - and kept on the insight, since
-//! spans expire. Deterministic: no LLM.
+//! spans expire. Of a trace that goes through more services, the spans of those that everybody
+//! who reads the insight may read are read, beside its own. Deterministic: no LLM.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use chrono::Duration as ChronoDuration;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use super::trace_insight::TraceInsightWindow;
+use super::trace_insight::{TraceInsightSpan, TraceInsightWindow};
 use super::traces::{
     to_trace_insight_spans, ClickHouseTraceReads, OperationRow, OperationSort, ServiceLatency,
     TraceReads,
 };
 use super::{
-    service_name_of, DetectorContext, InsightCandidate, InsightDetector, SEVERITY_HIGH,
+    service_name_of, DetectorContext, InsightCandidate, InsightDetector, SetApart, SEVERITY_HIGH,
     SEVERITY_MEDIUM, TRACE_LATENCY_REGRESSION,
 };
 use crate::code_fix::fix_performance::code_locations;
@@ -279,6 +280,24 @@ pub fn latency_candidate(
     }
 }
 
+/// Of a trace, the spans an insight about `service_id` tells of: its own, and those of services
+/// that are neither set apart from somebody nor `restricted`.
+fn spans_to_tell_of(
+    spans: Vec<TraceInsightSpan>,
+    service_id: &str,
+    set_apart: &SetApart,
+    restricted: &HashSet<String>,
+) -> Vec<AnalyzableSpan> {
+    spans
+        .into_iter()
+        .filter(|span| {
+            let service = span.service_id.as_deref().unwrap_or_default();
+            service == service_id || !(set_apart.has(service) || restricted.contains(service))
+        })
+        .map(|span| span.span)
+        .collect()
+}
+
 /// Node's `TraceLatencyRegressionDetector`. Reads the project's spans in ClickHouse.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TraceLatencyRegressionDetector;
@@ -325,7 +344,8 @@ impl InsightDetector for TraceLatencyRegressionDetector {
         let restricted = reads.restricted_service_ids(ctx.project_id).await?;
         let mut candidates = Vec::new();
         for windows in join_service_windows(&recent.rows, &prior.rows) {
-            if restricted.contains(&windows.primary_entity_id.trim().to_lowercase()) {
+            let service_id = windows.primary_entity_id.trim().to_lowercase();
+            if restricted.contains(&service_id) {
                 continue;
             }
             let decision = evaluate_latency_regression(
@@ -367,10 +387,12 @@ impl InsightDetector for TraceLatencyRegressionDetector {
                 let spans = reads
                     .trace_spans(ctx.project_id, trace_id, LATENCY_MAX_TRACE_SPANS)
                     .await?;
-                drill.spans = to_trace_insight_spans(&spans)
-                    .into_iter()
-                    .map(|span| span.span)
-                    .collect();
+                drill.spans = spans_to_tell_of(
+                    to_trace_insight_spans(&spans),
+                    &service_id,
+                    ctx.set_apart,
+                    &restricted,
+                );
             }
             drill.service_name = match Uuid::parse_str(&windows.primary_entity_id) {
                 Ok(id) => service_name_of(ctx.pool, id).await,
@@ -491,6 +513,45 @@ mod tests {
             pick_slowest_operation(&[operation("GET /once", 19.0, 9000.0)]),
             None
         );
+    }
+
+    #[test]
+    fn an_insight_tells_of_the_spans_its_readers_read() {
+        let span = |name: &str, service_id: Option<&str>| TraceInsightSpan {
+            span: AnalyzableSpan {
+                name: name.to_string(),
+                ..AnalyzableSpan::default()
+            },
+            service_id: service_id.map(str::to_string),
+            ..TraceInsightSpan::default()
+        };
+        let trace = vec![
+            span("POST /pay", Some(CHECKOUT)),
+            span("SELECT salaries", Some("payroll")),
+            span("GET /stock", Some("stock")),
+            span("chat", Some("assistant")),
+            span("unnamed", None),
+        ];
+        let restricted = HashSet::from(["assistant".to_string()]);
+        let told = |service_id: &str, set_apart: &SetApart| -> Vec<String> {
+            spans_to_tell_of(trace.clone(), service_id, set_apart, &restricted)
+                .into_iter()
+                .map(|span| span.name)
+                .collect()
+        };
+        assert_eq!(
+            told(CHECKOUT, &SetApart::default()),
+            ["POST /pay", "SELECT salaries", "GET /stock", "unnamed"]
+        );
+        let payroll = SetApart::of(["payroll"]);
+        assert_eq!(told(CHECKOUT, &payroll), ["POST /pay", "GET /stock"]);
+        // Its own insight tells of it.
+        assert_eq!(
+            told("payroll", &payroll),
+            ["POST /pay", "SELECT salaries", "GET /stock"]
+        );
+        let both = SetApart::of(["payroll", CHECKOUT]);
+        assert_eq!(told(CHECKOUT, &both), ["POST /pay", "GET /stock"]);
     }
 
     #[test]

@@ -19,6 +19,103 @@ fn to_sec(t: DateTime<Utc>) -> String {
     t.format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
+/// The figures told where the resources `ids` are set apart.
+fn told_without(readings: &ImpactReadings, ids: &[u128]) -> EnrichedProjectImpactSignals {
+    let set_apart = SetApart::of(ids.iter().map(|id| Uuid::from_u128(*id).to_string()));
+    let mut signals = EnrichedProjectImpactSignals::default();
+    signals.weigh(readings, &|id| !set_apart.has(id));
+    signals
+}
+
+#[test]
+fn the_figures_told_leave_out_the_resources_set_apart() {
+    let slo = |id: u128, burn_rate: f64, remaining: f64, status: &str| SloReading {
+        slo_id: Uuid::from_u128(id),
+        service_id: "svc-shop".to_string(),
+        burn_rate: Some(burn_rate),
+        error_budget_remaining: Some(remaining),
+        status: Some(status.to_string()),
+    };
+    let rum = |id: u128, frustrated: f64| RumReading {
+        application_id: Uuid::from_u128(id).to_string(),
+        service_names: vec!["shop".to_string(), "checkout".to_string()],
+        signal: ImpactPriorityRumSignal {
+            frustrated_session_rate_percent: Some(frustrated),
+            ..ImpactPriorityRumSignal::default()
+        },
+    };
+    let cost = |id: u128, daily: f64, percent: f64| CostReading {
+        account_id: Uuid::from_u128(id).to_string(),
+        service_name: "shop".to_string(),
+        daily_increase_usd: Some(daily),
+        increase_percent: Some(percent),
+    };
+    let readings = ImpactReadings {
+        slos: vec![
+            slo(1, 9.0, 0.0, "Budget Exhausted"),
+            slo(2, 2.5, 40.0, "At Risk"),
+            // Read twice: of the service itself, and through a monitor of it.
+            slo(2, 2.5, 40.0, "At Risk"),
+        ],
+        rum: vec![rum(3, 50.0), rum(4, 12.0)],
+        costs: vec![cost(5, 600.0, 20.0), cost(6, 40.0, 80.0)],
+        ..ImpactReadings::default()
+    };
+
+    let whole = told_without(&readings, &[]);
+    assert_eq!(
+        whole.slo_by_service_id["svc-shop"],
+        ImpactPrioritySloSignal {
+            max_burn_rate: Some(9.0),
+            min_error_budget_remaining_percent: Some(0.0),
+            affected_slo_count: Some(2.0),
+            is_budget_exhausted: Some(true),
+            is_at_risk: Some(true),
+        }
+    );
+    // The last application of the name, as before.
+    let frustrated = |signals: &EnrichedProjectImpactSignals| {
+        let rum = signals.rum_by_service_name.get("shop");
+        rum.and_then(|rum| rum.frustrated_session_rate_percent)
+    };
+    assert_eq!(frustrated(&whole), Some(12.0));
+    assert_eq!(
+        whole.cost_by_service_name["shop"],
+        ImpactPriorityCostSignal {
+            daily_cost_increase_usd: Some(600.0),
+            cost_increase_percent: Some(80.0),
+            ..ImpactPriorityCostSignal::default()
+        }
+    );
+
+    let told = told_without(&readings, &[1, 4, 5]);
+    assert_eq!(
+        told.slo_by_service_id["svc-shop"],
+        ImpactPrioritySloSignal {
+            max_burn_rate: Some(2.5),
+            min_error_budget_remaining_percent: Some(40.0),
+            affected_slo_count: Some(1.0),
+            is_budget_exhausted: Some(false),
+            is_at_risk: Some(true),
+        }
+    );
+    assert_eq!(frustrated(&told), Some(50.0));
+    assert_eq!(
+        told.cost_by_service_name["shop"],
+        ImpactPriorityCostSignal {
+            daily_cost_increase_usd: Some(40.0),
+            cost_increase_percent: Some(80.0),
+            ..ImpactPriorityCostSignal::default()
+        }
+    );
+
+    // A figure of nothing that is told is none, not a zero.
+    let nothing = told_without(&readings, &[1, 2, 3, 4, 5, 6]);
+    assert!(nothing.slo_by_service_id.is_empty());
+    assert!(nothing.rum_by_service_name.is_empty());
+    assert!(nothing.cost_by_service_name.is_empty());
+}
+
 #[test]
 fn covers_extractors_occurrence_counts_and_direct_rum_signals() {
     let sid = Uuid::new_v4();
@@ -292,11 +389,17 @@ async fn covers_rank_candidates_for_scan_and_rank_insights_for_routing_live() ->
         .await?;
 
     // 1. rank_candidates_for_scan: Tier-1 + breached SLO + affected users ranks BEFORE Tier-4!
-    assert!(
-        rank_candidates_for_scan(&pool, Some(&clickhouse), project_id, &[], now)
-            .await
-            .is_empty()
-    );
+    let nothing_apart = SetApart::default();
+    assert!(rank_candidates_for_scan(
+        &pool,
+        Some(&clickhouse),
+        project_id,
+        &[],
+        now,
+        &nothing_apart
+    )
+    .await
+    .is_empty());
 
     let candidates = vec![
         InsightCandidate {
@@ -329,8 +432,15 @@ async fn covers_rank_candidates_for_scan_and_rank_insights_for_routing_live() ->
             metric_name: None,
         },
     ];
-    let ranked =
-        rank_candidates_for_scan(&pool, Some(&clickhouse), project_id, &candidates, now).await;
+    let ranked = rank_candidates_for_scan(
+        &pool,
+        Some(&clickhouse),
+        project_id,
+        &candidates,
+        now,
+        &nothing_apart,
+    )
+    .await;
     assert_eq!(ranked.len(), 2);
     assert_eq!(ranked[0].fingerprint, "fp-high");
     assert!(ranked[0].evidence.get("impactPriority").is_some());
