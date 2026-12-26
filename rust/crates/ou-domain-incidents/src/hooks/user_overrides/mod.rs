@@ -64,6 +64,7 @@ use access::{
     check_global_override_access, check_team_access, people_of_write, OverridePeople, Reach, Write,
 };
 use edit_validation::policy_sentence;
+pub(super) use overlap::name_in_project;
 use overlap::{
     adds_time, edit_refusal, is_same_minute, refuse_overlap, OverrideTimes, TimesChange,
 };
