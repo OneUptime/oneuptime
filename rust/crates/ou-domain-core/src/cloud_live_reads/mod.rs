@@ -287,14 +287,33 @@ struct Account {
 
 /// The connection that reads it.
 #[derive(Debug, Clone)]
-struct Connection {
+pub(crate) struct Connection {
     id: Uuid,
     project_id: Uuid,
-    provider: String,
+    pub(crate) provider: String,
     config: Option<Value>,
     secrets_text: String,
-    is_enabled: bool,
-    pull_state: Map<String, Value>,
+    pub(crate) is_enabled: bool,
+    pub(crate) pull_state: Map<String, Value>,
+}
+
+impl Connection {
+    /// Its settings, with its secrets opened by `encryption_secret` or the one before it.
+    pub(crate) fn settings(
+        &self,
+        encryption_secret: &str,
+        previous_encryption_secret: Option<&str>,
+    ) -> Result<ConnectionSettings, CloudError> {
+        ConnectionSettings::from_row(
+            self.project_id,
+            self.id,
+            &self.provider,
+            self.config.as_ref(),
+            &self.secrets_text,
+            encryption_secret,
+            previous_encryption_secret,
+        )
+    }
 }
 
 async fn read_account(
@@ -328,7 +347,8 @@ async fn read_account(
     }))
 }
 
-async fn read_connection(
+/// A connection of the project; none when it is gone.
+pub(crate) async fn read_connection(
     pool: &PgPool,
     project_id: Uuid,
     connection_id: Uuid,
@@ -792,12 +812,7 @@ pub async fn run(deps: &LiveReadDeps, request: &LiveReadRequest) -> LiveReadOutc
             format!("{account_label} has been read live {CLOUD_LIVE_READS_PER_MINUTE} times in the last minute, the most OneUptime reads one account. Read it again in a minute, or continue with OneUptime's stored copy (query_cloud_resource)."),
         );
     }
-    let settings = match ConnectionSettings::from_row(
-        connection.project_id,
-        connection.id,
-        &connection.provider,
-        connection.config.as_ref(),
-        &connection.secrets_text,
+    let settings = match connection.settings(
         &deps.encryption_secret,
         deps.previous_encryption_secret.as_deref(),
     ) {

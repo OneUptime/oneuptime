@@ -5,6 +5,9 @@
 //! steer both. What a resource changed that a reader of the record may not see is left out, and a
 //! service they may not see is not named.
 //!
+//! The clouds of the resources the record is linked to are read for their changes first: a regular
+//! read of them may still be to come.
+//!
 //! Where a stack trace says which lines fail, the commits that changed them are named after the
 //! changes ([`super::suspect_commits`]).
 //!
@@ -27,6 +30,7 @@ use crate::change_impact::{ChangeImpact, ChangeImpactVerdict};
 use crate::code_fix::agent_telemetry_tools::QueryClientChangeTelemetry;
 use crate::governance::{quoted_untrusted_line, untrusted_line};
 use crate::insight_scan::change_rollback::parse_change_row;
+use crate::investigation_facts::{installed_investigation_facts, InvestigatedClouds};
 use crate::recent_changes::{
     check_impact, describe_change_event_fields, describe_impact, group_recorded_changes,
     RecentChange, RecordedChange, FAILED, IMPACT_CHECK_BUDGET, IMPACT_WINDOW_MINUTES,
@@ -45,6 +49,7 @@ const LOOKAHEAD_MINUTES: i64 = 10;
 const MAX_CLOUD_CHANGES_READ: u32 = 200;
 const MAX_LINKED_CLOUD_CHANGES_READ: u32 = 50;
 const MAX_LINKED_CLOUDS: usize = 10;
+const CLOUD_RESOURCE: &str = "CloudResource";
 /// The attributes that say a change is a cloud account's, and which Kubernetes cluster or other
 /// resource it was made to.
 const CLOUD_PROVIDER: &str = "cloud.provider";
@@ -154,6 +159,7 @@ async fn find(reads: &Reads<'_>, subject: &Subject) -> Result<Option<FoundChange
         subject.created_at - Duration::minutes(LOOKBACK_MINUTES),
         now.min(subject.created_at + Duration::minutes(LOOKAHEAD_MINUTES)),
     );
+    read_linked_clouds(reads.project_id, subject, window).await;
     let recorded = read_changes(clickhouse.as_ref(), reads, subject, window).await?;
     let mut changes = in_order(&recorded, subject);
     let has_more = changes.len() > MAX_LISTED_CHANGES;
@@ -212,6 +218,33 @@ fn mark(change: &RecentChange) -> &'static str {
     }
 }
 
+/// Has what was changed in the clouds of the record's resources stored with the other changes.
+async fn read_linked_clouds(
+    project_id: Uuid,
+    subject: &Subject,
+    (since, until): (DateTime<Utc>, DateTime<Utc>),
+) {
+    let resources = subject.resources.iter();
+    let cloud_resource_ids: Vec<Uuid> = resources
+        .filter(|resource| resource.kind.model == CLOUD_RESOURCE)
+        .map(|resource| resource.id)
+        .collect();
+    if cloud_resource_ids.is_empty() {
+        return;
+    }
+    if let Some(facts) = installed_investigation_facts() {
+        facts
+            .read_cloud_changes(InvestigatedClouds {
+                project_id,
+                record_id: subject.id,
+                cloud_resource_ids: &cloud_resource_ids,
+                since,
+                until,
+            })
+            .await;
+    }
+}
+
 /// The change events of the window, read apart as the limits say, each once.
 async fn read_changes(
     clickhouse: &dyn ClickHouseQueryClient,
@@ -224,7 +257,7 @@ async fn read_changes(
         (format!("NOT {is_cloud}"), MAX_CHANGES_READ),
         (is_cloud, MAX_CLOUD_CHANGES_READ),
     ];
-    let clouds = ["CloudResource", "OpenStackCloud"]
+    let clouds = [CLOUD_RESOURCE, "OpenStackCloud"]
         .into_iter()
         .flat_map(|model| {
             let resources = subject.resources.iter();

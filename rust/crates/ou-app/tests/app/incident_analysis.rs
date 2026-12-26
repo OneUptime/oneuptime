@@ -1,19 +1,30 @@
 //! An incident that OneUptime AI analysed, on a server as `ou_app::compose` builds it: how long
 //! it waited is among the metrics that a person charts (#17978), and what is around it is told
-//! before the first question (#17985).
+//! before the first question (#17985), also what was changed in its cloud a moment ago (#18100).
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::http::StatusCode;
+use axum::http::{StatusCode, Uri};
+use axum::{Json, Router};
+use chrono::{DateTime, Duration, Utc};
+use ou_ai::investigation_facts::install_investigation_facts;
 use ou_ai::run_limits::PgAiRunLimitsReader;
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{
-    execute_queued_ai_run, QueuedRunServices, StopReason, AI_INCIDENT_INVESTIGATION_FEATURE,
+    execute_queued_ai_run, ClickHouseQueryClient, HttpClickHouseQueryClient, QueuedRunServices,
+    StopReason, AI_INCIDENT_INVESTIGATION_FEATURE,
 };
+use ou_app::investigation_facts::ServerInvestigationFacts;
+use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
+use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
-use ou_db_pg::DbError;
+use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_core::cloud_reads::look_back::{LookBackDeps, LOOK_BACK_MAX_DURATION};
+use ou_domain_core::cloud_savings::aws::AwsKeys;
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use parking_lot::Mutex;
 use serde_json::json;
 use sqlx::PgPool;
@@ -68,10 +79,15 @@ impl ProjectLlm for AnswersAtOnce {
 }
 
 /// Does the investigation `run`, as a worker of its queue does.
-async fn investigate(pool: &PgPool, run: Uuid, model: &Arc<AnswersAtOnce>) -> TestResult {
+async fn investigate(
+    pool: &PgPool,
+    clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
+    run: Uuid,
+    model: &Arc<AnswersAtOnce>,
+) -> TestResult {
     let worker = QueuedRunServices {
         pool: pool.clone(),
-        clickhouse: None,
+        clickhouse,
         project_llm: Arc::clone(model) as Arc<dyn ProjectLlm>,
         run_limits: Arc::new(PgAiRunLimitsReader::new(pool.clone())),
         external_mcp: None,
@@ -125,7 +141,7 @@ fn how_long_an_incident_waited_for_its_analysis_is_on_the_charts() -> TestResult
         .bind(project)
         .fetch_one(&pool)
         .await?;
-        investigate(&pool, run, &Arc::default()).await?;
+        investigate(&pool, None, run, &Arc::default()).await?;
 
         let waited = format!(
             "SELECT DISTINCT (value >= 600 AND value < 900) AS counts,
@@ -221,7 +237,7 @@ fn an_investigation_is_told_which_case_names_its_host_and_what_is_down_on_its_cl
         .await?;
 
         let model = Arc::new(AnswersAtOnce::default());
-        investigate(&pool, run, &model).await?;
+        investigate(&pool, None, run, &model).await?;
         let question = model.first_question()?;
         for told in [
             format!("- SC-2 (securityCaseId \"{case}\") \"Brute force on web-1\" - status \"New\", priority \"High\", naming the host \"web-1\" (resourceId \"{host}\")."),
@@ -233,4 +249,108 @@ fn an_investigation_is_told_which_case_names_its_host_and_what_is_down_on_its_cl
         assert!(!question.contains("SC-3"), "{question}");
         Ok(())
     })
+}
+
+/// An AWS in whose CloudTrail somebody stopped the machine i-0abc in the Region eu-west-1.
+async fn aws_that_stopped_a_machine(at: DateTime<Utc>) -> TestResult<Clouds> {
+    let trail = move |uri: Uri| async move {
+        let mut events = Vec::new();
+        if uri.path().starts_with("/aws/cloudtrail/eu-west-1") {
+            events.push(json!({
+                "EventId": "e-stop", "EventName": "StopInstances", "Username": "alice",
+                "EventSource": "ec2.amazonaws.com", "EventTime": at.timestamp(),
+                "Resources": [{ "ResourceType": "AWS::EC2::Instance", "ResourceName": "i-0abc" }],
+                "CloudTrailEvent": json!({ "eventID": "e-stop" }).to_string(),
+            }));
+        }
+        Json(json!({ "Events": events }))
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let app = Router::new().fallback(trail);
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let keys = AwsKeys {
+        access_key_id: "AKIASERVER".to_string(),
+        secret_access_key: "server-secret".to_string(),
+        session_token: None,
+    };
+    Ok(Clouds::local(&base, keys)?)
+}
+
+/// Somebody stopped the machine of an incident three minutes before it was opened. No regular read
+/// of the account has come to that, and the investigation is told.
+#[tokio::test]
+async fn an_investigation_is_told_what_was_changed_in_the_cloud_just_before_its_incident(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let (telemetry, clickhouse) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["ChangeEventV1"]).await?);
+    let opened = Utc::now() - Duration::minutes(5);
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let facts = ServerInvestigationFacts {
+        service: Arc::new(service),
+        pool: pool.clone(),
+        clickhouse: clickhouse.clone(),
+        clouds: Some(LookBackDeps {
+            pool: pool.clone(),
+            clickhouse,
+            clouds: aws_that_stopped_a_machine(opened - Duration::minutes(3)).await?,
+            claims: Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>,
+            cache: cache as Arc<dyn CacheBackend>,
+            env: EnvSource::new(),
+            encryption_secret: ENCRYPTION_SECRET.to_string(),
+            previous_encryption_secret: None,
+            max_duration: LOOK_BACK_MAX_DURATION,
+        }),
+    };
+    assert!(install_investigation_facts(Arc::new(facts)));
+
+    let [project, incident, run, connection, machine] = [(); 5].map(|()| Uuid::new_v4());
+    let secrets = json!({ "secretAccessKey": "reader-secret" }).to_string();
+    let secrets = ou_crypto::encrypt(&secrets, ENCRYPTION_SECRET);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r##"INSERT INTO "Project" ("_id", version, name, slug)
+            VALUES ('{project}', 1, 'Shop', 'shop-{project}');
+            INSERT INTO "IncidentState" ("_id", version, "projectId", name, slug, color, "order", "isCreatedState")
+            VALUES ('{project}', 1, '{project}', 'Investigating', 'investigating', '#ef4444', 1, TRUE);
+            INSERT INTO "IncidentSeverity" ("_id", version, "projectId", name, slug, color, "order")
+            VALUES ('{project}', 1, '{project}', 'Sev1', 'sev1', '#ef4444', 1);
+            INSERT INTO "Incident" ("_id", version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId", "createdAt")
+            VALUES ('{incident}', 1, '{project}', 'Checkout is down', 'checkout-is-down', '{project}', '{project}', '{opened}');
+            INSERT INTO "CloudConnection" ("_id", version, "projectId", name, provider, config, secrets, "isEnabled", "pullState")
+            VALUES ('{connection}', 1, '{project}', 'Production AWS', 'aws',
+                    '{{"authMethod": "aws-access-key", "accessKeyId": "AKIAREADER", "regions": "eu-west-1"}}',
+                    '{secrets}', TRUE, '{{"accounts": ["111122223333"]}}');
+            INSERT INTO "CloudResource" ("_id", version, "projectId", name, slug, "resourceIdentifier", "cloudResourceKind", "cloudProvider", "providerResourceId", "cloudRegion", "cloudAccountId", "cloudConnectionId")
+            VALUES ('{machine}', 1, '{project}', 'web-1', 'web-1', 'web-1', 'resource', 'aws',
+                    'arn:aws:ec2:eu-west-1:111122223333:instance/i-0abc', 'eu-west-1', '111122223333', '{connection}');
+            INSERT INTO "IncidentCloudResource" ("incidentId", "cloudResourceId") VALUES ('{incident}', '{machine}');
+            INSERT INTO "AIRun" ("_id", version, "projectId", "runType", status, "triggeredByIncidentId", "startedAt")
+            VALUES ('{run}', 1, '{project}', 'Investigation', 'Running', '{incident}', now());"##
+    )))
+    .execute(&pool)
+    .await?;
+
+    let server = telemetry.server();
+    let reads = HttpClickHouseQueryClient::new(
+        server.base_url.clone(),
+        server.username.clone(),
+        server.password.clone(),
+        telemetry.database(),
+    )?;
+    let model = Arc::new(AnswersAtOnce::default());
+    investigate(&pool, Some(Arc::new(reads)), run, &model).await?;
+    let question = model.first_question()?;
+    let (_, changes) = question
+        .split_once("\n# Recent changes\n")
+        .ok_or_else(|| format!("no changes in:\n{question}"))?;
+    assert!(
+        changes.contains("ec2:StopInstances on web-1"),
+        "it is not in:\n{changes}"
+    );
+    Ok(())
 }
