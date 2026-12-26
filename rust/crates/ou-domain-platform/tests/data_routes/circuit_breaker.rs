@@ -117,6 +117,62 @@ async fn a_run_stops_while_a_table_it_reads_has_a_failing_check() -> TestResult 
     Ok(())
 }
 
+/// The pipeline was changed and does not read orders any more, whose check fails.
+#[tokio::test]
+async fn a_table_that_the_pipeline_stopped_reading_is_not_judged_for_good() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    pipeline(&platform).await?;
+    let key = api_key_headers(platform.project);
+    // How many days ago it was last seen reading each. What counts is its own newest run: one that
+    // rests keeps what it read last.
+    for (orders, refunds, verdict, judged) in [
+        (29, 0, "stop", 2),
+        (31, 0, "go", 1),
+        (229, 200, "stop", 2),
+        (231, 200, "go", 1),
+    ] {
+        platform
+            .run(&[&format!(
+                r#"UPDATE "DataAssetLineage" edge
+                   SET "lastSeenAt" = now() - make_interval(
+                     days => CASE source."name" WHEN 'orders' THEN {orders} ELSE {refunds} END)
+                   FROM "DataAsset" source WHERE source."_id" = edge."upstreamDataAssetId""#
+            )])
+            .await?;
+        let body = json!({ "pipeline": "airflow/load_revenue" });
+        let asked = platform.ask(&key, "/circuit-breaker", body).await?;
+        assert_eq!(asked["verdict"], verdict, "{orders} {refunds}: {asked}");
+        assert_eq!(asked["tables"].as_array().map(Vec::len), Some(judged));
+    }
+
+    // One that it reads less often is judged when the request names it.
+    let body = json!({ "pipeline": "airflow/load_revenue", "tables": ["public.orders"] });
+    let asked = platform.ask(&key, "/circuit-breaker", body).await?;
+    assert_eq!(asked["verdict"], "stop");
+
+    // What it wrote stays its output, however long ago that was.
+    platform
+        .run(&[
+            r#"INSERT INTO "DataAssetLineage" ("version", "projectId", "upstreamDataAssetId", "downstreamDataAssetId",
+                                               "dataPipelineId", "edgeKey", "firstSeenAt", "lastSeenAt")
+               SELECT 1, '{project}', revenue."_id", refunds."_id", job."_id", 'revenue>refunds', now(), now()
+               FROM "DataAsset" revenue, "DataAsset" refunds, "DataPipeline" job
+               WHERE revenue."name" = 'revenue' AND refunds."name" = 'refunds'"#,
+            r#"UPDATE "DataCheck"
+               SET "dataAssetId" = (SELECT "_id" FROM "DataAsset" WHERE "name" = 'revenue')"#,
+        ])
+        .await?;
+    let body = json!({ "pipeline": "airflow/load_revenue" });
+    let asked = platform.ask(&key, "/circuit-breaker", body).await?;
+    assert_eq!(
+        (&asked["verdict"], &asked["tables"]),
+        (&json!("go"), &json!([]))
+    );
+    Ok(())
+}
+
 /// 2,500 tables more than the fixture's two, of which 1,000 are judged at once: the one whose check
 /// fails has the last ID, and was seen the longest ago.
 #[tokio::test]

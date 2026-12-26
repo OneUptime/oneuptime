@@ -153,7 +153,7 @@ En kontroll som feiler eller en sen tabell varsler eierne, men pipelinene som le
 - En sen tabell stopper den også så snart **Stopp når en tabell den leser, er sen** er slått på, på pipelinens side **Circuit breaker**. Det er slått av for alle pipelines, siden en sen tabell også bare kan bety en rolig dag.
 - En kontroll som ikke kunne kjøre eller ikke har kjørt ennå, og en tabell uten kontroller, stopper ingenting.
 
-Trinnet spør med en prosjekt-API-nøkkel som kan lese Dataobserverbarhet, og navngir pipelinen som `namespace/name`, bare med navnet eller med ID-en. Circuit breakeren leser tabellene pipelinen leser, fra opphavet dens. En forespørsel kan også navngi `tables`, eller bare dem, hver som `schema.table`, bare med navnet eller med ID-en; et navn som ikke samsvarer med noen tabell, kommer tilbake i `notFound`, og telles aldri som en tabell som besto. Bare tabellene API-nøkkelen kan lese, blir vurdert.
+Trinnet spør med en prosjekt-API-nøkkel som kan lese Dataobserverbarhet, og navngir pipelinen som `namespace/name`, bare med navnet eller med ID-en. Circuit breakeren leser tabellene pipelinen leser, fra opphavet dens. En forespørsel kan også navngi `tables`, eller bare dem, hver som `schema.table`, bare med navnet eller med ID-en; et navn som ikke samsvarer med noen tabell, kommer tilbake i `notFound`, og telles aldri som en tabell som besto. En tabell som pipelinen sist leste mer enn 30 dager før sin siste kjøring, blir ikke lenger vurdert; navngi den i `tables` hvis pipelinen fortsatt leser den av og til. Bare tabellene API-nøkkelen kan lese, blir vurdert.
 
 ```bash
 curl -sSf https://oneuptime.com/api/data-observability/circuit-breaker \
