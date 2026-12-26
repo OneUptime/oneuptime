@@ -26,7 +26,7 @@ flowchart TB
 ## Før du begynder
 
 - En Android-app, hvis `minSdk` er 23 eller højere, bygget med `compileSdk` 34 eller højere. Med en `minSdk` under 26 skal du slå [core library desugaring](https://developer.android.com/studio/write/java8-support#library-desugaring) til, med Android Gradle Plugin 8.3.0 eller nyere og `android.useFullClasspathForDexingTransform=true` i `gradle.properties`.
-- En **Mobil**-indtagelsesnøgle, oprettet under **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler** med **Opret indtagelsesnøgle**, med din apps `service.name` som **Fastgjort tjenestenavn**. En **Browser**-nøgle afvises fra en app: Den tjekkes mod headeren `Origin`, som en app ikke sender.
+- En **Mobil**-indtagelsesnøgle, oprettet under **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler** med **Opret indtagelsesnøgle**, med din apps `service.name` som **Fastgjort tjenestenavn**. En **Browser**-nøgle afvises fra en app: Den tjekkes mod headeren `Origin`, som en app ikke sender. Til en app på enheder, du ejer og vil have i **Inventar**, opretter du i stedet en **Server**-nøgle: se [Navngiv hver enhed](#navngiv-hver-enhed).
 - Disse OTLP-indstillinger. Hvis du selv hoster OneUptime, så erstat `https://oneuptime.com` med din egen vært.
 
 | Indstilling | Værdi |
@@ -211,7 +211,7 @@ I **Spor** filtrerer du på et trins navn for at se, hvor lang tid det tager, og
 
 ### Navngiv hver enhed
 
-OneUptime arkiverer en mobilapp efter applikation, aldrig efter enhed, så en app på tusindvis af telefoner aldrig viser sine brugeres telefoner. For enheder, du ejer, navngiver du hver enkelt i `host.name`. Hver enhed vises så i **Inventar** som en vært, ved siden af dine andre maskiner, med det mærke, den model og den OS-version, agenten rapporterer, det, du tilføjer nedenfor, og hvornår den sidst blev set:
+OneUptime arkiverer en mobilapp efter applikation, aldrig efter enhed, så en app på tusindvis af telefoner aldrig viser sine brugeres telefoner. For enheder, du ejer, navngiver du hver enkelt i `host.name`. En **Mobil**-nøgle er offentlig, så OneUptime gemmer intet `host.name`, der sendes med en sådan. Send med en **Server**-nøgle, som appen læser fra din MDM, som i [Konfigurer flåden fra din MDM](#konfigurer-flåden-fra-din-mdm). Hver enhed vises så i **Inventar** som en vært, ved siden af dine andre maskiner, med det mærke, den model og den OS-version, agenten rapporterer, det, du tilføjer nedenfor, og hvornår den sidst blev set:
 
 ```kotlin title="KioskApplication.kt"
 resource {
@@ -311,7 +311,7 @@ Et nedbrud gemmes, mens appen dør, og en ANR, så snart hovedtråden har siddet
 :::
 
 :::details En enhed mangler i Inventar
-Kun en enhed, hvis app sætter `host.name`, vises. Tjek værdien i et spans ressourceattributter: En tom værdi navngiver ingen enhed, og to enheder med samme navn er én række.
+Kun en enhed, hvis app sætter `host.name` og sender med en **Server**-nøgle, vises. Tjek værdien i et spans ressourceattributter: En tom værdi navngiver ingen enhed, og to enheder med samme navn er én række.
 :::
 
 ## Næste skridt
