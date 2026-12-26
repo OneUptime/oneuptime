@@ -92,10 +92,10 @@ impl<'a> SchemaStep<'a> {
             &[]
         };
         match execute_on_cluster(self.client, sql, settings).await {
-            Ok(true) => Ok(None),
-            Ok(false) => {
+            Ok(late) if late.is_empty() => Ok(None),
+            Ok(late) => {
                 if !self.was_a_host_late {
-                    tracing::warn!("ClickHouse schema sync: a host of the cluster was late with {what}. ClickHouse does what follows there as soon as it can.");
+                    tracing::warn!(hosts = %late.join(", "), "ClickHouse schema sync: a host of the cluster was late with {what}. ClickHouse does it and what follows there as soon as it can.");
                 }
                 self.was_a_host_late = true;
                 Ok(None)
