@@ -194,6 +194,20 @@ pub(super) fn has_one_of_contacts(row: &PgRow, contacts: &[(&str, String)]) -> b
 const SUBSCRIBED_RESOURCES: &str = "statusPageResources";
 const SUBSCRIBED_RESOURCES_TITLE: &str = "Subscribed to Resources";
 
+/// What a subscription is refused with that names `refused`, as they were written: what is no
+/// resource of its status page, and for a visitor what the page does not show them
+/// (`StatusPageSubscriberResources.refuse`).
+pub fn refused_resources_message<'a>(refused: impl IntoIterator<Item = &'a String>) -> String {
+    let refused: Vec<ProjectScopedReference> = refused
+        .into_iter()
+        .map(|id| ProjectScopedReference::new(SUBSCRIBED_RESOURCES_TITLE, id, "StatusPageResource"))
+        .collect();
+    refusal_message(
+        Some("status page subscriber"),
+        &describe_references(&refused),
+    )
+}
+
 /// A resource and the status page it is asked about or on, by their ids in lower case.
 type ResourceOfPage = (Option<String>, String);
 
@@ -438,20 +452,14 @@ impl StatusPageSubscriberHooks {
             .difference(&on_pages)
             .map(|(_, id)| id.as_str())
             .collect();
-        let refused: Vec<ProjectScopedReference> = named
+        let refused: Vec<&String> = named
             .iter()
             .filter(|id| refused.contains(id.to_lowercase().as_str()))
-            .map(|id| {
-                ProjectScopedReference::new(SUBSCRIBED_RESOURCES_TITLE, id, "StatusPageResource")
-            })
             .collect();
         if refused.is_empty() {
             return Ok(());
         }
-        Err(DbError::BadData(refusal_message(
-            Some("status page subscriber"),
-            &describe_references(&refused),
-        )))
+        Err(DbError::BadData(refused_resources_message(refused)))
     }
 
     /// Those of `asked` that are resources of the status page they are asked about.

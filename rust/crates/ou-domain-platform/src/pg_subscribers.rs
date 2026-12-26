@@ -781,29 +781,17 @@ impl PgPlatformStore {
         Ok(Some(email.unwrap_or_default().trim().to_string()))
     }
 
-    pub(crate) async fn pg_validate_status_page_resource_ids(
+    pub(crate) async fn pg_resources_shown_to_visitors(
         &self,
         status_page_id: &str,
         resource_ids: &[String],
-    ) -> StoreResult<bool> {
-        if resource_ids.is_empty() {
-            return Ok(true);
-        }
-        let Some(page_uuid) = id_of(status_page_id) else {
-            return Ok(false);
+    ) -> StoreResult<HashSet<String>> {
+        let asked: Vec<Uuid> = resource_ids.iter().filter_map(|id| id_of(id)).collect();
+        let Some(page) = id_of(status_page_id).filter(|_| !asked.is_empty()) else {
+            return Ok(HashSet::new());
         };
-        let mut requested: Vec<Uuid> = Vec::with_capacity(resource_ids.len());
-        let mut distinct: HashSet<Uuid> = HashSet::new();
-        for raw in resource_ids {
-            let Some(uid) = id_of(raw) else {
-                return Ok(false);
-            };
-            if distinct.insert(uid) {
-                requested.push(uid);
-            }
-        }
-        let found_count: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)::bigint
+        let shown: Vec<String> = sqlx::query_scalar(
+            r#"SELECT r."_id"::text
                FROM "StatusPageResource" r
                LEFT JOIN "Monitor" m ON m."_id" = r."monitorId" AND m."deletedAt" IS NULL
                WHERE r."statusPageId" = $1
@@ -811,12 +799,12 @@ impl PgPlatformStore {
                  AND r."deletedAt" IS NULL
                  AND COALESCE(m."isArchived", false) = false"#,
         )
-        .bind(page_uuid)
-        .bind(&requested)
-        .fetch_one(self.pool())
+        .bind(page)
+        .bind(asked)
+        .fetch_all(self.pool())
         .await
         .map_err(failed)?;
-        Ok(found_count == requested.len() as i64)
+        Ok(HashSet::from_iter(shown))
     }
 
     pub(crate) async fn pg_find_status_page_notice_recipients(
