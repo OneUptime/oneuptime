@@ -39,7 +39,7 @@ fn hooked_service(pool: &PgPool) -> Result<PgService, AnyError> {
 }
 
 /// The worker's stores, with [`hooked_service`].
-fn hooked_deps(pool: &PgPool) -> Result<ExecutorDeps, AnyError> {
+pub(crate) fn hooked_deps(pool: &PgPool) -> Result<ExecutorDeps, AnyError> {
     Ok(ExecutorDeps::new(
         pool.clone(),
         Arc::new(hooked_service(pool)?),
@@ -94,7 +94,7 @@ async fn insert_rule(
     .await
 }
 
-async fn insert_scan(
+pub(crate) async fn insert_scan(
     conn: &mut PgConnection,
     project: Uuid,
     probe: Uuid,
