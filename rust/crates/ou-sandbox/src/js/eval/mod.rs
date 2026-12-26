@@ -49,8 +49,8 @@ use crate::js::builtins;
 use crate::js::clock;
 use crate::js::date;
 use crate::js::heap::{
-    self, bump_nesting_epoch, AccessorPair, ArrayBufferCell, Charged, Footprint, JsArrayData,
-    JsObjectData, MapCell, ObjectProto, SetCell, Shared, SharedCell, Tracked, OBJECT_ENTRY_BYTES,
+    self, bump_nesting_epoch, AccessorPair, ArrayBufferCell, Charged, Counted, Footprint,
+    JsArrayData, JsObjectData, MapCell, Noted, ObjectProto, SetCell, Shared, SharedCell, Tracked,
 };
 use crate::js::json;
 use crate::js::parser::{parse_engine_function, parse_function};
@@ -65,9 +65,9 @@ use crate::js::value::{
     written_key, AsyncGenerator, AsyncGeneratorState, Builtin, BuiltinProto, Code, Combined,
     CombinedKind, Coroutine, Cursor, DataViewData, EntryTable, EnvFrame, Exchange, Generator,
     GeneratorState, HashData, HashInput, HashState, JsClass, JsFunction, JsPromise, JsSymbol,
-    JsValue, ListIterator, NativeHandle, Part, PromiseReaction, ProxyData, ReactionKind, Rejection,
-    Request, Resolver, Sent, Settled, SuperClass, TypedArrayData, TypedArrayKind, Waiter,
-    MAX_VALUE_DEPTH,
+    JsValue, ListIterator, Named, NativeHandle, Part, PromiseReaction, ProxyData, ReactionKind,
+    Rejection, Request, Resolver, Sent, Settled, SuperClass, TypedArrayData, TypedArrayKind,
+    Waiter, MAX_VALUE_DEPTH,
 };
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -77,7 +77,7 @@ use parking_lot::Mutex;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::mem::{size_of, size_of_val};
 use std::pin::Pin;
@@ -130,7 +130,7 @@ pub struct Evaluator {
     this: Weak<Self>,
     host: Arc<HostRuntime>,
     root_env: Mutex<Option<Weak<Mutex<EnvFrame>>>>,
-    closure_scopes: Mutex<Vec<Weak<Mutex<EnvFrame>>>>,
+    closure_scopes: Mutex<Noted<Weak<Mutex<EnvFrame>>>>,
     /// The value thrown last, with its text, which is what a
     /// [`SandboxError`] carries of it.
     thrown: Mutex<Option<(String, JsValue)>>,
@@ -169,7 +169,7 @@ impl Evaluator {
             this: Weak::clone(this),
             host,
             root_env: Mutex::new(None),
-            closure_scopes: Mutex::new(Vec::new()),
+            closure_scopes: Mutex::new(Noted::new()),
             thrown: Mutex::new(None),
             microtasks: Mutex::new(VecDeque::new()),
             timers: Mutex::new(Vec::new()),
@@ -234,10 +234,7 @@ impl Evaluator {
             .last()
             .is_some_and(|last| last.as_ptr() == Arc::as_ptr(scope))
         {
-            if scopes.len() == scopes.capacity() {
-                scopes.retain(|known| known.strong_count() > 0);
-            }
-            scopes.push(Arc::downgrade(scope));
+            scopes.add(Arc::downgrade(scope), |known| known.strong_count() > 0);
         }
         Arc::clone(scope)
     }
@@ -281,7 +278,7 @@ impl Evaluator {
             bound_args: Vec::new(),
             super_class,
             prototype_obj,
-            props: Arc::new(OnceLock::new()),
+            props: OnceLock::new(),
             charged: JsFunction::charge(def.name.as_ref().map_or(0, String::len)),
         }
     }

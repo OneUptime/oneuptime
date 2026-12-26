@@ -2,7 +2,7 @@
 
 use crate::error::SandboxError;
 use crate::host::{HostRuntime, MemoryTracker};
-use crate::js::heap::{Charged, Shared};
+use crate::js::heap::{self, Charged, Shared};
 use crate::js::regexp_automaton::Automaton;
 use crate::js::regexp_backtrack::BacktrackRegex;
 use crate::js::regexp_linear::{char_after, LinearReader};
@@ -282,6 +282,8 @@ pub struct JsRegExp {
     matcher: Arc<CompiledMatcher>,
     /// What the matcher takes of the memory of the script that holds it.
     _held: Option<Arc<Charged>>,
+    /// What the expression takes beside its source and its matcher.
+    _charged: Charged,
 }
 
 impl fmt::Debug for JsRegExp {
@@ -410,6 +412,7 @@ impl JsRegExp {
             arc
         };
 
+        let own = heap::block_of::<Self>().saturating_add(heap::allocated(flags.capacity()));
         Ok(Self {
             source: Shared::new(source),
             flags,
@@ -422,6 +425,7 @@ impl JsRegExp {
             last_index: AtomicUsize::new(0),
             matcher,
             _held: None,
+            _charged: Charged::new(own),
         })
     }
 
