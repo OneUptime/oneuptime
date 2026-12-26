@@ -558,23 +558,6 @@
     "signOut": {
       "title": "Cerrar sesión"
     },
-    "sendEmail": {
-      "title": "Enviar correo",
-      "testCardTitle": "Enviar correo de prueba",
-      "testCardDescription": "Envíe un correo de anuncio de prueba a una sola dirección de correo para previsualizar su aspecto antes de enviarlo a todos los usuarios.",
-      "allCardTitle": "Enviar correo a todos los usuarios",
-      "allCardDescription": "Envíe un correo de anuncio a todos los usuarios registrados. Envíe primero un correo de prueba para verificar el contenido.",
-      "testSubmitButton": "Enviar correo de prueba",
-      "allSubmitButton": "Enviar a todos los usuarios",
-      "testSuccess": "Correo de prueba enviado correctamente. Revise su bandeja de entrada.",
-      "allSuccess": "El trabajo de correo de difusión ha comenzado. Los correos se enviarán en segundo plano.",
-      "testFailure": "Error al enviar el correo de prueba.",
-      "allFailure": "Error al enviar los correos.",
-      "fillAllFields": "Por favor, rellene todos los campos.",
-      "confirmTitle": "Confirmar envío a todos los usuarios",
-      "confirmDescription": "¿Está seguro de que desea enviar este correo de anuncio a todos los usuarios registrados? Esta acción no se puede deshacer.",
-      "confirmButton": "Sí, enviar a todos los usuarios"
-    },
     "moreEmail": {
       "title": "Enviar correo",
       "cardTitle": "Enviar correo de anuncio",

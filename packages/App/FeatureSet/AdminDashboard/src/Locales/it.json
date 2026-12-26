@@ -558,23 +558,6 @@
     "signOut": {
       "title": "Esci"
     },
-    "sendEmail": {
-      "title": "Invia email",
-      "testCardTitle": "Invia e-mail di prova",
-      "testCardDescription": "Invia un'e-mail di annuncio di prova a un singolo indirizzo e-mail per visualizzarne l'anteprima prima di inviarla a tutti gli utenti.",
-      "allCardTitle": "Invia e-mail a tutti gli utenti",
-      "allCardDescription": "Invia un'e-mail di annuncio a tutti gli utenti registrati. Invia prima un'e-mail di prova per verificare il contenuto.",
-      "testSubmitButton": "Invia e-mail di prova",
-      "allSubmitButton": "Invia a tutti gli utenti",
-      "testSuccess": "E-mail di prova inviata con successo. Controlla la tua casella di posta.",
-      "allSuccess": "Il job di e-mail di trasmissione è stato avviato. Le e-mail verranno inviate in background.",
-      "testFailure": "Invio dell'e-mail di prova non riuscito.",
-      "allFailure": "Invio delle e-mail non riuscito.",
-      "fillAllFields": "Compila tutti i campi.",
-      "confirmTitle": "Conferma invio a tutti gli utenti",
-      "confirmDescription": "Sei sicuro di voler inviare questa e-mail di annuncio a tutti gli utenti registrati? Questa azione non può essere annullata.",
-      "confirmButton": "Sì, invia a tutti gli utenti"
-    },
     "moreEmail": {
       "title": "Invia email",
       "cardTitle": "Invia e-mail di annuncio",
