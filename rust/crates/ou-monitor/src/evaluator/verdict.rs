@@ -1,6 +1,6 @@
 use super::opening::{
-    opens_for, record_kept_by_parents, series_by_criteria, OpeningPass, SeriesClaims,
-    SeriesOfCriteria, ToOpen,
+    opens_for, record_kept_by_parents, record_values_left_out, series_by_criteria, OpeningPass,
+    SeriesClaims, SeriesOfCriteria, ToOpen,
 };
 use super::*;
 use crate::records::{steps_of_row, SeriesToOpen};
@@ -606,6 +606,10 @@ impl PgMonitorEvaluator {
                 if truthy(criteria.get(kind.creates_key())) {
                     record_kept_by_parents(summary, kind, &suppression, None, judged.now);
                 }
+            }
+        } else if let Some(GroupingDecision::PerKeys { left_out, .. }) = &grouping_decision {
+            if opens {
+                record_values_left_out(summary, *left_out, judged.now);
             }
         }
         let is_open_for_every_email = judged.monitor.identity.monitor_type

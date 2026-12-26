@@ -367,7 +367,7 @@ Grouping belongs to the criteria it is turned on in. The monitor's other criteri
 
 Paths must start with the literal prefix `requestBody.`. A path without it — `alerts[*].labels.alertname` — finds no value in any request. The `{{ }}` wrapper is optional: `requestBody.status` and `{{requestBody.status}}` behave identically.
 
-- `[*]` fans out over an array — one incident per **distinct** value. Two elements yielding the same value collapse into one incident, and that incident's firing/resolved state is taken from the **first** matching element. **Only the first `[*]` in a path is a wildcard**; `requestBody.groups[*].alerts[*].name` matches nothing.
+- `[*]` fans out over an array — one incident per **distinct** value. Elements with the same value share one incident: it opens, and stays open, while **any** of them still fires, and resolves once **all** of them in the payload have recovered. **Only the first `[*]` in a path is a wildcard**; `requestBody.groups[*].alerts[*].name` matches nothing.
 - `[0]` and `[last]` select a single element, and may follow a `[*]`.
 - Object and array values, empty strings, and nulls are skipped. `0` and `false` are valid keys.
 - The body must be a JSON object; a payload whose top level is an array is not grouped.
@@ -393,7 +393,7 @@ An alert you add to a criteria starts with **Auto Resolve Alert** off as well, s
 
 A recovery resolves only the incidents and alerts of the criteria that reads it: the one whose **Field that signals recovery** and **Value that means recovered** match the payload. Another criteria's incidents and alerts for the same value stay open, and those of a criteria that leaves the fields blank are resolved by hand.
 
-**Max incidents per request** caps extraction, not just creation. Keys past the cap are invisible to recovery as well, so in a payload carrying more distinct keys than the cap, an alert reporting `resolved` beyond it will not close its incident.
+**Max incidents per request** limits how many values of one payload can open an incident: the first that fire, in the payload's order. A value counts once, however many elements have it. Values that have recovered do not count, and their incidents are resolved wherever they stand in the payload. When more values fire, nothing new opens for the rest, and the **Monitor Summary** card says how many they are.
 
 > [!NOTE]
 > A monitor with a criteria that groups by a payload field evaluates every request it receives, one at a time and in the order they arrived, so a burst of alerts and recoveries opens and resolves each value's incident and alert. Up to 1,000 requests, or 16 MB of them, wait to be evaluated; past that, the oldest waiting are skipped, and the **Monitor Summary** card says how many. It names the limit that was reached, and a self-hosted installation can change both: see [Self-hosted notes](#self-hosted-notes). A monitor without grouping evaluates only the newest of the requests waiting for it.

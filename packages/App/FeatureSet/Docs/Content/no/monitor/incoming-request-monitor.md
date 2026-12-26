@@ -367,7 +367,7 @@ Grupperingen hører til kriteriet den er slått på i. Monitorens andre kriterie
 
 Stier må starte med det bokstavelige prefikset `requestBody.`. En sti uten det — `alerts[*].labels.alertname` — finner ingen verdi i noen forespørsel. Innpakningen `{{ }}` er valgfri: `requestBody.status` og `{{requestBody.status}}` oppfører seg likt.
 
-- `[*]` brer seg ut over en matrise — én hendelse per **særskilt** verdi. To elementer som gir samme verdi, slås sammen til én hendelse, og den hendelsens tilstand (aktiv/løst) hentes fra det **første** samsvarende elementet. **Bare den første `[*]` i en sti er et jokertegn**; `requestBody.groups[*].alerts[*].name` samsvarer ikke med noe.
+- `[*]` brer seg ut over en matrise — én hendelse per **særskilt** verdi. Elementer med samme verdi deler én hendelse: den åpnes og forblir åpen så lenge **ett** av dem fortsatt er aktivt, og løses først når **alle** i nyttelasten er gjenopprettet. **Bare den første `[*]` i en sti er et jokertegn**; `requestBody.groups[*].alerts[*].name` samsvarer ikke med noe.
 - `[0]` og `[last]` velger ett enkelt element og kan komme etter en `[*]`.
 - Objekt- og matriseverdier, tomme strenger og null-verdier hoppes over. `0` og `false` er gyldige nøkler.
 - Teksten må være et JSON-objekt; en nyttelast der øverste nivå er en matrise, grupperes ikke.
@@ -393,7 +393,7 @@ Et varsel du selv legger til i et kriterium, starter også med **Løs varsel aut
 
 En gjenoppretting løser bare hendelsene og varslene til kriteriet som leser den: det der **Felt som signaliserer gjenoppretting** og **Verdi som betyr gjenopprettet** samsvarer med nyttelasten. Hendelsene og varslene til et annet kriterium for samme verdi forblir åpne, og de til et kriterium som lar feltene stå tomme, løses manuelt.
 
-**Maks. hendelser per forespørsel** begrenser uthentingen, ikke bare opprettelsen. Nøkler forbi taket er også usynlige for løsningen, så i en nyttelast med flere særskilte nøkler enn taket lukker ikke et varsel som melder `resolved` forbi taket, hendelsen sin.
+**Maks. hendelser per forespørsel** begrenser hvor mange verdier i én nyttelast som kan åpne en hendelse: de første som er aktive, i nyttelastens rekkefølge. En verdi teller én gang, uansett hvor mange elementer som har den. Verdier som er gjenopprettet, teller ikke, og hendelsene deres løses uansett hvor de står i nyttelasten. Er flere verdier aktive, åpnes ingenting nytt for resten, og kortet **Monitor-sammendrag** sier hvor mange de er.
 
 > [!NOTE]
 > En monitor med et kriterium som grupperer etter et felt i innholdet, evaluerer hver forespørsel den mottar, én om gangen og i den rekkefølgen de kom, så en bølge av varsler og gjenopprettinger åpner og løser hendelsen og varselet for hver verdi. Opptil 1 000 forespørsler, eller 16 MB av dem, venter på å bli evaluert; utover det hoppes de eldste ventende over, og kortet **Monitor-sammendrag** sier hvor mange. Det nevner også grensen som ble nådd, og en installasjon med egen hosting kan endre begge: se [Merknader om egen hosting](#merknader-om-egen-hosting). En monitor uten gruppering evaluerer bare den nyeste av forespørslene som venter på den.
