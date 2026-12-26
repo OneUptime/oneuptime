@@ -443,8 +443,8 @@ impl Addition {
     }
 }
 
-/// The people being added, as OneUptime knows them: their names and addresses, which of them are
-/// members of the project, and what it calls those only invited.
+/// The people being added, as OneUptime knows them: the names and addresses of those the project
+/// knows, which of them are its members, and what it calls those only invited.
 pub(super) struct Roster {
     pub(super) people: HashMap<Uuid, Person>,
     pub(super) members: HashSet<Uuid>,

@@ -1889,6 +1889,19 @@ async fn a_records_slack_channel_lists_its_people_and_takes_the_people_a_member_
         "oscar@acme.test",
     )
     .await?;
+    let lea = insert_person(
+        &pool,
+        project,
+        Some(team),
+        true,
+        "Lea Left",
+        "lea@acme.test",
+    )
+    .await?;
+    sqlx::query(r#"UPDATE "TeamMember" SET "deletedAt" = NOW() WHERE "userId" = $1"#)
+        .bind(lea)
+        .execute(&pool)
+        .await?;
     connect_account(&pool, project, ada, "Slack", "U0ADA").await?;
 
     let slack = Arc::new(parking_lot::Mutex::new(FakeSlack::default()));
@@ -2123,12 +2136,13 @@ async fn a_records_slack_channel_lists_its_people_and_takes_the_people_a_member_
     );
 
     // Adding: each person on their own. Carol is found by her address and invited, Bob is in it
-    // already, Oscar is no member and is not even looked up, Gwen is a guest Slack will not let
-    // in, and Ivy is only invited to the project, named as the project named her.
+    // already, Oscar never was in the project: he is not looked up, and he is "Someone" to it. Gwen
+    // is a guest Slack will not let in, Ivy is only invited to the project, named as the project
+    // named her, and Lea has left it, which knows her name still.
     seen.lock().clear();
     let (status, body) = add(json!({
         "channelId": "C0INC42",
-        "userIds": [carol.to_string(), bob.to_string(), oscar.to_string(), gwen.to_string(), ivy.to_string()]
+        "userIds": [carol.to_string(), bob.to_string(), oscar.to_string(), gwen.to_string(), ivy.to_string(), lea.to_string()]
     }))
     .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -2137,9 +2151,10 @@ async fn a_records_slack_channel_lists_its_people_and_takes_the_people_a_member_
         json!({ "results": [
             { "userId": carol.to_string(), "name": "Carol Lee", "outcome": "added" },
             { "userId": bob.to_string(), "name": "Bob Jones", "outcome": "already-in" },
-            { "userId": oscar.to_string(), "name": "Oscar Outside", "outcome": "not-project-member" },
+            { "userId": oscar.to_string(), "name": "Someone", "outcome": "not-project-member" },
             { "userId": gwen.to_string(), "name": "Gwen Guest", "outcome": "guest" },
-            { "userId": ivy.to_string(), "name": "Invited Ivy", "outcome": "not-project-member" }
+            { "userId": ivy.to_string(), "name": "Invited Ivy", "outcome": "not-project-member" },
+            { "userId": lea.to_string(), "name": "Lea Left", "outcome": "not-project-member" }
         ] })
     );
     let lookups: Vec<Value> = seen

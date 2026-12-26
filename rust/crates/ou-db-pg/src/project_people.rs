@@ -20,7 +20,8 @@ use crate::{
 use ou_schema_ir::PgTableDescriptor;
 use ou_wire::pagination::LIMIT_MAX;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use sqlx::PgPool;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// The permission a project's owners hold.
@@ -66,6 +67,29 @@ pub fn person_select() -> Map<String, Value> {
         "timezone": true,
         "clockFormat": true,
     }))
+}
+
+/// The people among `user_ids` whom the project knows: its members, those it has invited, and those
+/// who were members and have left. An answer that names a person names these, and nobody else on
+/// the server. An invitation taken back before it was accepted leaves nobody known.
+pub async fn known_among(
+    pool: &PgPool,
+    project_id: Uuid,
+    user_ids: &[Uuid],
+) -> Result<HashSet<Uuid>, sqlx::Error> {
+    if user_ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let known: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT DISTINCT "userId" FROM "TeamMember"
+           WHERE "projectId" = $1 AND "userId" = ANY($2)
+             AND ("hasAcceptedInvitation" = TRUE OR "deletedAt" IS NULL)"#,
+    )
+    .bind(project_id)
+    .bind(user_ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(known.into_iter().collect())
 }
 
 /// One team's row for a permission: an allow or a block (Node's `TeamPermissionRow`).
