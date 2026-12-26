@@ -354,13 +354,18 @@ async fn a_probe_is_handed_no_database_that_is_not_its_own_to_read_now() -> Test
         "{known}"
     );
 
-    // With nothing in the way it is.
-    shop.run(&format!(
-        r#"UPDATE "DataStore" SET "probeConnectionVariable" = 'ORDERS_DATABASE',
-             "nextTableHealthCollectionAt" = NULL WHERE _id = '{store}'"#
-    ))
-    .await?;
-    assert_eq!(shop.handed_out().await?.len(), 1);
+    // With nothing in the way it is, and so is one connected before this release whose variable
+    // only a probe from then reads.
+    for variable in ["ORDERS_DATABASE", "AZURE_ORDERS_DATABASE"] {
+        shop.run(&format!(
+            r#"UPDATE "DataStore" SET "probeConnectionVariable" = '{variable}',
+                 "nextTableHealthCollectionAt" = NULL WHERE _id = '{store}'"#
+        ))
+        .await?;
+        let work = shop.handed_out().await?;
+        assert_eq!(work.len(), 1, "{variable}: {work:?}");
+        assert_eq!(work[0]["probeConnectionVariable"], variable);
+    }
     Ok(())
 }
 
