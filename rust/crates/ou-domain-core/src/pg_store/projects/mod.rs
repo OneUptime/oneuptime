@@ -563,7 +563,6 @@ impl ProjectStore for PgCoreStore {
                    SET "smsOrCallCurrentBalanceInUSDCents" = $2,
                        "lowCallAndSMSBalanceNotificationSentToOwners" = false,
                        "failedCallAndSMSBalanceChargeNotificationSentToOwners" = false,
-                       "notEnabledSmsOrCallNotificationSentToOwners" = false,
                        "version" = "version" + 1, "updatedAt" = now()
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#
             } else {
