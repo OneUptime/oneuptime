@@ -2,7 +2,7 @@
 //! itself and its resource, and what runs beside that loop.
 
 use super::client_and_proxmox::*;
-use super::executor::{execute_resource_guarded_command, executor_refusal};
+use super::executor::{execute_resource_guarded_command, executor_refusal, executor_warning};
 use super::settings::{known_kinds, problems_of, shared_name_warning, NamedSettings};
 use super::*;
 use crate::ai_agent::ingest::{as_sentence, without_login, IngestOutcomeKind, IngestResponse};
@@ -482,7 +482,11 @@ pub(super) async fn run_resource_ai_loop(
             None => return Ok(()),
         }
     }
-    if let Some(warning) = shared_name_warning(&config, &settings.identity) {
+    let warnings = [
+        shared_name_warning(&config, &settings.identity),
+        executor_warning(&config, &ctx.env),
+    ];
+    for warning in warnings.into_iter().flatten() {
         warn!("{warning}");
     }
     // Each request to OneUptime has a limit of its own; this one is for the rest.
