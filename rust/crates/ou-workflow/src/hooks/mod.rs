@@ -6,10 +6,13 @@
 //!   trigger keys of a workflow that runs with more than the default permissions
 //!   (`holdRunAsToItsHolders`): see [`WorkflowRunAsHooks`].
 //!   And the schedule of a saved workflow is checked.
+//! - `CustomRole`, before `ou-model-hooks`' hooks of the permissions a role gives: what the
+//!   workflows that run as a deleted role run as instead (`WorkflowsOfDeletedRoles`).
 //!
 //! [`register_model_hooks`] registers them, with what they need ([`WorkflowHookDeps`]), into
 //! the registry the server hands every `PgService`.
 
+mod deleted_roles;
 mod notice;
 mod run_as_holders;
 mod schedules;
@@ -21,6 +24,7 @@ use ou_db_pg::{find_table, DbError, HookRegistryError, PgHookRegistry, PgRow};
 use ou_schema_ir::PgTableDescriptor;
 use sqlx::PgPool;
 
+use deleted_roles::DeletedRoleHooks;
 use schedules::WorkflowScheduleHooks;
 
 pub use notice::{ClusterKeySource, WorkflowServiceNotice};
@@ -56,6 +60,7 @@ pub fn register_model_hooks(
         "WorkflowVariable",
         Arc::new(WorkflowVariableHooks::new(deps.clone())),
     )?;
+    registry.register("CustomRole", Arc::new(DeletedRoleHooks))?;
     // After `ou-model-hooks`' `WorkflowHooks`, which own the table and tidy what a write sends.
     registry.register_additional("Workflow", Arc::new(WorkflowRunAsHooks::new()))?;
     registry.register_additional(

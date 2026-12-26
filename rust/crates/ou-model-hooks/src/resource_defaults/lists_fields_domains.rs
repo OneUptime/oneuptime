@@ -753,13 +753,6 @@ impl ModelHooks for CustomDomainHooks {
     }
 }
 
-// ============================================================================
-// CustomRoleHooks (WorkflowsOfDeletedRoles on delete)
-// ============================================================================
-
-pub(super) const WORKFLOWS_RUN_AS_INSTEAD_KEY: &str = "workflowsRunAs";
-pub(super) const WORKFLOWS_RUN_AS_INSTEAD_ROLE_KEY: &str = "workflowsRunAsCustomRoleId";
-
 pub(super) const MONITOR_OWNER_PICKS: OwnerPicks<'static> = OwnerPicks {
     owner_user_table: "MonitorOwnerUser",
     owner_team_table: "MonitorOwnerTeam",

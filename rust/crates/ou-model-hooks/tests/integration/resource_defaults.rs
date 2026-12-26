@@ -8,7 +8,7 @@
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    CreateBy, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    CreateBy, DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy, UserPermission,
 };
 use ou_model_hooks::{
@@ -615,95 +615,6 @@ async fn resource_defaults_and_numeric_precision_round_trip() -> TestResult {
         )
         .await;
     assert!(unverified_err.is_err());
-
-    // 9. CustomRole delete with workflows running as it: refused without miscDataProps,
-    //    switches workflows to replacement role when miscDataProps specifies it.
-    let cr_table = find_table("CustomRole").ok_or("CustomRole table")?;
-    let wf_table = find_table("Workflow").ok_or("Workflow table")?;
-    let role_other = svc
-        .create(
-            cr_table,
-            obj(json!({ "projectId": project_id, "name": "Replacement Role" }))?,
-            &root,
-            Vec::new(),
-        )
-        .await?
-        .record;
-    let role_other_id = role_other["_id"]
-        .as_str()
-        .ok_or("role_other _id")?
-        .to_string();
-    let role_deleted = svc
-        .create(
-            cr_table,
-            obj(json!({ "projectId": project_id, "name": "Deleted Role" }))?,
-            &root,
-            Vec::new(),
-        )
-        .await?
-        .record;
-    let role_deleted_id = Uuid::parse_str(role_deleted["_id"].as_str().ok_or("role_deleted _id")?)?;
-    let wf = svc
-        .create(
-            wf_table,
-            obj(json!({
-                "projectId": project_id,
-                "name": "Runs As Deleted Role",
-                "isEnabled": false,
-                "runAs": "CustomRole",
-                "runAsCustomRoleId": role_deleted_id.to_string(),
-            }))?,
-            &root,
-            Vec::new(),
-        )
-        .await?
-        .record;
-    let wf_id = wf["_id"].as_str().ok_or("wf _id")?.to_string();
-
-    let mut owner_props = InteractionProps::for_user(Uuid::new_v4().to_string(), Some(&project_id));
-    owner_props.user_tenant_access_permission.insert(
-        project_id.clone(),
-        ou_db_pg::UserTenantAccessPermission {
-            permissions: vec![UserPermission::allow("ProjectOwner")],
-            is_sso_sign_in_awaited: false,
-        },
-    );
-    owner_props.current_plan = Some(ou_db_pg::PlanType::Enterprise);
-
-    let missing_choice = svc
-        .delete_by(
-            cr_table,
-            DeleteBy::by_id(role_deleted_id, owner_props.clone()),
-        )
-        .await;
-    assert!(missing_choice.is_err());
-
-    let mut del_with_choice = DeleteBy::by_id(role_deleted_id, owner_props);
-    del_with_choice.misc_data_props.insert(
-        "workflowsRunAs".to_string(),
-        Value::String("CustomRole".to_string()),
-    );
-    del_with_choice.misc_data_props.insert(
-        "workflowsRunAsCustomRoleId".to_string(),
-        Value::String(role_other_id.clone()),
-    );
-    let deleted_count = svc.delete_by(cr_table, del_with_choice).await?;
-    assert_eq!(deleted_count, 1);
-
-    let mut wf_q = Map::new();
-    wf_q.insert("_id".to_string(), Value::String(wf_id));
-    let mut wf_sel = Map::new();
-    wf_sel.insert("runAs".to_string(), Value::Bool(true));
-    wf_sel.insert("runAsCustomRoleId".to_string(), Value::Bool(true));
-    let updated_wf = svc
-        .find_by(wf_table, wf_q, Some(&wf_sel), None, 0, 1, &root, false)
-        .await?
-        .rows
-        .into_iter()
-        .next()
-        .ok_or("updated workflow")?;
-    assert_eq!(updated_wf["runAs"], json!("CustomRole"));
-    assert_eq!(updated_wf["runAsCustomRoleId"], json!(role_other_id));
 
     Ok(())
 }
