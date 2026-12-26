@@ -1357,6 +1357,7 @@ pub(super) async fn finish_private_saml_acs(
             method: PrivateSsoMethod::Saml,
             provider_id: provider.id.clone(),
         },
+        &provider.name,
     )
     .await
 }

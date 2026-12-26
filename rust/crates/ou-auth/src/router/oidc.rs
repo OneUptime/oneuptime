@@ -636,6 +636,7 @@ pub(super) async fn sign_in_with_private_oidc(
             method: PrivateSsoMethod::Oidc,
             provider_id: provider.id.clone(),
         },
+        &provider.name,
     )
     .await
 }

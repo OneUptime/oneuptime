@@ -6,6 +6,8 @@ use crate::member_set_up::{accepted_invitations_on, put_in_teams_on};
 use ou_db_pg::hooks::create_limit::{self, CreateLimit};
 use ou_db_pg::hooks::people_limit::ProjectPeopleLimit;
 use ou_db_pg::{announce_insert, announce_update, announce_upsert};
+use sqlx::postgres::PgArguments;
+use sqlx::query::Query;
 use sqlx::PgConnection;
 
 impl PgIdentityStore {
@@ -1079,7 +1081,7 @@ impl PgIdentityStore {
             .map_err(failed)?;
         write.commit().await.map_err(failed)?;
         announce_upsert(users, id, Some(&before), &written).await;
-        self.record_readers_ended(read.kind, &ended).await;
+        self.record_readers_ended(read.kind, &ended, None).await;
         Ok(Some(user))
     }
 
@@ -1113,27 +1115,16 @@ impl PgIdentityStore {
 
     pub(super) async fn pg_create_private_session(
         &self,
-        kind: PrivateResourceKind,
-        resource_id: &str,
-        user_id: &str,
+        input: &CreatePrivateSessionInput,
     ) -> Result<PrivateSessionRecord, AuthError> {
-        self.create_private_session_with_sso(kind, resource_id, user_id, None)
-            .await
-    }
-
-    pub(super) async fn pg_create_private_session_with_sso(
-        &self,
-        kind: PrivateResourceKind,
-        resource_id: &str,
-        user_id: &str,
-        sso_binding: Option<PrivateSsoBinding>,
-    ) -> Result<PrivateSessionRecord, AuthError> {
-        let (Some(resource), Some(user)) = (id_of(resource_id), id_of(user_id)) else {
+        let kind = input.kind;
+        let (Some(resource), Some(user)) = (id_of(&input.resource_id), id_of(&input.user_id))
+        else {
             return Err(AuthError::BadData(
                 "A private session's IDs must be UUIDs.".to_string(),
             ));
         };
-        let (sso_uuid, oidc_uuid) = match sso_binding.as_ref() {
+        let (sso_uuid, oidc_uuid) = match input.sso_binding.as_ref() {
             Some(PrivateSsoBinding {
                 method: PrivateSsoMethod::Saml,
                 provider_id,
@@ -1150,16 +1141,21 @@ impl PgIdentityStore {
         // that comes first (Node's `getRefreshTokenExpiryForPage`).
         let now = Utc::now();
         let mut expires_at = now + ChronoDuration::days(SESSION_IDLE_DAYS);
-        if let Some(ends_at) = self.private_session_ends_at(kind, resource_id, now).await? {
+        let ends_at = self
+            .private_session_ends_at(kind, &input.resource_id, now)
+            .await?;
+        if let Some(ends_at) = ends_at {
             expires_at = expires_at.min(ends_at);
         }
+        let additional_info = session_sign_in_info(input.sign_in.as_ref(), input.origin.as_ref());
         let sql = format!(
             r#"INSERT INTO "{sessions}" ("_id", "projectId", "{owner}", "{session_user}",
                "refreshToken", "refreshTokenExpiresAt", "lastActiveAt", "isRevoked",
-               "{sso_col}", "{oidc_col}", "version",
+               "{sso_col}", "{oidc_col}", "additionalInfo", "ipAddress", "userAgent",
+               "deviceName", "deviceType", "deviceOS", "deviceBrowser", "version",
                "createdByActorType", "createdAt", "updatedAt")
                SELECT $1, r."projectId", r."_id", $3, $4, LEAST($5, now() + {length}), now(), false,
-                      $7, $8, 1, $6, now(), now()
+                      $7, $8, $9, $10, $11, $12, $13, $14, $15, 1, $6, now(), now()
                FROM "{resource}" r WHERE r."_id" = $2
                RETURNING "_id", "{owner}" AS "resourceId", "{session_user}" AS "userId",
                "createdAt", "refreshTokenExpiresAt", "isRevoked",
@@ -1172,7 +1168,7 @@ impl PgIdentityStore {
             resource = tables.resource,
             length = tables.session_length_sql("r"),
         );
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(Uuid::new_v4())
             .bind(resource)
             .bind(user)
@@ -1181,6 +1177,8 @@ impl PgIdentityStore {
             .bind(SYSTEM_ACTOR)
             .bind(sso_uuid)
             .bind(oidc_uuid)
+            .bind(Value::Object(additional_info));
+        let row = bind_client(query, &input.client)
             .fetch_optional(&self.pool)
             .await
             .map_err(failed)?
@@ -1264,6 +1262,7 @@ impl PgIdentityStore {
         &self,
         kind: PrivateResourceKind,
         session_id: &str,
+        client: &PrivateSessionClient,
     ) -> Result<Option<PrivateSessionRecord>, AuthError> {
         let tables = private_tables(kind);
         let check_sql = format!(
@@ -1325,6 +1324,12 @@ impl PgIdentityStore {
                "refreshTokenExpiresAt" = LEAST($2, s."createdAt" + (
                    SELECT {length} FROM "{resource}" r WHERE r."_id" = s."{owner}"
                )),
+               "ipAddress" = COALESCE($4, s."ipAddress"),
+               "userAgent" = COALESCE($5, s."userAgent"),
+               "deviceName" = COALESCE($6, s."deviceName"),
+               "deviceType" = COALESCE($7, s."deviceType"),
+               "deviceOS" = COALESCE($8, s."deviceOS"),
+               "deviceBrowser" = COALESCE($9, s."deviceBrowser"),
                "lastActiveAt" = now(), "updatedAt" = now(), "version" = "version" + 1
                WHERE "_id" = $3::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
                RETURNING "_id", "{owner}" AS "resourceId", "{session_user}" AS "userId",
@@ -1338,10 +1343,11 @@ impl PgIdentityStore {
             resource = tables.resource,
             length = tables.session_length_sql("r"),
         );
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(self.hash(&renewed))
             .bind(expires_at)
-            .bind(session_id)
+            .bind(session_id);
+        let row = bind_client(query, client)
             .fetch_optional(&self.pool)
             .await
             .map_err(failed)?;
@@ -1369,13 +1375,14 @@ impl PgIdentityStore {
             .fetch_all(&self.pool)
             .await
             .map_err(failed)?;
-        self.record_readers_ended(kind, &ended).await;
+        self.record_readers_ended(kind, &ended, None).await;
         Ok(())
     }
 
     pub(super) async fn pg_revoke_private_session(
         &self,
         session_id: &str,
+        signed_out_from: Option<&str>,
     ) -> Result<bool, AuthError> {
         let Some(id) = id_of(session_id) else {
             return Ok(false);
@@ -1395,9 +1402,27 @@ impl PgIdentityStore {
                 .fetch_all(&self.pool)
                 .await
                 .map_err(failed)?;
-            self.record_readers_ended(kind, &ended).await;
+            self.record_readers_ended(kind, &ended, signed_out_from)
+                .await;
             revoked |= !ended.is_empty();
         }
         Ok(revoked)
     }
+}
+
+/// The next parameters of `query`: from where a private session is used, in the order its
+/// statements name them. What does not fit its column is shortened.
+fn bind_client<'q>(
+    query: Query<'q, Postgres, PgArguments>,
+    client: &PrivateSessionClient,
+) -> Query<'q, Postgres, PgArguments> {
+    let short = |text: &Option<String>| truncate_short_text(text.as_deref(), SHORT_TEXT_LIMIT);
+    let device = &client.device;
+    query
+        .bind(short(&client.ip_address))
+        .bind(client.user_agent.clone())
+        .bind(short(&device.device_name))
+        .bind(short(&device.device_type))
+        .bind(short(&device.device_os))
+        .bind(short(&device.device_browser))
 }

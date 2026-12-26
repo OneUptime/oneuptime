@@ -49,7 +49,7 @@ rust/crates/ou-auth/src/pg_store/sso_private.rs
   pg_consume_private_user_magic_link: UPDATE {} - Node: StatusPagePrivateUserService.consumeMagicLinkToken, raw SQL
   pg_upgrade_private_user_password_hash: UPDATE {users} - Node: DatabaseService.verifyHashedColumnValue, without hooks
   keep_private_sign_in: UPDATE {users} - Node: PrivateUserSessionServiceBase.recordSuccessfulSignIn, raw SQL
-  pg_create_private_session_with_sso: INSERT {sessions} - the sessions of private users have no workflows
+  pg_create_private_session: INSERT {sessions} - the sessions of private users have no workflows
   pg_renew_private_session: UPDATE {sessions} - the sessions of private users have no workflows
   pg_end_private_session: UPDATE {} - the sessions of private users have no workflows
   pg_revoke_all_private_sessions: UPDATE {sessions} - the sessions of private users have no workflows

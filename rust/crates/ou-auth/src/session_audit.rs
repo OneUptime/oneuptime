@@ -14,7 +14,7 @@
 //! ([`AuditEmitter::record_session_events`]): where there is no recorder nothing is read, and
 //! nothing here ever fails a sign-in or a sign-out.
 
-use crate::request_origin::{read_session_sign_in, UserAgentDevice};
+use crate::request_origin::{read_session_sign_in, SignInMethod, UserAgentDevice};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use http::{HeaderMap, HeaderValue};
@@ -215,17 +215,19 @@ fn event_of(
             .sso_project_id
             .and_then(|id| Uuid::parse_str(&id).ok());
     }
-    if kind == SessionKind::StatusPageReader && event.sign_in_method.is_none() {
-        // A reader's session names the provider that gave it.
+    if kind == SessionKind::StatusPageReader && event.sso_provider.is_none() {
+        // The provider that gave a reader's session is on it too, for one stored without how
+        // its reader signed in.
         let saml: Option<String> = row.try_get("samlProvider")?;
         let oidc: Option<String> = row.try_get("oidcProvider")?;
         let method = if saml.is_some() {
-            Some(crate::request_origin::SignInMethod::Saml)
+            Some(SignInMethod::Saml)
         } else {
-            oidc.as_ref()
-                .map(|_| crate::request_origin::SignInMethod::OpenIdConnect)
+            oidc.as_ref().map(|_| SignInMethod::OpenIdConnect)
         };
-        event.sign_in_method = method.map(|method| method.as_str().to_string());
+        event.sign_in_method = event
+            .sign_in_method
+            .or(method.map(|method| method.as_str().to_string()));
         event.sso_provider = said(saml.or(oidc));
     }
 

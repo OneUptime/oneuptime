@@ -1319,6 +1319,17 @@ pub fn build_session_additional_info(
     sign_in: Option<&SessionSignIn>,
     origin: Option<&RequestOrigin>,
 ) -> Value {
+    let mut map = session_sign_in_info(sign_in, origin);
+    map.insert("isGlobalLogin".to_string(), Value::Bool(is_global_login));
+    Value::Object(map)
+}
+
+/// What the `additionalInfo` of any session says of its sign-in: how somebody signed in, on
+/// which device and where (`toSessionSignInInfo`).
+pub(crate) fn session_sign_in_info(
+    sign_in: Option<&SessionSignIn>,
+    origin: Option<&RequestOrigin>,
+) -> Map<String, Value> {
     let mut map = Map::new();
     if let Some(sign_in) = sign_in {
         map.insert(
@@ -1381,8 +1392,7 @@ pub fn build_session_additional_info(
             map.insert("signInLocation".to_string(), Value::String(location));
         }
     }
-    map.insert("isGlobalLogin".to_string(), Value::Bool(is_global_login));
-    Value::Object(map)
+    map
 }
 
 /// Reads a confirmed `signInAgain.reauthenticatedAt` timestamp from
