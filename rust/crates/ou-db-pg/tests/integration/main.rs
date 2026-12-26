@@ -31,6 +31,7 @@ mod parent_rules;
 mod parts_of_parents;
 mod pending_invitee_profiles_live;
 mod pg_live;
+mod private_records_named;
 mod project_people;
 mod project_references;
 mod query_timeout;

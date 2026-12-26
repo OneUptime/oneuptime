@@ -2,6 +2,7 @@
 //! that opened it, and the notes that replies leave on them (`IncomingEmailOpenForEveryEmail`).
 
 use super::*;
+use ou_model_hooks::told_to_others::ToldRecord;
 
 /// The most records of a kind read for one email (`MAX_RECORDS_READ_FOR_AN_EMAIL`).
 const RECORDS_READ: i64 = 100;
@@ -41,6 +42,36 @@ impl RecordKind {
 }
 
 impl MonitorRecords {
+    /// Names those of `found` that are private by their numbers in place of their titles: the
+    /// monitor's log says what became of an email, and is read by people who may not open them.
+    async fn name_private_by_number(
+        &self,
+        kind: RecordKind,
+        found: &mut [EmailRecord],
+    ) -> Result<(), RecordsError> {
+        let ids: Vec<Uuid> = found.iter().map(|record| record.id).collect();
+        let private = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id", "{noun}Number" AS "number", "{noun}NumberWithPrefix" AS "numberWithPrefix"
+               FROM "{table}" WHERE "_id" = ANY($1) AND "isPrivate" = TRUE"#,
+            noun = kind.noun(),
+            table = kind.table(),
+        )))
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await?;
+        for row in &private {
+            let id: Uuid = row.try_get("_id")?;
+            let number: Option<i32> = row.try_get("number")?;
+            let with_prefix = non_empty(row, "numberWithPrefix")?;
+            let number = number.map(i64::from);
+            let told = ToldRecord::numbered(kind.table(), with_prefix.as_deref(), number, true);
+            for record in found.iter_mut().filter(|record| record.id == id) {
+                record.title = told.instead_of_title().unwrap_or_default();
+            }
+        }
+        Ok(())
+    }
+
     /// The monitor's `records` of `kind`, open and resolved, the newest first.
     pub(crate) async fn email_records(
         &self,
@@ -88,6 +119,7 @@ impl MonitorRecords {
                 is_open: state.is_some_and(|state| states.unresolved.contains(&state)),
             });
         }
+        self.name_private_by_number(kind, &mut found).await?;
         Ok(found)
     }
 

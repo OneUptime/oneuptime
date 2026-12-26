@@ -41,6 +41,7 @@ use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{CreateBy, DbError, InteractionProps, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_model_hooks::told_to_others::ToldRecord;
 use ou_model_hooks::DashboardUrl;
 use ou_schema_ir::PgTableDescriptor;
 use ou_workers::executors::monitor_status_follow_up::{
@@ -1120,7 +1121,8 @@ pub async fn apply_monitors_on_incident_create(
                   NULLIF("rootCause", '') AS "rootCause",
                   "createdStateLog",
                   COALESCE(NULLIF("incidentNumberWithPrefix", ''), '#' || "incidentNumber"::text,
-                           '') AS "name"
+                           '') AS "number",
+                  COALESCE("isPrivate", FALSE) AS "isPrivate"
            FROM "Incident"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
@@ -1149,14 +1151,20 @@ pub async fn apply_monitors_on_incident_create(
     let mut pauses = MonitorPauses::new(service, pool, project_id, monitor_ids.len()).await?;
     let status: Option<Uuid> = row.try_get("changeMonitorStatusToId").map_err(failed)?;
     if let Some(status) = status {
-        let name: String = row.try_get("name").map_err(failed)?;
-        let cause: Option<String> = row.try_get("rootCause").map_err(failed)?;
+        let number: String = row.try_get("number").map_err(failed)?;
+        let is_private: bool = row.try_get("isPrivate").map_err(failed)?;
+        // Whoever reads the monitor reads the cause, and its owners are told it: people who may
+        // not read a private incident.
+        let incident = ToldRecord::new("Incident", number, is_private);
+        let root_cause: Option<String> = row.try_get("rootCause").map_err(failed)?;
+        let created = || {
+            let name = incident.name();
+            format!("Status was changed because {name} was created.")
+        };
         let change = StatusChange {
-            cause: Some(cause.unwrap_or_else(|| {
-                format!("Status was changed because Incident {name} was created.")
-            })),
+            cause: Some(incident.field(root_cause).unwrap_or_else(created)),
             starts_at: declared_at,
-            log: row.try_get("createdStateLog").map_err(failed)?,
+            log: incident.field(row.try_get("createdStateLog").map_err(failed)?),
         };
         let writer = Writer::Incident(incident_id);
         if let Err(error) = pauses
