@@ -348,6 +348,28 @@ async fn a_repository_look_up_that_fails_ends_the_task_in_error_and_asks_for_no_
     Ok(())
 }
 
+/// On a machine that others use too, a link in place of the Runner's folder could lead the clone
+/// anywhere.
+#[tokio::test]
+async fn a_fix_is_not_cloned_where_the_runners_folder_is_a_link() -> TestResult {
+    let temp = TempDir::new()?;
+    let elsewhere = TempDir::new()?;
+    std::os::unix::fs::symlink(elsewhere.path(), temp.path().join("oneuptime-ai-agent"))?;
+    let mock = Mock::default();
+    pending(&mock, "FixException");
+    let outcome = run_once(&mock, temp.path()).await?;
+    assert_eq!(outcome.reported_status, "Error", "{}", mock.timeline());
+    let status = final_status(&mock);
+    let reason = status["statusMessage"].as_str().unwrap_or_default();
+    assert!(
+        reason.starts_with("Could not make a workspace for this code fix: ")
+            && reason.contains("exists but is not a directory"),
+        "{reason}"
+    );
+    assert_eq!(fs::read_dir(elsewhere.path())?.count(), 0);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_task_with_no_repository_ends_in_error_never_completed() -> TestResult {
     let temp = TempDir::new()?;

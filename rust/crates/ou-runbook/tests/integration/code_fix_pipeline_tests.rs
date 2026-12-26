@@ -22,7 +22,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -594,9 +594,15 @@ async fn poll_code_fix_work_clones_branches_commits_pushes_heartbeats_and_opens_
             "outbound request to {path} leaked repository token!"
         );
     }
-    let leftover: Vec<_> = fs::read_dir(work_tmp.path())?.collect();
-    assert!(
-        leftover.is_empty(),
+    // The folder that workspaces are made in stays, with nothing in it.
+    let workspaces = work_tmp.path().join("oneuptime-ai-agent");
+    let left: Vec<PathBuf> = fs::read_dir(work_tmp.path())?
+        .chain(fs::read_dir(&workspaces)?)
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(
+        left,
+        [workspaces],
         "ephemeral workspace and git credential directories must be cleaned up"
     );
     Ok(())

@@ -142,10 +142,8 @@ pub struct CodeFixTaskRun<'a> {
     pub log: &'a CodeFixTaskLog,
     /// Hides the run's secrets in what it says.
     pub redactor: &'a SecretRedactor,
-    /// Where its repositories are cloned.
+    /// Where its repositories are cloned, and git's sign-in helper goes for a clone or a push.
     pub workspace_dir: &'a Path,
-    /// Where git's short-lived credentials go.
-    pub temp_dir: &'a Path,
     /// Where this Runner may take a repository that is not on GitHub.
     pub git_hosts: GitHostGuard,
     /// The pull requests the run opened itself but could not record (Node's
@@ -275,7 +273,7 @@ async fn clone_for_task(
         repo,
         &token,
         run.workspace_dir,
-        run.temp_dir,
+        run.workspace_dir,
         branch,
         &run.git_hosts,
         run.redactor,
@@ -383,7 +381,7 @@ async fn verify_commit_and_push(
         token,
         cloned,
         branch,
-        run.temp_dir,
+        run.workspace_dir,
         &run.git_hosts,
         run.redactor,
     )
