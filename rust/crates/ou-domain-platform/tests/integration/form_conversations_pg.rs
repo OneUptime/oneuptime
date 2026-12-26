@@ -167,6 +167,33 @@ pub(crate) const SOMEBODY_WAITS: &str = r#"SELECT EXISTS (
 const MESSAGE_IS_STORED: &str =
     r#"SELECT EXISTS (SELECT 1 FROM "FormSubmissionMessage" WHERE "message" LIKE $1)"#;
 
+/// A reply is recorded as a person's when somebody of the team wrote it (#20511); Ann, who
+/// replies with her link, has no account.
+#[tokio::test]
+async fn a_reply_of_the_team_is_recorded_as_written_by_a_person() -> TestResult {
+    let request = ou_testkit::or_skip!(start_request().await?);
+    let reply = json!({ "message": "We are on it" });
+    request.team("reply", reply).await?;
+    let answer = json!({ "answers": { "message": "Thank you" } });
+    request
+        .follower(&request.ann, "follow-up/reply", answer)
+        .await?;
+    let written: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "message", "createdByActorType", "createdByUserId"::text
+           FROM "FormSubmissionMessage" ORDER BY "createdAt""#,
+    )
+    .fetch_all(&request.form.pool)
+    .await?;
+    let team = Some(request.user.clone());
+    let expected = [
+        ("We are on it", "User", team),
+        ("Thank you", "System", None),
+    ];
+    let expected = expected.map(|(text, by, user)| (text.to_string(), by.to_string(), user));
+    assert_eq!(written, expected);
+    Ok(())
+}
+
 /// A reply of the team waits for its private note, which may have to reach a chat first.
 /// Meanwhile Ann writes, Bob stops following and Carol is added: all of it stays.
 #[tokio::test]

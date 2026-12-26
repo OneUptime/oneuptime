@@ -157,6 +157,8 @@ async fn add_follow_up_message(
         .or_else(|| reply.get("text"))
         .and_then(Value::as_str);
     let files = reply.get("files").filter(|v| !v.is_null());
+    // The sender replies through a link, without an account.
+    let written_by = raw_staff_id.map_or(SYSTEM_ACTOR, |_| "User");
     let created_at = reply
         .get("createdAt")
         .and_then(Value::as_str)
@@ -184,7 +186,7 @@ async fn add_follow_up_message(
     .bind(author_email)
     .bind(message)
     .bind(files)
-    .bind(SYSTEM_ACTOR)
+    .bind(written_by)
     .bind(created_at)
     .execute(connection)
     .await
