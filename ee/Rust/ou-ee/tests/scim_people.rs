@@ -26,7 +26,7 @@ use ou_ee::scim::{
     build_pg_scim_identity_router, PgScimApiState, PgScimStore, ScimConnectionConfig,
     SCIM_INTERNAL_ERROR_MESSAGE,
 };
-use ou_testkit::TestPgDatabase;
+use ou_testkit::{or_skip, TestPgDatabase};
 use scim::{service, Refreshed};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -1022,6 +1022,45 @@ async fn an_address_somebody_else_takes_meanwhile_is_theirs() -> TestResult {
     Ok(())
 }
 
+/// An address that the database does not take fails the request, so that the identity provider
+/// sends it again: nobody is said to have an address that their account does not have.
+#[tokio::test]
+async fn an_address_that_could_not_be_written_fails_the_request() -> TestResult {
+    let scene = or_skip!(Scene::new(Setup::default()).await?);
+    let staff = scene.team("Staff", false).await?;
+    scene.default_team(staff).await?;
+    let ada = json!({ "userName": "ada@acme.test", "displayName": "Ada" });
+    let ada = scene.created(ada).await?;
+    let path = format!("Users/{ada}");
+    let put = json!({ "userName": "new@acme.test", "displayName": "Ada" });
+    for (first, status, address) in [
+        (
+            r#"CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
+                   AS $$ BEGIN RAISE EXCEPTION 'the database refuses this row'; END $$;
+               CREATE TRIGGER refuse BEFORE UPDATE OF email ON "User"
+                   FOR EACH ROW EXECUTE FUNCTION refuse()"#,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ada@acme.test",
+        ),
+        (
+            r#"DROP TRIGGER refuse ON "User""#,
+            StatusCode::OK,
+            "new@acme.test",
+        ),
+    ] {
+        sqlx::raw_sql(first).execute(&scene.pool).await?;
+        let (answered, answer) = scene.ask(Method::PUT, &path, Some(put.clone())).await?;
+        assert_eq!(answered, status, "{answer}");
+        if status != StatusCode::OK {
+            assert_eq!(answer["detail"], SCIM_INTERNAL_ERROR_MESSAGE);
+        }
+        let (_, kept) = scene.ask(Method::GET, &path, None).await?;
+        assert_eq!(kept["userName"], address);
+        assert_eq!(scene.address_of(ada).await?, address);
+    }
+    Ok(())
+}
+
 /// The log has a row for every request, so an admin sees whom their identity provider took out of
 /// what, and what it could not do.
 #[tokio::test]
@@ -1636,6 +1675,11 @@ async fn a_filter_compares_with_numbers_and_null() -> TestResult {
         (format!("{own}/Users"), "externalId eq null", 0),
         (format!("{own}/Users"), "userName eq Null", 0),
         (format!("{own}/Users"), "id eq null", 0),
+        (
+            format!("{own}/Users"),
+            r#"userName eq "ada@acme.test" and externalId eq null"#,
+            0,
+        ),
         (format!("{own}/Groups"), r#"displayName eq "null""#, 1),
         (format!("{own}/Groups"), "displayName eq null", 0),
         (format!("{connection}/Users"), r#"userName eq "null""#, 1),
@@ -1687,6 +1731,8 @@ async fn a_list_comes_in_pages() -> TestResult {
             ("?startIndex=0&count=0", 1, 0),
             ("?startIndex=-3&count=-1", 1, 0),
             ("?startIndex=&count=many", 1, 100),
+            // It says of itself that it sorts nothing: asked to, it lists them as ever.
+            ("?count=5&sortBy=userName", 1, 5),
         ] {
             let uri = format!("{base}/Users{asked}");
             let (status, list) = scene.ask_at(Method::GET, &uri, None).await?;
@@ -2485,9 +2531,10 @@ async fn a_change_of_the_home_address_leaves_the_one_to_sign_in_with() -> TestRe
     let Some(scene) = Scene::new(Setup::default()).await? else {
         return Ok(());
     };
-    let described = json!({ "userName": "ada", "displayName": "Ada", "emails": [
-        { "value": "ada@acme.test", "type": "work" },
-    ] });
+    let described = json!({
+        "userName": "ada", "displayName": "Ada", "name": { "givenName": "Ada" },
+        "emails": [{ "value": "ada@acme.test", "type": "work" }],
+    });
     let user = scene.created(described).await?;
     let give = |kind: &str, address: &str| {
         let path = format!(r#"emails[type eq "{kind}"].value"#);
@@ -2508,10 +2555,15 @@ async fn a_change_of_the_home_address_leaves_the_one_to_sign_in_with() -> TestRe
     assert_eq!(answer["emails"][1]["value"], "ada@new-home.test");
     assert_eq!(scene.address_of(user).await?, "countess@acme.test");
 
-    // One whose addresses are all taken away is answered without any, and keeps their account's.
-    let nothing = json!([{ "op": "remove", "path": "emails" }, { "op": "remove", "path": "name" }]);
-    let answer = scene.patched(user, nothing).await?;
-    assert_eq!((answer.get("emails"), answer.get("name")), (None, None));
+    // One whose addresses are all taken away is answered without any, and keeps their account's;
+    // nor has one a name whose every part is taken away.
+    assert_eq!(answer["name"]["givenName"], "Ada");
+    for name in ["name.givenName", "name"] {
+        let nothing =
+            json!([{ "op": "remove", "path": "emails" }, { "op": "remove", "path": name }]);
+        let answer = scene.patched(user, nothing).await?;
+        assert_eq!((answer.get("emails"), answer.get("name")), (None, None));
+    }
     assert_eq!(scene.address_of(user).await?, "countess@acme.test");
     Ok(())
 }

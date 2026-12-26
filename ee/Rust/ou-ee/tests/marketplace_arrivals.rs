@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use http_body_util::BodyExt;
 use identity::Identities;
 use ou_config::EnvSource;
@@ -130,6 +132,41 @@ async fn a_server_says_which_marketplace_it_does_not_sell_through() -> TestResul
                 "{path}"
             );
         }
+    }
+    Ok(())
+}
+
+/// Somebody whom Google Cloud sent while Google's keys cannot be read is asked to come again, and
+/// not told that their link has expired.
+#[tokio::test]
+async fn a_google_link_that_cannot_be_checked_is_not_said_to_have_expired() -> TestResult {
+    let server = EnvSource::from_pairs([
+        ("BILLING_ENABLED", "true"),
+        ("HOST", "oneuptime.example.com"),
+        (
+            "GOOGLE_CLOUD_MARKETPLACE_JWKS_URL",
+            "http://127.0.0.1:1/jwks",
+        ),
+    ]);
+    let head = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","kid":"a key"}"#);
+    for (token, says) in [
+        (
+            format!("{head}.e30.c2lnbmVk"),
+            "Something went wrong while we were reading your purchase from Google Cloud.",
+        ),
+        (
+            "no-token".to_string(),
+            "This link from Google Cloud Marketplace has expired.",
+        ),
+    ] {
+        let sent = format!("x-gcp-marketplace-token={token}");
+        let page = format!(
+            "We could not set up your Google Cloud Marketplace purchase {says} Open the product in Google Cloud Marketplace and choose Sign up with OneUptime again. Go to OneUptime"
+        );
+        assert_eq!(
+            arrive(&server, "google-cloud/signup", Some(&sent)).await?,
+            (StatusCode::BAD_REQUEST, page)
+        );
     }
     Ok(())
 }

@@ -500,6 +500,12 @@ mod tests {
                 &json!([work, mobile, { "value": new, "type": "Pager" }]),
             ),
             (
+                "replace",
+                at(r#"[value eq "+14155550103"].value"#),
+                json!(new),
+                &json!([work, mobile, { "value": new }]),
+            ),
+            (
                 "add",
                 at(r#"[type eq "fax" and primary eq true]"#),
                 json!({ "value": new, "type": "other" }),
