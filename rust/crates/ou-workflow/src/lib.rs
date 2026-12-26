@@ -34,6 +34,7 @@ pub mod json_tolerant;
 mod kept_schedules;
 pub mod live_integration;
 mod mattermost;
+mod message_settings;
 pub mod model_store;
 pub mod oauth2_token;
 mod openstack_fix;
