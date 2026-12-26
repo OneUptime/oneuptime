@@ -8,6 +8,7 @@ import {
   PERMISSION_SCOPE_FIELD_DESCRIPTION,
   PERMISSION_SCOPE_FIELD_TITLE,
   PERMISSION_SCOPE_TITLES,
+  PermissionScopeCell,
   getOfferedPermissionScopeChoices,
   getPermissionScopeCell,
   getPermissionScopeChoices,
@@ -46,7 +47,8 @@ import { FOLDED_SECTION_LINE } from "../../../UI/Components/FoldedSection/Folded
  * The stored values are PermissionScope's (All, Owned, Labels), as the API
  * and Terraform write them. What a cell says follows the server: a row is
  * narrowed by its labels whenever it has some, whatever its scope, and a
- * labels row with none reaches every resource.
+ * labels row with none reaches every resource - and so does one saved with
+ * a scope that narrows nothing of its permission.
  *
  * Both fields wait folded under the dialog's More fields line: All is what
  * most teams want, so Add a Role and Add a Permission ask for the role or
@@ -188,24 +190,29 @@ describe("the scope a row holds", () => {
 describe("what a Scope cell says", () => {
   const ops: Label = label("Ops");
   const prod: Label = label("Production");
+  // Workflows carry labels and have owners.
+  const permission: Permission = Permission.CreateWorkflow;
+  const EVERYTHING: PermissionScopeCell = {
+    title: "All resources in the project",
+    labels: [],
+  };
 
   test("All without labels: every resource", () => {
-    expect(getPermissionScopeCell({ scope: PermissionScope.All })).toEqual({
-      title: "All resources in the project",
-      labels: [],
-    });
-    expect(getPermissionScopeCell({})).toEqual({
-      title: "All resources in the project",
-      labels: [],
-    });
+    expect(
+      getPermissionScopeCell({ permission, scope: PermissionScope.All }),
+    ).toEqual(EVERYTHING);
+    expect(getPermissionScopeCell({ permission })).toEqual(EVERYTHING);
   });
 
   test("labels narrow the row whatever its stored scope, as the server narrows it", () => {
-    expect(
-      getPermissionScopeCell({ scope: PermissionScope.All, labels: [ops] }),
-    ).toEqual({ title: "Only resources with certain labels", labels: [ops] });
+    for (const scope of [undefined, PermissionScope.All]) {
+      expect(
+        getPermissionScopeCell({ permission, scope, labels: [ops] }),
+      ).toEqual({ title: "Only resources with certain labels", labels: [ops] });
+    }
     expect(
       getPermissionScopeCell({
+        permission,
         scope: PermissionScope.Labels,
         labels: [ops, prod],
       }),
@@ -218,19 +225,92 @@ describe("what a Scope cell says", () => {
   test("a labels row with no label reaches everything, and says so", () => {
     for (const labels of [[], null, undefined]) {
       expect(
-        getPermissionScopeCell({ scope: PermissionScope.Labels, labels }),
-      ).toEqual({ title: "All resources in the project", labels: [] });
+        getPermissionScopeCell({
+          permission,
+          scope: PermissionScope.Labels,
+          labels,
+        }),
+      ).toEqual(EVERYTHING);
     }
   });
 
-  test("Owned keeps its words, with any labels that also narrow it under them", () => {
-    expect(getPermissionScopeCell({ scope: PermissionScope.Owned })).toEqual({
-      title: "Only resources they own",
-      labels: [],
-    });
+  // Only owners narrow an Owned row: the server reads no labels of it.
+  test("Owned keeps its words, without the labels that do not narrow it", () => {
+    for (const labels of [undefined, [prod]]) {
+      expect(
+        getPermissionScopeCell({
+          permission,
+          scope: PermissionScope.Owned,
+          labels,
+        }),
+      ).toEqual({ title: "Only resources they own", labels: [] });
+    }
+  });
+
+  test("a scope that narrows nothing of the permission reaches everything, and says so", () => {
+    // Labels carry no labels and have no owners.
+    for (const scope of [undefined, ...Object.values(PermissionScope)]) {
+      expect(
+        getPermissionScopeCell({
+          permission: Permission.CreateProjectLabel,
+          scope,
+          labels: [ops],
+        }),
+      ).toEqual(EVERYTHING);
+    }
+
+    // A security case's notes have owners, through their case, and no labels.
+    const read: Permission = Permission.ReadSecurityCaseNote;
+
     expect(
-      getPermissionScopeCell({ scope: PermissionScope.Owned, labels: [prod] }),
-    ).toEqual({ title: "Only resources they own", labels: [prod] });
+      getPermissionScopeCell({
+        permission: read,
+        scope: PermissionScope.Labels,
+        labels: [ops],
+      }),
+    ).toEqual(EVERYTHING);
+    expect(
+      getPermissionScopeCell({ permission: read, scope: PermissionScope.Owned })
+        .title,
+    ).toBe("Only resources they own");
+  });
+
+  test("a role for the whole project is held to its labels where it is scoped to them, or has no scope", () => {
+    const role: Permission = Permission.ProjectAdmin;
+
+    for (const scope of [PermissionScope.All, PermissionScope.Owned]) {
+      expect(
+        getPermissionScopeCell({ permission: role, scope, labels: [ops] }),
+      ).toEqual(EVERYTHING);
+    }
+
+    // An API key's row has no scope.
+    for (const scope of [undefined, PermissionScope.Labels]) {
+      expect(
+        getPermissionScopeCell({ permission: role, scope, labels: [ops] }),
+      ).toEqual({ title: "Only resources with certain labels", labels: [ops] });
+    }
+  });
+
+  test("a block applies to its labels, or everywhere: no owners are read of it", () => {
+    for (const blocked of [permission, Permission.CreateProjectTeam]) {
+      for (const scope of [undefined, ...Object.values(PermissionScope)]) {
+        expect(
+          getPermissionScopeCell({
+            permission: blocked,
+            isBlock: true,
+            scope,
+            labels: [ops],
+          }),
+        ).toEqual({
+          title: "Only resources with certain labels",
+          labels: [ops],
+        });
+        expect(
+          getPermissionScopeCell({ permission: blocked, isBlock: true, scope }),
+        ).toEqual(EVERYTHING);
+      }
+    }
   });
 });
 
@@ -574,6 +654,9 @@ describe("one Scope for every permission table", () => {
         `import PermissionScopeCell from "${table.scopeCellImport}";`,
       );
       expect(source).toContain("<PermissionScopeCell");
+      expect(source).toContain('permission={item["permission"]}');
+      // A custom role takes no permission away.
+      expect(source.includes("isBlock={isBlock}")).toBe(table !== CUSTOM_ROLE);
       expect(source).not.toContain(
         "No restrictions has been applied to this permission.",
       );

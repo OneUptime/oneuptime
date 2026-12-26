@@ -498,6 +498,8 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
             // In the Scope choice's words, with the labels that narrow it.
             return (
               <PermissionScopeCell
+                permission={item["permission"]}
+                isBlock={isBlock}
                 scope={item["scope"]}
                 labels={(item["labels"] || []) as Array<Label>}
               />
