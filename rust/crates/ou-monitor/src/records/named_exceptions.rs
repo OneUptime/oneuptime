@@ -99,12 +99,27 @@ impl Judges {
     };
 }
 
-/// How often what has one fingerprint happened in the window, when last, and where that was.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// How often what has one fingerprint counts in the window, when it happened last, and where that
+/// was.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Happened {
     times: u64,
     newest: String,
     environment: String,
+    /// Whether a mobile app reported it: its crash, ANR or hang.
+    is_reported: bool,
+}
+
+impl Happened {
+    /// With what another part of the table says of it.
+    fn add(&mut self, other: Self) {
+        self.times += other.times;
+        self.is_reported |= other.is_reported;
+        if other.newest > self.newest {
+            self.newest = other.newest;
+            self.environment = other.environment;
+        }
+    }
 }
 
 /// An exception that may be listed.
@@ -333,13 +348,27 @@ impl<'a> NamedExceptions<'a> {
             let narrowed = format!(
                 r#"AND {condition} ORDER BY "{latest}" DESC, "_id" LIMIT {MAX_CANDIDATES}"#
             );
-            let rows = window.exceptions(pool, (CANDIDATE, &narrowed), happened.keys());
+            let of_window = happened.iter().map(|(one, of_it)| (one, of_it.is_reported));
+            let rows = window.exceptions(pool, (CANDIDATE, &narrowed), of_window);
             for row in rows.await? {
                 let one = Candidate::of_row(&row)?;
                 let one = one.filter(|one| candidates.iter().all(|known| known.id != one.id));
                 candidates.extend(one);
             }
         }
+        // None that is new or back for a crash of a mobile app that does not count here.
+        let of_candidates = candidates.iter().flat_map(|one| &one.fingerprints);
+        let unexplained: Vec<String> = of_candidates
+            .filter(|fingerprint| !happened.contains_key(*fingerprint))
+            .cloned()
+            .collect();
+        let elsewhere = window.reported_elsewhere(clickhouse, &unexplained).await?;
+        candidates.retain(|candidate| {
+            let mut fingerprints = candidate.fingerprints.iter();
+            let counts = fingerprints.any(|one| happened.contains_key(one));
+            let mut fingerprints = candidate.fingerprints.iter();
+            counts || !fingerprints.any(|one| elsewhere.contains(one))
+        });
         if judges == Judges::ALL {
             let fingerprints = most_frequent(&happened);
             let statement = format!("SELECT {CANDIDATE} {OF_FINGERPRINTS}");
@@ -427,31 +456,39 @@ impl<'a> NamedExceptions<'a> {
     }
 }
 
-/// What happened in the window, by fingerprint.
+/// What counts in the window, by fingerprint.
 async fn read_happened(
     clickhouse: &ClickHouseClient,
     window: &ExceptionWindow,
 ) -> Result<HashMap<String, Happened>, ClickHouseError> {
-    let statement = format!(
-        "SELECT fingerprint AS exception, count() AS times, toString(max(time)) AS newest, \
-         ifNull(argMax(environment, time), '') AS lastSeenIn \
-         FROM ExceptionItemV3 WHERE {} AND fingerprint != '' GROUP BY exception",
-        window.occurrences()
-    );
+    let statement = window.counted(|by| {
+        let selected = format!(
+            "fingerprint AS exception, count() AS times, countIf({}) AS faults, \
+             toString(max(time)) AS newest, ifNull(argMax(environment, time), '') AS lastSeenIn",
+            by.is_fault
+        );
+        (selected, "GROUP BY exception")
+    });
     let rows: Vec<Value> = clickhouse.query_json_rows(&statement).await?;
     let text = |row: &Value, name: &str| {
         let text = row.get(name).and_then(Value::as_str);
         text.unwrap_or_default().to_string()
     };
-    let happened = rows.iter().filter_map(|row| {
-        let of_it = Happened {
-            times: json_u64(row.get("times"))?,
+    let number = |row: &Value, name: &str| json_u64(row.get(name)).unwrap_or_default();
+    let mut happened: HashMap<String, Happened> = HashMap::new();
+    for row in &rows {
+        let exception = text(row, "exception");
+        if exception.is_empty() {
+            continue;
+        }
+        happened.entry(exception).or_default().add(Happened {
+            times: number(row, "times"),
             newest: text(row, "newest"),
             environment: text(row, "lastSeenIn"),
-        };
-        Some((text(row, "exception"), of_it))
-    });
-    Ok(happened.collect())
+            is_reported: number(row, "faults") > 0,
+        });
+    }
+    Ok(happened)
 }
 
 #[cfg(test)]
@@ -512,6 +549,7 @@ mod tests {
                 times: *times,
                 newest: newest.to_string(),
                 environment: environment.to_string(),
+                is_reported: false,
             };
             (fingerprint.to_string(), happened)
         };

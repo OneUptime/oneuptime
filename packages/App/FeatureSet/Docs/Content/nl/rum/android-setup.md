@@ -105,7 +105,7 @@ OpenTelemetry Android legt dit allemaal uit zichzelf vast. De apparaatattributen
 | Sessies | `session.id` op elke span en log, en `session.start`- en `session.end`-gebeurtenissen | **Traces** en **Logboeken**, gezocht met `@session.id:` |
 | Netwerkwijzigingen | Een `network.change`-gebeurtenis, en `network.connection.type` op elke span en log | **Logboeken** |
 
-Crashes en ANR's komen in **Uitzonderingen** binnen als niet-afgehandeld, gegroepeerd op hun stacktraces, met de sessie waarin ze gebeurden. De agent slaat een crash op schijf op terwijl de app sterft en verstuurt hem van daaruit, dus een crash die offline gebeurt, komt toch binnen zodra de app weer draait met een netwerk.
+Crashes en ANR's komen in **Uitzonderingen** binnen als niet-afgehandeld, gegroepeerd op hun stacktraces, met de sessie waarin ze gebeurden. De agent slaat een crash op schijf op terwijl de app sterft en verstuurt hem van daaruit, dus een crash die offline gebeurt, komt toch binnen zodra de app weer draait met een netwerk. Een [uitzonderingen-monitor](/docs/monitor/exceptions-monitor) telt een crash of een ANR wanneer hij binnenkomt, tenzij hij meer dan een dag eerder gebeurde, en de waarschuwing zegt wanneer hij gebeurde.
 
 De pagina **Overzicht** van de applicatie zet dit voor je op een rij: **Sessies**, **Crashvrije sessies**, **Crashes**, **ANR's**, **App-starts**, **Koude start (p95)** en **Bevroren frames**, en elke tegel opent de uitzonderingen, spans of gebeurtenissen die hij telt. Zolang de app geen app-starts of frames verstuurt, vertellen de bijbehorende grafieken hoe je ze aanzet. De pagina **Aanbevelingen** biedt monitors voor crashes, ANR's, trage koude starts, bevroren frames, en een app of een van zijn apparaten die stopt met rapporteren.
 

@@ -246,13 +246,13 @@ Hver binær fil gemmes efter sin UUID i 400 dage, så en udgivelse, der stadig e
 :::
 
 > [!NOTE]
-> Apple leverer først MetricKits diagnosticeringer til appen ved en senere start, med det samme på iOS 15 og nyere og én gang om dagen før det, så et nedbrud eller et hæng kan ankomme minutter eller en dag efter, at det skete, og tælles, når det ankommer. «0 nedbrud i den seneste time» på en iOS-apps oversigt er altså endnu ikke gode nyheder. En diagnosticering bærer den session, der rapporterede den, ikke den, den afsluttede.
+> Apple leverer først MetricKits diagnosticeringer til appen ved en senere start, med det samme på iOS 15 og nyere og én gang om dagen før det, så et nedbrud eller et hæng kan ankomme minutter eller en dag efter, at det skete. En [undtagelse-monitor](/docs/monitor/exceptions-monitor) tæller det, når det ankommer, medmindre det skete mere end en dag før, og advarslen siger, hvornår det skete. «0 nedbrud i den seneste time» på en iOS-apps oversigt er altså endnu ikke gode nyheder. En diagnosticering bærer den session, der rapporterede den, ikke den, den afsluttede.
 
 opentelemetry-swift registrerer intet span, når appen starter, så felterne **Appstarter** og **Koldstart (p95)** forbliver tomme, indtil din app selv registrerer et: et span med navnet `AppStart`, med `start.type` sat til `cold`, `warm` eller `hot`, fra processen starter, til den første skærm er klar.
 
 ### Når KSCrash også rapporterer et nedbrud
 
-opentelemetry-swift kan også rapportere nedbrud gennem KSCrash, som sender sin rapport som en logpost `device.crash`, næste gang appen åbnes, med tidspunktet, hvor appen gik ned. En app, der registrerer begge, rapporterer hvert nedbrud to gange: KSCrash ved næste start, MetricKit ved næste start eller op til en dag senere. OneUptime tæller et sådant nedbrud én gang: Den første rapport, der ankommer, er forekomsten, og den anden gemmes ved siden af den, i den samme undtagelse, som bevis på det samme nedbrud og tælles ikke i noget felt, diagram eller nogen monitor. Under undtagelsens **Forekomster** står der **Rapporteret to gange** ved forekomsten.
+opentelemetry-swift kan også rapportere nedbrud gennem KSCrash, som sender sin rapport som en logpost `device.crash`, næste gang appen åbnes, med tidspunktet, hvor appen gik ned. En monitor tæller nedbruddet, når det ankommer. En app, der registrerer begge, rapporterer hvert nedbrud to gange: KSCrash ved næste start, MetricKit ved næste start eller op til en dag senere. OneUptime tæller et sådant nedbrud én gang: Den første rapport, der ankommer, er forekomsten, og den anden gemmes ved siden af den, i den samme undtagelse, som bevis på det samme nedbrud og tælles ikke i noget felt, diagram eller nogen monitor. Under undtagelsens **Forekomster** står der **Rapporteret to gange** ved forekomsten.
 
 To rapporter regnes kun for ét nedbrud, når alt dette gælder:
 

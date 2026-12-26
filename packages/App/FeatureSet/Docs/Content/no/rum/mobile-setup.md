@@ -246,13 +246,13 @@ Hver binærfil beholdes etter UUID-en sin i 400 dager, så en utgivelse som fort
 :::
 
 > [!NOTE]
-> Apple gir MetricKits diagnostikk til appen ved en senere oppstart, med en gang på iOS 15 og nyere og én gang om dagen før det, så et krasj eller et heng kan komme minutter eller en dag etter at det skjedde, og telles når det kommer. "0 krasj den siste timen" på oversikten for en iOS-app er ennå ikke gode nyheter. En diagnostikk har med seg økten som rapporterte den, ikke den den avsluttet.
+> Apple gir MetricKits diagnostikk til appen ved en senere oppstart, med en gang på iOS 15 og nyere og én gang om dagen før det, så et krasj eller et heng kan komme minutter eller en dag etter at det skjedde. En [unntaksmonitor](/docs/monitor/exceptions-monitor) teller det når det kommer inn, med mindre det skjedde mer enn en dag før, og varselet sier når det skjedde. "0 krasj den siste timen" på oversikten for en iOS-app er ennå ikke gode nyheter. En diagnostikk har med seg økten som rapporterte den, ikke den den avsluttet.
 
 opentelemetry-swift registrerer ikke noe spenn når appen starter, så flisene **Appoppstarter** og **Kaldstart (p95)** forblir tomme til appen din registrerer ett: et spenn med navnet `AppStart`, med `start.type` satt til `cold`, `warm` eller `hot`, fra prosessen starter til den første skjermen er klar.
 
 ### Når KSCrash også rapporterer et krasj
 
-opentelemetry-swift kan også rapportere krasj gjennom KSCrash, som sender rapporten sin som en loggpost `device.crash` neste gang appen åpnes, med tidspunktet appen krasjet. En app som registrerer begge, rapporterer hvert krasj to ganger: KSCrash ved neste oppstart, MetricKit ved neste oppstart eller opptil en dag senere. OneUptime teller et slikt krasj én gang: Den første rapporten som kommer inn, er forekomsten, og den andre lagres ved siden av den, i det samme unntaket, som bevis på det samme krasjet, og telles ikke i noen flis, noe diagram eller noen monitor. Under unntakets **Forekomster** står det **Rapportert to ganger** ved forekomsten.
+opentelemetry-swift kan også rapportere krasj gjennom KSCrash, som sender rapporten sin som en loggpost `device.crash` neste gang appen åpnes, med tidspunktet appen krasjet. En monitor teller krasjet når det kommer inn. En app som registrerer begge, rapporterer hvert krasj to ganger: KSCrash ved neste oppstart, MetricKit ved neste oppstart eller opptil en dag senere. OneUptime teller et slikt krasj én gang: Den første rapporten som kommer inn, er forekomsten, og den andre lagres ved siden av den, i det samme unntaket, som bevis på det samme krasjet, og telles ikke i noen flis, noe diagram eller noen monitor. Under unntakets **Forekomster** står det **Rapportert to ganger** ved forekomsten.
 
 To rapporter regnes bare som ett krasj når alt dette gjelder:
 

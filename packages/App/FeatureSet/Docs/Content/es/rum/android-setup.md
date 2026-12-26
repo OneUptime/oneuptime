@@ -105,7 +105,7 @@ OpenTelemetry Android registra todo esto por su cuenta. Los atributos de disposi
 | Sesiones | `session.id` en cada span y registro, y los eventos `session.start` y `session.end` | **Trazas** y **Registros**, buscados con `@session.id:` |
 | Cambios de red | Un evento `network.change`, y `network.connection.type` en cada span y registro | **Registros** |
 
-Los fallos y los ANR llegan a **Excepciones** como no controlados, agrupados por su stack trace, con la sesión en la que ocurrieron. El agente guarda un fallo en disco mientras la aplicación muere y lo envía desde ahí, así que un fallo que ocurre sin conexión llega igualmente cuando la aplicación vuelve a ejecutarse con red.
+Los fallos y los ANR llegan a **Excepciones** como no controlados, agrupados por su stack trace, con la sesión en la que ocurrieron. El agente guarda un fallo en disco mientras la aplicación muere y lo envía desde ahí, así que un fallo que ocurre sin conexión llega igualmente cuando la aplicación vuelve a ejecutarse con red. Un [monitor de excepciones](/docs/monitor/exceptions-monitor) cuenta un fallo o un ANR cuando llega, salvo que haya ocurrido más de un día antes, y la alerta dice cuándo ocurrió.
 
 La **Vista general** de la aplicación te los resume: **Sesiones**, **Sesiones sin fallos**, **Fallos**, **ANR**, **Inicios de la aplicación**, **Inicio en frío (p95)** y **Fotogramas congelados**, y cada uno abre las excepciones, los spans o los eventos que cuenta. Mientras la aplicación no envíe inicios ni fotogramas, sus gráficos indican qué los activa. Sus **Recomendaciones** ofrecen monitores para fallos, ANR, inicios en frío lentos, fotogramas congelados, y una aplicación o uno de sus dispositivos que deja de informar.
 

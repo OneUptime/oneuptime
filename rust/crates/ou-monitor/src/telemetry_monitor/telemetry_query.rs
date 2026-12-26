@@ -2,8 +2,9 @@
 //! `packages/Common/Types/Telemetry/TelemetryQuery.ts`): their pages show those logs, spans,
 //! exceptions, security events and data points, of the window that was judged.
 //!
-//! It follows from the step and the end of the window. Only what a metric monitor narrowed its
-//! queries to is said by the check (`queryAttributes`).
+//! It follows from the step and the end of the window. The check says only what a metric monitor
+//! narrowed its queries to (`queryAttributes`), and which exceptions it counted that a mobile app
+//! reported late (`firstLateExceptionAt`, `countedFingerprints`).
 
 use super::attribute_filters::attributes_of;
 use super::exceptions::exceptions_asked_for;
@@ -65,7 +66,7 @@ pub(crate) fn telemetry_query(
     let (telemetry_type, mut query) = match monitor_type {
         monitor_type::LOGS => ("Log", logs(of("logMonitor"))),
         monitor_type::TRACES => ("Trace", spans(of("traceMonitor"))),
-        monitor_type::EXCEPTIONS => ("Exception", exceptions(of("exceptionMonitor"))),
+        monitor_type::EXCEPTIONS => ("Exception", exceptions(of("exceptionMonitor"), check)),
         monitor_type::SECURITY_EVENTS => (
             "SecurityEvent",
             security_events(of("securityEventsMonitor")),
@@ -183,7 +184,7 @@ fn spans(asked: Asked<'_>) -> Map<String, Value> {
     query
 }
 
-fn exceptions(asked: Asked<'_>) -> Map<String, Value> {
+fn exceptions(asked: Asked<'_>, check: &Value) -> Map<String, Value> {
     let seconds = asked.seconds(
         "lastXSecondsOfExceptions",
         DEFAULT_EXCEPTIONS_LOOKBACK_SECONDS,
@@ -195,6 +196,16 @@ fn exceptions(asked: Asked<'_>) -> Map<String, Value> {
         .text("message", "message")
         .window("time", seconds);
     query.extend(chosen);
+    // A crash that was reported late happened before the window. The page shows what was counted
+    // since then, and not all that happened in that time.
+    let first = check.get("firstLateExceptionAt").and_then(Value::as_str);
+    if let (Some(first), Some(window)) = (first, query.get_mut("time")) {
+        window["startValue"] = json!(first);
+        if let Some(counted) = check.get("countedFingerprints") {
+            let counted = json!({ "_type": "Includes", "value": counted });
+            query.insert("fingerprint".to_string(), counted);
+        }
+    }
     query
 }
 

@@ -629,6 +629,7 @@ impl TestCh6 {
                     "CREATE TABLE ExceptionItemV3 (
                         _id String, createdAt DateTime, projectId String, serviceId String,
                         time DateTime64(9), fingerprint String, exceptionType String,
+                        spanName Nullable(String),
                         message String, duplicateOf String, attributes Map(String, String),
                         retentionDate DateTime
                     ) ENGINE = MergeTree() ORDER BY (projectId, time)",
@@ -1291,6 +1292,7 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
                 "CREATE TABLE ExceptionItemV3 (
                     _id String, createdAt DateTime, projectId String, serviceId String,
                     time DateTime64(9), fingerprint String, exceptionType String,
+                    spanName Nullable(String),
                     message String, duplicateOf String, attributes Map(String, String),
                     retentionDate DateTime
                 ) ENGINE = MergeTree() ORDER BY (projectId, time)",

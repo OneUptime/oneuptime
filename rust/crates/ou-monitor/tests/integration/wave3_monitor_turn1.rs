@@ -494,6 +494,7 @@ impl TestClickHouse {
                         primaryEntityId String,
                         time DateTime64(9),
                         exceptionType Nullable(String),
+                        spanName Nullable(String),
                         message Nullable(String),
                         fingerprint String,
                         sessionId String,

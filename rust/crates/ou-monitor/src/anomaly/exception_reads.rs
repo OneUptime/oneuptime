@@ -3,7 +3,7 @@
 
 use super::exception_history::{earlier_weeks, ExceptionBaseline, HistoryWeek};
 use super::kept_reads::KeptReads;
-use crate::infra_scoping::ch_ts;
+use crate::telemetry_monitor::exception_arrivals::{of_weeks, Window};
 use crate::telemetry_monitor::json_f64;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::{ClickHouseClient, ClickHouseError};
@@ -213,35 +213,29 @@ impl ExceptionHistory<'_> {
 /// The `byStatus` key of the error spans in a retention setting.
 const ERROR_SPANS: &str = "2";
 
-/// The windows something was counted in, by exception when some are to be left out: their list
-/// can be longer than a statement may be.
+/// The windows something counts in, by exception when some are to be left out: their list can be
+/// longer than a statement may be.
 fn weeks_statement(
     counted: &CountedExceptions<'_>,
     weeks: &[HistoryWeek],
     window_seconds: i64,
 ) -> String {
-    let at = |ms: i64| ch_ts(DateTime::from_timestamp_millis(ms).unwrap_or_default());
-    let weeks: Vec<String> = weeks
+    let at = |ms: i64| DateTime::from_timestamp_millis(ms).unwrap_or_default();
+    let weeks: Vec<Window> = weeks
         .iter()
-        .map(|week| {
-            format!(
-                "(time >= {} AND time < {})",
-                at(week.start_ms),
-                at(week.end_ms(window_seconds))
-            )
-        })
+        .map(|week| (at(week.start_ms), at(week.end_ms(window_seconds))))
         .collect();
-    let (exception, by_exception) = if counted.left_out.is_empty() {
-        ("", "")
+    let (exception, grouped) = if counted.left_out.is_empty() {
+        ("", "GROUP BY windowIndex")
     } else {
-        (", fingerprint AS exception", ", exception")
+        (
+            ", fingerprint AS exception",
+            "GROUP BY windowIndex, exception",
+        )
     };
-    format!(
-        "SELECT intDiv(toUnixTimestamp(time), {window_seconds}) AS windowIndex{exception}, \
-                count() AS counted \
-         FROM ExceptionItemV3 WHERE {} AND ({}) \
-         GROUP BY windowIndex{by_exception} {READ_LIMITS}",
-        counted.filters,
-        weeks.join(" OR "),
-    )
+    let counts = of_weeks(counted.filters, &weeks, |by| {
+        let window = format!("intDiv({}, {window_seconds}) AS windowIndex", by.second);
+        (format!("{window}{exception}, count() AS counted"), grouped)
+    });
+    format!("{counts} {READ_LIMITS}")
 }
