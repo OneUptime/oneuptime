@@ -31,7 +31,7 @@ use ou_http_kit::cluster_key::{
 };
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{lookup_host, TcpStream};
+use tokio::net::lookup_host;
 
 use super::finding::{
     quiet_lines_of, report_finding_of, summary_of, Finding, Level, Report, Target,
@@ -655,7 +655,7 @@ async fn tcp_connect(
             }
             Err(error) => return Err(ProbeError::with_code("ENOTFOUND", error.to_string())),
         };
-        let mut stream = TcpStream::connect(addrs.as_slice())
+        let mut stream = ou_http_kit::connect_to_one_of(&addrs)
             .await
             .map_err(|error| ProbeError::with_code(io_code_of(error.kind()), error.to_string()))?;
         let Some(bytes) = hello else {

@@ -73,7 +73,7 @@ async fn a_postgresql_database_is_read_as_node_read_it() -> TestResult {
     setup.close().await;
 
     let options = PgConnectOptions::from_str(database.url())?;
-    let mut session = ReadOnlySession::open_postgres(options, SessionError::from).await?;
+    let mut session = ReadOnlySession::open_postgres(options, None, SessionError::from).await?;
 
     // The catalog: tables, the view and the partitioned table, with their columns.
     let read = read_postgres_catalog(&mut session, 5_000, 200_000, REPLICA).await?;
@@ -229,7 +229,7 @@ fn a_database_that_describes_types_without_end_is_an_error() -> TestResult {
             .host("127.0.0.1")
             .port(port)
             .ssl_mode(PgSslMode::Disable);
-        let opened = ReadOnlySession::open_postgres(options, SessionError::from).await;
+        let opened = ReadOnlySession::open_postgres(options, None, SessionError::from).await;
         let mut session = opened.map_err(Error::other)?;
         let refused = session.rows("SELECT price FROM orders", &[]).await.err();
         session.close().await;

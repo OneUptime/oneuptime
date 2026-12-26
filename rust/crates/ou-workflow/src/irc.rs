@@ -8,16 +8,13 @@
 use std::fmt::Debug;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use ou_http_kit::{node_tls_config_with, CertificateCheck, SsrfPolicy, TrustRoots};
-use rustls::pki_types::ServerName;
+use ou_http_kit::{node_tls_config_with, CertificateCheck, ClientTls, SsrfPolicy, TrustRoots};
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio_rustls::TlsConnector;
 
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::egress_target::allowed_server_addresses;
@@ -65,25 +62,18 @@ pub trait IrcTlsConnector: Send + Sync + Debug {
     ) -> io::Result<Box<dyn IrcAsyncStream>>;
 }
 
-/// Production [`IrcTlsConnector`] backed by `tokio-rustls` and `ou-http-kit`'s [`TrustRoots`].
+/// Production [`IrcTlsConnector`] with the TLS of every other connection of the server's
+/// (`ou-http-kit`).
 ///
-/// Verifies server certificates against WebPKI roots plus any configured extra CA bundle
-/// (`NODE_EXTRA_CA_CERTS` by default, or explicit [`TrustRoots`] via [`Self::with_roots`]),
-/// sends SNI for DNS hostnames and checks IP SANs without SNI for IP literals (RFC 6066),
-/// and clears HTTP ALPN protocols before the TLS handshake.
-#[derive(Clone)]
-pub struct RustlsIrcTlsConnector {
-    connector: TlsConnector,
+/// Verifies server certificates against the public roots plus any configured extra CA bundle
+/// (`NODE_EXTRA_CA_CERTS` by default, or explicit [`TrustRoots`] via [`Self::with_roots`]), and
+/// offers no protocol of HTTP's.
+#[derive(Debug, Clone)]
+pub struct KitIrcTlsConnector {
+    tls: ClientTls,
 }
 
-impl Debug for RustlsIrcTlsConnector {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RustlsIrcTlsConnector")
-            .finish_non_exhaustive()
-    }
-}
-
-impl RustlsIrcTlsConnector {
+impl KitIrcTlsConnector {
     /// Builds a TLS connector trusting this process's configured roots (WebPKI roots plus
     /// any extra CAs named by `NODE_EXTRA_CA_CERTS`).
     pub fn new() -> Result<Self, String> {
@@ -92,24 +82,19 @@ impl RustlsIrcTlsConnector {
 
     /// Builds a TLS connector trusting the certificates in `roots`.
     pub fn with_roots(roots: &TrustRoots) -> Result<Self, String> {
-        let mut config = node_tls_config_with(CertificateCheck::Required, roots)?;
-        config.alpn_protocols.clear();
-        Ok(Self {
-            connector: TlsConnector::from(Arc::new(config)),
-        })
+        let tls = node_tls_config_with(CertificateCheck::Required, roots)?.offering(&[])?;
+        Ok(Self { tls })
     }
 }
 
 #[async_trait]
-impl IrcTlsConnector for RustlsIrcTlsConnector {
+impl IrcTlsConnector for KitIrcTlsConnector {
     async fn connect(
         &self,
         server_name: &str,
         tcp: TcpStream,
     ) -> io::Result<Box<dyn IrcAsyncStream>> {
-        let tls_name = ServerName::try_from(server_name.to_owned())
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        Ok(Box::new(self.connector.connect(tls_name, tcp).await?))
+        Ok(Box::new(self.tls.connect(server_name, tcp).await?))
     }
 }
 
@@ -466,6 +451,7 @@ mod tests {
     use base64::Engine as _;
     use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
     use rustls::pki_types::PrivateKeyDer;
+    use std::sync::Arc;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
     use tokio_rustls::TlsAcceptor;
@@ -626,14 +612,14 @@ mod tests {
             ..SsrfPolicy::default()
         };
 
-        // 1. Default RustlsIrcTlsConnector rejects a server signed by an untrusted CA.
+        // 1. Default KitIrcTlsConnector rejects a server signed by an untrusted CA.
         let untrusted_acceptor = acceptor.clone();
         let reject_server = tokio::spawn(async move {
             if let Ok((stream, _)) = listener.accept().await {
                 let _ = untrusted_acceptor.accept(stream).await;
             }
         });
-        let default_connector = RustlsIrcTlsConnector::new()?;
+        let default_connector = KitIrcTlsConnector::new()?;
         let mut reject_harness = StepHarness::new();
         let base_args = json!({
             "server": "127.0.0.1",
@@ -664,7 +650,7 @@ mod tests {
             ("oneuptimebot", "k".repeat(IRC_PASSWORD_MAX_BYTES), false),
             ("tencharbot", "p".repeat(278), true),
         ];
-        let trusted_connector = RustlsIrcTlsConnector::with_roots(&trusted_roots)?;
+        let trusted_connector = KitIrcTlsConnector::with_roots(&trusted_roots)?;
 
         for (user, pass, expect_terminator) in cases {
             let case_listener = TcpListener::bind("127.0.0.1:0").await?;

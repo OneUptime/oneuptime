@@ -4,13 +4,15 @@
 //! address the egress policy allows.
 
 use crate::client::causes;
+use crate::connect::{connecting_within, resolved};
 use crate::metrics::MeasuredRequestExt;
 use crate::proxy::{ProxyConfig, ProxyNames, ProxySettingError};
 use crate::ssrf::{SsrfError, SsrfPolicy};
 use crate::tls::with_process_roots;
 use bytes::Bytes;
 use http::{HeaderMap, Method};
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use ou_connect::Whose;
+use reqwest::dns::{Name, Resolve, Resolving};
 use reqwest::{redirect, Client, Response};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -97,9 +99,8 @@ impl Resolve for GuardedResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_ascii_lowercase();
         let policy = self.policy.clone();
-        Box::pin(async move {
-            let addresses = allowed_host_addresses(&policy, &host).await?;
-            Ok(Box::new(addresses.into_iter()) as Addrs)
+        resolved(Whose::Server, async move {
+            allowed_host_addresses(&policy, &host).await
         })
     }
 }
@@ -121,23 +122,22 @@ impl GuardedClient {
         let direct_resolver = GuardedResolver {
             policy: policy.clone(),
         };
-        let direct_client = with_process_roots(Client::builder())
+        let builder = with_process_roots(Client::builder());
+        let direct_client = connecting_within(builder, idle)
             .redirect(redirect::Policy::none())
             .no_proxy()
             .read_timeout(idle)
-            .connect_timeout(idle)
             .dns_resolver(Arc::new(direct_resolver))
             .build()?;
 
         // The URL and the addresses of its host are checked before a request is handed to the
         // proxy: nothing but a proxy's own name is found from here.
-        let named = ["http", "https"].map(|scheme| proxies.proxy_of(scheme).ok().flatten());
-        let proxy_resolver = ProxyNames::of(named.iter().flatten());
+        let proxy_resolver = ProxyNames::of(&proxies.all());
         let routes = proxies.clone();
-        let proxy_client = with_process_roots(Client::builder())
+        let builder = with_process_roots(Client::builder());
+        let proxy_client = connecting_within(builder, idle)
             .redirect(redirect::Policy::none())
             .read_timeout(idle)
-            .connect_timeout(idle)
             .proxy(reqwest::Proxy::custom(move |url| {
                 routes.proxy_for(url).ok().flatten()
             }))

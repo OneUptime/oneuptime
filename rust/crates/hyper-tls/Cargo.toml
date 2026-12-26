@@ -1,0 +1,28 @@
+[package]
+name = "hyper-tls"
+description = "The interface of hyper-tls: how the server's and the probe's HTTP clients open their connections"
+# Within the 0.6 reqwest asks for: `[patch.crates-io]` puts it in place of the original.
+version = "0.6.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Features of the original that libraries switch on. Both are always on here.
+alpn = []
+vendored = []
+
+[dependencies]
+hyper.workspace = true
+hyper-util = { workspace = true, features = ["client-legacy"] }
+ou-connect.workspace = true
+tokio-native-tls = "0.3"
+tower.workspace = true
+
+[dev-dependencies]
+ou-tls = { workspace = true, features = ["testing"] }
+reqwest = { workspace = true, features = ["http2", "native-tls", "native-tls-alpn"] }
+tokio.workspace = true

@@ -21,22 +21,22 @@ use crate::backup_engine::cfg_str;
 use crate::pg_governance::entry_values::{counted, limit_text, size_of_json};
 use chrono::SecondsFormat;
 use ou_http_kit::tls::{node_tls_config, node_tls_config_trusting};
-use ou_http_kit::{certificate_name_mismatch, certificate_problem, CertificateCheck, NameMismatch};
+use ou_http_kit::{
+    certificate_name_mismatch, certificate_problem, connect_to_one_of, tls_failure_code,
+    CertificateCheck, NameMismatch,
+};
 use ou_runtime::job_places::WaitsOutside;
 use ou_security::log_parsers::js::js_len;
 use ou_security::log_parsers::json::{self, JsObject, JsValue};
 use ou_workflow::builder::graph_changes::limit_lines;
-use rustls_pki_types::ServerName;
 use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::pin;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::UdpSocket;
 use tokio::time::{sleep, timeout};
-use tokio_rustls::TlsConnector;
 
 /// Facility 13 (log audit) and severity 6 (informational).
 const PRIORITY: u8 = 13 * 8 + 6;
@@ -239,19 +239,17 @@ impl Receiver<'_> {
     /// `error` as the person who set the export up reads it, with what to change.
     fn failure(&self, error: &io::Error) -> AuditExportDeliveryError {
         let (host, target) = (self.host, format!("{}:{}", self.host, self.port));
-        let tls = error
-            .get_ref()
-            .and_then(|it| it.downcast_ref::<rustls::Error>());
         if certificate_name_mismatch(error).is_some() {
             return AuditExportDeliveryError::permanent(format!("The syslog receiver's certificate is not for {host} ({}). Use the host name the certificate names.", NameMismatch::CODE));
         }
-        if let Some(rustls::Error::InvalidCertificate(reason)) = tls {
-            let problem = certificate_problem(error).map(|it| it.code().to_string());
-            let problem = problem.unwrap_or(format!("{reason:?}"));
+        if let Some(problem) = certificate_problem(error) {
+            let problem = problem.code();
             return AuditExportDeliveryError::permanent(format!("The syslog receiver's certificate is not trusted ({problem}). If a private CA signed it, paste that CA's certificate in CA certificate."));
         }
-        if let Some(tls) = tls {
-            return AuditExportDeliveryError::permanent(format!("The TLS connection to {target} failed ({tls}). Check that the receiver takes TLS on this port."));
+        // One that ended while its TLS was being set up has another code: it was reset.
+        let tls = tls_failure_code(error).filter(|code| code.starts_with("ERR_SSL"));
+        if let Some(code) = tls {
+            return AuditExportDeliveryError::permanent(format!("The TLS connection to {target} failed ({code}). Check that the receiver takes TLS on this port."));
         }
         let code = match error.kind() {
             io::ErrorKind::ConnectionRefused => "ECONNREFUSED",
@@ -444,19 +442,17 @@ impl AuditExportDestination<'_> {
         batch: &str,
         waits: &Waits,
     ) -> io::Result<()> {
-        let mut socket = within(waits.idle, TcpStream::connect(to)).await?;
+        let mut socket = within(waits.idle, connect_to_one_of(to)).await?;
         let is_ended = if receiver.protocol == "tls" {
             let trusted = CertificateCheck::Required;
-            let config = match cfg_str(self.config, "caCertificate") {
+            let tls = match cfg_str(self.config, "caCertificate") {
                 Some(ca) => node_tls_config_trusting(trusted, ca),
                 None => node_tls_config(trusted),
             };
-            let mut config = config.map_err(io::Error::other)?;
-            // Those of HTTP, which a receiver that names its own would refuse.
-            config.alpn_protocols.clear();
-            let name = without_brackets(receiver.host).to_string();
-            let name = ServerName::try_from(name).map_err(io::Error::other)?;
-            let connecting = TlsConnector::from(Arc::new(config)).connect(name, &mut socket);
+            // No protocol is offered: a receiver that names its own would refuse those of HTTP.
+            let tls = tls.and_then(|tls| tls.offering(&[]));
+            let tls = tls.map_err(io::Error::other)?;
+            let connecting = tls.connect(without_brackets(receiver.host), &mut socket);
             let connection = within(waits.idle, connecting).await?;
             write_and_end(connection, batch, waits).await?
         } else {
@@ -480,6 +476,7 @@ mod tests {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     use serde_json::{json, Value};
     use std::error::Error;
+    use std::sync::Arc;
     use std::time::Instant;
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
@@ -565,20 +562,6 @@ mod tests {
             assert_eq!(error.message, text(&told["message"]));
             assert_eq!(json!(error.retryable), told["retryable"], "{told}");
         }
-        // A certificate that is refused for a reason Node has no code for is still no matter of
-        // trying again.
-        let receiver = Receiver {
-            host: "siem.example.com",
-            port: 6514,
-            protocol: "tls",
-        };
-        let revoked = rustls::Error::InvalidCertificate(rustls::CertificateError::Revoked);
-        let error = receiver.failure(&io::Error::other(revoked));
-        assert!(
-            error.message.contains("is not trusted (Revoked)"),
-            "{error:?}"
-        );
-        assert!(!error.retryable);
         Ok(())
     }
 
@@ -682,8 +665,16 @@ mod tests {
     }
 
     /// The certificate of a CA of the test's own, each with a name of its own, and a receiver that
-    /// shows one it signed for `names`.
+    /// shows one it signed for `names`, for the use of a server.
     fn certified(names: &[&str]) -> Result<(String, TlsAcceptor), Box<dyn Error>> {
+        certified_for(ExtendedKeyUsagePurpose::ServerAuth, names)
+    }
+
+    /// The same, with the certificate for `usage`.
+    fn certified_for(
+        usage: ExtendedKeyUsagePurpose,
+        names: &[&str],
+    ) -> Result<(String, TlsAcceptor), Box<dyn Error>> {
         let mut ca = CertificateParams::new(Vec::<String>::new())?;
         let name = format!("The CA of {}", names.join(", "));
         ca.distinguished_name.push(DnType::CommonName, name);
@@ -693,7 +684,7 @@ mod tests {
         let key = KeyPair::generate()?;
         let names: Vec<String> = names.iter().map(ToString::to_string).collect();
         let mut leaf = CertificateParams::new(names)?;
-        leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        leaf.extended_key_usages = vec![usage];
         let leaf = CertificateDer::from(leaf.signed_by(&key, &ca)?.der().to_vec());
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -825,7 +816,7 @@ mod tests {
                 .map(|it| text(&it["message"]))
         };
         let records = records_of(&node["rows"], 3);
-        let (ca, acceptor) = certified(&["localhost"])?;
+        let (_ca, acceptor) = certified(&["localhost"])?;
         let (other_ca, other) = certified(&["other.example.com"])?;
         for (acceptor, trusted, code) in [
             (
@@ -850,12 +841,21 @@ mod tests {
             assert!(receiver.got.await?.is_err(), "it was sent the entries");
         }
 
+        // One that may only be a client's is as little a matter of trying again.
+        let (ca, acceptor) = certified_for(ExtendedKeyUsagePurpose::ClientAuth, &["localhost"])?;
+        let receiver = listen(Does::Takes, Some(acceptor)).await?;
+        let config = json!({ "host": "localhost", "port": receiver.port, "caCertificate": ca });
+        let export = Export::new("syslog", config, json!({}));
+        let error = failure(export.destination().deliver(&records, false).await)?;
+        assert_eq!(error.message, "The syslog receiver's certificate is not trusted (INVALID_PURPOSE). If a private CA signed it, paste that CA's certificate in CA certificate.");
+        assert!(!error.retryable);
+
         // One that answers in plain text, and one that does not answer at all.
         for (does, starts, ends, retryable) in [
             (
                 Does::Takes,
                 "The TLS connection to 127.0.0.1:",
-                "). Check that the receiver takes TLS on this port.",
+                " failed (ERR_SSL_WRONG_VERSION_NUMBER). Check that the receiver takes TLS on this port.",
                 false,
             ),
             (

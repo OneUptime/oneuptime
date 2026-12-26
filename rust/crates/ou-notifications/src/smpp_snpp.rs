@@ -3,7 +3,7 @@
 //!
 //! Both protocols validate target host and resolved IPs against an [`SsrfPolicy`]
 //! before opening any TCP/TLS connection, never echo raw internal banners in
-//! error messages, and support TLS via `tokio-rustls`.
+//! error messages, and support TLS.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -11,10 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ou_http_kit::SsrfPolicy;
-use rustls_pki_types::ServerName;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
-use tokio_rustls::TlsConnector;
 
 use crate::smpp_encoding::{segment_sms_message, SmppEncodedMessage};
 use crate::smpp_session::{
@@ -23,7 +21,7 @@ use crate::smpp_session::{
 use crate::tries::{Failure, NotDone, WayOut};
 use crate::voice_sms::{allowed_target, target_error, TelephonyError};
 use ou_delivery_ledger::DeliveryConfig;
-use ou_http_kit::{node_tls_config, node_tls_config_trusting, CertificateCheck};
+use ou_http_kit::{connect_to_one_of, node_tls_config, node_tls_config_trusting, CertificateCheck};
 
 // ============================================================================
 // 1. SMPP v3.4 Binary PDU Encoder & Decoder (`Providers/Smpp/SmppPdu.ts`)
@@ -831,8 +829,8 @@ async fn send_snpp_page_once(
     policy: &SsrfPolicy,
     req: &SnppSendRequest,
 ) -> Result<SnppResponse, TelephonyError> {
-    let addr = resolve_validated_tcp_target(policy, &req.host, req.port, "SNPP").await?;
-    let tcp = tokio::time::timeout(req.timeout, TcpStream::connect(addr))
+    let addresses = resolve_validated_tcp_target(policy, &req.host, req.port, "SNPP").await?;
+    let tcp = tokio::time::timeout(req.timeout, connect_to_one_of(&addresses))
         .await
         .map_err(|_| {
             TelephonyError::NotReached(format!(
@@ -872,7 +870,7 @@ pub(crate) async fn resolve_validated_tcp_target(
     host: &str,
     port: u16,
     label: &str,
-) -> Result<SocketAddr, TelephonyError> {
+) -> Result<Vec<SocketAddr>, TelephonyError> {
     let host = host.trim();
     let bare = host
         .strip_prefix('[')
@@ -892,12 +890,12 @@ pub(crate) async fn resolve_validated_tcp_target(
     let (_, addresses) = allowed_target(policy, &called, &url)
         .await
         .map_err(|refusal| target_error(&refusal, refusal.words.clone()))?;
-    addresses
-        .first()
-        .map(|address| SocketAddr::new(*address, port))
-        .ok_or_else(|| {
-            TelephonyError::Validation(format!("{called} could not be resolved safely."))
-        })
+    if addresses.is_empty() {
+        let refused = format!("{called} could not be resolved safely.");
+        return Err(TelephonyError::Validation(refused));
+    }
+    let with_port = |address| SocketAddr::new(address, port);
+    Ok(addresses.into_iter().map(with_port).collect())
 }
 
 /// TLS on `tcp` to `host` as an SMPP account asks for it (Node's `tls.connect` with `ca` and
@@ -911,29 +909,19 @@ pub(crate) async fn wrap_tls_trusting(
     label: &str,
     custom_ca_pem: Option<&str>,
     check_certificate: bool,
-) -> Result<tokio_rustls::client::TlsStream<TcpStream>, TelephonyError> {
+) -> Result<ou_http_kit::TlsStream<TcpStream>, TelephonyError> {
     let check = if check_certificate {
         CertificateCheck::Required
     } else {
         CertificateCheck::Skipped
     };
-    let mut config = match custom_ca_pem.map(str::trim).filter(|pem| !pem.is_empty()) {
+    let tls = match custom_ca_pem.map(str::trim).filter(|pem| !pem.is_empty()) {
         Some(pem) => node_tls_config_trusting(check, pem),
         None => node_tls_config(check),
     }
+    .and_then(|tls| tls.offering(&[]))
     .map_err(|e| TelephonyError::NotReached(format!("{label}: TLS config failed: {e}")))?;
-    config.alpn_protocols.clear();
-    let connector = TlsConnector::from(Arc::new(config));
-    // An IPv6 address without its brackets (`cleanHost`).
-    let bare = host.trim();
-    let bare = bare
-        .strip_prefix('[')
-        .and_then(|inner| inner.strip_suffix(']'))
-        .unwrap_or(bare);
-    let server_name = ServerName::try_from(bare.to_owned()).map_err(|e| {
-        TelephonyError::Validation(format!("{label}: invalid TLS server name '{host}': {e}"))
-    })?;
-    tokio::time::timeout(timeout, connector.connect(server_name, tcp))
+    tokio::time::timeout(timeout, tls.connect(host.trim(), tcp))
         .await
         .map_err(|_| TelephonyError::NotReached(format!("{label}: TLS handshake timed out")))?
         .map_err(|e| TelephonyError::NotReached(format!("{label}: TLS handshake failed: {e}")))
@@ -975,7 +963,7 @@ mod smpp_snpp_unit_tests {
         );
         let resolved =
             resolve_validated_tcp_target(&local_policy(), "localhost", 444, "SNPP").await?;
-        assert_eq!(resolved.port(), 444);
+        assert!(resolved.iter().all(|address| address.port() == 444));
         assert_eq!(
             refusal(&local_policy(), "nonexistent.invalid")
                 .await
@@ -1098,7 +1086,7 @@ mod smpp_snpp_unit_tests {
         };
         assert!(send_snpp_page(&local_policy(), &req_closed).await.is_err());
 
-        // wrap_tls_trusting invalid server name & handshake failure/timeout
+        // A name no certificate can have, and a server that says nothing.
         let tls_listener = TcpListener::bind("127.0.0.1:0").await?;
         let tls_addr = tls_listener.local_addr()?;
         let tls_srv = tokio::spawn(async move {
@@ -1115,7 +1103,7 @@ mod smpp_snpp_unit_tests {
             true,
         )
         .await
-        .is_err_and(|e| e.to_string().contains("invalid TLS server name")));
+        .is_err_and(|e| e.to_string().contains("no certificate can name")));
 
         let tcp2 = TcpStream::connect(tls_addr).await?;
         assert!(wrap_tls_trusting(

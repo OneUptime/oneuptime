@@ -17,7 +17,7 @@ futures.workspace = true
 ou-admin.workspace = true
 ou-config.workspace = true
 ou-db-pg.workspace = true
-ou-http-kit.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
 parking_lot.workspace = true
 ou-runtime.workspace = true
 reqwest.workspace = true

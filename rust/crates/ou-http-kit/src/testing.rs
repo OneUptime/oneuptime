@@ -14,10 +14,11 @@ use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::ffi::OsString;
 use std::fmt;
 use std::io::Write;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
 /// Why a test's setup failed.
 pub type TestError = Box<dyn std::error::Error + Send + Sync>;
@@ -68,6 +69,34 @@ impl TestCa {
             .with_safe_default_protocol_versions()?
             .with_no_client_auth()
             .with_single_cert(vec![leaf.der().clone()], leaf_key)?)
+    }
+}
+
+/// An address of this machine whose port never answers, as that of a machine that is down: the
+/// queue of its listener is full, and Linux drops what more people send. It is another one than
+/// 127.0.0.1, so a server there can have the same port.
+#[derive(Debug)]
+pub struct SilentAddress {
+    address: SocketAddr,
+    _full: (TcpListener, TcpStream),
+}
+
+impl SilentAddress {
+    /// The one with this port.
+    pub async fn on(port: u16) -> std::io::Result<Self> {
+        let socket = TcpSocket::new_v4()?;
+        socket.bind(SocketAddr::from(([127, 0, 0, 2], port)))?;
+        let listener = socket.listen(0)?;
+        let address = listener.local_addr()?;
+        let queued = TcpStream::connect(address).await?;
+        Ok(Self {
+            address,
+            _full: (listener, queued),
+        })
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        self.address
     }
 }
 

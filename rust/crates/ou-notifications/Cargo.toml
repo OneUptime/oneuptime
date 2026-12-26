@@ -9,7 +9,7 @@ workspace = true
 
 [features]
 # Test doubles (`InMemoryWhatsAppStatusStore`, `NotificationRouterState::default`) excluded from production binaries.
-testkit = []
+testkit = ["dep:tokio-rustls"]
 
 [dependencies]
 async-trait.workspace = true
@@ -33,7 +33,7 @@ ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
 ou-delivery-ledger.workspace = true
-ou-http-kit.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-i18n.workspace = true
 ou-jobs.workspace = true
 ou-markdown.workspace = true
@@ -48,7 +48,6 @@ rand.workspace = true
 regex-automata.workspace = true
 reqwest.workspace = true
 resvg.workspace = true
-rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -57,7 +56,8 @@ sqlx.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tokio-rustls.workspace = true
+# The testkit's MQTT broker behind TLS.
+tokio-rustls = { workspace = true, optional = true }
 tokio-tungstenite.workspace = true
 tracing.workspace = true
 unicode-normalization.workspace = true
@@ -85,12 +85,16 @@ ou-sip-gateway.workspace = true
 # What the server prints to its log.
 ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+# Servers of every kind of TLS.
+ou-tls = { workspace = true, features = ["testing"] }
 # The job that tells a status page's subscribers: a preview is compared with what it sends.
 ou-workers = { version = "18.8.0", path = "../ou-workers" }
 rcgen.workspace = true
+rustls.workspace = true
 sha1.workspace = true
 tempfile.workspace = true
 # Tests that move the clock on rather than wait.
 tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls.workspace = true
 tower.workspace = true
 webpki-roots.workspace = true

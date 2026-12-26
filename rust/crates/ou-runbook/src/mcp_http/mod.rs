@@ -28,8 +28,9 @@ use base64::Engine as _;
 use bytes::Bytes;
 use ou_http_kit::egress::{check_address, ip_literal, BlockedAddress};
 use ou_http_kit::{
-    certificate_name_mismatch, certificate_problem, node_tls_config_with, pinned_client_direct,
-    AllowlistEntry, CertificateCheck, CertificateProblem, NameMismatch, ProxyConfig, TrustRoots,
+    causes, certificate_name_mismatch, certificate_problem, node_tls_config_with,
+    pinned_client_direct, AllowlistEntry, CertificateCheck, CertificateProblem, NameMismatch,
+    ProxyConfig, TrustRoots,
 };
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
@@ -194,7 +195,7 @@ impl<'a> Egress<'a> {
             .into_iter()
             .fold(
                 reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),
-                |builder, tls| builder.use_preconfigured_tls(tls),
+                |builder, tls| tls.onto(builder),
             );
         let proxy = self.proxies.proxy_for(url).map_err(|problem| {
             let words = format!("Could not reach the server: {problem}");
@@ -240,6 +241,9 @@ fn connection_failure(error: &(dyn StdError + 'static)) -> McpError {
     let refusal = certificate_problem(error)
         .map(|problem| match problem {
             CertificateProblem::IssuerUnknown => Err(problem.to_string()),
+            CertificateProblem::Other { code, words } if !code.starts_with("CERT_") => {
+                Err(words.to_string())
+            }
             problem => Ok(problem.code()),
         })
         .or_else(|| certificate_name_mismatch(error).map(|_| Ok(NameMismatch::CODE)));
@@ -249,9 +253,8 @@ fn connection_failure(error: &(dyn StdError + 'static)) -> McpError {
             Err(words) => format!("Could not reach the server: {words}"),
         });
     }
-    let mut cause: Option<&(dyn StdError + 'static)> = Some(error);
-    while let Some(current) = cause {
-        let io_kind = current
+    for cause in causes(error) {
+        let io_kind = cause
             .downcast_ref::<std::io::Error>()
             .map(std::io::Error::kind);
         if io_kind == Some(std::io::ErrorKind::ConnectionRefused) {
@@ -259,7 +262,7 @@ fn connection_failure(error: &(dyn StdError + 'static)) -> McpError {
         }
         // Node's ECONNRESET and EPIPE: the connection closed before the
         // answer's head or all of its body came.
-        let hung_up = current
+        let hung_up = cause
             .downcast_ref::<hyper::Error>()
             .is_some_and(hyper::Error::is_incomplete_message)
             || matches!(
@@ -273,7 +276,6 @@ fn connection_failure(error: &(dyn StdError + 'static)) -> McpError {
         if hung_up {
             return unreachable("The server closed the connection.");
         }
-        cause = current.source();
     }
     let mut words = error.to_string();
     let mut cause = error.source();
@@ -780,23 +782,41 @@ fn read_handshake(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_http_kit::node_tls_config_trusting;
+    use ou_tls::testing::{Certificate, Server, Speaks, TestError, UsedBy, Wanted, HOST};
+    use tokio::net::TcpStream;
 
-    #[test]
-    fn a_certificate_for_another_host_is_refused_as_nodes_transport_refuses_it(
-    ) -> Result<(), rustls::pki_types::InvalidDnsNameError> {
-        // Reachable only with a certificate the web PKI trusts, so made here
-        // as rustls makes it.
-        let refused =
-            rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidForNameContext {
-                expected: rustls::pki_types::ServerName::try_from("localhost")?.to_owned(),
-                presented: vec!["DnsName(\"other.test\")".to_string()],
-            });
-        let wrapped = std::io::Error::new(std::io::ErrorKind::InvalidData, refused);
-        // What Node's describeConnectionError said of it.
-        assert_eq!(
-            connection_failure(&wrapped).message,
-            "The server's TLS certificate was not accepted (ERR_TLS_CERT_ALTNAME_INVALID)."
-        );
+    /// What Node's describeConnectionError said of each refusal.
+    #[tokio::test]
+    async fn a_refused_certificate_is_told_as_nodes_transport_told_it() -> Result<(), TestError> {
+        let ca = Certificate::self_signed(Wanted::authority("Lab Root"))?;
+        let for_clients = Wanted {
+            used_by: UsedBy::Clients,
+            ..Wanted::default()
+        };
+        for (wanted, host, said) in [
+            (
+                Wanted::default(),
+                "other.example.com",
+                "The server's TLS certificate was not accepted (ERR_TLS_CERT_ALTNAME_INVALID).",
+            ),
+            (
+                for_clients,
+                HOST,
+                "Could not reach the server: unsuitable certificate purpose",
+            ),
+        ] {
+            let presents = Speaks::Tls13.server(&ca.sign(wanted)?, None)?;
+            let server = Server::answering(presents, "").await?;
+            let tls = node_tls_config_trusting(CertificateCheck::Required, &ca.pem()?)?;
+            let stream = TcpStream::connect(server.address).await?;
+            let refused = tls
+                .connect(host, stream)
+                .await
+                .err()
+                .ok_or("it was taken")?;
+            assert_eq!(connection_failure(&refused).message, said);
+        }
         Ok(())
     }
 }

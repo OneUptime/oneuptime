@@ -19,7 +19,7 @@ http.workspace = true
 md-5.workspace = true
 minijinja.workspace = true
 ou-config.workspace = true
-ou-http-kit.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-markdown.workspace = true
 ou-runtime.workspace = true
 ou-security.workspace = true

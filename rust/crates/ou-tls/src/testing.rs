@@ -11,7 +11,7 @@ use openssl::pkcs12::Pkcs12;
 use openssl::pkey::{PKey, Private};
 use openssl::rsa::Rsa;
 use openssl::ssl::{
-    select_next_proto, AlpnError, Ssl, SslContext, SslMethod, SslOptions, SslVerifyMode, SslVersion,
+    select_next_proto, AlpnError, Ssl, SslMethod, SslOptions, SslVerifyMode, SslVersion,
 };
 use openssl::stack::Stack;
 use openssl::symm::Cipher;
@@ -28,6 +28,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio_openssl::SslStream;
+
+pub use openssl::ssl::SslContext;
 
 /// Why a test's setup failed.
 pub type TestError = Box<dyn std::error::Error + Send + Sync>;

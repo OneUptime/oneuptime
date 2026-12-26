@@ -21,7 +21,7 @@ ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-delivery-ledger.workspace = true
 ou-domain-core = { version = "18.8.0", path = "../ou-domain-core" }
-ou-http-kit.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-jobs.workspace = true
 ou-kubernetes = { version = "18.8.0", path = "../ou-kubernetes" }
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }

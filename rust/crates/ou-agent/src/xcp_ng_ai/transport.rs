@@ -11,6 +11,7 @@
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
+use ou_http_kit::connect_to_one_of;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -388,24 +389,19 @@ async fn connect_tcp(hostname: &str, port: u16) -> Result<tokio::net::TcpStream,
             ))
         }
     };
-    let mut last: Option<std::io::Error> = None;
-    for address in addresses {
-        match tokio::net::TcpStream::connect(address).await {
-            Ok(stream) => return Ok(stream),
-            Err(err) => last = Some(err),
-        }
-    }
-    Err(match last {
-        Some(err) => XoTransportError::new(
-            XoTransportFailureKind::Connect,
-            format!("connect {err}"),
-            connect_code(&err),
-        ),
-        None => XoTransportError::new(
+    if addresses.is_empty() {
+        return Err(XoTransportError::new(
             XoTransportFailureKind::Connect,
             format!("getaddrinfo ENOTFOUND {hostname}"),
             Some("ENOTFOUND"),
-        ),
+        ));
+    }
+    connect_to_one_of(&addresses).await.map_err(|err| {
+        XoTransportError::new(
+            XoTransportFailureKind::Connect,
+            format!("connect {err}"),
+            connect_code(&err),
+        )
     })
 }
 

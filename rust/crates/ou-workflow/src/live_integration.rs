@@ -67,7 +67,7 @@ use crate::domain_steps::{
     OnCallPageBackend, RunbookStartBackend,
 };
 use crate::from_another_tool::{run_from_another_tool, FromAnotherToolKind};
-use crate::irc::{run_irc_send_message, IrcTlsConnector, RustlsIrcTlsConnector};
+use crate::irc::{run_irc_send_message, IrcTlsConnector, KitIrcTlsConnector};
 use crate::mattermost::{run_mattermost_send_message, MattermostSender};
 use crate::openstack_fix::{run_openstack_propose_fix, OpenStackFixProposer};
 use crate::production_verify::{run_verify_production_health, ProductionHealthReader};
@@ -402,8 +402,7 @@ impl LiveIntegrationBackend {
         let teams_cloud =
             MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
                 .unwrap_or(MicrosoftTeamsCloud::Commercial);
-        let irc_tls_connector: Option<Arc<dyn IrcTlsConnector>> = match RustlsIrcTlsConnector::new()
-        {
+        let irc_tls_connector: Option<Arc<dyn IrcTlsConnector>> = match KitIrcTlsConnector::new() {
             Ok(connector) => Some(Arc::new(connector)),
             Err(err) => {
                 tracing::error!("Failed to initialize default IRC TLS connector: {err}");
@@ -1802,7 +1801,7 @@ mod tests {
         let backend = LiveIntegrationBackend::new();
         assert!(
             backend.irc_tls_connector.is_some(),
-            "LiveIntegrationBackend::new() must provide a default RustlsIrcTlsConnector"
+            "LiveIntegrationBackend::new() must provide a default KitIrcTlsConnector"
         );
     }
 }

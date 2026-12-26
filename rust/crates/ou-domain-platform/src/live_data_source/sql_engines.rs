@@ -9,6 +9,7 @@ use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use futures::TryStreamExt as _;
 use ou_database_agent::statements::SqlReadOnlyDialect;
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
+use ou_http_kit::connect_to_one_of;
 use serde_json::{Map, Value};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow};
@@ -663,26 +664,16 @@ impl LiveDataSourceExecutor {
                 opts = opts.password(pass);
             }
         }
-        let timeout = self.connect_timeout;
-        first_answering(&ips, |ip| {
-            let opts = opts.clone().hostaddr(ip);
-            async move {
-                tokio::time::timeout(timeout, ou_postgres_relay::connect(&opts))
-                    .await
-                    .map_err(|_| sqlx::Error::PoolTimedOut)?
-            }
-        })
-        .await
-        .map_err(|err| {
-            if matches!(err, sqlx::Error::PoolTimedOut) {
-                "Connection to PostgreSQL timed out.".to_string()
-            } else {
+        let connecting = ou_postgres_relay::connect_at(&opts, &ips);
+        tokio::time::timeout(self.connect_timeout, connecting)
+            .await
+            .map_err(|_| "Connection to PostgreSQL timed out.".to_string())?
+            .map_err(|err| {
                 format!(
                     "Could not connect to PostgreSQL data source: {}",
                     sanitize_sql_error(&err.to_string(), source)
                 )
-            }
-        })
+            })
     }
 
     pub(super) async fn test_postgres(&self, source: &DataSourceRecord) -> Result<(), String> {
@@ -1006,10 +997,8 @@ impl LiveDataSourceExecutor {
             })?;
         let port = source.database_port.unwrap_or(1433);
         let ips = resolve_and_validate_host(host, port, &self.ssrf_policy).await?;
-        let validated_ip = ips
-            .first()
-            .copied()
-            .ok_or_else(|| "Could not resolve host for Microsoft SQL Server.".to_string())?;
+        let with_port = |ip| SocketAddr::new(ip, port);
+        let addresses: Vec<SocketAddr> = ips.into_iter().map(with_port).collect();
 
         let ssl_enabled = source
             .additional_options
@@ -1047,9 +1036,8 @@ impl LiveDataSourceExecutor {
             tds.trust_cert();
         }
 
-        let addr = SocketAddr::new(validated_ip, port);
         let open_fut = async {
-            let tcp = TcpStream::connect(addr)
+            let tcp = connect_to_one_of(&addresses)
                 .await
                 .map_err(|err| format!("Could not reach Microsoft SQL Server: {err}"))?;
             let _ = tcp.set_nodelay(true);

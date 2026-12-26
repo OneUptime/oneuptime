@@ -13,6 +13,8 @@ members = [
     "crates/ou-network-events",
     "crates/ou-tls",
     "crates/native-tls",
+    "crates/hyper-tls",
+    "crates/ou-connect",
     "crates/ou-http-kit",
     "crates/ou-auth",
     "crates/ou-billing",
@@ -149,7 +151,9 @@ md-5 = "0.10"
 memchr = "2"
 minijinja = { version = "2", features = ["builtins", "json", "loop_controls", "macros", "urlencode"] }
 moka = { version = "0.12", features = ["future"] }
-mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls", "dns-resolver"] }
+# ou-mongodb-relay makes the TLS. The driver only reads its settings, and reads
+# `tlsAllowInvalidHostnames` and `tlsCertificateKeyFilePassword` with these features alone.
+mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-3", "openssl-tls", "cert-key-password", "dns-resolver"] }
 moxcms = "0.8"
 # The workspace's own: see `[patch.crates-io]`.
 native-tls = "0.2"
@@ -244,6 +248,7 @@ ou-cli = { version = "18.8.0", path = "crates/ou-cli" }
 ou-code-host = { version = "18.8.0", path = "crates/ou-code-host" }
 ou-codegen = { version = "18.8.0", path = "crates/ou-codegen" }
 ou-config = { version = "18.8.0", path = "crates/ou-config" }
+ou-connect = { version = "18.8.0", path = "crates/ou-connect" }
 ou-crypto = { version = "18.8.0", path = "crates/ou-crypto" }
 ou-data-classifier = { version = "18.8.0", path = "crates/ou-data-classifier" }
 ou-data-source-reader = { version = "18.8.0", path = "crates/ou-data-source-reader" }
@@ -296,6 +301,9 @@ ou-wire = { version = "18.8.0", path = "crates/ou-wire" }
 # reqwest, sqlx, fred and tiberius make their TLS connections through this crate. The workspace's
 # makes them with ou-tls. A workspace of its own (ee/Rust) needs the same line.
 native-tls = { path = "crates/native-tls" }
+# reqwest opens the connections through this one. The workspace's tries a server's addresses as
+# ou-connect does.
+hyper-tls = { path = "crates/hyper-tls" }
 
 [profile.dev]
 # Keep file and line tables for panics and backtraces without full DWARF

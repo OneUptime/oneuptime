@@ -34,11 +34,10 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use ou_delivery_ledger::DeliveryConfig;
-use ou_http_kit::SsrfPolicy;
+use ou_http_kit::{connect_to_one_of, SsrfPolicy};
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
-use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -509,9 +508,9 @@ impl SmppSession {
         receipts: Option<Arc<dyn SmppReceipts>>,
     ) -> Result<Arc<Self>, TelephonyError> {
         let timeout = account.response_timeout;
-        let address =
+        let addresses =
             resolve_validated_tcp_target(policy, &account.host, account.port, "SMPP").await?;
-        let tcp = tokio::time::timeout(timeout, TcpStream::connect(address))
+        let tcp = tokio::time::timeout(timeout, connect_to_one_of(&addresses))
             .await
             .map_err(|_| {
                 TelephonyError::NotReached(format!(

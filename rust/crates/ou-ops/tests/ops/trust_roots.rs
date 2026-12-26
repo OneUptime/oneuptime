@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use ou_http_kit::testing::{run_again, TestCa, TestError};
 use ou_ops::http::{exchange, Request};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
@@ -48,6 +48,8 @@ async fn serve(
                 return;
             };
             if let Ok(mut tls) = acceptor.accept(tcp).await {
+                // A client takes an answer that comes before its request for a broken one.
+                let _ = tls.read(&mut [0; 1024]).await;
                 let answer =
                     "HTTP/1.1 200 OK\r\ncontent-length: 7\r\nconnection: close\r\n\r\ntrusted";
                 let _ = tls.write_all(answer.as_bytes()).await;

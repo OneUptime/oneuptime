@@ -27,7 +27,7 @@ md-5.workspace = true
 ou-config.workspace = true
 # What SIP over TLS and the callbacks trust: the web PKI's roots and the file
 # NODE_EXTRA_CA_CERTS names, as every Rust service trusts them.
-ou-http-kit.workspace = true
+ou-http-kit = { workspace = true, features = ["openssl"] }
 rand.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
@@ -38,7 +38,6 @@ sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tokio-rustls.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 uuid.workspace = true
@@ -52,3 +51,4 @@ ou-http-kit = { workspace = true, features = ["testing"] }
 # The certificate and key Asterisk's TLS transport serves (tests/asterisk.rs).
 rcgen.workspace = true
 tempfile.workspace = true
+tokio-rustls.workspace = true

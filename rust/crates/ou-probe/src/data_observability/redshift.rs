@@ -101,17 +101,14 @@ pub(super) async fn collect_redshift(
     policy: &SsrfPolicy,
 ) -> Result<TableHealthSnapshot, String> {
     let normalized = without_redshift_scheme(connection_string);
-    let mut options = postgres_options(&normalized)
+    let options = postgres_options(&normalized)
         .await
         .map_err(|e| e.to_string())?
         .application_name(APPLICATION_NAME)
         .statement_cache_capacity(0);
-    let pinned_ips = resolve_and_pin_host(options.get_host(), options.get_port(), policy).await?;
-    if let Some(&ip) = pinned_ips.first() {
-        options = options.hostaddr(ip);
-    }
-
-    let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, ou_postgres_relay::connect(&options))
+    let approved = resolve_and_pin_host(options.get_host(), options.get_port(), policy).await?;
+    let connecting = ou_postgres_relay::connect_at(&options, &approved);
+    let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
         .await
         .map_err(|_| "Connecting to Redshift timed out.".to_string())?
         .map_err(|e| postgres_error(e).to_string())?;

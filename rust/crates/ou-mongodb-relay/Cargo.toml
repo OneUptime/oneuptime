@@ -15,14 +15,13 @@ testing = []
 [dependencies]
 axum.workspace = true
 mongodb.workspace = true
-ou-http-kit.workspace = true
+ou-tls.workspace = true
 parking_lot.workspace = true
-rustls.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tokio-rustls.workspace = true
 
 [dev-dependencies]
-ou-http-kit = { workspace = true, features = ["testing"] }
 ou-mongodb-relay = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+ou-tls = { workspace = true, features = ["testing"] }
+tempfile.workspace = true

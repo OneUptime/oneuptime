@@ -160,6 +160,7 @@ async fn without_http_omits_network_globals_and_refuses_requests() {
             max_response_bytes: 1_024,
             reject_unauthorized: true,
             tls_options: Default::default(),
+            connect_within_ms: 1_000,
         })
         .await;
     assert!(matches!(bridge_err, Err(SandboxError::HttpError(_))));
