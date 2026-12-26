@@ -32,6 +32,9 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::record_defaults::told;
+use crate::shared_reads::install;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const CH_TABLES: [&str; 3] = ["MetricItemV3", "LogItemV3", "SpanItemV3"];
@@ -100,6 +103,7 @@ async fn query_resource_telemetry_strictly_scopes_metrics_logs_and_traces_per_re
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (ch_db, ch) =
         ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&CH_TABLES).await?);
+    install();
 
     let project = seed_project(&pool, "ResTelemetry").await?;
     let host_a: Uuid = sqlx::query_scalar(
@@ -671,7 +675,7 @@ async fn query_resource_telemetry_strictly_scopes_metrics_logs_and_traces_per_re
         Some("Resource not found or you do not have access to it.")
     );
 
-    // 8. Viewer RBAC enforcement: a viewer without Host read access sees "not found".
+    // 8. A viewer who may not read hosts is refused, and told of none.
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
@@ -689,21 +693,21 @@ async fn query_resource_telemetry_strictly_scopes_metrics_logs_and_traces_per_re
         },
     );
     let viewer_exec = executor.with_viewer_resource_access(service, no_host_viewer);
-    let denied = viewer_exec
-        .execute_observability_tool(
-            &pid_str,
-            "query_resource_telemetry",
-            &args_map(json!({
-                "resourceType": "Host",
-                "resourceId": host_a.to_string(),
-                "signal": "metrics",
-            })),
-        )
-        .await
-        .err();
-    assert!(
-        denied.is_some(),
-        "viewer without Host read permission must be refused"
+    let of_the_host = json!({
+        "resourceType": "Host",
+        "resourceId": host_a.to_string(),
+        "signal": "metrics",
+    });
+    let denied = told(
+        &viewer_exec,
+        project,
+        "query_resource_telemetry",
+        of_the_host,
+    )
+    .await;
+    assert_eq!(
+        denied.err().as_deref(),
+        Some("Permission denied for tool: query_resource_telemetry")
     );
 
     Ok(())

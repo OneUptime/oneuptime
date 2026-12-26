@@ -67,6 +67,7 @@ use ou_db_pg::server_products::{product_off_message, ProductKey, ServerProducts}
 use ou_db_pg::{InteractionProps, PgService};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 
 use self::args::Args;
 use self::citation::{citation, derived_target, CitationTarget};
@@ -586,6 +587,8 @@ pub(crate) struct Toolbox<'a> {
     pub(crate) api: Option<&'a dyn McpApiClient>,
     /// The telemetry's store, for what no route answers.
     pub(crate) analytics: Option<&'a AnalyticsApiState>,
+    /// The database a resource's telemetry is looked up in.
+    pub(crate) pool: Option<&'a PgPool>,
     /// The products this server switches off; all are on without it.
     pub(crate) products: Option<&'a ServerProducts>,
     /// The dashboard's address (`DashboardClientUrl`), which an answer links what it read to.
@@ -662,6 +665,7 @@ impl Toolbox<'_> {
             service: self.service,
             api: self.api,
             analytics: self.analytics,
+            pool: self.pool,
             code_commits: self.code_commits,
             code_readers: self.code_readers,
             caller,

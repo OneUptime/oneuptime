@@ -18,6 +18,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::citation::CitationTarget;
+use super::serialize::NO_ROWS;
 use super::{definition, redact_again, taken_arguments, NotRun, Tool, ToolOutput, Toolbox, TOOLS};
 use crate::api_client::{McpApiClient, McpApiResponse};
 use crate::caller::ToolCaller;
@@ -105,9 +106,9 @@ fn caller_in(project_id: Uuid, props: &InteractionProps) -> ToolCaller {
     }
 }
 
-/// What `tool` found, as the model reads it. An answer about something that is there starts with
-/// what was read, such as the window and how many there are in all: a model is told it nowhere
-/// else, and an MCP client in the citation.
+/// What `tool` found, as the model reads it. An answer starts with what was read, such as the
+/// window and how many there are in all: a model is told it nowhere else, and an MCP client in the
+/// citation. What is not there is told in words of its own, which name it already.
 fn found(tool: &Tool, title: &str, output: ToolOutput) -> ToolExecutionOutcome {
     let ToolOutput {
         result,
@@ -120,11 +121,12 @@ fn found(tool: &Tool, title: &str, output: ToolOutput) -> ToolExecutionOutcome {
     };
     let (label, _) = redact_again(named, tool.redaction);
     let (data, redactions) = redact_again(&result.text, tool.redaction);
+    let is_a_list = result.row_count > 0 || result.text.starts_with(NO_ROWS);
     ToolExecutionOutcome {
         success: true,
-        text: match target {
-            Some(_) => format!("{label}\n{data}"),
-            None => data,
+        text: match target.is_some() || is_a_list {
+            true => format!("{label}\n{data}"),
+            false => data,
         },
         row_count: Some(result.row_count),
         error_message: None,
@@ -166,9 +168,10 @@ impl SharedToolReader for SharedToolReads {
                 .as_ref()
                 .map(|telemetry| telemetry as &dyn McpApiClient),
             analytics: None,
+            pool: Some(read.pool),
             products: self.products.as_ref(),
             dashboard_base_url: None,
-            code_commits: None,
+            code_commits: read.code_commits,
             code_readers: None,
         };
         let taken = taken_arguments(definition, read.arguments);

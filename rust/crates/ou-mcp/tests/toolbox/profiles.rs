@@ -14,7 +14,7 @@ use crate::harness::{
 
 /// A sample of 10 ms of CPU time in `stack`, its leaf first, with the hash ingestion gives the
 /// stack: the routes read a profile's stacks one hash at a time.
-fn sample(project: &str, service: &str, at: DateTime<Utc>, stack: &[&str]) -> Value {
+pub(crate) fn sample(project: &str, service: &str, at: DateTime<Utc>, stack: &[&str]) -> Value {
     json!({
         "_id": Uuid::new_v4().to_string(),
         "projectId": project,
@@ -35,7 +35,7 @@ fn sample(project: &str, service: &str, at: DateTime<Utc>, stack: &[&str]) -> Va
 }
 
 /// The profile those samples are of.
-fn profile(project: &str, service: &str, at: DateTime<Utc>, samples: i64) -> Value {
+pub(crate) fn profile(project: &str, service: &str, at: DateTime<Utc>, samples: i64) -> Value {
     json!({
         "_id": Uuid::new_v4().to_string(),
         "projectId": project,

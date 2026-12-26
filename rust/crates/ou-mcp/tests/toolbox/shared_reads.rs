@@ -79,6 +79,7 @@ impl Server {
                 reads_company_ai_chats: false,
                 tool_name: tool,
                 arguments: &arguments,
+                code_commits: None,
             })
             .await)
     }
@@ -122,7 +123,7 @@ pub(crate) fn member() -> InteractionProps {
 
 /// OneUptime in a run of its own about these records, which whoever may open them reads the
 /// report of.
-fn a_run_about(records: &[(&str, &str)]) -> Result<InteractionProps, uuid::Error> {
+pub(crate) fn a_run_about(records: &[(&str, &str)]) -> Result<InteractionProps, uuid::Error> {
     let mut readers = ReadAudience::of_project(Uuid::parse_str(PROJECT_A)?);
     for (table, title) in records {
         let named = readers.named.entry((*table).to_owned()).or_default();
