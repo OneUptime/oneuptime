@@ -1,7 +1,7 @@
-//! Phase 3.4 (#13718): Source Map Upload (`POST /source-maps/v1/upload`),
-//! `ou-blob` Storage with Legacy DB Blob Fallback, and Pure-Rust Zero-Unsafe
-//! Source Map v3 VLQ Decoder & Binary-Search JS Stack-Trace Symbolicator
-//! matching `@jridgewell/trace-mapping` output byte-for-byte.
+//! Phase 3.4 (#13718): Source Map Upload (`POST /source-maps/v1/upload`), kept
+//! in PostgreSQL, and Pure-Rust Zero-Unsafe Source Map v3 VLQ Decoder &
+//! Binary-Search JS Stack-Trace Symbolicator matching
+//! `@jridgewell/trace-mapping` output byte-for-byte.
 
 use crate::auth::{
     authenticate_telemetry_token, bearer_as_sent, check_telemetry_token,
@@ -21,7 +21,6 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use ou_blob::{BlobError, BlobStore};
 use ou_model_hooks::telemetry_source_map::{
     compress_source_map_brotli, inflate_source_map_brotli, with_source_map,
 };
@@ -65,7 +64,7 @@ mod vlq_symbolicator;
 pub use vlq_symbolicator::*;
 
 // ============================================================================
-// 2. Source Map `ou-blob` Storage & Upload Route (`POST /source-maps/v1/upload`)
+// 2. Source Map Storage & Upload Route (`POST /source-maps/v1/upload`)
 // ============================================================================
 
 /// Stored metadata record for an uploaded source map.
@@ -82,34 +81,8 @@ pub struct StoredSourceMapMeta {
     pub service_version: String,
     /// Minified bundle path (e.g. `main.abc123.js`).
     pub bundle_path: String,
-    /// `ou-blob` object key where the raw map JSON is stored.
-    pub blob_key: String,
     /// Size in bytes.
     pub size_bytes: usize,
-    /// Optional legacy DB JSON string fallback (for pre-blob maps).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub legacy_db_content: Option<String>,
-}
-
-/// Computes canonical `ou-blob` storage key for a source map.
-pub fn source_map_blob_key(
-    project_id: &str,
-    service_id: &str,
-    service_version: &str,
-    bundle_path: &str,
-) -> String {
-    let safe_ver = sha256_hex(service_version.as_bytes());
-    let safe_bundle = sha256_hex(bundle_path.as_bytes());
-    format!("source-maps/{project_id}/{service_id}/{safe_ver}/{safe_bundle}.map")
-}
-
-/// Computes an immutable content-addressed `ou-blob` key for a source map (`#14396`).
-pub fn source_map_content_blob_key(
-    project_id: &str,
-    service_id: &str,
-    content_hash: &str,
-) -> String {
-    format!("source-maps/{project_id}/{service_id}/content/{content_hash}.map")
 }
 
 /// Error returned by a [`SourceMapsStore`] backend.
@@ -118,9 +91,6 @@ pub enum SourceMapStoreError {
     /// Underlying PostgreSQL failure.
     #[error("source map database error: {0}")]
     Database(String),
-    /// Underlying `ou-blob` object store failure.
-    #[error("source map blob error: {0}")]
-    Blob(#[from] BlobError),
     /// Compression or decompression failure.
     #[error("source map compression error: {0}")]
     Compression(String),
@@ -159,8 +129,6 @@ pub struct ReplaceSourceMapInput<'a> {
     pub bundle_path: &'a str,
     /// Raw JSON source map content.
     pub content: &'a Arc<String>,
-    /// Target `ou-blob` key for the uploaded source map.
-    pub blob_key: &'a str,
 }
 
 /// Pluggable persistence backend for source maps and service resolution.
@@ -187,38 +155,28 @@ pub trait SourceMapsStore: Send + Sync + std::fmt::Debug {
         input: &ReplaceSourceMapInput<'_>,
     ) -> Result<StoredSourceMapRecord, SourceMapStoreError>;
 
-    /// Loads all source map bundles for `(project_id, service_id, service_version)` from `ou-blob`,
-    /// falling back to `TelemetrySourceMapContent` (Brotli) or legacy DB content when no blob object exists.
+    /// Loads all source map bundles stored for `(project_id, service_id, service_version)`.
     async fn load_release_bundles(
         &self,
         project_id: &str,
         service_id: &str,
         service_version: &str,
     ) -> Result<Vec<SourceMapBundle>, SourceMapStoreError>;
-
-    /// Inserts a legacy DB-only metadata entry (used in unit tests to verify fallback).
-    fn insert_legacy_map(&self, _meta: StoredSourceMapMeta) {}
 }
 
 type ReleaseKey = (String, String, String);
-type ReleaseMapStore = HashMap<ReleaseKey, Vec<StoredSourceMapMeta>>;
 
 /// In-memory [`SourceMapsStore`] for unit tests and local single-node dev.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct InMemorySourceMapsStore {
-    blob_store: BlobStore,
     services: RwLock<HashMap<(String, String), String>>,
-    releases: RwLock<ReleaseMapStore>,
+    releases: RwLock<HashMap<ReleaseKey, Vec<SourceMapBundle>>>,
 }
 
 impl InMemorySourceMapsStore {
-    /// Creates an empty in-memory store writing payloads into `blob_store`.
-    pub fn new(blob_store: BlobStore) -> Self {
-        Self {
-            blob_store,
-            services: RwLock::new(HashMap::new()),
-            releases: RwLock::new(HashMap::new()),
-        }
+    /// Creates an empty in-memory store.
+    pub fn new() -> Self {
+        Self::default()
     }
 }
 
@@ -267,22 +225,7 @@ impl SourceMapsStore for InMemorySourceMapsStore {
             service_version,
             bundle_path,
             content,
-            blob_key,
         } = *input;
-        let size_bytes = content.len();
-        self.blob_store
-            .put(blob_key, Bytes::from(content.as_bytes().to_vec()))
-            .await?;
-        let meta = StoredSourceMapMeta {
-            project_id: project_id.to_string(),
-            service_id: service_id.to_string(),
-            service_name: service_name.to_string(),
-            service_version: service_version.to_string(),
-            bundle_path: bundle_path.to_string(),
-            blob_key: blob_key.to_string(),
-            size_bytes,
-            legacy_db_content: None,
-        };
         let key = (
             project_id.to_string(),
             service_id.to_string(),
@@ -292,12 +235,22 @@ impl SourceMapsStore for InMemorySourceMapsStore {
             let mut releases = self.releases.write();
             let list = releases.entry(key).or_default();
             list.retain(|existing| existing.bundle_path != bundle_path);
-            list.push(meta.clone());
+            list.push(SourceMapBundle {
+                bundle_path: bundle_path.to_string(),
+                content: content.to_string(),
+            });
         }
         // In-memory store keeps no DB row, so `_id` is empty (matching Node for an unsaved row).
         Ok(StoredSourceMapRecord {
             id: String::new(),
-            meta,
+            meta: StoredSourceMapMeta {
+                project_id: project_id.to_string(),
+                service_id: service_id.to_string(),
+                service_name: service_name.to_string(),
+                service_version: service_version.to_string(),
+                bundle_path: bundle_path.to_string(),
+                size_bytes: content.len(),
+            },
         })
     }
 
@@ -307,61 +260,25 @@ impl SourceMapsStore for InMemorySourceMapsStore {
         service_id: &str,
         service_version: &str,
     ) -> Result<Vec<SourceMapBundle>, SourceMapStoreError> {
-        let metas = self
-            .releases
-            .read()
-            .get(&(
-                project_id.to_string(),
-                service_id.to_string(),
-                service_version.to_string(),
-            ))
-            .cloned()
-            .unwrap_or_default();
-
-        let mut bundles = Vec::with_capacity(metas.len());
-        for meta in metas {
-            let content = match self.blob_store.get(&meta.blob_key).await {
-                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                Err(BlobError::NotFound(_)) => {
-                    if let Some(legacy) = meta.legacy_db_content {
-                        legacy
-                    } else {
-                        continue;
-                    }
-                }
-                Err(err) => return Err(SourceMapStoreError::Blob(err)),
-            };
-            bundles.push(SourceMapBundle {
-                bundle_path: meta.bundle_path,
-                content,
-            });
-        }
-        Ok(bundles)
-    }
-
-    fn insert_legacy_map(&self, meta: StoredSourceMapMeta) {
         let key = (
-            meta.project_id.clone(),
-            meta.service_id.clone(),
-            meta.service_version.clone(),
+            project_id.to_string(),
+            service_id.to_string(),
+            service_version.to_string(),
         );
-        self.releases.write().entry(key).or_default().push(meta);
+        Ok(self.releases.read().get(&key).cloned().unwrap_or_default())
     }
 }
 
-/// Production PostgreSQL + `ou-blob` implementation of [`SourceMapsStore`].
+/// Production PostgreSQL implementation of [`SourceMapsStore`].
 ///
 /// Resolves or creates services in `"Service"`, persists release rows in
 /// `"TelemetrySourceMap"` and deduplicated Brotli-compressed map JSON in
 /// `"TelemetrySourceMapContent"` (matching Node's `TelemetrySourceMapService`
-/// and `TelemetrySourceMapContentService`), and stores raw map payloads in
-/// `ou-blob` for fast zero-decompression reads. On read, falls back transparently
-/// from `ou-blob` to `"TelemetrySourceMapContent"` (Brotli) and legacy
-/// `"TelemetrySourceMap"."content"`.
+/// and `TelemetrySourceMapContentService`). It keeps no other copy: all that reads
+/// source maps, and all that clears them away, looks in PostgreSQL alone (#19195).
 #[derive(Debug, Clone)]
 pub struct PgSourceMapsStore {
     pool: PgPool,
-    blob_store: BlobStore,
 }
 
 /// `content` compressed as PostgreSQL keeps it.
@@ -373,19 +290,14 @@ async fn compressed(content: &Arc<String>) -> Result<Vec<u8>, SourceMapStoreErro
 }
 
 impl PgSourceMapsStore {
-    /// Creates a new PostgreSQL + `ou-blob` source maps store.
-    pub fn new(pool: PgPool, blob_store: BlobStore) -> Self {
-        Self { pool, blob_store }
+    /// Creates a new PostgreSQL source maps store.
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
     }
 
     /// Returns a reference to the PostgreSQL connection pool.
     pub fn pool(&self) -> &PgPool {
         &self.pool
-    }
-
-    /// Returns a reference to the `ou-blob` store.
-    pub fn blob_store(&self) -> &BlobStore {
-        &self.blob_store
     }
 
     async fn keep_content(
@@ -538,11 +450,9 @@ impl SourceMapsStore for PgSourceMapsStore {
             service_version,
             bundle_path,
             content,
-            blob_key: _blob_key,
         } = *input;
         let size_bytes = content.len();
         let content_hash = sha256_hex(content.as_bytes());
-        let content_blob_key = source_map_content_blob_key(project_id, service_id, &content_hash);
 
         // Collect content hashes of replaced rows so orphaned content rows can be freed after save.
         let replaced_hashes: Vec<String> = sqlx::query_scalar(
@@ -619,22 +529,6 @@ impl SourceMapsStore for PgSourceMapsStore {
             return Err(err);
         }
 
-        // Best-effort immutable content-addressed blob cache; never blocks uploads
-        // when the local container temp directory is read-only or ephemeral (`#14396`).
-        if let Err(err) = self
-            .blob_store
-            .put(&content_blob_key, Bytes::from(content.as_bytes().to_vec()))
-            .await
-        {
-            tracing::debug!(
-                project_id,
-                service_id,
-                content_blob_key,
-                error = %err,
-                "best-effort source map blob cache write failed; PostgreSQL TelemetrySourceMapContent remains authoritative"
-            );
-        }
-
         // Best-effort cleanup of replaced content hashes no longer referenced by any map row.
         let orphan_candidates: Vec<String> = replaced_hashes
             .into_iter()
@@ -652,20 +546,6 @@ impl SourceMapsStore for PgSourceMapsStore {
                     "failed to purge replaced source map content rows; daily retention sweep will collect them"
                 );
             }
-            for orphan_hash in &orphan_candidates {
-                let orphan_key = source_map_content_blob_key(project_id, service_id, orphan_hash);
-                if let Err(err) = self.blob_store.delete(&orphan_key).await {
-                    if !matches!(err, BlobError::NotFound(_)) {
-                        tracing::debug!(
-                            project_id,
-                            service_id,
-                            orphan_key,
-                            error = %err,
-                            "failed to remove orphaned source map blob cache entry"
-                        );
-                    }
-                }
-            }
         }
 
         Ok(StoredSourceMapRecord {
@@ -676,9 +556,7 @@ impl SourceMapsStore for PgSourceMapsStore {
                 service_name: service_name.to_string(),
                 service_version: service_version.to_string(),
                 bundle_path: bundle_path.to_string(),
-                blob_key: content_blob_key,
                 size_bytes,
-                legacy_db_content: None,
             },
         })
     }
@@ -691,7 +569,6 @@ impl SourceMapsStore for PgSourceMapsStore {
     ) -> Result<Vec<SourceMapBundle>, SourceMapStoreError> {
         let rows = sqlx::query(
             r#"SELECT m."bundlePath" AS bundle_path,
-                      m."contentHash" AS content_hash,
                       m."content" AS legacy_content,
                       c."compressedContent" AS compressed_content,
                       c."sizeInBytes" AS content_size
@@ -722,14 +599,10 @@ impl SourceMapsStore for PgSourceMapsStore {
             if !seen.insert(norm) {
                 continue;
             }
-            let content_hash: Option<String> = row.try_get("content_hash")?;
             let compressed: Option<Vec<u8>> = row.try_get("compressed_content")?;
             let content_size: Option<i32> = row.try_get("content_size")?;
             let legacy: Option<String> = row.try_get("legacy_content")?;
 
-            // 1. Prefer canonical PostgreSQL `TelemetrySourceMapContent` so a
-            //    stale local temp blob on one replica never shadows a fresher
-            //    upload persisted by another replica (`#14396`).
             let mut resolved: Option<String> = None;
             if let (Some(bytes), Some(sz)) = (compressed, content_size) {
                 let expected = usize::try_from(sz).unwrap_or(0);
@@ -747,64 +620,8 @@ impl SourceMapsStore for PgSourceMapsStore {
                 }
             }
 
-            // 2. Fallback to legacy inline column on `TelemetrySourceMap`.
-            if resolved.is_none() {
-                if let Some(legacy_json) = legacy {
-                    resolved = Some(legacy_json);
-                }
-            }
-
-            // 3. Fallback to content-addressed blob cache (verified against `contentHash`).
-            if resolved.is_none() {
-                if let Some(ref hash) = content_hash {
-                    let content_key = source_map_content_blob_key(project_id, service_id, hash);
-                    match self.blob_store.get(&content_key).await {
-                        Ok(bytes) if sha256_hex(&bytes) == *hash => {
-                            resolved = Some(String::from_utf8_lossy(&bytes).into_owned());
-                        }
-                        Ok(_) => {
-                            tracing::warn!(
-                                project_id,
-                                service_id,
-                                bundle_path,
-                                content_key,
-                                "content-addressed source map blob failed SHA-256 verification; ignoring"
-                            );
-                        }
-                        Err(BlobError::NotFound(_)) => {}
-                        Err(err) => return Err(SourceMapStoreError::Blob(err)),
-                    }
-                }
-            }
-
-            // 4. Final legacy unhashed blob fallback: ONLY accept if `contentHash`
-            //    is absent or matches SHA-256 so stale local temp files are never served.
-            if resolved.is_none() {
-                let legacy_key =
-                    source_map_blob_key(project_id, service_id, service_version, &bundle_path);
-                match self.blob_store.get(&legacy_key).await {
-                    Ok(bytes) => {
-                        let matches_hash = content_hash
-                            .as_deref()
-                            .is_none_or(|expected| sha256_hex(&bytes) == expected);
-                        if matches_hash {
-                            resolved = Some(String::from_utf8_lossy(&bytes).into_owned());
-                        } else {
-                            tracing::warn!(
-                                project_id,
-                                service_id,
-                                bundle_path,
-                                legacy_key,
-                                "ignoring stale legacy source map blob whose SHA-256 does not match PostgreSQL contentHash"
-                            );
-                        }
-                    }
-                    Err(BlobError::NotFound(_)) => {}
-                    Err(err) => return Err(SourceMapStoreError::Blob(err)),
-                }
-            }
-
-            if let Some(content) = resolved {
+            // Else the legacy inline column on `TelemetrySourceMap`.
+            if let Some(content) = resolved.or(legacy) {
                 bundles.push(SourceMapBundle {
                     bundle_path,
                     content,
@@ -820,8 +637,6 @@ impl SourceMapsStore for PgSourceMapsStore {
 pub struct SourceMapState {
     /// Telemetry key store (Server keys only).
     pub key_store: Arc<dyn TelemetryKeyStore>,
-    /// Blob storage backend (`ou-blob`).
-    pub blob_store: BlobStore,
     /// Maximum single source map file bytes.
     pub max_file_size_bytes: usize,
     /// Maximum files per single upload request.
@@ -835,32 +650,24 @@ pub struct SourceMapState {
 }
 
 impl SourceMapState {
-    /// Creates a new `SourceMapState` with an in-memory metadata store and default production limits.
-    pub fn new(key_store: Arc<dyn TelemetryKeyStore>, blob_store: BlobStore) -> Self {
-        let store = Arc::new(InMemorySourceMapsStore::new(blob_store.clone()));
-        Self::with_store(key_store, blob_store, store)
+    /// Creates a new `SourceMapState` with an in-memory store and default production limits.
+    pub fn new(key_store: Arc<dyn TelemetryKeyStore>) -> Self {
+        Self::with_store(key_store, Arc::new(InMemorySourceMapsStore::new()))
     }
 
-    /// Creates a production `SourceMapState` backed by PostgreSQL (`Service`, `TelemetrySourceMap`,
-    /// `TelemetrySourceMapContent`) and `ou-blob`.
-    pub fn postgres(
-        key_store: Arc<dyn TelemetryKeyStore>,
-        blob_store: BlobStore,
-        pool: PgPool,
-    ) -> Self {
-        let store = Arc::new(PgSourceMapsStore::new(pool, blob_store.clone()));
-        Self::with_store(key_store, blob_store, store)
+    /// Creates a production `SourceMapState` backed by PostgreSQL (`Service`, `TelemetrySourceMap`
+    /// and `TelemetrySourceMapContent`).
+    pub fn postgres(key_store: Arc<dyn TelemetryKeyStore>, pool: PgPool) -> Self {
+        Self::with_store(key_store, Arc::new(PgSourceMapsStore::new(pool)))
     }
 
     /// Creates a `SourceMapState` with an explicit [`SourceMapsStore`] backend.
     pub fn with_store(
         key_store: Arc<dyn TelemetryKeyStore>,
-        blob_store: BlobStore,
         store: Arc<dyn SourceMapsStore>,
     ) -> Self {
         Self {
             key_store,
-            blob_store,
             max_file_size_bytes: DEFAULT_MAX_SOURCE_MAP_FILE_BYTES,
             max_files_per_request: DEFAULT_MAX_FILES_PER_REQUEST,
             max_maps_per_release: DEFAULT_MAX_MAPS_PER_RELEASE,
@@ -889,30 +696,8 @@ impl SourceMapState {
         &self.store
     }
 
-    /// Inserts a legacy DB-backed source map entry (without `ou-blob` object) to verify fallback.
-    pub fn insert_legacy_map(&self, meta: StoredSourceMapMeta) {
-        self.store.insert_legacy_map(meta);
-    }
-
-    /// Loads all `SourceMapBundle`s for a release from `ou-blob`, transparently falling back
-    /// to PostgreSQL `TelemetrySourceMapContent` or `legacy_db_content` when no blob object exists.
+    /// Loads all `SourceMapBundle`s stored for a release.
     pub async fn load_release_bundles(
-        &self,
-        project_id: &str,
-        service_id: &str,
-        service_version: &str,
-    ) -> Result<Vec<SourceMapBundle>, BlobError> {
-        self.store
-            .load_release_bundles(project_id, service_id, service_version)
-            .await
-            .map_err(|err| match err {
-                SourceMapStoreError::Blob(blob_err) => blob_err,
-                other => BlobError::Storage(other.to_string()),
-            })
-    }
-
-    /// Typed variant of [`Self::load_release_bundles`] preserving database and compression errors.
-    pub async fn load_release_bundles_checked(
         &self,
         project_id: &str,
         service_id: &str,
@@ -1219,12 +1004,6 @@ async fn upload_source_maps(
 
     let mut saved_records = Vec::with_capacity(validated.len());
     for (bundle_path, content) in validated {
-        let blob_key = source_map_blob_key(
-            &policy.project_id,
-            &service_id,
-            &service_version,
-            &bundle_path,
-        );
         match state
             .store
             .replace_source_map(&ReplaceSourceMapInput {
@@ -1234,7 +1013,6 @@ async fn upload_source_maps(
                 service_version: &service_version,
                 bundle_path: &bundle_path,
                 content: &content,
-                blob_key: &blob_key,
             })
             .await
         {
@@ -1307,7 +1085,6 @@ mod tests {
     use crate::auth::{InMemoryTelemetryKeyStore, KeyType, TelemetryKeyPolicy};
     use axum::body::Body;
     use axum::http::{Method, Request};
-    use ou_blob::BlobBackendConfig;
     use tower::ServiceExt;
 
     #[derive(Debug)]
@@ -1405,10 +1182,6 @@ mod tests {
              --{boundary}--\r\n"
         );
 
-        let dir = tempfile::tempdir()?;
-        let blob = BlobStore::from_config(&BlobBackendConfig::LocalFs {
-            root_dir: dir.path().to_path_buf(),
-        })?;
         for (stage, existing, max_maps, expected) in [
             (1u8, vec![], 10usize, StatusCode::SERVICE_UNAVAILABLE),
             (2, vec![], 10, StatusCode::SERVICE_UNAVAILABLE),
@@ -1419,7 +1192,7 @@ mod tests {
                 fail_stage: stage,
                 existing_paths: existing,
             });
-            let mut st = SourceMapState::with_store(keys.clone(), blob.clone(), store);
+            let mut st = SourceMapState::with_store(keys.clone(), store);
             st.max_maps_per_release = max_maps;
             let app = router(st);
             let req = Request::builder()

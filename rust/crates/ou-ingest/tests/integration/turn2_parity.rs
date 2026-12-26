@@ -21,7 +21,6 @@ use chrono::{DateTime, Utc};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use http_body_util::BodyExt;
-use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::LockLease;
 use ou_db_ch::{IngestBuffer, WalConfig};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
@@ -260,8 +259,7 @@ async fn issue_14001_live_queue_shedder_drives_compatible_and_secondary_routes_a
     assert_eq!(st, StatusCode::OK);
 
     // Source maps ingestion-disabled fast-path returns 200 {} without auth
-    let sm_state = SourceMapState::new(store, BlobStore::from_config(&BlobBackendConfig::Memory)?)
-        .with_ingestion_disabled(true);
+    let sm_state = SourceMapState::new(store).with_ingestion_disabled(true);
     let sm_app = source_maps::router(sm_state);
     let (st, _, b) = send(
         &sm_app,
@@ -1338,10 +1336,7 @@ async fn issue_14129_unexplained_500_attaches_validated_request_id_reference_acr
     state.key_store = failing_keys.clone();
     let compat_app = compatible::router(state.clone());
     let sec_app = secondary::router(state);
-    let sm_app = source_maps::router(SourceMapState::new(
-        failing_keys,
-        BlobStore::from_config(&BlobBackendConfig::Memory)?,
-    ));
+    let sm_app = source_maps::router(SourceMapState::new(failing_keys));
     let closed_pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
     closed_pool.close().await;

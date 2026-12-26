@@ -1,16 +1,15 @@
-//! Live PostgreSQL + Valkey + `ou-blob` integration tests for `ou-ingest`
+//! Live PostgreSQL + Valkey integration tests for `ou-ingest`
 //! production stores (`PgSourceMapsStore`, `PgDsymStore`, `CacheDedupStore`,
 //! and `PgSecondaryFeedStore`).
 
 use async_trait::async_trait;
-use axum::body::{to_bytes, Body, Bytes};
+use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use axum::response::Response;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use hmac::{Hmac, Mac};
-use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::testing::each_server_cache;
 use ou_cache::{LocalCacheBackend, ServerCache};
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
@@ -23,13 +22,10 @@ use ou_ingest::dsym::{encode_apple_symbols, lookup_apple_symbol, DsymStoreBacken
 use ou_ingest::kubernetes_cost::find_or_create_cluster;
 use ou_ingest::secondary;
 use ou_ingest::secondary_stores::{DataPipelineFirstSeen, DedupNamespace, PgSecondaryFeedStore};
-use ou_ingest::source_maps::{
-    self, source_map_blob_key, source_map_content_blob_key, SourceMapState,
-    DEFAULT_MAX_MAPS_PER_RELEASE,
-};
+use ou_ingest::source_maps::{self, SourceMapState, DEFAULT_MAX_MAPS_PER_RELEASE};
 use ou_ingest::wire::{ProtoReader, ProtoWriter};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use sqlx::{PgPool, Row};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -105,7 +101,7 @@ async fn response_json(
 }
 
 #[tokio::test]
-async fn pg_source_maps_store_persists_services_releases_brotli_and_blob_fallback() -> TestResult {
+async fn pg_source_maps_store_persists_services_releases_and_brotli_content() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = insert_project(&pool, false).await?;
     let project_str = project_id.to_string();
@@ -118,14 +114,12 @@ async fn pg_source_maps_store_persists_services_releases_brotli_and_blob_fallbac
         secret,
     ));
 
-    let blob_store = BlobStore::from_config(&BlobBackendConfig::Memory)?;
-    let mut sm_state =
-        SourceMapState::postgres(key_store.clone(), blob_store.clone(), pool.clone());
+    let mut sm_state = SourceMapState::postgres(key_store.clone(), pool.clone());
     assert_eq!(sm_state.max_maps_per_release, DEFAULT_MAX_MAPS_PER_RELEASE);
     sm_state.max_maps_per_release = 2;
     let app = source_maps::router(sm_state.clone());
 
-    // 1. Upload initial bundle -> creates Service, TelemetrySourceMap, TelemetrySourceMapContent, and blob.
+    // 1. Upload initial bundle -> creates Service, TelemetrySourceMap and TelemetrySourceMapContent.
     let boundary = "----ou-test-sm";
     let body = build_multipart_source_map(
         boundary,
@@ -203,7 +197,7 @@ async fn pg_source_maps_store_persists_services_releases_brotli_and_blob_fallbac
     .await?;
     assert_eq!(content_rows, 1);
 
-    // 2. Load from ou-blob works.
+    // 2. The release's map is read from the Brotli-compressed TelemetrySourceMapContent.
     let bundles = sm_state
         .load_release_bundles(&project_str, &service_id, "1.2.3")
         .await?;
@@ -211,17 +205,7 @@ async fn pg_source_maps_store_persists_services_releases_brotli_and_blob_fallbac
     assert_eq!(bundles[0].bundle_path, "main.abc.js");
     assert_eq!(bundles[0].content, VALID_SOURCE_MAP_A);
 
-    // 3. Delete the content-addressed blob from ou-blob -> transparently reads from Brotli-compressed TelemetrySourceMapContent!
-    let hash_a = hex::encode(Sha256::digest(VALID_SOURCE_MAP_A.as_bytes()));
-    let bkey = source_map_content_blob_key(&project_str, &service_id, &hash_a);
-    blob_store.delete(&bkey).await?;
-    let bundles_from_pg = sm_state
-        .load_release_bundles(&project_str, &service_id, "1.2.3")
-        .await?;
-    assert_eq!(bundles_from_pg.len(), 1);
-    assert_eq!(bundles_from_pg[0].content, VALID_SOURCE_MAP_A);
-
-    // 4. Re-upload the same bundle with new content -> replaces row & purges orphaned TelemetrySourceMapContent!
+    // 3. Re-upload the same bundle with new content -> replaces row & purges orphaned TelemetrySourceMapContent!
     let replace_body = build_multipart_source_map(
         boundary,
         "web-frontend",
@@ -258,7 +242,7 @@ async fn pg_source_maps_store_persists_services_releases_brotli_and_blob_fallbac
         "orphaned content hash should be pruned"
     );
 
-    // 5. Per-release ceiling (max = 2) allows 2nd distinct bundle, refuses 3rd.
+    // 4. Per-release ceiling (max = 2) allows 2nd distinct bundle, refuses 3rd.
     let second_body = build_multipart_source_map(
         boundary,
         "web-frontend",
@@ -302,7 +286,7 @@ async fn pg_source_maps_store_persists_services_releases_brotli_and_blob_fallbac
         .await?;
     assert_eq!(resp4.status(), StatusCode::BAD_REQUEST);
 
-    // 6. Legacy DB text column fallback (pre-contentHash row with no blob and no content row).
+    // 5. Legacy DB text column fallback (pre-contentHash row with no content row).
     sqlx::query(
         r#"INSERT INTO "TelemetrySourceMap"
              ("_id", "version", "projectId", "serviceId", "serviceVersion", "bundlePath", "content", "sizeInBytes")
@@ -325,10 +309,6 @@ async fn pg_source_maps_store_persists_services_releases_brotli_and_blob_fallbac
     Ok(())
 }
 
-/// Regression test for `#14396` Finding 3: a replica holding a stale local temp
-/// blob for `(service, version, bundle_path)` must NEVER serve that stale file
-/// ahead of a fresher upload persisted in PostgreSQL `TelemetrySourceMapContent`
-/// by another replica.
 #[tokio::test]
 async fn a_cluster_kubernetes_costs_name_first_is_added_once_and_told_on_its_feed() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -368,8 +348,10 @@ async fn a_cluster_kubernetes_costs_name_first_is_added_once_and_told_on_its_fee
     Ok(())
 }
 
+/// Regression test for `#14396` Finding 3: a source map replaced through one server is the one
+/// every other server has, as they keep it in PostgreSQL `TelemetrySourceMapContent` alone.
 #[tokio::test]
-async fn pg_source_maps_never_serve_stale_local_blob_ahead_of_postgres() -> TestResult {
+async fn a_source_map_replaced_through_one_server_is_the_one_another_serves() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = insert_project(&pool, false).await?;
     let project_str = project_id.to_string();
@@ -382,11 +364,8 @@ async fn pg_source_maps_never_serve_stale_local_blob_ahead_of_postgres() -> Test
         secret,
     ));
 
-    let replica_a_blobs = BlobStore::from_config(&BlobBackendConfig::Memory)?;
-    let replica_b_blobs = BlobStore::from_config(&BlobBackendConfig::Memory)?;
-    let replica_a =
-        SourceMapState::postgres(key_store.clone(), replica_a_blobs.clone(), pool.clone());
-    let replica_b = SourceMapState::postgres(key_store.clone(), replica_b_blobs, pool.clone());
+    let replica_a = SourceMapState::postgres(key_store.clone(), pool.clone());
+    let replica_b = SourceMapState::postgres(key_store.clone(), pool.clone());
     let app_a = source_maps::router(replica_a.clone());
     let app_b = source_maps::router(replica_b);
 
@@ -418,15 +397,6 @@ async fn pg_source_maps_never_serve_stale_local_blob_ahead_of_postgres() -> Test
         .ok_or("missing serviceId")?
         .to_string();
 
-    // Seed a stale legacy unhashed local blob on Replica A (simulating pre-fix /tmp cache).
-    let legacy_key = source_map_blob_key(&project_str, &service_id, "2.0.0", "app.bundle.js");
-    replica_a_blobs
-        .put(
-            &legacy_key,
-            Bytes::from_static(VALID_SOURCE_MAP_A.as_bytes()),
-        )
-        .await?;
-
     // 2. Replica B replaces the same bundle with fresher v2 in PostgreSQL.
     let v2_body = build_multipart_source_map(
         boundary,
@@ -449,7 +419,7 @@ async fn pg_source_maps_never_serve_stale_local_blob_ahead_of_postgres() -> Test
         .await?;
     assert_eq!(resp2.status(), StatusCode::OK);
 
-    // 3. Replica A MUST return v2 from PostgreSQL, NOT its stale local blob!
+    // 3. Replica A MUST return v2 from PostgreSQL, NOT the v1 it took itself!
     let bundles_on_a = replica_a
         .load_release_bundles(&project_str, &service_id, "2.0.0")
         .await?;
@@ -457,11 +427,10 @@ async fn pg_source_maps_never_serve_stale_local_blob_ahead_of_postgres() -> Test
     assert_eq!(bundles_on_a[0].bundle_path, "app.bundle.js");
     assert_eq!(
         bundles_on_a[0].content, VALID_SOURCE_MAP_B,
-        "Replica A served stale local blob instead of fresher Postgres TelemetrySourceMapContent"
+        "Replica A served the map it took itself instead of the fresher one in PostgreSQL"
     );
 
-    // 4. Even if TelemetrySourceMapContent is missing, Replica A MUST reject the
-    //    legacy local blob whose SHA-256 does not match PostgreSQL's `contentHash`.
+    // 4. A map whose TelemetrySourceMapContent is missing is not served from anywhere else.
     sqlx::query(
         r#"DELETE FROM "TelemetrySourceMapContent"
            WHERE "projectId" = $1 AND "serviceId" = $2::uuid"#,
@@ -475,7 +444,7 @@ async fn pg_source_maps_never_serve_stale_local_blob_ahead_of_postgres() -> Test
         .await?;
     assert!(
         bundles_without_pg_content.is_empty(),
-        "stale legacy blob with mismatched SHA-256 must never be served"
+        "a map without its content must never be served"
     );
 
     Ok(())

@@ -295,7 +295,7 @@ fn routes_and_oidc(
             false,
         ),
     );
-    let maps = SourceMapState::new(store, BlobStore::from_config(&BlobBackendConfig::Memory)?);
+    let maps = SourceMapState::new(store);
     let app = axum::Router::new()
         .merge(secondary::router(state.clone()))
         .merge(compatible::router(state))
