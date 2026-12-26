@@ -454,6 +454,20 @@ pub trait ImportQueryConverter: Send + Sync + fmt::Debug {
 pub trait SubscriberNotifier: Send + Sync + fmt::Debug {
     /// Sends a confirmation, welcome, or manage-subscription notification.
     async fn send_subscriber_message(&self, message: SubscriberNotificationMessage);
+    /// Sends `message` and waits until it went out. An error says why it did not, and whether
+    /// another try may help.
+    async fn deliver_subscriber_message(
+        &self,
+        message: SubscriberNotificationMessage,
+    ) -> Result<(), NotSent> {
+        self.send_subscriber_message(message).await;
+        Ok(())
+    }
+    /// Whether the first message of a new subscriber waits in a queue until it went out, as a
+    /// server's does. Where it does not, as in a unit test, it is sent once.
+    fn has_queue(&self) -> bool {
+        false
+    }
     /// Notifies status page owners and the creator when a team-added subscriber unsubscribes.
     async fn send_team_unsubscribe_notice(&self, notice: TeamUnsubscribeNotice);
 }

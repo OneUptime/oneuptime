@@ -7,6 +7,7 @@ use chrono::Utc;
 use ou_http_kit::client::{backoff_delay, parse_retry_after, unanswered_reason};
 use ou_http_kit::ssrf::{pinned_client, SsrfPolicy};
 use ou_http_kit::trusting_process_roots;
+use ou_notifications::another_try::{AnotherTry, NotSent};
 use ou_runtime::job_places::WaitsOutside;
 use reqwest::header::{CONTENT_TYPE, RETRY_AFTER};
 use reqwest::redirect;
@@ -73,6 +74,23 @@ pub async fn post_to_subscriber_webhook(
     post_to_webhook(policy, url, body, &WITH_A_SUBSCRIBER).await
 }
 
+/// [`post_to_subscriber_webhook`] for what a job posts, which can wait longer.
+///
+/// # Errors
+///
+/// Why it was not delivered, without the address, and whether another try may help.
+pub async fn try_subscriber_webhook(
+    policy: &SsrfPolicy,
+    url: &str,
+    body: &Value,
+) -> Result<(), NotSent> {
+    let posted = post(policy, url, body, &WITH_A_SUBSCRIBER).await;
+    posted.map_err(|refusal| NotSent {
+        why: refusal.problem,
+        another_try: AnotherTry::soon_if(refusal.is_for_now),
+    })
+}
+
 /// Posts `body` to the endpoint at `url`, which `policy` must let OneUptime call: at the
 /// addresses that were checked, and following no redirect. An endpoint that does not answer, or
 /// that answers that it cannot take it now, is asked again, as `patience` says.
@@ -86,6 +104,16 @@ pub async fn post_to_webhook(
     body: &Value,
     patience: &Patience,
 ) -> Result<(), String> {
+    let posted = post(policy, url, body, patience).await;
+    posted.map_err(|refusal| refusal.problem)
+}
+
+async fn post(
+    policy: &SsrfPolicy,
+    url: &str,
+    body: &Value,
+    patience: &Patience,
+) -> Result<(), Refusal> {
     let begun = Instant::now();
     let mut retries = 0;
     loop {
@@ -101,7 +129,7 @@ pub async fn post_to_webhook(
         let is_over =
             retries == patience.retries || begun.elapsed() + pause >= patience.gives_up_after;
         if is_over || !refusal.is_for_now {
-            return Err(refusal.problem);
+            return Err(refusal);
         }
         tokio::time::sleep(pause).outside().await;
         retries += 1;
@@ -272,9 +300,10 @@ mod tests {
         ] {
             let before = endpoint.asked().len();
             let url = format!("{}/s3cret-{status}", endpoint.url);
-            let posted = post_to_subscriber_webhook(&policy, &url, &json!({})).await;
-            let problem = posted.err().ok_or(format!("{status} was taken"))?;
-            assert!(!problem.contains("s3cret"), "{problem}");
+            let posted = try_subscriber_webhook(&policy, &url, &json!({})).await;
+            let not_sent = posted.err().ok_or(format!("{status} was taken"))?;
+            assert!(!not_sent.why.contains("s3cret"), "{not_sent:?}");
+            assert!(!not_sent.another_try.is_due(), "{not_sent:?}");
             assert_eq!(endpoint.asked().len() - before, asked, "{status}");
         }
         Ok(())
@@ -289,15 +318,16 @@ mod tests {
         let policy = allowing_this_machine();
         let post = |url: String| {
             let policy = &policy;
-            async move { post_to_subscriber_webhook(policy, &url, &json!({})).await }
+            async move { try_subscriber_webhook(policy, &url, &json!({})).await }
         };
         let (answers, silent) = tokio::join!(
             post(format!("{}/s3cret", endpoint.url)),
             post(format!("http://{closed}/s3cret")),
         );
         for posted in [answers, silent] {
-            let problem = posted.err().ok_or("it was taken")?;
-            assert!(!problem.contains("s3cret"), "{problem}");
+            let not_sent = posted.err().ok_or("it was taken")?;
+            assert!(!not_sent.why.contains("s3cret"), "{not_sent:?}");
+            assert!(not_sent.another_try.is_due(), "{not_sent:?}");
         }
         assert_eq!(endpoint.asked().len(), 4);
         Ok(())

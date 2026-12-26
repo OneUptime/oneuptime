@@ -1221,7 +1221,11 @@ async fn live_subscriber_webhook_and_chat_delivery_cover_http_and_error_paths(
             template: None,
             is_added_by_team: is_team,
         };
-        notifier.send_webhook_message(&msg).await;
+        // Slack's and Microsoft Teams' own addresses only, and none of this machine's for a
+        // visitor's webhook: another try would be refused too.
+        let sent = notifier.send_webhook_message(&msg).await;
+        let is_refused = sent.is_err_and(|not_sent| !not_sent.another_try.is_due());
+        assert!(is_refused || is_team, "{channel}");
     }
     Ok(())
 }
