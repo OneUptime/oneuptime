@@ -53,6 +53,7 @@ const OBSERVABLE_ACTIVITY_MAX_VALUES: usize = 50;
 
 /// One open incident, alert, monitor, or team listed on a connected resource (`SecurityConnectionRecordJson`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct SecurityConnectionRecordJson {
     /// Record UUID.
@@ -72,6 +73,7 @@ pub struct SecurityConnectionRecordJson {
 
 /// Counted list of related records (`SecurityConnectionRecordListJson`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct SecurityConnectionRecordListJson {
     /// Total matching rows read.
@@ -82,6 +84,7 @@ pub struct SecurityConnectionRecordListJson {
 
 /// One change recorded on a connected resource (`SecurityConnectionChangeJson`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct SecurityConnectionChangeJson {
     /// Change event UUID.
@@ -102,6 +105,7 @@ pub struct SecurityConnectionChangeJson {
 
 /// One on-call schedule a project member is on (`SecurityConnectionScheduleJson`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct SecurityConnectionScheduleJson {
     /// Schedule UUID.
@@ -114,6 +118,7 @@ pub struct SecurityConnectionScheduleJson {
 
 /// Counted list of on-call schedules for a member (`SecurityConnectionScheduleListJson`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct SecurityConnectionScheduleListJson {
     /// Total schedules the member belongs to.
@@ -124,6 +129,7 @@ pub struct SecurityConnectionScheduleListJson {
 
 /// Serialized match reason on a connected resource.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct SecurityConnectionMatchJson {
     /// Entity type (`Host`, `IP Address`, `User`, etc.).
@@ -140,6 +146,7 @@ pub struct SecurityConnectionMatchJson {
 
 /// One connected OneUptime resource with its operational facts (`SecurityConnectedResourceJson`).
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct SecurityConnectedResourceJson {
     /// Record kind.
@@ -176,6 +183,7 @@ pub struct SecurityConnectedResourceJson {
 
 /// Response payload for `POST /api/security-case/connections` (`SecurityConnectionsJson`).
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct SecurityConnectionsJson {
     /// Window start (ISO 8601).

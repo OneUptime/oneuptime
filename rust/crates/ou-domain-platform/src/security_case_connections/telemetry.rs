@@ -27,6 +27,7 @@ use uuid::Uuid;
 
 /// One record whose log lines or spans named a searched value (`SecurityTelemetrySourceJson`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct SecurityTelemetrySourceJson {
     /// Record kind.
@@ -41,6 +42,7 @@ pub struct SecurityTelemetrySourceJson {
 
 /// Summary of hits in one signal (`SecurityTelemetryHitsJson`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct SecurityTelemetryHitsJson {
     /// Total matching rows.
@@ -57,6 +59,7 @@ pub struct SecurityTelemetryHitsJson {
 
 /// Search hits for one entity value across Logs and Traces (`SecurityTelemetryValueJson`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct SecurityTelemetryValueJson {
     /// Entity type.
@@ -72,6 +75,7 @@ pub struct SecurityTelemetryValueJson {
 /// Response payload for `POST /api/security-case/connections/telemetry`
 /// (`SecurityTelemetryMentionsJson`).
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct SecurityTelemetryMentionsJson {
     /// Window start (ISO 8601).

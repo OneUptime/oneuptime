@@ -251,6 +251,13 @@ pub(crate) struct RunToolOutcome {
     pub(crate) citation_label: Option<String>,
 }
 
+/// Told what a tool answered before the model reads it (Node's `onToolResult`): a run about a
+/// security case looks for text written to steer an AI in all of it.
+pub trait ToolResultReader: Send + Sync + std::fmt::Debug {
+    /// Reads what a tool answered, whole, or why it failed.
+    fn read(&self, text: &str);
+}
+
 /// The run's tools, each call with its activity and, when it answers, its citation.
 #[derive(Debug)]
 pub(crate) struct EngineTools {
@@ -265,6 +272,8 @@ pub(crate) struct EngineTools {
     failed_commands: AtomicU64,
     /// Collects every tool call outcome when this run is sampled for replay (`#14717`).
     recorder: Option<Arc<Mutex<InvestigationRecorder>>>,
+    /// Told every answer the model reads.
+    result_reader: Option<Arc<dyn ToolResultReader>>,
 }
 
 impl EngineTools {
@@ -283,6 +292,7 @@ impl EngineTools {
             citations: Mutex::new(Vec::new()),
             failed_commands: AtomicU64::new(0),
             recorder: None,
+            result_reader: None,
         }
     }
 
@@ -290,6 +300,13 @@ impl EngineTools {
     #[must_use]
     pub(crate) fn with_commands(mut self, readers: &RunReaders, reach: Arc<CommandReach>) -> Self {
         self.inner = readers.tools_with_commands(self.activity.run_id, reach);
+        self
+    }
+
+    /// The same, each answer told to `reader` before the model reads it.
+    #[must_use]
+    pub(crate) fn with_result_reader(mut self, reader: Arc<dyn ToolResultReader>) -> Self {
+        self.result_reader = Some(reader);
         self
     }
 
@@ -357,6 +374,12 @@ impl EngineTools {
         executed: Result<ToolExecutionOutcome, String>,
     ) -> Result<ToolExecutionOutcome, String> {
         let duration_in_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if let Some(reader) = &self.result_reader {
+            reader.read(match &executed {
+                Ok(outcome) => &outcome.text,
+                Err(error) => error,
+            });
+        }
         let outcome = match executed {
             Ok(outcome) if outcome.success => outcome,
             failed => {

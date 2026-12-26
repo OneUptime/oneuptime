@@ -38,6 +38,7 @@ pub const MAX_MONITORS_READ: u32 = 200;
 
 /// Monitor's current status (`SecurityConnectionStatusJson`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct SecurityConnectionStatusJson {
     /// Monitor status name.
@@ -1288,7 +1289,7 @@ async fn read_visible_ids<'a>(
     let mut all_by_kind: HashMap<SecurityConnectionKind, Vec<Uuid>> = HashMap::new();
     let mut visible: HashSet<(SecurityConnectionKind, Uuid)> = HashSet::new();
     for h in holders {
-        if props.is_root {
+        if props.reads_everything() {
             visible.insert((h.kind, h.id));
         } else {
             let entry = all_by_kind.entry(h.kind).or_default();
@@ -1297,7 +1298,7 @@ async fn read_visible_ids<'a>(
             }
         }
     }
-    if props.is_root {
+    if props.reads_everything() {
         return visible;
     }
 

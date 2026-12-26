@@ -1911,6 +1911,8 @@ mod tests {
                 // The table of the MCP server's audit log, as the server starts.
                 "rust/crates/ou-app/src/features/mod.rs",
                 "rust/crates/ou-app/src/workers.rs",
+                // The database of the tests about a security case.
+                "rust/crates/ou-domain-platform/src/testing/security_case_ai_project.rs",
                 // What `ou-app` calls as the server starts.
                 "rust/crates/ou-workers/src/queue_backends.rs",
             ]

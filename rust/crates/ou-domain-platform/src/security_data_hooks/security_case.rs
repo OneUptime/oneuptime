@@ -25,6 +25,9 @@ use super::security_case_lines::{
     assignee_changed, case_opened_by_person, priority_changed, status_changed,
 };
 use crate::security_case_ai_hold::{self, AiHoldOutcome, ORANGE_500, PURPLE_500};
+use crate::security_case_ingest::{
+    launch_playbooks, PlaybookLaunch, OPENED_BY_DETECTION_KEY, TRIGGER_CASE_OPENED,
+};
 use crate::security_case_notifications::{case_assigned_job, case_reached_priority_job};
 use crate::security_case_targets::{
     due_times_for_new_case, target_bookkeeping, target_changes_after_update, PriorityTargets,
@@ -1427,7 +1430,7 @@ impl ModelHooks for SecurityCaseHooks {
         let opened_by_detection = on_create
             .create_by
             .misc_data_props
-            .get(crate::security_case_ingest::OPENED_BY_DETECTION_KEY)
+            .get(OPENED_BY_DETECTION_KEY)
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
@@ -1493,13 +1496,16 @@ impl ModelHooks for SecurityCaseHooks {
                 parse_uuid(Some(&project_id)),
                 parse_uuid(Some(&case_id)),
             ) {
-                crate::security_case_ingest::launch_playbooks_for_case(
+                launch_playbooks(
                     ctx.service,
                     pool,
-                    project,
-                    case,
-                    crate::security_case_ingest::TRIGGER_CASE_OPENED,
-                    None,
+                    PlaybookLaunch {
+                        project_id: project,
+                        case_id: case,
+                        trigger: TRIGGER_CASE_OPENED,
+                        detections: &[],
+                        only_playbooks_that_stay_inside: false,
+                    },
                 )
                 .await;
             }
