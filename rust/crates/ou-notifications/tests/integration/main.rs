@@ -39,6 +39,7 @@ mod email_http_mail_api;
 mod email_http_mail_in_flight;
 mod email_image_fallback;
 mod email_log;
+mod email_logos_pg;
 mod email_message_ids;
 mod email_mime;
 mod email_mime_goldens;

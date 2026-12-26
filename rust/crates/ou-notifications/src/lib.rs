@@ -30,6 +30,7 @@ pub mod email_address_list;
 pub mod email_color;
 pub mod email_events;
 pub mod email_log;
+pub mod email_logos;
 pub mod email_mime;
 pub mod email_preheader;
 pub mod email_providers;

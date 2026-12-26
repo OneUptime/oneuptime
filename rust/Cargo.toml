@@ -134,6 +134,9 @@ http-body-util = "0.1"
 icu_properties = "2"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "http1", "http2"] }
+# The pictures an email can carry of an uploaded logo (ou-notifications), of the four kinds that
+# browsers draw. resvg draws one that is an SVG, and moxcms knows the colours of a screen.
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 # JSON objects whose fields keep their order (ou-config; already built for others).
 indexmap = "2"
 # The IANA time zone database the server works out times in (ou-tz): jiff reads the copy
@@ -147,6 +150,7 @@ memchr = "2"
 minijinja = { version = "2", features = ["builtins", "json", "loop_controls", "macros", "urlencode"] }
 moka = { version = "0.12", features = ["future"] }
 mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls", "dns-resolver"] }
+moxcms = "0.8"
 # The workspace's own: see `[patch.crates-io]`.
 native-tls = "0.2"
 object_store = { version = "0.11", features = ["aws", "gcp", "azure"] }
@@ -167,6 +171,7 @@ regex-automata = "0.4"
 # The JavaScript sandbox reads an expression's syntax tree to fold case as JavaScript does (ou-sandbox).
 regex-syntax = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "deflate"] }
+resvg = { version = "0.51", default-features = false, features = ["raster-images"] }
 # Pure-Rust SSH2 client (and in-process test server) for agentless Linux/POSIX host collection (ou-probe).
 russh = "0.66"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
