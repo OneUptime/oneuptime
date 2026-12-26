@@ -1,6 +1,7 @@
 //! The poller and the sweep of silent runs.
 
 use ou_ai::ai_rules::RuleEntity;
+use ou_ai::run_queue::begin_elsewhere;
 use ou_ai::{apply_rules_to_new_record, process_queued_runs, settle_stale_runs};
 use serde_json::json;
 
@@ -93,6 +94,61 @@ async fn a_silent_run_is_tried_again_once_then_ends_and_lets_its_fixes_go_on() -
             ]
         )]
     );
+    Ok(())
+}
+
+/// A server that shuts down hands its run back (#18303): the activity says why the attempt ended,
+/// another server is sent the run at once, though the job of the first one is not over yet, and
+/// the run has as many attempts as one that no server handed back.
+#[tokio::test]
+async fn a_run_that_was_handed_back_goes_on_at_once_with_all_its_attempts() -> TestResult {
+    let f = ou_testkit::or_skip!(fixture().await?);
+    let run = f
+        .run(SeedRun {
+            status: "Queued",
+            attempts: 0,
+            at: minutes_ago(1),
+            ..INVESTIGATION
+        })
+        .await?;
+    process_queued_runs(&f.pool).await?;
+    sqlx::query(r#"UPDATE "ou_jobs" SET status = 'running'"#)
+        .execute(&f.pool)
+        .await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "attemptCount" = 1, "handedBackCount" = 1 WHERE "_id" = $1"#)
+        .bind(run)
+        .execute(&f.pool)
+        .await?;
+
+    begin_elsewhere(&f.pool, run, f.project, "Investigation", 1).await;
+
+    let handed_back = (
+        "AttemptEnded".to_string(),
+        json!({"outcome": "HandedBack", "failureKind": "ServerStopped"}),
+    );
+    assert_eq!(f.attempt_ends(run).await?, vec![handed_back.clone()]);
+    let twice = [run.to_string(), run.to_string()];
+    assert_eq!(f.sent().await?, twice);
+    // It is not sent a third time while that job waits.
+    process_queued_runs(&f.pool).await?;
+    assert_eq!(f.sent().await?, twice);
+
+    // The server that takes it goes silent: that was the first of its two attempts.
+    sqlx::query(
+        r#"UPDATE "AIRun" SET status = 'Running', "attemptCount" = 2, "lastHeartbeatAt" = $2
+            WHERE "_id" = $1"#,
+    )
+    .bind(run)
+    .bind(minutes_ago(20))
+    .execute(&f.pool)
+    .await?;
+    assert_eq!(settle_stale_runs(&f.pool).await?, 1);
+    assert_eq!(f.status(run).await?.0, "Queued");
+    let stalled = (
+        "AttemptEnded".to_string(),
+        json!({"outcome": "Stalled", "failureKind": "ServerStopped", "attempt": 1, "maxAttempts": 2}),
+    );
+    assert_eq!(f.attempt_ends(run).await?, vec![handed_back, stalled]);
     Ok(())
 }
 

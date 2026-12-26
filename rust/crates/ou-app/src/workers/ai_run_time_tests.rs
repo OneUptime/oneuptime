@@ -25,7 +25,7 @@ use ou_workers::{
     DriverSettings, ExecutorDeps, JobProcessOutcome, NamedJobRequest, WorkerConfig, WorkerError,
     WorkerRunReport, WorkerRuntime,
 };
-use serde_json::{json, Map};
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -146,6 +146,46 @@ impl AiRunLimitsSource for Limits {
     }
 }
 
+/// A worker whose queue holds `run`, with `model` and `limits`.
+async fn worker_with(
+    pool: &PgPool,
+    run: Uuid,
+    model: &Arc<Model>,
+    limits: AIAgentRunLimits,
+) -> TestResult<Arc<WorkerRuntime>> {
+    let env = EnvSource::from_pairs([("WORKER_QUEUES", "all")]);
+    let worker = Arc::new(WorkerRuntime::in_memory(WorkerConfig::from_env(&env)));
+    worker.open_boot_gate(true, true)?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let cache = Arc::new(LocalCacheBackend::new(16));
+    let services = CaseRunServices {
+        runs: QueuedRunServices {
+            pool: pool.clone(),
+            clickhouse: None,
+            project_llm: Arc::clone(model) as Arc<dyn ProjectLlm>,
+            run_limits: Arc::new(Limits(limits)),
+            external_mcp: None,
+            model_service: None,
+            remediation: None,
+            recording_sample_percent: 0,
+        },
+        deps: ExecutorDeps::new(pool.clone(), Arc::clone(&service), cache),
+        starter: Arc::new(EngineOneStepRunStarter::new(service)),
+    };
+    register_live_ai_investigation_consumer(&worker, services, None);
+    worker
+        .enqueue_named_job(NamedJobRequest::one_off(
+            QueueName::AIInvestigation,
+            RUN_AI_INVESTIGATION_JOB_NAME,
+            json!({ "runId": run.to_string() }),
+        ))
+        .await?;
+    Ok(worker)
+}
+
 /// The incident of a project, with an investigation that waits for a worker, and the worker.
 struct Queued {
     pool: PgPool,
@@ -194,42 +234,35 @@ impl Queued {
         .fetch_one(&pool)
         .await?;
 
-        let env = EnvSource::from_pairs([("WORKER_QUEUES", "all")]);
-        let worker = Arc::new(WorkerRuntime::in_memory(WorkerConfig::from_env(&env)));
-        worker.open_boot_gate(true, true)?;
-        let service = Arc::new(PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
-        ));
-        let cache = Arc::new(LocalCacheBackend::new(16));
-        let services = CaseRunServices {
-            runs: QueuedRunServices {
-                pool: pool.clone(),
-                clickhouse: None,
-                project_llm: Arc::clone(model) as Arc<dyn ProjectLlm>,
-                run_limits: Arc::new(Limits(limits)),
-                external_mcp: None,
-                model_service: None,
-                remediation: None,
-                recording_sample_percent: 0,
-            },
-            deps: ExecutorDeps::new(pool.clone(), Arc::clone(&service), cache),
-            starter: Arc::new(EngineOneStepRunStarter::new(service)),
-        };
-        register_live_ai_investigation_consumer(&worker, services, None);
-        worker
-            .enqueue_named_job(NamedJobRequest::one_off(
-                QueueName::AIInvestigation,
-                RUN_AI_INVESTIGATION_JOB_NAME,
-                json!({ "runId": run.to_string() }),
-            ))
-            .await?;
+        let worker = worker_with(&pool, run, model, limits).await?;
         Ok(Self {
             pool,
             incident,
             run,
             worker,
         })
+    }
+
+    /// The same run on another server, which has the limits of a new project.
+    async fn on_another_server(&self, model: &Arc<Model>) -> TestResult<Self> {
+        let limits = AIAgentRunLimits::default();
+        Ok(Self {
+            pool: self.pool.clone(),
+            incident: self.incident,
+            run: self.run,
+            worker: worker_with(&self.pool, self.run, model, limits).await?,
+        })
+    }
+
+    /// Every step of the run: what it was, and what is said of it.
+    async fn activity(&self) -> TestResult<Vec<(String, Value)>> {
+        Ok(sqlx::query_as(
+            r#"SELECT "eventType", COALESCE("resultSummary", 'null'::jsonb) FROM "AIRunEvent"
+                WHERE "aiRunId" = $1 ORDER BY sequence"#,
+        )
+        .bind(self.run)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     /// Takes the run's job as a worker of the queue does; whether it was done to its end.
@@ -441,7 +474,8 @@ async fn an_analysis_that_is_done_is_posted_while_the_server_shuts_down() -> Tes
 }
 
 /// One that is still at work then is handed back at once, for another server to begin it anew: the
-/// shutdown does not wait for a model that never answers.
+/// shutdown does not wait for a model that never answers. Its activity says what became of the
+/// step it was in, and the run is on its way to the other servers.
 #[tokio::test]
 async fn a_run_that_is_at_work_is_handed_back_as_the_server_shuts_down() -> TestResult {
     crate::test_logged();
@@ -462,5 +496,35 @@ async fn a_run_that_is_at_work_is_handed_back_as_the_server_shuts_down() -> Test
             .await?;
     assert_eq!((status.as_str(), handed_back), ("Queued", Some(1)));
     assert!(queued.report().await.is_err());
+
+    let activity = queued.activity().await?;
+    let [.., (open, _), (end, said)] = &activity[..] else {
+        return Err(format!("too few steps: {activity:?}").into());
+    };
+    assert_eq!(
+        (open.as_str(), end.as_str()),
+        ("LlmCallStarted", "AttemptEnded")
+    );
+    assert_eq!(
+        said["attemptEnd"],
+        json!({ "outcome": "HandedBack", "failureKind": "ServerStopped" })
+    );
+    let sent: Vec<String> = sqlx::query_scalar(
+        r#"SELECT payload ->> 'runId' FROM "ou_jobs"
+            WHERE queue = 'AIInvestigation' AND status = 'queued' AND available_at <= now()"#,
+    )
+    .fetch_all(&queued.pool)
+    .await?;
+    assert_eq!(sent, [queued.run.to_string()]);
+
+    // Another server begins it anew, and what it does stands behind the end of the first attempt.
+    let answers = Model::new(Some(Duration::ZERO), false);
+    let other = queued.on_another_server(&answers).await?;
+    assert!(other.work().await?);
+    assert_eq!(other.status().await?, "Completed");
+    assert!(other.report().await?.contains(FOUND));
+    let goes_on = other.activity().await?;
+    assert_eq!(goes_on[..activity.len()], activity[..]);
+    assert!(goes_on.len() > activity.len(), "{goes_on:?}");
     Ok(())
 }
