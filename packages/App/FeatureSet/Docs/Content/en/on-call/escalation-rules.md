@@ -95,7 +95,7 @@ A level none of whose pages was delivered is passed at once too. When the carrie
 - a call that rang but was not answered: it reached the phone;
 - a person whose rules still have something to send, such as a call after 5 minutes, or a notification that repeats until acknowledged.
 
-A page sent again after a failure is not failed until its last try fails. The last level of the policy always waits out its wait before the policy starts again or stops, so a phone that is off is not paged again within a minute. Paging stops as usual once the incident or alert is acknowledged or resolved.
+A message that does not go out because its provider does not answer counts as failed too: the policy moves on, and OneUptime goes on trying to send it until the page is answered, for a day at most. The last level of the policy always waits out its wait before the policy starts again or stops, so a phone that is off is not paged again within a minute. Paging stops as usual once the incident or alert is acknowledged or resolved.
 
 To repeat a policy, click **Edit** on the **Repeat Policy** card, choose **Start again from Level 1** and set **How many more times?**.
 

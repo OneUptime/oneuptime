@@ -589,9 +589,10 @@ async fn wave13_escalation_direct_page_default_store_and_pure_helpers() -> TestR
         .advance_from_undelivered(
             &undel_run.id,
             &NotDeliveredLevel {
-                rule_id: rule1_id.clone(),
-                wait_ends_at: now + Duration::minutes(9),
+                place: undel_run.place(),
+                is_escalated: false,
             },
+            None,
         )
         .await?;
     assert!(undel_adv.claimed);

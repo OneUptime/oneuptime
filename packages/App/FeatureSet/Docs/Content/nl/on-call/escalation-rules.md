@@ -95,7 +95,7 @@ Ook een niveau waarvan geen enkele oproep is afgeleverd, wordt meteen overgeslag
 - een telefoonoproep die overging maar niet werd beantwoord: die heeft de telefoon bereikt;
 - iemand van wie de regels nog iets te versturen hebben, zoals een telefoonoproep na 5 minuten, of een melding die zich herhaalt tot ze is bevestigd.
 
-Een oproep die na een mislukking opnieuw wordt verstuurd, geldt pas als mislukt wanneer de laatste poging mislukt. Het laatste niveau van het beleid wacht altijd zijn wachttijd af voordat het beleid opnieuw begint of stopt, zodat een telefoon die uitstaat niet binnen een minuut opnieuw wordt opgeroepen. Het oproepen stopt zoals gewoonlijk zodra het incident of de waarschuwing is bevestigd of opgelost.
+Ook een bericht dat niet kan worden verstuurd omdat de provider niet antwoordt, geldt als mislukt: het beleid gaat verder, en OneUptime blijft proberen het te versturen tot de oproep is beantwoord, hooguit een dag lang. Het laatste niveau van het beleid wacht altijd zijn wachttijd af voordat het beleid opnieuw begint of stopt, zodat een telefoon die uitstaat niet binnen een minuut opnieuw wordt opgeroepen. Het oproepen stopt zoals gewoonlijk zodra het incident of de waarschuwing is bevestigd of opgelost.
 
 Om een beleid te herhalen, klikt u op **Bewerken** op de kaart **Herhaalbeleid**, kiest u **Opnieuw beginnen bij Level 1** en vult u **Hoe vaak nog?** in.
 

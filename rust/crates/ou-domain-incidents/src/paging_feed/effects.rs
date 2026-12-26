@@ -130,6 +130,14 @@ impl PagingFeed {
         self
     }
 
+    /// What draws the chat messages of the runs it tells of.
+    pub(crate) fn run_message_config(&self) -> RunMessageConfig {
+        RunMessageConfig {
+            messaging: self.workspace_messaging.clone(),
+            dashboard_url: self.dashboard_url.clone(),
+        }
+    }
+
     /// What it is written with.
     pub fn deps(&self) -> PagingFeedDeps<'_> {
         PagingFeedDeps {

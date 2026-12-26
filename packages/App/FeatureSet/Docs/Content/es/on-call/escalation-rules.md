@@ -95,7 +95,7 @@ También se pasa de inmediato un nivel del que no se entregó ningún aviso. Cua
 - una llamada que sonó pero no se contestó: llegó al teléfono;
 - una persona cuyas reglas todavía tienen algo que enviar, como una llamada a los 5 minutos o una notificación que se repite hasta que se reconoce.
 
-Un aviso que se vuelve a enviar después de un fallo no ha fallado hasta que falla su último intento. El último nivel de la política siempre agota su espera antes de que la política vuelva a empezar o se detenga, para que un teléfono apagado no reciba otro aviso en menos de un minuto. Los avisos se detienen como siempre en cuanto se reconoce o se resuelve el incidente o la alerta.
+Un mensaje que no sale porque su proveedor no responde también cuenta como fallido: la política sigue adelante, y OneUptime continúa intentando enviarlo hasta que alguien responda al aviso, durante un día como máximo. El último nivel de la política siempre agota su espera antes de que la política vuelva a empezar o se detenga, para que un teléfono apagado no reciba otro aviso en menos de un minuto. Los avisos se detienen como siempre en cuanto se reconoce o se resuelve el incidente o la alerta.
 
 Para repetir una política, haz clic en **Editar** en la tarjeta **Política de repetición**, elige **Empezar de nuevo desde Level 1** y define **¿Cuántas veces más?**.
 
