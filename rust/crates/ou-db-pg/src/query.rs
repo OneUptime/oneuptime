@@ -14,6 +14,7 @@
 //! - `RetiredColumns` query/select/sort handling and soft-delete `"deletedAt" IS NULL` default
 
 use crate::criteria_switch;
+use crate::deleted_resource_limits;
 use crate::empty_values::falls_back_to_its_default;
 use crate::metadata::{
     find_column, find_relation, is_count_by_group_column, is_retired_column, list_order_spec,
@@ -1374,6 +1375,8 @@ pub fn compile_update_with_row_sql(
 ///   legacy rows are not matched, and deletes live rows outright (freeing non-partial unique
 ///   indexes and firing PostgreSQL `ON DELETE CASCADE` / `RESTRICT` constraints).
 /// - `hard_delete == true` (`hard_delete_by`): purges rows regardless of `deletedAt`.
+/// - The delete of a resource that telemetry is kept of also writes down what limited who reads
+///   it, as the telemetry is kept longer than the row ([`crate::deleted_resource_limits`]).
 pub fn compile_delete(
     table: &PgTableDescriptor,
     branches: &[ScopedQueryBranch],
@@ -1383,11 +1386,11 @@ pub fn compile_delete(
     let q_table = quote_table_ident(table.table_name)?;
     let mut binder = ParamBinder::new();
     let where_sql = compile_branches_where(table, "t0", branches, props, hard_delete, &mut binder)?;
-    let sql = format!("DELETE FROM {q_table} t0 WHERE {where_sql}");
-    Ok(CompiledSql {
-        sql,
+    let delete = CompiledSql {
+        sql: format!("DELETE FROM {q_table} t0 WHERE {where_sql}"),
         params: binder.into_params(),
-    })
+    };
+    deleted_resource_limits::noting(table, delete)
 }
 
 /// Compiles a parameterized M2M hydration batch read `SELECT "src", "dst" FROM "JoinTable" WHERE "src" = ANY($1::uuid[])`.
@@ -2023,6 +2026,13 @@ mod tests {
         let del_hard = compile_delete(incident, &[branch(json!({"_id": U1}))], true, &props)?;
         assert!(del_hard.sql.starts_with("DELETE FROM \"Incident\""));
         assert!(!del_hard.sql.contains("\"deletedAt\" IS NULL"));
+        // Of a service, telemetry is kept.
+        let service = find_pg_table("Service").ok_or("missing Service")?;
+        let of_service = compile_delete(service, &[branch(json!({"_id": U1}))], true, &props)?;
+        assert!(of_service.sql.contains("DELETE FROM \"Service\" t0 WHERE"));
+        assert!(of_service
+            .sql
+            .contains("INSERT INTO \"ou_deleted_resources\""));
         let ids = [validate_uuid(U1)?];
         let m2m_read = compile_m2m_batch_read("IncidentLabel", "incidentId", "labelId", &ids)?;
         assert!(m2m_read.sql.contains("IncidentLabel"));

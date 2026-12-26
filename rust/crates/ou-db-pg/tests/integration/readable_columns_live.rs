@@ -390,6 +390,40 @@ async fn an_exception_is_reached_by_the_labels_of_what_sent_it() -> TestResult {
     .fetch_all(&pool)
     .await?;
     assert_eq!(resolved, ["Card declined", "Till is offline"]);
+
+    // Two services are deleted, and their exceptions are kept. The block keeps what it kept. What
+    // the grant reached ends with the service.
+    for gone in [SERVICE_OF_SECRET, SERVICE_OF_PAYMENTS] {
+        let as_oneuptime = InteractionProps::root();
+        let deleted = service
+            .delete_one_by_id(table("Service")?, gone.parse()?, false, &as_oneuptime)
+            .await?;
+        assert_eq!(deleted, 1);
+    }
+    let everything = [
+        "Card declined",
+        "Till is offline",
+        "Seal broken",
+        "Index missing",
+        "Sent by nobody",
+    ];
+    let viewer = caller(vec![UserPermission::allow("Viewer")]);
+    for (reader, reads) in [
+        (
+            &kept_out,
+            texts(&everything[..2])
+                .union(&texts(&everything[3..]))
+                .cloned()
+                .collect(),
+        ),
+        (&member, texts(&["Till is offline"])),
+        (&viewer, texts(&everything)),
+    ] {
+        assert_eq!(
+            read(&service, "TelemetryException", "message", reader).await?,
+            reads
+        );
+    }
     Ok(())
 }
 

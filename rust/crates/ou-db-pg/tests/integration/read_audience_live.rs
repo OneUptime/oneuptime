@@ -12,8 +12,8 @@ use ou_db_pg::read_audience_reader::{
     read_telemetry_blocked_ids,
 };
 use ou_db_pg::{
-    PgService, PgServiceConfig, ReadAudience, ReadAudienceOptions, ReadAudienceSubject,
-    SqlxPgExecutor,
+    DbError, InteractionProps, PgService, PgServiceConfig, ReadAudience, ReadAudienceOptions,
+    ReadAudienceSubject, SqlxPgExecutor,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use serde_json::{json, Map, Value};
@@ -315,6 +315,72 @@ async fn a_read_for_the_audience_leaves_out_what_is_set_apart_and_what_is_read_t
     assert!(!blocked.contains(MONITOR));
     let blocked_for_naming = read_telemetry_blocked_ids(&pool, &naming).await?;
     assert!(!blocked_for_naming.contains(&LABELLED_SERVICE.to_string()));
+    Ok(())
+}
+
+/// The telemetry of a service is kept longer than the service, and what set it apart sets it apart
+/// as long (#18735).
+#[tokio::test]
+async fn what_a_label_sets_apart_stays_so_once_its_service_is_deleted() -> TestResult {
+    const OPEN_EXCEPTION: &str = "7a110000-0000-4000-8000-000000000301";
+    const SET_APART_EXCEPTION: &str = "7a110000-0000-4000-8000-000000000302";
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    seed_narrowing(&pool).await?;
+    run(
+        &pool,
+        format!(
+            r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId", "message", "fingerprint")
+               VALUES ('{OPEN_EXCEPTION}', 1, '{PROJECT}', '{OPEN_SERVICE}', 'Card declined', 'card-declined'),
+                      ('{SET_APART_EXCEPTION}', 1, '{PROJECT}', '{LABELLED_SERVICE}', 'Salary missing', 'salary-missing');"#
+        ),
+    )
+    .await?;
+    let db = service(&pool);
+    let project = id(PROJECT)?;
+    let narrowing = read_narrowing_permissions(&pool, project).await?;
+    let audience = ReadAudience {
+        project_id: project,
+        owned_only_permissions: narrowing.owned_only_permissions,
+        labelled_permissions: narrowing.labelled_permissions,
+        ..ReadAudience::default()
+    };
+    let naming = ReadAudience {
+        named: BTreeMap::from([("Service".to_string(), vec![LABELLED_SERVICE.to_string()])]),
+        ..audience.clone()
+    };
+    let both = ids(&[OPEN_EXCEPTION, SET_APART_EXCEPTION]);
+    let of_services = async |audience: &ReadAudience| {
+        let mut blocked = read_telemetry_blocked_ids(&pool, audience).await?;
+        blocked.retain(|id| [OPEN_SERVICE, LABELLED_SERVICE].contains(&id.as_str()));
+        Ok::<_, DbError>(blocked)
+    };
+    for is_deleted in [false, true] {
+        if is_deleted {
+            for gone in [OPEN_SERVICE, LABELLED_SERVICE] {
+                let as_oneuptime = InteractionProps::root();
+                db.delete_one_by_id(table("Service")?, id(gone)?, false, &as_oneuptime)
+                    .await?;
+            }
+        }
+        assert_eq!(of_services(&audience).await?, [LABELLED_SERVICE]);
+        assert_eq!(
+            kept(&db, &audience, "TelemetryException").await?,
+            ids(&[OPEN_EXCEPTION])
+        );
+        // What the subject names itself is read, deleted or not.
+        assert!(of_services(&naming).await?.is_empty());
+        assert_eq!(kept(&db, &naming, "TelemetryException").await?, both);
+    }
+
+    // A label that is deleted sets nothing apart any more, as on a service that is still there.
+    run(
+        &pool,
+        format!(r#"DELETE FROM "Label" WHERE "_id" = '{LABEL}'"#),
+    )
+    .await?;
+    assert!(of_services(&audience).await?.is_empty());
+    assert_eq!(kept(&db, &audience, "TelemetryException").await?, both);
     Ok(())
 }
 

@@ -9,6 +9,7 @@ mod tests;
 pub(crate) use engine_columns_write::is_protected;
 use engine_columns_write::{is_disable_only_update, is_plan_gated_column_default};
 
+use crate::deleted_resource_limits;
 use crate::kept_columns;
 use crate::labelled_references::{labelled_references, LabelJoin, LabelledReference};
 use crate::metadata::{
@@ -372,21 +373,26 @@ fn carrying(kind: LabelJoin, label_ids: &[Uuid]) -> ScopePredicate {
 /// without labels of its own - the rows that belong to, or name, no record carrying one of
 /// `label_ids`. The parents of a list it is read through (an announcement's status pages) carry
 /// none of them; and each labelled record a row names by key (its parent among them, and the
-/// resource whose telemetry it is) carries none, a row naming none there staying.
+/// resource whose telemetry it is) carries none, a row naming none there staying. A resource that
+/// is deleted counts by the labels it carried ([`deleted_resource_limits`]).
 fn blocked_labels_condition_for_unlabelled(
     table: &PgTableDescriptor,
     label_ids: &[Uuid],
 ) -> Vec<ScopePredicate> {
     let on_no_parent = labelled_parent_list(table)
         .map(|(list, labels)| label_condition(&list, vec![carrying(labels, label_ids)], false));
-    let naming_none =
-        references_of(table)
-            .into_iter()
-            .map(|reference| ScopePredicate::KeyLinkedToNoLabel {
-                column: reference.column.to_string(),
-                kinds: reference.kinds,
-                label_ids: label_ids.to_vec(),
-            });
+    let naming_none = references_of(table).into_iter().map(|mut reference| {
+        if deleted_resource_limits::can_name_deleted(table, reference.column) {
+            reference
+                .kinds
+                .push(deleted_resource_limits::labels_of_deleted());
+        }
+        ScopePredicate::KeyLinkedToNoLabel {
+            column: reference.column.to_string(),
+            kinds: reference.kinds,
+            label_ids: label_ids.to_vec(),
+        }
+    });
     on_no_parent.into_iter().chain(naming_none).collect()
 }
 

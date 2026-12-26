@@ -27,6 +27,7 @@ use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::deleted_resource_limits::read_set_apart;
 use crate::metadata::{
     find_column, find_relation, find_table, join_table_columns, OwnerTableRegistry,
 };
@@ -804,30 +805,26 @@ pub async fn read_readable_ids(
 
 /// THE TELEMETRY-OWNING RESOURCES THE AUDIENCE LEAVES OUT (`readTelemetryBlockedIds`): of each
 /// kind with owners of its own (services, hosts, clusters, monitors, RUM applications, SLOs ...),
-/// the ones set apart on a kind somebody is narrowed on, the subject's own excepted. Lower case,
-/// sorted.
+/// the ones set apart on a kind somebody is narrowed on, the subject's own excepted. The deleted
+/// ones count too, as their telemetry is kept longer than they are. Lower case, sorted.
 pub async fn read_telemetry_blocked_ids(
     pool: &PgPool,
     audience: &ReadAudience,
 ) -> Result<Vec<String>, DbError> {
     let mut blocked: BTreeSet<String> = BTreeSet::new();
-    for entry in OwnerTableRegistry::ALL {
-        let Some(table) = find_table(entry.table_name) else {
-            continue;
-        };
+    let kinds: Vec<_> = OwnerTableRegistry::ALL
+        .iter()
+        .filter_map(|entry| find_table(entry.table_name))
+        .collect();
+    for table in &kinds {
         let Some(set_apart) = audience.set_apart_condition(table, NarrowedThrough::default())
         else {
             continue;
         };
         let mut binder = ParamBinder::new();
         let condition = set_apart.compile("t", &mut binder)?;
-        let alive = if find_column(table, "deletedAt").is_some() {
-            r#"t."deletedAt" IS NULL AND "#
-        } else {
-            ""
-        };
         let sql = format!(
-            r#"SELECT t."_id" AS id FROM {} t WHERE {alive}{condition}"#,
+            r#"SELECT t."_id" AS id FROM {} t WHERE {condition}"#,
             quote_ident(table.table_name)?
         );
         let params = binder.into_params();
@@ -839,6 +836,16 @@ pub async fn read_telemetry_blocked_ids(
             if let Ok(id) = row.try_get::<Uuid, _>("id") {
                 blocked.insert(id.to_string());
             }
+        }
+    }
+    let deleted = audience.kinds_set_apart_when_deleted(&kinds, NarrowedThrough::default());
+    let deleted = read_set_apart(pool, audience.project_id, &deleted)
+        .await
+        .map_err(|error| read_error("the deleted resources set apart", &error))?;
+    for (kind, id) in deleted {
+        let id = id.to_string();
+        if !find_table(&kind).is_some_and(|table| audience.is_named(table, &id)) {
+            blocked.insert(id);
         }
     }
     if !blocked.is_empty() {

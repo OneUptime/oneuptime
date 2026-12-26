@@ -14,10 +14,12 @@ use ou_analytics_api::scope::{
     authorize_and_scope_query, authorize_and_scope_query_with_columns,
     check_create_row_scope_with_spec, owned_through_for_table, reaches_rows_of_no_resource,
     CallerContext, CheckedColumns, OperationKind, OwnedThroughSpec, ScopeError,
+    OWNED_THROUGH_REGISTRY,
 };
 use ou_analytics_api::AnalyticsApiError;
 use ou_db_ch::{StatementGenerator, QUERY_OR_GROUPS_KEY};
 use ou_db_pg::ai_tool_services::COMPANY_TOOL_PROVIDERS;
+use ou_db_pg::deleted_resource_limits::has_telemetry;
 use ou_db_pg::{HeldPermissions, OwnerTableEntry, PermissionScope, ReadAudience, UserPermission};
 use ou_schema_ir::{find_ch_table, ChTableDescriptor};
 use parking_lot::Mutex;
@@ -119,6 +121,16 @@ impl ResourceScopeStore for NamingStore {
             joined(label_ids),
             project_id
         )])
+    }
+
+    /// A block is named as a grant is: Node looks both up the same way.
+    async fn blocked_ids(
+        &self,
+        kind: &LabelledTable,
+        project_id: &str,
+        label_ids: &[String],
+    ) -> Result<Vec<String>, String> {
+        self.labelled_ids(kind, project_id, label_ids).await
     }
 
     async fn restricted_ai_services(&self, project_id: &str) -> Result<Vec<String>, String> {
@@ -1068,8 +1080,26 @@ impl ResourceScopeStore for FailingStore {
         Err("labels".to_string())
     }
 
+    async fn blocked_ids(
+        &self,
+        _kind: &LabelledTable,
+        _project_id: &str,
+        _label_ids: &[String],
+    ) -> Result<Vec<String>, String> {
+        Err("labels".to_string())
+    }
+
     async fn restricted_ai_services(&self, _project_id: &str) -> Result<Vec<String>, String> {
         Err("connections".to_string())
+    }
+}
+
+/// Whatever a telemetry table's rows belong to, who reads them is limited by it, also once it is
+/// deleted (#18735).
+#[test]
+fn every_kind_that_owns_telemetry_is_noted_when_it_is_deleted() {
+    for owned in OWNED_THROUGH_REGISTRY {
+        assert!(has_telemetry(owned.parent_model), "{}", owned.parent_model);
     }
 }
 
