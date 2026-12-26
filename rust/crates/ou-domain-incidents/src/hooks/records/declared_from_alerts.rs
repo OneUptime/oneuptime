@@ -1,7 +1,7 @@
 //! What an incident declared from alerts does with them once it is made
 //! (`IncidentService.linkAlertsDeclaredWithIncident`, `IncidentAlertService`): its feed names
-//! them, each is linked to it, their owners own it too, and they are acknowledged, as the
-//! declaration asked.
+//! them, each is linked to it, and their owners own it too. They are acknowledged behind the
+//! request, as the declaration asked ([`DeclaredAlerts`]).
 //!
 //! The incident is saved by then, and the rest of what a new one gets comes after this, its
 //! pages too. So an alert or an owner that fails is logged and left to the incident's follow-up
@@ -9,10 +9,24 @@
 //! written before is done as well.
 
 use super::*;
+use crate::on_their_way;
 use crate::rules::{tell_rule_executed, RULE_WAITED_KEY};
+use futures::StreamExt;
+use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::PgService;
+use ou_workers::consumers::record_created_follow_up::DECLARED_ALERTS_FOLLOW_UP_JOB;
+use std::time::Duration;
+
+/// How many alerts are acknowledged at the same time.
+const ACKNOWLEDGED_AT_ONCE: usize = 5;
+
+/// How long the server that declared an incident has to say that it is still at its alerts, before
+/// their job goes on with them.
+const HELD_FOR: Duration = Duration::from_secs(30);
 
 pub(super) async fn apply_carried_incident_alerts(
     ctx: HookContext<'_>,
+    pool: Option<&PgPool>,
     feeds: &RecordFeeds,
     created: &PgRow,
     on_create: &OnCreate,
@@ -65,7 +79,7 @@ pub(super) async fn apply_carried_incident_alerts(
             failures.push((alert_id, error));
         }
     }
-    incident.log(&failures, alerts.alert_ids_to_link.len(), "linked to");
+    incident.log(&failures, alerts.alert_ids_to_link.len());
     // Only OneUptime's own engine says that a rule declares the incident.
     let rule_waited = on_create.create_by.misc_data_props.get(RULE_WAITED_KEY);
     let rule_waited = rule_waited
@@ -91,7 +105,22 @@ pub(super) async fn apply_carried_incident_alerts(
             left.leave_unless_refused(&error);
         }
     }
-    incident.acknowledge(created, alerts).await;
+    let Some(pool) = pool else {
+        return;
+    };
+    // Where the incident is acknowledged or resolved by now, it may take along those that nobody
+    // asked to acknowledge, too.
+    let moves_some = !alerts.alert_ids_to_acknowledge.is_empty()
+        || (lifecycle::takes_alerts_along(pool, &record).await).unwrap_or(true);
+    if moves_some {
+        let declared = DeclaredAlerts {
+            project_id,
+            incident_id,
+            declared_by,
+            alerts: alerts.clone(),
+        };
+        declared.start(ctx, pool, left).await;
+    }
 }
 
 /// An incident by its number: "Incident INC-7".
@@ -121,15 +150,15 @@ struct DeclaredIncident<'a> {
 }
 
 impl DeclaredIncident<'_> {
-    /// The alerts one step failed for, of how many.
-    fn log(&self, failures: &[(&String, DbError)], alerts: usize, step: &str) {
+    /// The alerts that could not be linked, of how many.
+    fn log(&self, failures: &[(&String, DbError)], alerts: usize) {
         let (project_id, incident_id) = (self.project_id, self.incident_id);
         for (alert_id, error) in failures {
             tracing::error!(
                 project_id,
                 incident_id,
                 error = %error,
-                "Alert {alert_id} could not be {step} the incident declared from it"
+                "Alert {alert_id} could not be linked to the incident declared from it"
             );
             self.left.leave_unless_refused(error);
         }
@@ -137,7 +166,7 @@ impl DeclaredIncident<'_> {
             tracing::error!(
                 project_id,
                 incident_id,
-                "{} of {alerts} alerts could not be {step} the incident declared from them",
+                "{} of {alerts} alerts could not be linked to the incident declared from them",
                 failures.len()
             );
         }
@@ -218,75 +247,177 @@ impl DeclaredIncident<'_> {
         )
         .await
     }
+}
 
-    /// Acknowledges the alerts the declaration asked for, but those that are by now
-    /// (`acknowledgeAlertsDeclaredWithIncident`).
-    async fn acknowledge(&self, created: &PgRow, alerts: &CarriedIncidentAlerts) {
-        let alert_ids = &alerts.alert_ids_to_acknowledge;
-        let Some(state_id) = alerts.acknowledged_alert_state_id.as_deref() else {
-            return;
-        };
-        if alert_ids.is_empty() {
-            return;
+/// The alerts an incident was declared from, once they are linked to it: each goes where the
+/// incident takes it, as the switches of their project say, and is acknowledged where the
+/// declaration asked for that.
+///
+/// It is done behind the request: neither its answer nor anything else a new incident gets waits for
+/// it. The server that declared the incident begins at once, and holds back the job that it queued
+/// before. Where an alert is left, or the server stops, the job does the rest.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeclaredAlerts {
+    project_id: String,
+    incident_id: String,
+    /// Whoever declared it; empty for an API key, a workflow or a rule.
+    declared_by: String,
+    alerts: CarriedIncidentAlerts,
+}
+
+impl DeclaredAlerts {
+    fn job(&self) -> JobWithRecord {
+        let key = format!("declared-alerts-follow-up:{}", self.incident_id);
+        JobWithRecord {
+            held_for: HELD_FOR,
+            ..feeds::follow_up_job(DECLARED_ALERTS_FOLLOW_UP_JOB, json!(self), key)
         }
-        let states = match project_states(self.ctx, &ALERT, self.project_id).await {
-            Ok(states) => states,
-            Err(error) => {
-                tracing::error!(
-                    project_id = self.project_id,
-                    incident_id = self.incident_id,
-                    error = %error,
-                    "Acknowledging the alerts an incident was declared from failed"
-                );
-                self.left.leave();
-                return;
-            }
-        };
-        let cause = if created.get("isPrivate") == Some(&json!(true)) {
-            "Acknowledged because a private incident was declared from this alert.".to_string()
-        } else {
-            let named = name_of(created);
-            format!("Acknowledged because {named} was declared from this alert.")
-        };
-        let mut failures = Vec::new();
-        for alert_id in alert_ids {
-            if let Err(error) = self
-                .acknowledge_alert(alert_id, state_id, &states, &cause)
-                .await
-            {
-                failures.push((alert_id, error));
-            }
-        }
-        self.log(&failures, alert_ids.len(), "acknowledged for");
     }
 
-    async fn acknowledge_alert(
-        &self,
-        alert_id: &str,
-        state_id: &str,
-        states: &[StateDefinition],
-        cause: &str,
-    ) -> Result<(), DbError> {
-        // As it is now: its link may have moved it already, or somebody else.
-        let alert = find_rows(
-            self.ctx,
-            "Alert",
-            object([
-                ("_id", json!(alert_id)),
-                ("projectId", json!(self.project_id)),
-            ]),
-            columns(&["currentAlertStateId"]),
-            None,
-            1,
-        )
-        .await?;
-        let Some(alert) = alert.first() else {
-            return refuse("The alert could not be found in this project.");
+    /// Begins with them behind whoever declared the incident. Where their job cannot be queued,
+    /// they are `left` to the incident's own.
+    async fn start(self, ctx: HookContext<'_>, pool: &PgPool, left: &StepsLeft) {
+        let job = self.job();
+        left.or_left(
+            feeds::try_enqueue_follow_up_job(pool, &job).await,
+            (),
+            "The job of the alerts an incident was declared from could not be queued",
+        );
+        let (service, table, pool) = (ctx.service.clone(), ctx.table, pool.clone());
+        on_their_way::start(async move {
+            let ctx = HookContext {
+                service: &service,
+                table,
+            };
+            let kept = record_follow_up::keep_job(&pool, &job);
+            let are_done = self.bring_along(ctx, &pool).await;
+            drop(kept);
+            let settled = if are_done {
+                job.take_back(&pool).await
+            } else {
+                job.let_go(&pool).await
+            };
+            if let Err(error) = settled {
+                tracing::warn!(
+                    job = %job.idempotency_key,
+                    %error,
+                    "The job of the alerts an incident was declared from could not be reached: it runs by itself"
+                );
+            }
+        });
+    }
+
+    /// Goes on with them by their job, which is tried again after an error.
+    pub(crate) async fn go_on(&self, service: &PgService, pool: &PgPool) -> Result<(), String> {
+        let table = table("Incident").map_err(|error| error.to_string())?;
+        if self.bring_along(HookContext { service, table }, pool).await {
+            return Ok(());
+        }
+        Err(format!(
+            "not all alerts that incident {} was declared from could be moved",
+            self.incident_id
+        ))
+    }
+
+    /// Brings them along, [`ACKNOWLEDGED_AT_ONCE`] at the same time: whether none is left for
+    /// another try. One that cannot be moved, or that somebody else is changing, keeps no other
+    /// waiting.
+    async fn bring_along(&self, ctx: HookContext<'_>, pool: &PgPool) -> bool {
+        let left = StepsLeft::default();
+        let failed = |alert_id: Option<Uuid>, error: DbError| {
+            left.leave_unless_refused(&error);
+            tracing::error!(
+                project_id = %self.project_id,
+                incident_id = %self.incident_id,
+                alert_id = alert_id.map(tracing::field::display),
+                error = %error,
+                "An alert could not be moved for the incident declared from it"
+            );
         };
-        let state = id_of(alert, "currentAlertStateId");
-        if !state.is_empty()
-            && (is_acknowledged_among(states, &state) || is_resolved_among(states, &state))
-        {
+        let reading = async {
+            let cause = self.cause(ctx).await?;
+            let states = project_states(ctx, &ALERT, &self.project_id).await?;
+            Ok::<_, DbError>((cause, states))
+        };
+        let (cause, states) = match reading.await {
+            Ok((Some(cause), states)) => (cause, states),
+            Ok((None, _)) => return true,
+            Err(error) => {
+                failed(None, error);
+                return !left.are_any();
+            }
+        };
+        let alert_ids = self.alerts.alert_ids_to_link.iter();
+        let alert_ids: Vec<Uuid> = alert_ids
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect();
+        futures::stream::iter(alert_ids)
+            .for_each_concurrent(ACKNOWLEDGED_AT_ONCE, |alert_id| {
+                let bringing = self.bring(ctx, pool, alert_id, (&states, &cause));
+                async move {
+                    if let Err(error) = bringing.await {
+                        failed(Some(alert_id), error);
+                    }
+                }
+            })
+            .await;
+        !left.are_any()
+    }
+
+    /// Why the alerts are acknowledged, as the incident is now: everybody who sees an alert reads
+    /// it, so a private incident is not named. None once the incident is gone.
+    async fn cause(&self, ctx: HookContext<'_>) -> Result<Option<String>, DbError> {
+        let incident = object([
+            ("_id", json!(self.incident_id)),
+            ("projectId", json!(self.project_id)),
+        ]);
+        let select = ["incidentNumber", "incidentNumberWithPrefix", "isPrivate"];
+        let found = read(ctx, "Incident", incident, &select, None).await?;
+        Ok(found.first().map(|incident| {
+            if incident.get("isPrivate") == Some(&json!(true)) {
+                "Acknowledged because a private incident was declared from this alert.".to_string()
+            } else {
+                let named = name_of(incident);
+                format!("Acknowledged because {named} was declared from this alert.")
+            }
+        }))
+    }
+
+    /// Has an alert go where the incident takes it, and acknowledges it where the declaration asked
+    /// for that.
+    async fn bring(
+        &self,
+        ctx: HookContext<'_>,
+        pool: &PgPool,
+        alert_id: Uuid,
+        (states, cause): (&[StateDefinition], &str),
+    ) -> Result<(), DbError> {
+        let (project_id, incident_id) = (self.project_id.as_str(), self.incident_id.as_str());
+        let incident = WorkspaceRecord::new(project_id, WorkspaceEventType::Incident, incident_id);
+        let followed = lifecycle::follow_as_linked(ctx, pool, &incident, alert_id).await;
+
+        let alerts = &self.alerts;
+        let is_asked_for = alerts
+            .alert_ids_to_acknowledge
+            .contains(&alert_id.to_string());
+        let state_id = alerts.acknowledged_alert_state_id.as_deref();
+        let Some(state_id) = state_id.filter(|_| is_asked_for) else {
+            return followed;
+        };
+        let acknowledged = self.acknowledge(ctx, alert_id, state_id, (states, cause));
+        acknowledged.await.and(followed)
+    }
+
+    /// Acknowledges an alert, unless its incident took it along, or somebody else did it.
+    async fn acknowledge(
+        &self,
+        ctx: HookContext<'_>,
+        alert_id: Uuid,
+        state_id: &str,
+        (states, cause): (&[StateDefinition], &str),
+    ) -> Result<(), DbError> {
+        if self.is_acknowledged(ctx, alert_id, states).await? {
             return Ok(());
         }
         let mut acknowledged = object([
@@ -300,10 +431,33 @@ impl DeclaredIncident<'_> {
             acknowledged.insert("createdByUserId".to_string(), json!(self.declared_by));
         }
         let create = CreateBy::new(acknowledged, InteractionProps::root());
-        self.ctx
-            .service
-            .create_with(table("AlertStateTimeline")?, create)
-            .await
-            .map(|_| ())
+        let timelines = table("AlertStateTimeline")?;
+        let Err(error) = ctx.service.create_with(timelines, create).await else {
+            return Ok(());
+        };
+        // Somebody else may have acknowledged it in the meantime.
+        if self.is_acknowledged(ctx, alert_id, states).await? {
+            return Ok(());
+        }
+        Err(error)
+    }
+
+    /// Whether an alert is acknowledged by now, or resolved.
+    async fn is_acknowledged(
+        &self,
+        ctx: HookContext<'_>,
+        alert_id: Uuid,
+        states: &[StateDefinition],
+    ) -> Result<bool, DbError> {
+        let alert = object([
+            ("_id", json!(alert_id)),
+            ("projectId", json!(self.project_id)),
+        ]);
+        let found = read(ctx, "Alert", alert, &["currentAlertStateId"], None).await?;
+        let Some(alert) = found.first() else {
+            return refuse("The alert could not be found in this project.");
+        };
+        let state_id = id_of(alert, "currentAlertStateId");
+        Ok(is_acknowledged_among(states, &state_id))
     }
 }

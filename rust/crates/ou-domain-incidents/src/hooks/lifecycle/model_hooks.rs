@@ -13,8 +13,9 @@ pub(super) struct IncidentAlertHooks {
 /// `miscDataProps` key on an `IncidentAlert` create: the link is one of those written while an
 /// incident is declared from alerts, so the incident gets one "Declared from N alerts" entry
 /// ([`write_declared_from_alerts`]) instead of an "Alert Linked" entry - and a post in its
-/// channels - for each (`INCIDENT_ALERT_DECLARED_WITH_INCIDENT_KEY`). Honoured for OneUptime's own
-/// writes only: an API client must not be able to link an alert without the incident's entry.
+/// channels - for each (`INCIDENT_ALERT_DECLARED_WITH_INCIDENT_KEY`), and takes the alerts along
+/// once all of them are linked. Honoured for OneUptime's own writes only: an API client must not be
+/// able to link an alert without the incident's entry.
 pub(crate) const DECLARED_WITH_INCIDENT_KEY: &str = "declaredWithIncident";
 
 /// A record of a link as its entries name it: its kind and number, its page, its title, and
@@ -295,6 +296,9 @@ impl ModelHooks for IncidentAlertHooks {
             return Ok(created);
         }
 
+        let create_by = &on_create.create_by;
+        let is_declared_with_incident = create_by.props.is_root
+            && create_by.misc_data_props.get(DECLARED_WITH_INCIDENT_KEY) == Some(&json!(true));
         if let (Some(pool), Ok(inc_uuid), Ok(alert_uuid)) = (
             self.postgres.as_ref(),
             Uuid::parse_str(&incident_id),
@@ -313,23 +317,20 @@ impl ModelHooks for IncidentAlertHooks {
                 tracing::error!(incident_id = %inc_uuid, error = %err, "Failed updating Incident.lastAlertLinkedAt");
             }
 
-            let incident =
-                WorkspaceRecord::new(&project_id, WorkspaceEventType::Incident, &incident_id);
-            if let Err(err) = follow_as_linked(ctx, pool, &incident, alert_uuid).await {
-                tracing::error!(
-                    incident_id = %inc_uuid,
-                    alert_id = %alert_uuid,
-                    error = %err,
-                    "Failed bringing newly linked alert along with incident state"
-                );
+            if !is_declared_with_incident {
+                let incident =
+                    WorkspaceRecord::new(&project_id, WorkspaceEventType::Incident, &incident_id);
+                if let Err(err) = follow_as_linked(ctx, pool, &incident, alert_uuid).await {
+                    tracing::error!(
+                        incident_id = %inc_uuid,
+                        alert_id = %alert_uuid,
+                        error = %err,
+                        "Failed bringing newly linked alert along with incident state"
+                    );
+                }
             }
         }
 
-        // A link written as its incident is declared from alerts leaves the incident's side to
-        // that incident's one "Declared from N alerts" entry. OneUptime's own writes only.
-        let create_by = &on_create.create_by;
-        let is_declared_with_incident = create_by.props.is_root
-            && create_by.misc_data_props.get(DECLARED_WITH_INCIDENT_KEY) == Some(&json!(true));
         let created_by = id_of(&created, "createdByUserId");
         write_link_entries(
             ctx.service,
