@@ -1,7 +1,8 @@
 //! What a press under a message in Mattermost does. A team can be connected to several projects: a
 //! button acts in the project of the record it is about, whichever of them was connected last
 //! (#16942). The forms that a record's message opens ask, write and say what those of Slack and
-//! Microsoft Teams do (#16990).
+//! Microsoft Teams do (#16990). A workflow's request for approval is decided for whoever pressed
+//! (#18296).
 
 use std::sync::Arc;
 
@@ -24,9 +25,15 @@ use ou_notifications::public_note_approval::{
     PublicNoteApprovalPresses, PublicNoteApprovalValue, PublicNoteKind, PublicNotePress,
     PublicNotePressed,
 };
+use ou_notifications::workflow_approval::{
+    sign_unified_approval_action_payload, WorkflowApprovalPress, WorkflowApprovalPressed,
+    WorkflowApprovalPresses, UNIFIED_APPROVAL_APPROVE_ACTION_ID,
+    UNIFIED_APPROVAL_DISMISS_ACTION_ID, WORKFLOW_APPROVAL_ENGINE,
+};
 use ou_notifications::workspace_bot_posts::{
     sign_mattermost_action_context, MattermostAction, MattermostSignedActions,
 };
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -169,6 +176,31 @@ impl PublicNoteApprovalPresses for CarolApproves {
     }
 }
 
+/// Stands in for what decides the requests of workflows: it keeps who pressed what.
+#[derive(Debug, Default)]
+struct RecordedRequests(Mutex<Vec<(Uuid, WorkflowApprovalPress)>>);
+
+#[async_trait::async_trait]
+impl WorkflowApprovalPresses for RecordedRequests {
+    async fn press(
+        &self,
+        member: &ChatMember,
+        press: &WorkflowApprovalPress,
+    ) -> Result<WorkflowApprovalPressed, ChatRefusal> {
+        self.0.lock().push((member.user_id, press.clone()));
+        let title = "Deploy 1.5".to_string();
+        Ok(if press.approve {
+            WorkflowApprovalPressed::Approved {
+                title,
+                received: 1,
+                required: 2,
+            }
+        } else {
+            WorkflowApprovalPressed::Dismissed { title }
+        })
+    }
+}
+
 /// A record that has a message.
 #[derive(Debug, Clone, Copy)]
 struct Record {
@@ -190,6 +222,8 @@ struct Mattermost {
     project: Uuid,
     ada: Uuid,
     bob: Uuid,
+    /// What people pressed on the requests of workflows.
+    requests: Arc<RecordedRequests>,
 }
 
 impl Mattermost {
@@ -228,6 +262,7 @@ impl Mattermost {
         let config = PlatformConfig::default();
         let key = config.token_signing_key.clone();
         let store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+        let requests = Arc::new(RecordedRequests::default());
         let state = PlatformDomainState::with_components(
             config,
             store,
@@ -236,7 +271,8 @@ impl Mattermost {
             Arc::new(InMemoryHealthProbe::default()),
         )
         .with_hooked_service(Arc::clone(&service))
-        .with_public_note_approvals(Arc::new(CarolApproves));
+        .with_public_note_approvals(Arc::new(CarolApproves))
+        .with_workflow_approvals(Arc::clone(&requests) as _);
         let mattermost = Self {
             pool: pool.clone(),
             service,
@@ -246,6 +282,7 @@ impl Mattermost {
             project,
             ada,
             bob,
+            requests,
         };
         for (table, order, name, is) in [
             ("IncidentState", 1, "Created", "isCreatedState"),
@@ -360,6 +397,28 @@ impl Mattermost {
         Ok(asked["dialog"].take())
     }
 
+    /// What whoever has `account` is told, and nobody else, once they pressed `action_id`, a
+    /// button that carries `value`.
+    async fn told(&self, account: &str, action_id: &str, value: &str) -> TestResult<Value> {
+        let context = sign_mattermost_action_context(
+            &self.key,
+            &MattermostSignedActions {
+                team_id: MATTERMOST_TEAM.to_string(),
+                channel_id: None,
+                actions: vec![MattermostAction {
+                    action_id: action_id.to_string(),
+                    value: value.to_string(),
+                }],
+            },
+        )?;
+        let press = json!({
+            "user_id": account, "team_id": MATTERMOST_TEAM, "channel_id": CHANNEL,
+            "context": context,
+        });
+        let mut answered = self.post("/api/mattermost/interactive", &press).await?;
+        Ok(answered["ephemeral_text"].take())
+    }
+
     /// What Mattermost is answered when Ada sends a form with these fields.
     async fn sends(&self, form: &Value, submission: &Value) -> TestResult<Value> {
         let sent = json!({
@@ -418,6 +477,71 @@ fn options<'a>(form: &'a Value, name: &str) -> Vec<(&'a str, &'a str)> {
     options
         .filter_map(|option| Some((option["text"].as_str()?, option["value"].as_str()?)))
         .collect()
+}
+
+/// Approve and Dismiss on the message of a workflow's request decide it for whoever pressed, who
+/// is told what came of it. An account that is not connected decides nothing, nor does a value
+/// that this installation did not sign.
+#[tokio::test]
+async fn a_workflows_request_is_decided_for_whoever_pressed_in_mattermost() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mattermost = Mattermost::over(&pool).await?;
+    let project = mattermost.project;
+    let signed = |action: &str, key: &str| {
+        let (project, fingerprint) = (project.to_string(), "f234cfcaec21f161");
+        let engine = WORKFLOW_APPROVAL_ENGINE;
+        let request = "the-run:ask";
+        sign_unified_approval_action_payload(engine, &project, request, action, fingerprint, key)
+    };
+    let (approve, dismiss) = (
+        UNIFIED_APPROVAL_APPROVE_ACTION_ID,
+        UNIFIED_APPROVAL_DISMISS_ACTION_ID,
+    );
+    let key = mattermost.key.as_str();
+    let connect = format!("🔗 **Connect your Mattermost account to approve this workflow's request.** Once you're connected, press **Approve** again.\n\n[Connect Mattermost account](https://oneuptime.com/dashboard/{project}/user-settings/mattermost-integration)");
+    for (account, action_id, value, told) in [
+        (
+            "eve00000000000000000000001",
+            approve,
+            signed("Approve", key),
+            connect.as_str(),
+        ),
+        (
+            ADA,
+            approve,
+            signed("Approve", "the key of another installation"),
+            "This button could not be verified, so nothing was decided. Open the workflow in OneUptime instead.",
+        ),
+        (
+            ADA,
+            approve,
+            signed("Approve", key),
+            "✅ You approved **Deploy 1.5**: 1 of 2 approvals. Somebody else has to approve it too before the workflow goes on.",
+        ),
+        (
+            BOB,
+            dismiss,
+            signed("Dismiss", key),
+            "↩️ You dismissed **Deploy 1.5**. The workflow goes on at its **Rejected** output.",
+        ),
+    ] {
+        let answered = mattermost.told(account, action_id, &value).await?;
+        assert_eq!(answered, told, "{account}");
+    }
+    let press = |approve| WorkflowApprovalPress {
+        project_id: project,
+        approval_id: "the-run:ask".to_string(),
+        approve,
+        plan_fingerprint: Some("f234cfcaec21f161".to_string()),
+    };
+    assert_eq!(
+        *mattermost.requests.0.lock(),
+        [
+            (mattermost.ada, press(true)),
+            (mattermost.bob, press(false))
+        ]
+    );
+    Ok(())
 }
 
 /// Add Note asks which kind of note it is where a record can be on a status page, and adds the

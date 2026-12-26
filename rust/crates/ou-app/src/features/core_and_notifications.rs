@@ -428,6 +428,9 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
         )),
         // A press of a public note's Approve or Reject is decided as its page decides.
         public_note_approvals: Some(shared.incidents.public_note_approvals()),
+        // A press of Approve or Dismiss on a workflow's request is decided as the approval inbox
+        // decides.
+        workflow_approvals: Some(Arc::clone(&shared.workflow_approvals)),
         // A message in Slack that two people pin at once is saved as one note.
         note_claims: Some(context.datastores.atomic_cache()),
         // A press of an AI remediation fix's buttons in Slack or Microsoft Teams (#15545, #16634),

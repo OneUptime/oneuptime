@@ -702,8 +702,9 @@ pub(crate) async fn start_with(
     })
     .await;
 
-    let workflow_engine = crate::workflow::engine(parts, Arc::clone(&shared.ai.ai_service));
-    let workflow_executor = Arc::new(WorkflowJobExecutor::new(workflow_engine));
+    let workflow_executor = Arc::new(WorkflowJobExecutor::new(Arc::clone(
+        &shared.workflow_engine,
+    )));
 
     let runbook_limits: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(app_cache));
     let pg_runbook = PgRunbookServerState::with_store(

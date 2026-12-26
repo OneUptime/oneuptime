@@ -7,6 +7,7 @@ import {
 import ClosedLoopOverviewView, {
   ClosedLoopOverviewRoutes,
 } from "../../Components/AI/ClosedLoop/ClosedLoopOverviewView";
+import { decidePendingApproval } from "../../Components/AI/ClosedLoop/PendingApprovalsSource";
 import ProjectAiNotice from "../../Components/AISettings/ProjectAiNotice";
 import { ProjectAiNoticeContext } from "../../Components/AISettings/ProjectAiSettingsCopy";
 import PageMap from "../../Utils/PageMap";
@@ -55,8 +56,6 @@ import React, {
 } from "react";
 
 export type ComponentProps = PageComponentProps;
-
-const UNIFIED_APPROVAL_DECIDE_ROUTE: string = "/unified-approval/decide";
 
 const ClosedLoopOverview: FunctionComponent<ComponentProps> = (
   _props: ComponentProps,
@@ -246,33 +245,8 @@ const ClosedLoopOverview: FunctionComponent<ComponentProps> = (
       setDecidingApprovalId(item.id);
       setActionError(null);
 
-      API.post<JSONObject>({
-        url: URL.fromString(APP_API_URL.toString()).addRoute(
-          UNIFIED_APPROVAL_DECIDE_ROUTE,
-        ),
-        data: {
-          engine: item.engine,
-          sourceRecordId: item.sourceRecordId,
-          action,
-          ...(item.planFingerprint
-            ? { planFingerprint: item.planFingerprint }
-            : {}),
-          ...(item.expectedApprovalStep
-            ? { expectedApprovalStep: item.expectedApprovalStep }
-            : {}),
-        },
-        headers: ModelAPI.getCommonHeaders(),
-      })
-        .then((response: HTTPResponse<JSONObject> | HTTPErrorResponse) => {
-          if (response instanceof HTTPErrorResponse) {
-            throw response;
-          }
-
-          const toastCopy: string =
-            action === UnifiedApprovalDecisionAction.Approve
-              ? CLOSED_LOOP_COPY.approvalApprovedToast
-              : CLOSED_LOOP_COPY.approvalDismissedToast;
-          Toast.success(translator.translateText(toastCopy) || toastCopy);
+      decidePendingApproval(item, action)
+        .then(() => {
           setRefreshTick((tick: number): number => {
             return tick + 1;
           });
@@ -284,7 +258,7 @@ const ClosedLoopOverview: FunctionComponent<ComponentProps> = (
           setDecidingApprovalId(null);
         });
     },
-    [translator],
+    [],
   );
 
   let body: ReactElement;

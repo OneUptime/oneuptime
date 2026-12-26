@@ -6816,7 +6816,14 @@
       "method": "POST",
       "path": "/api/unified-approval/decide",
       "callers": [
-        "packages/App/FeatureSet/Dashboard/src/Pages/AIInsights/ClosedLoopOverview.tsx"
+        "packages/App/FeatureSet/Dashboard/src/Components/AI/ClosedLoop/PendingApprovalsSource.ts"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/unified-approval/list",
+      "callers": [
+        "packages/App/FeatureSet/Dashboard/src/Components/AI/ClosedLoop/PendingApprovalsSource.ts"
       ]
     },
     {

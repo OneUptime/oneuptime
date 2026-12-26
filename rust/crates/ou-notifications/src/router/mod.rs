@@ -291,6 +291,9 @@ pub struct NotificationRouterState {
     /// Dismiss in Slack and Microsoft Teams (`WorkspaceRemediationActions`, `#15545`).
     pub remediation_approvals:
         Option<Arc<dyn crate::remediation_approval::RemediationApprovalPresses>>,
+    /// What decides a press of Approve or Dismiss on a workflow's request for approval: what the
+    /// Dashboard decides with. Without it a press is answered to try again.
+    pub workflow_approvals: Option<Arc<dyn crate::workflow_approval::WorkflowApprovalPresses>>,
     /// Pluggable OneUptime AI responder for Slack (`/oneuptime ask`, `@mention`, DM) and
     /// Microsoft Teams (`personal` chat, `groupChat`, `channel` mention) questions (`#15091`).
     pub chat_ai: Option<Arc<dyn crate::chat_ai::ChatAiAnswerer>>,
@@ -366,6 +369,7 @@ impl std::fmt::Debug for NotificationRouterState {
                 "has_remediation_approvals",
                 &self.remediation_approvals.is_some(),
             )
+            .field("has_workflow_approvals", &self.workflow_approvals.is_some())
             .field("has_chat_ai", &self.chat_ai.is_some())
             .field("product_name", &self.product_name)
             .field("has_cache", &self.cache.is_some())
@@ -469,6 +473,7 @@ impl NotificationRouterState {
             playbook_approvals: None,
             public_note_approvals: None,
             remediation_approvals: None,
+            workflow_approvals: None,
             chat_ai: None,
             product_name: None,
             cache: None,

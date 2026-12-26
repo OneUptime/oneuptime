@@ -30,6 +30,7 @@ use crate::remediation_approval::{
 use crate::router::{json_error, parse_form_params, NotificationRouterState};
 use crate::slack::{opens_a_page, pressed_action, SlackClient};
 use crate::slack_home::SWITCH_PROJECT;
+use crate::workflow_approval::{is_workflow_approval_action, WorkflowApprovalChatPress};
 use crate::workspace_app_outcomes::{self, SlackRequestWorkspace};
 use crate::workspace_user_groups::organization;
 
@@ -353,6 +354,17 @@ async fn press_of_another_kind(
                 None
             }
         });
+    }
+
+    if is_workflow_approval_action(action_id) {
+        let press = WorkflowApprovalChatPress {
+            workspace: ctx.workspace,
+            chat_user_id: ctx.slack_user_id,
+            channel_id,
+            value: action_val,
+        };
+        let answer = press_workflow_approval(ctx.state, ctx.pool, press).await?;
+        return Ok(Some(answer));
     }
 
     let why = unknown_button(product_name_of(ctx.state));

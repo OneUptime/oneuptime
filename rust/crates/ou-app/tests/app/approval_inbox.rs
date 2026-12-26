@@ -5,6 +5,7 @@
 //! are not this project's.
 
 mod as_on_its_page;
+mod presses_in_chats;
 mod workflow_requests;
 
 use std::sync::Arc;
