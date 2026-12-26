@@ -6,11 +6,11 @@ use ou_db_pg::DbError;
 use sqlx::Row;
 use uuid::Uuid;
 
+use crate::delivery_health::ServerDeliveryReport;
 use crate::email_log::clip_text;
 use crate::notification_records::KEYPAD_ACKNOWLEDGEMENT_MOVES_ON_FROM;
-use crate::sending_health::{
-    record_server_sending_outcome, ServerSendingChannel, ServerSendingOutcome,
-};
+use crate::sending_health::record_server_delivery;
+use crate::server_delivery_reports::email_report;
 use crate::telegram_updates::{
     is_valid_verification_token_shape, is_verification_token_expired,
     mint_unusable_verification_value, TelegramVerificationOutcome,
@@ -131,6 +131,36 @@ impl PgNotificationDataStore {
         }
     }
 
+    /// Whether there is a log of the email that its mail service calls one of `message_ids`.
+    async fn is_email_logged(
+        &self,
+        message_ids: &[String],
+        recipient: Option<&str>,
+    ) -> Result<bool, DbError> {
+        sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM "EmailLog"
+                   WHERE "deletedAt" IS NULL
+                     AND "providerMessageId" = ANY($1)
+                     AND ($2::text IS NULL OR LOWER("toEmail") = LOWER($2))
+               )"#,
+        )
+        .bind(message_ids)
+        .bind(recipient)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))
+    }
+
+    async fn note_email_health(&self, report: Option<ServerDeliveryReport>) {
+        let Some(report) = report else {
+            return;
+        };
+        if let Err(error) = record_server_delivery(&self.pool, &report).await {
+            tracing::warn!(%error, "What a mail service reported could not be noted for the server.");
+        }
+    }
+
     pub(super) async fn record_email_delivery_event_impl(
         &self,
         provider: &str,
@@ -193,7 +223,7 @@ impl PgNotificationDataStore {
               AND ($4::text IS NULL OR LOWER("toEmail") = LOWER($4))
               AND COALESCE("status", '') = ANY($5)
             RETURNING "_id", "userOnCallLogTimelineId", "projectSmtpConfigId", "projectId",
-                      "createdAt"
+                      "toEmail", "createdAt"
             "#,
         )
         .bind(&normalized_ids)
@@ -232,21 +262,15 @@ impl PgNotificationDataStore {
             );
             let is_server_email = row.get::<Option<Uuid>, _>("projectSmtpConfigId").is_none();
             if is_server_email {
-                let outcome = match kind {
-                    EmailDeliveryEventKind::Delivered => {
-                        ServerSendingOutcome::success(ServerSendingChannel::Email)
-                    }
-                    EmailDeliveryEventKind::Bounced | EmailDeliveryEventKind::Spam => {
-                        ServerSendingOutcome::recipient_refusal(
-                            ServerSendingChannel::Email,
-                            recip.unwrap_or(""),
-                            &clipped_msg,
-                            code.map(str::to_owned),
-                        )
-                    }
-                };
-                let _ = record_server_sending_outcome(&self.pool, &outcome).await;
+                let to: Option<String> = row.get("toEmail");
+                let report = email_report(kind, recip.or(to.as_deref()), detail, code);
+                self.note_email_health(report).await;
             }
+        }
+        if updated_rows.is_empty() && !self.is_email_logged(&normalized_ids, recip).await? {
+            // One of the server's own, which no project's log has.
+            let report = email_report(kind, recip, detail, code);
+            self.note_email_health(report).await;
         }
         if kind == EmailDeliveryEventKind::Bounced {
             // Every one that says so, also from before: the event may come again because this

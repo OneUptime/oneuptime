@@ -115,6 +115,23 @@ impl<'a> TwilioReport<'a> {
         self.params.get(name)?.first().map(String::as_str)
     }
 
+    /// The same without what is around it, when that leaves anything.
+    fn filled_param(&self, name: &str) -> Option<&str> {
+        let value = self.param(name)?.trim();
+        (!value.is_empty()).then_some(value)
+    }
+
+    /// What it reports of a message that is `status` now.
+    fn of<'b>(&'b self, status: &'b str, message: Option<&'b str>) -> ProviderReport<'b> {
+        ProviderReport {
+            message,
+            error_code: self.filled_param("ErrorCode"),
+            from: self.filled_param("From"),
+            to: self.filled_param("To"),
+            ..ProviderReport::new(status, DeliveryProvider::Twilio, self.config())
+        }
+    }
+
     /// Whose account the message went out on, by the address Twilio was given.
     fn config(&self) -> DeliveryConfig {
         provider_config_of_query(self.uri.query())
@@ -196,11 +213,7 @@ pub(super) async fn handle_sms_status_callback_per_log(
     let status = posted.param("MessageStatus");
     let status = status.or_else(|| posted.param("SmsStatus"));
     let status = map_twilio_sms_status(status.unwrap_or_default());
-    let report = ProviderReport {
-        message: posted.param("ErrorMessage"),
-        error_code: posted.param("ErrorCode"),
-        ..ProviderReport::new(status, DeliveryProvider::Twilio, posted.config())
-    };
+    let report = posted.of(status, posted.param("ErrorMessage"));
     posted.answer(take_sms_report(store, &log, &report).await)
 }
 
@@ -226,9 +239,8 @@ pub(super) async fn handle_call_status_callback_per_log(
     let lasted = lasted.and_then(|seconds| seconds.trim().parse::<u64>().ok());
     let status = map_twilio_call_status(posted.param("CallStatus").unwrap_or_default());
     let report = ProviderReport {
-        error_code: posted.param("ErrorCode"),
         lasted: lasted.map(Duration::from_secs),
-        ..ProviderReport::new(status, DeliveryProvider::Twilio, posted.config())
+        ..posted.of(status, None)
     };
     if log.status.as_deref() == Some("Voicemail") {
         count_voicemail(&log, &report);
@@ -272,10 +284,7 @@ pub(super) async fn handle_call_amd_callback(
         }
     }
     let message = format!("Call was answered by an answering machine ({answered_by}).");
-    let report = ProviderReport {
-        message: Some(&message),
-        ..ProviderReport::new("Voicemail", DeliveryProvider::Twilio, posted.config())
-    };
+    let report = posted.of("Voicemail", Some(&message));
     posted.answer(take_call_report(store, &log, &report).await)
 }
 

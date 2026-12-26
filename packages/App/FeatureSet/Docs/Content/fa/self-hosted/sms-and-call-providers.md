@@ -126,6 +126,8 @@ For sovereign or regulated REST SMS and voice gateways that require short-lived 
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | درگاه صوتی SIP | کاربرد ندارد | `/notification/call/sip-status-callback/<id>/<token>` |
 
+داشبورد مدیریت این گزارش‌ها را برای ارائه‌دهندهٔ خود سرور می‌خواند. وقتی در یک ساعت پنج پیامک به سه شماره یا بیشتر تحویل نشوند، با اینکه ارائه‌دهنده آن‌ها را پذیرفته است، می‌گوید پیامک ناموفق است، تا وقتی پیامکی از همان شماره تحویل شود. تماس‌هایی که برقرار نشدند هم به همین شکل حساب می‌شوند. برای Twilio کد خطا هم به حساب می‌آید: [تحویل و فراخوان‌های بازگشتی را جداگانه آزمایش کنید](/docs/self-hosted/twilio-integration#۴-تحویل-و-فراخوانهای-بازگشتی-را-جداگانه-آزمایش-کنید) را ببینید.
+
 ## گام‌های بعدی
 
 :::cards

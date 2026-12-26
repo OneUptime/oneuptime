@@ -11,10 +11,10 @@
 //! What the email channel needs is read as `ou_auth::server_sending` reads
 //! it for the Admin Dashboard; SMS and calls as they are sent
 //! ([`ServerTelephonyConfig`]); push needs nothing set up until a master
-//! admin turns it off. Node also
-//! set aside what a channel remembers of sends made with other settings
-//! (its settings' fingerprints): the Rust server does not mark what it
-//! remembers with them, so what it remembers is read as it is.
+//! admin turns it off. What a channel learned with other settings than those
+//! it sends with now is forgotten as the server starts
+//! (`ou_notifications::sending_health::forget_what_other_settings_showed`),
+//! so what it remembers is read as it is.
 
 pub use ou_auth::server_sending::ServerSendingState;
 use ou_auth::server_sending::{email_setup_problem, ServerEmailConfig};

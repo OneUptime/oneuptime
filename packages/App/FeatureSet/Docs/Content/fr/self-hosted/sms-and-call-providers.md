@@ -126,6 +126,8 @@ Les fournisseurs cloud et locaux renvoient de manière asynchrone le statut de l
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | Non applicable | `/notification/call/sip-status-callback/<id>/<token>` |
 
+L'Admin Dashboard lit ces rapports pour le fournisseur propre au serveur. Quand cinq SMS en moins d'une heure, vers trois numéros ou plus, n'ont pas été livrés alors que le fournisseur les avait acceptés, il indique que les SMS échouent, jusqu'à ce qu'un SMS du même numéro soit livré. Les appels qui n'ont pas pu être établis comptent de la même façon. Pour Twilio, le code d'erreur compte aussi : voir [Tester séparément la livraison et les callbacks](/docs/self-hosted/twilio-integration#4-tester-séparément-la-livraison-et-les-callbacks).
+
 ## Étapes suivantes
 
 :::cards

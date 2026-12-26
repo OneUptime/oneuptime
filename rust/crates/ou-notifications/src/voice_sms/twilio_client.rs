@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::tries::{tried, NoAnswer, Tries, WayOut};
-use crate::twilio_errors::describe_twilio_code;
+use crate::twilio_errors::{describe_twilio_code, read_twilio_code};
 use aws_lc_rs::hmac;
 use base64::engine::general_purpose::STANDARD;
 use http::StatusCode;
@@ -565,11 +565,15 @@ impl TwilioClient {
             "undelivered" | "failed" => {
                 let code = sms.get("error_code").filter(|code| !code.is_null());
                 let said = filled_text(&sms, "error_message").unwrap_or_default();
-                SmsStanding::NotDelivered(if code.is_none() && said.is_empty() {
+                let why = if code.is_none() && said.is_empty() {
                     "The SMS was not delivered, and Twilio gave no error code.".to_owned()
                 } else {
                     describe_twilio_code(code, &said)
-                })
+                };
+                SmsStanding::NotDelivered {
+                    code: read_twilio_code(code),
+                    why,
+                }
             }
             _ => SmsStanding::OnItsWay,
         })
@@ -865,8 +869,11 @@ pub enum SmsStanding {
     /// How it ends is not known yet.
     OnItsWay,
     Delivered,
-    /// Twilio or a carrier gave up on it, for this reason.
-    NotDelivered(String),
+    /// Twilio or a carrier gave up on it, for this reason, with Twilio's code where it gives one.
+    NotDelivered {
+        code: Option<String>,
+        why: String,
+    },
 }
 
 /// Which numbers are searched for.

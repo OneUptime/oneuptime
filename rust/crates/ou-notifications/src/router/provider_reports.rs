@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_db_pg::DbError;
-use ou_delivery_ledger::{DeliveryConfig, DeliveryProvider};
+use ou_delivery_ledger::{DeliveryConfig, DeliveryProvider, DeliveryStatus};
 use serde_json::json;
 
 use super::alt_callbacks::{
@@ -20,11 +20,12 @@ use super::alt_callbacks::{
 };
 use super::stores::{CallLogCallbackRecord, NotificationDataStore, SmsLogCallbackRecord};
 use super::{answers, constant_time_str_eq, json_error, NotificationRouterState};
+use crate::delivery_health::ServerDeliveryReport;
 use crate::delivery_reports::{
-    count_call_report, count_sms_report, count_twilio_call_report, sms_delivery_status,
-    twilio_reason, ReportedMessage,
+    call_delivery_status, count_call_report, count_sms_report, count_twilio_call_report,
+    sms_delivery_status, twilio_reason, ReportedMessage,
 };
-use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
+use crate::server_delivery_reports::PhoneReport;
 
 /// How often a report is written while others change the log under it.
 const TRIES: usize = 3;
@@ -36,7 +37,12 @@ pub(super) struct ProviderReport<'a> {
     pub(super) status: &'a str,
     /// How it went, in words for the log and the page.
     pub(super) message: Option<&'a str>,
+    /// Why it did not arrive, where `message` says which message it was as well.
+    pub(super) why: Option<&'a str>,
     pub(super) error_code: Option<&'a str>,
+    /// The numbers it went from and to, where the provider names them. The log does too.
+    pub(super) from: Option<&'a str>,
+    pub(super) to: Option<&'a str>,
     /// How long an answered call lasted, as Twilio says.
     pub(super) lasted: Option<Duration>,
     pub(super) provider: DeliveryProvider,
@@ -49,7 +55,10 @@ impl<'a> ProviderReport<'a> {
         Self {
             status,
             message: None,
+            why: None,
             error_code: None,
+            from: None,
+            to: None,
             lasted: None,
             provider,
             config,
@@ -72,11 +81,15 @@ impl<'a> ProviderReport<'a> {
         }
     }
 
-    /// That the message did not reach its number, for the server's health.
-    fn refusal(&self, channel: ServerSendingChannel, otherwise: &str) -> ServerSendingOutcome {
-        let why = self.message.filter(|message| !message.is_empty());
-        let code = self.error_code.map(str::to_owned);
-        ServerSendingOutcome::recipient_refusal(channel, "", why.unwrap_or(otherwise), code)
+    /// What it says to the server's health, of a message whose log names the numbers `logged`.
+    fn for_health<'b>(&'b self, logged: (Option<&'b str>, Option<&'b str>)) -> PhoneReport<'b> {
+        PhoneReport {
+            provider: self.provider,
+            from: self.from.or(logged.0),
+            to: self.to.or(logged.1),
+            error_code: self.error_code,
+            said: self.why.or(self.message),
+        }
     }
 }
 
@@ -236,13 +249,12 @@ pub(super) async fn take_sms_report(
         };
         let message = report.counted(log.project_id.as_deref(), page, log.created_at);
         count_sms_report(report.status, message, reason);
-        let channel = ServerSendingChannel::Sms;
-        let health = match report.status {
-            "Delivered" => Some(ServerSendingOutcome::success(channel)),
-            "Failed" | "Undelivered" => Some(report.refusal(channel, "SMS delivery failed")),
-            _ => None,
-        };
-        note_server_health(store, report.config, health).await;
+        if let Some(ended) = sms_delivery_status(Some(report.status)) {
+            let numbers = (log.from_number.as_deref(), log.to_number.as_deref());
+            let is_delivered = ended == DeliveryStatus::Delivered;
+            let health = report.for_health(numbers).of_sms(is_delivered);
+            note_server_health(store, report.config, &health).await;
+        }
     }
     let outcome = timeline_outcome_for_sms_status(report.status);
     tell_page(store, page, outcome, report.message).await
@@ -270,7 +282,7 @@ pub(super) async fn take_call_report(
             }
             _ => count_call_report(report.status, message),
         }
-        note_call_health(store, report).await;
+        note_call_health(store, log, report).await;
     }
     let outcome = timeline_outcome_for_call_status(report.status);
     tell_page(store, page, outcome, report.message).await
@@ -305,7 +317,7 @@ pub(super) async fn overrule_call_report(
         report.error_code,
     );
     if write.await? {
-        note_call_health(store, report).await;
+        note_call_health(store, &log, report).await;
     }
     let page = log.user_on_call_log_timeline_id.as_deref();
     let outcome = timeline_outcome_for_call_status(report.status);
@@ -328,26 +340,31 @@ async fn tell_page(
     Ok(())
 }
 
-async fn note_call_health(store: &dyn NotificationDataStore, report: &ProviderReport<'_>) {
-    let channel = ServerSendingChannel::Call;
-    let health = match report.status {
-        "Success" => Some(ServerSendingOutcome::success(channel)),
-        "Error" => Some(report.refusal(channel, "Call failed")),
-        _ => None,
-    };
-    note_server_health(store, report.config, health).await;
-}
-
-/// Writes how the server's own account does. A project's says nothing about it.
-async fn note_server_health(
+async fn note_call_health(
     store: &dyn NotificationDataStore,
-    config: DeliveryConfig,
-    outcome: Option<ServerSendingOutcome>,
+    log: &CallLogCallbackRecord,
+    report: &ProviderReport<'_>,
 ) {
-    let Some(outcome) = outcome.filter(|_| config == DeliveryConfig::Server) else {
+    let Some(ended) = call_delivery_status(report.status) else {
         return;
     };
-    if let Err(error) = store.record_server_sending_health(&outcome).await {
+    let numbers = (log.from_number.as_deref(), log.to_number.as_deref());
+    let is_connected = ended != DeliveryStatus::Failed;
+    let health = report.for_health(numbers).of_call(is_connected);
+    note_server_health(store, report.config, &health).await;
+}
+
+/// Writes whether the messages of the server's own account arrive. What a project's account says
+/// is about the project's.
+pub(super) async fn note_server_health(
+    store: &dyn NotificationDataStore,
+    config: DeliveryConfig,
+    report: &ServerDeliveryReport,
+) {
+    if config != DeliveryConfig::Server {
+        return;
+    }
+    if let Err(error) = store.record_server_delivery(report).await {
         tracing::warn!(%error, "What a provider reported could not be noted for the server.");
     }
 }
@@ -363,6 +380,10 @@ mod tests {
         UserPushDeviceRecord,
     };
     use super::*;
+    use crate::delivery_health::DeliveryFailureKind;
+
+    const FROM: &str = "+14155550100";
+    const TO: &str = "+447700900100";
 
     /// One message's log, and what was written of its reports.
     #[derive(Debug)]
@@ -370,7 +391,7 @@ mod tests {
         status: Mutex<String>,
         /// Whether another report writes the log first, each time it is read.
         is_always_overtaken: bool,
-        health: Mutex<Vec<ServerSendingOutcome>>,
+        health: Mutex<Vec<ServerDeliveryReport>>,
         told: Mutex<Vec<String>>,
     }
 
@@ -400,6 +421,8 @@ mod tests {
                 status: Some(self.status.lock().clone()),
                 status_callback_token: Some("token".to_owned()),
                 user_on_call_log_timeline_id: Some("page-1".to_owned()),
+                from_number: Some(FROM.to_owned()),
+                to_number: Some(TO.to_owned()),
                 created_at: Some(Utc::now()),
             }
         }
@@ -413,6 +436,8 @@ mod tests {
                 status: log.status,
                 status_callback_token: log.status_callback_token,
                 user_on_call_log_timeline_id: log.user_on_call_log_timeline_id,
+                from_number: log.from_number,
+                to_number: log.to_number,
                 created_at: log.created_at,
             }
         }
@@ -463,11 +488,11 @@ mod tests {
                 .push(format!("{page}: {status}, {message}"));
             Ok(true)
         }
-        async fn record_server_sending_health(
+        async fn record_server_delivery(
             &self,
-            outcome: &ServerSendingOutcome,
+            report: &ServerDeliveryReport,
         ) -> Result<(), DbError> {
-            self.health.lock().push(outcome.clone());
+            self.health.lock().push(report.clone());
             Ok(())
         }
 
@@ -562,6 +587,80 @@ mod tests {
             // The page is told each time: the first may not have got as far as the page.
             let line = format!("page-1: Error, {}", why.unwrap_or_default());
             assert_eq!(*message.told.lock(), vec![line; told], "{what}");
+        }
+        Ok(())
+    }
+
+    /// Why a message did not arrive is said without its own ID, so that the next one that does not
+    /// for the same reason says the same.
+    #[tokio::test]
+    async fn the_server_is_told_why_and_by_the_numbers_of_the_log() -> Result<(), DbError> {
+        let plivo = DeliveryProvider::Plivo;
+        for (is_call, status, provider, why, code, from, told) in [
+            (
+                false,
+                "Undelivered",
+                DeliveryProvider::Twilio,
+                None,
+                Some("30034"),
+                Some("+14155550199"),
+                Some((
+                    DeliveryFailureKind::Sender,
+                    "Twilio error 30034: The sending number is not registered for A2P 10DLC, which US carriers require.",
+                )),
+            ),
+            (
+                false,
+                "Failed",
+                DeliveryProvider::Smpp,
+                Some("SMPP delivery receipt: REJECTD"),
+                None,
+                None,
+                Some((
+                    DeliveryFailureKind::Unclear,
+                    "SMPP delivery receipt: REJECTD",
+                )),
+            ),
+            (false, "Delivered", plivo, None, None, None, None),
+            (
+                true,
+                "Error",
+                plivo,
+                None,
+                Some("4010"),
+                None,
+                Some((
+                    DeliveryFailureKind::Unclear,
+                    "The call could not be connected (error 4010).",
+                )),
+            ),
+            (true, "Busy", plivo, None, None, None, None),
+            (true, "Voicemail", plivo, None, None, None, None),
+        ] {
+            let what = format!("{provider:?}, {status}");
+            let message = OneMessage::of(if is_call { "Calling" } else { "Sent" });
+            let words = format!("{}. Message ID: 1", why.unwrap_or_default());
+            let report = ProviderReport {
+                message: why.map(|_| words.as_str()),
+                why,
+                error_code: code,
+                from,
+                ..ProviderReport::new(status, provider, DeliveryConfig::Server)
+            };
+            if is_call {
+                take_call_report(&message, &message.call(), &report).await?;
+            } else {
+                take_sms_report(&message, &message.sms(), &report).await?;
+            }
+            let health = message.health.lock();
+            assert_eq!(health.len(), 1, "{what}");
+            for report in health.iter() {
+                let failure = report.failure.as_ref();
+                let failure = failure.map(|(kind, why)| (*kind, why.as_str()));
+                assert_eq!(failure, told, "{what}");
+                assert_eq!(report.path.as_deref(), from.or(Some(FROM)), "{what}");
+                assert_eq!(report.recipient.as_deref(), Some(TO), "{what}");
+            }
         }
         Ok(())
     }
