@@ -2137,6 +2137,7 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
         verification: ver,
         source: LicenseTokenSource::Database,
         reason: None,
+        message: None,
         company_name: None,
         user_limit: None,
         is_evaluation: false,
@@ -2269,6 +2270,9 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
         ou_app::licensing::EnterpriseLicenseStatus::Valid
     );
     assert_eq!(snap.marketplace, Some(CloudMarketplace::Aws));
+    let billed = "Licensed through AWS Marketplace: every user is billed by the hour on your AWS Marketplace account.";
+    assert_eq!(snap.message.as_deref(), Some(billed));
+    assert_eq!(snap.company_name, None);
     assert!(licensing.cached_snapshot().is_some());
     // Unlimited marketplace license -> seat_usage is_enforced = false, allows new user.
     let seats = licensing.seat_usage().await?.ok_or("expected seat usage")?;
