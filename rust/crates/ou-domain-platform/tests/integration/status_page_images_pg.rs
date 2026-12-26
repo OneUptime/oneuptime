@@ -91,6 +91,19 @@ async fn a_large_image_is_read_only_where_other_answers_leave_memory_for_it() ->
     );
     let seo = get(&while_all_is_held, &path_of("seo")).await?;
     assert_eq!(seo.status, StatusCode::OK);
+    // Its settings name the images, however they are asked for.
+    for method in [Method::GET, Method::POST] {
+        let path = path_of("master-page");
+        let answer = common::send(&while_all_is_held, method.clone(), &path, &[], None).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{method}");
+        let settings = answer.json()?;
+        assert_eq!(
+            settings["logoUrl"],
+            format!("/status-page-api/logo/{}", page.id),
+            "{method}"
+        );
+        assert!(settings["statusPage"].get("logoFile").is_none(), "{method}");
+    }
 
     let sent = get(&routes, &path_of("logo")).await?;
     assert_eq!(sent.status, StatusCode::OK);

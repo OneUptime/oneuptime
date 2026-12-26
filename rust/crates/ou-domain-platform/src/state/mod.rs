@@ -1523,9 +1523,8 @@ mod tests {
             &self,
             id: &str,
             c: bool,
-            i: bool,
         ) -> StoreResult<Option<StatusPageMasterPageRecord>> {
-            self.inner.get_status_page_master_page(id, c, i).await
+            self.inner.get_status_page_master_page(id, c).await
         }
         async fn find_acme_challenge(&self, tok: &str) -> StoreResult<Option<String>> {
             self.inner.find_acme_challenge(tok).await
@@ -2154,9 +2153,7 @@ mod tests {
         let _ = store
             .has_verified_status_page_custom_domain(&page_id, "status.example.test")
             .await;
-        let _ = store
-            .get_status_page_master_page(&page_id, true, true)
-            .await;
+        let _ = store.get_status_page_master_page(&page_id, true).await;
         let _ = store.find_acme_challenge("tok").await;
         let _ = store.find_status_page_badge(&page_id).await;
         let _ = store

@@ -137,25 +137,16 @@ impl PlatformStore for TwinStore {
         &self,
         status_page_id: &str,
         include_customizations: bool,
-        include_image_files: bool,
     ) -> StoreResult<Option<StatusPageMasterPageRecord>> {
         match &self.postgres {
             Some(store) => {
                 store
-                    .get_status_page_master_page(
-                        status_page_id,
-                        include_customizations,
-                        include_image_files,
-                    )
+                    .get_status_page_master_page(status_page_id, include_customizations)
                     .await
             }
             None => {
                 self.memory
-                    .get_status_page_master_page(
-                        status_page_id,
-                        include_customizations,
-                        include_image_files,
-                    )
+                    .get_status_page_master_page(status_page_id, include_customizations)
                     .await
             }
         }

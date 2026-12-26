@@ -25,18 +25,17 @@ pub(crate) const DASHBOARD_IMAGES: [(&str, &str); 3] = [
 ];
 
 impl PgPlatformStore {
-    /// Sees to it that the request has memory for the files `ids`, `copies` times, before it reads
-    /// their bytes.
-    pub(crate) async fn hold_files(&self, ids: &[Uuid], copies: usize) -> StoreResult<()> {
+    /// Sees to it that the request has memory to send the files `ids`, before it reads their bytes.
+    async fn hold_files(&self, ids: &[Uuid]) -> StoreResult<()> {
         let size = size_of_files(self.pool(), ids).await.map_err(failed)?;
-        hold_for_files(size.saturating_mul(copies)).map_err(map_db_error)
+        hold_for_files(size.saturating_mul(COPIES_WHILE_SENT)).map_err(map_db_error)
     }
 
     pub(crate) async fn pg_get_file(&self, file_id: &str) -> StoreResult<Option<StoredFile>> {
         let Some(id) = id_of(file_id) else {
             return Ok(None);
         };
-        self.hold_files(&[id], COPIES_WHILE_SENT).await?;
+        self.hold_files(&[id]).await?;
         self.read_file(id).await
     }
 
@@ -105,7 +104,7 @@ impl PgPlatformStore {
             return Ok(images);
         }
         let ids: Vec<Uuid> = found.iter().map(|(_, id)| *id).collect();
-        self.hold_files(&ids, COPIES_WHILE_SENT).await?;
+        self.hold_files(&ids).await?;
         for (name, id) in found {
             images.extend(self.read_file(id).await?.map(|image| (name, image)));
         }

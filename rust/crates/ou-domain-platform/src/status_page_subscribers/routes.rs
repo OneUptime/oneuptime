@@ -245,7 +245,7 @@ async fn read_subscriber_choice_flags(
     }
     if let Some(mp) = state
         .store
-        .get_status_page_master_page(status_page_id, false, false)
+        .get_status_page_master_page(status_page_id, false)
         .await?
     {
         return Ok((
