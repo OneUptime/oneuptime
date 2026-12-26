@@ -928,9 +928,12 @@ impl ProbeIngestState {
             let (id, key) = (named.probe_id.as_deref(), named.probe_key.as_deref());
             self.verify_credentials(headers, peer, id, key).await?
         };
-        let json_body: Value = js_json::from_slice(&decoded).map_err(|_| not_json())?;
+        let mut json_body: Value = js_json::from_slice(&decoded).map_err(|_| not_json())?;
         // The release is in the body, also of a probe that sends its key in the headers.
         self.record_request_of(&probe, headers, peer, reported_version_of(&json_body));
+        if let Some(fields) = json_body.as_object_mut() {
+            leave_out_the_key(fields);
+        }
         Ok((probe, json_body))
     }
 
@@ -980,8 +983,15 @@ impl ProbeIngestState {
                     NO_ROOM_RETRY_AFTER_SECONDS,
                 )
             })??;
-        Ok((probe, report.into_fields()?))
+        let mut fields = report.into_fields()?;
+        leave_out_the_key(&mut fields);
+        Ok((probe, fields))
     }
+}
+
+/// What is kept or queued of a report says which probe sent it, and not by which key.
+fn leave_out_the_key(report: &mut Map<String, Value>) {
+    report.remove("probeKey");
 }
 
 /// How many of a report's first bytes, as sent, are read for its opening at most
