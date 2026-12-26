@@ -3,7 +3,7 @@
 use super::*;
 use crate::auth::CloudStreamConnection;
 use crate::cloud_logging::{read_message, PushedMessage};
-use crate::wire::{note_project, read_json, read_json_http, too_large_http};
+use crate::wire::{note_project, read_json};
 use ou_telemetry::aws_stream_stack::AwsStreamStack;
 use ou_telemetry::unpacked::{texts_bytes, Unpacked, UnpackedTooLarge};
 
@@ -1595,86 +1595,21 @@ pub(super) async fn vercel_log_drain_ingest(
         ));
     }
 
-    let text = String::from_utf8_lossy(&decoded);
-    let trimmed = text.trim();
-    let entries: Vec<Value> = if trimmed.starts_with('[') {
-        let Some(Value::Array(entries)) = read_json_http(trimmed.as_bytes())? else {
-            return Err(json_refusal(
-                StatusCode::BAD_REQUEST,
-                "Malformed Vercel JSON array payload.",
-            ));
-        };
-        entries
-    } else {
-        let mut unpacked = Unpacked::default();
-        let mut out = Vec::new();
-        for line in trimmed.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let read = read_json(line.as_bytes(), &mut unpacked).map_err(too_large_http)?;
-            out.push(read.ok_or_else(|| {
-                json_refusal(
-                    StatusCode::BAD_REQUEST,
-                    "Malformed Vercel NDJSON log entry.",
-                )
-            })?);
-        }
-        out
-    };
-    Unpacked::default()
-        .records(entries.len(), 0)
-        .map_err(too_large_http)?;
-
-    let now_ns = datetime_to_unix_nano(Utc::now());
-    let mut grouped: BTreeMap<String, Vec<OtlpLogRecord>> = BTreeMap::new();
-    let total = entries.len();
-    for entry in entries {
-        let project_name = entry
-            .get("projectName")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("")
-            .to_string();
-        let (svc_from_rec, _, mut rec) = fluent_record_to_otlp_log(entry, now_ns);
-        rec.attributes.push(kv_str("vercel.log_drain", "true"));
-        let svc = if !project_name.is_empty() {
-            project_name
-        } else {
-            svc_from_rec
-        };
-        grouped.entry(svc).or_default().push(rec);
-    }
-
-    let resource_logs: Vec<ResourceLogs> = grouped
-        .into_iter()
-        .map(|(svc, log_records)| ResourceLogs {
-            resource: (!svc.is_empty()).then_some(OtlpResource {
-                attributes: vec![kv_str("service.name", svc)],
-                dropped_attributes_count: 0,
-            }),
-            scope_logs: vec![ScopeLogs {
-                scope: Some(InstrumentationScope {
-                    name: "oneuptime-vercel-log-drain".to_string(),
-                    ..InstrumentationScope::default()
-                }),
-                log_records,
-                schema_url: String::new(),
-            }],
-            schema_url: String::new(),
-        })
-        .collect();
-    if !resource_logs.is_empty() {
-        let req = OtlpLogsRequest { resource_logs };
+    let records = vercel_records(&decoded)
+        .map_err(|refusal| json_refusal(refusal.status(), refusal.to_string()))?;
+    // A delivery may hold nothing: Vercel only wants to hear that it arrived.
+    if !records.is_empty() {
         ingest_otlp_logs(
             &state,
             &policy,
             &headers,
-            &req,
+            &vercel_logs(&records, Utc::now()),
             decoded.len() as u64,
             OverBudget::Refused(TelemetryIngestSurface::VercelLogDrain),
         )
         .await?;
     }
-
-    Ok((StatusCode::OK, Json(json!({ "ingested": total }))).into_response())
+    Ok(Json(json!({})).into_response())
 }
 
 #[cfg(test)]
