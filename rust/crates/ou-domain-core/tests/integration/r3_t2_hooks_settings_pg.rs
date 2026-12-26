@@ -1028,10 +1028,12 @@ async fn r3_t2_10_user_notification_method_admin_security_10_channels_and_audit(
         "PUT with allowUnverifiedAdminPhoneNotifications must skip verification code dispatch"
     );
 
-    // 6. DELETE on Push, Slack, and Webhook succeeds through PgService and cascades UserNotificationRule.
+    // 6. DELETE on Push, Slack, Microsoft Teams (named as the page writes it into the address) and
+    // Webhook succeeds through PgService and cascades UserNotificationRule.
     for (mtype, mid) in [
         ("Push", push_id),
         ("Slack", slack_id),
+        ("Microsoft%20Teams", teams_id),
         ("Webhook", webhook_id),
     ] {
         let (st, _) = send_http(
@@ -1069,8 +1071,8 @@ async fn r3_t2_10_user_notification_method_admin_security_10_channels_and_audit(
     // 7. The owner is told of each by email.
     let sent_emails = outbox.0.lock().clone();
     assert!(
-        sent_emails.len() >= 5,
-        "expected owner security emails on ADD + UPDATE + 3 DELETEs, got {}",
+        sent_emails.len() >= 6,
+        "expected owner security emails on ADD + UPDATE + 4 DELETEs, got {}",
         sent_emails.len()
     );
     assert!(sent_emails.iter().all(|m| m.to == "responder@oncall.test"));
@@ -1139,6 +1141,7 @@ async fn r3_t2_10_user_notification_method_admin_security_10_channels_and_audit(
             ("UserSMS", "create", sms_id),
             ("UserPush", "delete", push_id),
             ("UserSlack", "delete", slack_id),
+            ("UserMicrosoftTeams", "delete", teams_id),
             ("UserWebhook", "delete", webhook_id),
             ("UserEmail", "create", added_email_id),
             ("UserEmail", "delete", added_email_id),
@@ -1171,6 +1174,7 @@ async fn r3_t2_10_user_notification_method_admin_security_10_channels_and_audit(
             facts(sms_id, false),
             facts(push_id, true),
             facts(slack_id, true),
+            facts(teams_id, true),
             facts(webhook_id, true),
             facts(added_email_id, false),
             facts(added_email_id, false),
