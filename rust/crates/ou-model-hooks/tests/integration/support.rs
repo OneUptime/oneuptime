@@ -170,7 +170,21 @@ impl World {
         data: Value,
         props: &InteractionProps,
     ) -> Result<u64, DbError> {
-        let update_by = UpdateBy::new(rows(ids), object(data)?, props.clone());
+        self.update_with(table_name, ids, data, json!({}), props)
+            .await
+    }
+
+    /// The same, with what the write says beside its data (`miscDataProps`).
+    pub async fn update_with(
+        &self,
+        table_name: &str,
+        ids: &[Uuid],
+        data: Value,
+        misc: Value,
+        props: &InteractionProps,
+    ) -> Result<u64, DbError> {
+        let mut update_by = UpdateBy::new(rows(ids), object(data)?, props.clone());
+        update_by.misc_data_props = object(misc)?;
         self.svc.update_by(table(table_name)?, update_by).await
     }
 
