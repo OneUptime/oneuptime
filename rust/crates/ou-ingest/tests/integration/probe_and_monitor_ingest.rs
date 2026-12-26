@@ -8,7 +8,7 @@ use http_body_util::BodyExt;
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_domain_core::probe_valkey::read_probe_key_refusal;
-use ou_http_kit::{sign_oneuptime_webhook, sign_timestamped_v1};
+use ou_http_kit::{sign_oneuptime_webhook, sign_timestamped_v1, CLUSTER_KEY_HEADER};
 use ou_ingest::auth::TelemetryState;
 use ou_ingest::build_combined_router;
 use ou_ingest::monitor_ingest::{
@@ -36,7 +36,7 @@ use ou_monitor::incoming_request::IncomingRequestJobData;
 use ou_monitor::probe_extras::ProbeSchedulingMetrics;
 use ou_monitor::server_process_watch::WatchedProcesses;
 use ou_security::request_body::BodyRefusal;
-use ou_security::ClientIpResolver;
+use ou_security::{ClientIpResolver, ClusterKeyAuthorization};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::net::SocketAddr;
@@ -858,12 +858,19 @@ async fn server_monitor_and_incoming_request_ingest_with_all_5_handshakes_and_sa
     jobs.set_fail_enqueue(false);
     jobs.clear();
 
-    // 2. Header sanitization unit check: strips cluster key & X-OneUptime-Secret, hashes secrets, masks signatures
+    // 2. Header sanitization unit check: strips the cluster key under both of its names &
+    // X-OneUptime-Secret, hashes secrets, masks signatures
     let mut raw_h = axum::http::HeaderMap::new();
-    raw_h.insert(
-        "x-oneuptime-cluster-key",
-        axum::http::HeaderValue::from_static("super-cluster"),
-    );
+    let key_names = [
+        CLUSTER_KEY_HEADER.to_string(),
+        ClusterKeyAuthorization::prefixed_header_name(),
+    ];
+    for name in &key_names {
+        raw_h.insert(
+            axum::http::HeaderName::from_bytes(name.as_bytes())?,
+            axum::http::HeaderValue::from_static("super-cluster"),
+        );
+    }
     raw_h.insert(
         "x-oneuptime-secret",
         axum::http::HeaderValue::from_static("s1, s2"),
@@ -878,7 +885,9 @@ async fn server_monitor_and_incoming_request_ingest_with_all_5_handshakes_and_sa
     );
     raw_h.insert("x-custom", axum::http::HeaderValue::from_static("keep-me"));
     let san = sanitize_incoming_headers(&raw_h);
-    assert!(!san.safe_headers.contains_key("x-oneuptime-cluster-key"));
+    for name in &key_names {
+        assert!(!san.safe_headers.contains_key(name), "{name}");
+    }
     assert!(!san.safe_headers.contains_key("x-oneuptime-secret"));
     assert!(!san.safe_headers.contains_key("x-oneuptime-signature"));
     assert_eq!(

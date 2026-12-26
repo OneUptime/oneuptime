@@ -26,7 +26,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::{CacheBackend, DistributedLock, LockLease};
 use ou_config::js_json;
-use ou_http_kit::{header_texts, CLUSTER_KEY_HEADER};
+use ou_http_kit::header_texts;
 use ou_monitor::edge::{EdgeKeys, SignatureMemory};
 use ou_monitor::incoming_request::queued_body;
 use ou_monitor::incoming_request_stores::{
@@ -51,8 +51,8 @@ use ou_security::request_body::read_webhook_body;
 use ou_security::{
     count_rate_limit_refusal, count_rate_limit_unavailable, get_ipv6_network_rate_limit,
     seconds_until_window_end, window_index_for, CacheRateLimitStore, ClientIpResolver,
-    DistinctRefusal, InMemoryRateLimitStore, RateLimitClient, RateLimitGranularity, RateLimitStore,
-    RequestBodyLimit, RATE_LIMIT_TTL_MULTIPLIER,
+    ClusterKeyAuthorization, DistinctRefusal, InMemoryRateLimitStore, RateLimitClient,
+    RateLimitGranularity, RateLimitStore, RequestBodyLimit, RATE_LIMIT_TTL_MULTIPLIER,
 };
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -1000,13 +1000,10 @@ pub fn sanitize_incoming_headers(headers: &HeaderMap) -> SanitizedIncomingHeader
     let mut safe_headers = HashMap::new();
     let mut presented_hashes = Vec::new();
     let mut seen_hashes = HashSet::new();
+    // The key OneUptime's services use among themselves never gets into a monitor's payload.
+    let headers = ClusterKeyAuthorization::without_cluster_key_headers(headers);
 
-    for (lower, value) in header_texts(headers) {
-        // Never forward internal cluster key headers into monitor payloads
-        if lower == "x-oneuptime-cluster-key" || lower == CLUSTER_KEY_HEADER {
-            continue;
-        }
-
+    for (lower, value) in header_texts(&headers) {
         // Hash X-OneUptime-Secret (and comma-joined proxy duplicates) and strip header
         if lower == "x-oneuptime-secret" {
             record_secret_candidates(&value, &mut presented_hashes, &mut seen_hashes);

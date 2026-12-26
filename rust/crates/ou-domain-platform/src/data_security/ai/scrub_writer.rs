@@ -3,11 +3,11 @@
 //! and `buildWriteScrubRulesPrompt` in `DataSecurityAiInput.ts` at `9d77202ce4e`).
 //!
 //! Never sends a raw telemetry value: only names, attribute keys, neighbour attribute keys, and
-//! value shapes (`a` / `A` / `9`), through [`super::call::ask`] with strict parsing and regex
+//! value shapes (`a` / `A` / `9`), through [`super::call::ask_within`] with strict parsing and regex
 //! safety checks. Every rule it returns is only a candidate; ClickHouse verification proves it
 //! before anything is offered.
 
-use super::call::{ask, picked_provider, CallRequest, Feature};
+use super::call::{ask_within, picked_provider, CallRequest, Feature, RunBounds};
 use super::data::Data;
 use super::facts::sha256_hex;
 use super::input::{customer_text, Marks, Prompt, MAX_WORD_LENGTH};
@@ -524,7 +524,8 @@ pub async fn write_scrub_rules(
         }
     }
     let prompt = build_scrub_rule_writer_prompt(slice);
-    let response = match ask(
+    // Asked once: the next look at the issue asks again.
+    let response = match ask_within(
         llm,
         CallRequest {
             project_id,
@@ -535,6 +536,11 @@ pub async fn write_scrub_rules(
             temperature: Some(SCRUB_RULE_WRITER_TEMPERATURE),
             protect_request_parameters: true,
             rule_picked_provider_id: llm_provider_id,
+        },
+        RunBounds {
+            ai_run_id: None,
+            request_timeout_in_ms: Some(SCRUB_RULE_WRITER_TIMEOUT_IN_MS),
+            request_retries: Some(0),
         },
     )
     .await
@@ -558,6 +564,39 @@ pub async fn write_scrub_rules(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_ai::store::{LlmLogRecord, LlmLogStatus};
+    use ou_ai::{AiLogRequest, AiLogResponse};
+    use ou_db_pg::DbError;
+    use parking_lot::Mutex;
+
+    /// A model that writes no rule, and keeps what it was asked.
+    #[derive(Debug, Default)]
+    struct Model {
+        asked: Mutex<Vec<AiLogRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ProjectLlm for Model {
+        async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+            Ok(())
+        }
+
+        async fn execute_with_logging(
+            &self,
+            request: AiLogRequest,
+        ) -> Result<AiLogResponse, DbError> {
+            let llm_log = LlmLogRecord::new(request.project_id, LlmLogStatus::Success);
+            self.asked.lock().push(request);
+            Ok(AiLogResponse {
+                content: r#"{"rules":[]}"#.to_string(),
+                tool_calls: None,
+                stop_reason: None,
+                reasoning: None,
+                llm_log_id: Uuid::new_v4(),
+                llm_log,
+            })
+        }
+    }
 
     fn sample_place() -> ScrubRuleWriterPlace {
         ScrubRuleWriterPlace {
@@ -598,6 +637,20 @@ mod tests {
         let key_rules = read_scrub_rule_writer_answer(keys_raw, &[place]).unwrap_or_default();
         assert_eq!(key_rules.len(), 1);
         assert_eq!(key_rules[0].keys, Some(vec!["customer_id".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn a_scrub_rule_is_asked_for_once_with_ninety_seconds() {
+        let model = Model::default();
+        let written = write_scrub_rules(&model, Uuid::new_v4(), &[sample_place()], "").await;
+        assert!(
+            matches!(&written, ScrubRuleWriterOutcome::Written(rules) if rules.is_empty()),
+            "{written:?}"
+        );
+        let asked = model.asked.lock();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].request_timeout_in_ms, Some(90_000));
+        assert_eq!(asked[0].request_retries, Some(0));
     }
 
     #[test]
