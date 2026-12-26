@@ -510,10 +510,9 @@ impl PlatformStore for InMemoryPlatformStore {
             .forms
             .read()
             .values()
-            .find(|f| {
-                f.custom_domain
-                    .as_deref()
-                    .is_some_and(|d| d.eq_ignore_ascii_case(host))
+            .find(|form| {
+                let mut domains = form.domains.iter();
+                domains.any(|domain| domain.full_domain.eq_ignore_ascii_case(host))
             })
             .cloned())
     }

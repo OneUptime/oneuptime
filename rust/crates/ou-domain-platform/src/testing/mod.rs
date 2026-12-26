@@ -208,7 +208,8 @@ impl TwinStore {
                 .await?;
         }
         for domain in &page.domains {
-            seed_status_page_domain(pool, project, id, domain).await?;
+            let page_domains = ("StatusPageDomain", "statusPageId");
+            seed_custom_domain(pool, project, page_domains, id, domain).await?;
         }
         for (name, bytes) in &page.assets {
             let column = match name.as_str() {

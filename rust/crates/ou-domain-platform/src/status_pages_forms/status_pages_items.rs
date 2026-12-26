@@ -968,8 +968,8 @@ pub(crate) fn insert_no_cache_headers(headers: &mut HeaderMap) {
     headers.insert(header::EXPIRES, HeaderValue::from_static("0"));
 }
 
-/// The domain a page is linked by, if any (`UsableCustomDomain.pick`): one
-/// whose certificate is in, else one with its own certificate whose name
+/// The domain a status page or a form is linked by, if any (`UsableCustomDomain.pick`):
+/// one whose certificate is in, else one with its own certificate whose name
 /// points here, else - where this server orders no certificates itself -
 /// one whose name points here.
 pub fn usable_custom_domain(
@@ -996,14 +996,13 @@ pub fn usable_custom_domain(
         .copied()
 }
 
-/// The address a status page is reached at (`StatusPageService.getStatusPageURL`):
+/// The address a status page or a form is reached at (`UsableCustomDomain.getAddress`):
 /// its usable custom domain - over HTTPS when it has a certificate, else as
-/// the installation is served - or the installation's own
-/// `/status-page/{id}`.
-pub fn status_page_url(
+/// the installation is served - or `path` on the installation's own.
+pub(super) fn public_address(
     config: &PlatformConfig,
-    status_page_id: &str,
     domains: &[StatusPageDomainRecord],
+    path: &str,
 ) -> String {
     let protocol = if config.http_protocol.eq_ignore_ascii_case("https") {
         "https://"
@@ -1019,8 +1018,17 @@ pub fn status_page_url(
             };
             format!("{protocol}{}", domain.full_domain)
         }
-        None => format!("{protocol}{}/status-page/{status_page_id}", config.host),
+        None => format!("{protocol}{}{path}", config.host),
     }
+}
+
+/// The address a status page is reached at (`StatusPageService.getStatusPageURL`).
+pub fn status_page_url(
+    config: &PlatformConfig,
+    status_page_id: &str,
+    domains: &[StatusPageDomainRecord],
+) -> String {
+    public_address(config, domains, &format!("/status-page/{status_page_id}"))
 }
 
 /// `GET /status-page-announcement/attachment/{projectId}/{announcementId}/{fileId}`

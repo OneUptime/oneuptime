@@ -528,10 +528,9 @@ pub struct FormRecord {
     pub project_id: String,
     /// Public share key UUID.
     pub share_key: String,
-    /// Optional custom domain hostname.
-    pub custom_domain: Option<String>,
-    /// Optional CNAME verification token.
-    pub cname_verification_token: Option<String>,
+    /// The custom domains it has, live or not, the newest first (`FormDomain`).
+    #[serde(default)]
+    pub domains: Vec<StatusPageDomainRecord>,
     /// Form title (`Form.name`).
     pub title: String,
     /// Form description.
@@ -593,8 +592,7 @@ impl Default for FormRecord {
             id: String::new(),
             project_id: String::new(),
             share_key: String::new(),
-            custom_domain: None,
-            cname_verification_token: None,
+            domains: Vec::new(),
             title: String::new(),
             description: String::new(),
             fields: Vec::new(),
