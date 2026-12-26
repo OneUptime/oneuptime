@@ -93,7 +93,7 @@ pub struct DeviceMatch<'a> {
 }
 
 /// The discovered value of `field` (`readNetworkDeviceDiscoveredDetails`).
-fn discovered_value(details: Option<&Value>, field: &str) -> Option<String> {
+pub(super) fn discovered_value(details: Option<&Value>, field: &str) -> Option<String> {
     let value = details?.get(field)?.get("value")?.as_str()?;
     clean_discovered_text(Some(value), 255)
 }
