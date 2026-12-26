@@ -18,6 +18,7 @@ mod resource_facets;
 mod trace_charts;
 mod traces_llm;
 
+pub use attribute_lists::VariableValues;
 use attribute_lists::*;
 use attributes_facets::*;
 use charts::*;

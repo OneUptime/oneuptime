@@ -4,22 +4,15 @@
 use super::*;
 use crate::security_data::{promql_did_not_run, QueryAnswer};
 use ou_analytics_api::scope::SnappedWindowCache;
+use ou_analytics_api::AnalyticsApiError;
 use ou_config::js_json::{js_to_string, JsObject, JsValue};
 use ou_db_ch::build_bucket_timestamp_select_statement;
 use ou_model_hooks::metric_name::stored_metric_name;
 
-pub(in super::super) fn telemetry_type_table_and_ts_col(
-    raw: Option<&str>,
-) -> (&'static str, &'static str) {
-    match raw.map(str::trim) {
-        Some("Log") | Some("Logs") => ("LogItemV3", "time"),
-        Some("Trace") | Some("Span") | Some("Spans") => ("SpanItemV3", "startTime"),
-        Some("Exception") | Some("Exceptions") => ("ExceptionItemV3", "time"),
-        Some("Profile") | Some("Profiles") => ("ProfileItemV3", "startTime"),
-        _ => ("MetricItemV3", "time"),
-    }
-}
-
+/// What the picker of one of the dashboard's Telemetry Attribute variables offers
+/// (`/attribute-values`): the values its team is offered. The dashboard's own variables name the
+/// attributes and the kinds of resource that are answered, and nothing else a visitor sends
+/// changes what is read.
 pub(in super::super) async fn dashboard_attribute_values(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -57,73 +50,31 @@ pub(in super::super) async fn dashboard_attribute_values(
 
     let mut values: Vec<String> = Vec::new();
     if let Some(ch) = state.store.clickhouse_client() {
-        let (table, ts_col) =
-            telemetry_type_table_and_ts_col(req_body.get("telemetryType").and_then(Value::as_str));
-        let since = state.config.now() - chrono::Duration::days(30);
-        let mut stmt = Statement::from_sql("SELECT DISTINCT attributes[");
-        stmt.push_param(ChParamType::String, attribute_key.to_string());
-        stmt.push_sql("] AS val FROM ");
-        stmt.push_identifier(ch.database());
-        stmt.push_sql(".");
-        stmt.push_identifier(table);
-        stmt.push_sql(" WHERE projectId = ");
-        stmt.push_param(ChParamType::String, dash.project_id.clone());
-        stmt.push_sql(" AND retentionDate >= now() AND ");
-        stmt.push_identifier(ts_col);
-        stmt.push_sql(" >= ");
-        stmt.push_param(
-            ChParamType::DateTime,
-            since.format("%Y-%m-%d %H:%M:%S").to_string(),
-        );
-        stmt.push_sql(" AND mapContains(attributes, ");
-        stmt.push_param(ChParamType::String, attribute_key.to_string());
-        stmt.push_sql(")");
-        if let Some(scope) = resource_scope.as_deref() {
-            for (scope_key, op_val) in resource_scope_attributes(scope) {
-                match op_val.get("_type").and_then(Value::as_str) {
-                    Some("NotNull") => {
-                        stmt.push_sql(" AND (mapContains(attributes, ");
-                        stmt.push_param(ChParamType::String, scope_key.clone());
-                        stmt.push_sql(") AND attributes[");
-                        stmt.push_param(ChParamType::String, scope_key);
-                        stmt.push_sql("] != '')");
-                    }
-                    Some("IsNull") => {
-                        stmt.push_sql(" AND NOT (mapContains(attributes, ");
-                        stmt.push_param(ChParamType::String, scope_key.clone());
-                        stmt.push_sql(") AND attributes[");
-                        stmt.push_param(ChParamType::String, scope_key);
-                        stmt.push_sql("] != '')");
-                    }
-                    _ => {}
-                }
-            }
-        }
-        stmt.push_sql(" ORDER BY val ASC LIMIT 500");
-
-        let rows = ch
-            .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        values = state
+            .variable_values
+            .of_attribute(
+                ch,
+                &dash.project_id,
+                attribute_key,
+                resource_scope.as_deref(),
+                state.config.now(),
+            )
             .await
-            .map_err(|err| {
-                tracing::warn!(
-                    error = %err,
-                    dashboard_id = %dash.id,
-                    attribute_key = %attribute_key,
-                    "Failed to query ClickHouse attribute values for public dashboard."
-                );
-                PlatformError::Internal(
-                    "Failed to query telemetry attribute values for public dashboard.".to_string(),
-                )
+            .map_err(|error| match error {
+                AnalyticsApiError::BadData(message) => PlatformError::BadData(message),
+                other => {
+                    tracing::warn!(
+                        error = %other,
+                        dashboard_id = %dash.id,
+                        attribute_key = %attribute_key,
+                        "Failed to query ClickHouse attribute values for public dashboard."
+                    );
+                    PlatformError::Internal(
+                        "Failed to query telemetry attribute values for public dashboard."
+                            .to_string(),
+                    )
+                }
             })?;
-        for row in rows {
-            if let Some(v) = row
-                .get("val")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                values.push(v.to_string());
-            }
-        }
     }
 
     Ok(Json(json!({ "values": values })))
@@ -1011,27 +962,6 @@ mod tests {
 
     #[test]
     fn public_dashboard_query_helpers_and_table_shaping_cover_all_branches() {
-        assert_eq!(
-            telemetry_type_table_and_ts_col(Some("Logs")),
-            ("LogItemV3", "time")
-        );
-        assert_eq!(
-            telemetry_type_table_and_ts_col(Some("Spans")),
-            ("SpanItemV3", "startTime")
-        );
-        assert_eq!(
-            telemetry_type_table_and_ts_col(Some("Exceptions")),
-            ("ExceptionItemV3", "time")
-        );
-        assert_eq!(
-            telemetry_type_table_and_ts_col(Some("Profiles")),
-            ("ProfileItemV3", "startTime")
-        );
-        assert_eq!(
-            telemetry_type_table_and_ts_col(None),
-            ("MetricItemV3", "time")
-        );
-
         let cfg = json!({
             "components": [
                 {"id": "c-legacy", "arguments": {"sort": "name:asc"}},

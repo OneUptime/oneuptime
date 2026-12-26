@@ -14,7 +14,7 @@ use crate::public_dashboard::{
 use crate::public_dashboard_lists::{
     build_policy as build_resource_list_policy, find_public_dashboard_resource, keep_to_states,
     read_drawn_variables, read_list as read_resource_list, read_telemetry_list, resolved_state_ids,
-    resource_scope_attributes, ResourceListPolicy, ResourceStore, SloTarget, TelemetryStore,
+    ResourceListPolicy, ResourceStore, SloTarget, TelemetryStore,
     DASHBOARD_WIDGET_SORT_REQUEST_FIELD,
 };
 use crate::public_dashboard_metrics::{
