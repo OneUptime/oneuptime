@@ -188,6 +188,37 @@ fn protobuf_reader_writer_and_depth_guard() -> TestResult {
     Ok(())
 }
 
+/// Files packed one by one and sent as one body, and programs that pack while they write, make a
+/// gzip stream of several.
+#[test]
+fn a_gzip_body_of_several_streams_is_read_whole_and_held_to_one_limit() -> TestResult {
+    let packed = |text: &str| {
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(text.as_bytes())?;
+        gz.finish()
+    };
+    let (first, second) = (packed("first\n")?, packed("second\n")?);
+    let both = [first.as_slice(), &second].concat();
+    let filled_up = [both.as_slice(), &[0; 10]].concat();
+    for body in [&both, &filled_up] {
+        assert_eq!(gunzip_bounded(body, 13)?, b"first\nsecond\n");
+        assert!(matches!(
+            gunzip_bounded(body, 12),
+            Err(WireCodecError::TooLarge { max_bytes: 12 })
+        ));
+    }
+    for (after, what) in [
+        (&second[..second.len() - 4], "a stream that breaks off"),
+        (b"no gzip at all", "anything else"),
+    ] {
+        let body = [first.as_slice(), after].concat();
+        let read = gunzip_bounded(&body, 1024);
+        let is_refused = matches!(read, Err(WireCodecError::Decompression(_)));
+        assert!(is_refused, "{what}");
+    }
+    Ok(())
+}
+
 #[test]
 fn compression_multipart_crypto_and_header_helpers() -> TestResult {
     // Gzip + deflate + snappy decode_http_body
