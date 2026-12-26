@@ -4,6 +4,7 @@
 
 use crate::security_case_ai_response::nudge_ai_look_now;
 use crate::security_case_context::matches::SecurityCaseMatchesJson;
+use crate::security_case_notifications::kept_with::QueuedWith;
 use crate::security_case_notifications::{is_setup_test_grouping_key, step_regressed_job};
 use crate::security_case_step_checks::case_plan::{CaseRecord, PlanFacts, StepCheckRow};
 use crate::security_case_step_checks::checks::{get_step_check, get_step_checks};
@@ -18,7 +19,7 @@ use crate::security_case_step_checks::types::{
     StepCheckEvidence, StepCheckResult, StepCheckTarget,
 };
 use crate::security_case_values::CaseValues;
-use crate::security_data_hooks::common::{date_text, enqueue, table};
+use crate::security_data_hooks::common::{date_text, enqueue_with, table};
 use crate::security_data_hooks::security_case::CONTAINED_BY_CHECKS_KEY;
 use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
@@ -27,9 +28,10 @@ use crate::security_detection::job_uuid;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_config::should_block_private_addresses;
-use ou_db_pg::{InteractionProps, RealtimeEvent, RealtimeEventEmitter, UpdateBy};
+use ou_db_pg::{CreateBy, InteractionProps, RealtimeEvent, RealtimeEventEmitter, UpdateBy};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_http_kit::outbound_user_agent;
+use ou_jobs::JobError;
 use ou_markdown::FeedMarkdown;
 use ou_model_hooks::feed::RED_500;
 use ou_security_connectors::transport::{ConnectorTransport, GuardedTransport};
@@ -455,7 +457,7 @@ impl SecurityCaseStepCheckRunner {
                 check.interval_in_minutes(),
             );
             let is_written = self
-                .write_step_check(project_id, case_id, &step.key, existing_row, &settled, now)
+                .write_step_check(project_id, case_id, step, existing_row, &settled, now)
                 .await?;
             next_check_ats.push(settled.next_check_at);
 
@@ -525,41 +527,56 @@ impl SecurityCaseStepCheckRunner {
         Ok((outcome, next_check_ats))
     }
 
+    /// Writes what a step's check found, and queues the notice of a step that stopped holding
+    /// with it. False when another worker wrote it first.
     async fn write_step_check(
         &self,
         project_id: Uuid,
         security_case_id: Uuid,
-        step_key: &str,
+        step: &ResponseStep,
         existing: Option<&StepCheckRow>,
         settled: &SettledStepCheck,
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
         let evidence_json = serde_json::to_value(&settled.evidence)
             .map_err(|e| format!("failed to serialize step check evidence: {e}"))?;
+        let notice = settled
+            .is_new_regression
+            .then(|| step_regressed_job(project_id, security_case_id, &step.key, &words_of(step)));
         if let Some(row) = existing {
-            let res = sqlx::query(
-                r#"UPDATE "SecurityCaseStepCheck"
-                   SET "state" = $1,
-                       "evidence" = $2,
-                       "checkedAt" = $3,
-                       "stateSince" = $4,
-                       "nextCheckAt" = $5,
-                       "updatedAt" = $3
-                   WHERE "_id" = $6
-                     AND "deletedAt" IS NULL
-                     AND "checkedAt" IS NOT DISTINCT FROM $7"#,
-            )
-            .bind(settled.state.as_str())
-            .bind(&evidence_json)
-            .bind(now)
-            .bind(settled.state_since)
-            .bind(settled.next_check_at)
-            .bind(row.id)
-            .bind(row.checked_at)
-            .execute(&self.evidence_deps.pool)
-            .await
-            .map_err(|e| format!("failed to update SecurityCaseStepCheck {}: {e}", row.id))?;
-            let written = res.rows_affected() > 0;
+            let writing = async {
+                let mut transaction = self.evidence_deps.pool.begin().await?;
+                let res = sqlx::query(
+                    r#"UPDATE "SecurityCaseStepCheck"
+                       SET "state" = $1,
+                           "evidence" = $2,
+                           "checkedAt" = $3,
+                           "stateSince" = $4,
+                           "nextCheckAt" = $5,
+                           "updatedAt" = $3
+                       WHERE "_id" = $6
+                         AND "deletedAt" IS NULL
+                         AND "checkedAt" IS NOT DISTINCT FROM $7"#,
+                )
+                .bind(settled.state.as_str())
+                .bind(&evidence_json)
+                .bind(now)
+                .bind(settled.state_since)
+                .bind(settled.next_check_at)
+                .bind(row.id)
+                .bind(row.checked_at)
+                .execute(&mut *transaction)
+                .await?;
+                let written = res.rows_affected() > 0;
+                if let Some(notice) = notice.as_ref().filter(|_| written) {
+                    enqueue_with(&mut transaction, notice).await?;
+                }
+                transaction.commit().await?;
+                Ok::<_, JobError>(written)
+            };
+            let written = writing
+                .await
+                .map_err(|e| format!("failed to update SecurityCaseStepCheck {}: {e}", row.id))?;
             if written {
                 if let Some(realtime) = &self.realtime {
                     realtime
@@ -582,7 +599,7 @@ impl SecurityCaseStepCheckRunner {
             "securityCaseId".to_string(),
             json!(security_case_id.to_string()),
         );
-        record.insert("stepKey".to_string(), json!(step_key));
+        record.insert("stepKey".to_string(), json!(step.key));
         record.insert("state".to_string(), json!(settled.state.as_str()));
         record.insert("evidence".to_string(), evidence_json);
         record.insert("checkedAt".to_string(), json!(date_text(now)));
@@ -597,17 +614,17 @@ impl SecurityCaseStepCheckRunner {
 
         let mut create_props = InteractionProps::root();
         create_props.tenant_id = Some(project_id.to_string());
-        match self
-            .evidence_deps
-            .service
-            .create(check_table, record, &create_props, Vec::new())
-            .await
-        {
+        let mut create_by = CreateBy::new(record, create_props);
+        if let Some(notice) = notice {
+            create_by.writes.push(Arc::new(QueuedWith(vec![notice])));
+        }
+        let service = &self.evidence_deps.service;
+        match service.create_with(check_table, create_by).await {
             Ok(_) => Ok(true),
             Err(err) => {
                 // One check per (securityCaseId, stepKey): another worker wrote it first.
                 tracing::debug!(
-                    step_key,
+                    step_key = step.key,
                     case_id = %security_case_id,
                     error = %err,
                     "SecurityCaseStepCheckRunner: step check was written by another worker"
@@ -617,6 +634,7 @@ impl SecurityCaseStepCheckRunner {
         }
     }
 
+    /// Says on the case's timeline that a step stopped holding.
     async fn say_regressed(
         &self,
         project_id: Uuid,
@@ -626,13 +644,7 @@ impl SecurityCaseStepCheckRunner {
         now: DateTime<Utc>,
     ) {
         let line = word_step_check_sentence_english_utc(&evidence.sentence);
-        let step_text = step
-            .ai_text
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or_else(|| step.rule_text.as_deref().filter(|s| !s.is_empty()))
-            .map(str::to_string)
-            .unwrap_or_else(|| step.text.render_english());
+        let step_text = words_of(step);
 
         let feed_info = FeedMarkdown::builder()
             .lit("🚨 ")
@@ -664,17 +676,17 @@ impl SecurityCaseStepCheckRunner {
             },
         )
         .await;
-
-        let job = step_regressed_job(project_id, security_case_id, &step.key, &step_text);
-        enqueue(
-            Some(&self.evidence_deps.pool),
-            &job,
-            &format!(
-                "SecurityCaseNotifications: could not queue StepRegressed notification for case {security_case_id}:"
-            ),
-        )
-        .await;
     }
+}
+
+/// A step's own words: OneUptime AI's, else the rule's, else the plan's.
+fn words_of(step: &ResponseStep) -> String {
+    step.ai_text
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| step.rule_text.as_deref().filter(|s| !s.is_empty()))
+        .map(str::to_string)
+        .unwrap_or_else(|| step.text.render_english())
 }
 
 /// Whether a step's check tells OneUptime AI, which works the case, something it did not know:

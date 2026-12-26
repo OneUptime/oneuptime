@@ -54,44 +54,37 @@ impl<'a> Notifier<'a> {
             return Ok(Vec::new());
         }
         let values = CaseValues::read(self.pool(), ids.project_id).await?;
+        // What people were told before this notice: an earlier try of it marked the case already.
+        let marked = self.notice.marked();
+        let told_before = marked.map_or(case.notified_priority_id, |marked| marked.before);
         // Its hold ended, and nobody was told about the case yet: as the end calls for.
         if case
             .ai_hold_outcome
             .as_deref()
             .is_some_and(|o| !o.is_empty())
-            && case.notified_priority_id.is_none()
+            && told_before.is_none()
         {
             return self.notify_ai_hold_ended(&case, &values, actor).await;
         }
-        let Some(priority) = values.priority(case.priority_id).cloned() else {
+        let Some(priority_now) = values.priority(case.priority_id).cloned() else {
             return Ok(Vec::new());
         };
         if values.is_closed(case.status_id) {
             return Ok(Vec::new());
         }
+        // A further try is still about the rise it marked, unless the case has come down since.
+        let priority = marked
+            .and_then(|marked| values.priority(Some(marked.at)).cloned())
+            .filter(|marked| values.is_more_urgent(Some(priority_now.id), Some(marked.id)))
+            .unwrap_or(priority_now);
         // A priority the project no longer has reads as nothing told yet.
-        let notified_priority = values.priority(case.notified_priority_id).map(|p| p.id);
+        let notified_priority = values.priority(told_before).map(|p| p.id);
         if !values.is_more_urgent(Some(priority.id), notified_priority) {
-            return Ok(Vec::new());
-        }
-        // Claimed in one compare-and-set from what was read: of two workers handed the same
-        // rise, one tells people and the other finds nothing new.
-        let claimed = sqlx::query(
-            r#"UPDATE "SecurityCase" SET "notifiedSecurityCasePriorityId" = $2
-               WHERE "_id" = $1 AND "notifiedSecurityCasePriorityId" IS NOT DISTINCT FROM $3"#,
-        )
-        .bind(case.id)
-        .bind(priority.id)
-        .bind(case.notified_priority_id)
-        .execute(self.pool())
-        .await
-        .map_err(|e| format!("The case's notified priority could not be claimed: {e}"))?;
-        if claimed.rows_affected() == 0 {
             return Ok(Vec::new());
         }
         // Told about at no priority yet: news of a case that just opened.
         let now = Utc::now();
-        let is_new = case.notified_priority_id.is_none()
+        let is_new = told_before.is_none()
             && case
                 .created_at
                 .is_some_and(|created| (now - created).num_milliseconds() < NEW_CASE_WINDOW_MS);
@@ -130,9 +123,12 @@ impl<'a> Notifier<'a> {
                 reached.push(member);
             }
         }
-        let recipients = self.who_can_read(ids, reached, &[]).await;
-        let notified = self
-            .send_to_people(&facts, &recipients, None, None, None, |recipient| {
+        let readers = self.who_can_read(ids, reached, &[]).await;
+        if !self.marks_as_told(&case, priority.id).await? {
+            return Ok(Vec::new());
+        }
+        let telling = self
+            .start_telling(&facts, readers, None, None, None, |recipient| {
                 let choice = minimums
                     .get(&recipient.user_id)
                     .or(default_minimum.as_ref())
@@ -145,26 +141,6 @@ impl<'a> Notifier<'a> {
                     );
                 priority_reached_message(&facts, is_new, &choice, None)
             })
-            .await;
-        let count = people(notified.len());
-        let feed = if is_new {
-            feed_line(
-                &[
-                    ("🔔 Notified ", &count),
-                    (" of this new **", &priority.name),
-                ],
-                "** case.",
-            )
-        } else {
-            feed_line(
-                &[
-                    ("🔔 Notified ", &count),
-                    (" that this case is now **", &priority.name),
-                ],
-                "**.",
-            )
-        };
-        self.record_in_feed(&facts, &notified, &feed, GRAY_500)
             .await;
         let headline = if is_new {
             FeedMarkdown::builder()
@@ -196,7 +172,34 @@ impl<'a> Notifier<'a> {
             },
         )
         .await;
-        Ok(notified)
+        let feed = |count: &str| {
+            if is_new {
+                feed_line(
+                    &[("🔔 Notified ", count), (" of this new **", &priority.name)],
+                    "** case.",
+                )
+            } else {
+                feed_line(
+                    &[
+                        ("🔔 Notified ", count),
+                        (" that this case is now **", &priority.name),
+                    ],
+                    "**.",
+                )
+            }
+        };
+        self.finish_telling(&facts, telling, feed, GRAY_500).await
+    }
+
+    /// Marks `case` as told at `priority`, unless an earlier try of this notice did, in one
+    /// compare-and-set from what was read: of two workers handed the same rise, one tells people
+    /// and the other finds nothing new. Everything the notice needs is read before.
+    async fn marks_as_told(&self, case: &CaseRow, priority: Uuid) -> Result<bool, String> {
+        if self.notice.marked().is_some() {
+            return Ok(true);
+        }
+        let marked = self.notice.mark(self.pool(), case, priority).await;
+        marked.map_err(|e| format!("The case could not be marked as told: {e}"))
     }
 
     // ---------- End of OneUptime AI's hold of a case ----------
@@ -211,31 +214,16 @@ impl<'a> Notifier<'a> {
         let Some(priority) = values.priority(case.priority_id).cloned() else {
             return Ok(Vec::new());
         };
-
-        // Atomic CAS from NULL so only one worker announces the hold's end.
-        let claimed = sqlx::query(
-            r#"UPDATE "SecurityCase" SET "notifiedSecurityCasePriorityId" = $2
-               WHERE "_id" = $1 AND "notifiedSecurityCasePriorityId" IS NULL"#,
-        )
-        .bind(case.id)
-        .bind(priority.id)
-        .execute(self.pool())
-        .await
-        .map_err(|e| format!("The held case's notified priority could not be claimed: {e}"))?;
-        if claimed.rows_affected() == 0 {
-            return Ok(Vec::new());
-        }
-
-        let ids = CaseIds {
-            project_id: case.project_id,
-            case_id: case.id,
-        };
         let facts = self.facts(case, values).await?;
+        let ids = facts.ids();
         let is_resolved = outcome == "Resolved";
-        let work = self.read_ai_hold_work(ids, is_resolved).await;
+        let work = self.read_ai_hold_work(ids, is_resolved).await?;
         let is_closed = values.is_closed(case.status_id);
 
         if is_resolved {
+            if !self.marks_as_told(case, priority.id).await? {
+                return Ok(Vec::new());
+            }
             let until = if is_closed {
                 case.moments.closed_at
             } else {
@@ -288,6 +276,9 @@ impl<'a> Notifier<'a> {
         );
 
         if outcome == "TakenByPerson" {
+            if !self.marks_as_told(case, priority.id).await? {
+                return Ok(Vec::new());
+            }
             let headline = FeedMarkdown::builder()
                 .lit("🛡️ **New ")
                 .text(&priority.name)
@@ -305,6 +296,7 @@ impl<'a> Notifier<'a> {
         }
 
         if !is_ai_hold_alerting(Some(outcome)) || is_closed {
+            self.marks_as_told(case, priority.id).await?;
             return Ok(Vec::new());
         }
 
@@ -326,13 +318,26 @@ impl<'a> Notifier<'a> {
             .into_iter()
             .filter(|p| !not_to_tell.contains(&p.user_id))
             .collect();
-        let watcher_recipients = self.who_can_read(ids, eligible_watchers, &[]).await;
+        let watching = self.who_can_read(ids, eligible_watchers, &[]).await;
+        let on_case: Vec<Recipient> = if is_handed_off {
+            self.people_on_case(case)
+                .await?
+                .into_iter()
+                .filter(|p| !not_to_tell.contains(&p.user_id) && !watcher_ids.contains(&p.user_id))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let on_case = self.who_can_read(ids, on_case, &[]).await;
+        if !self.marks_as_told(case, priority.id).await? {
+            return Ok(Vec::new());
+        }
         let ai_hold_notice = AiHoldNotice {
             reason: reason.clone(),
             done: done.clone(),
         };
-        let notified = self
-            .send_to_people(&facts, &watcher_recipients, None, None, None, |recipient| {
+        let watchers_told = self
+            .start_telling(&facts, watching, None, None, None, |recipient| {
                 let choice = minimums
                     .get(&recipient.user_id)
                     .or(default_minimum.as_ref())
@@ -347,34 +352,10 @@ impl<'a> Notifier<'a> {
             })
             .await;
 
-        let mut told_on_case = Vec::new();
-        if is_handed_off {
-            let on_case: Vec<Recipient> = self
-                .people_on_case(case)
-                .await?
-                .into_iter()
-                .filter(|p| !not_to_tell.contains(&p.user_id) && !watcher_ids.contains(&p.user_id))
-                .collect();
-            let on_case_recipients = self.who_can_read(ids, on_case, &[]).await;
-            told_on_case = self
-                .send_to_people(&facts, &on_case_recipients, None, None, None, |_| {
-                    ai_handed_off_message(&facts, &reason, true, &self.ai_name)
-                })
-                .await;
-        }
-
-        let mut all_notified = notified;
-        all_notified.extend(told_on_case);
-        let count = people(all_notified.len());
-        let feed = feed_line(
-            &[
-                ("🔔 Notified ", &count),
-                (" of this new **", &priority.name),
-                ("** case, which ", &self.ai_name),
-            ],
-            " held while it responded first.",
-        );
-        self.record_in_feed(&facts, &all_notified, &feed, YELLOW_500)
+        let on_case_told = self
+            .start_telling(&facts, on_case, None, None, None, |_| {
+                ai_handed_off_message(&facts, &reason, true, &self.ai_name)
+            })
             .await;
 
         let update_kinds = if is_handed_off {
@@ -394,17 +375,34 @@ impl<'a> Notifier<'a> {
         )
         .await;
 
-        Ok(all_notified)
+        let feed = |count: &str| {
+            feed_line(
+                &[
+                    ("🔔 Notified ", count),
+                    (" of this new **", &priority.name),
+                    ("** case, which ", &self.ai_name),
+                ],
+                " held while it responded first.",
+            )
+        };
+        self.finish_telling(&facts, watchers_told.and(on_case_told), feed, YELLOW_500)
+            .await
     }
 
-    pub(super) async fn read_ai_hold_work(&self, ids: CaseIds, is_resolved: bool) -> AiHoldWork {
+    /// What was done on a held case: `is_resolved` reads what its end tells of, too.
+    pub(super) async fn read_ai_hold_work(
+        &self,
+        ids: CaseIds,
+        is_resolved: bool,
+    ) -> Result<AiHoldWork, String> {
         const AI_HOLD_ACTIONS_LIMIT: i64 = 50;
         const AI_HOLD_BLOCKS_LIMIT: i64 = 20;
         const AI_HOLD_CHECKS_LIMIT: i64 = 50;
 
         let mut work = AiHoldWork::default();
+        let unread = |e: sqlx::Error| format!("What was done on the case could not be read: {e}");
 
-        if let Ok(rows) = sqlx::query(
+        let rows = sqlx::query(
             r#"SELECT "kind", "status", "target", "evidence"
                FROM "SecurityCaseAiAction"
                WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "deletedAt" IS NULL
@@ -416,49 +414,48 @@ impl<'a> Notifier<'a> {
         .bind(AI_HOLD_ACTIONS_LIMIT)
         .fetch_all(self.pool())
         .await
-        {
-            for row in rows {
-                let Some(kind) = row
-                    .try_get::<Option<String>, _>("kind")
+        .map_err(unread)?;
+        for row in rows {
+            let Some(kind) = row
+                .try_get::<Option<String>, _>("kind")
+                .ok()
+                .flatten()
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let Some(status) = row
+                .try_get::<Option<String>, _>("status")
+                .ok()
+                .flatten()
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let evidence: Option<Value> = row.try_get("evidence").ok().flatten();
+            let verdict = evidence
+                .as_ref()
+                .and_then(|e| e.get("verdict"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            work.actions.push(AiHoldAction {
+                kind,
+                status,
+                target: row
+                    .try_get::<Option<String>, _>("target")
                     .ok()
                     .flatten()
-                    .filter(|s| !s.is_empty())
-                else {
-                    continue;
-                };
-                let Some(status) = row
-                    .try_get::<Option<String>, _>("status")
-                    .ok()
-                    .flatten()
-                    .filter(|s| !s.is_empty())
-                else {
-                    continue;
-                };
-                let evidence: Option<Value> = row.try_get("evidence").ok().flatten();
-                let verdict = evidence
-                    .as_ref()
-                    .and_then(|e| e.get("verdict"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                work.actions.push(AiHoldAction {
-                    kind,
-                    status,
-                    target: row
-                        .try_get::<Option<String>, _>("target")
-                        .ok()
-                        .flatten()
-                        .filter(|s| !s.is_empty()),
-                    verdict,
-                });
-            }
+                    .filter(|s| !s.is_empty()),
+                verdict,
+            });
         }
 
         if !is_resolved {
-            return work;
+            return Ok(work);
         }
 
-        if let Ok(rows) = sqlx::query(
+        let rows = sqlx::query(
             r#"SELECT "value", "createdAt", "expiresAt"
                FROM "SecurityBlock"
                WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "deletedAt" IS NULL
@@ -470,25 +467,24 @@ impl<'a> Notifier<'a> {
         .bind(AI_HOLD_BLOCKS_LIMIT)
         .fetch_all(self.pool())
         .await
-        {
-            for row in rows {
-                let Some(value) = row
-                    .try_get::<Option<String>, _>("value")
-                    .ok()
-                    .flatten()
-                    .filter(|s| !s.is_empty())
-                else {
-                    continue;
-                };
-                let created_at: Option<DateTime<Utc>> = row.try_get("createdAt").ok().flatten();
-                let expires_at: Option<DateTime<Utc>> = row.try_get("expiresAt").ok().flatten();
-                work.blocks.push(AiHoldBlock {
-                    value,
-                    created_at,
-                    is_until_lifted: expires_at.is_none(),
-                    expires_at,
-                });
-            }
+        .map_err(unread)?;
+        for row in rows {
+            let Some(value) = row
+                .try_get::<Option<String>, _>("value")
+                .ok()
+                .flatten()
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let created_at: Option<DateTime<Utc>> = row.try_get("createdAt").ok().flatten();
+            let expires_at: Option<DateTime<Utc>> = row.try_get("expiresAt").ok().flatten();
+            work.blocks.push(AiHoldBlock {
+                value,
+                created_at,
+                is_until_lifted: expires_at.is_none(),
+                expires_at,
+            });
         }
 
         if !work.blocks.is_empty() {
@@ -496,7 +492,7 @@ impl<'a> Notifier<'a> {
             work.destinations = found.destinations.into_iter().map(|d| d.name).collect();
         }
 
-        if let Ok(rows) = sqlx::query(
+        let rows = sqlx::query(
             r#"SELECT "stepKey", "state"
                FROM "SecurityCaseStepCheck"
                WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "deletedAt" IS NULL
@@ -507,27 +503,26 @@ impl<'a> Notifier<'a> {
         .bind(AI_HOLD_CHECKS_LIMIT)
         .fetch_all(self.pool())
         .await
-        {
-            let requests: Vec<String> = rows
-                .into_iter()
-                .filter_map(|row| {
-                    let key = row.try_get::<Option<String>, _>("stepKey").ok().flatten()?;
-                    if !is_response_step_of_kind(&key, "confirm:requests") {
-                        return None;
-                    }
-                    Some(
-                        row.try_get::<Option<String>, _>("state")
-                            .ok()
-                            .flatten()
-                            .unwrap_or_default(),
-                    )
-                })
-                .collect();
-            work.is_nothing_through =
-                !requests.is_empty() && requests.iter().all(|state| state == "Verified");
-        }
+        .map_err(unread)?;
+        let requests: Vec<String> = rows
+            .into_iter()
+            .filter_map(|row| {
+                let key = row.try_get::<Option<String>, _>("stepKey").ok().flatten()?;
+                if !is_response_step_of_kind(&key, "confirm:requests") {
+                    return None;
+                }
+                Some(
+                    row.try_get::<Option<String>, _>("state")
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        work.is_nothing_through =
+            !requests.is_empty() && requests.iter().all(|state| state == "Verified");
 
-        work
+        Ok(work)
     }
 
     // ---------- A case assigned ----------
@@ -590,32 +585,16 @@ impl<'a> Notifier<'a> {
             .filter(|(_, via)| *via)
             .map(|(r, _)| r.user_id)
             .collect();
-        let recipients = self
+        let readers = self
             .who_can_read(ids, by_user.into_iter().map(|(r, _)| r).collect(), &[])
             .await;
-        let notified = self
-            .send_to_people(&facts, &recipients, None, None, None, |recipient| {
+        let telling = self
+            .start_telling(&facts, readers, None, None, None, |recipient| {
                 let team_name = team
                     .as_deref()
                     .filter(|_| via_team.contains(&recipient.user_id));
                 assigned_message(&facts, team_name, assigned_by.as_deref())
             })
-            .await;
-        let count = people(notified.len());
-        let feed = match &team {
-            Some(team) => feed_line(
-                &[
-                    ("🔔 Notified ", &count),
-                    (" that this case is assigned to them or to **", team),
-                ],
-                "**.",
-            ),
-            None => feed_line(
-                &[("🔔 Notified ", &count)],
-                " that this case is assigned to them.",
-            ),
-        };
-        self.record_in_feed(&facts, &notified, &feed, GRAY_500)
             .await;
         let headline = FeedMarkdown::builder()
             .lit("👤 **Security case assigned to ")
@@ -632,7 +611,20 @@ impl<'a> Notifier<'a> {
             ),
         )
         .await;
-        Ok(notified)
+        let feed = |count: &str| match &team {
+            Some(team) => feed_line(
+                &[
+                    ("🔔 Notified ", count),
+                    (" that this case is assigned to them or to **", team),
+                ],
+                "**.",
+            ),
+            None => feed_line(
+                &[("🔔 Notified ", count)],
+                " that this case is assigned to them.",
+            ),
+        };
+        self.finish_telling(&facts, telling, feed, GRAY_500).await
     }
 
     // ---------- A response target about to be missed, or missed ----------
@@ -685,7 +677,7 @@ impl<'a> Notifier<'a> {
         }
         let mut is_on_case = true;
         let mut minimums: HashMap<Uuid, StateRow> = HashMap::new();
-        let recipients = if on_case.is_empty() {
+        let readers = if on_case.is_empty() {
             // Nobody on it: the people told about cases at its priority.
             is_on_case = false;
             let (watchers, chosen) = self
@@ -703,8 +695,8 @@ impl<'a> Notifier<'a> {
             target_in_minutes: reading.target_in_minutes,
             now,
         };
-        let notified = self
-            .send_to_people(&facts, &recipients, None, None, None, |recipient| {
+        let telling = self
+            .start_telling(&facts, readers, None, None, None, |recipient| {
                 let audience = TargetAudience {
                     is_on_case,
                     team_name: team
@@ -719,31 +711,6 @@ impl<'a> Notifier<'a> {
             .await;
         let verb = target.verb();
         let is_missed = alert == TargetAlertKind::Missed;
-        let count = people(notified.len());
-        let feed = if is_missed {
-            feed_line(
-                &[
-                    ("🔔 Notified ", &count),
-                    (" that this case missed its **", verb),
-                ],
-                "** target.",
-            )
-        } else {
-            feed_line(
-                &[
-                    ("🔔 Notified ", &count),
-                    (" that this case is about to miss its **", verb),
-                ],
-                "** target.",
-            )
-        };
-        self.record_in_feed(
-            &facts,
-            &notified,
-            &feed,
-            if is_missed { RED_500 } else { YELLOW_500 },
-        )
-        .await;
         let time_left = describe_target_duration(minutes_left(due_at, now));
         let headline = if is_missed {
             FeedMarkdown::builder()
@@ -777,7 +744,16 @@ impl<'a> Notifier<'a> {
             },
         )
         .await;
-        Ok(notified)
+        let feed = |count: &str| {
+            let what = if is_missed {
+                " that this case missed its **"
+            } else {
+                " that this case is about to miss its **"
+            };
+            feed_line(&[("🔔 Notified ", count), (what, verb)], "** target.")
+        };
+        let color = if is_missed { RED_500 } else { YELLOW_500 };
+        self.finish_telling(&facts, telling, feed, color).await
     }
 
     /// The project's members told about cases at `priority_id`: whose chosen priority on their
@@ -858,7 +834,7 @@ impl<'a> Notifier<'a> {
         let Some(user) = self.user(user_id).await? else {
             return Ok(Vec::new());
         };
-        let recipients = self.who_can_read(ids, vec![user], &[]).await;
+        let readers = self.who_can_read(ids, vec![user], &[]).await;
         let values = CaseValues::read(self.pool(), ids.project_id).await?;
         let facts = self.facts(&case, &values).await?;
         let assigned_by = match actor {
@@ -873,19 +849,18 @@ impl<'a> Notifier<'a> {
             .unwrap_or_else(|| "A task".to_string());
         // The case's Tasks page: where the email's button and the push open.
         let tasks_url = format!("{}/tasks", facts.url);
-        let notified = self
-            .send_to_people(&facts, &recipients, Some(&tasks_url), None, None, |_| {
+        let telling = self
+            .start_telling(&facts, readers, Some(&tasks_url), None, None, |_| {
                 task_assigned_message(&facts, &task_title, assigned_by.as_deref(), &tasks_url)
             })
             .await;
-        let count = people(notified.len());
-        let feed = feed_line(
-            &[("🔔 Notified ", &count), (" of the task **", &task_title)],
-            "**.",
-        );
-        self.record_in_feed(&facts, &notified, &feed, GRAY_500)
-            .await;
-        Ok(notified)
+        let feed = |count: &str| {
+            feed_line(
+                &[("🔔 Notified ", count), (" of the task **", &task_title)],
+                "**.",
+            )
+        };
+        self.finish_telling(&facts, telling, feed, GRAY_500).await
     }
 
     // ---------- OneUptime AI handed the case to people ----------
@@ -912,9 +887,9 @@ impl<'a> Notifier<'a> {
                 .await?
                 .0
         };
-        let recipients = self.who_can_read(ids, people_told, &[]).await;
-        let notified = self
-            .send_to_people(&facts, &recipients, None, None, None, |_| {
+        let readers = self.who_can_read(ids, people_told, &[]).await;
+        let telling = self
+            .start_telling(&facts, readers, None, None, None, |_| {
                 ai_handed_off_message(&facts, reason, is_on_case, &self.ai_name)
             })
             .await;
@@ -931,14 +906,13 @@ impl<'a> Notifier<'a> {
             format!("{} handed {} to people", self.ai_name, facts.number),
         )
         .await;
-        let count = people(notified.len());
-        let feed = feed_line(
-            &[("🔔 Notified ", &count), (" that ", &self.ai_name)],
-            " handed this case to people.",
-        );
-        self.record_in_feed(&facts, &notified, &feed, YELLOW_500)
-            .await;
-        Ok(notified)
+        let feed = |count: &str| {
+            feed_line(
+                &[("🔔 Notified ", count), (" that ", &self.ai_name)],
+                " handed this case to people.",
+            )
+        };
+        self.finish_telling(&facts, telling, feed, YELLOW_500).await
     }
 
     // ---------- A Response Plan step that stopped holding ----------
@@ -993,9 +967,9 @@ impl<'a> Notifier<'a> {
                 .await?
                 .0
         };
-        let recipients = self.who_can_read(ids, people_told, &[]).await;
-        let notified = self
-            .send_to_people(&facts, &recipients, None, None, None, |recipient| {
+        let readers = self.who_can_read(ids, people_told, &[]).await;
+        let telling = self
+            .start_telling(&facts, readers, None, None, None, |recipient| {
                 let line = word_step_check_sentence(
                     &sentence,
                     recipient.timezone.as_deref(),
@@ -1004,13 +978,13 @@ impl<'a> Notifier<'a> {
                 step_regressed_message(&facts, &line, step_title, is_on_case)
             })
             .await;
-        let count = people(notified.len());
-        let feed = feed_line(
-            &[("🔔 Notified ", &count)],
-            " that a step of this case stopped holding.",
-        );
-        self.record_in_feed(&facts, &notified, &feed, RED_500).await;
-        Ok(notified)
+        let feed = |count: &str| {
+            feed_line(
+                &[("🔔 Notified ", count)],
+                " that a step of this case stopped holding.",
+            )
+        };
+        self.finish_telling(&facts, telling, feed, RED_500).await
     }
 
     // ---------- A playbook's step that waits for approval ----------
@@ -1103,11 +1077,17 @@ impl<'a> Notifier<'a> {
                 .collect()
         };
         let on_case = not_starter(self.people_on_case(&case).await?);
-        let mut recipients = self.who_can_read(ids, on_case, approvers).await;
-        let is_on_case = !recipients.is_empty();
+        let mut readers = self.who_can_read(ids, on_case, approvers).await;
+        let is_on_case = !readers.people.is_empty();
         if !is_on_case {
+            if readers.unknown > 0 {
+                return Err(format!(
+                    "{} on the case may be able to approve the step: the database did not say",
+                    people(readers.unknown)
+                ));
+            }
             let members = not_starter(self.project_members(ids.project_id).await?);
-            recipients = self.who_can_read(ids, members, approvers).await;
+            readers = self.who_can_read(ids, members, approvers).await;
         }
         let approval = PlaybookApproval {
             project_id: ids.project_id.to_string(),
@@ -1115,7 +1095,8 @@ impl<'a> Notifier<'a> {
             step_index: u32::try_from(index).unwrap_or(0),
         };
         // The direct message is written once in each language they read.
-        let languages: Vec<&str> = recipients
+        let languages: Vec<&str> = readers
+            .people
             .iter()
             .map(|person| to_reader_language(person.language.as_deref()))
             .collect::<BTreeSet<_>>()
@@ -1136,7 +1117,7 @@ impl<'a> Notifier<'a> {
                     index,
                     &waiting.approval_url,
                 )
-                .await
+                .await?
             }
         };
         let approval_url = email_evidence
@@ -1145,10 +1126,10 @@ impl<'a> Notifier<'a> {
             .filter(|s| !s.is_empty())
             .unwrap_or(&waiting.approval_url);
         let dms = rendered.as_ref().map(|r| r.direct_messages.as_slice());
-        let notified = self
-            .send_to_people(
+        let telling = self
+            .start_telling(
                 &facts,
-                &recipients,
+                readers,
                 Some(approval_url),
                 Some(run_id),
                 dms,
@@ -1163,30 +1144,33 @@ impl<'a> Notifier<'a> {
                 },
             )
             .await;
-        if dms.is_some() && !notified.is_empty() {
+        if !self.notice.is_in_channels() {
+            // The approval with its buttons, kept so every copy says later who decided.
+            self.deps
+                .workspace_messaging
+                .post_playbook_approval(&approval)
+                .await;
+            self.notice.note_in_channels(self.pool()).await;
+        }
+        let feed = |count: &str| {
+            feed_line(
+                &[
+                    ("🔔 Asked ", count),
+                    (" to approve ", &waiting.description),
+                    (" of playbook **", &waiting.playbook),
+                ],
+                "**.",
+            )
+        };
+        let told = self.finish_telling(&facts, telling, feed, YELLOW_500).await;
+        if dms.is_some() && !told.as_ref().is_ok_and(Vec::is_empty) {
             // Decided while DMs were in flight: refresh kept copies now (`keepDirectMessage`).
             self.deps
                 .workspace_messaging
                 .refresh_playbook_approvals(&ids.project_id.to_string(), &run_id.to_string())
                 .await;
         }
-        let count = people(notified.len());
-        let feed = feed_line(
-            &[
-                ("🔔 Asked ", &count),
-                (" to approve ", &waiting.description),
-                (" of playbook **", &waiting.playbook),
-            ],
-            "**.",
-        );
-        self.record_in_feed(&facts, &notified, &feed, YELLOW_500)
-            .await;
-        // The approval with its buttons, kept so every copy says later who decided.
-        self.deps
-            .workspace_messaging
-            .post_playbook_approval(&approval)
-            .await;
-        Ok(notified)
+        told
     }
 
     /// Reads approval email evidence directly from PostgreSQL when `WorkspaceMessaging` did not
@@ -1198,9 +1182,14 @@ impl<'a> Notifier<'a> {
         results: Option<&Value>,
         index: usize,
         approval_url: &str,
-    ) -> Option<PlaybookApprovalEmailEvidence> {
-        let step_val = steps?.as_array()?.get(index)?;
-        let action = step_val.get("action").and_then(Value::as_str)?;
+    ) -> Result<Option<PlaybookApprovalEmailEvidence>, String> {
+        let unread = |e: sqlx::Error| format!("What the step acts on could not be read: {e}");
+        let step_val = steps.and_then(|steps| steps.as_array()?.get(index));
+        let Some((step_val, action)) =
+            step_val.and_then(|step| Some((step, step.get("action")?.as_str()?)))
+        else {
+            return Ok(None);
+        };
         let connection_id = step_val
             .get("config")
             .and_then(|c| c.get("connectionId"))
@@ -1215,8 +1204,7 @@ impl<'a> Notifier<'a> {
             .bind(ids.project_id)
             .fetch_optional(self.pool())
             .await
-            .ok()
-            .flatten()
+            .map_err(unread)?
             .flatten()
             .filter(|n| !n.trim().is_empty()),
             None => None,
@@ -1272,7 +1260,7 @@ impl<'a> Notifier<'a> {
             }
         }
         let mut evidence_items = Vec::new();
-        if let Ok(det_rows) = sqlx::query_scalar::<_, Option<Value>>(
+        let det_rows = sqlx::query_scalar::<_, Option<Value>>(
             r#"SELECT "matchedEvents" FROM "SecurityDetection"
                WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "deletedAt" IS NULL
                LIMIT 100"#,
@@ -1281,36 +1269,34 @@ impl<'a> Notifier<'a> {
         .bind(ids.case_id)
         .fetch_all(self.pool())
         .await
-        {
-            let (mut rejected, mut reached_app, mut errored, mut reached_database) =
-                (0_u64, 0_u64, 0_u64, 0_u64);
-            for matched in det_rows.into_iter().flatten() {
-                if let Some(outcomes) = matched.get("outcomes").and_then(Value::as_object) {
-                    let count_of = |key: &str| {
-                        outcomes
-                            .get(key)
-                            .and_then(|v| {
-                                v.as_u64().or_else(|| {
-                                    v.as_i64().map(|n| u64::try_from(n.max(0)).unwrap_or(0))
-                                })
+        .map_err(unread)?;
+        let (mut rejected, mut reached_app, mut errored, mut reached_database) =
+            (0_u64, 0_u64, 0_u64, 0_u64);
+        for matched in det_rows.into_iter().flatten() {
+            if let Some(outcomes) = matched.get("outcomes").and_then(Value::as_object) {
+                let count_of = |key: &str| {
+                    outcomes
+                        .get(key)
+                        .and_then(|v| {
+                            v.as_u64().or_else(|| {
+                                v.as_i64().map(|n| u64::try_from(n.max(0)).unwrap_or(0))
                             })
-                            .unwrap_or(0)
-                    };
-                    rejected += count_of(SecurityEventRequestOutcome::Rejected.as_str());
-                    reached_app += count_of(SecurityEventRequestOutcome::ReachedApp.as_str());
-                    errored += count_of(SecurityEventRequestOutcome::Errored.as_str());
-                    reached_database +=
-                        count_of(SecurityEventRequestOutcome::ReachedDatabase.as_str());
-                }
+                        })
+                        .unwrap_or(0)
+                };
+                rejected += count_of(SecurityEventRequestOutcome::Rejected.as_str());
+                reached_app += count_of(SecurityEventRequestOutcome::ReachedApp.as_str());
+                errored += count_of(SecurityEventRequestOutcome::Errored.as_str());
+                reached_database += count_of(SecurityEventRequestOutcome::ReachedDatabase.as_str());
             }
-            if rejected + reached_app + errored + reached_database > 0 {
-                evidence_items.push(ApprovalEvidence::Requests {
-                    rejected,
-                    reached_app,
-                    errored,
-                    reached_database,
-                });
-            }
+        }
+        if rejected + reached_app + errored + reached_database > 0 {
+            evidence_items.push(ApprovalEvidence::Requests {
+                rejected,
+                reached_app,
+                errored,
+                reached_database,
+            });
         }
         let acts_on = acts_on_entities(action);
         let acts_on_some = raw_targets
@@ -1320,7 +1306,7 @@ impl<'a> Notifier<'a> {
             evidence_items.push(ApprovalEvidence::NotProtected);
         }
         let undo_action = acts_on.then(|| undo_action_of(action)).flatten();
-        Some(PlaybookApprovalEmailEvidence {
+        Ok(Some(PlaybookApprovalEmailEvidence {
             action: words.action(action, connection_name.as_deref()).text,
             targets,
             left_alone,
@@ -1331,6 +1317,6 @@ impl<'a> Notifier<'a> {
                 .collect(),
             undo: words.undo(undo_action).text,
             approval_url: approval_url.to_owned(),
-        })
+        }))
     }
 }

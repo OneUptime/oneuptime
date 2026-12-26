@@ -11,12 +11,12 @@ use ou_code_host::linked_pull_requests::LinkedPullRequestStates;
 use ou_db_pg::{DbError, HeldPermissions, InteractionProps, PgRow, UserType};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_http_kit::ssrf::SsrfPolicy;
-use ou_jobs::{runbook_execution_job, EnqueueJob, PgJobQueue};
+use ou_jobs::{runbook_execution_job, EnqueueJob, JobError, PgJobQueue};
 use ou_model_hooks::DashboardUrl;
 use ou_schema_ir::PgTableDescriptor;
 use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -315,6 +315,25 @@ pub async fn enqueue(postgres: Option<&PgPool>, job: &EnqueueJob, what: &str) ->
             false
         }
     }
+}
+
+/// Queues `job` in the transaction that `connection` is in: once what that writes is there, so is
+/// the job, whatever happens to the server next. Nothing is queued in a database that has no queue,
+/// as that of a test of something else.
+///
+/// # Errors
+///
+/// When it cannot be queued. The transaction is to be taken back then: whoever writes that again
+/// queues the job with it.
+pub async fn enqueue_with(connection: &mut PgConnection, job: &EnqueueJob) -> Result<(), JobError> {
+    let has_queue: bool = sqlx::query_scalar(r#"SELECT to_regclass('ou_jobs') IS NOT NULL"#)
+        .fetch_one(&mut *connection)
+        .await?;
+    if !has_queue {
+        tracing::warn!(queue = %job.queue, "there is no table of jobs, so what was written has none");
+        return Ok(());
+    }
+    PgJobQueue::enqueue_on(connection, job).await
 }
 
 /// Enqueues a single-attempt `Runbook:Execute` job on the `Runbook` queue for `execution_id`
