@@ -1,6 +1,6 @@
 # Gemini CLI & GitHub Copilot
 
-Gemini CLI und GitHub Copilot exportieren beide selbst OpenTelemetry: Richten Sie sie auf OneUptime, und ihre Modellaufrufe, Tokens, Kosten und Tool-Aufrufe kommen in [KI / LLM](/docs/telemetry/ai-llm-observability) an, neben den KI-Aufrufen Ihrer eigenen Apps. Sie unterscheiden sich in dem, was für die Kostenverrechnung am meisten zählt: Gemini CLI nennt bei jedem Datensatz die Person, Copilot nennt niemanden, also benennen Sie jeden Entwickler selbst.
+Gemini CLI und GitHub Copilot exportieren beide selbst OpenTelemetry: Richten Sie sie auf OneUptime, und ihre Modellaufrufe, Tokens, Kosten und Tool-Aufrufe kommen in [KI / LLM](/docs/telemetry/ai-llm-observability) an, neben den KI-Aufrufen Ihrer eigenen Apps. Sie unterscheiden sich in dem, was für die Kostenverrechnung am meisten zählt: Gemini CLI nennt, wer angemeldet ist, Copilot nennt niemanden, also benennen Sie jeden Entwickler selbst.
 
 :::cards
 - [Gemini CLI](#gemini-cli-einrichten): Telemetrie mit Traces einschalten und direkt an OneUptime senden.
@@ -23,7 +23,7 @@ flowchart TB
 | | Gemini CLI | GitHub Copilot |
 | --- | --- | --- |
 | Sendet | Traces, Metriken und Logs | Traces, Metriken und Events, nur von seinen Agent-Oberflächen |
-| Nennt die Person | `user.email`, wenn angemeldet | Niemanden: Sie setzen `enduser.id` und `user.email` |
+| Nennt die Person | `user.email` bei seinen Metriken und Log-Events, wenn angemeldet | Niemanden: Sie setzen `enduser.id` und `user.email` |
 | Prompt-Text | Gesendet, sofern Sie `logPrompts` nicht abschalten | Nicht gesendet, sofern Sie `captureContent` nicht einschalten |
 | Sendet ab Werk an | `http://localhost:4317`, über gRPC | `http://localhost:4318`, über HTTP |
 
@@ -35,7 +35,7 @@ flowchart TB
 
 ## Gemini CLI einrichten
 
-Gemini CLI sendet Traces, Metriken und Log-Events und setzt bei jedem Datensatz `user.email`, wenn jemand angemeldet ist. OneUptime liest `user.email` als den Mitarbeiter, also erscheinen die Ausgaben jeder Person ohne Zuordnungstabelle und ohne Einrichtung pro Rechner.
+Gemini CLI sendet Traces, Metriken und Log-Events und setzt bei seinen Metriken und Log-Events `user.email`, wenn jemand mit einem Google-Konto angemeldet ist. OneUptime liest `user.email` als den Mitarbeiter und zählt die Aufrufe einer Sitzung, die niemanden nennen, zu der Person, die ihre Metriken nennen. So erscheinen die Ausgaben jeder Person im Tab **Nutzung**, ohne Zuordnungstabelle und ohne Einrichtung pro Rechner.
 
 :::steps
 ### Telemetrie einschalten
@@ -149,7 +149,7 @@ Siehe [OpenTelemetry](/docs/telemetry/open-telemetry) zum Betrieb eines Collecto
 | `gemini_cli.session.count` | Gestartete Sitzungen |
 | `gemini_cli.lines.changed` | Vom Agenten geänderte Zeilen |
 
-Zu seinen Log-Events gehören `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call` und `gemini_cli.file_operation`. Jeder Datensatz trägt `session.id`, `installation.id`, `active_approval_mode` und, wenn jemand angemeldet ist, `user.email`. OneUptime liest `session.id` als Unterhaltungs-ID, also erscheint eine ganze Sitzung von Gemini CLI als eine Unterhaltung unter **Unterhaltungen**, wie viele Traces sie auch gebraucht hat.
+Zu seinen Log-Events gehören `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call` und `gemini_cli.file_operation`. Jede Metrik und jedes Log-Event trägt `session.id`, `installation.id`, `active_approval_mode` und, wenn jemand angemeldet ist, `user.email`. Die Spans tragen die ID der Sitzung als `gen_ai.conversation.id`, also erscheint eine ganze Sitzung von Gemini CLI als eine Unterhaltung unter **Unterhaltungen**, wie viele Traces sie auch gebraucht hat.
 
 Die Metriken sind gewöhnliche OpenTelemetry-Metriken: Stellen Sie jede davon auf einem Dashboard dar, oder warnen Sie mit einem [Metrics-Monitor](/docs/monitor/metrics-monitor) darauf.
 
@@ -221,7 +221,7 @@ export OTEL_RESOURCE_ATTRIBUTES="enduser.id=alice@example.com,user.email=alice@e
 | `user.email` | Die E-Mail des Mitarbeiters: der Name, den der Tab **Nutzung** zeigt |
 | `team.id`, `team`, `cost_center`, `department` | Das Team oder die Kostenstelle |
 
-Das sind Ressourcenattribute, also kommen sie als `resource.enduser.id`, `resource.user.email` und so weiter an: OneUptime liest jeden Identitäts- und Team-Schlüssel mit oder ohne das Präfix `resource.`. Gemini CLI sendet `user.email` bereits; geben Sie ihm `OTEL_RESOURCE_ATTRIBUTES` nur für das Team.
+Das sind Ressourcenattribute, also kommen sie als `resource.enduser.id`, `resource.user.email` und so weiter an: OneUptime liest jeden Identitäts- und Team-Schlüssel mit oder ohne das Präfix `resource.`. Gemini CLI sendet `user.email` bereits bei seinen Metriken. Geben Sie ihm `OTEL_RESOURCE_ATTRIBUTES` für das Team, für alle, die es mit einem API-Schlüssel statt mit einem Google-Konto nutzen, und um die Person auch unter **Aufrufe** und **Unterhaltungen** zu sehen, die nur zeigen, wen ein Aufruf selbst nennt.
 
 - Setzen Sie die Identität vor dem ersten Aufruf: Aufrufe, die ohne Identität ankamen, lassen sich später nicht zuordnen.
 - Lassen Sie `resourceAttributes` aus den verwalteten Einstellungen von Copilot weg: Sie haben Vorrang vor `OTEL_RESOURCE_ATTRIBUTES` und würden die Identität ersetzen, die Sie auf jedem Rechner setzen.

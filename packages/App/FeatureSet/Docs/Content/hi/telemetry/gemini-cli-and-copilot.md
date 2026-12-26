@@ -1,6 +1,6 @@
 # Gemini CLI और GitHub Copilot
 
-Gemini CLI और GitHub Copilot दोनों खुद OpenTelemetry एक्सपोर्ट करते हैं: उन्हें OneUptime की ओर मोड़ें, और उनकी मॉडल कॉल, टोकन, लागत और टूल कॉल [AI / LLM](/docs/telemetry/ai-llm-observability) में आपके अपने ऐप की AI कॉल के बगल में पहुँचती हैं। चार्जबैक के लिए जो बात सबसे ज़्यादा मायने रखती है, उसमें दोनों अलग हैं: Gemini CLI हर रिकॉर्ड पर व्यक्ति का नाम बताता है, और Copilot किसी का नहीं, इसलिए हर डेवलपर का नाम आप खुद देते हैं।
+Gemini CLI और GitHub Copilot दोनों खुद OpenTelemetry एक्सपोर्ट करते हैं: उन्हें OneUptime की ओर मोड़ें, और उनकी मॉडल कॉल, टोकन, लागत और टूल कॉल [AI / LLM](/docs/telemetry/ai-llm-observability) में आपके अपने ऐप की AI कॉल के बगल में पहुँचती हैं। चार्जबैक के लिए जो बात सबसे ज़्यादा मायने रखती है, उसमें दोनों अलग हैं: Gemini CLI साइन इन किए हुए व्यक्ति का नाम बताता है, और Copilot किसी का नहीं, इसलिए हर डेवलपर का नाम आप खुद देते हैं।
 
 :::cards
 - [Gemini CLI](#gemini-cli-सेट-अप-करें): ट्रेस के साथ टेलीमेट्री चालू करें और उसे सीधे OneUptime को भेजें।
@@ -23,7 +23,7 @@ flowchart TB
 | | Gemini CLI | GitHub Copilot |
 | --- | --- | --- |
 | भेजता है | ट्रेस, मेट्रिक्स और लॉग | ट्रेस, मेट्रिक्स और इवेंट, सिर्फ़ अपनी एजेंट सुविधाओं से |
-| व्यक्ति का नाम बताता है | साइन इन होने पर `user.email` | किसी का नहीं: `enduser.id` और `user.email` आप सेट करते हैं |
+| व्यक्ति का नाम बताता है | साइन इन होने पर अपने मेट्रिक्स और लॉग इवेंट पर `user.email` | किसी का नहीं: `enduser.id` और `user.email` आप सेट करते हैं |
 | प्रॉम्प्ट टेक्स्ट | भेजा जाता है, जब तक आप `logPrompts` बंद न करें | नहीं भेजा जाता, जब तक आप `captureContent` चालू न करें |
 | डिफ़ॉल्ट रूप से कहाँ भेजता है | `http://localhost:4317`, gRPC पर | `http://localhost:4318`, HTTP पर |
 
@@ -35,7 +35,7 @@ flowchart TB
 
 ## Gemini CLI सेट अप करें
 
-Gemini CLI ट्रेस, मेट्रिक्स और लॉग इवेंट भेजता है, और जब कोई साइन इन हो तो हर रिकॉर्ड पर `user.email` लगाता है। OneUptime `user.email` को कर्मचारी के रूप में पढ़ता है, इसलिए हर व्यक्ति का खर्च बिना किसी मैपिंग के और बिना हर मशीन पर सेटअप के दिखता है।
+Gemini CLI ट्रेस, मेट्रिक्स और लॉग इवेंट भेजता है, और जब कोई Google खाते से साइन इन हो तो अपने मेट्रिक्स और लॉग इवेंट पर `user.email` लगाता है। OneUptime `user.email` को कर्मचारी के रूप में पढ़ता है, और किसी सेशन की कॉल, जो किसी का नाम नहीं बतातीं, उस व्यक्ति के नाम गिनता है जिसका नाम उस सेशन के मेट्रिक्स बताते हैं। इसलिए हर व्यक्ति का खर्च **उपयोग** टैब पर बिना किसी मैपिंग के और बिना हर मशीन पर सेटअप के दिखता है।
 
 :::steps
 ### टेलीमेट्री चालू करें
@@ -149,7 +149,7 @@ service:
 | `gemini_cli.session.count` | शुरू किए गए सेशन |
 | `gemini_cli.lines.changed` | एजेंट की बदली गई पंक्तियाँ |
 
-इसके लॉग इवेंट में `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call` और `gemini_cli.file_operation` शामिल हैं। हर रिकॉर्ड में `session.id`, `installation.id`, `active_approval_mode` और, जब कोई साइन इन हो, `user.email` होता है। OneUptime `session.id` को बातचीत की ID के रूप में पढ़ता है, इसलिए Gemini CLI का पूरा सेशन **बातचीत** के अंदर एक बातचीत के रूप में दिखता है, चाहे उसमें कितने भी ट्रेस लगे हों।
+इसके लॉग इवेंट में `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call` और `gemini_cli.file_operation` शामिल हैं। हर मेट्रिक और लॉग इवेंट में `session.id`, `installation.id`, `active_approval_mode` और, जब कोई साइन इन हो, `user.email` होता है। स्पैन में सेशन की ID `gen_ai.conversation.id` के रूप में होती है, इसलिए Gemini CLI का पूरा सेशन **बातचीत** के अंदर एक बातचीत के रूप में दिखता है, चाहे उसमें कितने भी ट्रेस लगे हों।
 
 ये मेट्रिक्स सामान्य OpenTelemetry मेट्रिक्स हैं: इनमें से किसी को भी डैशबोर्ड पर चार्ट करें, या [मेट्रिक्स मॉनिटर](/docs/monitor/metrics-monitor) से उस पर अलर्ट करें।
 
@@ -221,7 +221,7 @@ export OTEL_RESOURCE_ATTRIBUTES="enduser.id=alice@example.com,user.email=alice@e
 | `user.email` | कर्मचारी का ईमेल: वह नाम जो **उपयोग** टैब दिखाता है |
 | `team.id`, `team`, `cost_center`, `department` | टीम या कॉस्ट सेंटर |
 
-ये रिसोर्स विशेषताएँ हैं, इसलिए ये `resource.enduser.id`, `resource.user.email` आदि के रूप में आती हैं: OneUptime हर पहचान और टीम कुंजी को `resource.` प्रीफ़िक्स के साथ या उसके बिना पढ़ता है। Gemini CLI पहले से `user.email` भेजता है; उसे `OTEL_RESOURCE_ATTRIBUTES` सिर्फ़ टीम के लिए दें।
+ये रिसोर्स विशेषताएँ हैं, इसलिए ये `resource.enduser.id`, `resource.user.email` आदि के रूप में आती हैं: OneUptime हर पहचान और टीम कुंजी को `resource.` प्रीफ़िक्स के साथ या उसके बिना पढ़ता है। Gemini CLI अपने मेट्रिक्स पर पहले से `user.email` भेजता है। उसे `OTEL_RESOURCE_ATTRIBUTES` टीम के लिए दें, उनके लिए दें जो उसे Google खाते की जगह API कुंजी से चलाते हैं, और तब भी दें जब व्यक्ति **कॉल** और **बातचीत** में भी दिखना चाहिए, जो सिर्फ़ उसी को दिखाते हैं जिसका नाम कॉल खुद बताती है।
 
 - पहली कॉल से पहले पहचान सेट करें: बिना पहचान के आई कॉल बाद में किसी के नाम नहीं की जा सकतीं।
 - Copilot की प्रबंधित सेटिंग्स में `resourceAttributes` न डालें: वे `OTEL_RESOURCE_ATTRIBUTES` पर भारी पड़ती हैं, और हर मशीन पर आपकी सेट की गई पहचान को बदल देंगी।
