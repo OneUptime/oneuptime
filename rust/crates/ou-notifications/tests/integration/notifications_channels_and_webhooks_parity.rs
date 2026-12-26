@@ -888,7 +888,7 @@ async fn wave3_model_hooks_validate_hotline_workspace_and_incoming_call_numbers(
     bad_sum.insert("summaryItems".to_owned(), json!(["ActiveIncidents"]));
     bad_sum.insert(
         "recurringInterval".to_owned(),
-        json!({ "intervalType": "Weeks", "intervalCount": 1 }),
+        json!({ "_type": "Recurring", "value": { "intervalType": "Week", "intervalCount": 1 } }),
     );
     bad_sum.insert("numberOfDaysOfData".to_owned(), json!(400));
     assert!(service
@@ -910,7 +910,7 @@ async fn wave3_model_hooks_validate_hotline_workspace_and_incoming_call_numbers(
     good_sum.insert("summaryItems".to_owned(), json!(["ActiveIncidents"]));
     good_sum.insert(
         "recurringInterval".to_owned(),
-        json!({ "intervalType": "Weeks", "intervalCount": 1 }),
+        json!({ "_type": "Recurring", "value": { "intervalType": "Week", "intervalCount": 1 } }),
     );
     good_sum.insert("numberOfDaysOfData".to_owned(), json!(7));
     good_sum.insert("isEnabled".to_owned(), json!(true));
