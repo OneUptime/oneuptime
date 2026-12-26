@@ -17,6 +17,7 @@ use ou_admin::instance_capacity::{
 use ou_cache::CacheBackend;
 use ou_config::setup::InstallKind;
 use ou_config::EnvSource;
+use ou_jobs::lock::SharedLock;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -1300,7 +1301,7 @@ async fn live_pg_ch_valkey_capacity_readers_lease_told_elsewhere_cooldown_and_di
         .await?
     );
 
-    // 3. Distributed lease skip on both Valkey and LocalCacheBackend + passed deadline early return.
+    // 3. Lease held elsewhere + passed deadline early return.
     let expired = JobDeadline::none();
     expired.end(crate::execution::DeadlineReason::Shutdown("test".into()));
     assert_eq!(
@@ -1310,22 +1311,18 @@ async fn live_pg_ch_valkey_capacity_readers_lease_told_elsewhere_cooldown_and_di
         0
     );
 
+    let elsewhere = SharedLock::try_hold(&pool, INSTANCE_CAPACITY_LEASE)
+        .await?
+        .ok_or("free")?;
     let local_cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(64));
-    local_cache
-        .set(
-            INSTANCE_CAPACITY_LEASE_KEY,
-            "other-worker".to_string(),
-            Duration::from_secs(60),
-        )
-        .await?;
     let local_deps = ExecutorDeps::new(pool.clone(), Arc::clone(&pg_service), local_cache);
-    assert!(
-        evaluate_instance_capacity(&local_deps, &JobDeadline::none())
-            .await?
-            .skipped_lease
-    );
+    for deps in [&deps, &local_deps] {
+        let skipped = evaluate_instance_capacity(deps, &JobDeadline::none()).await?;
+        assert!(skipped.skipped_lease);
+        assert_eq!(skipped.checks_evaluated, 0);
+    }
+    elsewhere.release().await;
 
-    let _ = valkey.delete(INSTANCE_CAPACITY_LEASE_KEY).await;
     let run_ok = evaluate_instance_capacity(&deps, &JobDeadline::none()).await?;
     assert_eq!(run_ok.checks_evaluated, 6);
 
@@ -1413,7 +1410,6 @@ async fn live_pg_ch_valkey_capacity_readers_lease_told_elsewhere_cooldown_and_di
     assert!(empty_samples.is_empty());
     empty_srv.abort();
 
-    let _ = valkey.delete(INSTANCE_CAPACITY_LEASE_KEY).await;
     let _ = valkey.delete(OWN_CHECK_INSTANCE_CAPACITY_KEY).await;
 
     // Expired deadline skips all 6 readers & state machine cleanly; read_latest_health_log returns None for unknown type.
@@ -1424,7 +1420,6 @@ async fn live_pg_ch_valkey_capacity_readers_lease_told_elsewhere_cooldown_and_di
     assert!(read_latest_health_log(&pool, "NoSuchCapacityEventType")
         .await?
         .is_none());
-    let _ = valkey.delete(INSTANCE_CAPACITY_LEASE_KEY).await;
     Ok(())
 }
 

@@ -5,13 +5,15 @@
 //! there; the weekly digest goes out only when a check ran in the week and
 //! there is something to say.
 
-use crate::fixtures::{deps, run_job, TestResult};
+use crate::fixtures::{deps, mail_to, run_job, server_email, Mailbox, TestResult};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
+use fred::interfaces::ClientLike;
 use ou_admin::health_catalogue::finding;
 use ou_admin::health_findings::CHECKS_MADE;
 use ou_admin::health_history::{record_check, HealthCheck};
 use ou_admin::status_health::InstallationHealthLevel;
+use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::setup::InstallKind;
 use ou_config::EnvSource;
 use ou_workers::cron::HandlerError;
@@ -276,6 +278,122 @@ async fn each_check_keeps_its_answer_for_the_admin_dashboard() -> TestResult {
         ou_admin::stored_answer::read_stored_answer(cache.as_ref()).await,
         None
     );
+    Ok(())
+}
+
+/// What watches OneUptime itself waits in PostgreSQL, and so does the lease
+/// each of its jobs takes: they run while Valkey is away, and master admins
+/// are told of it (#17707).
+#[tokio::test]
+async fn what_watches_oneuptime_itself_goes_on_while_valkey_is_away() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    valkey.client().quit().await?;
+    assert!(valkey.get("anything").await.is_err());
+
+    let mailbox = Arc::new(Mailbox::default());
+    server_email(&pool).await?;
+    create_master_admin(&pool, "admin@example.com").await?;
+    let away = |at| check(at, &[("valkey", FIX)], &[]);
+    let checks = Arc::new(NextCheck(Mutex::new(away(
+        Utc::now() - Duration::minutes(5),
+    ))));
+    let (mut base, _cache) = deps(&pool, Vec::new());
+    base.cache = Arc::clone(&valkey) as Arc<dyn CacheBackend>;
+    let deps = with_host(base)
+        .with_mail_service(mail_to(&pool, &mailbox))
+        .with_valkey(valkey)
+        .with_installation_health(checks.clone());
+
+    let recorded = run_job(&deps, "InstanceHealth:RecordFindings", JobDeadline::none()).await?;
+    assert_eq!(recorded.records_processed, 1);
+    checks.set(away(Utc::now())).await;
+    run_job(&deps, "InstanceHealth:RecordFindings", JobDeadline::none()).await?;
+    let (seen, _, _, closed) = period_of(&pool, "valkey").await?;
+    assert_eq!((seen, closed), (2, None));
+
+    run_job(&deps, "ServerAlerts:TellMasterAdmins", JobDeadline::none()).await?;
+    let title = finding("valkey", FIX, InstallKind::DockerCompose)
+        .build()
+        .title;
+    let subject = format!("To fix on status.example.com: {title}");
+    let sent: Vec<String> = {
+        let sent = mailbox.sent.lock();
+        sent.iter().map(|email| email.subject.clone()).collect()
+    };
+    assert!(sent.contains(&subject), "{subject}: {sent:?}");
+
+    run_job(
+        &deps,
+        "InstanceHealth:WeeklyHealthDigest",
+        JobDeadline::none(),
+    )
+    .await?;
+    let capacity = run_job(
+        &deps,
+        "InstanceHealth:EvaluateInstanceCapacity",
+        JobDeadline::none(),
+    )
+    .await?;
+    assert!(capacity.records_processed > 0);
+    // Over plain HTTP nobody has to be asked for the certificate.
+    let plain = deps.with_env(EnvSource::from_pairs([("HOST", "status.example.com")]));
+    let certificate = run_job(
+        &plain,
+        "InstanceHealth:EvaluateServedCertificate",
+        JobDeadline::none(),
+    )
+    .await?;
+    assert_eq!(certificate.records_processed, 1);
+    Ok(())
+}
+
+/// Checks in whose middle another process starts the same job.
+#[derive(Debug)]
+struct StartedElsewhereToo {
+    elsewhere: ExecutorDeps,
+    recorded_elsewhere: Mutex<Option<u64>>,
+}
+
+#[async_trait]
+impl InstallationHealthSource for StartedElsewhereToo {
+    async fn evaluate(&self) -> HealthCheck {
+        let job = "InstanceHealth:RecordFindings";
+        let ran = run_job(&self.elsewhere, job, JobDeadline::none()).await;
+        let recorded = ran.ok().map(|ran| ran.records_processed);
+        *self.recorded_elsewhere.lock().await = recorded;
+        check(Utc::now(), &[("postgres", FIX)], &[])
+    }
+}
+
+/// Two processes of one installation never make the same check at once, also
+/// where they share no Valkey.
+#[tokio::test]
+async fn two_processes_never_make_the_same_check_at_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (one, _cache) = deps(&pool, Vec::new());
+    let (other, _cache) = deps(&pool, Vec::new());
+    let found = check(Utc::now(), &[("postgres", FIX)], &[]);
+    let other = other.with_installation_health(Arc::new(NextCheck(Mutex::new(found))));
+    let checks = Arc::new(StartedElsewhereToo {
+        elsewhere: other.clone(),
+        recorded_elsewhere: Mutex::new(None),
+    });
+    let one = one.with_installation_health(checks.clone());
+
+    let ran = run_job(&one, "InstanceHealth:RecordFindings", JobDeadline::none()).await?;
+    assert_eq!(ran.records_processed, 1);
+    assert_eq!(*checks.recorded_elsewhere.lock().await, Some(0));
+    // And the other's turn comes once the first has ended.
+    let ran = run_job(&other, "InstanceHealth:RecordFindings", JobDeadline::none()).await?;
+    assert_eq!(ran.records_processed, 1);
+    let checks: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "InstanceHealthCheckRun""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(checks, 2);
     Ok(())
 }
 
