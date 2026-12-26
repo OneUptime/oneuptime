@@ -197,6 +197,7 @@ Every minute, each enabled feed's active indicators are matched against the even
 
 - The first check covers the last 15 minutes. After an outage, the next check catches up on at most the last 24 hours.
 - Each window is checked once. Intel that arrives after its window was checked applies only to later events.
+- A check that fails, because its events cannot be read or a case, an alert or an incident cannot be written, is done again every minute and opens nothing twice. What is refused three times, or still fails after an hour, is given up, and the feed's **Last Match Error** says for a day what is missing.
 - An event that arrives late, with a time from before the previous check, is still tagged as it arrives, but not matched.
 - Each check records every matched indicator value as a finding, up to 10,000 per feed. Alerts, incidents and cases open for the 100 values seen in the most events; the rest share one case about the feed, and the feed's **Last Match Error** says how many matched.
 

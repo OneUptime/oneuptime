@@ -557,7 +557,8 @@ impl FactsReader<'_> {
         if scored.is_empty() {
             return Ok(Vec::new());
         }
-        let threshold = risk_settings(self.pool, self.project_id).await.threshold;
+        let settings = risk_settings(self.pool, self.project_id).await;
+        let threshold = settings.map_err(DbError::Database)?.threshold;
         Ok(scored
             .iter()
             .map(|row| {

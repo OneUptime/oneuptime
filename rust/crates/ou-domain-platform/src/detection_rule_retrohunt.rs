@@ -978,7 +978,7 @@ pub async fn run_detection_retrohunt(
             let matched = read
                 .find_matches(&Correlation { correlation, steps }, clickhouse)
                 .await
-                .map_err(map_correlation_error)?;
+                .map_err(|failure| map_correlation_error(failure.into()))?;
             summarize_correlation_retrohunt(
                 &matched,
                 RetrohuntSummaryWindow {

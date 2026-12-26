@@ -8,6 +8,7 @@ use crate::detection_reads::{
     push_second, read_number, read_rows, read_text, read_texts, ArrivedEvents, DetectionArrival,
     DetectionMatchGroup,
 };
+use crate::security_kept_matches::Failure;
 use crate::sigma_clickhouse::{compile, distinct_count_expression, field_expression};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ClickHouseClient, Statement};
@@ -509,8 +510,10 @@ impl CorrelationRead<'_> {
         &self,
         rule: &Correlation<'_>,
         clickhouse: &ClickHouseClient,
-    ) -> Result<CorrelationMatches, String> {
-        let stmt = self.count_statement(rule, clickhouse)?;
+    ) -> Result<CorrelationMatches, Failure> {
+        let stmt = self
+            .count_statement(rule, clickhouse)
+            .map_err(Failure::of_what_is_wrong)?;
         let counts_values = rule.correlation.correlation_type == SigmaCorrelationType::ValueCount;
         let span = describe_timespan(rule.correlation.timespan_in_seconds);
         let fields = rule
@@ -619,7 +622,7 @@ impl CorrelationRead<'_> {
         &self,
         rule: &Correlation<'_>,
         clickhouse: &ClickHouseClient,
-    ) -> Result<CorrelationMatches, String> {
+    ) -> Result<CorrelationMatches, Failure> {
         let correlation = rule.correlation;
         let is_ordered = correlation.correlation_type == SigmaCorrelationType::TemporalOrdered;
         let timespan_ms = correlation.timespan_in_seconds * 1000;
@@ -641,7 +644,9 @@ impl CorrelationRead<'_> {
             .and_then(|comparison| usize::try_from(comparison.value).ok())
             .filter(|count| *count > 0 && !is_ordered);
         let minimum_steps = at_least.map_or(rule.steps.len(), |count| count.min(rule.steps.len()));
-        let stmt = self.temporal_statement(rule, &step_minimums, minimum_steps, clickhouse)?;
+        let stmt = self
+            .temporal_statement(rule, &step_minimums, minimum_steps, clickhouse)
+            .map_err(Failure::of_what_is_wrong)?;
         let rows = read_rows(clickhouse, &stmt, "The correlation's groups").await?;
 
         let not_before = self.start.timestamp_millis();
@@ -861,8 +866,10 @@ impl CorrelationRead<'_> {
         &self,
         rule: &Correlation<'_>,
         clickhouse: &ClickHouseClient,
-    ) -> Result<CorrelationMatches, String> {
-        let stmt = self.new_value_statement(rule, clickhouse)?;
+    ) -> Result<CorrelationMatches, Failure> {
+        let stmt = self
+            .new_value_statement(rule, clickhouse)
+            .map_err(Failure::of_what_is_wrong)?;
         let rows = read_rows(clickhouse, &stmt, "The correlation's new values").await?;
         let fields = rule
             .correlation
@@ -913,7 +920,7 @@ impl CorrelationRead<'_> {
         &self,
         rule: &Correlation<'_>,
         clickhouse: &ClickHouseClient,
-    ) -> Result<CorrelationMatches, String> {
+    ) -> Result<CorrelationMatches, Failure> {
         match rule.correlation.correlation_type {
             SigmaCorrelationType::EventCount | SigmaCorrelationType::ValueCount => {
                 self.count_matches(rule, clickhouse).await

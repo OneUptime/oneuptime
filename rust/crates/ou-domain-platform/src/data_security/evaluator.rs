@@ -12,9 +12,10 @@
 //! 5. its summary - open issues, worst severity, risk - for every list.
 //!
 //! Flows and copies are worked out first, because a copy of production data is evidence for a
-//! check; the integrations - cases, alerts, owners - run last, on what opened. Then every
-//! identity the stores' grants name is worked out from them, and the project's Entity Criticality
-//! lists the stores that turned out to be sensitive.
+//! check. What a store's new issues start elsewhere - cases, alerts, incidents, risk - starts as
+//! soon as that store is through, in a job of its own ([`super::opened_issues`]); their owners'
+//! emails go last. Then every identity the stores' grants name is worked out from them, and the
+//! project's Entity Criticality lists the stores that turned out to be sensitive.
 
 use super::access::{read_access, AccessRow};
 use super::ai::jobs::queue_telemetry_fixes;
@@ -31,6 +32,7 @@ use super::integrations::{
 use super::issue_alerts::{resolve_for_closed_issues, ClosedIssue};
 use super::jobs::queue_issue_grouping;
 use super::kinds::{data_store_entity_value, family, kind_info};
+use super::opened_issues;
 use super::posture::exposure_of;
 use super::reconciler::{
     ExistingIssue, ReconcileInput, ReconcileOutput, Reconciler, ISSUE_COLUMNS,
@@ -331,6 +333,7 @@ impl StoreEvaluation<'_> {
             .reconcile_store(&ReconcileInput {
                 project_id: self.project_id,
                 data_store_id: store.id,
+                sensitivity,
                 exposure,
                 estimated_records: store.estimated_records,
                 is_production: store.is_production(),
@@ -362,6 +365,9 @@ impl StoreEvaluation<'_> {
         .execute(&deps.pool)
         .await
         .map_err(|error| error.to_string())?;
+        if !output.opened.is_empty() {
+            opened_issues::start(&deps.pool, store.id).await;
+        }
         Ok((output, sensitivity, computed))
     }
 }
