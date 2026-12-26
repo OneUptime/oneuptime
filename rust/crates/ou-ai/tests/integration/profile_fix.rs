@@ -155,17 +155,24 @@ impl LlmCompletionBackend for NoModel {
 }
 
 /// GitHub's API, with the repositories acme/checkout (which holds `src/orders/parser.ts`) and
-/// acme/billing.
-async fn serve_github() -> Result<GitHubApp, Failure> {
+/// acme/billing, each with a service in a folder of its own.
+pub(super) async fn serve_github() -> Result<GitHubApp, Failure> {
     async fn github(method: Method, uri: axum::http::Uri) -> (StatusCode, axum::Json<Value>) {
         let asked = uri.path_and_query().map_or("", |asked| asked.as_str());
         let found = match (method.as_str(), asked) {
             ("POST", "/app/installations/4242/access_tokens") => json!({ "token": "ghs-profile" }),
             ("GET", "/repos/acme/checkout/git/trees/main?recursive=1") => json!({
-                "tree": [{ "type": "blob", "path": "src/orders/parser.ts" }],
+                "tree": [
+                    { "type": "blob", "path": "src/orders/parser.ts" },
+                    { "type": "blob", "path": "services/payments/src/pool.ts" },
+                ],
             }),
             ("GET", "/repos/acme/billing/git/trees/main?recursive=1") => json!({
-                "tree": [{ "type": "blob", "path": "src/invoice.ts" }],
+                "tree": [
+                    { "type": "blob", "path": "src/invoice.ts" },
+                    { "type": "blob", "path": "services/billing/src/pay.js" },
+                    { "type": "blob", "path": "services/catalog/src/list.js" },
+                ],
             }),
             _ => {
                 return (

@@ -690,6 +690,7 @@ async fn execute_subject_task(run: &CodeFixTaskRun<'_>) -> Result<CodeFixTaskFin
     .map_err(|err| run.hide(format!("Could not read the task's details: {err}")))?;
 
     let mut repositories = parse_code_repositories(&details);
+    let mut resolution_error = detail_str(&details, run.task, "resolutionError");
     if repositories.is_empty() && is_exception {
         let answer = run
             .client
@@ -701,6 +702,7 @@ async fn execute_subject_task(run: &CodeFixTaskRun<'_>) -> Result<CodeFixTaskFin
                 ))
             })?;
         repositories = parse_code_repositories(&answer);
+        resolution_error = non_empty(answer.get("resolutionError")).or(resolution_error);
     }
 
     let exception = details.get("exception").cloned().unwrap_or(Value::Null);
@@ -722,9 +724,7 @@ async fn execute_subject_task(run: &CodeFixTaskRun<'_>) -> Result<CodeFixTaskFin
         .info(format!("Subject: \"{}\"", short_title(&subject_title, 200)));
 
     if repositories.is_empty() {
-        let message = detail_str(&details, run.task, "resolutionError")
-            .unwrap_or_else(|| NO_REPOSITORY_MESSAGE.to_string());
-        return Err(message);
+        return Err(resolution_error.unwrap_or_else(|| NO_REPOSITORY_MESSAGE.to_string()));
     }
     run.log.info(format!(
         "Found {} resolved code repository(ies)",

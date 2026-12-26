@@ -364,6 +364,7 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         ai_classification: Some("NullDereference".to_string()),
         service_id: Some(Uuid::new_v4().to_string()),
         service_name: Some("checkout-api".to_string()),
+        service_description: Some("Takes payments".to_string()),
         service_language: Some("TypeScript".to_string()),
         service_repository_url: Some("https://github.com/acme/checkout".to_string()),
         ..CodeFixExceptionDetails::default()
