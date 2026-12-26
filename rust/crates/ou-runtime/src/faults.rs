@@ -19,6 +19,7 @@
 
 use crate::app_metrics::health::{self, FaultClass};
 use chrono::{DateTime, Utc};
+use ou_log_redaction::redact_log_string;
 use parking_lot::Mutex;
 use std::any::Any;
 use std::cell::Cell;
@@ -79,16 +80,23 @@ pub fn stop_on_panic() {
     INSTALLED.call_once(|| {
         let write = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
-            write(info);
+            let said = said_by(info.payload());
+            let at = info.location().map(ToString::to_string);
+            let place = at.clone();
+            let place = place.unwrap_or_else(|| "a place it does not say".to_string());
+            let shown = redact_log_string(&said);
+            if shown == said {
+                write(info);
+            } else {
+                // `write` would print the credential in it.
+                eprintln!("panicked at {place}:\n{shown}");
+            }
             let Some(program) = KEEPS_RUNNING_AS.get().copied() else {
                 std::process::abort();
             };
-            let said = said_by(info.payload());
-            let at = info.location().map(ToString::to_string);
             // A thread that is ending keeps nothing more.
-            let _ = PANICKED_AT.try_with(|place| place.set(at.clone()));
-            let at = at.unwrap_or_else(|| "a place it does not say".to_string());
-            note(program, said, at);
+            let _ = PANICKED_AT.try_with(|kept| kept.set(at));
+            note(program, said, place);
         }));
     });
 }

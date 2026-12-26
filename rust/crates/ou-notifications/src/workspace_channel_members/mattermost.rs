@@ -170,7 +170,10 @@ fn invited_of(error: &ServerError) -> Invited {
     } else if is_unavailable(error) {
         Invited::TryAgain
     } else {
-        tracing::debug!(code, "Mattermost refused to add somebody to a channel.");
+        tracing::debug!(
+            error_code = code,
+            "Mattermost refused to add somebody to a channel."
+        );
         Invited::Refused
     }
 }

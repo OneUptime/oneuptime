@@ -30,6 +30,7 @@ ou-crypto.workspace = true
 ou-database-agent.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
+ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-jobs.workspace = true
 # What keeps a global Runner's JavaScript steps apart: the programs' paths, the steps' users and
 # the exit codes the Runner reads (the programs themselves are oneuptime-runner's).

@@ -56,6 +56,27 @@ fn a_program_ends_on_a_panic() -> TestResult {
 }
 
 #[test]
+fn a_panic_that_names_a_credential_is_printed_without_it() -> TestResult {
+    const TEST: &str = "a_panic_that_names_a_credential_is_printed_without_it";
+    if is_role("credential") {
+        faults::stop_on_panic();
+        assert!(
+            !is_role("credential"),
+            "no answer from postgres://oneuptime:hunter2@db.example.com/x"
+        );
+    }
+    let ended = run_as(TEST, "credential")?;
+    assert!(!ended.status.success(), "{:?}", ended.status);
+    let said = String::from_utf8_lossy(&ended.stderr);
+    assert!(
+        said.contains("\nno answer from postgres://oneuptime:[REDACTED]@db.example.com/x\n"),
+        "{said}"
+    );
+    assert!(!said.contains("hunter2"), "{said}");
+    Ok(())
+}
+
+#[test]
 fn a_server_goes_on_after_a_panic_and_counts_it() -> TestResult {
     if is_role("server") {
         faults::stop_on_panic();

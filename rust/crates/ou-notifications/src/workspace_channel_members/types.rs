@@ -581,7 +581,10 @@ pub(super) fn invite_step(
         "user_is_restricted" | "ura_max_channels" => InviteStep::Outcome(AddOutcome::Guest),
         _ if refusal.is_unavailable() => InviteStep::Outcome(AddOutcome::TryAgain),
         code => {
-            tracing::debug!(code, "Slack refused to add somebody to a channel.");
+            tracing::debug!(
+                error_code = code,
+                "Slack refused to add somebody to a channel."
+            );
             InviteStep::Outcome(AddOutcome::Refused)
         }
     }

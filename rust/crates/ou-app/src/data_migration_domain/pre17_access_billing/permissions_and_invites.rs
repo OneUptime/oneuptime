@@ -761,7 +761,7 @@ pub(super) async fn add_telemetry_service_metrics_permissions(
         .execute(&deps.pool)
         .await
         {
-            tracing::error!(api_key_id = %copy.grantee_id, error = %err, "AddTelemetryServiceMetricsPermissions: API key copy failed");
+            tracing::error!(key_id = %copy.grantee_id, error = %err, "AddTelemetryServiceMetricsPermissions: API key copy failed");
             continue;
         }
         for &lid in &copy.label_ids {
