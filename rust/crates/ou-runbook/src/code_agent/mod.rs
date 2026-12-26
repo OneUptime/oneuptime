@@ -5,12 +5,18 @@
 
 mod backend_client;
 mod production_telemetry;
+mod repository_profile;
+mod reproduction;
 mod runtime;
 mod sandbox;
 mod verification;
 
 pub use backend_client::*;
 pub use production_telemetry::*;
+pub(crate) use reproduction::{reproduction_instructions, reproduction_section};
+pub use reproduction::{
+    CommandRun, Reproduction, ReproductionPhaseState, ReproductionStateMachine,
+};
 pub use runtime::*;
 pub use sandbox::*;
 pub use verification::*;

@@ -538,6 +538,10 @@ impl Harness {
                 "title": "Fix the checkout",
                 "body": "Guards a null cart.",
                 "changedFiles": ["src/cart.rs", "docs/cart.md"],
+                "reproductionEvidence": {
+                    "status": "VerifiedRedToGreen",
+                    "reproductionTestFile": "src/cart_test.rs",
+                },
             }),
         )
         .await
@@ -631,6 +635,15 @@ async fn a_fix_opens_its_merge_request_on_gitlab_through_the_repositorys_connect
     let recorded = h.store.recorded_pull_requests();
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].pull_request_number, Some(7));
+    // A worker that calls a problem reproduced has to say how it is known.
+    assert_eq!(
+        recorded[0].reproduction,
+        Some(json!({
+            "status": "NotReproduced",
+            "reproductionTestFile": "src/cart_test.rs",
+            "reason": "Both confirmed Red (failing before fix) and Green (passing after fix) phases are required for VerifiedRedToGreen.",
+        }))
+    );
 
     // One open for the branch already: it is that one, found again - its address made up
     // from the repository's when GitLab answers none.

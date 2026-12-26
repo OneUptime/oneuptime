@@ -142,6 +142,7 @@ fn ask(verification: &VerificationOutcome) -> RunnerPullRequestAsk<'_> {
         title: "Fix the divide by zero".to_string(),
         body: "Guards the divisor.".to_string(),
         verification,
+        reproduction: None,
         // No clone, and so no CODEOWNERS, unless a test makes one.
         repository_path: Path::new("/nonexistent-clone"),
         changed_files: &[],

@@ -1,6 +1,7 @@
 //! Code-fix runner task polling, status updates, logs, and task detail endpoints.
 
 use super::*;
+use crate::code_fix::data_security_fix::DataSecurityFix;
 use crate::code_fix::github_review::{
     CiRepairTaskContext, CodeHostPullRequestTaskContext, GitHubTaskContext,
     CONNECTION_NOT_REACHABLE_MESSAGE, GITHUB_APP_NOT_CONFIGURED_TO_READ_MESSAGE,
@@ -867,6 +868,7 @@ pub(super) async fn exception_memory_brief(
                 .service_name
                 .as_deref()
                 .filter(|name| !name.is_empty()),
+            ..MemoryAsk::default()
         },
     )
     .await
@@ -901,6 +903,14 @@ pub(super) async fn code_fix_get_instrumentation_task_details(
         }
         Some(recipe @ (CodeFixTaskType::ImproveLogging | CodeFixTaskType::ImproveTracing)) => {
             return service_task_details(&state, agent.as_ref(), &run, recipe)
+                .await
+                .map(Json);
+        }
+        Some(
+            recipe @ (CodeFixTaskType::FixInfrastructureCode
+            | CodeFixTaskType::FixSensitiveDataInTelemetry),
+        ) => {
+            return data_security_task_details(&state, agent.as_ref(), &run, recipe)
                 .await
                 .map(Json);
         }
@@ -983,7 +993,21 @@ pub(super) async fn incident_or_alert_task_details(
         "projectId": run.project_id,
     });
     match resolved_repository_for_agent(state, agent, run, brief.resolution.clone()).await? {
-        Some(repository) => answer["repositories"] = json!([repository]),
+        Some(repository) => {
+            let incident_id = id(run.triggered_by_incident_id.as_ref());
+            let alert_id = id(run.triggered_by_alert_id.as_ref());
+            let ask = MemoryAsk {
+                service_name: brief.service_name.as_deref(),
+                // Nothing is looked up by a private record.
+                incident_id: incident_id.filter(|_| !brief.subject_is_private),
+                alert_id: alert_id.filter(|_| !brief.subject_is_private),
+                exclude_incident_id: incident_id,
+                exclude_alert_id: alert_id,
+                ..MemoryAsk::default()
+            };
+            tell_memory(state, run, &mut answer, &repository, ask).await;
+            answer["repositories"] = json!([repository]);
+        }
         None => {
             answer["repositories"] = json!([]);
             answer["resolutionError"] = json!(subject_task_details::NO_REPOSITORY_RESOLVED_MESSAGE);
@@ -1061,7 +1085,20 @@ pub(super) async fn trace_task_details(
         "spanSummaries": brief.span_summaries,
     });
     match resolved_repository_for_agent(state, agent, run, resolution).await? {
-        Some(repository) => answer["repositories"] = json!([repository]),
+        Some(repository) => {
+            let candidates = brief
+                .stack_trace
+                .as_deref()
+                .map(crate::code_task::stack_repository::candidate_paths)
+                .unwrap_or_default();
+            let ask = MemoryAsk {
+                candidates: &candidates,
+                service_name: brief.service_name.as_deref(),
+                ..MemoryAsk::default()
+            };
+            tell_memory(state, run, &mut answer, &repository, ask).await;
+            answer["repositories"] = json!([repository]);
+        }
         None => {
             answer["repositories"] = json!([]);
             answer["resolutionError"] =
@@ -1108,14 +1145,6 @@ pub(super) async fn service_task_details(
     });
     match resolved_repository_for_agent(state, agent, run, resolution).await? {
         Some(repository) => {
-            // What OneUptime remembers of the repository and of the service.
-            let text_of = |key: &str| {
-                repository
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .filter(|text| !text.is_empty())
-                    .map(str::to_string)
-            };
             let telemetry_service: Vec<String> = run
                 .task_context
                 .as_ref()
@@ -1125,26 +1154,12 @@ pub(super) async fn service_task_details(
                 .map(str::to_string)
                 .into_iter()
                 .collect();
-            let (repository_id, repository_name) = (
-                text_of("id").unwrap_or_default(),
-                text_of("repositoryName").or_else(|| text_of("name")),
-            );
-            let memory_brief = memory_brief_of(
-                state,
-                MemoryAsk {
-                    project_id: &run.project_id,
-                    run_id: &run.id,
-                    repository_id: &repository_id,
-                    repository_name: repository_name.as_deref(),
-                    candidates: &[],
-                    service_ids: &telemetry_service,
-                    service_name,
-                },
-            )
-            .await;
-            if !memory_brief.is_empty() {
-                answer["memoryBrief"] = json!(memory_brief);
-            }
+            let ask = MemoryAsk {
+                service_ids: &telemetry_service,
+                service_name,
+                ..MemoryAsk::default()
+            };
+            tell_memory(state, run, &mut answer, &repository, ask).await;
             answer["repositories"] = json!([repository]);
         }
         None => {
@@ -1154,6 +1169,78 @@ pub(super) async fn service_task_details(
         }
     }
     Ok(answer)
+}
+
+/// What a Runner is told when it starts a fix of Data Security: the request a person
+/// confirmed, the whole fix, and the repository they chose with the folder to start in.
+pub(super) async fn data_security_task_details(
+    state: &AiState,
+    agent: Option<&AiAgentRecord>,
+    run: &AiRunRecord,
+    recipe: CodeFixTaskType,
+) -> Result<Value, AiError> {
+    let fix = DataSecurityFix::read(recipe, run.task_context.as_ref())?;
+    let resolution = run
+        .code_repository_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .map(|id| (id, "only-repository", fix.evidence.clone()));
+    let mut answer = json!({
+        "subjectType": fix.subject_type,
+        "subjectTitle": fix.title,
+        "analysisMarkdown": fix.request,
+        "serviceName": fix.service_name,
+        "projectId": run.project_id,
+        fix.field: fix.fix,
+    });
+    match resolved_repository_for_agent(state, agent, run, resolution).await? {
+        Some(mut repository) => {
+            repository["servicePathInRepository"] = json!(fix.folder);
+            let ask = MemoryAsk {
+                candidates: &fix.paths,
+                service_name: fix.service_name,
+                ..MemoryAsk::default()
+            };
+            tell_memory(state, run, &mut answer, &repository, ask).await;
+            answer["repositories"] = json!([repository]);
+        }
+        None => {
+            answer["repositories"] = json!([]);
+            answer["resolutionError"] = json!(fix.repository_gone);
+        }
+    }
+    Ok(answer)
+}
+
+/// Adds to a Runner's `answer` what OneUptime remembers of the `repository` its fix works in
+/// and of what `ask` names.
+async fn tell_memory(
+    state: &AiState,
+    run: &AiRunRecord,
+    answer: &mut Value,
+    repository: &Value,
+    ask: MemoryAsk<'_>,
+) {
+    let text_of = |key: &str| {
+        repository
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+    };
+    let brief = memory_brief_of(
+        state,
+        MemoryAsk {
+            project_id: &run.project_id,
+            run_id: &run.id,
+            repository_id: text_of("id").unwrap_or_default(),
+            repository_name: text_of("repositoryName").or_else(|| text_of("name")),
+            ..ask
+        },
+    )
+    .await;
+    if !brief.is_empty() {
+        answer["memoryBrief"] = json!(brief);
+    }
 }
 
 /// What a GitHub run is told of the conversation it was started from (Node's
@@ -1294,8 +1381,7 @@ pub(super) async fn code_fix_get_github_task_details(
             repository_id: &repository.id,
             repository_name,
             candidates: &candidates,
-            service_ids: &[],
-            service_name: None,
+            ..MemoryAsk::default()
         },
     )
     .await;
@@ -1361,6 +1447,7 @@ pub(super) async fn code_fix_get_github_task_details(
 
 /// What a coding agent's memory brief is asked for: the run, its repository, the files and the
 /// services of its task.
+#[derive(Debug, Clone, Copy, Default)]
 pub(super) struct MemoryAsk<'a> {
     pub(super) project_id: &'a str,
     pub(super) run_id: &'a str,
@@ -1369,6 +1456,12 @@ pub(super) struct MemoryAsk<'a> {
     pub(super) candidates: &'a [String],
     pub(super) service_ids: &'a [String],
     pub(super) service_name: Option<&'a str>,
+    /// The incident or the alert whose lessons are asked for.
+    pub(super) incident_id: Option<Uuid>,
+    pub(super) alert_id: Option<Uuid>,
+    /// The one the run is about: it is no lesson for itself.
+    pub(super) exclude_incident_id: Option<Uuid>,
+    pub(super) exclude_alert_id: Option<Uuid>,
 }
 
 /// What OneUptime remembers of a repository, as a coding agent working a run is told it
@@ -1392,6 +1485,10 @@ pub(super) async fn memory_brief_of(state: &AiState, ask: MemoryAsk<'_>) -> Stri
     input.repository_name = ask.repository_name;
     input.service_ids = ask.service_ids;
     input.service_name = ask.service_name;
+    input.incident_id = ask.incident_id;
+    input.alert_id = ask.alert_id;
+    input.exclude_incident_id = ask.exclude_incident_id;
+    input.exclude_alert_id = ask.exclude_alert_id;
     input.exclude_run_id = Uuid::parse_str(ask.run_id).ok();
     build_for_code_fix_task(
         MemoryStores {
@@ -1463,8 +1560,7 @@ pub(super) async fn code_host_repair_details(
             repository_id: &repository.id,
             repository_name,
             candidates: &candidates,
-            service_ids: &[],
-            service_name: None,
+            ..MemoryAsk::default()
         },
     )
     .await;
