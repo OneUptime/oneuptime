@@ -232,7 +232,7 @@ Kortet **Alerting** på en lokations side **Indstillinger** har **Alert When Unh
 
 Den advarer kun om ændringen: at slå den til for en lokation, der allerede er usund, gør klar til den næste ændring i stedet for at advare om fortiden. Degraded er ikke driftsklar, så en lokation på procentpolitikken advarer, så snart en af dens rapporterende enheder er nede, ligesom en lokation på politikken for værste status; advarslen forbliver åben, uden en ekstra, mens lokationen skifter mellem Degraded og Offline, og dens titel nævner den status, lokationen nåede først.
 
-Når intet på en lokation længere rapporterer en status, fordi monitorerne bag dens enheder har overvågningen slået fra, er arkiveret eller er slettet, går lokationen tilbage til ingen status i stedet for at beholde den sidste, og dens åbne advarsel løses med den grund som årsag. En enhed, der igen rapporterer et problem, åbner en ny advarsel.
+Når intet på en lokation længere rapporterer en status, fordi monitorerne bag dens enheder har overvågningen slået fra, er arkiveret eller er slettet, går lokationen tilbage til ingen status i stedet for at beholde den sidste, og dens åbne advarsel løses med den grund som årsag. En enhed, der igen rapporterer et problem, åbner en ny advarsel. Når en lokation slettes, løses dens åbne advarsel også.
 
 ## Fejlfinding
 

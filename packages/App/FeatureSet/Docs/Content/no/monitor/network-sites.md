@@ -232,7 +232,7 @@ Kortet **Alerting** på en lokasjons side **Innstillinger** har **Alert When Unh
 
 Den varsler bare om endringen: å slå den på for en lokasjon som allerede er usunn, gjør klar for neste endring i stedet for å varsle om fortiden. Degraded er ikke i drift, så en lokasjon med prosentpolicyen varsler så snart én av de rapporterende enhetene er nede, slik en lokasjon med policyen for verste status gjør; varselet forblir åpent, uten et nytt, mens lokasjonen veksler mellom Degraded og Offline, og tittelen navngir statusen lokasjonen nådde først.
 
-Når ingenting på en lokasjon rapporterer en status lenger, fordi monitorene bak enhetene har overvåkingen slått av, er arkivert eller er slettet, går lokasjonen tilbake til ingen status i stedet for å beholde den siste, og det åpne varselet løses med den grunnen som årsak. En enhet som rapporterer et problem igjen, åpner et nytt varsel.
+Når ingenting på en lokasjon rapporterer en status lenger, fordi monitorene bak enhetene har overvåkingen slått av, er arkivert eller er slettet, går lokasjonen tilbake til ingen status i stedet for å beholde den siste, og det åpne varselet løses med den grunnen som årsak. En enhet som rapporterer et problem igjen, åpner et nytt varsel. Når en lokasjon slettes, løses også det åpne varselet.
 
 ## Feilsøking
 

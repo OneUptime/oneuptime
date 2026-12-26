@@ -232,7 +232,7 @@ The **Alerting** card on a site's **Settings** page has **Alert When Unhealthy**
 
 It alerts on the change only: turning it on for a site that is already unhealthy arms the next change rather than alerting about the past. Degraded is not operational, so a site on the percentage policy alerts as soon as one of its reporting devices is down, as a site on the worst-status policy does; the alert stays open, with no second one, while the site moves between Degraded and Offline, and its title names the status the site reached first.
 
-When nothing at a site reports a status any more, because the monitors behind its devices have their monitoring turned off, are archived or were deleted, the site goes back to no status rather than keeping its last one, and its open alert resolves with that as its root cause. A device that reports a problem again opens a new alert.
+When nothing at a site reports a status any more, because the monitors behind its devices have their monitoring turned off, are archived or were deleted, the site goes back to no status rather than keeping its last one, and its open alert resolves with that as its root cause. A device that reports a problem again opens a new alert. Deleting a site resolves its open alert too.
 
 ## Troubleshooting
 

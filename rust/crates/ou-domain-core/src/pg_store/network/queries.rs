@@ -127,12 +127,14 @@ pub(crate) const SITE_IS_UNUSED: &str = concat!(
     ")"
 );
 
-/// Soft-deletes empty network sites among `$1` in project `$2` (`#14160`).
+/// Soft-deletes empty network sites among `$1` in project `$2` (`#14160`), and answers each with
+/// the alert it names.
 pub(super) const SOFT_DELETE_EMPTY_SITES: &str = concat!(
     r#"UPDATE "NetworkSite" s
        SET "deletedAt" = now(), "version" = s."version" + 1, "updatedAt" = now()
        WHERE s."_id" = ANY($1) AND s."projectId" = $2 AND s."deletedAt" IS NULL"#,
-    site_not_in_use_clauses!()
+    site_not_in_use_clauses!(),
+    r#" RETURNING s."_id", s."name", s."currentActiveAlertId""#
 );
 
 /// Deletes one network site that has no child sites (matching `NetworkSiteService`).

@@ -232,7 +232,7 @@ La tarjeta **Alertas** de la página **Ajustes** de un sitio tiene **Alertar cua
 
 Solo alerta sobre el cambio: activarla en un sitio que ya no está en buen estado arma el siguiente cambio en lugar de alertar sobre el pasado. Degraded no es operativo, así que un sitio con la política de porcentaje alerta en cuanto uno de sus dispositivos que informan cae, igual que un sitio con la política del peor estado; la alerta sigue abierta, sin una segunda, mientras el sitio pasa entre Degraded y Offline, y su título nombra el estado al que llegó primero el sitio.
 
-Cuando nada en un sitio informa ya de un estado, porque los monitores detrás de sus dispositivos tienen el monitoreo desactivado, están archivados o se eliminaron, el sitio vuelve a no tener estado en lugar de conservar el último, y su alerta abierta se resuelve con ese motivo como causa. Un dispositivo que vuelve a informar de un problema abre una alerta nueva.
+Cuando nada en un sitio informa ya de un estado, porque los monitores detrás de sus dispositivos tienen el monitoreo desactivado, están archivados o se eliminaron, el sitio vuelve a no tener estado en lugar de conservar el último, y su alerta abierta se resuelve con ese motivo como causa. Un dispositivo que vuelve a informar de un problema abre una alerta nueva. Al eliminar un sitio también se resuelve su alerta abierta.
 
 ## Solución de problemas
 

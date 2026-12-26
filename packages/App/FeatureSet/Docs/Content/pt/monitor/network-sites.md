@@ -232,7 +232,7 @@ O cartão **Alerting** na página **Configurações** de um site tem **Alert Whe
 
 Ele só alerta na mudança: ativá-lo em um site que já não está saudável arma a próxima mudança em vez de alertar sobre o passado. Degraded não é operacional, então um site com a política de porcentagem alerta assim que um dos dispositivos que informam fica fora do ar, como faz um site com a política do pior status; o alerta continua aberto, sem um segundo, enquanto o site passa entre Degraded e Offline, e o título dele indica o status a que o site chegou primeiro.
 
-Quando nada em um site informa mais um status, porque os monitores por trás dos dispositivos dele estão com o monitoramento desligado, estão arquivados ou foram excluídos, o site volta a não ter status em vez de manter o último, e o alerta aberto dele é resolvido com esse motivo como causa. Um dispositivo que volta a informar um problema abre um novo alerta.
+Quando nada em um site informa mais um status, porque os monitores por trás dos dispositivos dele estão com o monitoramento desligado, estão arquivados ou foram excluídos, o site volta a não ter status em vez de manter o último, e o alerta aberto dele é resolvido com esse motivo como causa. Um dispositivo que volta a informar um problema abre um novo alerta. Excluir um site também resolve o alerta aberto dele.
 
 ## Solução de problemas
 

@@ -1,9 +1,12 @@
 //! Refuse-while-in-use delete guards, MonitorGroupDeleteHooks, and PublicIconHooks.
 
 use super::*;
+use crate::device_management::gone::name_of;
 use crate::network_parity::SiteTreeTurn;
+use crate::network_site_rollup::alerts::AlertsOfDeletedSites;
 use ou_cache::generations::{dispatch_bump_message, CACHE_GENERATIONS_CHANNEL};
 use ou_cache::PubSubBackend;
+use ou_markdown::MarkdownText;
 use ou_model_hooks::wave4_defaults_and_checks::incoming_request_secret_policy_cache_key;
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -862,7 +865,8 @@ impl ModelHooks for NetworkSiteTypeDeleteHooks {
 }
 
 /// Refuses deleting a `NetworkSite` that still has surviving child sites
-/// (`NetworkSiteService.onBeforeDelete`). One change of the tree at a time ([`SiteTreeTurn`]).
+/// (`NetworkSiteService.onBeforeDelete`). One change of the tree at a time ([`SiteTreeTurn`]). The
+/// alert that a deleted site has open is resolved ([`AlertsOfDeletedSites`]).
 #[derive(Debug, Default)]
 pub(super) struct NetworkSiteDeleteHooks;
 
@@ -881,11 +885,12 @@ impl ModelHooks for NetworkSiteDeleteHooks {
             .service
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &sel)
             .await?;
-        let deleting_uuids: Vec<Uuid> = sites
-            .iter()
-            .filter_map(|r| r.get("_id").and_then(ou_db_pg::relation_id::read))
-            .filter_map(|id| Uuid::parse_str(&id).ok())
-            .collect();
+        let id_in = |site: &PgRow, column: &str| {
+            let id = site.get(column).and_then(relation_id::read)?;
+            Uuid::parse_str(&id).ok()
+        };
+        let deleting_uuids: Vec<Uuid> =
+            sites.iter().filter_map(|site| id_in(site, "_id")).collect();
         if deleting_uuids.is_empty() {
             return Ok(OnDelete::new(delete_by));
         }
@@ -908,6 +913,15 @@ impl ModelHooks for NetworkSiteDeleteHooks {
                     .to_string(),
             ));
         }
+        let project = sites.iter().find_map(|site| id_in(site, "projectId"));
+        let person = match project {
+            Some(id) => name_of(ctx.service, delete_by.props.user_id.as_deref(), id).await,
+            None => MarkdownText::default(),
+        };
+        delete_by.reads.push(Arc::new(AlertsOfDeletedSites {
+            sites: deleting_uuids,
+            person,
+        }));
         Ok(OnDelete::with_carry_forward(
             delete_by,
             CarryForward::new(turn),
