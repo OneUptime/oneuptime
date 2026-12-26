@@ -3,6 +3,7 @@
 //! and `TeamMemberAPI`.
 
 mod companion;
+mod invite_suggestions;
 mod names_impact;
 pub(crate) mod server_impact;
 mod team_members;
@@ -10,6 +11,7 @@ mod used_by;
 mod used_by_catalog;
 
 pub(crate) use companion::*;
+use invite_suggestions::{invite_suggestions, invite_suggestions_in_project};
 use names_impact::*;
 use team_members::*;
 use used_by::*;
