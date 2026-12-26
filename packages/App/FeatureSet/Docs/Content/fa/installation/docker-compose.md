@@ -762,21 +762,21 @@ Cloudflare فقط نام‌هایی را منتقل می‌کند که خودش 
 > [!NOTE]
 > OTLP روی HTTP (`/otlp`) همان‌طور که هست از راه پراکسی شما به OneUptime می‌رسد. برای OTLP روی gRPC، کاری کنید که پراکسی شما آن را به پورت ۴۳۱۷ برساند: [از راه پراکسی خودتان](#از-راه-پراکسی-خودتان) را ببینید.
 
-### Let probes, agents and the CLI through a firewall
+### عبور دادن پراب‌ها، عامل‌ها و CLI از دیوار آتش
 
-A web application firewall in front of OneUptime, such as Cloudflare's or AWS WAF, can turn away requests that do not come from a browser. OneUptime's programs name themselves in the `User-Agent` header of every request, so you can write a rule that lets them through:
+یک دیوار آتش برنامهٔ وب جلوی OneUptime، مانند آنِ Cloudflare یا AWS WAF، ممکن است درخواست‌هایی را که از مرورگر نمی‌آیند رد کند. برنامه‌های OneUptime در هدر `User-Agent` هر درخواست نام خود را می‌گویند، پس می‌توانید قاعده‌ای بنویسید که آن‌ها را عبور دهد:
 
-| Program | `User-Agent` |
+| برنامه | `User-Agent` |
 | --- | --- |
-| [Probes](/docs/probe/custom-probe) | `OneUptime-Probe/19.0.0` |
-| Agents on your [servers](/docs/monitor/server-monitor), [Docker hosts](/docs/telemetry/docker-host) and [Kubernetes clusters](/docs/telemetry/kubernetes-agent) | `OneUptime-Agent/19.0.0` |
-| The Kubernetes AI agent | `oneuptime-kubernetes-ai-agent/19.0.0` |
-| The other [infrastructure AI agents](/docs/ai/infrastructure-ai-agents) | `oneuptime-resource-ai-agent/19.0.0` |
-| [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
-| The [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
-| The [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| [پراب‌ها](/docs/probe/custom-probe) | `OneUptime-Probe/19.0.0` |
+| عامل‌ها روی [سرورها](/docs/monitor/server-monitor)، [میزبان‌های Docker](/docs/telemetry/docker-host) و [کلاسترهای Kubernetes](/docs/telemetry/kubernetes-agent) شما | `OneUptime-Agent/19.0.0` |
+| عامل هوش مصنوعی Kubernetes | `oneuptime-kubernetes-ai-agent/19.0.0` |
+| دیگر [عامل‌های هوش مصنوعی زیرساخت](/docs/ai/infrastructure-ai-agents) | `oneuptime-resource-ai-agent/19.0.0` |
+| [Runnerها](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
+| [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
+| [درگاه صوتی SIP](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
 
-Match each name up to its slash: the version after it changes with every release. Anyone can send these names, so let the rule skip only the checks for bots and browsers; OneUptime checks each program's key itself. OpenTelemetry Collectors and SDKs send names of their own, and what a probe [passes on for other systems](/docs/probe/incoming-request-ingress) keeps the `User-Agent` of its sender.
+هر نام را تا ممیز آن مقایسه کنید: نسخهٔ پس از آن با هر انتشار تغییر می‌کند. هر کسی می‌تواند این نام‌ها را بفرستد، پس بگذارید قاعده فقط بررسی‌های مربوط به ربات‌ها و مرورگرها را کنار بگذارد؛ کلید هر برنامه را خودِ OneUptime بررسی می‌کند. OpenTelemetry Collectorها و SDKها نام‌های خودشان را می‌فرستند، و آنچه یک پراب [برای سامانه‌های دیگر می‌گذراند](/docs/probe/incoming-request-ingress) همان `User-Agent` فرستنده‌اش را نگه می‌دارد.
 
 ### دامنه‌های سفارشی پشت پراکسی خودتان
 
