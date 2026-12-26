@@ -17,6 +17,7 @@ mod discovery_scans;
 mod due_connection_reads;
 mod gone_connections;
 mod inventory_items;
+mod naming_rules;
 mod packet_capture;
 mod scans_of_other_sites;
 mod site_rollups;

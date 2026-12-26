@@ -10,9 +10,9 @@
 
 use crate::network_import::hosts::{self, DiscoveredHost, EndpointFacts};
 use crate::network_import::model::host_key;
+use crate::network_import::name_upgrades::NamedDevice;
 use crate::network_import::names::MAX_DEVICE_NAME_LENGTH;
-use crate::network_import::vendor::vendor_name;
-use crate::network_manufacturer::ManufacturerInputs;
+use crate::network_manufacturer::{makers_of_scanned, ManufacturerInputs};
 use crate::network_rule_matching::{
     criteria_matches, rule_pattern_matches, RuleCriteriaFilter, RuleCriteriaOperator,
     MAX_PATTERN_SUBJECT_LENGTH,
@@ -53,8 +53,9 @@ pub struct NamingFacts {
     pub ip_address: Option<String>,
     /// Its MAC.
     pub mac_address: Option<String>,
-    /// Who made it.
-    pub vendor: Option<String>,
+    /// Who made it, by each name OneUptime has for them: a condition looks at all, and `{vendor}`
+    /// writes the first.
+    pub vendors: Vec<String>,
     /// The name discovery found.
     pub discovered_name: Option<String>,
     /// Its site and every site above it.
@@ -121,13 +122,15 @@ fn relation_ids(value: &Value) -> Vec<Uuid> {
 
 /// `matchesConfiguredFilter`.
 fn filter_matches(filter: &RuleCriteriaFilter, facts: &NamingFacts) -> bool {
-    let text = |value: Option<&str>| {
-        let values: Vec<&str> = subject(value)
-            .into_iter()
+    let text = |values: &[&str]| {
+        let values: Vec<&str> = values
+            .iter()
+            .map(|value| js::slice(value, MAX_PATTERN_SUBJECT_LENGTH))
             .filter(|value| !value.is_empty())
             .collect();
         text_matches(&values, filter)
     };
+    let all_of = |values: &[String]| text(&values.iter().map(String::as_str).collect::<Vec<_>>());
     match filter.field.as_str() {
         "ipMatchTarget" => {
             let is_in = is_address_in_range(facts.ip_address.as_deref(), &filter.value_text());
@@ -137,13 +140,9 @@ fn filter_matches(filter: &RuleCriteriaFilter, facts: &NamingFacts) -> bool {
                 _ => false,
             }
         }
-        "discoveredNamePattern" => text(facts.discovered_name.as_deref()),
-        "macAddressPattern" => {
-            let spellings = mac_address_spellings(facts.mac_address.as_deref());
-            let spellings: Vec<&str> = spellings.iter().map(String::as_str).collect();
-            text_matches(&spellings, filter)
-        }
-        "vendorPattern" => text(facts.vendor.as_deref()),
+        "discoveredNamePattern" => text(facts.discovered_name.as_deref().as_slice()),
+        "macAddressPattern" => all_of(&mac_address_spellings(facts.mac_address.as_deref())),
+        "vendorPattern" => all_of(&facts.vendors),
         "sites" => {
             let wanted = relation_ids(&filter.value);
             let is_in = |site: &Uuid| facts.site_ids.contains(site);
@@ -177,7 +176,11 @@ impl NamingRule {
                 || mac_address_spellings(facts.mac_address.as_deref())
                     .iter()
                     .any(|mac| pattern(&self.mac_address_pattern, Some(mac))))
-            && pattern(&self.vendor_pattern, facts.vendor.as_deref())
+            && (self.vendor_pattern.is_empty()
+                || facts
+                    .vendors
+                    .iter()
+                    .any(|vendor| pattern(&self.vendor_pattern, Some(vendor))))
             && (self.site_ids.is_empty()
                 || self
                     .site_ids
@@ -191,7 +194,7 @@ impl NamingRule {
             discovered_name: facts.discovered_name.as_deref(),
             ip_address: facts.ip_address.as_deref(),
             mac_address: facts.mac_address.as_deref(),
-            vendor: facts.vendor.as_deref(),
+            vendor: facts.vendors.first().map(String::as_str),
             site_name: facts.site_name.as_deref(),
             site_code: facts.site_code.as_deref(),
             lookup_value: None,
@@ -615,6 +618,27 @@ impl NamingContext {
     /// What the rules name the device made of a host a scan found (`nameScanHost`). Its site is
     /// the one the project's site rules will put it in.
     pub fn name_scan_host(&mut self, host: &DiscoveredHost, use_short_names: bool) -> ImportName {
+        self.name_host(host, use_short_names, None)
+    }
+
+    /// What the rules name `device`, which was made of the host before the scan had found its
+    /// name: what an import would name it now. Where no site rule is about it, its site is the
+    /// one it is in.
+    pub fn name_known_host(
+        &mut self,
+        host: &DiscoveredHost,
+        use_short_names: bool,
+        device: &NamedDevice,
+    ) -> ImportName {
+        self.name_host(host, use_short_names, Some(device))
+    }
+
+    fn name_host(
+        &mut self,
+        host: &DiscoveredHost,
+        use_short_names: bool,
+        device: Option<&NamedDevice>,
+    ) -> ImportName {
         let address = hosts::host_address(host);
         let found = hosts::device_name(host, use_short_names);
         let discovered_name = if found.is_empty() {
@@ -638,14 +662,17 @@ impl NamingContext {
         );
         let facts = NamingFacts {
             ip_address: Some(address.to_string()),
-            vendor: vendor_name(text("sysObjectId"), text("sysDescr")).map(str::to_string),
+            mac_address: text("scannedMacAddress").map(str::to_string),
+            vendors: makers_of_scanned(text("sysObjectId"), text("sysDescr")),
             discovered_name: Some(discovered_name.clone()),
             ..NamingFacts::default()
         };
-        self.name_import(facts, site_id, discovered_name)
+        let site_id = site_id.or_else(|| device?.site_id);
+        self.name_import(facts, site_id, discovered_name, device)
     }
 
-    /// What the rules name the device made of a discovered one (`nameDiscoveredDevice`).
+    /// What the rules name the device made of a discovered one (`nameDiscoveredDevice`). Its site
+    /// is the one of the switch it was seen on, else the one the site rules will put it in.
     pub fn name_endpoint(&mut self, address: &str, facts: &EndpointFacts) -> ImportName {
         let address = js::trim(address);
         let name = js::trim(&facts.name);
@@ -657,11 +684,24 @@ impl NamingContext {
         let naming = NamingFacts {
             ip_address: Some(address.to_string()),
             mac_address: given(&facts.mac_address),
-            vendor: facts.vendor.as_deref().and_then(given),
+            vendors: facts
+                .vendor
+                .as_deref()
+                .and_then(given)
+                .into_iter()
+                .collect(),
             discovered_name: Some(discovered_name.clone()),
             ..NamingFacts::default()
         };
-        self.name_import(naming, facts.site_id, discovered_name)
+        let site_id = facts.site_id.or_else(|| {
+            let target = SiteTarget {
+                hostname: Some(address),
+                name: Some(&discovered_name),
+                ..SiteTarget::default()
+            };
+            pick_site(&self.site_rules, &target)
+        });
+        self.name_import(naming, site_id, discovered_name, None)
     }
 
     fn name_import(
@@ -669,9 +709,12 @@ impl NamingContext {
         facts: NamingFacts,
         site: Option<Uuid>,
         discovered_name: String,
+        device: Option<&NamedDevice>,
     ) -> ImportName {
         let facts = self.in_site(facts, site);
-        let result = self.session.name(&facts, None, "");
+        let current_name = device.map_or("", |device| device.name.as_str());
+        let device = device.map(|device| device.id);
+        let result = self.session.name(&facts, device, current_name);
         ImportName {
             site_id: facts.site_ids.first().copied(),
             result,
@@ -805,7 +848,7 @@ async fn devices_to_plan(
                 facts: NamingFacts {
                     ip_address: given(hostname),
                     mac_address: given(text("macAddress")?).or_else(|| read_mac(details.as_ref())),
-                    vendor,
+                    vendors: vendor.into_iter().collect(),
                     discovered_name: given(discovered).or_else(|| given(name.clone())),
                     ..NamingFacts::default()
                 },
@@ -1116,6 +1159,57 @@ mod tests {
         assert!(!condition("sites", "HasAnyOf", site));
     }
 
+    /// A rule on the maker finds a host by the name that its page will show, too.
+    #[test]
+    fn a_scanned_host_is_known_by_each_name_of_its_maker() {
+        let aruba = json!({
+            "ipAddress": "10.0.0.7", "sysObjectId": "1.3.6.1.4.1.11.2.3.7.11.181",
+            "sysDescr": "Aruba JL253A 2930F-24G-4SFP+ Switch, revision WC.16.10.0003, ROM WC.16.01.0006"
+        });
+        let huawei = json!({
+            "ipAddress": "10.0.0.7",
+            "sysDescr": "S5735-L24T4S-A1\r\nHuawei Versatile Routing Platform Software"
+        });
+        let agent = "1.3.6.1.4.1.8072.3.2.10";
+        let meraki = json!({
+            "ipAddress": "10.0.0.7", "sysObjectId": agent,
+            "sysDescr": "Meraki MS220-8P Cloud Managed PoE Switch"
+        });
+        let linux = json!({
+            "ipAddress": "10.0.0.7", "sysObjectId": agent,
+            "sysDescr": "Linux store-nas 5.10.0-21-amd64"
+        });
+        let named = |host: &Value, vendor: &str| {
+            let by_vendor = json!({
+                "schemaVersion": 1, "filterCondition": "All",
+                "filters": [{ "field": "vendorPattern", "operator": "Equals", "value": vendor }]
+            });
+            let mut old_rule = rule(2, "{vendor}-{nn}", None);
+            old_rule.vendor_pattern = vendor.to_string();
+            [rule(1, "{vendor}-{nn}", Some(by_vendor)), old_rule].map(|rule| {
+                let mut context = NamingContext {
+                    session: NamingSession::new(vec![rule], NameRegistry::default()),
+                    sites: HashMap::new(),
+                    site_rules: Vec::new(),
+                };
+                let host = host.as_object().cloned().unwrap_or_default();
+                context.name_scan_host(&host, false).result.name
+            })
+        };
+        for (host, vendor, name) in [
+            (&aruba, "HPE", Some("HPE-01")),
+            (&aruba, "Aruba", Some("HPE-01")),
+            (&huawei, "Huawei", Some("Huawei-01")),
+            (&meraki, "Cisco Meraki", Some("Cisco Meraki-01")),
+            (&meraki, "Net-SNMP", Some("Cisco Meraki-01")),
+            (&linux, "Net-SNMP", Some("Net-SNMP-01")),
+            (&linux, "Huawei", None),
+        ] {
+            let name = name.map(str::to_string);
+            assert_eq!(named(host, vendor), [name.clone(), name], "{vendor} {host}");
+        }
+    }
+
     #[test]
     fn a_person_named_a_device_when_nothing_else_did() {
         assert!(is_named_by_person("Front desk", "10.0.0.9", "dmb-5", ""));
@@ -1187,7 +1281,7 @@ mod coverage_push_tests {
             ip_address: Some("10.10.0.5".to_string()),
             discovered_name: Some("core-switch-01".to_string()),
             mac_address: Some("aa:bb:cc:dd:ee:ff".to_string()),
-            vendor: Some("Cisco".to_string()),
+            vendors: vec!["Cisco".to_string()],
             site_ids: vec![site_id],
             site_name: Some("HQ".to_string()),
             site_code: Some("HQ".to_string()),

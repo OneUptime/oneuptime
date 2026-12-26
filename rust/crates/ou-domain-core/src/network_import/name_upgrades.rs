@@ -1,9 +1,9 @@
 //! The better name a later scan finds for a device discovery named (OneUptime issue #7010), as
 //! Node's `DiscoveredNameUpgrade` and `RunImportedDeviceNaming` find it: a device that went by
-//! its address or its DNS name gets its own name once it answers with one. One a person or a
-//! naming rule named keeps its name, and so does one whose address may be another machine's by
-//! now. Only the devices the scan's probe knows are named: another site's device at an address
-//! is another machine.
+//! its address or its DNS name gets its own name once it answers with one, or the one a naming
+//! rule makes of it. One a person or a naming rule named keeps its name, and so does one whose
+//! address may be another machine's by now. Only the devices the scan's probe knows are named:
+//! another site's device at an address is another machine.
 
 use super::details::is_same_dns_name;
 use super::devices::ListedDevice;
@@ -12,6 +12,7 @@ use super::hosts::{
     host_text, DiscoveredHost, ImportScan,
 };
 use super::names::{normalize_dns_name, DeviceNameSource};
+use crate::network_naming::{load_context, NamingOutcome};
 use chrono::{DateTime, Utc};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
 use serde_json::json;
@@ -41,15 +42,19 @@ pub struct NamedDevice {
     pub source: Option<DeviceNameSource>,
     /// The name a rule gave it.
     pub rule_assigned_name: String,
+    /// The site it is in.
+    pub site_id: Option<Uuid>,
     /// When it was made.
     pub created_at: Option<DateTime<Utc>>,
 }
 
 /// A better name for a device (`DiscoveredDeviceRenamePlan`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RenamePlan {
+pub struct RenamePlan<'a> {
     /// The device.
-    pub device: Uuid,
+    pub device: NamedDevice,
+    /// What the scan found at its address.
+    pub host: &'a DiscoveredHost,
     /// The names to give it, the first that is free.
     pub candidates: Vec<String>,
     /// Where they come from.
@@ -129,11 +134,11 @@ fn in_order(mut devices: Vec<&NamedDevice>) -> Vec<&NamedDevice> {
 
 /// `planDiscoveredNameUpgrades`: the devices still called what discovery called them that the
 /// scan found a better name for.
-pub fn plan_upgrades(scan: &ImportScan, devices: &[NamedDevice]) -> Vec<RenamePlan> {
+pub fn plan_upgrades<'a>(scan: &'a ImportScan, devices: &[NamedDevice]) -> Vec<RenamePlan<'a>> {
     let best = best_hosts(&scan.hosts);
     let mut plans = Vec::new();
     for device in in_order(devices.iter().collect()) {
-        let (Some((host, found)), Some(source)) =
+        let (Some(&(host, found)), Some(source)) =
             (best.get(device.hostname.as_str()), device.source)
         else {
             continue;
@@ -150,9 +155,10 @@ pub fn plan_upgrades(scan: &ImportScan, devices: &[NamedDevice]) -> Vec<RenamePl
         let candidates = candidates(host, scan.use_short_device_names, "");
         if !candidates.is_empty() {
             plans.push(RenamePlan {
-                device: device.id,
+                device: device.clone(),
+                host,
                 candidates,
-                source: Some(*found),
+                source: Some(found),
                 dns_name: dns_name_to_fill(device, host),
             });
         }
@@ -162,7 +168,7 @@ pub fn plan_upgrades(scan: &ImportScan, devices: &[NamedDevice]) -> Vec<RenamePl
 
 /// `planRunImportedDeviceRenames`: the devices made under their address while the scan's run
 /// was still on, from before where a name came from was kept.
-pub fn plan_run_renames(scan: &ImportScan, devices: &[NamedDevice]) -> Vec<RenamePlan> {
+pub fn plan_run_renames<'a>(scan: &'a ImportScan, devices: &[NamedDevice]) -> Vec<RenamePlan<'a>> {
     let (Some(started), Some(completed)) = (scan.started_at, scan.completed_at) else {
         return Vec::new();
     };
@@ -178,7 +184,7 @@ pub fn plan_run_renames(scan: &ImportScan, devices: &[NamedDevice]) -> Vec<Renam
     }
     let mut plans = Vec::new();
     for device in in_order(devices.iter().collect()) {
-        let Some(host) = named.get(device.hostname.as_str()) else {
+        let Some(&host) = named.get(device.hostname.as_str()) else {
             continue;
         };
         let is_made_meanwhile = device
@@ -191,7 +197,8 @@ pub fn plan_run_renames(scan: &ImportScan, devices: &[NamedDevice]) -> Vec<Renam
             continue;
         }
         plans.push(RenamePlan {
-            device: device.id,
+            device: device.clone(),
+            host,
             candidates: candidates(host, short, &device.name),
             source: choose_host_name(host, false).map(|choice| choice.source),
             dns_name: dns_name_to_fill(device, host),
@@ -212,7 +219,7 @@ async fn devices_to_name(
     for chunk in ids.chunks(LOOKUP_CHUNK_SIZE) {
         let rows = sqlx::query(
             r#"SELECT "_id", "name", "hostname", "dnsName", "discoveredName",
-                      "discoveredNameSource", "ruleAssignedName", "createdAt"
+                      "discoveredNameSource", "ruleAssignedName", "siteId", "createdAt"
                FROM "NetworkDevice"
                WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL
                  AND ("discoveredNameSource" IN ('netbios-name', 'dns-name', 'address')
@@ -236,6 +243,7 @@ async fn devices_to_name(
                 discovered_name: text("discoveredName")?,
                 source: DeviceNameSource::read(Some(&text("discoveredNameSource")?)),
                 rule_assigned_name: text("ruleAssignedName")?,
+                site_id: row.try_get("siteId")?,
                 created_at: row.try_get("createdAt")?,
             });
         }
@@ -243,10 +251,40 @@ async fn devices_to_name(
     Ok(devices)
 }
 
+/// The first of `names` that no other device of the project has, nor one that was just renamed:
+/// their names are `taken`.
+async fn first_free(
+    pool: &PgPool,
+    project_id: Uuid,
+    device: Uuid,
+    names: &[String],
+    taken: &HashSet<String>,
+) -> Result<Option<String>, sqlx::Error> {
+    for name in names {
+        if taken.contains(&name.to_lowercase()) {
+            continue;
+        }
+        let is_held: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM "NetworkDevice"
+                 WHERE "projectId" = $1 AND lower(btrim("name")) = lower($2) AND "_id" <> $3
+                   AND "deletedAt" IS NULL)"#,
+        )
+        .bind(project_id)
+        .bind(name)
+        .bind(device)
+        .fetch_one(pool)
+        .await?;
+        if !is_held {
+            return Ok(Some(name.clone()));
+        }
+    }
+    Ok(None)
+}
+
 /// Gives those of `known`, the devices the scan's probe knows at the addresses it found
-/// something at, that a finished scan found better names for those names
-/// (`improveDiscoveredDeviceNames`), the first of each that no other device has. Returns how
-/// many it renamed.
+/// something at, that a finished scan found better names for the names an import would give them
+/// now (`improveDiscoveredDeviceNames`): the one a naming rule makes, else the first the scan
+/// found that no other device has. Returns how many it renamed.
 pub(super) async fn improve_names(
     service: &PgService,
     pool: &PgPool,
@@ -281,13 +319,18 @@ pub(super) async fn improve_names(
         .map_err(db)?;
     let mut plans = plan_upgrades(scan, &devices);
     plans.extend(plan_run_renames(scan, &devices));
+    if plans.is_empty() {
+        return Ok(0);
+    }
+    let mut naming = load_context(pool, scan.project_id).await.map_err(db)?;
     let table = find_table("NetworkDevice")
         .ok_or_else(|| DbError::NotFound("NetworkDevice".to_string()))?;
     let mut taken: HashSet<String> = HashSet::new();
     let mut worked_on: HashSet<Uuid> = HashSet::new();
     let (mut renamed, mut tried) = (0u64, 0usize);
     for plan in plans {
-        if !worked_on.insert(plan.device) {
+        let device = &plan.device;
+        if !worked_on.insert(device.id) {
             continue;
         }
         if tried >= MAX_RENAMES_PER_PASS {
@@ -298,52 +341,55 @@ pub(super) async fn improve_names(
             );
             break;
         }
-        let mut free = None;
-        for name in &plan.candidates {
-            if taken.contains(&name.to_lowercase()) {
-                continue;
-            }
-            let is_held: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS (SELECT 1 FROM "NetworkDevice"
-                     WHERE "projectId" = $1 AND lower(btrim("name")) = lower($2) AND "_id" <> $3
-                       AND "deletedAt" IS NULL)"#,
-            )
-            .bind(scan.project_id)
-            .bind(name)
-            .bind(plan.device)
-            .fetch_one(pool)
-            .await
-            .map_err(db)?;
-            if !is_held {
-                free = Some(name.clone());
-                break;
-            }
-        }
-        let Some(name) = free else {
+        let by_rule = naming
+            .as_mut()
+            .map(|naming| naming.name_known_host(plan.host, scan.use_short_device_names, device))
+            .filter(|named| {
+                let outcome = named.result.outcome;
+                matches!(outcome, NamingOutcome::Named | NamingOutcome::FollowsRules)
+            });
+        let name = match by_rule.as_ref().and_then(|named| named.result.name.clone()) {
+            Some(name) => Some(name),
+            None => first_free(pool, scan.project_id, device.id, &plan.candidates, &taken)
+                .await
+                .map_err(db)?,
+        };
+        let Some(name) = name else {
             continue;
         };
         tried += 1;
         let mut data = PgRow::new();
         data.insert("name".to_string(), json!(name));
+        let mut discovered_name = &name;
+        if let Some(named) = &by_rule {
+            data.insert("ruleAssignedName".to_string(), json!(name));
+            discovered_name = &named.discovered_name;
+            if let Some(site_id) = named.site_id.filter(|id| Some(*id) != device.site_id) {
+                data.insert("siteId".to_string(), json!(site_id.to_string()));
+            }
+        }
         if let Some(source) = plan.source {
-            data.insert("discoveredName".to_string(), json!(name));
+            data.insert("discoveredName".to_string(), json!(discovered_name));
             data.insert("discoveredNameSource".to_string(), json!(source.as_str()));
         }
         if let Some(dns_name) = plan.dns_name {
             data.insert("dnsName".to_string(), json!(dns_name));
         }
         match service
-            .update_one_by_id(table, plan.device, data, None, &InteractionProps::root())
+            .update_one_by_id(table, device.id, data, None, &InteractionProps::root())
             .await
         {
             Ok(_) => {
+                if let Some(naming) = naming.as_mut() {
+                    naming.hold(&name);
+                }
                 taken.insert(name.to_lowercase());
                 renamed += 1;
             }
             Err(err) => tracing::error!(
                 project_id = %scan.project_id,
                 "Auto-import: could not rename network device {} after scan {} found a better name for it: {err}",
-                plan.device,
+                device.id,
                 scan.id
             ),
         }
@@ -386,7 +432,7 @@ mod tests {
         }
     }
 
-    fn names(plans: &[RenamePlan]) -> Vec<&str> {
+    fn names<'a>(plans: &'a [RenamePlan<'_>]) -> Vec<&'a str> {
         plans
             .iter()
             .filter_map(|plan| plan.candidates.first())
