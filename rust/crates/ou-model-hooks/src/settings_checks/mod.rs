@@ -7,6 +7,7 @@
 mod data_reconciliation;
 mod monitor_templates;
 mod paging;
+mod periods;
 mod recurrences;
 mod rules;
 mod scrub_rules;
@@ -15,6 +16,7 @@ mod slo_records;
 
 use crate::feed::columns;
 use crate::js;
+use crate::line_items::read_date;
 use async_trait::async_trait;
 use ou_db_pg::{
     CreateBy, DbError, HookContext, HookRegistryError, ModelHooks, OnCreate, OnUpdate,
@@ -137,9 +139,10 @@ impl ModelHooks for SettingsChecks {
 }
 
 /// Every table whose settings are checked here.
-const CHECKS: [&[SettingsChecks]; 8] = [
+const CHECKS: [&[SettingsChecks]; 9] = [
     rules::CHECKS,
     paging::CHECKS,
+    periods::CHECKS,
     recurrences::CHECKS,
     monitor_templates::CHECKS,
     scrub_rules::CHECKS,
@@ -189,13 +192,15 @@ fn whole(number: f64, range: &RangeInclusive<i64>) -> Option<i64> {
         .filter(|number| range.contains(number))
 }
 
-/// Whether two values are the same setting: none is none, and a number is its text
-/// (`isSameValue`).
+/// Whether two values are the same setting: none is none, a number is its text
+/// (`isSameValue`), and a date is its moment, whatever form or time zone it is written in.
 fn is_same(one: Option<&Value>, other: Option<&Value>) -> bool {
     match [one, other].map(|value| value.filter(|value| !value.is_null())) {
         [None, None] => true,
         [Some(one), Some(other)] => {
-            one == other || number(one).is_some_and(|one| Some(one) == number(other))
+            one == other
+                || number(one).is_some_and(|one| Some(one) == number(other))
+                || read_date(Some(one)).is_some_and(|one| Some(one) == read_date(Some(other)))
         }
         _ => false,
     }
@@ -225,12 +230,16 @@ mod tests {
     }
 
     #[test]
-    fn a_number_is_its_text_and_none_is_none() {
+    fn a_number_is_its_text_a_date_its_moment_and_none_is_none() {
         assert!(is_same(None, Some(&Value::Null)));
         assert!(is_same(Some(&json!(3)), Some(&json!(" 3.0 "))));
         assert!(is_same(Some(&json!("a")), Some(&json!("a"))));
         assert!(!is_same(Some(&json!(0)), None));
         assert!(!is_same(Some(&json!(0)), Some(&json!(false))));
+        let ten = json!({ "_type": "DateTime", "value": "2026-12-24T10:00:00.000Z" });
+        let is_ten = |other: &str| is_same(Some(&ten), Some(&json!(other)));
+        assert!(is_ten("2026-12-24T11:00:00+01:00"));
+        assert!(!is_ten("2026-12-24T10:00:00+01:00"));
         assert_eq!(number(&json!("  ")), None);
         assert_eq!(number(&json!(true)), None);
         assert_eq!(whole(30.0, &(1..=30)), Some(30));
