@@ -105,6 +105,12 @@ export interface ClosedLoopAutonomyLaneSummary {
   label: string;
   earnedLevel: ClosedLoopAutonomyLevel;
   activeLevel: ClosedLoopAutonomyLevel;
+  /*
+   * The level people hold this kind of fix at: OneUptime AI does no more
+   * than that on its own. Null while nobody holds it, when the project's
+   * settings and AI rules decide.
+   */
+  heldLevel: ClosedLoopAutonomyLevel | null;
   verifiedStreak: number;
   sampleCount: number;
   verifiedCount: number;
@@ -411,6 +417,21 @@ export function parseClosedLoopAutonomyLane(
     return null;
   }
 
+  /*
+   * A hold at the top level holds nothing back. A server from before it said
+   * what is held holds a kind of fix wherever that is below the level it
+   * earned.
+   */
+  const saidHeldLevel: ClosedLoopAutonomyLevel | null = readAutonomyLevel(
+    obj["heldLevel"],
+  );
+  const heldBelowEarned: ClosedLoopAutonomyLevel | null =
+    activeLevel < earnedLevel ? activeLevel : null;
+  const heldLevel: ClosedLoopAutonomyLevel | null =
+    saidHeldLevel !== null && saidHeldLevel < CLOSED_LOOP_TOP_AUTONOMY_LEVEL
+      ? saidHeldLevel
+      : heldBelowEarned;
+
   const nextLevel: ClosedLoopAutonomyLevel | null =
     earnedLevel === CLOSED_LOOP_TOP_AUTONOMY_LEVEL
       ? null
@@ -424,6 +445,7 @@ export function parseClosedLoopAutonomyLane(
         : getClosedLoopLaneLabel(taskTypeRaw),
     earnedLevel,
     activeLevel,
+    heldLevel,
     verifiedStreak: asNonNegativeInt(obj["verifiedStreak"], 0),
     sampleCount: asNonNegativeInt(obj["sampleCount"], 0),
     verifiedCount: asNonNegativeInt(obj["verifiedCount"], 0),
@@ -444,7 +466,7 @@ export function parseClosedLoopAutonomyLane(
         : null,
     requirementsMet: asNonNegativeInt(obj["requirementsMet"], 0),
     requirementsTotal: asNonNegativeInt(obj["requirementsTotal"], 0),
-    canLoosen: obj["canLoosen"] === true && activeLevel < earnedLevel,
+    canLoosen: obj["canLoosen"] === true && heldLevel !== null,
     canTighten: obj["canTighten"] === true,
   };
 }

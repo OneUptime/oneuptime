@@ -207,16 +207,23 @@ const ClosedLoopOverview: FunctionComponent<ComponentProps> = (
           const laneNameKey: string =
             CLOSED_LOOP_LANE_LABELS_COPY[updated.lane.taskType] ||
             updated.lane.label;
+          const isLetGoOf: boolean =
+            lane.heldLevel !== null && updated.lane.heldLevel === null;
           Toast.success(
-            translator.translateTemplate(
-              CLOSED_LOOP_COPY.autonomyUpdatedToastTemplate,
-              {
-                lane: translatableTerm(laneNameKey),
-                level: translatableTerm(
-                  CLOSED_LOOP_LEVEL_LABELS[updated.lane.activeLevel],
+            isLetGoOf
+              ? translator.translateTemplate(
+                  CLOSED_LOOP_COPY.autonomyLetGoToastTemplate,
+                  { lane: translatableTerm(laneNameKey) },
+                )
+              : translator.translateTemplate(
+                  CLOSED_LOOP_COPY.autonomyUpdatedToastTemplate,
+                  {
+                    lane: translatableTerm(laneNameKey),
+                    level: translatableTerm(
+                      CLOSED_LOOP_LEVEL_LABELS[updated.lane.activeLevel],
+                    ),
+                  },
                 ),
-              },
-            ),
           );
         })
         .catch((err: unknown) => {
