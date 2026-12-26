@@ -28,7 +28,7 @@ use ou_db_ch::{
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::btree_map::{BTreeMap, Entry};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// How long a flow is kept after it was last seen.
@@ -480,8 +480,27 @@ async fn service_map_flows(
     }
 }
 
-/// `aiProviderFlows`: the model providers each service's LLM calls went to this week.
+/// Those of `ids` that are services of the project.
+async fn services_among(
+    pool: &PgPool,
+    project_id: Uuid,
+    ids: &[Uuid],
+) -> Result<HashSet<Uuid>, sqlx::Error> {
+    let found: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Service" WHERE "projectId" = $1 AND "_id" = ANY($2)"#,
+    )
+    .bind(project_id)
+    .bind(ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(found.into_iter().collect())
+}
+
+/// `aiProviderFlows`: the model providers each service's LLM calls went to this week. Calls that
+/// name no service are filed under their project, a host or another resource: their flow has no
+/// service.
 async fn ai_provider_flows(
+    pool: &PgPool,
     clickhouse: &ClickHouseClient,
     project_id: Uuid,
     stores: &[Store],
@@ -489,7 +508,7 @@ async fn ai_provider_flows(
 ) -> Result<Vec<FlowDraft>, String> {
     let since = now - Duration::days(AI_WINDOW_IN_DAYS);
     let mut statement = Statement::from_sql(
-        "SELECT toString(primaryEntityId) AS serviceId, toString(llmSystem) AS provider, \
+        "SELECT toString(primaryEntityId) AS filedUnder, toString(llmSystem) AS provider, \
                 toUInt64(count()) AS calls FROM SpanItemV3 WHERE projectId = ",
     );
     statement.push_param(ChParamType::String, project_id.to_string());
@@ -502,6 +521,11 @@ async fn ai_provider_flows(
         .query_statement_json_values(&statement, &QuerySettings::background())
         .await
         .map_err(|error| error.to_string())?;
+    let filed_under = |row: &Value| Uuid::parse_str(row.get("filedUnder")?.as_str()?).ok();
+    let ids: Vec<Uuid> = rows.iter().filter_map(filed_under).collect();
+    let services = services_among(pool, project_id, &ids)
+        .await
+        .map_err(|error| error.to_string())?;
     let by_store_key: HashMap<&str, &Store> = stores
         .iter()
         .map(|store| (store.store_key.as_str(), store))
@@ -510,7 +534,7 @@ async fn ai_provider_flows(
     for row in &rows {
         let text = |key: &str| row.get(key).and_then(Value::as_str).unwrap_or_default();
         let provider = text("provider").trim();
-        let Ok(service_id) = Uuid::parse_str(text("serviceId")) else {
+        let Some(id) = filed_under(row) else {
             continue;
         };
         if provider.is_empty() {
@@ -521,16 +545,16 @@ async fn ai_provider_flows(
             Some(Value::Number(number)) => number.as_i64().unwrap_or(0),
             _ => 0,
         };
-        let key = telemetry_store_key(&service_id.to_string(), kind::TELEMETRY_AI_CONVERSATIONS);
+        let key = telemetry_store_key(&id.to_string(), kind::TELEMETRY_AI_CONVERSATIONS);
         let store = by_store_key.get(key.as_str());
         let sensitivity = store
             .map(|store| store.held_sensitivity())
             .unwrap_or_default();
         drafts.push(FlowDraft {
-            flow_key: format!("ai:{service_id}:{}", provider.to_lowercase()),
+            flow_key: format!("ai:{id}:{}", provider.to_lowercase()),
             kind: flow_kind::AI_PROVIDER,
             source: store.map(|store| store.id),
-            service_id: Some(service_id),
+            service_id: services.get(&id).copied(),
             destination_store: None,
             destination: Some(provider.to_string()),
             data_type_ids: store
@@ -580,7 +604,7 @@ pub async fn compute_project_flows(
         }
     };
     let ai = match clickhouse {
-        Some(clickhouse) => ai_provider_flows(clickhouse, project_id, stores, now).await,
+        Some(clickhouse) => ai_provider_flows(pool, clickhouse, project_id, stores, now).await,
         None => Err("the telemetry database is not reachable from this process".to_string()),
     };
     match ai {
