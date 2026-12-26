@@ -423,6 +423,10 @@ fn set_push_entity(vars: &mut Map<String, Value>, entity_type: &str, entity_id: 
 // OwnerNotificationDelivery lifecycle (never mark Sent on failure; retry safely)
 // ============================================================================
 
+/// How many owners of a record are told at the same time: one whose webhook is away and asked
+/// again holds up no other.
+pub(crate) const OWNERS_TOLD_AT_ONCE: usize = 10;
+
 /// Which owner notification [`deliver_to_owner`] sends, and to whom: its
 /// `OwnerNotificationDelivery` row.
 #[derive(Debug, Clone, Copy)]

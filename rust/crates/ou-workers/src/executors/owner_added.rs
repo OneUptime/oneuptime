@@ -13,7 +13,8 @@ use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
 use crate::executors::owner_notifications::{
     build_whatsapp_payload, deliver_to_owner, load_user_language, mark_bool_column_true,
-    render_safe_markdown, DeliveryRowParams, BATCH_LIMIT,
+    render_safe_markdown, DeliveryRowParams, OwnerDeliveryOutcome, BATCH_LIMIT,
+    OWNERS_TOLD_AT_ONCE,
 };
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::monitor_destination::monitor_destination_info;
@@ -33,6 +34,7 @@ use crate::user_notifications::{
     EVENT_STATUS_PAGE_OWNER_ADDED, EVENT_WORKFLOW_OWNER_ADDED,
 };
 use chrono::{DateTime, Utc};
+use futures::{stream, StreamExt};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_notifications::email_color::template_variables;
 use ou_notifications::email_templates::EmailEnvelope;
@@ -1486,6 +1488,62 @@ async fn project_members(
     Ok(members.into_iter().collect())
 }
 
+/// Tells `user_id` that they are an owner now, as `row` says; none when the record is gone.
+async fn tell_owner_added(
+    deps: &ExecutorDeps,
+    spec: &OwnerAddedSpec,
+    notifications: &UserNotificationService,
+    row: &NewOwnerRow,
+    user_id: Uuid,
+    now: DateTime<Utc>,
+) -> Option<OwnerDeliveryOutcome> {
+    let pool = &deps.pool;
+    if spec.ensures_setting {
+        if let Err(error) = UserNotificationService::ensure_default_email_notification_setting(
+            pool,
+            row.project_id,
+            user_id,
+            spec.event_type,
+        )
+        .await
+        {
+            tracing::warn!(
+                job = spec.job_name,
+                user_id = %user_id,
+                error = %error,
+                "the owner's notification setting could not be made"
+            );
+        }
+    }
+    let request = owner_added_request(
+        deps,
+        spec,
+        row.project_id,
+        row.record_id,
+        user_id,
+        row.team_id,
+    )
+    .await?;
+    let outcome = deliver_to_owner(
+        pool,
+        notifications,
+        &DeliveryRowParams {
+            project_id: row.project_id,
+            kind: spec.kind.as_str(),
+            resource_id: row.record_id,
+            event_id: row.id,
+            occurrence: 1,
+            user_id,
+            is_project_owner: false,
+            writes_feed: false,
+            now,
+        },
+        &request,
+    )
+    .await;
+    Some(outcome)
+}
+
 /// Runs `spec`'s job: tells the people of the owner rows not yet told of, record by record.
 pub(crate) async fn send_owner_added(
     deps: &ExecutorDeps,
@@ -1538,60 +1596,17 @@ pub(crate) async fn send_owner_added(
         let mut planned: HashSet<Uuid> = HashSet::new();
         for (row, people) in rows.iter().zip(people_of_rows) {
             processed = processed.saturating_add(1);
+            let people: Vec<Uuid> = people
+                .into_iter()
+                .filter(|user_id| members.contains(user_id) && planned.insert(*user_id))
+                .collect();
+            let notifications = &notifications;
+            let mut outcomes = stream::iter(people)
+                .map(|user_id| tell_owner_added(deps, spec, notifications, row, user_id, now))
+                .buffer_unordered(OWNERS_TOLD_AT_ONCE);
             let mut failed_to_send = false;
-            for user_id in people {
-                if !members.contains(&user_id) || !planned.insert(user_id) {
-                    continue;
-                }
-                if spec.ensures_setting {
-                    if let Err(error) =
-                        UserNotificationService::ensure_default_email_notification_setting(
-                            pool,
-                            row.project_id,
-                            user_id,
-                            spec.event_type,
-                        )
-                        .await
-                    {
-                        tracing::warn!(
-                            job = spec.job_name,
-                            user_id = %user_id,
-                            error = %error,
-                            "the owner's notification setting could not be made"
-                        );
-                    }
-                }
-                let Some(request) = owner_added_request(
-                    deps,
-                    spec,
-                    row.project_id,
-                    record_id,
-                    user_id,
-                    row.team_id,
-                )
-                .await
-                else {
-                    // The record is gone: nobody is told of it.
-                    break;
-                };
-                let outcome = deliver_to_owner(
-                    pool,
-                    &notifications,
-                    &DeliveryRowParams {
-                        project_id: row.project_id,
-                        kind: spec.kind.as_str(),
-                        resource_id: record_id,
-                        event_id: row.id,
-                        occurrence: 1,
-                        user_id,
-                        is_project_owner: false,
-                        writes_feed: false,
-                        now,
-                    },
-                    &request,
-                )
-                .await;
-                failed_to_send |= outcome.is_transport_failure();
+            while let Some(outcome) = outcomes.next().await {
+                failed_to_send |= outcome.is_some_and(OwnerDeliveryOutcome::is_transport_failure);
             }
             if !failed_to_send {
                 mark_bool_column_true(pool, row.table, "isOwnerNotified", row.id, now).await?;
