@@ -6,6 +6,7 @@ pub mod api_categories;
 mod api_names;
 mod column_facts;
 pub mod document;
+mod refused_requests;
 pub mod validate;
 
 pub use answer_envelope::{answer_envelope, AnswerEnvelope, EnvelopeValue};
@@ -24,6 +25,7 @@ pub use document::{
     SchemaIrWorkflowFlags, UnpackSummary, UnpackedSchemaManifest, CANONICAL_SCHEMA_VERSION,
     DEFAULT_SCHEMA_IR_REL_PATH, DEFAULT_UNPACKED_SCHEMA_IR_REL_DIR,
 };
+pub use refused_requests::{made_without_a_create, removed_without_a_delete};
 pub use validate::{
     expected_clickhouse_base_type, validate_compiled_schema, validate_document,
     validate_document_or_err, SchemaValidationIssue, SchemaValidationReport,
