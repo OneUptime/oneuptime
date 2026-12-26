@@ -73,7 +73,7 @@ pub struct ReachOfPartInput<'a> {
     pub facts: Option<&'a Value>,
 }
 
-fn escape_like(text: &str) -> String {
+pub(crate) fn escape_like(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for ch in text.chars() {
         if matches!(ch, '\\' | '%' | '_') {
