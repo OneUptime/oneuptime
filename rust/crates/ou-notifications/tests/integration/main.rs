@@ -145,6 +145,7 @@ mod voice_sms_e2e;
 mod wave_g_pg;
 mod web_and_unified_push;
 mod webhook_certificates;
+mod whatsapp_reports_pg;
 mod whatsapp_status_window;
 mod workspace_app_outcomes_recorded;
 mod workspace_app_outcomes_told;
