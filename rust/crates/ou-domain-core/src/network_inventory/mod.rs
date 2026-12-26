@@ -21,6 +21,7 @@ mod fleet;
 mod hosts_and_k8s;
 mod hosts_needing_attention;
 mod inventory_overview;
+mod inventory_places;
 mod latency_matrix;
 mod monitors_of_a_device;
 mod openstack_cloud;

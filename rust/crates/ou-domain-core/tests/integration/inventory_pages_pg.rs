@@ -1,5 +1,6 @@
 //! What the pages of Inventory are answered, read the way the Dashboard reads it
-//! (`InventoryOverviewApi.ts`): each number is that of the list it opens.
+//! (`InventoryOverviewApi.ts`, `InventoryPlacementApi.ts`): each number is that of the list it
+//! opens.
 
 use super::r3_t2_network_ai_pg::{
     build_harness, post_user, register_user, seed_project, TestHarness,
@@ -238,5 +239,155 @@ async fn the_overview_counts_every_item_as_the_list_behind_each_number_does() ->
     let outsider = person(&harness, project, "ReadHost")?;
     let (status, refused) = post_user(&harness.app, route, &outsider, project, json!({})).await?;
     assert_eq!(status, 422, "{refused}");
+    Ok(())
+}
+
+/// What a filter offers, as its chip reads it (`parseInventoryPlacementOptions`).
+#[derive(Deserialize)]
+struct Offered {
+    options: Vec<Choice>,
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    value: String,
+    count: u64,
+}
+
+/// An item that reports `where_it_is`, as its producer spells it.
+fn placed(name: &str, entity_type: &str, where_it_is: &Value) -> Value {
+    let seen = ("1 day", "1 minute");
+    but(
+        item(name, entity_type, "discovered", seen),
+        &json!({ "descriptiveAttributes": where_it_is }),
+    )
+}
+
+/// Each filter offers the places of its level, with as many items as the list has once the
+/// place is chosen, in the live list and in the archived one.
+#[tokio::test]
+async fn the_filters_offer_the_places_the_items_of_the_list_are_in() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Estate").await?;
+    let elsewhere = seed_project(&pool, "Another estate").await?;
+    let harness = build_harness(pool.clone(), project).await?;
+    let vm = |name: &str, host: &str, cluster: &str, datacenter: &str| {
+        let where_it_is = json!({
+            "vcenter.host.name": host,
+            "vcenter.cluster.name": cluster,
+            "vcenter.datacenter.name": datacenter,
+        });
+        placed(name, "vmware.vm", &where_it_is)
+    };
+    let alpha = json!({ "vcenter.cluster.name": "alpha", "vcenter.datacenter.name": "Oslo" });
+    let archived = json!({ "isArchived": true });
+    let items = [
+        vm("vm-1", "ESX-node-07", "alpha", "Oslo"),
+        vm("vm-2", "ESX-node-07", "alpha", "Oslo"),
+        vm("vm-3", "ESX-node-08", "alpha", "Oslo"),
+        // Its own host has no cluster, and a name with spaces around it is the same place.
+        vm("vm-4", " ESX-node-08 ", "", "Bergen"),
+        placed("ESX-node-07", "vmware.host", &alpha),
+        but(
+            item("node-1", "proxmox.node", "discovered", ("1 day", "1 day")),
+            &json!({ "identifyingAttributes": { "proxmox.cluster.name": "100%_beta" } }),
+        ),
+        placed(
+            "db",
+            "openstack.instance",
+            &json!({ "openstack.hypervisor.name": "compute-1" }),
+        ),
+        // A plain host is in none of the three.
+        placed("web-1", "host", &alpha),
+        but(vm("old-1", "ESX-node-01", "omega", "Oslo"), &archived),
+        but(vm("old-2", "ESX-node-01", "omega", "Oslo"), &archived),
+    ];
+    store(&pool, project, &items).await?;
+    store(
+        &pool,
+        elsewhere,
+        &[vm("theirs", "ESX-node-99", "theirs", "Theirs")],
+    )
+    .await?;
+
+    // The places asked for, what was typed, and the places offered with their items.
+    type Asked<'a> = (&'a str, &'a str, &'a [(&'a str, u64)]);
+    let reader = person(&harness, project, "InventoryViewer")?;
+    let route = "/inventory-item/placement-options";
+    let live: [Asked; 5] = [
+        ("cluster", "", &[("100%_beta", 1), ("alpha", 4)]),
+        (
+            "host",
+            "",
+            &[("compute-1", 1), ("ESX-node-07", 2), ("ESX-node-08", 2)],
+        ),
+        ("datacenter", "", &[("Bergen", 1), ("Oslo", 4)]),
+        ("host", " esx-NODE-08", &[("ESX-node-08", 2)]),
+        ("cluster", "0%_b", &[("100%_beta", 1)]),
+    ];
+    let gone: [Asked; 3] = [
+        ("cluster", "", &[("omega", 2)]),
+        ("host", "", &[("ESX-node-01", 2)]),
+        ("host", "ESX-node-07", &[]),
+    ];
+    let live = live.iter().map(|asked| (false, asked));
+    for (is_archived, (level, search, expected)) in
+        live.chain(gone.iter().map(|asked| (true, asked)))
+    {
+        let body = json!({ "level": level, "search": search, "isArchived": is_archived });
+        let (status, answer) = post_user(&harness.app, route, &reader, project, body).await?;
+        assert_eq!(status, 200, "{level} {search}: {answer}");
+        let offered: Offered = serde_json::from_value(answer)?;
+        let choices = offered.options.iter();
+        let mut choices: Vec<_> = choices.map(|it| (it.value.as_str(), it.count)).collect();
+        // PostgreSQL orders the names by its own collation.
+        choices.sort_unstable_by_key(|(name, _)| name.to_lowercase());
+        assert_eq!(choices, *expected, "{level} {search}");
+        let column = match *level {
+            "cluster" => "placementCluster",
+            "host" => "placementHost",
+            _ => "placementDatacenter",
+        };
+        for (name, count) in choices {
+            let chosen = json!({ "_type": "Includes", "value": [name] });
+            let list = json!({ "isArchived": is_archived, column: chosen });
+            assert_eq!(listed(&pool, project, list).await?, count, "{level} {name}");
+        }
+    }
+
+    let outsider = person(&harness, project, "ReadHost")?;
+    let body = json!({ "level": "cluster" });
+    let (status, refused) = post_user(&harness.app, route, &outsider, project, body).await?;
+    assert_eq!(status, 422, "{refused}");
+    Ok(())
+}
+
+/// A filter offers fifty places at a time, the first by name: what is typed finds the others.
+#[tokio::test]
+async fn one_of_many_places_is_found_by_typing_its_name() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Large estate").await?;
+    let harness = build_harness(pool.clone(), project).await?;
+    let on = |nth: i32| {
+        let host = json!({ "vcenter.host.name": format!("node-{nth:04}") });
+        placed(&format!("vm-{nth}"), "vmware.vm", &host)
+    };
+    let items: Vec<Value> = (1..=1_200).map(on).collect();
+    store(&pool, project, &items).await?;
+    let reader = person(&harness, project, "InventoryViewer")?;
+    for (asked, how_many, first) in [
+        (json!({}), 50, "node-0001"),
+        (json!({ "search": "1187" }), 1, "node-1187"),
+        (json!({ "limit": 3 }), 3, "node-0001"),
+        (json!({ "limit": 5_000 }), 100, "node-0001"),
+    ] {
+        let body = but(json!({ "level": "host" }), &asked);
+        let route = "/inventory-item/placement-options";
+        let (status, answer) = post_user(&harness.app, route, &reader, project, body).await?;
+        assert_eq!(status, 200, "{asked}: {answer}");
+        let offered: Offered = serde_json::from_value(answer)?;
+        assert_eq!(offered.options.len(), how_many, "{asked}");
+        assert_eq!(offered.options[0].value, first, "{asked}");
+    }
     Ok(())
 }

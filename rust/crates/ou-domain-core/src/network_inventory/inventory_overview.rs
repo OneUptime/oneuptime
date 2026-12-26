@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-const ITEMS: &str = "InventoryItem";
+pub(super) const ITEMS: &str = "InventoryItem";
 
 /// How many items the card "Recently added" shows.
 const RECENTLY_ADDED: u32 = 8;
@@ -82,7 +82,7 @@ impl AddedItem {
 
 /// The SQL that a column of an item is worked out by as it is read. The lists filter by the
 /// same, so that a number and the list it opens agree.
-fn worked_out(column: &str) -> Result<String, DomainError> {
+pub(super) fn worked_out(column: &str) -> Result<String, DomainError> {
     virtual_column_sql(ITEMS, column, "t0")
         .ok_or_else(|| DomainError::Internal(format!("No {column} of an {ITEMS} is known.")))
 }

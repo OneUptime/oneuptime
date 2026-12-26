@@ -28,6 +28,8 @@ pub struct AggregateBy<'a> {
     pub select: &'a [NamedSql<'a>],
     /// The names the groups are ordered by, ascending.
     pub order_by: &'a [&'a str],
+    /// How many of the groups, the first ones in that order; every one when nothing is said.
+    pub limit: Option<u32>,
     /// Who asks.
     pub props: InteractionProps,
 }
@@ -60,6 +62,9 @@ fn compile(
             .collect::<Result<Vec<_>, DbError>>()?;
         sql.push_str(&format!(" ORDER BY {}", names.join(", ")));
     }
+    if let Some(limit) = by.limit {
+        sql.push_str(&format!(" LIMIT {limit}"));
+    }
     Ok(CompiledSql {
         sql,
         params: binder.into_params(),
@@ -67,8 +72,8 @@ fn compile(
 }
 
 impl PgService {
-    /// The groups of the rows a count of `by.query` counts for the caller: every one of them,
-    /// however many rows they are of.
+    /// The groups of the rows a count of `by.query` counts for the caller: every one of them, or
+    /// the first `by.limit`, however many rows they are of.
     pub async fn aggregate_by(
         &self,
         table: &'static PgTableDescriptor,
