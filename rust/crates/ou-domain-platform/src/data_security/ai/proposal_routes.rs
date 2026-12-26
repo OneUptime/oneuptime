@@ -4,7 +4,7 @@
 //! ([`super::proposal_actions`]). An owners proposal may be changed first: `changes` names the
 //! owners the person approves instead.
 
-use super::proposal_actions::{approve, dismiss, undo, ApproveAsk, Press};
+use super::proposal_actions::{approve, dismiss, undo, ApproveAsk};
 use crate::caller_guard::{page_not_found, CallerGuard};
 use crate::security_data::DS_AI_PROPOSAL;
 use crate::served_route::{answer, Call};
@@ -39,18 +39,7 @@ pub(crate) async fn proposal_action(
         Ok(call) => call,
         Err(refused) => return refused,
     };
-    let press = Press {
-        service: &call.service,
-        pool: &call.pool,
-        clickhouse: call.clickhouse.as_ref(),
-        props: &call.props,
-        project_id: call.project_id,
-        now: call.now,
-        code_tasks: call.code_tasks.as_deref(),
-        clouds: call.clouds.as_deref(),
-        secrets: (call.secrets.0.as_str(), call.secrets.1.as_deref()),
-        dashboard: &call.dashboard,
-    };
+    let press = call.press();
     let proposal_id = json!(call.id);
     let result = match action.as_str() {
         "approve" => {

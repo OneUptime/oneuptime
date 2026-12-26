@@ -8,58 +8,26 @@ use super::gates::{
 };
 use super::people::{find_named_people, NamedPerson};
 use super::words::{
-    asks_because, changes, costs, issue_on_store, plural_changes, quoted, stops_working, titles,
-    CitationTarget,
+    asks_because, card_kinds, card_lines, changes, costs, issue_citation, issue_on_store,
+    plural_changes, quoted, result_card, stops_working, titles, CitationTarget,
 };
-use crate::data_security::ai::dossier::read_dossier;
-use crate::data_security::ai::engine::read_data_types;
-use crate::data_security::ai::fix_request::data_security_fix_request;
-use crate::data_security::checks::{is_telemetry_finding_check, SECRETS_IN_TELEMETRY};
-use crate::data_security::code_task::{keep_fix_on_issues, telemetry_fix_feed_message};
-use crate::data_security::feed::{write_issue_line, IssueLine};
-use crate::data_security::kinds::{kind, telemetry_store_key, telemetry_store_key_owner};
+use crate::data_security::code_fix::{fix_issue_with_ai, read_fix_on_its_way};
 use crate::data_security::reconciler::status as issue_status;
+use crate::data_security::telemetry::leak_fix::{owner_of_issue, plan_for_issue};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, SecondsFormat, TimeZone, Utc};
-use ou_ai::code_task::{CodeTaskRepository, CODE_TASK_ASK_REFUSED_MESSAGE};
 use ou_ai::setup_actions::words::{Sentence, SentenceValue};
 use ou_database_agent::js::utf16_prefix;
 use ou_db_pg::{find_table, DbError, PgRow};
 use serde_json::{json, Map, Value};
-use sqlx::Row;
 use uuid::Uuid;
-
-/// Schema keys allowed for `change_data_security_issue`.
-pub const CHANGE_ISSUE_SCHEMA_KEYS: &[&str] = &[
-    "dataSecurityIssueId",
-    "change",
-    "reason",
-    "acceptedUntil",
-    "assignee",
-];
-
-/// Schema keys allowed for `fix_data_security_issue_with_ai`.
-pub const FIX_ISSUE_WITH_AI_SCHEMA_KEYS: &[&str] = &["dataSecurityIssueId", "codeRepositoryId"];
 
 const MAX_REASON_LENGTH: usize = 500;
 const MAX_ACCEPTANCE_IN_DAYS: i64 = 365;
 const DEFAULT_ACCEPTANCE_IN_DAYS: i64 = 90;
-const PURPLE_500: &str = "#a855f7";
 
 const ASSIGNEE_USER_ID_KEY: &str = "assigneeUserId";
 const ASSIGNEE_TEAM_ID_KEY: &str = "assigneeTeamId";
 const ASSIGNEE_NAME_KEY: &str = "assigneeName";
-
-const ISSUE_FIX_ON_ITS_WAY_MESSAGE: &str = "OneUptime AI is already writing this fix, or its pull request waits for review. Follow it in Code.";
-const TELEMETRY_FIX_ON_ITS_WAY_MESSAGE: &str =
-    "OneUptime AI is already writing this fix. Follow it in Code.";
-const DATA_SECURITY_FIX_STARTED_MESSAGE: &str =
-    "OneUptime AI is working on a fix. Its pull request will appear under Code.";
-const DATA_SECURITY_TELEMETRY_FIX_STARTED_MESSAGE: &str = "OneUptime AI is working on one pull request for the service's leaks. It will appear under Code, and on each issue it fixes.";
-const DATA_SECURITY_APPLICATION_FIX_STARTED_MESSAGE: &str = "OneUptime AI is working on one pull request for the application's leaks. It will appear under Code, and on each issue it fixes.";
-const DATA_SECURITY_FIX_FEED_MESSAGE: &str =
-    "OneUptime AI was asked to open a fix as a pull request.";
-const DATA_SECURITY_FIX_NO_ASKABLE_REPOSITORY_MESSAGE: &str = "You can read this project's repositories in Code. Asking AI to work in one takes permission to edit it - ask a Project Admin for it.";
-const FIX_ON_ITS_WAY_STATES: &[&str] = &["writing", "opened", "waiting"];
 
 fn row_uuid(row: &PgRow, key: &str) -> Option<Uuid> {
     row.get(key)
@@ -80,7 +48,6 @@ pub(crate) struct NamedIssue {
     check_id: String,
     status: String,
     data_store_id: Option<Uuid>,
-    code_fix_task_id: Option<Uuid>,
     store_name: Option<String>,
 }
 
@@ -93,17 +60,10 @@ async fn read_issue_for_person(
     let mut query = Map::new();
     query.insert("_id".to_string(), json!(issue_id.to_string()));
     query.insert("projectId".to_string(), json!(ctx.project_id.to_string()));
-    let select: Map<String, Value> = [
-        "_id",
-        "title",
-        "checkId",
-        "status",
-        "dataStoreId",
-        "codeFixTaskId",
-    ]
-    .iter()
-    .map(|c| ((*c).to_string(), Value::Bool(true)))
-    .collect();
+    let select: Map<String, Value> = ["_id", "title", "checkId", "status", "dataStoreId"]
+        .iter()
+        .map(|c| ((*c).to_string(), Value::Bool(true)))
+        .collect();
     let found = ctx
         .service
         .find_by(table, query, Some(&select), None, 0, 1, ctx.props, false)
@@ -140,14 +100,12 @@ async fn read_issue_for_person(
         .or_else(|| (!check_id.is_empty()).then(|| check_id.clone()))
         .unwrap_or_else(|| issue_id.to_string());
     let status = row_str(&row, "status").unwrap_or_else(|| "Open".to_string());
-    let code_fix_task_id = row_uuid(&row, "codeFixTaskId");
 
     Ok(Some(NamedIssue {
         title,
         check_id,
         status,
         data_store_id,
-        code_fix_task_id,
         store_name,
     }))
 }
@@ -304,6 +262,11 @@ async fn find_assignee(
     Ok(AssigneeLookup::NotFound(asked))
 }
 
+/// A moment a sentence says, which the Dashboard writes in the reader's language and time zone.
+fn moment(at: DateTime<Utc>) -> SentenceValue {
+    SentenceValue::Moment(at.to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
 pub(crate) fn build_change_issue_title(
     change: Option<IssueChange>,
     named: Option<&NamedIssue>,
@@ -316,40 +279,25 @@ pub(crate) fn build_change_issue_title(
     let issue = issue_on_store(&named.title, named.store_name.as_deref());
     match change {
         IssueChange::AcceptRisk => match until {
-            Some(dt) => Sentence::of(
+            Some(until) => Sentence::of(
                 titles::ACCEPT_RISK,
-                vec![
-                    ("issue", SentenceValue::Text(issue)),
-                    (
-                        "until",
-                        SentenceValue::Text(dt.to_rfc3339_opts(SecondsFormat::Millis, true)),
-                    ),
-                ],
+                vec![("issue", issue), ("until", moment(until))],
             ),
             None => Sentence::plain(titles::CHANGE_ISSUE_UNNAMED),
         },
-        IssueChange::NotAnIssue => Sentence::of(
-            titles::MARK_NOT_AN_ISSUE,
-            vec![("issue", SentenceValue::Text(issue))],
-        ),
-        IssueChange::Reopen => Sentence::of(
-            titles::REOPEN_ISSUE,
-            vec![("issue", SentenceValue::Text(issue))],
-        ),
+        IssueChange::NotAnIssue => Sentence::of(titles::MARK_NOT_AN_ISSUE, vec![("issue", issue)]),
+        IssueChange::Reopen => Sentence::of(titles::REOPEN_ISSUE, vec![("issue", issue)]),
         IssueChange::Assign => match assignee {
             Some(name) => Sentence::of(
                 titles::ASSIGN_ISSUE,
                 vec![
-                    ("issue", SentenceValue::Text(issue)),
+                    ("issue", issue),
                     ("assignee", SentenceValue::Text(name.to_string())),
                 ],
             ),
             None => Sentence::plain(titles::CHANGE_ISSUE_UNNAMED),
         },
-        IssueChange::Unassign => Sentence::of(
-            titles::UNASSIGN_ISSUE,
-            vec![("issue", SentenceValue::Text(issue))],
-        ),
+        IssueChange::Unassign => Sentence::of(titles::UNASSIGN_ISSUE, vec![("issue", issue)]),
     }
 }
 
@@ -398,16 +346,16 @@ pub async fn prepare_change_issue(
                 prepared.insert("reason".to_string(), json!(reason));
             }
             title = build_change_issue_title(Some(change), Some(&named), until, None);
-            let until_str = until
-                .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
-                .unwrap_or_default();
-            change_lines.push(Sentence::of(
-                changes::ACCEPT_RISK,
-                vec![
-                    ("until", SentenceValue::Text(until_str)),
-                    ("reason", SentenceValue::Text(quoted(&reason))),
-                ],
-            ));
+            // A date that is none is refused by the check: the card says only what it can.
+            if let Some(until) = until {
+                change_lines.push(Sentence::of(
+                    changes::ACCEPT_RISK,
+                    vec![
+                        ("until", moment(until)),
+                        ("reason", SentenceValue::Text(quoted(&reason))),
+                    ],
+                ));
+            }
             stop_lines.push(Sentence::plain(stops_working::ACCEPT_STOPS_COUNTING));
             asks_reason = Some(Sentence::plain(asks_because::ACCEPT_RISK));
         }
@@ -463,6 +411,8 @@ pub async fn prepare_change_issue(
             asks_because: asks_reason,
         }),
         button_page: Some(CitationTarget::data_security_issue(issue_id)),
+        named_arguments: &["dataSecurityIssueId", "assignee"],
+        described_arguments: &["change", "reason", "acceptedUntil"],
     })
 }
 
@@ -531,8 +481,8 @@ pub async fn check_change_issue(
     Ok(None)
 }
 
-/// Executes `change_data_security_issue` (`reopen`, `assign`, `unassign` — `accept-risk` and
-/// `not-an-issue` are refused earlier by `asksInEveryMode`).
+/// Changes the issue with the button's own write, as the person
+/// (`ChangeDataSecurityIssueTool.execute`).
 pub async fn execute_change_issue(
     args: &Map<String, Value>,
     ctx: &ActionContext<'_>,
@@ -547,24 +497,25 @@ pub async fn execute_change_issue(
 
     let reason = read_reason(args);
     let mut data = Map::new();
-    match change {
+    let line = match change {
         IssueChange::AcceptRisk => {
             let now = Utc::now();
             let until = parse_accepted_until(args, now);
             if let Some(problem) = describe_accepted_until_problem(until, now) {
                 return Err(DbError::BadData(problem));
             }
+            let until =
+                until.ok_or_else(|| DbError::BadData("acceptedUntil is missing.".to_string()))?;
             if reason.is_empty() {
                 return Err(DbError::BadData("Accept Risk takes a reason.".to_string()));
             }
             data.insert("status".to_string(), json!("Accepted"));
             data.insert("acceptedReason".to_string(), json!(reason));
-            if let Some(dt) = until {
-                data.insert(
-                    "acceptedUntil".to_string(),
-                    json!(dt.to_rfc3339_opts(SecondsFormat::Millis, true)),
-                );
-            }
+            data.insert(
+                "acceptedUntil".to_string(),
+                json!(until.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            );
+            Sentence::of(card_lines::ISSUE_ACCEPTED, vec![("until", moment(until))])
         }
         IssueChange::NotAnIssue => {
             if reason.is_empty() {
@@ -572,13 +523,17 @@ pub async fn execute_change_issue(
             }
             data.insert("status".to_string(), json!(issue_status::NOT_AN_ISSUE));
             data.insert("notAnIssueReason".to_string(), json!(reason));
+            Sentence::plain(card_lines::ISSUE_NOT_AN_ISSUE)
         }
         IssueChange::Reopen => {
             data.insert("status".to_string(), json!("Open"));
+            Sentence::plain(card_lines::ISSUE_REOPENED)
         }
         IssueChange::Assign => {
+            // Who, by the id the prepare found; read again when it did not run.
             let mut user_id = arg_string(args, ASSIGNEE_USER_ID_KEY);
             let mut team_id = arg_string(args, ASSIGNEE_TEAM_ID_KEY);
+            let mut name = arg_string(args, ASSIGNEE_NAME_KEY).unwrap_or_default();
             if user_id.is_none() && team_id.is_none() {
                 match find_assignee(args, ctx).await? {
                     AssigneeLookup::Found { person, is_team } => {
@@ -587,6 +542,7 @@ pub async fn execute_change_issue(
                         } else {
                             user_id = Some(person.id.to_string());
                         }
+                        name = person.name;
                     }
                     AssigneeLookup::NotFound(_) => {
                         return Err(DbError::BadData(
@@ -607,17 +563,19 @@ pub async fn execute_change_issue(
                     team_id.as_deref().map(|s| json!(s)).unwrap_or(Value::Null)
                 },
             );
+            Sentence::of(
+                card_lines::ISSUE_ASSIGNED,
+                vec![("assignee", SentenceValue::Text(name))],
+            )
         }
         IssueChange::Unassign => {
             data.insert("assignedToUserId".to_string(), Value::Null);
             data.insert("assignedToTeamId".to_string(), Value::Null);
+            Sentence::plain(card_lines::ISSUE_UNASSIGNED)
         }
-    }
+    };
 
-    let table = find_table("DataSecurityIssue")
-        .ok_or_else(|| DbError::Database("DataSecurityIssue table missing".to_string()))?;
-    ctx.service
-        .update_one_by_id(table, issue_id, data, None, ctx.props)
+    ctx.update_record("DataSecurityIssue", issue_id, data)
         .await?;
 
     let named = read_issue_for_person(issue_id, ctx).await?;
@@ -625,13 +583,23 @@ pub async fn execute_change_issue(
         .as_ref()
         .map(|n| n.title.clone())
         .unwrap_or_else(|| issue_id.to_string());
+    let target = CitationTarget::data_security_issue(issue_id);
 
     Ok(ActionExecutionResult {
         data_for_llm: format!(
             "Done: {} on the issue \"{title}\". Its timeline says so.",
             change.as_str()
         ),
-        citation_target: Some(CitationTarget::data_security_issue(issue_id)),
+        row_count: 1,
+        citation: issue_citation(&title),
+        card: Some(result_card(
+            "Issue changed",
+            &title,
+            card_kinds::DATA_SECURITY_ISSUE,
+            vec![line],
+            Some(&target),
+        )),
+        citation_target: Some(target),
     })
 }
 
@@ -639,172 +607,9 @@ pub async fn execute_change_issue(
 // fix_data_security_issue_with_ai
 // ============================================================================
 
-#[derive(Debug, Clone)]
-enum TelemetryOwner {
-    Service { id: Uuid, name: String },
-    RumApplication { id: Uuid, name: String },
-}
-
-impl TelemetryOwner {
-    fn id(&self) -> Uuid {
-        match self {
-            Self::Service { id, .. } | Self::RumApplication { id, .. } => *id,
-        }
-    }
-
-    fn name(&self) -> &str {
-        match self {
-            Self::Service { name, .. } | Self::RumApplication { name, .. } => name,
-        }
-    }
-
-    fn kind_str(&self) -> &'static str {
-        match self {
-            Self::Service { .. } => "Service",
-            Self::RumApplication { .. } => "RumApplication",
-        }
-    }
-}
-
-fn is_service_telemetry_kind(store_kind: &str) -> bool {
-    matches!(
-        store_kind,
-        kind::TELEMETRY_LOGS
-            | kind::TELEMETRY_TRACES
-            | kind::TELEMETRY_EXCEPTIONS
-            | kind::TELEMETRY_AI_CONVERSATIONS
-            | kind::TELEMETRY_METRICS
-    )
-}
-
-async fn telemetry_owner_of_issue(
-    ctx: &ActionContext<'_>,
-    issue: &NamedIssue,
-) -> Option<TelemetryOwner> {
-    if !is_telemetry_finding_check(&issue.check_id) {
-        return None;
-    }
-    let store_id = issue.data_store_id?;
-    let row = sqlx::query(
-        r#"SELECT "kind", "serviceId", "storeKey" FROM "DataStore"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(store_id)
-    .bind(ctx.project_id)
-    .fetch_optional(ctx.pool)
-    .await
-    .ok()
-    .flatten()?;
-    let store_kind: String = row.try_get("kind").ok()?;
-    let service_id: Option<Uuid> = row.try_get("serviceId").ok().flatten();
-    if let Some(sid) = service_id.filter(|_| is_service_telemetry_kind(&store_kind)) {
-        let name: String = sqlx::query_scalar(
-            r#"SELECT "name" FROM "Service" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(sid)
-        .bind(ctx.project_id)
-        .fetch_optional(ctx.pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-        return Some(TelemetryOwner::Service { id: sid, name });
-    }
-    if store_kind == kind::TELEMETRY_SESSION_REPLAYS {
-        let store_key: String = row.try_get("storeKey").ok()?;
-        let app_id =
-            telemetry_store_key_owner(&store_key).and_then(|part| Uuid::parse_str(part).ok())?;
-        let name: String = sqlx::query_scalar(
-            r#"SELECT "name" FROM "RumApplication" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(app_id)
-        .bind(ctx.project_id)
-        .fetch_optional(ctx.pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-        return Some(TelemetryOwner::RumApplication { id: app_id, name });
-    }
-    None
-}
-
-async fn open_telemetry_issues_for_owner(
-    ctx: &ActionContext<'_>,
-    owner: &TelemetryOwner,
-    fallback_issue_id: Uuid,
-) -> Vec<(Uuid, bool)> {
-    let rows: Result<Vec<(Uuid, String)>, sqlx::Error> = match owner {
-        TelemetryOwner::Service { id, .. } => {
-            sqlx::query_as(
-                r#"SELECT i."_id", i."checkId"
-                   FROM "DataSecurityIssue" i
-                   JOIN "DataStore" s ON s."_id" = i."dataStoreId"
-                   WHERE i."projectId" = $1 AND s."projectId" = $1
-                     AND s."serviceId" = $2 AND i."status" = 'Open'
-                     AND i."checkId" IN ('sensitive-data-in-telemetry', 'secrets-in-telemetry')
-                     AND i."deletedAt" IS NULL AND s."deletedAt" IS NULL
-                   ORDER BY i."riskScore" DESC, i."createdAt" ASC
-                   LIMIT 50"#,
-            )
-            .bind(ctx.project_id)
-            .bind(*id)
-            .fetch_all(ctx.pool)
-            .await
-        }
-        TelemetryOwner::RumApplication { id, .. } => {
-            let store_key = telemetry_store_key(&id.to_string(), kind::TELEMETRY_SESSION_REPLAYS)
-                .to_lowercase();
-            sqlx::query_as(
-                r#"SELECT i."_id", i."checkId"
-                   FROM "DataSecurityIssue" i
-                   JOIN "DataStore" s ON s."_id" = i."dataStoreId"
-                   WHERE i."projectId" = $1 AND s."projectId" = $1
-                     AND s."kind" = 'Session Replays'
-                     AND lower(s."storeKey") = $2
-                     AND i."status" = 'Open'
-                     AND i."checkId" IN ('sensitive-data-in-telemetry', 'secrets-in-telemetry')
-                     AND i."deletedAt" IS NULL AND s."deletedAt" IS NULL
-                   ORDER BY i."riskScore" DESC, i."createdAt" ASC
-                   LIMIT 50"#,
-            )
-            .bind(ctx.project_id)
-            .bind(store_key)
-            .fetch_all(ctx.pool)
-            .await
-        }
-    };
-    let mut out: Vec<(Uuid, bool)> = rows
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(id, check_id)| (id, check_id == SECRETS_IN_TELEMETRY))
-        .collect();
-    if !out.iter().any(|(id, _)| *id == fallback_issue_id) {
-        out.push((fallback_issue_id, false));
-    }
-    out
-}
-
-async fn read_fix_on_its_way(
-    ctx: &ActionContext<'_>,
-    issue: &NamedIssue,
-) -> Option<(String, Option<String>)> {
-    let task_id = issue.code_fix_task_id?;
-    let code_tasks = ctx.state.code_tasks.as_ref()?;
-    let state_json = code_tasks
-        .read_data_security_fix_state(ctx.props, ctx.project_id, task_id)
-        .await?;
-    let state = state_json.get("state").and_then(Value::as_str)?;
-    if !FIX_ON_ITS_WAY_STATES.contains(&state) {
-        return None;
-    }
-    let repo_name = state_json
-        .get("repositoryName")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    Some((state.to_string(), repo_name))
-}
+/// Where the prepare keeps the plan the card shows, on the call: a plan that changed since starts
+/// nothing. The model never writes it (its schema does not take it).
+const PLAN_FINGERPRINT_KEY: &str = "expectedPlanFingerprint";
 
 async fn read_repository_name(repo_id: Uuid, ctx: &ActionContext<'_>) -> Option<String> {
     let table = find_table("CodeRepository")?;
@@ -829,11 +634,42 @@ pub(crate) fn build_fix_title(named: Option<&NamedIssue>) -> Sentence {
             titles::FIX_WITH_AI,
             vec![(
                 "issue",
-                SentenceValue::Text(issue_on_store(&named.title, named.store_name.as_deref())),
+                issue_on_store(&named.title, named.store_name.as_deref()),
             )],
         ),
         None => Sentence::plain(titles::FIX_WITH_AI_UNNAMED),
     }
+}
+
+/// The plan of the one pull request for a service's telemetry leaks, or an application's, as the
+/// button shows it; none where the issue is of another kind, or where nothing is left to fix.
+async fn read_telemetry_plan(
+    issue_id: Uuid,
+    issue: &NamedIssue,
+    ctx: &ActionContext<'_>,
+) -> Result<Option<Value>, DbError> {
+    let owner = owner_of_issue(
+        ctx.pool,
+        ctx.project_id,
+        &issue.check_id,
+        issue.data_store_id,
+    )
+    .await?;
+    if owner.is_none() {
+        return Ok(None);
+    }
+    let dashboard = ctx.dashboard();
+    let (mut answer, _) = plan_for_issue(
+        &ctx.code_fix(&dashboard),
+        ctx.project_id,
+        issue_id,
+        ctx.props,
+    )
+    .await?;
+    Ok(answer
+        .get_mut("plan")
+        .map(Value::take)
+        .filter(|plan| !plan.is_null()))
 }
 
 /// `FixDataSecurityIssueWithAiTool.prepareMutation`.
@@ -854,25 +690,39 @@ pub async fn prepare_fix_with_ai(
         None => String::new(),
     };
 
+    let mut arguments = args.clone();
     let mut change_lines = Vec::new();
-    if let Some(owner) = telemetry_owner_of_issue(ctx, &named).await {
-        let issues = open_telemetry_issues_for_owner(ctx, &owner, issue_id).await;
-        if !requested_name.is_empty() {
-            change_lines.push(Sentence::of(
+    if let Some(plan) = read_telemetry_plan(issue_id, &named, ctx).await? {
+        let said = |key: &str| plan.get(key).and_then(Value::as_str).unwrap_or_default();
+        // The plan the card shows, held to: one that changed since starts nothing.
+        arguments.insert(PLAN_FINGERPRINT_KEY.to_string(), json!(said("fingerprint")));
+        let planned = plan
+            .pointer("/repository/name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let repository = if requested_name.is_empty() {
+            planned
+        } else {
+            &requested_name
+        };
+        change_lines.push(if repository.is_empty() {
+            Sentence::plain(changes::FIX_PULL_REQUEST_IN_STORE_REPOSITORY)
+        } else {
+            Sentence::of(
                 changes::FIX_PULL_REQUEST_FOR_SERVICE,
                 vec![
-                    ("repository", SentenceValue::Text(quoted(&requested_name))),
-                    ("service", SentenceValue::Text(quoted(owner.name()))),
+                    ("repository", SentenceValue::Text(quoted(repository))),
+                    ("service", SentenceValue::Text(quoted(said("serviceName")))),
                 ],
-            ));
-        } else {
-            change_lines.push(Sentence::plain(
-                changes::FIX_PULL_REQUEST_IN_STORE_REPOSITORY,
-            ));
-        }
+            )
+        });
+        let issues = plan
+            .get("issues")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
         change_lines.push(Sentence::counting(
             plural_changes::FIXES_ISSUES,
-            issues.len().max(1) as i64,
+            issues.max(1) as i64,
             Vec::new(),
         ));
     }
@@ -892,7 +742,7 @@ pub async fn prepare_fix_with_ai(
     change_lines.push(Sentence::plain(changes::FIX_NOTHING_MERGED));
 
     Ok(PreparedAction {
-        arguments: args.clone(),
+        arguments,
         title: Some(build_fix_title(Some(&named))),
         description: Vec::new(),
         effects: Some(ActionEffects {
@@ -902,6 +752,8 @@ pub async fn prepare_fix_with_ai(
             asks_because: None,
         }),
         button_page: Some(CitationTarget::data_security_issue(issue_id)),
+        named_arguments: &["dataSecurityIssueId", "codeRepositoryId"],
+        described_arguments: &[],
     })
 }
 
@@ -915,11 +767,11 @@ pub async fn check_fix_with_ai(
             "Nothing proposed: dataSecurityIssueId must be an issue's ID. List issues with query_data_security_issues first.",
         )));
     };
-    let Some(named) = read_issue_for_person(issue_id, ctx).await? else {
+    if read_issue_for_person(issue_id, ctx).await?.is_none() {
         return Ok(Some(ActionRefusal::told(
             "Nothing proposed: the issue was not found, or the person may not read it.",
         )));
-    };
+    }
 
     if let Some(code_tasks) = ctx.state.code_tasks.as_ref() {
         if let Some(blocker) = code_tasks
@@ -933,121 +785,34 @@ pub async fn check_fix_with_ai(
         }
     }
 
-    if let Some((state, repo_name)) = read_fix_on_its_way(ctx, &named).await {
-        let in_repo = repo_name.map(|r| format!(", in {r}")).unwrap_or_default();
+    let on_its_way = read_fix_on_its_way(
+        ctx.service,
+        ctx.pool,
+        ctx.state.code_tasks.as_deref(),
+        ctx.project_id,
+        issue_id,
+        ctx.props,
+    )
+    .await?;
+    if let Some(fix) = on_its_way {
+        let said = |key: &str| fix.get(key).and_then(Value::as_str).unwrap_or_default();
+        let repository = said("repositoryName");
+        let in_repository = if repository.is_empty() {
+            String::new()
+        } else {
+            format!(", in {repository}")
+        };
         return Ok(Some(ActionRefusal::told(format!(
-            "Nothing proposed: a fix of this issue is already on its way ({state}{in_repo}). Tell the person to follow it in Code."
+            "Nothing proposed: a fix of this issue is already on its way ({}{in_repository}). Tell the person to follow it in Code.",
+            said("state")
         ))));
     }
 
     Ok(None)
 }
 
-enum RepositoryChoice {
-    Selected(CodeTaskRepository),
-    Message {
-        message: String,
-        repositories: Vec<(Uuid, String)>,
-    },
-}
-
-async fn choose_repository(
-    ctx: &ActionContext<'_>,
-    code_tasks: &ou_ai::code_task::CodeTaskApiState,
-    is_service_code: bool,
-    requested_repo_id: Option<Uuid>,
-) -> Result<RepositoryChoice, DbError> {
-    let code_noun = if is_service_code {
-        "this service's code"
-    } else {
-        "this store's infrastructure code"
-    };
-
-    if let Some(repo_id) = requested_repo_id {
-        let Some(repo) = code_tasks
-            .find_readable_repository(ctx.props, ctx.project_id, repo_id)
-            .await?
-        else {
-            return Err(DbError::NotFound(
-                ou_ai::code_task::CODE_TASK_REPOSITORY_NOT_FOUND_MESSAGE.to_string(),
-            ));
-        };
-        if !code_tasks
-            .can_ask_in_repository(ctx.props, ctx.project_id, repo_id)
-            .await?
-        {
-            return Err(DbError::NotAuthorized(
-                CODE_TASK_ASK_REFUSED_MESSAGE.to_string(),
-            ));
-        }
-        return Ok(RepositoryChoice::Selected(repo));
-    }
-
-    let readable = match code_tasks
-        .list_readable_repositories(ctx.props, ctx.project_id)
-        .await
-    {
-        Ok(repos) => repos,
-        Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => Vec::new(),
-        Err(other) => return Err(other),
-    };
-
-    if readable.is_empty() {
-        return Ok(RepositoryChoice::Message {
-            message: format!(
-                "Connect the repository that holds {code_noun} under Code, then ask again. If it is connected already, asking OneUptime AI to change it takes permission to edit it in Code - ask a Project Admin for it."
-            ),
-            repositories: Vec::new(),
-        });
-    }
-
-    let ids: Vec<Uuid> = readable.iter().map(|r| r.id).collect();
-    let askable_ids = code_tasks
-        .askable_repository_ids(ctx.props, ctx.project_id, &ids)
-        .await?;
-    let askable: Vec<CodeTaskRepository> = readable
-        .iter()
-        .filter(|r| askable_ids.contains(&r.id))
-        .cloned()
-        .collect();
-
-    if askable.is_empty() {
-        return Ok(RepositoryChoice::Message {
-            message: if readable.len() == 1 {
-                CODE_TASK_ASK_REFUSED_MESSAGE.to_string()
-            } else {
-                DATA_SECURITY_FIX_NO_ASKABLE_REPOSITORY_MESSAGE.to_string()
-            },
-            repositories: Vec::new(),
-        });
-    }
-
-    if readable.len() == 1 && !askable.is_empty() {
-        if let Some(only) = askable.into_iter().next() {
-            return Ok(RepositoryChoice::Selected(only));
-        }
-        return Ok(RepositoryChoice::Message {
-            message: CODE_TASK_ASK_REFUSED_MESSAGE.to_string(),
-            repositories: Vec::new(),
-        });
-    }
-
-    let repos: Vec<(Uuid, String)> = askable
-        .into_iter()
-        .map(|r| {
-            let display = r.name.unwrap_or_else(|| r.id.to_string());
-            (r.id, display)
-        })
-        .collect();
-    Ok(RepositoryChoice::Message {
-        message: format!(
-            "This project has several repositories: choose the one that holds {code_noun}."
-        ),
-        repositories: repos,
-    })
-}
-
-/// Executes `fix_data_security_issue_with_ai` (`DataSecurityButtons.fixIssueWithAi`).
+/// Starts the fix with the button's own code, as the person
+/// (`FixDataSecurityIssueWithAiTool.execute`, `DataSecurityButtons.fixIssueWithAi`).
 pub async fn execute_fix_with_ai(
     args: &Map<String, Value>,
     ctx: &ActionContext<'_>,
@@ -1058,230 +823,80 @@ pub async fn execute_fix_with_ai(
                 .to_string(),
         ));
     };
-
-    let Some(named) = read_issue_for_person(issue_id, ctx).await? else {
-        return Err(DbError::BadData(
-            "Data security issue not found.".to_string(),
-        ));
-    };
-
-    let code_tasks = ctx.state.code_tasks.as_ref().ok_or_else(|| {
-        DbError::BadData(
-            "Code tasks are not enabled on this server, so Fix with AI cannot start.".to_string(),
-        )
-    })?;
-
-    // Check blocker before repository selection.
-    if let Some(blocker) = code_tasks
-        .gate_blocker(ctx.props, ctx.project_id, None, true)
-        .await
-    {
-        return Ok(format_fix_result(issue_id, &blocker.message, None, &[]));
-    }
-
-    let requested_repo = arg_uuid(args, "codeRepositoryId");
-    let user_id_str = ctx.props.user_id.as_deref();
-
-    // Service / RUM telemetry leak fix path (`TelemetryLeakFix.runForIssue`).
-    if let Some(owner) = telemetry_owner_of_issue(ctx, &named).await {
-        let choice = choose_repository(ctx, code_tasks, true, requested_repo).await?;
-        let repo = match choice {
-            RepositoryChoice::Selected(repo) => repo,
-            RepositoryChoice::Message {
-                message,
-                repositories,
-            } => {
-                return Ok(format_fix_result(issue_id, &message, None, &repositories));
-            }
-        };
-
-        // Check whether a FixSensitiveDataInTelemetry run is already active for this service+repo.
-        let active_run: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "AIRun"
-               WHERE "projectId" = $1
-                 AND "runType" = 'CodeFix'
-                 AND "codeFixTaskType" = 'FixSensitiveDataInTelemetry'
-                 AND "codeRepositoryId" = $2
-                 AND "status" IN ('Queued', 'Running')
-                 AND "deletedAt" IS NULL
-                 AND LOWER(COALESCE("taskContext"->'telemetryLeakFix'->>'serviceId', '')) = $3
-               ORDER BY "createdAt" DESC LIMIT 1"#,
-        )
-        .bind(ctx.project_id)
-        .bind(repo.id)
-        .bind(owner.id().to_string().to_lowercase())
-        .fetch_optional(ctx.pool)
-        .await
-        .ok()
-        .flatten();
-        if let Some(existing_run) = active_run {
-            return Ok(format_fix_result(
-                issue_id,
-                TELEMETRY_FIX_ON_ITS_WAY_MESSAGE,
-                Some(existing_run),
-                &[],
-            ));
-        }
-
-        if let Some(blocker) = code_tasks
-            .gate_blocker(ctx.props, ctx.project_id, Some(repo.id), true)
-            .await
-        {
-            return Ok(format_fix_result(issue_id, &blocker.message, None, &[]));
-        }
-
-        let dossier = read_dossier(ctx.service, ctx.pool, ctx.project_id, issue_id, Utc::now())
-            .await
-            .map_err(DbError::BadData)?;
-        let (namer, _) = read_data_types(ctx.pool, ctx.project_id)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-        let request =
-            data_security_fix_request(&dossier.issue, &dossier.store, &dossier.places, &namer);
-
-        let owner_issues = open_telemetry_issues_for_owner(ctx, &owner, issue_id).await;
-        let issue_ids: Vec<Uuid> = owner_issues.iter().map(|(id, _)| *id).collect();
-        let has_secrets = owner_issues.iter().any(|(_, is_secret)| *is_secret);
-
-        let mut task_context = Map::new();
-        task_context.insert(
-            "telemetryLeakFix".to_string(),
-            json!({
-                "ownerKind": owner.kind_str(),
-                "serviceId": owner.id().to_string(),
-                "serviceName": owner.name(),
-                "issueIds": issue_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
-                "hasSecrets": has_secrets,
-                "request": request.text,
-            }),
-        );
-
-        let (run_id, _repo_name) = code_tasks
-            .enqueue_telemetry_leak_fix(ctx.props, ctx.project_id, repo.id, task_context)
-            .await?;
-
-        let feed_md = telemetry_fix_feed_message(owner.name(), issue_ids.len(), has_secrets);
-        for &id in &issue_ids {
-            write_issue_line(
-                ctx.service,
-                ctx.project_id,
-                id,
-                IssueLine {
-                    event_type: "AiFixRequested",
-                    color: PURPLE_500,
-                    markdown: &feed_md,
-                },
-                user_id_str,
-            )
-            .await;
-        }
-        keep_fix_on_issues(ctx.service, ctx.pool, ctx.project_id, &issue_ids, run_id).await;
-
-        let msg = match owner {
-            TelemetryOwner::RumApplication { .. } => DATA_SECURITY_APPLICATION_FIX_STARTED_MESSAGE,
-            TelemetryOwner::Service { .. } => DATA_SECURITY_TELEMETRY_FIX_STARTED_MESSAGE,
-        };
-        return Ok(format_fix_result(issue_id, msg, Some(run_id), &[]));
-    }
-
-    // Non-service / infrastructure issue path (`DataSecurityCodeTask.requestFix`).
-    if read_fix_on_its_way(ctx, &named).await.is_some() {
-        return Ok(format_fix_result(
-            issue_id,
-            ISSUE_FIX_ON_ITS_WAY_MESSAGE,
-            None,
-            &[],
-        ));
-    }
-
-    let is_service = is_telemetry_finding_check(&named.check_id);
-    let choice = choose_repository(ctx, code_tasks, is_service, requested_repo).await?;
-    let repo = match choice {
-        RepositoryChoice::Selected(repo) => repo,
-        RepositoryChoice::Message {
-            message,
-            repositories,
-        } => {
-            return Ok(format_fix_result(issue_id, &message, None, &repositories));
-        }
-    };
-
-    if let Some(blocker) = code_tasks
-        .gate_blocker(ctx.props, ctx.project_id, Some(repo.id), true)
-        .await
-    {
-        return Ok(format_fix_result(issue_id, &blocker.message, None, &[]));
-    }
-
-    let dossier = read_dossier(ctx.service, ctx.pool, ctx.project_id, issue_id, Utc::now())
-        .await
-        .map_err(DbError::BadData)?;
-    let (namer, _) = read_data_types(ctx.pool, ctx.project_id)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-    let request =
-        data_security_fix_request(&dossier.issue, &dossier.store, &dossier.places, &namer);
-
-    let (run_id, _repo_name) = code_tasks
-        .start_data_security_issue_fix(ctx.props, ctx.project_id, repo.id, issue_id, &request.text)
-        .await?;
-
-    write_issue_line(
-        ctx.service,
+    let dashboard = ctx.dashboard();
+    let answer = fix_issue_with_ai(
+        &ctx.code_fix(&dashboard),
         ctx.project_id,
         issue_id,
-        IssueLine {
-            event_type: "AiFixRequested",
-            color: PURPLE_500,
-            markdown: DATA_SECURITY_FIX_FEED_MESSAGE,
-        },
-        user_id_str,
+        ctx.props,
+        arg_string(args, "codeRepositoryId").as_deref(),
+        arg_string(args, PLAN_FINGERPRINT_KEY).as_deref(),
     )
-    .await;
-    keep_fix_on_issues(ctx.service, ctx.pool, ctx.project_id, &[issue_id], run_id).await;
-
-    Ok(format_fix_result(
-        issue_id,
-        DATA_SECURITY_FIX_STARTED_MESSAGE,
-        Some(run_id),
-        &[],
-    ))
+    .await?;
+    let title = read_issue_for_person(issue_id, ctx)
+        .await?
+        .map_or_else(|| issue_id.to_string(), |issue| issue.title);
+    Ok(tell_fix(issue_id, &title, &answer))
 }
 
-fn format_fix_result(
-    issue_id: Uuid,
-    message: &str,
-    ai_run_id: Option<Uuid>,
-    repositories: &[(Uuid, String)],
-) -> ActionExecutionResult {
-    let is_started = ai_run_id.is_some();
-    let base = if !message.is_empty() {
-        message
-    } else if is_started {
-        "OneUptime AI is writing the fix."
-    } else {
-        "Not started."
+/// What the button answered, for the model and on a card.
+fn tell_fix(issue_id: Uuid, title: &str, answer: &Value) -> ActionExecutionResult {
+    let text_of = |value: &Value, key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
     };
-    let repos_suffix = if repositories.is_empty() {
+    let is_started = !text_of(answer, "aiRunId").is_empty();
+    let message = match (text_of(answer, "message"), is_started) {
+        (message, true) if message.is_empty() => "OneUptime AI is writing the fix.".to_string(),
+        (message, false) if message.is_empty() => "Not started.".to_string(),
+        (message, _) => message,
+    };
+    let repositories: Vec<String> = answer
+        .get("repositories")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|repository| {
+            format!(
+                "{} ({})",
+                text_of(repository, "name"),
+                text_of(repository, "id")
+            )
+        })
+        .collect();
+    let choice = if repositories.is_empty() {
         String::new()
     } else {
-        let list = repositories
-            .iter()
-            .map(|(id, name)| format!("{name} ({id})"))
-            .collect::<Vec<_>>()
-            .join(", ");
         format!(
-            " The person may choose one of these repositories (call again with its codeRepositoryId): {list}."
+            " The person may choose one of these repositories (call again with its codeRepositoryId): {}.",
+            repositories.join(", ")
         )
     };
-    let started_suffix = if is_started {
-        " Nothing is merged: say that someone reviews the pull request in Code."
+    let (card_title, line, reviewed) = if is_started {
+        (
+            "Fix started",
+            card_lines::FIX_STARTED,
+            " Nothing is merged: say that someone reviews the pull request in Code.",
+        )
     } else {
-        ""
+        ("Fix not started", card_lines::FIX_NOT_STARTED, "")
     };
+    let target = CitationTarget::data_security_issue(issue_id);
     ActionExecutionResult {
-        data_for_llm: format!("{base}{repos_suffix}{started_suffix}"),
-        citation_target: Some(CitationTarget::data_security_issue(issue_id)),
+        data_for_llm: format!("{message}{choice}{reviewed}"),
+        row_count: 1,
+        citation: issue_citation(title),
+        card: Some(result_card(
+            card_title,
+            title,
+            card_kinds::DATA_SECURITY_ISSUE,
+            vec![Sentence::plain(line)],
+            Some(&target),
+        )),
+        citation_target: Some(target),
     }
 }
 

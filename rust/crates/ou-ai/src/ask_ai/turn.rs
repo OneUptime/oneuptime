@@ -144,8 +144,6 @@ pub struct ActionDeps {
     pub public_origin: Option<String>,
     /// What the project's plan holds a setup to before its card is shown.
     pub plan_limits: crate::setup_actions::plan_limits::PlanLimits,
-    /// Code-task gate and starter for Data Security AI code fixes (`fix_data_security_issue_with_ai`).
-    pub code_tasks: Option<Arc<crate::code_task::CodeTaskApiState>>,
     /// Active Enterprise Edition features (gates SCIM Push Groups locks).
     pub enterprise_features: Option<Arc<dyn ou_db_pg::enterprise_features::EnterpriseFeatures>>,
 }
@@ -421,7 +419,6 @@ impl Turn {
             public_origin: deps.public_origin.clone(),
             plan_limits: deps.plan_limits.clone(),
             is_outside_chat: false,
-            code_tasks: deps.code_tasks.clone(),
             enterprise_features: deps.enterprise_features.clone(),
             page: self.page.get().cloned(),
             project_llm: Some(Arc::clone(&self.deps.llm)),

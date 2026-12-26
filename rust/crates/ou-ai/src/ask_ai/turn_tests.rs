@@ -253,7 +253,6 @@ async fn ask_ai_turn_covers_answer_truncated_pause_resume_and_error_finalization
         products: None,
         public_origin: Some("https://dash.example.com".to_string()),
         plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
-        code_tasks: None,
         enterprise_features: None,
     };
 

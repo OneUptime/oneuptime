@@ -52,7 +52,6 @@ fn make_ctx(
         public_origin: None,
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
-        code_tasks: None,
         enterprise_features: None,
         page: None,
         project_llm: None,

@@ -659,6 +659,7 @@ impl SetupAction for CreateWorkflow {
                 // Named by its title only where the prepare titles it (`prepareMutation`).
                 named_arguments: Vec::new(),
                 described_arguments: vec!["steps".to_string(), "connections".to_string()],
+                ..CardWords::default()
             },
         }
     }

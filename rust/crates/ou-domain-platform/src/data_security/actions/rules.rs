@@ -7,10 +7,11 @@ use super::gates::{
 };
 use super::people::{find_named_labels, find_named_people, NamedLabel, NamedPeople};
 use super::words::{
-    asks_because, changes, plain_list, plural_changes, quoted, quoted_list, stops_working,
-    store_in_region, titles, CitationTarget, MAX_NAMES_ON_A_CARD, TEMPLATE_NAME,
-    TEMPLATE_RULE_CLOUD_TAG_MATCHES, TEMPLATE_RULE_DESCRIPTION_MATCHES, TEMPLATE_RULE_HAS_LABELS,
-    TEMPLATE_RULE_NAME_MATCHES, TERM_EVERY_STORE, TERM_PERSONAL_DATA,
+    asks_because, card_kinds, card_lines, changes, plain_list, plural_changes, quoted, quoted_list,
+    result_card, rule_citation, rule_draft_citation, stops_working, store_in_region, titles,
+    CitationTarget, MAX_NAMES_ON_A_CARD, TEMPLATE_NAME, TEMPLATE_RULE_CLOUD_TAG_MATCHES,
+    TEMPLATE_RULE_DESCRIPTION_MATCHES, TEMPLATE_RULE_HAS_LABELS, TEMPLATE_RULE_NAME_MATCHES,
+    TERM_EVERY_STORE, TERM_PERSONAL_DATA,
 };
 use super::{DRAFT_DATA_SECURITY_RULE, SAVE_DATA_SECURITY_RULE};
 use crate::data_security::ai::call::{ask_within, CallRequest, Feature, RunBounds};
@@ -23,35 +24,22 @@ use crate::data_security::cloud_region_country::known_cloud_regions;
 use crate::data_security::risk::{
     residency_violations, rule_covers_store, ResidencyRule, ResidencyStore,
 };
+use crate::rule_run::{RuleRunRequest, RULE_CANNOT_BE_RUN};
+use crate::rule_run_permission::assert_can_run_rule;
 use ou_ai::setup_actions::words::{Sentence, SentenceValue};
 use ou_ai::INTERACTIVE_AI_GENERATION_TIMEOUT_MS;
 use ou_database_agent::js::{utf16_len, utf16_prefix};
 use ou_db_pg::{find_table, DbError, PgRow};
-use regex_automata::meta::Regex as MetaRegex;
-use regex_automata::util::syntax::Config as RegexSyntaxConfig;
+use ou_model_hooks::linear_pattern::linear_regexp;
+use ou_model_hooks::resource_rules::{matches_rule, ruled_resource};
+use ou_wire::ExceptionCode;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use sqlx::Row;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// Schema keys allowed for `draft_data_security_rule`.
 pub const DRAFT_RULE_SCHEMA_KEYS: &[&str] = &["sentence"];
-
-/// Schema keys allowed for `save_data_security_rule`.
-pub const SAVE_RULE_SCHEMA_KEYS: &[&str] = &[
-    "kind",
-    "name",
-    "description",
-    "dataCategories",
-    "subjectCountries",
-    "allowedRegions",
-    "nameRegexPattern",
-    "descriptionRegexPattern",
-    "cloudTagPattern",
-    "matchLabels",
-    "owners",
-    "labelsToAdd",
-];
 
 const MAX_RULE_NAME_LENGTH: usize = 100;
 const MAX_RULE_DESCRIPTION_LENGTH: usize = 500;
@@ -62,8 +50,16 @@ const MAX_RULE_DRAFT_REASON_LENGTH: usize = 300;
 pub const RULE_DRAFT_MAX_COMPLETION_TOKENS: u32 = 1_500;
 const RULE_DRAFT_ATTEMPTS: usize = 2;
 const MIN_RULE_SENTENCE_LENGTH: usize = 6;
-const MAX_PREVIEW_STORES: u32 = 1_000;
+/// The most stores of a project a preview reads (`LIMIT_PER_PROJECT`): the rules' engine reads
+/// as many.
+const MAX_PREVIEW_STORES: u32 = 10_000;
 const MAX_STORES_NAMED_FOR_MODEL: usize = 20;
+/// The most passes a rule just saved is run in; the rest waits for Run Now.
+const MAX_RUN_PASSES: usize = 50;
+
+/// Where the prepare keeps what a draft names, on the call: what the card shows is what is saved.
+/// The model never writes it (its schema does not take it).
+const RESOLVED_KEY: &str = "resolved";
 
 pub const ALL_DATA_CATEGORIES: &[&str] = &[
     "Contact and identity",
@@ -129,6 +125,15 @@ impl RuleKind {
             Self::Residency => "residency",
             Self::Owner => "owner",
             Self::Label => "label",
+        }
+    }
+
+    /// The kind's table, by which its rules are run too.
+    const fn table(self) -> &'static str {
+        match self {
+            Self::Residency => "DataSecurityResidencyRule",
+            Self::Owner => "DataStoreOwnerRule",
+            Self::Label => "DataStoreLabelRule",
         }
     }
 
@@ -293,8 +298,8 @@ pub fn rule_draft_problem(draft: &RuleDraft) -> Option<String> {
     None
 }
 
-/// `getRuleDraftPatternProblem`: Rust's `regex::Regex` guarantees linear-time execution and rejects
-/// backreferences and lookarounds, matching Node's `new LinearRegExp(pattern, "i")`.
+/// Which pattern of a draft cannot run, none when all can (`getRuleDraftPatternProblem`): each is
+/// compiled as the rules' engine compiles it, as the JavaScript regular expression it is.
 pub fn rule_draft_pattern_problem(draft: &RuleDraft) -> Option<String> {
     if draft.kind == RuleKind::Residency {
         return None;
@@ -310,13 +315,9 @@ pub fn rule_draft_pattern_problem(draft: &RuleDraft) -> Option<String> {
         if pattern.is_empty() {
             continue;
         }
-        if MetaRegex::builder()
-            .syntax(RegexSyntaxConfig::new().case_insensitive(true))
-            .build(pattern)
-            .is_err()
-        {
+        if linear_regexp(pattern, "i").is_err() {
             return Some(format!(
-                "{field} {} is not a regular expression OneUptime can run: it does not compile, or uses a backreference or a lookaround.",
+                "{field} {} is not a regular expression OneUptime can run: it does not compile, or uses a backreference.",
                 quoted(pattern)
             ));
         }
@@ -462,9 +463,13 @@ struct RulePreview {
 }
 
 fn row_uuid(row: &PgRow, key: &str) -> Option<Uuid> {
-    row.get(key)
+    row_uuid_of(row.get(key))
+}
+
+fn row_uuid_of(value: Option<&Value>) -> Option<Uuid> {
+    value
         .and_then(ou_db_pg::relation_id::read)
-        .and_then(|s| Uuid::parse_str(&s).ok())
+        .and_then(|id| Uuid::parse_str(&id).ok())
 }
 
 fn row_str(row: &PgRow, key: &str) -> Option<String> {
@@ -487,24 +492,60 @@ fn row_string_vec(row: &PgRow, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn cloud_tag_values(tags: Option<&Value>) -> Vec<String> {
-    tags.and_then(Value::as_object)
-        .map(|tags| {
-            tags.iter()
-                .filter_map(|(k, v)| Some(format!("{k}={}", v.as_str()?)))
-                .collect()
-        })
-        .unwrap_or_default()
+/// The conditions of an owner or a label rule, as its form keeps them.
+fn conditions_of(draft: &RuleDraft, match_label_ids: &[Uuid]) -> Map<String, Value> {
+    let mut rule = Map::new();
+    for (column, pattern) in [
+        ("nameRegexPattern", &draft.name_regex_pattern),
+        ("descriptionRegexPattern", &draft.description_regex_pattern),
+        ("cloudTagPattern", &draft.cloud_tag_pattern),
+    ] {
+        if !pattern.is_empty() {
+            rule.insert(column.to_string(), json!(pattern));
+        }
+    }
+    if !match_label_ids.is_empty() {
+        rule.insert("matchLabels".to_string(), id_rows(match_label_ids));
+    }
+    rule
 }
 
-fn compile_optional_regex(pattern: &str) -> Option<MetaRegex> {
-    if pattern.is_empty() {
-        return None;
-    }
-    MetaRegex::builder()
-        .syntax(RegexSyntaxConfig::new().case_insensitive(true))
-        .build(pattern)
-        .ok()
+/// Rows of a rule's lists, as its form sends them: each by its id.
+fn id_rows(ids: &[Uuid]) -> Value {
+    ids.iter().map(|id| json!({ "_id": id })).collect()
+}
+
+/// The project's stores that are not archived and the person may read, the newest first.
+async fn read_stores(
+    ctx: &ActionContext<'_>,
+    select: Map<String, Value>,
+) -> Result<Vec<PgRow>, DbError> {
+    let table = find_table("DataStore")
+        .ok_or_else(|| DbError::Database("DataStore table missing".to_string()))?;
+    let mut query = Map::new();
+    query.insert("projectId".to_string(), json!(ctx.project_id.to_string()));
+    query.insert("isArchived".to_string(), Value::Bool(false));
+    let found = ctx
+        .service
+        .find_by(
+            table,
+            query,
+            Some(&select),
+            None,
+            0,
+            MAX_PREVIEW_STORES,
+            ctx.props,
+            false,
+        )
+        .await?;
+    Ok(found.rows)
+}
+
+fn selecting(columns: &[&str]) -> Map<String, Value> {
+    columns
+        .iter()
+        .map(|column| ((*column).to_string(), Value::Bool(true)))
+        .collect()
 }
 
 async fn preview_rule(ctx: &ActionContext<'_>, draft: &RuleDraft) -> Result<RulePreview, DbError> {
@@ -546,9 +587,6 @@ async fn preview_rule(ctx: &ActionContext<'_>, draft: &RuleDraft) -> Result<Rule
         not_found,
     };
 
-    let store_table = find_table("DataStore")
-        .ok_or_else(|| DbError::Database("DataStore table missing".to_string()))?;
-
     if draft.kind == RuleKind::Residency {
         let rule = ResidencyRule {
             name: draft.name.clone(),
@@ -557,10 +595,7 @@ async fn preview_rule(ctx: &ActionContext<'_>, draft: &RuleDraft) -> Result<Rule
             allowed_regions: draft.allowed_regions.clone(),
         };
         let check = check_of("residency-violation");
-        let mut query = Map::new();
-        query.insert("projectId".to_string(), json!(ctx.project_id.to_string()));
-        query.insert("isArchived".to_string(), Value::Bool(false));
-        let select: Map<String, Value> = [
+        let select = selecting(&[
             "_id",
             "name",
             "kind",
@@ -570,26 +605,9 @@ async fn preview_rule(ctx: &ActionContext<'_>, draft: &RuleDraft) -> Result<Rule
             "dataCategories",
             "subjectCountries",
             "posture",
-        ]
-        .iter()
-        .map(|col| ((*col).to_string(), Value::Bool(true)))
-        .collect();
-        let stores = ctx
-            .service
-            .find_by(
-                store_table,
-                query,
-                Some(&select),
-                None,
-                0,
-                MAX_PREVIEW_STORES,
-                ctx.props,
-                false,
-            )
-            .await?
-            .rows;
+        ]);
 
-        for store in stores {
+        for store in read_stores(ctx, select).await? {
             let Some(id) = row_uuid(&store, "_id") else {
                 continue;
             };
@@ -645,95 +663,27 @@ async fn preview_rule(ctx: &ActionContext<'_>, draft: &RuleDraft) -> Result<Rule
         return Ok(preview);
     }
 
-    // Owner or Label rule: read readable unarchived stores as the person, load store labels if
-    // `match_labels` is non-empty, and evaluate legacy rule conditions matching
-    // `DataStoreOwnerRuleEngineService.doesMatchLegacyRule`.
-    let mut query = Map::new();
-    query.insert("projectId".to_string(), json!(ctx.project_id.to_string()));
-    query.insert("isArchived".to_string(), Value::Bool(false));
-    let select: Map<String, Value> = ["_id", "name", "description", "cloudTags"]
-        .iter()
-        .map(|col| ((*col).to_string(), Value::Bool(true)))
-        .collect();
-    let stores = ctx
-        .service
-        .find_by(
-            store_table,
-            query,
-            Some(&select),
-            None,
-            0,
-            MAX_PREVIEW_STORES,
-            ctx.props,
-            false,
-        )
-        .await?
-        .rows;
-
-    let store_ids: Vec<Uuid> = stores.iter().filter_map(|s| row_uuid(s, "_id")).collect();
-    let mut labels_by_store: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
-    if !preview.match_labels.is_empty() && !store_ids.is_empty() {
-        let rows = sqlx::query(
-            r#"SELECT "dataStoreId", "labelId" FROM "DataStoreLabel"
-               WHERE "dataStoreId" = ANY($1)"#,
-        )
-        .bind(&store_ids)
-        .fetch_all(ctx.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        for row in rows {
-            if let (Ok(sid), Ok(lid)) = (
-                row.try_get::<Uuid, _>("dataStoreId"),
-                row.try_get::<Uuid, _>("labelId"),
-            ) {
-                labels_by_store.entry(sid).or_default().insert(lid);
-            }
-        }
+    // What Run Now would match, asked of the rules' own engine, among the stores the person may
+    // read: only those are named or counted.
+    let kind = ruled_resource("DataStore")
+        .ok_or_else(|| DbError::Database("no rule is over data stores".to_string()))?;
+    let label_ids: Vec<Uuid> = preview.match_labels.iter().map(|label| label.id).collect();
+    let rule = conditions_of(draft, &label_ids);
+    let mut select = selecting(&["_id", "name", "description", "cloudTags"]);
+    if !label_ids.is_empty() {
+        select.insert("labels".to_string(), json!({ "_id": true }));
     }
-
-    let name_re = compile_optional_regex(&draft.name_regex_pattern);
-    let desc_re = compile_optional_regex(&draft.description_regex_pattern);
-    let tag_re = compile_optional_regex(&draft.cloud_tag_pattern);
-    let required_label_ids: HashSet<Uuid> = preview.match_labels.iter().map(|l| l.id).collect();
-
-    for store in stores {
+    for store in read_stores(ctx, select).await? {
         let Some(id) = row_uuid(&store, "_id") else {
             continue;
         };
-        if !required_label_ids.is_empty() {
-            let has_any = labels_by_store
-                .get(&id)
-                .is_some_and(|have| have.iter().any(|l| required_label_ids.contains(l)));
-            if !has_any {
-                continue;
-            }
+        if matches_rule(kind, &rule, &store) {
+            preview.matched.push(PreviewStore {
+                id,
+                name: row_str(&store, "name").unwrap_or_else(|| id.to_string()),
+                region: String::new(),
+            });
         }
-        if !draft.name_regex_pattern.is_empty() {
-            let name = row_str(&store, "name").unwrap_or_default();
-            if name.is_empty() || !name_re.as_ref().is_some_and(|re| re.is_match(&name)) {
-                continue;
-            }
-        }
-        if !draft.description_regex_pattern.is_empty() {
-            let desc = row_str(&store, "description").unwrap_or_default();
-            if desc.is_empty() || !desc_re.as_ref().is_some_and(|re| re.is_match(&desc)) {
-                continue;
-            }
-        }
-        if !draft.cloud_tag_pattern.is_empty() {
-            let tags = cloud_tag_values(store.get("cloudTags"));
-            let matched = tag_re
-                .as_ref()
-                .is_some_and(|re| tags.iter().any(|t| re.is_match(t)));
-            if !matched {
-                continue;
-            }
-        }
-        preview.matched.push(PreviewStore {
-            id,
-            name: row_str(&store, "name").unwrap_or_else(|| id.to_string()),
-            region: String::new(),
-        });
     }
 
     Ok(preview)
@@ -745,7 +695,7 @@ async fn preview_rule(ctx: &ActionContext<'_>, draft: &RuleDraft) -> Result<Rule
 
 fn describe_conditions(draft: &RuleDraft, match_labels: &[NamedLabel]) -> SentenceValue {
     if is_draft_for_every_store(draft) {
-        return SentenceValue::Term(TERM_EVERY_STORE);
+        return SentenceValue::TermInSentence(TERM_EVERY_STORE);
     }
     let mut conds = Vec::new();
     if !draft.name_regex_pattern.is_empty() {
@@ -804,6 +754,28 @@ fn stores_on_card(stores: &[PreviewStore], with_region: bool) -> SentenceValue {
     )
 }
 
+/// The kinds of data a residency rule is about, each in words of its own language.
+fn categories_on_card(categories: &[String]) -> SentenceValue {
+    let named: Vec<Sentence> = categories
+        .iter()
+        .filter_map(|category| {
+            let mut known = ALL_DATA_CATEGORIES.iter().copied();
+            known.find(|known| known == category)
+        })
+        .map(|category| {
+            Sentence::of(
+                TEMPLATE_NAME,
+                vec![("name", SentenceValue::TermInSentence(category))],
+            )
+        })
+        .collect();
+    if named.is_empty() {
+        SentenceValue::Term(TERM_PERSONAL_DATA)
+    } else {
+        SentenceValue::List(named)
+    }
+}
+
 fn describe_draft_card(draft: &RuleDraft, preview: &RulePreview) -> (Vec<Sentence>, Vec<Sentence>) {
     let mut change_lines = Vec::new();
     let mut stop_lines = Vec::new();
@@ -822,22 +794,7 @@ fn describe_draft_card(draft: &RuleDraft, preview: &RulePreview) -> (Vec<Sentenc
     };
 
     if draft.kind == RuleKind::Residency {
-        let categories = if draft.data_categories.is_empty() {
-            SentenceValue::Term(TERM_PERSONAL_DATA)
-        } else {
-            SentenceValue::List(
-                draft
-                    .data_categories
-                    .iter()
-                    .map(|cat| {
-                        Sentence::of(
-                            TEMPLATE_NAME,
-                            vec![("name", SentenceValue::Text(cat.clone()))],
-                        )
-                    })
-                    .collect(),
-            )
-        };
+        let categories = categories_on_card(&draft.data_categories);
         if !draft.subject_countries.is_empty() {
             change_lines.push(Sentence::of(
                 changes::RESIDENCY_RULE_FOR_COUNTRIES,
@@ -1139,7 +1096,10 @@ pub async fn execute_draft_rule(
 
     Ok(ActionExecutionResult {
         data_for_llm: describe_draft_for_model(&draft, &reason, &preview),
+        row_count: preview.matched.len(),
+        citation: rule_draft_citation(&draft.name),
         citation_target: Some(page),
+        card: None,
     })
 }
 
@@ -1177,6 +1137,47 @@ pub fn build_save_title(draft: Option<&RuleDraft>) -> Sentence {
     )
 }
 
+/// What a draft names, found in the project, by id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct ResolvedNames {
+    owner_user_ids: Vec<Uuid>,
+    owner_team_ids: Vec<Uuid>,
+    match_label_ids: Vec<Uuid>,
+    label_ids_to_add: Vec<Uuid>,
+    /// The names nothing in the project has.
+    not_found: Vec<String>,
+}
+
+impl ResolvedNames {
+    fn of(preview: &RulePreview) -> Self {
+        Self {
+            owner_user_ids: preview.owners.users.iter().map(|user| user.id).collect(),
+            owner_team_ids: preview.owners.teams.iter().map(|team| team.id).collect(),
+            match_label_ids: preview.match_labels.iter().map(|label| label.id).collect(),
+            label_ids_to_add: preview.labels_to_add.iter().map(|label| label.id).collect(),
+            not_found: preview.not_found.clone(),
+        }
+    }
+
+    /// What the prepare wrote onto the call, read back; none when there is none.
+    fn on_call(args: &Map<String, Value>) -> Option<Self> {
+        serde_json::from_value(args.get(RESOLVED_KEY)?.clone()).ok()
+    }
+
+    /// Why a rule that names what the project does not have is not saved: without that name it
+    /// would match other stores than the sentence said. None when everything was found.
+    fn problem(&self) -> Option<String> {
+        let names: Vec<String> = self.not_found.iter().map(|name| quoted(name)).collect();
+        (!names.is_empty()).then(|| {
+            format!(
+                "this project has no label, member or team named {}. Ask the person who or which they meant.",
+                names.join(", ")
+            )
+        })
+    }
+}
+
 /// `SaveDataSecurityRuleTool.prepareMutation`.
 pub async fn prepare_save_rule(
     args: &Map<String, Value>,
@@ -1194,13 +1195,9 @@ pub async fn prepare_save_rule(
         _ => args.clone(),
     };
     next_args.insert(
-        "resolved".to_string(),
-        json!({
-            "ownerUserIds": preview.owners.users.iter().map(|u| u.id.to_string()).collect::<Vec<_>>(),
-            "ownerTeamIds": preview.owners.teams.iter().map(|t| t.id.to_string()).collect::<Vec<_>>(),
-            "matchLabelIds": preview.match_labels.iter().map(|l| l.id.to_string()).collect::<Vec<_>>(),
-            "labelIdsToAdd": preview.labels_to_add.iter().map(|l| l.id.to_string()).collect::<Vec<_>>(),
-        }),
+        RESOLVED_KEY.to_string(),
+        serde_json::to_value(ResolvedNames::of(&preview))
+            .map_err(|error| DbError::Database(error.to_string()))?,
     );
 
     Ok(PreparedAction {
@@ -1214,6 +1211,20 @@ pub async fn prepare_save_rule(
             asks_because: Some(Sentence::plain(asks_because::RULE)),
         }),
         button_page: Some(draft.kind.page()),
+        named_arguments: &["name"],
+        described_arguments: &[
+            "kind",
+            "description",
+            "dataCategories",
+            "subjectCountries",
+            "allowedRegions",
+            "nameRegexPattern",
+            "descriptionRegexPattern",
+            "cloudTagPattern",
+            "matchLabels",
+            "owners",
+            "labelsToAdd",
+        ],
     })
 }
 
@@ -1231,15 +1242,9 @@ pub async fn check_save_rule(
     };
 
     let preview = preview_rule(ctx, &draft).await?;
-    if !preview.not_found.is_empty() {
-        let names = preview
-            .not_found
-            .iter()
-            .map(|n| quoted(n))
-            .collect::<Vec<_>>()
-            .join(", ");
+    if let Some(problem) = ResolvedNames::of(&preview).problem() {
         return Ok(Some(ActionRefusal::told(format!(
-            "Nothing proposed: this project has no label, member or team named {names}. Ask the person who or which they meant."
+            "Nothing proposed: {problem}"
         ))));
     }
     if draft.kind == RuleKind::Owner
@@ -1256,6 +1261,152 @@ pub async fn check_save_rule(
         )));
     }
     Ok(None)
+}
+
+/// The rule a draft makes, as its form in Settings sends it, created as the person
+/// (`createRule`).
+async fn create_rule(
+    ctx: &ActionContext<'_>,
+    draft: &RuleDraft,
+    resolved: &ResolvedNames,
+) -> Result<Uuid, DbError> {
+    let mut row = match draft.kind {
+        RuleKind::Residency => Map::new(),
+        RuleKind::Owner | RuleKind::Label => conditions_of(draft, &resolved.match_label_ids),
+    };
+    row.insert("projectId".to_string(), json!(ctx.project_id));
+    row.insert("name".to_string(), json!(draft.name));
+    if !draft.description.is_empty() {
+        row.insert("description".to_string(), json!(draft.description));
+    }
+    row.insert("isEnabled".to_string(), Value::Bool(true));
+    match draft.kind {
+        RuleKind::Residency => {
+            row.insert("dataCategories".to_string(), json!(draft.data_categories));
+            row.insert(
+                "subjectCountries".to_string(),
+                json!(draft.subject_countries),
+            );
+            row.insert("allowedRegions".to_string(), json!(draft.allowed_regions));
+        }
+        RuleKind::Owner => {
+            row.insert("notifyOwners".to_string(), Value::Bool(true));
+            row.insert("ownerUsers".to_string(), id_rows(&resolved.owner_user_ids));
+            row.insert("ownerTeams".to_string(), id_rows(&resolved.owner_team_ids));
+        }
+        RuleKind::Label => {
+            row.insert(
+                "labelsToAdd".to_string(),
+                id_rows(&resolved.label_ids_to_add),
+            );
+        }
+    }
+    let created = ctx.create_record(draft.kind.table(), row).await?;
+    row_uuid(&created, "_id")
+        .ok_or_else(|| DbError::Database("the rule was saved without an id".to_string()))
+}
+
+/// Runs an owner or a label rule just saved on the stores it matches today, as Run Now runs it,
+/// telling no owner it adds, as Run Now does unless asked (`runSavedRule`). None when it ran, else
+/// why it did not: the rule is saved either way.
+async fn run_saved_rule(ctx: &ActionContext<'_>, kind: RuleKind, rule_id: Uuid) -> Option<String> {
+    let rule_type = kind.table();
+    let engines = ctx.state.rule_runs.as_ref();
+    let Some(engines) = engines.filter(|engines| engines.runs(rule_type)) else {
+        return Some(RULE_CANNOT_BE_RUN.to_string());
+    };
+    if let Err((_, message)) = assert_can_run_rule(rule_type, ctx.props) {
+        return Some(message);
+    }
+    let mut cursor = None;
+    for _ in 0..MAX_RUN_PASSES {
+        let pass = engines
+            .run_pass(RuleRunRequest {
+                rule_type: rule_type.to_string(),
+                rule_id,
+                project_id: ctx.project_id,
+                cursor,
+                notify_owners: false,
+                props: ctx.props.clone(),
+            })
+            .await;
+        match pass {
+            Ok(done) => {
+                // Without a next page every store was evaluated.
+                let next = row_uuid_of(done.get("nextCursor"))?;
+                cursor = Some(next);
+            }
+            Err(refusal) if refusal.code == ExceptionCode::ServerException => {
+                tracing::error!(
+                    error = %refusal.message,
+                    %rule_id,
+                    "a rule Ask AI saved could not be run"
+                );
+                return Some(
+                    "something went wrong on the server: press Run Now on the rule to run it."
+                        .to_string(),
+                );
+            }
+            Err(refusal) => return Some(refusal.message),
+        }
+    }
+    Some(
+        "the project has more stores than one run covers here: press Run Now on the rule to finish it."
+            .to_string(),
+    )
+}
+
+/// Saves the rule its card showed with the form's own write, as the person, and applies an owner
+/// or a label rule to the stores it matches today (`SaveDataSecurityRuleTool.execute`).
+pub async fn execute_save_rule(
+    args: &Map<String, Value>,
+    ctx: &ActionContext<'_>,
+) -> Result<ActionExecutionResult, DbError> {
+    let refused = |problem: &str| {
+        DbError::BadData(format!(
+            "{problem} Draft it with {DRAFT_DATA_SECURITY_RULE} first."
+        ))
+    };
+    let (draft, problem) = read_draft_argument(args);
+    if let Some(problem) = problem {
+        return Err(refused(&problem));
+    }
+    let draft = draft.ok_or_else(|| refused("This is no rule."))?;
+    let resolved = match ResolvedNames::on_call(args) {
+        Some(resolved) => resolved,
+        None => ResolvedNames::of(&preview_rule(ctx, &draft).await?),
+    };
+    if let Some(problem) = resolved.problem() {
+        return Err(DbError::BadData(format!("Nothing was saved: {problem}")));
+    }
+
+    let rule_id = create_rule(ctx, &draft, &resolved).await?;
+    let what_now = if draft.kind == RuleKind::Residency {
+        "Each store that breaks it gets an issue at the next check.".to_string()
+    } else {
+        match run_saved_rule(ctx, draft.kind, rule_id).await {
+            None => "It was applied to the stores it matches today, and applies to every store found from now on.".to_string(),
+            Some(why) => format!("It applies to every store found from now on; it was not applied to today's stores: {why}"),
+        }
+    };
+    let target = draft.kind.page();
+    Ok(ActionExecutionResult {
+        data_for_llm: format!(
+            "Saved the {} rule \"{}\" ({rule_id}). {what_now}",
+            draft.kind.as_str(),
+            draft.name
+        ),
+        row_count: 1,
+        citation: rule_citation(&draft.name),
+        card: Some(result_card(
+            "Rule saved",
+            &draft.name,
+            card_kinds::DATA_SECURITY_RULE,
+            vec![Sentence::plain(card_lines::RULE_SAVED)],
+            Some(&target),
+        )),
+        citation_target: Some(target),
+    })
 }
 
 #[cfg(test)]
@@ -1289,16 +1440,27 @@ mod tests {
             .unwrap_or_default()
             .contains("is not a region"));
 
-        let lookaround = parse_rule_draft(&json!({
-            "kind": "owner",
-            "name": "Payments",
-            "nameRegexPattern": "(?=payments)",
-            "owners": ["Payments"]
-        }));
-        assert!(lookaround
+        let problem_of = |pattern: &str| {
+            parse_rule_draft(&json!({
+                "kind": "owner",
+                "name": "Payments",
+                "nameRegexPattern": pattern,
+                "owners": ["Payments"]
+            }))
             .as_ref()
             .and_then(rule_draft_pattern_problem)
-            .unwrap_or_default()
-            .contains("backreference or a lookaround"));
+        };
+        // What the engine cannot run is said; what it runs as JavaScript is taken.
+        for pattern in ["(payments)-\\1", "(?x) payments", "payments["] {
+            assert!(
+                problem_of(pattern)
+                    .unwrap_or_default()
+                    .contains("is not a regular expression OneUptime can run"),
+                "{pattern}"
+            );
+        }
+        for pattern in ["^payments-", "payments(?=-eu)", "pay\\-ments"] {
+            assert_eq!(problem_of(pattern), None, "{pattern}");
+        }
     }
 }

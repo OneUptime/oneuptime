@@ -7,9 +7,13 @@ use super::gates::{
     ActionRefusal, PreparedAction,
 };
 use super::rows::serialize_rows;
-use super::words::{asks_because, changes, quoted, titles, CitationTarget};
+use super::words::{
+    asks_because, card_kinds, card_lines, changes, proposal_citation, proposals_citation, quoted,
+    result_card, titles, CitationTarget,
+};
 use super::{DECIDE_DATA_SECURITY_PROPOSAL, QUERY_DATA_SECURITY_PROPOSALS};
 use crate::data_security::ai::input::{customer_text, Marks, MAX_ISSUE_VALUE_LENGTH};
+use crate::data_security::ai::proposal_actions::{approve, dismiss, ApproveAsk};
 use crate::data_security::risk::Sensitivity;
 use ou_ai::setup_actions::words::{Sentence, SentenceValue};
 use ou_database_agent::js::utf16_prefix;
@@ -28,9 +32,12 @@ const MAX_UNPLACED_LOCATION_LENGTH: usize = 500;
 
 /// Schema keys allowed for `query_data_security_proposals`.
 pub const QUERY_PROPOSALS_SCHEMA_KEYS: &[&str] = &["which", "dataSecurityIssueId", "limit"];
-/// Schema keys allowed for `decide_data_security_proposal`.
-pub const DECIDE_PROPOSAL_SCHEMA_KEYS: &[&str] =
-    &["dataSecurityAiProposalId", "decision", "reason"];
+
+/// Where the prepare keeps the plan the card shows, on the call: one that changed since is refused.
+/// The model never writes it (its schema does not take it).
+const PLAN_FINGERPRINT_KEY: &str = "expectedPlanFingerprint";
+/// A data type OneUptime AI found: a person adds it on its form, or turns it down here.
+const ADD_DATA_TYPE: &str = "AddDataType";
 
 /// Default dismissal reason for an `AddDataType` proposal (`NOT_A_DATA_TYPE_REASON`).
 pub const NOT_A_DATA_TYPE_REASON: &str = "Not a data type.";
@@ -425,9 +432,16 @@ pub async fn execute_query_proposals(
     let mut query = Map::new();
     query.insert("projectId".to_string(), json!(ctx.project_id.to_string()));
     query.insert("status".to_string(), json!("Proposed"));
-    if is_data_types {
-        query.insert("kind".to_string(), json!("AddDataType"));
-    }
+    // The data types a person decides on in Settings > Data Types, or everything but them: asked
+    // of the database, so that a list of ten is not ten less the data types among them.
+    query.insert(
+        "kind".to_string(),
+        if is_data_types {
+            json!(ADD_DATA_TYPE)
+        } else {
+            json!({ "_type": "NotEqual", "value": ADD_DATA_TYPE })
+        },
+    );
     if let Some(id) = issue_id {
         query.insert("dataSecurityIssueId".to_string(), json!(id.to_string()));
     }
@@ -449,18 +463,9 @@ pub async fn execute_query_proposals(
         )
         .await?;
 
-    let listed: Vec<&PgRow> = if is_data_types {
-        found.rows.iter().collect()
-    } else {
-        found
-            .rows
-            .iter()
-            .filter(|row| row_str(row, "kind") != "AddDataType")
-            .collect()
-    };
-
-    let rows: Vec<Value> = listed
-        .into_iter()
+    let rows: Vec<Value> = found
+        .rows
+        .iter()
         .map(|row| {
             if is_data_types {
                 if let Some(plan) = parse_data_type_proposal_plan(row.get("plan")) {
@@ -478,7 +483,7 @@ pub async fn execute_query_proposals(
             "status".to_string(),
             json!({ "_type": "Includes", "value": ["Proving"] }),
         );
-        count_query.insert("kind".to_string(), json!("AddDataType"));
+        count_query.insert("kind".to_string(), json!(ADD_DATA_TYPE));
         ctx.service
             .count_by(table, count_query, None, ctx.props, false)
             .await?
@@ -510,11 +515,14 @@ pub async fn execute_query_proposals(
 
     Ok(ActionExecutionResult {
         data_for_llm,
+        row_count: row_maps.len(),
+        citation: proposals_citation(row_maps.len()),
         citation_target: Some(if is_data_types {
             CitationTarget::data_types_page()
         } else {
             CitationTarget::ai_page()
         }),
+        card: None,
     })
 }
 
@@ -552,12 +560,25 @@ fn read_reason(args: &Map<String, Value>) -> String {
     utf16_prefix(&collapsed, MAX_DISMISS_REASON_LENGTH).to_string()
 }
 
+fn is_data_type(proposal: &PgRow) -> bool {
+    row_str(proposal, "kind") == ADD_DATA_TYPE
+}
+
+/// The page a proposal is decided on.
+fn page_of(proposal: &PgRow) -> CitationTarget {
+    if is_data_type(proposal) {
+        CitationTarget::data_types_page()
+    } else {
+        CitationTarget::ai_page()
+    }
+}
+
 fn reason_for(args: &Map<String, Value>, proposal: Option<&PgRow>) -> String {
     let given = read_reason(args);
     if !given.is_empty() {
         return given;
     }
-    if proposal.is_some_and(|p| row_str(p, "kind") == "AddDataType") {
+    if proposal.is_some_and(is_data_type) {
         NOT_A_DATA_TYPE_REASON.to_string()
     } else {
         String::new()
@@ -626,7 +647,7 @@ pub async fn prepare_decide_proposal(
     }
     let fingerprint = row_str(&proposal, "planFingerprint");
     if decision == ProposalDecision::Approve && !fingerprint.is_empty() {
-        next_args.insert("expectedPlanFingerprint".to_string(), json!(fingerprint));
+        next_args.insert(PLAN_FINGERPRINT_KEY.to_string(), json!(fingerprint));
     }
 
     let title_str = row_str(&proposal, "title");
@@ -642,12 +663,6 @@ pub async fn prepare_decide_proposal(
         ProposalDecision::Dismiss => Sentence::plain(changes::DISMISS_PROPOSAL),
     };
 
-    let button_page = if row_str(&proposal, "kind") == "AddDataType" {
-        CitationTarget::data_types_page()
-    } else {
-        CitationTarget::ai_page()
-    };
-
     Ok(PreparedAction {
         arguments: next_args,
         title: Some(build_decide_title(
@@ -661,7 +676,9 @@ pub async fn prepare_decide_proposal(
             costs: Vec::new(),
             asks_because: Some(Sentence::plain(asks_because::PROPOSAL)),
         }),
-        button_page: Some(button_page),
+        button_page: Some(page_of(&proposal)),
+        named_arguments: &["dataSecurityAiProposalId"],
+        described_arguments: &["decision", "reason"],
     })
 }
 
@@ -692,8 +709,7 @@ pub async fn check_decide_proposal(
         ))));
     }
 
-    let kind = row_str(&proposal, "kind");
-    if decision == ProposalDecision::Approve && kind == "AddDataType" {
+    if decision == ProposalDecision::Approve && is_data_type(&proposal) {
         return Ok(Some(ActionRefusal::told(
             "Nothing proposed: a data type OneUptime AI found is added on its form, in Data Security > Settings > Data Types, where the person tests it before saving it. Tell them to press Add Data Type there; here it can only be turned down.",
         )));
@@ -706,6 +722,90 @@ pub async fn check_decide_proposal(
     }
 
     Ok(None)
+}
+
+/// Approves the proposal, or turns it down, with the buttons' own server code, as the person: each
+/// takes the permission the change itself takes (`DecideDataSecurityProposalTool.execute`).
+pub async fn execute_decide_proposal(
+    args: &Map<String, Value>,
+    ctx: &ActionContext<'_>,
+) -> Result<ActionExecutionResult, DbError> {
+    let proposal_id = arg_uuid(args, "dataSecurityAiProposalId");
+    let decision = ProposalDecision::parse(args);
+    let (Some(proposal_id), Some(decision)) = (proposal_id, decision) else {
+        return Err(DbError::BadData(format!(
+            "Pass a proposal's dataSecurityAiProposalId (from {QUERY_DATA_SECURITY_PROPOSALS}) and decision \"approve\" or \"dismiss\"."
+        )));
+    };
+    let proposal = read_proposal_for_person(proposal_id, ctx).await?;
+    if decision == ProposalDecision::Approve && proposal.as_ref().is_some_and(is_data_type) {
+        return Err(DbError::BadData(
+            "A data type OneUptime AI found is added on its form, in Data Security > Settings > Data Types."
+                .to_string(),
+        ));
+    }
+
+    let dashboard = ctx.dashboard();
+    let press = ctx.press(&dashboard);
+    let id = json!(proposal_id.to_string());
+    let answer = match decision {
+        ProposalDecision::Approve => {
+            let ask = ApproveAsk {
+                proposal_id: id,
+                expected_plan_fingerprint: args.get(PLAN_FINGERPRINT_KEY).cloned(),
+                ..ApproveAsk::default()
+            };
+            approve(&press, &ask).await?
+        }
+        ProposalDecision::Dismiss => {
+            let reason = json!(reason_for(args, proposal.as_ref()));
+            dismiss(&press, &id, Some(&reason)).await?
+        }
+    };
+    let status = answer
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let waits_for_second_approval = answer
+        .get("waitsForSecondApproval")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let title = proposal
+        .as_ref()
+        .map(|row| row_str(row, "title"))
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| proposal_id.to_string());
+    let (done, line) = match decision {
+        ProposalDecision::Dismiss => ("Dismissed", card_lines::PROPOSAL_DISMISSED),
+        ProposalDecision::Approve if waits_for_second_approval => {
+            ("Approved", card_lines::PROPOSAL_WAITS_FOR_SECOND_APPROVAL)
+        }
+        ProposalDecision::Approve => ("Approved", card_lines::PROPOSAL_APPLIED),
+    };
+    let target = proposal
+        .as_ref()
+        .map_or_else(CitationTarget::ai_page, page_of);
+    Ok(ActionExecutionResult {
+        data_for_llm: format!(
+            "{done} OneUptime AI's proposal \"{title}\": it is now {status}.{}",
+            if waits_for_second_approval {
+                " This project asks two people to approve a riskier change: it waits for a second person, who approves it on Data Security > AI."
+            } else {
+                ""
+            }
+        ),
+        row_count: 1,
+        citation: proposal_citation(&title),
+        card: Some(result_card(
+            done,
+            &title,
+            card_kinds::DATA_SECURITY_PROPOSAL,
+            vec![Sentence::plain(line)],
+            Some(&target),
+        )),
+        citation_target: Some(target),
+    })
 }
 
 #[cfg(test)]
