@@ -6,10 +6,10 @@
 use async_trait::async_trait;
 use ou_runbook::{
     code_agent_tool_definitions, run_command_tool_definition, workspace_tool_definitions,
-    CodeAgentError, CodeAgentServer, CodeAgentWorkspaceGuard, CodeFixTaskContext, CodeFixTaskType,
-    InHouseCodeAgent, LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition,
-    OpenPullRequestRequest, ReproductionStateMachine, RunnerSandboxConfig, RunnerSandboxDriver,
-    SecretRedactor, WorkspaceToolRuntime, CODE_AGENT_BEGIN,
+    CodeAgentError, CodeAgentServer, CodeFixTaskContext, CodeFixTaskType, InHouseCodeAgent,
+    LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition, OpenPullRequestRequest,
+    ReproductionStateMachine, RunnerSandboxConfig, RunnerSandboxDriver, SecretRedactor,
+    WorkingCopy, WorkspaceToolRuntime, CODE_AGENT_BEGIN,
 };
 use ou_testkit::tool_schemas::lists_without_items;
 use parking_lot::Mutex;
@@ -161,12 +161,12 @@ fn repository() -> Result<TempDir, Box<dyn std::error::Error>> {
     Ok(dir)
 }
 
-fn runtime(dir: &Path) -> Result<WorkspaceToolRuntime, CodeAgentError> {
-    Ok(WorkspaceToolRuntime::new(
-        CodeAgentWorkspaceGuard::new(dir)?,
+async fn runtime(dir: &Path) -> Result<WorkspaceToolRuntime, CodeAgentError> {
+    WorkspaceToolRuntime::new(
+        WorkingCopy::open(dir).await?,
         RunnerSandboxDriver::new(RunnerSandboxConfig::default()),
         Arc::new(SecretRedactor::new()),
-    ))
+    )
 }
 
 async fn call(runtime: &mut WorkspaceToolRuntime, name: &str, args: Value) -> (String, bool) {
@@ -311,7 +311,7 @@ async fn the_model_gets_nodes_system_prompt_and_tools() -> TestResult {
     let outcome = agent(server.clone())
         .run_with_prompt(
             &context(),
-            dir.path(),
+            &WorkingCopy::open(dir.path()).await?,
             "Fix the checkout total: it skips the tax.",
         )
         .await?;
@@ -348,7 +348,7 @@ async fn the_model_gets_nodes_system_prompt_and_tools() -> TestResult {
 async fn read_edit_and_write_take_nodes_arguments() -> TestResult {
     let dir = repository()?;
     fs::write(dir.path().join("five.txt"), "a\nb\nc\nd\ne\n")?;
-    let mut rt = runtime(dir.path())?;
+    let mut rt = runtime(dir.path()).await?;
 
     let (window, err) = call(
         &mut rt,
@@ -448,7 +448,7 @@ async fn read_edit_and_write_take_nodes_arguments() -> TestResult {
 #[tokio::test]
 async fn listing_finding_and_searching_take_nodes_arguments() -> TestResult {
     let dir = repository()?;
-    let mut rt = runtime(dir.path())?;
+    let mut rt = runtime(dir.path()).await?;
     let (listed, _) = call(&mut rt, "list_directory", json!({ "depth": 2 })).await;
     assert_eq!(
         listed,
@@ -525,7 +525,7 @@ async fn listing_finding_and_searching_take_nodes_arguments() -> TestResult {
 #[tokio::test]
 async fn git_reads_with_nodes_actions_and_never_writes() -> TestResult {
     let dir = repository()?;
-    let mut rt = runtime(dir.path())?;
+    let mut rt = runtime(dir.path()).await?;
     let (status, _) = call(&mut rt, "git", json!({ "action": "status" })).await;
     assert!(
         status.contains(" M src/app.ts") && status.contains("?? src/new.ts"),
@@ -586,7 +586,9 @@ async fn git_reads_with_nodes_actions_and_never_writes() -> TestResult {
 async fn long_outputs_plans_and_command_time_limits_work_as_described() -> TestResult {
     let dir = repository()?;
     // Ten seconds: room for a loaded machine to finish what is asked to finish.
-    let mut rt = runtime(dir.path())?.with_command_timeout(Duration::from_secs(10));
+    let mut rt = runtime(dir.path())
+        .await?
+        .with_command_timeout(Duration::from_secs(10));
 
     // A long output shows its start and its end; read_tool_output reads the rest.
     let (shown, err) = call(
@@ -682,7 +684,7 @@ async fn the_run_keeps_the_limits_the_server_says_with_each_answer() -> TestResu
         replies.push_back(reply("Final.", vec![], None));
     }
     let outcome = agent(server.clone())
-        .run_with_prompt(&context(), dir.path(), "Fix it.")
+        .run_with_prompt(&context(), &WorkingCopy::open(dir.path()).await?, "Fix it.")
         .await?;
     let sent = server.sent.lock();
     assert_eq!(sent.len(), 3);
@@ -731,7 +733,7 @@ async fn a_run_out_of_time_answers_once_more_and_says_so() -> TestResult {
         .lock()
         .push_back(reply("What I did so far.", vec![], None));
     let outcome = agent(server.clone())
-        .run_with_prompt(&context(), dir.path(), "Fix it.")
+        .run_with_prompt(&context(), &WorkingCopy::open(dir.path()).await?, "Fix it.")
         .await?;
     let sent = server.sent.lock();
     assert_eq!(sent.len(), 2);

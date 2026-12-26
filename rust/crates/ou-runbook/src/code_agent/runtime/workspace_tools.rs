@@ -6,6 +6,7 @@ use super::*;
 /// `RunnerSandboxDriver`, taking the arguments Node's tools take (`code_agent_tools`).
 #[derive(Debug)]
 pub struct WorkspaceToolRuntime {
+    pub(super) copy: WorkingCopy,
     pub(super) guard: CodeAgentWorkspaceGuard,
     pub(super) sandbox: RunnerSandboxDriver,
     pub(super) redactor: Arc<SecretRedactor>,
@@ -20,14 +21,15 @@ pub struct WorkspaceToolRuntime {
 }
 
 impl WorkspaceToolRuntime {
-    /// Creates a new workspace tool runtime.
+    /// The tools of the repository in `copy`; refused when its folder is no workspace.
     pub fn new(
-        guard: CodeAgentWorkspaceGuard,
+        copy: WorkingCopy,
         sandbox: RunnerSandboxDriver,
         redactor: Arc<SecretRedactor>,
-    ) -> Self {
-        Self {
-            guard,
+    ) -> Result<Self, CodeAgentError> {
+        Ok(Self {
+            guard: CodeAgentWorkspaceGuard::new(copy.path())?,
+            copy,
             sandbox,
             redactor,
             saved_outputs: HashMap::new(),
@@ -38,7 +40,7 @@ impl WorkspaceToolRuntime {
             read_files: HashSet::new(),
             command_max_seconds: command_max_seconds(None, None),
             run_deadline: None,
-        }
+        })
     }
 
     /// The longest a command the model runs may take: the project's Time Limit per
@@ -74,7 +76,7 @@ impl WorkspaceToolRuntime {
     /// Every changed or new path of the workspace, as git lists them; none where it is no
     /// git repository.
     pub(super) async fn dirty_paths(&self) -> Option<Vec<String>> {
-        match git_changed_files(self.guard.root(), &self.redactor).await {
+        match git_changed_files(&self.copy, &self.redactor).await {
             Ok(paths) => Some(paths),
             Err(error) => {
                 tracing::debug!("Could not list the workspace's changes: {error}");
@@ -127,13 +129,9 @@ impl WorkspaceToolRuntime {
             "edit_file" => self.tool_edit_file(args, repro),
             "delete_file" => self.tool_delete_file(args, repro),
             "move_file" => self.tool_move_file(args, repro),
-            "list_directory" => crate::code_agent_tools::list_directory(&self.guard, args),
-            "find_files" => crate::code_agent_tools::find_files(&self.guard, args),
-            "search_files" => crate::code_agent_tools::search_files(&self.guard, args),
+            "list_directory" | "find_files" | "search_files" => self.tool_files(name, args).await,
             "git" => self.tool_git(args).await,
-            "read_tool_output" => {
-                crate::code_agent_tools::read_tool_output(&self.saved_outputs, args)
-            }
+            "read_tool_output" => read_tool_output(&self.saved_outputs, args),
             "update_plan" => self.tool_update_plan(args),
             "ask_question" => {
                 if !allows_ask_question {
@@ -283,32 +281,22 @@ impl WorkspaceToolRuntime {
         ))
     }
 
+    /// The tools that go through the repository's files.
+    async fn tool_files(&self, name: &str, args: &Value) -> Result<String, CodeAgentError> {
+        let files = repository_files(&self.copy, &self.redactor).await?;
+        match name {
+            "list_directory" => list_directory(&self.guard, &files, args),
+            "find_files" => find_files(&self.guard, &files, args),
+            _ => search_files(&self.guard, &files, args),
+        }
+    }
+
     pub(super) async fn tool_git(&self, args: &Value) -> Result<String, CodeAgentError> {
-        let (command, untracked) = crate::code_agent_tools::git_command(args)?;
-        let timeout =
-            Duration::from_secs(default_command_timeout_seconds(self.command_max_seconds));
-        let mut cmd = Command::new("git");
-        cmd.args(&command).current_dir(self.guard.root());
-        let res = run_command_with_timeout(cmd, timeout, &self.redactor, None).await?;
-        if res.timed_out {
-            return Err(CodeAgentError::WorkspaceRefused(format!(
-                "git was stopped after {}.",
-                describe_command_timeout(timeout)
-            )));
-        }
-        if res.exit_code != Some(0) {
-            return Err(CodeAgentError::WorkspaceRefused(format!(
-                "git failed: {}",
-                res.output.trim()
-            )));
-        }
-        let mut out = res.output.trim_end().to_string();
+        let (command, untracked) = git_command(&self.guard, args)?;
+        let mut out = self.show_git(&command).await?;
         if let Some(list) = untracked {
-            let mut cmd = Command::new("git");
-            cmd.args(&list).current_dir(self.guard.root());
-            let listed = run_command_with_timeout(cmd, timeout, &self.redactor, None).await?;
-            let new_files = listed.output.trim();
-            if listed.exit_code == Some(0) && !new_files.is_empty() {
+            let new_files = self.show_git(&list).await?;
+            if !new_files.is_empty() {
                 out.push_str(&format!(
                     "\n\nNew files (git diff does not show them; read them with read_file):\n{new_files}"
                 ));
@@ -316,6 +304,34 @@ impl WorkspaceToolRuntime {
         }
         if out.trim().is_empty() {
             out = "(git showed nothing.)".to_string();
+        }
+        Ok(out)
+    }
+
+    /// What the git command of `args`, which only reads, shows.
+    async fn show_git(&self, args: &[String]) -> Result<String, CodeAgentError> {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let shown = self
+            .copy
+            .read(&args, GIT_DEFAULT_TIMEOUT, MAX_SANDBOX_COMMAND_OUTPUT_BYTES)
+            .await;
+        if shown.timed_out {
+            return Err(CodeAgentError::WorkspaceRefused(format!(
+                "git was stopped after {}. Narrow it with path, or fewer commits.",
+                describe_command_timeout(GIT_DEFAULT_TIMEOUT)
+            )));
+        }
+        if shown.exit_code != Some(0) && !shown.is_cut {
+            return Err(CodeAgentError::WorkspaceRefused(format!(
+                "git failed: {}",
+                shown.stderr
+            )));
+        }
+        let mut out = String::from_utf8_lossy(&shown.stdout)
+            .trim_end()
+            .to_string();
+        if shown.is_cut {
+            out.push_str("\n[The output went past what is kept and was stopped; narrow it with path, stat or fewer commits.]");
         }
         Ok(out)
     }

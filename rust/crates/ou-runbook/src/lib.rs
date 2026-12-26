@@ -32,6 +32,7 @@ mod mcp_http;
 mod mcp_proxy;
 mod mcp_stdio;
 pub mod pg_store;
+mod runner_git;
 pub mod runner_runtime;
 pub mod server_api;
 pub mod ssh_step;
@@ -130,6 +131,7 @@ pub use pg_store::{
     sha256_hex, AiAgentTable, PgRunbookServerState, PgRunbookStore, PgRunbookStoreError,
     PresentedIngestKey, StepRunnerResolution,
 };
+pub use runner_git::WorkingCopy;
 pub use runner_runtime::{
     build_metrics_router, compute_next_poll_delay_ms, is_retryable_ingest_status,
     poll_code_fix_work_once, resolve_effective_capabilities, result_submit_backoff,

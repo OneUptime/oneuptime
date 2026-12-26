@@ -54,6 +54,7 @@ mod runner_bash_step_tests;
 mod runner_config_tests;
 mod runner_debug_output_tests;
 mod runner_environment_tests;
+mod runner_git_tests;
 mod runner_ingest_answers_tests;
 mod runner_ingest_client_tests;
 mod runner_job_lifecycle_tests;
