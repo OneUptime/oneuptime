@@ -14,6 +14,7 @@
 use super::table_health_ingest::WatchedTableRoom;
 use async_trait::async_trait;
 use ou_config::{parse_number_env_var, ConfigWarning, EnvSource};
+use ou_telemetry::IngestionKeyError;
 use serde_json::{json, Number, Value};
 use sqlx::{PgExecutor, PgPool};
 use std::fmt;
@@ -207,6 +208,12 @@ pub async fn project_ids_to_count(pool: &PgPool) -> Result<Vec<Uuid>, sqlx::Erro
 pub trait PaysAsItGoes: Send + Sync + fmt::Debug {
     /// Whether `project_id` may be charged now; an error when that could not be read.
     async fn can_use_pay_as_you_go(&self, project_id: Uuid) -> Result<bool, String>;
+
+    /// The same for somebody who waits for the answer: a no is never an earlier one, so that a
+    /// payment method added a moment ago counts.
+    async fn can_use_pay_as_you_go_now(&self, project_id: Uuid) -> Result<bool, String> {
+        self.can_use_pay_as_you_go(project_id).await
+    }
 }
 
 #[async_trait]
@@ -218,6 +225,14 @@ impl PaysAsItGoes for ou_telemetry::PgBillingProjectAdmission {
         )
         .await
         .map_err(|error| error.to_string())
+    }
+
+    async fn can_use_pay_as_you_go_now(&self, project_id: Uuid) -> Result<bool, String> {
+        match self.require_live(&project_id.to_string()).await {
+            Ok(()) => Ok(true),
+            Err(IngestionKeyError::PaymentRequired(_)) => Ok(false),
+            Err(error) => Err(error.to_string()),
+        }
     }
 }
 

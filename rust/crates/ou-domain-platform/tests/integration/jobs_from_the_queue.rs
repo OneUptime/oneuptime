@@ -294,6 +294,7 @@ impl Server {
             subscription_plans: Vec::new(),
             free_plan_active_monitor_limit: 0,
             blocks_private_addresses: true,
+            pays_as_it_goes: None,
         };
         let tool = json!({ "source": "OpsGenie", "region": "US", "apiKey": "a-made-up-key" });
         let person = self.person.to_string();

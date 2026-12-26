@@ -34,7 +34,7 @@ async fn read(pool: &PgPool, query: &'static str) -> Result<Vec<String>, sqlx::E
 
 /// What Statuspage has: the page "acme" with `parts`, such as `Web / Shop` or `Docs`, each of
 /// them a component whose id is its name.
-fn acme(parts: &[&str]) -> ToolImportSnapshot {
+pub(crate) fn acme(parts: &[&str]) -> ToolImportSnapshot {
     let mut snapshot = ToolImportSnapshot::empty(
         ToolImportSource::AtlassianStatuspage,
         "2026-01-05T09:00:00.000Z".to_string(),

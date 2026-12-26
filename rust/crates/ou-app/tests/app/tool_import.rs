@@ -33,6 +33,7 @@ mod atlassian_statuspage;
 mod better_stack;
 mod grafana_on_call;
 mod incident_io;
+mod payment_method;
 mod pingdom;
 mod splunk_on_call;
 mod status_cake;

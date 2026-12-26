@@ -24,6 +24,7 @@ use super::types::{
     ToolImportSource, TOOL_IMPORT_MAX_API_KEY_LENGTH, TOOL_IMPORT_MAX_REQUESTS,
     TOOL_IMPORT_MAX_UPLOAD_BYTES, TOOL_IMPORT_READ_TIMEOUT_MS, TOOL_IMPORT_REVIEW_EXPIRES_AFTER_MS,
 };
+use crate::data_observability::watched_tables::PaysAsItGoes;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
@@ -87,6 +88,9 @@ pub struct RunSettings {
     /// (`DataSourceEgressGuard.shouldBlockPrivateAddresses`). Where it may, a
     /// given address may be plain http too (`allowsPlainHttpAddress`).
     pub blocks_private_addresses: bool,
+    /// How a project's way to pay is read, which its checked monitors need;
+    /// none where billing is off.
+    pub pays_as_it_goes: Option<Arc<dyn PaysAsItGoes>>,
 }
 
 impl std::fmt::Debug for RunSettings {
@@ -94,6 +98,7 @@ impl std::fmt::Debug for RunSettings {
         f.debug_struct("RunSettings")
             .field("billing_enabled", &self.billing_enabled)
             .field("blocks_private_addresses", &self.blocks_private_addresses)
+            .field("pays_as_it_goes", &self.pays_as_it_goes)
             .finish_non_exhaustive()
     }
 }

@@ -806,12 +806,7 @@ pub fn register_executors_with_ai(
             deps.clone(),
         )),
     );
-    registry.register_job(
-        "ToolImport:RunToolImport",
-        Arc::new(tool_import::worker::RunToolImportExecutor::new(
-            deps.clone(),
-        )),
-    );
+    tool_import::worker::register_run_job(registry, deps, None);
     registry.register_job(
         "ToolImport:SweepStaleToolImports",
         Arc::new(tool_import::worker::SweepToolImportsExecutor::new(
