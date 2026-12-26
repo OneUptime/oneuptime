@@ -2528,7 +2528,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // Project SAML refuses master admin on self-hosted (403) & NoRoom seat limit (403) & NoTeams (400)
+    // Project SAML refuses master admin on self-hosted (403) & NoTeams (400)
     let idp_kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa")?;
     let idp_cert = build_self_signed_rsa_x509_pem(&idp_kp, "idp.example.com")?;
     let proj_full = Uuid::new_v4().to_string();
@@ -2578,7 +2578,8 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         String::from_utf8_lossy(&body).contains("We could not sign you in with single sign-on.")
     );
 
-    // Fill the 1 seat, then verify the 2nd newcomer gets HTML "No room in this project." (#14488 #6 & #12)
+    // Two newcomers join a project whose row has one seat: a server that bills nobody holds
+    // nobody to a plan.
     let first_seat_xml = sign_saml_assertion_xml(
         &idp_kp,
         &idp_cert,
@@ -2596,7 +2597,6 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         .await?;
     assert_eq!(st, StatusCode::FOUND);
 
-    // Seat limit -> NoRoom -> HTML page (#14488 #6)
     let full_xml = sign_saml_assertion_xml(
         &idp_kp,
         &idp_cert,
@@ -2605,15 +2605,14 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         "newseat@example.com",
         None,
     )?;
-    let (st, _, body) = app
+    let (st, _, _) = app
         .post_form(
             &format!("/api/identity/idp-login/{proj_full}/{sso_full}"),
             &[("SAMLResponse", &STANDARD.encode(&full_xml))],
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert!(String::from_utf8_lossy(&body).contains("No room in this project."));
+    assert_eq!(st, StatusCode::FOUND);
 
     // Private resource negative branches: require_sign_in=false, allow_password_sign_in=false, wrong password
     let no_signin_id = Uuid::new_v4().to_string();

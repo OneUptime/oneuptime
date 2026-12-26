@@ -23,6 +23,7 @@ mod r2_nothing_secret_is_printed;
 mod r2_reauth_webauthn;
 mod r2_sso_saml_sign_out;
 mod r2_sso_slo_request_id;
+mod seats_pg;
 mod session_audit_pg;
 mod sign_in_attempts_counted;
 mod wave3f_sso_and_leave_cleanup;
