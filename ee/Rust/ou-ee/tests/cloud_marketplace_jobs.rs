@@ -56,7 +56,7 @@ use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
 use ou_notifications::project_messaging::{
     check_project_channel_gate_with_notice, register_auto_recharge_handler, ChannelGateOutcome,
-    PaidMessagingChannel,
+    MessageForProject, PaidMessagingChannel,
 };
 use ou_notifications::slack::SlackClient;
 use ou_notifications::sms_or_call_auto_recharge::SmsOrCallAutoRecharge;
@@ -1377,8 +1377,14 @@ async fn what_a_project_adds_to_its_balances_is_on_its_marketplaces_next_bill() 
             .execute(&pool)
             .await?;
             let url = "https://oneuptime.example.com";
-            let page =
-                check_project_channel_gate_with_notice(&pool, project, channel, 5, true, None, url);
+            let message = MessageForProject {
+                channel,
+                cost_cents: 5,
+                should_charge: true,
+                to: "+14155550100",
+                said: None,
+            };
+            let page = check_project_channel_gate_with_notice(&pool, project, &message, None, url);
             assert_eq!(page.await?, ChannelGateOutcome::Allowed, "{name}");
         }
         assert_eq!(ai.recharge_if_balance_is_low(project, None).await?, 3_000);

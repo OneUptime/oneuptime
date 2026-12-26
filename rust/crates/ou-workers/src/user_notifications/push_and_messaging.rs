@@ -12,6 +12,7 @@ use ou_notifications::messaging_push::{
 // A project's paid messaging - its channel switches, its balance and what each message costs -
 // which the Notification service's internal send routes and the workflows check too.
 use super::*;
+use ou_notifications::project_messaging::MessageForProject;
 use ou_notifications::project_messaging::{deduct_project_messaging_balance, PaidMessagingChannel};
 use ou_notifications::push_receipts::{ExpoPushReceiptQueue, PendingExpoPushReceipt};
 use ou_notifications::push_support::{
@@ -344,10 +345,15 @@ impl ChannelDispatcher {
         let cost_cents = self.costs.whatsapp_default_cents;
         let should_charge = self.billing_enabled;
 
-        let channel = PaidMessagingChannel::WhatsApp;
-        if let Some((log_status, not_sent)) = self
-            .held_for_project(channel, cost_cents, should_charge, about, delivery)
-            .await
+        let said = logged_text(rendered_preview, about);
+        let message = MessageForProject {
+            channel: PaidMessagingChannel::WhatsApp,
+            cost_cents,
+            should_charge,
+            to: to_number,
+            said: Some(&said),
+        };
+        if let Some((log_status, not_sent)) = self.held_for_project(&message, about, delivery).await
         {
             return self
                 .unsent_whatsapp(to_number, rendered_preview, log_status, not_sent, about)
@@ -627,11 +633,15 @@ impl ChannelDispatcher {
         // Telegram is free by default unless a per-message cost is configured.
         let should_charge = self.billing_enabled && cost_cents > 0;
 
-        let channel = PaidMessagingChannel::Telegram;
-        if let Some((log_status, not_sent)) = self
-            .held_for_project(channel, cost_cents, should_charge, about, delivery)
-            .await
-        {
+        let held = MessageForProject {
+            channel: PaidMessagingChannel::Telegram,
+            cost_cents,
+            should_charge,
+            to: chat_id,
+            // Its text stays between the chat and the log.
+            said: None,
+        };
+        if let Some((log_status, not_sent)) = self.held_for_project(&held, about, delivery).await {
             return self
                 .unsent_telegram(chat_id, message_text, log_status, not_sent, about)
                 .await;

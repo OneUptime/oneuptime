@@ -24,7 +24,7 @@ use ou_wire::ExceptionCode;
 use serde_json::{json, Value};
 
 use super::{answers, body_wire_str, NotificationRouterState};
-use crate::project_messaging::{MessagingCostConfig, PaidMessagingChannel, SendHeld};
+use crate::project_messaging::{MessageForProject, MessagingCostConfig, SendHeld};
 
 /// The project a request body names a message for.
 pub(super) fn project_of(body: &Value) -> Option<String> {
@@ -67,26 +67,18 @@ pub(super) async fn refused_for_blocked_project(
     Some(blocked_answer(&reason, delivery, request_id))
 }
 
-/// Why a message on the paid `channel`, costing `cost_cents`, may not go out for the project the
-/// body names - its switch, its balance when `should_charge`, the project not there - its owners
-/// and its on-call page's notification told; `None` when it may go out.
+/// Why `message` may not go out for the project the body names - its switch, its balance when
+/// that pays for it, the project not there - its owners and its on-call page's notification told;
+/// `None` when it may go out.
 pub(super) async fn held_for_project(
     state: &NotificationRouterState,
     body: &Value,
-    channel: PaidMessagingChannel,
-    cost_cents: i32,
-    should_charge: bool,
+    message: &MessageForProject<'_>,
 ) -> Option<SendHeld> {
     let checks = state.project_sends.as_ref()?;
     let project = project_of(body)?;
     checks
-        .hold(
-            &project,
-            timeline_of(body).as_deref(),
-            channel,
-            cost_cents,
-            should_charge,
-        )
+        .hold(&project, timeline_of(body).as_deref(), message)
         .await
 }
 

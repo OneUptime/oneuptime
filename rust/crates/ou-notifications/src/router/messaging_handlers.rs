@@ -11,6 +11,7 @@ use crate::messaging_push::{
     TelegramMessage, WebhookCertificateCheck, WhatsAppDeliveryStatus, WhatsAppSending,
     TELEGRAM_NOT_REACHED,
 };
+use crate::project_messaging::MessageForProject;
 use crate::project_messaging::PaidMessagingChannel;
 use crate::router::stores::NewWebhookLog;
 use crate::rules::js_number;
@@ -97,15 +98,15 @@ pub(super) async fn handle_telegram_send(
     // Matches Node `TelegramService.ts:373` (`if (shouldChargeForMessage && messageCostInUSDCents > 0)`):
     // Telegram is free by default unless a per-message cost is configured.
     let should_charge = send_checks::is_billed(&state, false) && cost_cents > 0;
-    if let Some(held) = send_checks::held_for_project(
-        &state,
-        &body,
-        PaidMessagingChannel::Telegram,
+    let outgoing = MessageForProject {
+        channel: PaidMessagingChannel::Telegram,
         cost_cents,
         should_charge,
-    )
-    .await
-    {
+        to: &to,
+        // Its text stays between the chat and the log.
+        said: None,
+    };
+    if let Some(held) = send_checks::held_for_project(&state, &body, &outgoing).await {
         if let Some((status, why)) = send_checks::held_log(&held) {
             let log = message_log_of(&body, &to, &text, status, why.to_owned());
             keep_message_log(&state, MessageLog::Telegram, &log).await;
@@ -766,15 +767,14 @@ pub(super) async fn handle_whatsapp_send(
     // held it once it had the account to send with.
     let cost_cents = send_checks::costs(&state).whatsapp_default_cents;
     let should_charge = send_checks::is_billed(&state, false);
-    if let Some(held) = send_checks::held_for_project(
-        &state,
-        &body,
-        PaidMessagingChannel::WhatsApp,
+    let outgoing = MessageForProject {
+        channel: PaidMessagingChannel::WhatsApp,
         cost_cents,
         should_charge,
-    )
-    .await
-    {
+        to: &to,
+        said: Some(&logged_text),
+    };
+    if let Some(held) = send_checks::held_for_project(&state, &body, &outgoing).await {
         if let Some((status, why)) = send_checks::held_log(&held) {
             let mut log = message_log_of(&body, &to, &logged_text, status, why.to_owned());
             log.from = Some(phone_number_id.clone());
