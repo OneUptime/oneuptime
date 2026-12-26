@@ -49,6 +49,9 @@ pub(super) async fn ask_for_work(agent: Arc<AiAgent>, mut stop: watch::Receiver<
             }
             None => {
                 agent.note_answer(&identity, &answer);
+                if answer.kind != IngestOutcomeKind::Ok {
+                    agent.note_error(&answer.message);
+                }
                 claims.note(&answer, wait_seconds, sent, agent.pace.claim_every)
             }
         };

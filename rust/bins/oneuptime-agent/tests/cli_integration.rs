@@ -113,6 +113,55 @@ fn start_daemon(config: &Path) -> Result<Daemon, Box<dyn std::error::Error>> {
     Ok((child, lines))
 }
 
+/// An AI agent nobody set up stays up, so that its container does not start over and over again,
+/// and says what to set, a proxy nobody can use included. `LOG_LEVEL` says how much it logs
+/// besides.
+#[test]
+fn an_ai_agent_nobody_set_up_stays_up_and_says_what_to_set() -> TestResult {
+    for (level, says_more) in [("INFO", true), ("error", false), ("loud", true)] {
+        let mut agent = Command::new(BIN)
+            .env("LOG_LEVEL", level)
+            .env("HTTPS_PROXY", "://bad proxy")
+            .env_remove("RUST_LOG")
+            .args(["--collector", "resource-ai", "--no-health-server"])
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut lines = BufReader::new(agent.stderr.take().ok_or("stderr is piped")?).lines();
+        let mut log = String::new();
+        for line in lines.by_ref().map_while(Result::ok) {
+            log.push_str(&line);
+            log.push('\n');
+            if line.contains("It stays up (so the container does not restart in a loop)") {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let is_up = agent.try_wait()?.is_none();
+        let told = Command::new("kill")
+            .args(["-TERM", &agent.id().to_string()])
+            .status()?;
+        lines.for_each(drop);
+        let ended = agent.wait()?;
+        assert!(is_up && told.success() && ended.success(), "{ended}: {log}");
+        for said in [
+            "The proxy settings are not valid, so the agent connects to OneUptime directly.",
+            "ONEUPTIME_URL is not set. Set it",
+            "ONEUPTIME_SERVICE_TOKEN is set. Set one of them",
+            "ONEUPTIME_AI_AGENT_RESOURCE_TYPE is not set. Set it",
+        ] {
+            assert!(log.contains(said), "{said}: {log}");
+        }
+        assert_eq!(
+            log.contains("Starting the resource AI agent"),
+            says_more,
+            "{log}"
+        );
+        let is_wrong = log.contains("Invalid environment variable LOG_LEVEL=\"loud\"");
+        assert_eq!(is_wrong, level == "loud", "{log}");
+    }
+    Ok(())
+}
+
 /// Sends `signal` to a daemon and asserts it exits successfully.
 fn stop_daemon_with(signal: &str) -> TestResult {
     let dir = tempfile::tempdir()?;

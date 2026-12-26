@@ -22,6 +22,8 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
+pub use crate::ai_agent::status::AiAgentStatus;
+
 /// Prometheus `http_sd` scrape target group returned by `/scrape-targets`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScrapeTargetGroup {
@@ -95,7 +97,8 @@ pub struct HealthSnapshot {
     pub status: String,
     /// Whether the agent finished startup initialization.
     pub ready: bool,
-    /// Lifecycle phase (`"starting"`, `"registering"`, `"running"`, `"stopping"`).
+    /// Lifecycle phase (`"starting"`, `"running"`, `"stopping"`; an AI agent's `"misconfigured"`,
+    /// `"registering"`, `"connected"`).
     pub phase: String,
     /// Resolved cost engine base URL (`k8s-cost`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -147,6 +150,9 @@ pub struct HealthSnapshot {
     pub uptime_seconds: u64,
     /// Per-collector statuses.
     pub collectors: BTreeMap<String, CollectorHealth>,
+    /// What an AI agent says of itself besides.
+    #[serde(flatten)]
+    pub ai_agent: Option<AiAgentStatus>,
 }
 
 #[derive(Debug)]
@@ -176,6 +182,7 @@ struct InnerHealth {
     reasons: Vec<String>,
     collectors: BTreeMap<String, CollectorHealth>,
     scrape_targets: Vec<ScrapeTargetGroup>,
+    ai_agent: Option<AiAgentStatus>,
 }
 
 /// Thread-safe health and diagnostics state shared by collectors and the HTTP server.
@@ -214,6 +221,7 @@ impl HealthState {
                 reasons: Vec::new(),
                 collectors: BTreeMap::new(),
                 scrape_targets: Vec::new(),
+                ai_agent: None,
             }),
         }
     }
@@ -318,6 +326,11 @@ impl HealthState {
         self.inner.write().api_missing = missing;
     }
 
+    /// Changes what is said of the AI agent.
+    pub(crate) fn note_ai_agent(&self, note: impl FnOnce(&mut AiAgentStatus)) {
+        note(self.inner.write().ai_agent.get_or_insert_default());
+    }
+
     /// Updates a collector's individual status entry.
     pub fn set_collector_status(
         &self,
@@ -381,6 +394,7 @@ impl HealthState {
             reasons: guard.reasons.clone(),
             uptime_seconds,
             collectors: guard.collectors.clone(),
+            ai_agent: guard.ai_agent.clone(),
         }
     }
 }
@@ -535,6 +549,20 @@ mod tests {
         let status = resp.status();
         let bytes = resp.into_body().collect().await?.to_bytes();
         Ok((status, String::from_utf8(bytes.to_vec())?))
+    }
+
+    #[test]
+    fn only_an_ai_agent_says_whether_it_is_registered() -> Result<(), serde_json::Error> {
+        let health = HealthState::new("oneuptime-agent");
+        let status = serde_json::to_value(health.snapshot())?;
+        assert_eq!(status.get("registered"), None, "{status}");
+        health.note_ai_agent(|agent| agent.note_error("OneUptime does not answer."));
+        let status = serde_json::to_value(health.snapshot())?;
+        assert_eq!(status["registered"], false, "{status}");
+        assert_eq!(status["lastError"], "OneUptime does not answer.");
+        assert!(status["lastErrorAt"].is_string(), "{status}");
+        assert_eq!(status["phase"], "starting", "{status}");
+        Ok(())
     }
 
     #[tokio::test]

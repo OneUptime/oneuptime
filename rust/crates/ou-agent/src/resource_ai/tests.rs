@@ -1,4 +1,5 @@
 mod coverage;
+mod settings;
 
 use super::agent::run_resource_ai_loop;
 use super::job_tests::told_of_job;
@@ -1240,7 +1241,7 @@ async fn resource_ai_client_error_paths_gzip_fallback_and_command_failures(
     let bad_hdr = ResourceAiIngestClient::new(&format!("{base}/err"), "bad\nkey", http.clone());
     assert!(bad_hdr.register(&cfg, &[]).await.is_err());
 
-    // Collectors missing key fail cleanly
+    // Collectors without a key stay up until they are told to stop
     let res_col = ResourceAiCollector::new();
     assert_eq!(res_col.name(), "resource-ai");
     let host_col = HostAiCollector::new();
@@ -1261,7 +1262,7 @@ async fn resource_ai_client_error_paths_gzip_fallback_and_command_failures(
         http,
     };
     let (_tx, rx) = watch::channel(true);
-    assert!(res_col.run(ctx, rx).await.is_err());
+    res_col.run(ctx, rx).await?;
     Ok(())
 }
 
@@ -2759,19 +2760,6 @@ fn interval_env_vars_override_defaults_and_garbage_keeps_them() {
 }
 
 #[test]
-fn resource_identifier_falls_back_to_hostname_then_a_default() {
-    let named = ResourceAiConfig::from_env(
-        &EnvSource::from_pairs([("HOSTNAME", "box-1")]),
-        Some(AiResourceType::CephCluster),
-    );
-    assert_eq!(named.resource_identifier, "box-1");
-    assert_eq!(named.agent_id, "ou-resource-ai-box-1");
-
-    let unnamed = ResourceAiConfig::from_env(&EnvSource::new(), Some(AiResourceType::CephCluster));
-    assert_eq!(unnamed.resource_identifier, "default-resource");
-}
-
-#[test]
 fn a_host_that_no_setting_names_is_left_to_say_its_name_itself() {
     let host = |settings: &[(&str, &str)]| {
         let env = EnvSource::from_pairs(settings.iter().copied());
@@ -2790,7 +2778,6 @@ fn a_host_that_no_setting_names_is_left_to_say_its_name_itself() {
     assert_eq!(unnamed.agent_id, "ou-resource-ai-box-1");
     for setting in [
         "HOST_NAME",
-        "ONEUPTIME_HOST_NAME",
         "RESOURCE_IDENTIFIER",
         "ONEUPTIME_AI_AGENT_RESOURCE_NAME",
     ] {
@@ -3095,6 +3082,7 @@ async fn data_observability_rounds_run_while_the_agent_is_registered(
         agent_id: "agent-1".into(),
         agent_key: "key-1".into(),
         resource_id: None,
+        resource_name: None,
     }));
     wait_until(|| reported.lock().len() >= 2).await?;
     let first = reported.lock()[0].clone();
@@ -3331,19 +3319,6 @@ async fn a_database_agents_posture_says_what_its_executor_saw_of_the_database(
             }
         }
     }
-    // An agent without a look of its own reports what its configuration says.
-    let (base, state) = start_loop_fake(false).await?;
-    let mut cfg = loop_config(&base);
-    cfg.resource_type = None;
-    let (tx, rx) = watch::channel(false);
-    let ctx = loop_ctx(EnvSource::new())?;
-    let run = tokio::spawn(run_resource_ai_loop("resource-ai", cfg, ctx, rx));
-    wait_until(|| !state.lock().heartbeat_postures.is_empty()).await?;
-    tx.send(true)?;
-    joined(run).await??;
-    let posture = &state.lock().register_bodies[0]["posture"];
-    assert!(posture.get("reachable").is_none(), "{posture}");
-    assert!(posture["reportedAt"].is_string());
     Ok(())
 }
 
@@ -3690,23 +3665,29 @@ async fn a_cloud_agent_registers_nothing_until_it_knows_which_account_it_is_in(
         let env = EnvSource::from_pairs(all);
         let config = ResourceAiConfig::from_env(&env, Some(AWS));
         let (tx, rx) = watch::channel(false);
-        let run = run_resource_ai_loop("resource-ai", config, loop_ctx(env)?, rx);
-        Ok((tx, tokio::spawn(run)))
+        let ctx = loop_ctx(env)?;
+        let health = Arc::clone(&ctx.health);
+        let run = run_resource_ai_loop("resource-ai", config, ctx, rx);
+        Ok((tx, tokio::spawn(run), health))
     };
-    let (tx, run) = start(&[])?;
+    let (tx, run, health) = start(&[])?;
     let asked = "AWS_ACCOUNT_ID is not set, and the agent could not ask its cloud which AWS account it is in. Set it (or ONEUPTIME_AI_AGENT_RESOURCE_NAME) to the AWS account the agent serves. It asks again, less and less often, until it can.";
     wait_until(|| logs.text().is_ok_and(|text| text.contains(asked))).await?;
+    let problems = |health: &HealthState| health.snapshot().ai_agent.map(|now| now.config_problems);
+    assert_eq!(problems(&health), Some(vec![asked.to_string()]));
     tx.send(true)?;
     joined(run).await??;
     assert_eq!(state.lock().register_bodies, Vec::<Value>::new());
 
-    // An account named by anything but its id ends it at once, with the setting to correct.
-    let (_tx, run) = start(&[("AWS_ACCOUNT_ID", "production")])?;
-    let ended = joined(run).await?.err().ok_or("it must not run")?;
-    assert!(
-        matches!(&ended, AgentError::Config(ConfigError::InvalidValue { key, .. }) if key == "AWS_ACCOUNT_ID"),
-        "{ended}"
-    );
+    // An account named by anything but its id is said, with the setting to correct.
+    let (tx, run, health) = start(&[("AWS_ACCOUNT_ID", "production")])?;
+    wait_until(|| health.snapshot().phase == "misconfigured").await?;
+    let said = "AWS_ACCOUNT_ID=\"production\" is not an AWS account id (12 digits).";
+    let problems = problems(&health).unwrap_or_default();
+    assert!(problems.iter().any(|problem| problem.starts_with(said)));
+    assert!(logs.text()?.contains(said));
+    tx.send(true)?;
+    joined(run).await??;
     assert_eq!(state.lock().register_bodies, Vec::<Value>::new());
     Ok(())
 }

@@ -18,7 +18,7 @@ use ou_agent::config::{
     parse_collector_list, resolve_log_path, resolved_agent_version, AgentRuntimeConfig,
     CollectorKind, ConfigError, HostConfigFile, SUPPORTED_COLLECTORS,
 };
-use ou_agent::framework::{build_http_client_with_proxy, CollectorContext, CollectorRegistry};
+use ou_agent::framework::{build_shared_http_client, CollectorContext, CollectorRegistry};
 use ou_agent::health::{start_health_server, HealthState};
 use ou_agent::openstack_ai::{
     execute_openstack_guarded_command, format_resource_output, get_openstack_dry_run_command,
@@ -592,12 +592,20 @@ async fn stopping_takes_too_long(mut shutdown: watch::Receiver<bool>, limit: Opt
 /// and runs all requested collectors concurrently until `shutdown` fires.
 pub async fn run_daemon(
     collectors: Vec<CollectorKind>,
-    runtime: AgentRuntimeConfig,
-    env: EnvSource,
+    mut runtime: AgentRuntimeConfig,
+    mut env: EnvSource,
     start_health: bool,
     registry: &CollectorRegistry,
     shutdown: watch::Receiver<bool>,
 ) -> Result<(), String> {
+    let log = ou_runtime::log_filter_directives(env.get("RUST_LOG"), env.get("LOG_LEVEL"));
+    if let (_, Some(warning)) = log {
+        warn!("{warning}");
+    }
+    // The shared client first: it rejects a bad proxy, leaving the exporter (which
+    // builds its client from the same proxy) to fail only on its retry WAL.
+    let http =
+        build_shared_http_client(&collectors, &mut runtime, &mut env).map_err(|e| e.to_string())?;
     let mut otlp_cfg = OtlpExporterConfig::new(
         runtime.oneuptime_url.clone(),
         runtime.ingestion_key.clone().unwrap_or_default(),
@@ -607,17 +615,6 @@ pub async fn run_daemon(
     otlp_cfg.wal_dir = runtime.wal_dir.clone();
     otlp_cfg.wal_max_bytes = runtime.wal_max_bytes;
     otlp_cfg.max_retries = runtime.export_max_retries;
-
-    // The shared client first: it rejects a bad proxy, leaving the exporter (which
-    // builds its client from the same proxy) to fail only on its retry WAL.
-    let http = build_http_client_with_proxy(
-        runtime.http_proxy.as_deref(),
-        runtime.https_proxy.as_deref(),
-        runtime.no_proxy.as_deref(),
-        Duration::from_secs(30),
-        true,
-    )
-    .map_err(|e| e.to_string())?;
     let otlp = Arc::new(OtlpExporter::new(otlp_cfg).map_err(|e| e.to_string())?);
     let health = Arc::new(HealthState::new("oneuptime-agent"));
 
@@ -934,6 +931,15 @@ pub(crate) async fn terminate_signal() -> Option<()> {
     None
 }
 
+/// What the log lets through: `RUST_LOG`, else `LOG_LEVEL`, as every OneUptime program reads
+/// them.
+#[cfg(not(test))]
+fn log_filter() -> tracing_subscriber::EnvFilter {
+    let setting = |name| std::env::var(name).ok();
+    let (rust_log, log_level) = (setting("RUST_LOG"), setting("LOG_LEVEL"));
+    ou_runtime::log_filter(rust_log.as_deref(), log_level.as_deref()).0
+}
+
 #[cfg(not(test))]
 pub(crate) fn main() -> ExitCode {
     ou_runtime::start_program();
@@ -945,10 +951,7 @@ pub(crate) fn main() -> ExitCode {
     }
 
     let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
+        .with_env_filter(log_filter())
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .with_writer(|| ConsoleAndLogFile)
         .try_init();

@@ -258,8 +258,8 @@ async fn resource_ai_loop_startup_errors_register_backoff_and_all_dispatch_arms(
         assert!(!res.success, "{rt:?}: {res:?}");
     }
 
-    // 2. `run_resource_ai_loop` with missing ingestion key returns Err immediately
-    let (_tx1, rx1) = tokio::sync::watch::channel(false);
+    // 2. `run_resource_ai_loop` with missing ingestion key ends once it is told to
+    let (_tx1, rx1) = tokio::sync::watch::channel(true);
     let env_nokey = EnvSource::new();
     let cfg_nokey = ResourceAiConfig::from_env(&env_nokey, Some(AiResourceType::Host));
     let rt_cfg1 = crate::config::AgentRuntimeConfig::from_env(
@@ -275,8 +275,7 @@ async fn resource_ai_loop_startup_errors_register_backoff_and_all_dispatch_arms(
         health: Arc::new(HealthState::new("res-ai")),
         http: reqwest::Client::new(),
     };
-    let err = run_resource_ai_loop("res-ai", cfg_nokey, ctx_nokey, rx1).await;
-    assert!(err.is_err());
+    run_resource_ai_loop("res-ai", cfg_nokey, ctx_nokey, rx1).await?;
 
     // 3. `run_resource_ai_loop` with unreachable server enters registration backoff and exits cleanly on shutdown
     let (tx2, rx2) = tokio::sync::watch::channel(false);
