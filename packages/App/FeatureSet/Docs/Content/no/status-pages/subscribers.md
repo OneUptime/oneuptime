@@ -355,7 +355,7 @@ Hver abonnentvarsling har sin egen status ved siden av det det handler om. For e
 | Status | På et offentlig notat | Hva det betyr |
 | --- | --- | --- |
 | **Sending Soon** | **Varsler abonnentene snart** | I kø. Jobben som sender det, kjører hvert minutt. |
-| **Notifications Being Sent** | **Varsler abonnentene** | Jobben arbeider seg gjennom abonnentene. |
+| **Notifications Being Sent** | **Varsler abonnentene** | Jobben arbeider seg gjennom abonnentene. Meldingen sier hvor mange som er sendt så langt. |
 | **Varslinger sendt** | **Abonnentene er varslet** | Det er sendt. Se nedenfor hva det betyr. |
 | **Mislyktes** | **Varsling mislyktes** | Ikke alle abonnenter fikk det, eller utsendingen stoppet. Meldingen sier hva som ble sendt, og hva **Prøv på nytt** gjør. |
 | **Notifications skipped.** | **Abonnentene er ikke varslet** | Det skulle ikke sendes noe, for eksempel fordi hendelsen er skjult på statussider. Meldingen sier hvorfor. |
@@ -366,25 +366,25 @@ Hver varsling telles melding for melding, enten den handler om en hendelse, en h
 
 - **En melding teller som sendt** når e-postserveren eller SMS-leverandøren har tatt imot den, eller når endepunktet hos Slack, Microsoft Teams eller webhooken har svart. "Sendt" er så langt OneUptime kan se: en e-postserver kan fortsatt avvise en e-post senere.
 - **En melding teller som mislykket** når den avvises, når utsendingen gir en feil, eller når den ikke får svar innen 4 minutter. Én feil gjør varslingen **Mislyktes**; de andre abonnentene får det fortsatt.
-- **Alle abonnenter nås.** En statussides abonnenter gås gjennom til den siste, med 20 meldinger underveis samtidig. En varsling slutter å starte nye meldinger 20 minutter etter at det startet: statussidene og abonnentene det ikke nådde innen da, står oppført som ikke sendt, og det merkes som **Mislyktes**.
+- **Alle abonnenter nås.** En statussides abonnenter gås gjennom til den siste, med 20 meldinger underveis samtidig. Uansett hvor mange de er, blir varslingen stående som **Notifications Being Sent** til hver av dem har hatt sin tur. Den bytter på med de andre varslingene som venter, så den ikke holder dem tilbake.
 - **Tallene registreres per statusside.** Statusmeldingen viser for hver statusside hvor mange meldinger som ble sendt og mislyktes på hver kanal, for eksempel `Site 03: 41 email sent. Site 07: 16 email, 2 SMS sent; 2 email failed.` Oppføringen **Abonnentvarsling sendt** i feeden til hendelsen, episoden eller vedlikeholdet viser de samme tallene med emnet hver sides e-post ble sendt med. **Varslingslogger** på hver statusside viser hver melding.
 
 ### Utsendinger som ble avbrutt
 
-En utsending der serveren starter på nytt eller slutter å svare underveis, kan ikke bli ferdig, og ingenting annet ville avgjort den. Derfor merkes en varsling som fortsatt står på **Notifications Being Sent** etter 40 minutter, lenger enn noen utsending får ta, som **Mislyktes**, med en melding som starter med `Interrupted:` og sier hva **Prøv på nytt** vil gjøre. Dette dekker alle varslingene ovenfor, også planlagt vedlikehold og kunngjøringer. Sjekken kjører hvert 5. minutt.
+En utsending der serveren starter på nytt eller slutter å svare underveis, fortsetter av seg selv med abonnentene som ikke har fått den ennå. Bare en melding som var på vei i det øyeblikket, kan komme fram to ganger. En varsling som en tidligere versjon av OneUptime holdt på å sende da den stoppet, merkes **Mislyktes** etter 40 minutter, med en melding som begynner med `Interrupted:` og sier hva **Prøv på nytt** vil gjøre.
 
 ### Prøv på nytt og send på nytt
 
-**Prøv på nytt** tilbys på en varsling som **Mislyktes**. Det setter varslingen tilbake i køen, og neste kjøring av utsendingsjobben, innen et minutt, sender det på nytt. På en hendelse tilbys det også å sende på nytt etter at en varsling er sendt: **Send varsling på nytt** på et offentlig notat og **Send på nytt** på hendelsens varsling om "opprettet", på **Oversikt**. Begge spør først og viser statussidene det ville nådd nå, med et "opptil"-tall per kanal. Ingen av dem tilbys på en varsling som ble hoppet over, eller mens et fortsatt står i kø eller sendes. Se [Hendelsesnotater, eiere og feed](/docs/incidents/notes-owners-and-feed#når-et-offentlig-notat-faktisk-når-abonnentene).
+**Prøv på nytt** tilbys på en varsling som **Mislyktes**. Det setter varslingen tilbake i køen, og neste kjøring av utsendingsjobben, innen et minutt, sender den til abonnentene som ikke har fått den ennå. På en hendelse tilbys det også å sende på nytt etter at en varsling er sendt: **Send varsling på nytt** på et offentlig notat og **Send på nytt** på hendelsens varsling om "opprettet", på **Oversikt**. Begge spør først og viser statussidene det ville nådd nå, med et "opptil"-tall per kanal. Ingen av dem tilbys på en varsling som ble hoppet over, eller mens et fortsatt står i kø eller sendes. Se [Hendelsesnotater, eiere og feed](/docs/incidents/notes-owners-and-feed#når-et-offentlig-notat-faktisk-når-abonnentene).
 
-En varsling som sendes på nytt, sendes slik ting står når det går ut: til statussidene det når da, og til abonnentene deres da. For en hendelse betyr det at sidene som siden er lagt til eller fjernet fra omfanget, teller med, og det samme gjør personene som har meldt seg på eller av siden.
+En varsling som sendes på nytt, sendes slik ting står når det går ut: til statussidene det når da, og til abonnentene deres da. For en hendelse betyr det at sidene som siden er lagt til eller fjernet fra omfanget, teller med, og det samme gjør personene som har meldt seg på eller av siden. **Prøv på nytt** fortsetter der utsendingen stoppet, så en som har meldt seg på siden, får den kanskje ikke; **Send på nytt** når også dem.
 
-**Fremdrift holdes per statusside, ikke per abonnent.**
+**Hvem som har fått en varsling, lagres for hver abonnent** i 30 dager etter at den mislyktes. Etter det begynner **Prøv på nytt** på nytt, og statusmeldingen sier det.
 
-- **Hendelsens varsling om "opprettet"** registrerer hver statusside når alle abonnentene der har fått det, og **Prøv på nytt** hopper over de sidene. En side der en melding mislyktes, eller der utsendingen stoppet underveis, får det på nytt i sin helhet, så abonnentene på den siden som allerede fikk det, får det en gang til. For å sende det til alle sider på nytt bruker du **Send på nytt til alle sider** (se [Å legge til statussider](/docs/status-pages/one-status-page-per-audience#å-legge-til-statussider)).
-- **Alle andre varslinger** — en tilstandsendring, et offentlig notat, en etteranalyse og varslingene for episoder, vedlikeholdshendelser og kunngjøringer — har ingen slik registrering. **Prøv på nytt** sender det på nytt til alle statussider, også til abonnentene som allerede fikk det.
+- **Prøv på nytt** sender den bare til abonnentene som ikke har fått den ennå: dem der meldingen mislyktes, og dem utsendingen ikke var kommet til. For en hendelse sendes den også til sidene som er lagt til siden.
+- **For å sende den til alle på nytt**, for eksempel etter at du har rettet en mal, krysser du av for **Send den på nytt til alle abonnenter, også dem som allerede har fått den** ved siden av **Prøv på nytt**. For hendelsens varsling om "opprettet" er det **Send på nytt til alle sider** (se [Å legge til statussider](/docs/status-pages/one-status-page-per-audience#å-legge-til-statussider)). Gjennom API-et legger du til `"miscDataProps": {"sendNotificationToAllSubscribersAgain": true}` i oppdateringen som setter varslingens status til `Pending`.
 
-For en hendelse som er begrenset til bestemte statussider, gjelder regelen om én e-post eller SMS per person innenfor hver utsending, så et nytt forsøk, som er en egen utsending, kan nå noen som fikk det første. Se [Én e-post per person](/docs/status-pages/one-status-page-per-audience#én-e-post-per-person).
+For en hendelse som er begrenset til bestemte statussider, gjelder regelen om én e-post eller SMS per person for en varsling og de nye forsøkene samlet. Se [Én e-post per person](/docs/status-pages/one-status-page-per-audience#én-e-post-per-person).
 
 ## E-postrapporter
 

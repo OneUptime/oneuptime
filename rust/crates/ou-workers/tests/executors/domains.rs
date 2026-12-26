@@ -434,6 +434,29 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
     .bind(now - ChronoDuration::minutes(50))
     .fetch_one(&pool)
     .await?;
+    // One of the same age that is not stuck: how far it has come is kept, and the next run of its
+    // job goes on with it (#18834).
+    let sent_on: Uuid = sqlx::query_scalar(
+        r#"WITH sent_on AS (
+               INSERT INTO "Incident"
+                   (version, "projectId", title, slug, "currentIncidentStateId",
+                    "incidentSeverityId", "subscriberNotificationStatusOnIncidentCreated",
+                    "subscriberNotificationClaimedAtOnIncidentCreated")
+               SELECT version, "projectId", title, slug || '-2', "currentIncidentStateId",
+                      "incidentSeverityId", "subscriberNotificationStatusOnIncidentCreated",
+                      "subscriberNotificationClaimedAtOnIncidentCreated"
+               FROM "Incident" WHERE _id = $1
+               RETURNING _id)
+           INSERT INTO "ou_subscriber_sendings"
+               (id, project_id, record_table, status_column, record_id)
+           SELECT gen_random_uuid(), $2, 'Incident',
+                  'subscriberNotificationStatusOnIncidentCreated', _id
+           FROM sent_on RETURNING record_id"#,
+    )
+    .bind(open_inc_id)
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
 
     // 3. Old resolved alert (AlertEpisode:AutoResolve & IncidentSla:* are owned by
     //    `ou-domain-incidents` and listed in `RUN_BY_A_DOMAIN_CRATE`).
@@ -535,6 +558,13 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
         .try_get::<String, _>("msg")?
         .contains("remaining status pages"));
     assert_eq!(sub_row.try_get::<i32, _>("version")?, 2);
+    let status: String = sqlx::query_scalar(
+        r#"SELECT "subscriberNotificationStatusOnIncidentCreated" FROM "Incident" WHERE _id = $1"#,
+    )
+    .bind(sent_on)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(status, "InProgress");
 
     Ok(())
 }

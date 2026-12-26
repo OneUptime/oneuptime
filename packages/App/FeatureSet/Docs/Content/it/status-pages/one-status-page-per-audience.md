@@ -188,7 +188,7 @@ La casella compare solo quando spuntarla invierebbe qualcosa: almeno una pagina 
 
 Una pagina aggiunta dopo viene avvisata di ciò che succede in seguito: le note pubbliche successive, i cambi di stato e il post-mortem. Non le vengono inviati le note e i cambi di stato partiti prima che fosse aggiunta. Se deve mettersi in pari, pubblicate una nota pubblica.
 
-Lo stesso registro fa sì che **Riprova** su una notifica di «creato» non riuscita riprenda da dove si era fermata: le pagine già avvisate vengono saltate. Una pagina conta come avvisata solo quando a tutti i suoi iscritti è stato inviato il messaggio; una pagina in cui un messaggio non è riuscito, o in cui l'invio si è fermato a metà, lo riceve di nuovo per intero. Il registro viene scritto man mano che ogni pagina finisce, quindi questo vale anche per un invio che è stato interrotto. È conservato per pagina, non per iscritto: gli iscritti di una pagina in cui l'invio si è fermato a metà e a cui il messaggio era già stato inviato lo ricevono una seconda volta.
+**Riprova** su una notifica di «creato» non riuscita prosegue da dove si era fermata: le pagine già avvisate vengono saltate, e sulle altre la ricevono solo gli iscritti a cui il messaggio non è ancora stato inviato. Una pagina conta come avvisata quando a tutti i suoi iscritti è stato inviato il messaggio.
 
 Per ricominciare da capo invece, per esempio dopo aver corretto un modello o un'impostazione SMTP, spuntate **Inviarla di nuovo a ogni pagina di stato, comprese le pagine già raggiunte** nella conferma di **Riprova**: il pulsante diventa **Invia di nuovo a tutte le pagine**, il registro viene svuotato, e ogni pagina che l'incidente raggiunge ora la riceve di nuovo. Dopo una notifica partita per intero, lo **Stato notifica iscritto** nella **Panoramica** dell'incidente offre **Invia di nuovo**, che fa lo stesso. Entrambe le conferme elencano le pagine che raggiungerebbe ora, o dicono che non raggiungerebbe nessuno; la semplice conferma di **Riprova** elenca le pagine già raggiunte come non inviate di nuovo, dato che le salta. Nessuno dei due viene offerto per una notifica saltata, o ancora in coda o in corso di invio, né a chi non può modificare l'incidente.
 
@@ -214,7 +214,7 @@ Per un incidente limitato a pagine di stato specifiche, un indirizzo email o un 
 
 I messaggi webhook, Slack e Microsoft Teams non vengono mai uniti. I loro payload indicano la pagina di stato a cui sono destinati, e un'integrazione che ascolta per pagina deve vedere ogni pagina.
 
-Questo vale solo all'interno di un invio. Qualcuno iscritto su `Site 03` e `Site 05` che ha ricevuto l'email di «creato» tramite `Site 03` la riceve di nuovo quando `Site 05` viene aggiunta in seguito. Un incidente non limitato ad alcuna pagina invia un messaggio per iscrizione, come è sempre stato.
+Questo vale solo per un invio e i suoi nuovi tentativi. Qualcuno iscritto su `Site 03` e `Site 05` che ha ricevuto l'email di «creato» tramite `Site 03` la riceve di nuovo quando `Site 05` viene aggiunta in seguito. Un incidente non limitato ad alcuna pagina invia un messaggio per iscrizione, come è sempre stato.
 
 ## Che cosa porta ogni messaggio
 
@@ -244,7 +244,7 @@ Un monitor ha un solo stato, e ogni pagina di stato che elenca il monitor lo mos
 
 - **Il feed dell'incidente.** La voce di «creato» di un incidente limitato elenca le pagine a cui è limitato. Ogni modifica dell'elenco aggiunge una voce che elenca le pagine aggiunte e tolte, e se alle pagine aggiunte verrà inviata la notifica di «creato».
 - **Ogni notifica agli iscritti.** La voce **Notifica agli iscritti inviata** nel feed dell'incidente elenca, sotto **Mostra dettagli**, ogni pagina a cui è andato l'invio: quanti messaggi sono stati inviati e quanti non sono riusciti su ogni canale, e l'oggetto con cui è partita la sua email. Elenca anche le pagine che ha saltato e perché (già avvisate, o che non mostrano incidenti), le pagine lasciate fuori dall'ambito, e se email e SMS sono stati inviati una volta per indirizzo. Quando l'invio ha messo valori di campi personalizzati in un messaggio, l'elenco termina con essi, sotto **Custom fields sent**.
-- **Lo stato della notifica.** Il messaggio di stato di ogni notifica dice, per ogni pagina, quanti messaggi sono stati inviati e quanti non sono riusciti su ogni canale, e dopo un errore che cosa farà **Riprova**. Un invio interrotto a metà, perché il suo server si è riavviato o ha smesso di rispondere, viene contrassegnato come non riuscito con un messaggio che inizia con `Interrupted:`, invece di restare in corso. Vedete [Verificare che cosa è stato inviato](/docs/status-pages/subscribers#verificare-che-cosa-è-stato-inviato).
+- **Lo stato della notifica.** Il messaggio di stato di ogni notifica dice, per ogni pagina, quanti messaggi sono stati inviati e quanti non sono riusciti su ogni canale, e dopo un errore che cosa farà **Riprova**. Un invio il cui server si riavvia o smette di rispondere a metà prosegue da solo con gli iscritti che non l'hanno ancora ricevuto. Vedete [Verificare che cosa è stato inviato](/docs/status-pages/subscribers#verificare-che-cosa-è-stato-inviato).
 - **Log di notifica** su ogni pagina di stato mostrano ogni messaggio inviato da quella pagina.
 
 Vedete [Note, proprietari e feed degli incidenti](/docs/incidents/notes-owners-and-feed) per il feed stesso.

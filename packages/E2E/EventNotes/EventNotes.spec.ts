@@ -43,9 +43,9 @@ function uuid(prefix: string, suffix: number): string {
 const RETRY_CONFIRM_TITLE: string = "Retry this notification?";
 const RESEND_CONFIRM_TITLE: string = "Send this notification again?";
 const NOTE_RETRY_DESCRIPTION: string =
-  "Retry sends this note again to the subscribers of every status page this incident reaches now, including the pages that were sent it before: notes and state changes do not resume where they stopped, only the incident-created notification does. If the status pages this incident is limited to have changed since the note was posted, it goes to the pages it is limited to now.";
+  "Retry sends this note only to the subscribers who were not sent it yet. If the status pages this incident is limited to have changed since the note was posted, it goes to the pages it is limited to now.";
 const NOTE_RESEND_DESCRIPTION: string =
-  "This note is sent again to the subscribers of every status page this incident reaches now, including the pages that were sent it before. Notes and state changes are always sent to every page again; only a retry of the incident-created notification resumes where it stopped. If the status pages this incident is limited to have changed since the note was posted, it goes to the pages it is limited to now.";
+  "This note is sent again to the subscribers of every status page this incident reaches now, including the pages that were sent it before. If the status pages this incident is limited to have changed since the note was posted, it goes to the pages it is limited to now.";
 
 const DASHBOARD: string = `/dashboard/${PROJECT_ID}`;
 const INCIDENT: string = `${DASHBOARD}/incidents/${uuid("20000000", 1042)}`;

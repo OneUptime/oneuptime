@@ -260,6 +260,8 @@ pub struct ExecutorDeps {
     /// `None`, [`Self::effective_blob_store`] resolves from `BLOB_STORE_BACKEND` /
     /// `BLOB_STORE_LOCAL_DIR` in [`Self::env`] if explicitly configured.
     pub blob_store: Option<BlobStore>,
+    /// Says when the server stops: a run that takes long ends then, where the next one goes on.
+    pub shutdown_begun: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl fmt::Debug for ExecutorDeps {
@@ -328,6 +330,7 @@ impl ExecutorDeps {
             accepted_batches: None,
             auto_import_rules: None,
             blob_store: None,
+            shutdown_begun: None,
         }
     }
 
@@ -337,6 +340,19 @@ impl ExecutorDeps {
     pub fn with_blob_store(mut self, blob_store: BlobStore) -> Self {
         self.blob_store = Some(blob_store);
         self
+    }
+
+    /// The same, for a server that says with `begun` when it stops
+    /// (`WorkerRuntime::shutdown_begun`).
+    #[must_use]
+    pub fn with_shutdown_signal(mut self, begun: tokio::sync::watch::Receiver<bool>) -> Self {
+        self.shutdown_begun = Some(begun);
+        self
+    }
+
+    /// Whether the server is stopping.
+    pub fn is_stopping(&self) -> bool {
+        (self.shutdown_begun.as_ref()).is_some_and(|begun| *begun.borrow())
     }
 
     /// Resolves the active [`BlobStore`]: uses [`Self::blob_store`] when wired

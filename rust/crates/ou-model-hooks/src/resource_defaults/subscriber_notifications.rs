@@ -171,7 +171,7 @@ pub(super) fn is_strict_yes(value: Option<&Value>) -> bool {
 
 /// Whether a write puts a notification back in the queue: its status column is written
 /// `Pending`, bare or as a typed text, which is stored the same.
-fn queues_notification(data: &Map<String, Value>, status_column: &str) -> bool {
+pub(super) fn queues_notification(data: &Map<String, Value>, status_column: &str) -> bool {
     data.get(status_column)
         .and_then(|written| unwrap_typed_wire_scalar(written).ok())
         .is_some_and(|written| written == "Pending")

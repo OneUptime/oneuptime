@@ -366,6 +366,15 @@ describe("IncidentCreatedRenotify.isHiddenFromStatusPagesSkip", () => {
     ).toBe(true);
   });
 
+  test("recognises it with how many were told before the incident was hidden", () => {
+    expect(
+      IncidentCreatedRenotify.isHiddenFromStatusPagesSkip({
+        status: StatusPageSubscriberNotificationStatus.Skipped,
+        message: `${IncidentCreatedRenotify.hiddenFromStatusPagesMessage} 40 messages were sent before.`,
+      }),
+    ).toBe(true);
+  });
+
   test("does not relabel other skip reasons", () => {
     expect(
       IncidentCreatedRenotify.isHiddenFromStatusPagesSkip({

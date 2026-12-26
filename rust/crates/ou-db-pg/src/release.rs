@@ -117,6 +117,12 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             non_transactional: false,
         },
         SqlMigration {
+            timestamp: 1_809_357_218_834,
+            name: "AddSubscriberSendings".to_string(),
+            sql: include_str!("../migrations/1809357218834-AddSubscriberSendings.sql").to_string(),
+            non_transactional: true,
+        },
+        SqlMigration {
             timestamp: 1_809_357_367_000,
             name: "BindInfrastructureMonitorStepsAgain".to_string(),
             sql: include_str!(
@@ -371,6 +377,13 @@ mod tests {
             assert!(
                 violations.is_empty(),
                 "Rust schema migration {} violates OnlineDdl rules: {violations:?}",
+                migration.name
+            );
+            // PostgreSQL takes none of these inside a transaction.
+            let sql = crate::sql_script::without_literals(&migration.sql).to_uppercase();
+            assert!(
+                migration.non_transactional || !sql.contains(" CONCURRENTLY "),
+                "Rust schema migration {} works CONCURRENTLY: it has to be `non_transactional`",
                 migration.name
             );
         }

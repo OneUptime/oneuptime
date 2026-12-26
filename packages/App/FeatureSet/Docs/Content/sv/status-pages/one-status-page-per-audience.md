@@ -188,7 +188,7 @@ Kryssrutan visas bara när en bock skulle skicka något: minst en sida du lägge
 
 En sida som läggs till senare får veta vad som händer härnäst: senare offentliga anteckningar, tillståndsändringar och efteranalysen. Den får inte de anteckningar och tillståndsändringar som skickades innan den lades till. Om den behöver komma ikapp publicerar du en offentlig anteckning.
 
-Samma registrering gör att **Försök igen** på en misslyckad avisering om "skapad" fortsätter där den stoppades: sidor som redan har aviserats hoppas över. En sida räknas som aviserad först när alla dess prenumeranter har fått meddelandet; en sida där ett meddelande misslyckades, eller där utskicket stoppades halvvägs, får det igen i sin helhet. Registreringen skrivs allteftersom varje sida blir klar, så det gäller även för ett utskick som avbröts. Den hålls per sida, inte per prenumerant: prenumeranterna på en sida där utskicket stoppades halvvägs och som redan hade fått meddelandet får det en gång till.
+**Försök igen** på en misslyckad avisering om "skapad" fortsätter där den stannade: sidorna som redan har aviserats hoppas över, och på de andra får bara de prenumeranter den som meddelandet inte har skickats till än. En sida räknas som aviserad när alla dess prenumeranter har fått meddelandet.
 
 För att i stället börja om, till exempel efter att ha rättat en mall eller en SMTP-inställning, kryssar du i **Skicka det igen till alla statussidor, även sidorna som redan har nåtts** i bekräftelsen av **Försök igen**: knappen blir **Skicka igen till alla sidor**, registreringen töms, och varje sida som incidenten når nu får den igen. Efter en avisering som gick ut i sin helhet erbjuder **Prenumerantaviseringsstatus** på incidentens **Översikt** **Skicka igen**, som gör samma sak. Båda bekräftelserna listar de sidor den skulle nå nu, eller säger att den inte skulle nå någon; den vanliga bekräftelsen av **Försök igen** listar sidorna som redan har nåtts som inte skickade igen, eftersom den hoppar över dem. Ingen av dem erbjuds för en avisering som hoppades över, eller som fortfarande står i kö eller håller på att skickas, och inte heller till någon som inte får redigera incidenten.
 
@@ -214,7 +214,7 @@ För en incident som är begränsad till vissa statussidor får en e-postadress 
 
 Meddelanden via webhook, Slack och Microsoft Teams slås aldrig ihop. Deras payloads anger statussidan de gäller, och en integration som lyssnar per sida måste se varje sida.
 
-Det gäller bara inom ett utskick. Någon som prenumererar på `Site 03` och `Site 05` och som fick e-postmeddelandet om "skapad" via `Site 03` får det igen när `Site 05` läggs till senare. En incident som inte är begränsad till någon sida skickar ett meddelande per prenumeration, som den alltid har gjort.
+Det gäller bara för ett utskick och dess nya försök. Någon som prenumererar på `Site 03` och `Site 05` och som fick e-postmeddelandet om "skapad" via `Site 03` får det igen när `Site 05` läggs till senare. En incident som inte är begränsad till någon sida skickar ett meddelande per prenumeration, som den alltid har gjort.
 
 ## Vad varje meddelande innehåller
 
@@ -244,7 +244,7 @@ En monitor har en enda status, och varje statussida som listar monitorn visar de
 
 - **Incidentflödet.** Posten om "skapad" för en begränsad incident listar sidorna den är begränsad till. Varje ändring av listan lägger till en post som listar sidorna som lagts till och tagits bort, och om de tillagda sidorna kommer att få aviseringen om "skapad".
 - **Varje prenumerantavisering.** Posten **Prenumerantavisering skickad** i incidentflödet listar under **Visa detaljer** varje sida som utskicket gick till: hur många meddelanden som skickades och hur många som misslyckades i varje kanal, och ämnet som dess e-postmeddelande skickades med. Den listar också sidorna som utskicket hoppade över och varför (redan aviserade, eller visar inte incidenter), sidorna som omfånget utelämnade, och om e-post och SMS skickades en gång per adress. När utskicket lade in värden från anpassade fält i ett meddelande avslutas listan med dem, under **Custom fields sent**.
-- **Aviseringens status.** Varje aviserings statusmeddelande säger, för varje sida, hur många meddelanden som skickades och hur många som misslyckades i varje kanal, och efter ett fel vad **Försök igen** kommer att göra. Ett utskick som avbröts halvvägs, för att dess server startade om eller slutade svara, markeras som misslyckat med ett meddelande som börjar med `Interrupted:`, i stället för att bli kvar som pågående. Se [Kontrollera vad som skickades](/docs/status-pages/subscribers#kontrollera-vad-som-skickades).
+- **Aviseringens status.** Varje aviserings statusmeddelande säger, för varje sida, hur många meddelanden som skickades och hur många som misslyckades i varje kanal, och efter ett fel vad **Försök igen** kommer att göra. Ett utskick vars server startar om eller slutar svara halvvägs fortsätter av sig självt med de prenumeranter som inte har fått det än. Se [Kontrollera vad som skickades](/docs/status-pages/subscribers#kontrollera-vad-som-skickades).
 - **Aviseringsloggar** på varje statussida visar varje meddelande som den sidan har skickat.
 
 Se [Incidentanteckningar, ägare och flöde](/docs/incidents/notes-owners-and-feed) för själva flödet.

@@ -57,7 +57,7 @@ const DASHBOARD: string = `/dashboard/${PROJECT_ID}`;
 
 // The Retry confirmation of the incident-created notification (SubscriberNotificationResendCopy).
 const INCIDENT_CREATED_RETRY_DESCRIPTION: string =
-  "Retry resumes after the status pages that were already reached: only the pages of this incident's current scope that were not sent the notification in full are sent it now, including pages added since. Unlike notes and state changes, which are sent to every page again, the pages already reached are not sent it twice.";
+  "Retry sends it only to the subscribers who were not sent it yet, including those of the status pages added to this incident since. Nobody who already got it is sent it twice.";
 const INCIDENT_PATH: string = `${DASHBOARD}/incidents/${INCIDENT_ID}`;
 const ALERT_PATH: string = `${DASHBOARD}/alerts/${ALERT_ID}`;
 const SCHEDULED_MAINTENANCE_PATH: string = `${DASHBOARD}/scheduled-maintenance-events/${SCHEDULED_MAINTENANCE_ID}`;
@@ -8854,8 +8854,8 @@ test.describe("incident and alert overview", () => {
     await dialog.getByRole("button", { name: "Retry" }).click();
 
     /*
-     * Retry asks first: it resumes after the pages already reached, and
-     * says who it reaches now - without them.
+     * Retry asks first: it goes on with those who were not sent it, and
+     * says who it reaches now - without the pages already reached.
      */
     const confirm: Locator = page.getByRole("dialog", {
       name: "Retry this notification?",

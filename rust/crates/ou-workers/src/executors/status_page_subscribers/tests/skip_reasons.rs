@@ -5,7 +5,7 @@ use super::SubscriberNotificationJobKind as Kind;
 use super::*;
 
 /// What a row of `kind` waiting to be sent has.
-fn waiting(kind: Kind) -> Value {
+pub(super) fn waiting(kind: Kind) -> Value {
     let meta = kind.meta();
     let mut row = json!({ meta.status_col: "Pending" });
     if let Some(column) = meta.should_notify_col {
@@ -21,7 +21,12 @@ fn waiting(kind: Kind) -> Value {
 }
 
 /// A note or a state change of `record`, waiting to be sent.
-async fn about(shop: &Subscribed, kind: Kind, record: Value, state: Value) -> TestResult<Uuid> {
+pub(super) async fn about(
+    shop: &Subscribed,
+    kind: Kind,
+    record: Value,
+    state: Value,
+) -> TestResult<Uuid> {
     let row = if kind.meta().table.ends_with("StateTimeline") {
         merged(state, json!({ "startsAt": Utc::now() }))
     } else {

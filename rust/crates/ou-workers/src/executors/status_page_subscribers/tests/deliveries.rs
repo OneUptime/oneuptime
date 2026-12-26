@@ -170,8 +170,8 @@ async fn an_endpoint_that_stays_away_holds_nobody_back() -> TestResult {
         message.as_deref(),
         Some(
             "Not every subscriber was sent this notification: 1 of 22 messages failed. Shop \
-             status: 1 email, 20 webhook sent; 1 webhook failed. Retry sends it again only to \
-             the status pages that were not sent it in full: Shop status."
+             status: 1 email, 20 webhook sent; 1 webhook failed. Retry sends it only to the \
+             subscribers who were not sent it yet."
         )
     );
     Ok(())
@@ -606,7 +606,7 @@ async fn the_feed_says_what_became_of_each_message() -> TestResult {
             false,
             [
                 "📧 **Subscriber Incident Created Notification Sent for [LINK]**:\nNotification sent to status page subscribers because this incident was created.",
-                "📧 **Subscriber Incident Created Notification Failed for some subscribers of [LINK]**:\nNot every status page subscriber was sent the notification that this incident was created. Retry sends it to the status pages that were not sent it in full.",
+                "📧 **Subscriber Incident Created Notification Failed for some subscribers of [LINK]**:\nNot every status page subscriber was sent the notification that this incident was created. Retry sends it only to the subscribers who were not sent it yet.",
                 not_for_the_creation,
             ],
         ),

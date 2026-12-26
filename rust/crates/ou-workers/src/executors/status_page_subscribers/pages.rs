@@ -106,6 +106,16 @@ pub(super) struct PageSend {
     pub(super) mail_server: PageMailServer,
 }
 
+impl PageSend {
+    /// Why its emails do not go out.
+    pub(super) fn mail_server_problem(&self) -> Option<String> {
+        match &self.mail_server {
+            PageMailServer::Unusable(problem) => Some(problem.clone()),
+            PageMailServer::Installation | PageMailServer::Own(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct PreparedPage {
     pub(super) page: LoadedStatusPage,

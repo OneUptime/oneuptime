@@ -313,13 +313,14 @@ impl JobSpec {
     }
 }
 
-/// 30-minute timeout (`1,800,000 ms`) for the 9 incident and incident-episode
-/// subscriber notification jobs so their outer worker timeout exceeds
-/// `SUBSCRIBER_SEND_WINDOW` (20 minutes, `#14446`).
-pub const INCIDENT_SUBSCRIBER_JOB_TIMEOUT_MS: u64 = 30 * 60 * 1_000;
+/// 30 minutes for the jobs that notify the subscribers of status pages: a page may have very many
+/// of them, and a run begins no message in its last 10 minutes (`#14446`, `#18834`).
+pub const SUBSCRIBER_NOTIFICATION_JOB_TIMEOUT_MS: u64 = 30 * 60 * 1_000;
 
-/// Exact 9 incident and incident-episode subscriber notification jobs requiring a 30-minute timeout.
-pub const INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS: [&str; 9] = [
+/// The jobs that notify the subscribers of status pages.
+pub const SUBSCRIBER_NOTIFICATION_JOBS: [&str; 15] = [
+    "Announcement:SendNotificationToSubscribers",
+    "Announcement:SendUpdateNotificationToSubscribers",
     "Incident:SendNotificationToSubscribers",
     "Incident:SendPostmortemNotificationToSubscribers",
     "IncidentPublicNote:SendNotificationToSubscribers",
@@ -329,6 +330,10 @@ pub const INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS: [&str; 9] = [
     "IncidentEpisodePublicNote:SendNotificationToSubscribers",
     "IncidentEpisodePublicNote:SendUpdateNotificationToSubscribers",
     "IncidentEpisodeStateTimeline:SendNotificationToSubscribers",
+    "ScheduledMaintenance:SendNotificationToSubscribers",
+    "ScheduledMaintenancePublicNote:SendNotificationToSubscribers",
+    "ScheduledMaintenancePublicNote:SendUpdateNotificationToSubscribers",
+    "ScheduledMaintenanceStateTimeline:SendNotificationToSubscribers",
 ];
 
 /// Returns all **353** core OneUptime worker job descriptors.
@@ -339,8 +344,8 @@ pub fn core_job_catalog() -> &'static [JobSpec] {
             .iter()
             .copied()
             .map(|mut spec| {
-                if INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS.contains(&spec.name) {
-                    spec.timeout_ms = INCIDENT_SUBSCRIBER_JOB_TIMEOUT_MS;
+                if SUBSCRIBER_NOTIFICATION_JOBS.contains(&spec.name) {
+                    spec.timeout_ms = SUBSCRIBER_NOTIFICATION_JOB_TIMEOUT_MS;
                 }
                 spec
             })
@@ -1212,25 +1217,31 @@ pub fn register_catalog(
 mod tests {
     use super::{
         find_job_spec, register_catalog, DomainExecutorRegistry, DomainJobExecutor,
-        InMemoryDomainExecutor, JobDomain, JobKind, INCIDENT_SUBSCRIBER_JOB_TIMEOUT_MS,
-        INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS,
+        InMemoryDomainExecutor, JobDomain, JobKind, SUBSCRIBER_NOTIFICATION_JOBS,
+        SUBSCRIBER_NOTIFICATION_JOB_TIMEOUT_MS,
     };
     use crate::cron::JobDictionary;
     use crate::executors::shown_images::{CLIENT_TIMEOUT_MARGIN, MIN_STATEMENT_TIME};
+    use crate::executors::status_page_subscribers::SubscriberNotificationJobKind;
     use crate::executors::stored_checks::StoredCheckLimits;
     use crate::queues::read_worker_queues;
     use std::sync::Arc;
     use std::time::Duration;
 
     #[test]
-    fn incident_and_episode_subscriber_notification_jobs_use_30_minute_timeout() {
-        assert_eq!(INCIDENT_SUBSCRIBER_JOB_TIMEOUT_MS, 1_800_000);
-        for name in INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS {
+    fn subscriber_notification_jobs_use_30_minute_timeout() {
+        assert_eq!(SUBSCRIBER_NOTIFICATION_JOB_TIMEOUT_MS, 1_800_000);
+        let mut jobs = SubscriberNotificationJobKind::ALL.map(|kind| kind.job_name());
+        jobs.sort_unstable();
+        let mut named = SUBSCRIBER_NOTIFICATION_JOBS;
+        named.sort_unstable();
+        assert_eq!(named, jobs);
+        for name in SUBSCRIBER_NOTIFICATION_JOBS {
             let spec = find_job_spec(name, false);
             assert!(spec.is_some(), "missing catalog spec for {name}");
             assert_eq!(
                 spec.map(|s| s.timeout_ms),
-                Some(INCIDENT_SUBSCRIBER_JOB_TIMEOUT_MS),
+                Some(SUBSCRIBER_NOTIFICATION_JOB_TIMEOUT_MS),
                 "expected 30m timeout for {name}"
             );
         }
@@ -1241,10 +1252,10 @@ mod tests {
         )));
         let queues = read_worker_queues(None, None);
         let _ = register_catalog(&dict, registry, false, false, false, &queues, false);
-        for name in INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS {
+        for name in SUBSCRIBER_NOTIFICATION_JOBS {
             assert_eq!(
                 dict.timeout_ms(name),
-                INCIDENT_SUBSCRIBER_JOB_TIMEOUT_MS,
+                SUBSCRIBER_NOTIFICATION_JOB_TIMEOUT_MS,
                 "expected JobDictionary timeout of 30m for {name}"
             );
         }
@@ -1365,7 +1376,7 @@ mod tests {
             ("ScheduledMaintenance:RefreshExternalCalendars", calendars),
             ("ShownImages:RecordMissedDuringUpgrade", shown_images),
         ];
-        planned.extend(INCIDENT_SUBSCRIBER_NOTIFICATION_JOBS.map(|job| (job, subscribers)));
+        planned.extend(SUBSCRIBER_NOTIFICATION_JOBS.map(|job| (job, subscribers)));
         for (name, planned) in planned {
             let limit = find_job_spec(name, false).map(|spec| spec.timeout_ms);
             let limit = limit.map(Duration::from_millis);

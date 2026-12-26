@@ -188,7 +188,7 @@ Avkrysningsboksen vises bare når et kryss ville sendt noe: minst én side du le
 
 En side som legges til senere, hører om det som skjer etterpå: senere offentlige notater, tilstandsendringer og etteranalysen. Den får ikke tilsendt notatene og tilstandsendringene som ble sendt før den ble lagt til. Hvis den trenger å ta igjen noe, publiserer du et offentlig notat.
 
-Den samme registreringen får **Prøv på nytt** på en mislykket varsling om "opprettet" til å fortsette der det stoppet: sider som allerede er varslet, hoppes over. En side teller bare som varslet når alle abonnentene der har fått meldingen; en side der en melding mislyktes, eller der utsendingen stoppet underveis, får den på nytt i sin helhet. Registreringen skrives etter hvert som hver side blir ferdig, så dette gjelder også for en utsending som ble avbrutt. Den holdes per side, ikke per abonnent: abonnentene på en side der utsendingen stoppet underveis, og som allerede hadde fått meldingen, får den en gang til.
+**Prøv på nytt** på en mislykket varsling om "opprettet" fortsetter der den stoppet: sidene som allerede er varslet, hoppes over, og på de andre er det bare abonnentene som ikke har fått meldingen ennå, som får den. En side teller som varslet når alle abonnentene der har fått meldingen.
 
 For i stedet å starte på nytt, for eksempel etter å ha rettet en mal eller en SMTP-innstilling, krysser du av for **Send det på nytt til alle statussider, også sidene som allerede er nådd** i bekreftelsen av **Prøv på nytt**: knappen blir **Send på nytt til alle sider**, registreringen tømmes, og hver side hendelsen når nå, får det på nytt. Etter en varsling som ble sendt i sin helhet, tilbyr **Abonnentvarslingsstatus** på hendelsens **Oversikt** **Send på nytt**, som gjør det samme. Begge bekreftelsene viser sidene det ville nådd nå, eller sier at det ikke ville nådd noen; den vanlige bekreftelsen av **Prøv på nytt** viser sidene som allerede er nådd, som ikke sendt på nytt, siden den hopper over dem. Ingen av dem tilbys for en varsling som ble hoppet over, eller som fortsatt står i kø eller sendes, og heller ikke til noen som ikke har lov til å redigere hendelsen.
 
@@ -214,7 +214,7 @@ For en hendelse som er begrenset til bestemte statussider, får en e-postadresse
 
 Meldinger via webhook, Slack og Microsoft Teams slås aldri sammen. Payloadene deres nevner statussiden de er for, og en integrasjon som lytter per side, må se hver side.
 
-Dette gjelder bare innenfor én utsending. Noen som abonnerer på `Site 03` og `Site 05`, og som fikk e-posten om "opprettet" gjennom `Site 03`, får den igjen når `Site 05` legges til senere. En hendelse som ikke er begrenset til noen side, sender én melding per abonnement, slik den alltid har gjort.
+Dette gjelder bare for én utsending og de nye forsøkene. Noen som abonnerer på `Site 03` og `Site 05`, og som fikk e-posten om "opprettet" gjennom `Site 03`, får den igjen når `Site 05` legges til senere. En hendelse som ikke er begrenset til noen side, sender én melding per abonnement, slik den alltid har gjort.
 
 ## Hva hver melding inneholder
 
@@ -244,7 +244,7 @@ En monitor har én status, og hver statusside som viser monitoren, viser den. Å
 
 - **Hendelsesfeeden.** Oppføringen om "opprettet" for en begrenset hendelse viser sidene den er begrenset til. Hver endring av listen legger til en oppføring som viser sidene som er lagt til og fjernet, og om de tilføyde sidene vil få tilsendt varslingen om "opprettet".
 - **Hvert abonnentvarsling.** Oppføringen **Abonnentvarsling sendt** i hendelsesfeeden viser under **Vis detaljer** hver side utsendingen gikk til: hvor mange meldinger som ble sendt og hvor mange som mislyktes på hver kanal, og emnet e-posten ble sendt med. Den viser også sidene utsendingen hoppet over, og hvorfor (allerede varslet, eller viser ikke hendelser), sidene omfanget utelot, og om e-post og SMS ble sendt én gang per adresse. Når utsendingen satte verdier fra egendefinerte felt inn i en melding, avsluttes listen med dem, under **Custom fields sent**.
-- **Varslingsets status.** Hvert varsels statusmelding sier for hver side hvor mange meldinger som ble sendt og hvor mange som mislyktes på hver kanal, og etter en feil, hva **Prøv på nytt** vil gjøre. En utsending som ble avbrutt underveis, fordi serveren startet på nytt eller sluttet å svare, merkes som mislykket med en melding som starter med `Interrupted:`, i stedet for å bli stående som pågående. Se [Sjekk hva som ble sendt](/docs/status-pages/subscribers#sjekk-hva-som-ble-sendt).
+- **Varslingsets status.** Hvert varsels statusmelding sier for hver side hvor mange meldinger som ble sendt og hvor mange som mislyktes på hver kanal, og etter en feil, hva **Prøv på nytt** vil gjøre. En utsending der serveren starter på nytt eller slutter å svare underveis, fortsetter av seg selv med abonnentene som ikke har fått den ennå. Se [Sjekk hva som ble sendt](/docs/status-pages/subscribers#sjekk-hva-som-ble-sendt).
 - **Varslingslogger** på hver statusside viser hver melding den siden har sendt.
 
 Se [Hendelsesnotater, eiere og feed](/docs/incidents/notes-owners-and-feed) for selve feeden.

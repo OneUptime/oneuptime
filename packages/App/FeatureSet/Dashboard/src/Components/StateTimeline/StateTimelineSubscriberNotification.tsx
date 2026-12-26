@@ -1,4 +1,6 @@
-import SubscriberNotificationStatus from "../StatusPageSubscribers/SubscriberNotificationStatus";
+import SubscriberNotificationStatus, {
+  ResendNotificationOptions,
+} from "../StatusPageSubscribers/SubscriberNotificationStatus";
 import StatusPageSubscriberNotificationStatus from "Common/Types/StatusPage/StatusPageSubscriberNotificationStatus";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -7,7 +9,7 @@ import React, { FunctionComponent, ReactElement } from "react";
 export interface ComponentProps {
   status?: StatusPageSubscriberNotificationStatus | undefined | null;
   message?: string | undefined | null;
-  onResendNotification: () => void;
+  onResendNotification: (options: ResendNotificationOptions) => void;
 }
 
 /*
@@ -37,9 +39,7 @@ const StateTimelineSubscriberNotification: FunctionComponent<ComponentProps> = (
       <SubscriberNotificationStatus
         status={props.status}
         subscriberNotificationStatusMessage={props.message}
-        onResendNotification={() => {
-          props.onResendNotification();
-        }}
+        onResendNotification={props.onResendNotification}
       />
     </div>
   );

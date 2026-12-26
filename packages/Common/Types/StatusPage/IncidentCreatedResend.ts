@@ -11,8 +11,8 @@ import StatusPageSubscriberNotificationStatus from "./StatusPageSubscriberNotifi
  * - setting subscriberNotificationStatusOnIncidentCreated back to Pending
  *   (the API route, and the dashboard's Retry): IncidentService empties the
  *   record in the same write, so it reaches every page again - except after
- *   a failure, where Retry resumes after the pages the failed send finished,
- *   so they are not sent it twice (see
+ *   a failure, where Retry goes on with the subscribers who were not sent it
+ *   (SubscriberNotificationResend), so nobody is sent it twice (see
  *   IncidentService.clearCreatedNotificationRecordOnResend);
  * - adding pages to the scope, or publishing a hidden incident, with their
  *   checkboxes (IncidentScopeAddedPagesNotification, IncidentCreatedRenotify),
@@ -45,11 +45,11 @@ export default class IncidentCreatedResend {
     "Queued to be sent again to every status page this incident reaches, including the pages that were already sent it.";
 
   /*
-   * The status message the dashboard's Retry writes: it resumes after the
-   * pages already reached.
+   * The status message the dashboard's Retry writes: it goes on with those
+   * who were not sent it.
    */
   public static readonly retryQueuedMessage: string =
-    "Queued to be sent again to the status pages that were not sent it in full. The pages already reached are not sent it again.";
+    "Queued to be sent to the subscribers who were not sent it yet.";
 
   public static readonly skippedRefusalMessage: string =
     "Subscribers were never sent the notification that this incident was created (it was skipped), so there is nothing to send again.";
