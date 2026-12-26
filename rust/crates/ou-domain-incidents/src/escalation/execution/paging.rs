@@ -139,6 +139,8 @@ struct LinesSoFar {
     skipped: HashSet<(String, Option<String>, PagedThrough)>,
     /// Its lines about people it was paging, by person.
     sending: HashMap<String, String>,
+    /// Whom it paged, in that order.
+    paged: Vec<String>,
 }
 
 impl LinesSoFar {
@@ -723,6 +725,7 @@ impl EscalationEngine {
                 }),
             ..LevelPaging::default()
         };
+        let mut people = std::mem::take(&mut so_far.paged);
         for step in steps {
             // In the order it takes them, each with the moment it does.
             let at = self.clock.now().max(level_started_at);
@@ -744,11 +747,12 @@ impl EscalationEngine {
                 may_merge: !log.is_test_page,
             };
             match self.page_person(log, person, at).await? {
-                PersonPaged::Reached => paging.paged_user_ids.push(uid),
-                PersonPaged::Merged { .. } => paging.merged_user_ids.push(uid),
+                PersonPaged::Reached => paging.paged_user_ids.push(uid.clone()),
+                PersonPaged::Merged { .. } => paging.merged_user_ids.push(uid.clone()),
                 PersonPaged::NotSent => {}
                 PersonPaged::RunOver => break,
             }
+            people.push(uid);
             if let (Some(c), Some(level)) = (cache, in_flight.as_deref_mut()) {
                 let now = self.clock.now();
                 if now - level.heartbeat_at >= HEARTBEAT_EVERY {
@@ -757,6 +761,7 @@ impl EscalationEngine {
                 }
             }
         }
+        self.oncall_store.give_role_of_policy(log, &people);
         // Record `firstPagedAt` on the Incident/Alert/Episode once the first real page goes out
         // (`#14414` Finding 4h).
         if !log.is_test_page && !log.is_observer_page && !paging.reached_nobody() {
@@ -799,8 +804,12 @@ impl EscalationEngine {
                 so_far
                     .skipped
                     .insert((line.status_message, user_id, through));
-            } else if let Some(user_id) = user_id.filter(|_| line.status == "Executing") {
-                so_far.sending.insert(user_id, line.id);
+            } else if let Some(user_id) = user_id {
+                if line.status == "Executing" {
+                    so_far.sending.insert(user_id, line.id);
+                } else {
+                    so_far.paged.push(user_id);
+                }
             }
         }
         Ok(so_far)
