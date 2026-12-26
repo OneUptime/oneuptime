@@ -3,9 +3,13 @@
 
 use crate::on_call_world::{
     run_sql, signed_in, without_links, Kind, OnCallWorld, Severity, TestResult, BOB, CAT, DAN,
+    PROJECT,
 };
 use axum::http::{Method, StatusCode};
 use ou_db_pg::InteractionProps;
+use ou_domain_incidents::escalation::{
+    DirectPageAbout, DirectPageAsk, DirectPageRequest, DirectPageTargets, DirectPageWorkflow,
+};
 use serde_json::json;
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
@@ -156,6 +160,86 @@ async fn policies_that_start_in_the_same_moment_page_somebody_once() -> TestResu
             "{kind:?}"
         );
         assert_eq!(w.people_notified(kind, record).await?, ["Bob"], "{kind:?}");
+    }
+    Ok(())
+}
+
+/// A policy leaves whoever a workflow's step or a person paged directly to that page, and its
+/// line names them. A direct page that names nobody stands for nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_leaves_whoever_was_paged_directly_to_that_page() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let policy = w.policy("First", &[(&[BOB], 5)]).await?;
+    let workflow = Uuid::new_v4();
+    let sent_by = [
+        (
+            format!(
+                r#""triggeredByWorkflowId" = '{workflow}', "triggeredByWorkflowName" = 'Nightly Checks', "triggeredByUserId" = '{CAT}'"#
+            ),
+            Some("Already paged about this through the workflow Nightly Checks, so not paged again."),
+        ),
+        (
+            format!(
+                r#""triggeredByWorkflowId" = NULL, "triggeredByWorkflowName" = NULL, "triggeredByUserId" = '{CAT}'"#
+            ),
+            Some("Already paged directly about this by Cat Stevens, so not paged again."),
+        ),
+        (
+            r#""triggeredByWorkflowId" = NULL, "triggeredByWorkflowName" = NULL, "triggeredByUserId" = NULL"#
+                .to_string(),
+            None,
+        ),
+    ];
+    for kind in [Kind::Incident, Kind::Alert] {
+        for (sent_by, left_to) in &sent_by {
+            let record = w.open(kind, Severity::Critical, &[]).await?;
+            let id = record.to_string();
+            let page = w
+                .engine()
+                .start_direct_page(DirectPageRequest {
+                    project_id: PROJECT.to_string(),
+                    about: if kind == Kind::Incident {
+                        DirectPageAbout::Incident { id }
+                    } else {
+                        DirectPageAbout::Alert { id }
+                    },
+                    title: "Checkout down".to_string(),
+                    targets: DirectPageTargets {
+                        user_ids: vec![BOB.to_string()],
+                        ..DirectPageTargets::default()
+                    },
+                    asked: DirectPageAsk::default(),
+                    workflow: Some(DirectPageWorkflow {
+                        id: workflow.to_string(),
+                        name: "Nightly Checks".to_string(),
+                    }),
+                    is_observer_page: false,
+                })
+                .await?;
+            run_sql(
+                &w.pool,
+                format!(
+                    r#"UPDATE "OnCallDutyPolicyExecutionLog" SET {sent_by} WHERE "_id" = '{}'"#,
+                    page.execution_log_id
+                ),
+            )
+            .await?;
+            w.start_policy(kind, record, policy, &InteractionProps::root())
+                .await?;
+            paged(&w).await?;
+            let said = line_of(&w, kind, record, "First").await?;
+            let people = w.people_notified(kind, record).await?;
+            match left_to {
+                Some(line) => {
+                    assert_eq!(said, stands("Already Paged", line), "{kind:?}");
+                    assert_eq!(people, ["Bob"], "{kind:?}: {line}");
+                }
+                None => {
+                    assert_eq!(said.0, "Notification Sent", "{kind:?}: {said:?}");
+                    assert_eq!(people, ["Bob", "Bob"], "{kind:?}");
+                }
+            }
+        }
     }
     Ok(())
 }
