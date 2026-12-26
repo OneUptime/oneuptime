@@ -18,7 +18,6 @@ use ou_db_pg::{
 };
 use serde_json::{Map, Value};
 use sqlx::PgPool;
-use uuid::Uuid;
 
 /// Who may send a report outside the project
 /// (`CLOUD_COST_REPORT_OUTSIDE_PERMISSIONS`).
@@ -418,26 +417,6 @@ impl CloudCostReportHooks {
     pub const fn new(postgres: Option<PgPool>) -> Self {
         Self { postgres }
     }
-
-    /// The zone in the creator's profile (`getCreatorTimezone`), read as
-    /// OneUptime; none for a key or a server with no pool.
-    async fn creator_timezone(&self, props: &InteractionProps) -> Result<Option<Value>, DbError> {
-        let (Some(pool), Some(user_id)) = (&self.postgres, props.user_id.as_deref()) else {
-            return Ok(None);
-        };
-        let Ok(user_id) = Uuid::parse_str(user_id) else {
-            return Ok(None);
-        };
-        let timezone: Option<Option<String>> =
-            sqlx::query_scalar(r#"SELECT "timezone" FROM "User" WHERE "_id" = $1"#)
-                .bind(user_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|error| DbError::Database(error.to_string()))?;
-        Ok(timezone.flatten().and_then(|timezone| {
-            report_schedule::to_current_timezone(Some(&Value::String(timezone))).map(Value::String)
-        }))
-    }
 }
 
 #[async_trait]
@@ -476,7 +455,9 @@ impl ModelHooks for CloudCostReportHooks {
         let creator_timezone = if report_schedule::to_timezone(data.get("timezone")).is_some() {
             None
         } else {
-            self.creator_timezone(&create_by.props).await?
+            report_schedule::creator_timezone(self.postgres.as_ref(), &create_by.props)
+                .await?
+                .map(Value::String)
         };
         let data = &mut create_by.data;
         let write = report_schedule::create_write(

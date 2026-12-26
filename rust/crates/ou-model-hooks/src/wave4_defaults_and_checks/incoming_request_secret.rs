@@ -8,8 +8,9 @@
 //! - `on_create_success`, `on_update_success`, `on_delete_success`, `on_hard_delete_success`:
 //!   immediately evicts `incoming-request-secret-policy-v3-<projectId>` from shared cache.
 
-use super::{extract_str, generate_random_hex_secret, is_missing_str};
+use super::{extract_str, generate_random_hex_secret};
 use crate::deps::HookCache;
+use crate::js;
 use async_trait::async_trait;
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, ModelHooks, OnCreate,
@@ -161,18 +162,17 @@ impl ModelHooks for IncomingRequestSecretHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        if is_missing_str(create_by.data.get("secretValue")) {
-            create_by.data.insert(
-                "secretValue".to_string(),
-                Value::String(generate_random_hex_secret()),
-            );
-        } else {
-            let raw = extract_str(create_by.data.get("secretValue")).unwrap_or_default();
-            let validated = validate_incoming_request_secret_value(&raw)?;
-            create_by
-                .data
-                .insert("secretValue".to_string(), Value::String(validated));
-        }
+        let written = create_by.data.get("secretValue");
+        let written = written.filter(|secret| !secret.is_null());
+        // A secret of digits alone may be sent as a number.
+        let typed = extract_str(written).or_else(|| written.map(js::to_string));
+        let secret = match typed.filter(|typed| !typed.trim().is_empty()) {
+            Some(typed) => validate_incoming_request_secret_value(&typed)?,
+            None => generate_random_hex_secret(),
+        };
+        create_by
+            .data
+            .insert("secretValue".to_string(), Value::String(secret));
 
         trim_name_in_place(&mut create_by.data);
 

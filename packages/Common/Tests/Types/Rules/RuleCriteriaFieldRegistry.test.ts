@@ -427,3 +427,24 @@ describe("getRuleCriteriaFieldsForModel", () => {
     },
   );
 });
+
+/*
+ * The server refuses a rule that names a field this kind of rule cannot match
+ * by, from a list of its own. A field added here has to be added there too, or
+ * every rule that uses it is refused as it is saved.
+ */
+describe("the list the server checks rules with", () => {
+  test("names the same fields of the same kinds of rule", () => {
+    const serverList: Record<string, Array<string>> = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          __dirname,
+          "../../../../../rust/crates/ou-model-hooks/src/rule_criteria_fields_by_model.json",
+        ),
+        "utf8",
+      ),
+    );
+
+    expect(serverList).toEqual(RULE_CRITERIA_FIELDS_BY_MODEL);
+  });
+});

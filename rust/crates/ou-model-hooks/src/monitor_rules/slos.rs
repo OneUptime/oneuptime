@@ -107,10 +107,23 @@ pub(super) fn monitor_type(value: Option<&Value>) -> Option<&str> {
     value?.as_str().filter(|name| MONITOR_TYPES.contains(name))
 }
 
+/// Refuses a type no monitor can have.
+pub(crate) fn check_monitor_type(value: Option<&Value>) -> Result<(), DbError> {
+    if monitor_type(value).is_some() {
+        return Ok(());
+    }
+    let sent = value.map_or_else(String::new, js::to_string);
+    Err(DbError::BadData(format!(
+        "Invalid monitor type \"{}\". Valid monitor types are {}.",
+        js::refused_value(&sent),
+        MONITOR_TYPES.join(", ")
+    )))
+}
+
 /// What is wrong with a condition on a monitor's type, if anything: a type is picked, not
 /// written, so only "is" and "is not" a known one mean something
 /// (`getMonitorTypeCriteriaValidationError`).
-pub(super) fn type_condition_problem(condition: &Value) -> Option<&'static str> {
+pub(crate) fn type_condition_problem(condition: &Value) -> Option<&'static str> {
     let op = condition.get("operator").and_then(Value::as_str);
     if !matches!(op, Some(operator::EQUALS | operator::NOT_EQUALS)) {
         return Some("Monitor type criteria only support Equals and Does not equal operators.");

@@ -19,8 +19,9 @@ use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{
-    CreateBy, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
-    PlanType, SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
+    CreateBy, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService,
+    PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_domain_incidents::hooks::{
     register_model_hooks, IncidentsHookDeps, STATE_CHANGED_BY_EPISODE,
@@ -2161,6 +2162,80 @@ async fn node_parity_grouping_waiting_buffer_suppress_and_member_hooks() -> Test
     Ok(())
 }
 
+/// A template's events keep their time of day in its time zone: one that is none is refused, and
+/// a template that names none takes the zone its creator saw the times in.
+#[test]
+fn a_maintenance_template_is_in_a_time_zone_there_is_pg() -> TestResult {
+    on_a_deep_stack(a_maintenance_template_is_in_a_time_zone_there_is)
+}
+
+async fn a_maintenance_template_is_in_a_time_zone_there_is() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let p = seed_project(&pool).await?;
+    sqlx::query(r#"UPDATE "User" SET "timezone" = 'Asia/Calcutta' WHERE "_id" = $1"#)
+        .bind(p.user_a)
+        .execute(&pool)
+        .await?;
+    let service = build_service(&pool)?;
+    let templates = table("ScheduledMaintenanceTemplate")?;
+    let template = |timezone: Value| {
+        obj(json!({
+            "projectId": p.project_id,
+            "templateName": format!("Patching in {timezone}"),
+            "title": "Database Patch Window",
+            "timezone": timezone,
+        }))
+    };
+    let refused = "The timezone must be an IANA time zone name, such as \"Europe/Berlin\", \"America/New_York\" or \"UTC\". Events from the template keep the same time of day there all year.";
+    let owner = owner_props(p.user_a, p.project_id);
+    for (props, written, stored) in [
+        (&owner, json!(" europe/berlin "), "Europe/Berlin"),
+        (&owner, json!(""), "Asia/Kolkata"),
+        (&InteractionProps::root(), Value::Null, "UTC"),
+    ] {
+        let created = service
+            .create(templates, template(written.clone()), props, Vec::new())
+            .await?;
+        assert_eq!(created.record["timezone"], stored, "{written}");
+    }
+    let created = service
+        .create(templates, template(json!("Mars/Base")), &owner, Vec::new())
+        .await;
+    assert!(matches!(&created, Err(DbError::BadData(why)) if why == refused));
+
+    let in_paris = template(json!("Europe/Paris"));
+    let in_paris = service
+        .create(templates, in_paris, &owner, Vec::new())
+        .await?;
+    let id = id_of(&in_paris.record)?;
+    let zone = || async {
+        sqlx::query_scalar::<_, String>(
+            r#"SELECT "timezone" FROM "ScheduledMaintenanceTemplate" WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+    };
+    let moved = service
+        .update_one_by_id(templates, id, obj(json!({ "timezone": 5 })), None, &owner)
+        .await;
+    assert!(matches!(&moved, Err(DbError::BadData(why)) if why == refused));
+    assert_eq!(zone().await?, "Europe/Paris");
+    for (written, stored) in [
+        (json!("america/new_york"), "America/New_York"),
+        (Value::Null, "UTC"),
+    ] {
+        let change = obj(json!({ "timezone": written }));
+        service
+            .update_one_by_id(templates, id, change, None, &owner)
+            .await?;
+        assert_eq!(zone().await?, stored);
+    }
+    Ok(())
+}
+
 // ============================================================================
 // #14420: Recurring ScheduledMaintenanceTemplate, reminders, auto-start/end
 // ============================================================================
@@ -2207,13 +2282,13 @@ async fn recurring_scheduled_maintenance_reminders_and_monitor_pause() -> TestRe
             "firstEventScheduledAt": first_sched.to_rfc3339(),
             "firstEventStartsAt": first_start.to_rfc3339(),
             "firstEventEndsAt": first_end.to_rfc3339(),
-            "recurringInterval": { "_type": "Recurring", "value": { "intervalType": "Weeks", "intervalCount": 1 } },
+            "recurringInterval": { "_type": "Recurring", "value": { "intervalType": "Week", "intervalCount": 1 } },
             "timezone": "America/New_York",
             "changeMonitorStatusToId": p.mon_status_maint,
             "monitors": [{ "_id": mon_id }],
             "statusPages": [{ "_id": sp_id }],
             "labels": [{ "_id": lbl_id }],
-            "sendSubscriberNotificationsOnBeforeTheEvent": [{ "intervalType": "Hour", "intervalCount": 1 }],
+            "sendSubscriberNotificationsOnBeforeTheEvent": [{ "_type": "Recurring", "value": { "intervalType": "Hour", "intervalCount": 1 } }],
         })),
         InteractionProps::root(),
     );
