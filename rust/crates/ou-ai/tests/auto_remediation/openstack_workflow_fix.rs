@@ -15,6 +15,7 @@ use ou_ai::auto_remediation::approval::Approver;
 use ou_ai::auto_remediation::approved_plan::run_approved_plan;
 use ou_ai::auto_remediation::command_plan::CommandPlan;
 use ou_ai::auto_remediation::openstack_workflow_fix::PgOpenStackFixProposer;
+use ou_ai::auto_remediation::suggestion::Subject;
 use ou_db_pg::workspace_messaging::WorkspaceMessageBlocks;
 use ou_db_pg::UserPermission;
 use ou_resource_policy::openstack::{
@@ -32,6 +33,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::support::{TestResult, World};
+use crate::track_records::{ran_before, Place};
 
 /// Background agent that polls `"RunnerJob"` for `resourceAgentId = agent_id` and records scripts.
 struct FakeOpenStackAgent {
@@ -679,5 +681,38 @@ async fn a_workflow_proposes_an_evacuation_only_with_the_instances_it_touches() 
         )),
         "{feed:?}"
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_change_a_workflow_asks_for_says_how_it_went_before() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    world.llm_provider().await?;
+    let (cloud, agent) = seed_openstack_cloud(&world, "prod-os", "RequireApproval").await?;
+    let _agent =
+        FakeOpenStackAgent::spawn(world.pool.clone(), world.project_id, agent, String::new());
+    let command = "openstack compute service set --disable --disable-reason \"failing health checks\" compute-01 nova-compute";
+    let place = Place::Resource("OpenStackCloud", cloud);
+    let earlier = Subject::Incident(world.incident_id);
+    ran_before(&world, place, earlier, command, (5, "Verified")).await?;
+    let proposer = PgOpenStackFixProposer::new(world.services.clone());
+    let request = OpenStackFixProposalRequest {
+        project_id: world.project_id,
+        workflow_name: "Drain unhealthy hypervisor".to_owned(),
+        alert_id: Some(world.alert_id),
+        incident_id: None,
+        cloud_id: None,
+        command: command.to_owned(),
+        reason: "Compute node failing health checks".to_owned(),
+    };
+    let fix = match proposer.propose(request, &run_by_default(&world)).await? {
+        OpenStackFixProposalOutcome::Proposed { suggestion_id, .. } => suggestion_id,
+        OpenStackFixProposalOutcome::Refused(why) => return Err(why.into()),
+    };
+    let fix = world.fix(Uuid::parse_str(&fix)?).await?;
+    let record = &fix["commandPlan"]["commands"][0]["trackRecord"];
+    assert_eq!(record["workedCount"], json!(1), "{fix}");
+    assert_eq!(record["didNotWorkCount"], json!(0), "{fix}");
+    assert_eq!(record["runs"][0]["subjectId"], json!(world.incident_id));
     Ok(())
 }

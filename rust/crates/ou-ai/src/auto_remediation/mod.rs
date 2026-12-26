@@ -131,6 +131,7 @@ pub mod command_rollback;
 pub mod command_tools;
 pub(crate) mod decision_entries;
 pub mod declared_code_change;
+mod earlier_fixes;
 pub mod execution_runner;
 pub mod feed;
 pub(crate) mod fix_run;
