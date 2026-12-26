@@ -24,7 +24,7 @@ use crate::slo_templates::{
     burn_rate_description_template, SloBuiltInTemplates, SloRecordCopy, SloTemplateBurnRate,
     SloTemplateContext, SloTemplatePolicyTier, SloTemplateVariables,
 };
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::{state_order, DashboardUrl};
@@ -37,13 +37,14 @@ use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use uuid::Uuid;
 
-/// Marks the evaluation's cadence (`lastEvaluatedAt`, `nextEvaluationAt`), first and
-/// without hooks, as Node's `updateColumnsByIdWithoutHooks` does: worker bookkeeping no
-/// workflow or open page follows.
+/// Marks the evaluation's cadence, `now` as `lastEvaluatedAt` and `next` as `nextEvaluationAt`,
+/// first and without hooks, as Node's `updateColumnsByIdWithoutHooks` does: worker bookkeeping
+/// no workflow or open page follows.
 pub(super) async fn stamp_cadence(
     pool: &PgPool,
     slo_id: Uuid,
     now: DateTime<Utc>,
+    next: DateTime<Utc>,
 ) -> Result<(), String> {
     sqlx::query(
         r#"UPDATE "ServiceLevelObjective"
@@ -52,7 +53,7 @@ pub(super) async fn stamp_cadence(
     )
     .bind(slo_id)
     .bind(now)
-    .bind(now + Duration::minutes(SLO_EVALUATION_CADENCE_MINUTES))
+    .bind(next)
     .execute(pool)
     .await
     .map_err(|err| format!("Failed to stamp the evaluation of SLO {slo_id}: {err}"))?;
