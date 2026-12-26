@@ -10,6 +10,7 @@
 //! media is never copied out.
 
 use std::collections::BTreeMap;
+use std::iter;
 
 use ou_config::js::{number, trim, trim_start, truthy, utf16_prefix};
 use serde_json::{json, Map, Value};
@@ -19,12 +20,10 @@ use super::attributes::{
     AttributeValue,
 };
 use super::conventions::{
-    IndexedConvention, IndexedStyle, COMPLETION_INDEXED_CONVENTIONS, COMPLETION_JSON_KEYS,
-    ERROR_TYPE_KEYS, EVALUATION_RESULT_EVENT_NAME, EVENT_CONTENT_KEY, FINISH_REASON_KEYS,
-    LLM_COMPLETION_EVENT_NAMES, LLM_INFERENCE_DETAILS_EVENT_NAME, LLM_PROMPT_EVENT_NAMES,
-    PROMPT_INDEXED_CONVENTIONS, PROMPT_JSON_KEYS, RESPONSE_TOOL_CALLS_KEYS,
-    SYSTEM_INSTRUCTIONS_KEYS, TOOL_CALL_ARGUMENTS_KEYS, TOOL_CALL_ID_KEYS, TOOL_CALL_RESULT_KEYS,
-    TOOL_NAME_KEYS,
+    IndexedConvention, IndexedStyle, MessagePlaces, ANSWER, ERROR_TYPE_KEYS,
+    EVALUATION_RESULT_EVENT_NAME, EVENT_CONTENT_KEY, FINISH_REASON_KEYS,
+    LLM_INFERENCE_DETAILS_EVENT_NAME, PROMPT, RESPONSE_TOOL_CALLS_KEYS, SYSTEM_INSTRUCTIONS_KEYS,
+    TOOL_CALL_ARGUMENTS_KEYS, TOOL_CALL_ID_KEYS, TOOL_CALL_RESULT_KEYS, TOOL_NAME_KEYS,
 };
 use super::model_reasoning::ModelReasoning;
 use super::{
@@ -162,22 +161,44 @@ struct SpanReader<'a> {
     max_json_length: usize,
 }
 
-/// The answer as it was found.
+/// What one place of a span says of the call's prompt, or of its answer.
 #[derive(Default)]
-struct Output<'a> {
+struct Reading<'a> {
     messages: Vec<LlmMessage>,
+    /// Whether the content was recorded there, be it an empty one.
     recorded: bool,
     /// Its text, when that is longer than what is read as JSON.
     oversized: Option<&'a str>,
 }
 
-impl Output<'_> {
+impl<'a> Reading<'a> {
     fn recorded(messages: Vec<LlmMessage>) -> Self {
         Self {
             messages,
             recorded: true,
             oversized: None,
         }
+    }
+
+    /// Whether there is something to read in it: a message that names only its role has nothing.
+    fn has_content(&self) -> bool {
+        self.messages
+            .iter()
+            .any(|message| !message.parts.is_empty())
+    }
+
+    /// What the `next` place says, when there is something to read there. Of places that are
+    /// there and have nothing, the first that has a message is kept: an answer that is empty.
+    fn or(mut self, next: Self) -> Self {
+        if next.has_content() {
+            return next;
+        }
+        self.recorded |= next.recorded;
+        self.oversized = self.oversized.or(next.oversized);
+        if self.messages.is_empty() {
+            self.messages = next.messages;
+        }
+        self
     }
 }
 
@@ -230,120 +251,143 @@ impl<'a> SpanReader<'a> {
             .map(|(_, attributes)| attributes)
     }
 
-    /// The messages in the list a value holds, or whose JSON it is.
-    fn messages_of(
+    /// What the places that may have the messages of a prompt, or of an answer, say, in their
+    /// order. Each is read when it is asked for.
+    fn readings(&self, places: &'static MessagePlaces) -> impl Iterator<Item = Reading<'a>> + '_ {
+        let role = places.default_role;
+        let read = move |key: &str, value| self.reading_of(key, value, role);
+        let in_the_event =
+            iter::once_with(move || read(places.key, self.details()?.get(places.key)?));
+        let in_the_attribute =
+            iter::once_with(move || read(places.key, self.attributes.get(places.key)?));
+        let in_older_events = iter::once_with(move || Some(self.reading_of_events(places)));
+        let indexed = places
+            .indexed
+            .iter()
+            .map(move |convention| self.reading_of_indexed(convention, role));
+        let in_others = places
+            .other_keys
+            .iter()
+            .map(move |key| read(key, self.attributes.get(key)?));
+        in_the_event
+            .chain(in_the_attribute)
+            .chain(in_older_events)
+            .chain(indexed)
+            .chain(in_others)
+            .flatten()
+    }
+
+    /// The messages in the list a value holds, or whose JSON it is; nothing when it is blank.
+    fn reading_of(
         &self,
         key: &str,
-        value: AttributeValue<'_>,
+        value: AttributeValue<'a>,
         default_role: &str,
-    ) -> Vec<LlmMessage> {
-        normalize_messages(
+    ) -> Option<Reading<'a>> {
+        if value.is_blank() {
+            return None;
+        }
+        if let Some(text) = value.text_longer_than(self.max_json_length) {
+            return Some(Reading {
+                oversized: Some(text),
+                ..Reading::recorded(Vec::new())
+            });
+        }
+        Some(Reading::recorded(normalize_messages(
             &value.to_structured(key, self.max_json_length),
             default_role,
             self.max_json_length,
-        )
+        )))
     }
 
-    /// The messages the details event has under `key`; nothing when it has none.
-    fn messages_of_details(&self, key: &str, default_role: &str) -> Option<Vec<LlmMessage>> {
-        let value = self.details()?.get(key).filter(|value| !value.is_blank())?;
-        Some(self.messages_of(key, value, default_role))
-    }
-
-    /// The messages in indexed keys, of the first convention the span follows.
-    fn indexed_messages(
+    /// The messages in the indexed keys of a convention, when the span follows it.
+    fn reading_of_indexed(
         &self,
-        conventions: &[IndexedConvention],
+        convention: &IndexedConvention,
         default_role: &str,
-    ) -> Option<Vec<LlmMessage>> {
-        conventions.iter().find_map(|convention| {
-            let messages =
-                read_indexed_messages(&self.attributes, convention, self.max_json_length)?;
-            Some(
-                messages
-                    .into_iter()
-                    .map(|message| message.or_role(default_role))
-                    .collect(),
-            )
-        })
+    ) -> Option<Reading<'a>> {
+        let messages = read_indexed_messages(&self.attributes, convention, self.max_json_length)?;
+        let messages = messages.into_iter();
+        Some(Reading::recorded(
+            messages
+                .map(|message| message.or_role(default_role))
+                .collect(),
+        ))
     }
 
+    /// The messages of the older events, one each.
+    fn reading_of_events(&self, places: &MessagePlaces) -> Reading<'a> {
+        let mut reading = Reading::default();
+        for (name, attributes) in self.events_named(places.event_names) {
+            // gen_ai.user.message is a user's, gen_ai.tool.message a tool's.
+            let role = name
+                .strip_prefix("gen_ai.")
+                .and_then(|name| name.strip_suffix(".message"))
+                .map_or_else(|| places.default_role.to_string(), normalize_role);
+            let message = message_of_event(attributes, &role, self.max_json_length);
+            // A choice event with nothing but its finish reason, as Azure's SDK sends when it is
+            // told not to record content, does not say the answer was empty.
+            reading.recorded |= message
+                .as_ref()
+                .is_some_and(|message| !message.parts.is_empty())
+                || event_carries_content(attributes, self.max_json_length);
+            reading.messages.extend(message);
+        }
+        reading
+    }
+
+    /// The system prompt, when it is sent apart from the chat history.
     fn system_instructions(&self) -> String {
-        let found = self
-            .attributes
-            .first(SYSTEM_INSTRUCTIONS_KEYS)
-            .or_else(|| self.details()?.first(SYSTEM_INSTRUCTIONS_KEYS));
-        let Some((key, value)) = found else {
-            return String::new();
-        };
-        let text = match value.to_structured(key, self.max_json_length) {
-            Value::String(text) => text,
-            list => joined_texts(&parts_of_content(&list, self.max_json_length), "\n\n"),
-        };
-        trim(&text).to_string()
+        self.details()
+            .into_iter()
+            .chain([&self.attributes])
+            .filter_map(|attributes| attributes.first(SYSTEM_INSTRUCTIONS_KEYS))
+            .map(|(key, value)| {
+                let text = match value.to_structured(key, self.max_json_length) {
+                    Value::String(text) => text,
+                    list => joined_texts(&parts_of_content(&list, self.max_json_length), "\n\n"),
+                };
+                trim(&text).to_string()
+            })
+            .find(|text| !text.is_empty())
+            .unwrap_or_default()
     }
 
     /// The chat history sent to the model.
     fn input(&self) -> Vec<LlmMessage> {
-        if let Some((key, value)) = self.attributes.first(PROMPT_JSON_KEYS) {
-            if value.text_longer_than(self.max_json_length).is_some() {
-                return Vec::new();
+        let mut found = Reading::default();
+        for place in self.readings(&PROMPT) {
+            found = found.or(place);
+            if found.has_content() {
+                break;
             }
-            return self.messages_of(key, value, "user");
         }
-        if let Some(messages) = self
-            .messages_of_details("gen_ai.input.messages", "user")
-            .or_else(|| self.indexed_messages(PROMPT_INDEXED_CONVENTIONS, "user"))
-        {
-            return messages;
-        }
-        self.events_named(LLM_PROMPT_EVENT_NAMES)
-            .filter_map(|(name, attributes)| {
-                // gen_ai.user.message is a user's, gen_ai.tool.message a tool's.
-                let role = name.trim_start_matches("gen_ai.");
-                let role = normalize_role(role.trim_end_matches(".message"));
-                message_of_event(attributes, &role, self.max_json_length)
-            })
-            .collect()
-    }
-
-    /// The model's answer, wherever the span has it.
-    fn output(&self) -> Output<'a> {
-        if let Some((key, value)) = self.attributes.first(COMPLETION_JSON_KEYS) {
-            if let Some(text) = value.text_longer_than(self.max_json_length) {
-                return Output {
-                    oversized: Some(text),
-                    ..Output::recorded(Vec::new())
-                };
-            }
-            return Output::recorded(self.messages_of(key, value, "assistant"));
-        }
-        if let Some(messages) = self
-            .messages_of_details("gen_ai.output.messages", "assistant")
-            .or_else(|| self.indexed_messages(COMPLETION_INDEXED_CONVENTIONS, "assistant"))
-        {
-            return Output::recorded(messages);
-        }
-        let mut output = Output::default();
-        for (_, attributes) in self.events_named(LLM_COMPLETION_EVENT_NAMES) {
-            // A choice event with nothing but its finish reason, as Azure's SDK sends when it is
-            // told not to record content, does not say the answer was empty.
-            output.recorded |= event_carries_content(attributes, self.max_json_length);
-            output.messages.extend(message_of_event(
-                attributes,
-                "assistant",
-                self.max_json_length,
-            ));
-        }
-        output
+        found.messages
     }
 
     fn answer(&self) -> AnswerReading {
-        let Output {
+        let mut finish_reasons = self.finish_reasons();
+        let mut found = Reading::default();
+        let mut reasons_of_places = Vec::new();
+        for place in self.readings(&ANSWER) {
+            if reasons_of_places.is_empty() {
+                add_reasons_of_messages(&place.messages, &mut reasons_of_places);
+            }
+            if !found.has_content() {
+                found = found.or(place);
+            }
+            // OpenInference has the text of an answer in indexed keys, and why the model stopped
+            // only in the provider's own answer, which comes after them.
+            let says_why = !(finish_reasons.is_empty() && reasons_of_places.is_empty());
+            if says_why && found.has_content() {
+                break;
+            }
+        }
+        let Reading {
             mut messages,
             mut recorded,
             oversized,
-        } = self.output();
+        } = found;
         if let Some((key, value)) = self.attributes.first(RESPONSE_TOOL_CALLS_KEYS) {
             recorded = true;
             let calls = tool_calls_of(Some(&value.to_structured(key, self.max_json_length)));
@@ -355,9 +399,13 @@ impl<'a> SpanReader<'a> {
             }
         }
         let output: Vec<LlmMessage> = messages.into_iter().map(with_reasoning_apart).collect();
+        add_reasons_of_messages(&output, &mut finish_reasons);
+        if finish_reasons.is_empty() {
+            finish_reasons = reasons_of_places;
+        }
         let error_type = self.attributes.first_text(ERROR_TYPE_KEYS);
         AnswerReading {
-            finish_reasons: self.finish_reasons(&output),
+            finish_reasons,
             evaluations: self.evaluations(),
             error_type: if error_type.is_empty() {
                 self.details()
@@ -371,7 +419,8 @@ impl<'a> SpanReader<'a> {
         }
     }
 
-    fn finish_reasons(&self, output: &[LlmMessage]) -> Vec<String> {
+    /// Why the model stopped, as the span says it beside the answer.
+    fn finish_reasons(&self) -> Vec<String> {
         let mut reasons = Vec::new();
         for key in FINISH_REASON_KEYS {
             if let Some(value) = self.attributes.get(key) {
@@ -383,13 +432,6 @@ impl<'a> SpanReader<'a> {
             .and_then(|details| details.get("gen_ai.response.finish_reasons"))
         {
             add_finish_reasons(&value.to_value(), 0, &mut reasons);
-        }
-        for message in output {
-            add_finish_reasons(
-                &Value::String(message.finish_reason.clone()),
-                0,
-                &mut reasons,
-            );
         }
         reasons
     }
@@ -459,6 +501,12 @@ fn add_finish_reasons(value: &Value, depth: usize, reasons: &mut Vec<String>) {
         if !reason.is_empty() && !reasons.contains(&reason) {
             reasons.push(reason);
         }
+    }
+}
+
+fn add_reasons_of_messages(messages: &[LlmMessage], reasons: &mut Vec<String>) {
+    for message in messages {
+        add_finish_reasons(&Value::String(message.finish_reason.clone()), 0, reasons);
     }
 }
 
@@ -807,6 +855,42 @@ fn tool_calls_of(list: Option<&Value>) -> Vec<LlmMessagePart> {
         .collect()
 }
 
+/// The fields of a message and the name of its type. LangChain writes a message with its class,
+/// and the fields a level deeper: `{"lc": 1, "id": [.., "HumanMessage"], "kwargs": {..}}`.
+fn fields_and_type(object: &Map<String, Value>) -> (&Map<String, Value>, &str) {
+    if let (true, Some(Value::Object(fields))) = (object.contains_key("lc"), object.get("kwargs")) {
+        let class = object.get("id").and_then(Value::as_array);
+        let class = class.and_then(|path| path.last()?.as_str());
+        return (fields, class.unwrap_or_default());
+    }
+    let type_name = object.get("type").and_then(Value::as_str);
+    (object, type_name.unwrap_or_default())
+}
+
+/// Whose message one of LangChain's is: it has a type (`human`) or a class (`AIMessageChunk`)
+/// in place of a role.
+fn role_of_type(name: &str) -> &'static str {
+    match name.split("Message").next().unwrap_or_default() {
+        "human" | "Human" => "user",
+        "ai" | "AI" => "assistant",
+        "system" | "System" => "system",
+        "tool" | "Tool" | "function" | "Function" => "tool",
+        _ => "",
+    }
+}
+
+/// Why the model stopped, as an answer says it, or what LangChain keeps with one of the
+/// provider's own.
+fn finish_reason_of(answer: &Map<String, Value>) -> String {
+    let kept = ["generation_info", "response_metadata"].map(|field| answer.get(field));
+    iter::once(answer)
+        .chain(kept.into_iter().filter_map(|info| info?.as_object()))
+        .map(|fields| read_text(fields, &["finish_reason", "finishReason", "stop_reason"]))
+        .find(|reason| !reason.is_empty())
+        .unwrap_or_default()
+        .to_lowercase()
+}
+
 /// One message in any provider's shape; nothing when it carries nothing to show.
 fn normalize_message(raw: &Value, max_json_length: usize) -> Option<LlmMessage> {
     let object = match raw {
@@ -816,7 +900,11 @@ fn normalize_message(raw: &Value, max_json_length: usize) -> Option<LlmMessage> 
         Value::Object(object) => object,
         _ => return None,
     };
-    let role = normalize_role(&read_text(object, &["role", "author", "speaker"]));
+    let (object, type_name) = fields_and_type(object);
+    let mut role = normalize_role(&read_text(object, &["role", "author", "speaker"]));
+    if role.is_empty() && object.contains_key("content") {
+        role = role_of_type(type_name).to_string();
+    }
     let mut parts: Vec<LlmMessagePart> = match object.get("parts") {
         Some(Value::Array(items)) => items.iter().filter_map(part_of).collect(),
         _ => Vec::new(),
@@ -854,8 +942,7 @@ fn normalize_message(raw: &Value, max_json_length: usize) -> Option<LlmMessage> 
         name.clear();
     }
     parts.retain(|part| part.part_type != LlmMessagePartType::Text || !trim(&part.text).is_empty());
-    let finish_reason =
-        read_text(object, &["finish_reason", "finishReason", "stop_reason"]).to_lowercase();
+    let finish_reason = finish_reason_of(object);
     if parts.is_empty() && role.is_empty() && finish_reason.is_empty() {
         return None;
     }
@@ -864,6 +951,15 @@ fn normalize_message(raw: &Value, max_json_length: usize) -> Option<LlmMessage> 
         name,
         parts,
         finish_reason,
+    })
+}
+
+/// The items of a list. LangChain has the messages of a prompt, and the answers to it, in a list
+/// of their own in the list.
+fn items_of(list: &[Value]) -> impl Iterator<Item = &Value> {
+    list.iter().flat_map(|item| match item {
+        Value::Array(items) if items.iter().all(Value::is_object) => items.as_slice(),
+        single => std::slice::from_ref(single),
     })
 }
 
@@ -886,12 +982,14 @@ pub fn normalize_messages(
     };
     let object = match raw {
         Value::String(text) if !trim(text).is_empty() => return text_message(text),
-        Value::Array(items) => return items.iter().filter_map(message_of).collect(),
+        Value::Array(items) => return items_of(items).filter_map(message_of).collect(),
         Value::Object(object) => object,
         _ => return Vec::new(),
     };
-    if let Some(messages @ Value::Array(_)) = object.get("messages") {
-        return normalize_messages(messages, default_role, max_json_length);
+    for field in ["messages", "prompts"] {
+        if let Some(Value::Array(items)) = object.get(field) {
+            return items_of(items).filter_map(message_of).collect();
+        }
     }
     // An OpenAI chat response.
     if let Some(Value::Array(choices)) = object.get("choices") {
@@ -909,6 +1007,20 @@ pub fn normalize_messages(
                     },
                 }?;
                 Some(message.or_finish_reason(&read_text(choice, &["finish_reason"])))
+            })
+            .collect();
+    }
+    // What LangChain has of a model's answers.
+    if let Some(Value::Array(generations)) = object.get("generations") {
+        return items_of(generations)
+            .filter_map(Value::as_object)
+            .filter_map(|generation| {
+                let message = generation.get("message").and_then(message_of);
+                let message = message.or_else(|| {
+                    let text = generation.get("text")?;
+                    message_of(&json!({ "role": "assistant", "content": text }))
+                })?;
+                Some(message.or_finish_reason(&finish_reason_of(generation)))
             })
             .collect();
     }

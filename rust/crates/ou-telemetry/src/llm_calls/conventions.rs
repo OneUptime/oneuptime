@@ -2,21 +2,59 @@
 //! the GenAI conventions, OpenLLMetry, OpenInference and the Vercel AI SDK. In each list the
 //! first name that is present is read.
 
-/// The prompt as one JSON list of messages, or as a text.
-pub(super) const PROMPT_JSON_KEYS: &[&str] = &[
-    "gen_ai.input.messages",
-    "gen_ai.prompt",
-    "ai.prompt.messages",
-    "input.value",
-];
+/// Where a span may have the messages of a call's prompt, or of its answer. The places are read
+/// in the order they have here, which the documentation tells ("Where prompts and answers are
+/// read from"), until one has something to read.
+#[derive(Debug)]
+pub(super) struct MessagePlaces {
+    /// The JSON list of messages of today's conventions, in the event that carries the whole
+    /// call or else among the span's attributes.
+    pub(super) key: &'static str,
+    /// The older events, one for each message.
+    pub(super) event_names: &'static [&'static str],
+    /// The messages spread over indexed keys.
+    pub(super) indexed: &'static [IndexedConvention],
+    /// A list of messages, a text, or whatever a framework was given or returned.
+    pub(super) other_keys: &'static [&'static str],
+    /// Whose message one is that does not say it.
+    pub(super) default_role: &'static str,
+}
 
-/// The answer as one JSON list of messages, or as a text.
-pub(super) const COMPLETION_JSON_KEYS: &[&str] = &[
-    "gen_ai.output.messages",
-    "gen_ai.completion",
-    "ai.response.text",
-    "output.value",
-];
+/// The chat history sent to the model.
+pub(super) static PROMPT: MessagePlaces = MessagePlaces {
+    key: "gen_ai.input.messages",
+    event_names: LLM_PROMPT_EVENT_NAMES,
+    indexed: &[
+        IndexedConvention {
+            prefix: "gen_ai.prompt.",
+            style: IndexedStyle::OpenLlmetry,
+        },
+        IndexedConvention {
+            prefix: "llm.input_messages.",
+            style: IndexedStyle::OpenInference,
+        },
+    ],
+    other_keys: &["gen_ai.prompt", "ai.prompt.messages", "input.value"],
+    default_role: "user",
+};
+
+/// The model's answer.
+pub(super) static ANSWER: MessagePlaces = MessagePlaces {
+    key: "gen_ai.output.messages",
+    event_names: LLM_COMPLETION_EVENT_NAMES,
+    indexed: &[
+        IndexedConvention {
+            prefix: "gen_ai.completion.",
+            style: IndexedStyle::OpenLlmetry,
+        },
+        IndexedConvention {
+            prefix: "llm.output_messages.",
+            style: IndexedStyle::OpenInference,
+        },
+    ],
+    other_keys: &["gen_ai.completion", "ai.response.text", "output.value"],
+    default_role: "assistant",
+};
 
 /// The system prompt when it is sent apart from the chat history.
 pub(super) const SYSTEM_INSTRUCTIONS_KEYS: &[&str] = &["gen_ai.system_instructions"];
@@ -114,30 +152,6 @@ pub(super) struct IndexedConvention {
     pub(super) prefix: &'static str,
     pub(super) style: IndexedStyle,
 }
-
-/// The prompt in indexed keys.
-pub(super) const PROMPT_INDEXED_CONVENTIONS: &[IndexedConvention] = &[
-    IndexedConvention {
-        prefix: "gen_ai.prompt.",
-        style: IndexedStyle::OpenLlmetry,
-    },
-    IndexedConvention {
-        prefix: "llm.input_messages.",
-        style: IndexedStyle::OpenInference,
-    },
-];
-
-/// The answer in indexed keys.
-pub(super) const COMPLETION_INDEXED_CONVENTIONS: &[IndexedConvention] = &[
-    IndexedConvention {
-        prefix: "gen_ai.completion.",
-        style: IndexedStyle::OpenLlmetry,
-    },
-    IndexedConvention {
-        prefix: "llm.output_messages.",
-        style: IndexedStyle::OpenInference,
-    },
-];
 
 /// The events that carry the chat history sent to the model, one per message.
 pub const LLM_PROMPT_EVENT_NAMES: &[&str] = &[
