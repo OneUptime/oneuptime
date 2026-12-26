@@ -10,12 +10,17 @@ use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, HeaderMap, Method, Request};
 use axum::Router;
+use ou_config::TextRoom;
+use ou_runtime::answer_memory;
 use ou_wire::{HEADER_FIELDS_LEFT_OUT, HEADER_WRITE_WARNING};
 use serde_json::Value;
 use tower::ServiceExt as _;
 
 /// The biggest answer a call to a route of this process reads.
 const ANSWER_LIMIT_BYTES: usize = 64 * 1024 * 1024;
+
+/// What the values of such an answer may take in memory, in MB.
+const MAX_VALUES_MB: usize = 512;
 
 /// What a route answered: its status code and its JSON body (`null` when it had none).
 #[derive(Debug, Clone, PartialEq)]
@@ -199,6 +204,14 @@ impl RouterApiClient {
         let (answered, body) = response.into_parts();
         let bytes = to_bytes(body, ANSWER_LIMIT_BYTES).await;
         let bytes = bytes.map_err(|error| error.to_string())?;
+        let room = TextRoom::of_megabytes(MAX_VALUES_MB);
+        room.take_value_of(&bytes).map_err(|_| {
+            format!("The answer takes more than {MAX_VALUES_MB} MB of memory. Ask for fewer records at a time.")
+        })?;
+        // The text of the tool's answer stands beside the values.
+        answer_memory::hold(2 * bytes.len() + room.taken()).map_err(|_| {
+            "OneUptime is answering many large requests right now. Try again in a moment, or ask for fewer records at a time."
+        })?;
         let body = if bytes.is_empty() {
             Value::Null
         } else {

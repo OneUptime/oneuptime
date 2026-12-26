@@ -5,14 +5,17 @@
 //! false` takes any certificate, for the one request. The words expected are
 //! those Node 26's VMRunner gave a sandbox script for the same server.
 
+use axum::body::{to_bytes, Body};
+use axum::{routing, Router};
 use bytes::Bytes;
-use http::{HeaderMap, Method, StatusCode};
+use http::{HeaderMap, Method, Request, StatusCode};
 use ou_http_kit::{
     node_dial_order, node_tls_config, send_pinned_request, send_pinned_request_direct,
     unanswered_code, unanswered_reason, AllowlistEntry, BodyBudget, CertificateCheck,
     CertificateProblem, HttpClientError, PinnedRequest, PinnedRequestError, RetryConfig,
     SsrfPolicy, TlsOptions, TrustRoots, Unanswered,
 };
+use ou_runtime::{answer_memory, build_runtime_router, RuntimeState};
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, Issuer, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -20,9 +23,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
+use tokio::sync::{Barrier, Notify};
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
+use tower::ServiceExt as _;
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
@@ -979,6 +983,58 @@ async fn an_unchecked_request_still_lands_only_where_the_checks_let_it() -> Test
     assert!(
         matches!(refused, Err(PinnedRequestError::Ssrf(_))),
         "{refused:?}"
+    );
+    Ok(())
+}
+
+/// What is read from other servers for a request counts towards the memory that all requests share.
+#[tokio::test]
+async fn an_answer_is_not_read_for_a_request_while_others_hold_the_memory() -> TestResult {
+    const MIB: usize = 1024 * 1024;
+    let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", 6 * MIB);
+    let answer = (head + &"a".repeat(6 * MIB)).leak().as_bytes();
+    let (port, _server) = http_server(Answer::Bytes(answer)).await?;
+    // Two requests hold all there is. The third reads once they do, and until it has they wait.
+    let gates = [Arc::new(Barrier::new(3)), Arc::new(Barrier::new(3))];
+    let hold = {
+        let gates = gates.clone();
+        move || async move {
+            let is_held = answer_memory::hold(1_028 * MIB).is_ok();
+            for gate in &gates {
+                gate.wait().await;
+            }
+            is_held.to_string()
+        }
+    };
+    let read = move || async move {
+        let url = format!("http://{HOST}:{port}/");
+        gates[0].wait().await;
+        let read = get(&url, vec![LOCALHOST], CertificateCheck::Required, 8 * MIB).await;
+        gates[1].wait().await;
+        read.map_or_else(
+            |late| late.to_string(),
+            |read| read.map_or_else(|error| error.to_string(), |_| "read".to_string()),
+        )
+    };
+    let state = RuntimeState::new("api", "OneUptime", "18.8.0", "sha");
+    state.gate().open();
+    let routes = Router::new()
+        .route("/api/hold", routing::get(hold))
+        .route("/api/read", routing::get(read));
+    let app = build_runtime_router(state, routes);
+    let ask = |path: &'static str| {
+        let app = app.clone();
+        async move {
+            let answer = app.oneshot(Request::get(path).body(Body::empty())?).await?;
+            let text = to_bytes(answer.into_body(), MIB).await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(String::from_utf8(text.to_vec())?)
+        }
+    };
+    let (first, second, third) = tokio::join!(ask("/api/hold"), ask("/api/hold"), ask("/api/read"));
+    assert_eq!([first?, second?], ["true", "true"]);
+    assert_eq!(
+        third?,
+        "OneUptime is answering many large requests right now. Try again in a moment."
     );
     Ok(())
 }
