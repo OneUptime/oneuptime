@@ -195,7 +195,7 @@ pub use alternative_providers::{
     TelephonyProviderKind,
 };
 pub(crate) use call_words::words_of_an_unknown_call;
-pub use call_words::{CallWords, SpokenCall};
+pub use call_words::{CallWords, Speaker, SpokenCall};
 pub use gateway_client::{
     build_call_and_sms_gateway_payload, verify_gateway_status_callback, CallAndSmsGatewayClient,
     CallAndSmsGatewayEvent, GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput,

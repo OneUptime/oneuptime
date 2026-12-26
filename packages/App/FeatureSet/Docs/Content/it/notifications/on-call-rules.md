@@ -44,7 +44,7 @@ Press 1 to acknowledge, or 2 to escalate.
 You did not press a key, so this incident is not acknowledged. Good bye.
 ```
 
-Se premete un tasto che la telefonata non ha proposto, come 3, # o *, la telefonata dice «That key does nothing.» e vi chiede di nuovo un tasto. Lo fa al massimo due volte, tante volte quante elenca i tasti quando non premete nulla; dopo, un tasto sbagliato chiude la telefonata e la chiamata resta non riconosciuta. I tasti 1 e 2 funzionano come sempre.
+Se premete un tasto che la telefonata non ha proposto, come 3, # o *, la telefonata dice «That key does nothing.» e vi chiede di nuovo un tasto. Lo fa al massimo due volte, tante volte quante elenca i tasti quando non premete nulla; dopo, un tasto sbagliato chiude la telefonata e la chiamata resta non riconosciuta. I tasti 1 e 2 funzionano come sempre. Una telefonata tramite il vostro [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) propone anche il 3, che risolve ciò di cui parla la chiamata.
 
 La telefonata nomina il vostro progetto. Una telefonata che non riguarda un progetto, come un codice di verifica, nomina OneUptime, o il nome con cui è nota la vostra installazione self-hosted. Un titolo più lungo di circa 100 caratteri viene tagliato dopo una parola intera, e OneUptime conserva il titolo completo. Le lettere di un numero come `INC-42` vengono pronunciate una alla volta, così la voce non le legge mai come una parola.
 

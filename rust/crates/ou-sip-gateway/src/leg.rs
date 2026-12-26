@@ -210,6 +210,11 @@ impl Leg {
     pub(crate) async fn hung_up(&self) {
         self.hung_up.cancelled().await;
     }
+
+    /// Whether the other end, who picked up, hung up.
+    pub(crate) fn is_over(&self) -> bool {
+        self.hung_up.is_cancelled()
+    }
 }
 
 /// An INVITE that was sent.

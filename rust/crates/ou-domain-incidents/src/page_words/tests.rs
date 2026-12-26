@@ -12,6 +12,7 @@ use ou_notifications::subscriber_messages::DefaultNames;
 use ou_notifications::telephony_config::count_sms_segments;
 use ou_notifications::{set_installation_brand, InstallationBrand};
 use serde_json::{json, Map, Value};
+use std::iter;
 use std::sync::Arc;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -222,6 +223,12 @@ fn sentences(call: &PageCall) -> Value {
     });
     Value::from_iter(sentences)
 }
+
+/// The languages of a call beside English.
+const CALLED_IN: [&str; 17] = [
+    "de", "fr", "es", "it", "pt", "nl", "da", "no", "sv", "ru", "ja", "ko", "zh-CN", "zh-TW", "hi",
+    "ar", "fa",
+];
 
 /// The question of a call, and what it says to no key, to 1 and to a key that does nothing.
 fn keys(call: &PageCall) -> Value {
@@ -1044,13 +1051,45 @@ fn a_call_says_a_projects_own_message() -> TestResult {
     Ok(())
 }
 
+/// 3 resolves what the page is about, on a call of OneUptime's own gateway. An observer is asked
+/// what every call asks them.
+#[test]
+fn a_call_that_takes_3_says_so_in_its_language() {
+    let of = |language, is_observer| {
+        let page = PageWords {
+            translator: ServerTranslator::plain(Some(language)),
+            is_observer,
+            ..page(PendingRecordKind::Incident, language)
+        };
+        let usual = page.call(&CallMessage::default());
+        (usual.question.clone(), page.with_resolve_key(usual))
+    };
+    let (_, english) = of("en", false);
+    assert_eq!(
+        english.question,
+        "Press 1 to acknowledge, 2 to escalate, or 3 to resolve."
+    );
+    let done = english.resolved.unwrap_or_default();
+    assert_eq!(done, "It is resolved. Good bye.");
+    for language in CALLED_IN {
+        let (_, call) = of(language, false);
+        for key in ["1", "2", "3"] {
+            assert!(call.question.contains(key), "{language}: {}", call.question);
+        }
+        assert_ne!(call.question, english.question, "{language}");
+        assert!(
+            call.resolved.is_some_and(|words| words != done),
+            "{language}"
+        );
+        let (usual, observer) = of(language, true);
+        assert_eq!((observer.question, observer.resolved), (usual, None));
+    }
+}
+
 #[test]
 fn a_call_is_in_one_language_and_says_which_key_does_what() {
     let mut english = Vec::new();
-    for language in [
-        "en", "de", "fr", "es", "it", "pt", "nl", "da", "no", "sv", "ru", "ja", "ko", "zh-CN",
-        "zh-TW", "hi", "ar", "fa",
-    ] {
+    for language in iter::once("en").chain(CALLED_IN) {
         let mut said = Vec::new();
         for kind in PendingRecordKind::ALL {
             for name in [

@@ -44,7 +44,7 @@ Press 1 to acknowledge, or 2 to escalate.
 You did not press a key, so this incident is not acknowledged. Good bye.
 ```
 
-Si vous appuyez sur une touche que l'appel n'a pas proposée, comme 3, # ou *, l'appel dit « That key does nothing. » et vous redemande une touche. Il le fait au plus deux fois, autant de fois qu'il énonce les touches quand vous n'appuyez sur aucune ; ensuite, une mauvaise touche met fin à l'appel et l'alerte reste non prise en compte. Les touches 1 et 2 fonctionnent comme toujours.
+Si vous appuyez sur une touche que l'appel n'a pas proposée, comme 3, # ou *, l'appel dit « That key does nothing. » et vous redemande une touche. Il le fait au plus deux fois, autant de fois qu'il énonce les touches quand vous n'appuyez sur aucune ; ensuite, une mauvaise touche met fin à l'appel et l'alerte reste non prise en compte. Les touches 1 et 2 fonctionnent comme toujours. Un appel passé par votre propre [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) propose aussi la touche 3, qui résout ce dont parle l'alerte.
 
 L'appel nomme votre projet. Un appel qui ne concerne aucun projet, comme un code de vérification, nomme OneUptime, ou le nom que porte votre installation auto-hébergée. Un titre de plus d'environ 100 caractères est coupé après un mot entier, et OneUptime conserve le titre complet. Les lettres d'un numéro comme `INC-42` sont prononcées une à une, pour que la voix ne les lise jamais comme un mot.
 

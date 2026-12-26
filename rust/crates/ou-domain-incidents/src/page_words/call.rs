@@ -39,6 +39,8 @@ pub(crate) struct PageCall {
     pub(crate) wrong_key: String,
     /// Said when the page was acknowledged, or marked as heard.
     pub(crate) answered: String,
+    /// Said when 3 resolved the record, on a call that takes this key.
+    pub(crate) resolved: Option<String>,
 }
 
 /// Whether a Call Message names the value `name` of a record.
@@ -331,6 +333,25 @@ impl PageWords<'_> {
             no_key: self.say(no_key, &[]),
             wrong_key: self.say(wrong_key, &[]),
             answered: self.say(answered, &[]),
+            resolved: None,
+        }
+    }
+
+    /// `call`, on which 3 resolves the record. An observer only says that they heard it.
+    pub(crate) fn with_resolve_key(&self, call: PageCall) -> PageCall {
+        if self.is_observer {
+            return call;
+        }
+        let question = "Press {{acknowledgeKey}} to acknowledge, {{escalateKey}} to escalate, or {{resolveKey}} to resolve.";
+        let keys = [
+            ("acknowledgeKey", "1"),
+            ("escalateKey", "2"),
+            ("resolveKey", "3"),
+        ];
+        PageCall {
+            question: self.say(question, &keys),
+            resolved: Some(self.say("It is resolved. Good bye.", &[])),
+            ..call
         }
     }
 

@@ -93,6 +93,7 @@ impl CallScript<'_> {
             Kind::Plivo => (XML, plivo::xml(self)),
             Kind::Vonage => (JSON, vonage::ncco(self).to_string()),
             Kind::Sinch => (JSON, sinch::svaml(self).to_string()),
+            Kind::SipVoiceGateway => (JSON, sip::goes_on(self).to_string()),
             _ => return None,
         })
     }

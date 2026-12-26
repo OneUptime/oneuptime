@@ -36,6 +36,7 @@ pub mod server;
 pub mod sip_message;
 mod sound;
 pub mod srtp;
+pub mod talk;
 mod transaction;
 pub mod transport;
 pub mod tts;

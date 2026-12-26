@@ -62,7 +62,7 @@ Den fristående **SIP Voice Gateway** (`rust/crates/ou-sip-gateway`) gör vilken
 - **Signalering:** RFC 3261 SIP över UDP, TCP eller TLS med RFC 2617 MD5- och RFC 7616 SHA-256 Digest-autentisering.
 - **Media:** RFC 3550 8 kHz G.711 PCMU (`PT 0`) och PCMA (`PT 8`) RTP-strömning. Gatewayen talar bara G.711, så din PBX måste erbjuda ett av de två formaten. Den avvisar ett samtal utan dem, och dess logg anger vilka format som erbjöds.
 - **Ringtid:** Telefonen hos den som larmas ringer i 30 sekunder. Om ingen svarar under den tiden avbryter gatewayen ringningen och meddelar OneUptime att ingen svarade.
-- **Interaktiv DTMF:** Fångar både RFC 4733 `telephone-event`-paket och in-band Goertzel-ljudtoner med omedelbar avbrytning av uppspelningen (`1` Bekräfta, `2` Eskalera, `3` Lös).
+- **Interaktiv DTMF:** Fångar både RFC 4733 `telephone-event`-paket och in-band Goertzel-ljudtoner med omedelbar avbrytning av uppspelningen (`1` Bekräfta, `2` Eskalera, `3` Lös). Samtalet säger vad knappen gjorde, till exempel att incidenten är bekräftad eller att du inte får lösa den, och avslutas sedan. Gör en knapp ingenting säger samtalet det och frågar igen, högst två gånger. Trycker ingen på en knapp säger det allt en gång till.
 - **Offline-talsyntes:** Använder lokala neurala Piper ONNX-röstmodeller monterade på `/voices` för de språk de talar, och inbyggda eSpeak-NG för alla andra språk. När ingen av dem kan läsa en persons språk talar samtalet engelska.
 - **Autentisering:** Alla förfrågningar till `/call`, `/test`, åtgärdslänkar och webhooks för samtalsstatus signeras med HMAC-SHA256 (`X-OneUptime-Signature`).
 

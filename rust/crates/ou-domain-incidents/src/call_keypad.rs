@@ -82,6 +82,15 @@ const VOICE_CLAIM: &str = "voice";
 // (`ON_CALL_PAGE_CALL_PASS_ON_DIGIT`).
 const ACKNOWLEDGE_DIGIT: &str = "1";
 const PASS_ON_DIGIT: &str = "2";
+/// The key that resolves the record, on a call that offers it.
+const RESOLVE_DIGIT: &str = "3";
+
+/// What the call says when 3 resolved nothing: its person may not, or something else is in the
+/// way.
+const NOT_ALLOWED_TO_RESOLVE: &str =
+    "You are not allowed to resolve it, so it is still open. Good bye.";
+const NOT_RESOLVED: &str =
+    "It could not be resolved just now. Please resolve it from the dashboard. Good bye.";
 
 // The longest a prompt said again listens for a key, and how long when it says nothing of it.
 const MAX_PROMPT_TIMEOUT_IN_SECONDS: f64 = 60.0;
@@ -667,6 +676,21 @@ async fn pass_on_from_call(
     })
 }
 
+/// Resolves what the page is about, as its person: what the call says when it could not. A record
+/// that is resolved already is so.
+async fn resolve_from_call(
+    state: &IncidentsDomainState,
+    item: &UserOnCallLogTimelineRecord,
+) -> Result<Option<&'static str>, DomainError> {
+    let id = Uuid::parse_str(&item.id).map_err(|error| DomainError::Internal(error.to_string()))?;
+    match resolve_record_of(state, id).await {
+        Ok(_) => Ok(None),
+        Err(DomainError::NotAuthorized(_)) => Ok(Some(NOT_ALLOWED_TO_RESOLVE)),
+        Err(DomainError::BadData(_)) => Ok(Some(NOT_RESOLVED)),
+        Err(error) => Err(error),
+    }
+}
+
 /// What the call said a key answers, else what it said any other key does (`sendResponse`).
 /// A value posted that is no key of a keypad - Twilio posts none - is answered so too: Node
 /// read it as the claim of its name, and said nothing, or failed, for a claim that is no
@@ -808,6 +832,11 @@ async fn after_key<'a>(
                 if latest_ack.is_none() {
                     return Ok((call_answer_not_acknowledged(translator), None));
                 }
+            }
+        }
+        RESOLVE_DIGIT if key_answer(&keypad.answers, Some(key)).is_some() => {
+            if let Some(why_not) = resolve_from_call(state, item).await? {
+                return Ok((translator.translate_text(why_not), None));
             }
         }
         // Any other key - one the call did not offer, # and * among them - acknowledges nothing
@@ -1151,6 +1180,17 @@ impl OnCallKeypadAnswers for DomainKeypadAnswers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn why_3_resolved_nothing_is_said_in_the_language_of_the_call() {
+        for (_, _, language) in CALL_VOICES {
+            let translator = ServerTranslator::plain(Some(language));
+            for why_not in [NOT_ALLOWED_TO_RESOLVE, NOT_RESOLVED] {
+                let is_english = translator.translate_text(why_not) == why_not;
+                assert_eq!(is_english, language == "en", "{language}: {why_not}");
+            }
+        }
+    }
 
     /// A sentence whose key in a language's file differs by a letter would be said in English.
     #[test]

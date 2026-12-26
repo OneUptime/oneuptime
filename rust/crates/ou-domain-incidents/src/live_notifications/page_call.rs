@@ -50,6 +50,7 @@ fn call_about_no_record(ctx: &MethodDeliveryContext<'_>) -> PageCall {
         no_key: "No input received. Good bye.".to_string(),
         wrong_key: "Invalid input. Good bye.".to_string(),
         answered: answered.to_string(),
+        resolved: None,
     }
 }
 
@@ -66,13 +67,16 @@ impl AnsweredBy<'_> {
     /// address that is brought the key carries a token with what the keys answer. What 2 did,
     /// which escalates the page, is known only then.
     fn a_key_on(&self, call: PageCall, voice: Option<&str>) -> (String, Vec<TwimlStep>) {
-        let answers = Map::from_iter([
+        let mut answers = Map::from_iter([
             ("1".to_string(), json!({ "sayMessage": call.answered })),
             (
                 "default".to_string(),
                 json!({ "sayMessage": call.wrong_key }),
             ),
         ]);
+        if let Some(resolved) = &call.resolved {
+            answers.insert("3".to_string(), json!({ "sayMessage": resolved }));
+        }
         let prompt = CallKeypadPrompt {
             say_message: call.question.clone(),
             no_input_message: call.no_key.clone(),
@@ -127,7 +131,7 @@ impl LiveNotificationDispatcher {
         };
         let words = CallWords {
             language,
-            write: &|translator, voice| {
+            write: &|translator, speaker| {
                 let message = CallMessage {
                     template: &own.template,
                     severity: &ctx.content.severity_name,
@@ -137,10 +141,12 @@ impl LiveNotificationDispatcher {
                 };
                 let call = match (ctx.test, ctx.facts) {
                     (Some(test), _) => test.words_in(translator, ctx.content).call(),
-                    (None, Some(facts)) => facts.call(ctx.content, translator, &message),
+                    (None, Some(facts)) => {
+                        facts.call(ctx.content, translator, &message, speaker.takes_resolve_key)
+                    }
                     (None, None) => call_about_no_record(ctx),
                 };
-                answered_by.a_key_on(call, voice)
+                answered_by.a_key_on(call, speaker.voice)
             },
         };
         let out = ctx
