@@ -52016,6 +52016,7 @@
   "The rule writes its metric every minute, starting within a minute of being saved.": "Правило записывает свою метрику каждую минуту, начиная не позже чем через минуту после сохранения.",
   "The rule's LLM provider is no longer available, and there is no other to use": "LLM-провайдер правила больше недоступен, а другого нет",
   "The rule's exception for {{value}} was added": "Исключение правила для {{value}} добавлено",
+  "The rule's exceptions stay with the original.": "Исключения правила остаются у оригинала.",
   "The rule's filter, and every setting of its alert or incident.": "Фильтр правила и все настройки его оповещения или инцидента.",
   "The rule's lookup table has no row for it.": "В таблице соответствия правила нет строки для него.",
   "The rule, in a sentence": "Правило одной фразой",

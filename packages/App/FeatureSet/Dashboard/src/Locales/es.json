@@ -52016,6 +52016,7 @@
   "The rule writes its metric every minute, starting within a minute of being saved.": "La regla escribe su métrica cada minuto, a partir del minuto siguiente a guardarla.",
   "The rule's LLM provider is no longer available, and there is no other to use": "El proveedor LLM de la regla ya no está disponible y no hay otro que usar",
   "The rule's exception for {{value}} was added": "Se añadió la excepción de regla para {{value}}",
+  "The rule's exceptions stay with the original.": "Las excepciones de la regla se quedan en la original.",
   "The rule's filter, and every setting of its alert or incident.": "El filtro de la regla y cada ajuste de su alerta o incidente.",
   "The rule's lookup table has no row for it.": "La tabla de búsqueda de la regla no tiene ninguna fila para él.",
   "The rule, in a sentence": "La regla, en una frase",

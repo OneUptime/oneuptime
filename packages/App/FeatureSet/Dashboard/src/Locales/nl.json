@@ -52016,6 +52016,7 @@
   "The rule writes its metric every minute, starting within a minute of being saved.": "De regel schrijft zijn metriek elke minuut weg, te beginnen binnen een minuut na het opslaan.",
   "The rule's LLM provider is no longer available, and there is no other to use": "De LLM-provider van de regel is niet meer beschikbaar, en er is geen andere om te gebruiken",
   "The rule's exception for {{value}} was added": "Uitzondering op de regel voor {{value}} toegevoegd",
+  "The rule's exceptions stay with the original.": "De uitzonderingen van de regel blijven bij het origineel.",
   "The rule's filter, and every setting of its alert or incident.": "Het filter van de regel en elke instelling van de waarschuwing of het incident.",
   "The rule's lookup table has no row for it.": "De opzoektabel van de regel heeft er geen rij voor.",
   "The rule, in a sentence": "De regel, in één zin",

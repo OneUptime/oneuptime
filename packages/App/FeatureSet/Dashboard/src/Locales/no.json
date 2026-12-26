@@ -52016,6 +52016,7 @@
   "The rule writes its metric every minute, starting within a minute of being saved.": "Regelen skriver målingen sin hvert minutt, fra senest ett minutt etter at den er lagret.",
   "The rule's LLM provider is no longer available, and there is no other to use": "Regelens LLM-leverandør er ikke lenger tilgjengelig, og det finnes ingen annen å bruke",
   "The rule's exception for {{value}} was added": "Regelens unntak for {{value}} ble lagt til",
+  "The rule's exceptions stay with the original.": "Regelens unntak blir hos originalen.",
   "The rule's filter, and every setting of its alert or incident.": "Regelens filter og hver innstilling for varselet eller hendelsen.",
   "The rule's lookup table has no row for it.": "Regelens oppslagstabell har ingen rad for den.",
   "The rule, in a sentence": "Regelen, i én setning",

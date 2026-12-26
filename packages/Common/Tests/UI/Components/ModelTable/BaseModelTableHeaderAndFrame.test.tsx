@@ -85,6 +85,7 @@ import BaseModelTable, {
   MODEL_TABLE_FRAME_CLASS_NAME,
   MODEL_TABLE_HEADER_TOOLBAR_CLASS_NAME,
   MODEL_TABLE_PHONE_SEARCH_CLASS_NAME,
+  ModalType,
 } from "../../../../UI/Components/ModelTable/BaseModelTable";
 import {
   CARD_HEADER_TOOLBAR_FILL_ATTRIBUTE,
@@ -508,11 +509,17 @@ describe("a table's header controls on a phone", () => {
     expect(screen.queryByRole("button", { name: "Open search" })).toBeNull();
   });
 
-  test("Duplicate opens the Create modal prefilled with cloned values when showDuplicateButton is enabled", async () => {
-    const capturedModalArgs: Array<{
-      initialValuesOverride?: FormValues<Monitor> | undefined;
-      createFormTitleOverride?: string | undefined;
-    }> = [];
+  /*
+   * Duplicate of a list whose record is one form: the table asks what the
+   * copy starts with and opens the Create dialog as the copy's.
+   */
+  type CreateEditModalData = Parameters<
+    BaseTableCallbacks<Monitor>["showCreateEditModal"]
+  >[0];
+
+  function getDuplicateProps(
+    modals: Array<CreateEditModalData>,
+  ): BaseModelTableProps<Monitor> {
     const baseProps: BaseModelTableProps<Monitor> = makeProps({
       title: "Monitors",
       description: "Monitors check your websites and APIs.",
@@ -520,38 +527,66 @@ describe("a table's header controls on a phone", () => {
 
     baseProps.isCreateable = true;
     baseProps.showDuplicateButton = true;
-    baseProps.callbacks.showCreateEditModal = (data: {
-      initialValuesOverride?: FormValues<Monitor> | undefined;
-      createFormTitleOverride?: string | undefined;
-    }): React.ReactElement => {
-      capturedModalArgs.push({
-        initialValuesOverride: data.initialValuesOverride,
-        createFormTitleOverride: data.createFormTitleOverride,
-      });
+    baseProps.callbacks.showCreateEditModal = (
+      data: CreateEditModalData,
+    ): React.ReactElement => {
+      modals.push(data);
       return <div data-testid="duplicate-create-modal" />;
+    };
+
+    return baseProps;
+  }
+
+  test("Duplicate opens the Create dialog on what the copy starts with, and Create after it on nothing", async () => {
+    const modals: Array<CreateEditModalData> = [];
+    const baseProps: BaseModelTableProps<Monitor> = getDuplicateProps(modals);
+
+    baseProps.callbacks.getDuplicateValues = async (
+      item: Monitor,
+    ): Promise<FormValues<Monitor>> => {
+      return { name: `${item.name} 2` };
     };
 
     render(<BaseModelTable<Monitor> {...baseProps} />);
 
     await screen.findByText("Checkout API");
 
-    const rowActions: HTMLElement = screen.getByTestId("row-actions");
-    const duplicateButton: HTMLElement = within(rowActions).getByRole(
-      "button",
-      { name: "Duplicate" },
-    );
+    act(() => {
+      fireEvent.click(
+        within(screen.getByTestId("row-actions")).getByRole("button", {
+          name: "Duplicate",
+        }),
+      );
+    });
+
+    await screen.findByTestId("duplicate-create-modal");
+
+    const opened: CreateEditModalData = modals[modals.length - 1]!;
+    expect(opened.modalType).toBe(ModalType.Create);
+    expect(opened.duplicateValues).toEqual({ name: "Checkout API 2" });
+
+    // Closed without saving, it leaves nothing for the next new record.
+    act(() => {
+      opened.onClose!();
+    });
+    expect(screen.queryByTestId("duplicate-create-modal")).toBeNull();
 
     act(() => {
-      fireEvent.click(duplicateButton);
+      fireEvent.click(screen.getByRole("button", { name: "Create Monitor" }));
     });
 
-    expect(
-      await screen.findByTestId("duplicate-create-modal"),
-    ).toBeInTheDocument();
-    expect(capturedModalArgs[capturedModalArgs.length - 1]).toEqual({
-      initialValuesOverride: { name: "Checkout API (Copy)" },
-      createFormTitleOverride: "Duplicate Monitor",
-    });
+    await screen.findByTestId("duplicate-create-modal");
+    expect(modals[modals.length - 1]!.duplicateValues).toBeUndefined();
+  });
+
+  test("a table that cannot read what a copy starts with offers no Duplicate", async () => {
+    const baseProps: BaseModelTableProps<Monitor> = getDuplicateProps([]);
+    delete baseProps.callbacks.getDuplicateValues;
+
+    render(<BaseModelTable<Monitor> {...baseProps} />);
+
+    await screen.findByText("Checkout API");
+    expect(screen.queryByRole("button", { name: "Duplicate" })).toBeNull();
   });
 
   /*

@@ -8,6 +8,17 @@ export const RULE_CRITERIA_SCHEMA_VERSION: RuleCriteriaSchemaVersion =
 /** A legacy regular expression that can never match any resource value. */
 export const RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN: string = "(?!)";
 
+/**
+ * Whether a rule's old pattern column holds that filler, which the Dashboard
+ * writes there beside the rule's conditions: a condition nobody wrote.
+ */
+export function isRuleCriteriaNeverMatchPattern(value: unknown): boolean {
+  return (
+    typeof value === "string" &&
+    value.trim() === RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN
+  );
+}
+
 export enum RuleCriteriaOperator {
   Equals = "Equals",
   NotEquals = "NotEquals",

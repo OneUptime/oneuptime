@@ -52016,6 +52016,7 @@
   "The rule writes its metric every minute, starting within a minute of being saved.": "تكتب القاعدة مقياسها كل دقيقة، بدءًا من خلال دقيقة من حفظها.",
   "The rule's LLM provider is no longer available, and there is no other to use": "لم يعد موفّر LLM الخاص بالقاعدة متاحًا، ولا يوجد موفّر آخر لاستخدامه",
   "The rule's exception for {{value}} was added": "أُضيف استثناء القاعدة للقيمة {{value}}",
+  "The rule's exceptions stay with the original.": "تبقى استثناءات القاعدة مع القاعدة الأصلية.",
   "The rule's filter, and every setting of its alert or incident.": "عامل تصفية القاعدة، وكل إعداد لتنبيهها أو حادثتها.",
   "The rule's lookup table has no row for it.": "ليس له صف في جدول البحث الخاص بالقاعدة.",
   "The rule, in a sentence": "القاعدة، في جملة",

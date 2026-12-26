@@ -1,188 +1,216 @@
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
-import AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import Select from "../../../Types/BaseDatabase/Select";
 import Dictionary from "../../../Types/Dictionary";
-import { JSONObject } from "../../../Types/JSON";
+import BadDataException from "../../../Types/Exception/BadDataException";
 import ObjectID from "../../../Types/ObjectID";
+import ArchivedValuePicker from "../../Utils/ArchivedValuePicker";
+import ModelAPI from "../../Utils/ModelAPI/ModelAPI";
 import { getDisplayNameColumn } from "../../Utils/ModelDisplayName";
 import PermissionGate from "../../Utils/PermissionGate";
-import User from "../../Utils/User";
+import { fetchCopyName } from "../DuplicateModel/DuplicateName";
 import { ModelField } from "../Forms/ModelForm";
 import FormValues from "../Forms/Types/FormValues";
+import {
+  getFormRelationSelect,
+  getFormSelect,
+  holdRelationsById,
+  isPeoplePickerField,
+} from "../Forms/Utils/FormRecordColumns";
+import { getPeoplePickerValueKeys } from "../PeoplePicker/PeoplePickerTypes";
+import {
+  getLegacyRuleCriteriaFields,
+  getRuleCriteriaFieldName,
+  shouldUseRuleCriteriaBuilder,
+} from "../RuleCriteria/RuleCriteriaLegacyFields";
 
-const NON_CLONABLE_KEYS: ReadonlySet<string> = new Set<string>([
-  "_id",
-  "id",
-  "slug",
-  "createdAt",
-  "updatedAt",
-  "deletedAt",
-  "version",
-  "createdByUserId",
-  "createdByUser",
-  "deletedByUserId",
-  "deletedByUser",
-]);
+/*
+ * THE COPY A ROW'S DUPLICATE OPENS.
+ *
+ * Where a record is one form - a rule - Duplicate opens that form filled in
+ * from the row, to change before it is saved. It opens on what the Edit form
+ * opens on: every column the form's fields are kept in, a rule's conditions
+ * and the people and teams it adds among them, and what the page itself
+ * fills in (a rule's owning teams). Saved as it opens, the copy does what
+ * the original does. A record that is more than one form - a policy with its
+ * escalation rules - is copied by DuplicateModelModal instead.
+ */
 
-export const DUPLICATE_NAME_SUFFIX: string = " (Copy)";
-
-function normalizeRelationValue(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    const idArray: Array<string> = [];
-    let isEntityArray: boolean = false;
-
-    for (const entry of value) {
-      if (entry instanceof ObjectID) {
-        isEntityArray = true;
-        idArray.push(entry.toString());
-      } else if (entry && typeof entry === "object") {
-        const rawId: unknown =
-          (entry as Record<string, unknown>)["_id"] ??
-          (entry as Record<string, unknown>)["id"];
-
-        if (rawId) {
-          isEntityArray = true;
-          idArray.push(rawId.toString());
-        }
-      }
-    }
-
-    return isEntityArray ? idArray : value;
-  }
-
-  if (value instanceof ObjectID) {
-    return value.toString();
-  }
-
-  if (value && typeof value === "object") {
-    const rawId: unknown =
-      (value as Record<string, unknown>)["_id"] ??
-      (value as Record<string, unknown>)["id"];
-
-    if (rawId && !("_type" in value)) {
-      return rawId.toString();
-    }
-  }
-
-  return value;
+/**
+ * The fields of the copy's form: every one the list's form asks, on Create
+ * or on Edit. What only the Edit form asks - whether a rule is on, which
+ * nobody is asked for a new rule - is a setting of the original too, so the
+ * copy's form shows it, on the original's answer.
+ */
+export function getDuplicateFormFields<TBaseModel extends BaseModel>(
+  formFields: Array<ModelField<TBaseModel>>,
+): Array<ModelField<TBaseModel>> {
+  return formFields.filter((field: ModelField<TBaseModel>): boolean => {
+    return !(field.doNotShowWhenCreating && field.doNotShowWhenEditing);
+  });
 }
 
-export function getDuplicateSelect<TBaseModel extends BaseModel>(data: {
-  model: TBaseModel;
-  formFields?: Array<ModelField<TBaseModel>> | undefined;
-  explicitSelect?: Select<TBaseModel> | undefined;
-}): Select<TBaseModel> {
-  if (data.explicitSelect) {
-    return data.explicitSelect;
-  }
-
-  const select: Dictionary<unknown> = {};
-
-  const nameColumn: string | null = getDisplayNameColumn(data.model);
-
-  if (
-    nameColumn &&
-    data.model.hasColumn(nameColumn) &&
-    (User.isMasterAdmin() ||
-      PermissionGate.canReadColumn(data.model, nameColumn))
-  ) {
-    select[nameColumn] = true;
-  }
-
-  for (const field of data.formFields || []) {
-    if (field.doNotShowWhenCreating || field.formOnly || !field.field) {
+/*
+ * Picks that are no column of the record - a rule's owning teams - and that
+ * this person is not shown a picker for: they stay with the original, as the
+ * person could not have picked them for a rule of their own.
+ */
+function removeHiddenPicks<TBaseModel extends BaseModel>(
+  model: TBaseModel,
+  formFields: Array<ModelField<TBaseModel>>,
+  values: Dictionary<unknown>,
+): void {
+  for (const field of formFields) {
+    if (
+      !isPeoplePickerField(field) ||
+      !field.peoplePicker ||
+      !field.showIf ||
+      field.showIf(values as FormValues<TBaseModel>)
+    ) {
       continue;
     }
 
-    const keys: Array<string> = Object.keys(field.field);
-
-    for (const key of keys) {
-      if (NON_CLONABLE_KEYS.has(key) || !data.model.hasColumn(key)) {
-        continue;
-      }
-
-      if (
-        !User.isMasterAdmin() &&
-        !PermissionGate.canReadColumn(data.model, key)
-      ) {
-        continue;
-      }
-
-      if (data.model.isEntityColumn(key)) {
-        select[key] = { _id: true };
-      } else if (!data.model.isFileColumn(key)) {
-        select[key] = true;
+    for (const key of getPeoplePickerValueKeys(field.peoplePicker)) {
+      if (!model.hasColumn(key)) {
+        delete values[key];
       }
     }
   }
-
-  return select as Select<TBaseModel>;
 }
 
-export function buildDuplicateInitialValues<
-  TBaseModel extends BaseModel | AnalyticsBaseModel,
->(data: {
-  model: TBaseModel;
-  item: TBaseModel;
-  formFields?: Array<ModelField<TBaseModel>> | undefined;
-}): FormValues<TBaseModel> {
-  const source: Record<string, unknown> = data.item as unknown as Record<
-    string,
-    unknown
-  >;
-  const allowedKeys: Set<string> | null =
-    data.formFields && data.formFields.length > 0
-      ? new Set<string>(
-          data.formFields
-            .filter((field: ModelField<TBaseModel>): boolean => {
-              return Boolean(
-                field.field && !field.doNotShowWhenCreating && !field.formOnly,
-              );
-            })
-            .flatMap((field: ModelField<TBaseModel>): Array<string> => {
-              return Object.keys(field.field || {});
-            }),
-        )
-      : null;
+/*
+ * The columns whose values the copy picks for itself. What a rule matches is
+ * no pick: a rule that asks for an archived label goes on asking for it, and
+ * without that condition its copy would match every record.
+ */
+function getPickedColumns<TBaseModel extends BaseModel>(
+  model: TBaseModel,
+  formFields: Array<ModelField<TBaseModel>>,
+  select: Dictionary<unknown>,
+): Select<TBaseModel> {
+  const picked: Dictionary<unknown> = { ...select };
 
-  const result: JSONObject = {};
-  const keysToCopy: Array<string> = allowedKeys
-    ? Array.from(allowedKeys)
-    : Object.keys(source);
-
-  for (const key of keysToCopy) {
-    if (NON_CLONABLE_KEYS.has(key)) {
-      continue;
-    }
-
-    const rawValue: unknown = source[key];
-
-    if (rawValue === undefined || rawValue === null) {
-      continue;
-    }
-
-    result[key] = normalizeRelationValue(rawValue) as JSONObject[string];
-  }
-
-  const nameColumn: string | null =
-    data.model instanceof BaseModel
-      ? getDisplayNameColumn(data.model)
-      : typeof source["name"] === "string"
-        ? "name"
-        : typeof source["title"] === "string"
-          ? "title"
-          : null;
-
-  if (nameColumn) {
-    const rawName: unknown = result[nameColumn] ?? source[nameColumn];
-
-    if (typeof rawName === "string" && rawName.trim().length > 0) {
-      const trimmed: string = rawName.trim();
-      result[nameColumn] = trimmed.endsWith(DUPLICATE_NAME_SUFFIX)
-        ? trimmed
-        : `${trimmed}${DUPLICATE_NAME_SUFFIX}`;
+  if (shouldUseRuleCriteriaBuilder(model, formFields)) {
+    for (const field of getLegacyRuleCriteriaFields(formFields)) {
+      delete picked[getRuleCriteriaFieldName(field) || ""];
     }
   }
 
-  return result as FormValues<TBaseModel>;
+  return picked as Select<TBaseModel>;
+}
+
+/**
+ * What the copy's form starts with: the row's record, read now, under a name
+ * of its own. A column the person may not read is left for them to fill in,
+ * and an archived label or severity stays with the original, as it does on
+ * every new record.
+ */
+export async function fetchDuplicateValues<TBaseModel extends BaseModel>(data: {
+  modelType: { new (): TBaseModel };
+  modelAPI: typeof ModelAPI;
+  recordId: ObjectID;
+  // From getDuplicateFormFields.
+  formFields: Array<ModelField<TBaseModel>>;
+  // Columns the form reads without a field of its own (ModelForm).
+  alsoReadColumns: Array<string>;
+  // What the Edit form is given beside the record's columns.
+  onItemFetched?: ((item: TBaseModel) => Promise<TBaseModel>) | undefined;
+}): Promise<FormValues<TBaseModel>> {
+  const model: TBaseModel = new data.modelType();
+  const nameColumn: string | null = getDisplayNameColumn(model);
+
+  const isReadable: (column: string) => boolean = (column: string): boolean => {
+    return (
+      model.hasColumn(column) && PermissionGate.canReadColumn(model, column)
+    );
+  };
+
+  const relationSelect: Select<TBaseModel> = getFormRelationSelect<TBaseModel>(
+    model,
+    data.formFields,
+  );
+
+  const select: Dictionary<unknown> = {
+    ...(getFormSelect<TBaseModel>({
+      model: model,
+      fields: data.formFields,
+      isPermitted: isReadable,
+    }) as Dictionary<unknown>),
+    ...(relationSelect as Dictionary<unknown>),
+  };
+
+  for (const column of [...data.alsoReadColumns, nameColumn]) {
+    if (column && select[column] === undefined) {
+      select[column] = true;
+    }
+  }
+
+  for (const column of Object.keys(select)) {
+    if (!isReadable(column)) {
+      delete select[column];
+    }
+  }
+
+  const picked: Select<TBaseModel> = getPickedColumns<TBaseModel>(
+    model,
+    data.formFields,
+    select,
+  );
+
+  const fetched: TBaseModel | null = await data.modelAPI.getItem<TBaseModel>({
+    modelType: data.modelType,
+    id: data.recordId,
+    select: {
+      ...select,
+      ...ArchivedValuePicker.getCopySelect<TBaseModel>(data.modelType, picked),
+    } as Select<TBaseModel>,
+  });
+
+  if (!fetched) {
+    throw new BadDataException(
+      `${model.singularName || "Item"} not found. It may have been deleted.`,
+    );
+  }
+
+  let original: TBaseModel = ArchivedValuePicker.withoutArchivedValues(
+    fetched,
+    picked,
+  );
+
+  holdRelationsById(model, original, relationSelect);
+
+  const read: Dictionary<unknown> = {
+    ...(original as unknown as Dictionary<unknown>),
+  };
+
+  if (data.onItemFetched) {
+    original = await data.onItemFetched(original);
+  }
+
+  const values: Dictionary<unknown> = {};
+
+  /*
+   * What the form asked for, and what onItemFetched filled in beside it. A
+   * column nobody asked for - the id, above all - is the original's own.
+   */
+  for (const [key, value] of Object.entries(original)) {
+    if (
+      value !== undefined &&
+      (select[key] !== undefined || value !== read[key])
+    ) {
+      values[key] = value;
+    }
+  }
+
+  removeHiddenPicks(model, data.formFields, values);
+
+  if (nameColumn && typeof values[nameColumn] === "string") {
+    values[nameColumn] = await fetchCopyName<TBaseModel>({
+      modelType: data.modelType,
+      modelAPI: data.modelAPI,
+      nameColumn: nameColumn,
+      name: values[nameColumn] as string,
+    });
+  }
+
+  return values as FormValues<TBaseModel>;
 }

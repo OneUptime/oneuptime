@@ -12,7 +12,9 @@ import TableColumnType from "../../../Types/Database/TableColumnType";
  * wrongly - every rule created from the dashboard was saved switched off
  * (Forms/Utils/CreateFormDefaults says why). So a rule's create form leaves
  * the switch out, and the rule starts on. The switch stays where it is
- * useful: on the rule's edit form, and as its table's Status column.
+ * useful: on the rule's edit form, on the form of a copy of it, which starts
+ * as its original is (ModelTable/DuplicateRowValues), and as its table's
+ * Status column.
  *
  * RuleTable - and LabelRuleTable, which is built on it - does this for every
  * rule page it draws. A rule page built on ModelTable directly marks its
@@ -53,8 +55,8 @@ export function isRuleEnabledField<TEntity>(field: Field<TEntity>): boolean {
 }
 
 /**
- * A rule's form fields with its Enabled switch on the edit form only. Every
- * other field is handed back as it was (the same object).
+ * A rule's form fields with its Enabled switch left out for a new rule.
+ * Every other field is handed back as it was (the same object).
  */
 export function withRuleEnabledOnEditOnly<TEntity>(
   fields: Array<Field<TEntity>>,

@@ -4,6 +4,7 @@ import RuleCriteria, {
   RuleCriteriaFilter,
   RuleCriteriaOperator,
   RuleCriteriaValue,
+  isRuleCriteriaNeverMatchPattern,
 } from "../../../Types/Rules/RuleCriteria";
 import {
   getRuleCriteriaValidationError,
@@ -575,6 +576,32 @@ function hasLegacyValue(value: unknown): boolean {
   return true;
 }
 
+/*
+ * Whether one of the columns rules matched by before they had conditions
+ * holds the filler a save in the Dashboard leaves there
+ * (isRuleCriteriaNeverMatchPattern). A rule that holds it and no conditions
+ * matches nothing.
+ */
+export function holdsRuleCriteriaNeverMatchPattern<TEntity>(data: {
+  fields: Array<Field<TEntity>>;
+  values?: Record<string, unknown> | undefined;
+}): boolean {
+  return data.fields.some((field: Field<TEntity>): boolean => {
+    const fieldName: string | null = getRuleCriteriaFieldName(field);
+
+    return (
+      fieldName !== null &&
+      isRuleCriteriaNeverMatchPattern(data.values?.[fieldName])
+    );
+  });
+}
+
+/*
+ * The conditions of a rule that has none stored, made of the columns rules
+ * matched by before they had any. The filler among them is nobody's
+ * condition: it becomes a pattern still to fill in, so such a rule is never
+ * shown with it, nor saved as one that matches everything.
+ */
 export function convertLegacyValuesToRuleCriteria<TEntity>(data: {
   fields: Array<Field<TEntity>>;
   values?: Record<string, unknown> | undefined;
@@ -599,7 +626,9 @@ export function convertLegacyValuesToRuleCriteria<TEntity>(data: {
     filters.push({
       field: fieldName,
       operator: operator,
-      value: normalizeRuleCriteriaValue(legacyValue, operator),
+      value: isRuleCriteriaNeverMatchPattern(legacyValue)
+        ? ""
+        : normalizeRuleCriteriaValue(legacyValue, operator),
     });
   }
 
