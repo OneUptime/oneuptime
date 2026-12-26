@@ -135,6 +135,7 @@ rust/crates/ou-domain-incidents/src/grouping/pg_helpers.rs
   write_joined_entries_in_tx: INSERT {feed} - told by announce_members
 
 rust/crates/ou-domain-incidents/src/hooks/feeds/episode_members.rs
+  count_episode_records: UPDATE {ep_table}, {ep_table} - told by sync_episode_count_and_templates
   sync_episode_after_member_change: UPDATE {rec_table}, {ep_table} - only without the server's service, which the server always sets
   count_episode_records: UPDATE {ep_table}, {ep_table} - told by sync_episode_count_and_templates
 
