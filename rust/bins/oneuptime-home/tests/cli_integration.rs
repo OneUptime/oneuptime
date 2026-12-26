@@ -181,3 +181,13 @@ fn boot_says_each_setting_that_fell_back_to_its_default() -> Result<(), Box<dyn 
     }
     Ok(())
 }
+
+/// An installation on which no certificate is checked is told so at each start (#17957).
+#[cfg(unix)]
+#[test]
+fn boot_says_that_no_certificate_is_checked() -> Result<(), Box<dyn std::error::Error>> {
+    let (_, printed) = serve_until_signalled("TERM", &[("NODE_TLS_REJECT_UNAUTHORIZED", "0")])?;
+    let said = printed.matches(ou_http_kit::CHECKS_NOTHING).count();
+    assert_eq!(said, 1, "{printed}");
+    Ok(())
+}

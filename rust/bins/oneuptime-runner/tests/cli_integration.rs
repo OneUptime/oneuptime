@@ -142,6 +142,15 @@ fn the_runner_logs_at_log_level_in_log_format_and_says_what_it_cannot_use(
     Ok(())
 }
 
+/// An installation on which no certificate is checked is told so at each start (#17957).
+#[test]
+fn the_runner_says_that_it_checks_no_certificate() -> Result<(), Box<dyn std::error::Error>> {
+    let said = check_config_with(&[("NODE_TLS_REJECT_UNAUTHORIZED", "0")])?;
+    let times = said.matches(ou_http_kit::CHECKS_NOTHING).count();
+    assert_eq!(times, 1, "{said}");
+    Ok(())
+}
+
 /// Leaves in `temp` what a step of a runner killed mid-step leaves: its directory, with its
 /// secret, in the runner's kubeconfig or SSH directory (`parent`).
 #[cfg(unix)]

@@ -30,6 +30,7 @@ path = "src/bin/javascript-sandbox-no-network.rs"
 [dependencies]
 clap.workspace = true
 ou-config.workspace = true
+ou-http-kit.workspace = true
 ou-js-step-sandbox.workspace = true
 ou-runbook.workspace = true
 ou-runtime.workspace = true

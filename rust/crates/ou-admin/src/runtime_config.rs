@@ -6,6 +6,8 @@
 //! - whether ENCRYPTION_SECRET is the key the database was encrypted with
 //!   (the database's key check, #12874), with Adopt ENCRYPTION_SECRET offered
 //!   when the key the data was written with is lost for good (#13026);
+//! - NODE_TLS_REJECT_UNAUTHORIZED=0, with which this process checks no server's
+//!   certificate (#17957);
 //! - ENCRYPTION_SECRET, REGISTER_PROBE_KEY, ONEUPTIME_SECRET and the datastore
 //!   passwords still a value the repository ships, and incoming email on
 //!   without a webhook secret it may use (what the app says at boot, #12774);
@@ -18,9 +20,7 @@
 //!
 //! The facts are this process's own: the Node release read every process's
 //! where they said them, and this one's where none did, which is what this
-//! release reads. NODE_TLS_REJECT_UNAUTHORIZED, which the Node release found
-//! as `insecure-tls-bypass`, turns nothing off in this release's server, so
-//! there is nothing to find.
+//! release reads.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, OnceLock};
@@ -33,6 +33,7 @@ use ou_config::setup::{
     SetupConfig,
 };
 use ou_config::EnvSource;
+use ou_http_kit::CertificateCheck;
 use ou_setup::key_check::{health_answer, read_for_health, KeyCheckResult};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -70,6 +71,8 @@ const SECONDS_IN_A_DAY: i64 = 24 * 60 * 60;
 /// settings, never their values.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeConfigFacts {
+    /// NODE_TLS_REJECT_UNAUTHORIZED=0: no server's certificate is checked.
+    pub is_tls_verify_disabled: bool,
     /// PostgreSQL over TLS, its certificate not checked.
     pub is_database_tls_unverified: bool,
     /// ENCRYPTION_SECRET unset, blank or a value the repository ships.
@@ -126,6 +129,8 @@ impl RuntimeConfigFacts {
         )
         .to_lowercase();
         Self {
+            // What this process's connections go by, not what `env` says of it.
+            is_tls_verify_disabled: CertificateCheck::of_process() == CertificateCheck::Skipped,
             is_database_tls_unverified: ou_config::datastores::DatastoreConfig::from_env(env)
                 .postgres
                 .tls
@@ -755,7 +760,18 @@ pub fn runtime_config_findings(
     let facts = &read.facts;
     let mut findings = Vec::new();
 
-    // A shipped ENCRYPTION_SECRET, in this process (`processConfigFindings`).
+    // This process's own, each (`processConfigFindings`). The guide says how to put the first
+    // right: no page is about it.
+    if facts.is_tls_verify_disabled {
+        findings.push(
+            finding(
+                "insecure-tls-bypass",
+                InstallationHealthLevel::Fix,
+                context.install_kind,
+            )
+            .build(),
+        );
+    }
     if facts.is_encryption_secret_shipped && !facts.is_development {
         findings.push(
             finding(
@@ -951,6 +967,7 @@ mod tests {
     #[test]
     fn each_fact_is_a_finding_as_node_said_it() {
         let facts = RuntimeConfigFacts {
+            is_tls_verify_disabled: true,
             is_database_tls_unverified: true,
             is_encryption_secret_shipped: true,
             is_register_probe_key_shipped: true,
@@ -970,6 +987,10 @@ mod tests {
         assert_eq!(
             ids(&findings),
             vec![
+                (
+                    "insecure-tls-bypass".to_string(),
+                    InstallationHealthLevel::Fix
+                ),
                 (
                     "shipped-encryption-secret".to_string(),
                     InstallationHealthLevel::Fix
@@ -1056,6 +1077,10 @@ mod tests {
         assert_eq!(
             ids(&findings),
             vec![
+                (
+                    "insecure-tls-bypass".to_string(),
+                    InstallationHealthLevel::Fix
+                ),
                 (
                     "inbound-email-secret-missing".to_string(),
                     InstallationHealthLevel::Fix

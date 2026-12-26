@@ -266,12 +266,11 @@ pub fn settings_fingerprints(env: &EnvSource) -> BTreeMap<String, String> {
 /// What this process reads of its own settings (`getConfig`): the runtime
 /// checks OneUptime Health makes, with a fingerprint of each setting every
 /// process must share, and the settings of OneUptime's own it runs with at
-/// another value than their default. This release turns nothing off for
-/// `NODE_TLS_REJECT_UNAUTHORIZED`.
+/// another value than their default.
 pub fn process_config(env: &EnvSource) -> ProcessConfig {
     let facts = RuntimeConfigFacts::from_env(env);
     ProcessConfig {
-        is_tls_verify_disabled: false,
+        is_tls_verify_disabled: facts.is_tls_verify_disabled,
         is_encryption_secret_shipped: facts.is_encryption_secret_shipped,
         is_development: facts.is_development,
         invalid_env_vars: invalid_env_vars(),

@@ -332,7 +332,7 @@ impl RunnerOtlpExporter {
         }
         let endpoint = config.otlp_endpoint.clone()?;
         let export_timeout = Duration::from_millis(config.otlp_metric_export_timeout_ms);
-        let tls = node_tls_config_with(CertificateCheck::Required, roots).ok();
+        let tls = node_tls_config_with(CertificateCheck::of_process(), roots).ok();
         let builder = tls
             .into_iter()
             .fold(reqwest::Client::builder(), |builder, tls| tls.onto(builder));
@@ -767,7 +767,8 @@ pub(super) fn build_runner_http_client(
         }
     });
     // reqwest's own TLS if the Runner's could not be set up.
-    let tls = roots.and_then(|roots| node_tls_config_with(CertificateCheck::Required, roots).ok());
+    let check = CertificateCheck::of_process();
+    let tls = roots.and_then(|roots| node_tls_config_with(check, roots).ok());
     let builder = tls
         .into_iter()
         .fold(reqwest::Client::builder(), |builder, tls| tls.onto(builder));

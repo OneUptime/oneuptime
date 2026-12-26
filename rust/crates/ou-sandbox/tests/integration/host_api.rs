@@ -158,7 +158,7 @@ async fn without_http_omits_network_globals_and_refuses_requests() {
             body: None,
             timeout_ms: 1_000,
             max_response_bytes: 1_024,
-            reject_unauthorized: true,
+            reject_unauthorized: None,
             tls_options: Default::default(),
             connect_within_ms: 1_000,
         })

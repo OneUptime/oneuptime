@@ -32,6 +32,19 @@ fn check_config_succeeds_and_bad_input_fails() -> TestResult {
 }
 
 /// The agent's log file, in the test's directory next to its `config.json`.
+/// Where no certificate is checked, the agent says so at each start (#17957).
+#[test]
+fn the_agent_says_that_it_checks_no_certificate() -> TestResult {
+    let checked = Command::new(BIN)
+        .env("NODE_TLS_REJECT_UNAUTHORIZED", "0")
+        .arg("--check-config")
+        .output()?;
+    let errors = String::from_utf8(checked.stderr)?;
+    let said = errors.matches(ou_http_kit::CHECKS_NOTHING).count();
+    assert_eq!(said, 1, "{errors}");
+    Ok(())
+}
+
 fn log_file(config: &Path) -> PathBuf {
     config.with_file_name("agent.log")
 }

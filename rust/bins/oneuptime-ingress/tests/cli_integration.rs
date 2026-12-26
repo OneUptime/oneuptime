@@ -69,6 +69,21 @@ fn a_shipped_oneuptime_secret_hands_the_certificates_to_the_database_sidecar_wit
     Ok(())
 }
 
+/// An installation on which no certificate is checked is told so at each start (#17957).
+#[test]
+fn it_says_that_it_checks_no_certificate() -> TestResult {
+    let port = free_port()?.to_string();
+    let env = [
+        ("PORT", port.as_str()),
+        ("ONEUPTIME_SECRET", "please-change-this"),
+        ("NODE_TLS_REJECT_UNAUTHORIZED", "0"),
+    ];
+    let errors = String::from_utf8(sidecar(&[], &env).output()?.stderr)?;
+    let said = errors.matches(ou_http_kit::CHECKS_NOTHING).count();
+    assert_eq!(said, 1, "{errors}");
+    Ok(())
+}
+
 /// A stand-in for the app's route: every set answered with its last line
 /// alone, as when the installation has no certificate yet.
 fn app() -> std::io::Result<u16> {

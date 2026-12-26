@@ -1480,7 +1480,7 @@ impl LiveIntegrationBackend {
             resolved_ips: addresses,
             headers,
             body: body.map(|body| Bytes::from(body.to_string())),
-            certificate_check: CertificateCheck::Required,
+            certificate_check: CertificateCheck::of_process(),
             tls_options: TlsOptions::default(),
         };
         request

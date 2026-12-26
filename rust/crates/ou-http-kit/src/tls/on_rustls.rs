@@ -245,6 +245,15 @@ pub(super) fn of_process() -> Roots {
     Arc::clone(&process_trust().0)
 }
 
+/// As `ou_tls::Check::of_process` reads it for the server and the probe.
+pub(super) fn check_of_process() -> CertificateCheck {
+    static PROCESS: OnceLock<CertificateCheck> = OnceLock::new();
+    *PROCESS.get_or_init(|| match std::env::var_os("NODE_TLS_REJECT_UNAUTHORIZED") {
+        Some(set) if set == "0" => CertificateCheck::Skipped,
+        _ => CertificateCheck::Required,
+    })
+}
+
 pub(super) fn trusting_process_roots(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     process_trust()
         .1

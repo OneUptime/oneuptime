@@ -21,6 +21,7 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-mongodb-relay = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 ou-tls = { workspace = true, features = ["testing"] }

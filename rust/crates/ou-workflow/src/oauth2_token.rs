@@ -820,7 +820,7 @@ impl OAuth2TokenTransport for PinnedTokenTransport {
             resolved_ips: addresses,
             headers,
             body: Some(Bytes::from(request.form())),
-            certificate_check: CertificateCheck::Required,
+            certificate_check: CertificateCheck::of_process(),
             tls_options: TlsOptions::default(),
         };
         let asked_at = tokio::time::Instant::now();

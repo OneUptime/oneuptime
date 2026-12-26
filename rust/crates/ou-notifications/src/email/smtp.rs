@@ -675,12 +675,13 @@ pub(super) fn auth_xoauth2(username: &str, token: &str) -> String {
 }
 
 /// The TLS of an SMTP session. With `verify` it trusts this process's roots (the web
-/// PKI's and those of the file `NODE_EXTRA_CA_CERTS` names, as nodemailer's do); without,
+/// PKI's and those of the file `NODE_EXTRA_CA_CERTS` names) and checks as the installation
+/// says ([`CertificateCheck::of_process`]), as nodemailer does; without,
 /// it takes any certificate, as nodemailer does for a server whose settings do not
 /// ask for a secure connection (`tls: { rejectUnauthorized: false }`).
 pub(super) fn tls_of(verify: bool) -> Result<ClientTls, String> {
     let check = if verify {
-        CertificateCheck::Required
+        CertificateCheck::of_process()
     } else {
         CertificateCheck::Skipped
     };

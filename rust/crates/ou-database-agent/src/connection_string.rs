@@ -6,7 +6,7 @@
 
 use crate::js::utf16_prefix;
 use crate::session::SessionError;
-use ou_tls::TlsError;
+use ou_tls::{Check, TlsError};
 use serde_json::{Map, Value};
 use sqlx::mysql::{MySqlConnectOptions, MySqlSslMode};
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
@@ -48,6 +48,7 @@ const UNKNOWN_SIGNER: &[&str] = &[
 pub async fn postgres_options(connection_string: &str) -> Result<PgConnectOptions, SessionError> {
     let url = parse(connection_string)?;
     let mode = postgres_mode(&url, std::env::var("PGSSLMODE").ok());
+    let mode = as_the_installation_checks(mode, Check::of_process());
     let ca = pem_of(&url, POSTGRES_CA).await?;
     let certificate = pem_of(&url, POSTGRES_CERTIFICATE).await?;
     let key = pem_of(&url, POSTGRES_KEY).await?;
@@ -98,6 +99,15 @@ fn postgres_mode(url: &Url, environment: Option<String>) -> PgSslMode {
         "require" | "verify-ca" if is_as_libpq && has_ca => PgSslMode::VerifyCa,
         "require" if is_as_libpq => PgSslMode::Require,
         _ => PgSslMode::VerifyFull,
+    }
+}
+
+/// `mode` where the installation has `NODE_TLS_REJECT_UNAUTHORIZED=0`: a certificate is asked for
+/// and not checked, whatever authority it names, as in Node (#17957).
+fn as_the_installation_checks(mode: PgSslMode, check: Check) -> PgSslMode {
+    match (check, mode) {
+        (Check::Skipped, PgSslMode::VerifyCa | PgSslMode::VerifyFull) => PgSslMode::Require,
+        (_, mode) => mode,
     }
 }
 
@@ -316,6 +326,27 @@ mod tests {
     /// `mode` as text. The drivers' modes cannot be compared.
     fn told(mode: impl std::fmt::Debug) -> String {
         format!("{mode:?}")
+    }
+
+    /// With `NODE_TLS_REJECT_UNAUTHORIZED=0` a certificate that would be checked is only asked
+    /// for (#17957).
+    #[test]
+    fn where_no_certificate_is_checked_a_string_that_asks_for_one_takes_any() {
+        use PgSslMode::{Disable, Prefer, Require, VerifyCa, VerifyFull};
+        for (mode, unchecked) in [
+            (Disable, "Disable"),
+            (Prefer, "Prefer"),
+            (Require, "Require"),
+            (VerifyCa, "Require"),
+            (VerifyFull, "Require"),
+        ] {
+            let as_asked = told(as_the_installation_checks(mode, Check::Required));
+            assert_eq!(as_asked, told(mode));
+            assert_eq!(
+                told(as_the_installation_checks(mode, Check::Skipped)),
+                unchecked
+            );
+        }
     }
 
     /// Each setting of a PostgreSQL string, and the mode of the driver that does what Node's

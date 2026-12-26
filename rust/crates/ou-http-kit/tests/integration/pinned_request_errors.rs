@@ -959,7 +959,7 @@ async fn an_unchecked_request_takes_any_certificate_over_either_tls_version() ->
         chain,
         &self_signed.signing_key,
         &[&rustls::version::TLS13],
-        CertificateCheck::default(),
+        CertificateCheck::Required,
     )
     .await?;
     assert_eq!(checked, Err(CertificateProblem::SelfSigned.to_string()));
