@@ -248,7 +248,7 @@ impl Composition {
         let hooked = self.database.config().hooks.table_names();
         tracing::info!(tables = ?hooked, "the models' hooks are registered");
         workers::ensure_queue(&self.datastores.postgres).await?;
-        self.datastores.take_over_kept_values().await;
+        self.datastores.take_over_kept_values(&self.env).await;
         self.started
             .cache_copy
             .get_or_init(|| self.go_on_counting())
@@ -602,7 +602,7 @@ impl Composition {
     /// Without Valkey, goes on with what the process before this one counted, and copies what
     /// this one counts (#17579).
     async fn go_on_counting(&self) {
-        if let Some(copy) = self.datastores.cache_copy() {
+        if let Some(copy) = self.datastores.cache_copy(&self.env) {
             copy.take_back().await;
             self.started.background.lock().await.cache_copy = Some(copy.clone());
             let gate = self.gate.clone();

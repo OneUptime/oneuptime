@@ -21,7 +21,8 @@ use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::scope::SnappedWindowCache;
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
-use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::testing::each_server_cache;
+use ou_cache::{CacheBackend, CacheStructures};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::{PermissionScope, PlanType, UserPermission, UserTenantAccessPermission};
 use serde_json::{json, Value};
@@ -1117,9 +1118,6 @@ async fn a_heartbeat_writes_only_its_senders_own_view() -> TestResult {
 #[tokio::test]
 async fn why_a_recording_is_gone_is_told_only_to_those_who_could_watch_it() -> TestResult {
     let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let Some(valkey_url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
-        return Ok(());
-    };
     // A project of its own, as its key is in the one Valkey every test shares.
     let project = Uuid::new_v4().to_string();
     seed_labeled_project_resources(&pool, &project).await?;
@@ -1162,17 +1160,10 @@ async fn why_a_recording_is_gone_is_told_only_to_those_who_could_watch_it() -> T
 
     let erased_key = format!("replay:erased:{project}");
     let kept_for = std::time::Duration::from_secs(120);
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
-    let local = Arc::new(LocalCacheBackend::new(16));
-    local
-        .set(&format!("{erased_key}:s-erased"), "1".to_string(), kept_for)
-        .await?;
-    valkey
-        .set_add_with_expiry(&erased_key, "s-erased", kept_for)
-        .await?;
-
-    let caches: [Arc<dyn CacheBackend>; 2] = [valkey.clone(), local];
-    for cache in caches {
+    for cache in each_server_cache().await? {
+        cache
+            .set_add_with_expiry(&erased_key, "s-erased", kept_for)
+            .await?;
         let clickhouse = ClickHouseClient::new(ClickHouseConfig::new(mock.url.clone()))?;
         let callers = Arc::new(AuthenticatedCallers::new(
             Arc::clone(&resolver) as Arc<_>,
@@ -1180,7 +1171,7 @@ async fn why_a_recording_is_gone_is_told_only_to_those_who_could_watch_it() -> T
         ));
         let router = analytics_router(Arc::new(
             AnalyticsApiState::new(clickhouse, callers)
-                .with_cache(SnappedWindowCache::new(Arc::clone(&cache))),
+                .with_cache(SnappedWindowCache::new(cache.clone())),
         ));
         let nothing = "not-found: No session replay exists with this id in this project.";
         let erased = "erased: This recording was erased by a data subject request and cannot be played back.";
@@ -1209,8 +1200,8 @@ async fn why_a_recording_is_gone_is_told_only_to_those_who_could_watch_it() -> T
                 );
             }
         }
+        cache.delete(&erased_key).await?;
     }
-    valkey.delete(&erased_key).await?;
     Ok(())
 }
 

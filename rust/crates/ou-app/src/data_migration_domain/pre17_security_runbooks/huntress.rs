@@ -8,13 +8,13 @@ use ou_db_pg::Slug;
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_workers::ExecutorDeps;
+use ou_workflow::api::HUNTRESS_DELIVERY_CACHE_NAMESPACE;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::collections::HashSet;
 use std::time::Duration;
 use uuid::Uuid;
 
-const HUNTRESS_DELIVERY_CACHE_NAMESPACE: &str = "huntress-workflow-delivery";
 const HUNTRESS_DELIVERY_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const MOVED_WORKFLOW_DESCRIPTION: &str =
     "Moved from Huntress connections when Huntress reports started opening incidents through Workflows.";

@@ -1,7 +1,7 @@
 //! Production PostgreSQL and Valkey stores backing `ou-ingest`'s secondary
 //! telemetry routes (`secondary.rs`):
 //!
-//! - [`ValkeyDedupStore`]: atomic `SET NX EX` / `DEL` deduplication in Valkey
+//! - [`CacheDedupStore`]: atomic `SET NX EX` / `DEL` deduplication in the server's cache
 //!   for AWS Firehose and GCP Pub/Sub.
 //! - [`PgSecondaryFeedStore`]: PostgreSQL persistence for OpenLineage
 //!   (`DataPipeline`, `DataPipelineRun`, `DataAssetLineage`), dbt artifacts
@@ -25,7 +25,7 @@ use crate::host_collector::store::HostCollectorAgentStore;
 use crate::wire::sha256_hex;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use fred::prelude::{Client, ClientLike, Expiration, KeysInterface, SetOptions};
+use ou_cache::AtomicCacheBackend;
 use ou_db_pg::data_check_health::{refresh_checks, DataCheckHealth, DBT_TEST_CHECK_TYPE};
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
@@ -39,7 +39,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 // ============================================================================
-// 1. Distributed Deduplication Ledger (Valkey `SET NX EX` + `DEL`)
+// 1. Deduplication Ledger in the Server's Cache (`SET NX EX` + `DEL`)
 // ============================================================================
 
 /// Default TTL for AWS Firehose request deduplication (1 hour).
@@ -47,9 +47,9 @@ pub const DEFAULT_FIREHOSE_DEDUP_TTL: Duration = Duration::from_secs(3600);
 /// Default TTL for GCP Pub/Sub message deduplication (1 hour).
 pub const DEFAULT_PUBSUB_DEDUP_TTL: Duration = Duration::from_secs(3600);
 
-/// Key prefix for Firehose deduplication keys in Valkey.
+/// Key prefix for Firehose deduplication keys.
 pub const FIREHOSE_DEDUP_KEY_PREFIX: &str = "firehose:dedup:";
-/// Key prefix for GCP Pub/Sub deduplication keys in Valkey.
+/// Key prefix for GCP Pub/Sub deduplication keys.
 pub const PUBSUB_DEDUP_KEY_PREFIX: &str = "pubsub:dedup:";
 
 /// Deduplication feed namespace.
@@ -62,12 +62,13 @@ pub enum DedupNamespace {
 }
 
 impl DedupNamespace {
-    /// Valkey key prefix for this namespace.
-    pub fn key_prefix(self) -> &'static str {
-        match self {
+    /// Where `key` is held while it is claimed.
+    pub fn full_key(self, key: &str) -> String {
+        let prefix = match self {
             Self::Firehose => FIREHOSE_DEDUP_KEY_PREFIX,
             Self::PubSub => PUBSUB_DEDUP_KEY_PREFIX,
-        }
+        };
+        format!("{prefix}{key}")
     }
 
     /// Default deduplication window TTL for this namespace.
@@ -101,97 +102,54 @@ pub trait DedupStore: Send + Sync + fmt::Debug {
     async fn release(&self, namespace: DedupNamespace, key: &str);
 }
 
-/// Valkey-backed [`DedupStore`] using atomic `SET key "1" EX <ttl> NX` and `DEL key`.
+/// A [`DedupStore`] in the server's cache, where a key is held while it is claimed.
 #[derive(Clone)]
-pub struct ValkeyDedupStore {
-    client: Client,
-    key_prefix_override: Option<String>,
+pub struct CacheDedupStore {
+    cache: Arc<dyn AtomicCacheBackend>,
 }
 
-impl fmt::Debug for ValkeyDedupStore {
+impl fmt::Debug for CacheDedupStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ValkeyDedupStore")
-            .field("connected", &self.client.is_connected())
-            .field("key_prefix_override", &self.key_prefix_override)
-            .finish()
+        f.debug_struct("CacheDedupStore").finish_non_exhaustive()
     }
 }
 
-impl ValkeyDedupStore {
-    /// Creates a Valkey deduplication store using `client`.
-    pub fn new(client: Client) -> Self {
-        Self {
-            client,
-            key_prefix_override: None,
-        }
-    }
-
-    /// Creates a Valkey deduplication store that prepends `prefix` to every key
-    /// (useful for isolating test keys on a shared Valkey DB).
-    pub fn with_key_prefix(client: Client, prefix: impl Into<String>) -> Self {
-        Self {
-            client,
-            key_prefix_override: Some(prefix.into()),
-        }
-    }
-
-    /// Computes the exact Valkey key written for `(namespace, key)`.
-    pub fn full_key(&self, namespace: DedupNamespace, key: &str) -> String {
-        match &self.key_prefix_override {
-            Some(prefix) => format!("{prefix}{}{key}", namespace.key_prefix()),
-            None => format!("{}{key}", namespace.key_prefix()),
-        }
+impl CacheDedupStore {
+    pub fn new(cache: Arc<dyn AtomicCacheBackend>) -> Self {
+        Self { cache }
     }
 }
+
+/// What a claimed key holds.
+const CLAIMED: &str = "1";
 
 #[async_trait]
-impl DedupStore for ValkeyDedupStore {
+impl DedupStore for CacheDedupStore {
     async fn claim(
         &self,
         namespace: DedupNamespace,
         key: &str,
         ttl: Duration,
     ) -> DedupClaimOutcome {
-        if !self.client.is_connected() {
-            return DedupClaimOutcome::Unavailable;
-        }
-        let full_key = self.full_key(namespace, key);
-        let ttl_secs = i64::try_from(ttl.as_secs().max(1)).unwrap_or(i64::MAX);
+        let key = namespace.full_key(key);
         match self
-            .client
-            .set::<Option<String>, _, _>(
-                &full_key,
-                "1",
-                Some(Expiration::EX(ttl_secs)),
-                Some(SetOptions::NX),
-                false,
-            )
+            .cache
+            .set_if_absent(&key, CLAIMED.to_string(), ttl)
             .await
         {
-            Ok(Some(_)) => DedupClaimOutcome::Claimed,
-            Ok(None) => DedupClaimOutcome::Duplicate,
-            Err(err) => {
-                tracing::warn!(
-                    key = %full_key,
-                    error = %err,
-                    "ValkeyDedupStore claim failed"
-                );
+            Ok(true) => DedupClaimOutcome::Claimed,
+            Ok(false) => DedupClaimOutcome::Duplicate,
+            Err(error) => {
+                tracing::warn!(key, %error, "Could not tell whether a delivery was taken before");
                 DedupClaimOutcome::Unavailable
             }
         }
     }
 
     async fn release(&self, namespace: DedupNamespace, key: &str) {
-        if !self.client.is_connected() {
-            return;
-        }
-        let full_key = self.full_key(namespace, key);
-        if let Err(err) = self.client.del::<i64, _>(&full_key).await {
-            tracing::warn!(
-                key = %full_key,
-                error = %err,
-                "ValkeyDedupStore release failed"
-            );
+        let key = namespace.full_key(key);
+        if let Err(error) = self.cache.delete_if_value(&key, CLAIMED).await {
+            tracing::warn!(key, %error, "Could not forget a delivery that was not taken");
         }
     }
 }

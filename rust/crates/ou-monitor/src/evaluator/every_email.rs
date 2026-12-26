@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 const MAX_OPENED_FROM_EMAILS_PER_HOUR: i64 = 20;
 
 /// Where what a reply was added to is remembered.
-const REPLY_MEMORY_NAMESPACE: &str = "incoming-email-reply-notes";
+pub const REPLY_MEMORY_NAMESPACE: &str = "incoming-email-reply-notes";
 
 /// How long that is remembered.
 const REPLY_MEMORY_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -212,23 +212,7 @@ impl PgMonitorEvaluator {
             .iter()
             .map(|fingerprint| reply_memory_key(monitor_id, fingerprint))
             .collect();
-        let kept = match cache.as_valkey() {
-            Some(valkey) => valkey.get_many(&keys).await,
-            None => {
-                let mut kept = Ok(Vec::new());
-                for key in &keys {
-                    kept = match (kept, cache.get(key).await) {
-                        (Ok(mut kept), Ok(value)) => {
-                            kept.push(value);
-                            Ok(kept)
-                        }
-                        (Err(error), _) | (_, Err(error)) => Err(error),
-                    };
-                }
-                kept
-            }
-        };
-        match kept {
+        match cache.get_many(&keys).await {
             Ok(kept) => kept
                 .iter()
                 .map(|reply| serde_json::from_str(reply.as_deref()?).ok())
