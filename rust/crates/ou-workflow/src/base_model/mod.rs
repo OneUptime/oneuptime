@@ -41,7 +41,6 @@ mod refusals;
 mod tests;
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
 
 use ou_base_api::wire_response::encode_row_for_wire;
 use ou_db_pg::rows_kept::rows_kept;

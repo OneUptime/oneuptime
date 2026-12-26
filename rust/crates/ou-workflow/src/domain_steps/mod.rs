@@ -27,6 +27,7 @@ mod embedded_files;
 mod page_settings;
 
 use embedded_files::LeftOut;
+pub(crate) use page_settings::{quoted_entries, read_id_list, PageIdList, MAX_QUOTED_ENTRIES};
 
 /// The most the prompt, the instructions and the context of an AI step are together, in
 /// characters (`MAX_WORKFLOW_AI_INPUT_CHARACTERS`).
@@ -422,7 +423,7 @@ async fn find_page_targets(
                     &request.target_emails,
                 )
                 .await?;
-            return Ok(FoundTargets::People(people(members)));
+            return Ok(FoundTargets::People(people(members.user_ids)));
         }
         PageTargetKind::OnCallPolicies => {
             let mut found = Vec::new();
