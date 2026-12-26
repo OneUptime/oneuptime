@@ -221,7 +221,7 @@ async fn fix_rules_lanes_budgets_breakers_holds_and_policy_gateway_live_pg() -> 
         .any(|e| e.get("reason").and_then(Value::as_str) == Some("ResourceNoneLinked")));
 
     // 2. Cluster lane: FixesOff + NotReady + Ready (1st chosen -> Started) + 2nd Ready (ClusterNotChosen)
-    //    + ResourceSkippedClusterActive when a cluster round starts!
+    //    + ResourceSkippedForClusterRound when a cluster round starts!
     let c_off = Uuid::new_v4();
     let c_not_ready = Uuid::new_v4();
     let c_ready_1 = Uuid::new_v4();
@@ -343,15 +343,20 @@ async fn fix_rules_lanes_budgets_breakers_holds_and_policy_gateway_live_pg() -> 
         "got {rc:?}"
     );
     assert!(
-        rc.contains(&"ResourceSkippedClusterActive".to_string()),
+        rc.contains(&"ResourceSkippedForClusterRound".to_string()),
         "got {rc:?}"
     );
 
-    // Re-evaluating the same incident hits ClusterAlreadyActed!
+    // Re-evaluating the same incident hits ClusterAlreadyHasRound!
     let out_again = evaluate_rules_for_incident(&pool, project_id, inc_cluster).await?;
-    assert!(reasons(&out_again.entries).contains(&"ClusterAlreadyActed".to_string()));
+    assert!(reasons(&out_again.entries).contains(&"ClusterAlreadyHasRound".to_string()));
 
-    // 3. Cluster hold downgrade (c_ready_1 is already Planning on inc_cluster -> inc_hold gets ClusterRoundStartedByHold)
+    // 3. Cluster hold downgrade (c_ready_1 is already Planning on inc_cluster -> inc_hold's round asks)
+    let asks = |entries: &[Value], reason: &str| -> bool {
+        entries.iter().any(|e| {
+            e["reason"] == json!(reason) && e["remediationMode"] == json!("RequireApproval")
+        })
+    };
     let inc_hold = new_incident(&pool, project_id, inc_state, inc_sev, 3, "Hold Test").await?;
     sqlx::query(r#"INSERT INTO "IncidentKubernetesCluster" ("incidentId", "kubernetesClusterId") VALUES ($1, $2)"#)
         .bind(inc_hold)
@@ -360,9 +365,9 @@ async fn fix_rules_lanes_budgets_breakers_holds_and_policy_gateway_live_pg() -> 
         .await?;
     let out_hold = evaluate_rules_for_incident(&pool, project_id, inc_hold).await?;
     assert!(
-        reasons(&out_hold.entries).contains(&"ClusterRoundStartedByHold".to_string()),
+        asks(&out_hold.entries, "ClusterRoundStarted"),
         "got {:?}",
-        reasons(&out_hold.entries)
+        out_hold.entries
     );
 
     // 4. Cluster breaker downgrade (seed MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR AutoExecuted rounds on c_ready_2)
@@ -387,9 +392,9 @@ async fn fix_rules_lanes_budgets_breakers_holds_and_policy_gateway_live_pg() -> 
         .await?;
     let out_brk = evaluate_rules_for_incident(&pool, project_id, inc_brk).await?;
     assert!(
-        reasons(&out_brk.entries).contains(&"ClusterRoundStartedByBreaker".to_string()),
+        asks(&out_brk.entries, "ClusterRoundStarted"),
         "got {:?}",
-        reasons(&out_brk.entries)
+        out_brk.entries
     );
 
     // 5. Resource lane on Alert: FixesOff, NotReady, Started, NotChosen, AlreadyActed, Hold, Breaker!
@@ -420,7 +425,7 @@ async fn fix_rules_lanes_budgets_breakers_holds_and_policy_gateway_live_pg() -> 
     assert!(rr.contains(&"ResourceNotChosen".to_string()), "got {rr:?}");
 
     let out_res_again = evaluate_rules_for_alert(&pool, project_id, alt_res).await?;
-    assert!(reasons(&out_res_again.entries).contains(&"ResourceAlreadyActed".to_string()));
+    assert!(reasons(&out_res_again.entries).contains(&"ResourceSkippedForOtherRound".to_string()));
 
     // Resource hold on second alert for h_r1
     let alt_hold = new_alert(
@@ -439,9 +444,9 @@ async fn fix_rules_lanes_budgets_breakers_holds_and_policy_gateway_live_pg() -> 
         .await?;
     let out_res_hold = evaluate_rules_for_alert(&pool, project_id, alt_hold).await?;
     assert!(
-        reasons(&out_res_hold.entries).contains(&"ResourceRoundStartedByHold".to_string()),
+        asks(&out_res_hold.entries, "ResourceRoundStarted"),
         "got {:?}",
-        reasons(&out_res_hold.entries)
+        out_res_hold.entries
     );
 
     // Resource breaker on h_r2
@@ -474,9 +479,9 @@ async fn fix_rules_lanes_budgets_breakers_holds_and_policy_gateway_live_pg() -> 
         .await?;
     let out_res_brk = evaluate_rules_for_alert(&pool, project_id, alt_brk).await?;
     assert!(
-        reasons(&out_res_brk.entries).contains(&"ResourceRoundStartedByBreaker".to_string()),
+        asks(&out_res_brk.entries, "ResourceRoundStarted"),
         "got {:?}",
-        reasons(&out_res_brk.entries)
+        out_res_brk.entries
     );
 
     // 6. All FixKind rule variants: RunbooksEveryTime (+ hourly cap fallback), CommandsOnRunners, AiPicksRunbook, OneUptimeAi!
