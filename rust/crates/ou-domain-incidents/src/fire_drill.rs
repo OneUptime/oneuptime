@@ -145,19 +145,23 @@ pub struct WhoIsToldEvent {
 }
 
 impl WhoIsToldEvent {
-    /// The policies a drill of it tests (`getPoliciesToTest`): its own, or its episode's for an
-    /// alert that leaves everybody it would tell to its episode. They are tested at the alert's
-    /// severity, by each person's on-call rules for alerts.
-    pub(crate) fn policies_to_test(&self) -> &[WhoIsToldPolicy] {
-        let left_to = self
-            .grouping_rule
-            .as_ref()
-            .filter(|rule| rule.notifies_on_episode_only)
+    /// The policies a drill of it tests, each once: its own, unless it leaves everybody it would
+    /// tell to its episode, then those of the episode that its grouping rule opens with it. A rule
+    /// that waits for more records opens none for one failure. They are tested at its severity, by
+    /// each person's on-call rules for incidents or alerts.
+    pub(crate) fn policies_to_test(&self) -> Vec<&WhoIsToldPolicy> {
+        let rule = self.grouping_rule.as_ref();
+        let episode = rule
             .and_then(|rule| rule.episode.as_ref())
             .filter(|episode| episode.records_to_open.unwrap_or(0) <= 1);
-        left_to.map_or(self.policies.as_slice(), |episode| {
-            episode.policies.as_slice()
-        })
+        let is_left_to_episode =
+            episode.is_some() && rule.is_some_and(|rule| rule.notifies_on_episode_only);
+        let own = self.policies.iter().filter(|_| !is_left_to_episode);
+        let of_episode = episode.into_iter().flat_map(|episode| &episode.policies);
+        let mut seen = HashSet::new();
+        own.chain(of_episode)
+            .filter(|policy| seen.insert(policy.id.to_lowercase()))
+            .collect()
     }
 }
 
@@ -354,7 +358,7 @@ pub fn fire_drill_policies(
 ) -> Vec<OnCallFireDrillPolicy> {
     event
         .policies_to_test()
-        .iter()
+        .into_iter()
         .map(|policy| OnCallFireDrillPolicy {
             policy_id: policy.id.clone(),
             policy_name: if policy.is_hidden {
@@ -372,8 +376,8 @@ pub fn assert_may_test_every_policy(
     event: &WhoIsToldEvent,
     may_test: &mut dyn FnMut(&str) -> bool,
 ) -> Result<(), DomainError> {
-    let mut policies = event.policies_to_test().iter();
-    if policies.all(|policy| may_test(&policy.id)) {
+    let policies = event.policies_to_test();
+    if policies.iter().all(|policy| may_test(&policy.id)) {
         return Ok(());
     }
     Err(DomainError::NotAuthorized(
