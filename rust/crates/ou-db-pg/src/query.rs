@@ -910,7 +910,14 @@ pub fn compile_sort_for(
 
     let mut items = Vec::new();
     if cleaned.is_empty() {
-        if let Some(spec) = list_order_spec(table.table_name) {
+        if table.table_name == "Label" {
+            items.push(SortItem {
+                relations: Vec::new(),
+                column: "name".to_string(),
+                direction: SortDirection::Asc,
+                nulls: None,
+            });
+        } else if let Some(spec) = list_order_spec(table.table_name) {
             // A movable list in its order: every one holds its order column.
             items.extend(find_column(table, spec.column).map(|_| SortItem {
                 relations: Vec::new(),
@@ -953,6 +960,9 @@ pub fn compile_sort_for(
             push_sort_items(table, table, &[], col_name, dir_val, props, &mut items)?;
         }
     }
+    if table.table_name == "Label" {
+        sort_names_naturally(&mut items);
+    }
 
     // `_id` last, so that rows the sort ties keep one order (every table holds `_id`).
     if !items
@@ -974,6 +984,23 @@ pub fn compile_sort_for(
         parts.push(format!("{expr} {}{nulls}", item.direction.as_sql()));
     }
     Ok((items, parts.join(", ")))
+}
+
+/// Puts labels sorted by name in the order people read names in, "Env 2" before "Env 10": by the
+/// key written with each name, before the name itself (Node's `getLabelListSort`).
+fn sort_names_naturally(items: &mut Vec<SortItem>) {
+    const KEY: &str = "nameSortKey";
+    let own = |column: &str| {
+        let is_own = move |item: &SortItem| item.relations.is_empty() && item.column == column;
+        items.iter().position(is_own)
+    };
+    if let (Some(name), None) = (own("name"), own(KEY)) {
+        let by_key = SortItem {
+            column: KEY.to_string(),
+            ..items[name].clone()
+        };
+        items.insert(name, by_key);
+    }
 }
 
 /// Strategy chosen by `PagedFind` planner to avoid row multiplication and redundant queries.
@@ -2396,7 +2423,7 @@ mod tests {
 
         for bad_q in [
             json!({"isVisibleOnStatusPage": "maybe"}),
-            json!({"isVisibleOnStatusPage": [1]}),
+            json!({"isVisibleOnStatusPage": ["maybe"]}),
             json!({"incidentNumber": "not-an-int"}),
             json!({"declaredAt": "not-a-date"}),
             json!({"declaredAt": 12345}),
