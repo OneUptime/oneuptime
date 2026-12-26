@@ -88,6 +88,7 @@ mod openstack_pages_pg;
 mod openstack_status_pages_pg;
 mod openstack_usage_pg;
 mod operator_slack_webhooks_pg;
+mod probe_page_permissions_pg;
 mod probe_valkey;
 mod product_feedback_pg;
 mod project_sms_default_pg;

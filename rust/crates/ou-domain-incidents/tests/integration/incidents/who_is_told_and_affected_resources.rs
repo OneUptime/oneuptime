@@ -912,7 +912,6 @@ fn resource(id: &str, kind: &str, name: &str) -> AffectedResourceEntry {
         kind: kind.to_string(),
         name: name.to_string(),
         subtitle: None,
-        ..AffectedResourceEntry::default()
     }
 }
 
@@ -1194,116 +1193,328 @@ async fn who_was_told_joins_on_call_execution_logs_into_dashboard_contract() -> 
     Ok(())
 }
 
-/// Affected resource search honours label-scoped and owned-scoped grants and matches
-/// `detail` and `search_text` (#14084).
-#[tokio::test]
-async fn affected_resources_honours_label_and_owner_scopes_and_matches_detail() -> TestResult {
-    const LABEL_A: &str = "1a000000-0000-4000-8000-000000000001";
-    const LABEL_B: &str = "1a000000-0000-4000-8000-000000000002";
-    let w = World::new().await?;
+const SEARCH: &str = "/affected-resources/search";
+/// A team beside `TEAM_1`.
+const TEAM_2: &str = "e6666666-6666-4666-8666-666666666666";
+const PRODUCTION: &str = "1a000000-0000-4000-8000-000000000001";
+const STAGING: &str = "1a000000-0000-4000-8000-000000000002";
 
-    let mut host_a = resource("a1000000-0000-4000-8000-000000000001", "Host", "db-primary");
-    host_a.label_ids = vec![LABEL_A.to_string()];
-    host_a.search_text = Some("10.20.30.40 primary postgres".to_string());
-    w.store.upsert_affected_resource(host_a).await?;
+/// The database the test runs over.
+fn database(w: &World) -> Result<&sqlx::PgPool, Box<dyn Error>> {
+    Ok(w.store
+        .pg_pool()
+        .ok_or("the search is tested over PostgreSQL")?)
+}
 
-    let mut host_b = resource("a1000000-0000-4000-8000-000000000002", "Host", "db-replica");
-    host_b.label_ids = vec![LABEL_B.to_string()];
-    host_b.search_text = Some("10.20.30.41 replica postgres".to_string());
-    w.store.upsert_affected_resource(host_b).await?;
+/// Adds a resource of `kind` for each of `names`, and answers their IDs in that order.
+async fn add_resources(
+    w: &World,
+    kind: &str,
+    names: &[&str],
+) -> Result<Vec<String>, Box<dyn Error>> {
+    let mut ids = Vec::new();
+    for name in names {
+        let id = uuid::Uuid::new_v4().to_string();
+        w.store
+            .upsert_affected_resource(resource(&id, kind, name))
+            .await?;
+        ids.push(id);
+    }
+    Ok(ids)
+}
 
-    let mut dev = resource(
-        "a1000000-0000-4000-8000-000000000003",
-        "NetworkDevice",
-        "core-edge",
-    );
-    dev.detail = Some("edge-01.us-east.internal".to_string());
-    dev.search_text = Some("edge-01.us-east.internal core router".to_string());
-    w.store.upsert_affected_resource(dev).await?;
-
-    let mut svc_owned = resource(
-        "a1000000-0000-4000-8000-000000000004",
-        "Service",
-        "billing-api",
-    );
-    svc_owned.owner_user_ids = vec![MEMBER.to_string()];
-    w.store.upsert_affected_resource(svc_owned).await?;
-
-    let mut svc_other = resource(
-        "a1000000-0000-4000-8000-000000000005",
-        "Service",
-        "billing-worker",
-    );
-    svc_other.owner_user_ids = vec![OWNER.to_string()];
-    w.store.upsert_affected_resource(svc_other).await?;
-
-    // Search matches NetworkDevice detail and Host search_text.
-    let (status, body) = w
-        .post(
-            "/affected-resources/search",
-            &w.owner()?,
-            json!({ "search": "us-east", "kinds": ["NetworkDevice"] }),
+/// Adds the hosts `web-production`, `web-staging`, each with its label, and `web-unlabelled`.
+async fn add_labelled_hosts(w: &World) -> TestResult {
+    let pool = database(w)?;
+    let hosts = ["web-production", "web-staging", "web-unlabelled"];
+    let ids = add_resources(w, "Host", &hosts).await?;
+    for (label, name, host) in [
+        (PRODUCTION, "Production", &ids[0]),
+        (STAGING, "Staging", &ids[1]),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version")
+               VALUES ($1::uuid, $2::uuid, $3, lower($3), '#16a34a', 1)"#,
         )
+        .bind(label)
+        .bind(PROJ)
+        .bind(name)
+        .execute(pool)
         .await?;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["kinds"][0]["matches"][0]["name"], "core-edge");
-    assert_eq!(
-        body["kinds"][0]["matches"][0]["detail"],
-        "edge-01.us-east.internal"
-    );
-
-    let (status, body) = w
-        .post(
-            "/affected-resources/search",
-            &w.owner()?,
-            json!({ "search": "10.20.30.40", "kinds": ["Host"] }),
-        )
-        .await?;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["kinds"][0]["count"], 1);
-    assert_eq!(body["kinds"][0]["matches"][0]["name"], "db-primary");
-
-    // Label-scoped grant only sees resources with LABEL_A.
-    let mut read_host_label_a = UserPermission::allow("ReadHost");
-    read_host_label_a.label_ids = vec![LABEL_A.to_string()];
-    let label_scoped = w.sign_in_to(
-        LIMITED,
-        PROJ,
-        vec![UserPermission::allow("ProjectUser"), read_host_label_a],
-        &[],
-    )?;
-    let (status, body) = w
-        .post(
-            "/affected-resources/search",
-            &label_scoped,
-            json!({ "search": "db-", "kinds": ["Host"] }),
-        )
-        .await?;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["kinds"][0]["count"], 1);
-    assert_eq!(body["kinds"][0]["matches"][0]["name"], "db-primary");
-
-    // Owned-scoped grant only sees resources owned by the caller.
-    let mut read_service_owned = UserPermission::allow("ReadService");
-    read_service_owned.scope = Some(PermissionScope::Owned);
-    let owned_scoped = w.sign_in_to(
-        MEMBER,
-        PROJ,
-        vec![UserPermission::allow("ProjectUser"), read_service_owned],
-        &[],
-    )?;
-    let (status, body) = w
-        .post(
-            "/affected-resources/search",
-            &owned_scoped,
-            json!({ "search": "billing", "kinds": ["Service"] }),
-        )
-        .await?;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["kinds"][0]["count"], 1);
-    assert_eq!(body["kinds"][0]["matches"][0]["name"], "billing-api");
+        sqlx::query(r#"INSERT INTO "HostLabel" ("hostId", "labelId") VALUES ($1::uuid, $2::uuid)"#)
+            .bind(host)
+            .bind(label)
+            .execute(pool)
+            .await?;
+    }
     Ok(())
 }
+
+/// What the picker offers `who` for `body`: the count and the names of its first kind.
+async fn offered(
+    w: &World,
+    who: &Caller,
+    body: Value,
+) -> Result<(u64, Vec<String>), Box<dyn Error>> {
+    let (status, answer) = w.post(SEARCH, who, body).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let first = &answer["kinds"][0];
+    let count = first["count"].as_u64().ok_or("no kind was read")?;
+    let matches = first["matches"].as_array().into_iter().flatten();
+    let names = matches.filter_map(|found| Some(found["name"].as_str()?.to_string()));
+    Ok((count, names.collect()))
+}
+
+/// A permission limited to a label offers the resources that carry it, and counts no other.
+async fn a_permission_limited_to_a_label_offers_what_carries_it() -> TestResult {
+    let w = World::new().await?;
+    add_labelled_hosts(&w).await?;
+    let limited = w.sign_in_to(
+        LIMITED,
+        PROJ,
+        vec![
+            UserPermission::allow("ProjectUser"),
+            UserPermission::allow("ReadHost").with_labels([PRODUCTION]),
+        ],
+        &[],
+    )?;
+    let hosts = json!({ "search": "web", "kinds": ["Host"] });
+    assert_eq!(
+        offered(&w, &limited, hosts.clone()).await?,
+        (1, vec!["web-production".to_string()])
+    );
+    let (status, counted) = w
+        .post(
+            SEARCH,
+            &limited,
+            json!({ "kinds": ["Service"], "countKinds": ["Host"] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{counted}");
+    assert_eq!(counted["counts"], json!([{ "kind": "Host", "count": 1 }]));
+    assert_eq!(counted["unreadableKinds"], json!(["Service"]));
+    assert_eq!(offered(&w, &w.owner()?, hosts).await?.0, 3);
+    Ok(())
+}
+
+/// A block with a label takes away the resources that carry it, of those a permission reaches.
+async fn a_block_with_a_label_takes_away_what_carries_it() -> TestResult {
+    let w = World::new().await?;
+    add_labelled_hosts(&w).await?;
+    let blocked = w.sign_in_to(
+        LIMITED,
+        PROJ,
+        vec![
+            UserPermission::allow("ProjectUser"),
+            UserPermission::allow("ReadHost"),
+            UserPermission::block("ReadHost").with_labels([STAGING]),
+        ],
+        &[],
+    )?;
+    assert_eq!(
+        offered(&w, &blocked, json!({ "search": "web", "kinds": ["Host"] })).await?,
+        (
+            2,
+            vec!["web-production".to_string(), "web-unlabelled".to_string()]
+        )
+    );
+    Ok(())
+}
+
+/// A permission limited to Owned offers what the team it was given to owns, and what the person
+/// owns, not what another of their teams owns.
+async fn an_owned_permission_offers_what_the_team_it_was_given_to_owns() -> TestResult {
+    let w = World::new().await?;
+    let pool = database(&w)?;
+    let services = ["pay-api", "pay-ledger", "pay-reports", "pay-worker"];
+    let ids = add_resources(&w, "Service", &services).await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug")
+           VALUES ($1::uuid, 1, 'member@example.com', 'member')"#,
+    )
+    .bind(MEMBER)
+    .execute(pool)
+    .await?;
+    for (team, service) in [(TEAM_1, &ids[0]), (TEAM_2, &ids[2])] {
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1::uuid, 1, $2::uuid, $1, $1)"#,
+        )
+        .bind(team)
+        .bind(PROJ)
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ServiceOwnerTeam" ("version", "projectId", "teamId", "serviceId")
+               VALUES (1, $1::uuid, $2::uuid, $3::uuid)"#,
+        )
+        .bind(PROJ)
+        .bind(team)
+        .bind(service)
+        .execute(pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "ServiceOwnerUser" ("version", "projectId", "userId", "serviceId")
+           VALUES (1, $1::uuid, $2::uuid, $3::uuid)"#,
+    )
+    .bind(PROJ)
+    .bind(MEMBER)
+    .bind(&ids[3])
+    .execute(pool)
+    .await?;
+
+    let owned = UserPermission::allow("ReadService")
+        .with_scope(PermissionScope::Owned)
+        .with_team(TEAM_1, Some("Payments"));
+    let member = w.sign_in_to(
+        MEMBER,
+        PROJ,
+        vec![UserPermission::allow("ProjectUser"), owned],
+        &[TEAM_1, TEAM_2],
+    )?;
+    assert_eq!(
+        offered(
+            &w,
+            &member,
+            json!({ "search": "pay", "kinds": ["Service"] })
+        )
+        .await?,
+        (2, vec!["pay-api".to_string(), "pay-worker".to_string()])
+    );
+    Ok(())
+}
+
+/// A text is looked for in each of a kind's search fields, as it was typed, and a network device
+/// is told with its hostname.
+async fn a_text_is_found_in_every_search_field_as_typed() -> TestResult {
+    let w = World::new().await?;
+    let pool = database(&w)?;
+    let hosts = ["cache-100%", "cache-1000", "database"];
+    let ids = add_resources(&w, "Host", &hosts).await?;
+    sqlx::query(r#"UPDATE "Host" SET "hostIpAddresses" = '10.20.30.40' WHERE "_id" = $1::uuid"#)
+        .bind(&ids[2])
+        .execute(pool)
+        .await?;
+    let owner = w.owner()?;
+    for (typed, found) in [("100%", "cache-100%"), ("10.20.30", "database")] {
+        assert_eq!(
+            offered(&w, &owner, json!({ "search": typed, "kinds": ["Host"] })).await?,
+            (1, vec![found.to_string()]),
+            "{typed}"
+        );
+    }
+
+    let mut switch = resource(MON_1, "NetworkDevice", "core-edge");
+    switch.subtitle = Some("edge-01.us-east.example.com".to_string());
+    w.store.upsert_affected_resource(switch).await?;
+    add_resources(&w, "NetworkDevice", &["us-east-02"]).await?;
+    let (status, answer) = w
+        .post(
+            SEARCH,
+            &owner,
+            json!({ "search": "US-East", "kinds": ["NetworkDevice"], "limitPerKind": "5" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let matches = &answer["kinds"][0]["matches"];
+    assert_eq!(matches[0]["name"], "us-east-02", "{answer}");
+    // Its hostname is its name, so there is nothing to tell beside it.
+    assert_eq!(matches[0].get("detail"), None, "{answer}");
+    assert_eq!(matches[1]["name"], "core-edge", "{answer}");
+    assert_eq!(matches[1]["detail"], "edge-01.us-east.example.com");
+    Ok(())
+}
+
+/// How many rows the statements in `log` returned, as sqlx tells of each.
+fn rows_read(log: &ou_testkit::CapturedLog) -> usize {
+    let lines = log.lines();
+    let returned = lines.iter().filter_map(|line| {
+        let (_, told) = line.split_once(" rows_returned=")?;
+        told.split(' ').next()?.parse::<usize>().ok()
+    });
+    returned.sum()
+}
+
+/// A search in a project of some thousand resources reads the ones it offers and how many there
+/// are, not the project. The one that is called what was typed leads, however many others match.
+async fn a_search_reads_what_it_offers_and_not_the_whole_project() -> TestResult {
+    let w = World::new().await?;
+    let pool = database(&w)?;
+    sqlx::query(
+        r#"INSERT INTO "Host" ("_id", "projectId", "name", "slug", "hostIdentifier", "version")
+           SELECT gen_random_uuid(), $1::uuid, 'access-sw-' || n, 'access-sw-' || n,
+               'access-sw-' || n, 1
+           FROM generate_series(1001, 4000) n"#,
+    )
+    .bind(PROJ)
+    .execute(pool)
+    .await?;
+    add_resources(&w, "Host", &["sw", "sw-lab"]).await?;
+    let owner = w.owner()?;
+
+    let log = ou_testkit::CapturedLog::default();
+    let listening = log.listen();
+    let (count, names) = offered(&w, &owner, json!({ "search": "sw", "kinds": ["Host"] })).await?;
+    drop(listening);
+
+    assert_eq!(count, 3_002);
+    assert_eq!(names.len(), 15);
+    assert_eq!(names[..3], ["sw", "sw-lab", "access-sw-1001"]);
+    // The count, the first 15 by name, and the two whose name starts with the text.
+    let read = rows_read(&log);
+    assert!((18..=31).contains(&read), "the search read {read} rows");
+    Ok(())
+}
+
+/// A kind that cannot be read is left out, so that the person still finds the others; when it is
+/// the only one asked for, the search says that it failed.
+async fn a_kind_that_cannot_be_read_does_not_hide_the_others() -> TestResult {
+    let w = World::new().await?;
+    let pool = database(&w)?;
+    add_resources(&w, "Host", &["web"]).await?;
+    sqlx::query(r#"ALTER TABLE "Service" RENAME TO "ServiceElsewhere""#)
+        .execute(pool)
+        .await?;
+    let owner = w.owner()?;
+    let (status, answer) = w
+        .post(SEARCH, &owner, json!({ "kinds": ["Service", "Host"] }))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["kinds"].as_array().map(Vec::len), Some(1));
+    assert_eq!(answer["kinds"][0]["kind"], "Host");
+    assert_eq!(answer["unreadableKinds"], json!([]));
+
+    let (status, answer) = w
+        .post(SEARCH, &owner, json!({ "kinds": ["Service"] }))
+        .await?;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+    Ok(())
+}
+
+/// Runs tests over Node's tables only: the search for affected resources reads the records
+/// themselves, with the permissions of who searches.
+macro_rules! postgres_tests {
+    ($($name:ident),+ $(,)?) => {$(
+        mod $name {
+            #[tokio::test]
+            async fn postgres() -> ou_domain_incidents::testing::TwinResult {
+                ou_domain_incidents::testing::postgres(super::$name()).await
+            }
+        }
+    )+};
+}
+
+postgres_tests!(
+    a_block_with_a_label_takes_away_what_carries_it,
+    a_kind_s_affected_resources_come_by_name,
+    a_kind_that_cannot_be_read_does_not_hide_the_others,
+    a_permission_limited_to_a_label_offers_what_carries_it,
+    a_search_reads_what_it_offers_and_not_the_whole_project,
+    a_text_is_found_in_every_search_field_as_typed,
+    affected_resources_list_only_kinds_the_caller_may_read,
+    an_owned_permission_offers_what_the_team_it_was_given_to_owns,
+);
 
 ou_domain_incidents::twin_tests!(
     who_is_told_reads_the_monitor_as_the_caller,
@@ -1317,8 +1528,6 @@ ou_domain_incidents::twin_tests!(
     call_transcripts_and_reviews_follow_what_the_call_has,
     active_incidents_read_the_odd_cases_as_node_does,
     ai_activity_reads_its_dates_and_kinds,
-    a_kind_s_affected_resources_come_by_name,
-    affected_resources_list_only_kinds_the_caller_may_read,
 );
 
 mod who_was_told_joins_on_call_execution_logs_into_dashboard_contract {
