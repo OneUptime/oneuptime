@@ -56,6 +56,12 @@ impl SeriesOfParents {
         self.regions_of_one_machine.contains(region)
             && (has_disabled_itself || ON_A_MACHINES_SWITCH.contains(&service))
     }
+
+    fn add(&mut self, more: Self) {
+        self.regions.extend(more.regions);
+        self.regions_of_one_machine
+            .extend(more.regions_of_one_machine);
+    }
 }
 
 /// Whether the monitor is one on a cloud (`isOpenStackCloudMonitor`).
@@ -85,20 +91,9 @@ impl MonitorRecords {
         if !is_on_a_cloud(&monitor.monitor_type, steps) {
             return Ok(suppression);
         }
-        let read = if suppression.is_suppressed() {
-            let only_series = self.series_of_parents(project_id, &suppression).await;
-            only_series.map(|only_series| DependencySuppression {
-                only_series,
-                ..suppression.clone()
-            })
-        } else {
-            let just_back = self.parents_just_back(monitor_id, now).await;
-            just_back.map(|suppressing_parents| DependencySuppression {
-                suppressing_parents,
-                only_series: None,
-            })
-        };
-        Ok(read.unwrap_or_else(|error| {
+        let down = &suppression.suppressing_parents;
+        let speaking = self.parents_speaking((monitor_id, project_id), down, now);
+        Ok(speaking.await.unwrap_or_else(|error| {
             tracing::warn!(
                 "{monitor_id} - Could not read what a monitor's parents speak for: {error}"
             );
@@ -106,12 +101,38 @@ impl MonitorRecords {
         }))
     }
 
-    /// The series the open incidents of the parents are about; none when they are about all of
-    /// them, or none is open to say (`narrowToRegions`).
+    /// The parents that are `down` and those that are just back, and what they speak for. Where
+    /// one is down, a region that is over it has its minutes to settle all the same.
+    async fn parents_speaking(
+        &self,
+        (monitor_id, project_id): (Uuid, Uuid),
+        down: &[SuppressingParent],
+        now: DateTime<Utc>,
+    ) -> Result<DependencySuppression, RecordsError> {
+        let since = now - ChronoDuration::minutes(MINUTES_TO_SETTLE);
+        let mut just_back = self.parents_just_back(monitor_id, since).await?;
+        let mut only_series = None;
+        if !down.is_empty() {
+            just_back.retain(|parent| down.iter().all(|down| down.monitor_id != parent.monitor_id));
+            only_series = self.series_of_parents(project_id, down, since).await?;
+        }
+        if let Some(series) = &mut only_series {
+            let settling = self.series_of_parents(project_id, &just_back, since);
+            series.add(settling.await?.unwrap_or_default());
+        }
+        Ok(DependencySuppression {
+            suppressing_parents: [down, &just_back].concat(),
+            only_series,
+        })
+    }
+
+    /// The series that the parents' incidents are about, those open and those resolved `since`
+    /// then; none when they are about all of them, or none is there to say (`narrowToRegions`).
     async fn series_of_parents(
         &self,
         project_id: Uuid,
-        suppression: &DependencySuppression,
+        parents: &[SuppressingParent],
+        since: DateTime<Utc>,
     ) -> Result<Option<SeriesOfParents>, RecordsError> {
         let states = self
             .project_states(RecordKind::Incident, project_id)
@@ -121,21 +142,26 @@ impl MonitorRecords {
             .iter()
             .filter_map(|state| state.parse().ok())
             .collect();
-        let parents = suppression.suppressing_parents.iter();
-        let parents: Vec<Uuid> = parents.map(|parent| parent.monitor_id).collect();
+        let parents: Vec<Uuid> = parents.iter().map(|parent| parent.monitor_id).collect();
         let places: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
             r#"SELECT DISTINCT incident."seriesLabels" ->> $3::text,
                                incident."seriesLabels" ->> $4::text
                FROM "Incident" incident
                INNER JOIN "IncidentMonitor" about ON about."incidentId" = incident."_id"
                WHERE about."monitorId" = ANY($1)
-                 AND incident."currentIncidentStateId" = ANY($2)
-                 AND incident."deletedAt" IS NULL"#,
+                 AND incident."deletedAt" IS NULL
+                 AND (incident."currentIncidentStateId" = ANY($2) OR incident."_id" IN (
+                     SELECT was."incidentId" FROM "IncidentStateTimeline" was
+                     WHERE was."projectId" = $5 AND was."incidentStateId" = ANY($2)
+                       AND was."endsAt" >= $6 AND was."deletedAt" IS NULL
+                 ))"#,
         )
         .bind(parents)
         .bind(unresolved)
         .bind(REGION)
         .bind(MACHINE)
+        .bind(project_id)
+        .bind(since)
         .fetch_all(&self.pool)
         .await?;
         let mut series = SeriesOfParents::default();
@@ -154,12 +180,12 @@ impl MonitorRecords {
         Ok((!places.is_empty()).then_some(series))
     }
 
-    /// The parents that were offline until a few minutes ago (`holdWhileSettling`), but for those
-    /// in a circle with the monitor.
+    /// The parents that were offline until some time `since` then (`holdWhileSettling`), but for
+    /// those in a circle with the monitor.
     async fn parents_just_back(
         &self,
         monitor_id: Uuid,
-        now: DateTime<Utc>,
+        since: DateTime<Utc>,
     ) -> Result<Vec<SuppressingParent>, RecordsError> {
         let depends_on_it = monitor_depends_on_sql(r#"parent."_id""#, "$1");
         let parents = format!(
@@ -181,7 +207,7 @@ impl MonitorRecords {
         let parents: Vec<(Uuid, Option<String>, Option<String>)> =
             sqlx::query_as(sqlx::AssertSqlSafe(parents))
                 .bind(monitor_id)
-                .bind(now - ChronoDuration::minutes(MINUTES_TO_SETTLE))
+                .bind(since)
                 .fetch_all(&self.pool)
                 .await?;
         let or = |name: Option<String>, otherwise: &str| {

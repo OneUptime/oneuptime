@@ -376,6 +376,57 @@ describe("one failure, one incident: who waits for whom", () => {
   });
 
   /*
+   * Both lists are kept by hand. A service that came to the templates later was in neither, and
+   * paged beside the incident that said what had happened.
+   */
+  test("every API waits for all three that it stands on, and every worker for the queue and the database", () => {
+    const agentState: RegExp = /_agent_state$/;
+    const readsWorkers: (template: OpenStackAlertTemplate) => boolean = (
+      template: OpenStackAlertTemplate,
+    ): boolean => {
+      const [firing] = criteriaOf(template);
+
+      return (
+        filtersOf(firing)[0]!.filterType === FilterType.LessThan &&
+        queriesOf(template).some((query: MetricQueryConfigData): boolean => {
+          return agentState.test(
+            String(query.metricQueryData.filterData.metricName),
+          );
+        })
+      );
+    };
+    const waitsFor: Record<string, Array<string>> = {};
+
+    for (const template of getAllOpenStackAlertTemplates()) {
+      if (template.id.endsWith("-api-down") || readsWorkers(template)) {
+        waitsFor[template.id] = getOpenStackTemplateParents(template.id);
+      }
+    }
+
+    const apis: Array<string> = Object.keys(waitsFor).filter(
+      (id: string): boolean => {
+        return id.endsWith("-api-down");
+      },
+    );
+
+    expect(apis.length).toBeGreaterThanOrEqual(17);
+    expect(Object.keys(waitsFor).length - apis.length).toBeGreaterThanOrEqual(
+      9,
+    );
+
+    for (const [id, parents] of Object.entries(waitsFor)) {
+      expect([id, parents]).toEqual([
+        id,
+        expect.arrayContaining([
+          "openstack-rabbitmq-down",
+          "openstack-mariadb-cluster-down",
+          ...(apis.includes(id) ? ["openstack-haproxy-down"] : []),
+        ]),
+      ]);
+    }
+  });
+
+  /*
    * The server links a new monitor to the others of its cloud by a list of its own, which knows
    * an alert by what its monitor watches. Once a template here changes, the monitors made from it
    * are linked no more until the list says the same.
