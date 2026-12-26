@@ -126,6 +126,7 @@ struct RuleTables {
     label: &'static str,
     grouping: &'static str,
     episode_on_call: &'static str,
+    episode_privacy: &'static str,
     episode_label: &'static str,
     episode_owner: &'static str,
 }
@@ -139,6 +140,7 @@ fn rule_tables(kind: RecordKind) -> RuleTables {
             label: "IncidentLabelRule",
             grouping: "IncidentGroupingRule",
             episode_on_call: "IncidentEpisodeOnCallRule",
+            episode_privacy: "IncidentEpisodePrivacyRule",
             episode_label: "IncidentEpisodeLabelRule",
             episode_owner: "IncidentEpisodeOwnerRule",
         },
@@ -149,6 +151,7 @@ fn rule_tables(kind: RecordKind) -> RuleTables {
             label: "AlertLabelRule",
             grouping: "AlertGroupingRule",
             episode_on_call: "AlertEpisodeOnCallRule",
+            episode_privacy: "AlertEpisodePrivacyRule",
             episode_label: "AlertEpisodeLabelRule",
             episode_owner: "AlertEpisodeOwnerRule",
         },
@@ -192,6 +195,7 @@ fn collect_event_ref_ids(ev: &ResolvedCardEvent, tables: &mut HashMap<&'static s
         named.extend([
             ("OnCallDutyPolicy", meta.episode_policies.as_slice()),
             (of.episode_on_call, &meta.episode_rules),
+            (of.episode_privacy, &meta.privacy_rules),
             (of.episode_label, &meta.label_rules),
             (of.episode_owner, &meta.owners.owner_rules),
         ]);
@@ -662,7 +666,8 @@ fn serialize_status_pages(
         .collect()
 }
 
-/// The grouping rule that groups an incident or alert, and the episode it opens for it.
+/// The grouping rule that groups an incident or alert, and the episode it opens for it. Of an
+/// episode that is hidden from the reader the rule does not say whom it pages.
 fn serialize_grouping_rule(
     ev: &ResolvedCardEvent,
     rule: &GroupingRule,
@@ -677,8 +682,13 @@ fn serialize_grouping_rule(
     } else {
         ""
     };
-    let named_policies =
-        serialize_rule_list(&meta.episode_policies, "OnCallDutyPolicy", ctx.readable);
+    let episode = rule.episode.as_ref();
+    let hides_episode = episode.is_some_and(|it| ctx.hidden.is_hidden(it.readership()));
+    let named_policies = if hides_episode {
+        Vec::new()
+    } else {
+        serialize_rule_list(&meta.episode_policies, "OnCallDutyPolicy", ctx.readable)
+    };
     let mut obj = Map::new();
     obj.insert("id".to_string(), json!(rule.id));
     obj.insert("name".to_string(), json!(name));
@@ -687,15 +697,39 @@ fn serialize_grouping_rule(
     if rule.notifies_on_episode_only {
         obj.insert("notifiesOnEpisodeOnly".to_string(), json!(true));
     }
-    if let Some(episode) = &rule.episode {
+    if let Some(episode) = episode {
         let records_to_open = rule.records_to_open;
-        let mut episode = serialize_episode(ev, episode, meta, ctx, acc);
+        let mut episode = if hides_episode {
+            serialize_hidden_episode(ev, meta, ctx.readable)
+        } else {
+            serialize_episode(ev, episode, meta, ctx, acc)
+        };
         if records_to_open > 1 {
             episode.insert("recordsToOpen".to_string(), json!(records_to_open));
         }
         obj.insert("episode".to_string(), Value::Object(episode));
     }
     Value::Object(obj)
+}
+
+/// The episode a grouping rule opens for `ev`, to a reader from whom it is hidden: that it opens,
+/// how bad it is, which is as bad as what opens it, and what makes it private. Nothing of whom it
+/// tells.
+fn serialize_hidden_episode(
+    ev: &ResolvedCardEvent,
+    meta: &ResolvedCardGroupingMeta,
+    readable: &ReadableIdSets,
+) -> Map<String, Value> {
+    let table = rule_tables(ev.event.kind).episode_privacy;
+    let privacy_rules = serialize_rule_list(&meta.privacy_rules, table, readable);
+    Map::from_iter([
+        ("severityName".to_string(), json!(ev.severity_name)),
+        ("rules".to_string(), json!([])),
+        ("policies".to_string(), json!([])),
+        ("isPrivate".to_string(), json!(true)),
+        ("privacyRules".to_string(), Value::Array(privacy_rules)),
+        ("isHidden".to_string(), json!(true)),
+    ])
 }
 
 /// The episode a grouping rule opens for `ev`, and whom it tells.
@@ -734,7 +768,7 @@ fn serialize_episode(
     // An episode shows on a page through an incident in it that may show there.
     if meta.shows_on_status_pages && ev.shows_on_status_pages && !ev.event.is_private {
         let pages = serialize_status_pages(ctx, |page| page.shows_episodes);
-        if !pages.is_empty() && meta.is_private {
+        if !pages.is_empty() && episode.is_private {
             obj.insert("isPrivateOffStatusPages".to_string(), json!(true));
         } else if !pages.is_empty() {
             obj.insert("statusPages".to_string(), Value::Array(pages));
@@ -759,7 +793,7 @@ fn serialize_event(
     ctx: &SerializeCtx<'_>,
     acc: &mut CardSerializationAcc,
 ) -> Value {
-    let is_hidden = ctx.hidden.is_hidden(&ev.event);
+    let is_hidden = ctx.hidden.is_hidden(ev.event.readership());
     let mut obj = Map::new();
     obj.insert("kind".to_string(), json!(ev.event.kind.as_str()));
     let of = rule_tables(ev.event.kind);
@@ -917,7 +951,7 @@ pub(super) fn serialize_breaks(
     hidden: &HiddenFromCaller,
     readable: &ReadableIdSets,
 ) -> Vec<Value> {
-    breaks_for_reader(&card.chain, &|event| hidden.is_hidden(event))
+    breaks_for_reader(&card.chain, &|record| hidden.is_hidden(record))
         .into_iter()
         .filter_map(|mut brk| {
             let may_read_policy = brk

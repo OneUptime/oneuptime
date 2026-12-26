@@ -731,7 +731,7 @@ async fn wave9_subscriber_audience_pg_and_who_is_told_hidden_reader_pg() -> Test
         facts: ProjectFacts::default(),
     };
     let hidden = read_hidden_from_caller(&pool, &non_root, &[chain]).await?;
-    assert!(!hidden.is_hidden(&priv_ev));
+    assert!(!hidden.is_hidden(priv_ev.readership()));
     Ok(())
 }
 

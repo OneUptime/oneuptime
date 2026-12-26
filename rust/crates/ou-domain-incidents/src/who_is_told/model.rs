@@ -504,6 +504,16 @@ pub struct OwnerIds {
     pub team_ids: Vec<String>,
 }
 
+/// Who may read an incident, an alert or an episode once it is open, by what it says itself:
+/// whoever may read its kind or, when it opens private, its owners alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Readership<'a> {
+    /// Whether it opens private.
+    pub is_private: bool,
+    /// Who will own it.
+    pub owner_ids: &'a OwnerIds,
+}
+
 /// The episode a grouping rule opens for what opens, and the policies it pages
 /// (`WhoIsToldEpisode`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -512,6 +522,22 @@ pub struct Episode {
     pub policies: Vec<Policy>,
     /// Its owners that its Created email never reaches.
     pub owners_not_reached: Vec<OwnerNotReached>,
+    /// Whether a privacy rule makes it private. What opens it may be private and it is not.
+    pub is_private: bool,
+    /// Who will own it, by id: who may read it once it is private.
+    pub owner_ids: OwnerIds,
+    /// Hidden from the reader: private, and not theirs to see.
+    pub is_hidden: bool,
+}
+
+impl Episode {
+    /// Who may read it.
+    pub fn readership(&self) -> Readership<'_> {
+        Readership {
+            is_private: self.is_private,
+            owner_ids: &self.owner_ids,
+        }
+    }
 }
 
 /// The grouping rule that groups what opens into an episode (`WhoIsToldGroupingRule`).
@@ -574,9 +600,61 @@ impl Event {
         }
     }
 
+    /// Who may read it.
+    pub fn readership(&self) -> Readership<'_> {
+        Readership {
+            is_private: self.is_private,
+            owner_ids: &self.owner_ids,
+        }
+    }
+
+    /// Who may read it, and who may read the episode a grouping rule opens for it.
+    pub(crate) fn readerships(&self) -> impl Iterator<Item = Readership<'_>> {
+        std::iter::once(self.readership()).chain(self.episode().map(Episode::readership))
+    }
+
+    /// Marks what is hidden from a reader of what it opens: itself, its episode, and the same of
+    /// the incident an alert incident rule declares from it.
+    pub(crate) fn mark_hidden(&mut self, is_hidden: &dyn Fn(Readership<'_>) -> bool) {
+        self.is_hidden = is_hidden(self.readership());
+        let episode = self.grouping_rule.as_mut();
+        if let Some(episode) = episode.and_then(|rule| rule.episode.as_mut()) {
+            episode.is_hidden = is_hidden(episode.readership());
+        }
+        if let Some(declares) = self.declares.as_mut() {
+            declares.incident.mark_hidden(is_hidden);
+        }
+    }
+
     /// The episode a grouping rule opens for it.
-    fn episode(&self) -> Option<&Episode> {
+    pub(crate) fn episode(&self) -> Option<&Episode> {
         self.grouping_rule.as_ref()?.episode.as_ref()
+    }
+
+    /// Whether the episode a grouping rule opens for it is hidden from a reader.
+    fn hides_episode(&self, is_hidden: &dyn Fn(Readership<'_>) -> bool) -> bool {
+        self.episode()
+            .is_some_and(|episode| is_hidden(episode.readership()))
+    }
+
+    /// Whether a record that is hidden from a reader may page somebody for it: its episode, the
+    /// incident an alert incident rule declares from it, or that one's episode.
+    fn may_page_unseen(&self, is_hidden: &dyn Fn(Readership<'_>) -> bool) -> bool {
+        self.hides_episode(is_hidden)
+            || self.declares.as_ref().is_some_and(|declares| {
+                let incident = &declares.incident;
+                is_hidden(incident.readership()) || incident.hides_episode(is_hidden)
+            })
+    }
+
+    /// The policies it runs that a reader may be told of: its own, then its episode's unless that
+    /// is hidden from them.
+    fn policies_told(&self, is_hidden: &dyn Fn(Readership<'_>) -> bool) -> Vec<&Policy> {
+        if self.hides_episode(is_hidden) {
+            self.policies.iter().collect()
+        } else {
+            self.paged_policies().collect()
+        }
     }
 
     /// The policies the episode a grouping rule opens for it pages
@@ -588,12 +666,14 @@ impl Event {
     }
 
     /// The owners that no Created email reaches: its own, then those of the episode a grouping
-    /// rule opens for it (`getWhoIsToldOwnersNotReached`).
+    /// rule opens for it (`getWhoIsToldOwnersNotReached`), unless that is hidden from the reader.
     pub fn all_owners_not_reached(&self) -> impl Iterator<Item = &OwnerNotReached> {
-        let of_episode = self.episode().into_iter();
-        self.owners_not_reached
-            .iter()
-            .chain(of_episode.flat_map(|episode| &episode.owners_not_reached))
+        let of_episode = self.episode().filter(|episode| !episode.is_hidden);
+        self.owners_not_reached.iter().chain(
+            of_episode
+                .into_iter()
+                .flat_map(|episode| &episode.owners_not_reached),
+        )
     }
 
     /// Every policy it runs: its own, then its episode's (`getWhoIsToldPagedPolicies`).
@@ -977,18 +1057,21 @@ impl WhoIsToldResult {
     }
 }
 
-/// Every incident and alert of the chain, in the order a reader meets them, without what `skip`
-/// leaves out (`getChainEvents`).
-fn chain_events<'a>(criteria: &'a [Criteria], skip: &dyn Fn(&Event) -> bool) -> Vec<&'a Event> {
+/// Every incident and alert of the chain, in the order a reader meets them, without those that
+/// `is_hidden` hides from them (`getChainEvents`).
+fn chain_events<'a>(
+    criteria: &'a [Criteria],
+    is_hidden: &dyn Fn(Readership<'_>) -> bool,
+) -> Vec<&'a Event> {
     let mut events = Vec::new();
     for item in criteria {
         for event in &item.events {
-            if skip(event) {
+            if is_hidden(event.readership()) {
                 continue;
             }
             events.push(event);
             if let Some(declared) = event.declares.as_ref().map(|d| d.incident.as_ref()) {
-                if !skip(declared) {
+                if !is_hidden(declared.readership()) {
                     events.push(declared);
                 }
             }
@@ -1001,13 +1084,14 @@ fn chain_events<'a>(criteria: &'a [Criteria], skip: &dyn Fn(&Event) -> bool) -> 
 /// (`getWhoIsToldBreaks`): what the criteria do, then each policy and its people, then the
 /// project's and the server's channels. Alerts whose grouping rule notifies on their episode
 /// instead are a break when no policy runs for the episode, whatever their own policies are:
-/// nobody is paged for one that is in it. `is_hidden` leaves out a private record that is not the
-/// reader's to see: nothing it would page is their break.
+/// nobody is paged for one that is in it. `is_hidden` leaves out a private incident, alert or
+/// episode that is not the reader's to see: nothing it would page is their break. A record that
+/// they may see is not said to page nobody while one that is hidden from them may page for it.
 pub fn get_breaks(
     criteria: &[Criteria],
     channels: &Channels,
     facts: &ProjectFacts,
-    is_hidden: &dyn Fn(&Event) -> bool,
+    is_hidden: &dyn Fn(Readership<'_>) -> bool,
 ) -> Vec<Break> {
     let mut breaks: Vec<Break> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -1037,9 +1121,11 @@ pub fn get_breaks(
         // The incident an alert becomes: an alert whose incident pages somebody is not "nobody
         // is paged".
         let declared_incident_pages = event.declares.as_ref().is_some_and(|declares| {
-            declares.incident.paged_policies().next().is_some() && !is_hidden(&declares.incident)
+            let incident = &declares.incident;
+            !is_hidden(incident.readership()) && !incident.policies_told(is_hidden).is_empty()
         });
-        let policies: Vec<&Policy> = event.paged_policies().collect();
+        let policies = event.policies_told(is_hidden);
+        let may_page_unseen = event.may_page_unseen(is_hidden);
         let silent_in_its_episode = || {
             let mut brk = Break::new(BreakKind::EpisodePagesNobody, BreakFix::AlertGroupingRules);
             brk.record_kind = Some(event.kind);
@@ -1057,6 +1143,8 @@ pub fn get_breaks(
             }
             let fix = if !facts.project_has_on_call_policies {
                 BreakFix::OnCallGuidedSetup
+            } else if may_page_unseen {
+                continue;
             } else if event.is_left_to_episode() {
                 // No on-call rule for alerts would page anybody for it.
                 add(silent_in_its_episode());
@@ -1083,7 +1171,7 @@ pub fn get_breaks(
             continue;
         }
         // Its own policies page it only until it is in an episode.
-        if event.is_silent_in_its_episode() && !declared_incident_pages {
+        if event.is_silent_in_its_episode() && !declared_incident_pages && !may_page_unseen {
             add(silent_in_its_episode());
         }
         for policy in policies {
@@ -1138,7 +1226,7 @@ pub fn get_breaks(
     let mut wanted: HashSet<Channel> = HashSet::new();
     let mut used: HashSet<Channel> = HashSet::new();
     for event in &events {
-        for policy in event.paged_policies() {
+        for policy in event.policies_told(is_hidden) {
             for person in policy.all_people() {
                 used.extend(person.channels.iter().copied());
                 wanted.extend(person.channels_off.iter().copied());
@@ -1198,32 +1286,23 @@ pub fn get_breaks(
     breaks
 }
 
-/// Whether a record the criteria would open is hidden from a reader (`isWhoIsToldEventHidden`):
-/// private, and not theirs to see once it exists.
-pub fn is_event_hidden(event: &Event, can_read_private: &dyn Fn(&Event) -> bool) -> bool {
-    event.is_private && !can_read_private(event)
-}
-
 /// A chain's breaks as one reader is told them (`getWhoIsToldBreaksForReader`): worked out again
 /// without the records hidden from them.
 pub fn breaks_for_reader(
     result: &WhoIsToldResult,
-    is_hidden: &dyn Fn(&Event) -> bool,
+    is_hidden: &dyn Fn(Readership<'_>) -> bool,
 ) -> Vec<Break> {
     get_breaks(&result.criteria, &result.channels, &result.facts, is_hidden)
 }
 
-/// Whether any record a chain would open is hidden from the reader (`hasWhoIsToldHiddenEvent`).
-pub fn has_hidden_event(result: &WhoIsToldResult, is_hidden: &dyn Fn(&Event) -> bool) -> bool {
-    result.criteria.iter().any(|item| {
-        item.events.iter().any(|event| {
-            is_hidden(event)
-                || event
-                    .declares
-                    .as_ref()
-                    .is_some_and(|declares| is_hidden(&declares.incident))
-        })
-    })
+/// Whether any record a chain would open is hidden from the reader (`hasWhoIsToldHiddenEvent`):
+/// an incident, an alert, or an episode of one.
+pub fn has_hidden_event(
+    result: &WhoIsToldResult,
+    is_hidden: &dyn Fn(Readership<'_>) -> bool,
+) -> bool {
+    let mut records = result.all_events().flat_map(Event::readerships);
+    records.any(is_hidden)
 }
 
 #[cfg(test)]
@@ -2115,15 +2194,174 @@ mod tests {
             breaks: Vec::new(),
             facts: facts(true, true, true),
         };
-        let is_hidden = |event: &Event| is_event_hidden(event, &|_| false);
+        let is_hidden = |record: Readership<'_>| record.is_private;
         assert!(has_hidden_event(&result, &is_hidden));
         assert_eq!(breaks_for_reader(&result, &is_hidden), Vec::new());
-        let reader = |event: &Event| is_event_hidden(event, &|_| true);
-        assert!(!has_hidden_event(&result, &reader));
+        assert!(!has_hidden_event(&result, &|_| false));
         assert_eq!(
-            kinds(&breaks_for_reader(&result, &reader)),
+            kinds(&breaks_for_reader(&result, &|_| false)),
             vec![BreakKind::NobodyPaged]
         );
+    }
+
+    /// `event`, with an episode that a privacy rule makes private.
+    fn with_a_private_episode(mut event: Event) -> Event {
+        let rule = event.grouping_rule.as_mut();
+        if let Some(episode) = rule.and_then(|rule| rule.episode.as_mut()) {
+            episode.is_private = true;
+        }
+        event
+    }
+
+    /// The breaks of what `event` opens: as a reader is told who may see all of it, and as one is
+    /// from whom what is private is hidden.
+    fn breaks_to_both(event: Event, channels: &Channels) -> [Vec<BreakKind>; 2] {
+        let result = WhoIsToldResult {
+            monitor_id: "m".to_string(),
+            monitor_name: "Checkout".to_string(),
+            criteria: vec![criteria(vec![event])],
+            channels: channels.clone(),
+            breaks: Vec::new(),
+            facts: facts(true, true, true),
+        };
+        assert!(has_hidden_event(&result, &|record| record.is_private));
+        [
+            kinds(&breaks_for_reader(&result, &|_| false)),
+            kinds(&breaks_for_reader(&result, &|record| record.is_private)),
+        ]
+    }
+
+    #[test]
+    fn a_private_episode_hidden_from_a_reader_raises_no_break_of_theirs() {
+        let no_levels = || Policy {
+            level_count: 0,
+            people: Vec::new(),
+            ..policy()
+        };
+        let texted = Policy {
+            people: vec![Person {
+                channels_off: vec![Channel::Sms],
+                ..person()
+            }],
+            ..policy()
+        };
+        let no_sms = Channels {
+            is_sms_on: false,
+            ..channels()
+        };
+        let each = GroupingRule::default;
+        for (own, rule, of_episode, seen, hidden) in [
+            // What its policies break.
+            (
+                vec![policy()],
+                each(),
+                vec![Policy {
+                    id: OTHER_POLICY_ID.to_string(),
+                    ..no_levels()
+                }],
+                vec![BreakKind::PolicyHasNoLevels],
+                Vec::new(),
+            ),
+            (
+                vec![policy()],
+                each(),
+                vec![texted],
+                vec![BreakKind::ChannelOff],
+                Vec::new(),
+            ),
+            // That it pages nobody, whether or not it is told of instead of its alerts.
+            (
+                Vec::new(),
+                each(),
+                Vec::new(),
+                vec![BreakKind::NobodyPaged],
+                Vec::new(),
+            ),
+            (
+                Vec::new(),
+                on_its_episode(1),
+                Vec::new(),
+                vec![BreakKind::EpisodePagesNobody],
+                Vec::new(),
+            ),
+            (
+                vec![policy()],
+                on_its_episode(3),
+                Vec::new(),
+                vec![BreakKind::EpisodePagesNobody],
+                Vec::new(),
+            ),
+            // That it pages somebody: the record is not said to page nobody then either.
+            (Vec::new(), each(), vec![policy()], Vec::new(), Vec::new()),
+            // What the record's own policies break is theirs to see.
+            (
+                vec![no_levels()],
+                each(),
+                vec![policy()],
+                vec![BreakKind::PolicyHasNoLevels],
+                vec![BreakKind::PolicyHasNoLevels],
+            ),
+        ] {
+            let event = with_a_private_episode(grouped(own, rule, of_episode));
+            assert_eq!(
+                breaks_to_both(event.clone(), &no_sms),
+                [seen, hidden],
+                "{event:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_without_an_on_call_policy_is_told_so_whatever_is_hidden() {
+        let event =
+            with_a_private_episode(grouped(Vec::new(), GroupingRule::default(), Vec::new()));
+        let found = get_breaks(
+            &[criteria(vec![event])],
+            &channels(),
+            &facts(false, false, false),
+            &|record| record.is_private,
+        );
+        assert_eq!(
+            (found.len(), found[0].kind, found[0].fix),
+            (1, BreakKind::NobodyPaged, BreakFix::OnCallGuidedSetup)
+        );
+    }
+
+    #[test]
+    fn an_alert_is_not_said_to_page_nobody_while_its_incident_may_unseen_by_the_reader() {
+        let declares = |incident: Event| Event {
+            declares: Some(Declaration {
+                rule: Rule {
+                    id: "declare".to_string(),
+                    name: "Declare".to_string(),
+                },
+                incident: Box::new(incident),
+            }),
+            ..event(RecordKind::Alert, Vec::new())
+        };
+        let private = |policies: Vec<Policy>| Event {
+            is_private: true,
+            ..event(RecordKind::Incident, policies)
+        };
+        let in_an_episode = |policies: Vec<Policy>| {
+            with_a_private_episode(Event {
+                kind: RecordKind::Incident,
+                ..grouped(Vec::new(), GroupingRule::default(), policies)
+            })
+        };
+        // The incident is hidden, or the episode it is grouped into is.
+        for pages_nobody in [private(Vec::new()), in_an_episode(Vec::new())] {
+            assert_eq!(
+                breaks_to_both(declares(pages_nobody), &channels()),
+                [vec![BreakKind::NobodyPaged], Vec::new()]
+            );
+        }
+        for pages_somebody in [private(vec![policy()]), in_an_episode(vec![policy()])] {
+            assert_eq!(
+                breaks_to_both(declares(pages_somebody), &channels()),
+                [Vec::new(), Vec::new()]
+            );
+        }
     }
 
     #[test]

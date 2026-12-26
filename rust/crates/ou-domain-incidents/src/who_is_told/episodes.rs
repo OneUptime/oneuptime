@@ -9,7 +9,9 @@ use super::model::{RecordKind, Rule};
 use super::owners::{owner_rule_additions, OwnerRuleAdditions};
 use super::record_rules::{previewed, RecordRule};
 use crate::grouping::{EpisodeTemplates, EpisodeTexts, NamedAfter};
-use crate::rules::{columns_match, texts_meet, DraftRuleRecord, PrivacyOfNew, RuleRecordKind};
+use crate::rules::{
+    columns_match, draft_rule_subject, texts_meet, DraftRuleRecord, PrivacyRules, RuleRecordKind,
+};
 use crate::state::{DomainError, EpisodeKind};
 use ou_model_hooks::rule_criteria::validation_error;
 use serde_json::Value;
@@ -356,17 +358,29 @@ pub fn plan_new_episode(
     }
 }
 
-/// Whether the project's privacy rules make an episode private as its grouping rule opens it: what
-/// its create asks them, so rules that cannot be read make it private here too.
-pub(crate) async fn is_made_private(
+/// The project's privacy rules about the episodes of `kind`: `None` when it has none.
+pub(crate) async fn read_episode_privacy_rules(
     pool: &PgPool,
     project_id: Uuid,
     kind: RecordKind,
-    episode: &PlannedEpisode,
-) -> bool {
-    let rules_about_it = match kind {
+) -> Result<Option<PrivacyRules>, DomainError> {
+    let about = match kind {
         RecordKind::Incident => RuleRecordKind::IncidentEpisode,
         RecordKind::Alert => RuleRecordKind::AlertEpisode,
+    };
+    PrivacyRules::read(pool, about, project_id, None).await
+}
+
+/// Those of `rules` that make an episode private as its grouping rule opens it: what its create
+/// asks them. None leaves it to everybody who may read episodes.
+pub(crate) async fn rules_making_private(
+    pool: &PgPool,
+    project_id: Uuid,
+    rules: Option<&PrivacyRules>,
+    episode: &PlannedEpisode,
+) -> Result<Vec<Rule>, DomainError> {
+    let Some(rules) = rules else {
+        return Ok(Vec::new());
     };
     let labels = episode.label_ids.iter();
     let draft = DraftRuleRecord {
@@ -377,9 +391,14 @@ pub(crate) async fn is_made_private(
         label_ids: labels.filter_map(|id| Uuid::parse_str(id).ok()).collect(),
         ..DraftRuleRecord::default()
     };
-    PrivacyOfNew::of_draft(pool, rules_about_it, draft)
-        .await
-        .is_private()
+    let subject = draft_rule_subject(pool, draft).await?;
+    let making_private = rules.that_apply_to(&subject).into_iter();
+    Ok(making_private
+        .map(|(id, name)| Rule {
+            id: id.to_string(),
+            name,
+        })
+        .collect())
 }
 
 /// Gives an episode the labels its episode label rules add (`matchEpisodeWithLabels`): every rule

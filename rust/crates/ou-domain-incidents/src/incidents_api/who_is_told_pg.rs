@@ -1109,8 +1109,7 @@ fn workflow_triggers_of(event: &ResolvedCardEvent) -> impl Iterator<Item = &'sta
         RecordKind::Incident => ("IncidentCreated", "IncidentEpisodeCreated"),
         RecordKind::Alert => ("AlertCreated", "AlertEpisodeCreated"),
     };
-    let grouped = event.grouping_rule_meta.as_ref();
-    let opens_episode = grouped.is_some_and(|rule| !rule.is_private);
+    let opens_episode = event.event.episode().is_some_and(|it| !it.is_private);
     let itself = (!event.event.is_private).then_some(record);
     itself.into_iter().chain(opens_episode.then_some(episode))
 }
@@ -1130,7 +1129,7 @@ fn match_triggered_workflows(
             let declared = event.declares.iter().map(|rule| &rule.incident);
             let shown = std::iter::once(event)
                 .chain(declared)
-                .take_while(|opened| !hidden.is_hidden(&opened.event));
+                .take_while(|opened| !hidden.is_hidden(opened.event.readership()));
             starting.extend(shown.flat_map(workflow_triggers_of));
         }
     }

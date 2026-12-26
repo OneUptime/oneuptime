@@ -14,7 +14,8 @@
 use crate::who_is_told::model::{
     breaks_for_reader, capitalize_first, has_hidden_event, Break, BreakChannel, BreakKind, Channel,
     Channels, Event as WhoIsToldEvent, OwnerAddedBy, OwnerNotReached, OwnerProblem, PersonProblem,
-    RecordKind as WhoIsToldRecordKind, ServerChannel as WhoIsToldServerChannel, WhoIsToldResult,
+    Readership, RecordKind as WhoIsToldRecordKind, ServerChannel as WhoIsToldServerChannel,
+    WhoIsToldResult,
 };
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::ser::{SerializeMap, Serializer};
@@ -2016,6 +2017,56 @@ mod tests {
             ]
         );
         assert!(found.iter().all(|finding| finding.related[0].id == "m"));
+    }
+
+    #[test]
+    fn the_owners_of_an_episode_hidden_from_the_reader_are_no_findings_of_theirs() {
+        let named_by = |added_by: OwnerAddedBy, rule: &str| OwnerNotReached {
+            rule: Some(Rule {
+                id: rule.to_lowercase(),
+                name: rule.to_string(),
+            }),
+            ..owner(OwnerProblem::NotInProject, added_by)
+        };
+        for (kind, of_record, of_episode) in [
+            (
+                WhoIsToldRecordKind::Incident,
+                Fix::IncidentOwnerRules,
+                Fix::IncidentGroupingRules,
+            ),
+            (
+                WhoIsToldRecordKind::Alert,
+                Fix::AlertOwnerRules,
+                Fix::AlertGroupingRules,
+            ),
+        ] {
+            let opens = WhoIsToldEvent {
+                grouping_rule: Some(GroupingRule {
+                    episode: Some(Episode {
+                        owners_not_reached: vec![named_by(OwnerAddedBy::GroupingRule, "Outages")],
+                        is_private: true,
+                        ..Episode::default()
+                    }),
+                    ..GroupingRule::default()
+                }),
+                ..event(kind, vec![named_by(OwnerAddedBy::OwnerRule, "Checkout")])
+            };
+            let project = facts(vec![chain(
+                Vec::new(),
+                vec![Criteria {
+                    status_name: None,
+                    events: vec![opens],
+                }],
+            )]);
+            let fixes = |facts: &Facts| {
+                let found = owner_not_emailed_findings(facts);
+                found.iter().map(|finding| finding.fix).collect::<Vec<_>>()
+            };
+            assert_eq!(fixes(&project), vec![of_record, of_episode]);
+            assert!(has_private_event(&project));
+            let told = facts_for_reader(&project, &|record| record.is_private);
+            assert_eq!(told.as_ref().map(fixes), Some(vec![of_record]));
+        }
     }
 
     #[test]

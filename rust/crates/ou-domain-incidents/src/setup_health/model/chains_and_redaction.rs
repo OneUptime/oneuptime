@@ -433,13 +433,14 @@ pub fn uses_paid_messages(facts: &Facts) -> bool {
 }
 
 /// The facts as one reader's cards tell them (`getSetupHealthFactsForReader`, #9370): a chain
-/// with a private record that is not theirs to see has its breaks worked out again without it,
-/// as the card works them out, and the record is marked hidden, so none of its owners is listed
-/// for them. The chains are kept whole, so a policy a hidden record's criteria names is still
-/// run by something. None when nothing is hidden from them: the project's own facts are theirs.
+/// with a private incident, alert or episode that is not theirs to see has its breaks worked out
+/// again without it, as the card works them out, and the record is marked hidden, so none of its
+/// owners is listed for them. The chains are kept whole, so a policy a hidden record's criteria
+/// names is still run by something. None when nothing is hidden from them: the project's own facts
+/// are theirs.
 pub fn facts_for_reader(
     facts: &Facts,
-    is_hidden: &dyn Fn(&WhoIsToldEvent) -> bool,
+    is_hidden: &dyn Fn(Readership<'_>) -> bool,
 ) -> Option<Facts> {
     if !facts
         .chains
@@ -448,37 +449,27 @@ pub fn facts_for_reader(
     {
         return None;
     }
-    let mark = |event: &WhoIsToldEvent| {
-        let mut shown = event.clone();
-        if is_hidden(event) {
-            shown.is_hidden = true;
-        }
-        if let Some(declares) = shown.declares.as_mut() {
-            if is_hidden(&declares.incident) {
-                declares.incident.is_hidden = true;
-            }
-        }
-        shown
-    };
     let mut told = facts.clone();
     for chain in &mut told.chains {
         if !has_hidden_event(chain, is_hidden) {
             continue;
         }
         chain.breaks = breaks_for_reader(chain, is_hidden);
-        for item in &mut chain.criteria {
-            item.events = item.events.iter().map(mark).collect();
+        let events = chain.criteria.iter_mut().flat_map(|item| &mut item.events);
+        for event in events {
+            event.mark_hidden(is_hidden);
         }
     }
     Some(told)
 }
 
-/// Whether some chain would open a private incident or alert (`hasSetupHealthPrivateEvent`).
+/// Whether some chain would open a private incident, alert or episode
+/// (`hasSetupHealthPrivateEvent`).
 pub fn has_private_event(facts: &Facts) -> bool {
     facts
         .chains
         .iter()
-        .any(|chain| has_hidden_event(chain, &|event| event.is_private))
+        .any(|chain| has_hidden_event(chain, &|record| record.is_private))
 }
 
 // ============================================================================

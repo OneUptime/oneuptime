@@ -173,7 +173,7 @@ async fn findings_for_caller(
     };
     let hidden = read_hidden_from_caller(pool, props, &facts.chains).await?;
     Ok(
-        match facts_for_reader(facts, &|event| hidden.is_hidden(event)) {
+        match facts_for_reader(facts, &|record| hidden.is_hidden(record)) {
             Some(told) => get_setup_health_findings(&told),
             None => computed.findings.clone(),
         },

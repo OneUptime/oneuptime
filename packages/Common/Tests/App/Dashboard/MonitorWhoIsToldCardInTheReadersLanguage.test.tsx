@@ -1147,6 +1147,50 @@ const ANSWERS: ReadonlyArray<Answer> = [
       ),
     },
   },
+  /*
+   * #20484: episodes that are private and not the reader's to see, of an
+   * incident and of an alert, by a rule they can't see among others.
+   */
+  {
+    name: "an incident and an alert whose episodes the reader can't see",
+    result: result([
+      {
+        id: "offline",
+        name: "Offline",
+        statusName: "Offline",
+        events: [
+          OnCallTestPageRecordKind.Incident,
+          OnCallTestPageRecordKind.Alert,
+        ].map((kind: OnCallTestPageRecordKind): WhoIsToldEvent => {
+          return event({
+            kind: kind,
+            rules: [],
+            policies: [],
+            statusPages: [],
+            groupingRule: {
+              id: "checkout-outages",
+              name: "Checkout outages",
+              kind: kind,
+              episodePolicies: [],
+              notifiesOnEpisodeOnly: kind === OnCallTestPageRecordKind.Alert,
+              episode: {
+                severityName: "Critical",
+                rules: [],
+                policies: [],
+                recordsToOpen: 3,
+                isPrivate: true,
+                privacyRules: [
+                  { id: "payments-are-private", name: "Payments are private" },
+                  { id: "hidden-privacy-rule", name: "" },
+                ],
+                isHidden: true,
+              },
+            },
+          });
+        }),
+      },
+    ]),
+  },
 ];
 
 function readIn(language: string, words: Record<string, unknown>): void {

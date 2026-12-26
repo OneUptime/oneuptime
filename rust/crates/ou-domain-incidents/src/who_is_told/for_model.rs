@@ -385,8 +385,32 @@ fn is_left_to_episode(rule: &Value) -> bool {
     flag(rule, "notifiesOnEpisodeOnly") && !waits
 }
 
+/// What makes a record private that the person may not see: its rules, one they may not read either
+/// as `unnamed`.
+fn describe_what_hides(record: &Value, unnamed: &str) -> String {
+    let rules = list(record, "privacyRules");
+    if rules.is_empty() {
+        return String::new();
+    }
+    format!("; made private by {}", describe_rules(rules, unnamed))
+}
+
+/// Whether the episode that `event` is grouped into is private and not the person's to see.
+fn hides_its_episode(event: &Value) -> bool {
+    let episode = event.pointer("/groupingRule/episode");
+    episode.is_some_and(|episode| flag(episode, "isHidden"))
+}
+
+/// The same of anything that opens with `event`: itself, its episode, or the incident an alert
+/// incident rule declares from it.
+fn hides_a_record(event: &Value) -> bool {
+    let declared = event.pointer("/declares/incident");
+    flag(event, "isHidden") || hides_its_episode(event) || declared.is_some_and(hides_a_record)
+}
+
 /// The episode a grouping rule opens, whom it pages (`describeEpisode`, #12124) and emails, and
-/// where it is posted.
+/// where it is posted. Of one that is private and not the person's to see only that it opens, how
+/// bad it is and what makes it private.
 fn describe_episode(rule: &Value, indent: &str) -> Vec<String> {
     let Some(episode) = rule.get("episode").filter(|episode| episode.is_object()) else {
         return Vec::new();
@@ -403,13 +427,25 @@ fn describe_episode(rule: &Value, indent: &str) -> Vec<String> {
         ),
         _ => String::new(),
     };
-    let rules = list(episode, "rules");
-    let mut lines = vec![format!("{indent}- the episode it opens{when}:")];
+    let is_hidden = flag(episode, "isHidden");
+    let mut lines = vec![if is_hidden {
+        format!(
+            "{indent}- the episode it opens ({}){when} is private and not the person's to see, so who it tells is not shown to them{}",
+            text(episode, "severityName"),
+            describe_what_hides(episode, "an episode privacy rule")
+        )
+    } else {
+        format!("{indent}- the episode it opens{when}:")
+    }];
     if flag(rule, "notifiesOnEpisodeOnly") && !is_left_to_episode(rule) {
         lines.push(format!(
             "{indent}    - notifies instead of its alerts: once it is open, no alert in it pages through its own policies, emails its owners or posts in chat"
         ));
     }
+    if is_hidden {
+        return lines;
+    }
+    let rules = list(episode, "rules");
     if let Some(owners) = episode.get("owners").filter(|owners| owners.is_object()) {
         lines.push(format!("{indent}    - emails {}", describe_owners(owners)));
         lines.extend(describe_owners_not_reached(owners, indent));
@@ -571,17 +607,9 @@ fn describe_event(event: &Value, indent: &str) -> Vec<String> {
     let severity = text(event, "severityName");
     // A private record the person could not read once it exists (#7213).
     if flag(event, "isHidden") {
-        let rules = list(event, "privacyRules");
-        let made_private = if rules.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "; made private by {}",
-                describe_rules(rules, "a privacy rule")
-            )
-        };
         return vec![format!(
-            "{indent}  - opens {opens} ({severity}) that is private and not the person's to see, so who it tells is not shown to them{made_private}"
+            "{indent}  - opens {opens} ({severity}) that is private and not the person's to see, so who it tells is not shown to them{}",
+            describe_what_hides(event, "a privacy rule")
         )];
     }
     let title = match text(event, "title") {
@@ -668,7 +696,9 @@ fn describe_event(event: &Value, indent: &str) -> Vec<String> {
         let episode_pages = grouping_rule
             .and_then(|rule| rule.get("episode"))
             .is_some_and(|episode| !list(episode, "policies").is_empty());
-        lines.push(if episode_pages {
+        lines.push(if hides_its_episode(event) {
+            format!("{indent}    - pages nobody itself: no on-call rule runs a policy for it - whom the episode it is grouped into pages is not shown to the person (below)")
+        } else if episode_pages {
             format!("{indent}    - pages nobody itself: no on-call rule runs a policy for it - the episode it is grouped into pages (below)")
         } else {
             format!("{indent}    - pages nobody: no on-call rule runs a policy for it")
@@ -834,7 +864,12 @@ pub fn describe_for_model(result: &Value) -> String {
     }
     let breaks = list(result, "breaks");
     if breaks.is_empty() {
-        lines.push("Nothing breaks the chain.".to_string());
+        let mut events = criteria.iter().flat_map(|item| list(item, "events"));
+        lines.push(if events.any(hides_a_record) {
+            "Nothing that the person can see breaks the chain.".to_string()
+        } else {
+            "Nothing breaks the chain.".to_string()
+        });
     } else {
         lines.push("Where the chain breaks:".to_string());
         for item in breaks {
@@ -1343,5 +1378,79 @@ mod tests {
             told_of_a_grouped_alert(own, json!({ "episodePolicies": [], "episode": silent }));
         assert!(!each.contains("notifies instead"), "{each}");
         assert!(each.contains("pages on-call policy \"Default\""), "{each}");
+    }
+
+    /// A rule whose episode is private and not the person's to see, with `more` of the episode.
+    fn hidden_episode(more: Value) -> Value {
+        let mut episode = json!({
+            "severityName": "Critical",
+            "rules": [],
+            "policies": [],
+            "isPrivate": true,
+            "privacyRules": [{ "id": "r1", "name": "Keep payments private" }, { "id": "r2", "name": "" }],
+            "isHidden": true
+        });
+        if let (Some(episode), Some(more)) = (episode.as_object_mut(), more.as_object()) {
+            episode.extend(more.clone());
+        }
+        json!({ "episodePolicies": [], "episode": episode })
+    }
+
+    #[test]
+    fn an_episode_the_person_may_not_see_is_told_by_how_bad_it_is_and_what_makes_it_private() {
+        assert_eq!(
+            told_of_a_grouped_alert(json!({}), hidden_episode(json!({}))),
+            [
+                "  - opens an alert (Critical) titled \"Shop is slow\"; emails its owners",
+                "    - no on-call rule matches",
+                "    - pages nobody itself: no on-call rule runs a policy for it - whom the episode it is grouped into pages is not shown to the person (below)",
+                "    - matched by grouping rule: \"Alerts together\" (groups into an episode)",
+                "    - the episode it opens (Critical) is private and not the person's to see, so who it tells is not shown to them; made private by \"Keep payments private\", an episode privacy rule the person may not read",
+            ]
+            .join("\n")
+        );
+        // That its rule waits for more alerts, and notifies on it instead of them, is the rule's.
+        let mut waits = hidden_episode(json!({ "recordsToOpen": 3, "privacyRules": [] }));
+        waits["notifiesOnEpisodeOnly"] = json!(true);
+        let told = told_of_a_grouped_alert(json!({}), waits);
+        let of_episode: Vec<&str> = told.lines().skip(4).collect();
+        assert_eq!(
+            of_episode,
+            [
+                "    - the episode it opens (Critical) once 3 matching alerts of its group are ongoing (until then, each pages only through its own policies) is private and not the person's to see, so who it tells is not shown to them",
+                "        - notifies instead of its alerts: once it is open, no alert in it pages through its own policies, emails its owners or posts in chat",
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_is_said_to_break_only_of_what_the_person_can_see() {
+        let last_line = |event: Value| {
+            let told = describe_for_model(&json!({
+                "monitorName": "api",
+                "checkedAt": "2026-12-19T10:00:00.000Z",
+                "criteria": [{ "name": "Offline", "events": [event] }],
+                "breaks": []
+            }));
+            told.lines().last().map(str::to_string).unwrap_or_default()
+        };
+        let grouped = json!({ "kind": "Incident", "groupingRule": hidden_episode(json!({})) });
+        for (event, line) in [
+            (json!({ "kind": "Alert" }), "Nothing breaks the chain."),
+            (
+                json!({ "kind": "Incident", "isHidden": true }),
+                "Nothing that the person can see breaks the chain.",
+            ),
+            (
+                grouped.clone(),
+                "Nothing that the person can see breaks the chain.",
+            ),
+            (
+                json!({ "kind": "Alert", "declares": { "incident": grouped } }),
+                "Nothing that the person can see breaks the chain.",
+            ),
+        ] {
+            assert_eq!(last_line(event.clone()), line, "{event}");
+        }
     }
 }
