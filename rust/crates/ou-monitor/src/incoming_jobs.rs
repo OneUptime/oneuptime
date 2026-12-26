@@ -52,12 +52,13 @@ pub use crate::monitor_sweep::{
 };
 use crate::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
 use crate::receiving_coverage::TELEMETRY_EVALUATION_MAX_DEFERRAL_MS;
-use crate::records::{criteria_of_steps, steps_of_row};
+use crate::records::{criteria_of_steps, steps_of_row, MessageKey};
 use crate::telemetry_monitor::ProbeStatusMonitorEvaluator;
+use crate::waiting_messages::{id_of_message, MessagePlace};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheBackend, DistributedLock};
-use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use serde_json::{json, Map, Value};
@@ -77,6 +78,10 @@ pub const MAX_ATTEMPTS_PER_REQUEST: u64 = 3;
 /// final attempt failed (`ProcessIncomingRequestIngest.RETRY_WAITING_REQUESTS_AFTER_MS`).
 pub const RETRY_WAITING_REQUESTS_AFTER: Duration = Duration::from_secs(60);
 
+/// How soon a monitor's waiting requests are looked at again while one that came before them could
+/// not be judged for now ([`crate::waiting_messages`]).
+const LOOKS_AGAIN_AFTER: Duration = Duration::from_secs(5);
+
 /// The refusals that say a monitor is not being checked, which end its
 /// request as handled (`isNotCheckedRefusal`).
 fn is_not_checked_refusal(refusal: &str) -> bool {
@@ -90,7 +95,8 @@ fn is_not_checked_refusal(refusal: &str) -> bool {
 }
 
 fn retry(error: sqlx::Error) -> IngestError {
-    IngestError::Retry(format!("The monitor's tables could not be read: {error}"))
+    let words = format!("The monitor's tables could not be read: {error}");
+    IngestError::of_database(&error, words)
 }
 
 /// Pluggable job-queue sink used by [`IncomingRequestPendingJob`] and [`CheckHeartbeat`]
@@ -149,6 +155,17 @@ pub fn to_skipped_incoming_requests_note(
 // 1. IncomingRequestJob (single request & coalescedPayloadId upgrade path)
 // ============================================================================
 
+/// How a request comes to be judged.
+#[derive(Debug, Clone, Copy, Default)]
+struct Judging<'a> {
+    /// The request's own name. One without is told from others by all it says.
+    id: Option<&'a str>,
+    /// Whether it could not be judged when it came: it is judged as of then.
+    is_late: bool,
+    /// The requests skipped before it, which the monitor's log is to say.
+    skipped: Option<&'a SkippedIncomingRequestsNote>,
+}
+
 /// A request for an Incoming Request monitor, queued directly on `MonitorIngest`
 /// (with coalescing off, or by an earlier release carrying `coalescedPayloadId`).
 #[derive(Debug, Clone)]
@@ -206,12 +223,21 @@ impl IncomingRequestJob {
         data: &Value,
         now: DateTime<Utc>,
     ) -> Result<Option<Evaluation>, IngestError> {
+        self.judge(data, Judging::default(), now).await
+    }
+
+    async fn judge(
+        &self,
+        data: &Value,
+        judging: Judging<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Evaluation>, IngestError> {
         let job = IncomingRequestJobData::read(data)
             .map_err(|message| IngestError::Dropped(message.to_string()))?;
 
         if let Some(ref coalesced_id) = job.coalesced_payload_id {
             let Some(latest_store) = &self.latest_payload_store else {
-                return self.apply_direct_at(&job, None, now).await;
+                return self.judge_one(data, judging, now).await;
             };
             let latest = latest_store
                 .get_latest(&job.secret_key)
@@ -229,44 +255,35 @@ impl IncomingRequestJob {
                     latest.payload_id
                 );
             }
-            let latest_job = IncomingRequestJobData::read(&latest.payload)
-                .map_err(|message| IngestError::Dropped(message.to_string()))?;
-            let result = self.apply_direct_at(&latest_job, None, now).await;
+            let of_latest = Judging {
+                id: Some(&latest.payload_id),
+                ..judging
+            };
+            let result = self.judge_one(&latest.payload, of_latest, now).await;
             match &result {
                 Ok(_) | Err(IngestError::Dropped(_)) => {
                     latest_store
                         .clear_if_unchanged(&job.secret_key, &latest.payload_id)
                         .await;
                 }
-                Err(IngestError::Retry(_)) => {}
+                Err(IngestError::Retry(_) | IngestError::Passing(_)) => {}
             }
             return result;
         }
 
-        self.apply_direct_at(&job, None, now).await
+        self.judge_one(data, judging, now).await
     }
 
-    /// Evaluates one request payload at `now`, optionally attaching
-    /// `skipped` to its evaluation summary. Returns `Ok(Some(eval))` when evaluated
-    /// against criteria, `Ok(None)` when refused by secret policy or listed as not
-    /// evaluated for a paused monitor.
-    pub async fn apply_one_at(
+    /// Judges one request at `now`: `Ok(None)` when it is refused by its project's secret policy,
+    /// or listed as not evaluated for a paused monitor.
+    async fn judge_one(
         &self,
         data: &Value,
-        skipped: Option<&SkippedIncomingRequestsNote>,
+        judging: Judging<'_>,
         now: DateTime<Utc>,
     ) -> Result<Option<Evaluation>, IngestError> {
         let job = IncomingRequestJobData::read(data)
             .map_err(|message| IngestError::Dropped(message.to_string()))?;
-        self.apply_direct_at(&job, skipped, now).await
-    }
-
-    async fn apply_direct_at(
-        &self,
-        job: &IncomingRequestJobData,
-        skipped: Option<&SkippedIncomingRequestsNote>,
-        now: DateTime<Utc>,
-    ) -> Result<Option<Evaluation>, IngestError> {
         let column = MonitorKeyColumn::IncomingRequest;
         let found = self
             .keys
@@ -305,8 +322,14 @@ impl IncomingRequestJob {
             return Ok(None);
         }
 
-        let checked_at = to_millisecond(now);
-        let initial_received = job.received_at(checked_at);
+        let initial_received = job.received_at(now);
+        // A criteria of what was received in the last minutes is met by one that came just then,
+        // however long it had to wait for its evaluation.
+        let checked_at = if judging.is_late {
+            initial_received
+        } else {
+            to_millisecond(now)
+        };
         let latest_received = match &self.received_at_store {
             Some(store) => store.track(Some(&job.secret_key), initial_received).await,
             None => initial_received,
@@ -356,12 +379,18 @@ impl IncomingRequestJob {
             key: &job.secret_key,
             secrets: self.keys.secrets(),
         };
+        // One that does not say when it came is like the same request sent again.
+        let is_told_apart = job.ingestion_timestamp.is_some();
+        let id = judging.id.map(str::to_string);
+        let id = id.or_else(|| is_told_apart.then(|| id_of_message(&job.secret_key, data)));
+        let message = id.map(|id| MessageKey::of(&job.secret_key, &id));
         let evaluated = self
             .evaluator
+            .of_message(message)
             .evaluate_incoming_request_with_options(
                 &request.to_json(),
                 Some(presented),
-                skipped,
+                judging.skipped,
                 now,
             )
             .await;
@@ -399,15 +428,38 @@ impl IngestJob for IncomingRequestJob {
         self.apply_at(data, Utc::now()).await
     }
 
-    async fn give_up(&self, data: &Value, error: &str) {
+    fn waits_in(&self, data: &Value) -> Option<MessagePlace> {
+        let key = data.get("secretKey").and_then(Value::as_str)?;
+        self.place_of(key, id_of_message(key, data))
+    }
+
+    async fn judge_again(&self, data: &Value, id: &str) -> Result<Option<Evaluation>, IngestError> {
+        let judging = Judging {
+            id: Some(id),
+            is_late: true,
+            skipped: None,
+        };
+        self.judge(data, judging, Utc::now()).await
+    }
+
+    async fn give_up(&self, data: &Value, error: &str) -> Result<(), JobError> {
         let key = data.get("secretKey").and_then(Value::as_str);
         let column = MonitorKeyColumn::IncomingRequest;
         let found = self
             .keys
             .find_monitor(column, key.unwrap_or_default(), INCOMING_REQUEST)
-            .await;
-        let monitor_id = found.ok().flatten().map(|found| found.monitor_id);
-        self.evaluator.give_up_check(monitor_id, error).await;
+            .await?;
+        let monitor_id = found.map(|found| found.monitor_id);
+        self.evaluator.give_up_message(monitor_id, error).await
+    }
+}
+
+impl IncomingRequestJob {
+    /// Where the request `id` to the monitor with this key waits when it cannot be judged for now.
+    fn place_of(&self, secret_key: &str, id: String) -> Option<MessagePlace> {
+        let queue = self.evaluator.records().queue()?;
+        let job = jobs::INCOMING_REQUEST_INGEST;
+        Some(MessagePlace::new(queue, job, secret_key, id))
     }
 }
 
@@ -470,7 +522,7 @@ impl IncomingRequestPendingJob {
             .work_through_pending_requests(secret_key_hash, now)
             .await;
         if let Err(ref err) = res {
-            if is_final_attempt && matches!(err, IngestError::Retry(_)) {
+            if is_final_attempt && !matches!(err, IngestError::Dropped(_)) {
                 self.queue_next_job_later(secret_key_hash).await;
             }
         }
@@ -495,6 +547,17 @@ impl IncomingRequestPendingJob {
             let Some(oldest) = oldest else {
                 return Ok(last_eval);
             };
+            if let Some(place) = self.place_of(&oldest) {
+                let is_behind = place.is_behind_others().await;
+                if is_behind.map_err(|error| IngestError::Retry(error.to_string()))? {
+                    let next = incoming_request_pending_job(secret_key_hash, LOOKS_AGAIN_AFTER);
+                    self.queue
+                        .enqueue(&next)
+                        .await
+                        .map_err(IngestError::Retry)?;
+                    return Ok(last_eval);
+                }
+            }
 
             if evaluates_every_request.is_none() && (oldest.waiting > 1 || oldest.skipped.has_any())
             {
@@ -605,9 +668,14 @@ impl IncomingRequestPendingJob {
             );
         }
 
+        let judging = Judging {
+            id: Some(&request.request_id),
+            is_late: false,
+            skipped: note.as_ref(),
+        };
         let evaluated = match self
             .single_job
-            .apply_one_at(&request.payload, note.as_ref(), now)
+            .judge_one(&request.payload, judging, now)
             .await
         {
             Ok(eval) => eval,
@@ -650,9 +718,13 @@ impl IncomingRequestPendingJob {
                 newest.waiting
             );
         }
+        let judging = Judging {
+            id: Some(&newest.request_id),
+            ..Judging::default()
+        };
         let evaluated = match self
             .single_job
-            .apply_one_at(&newest.payload, None, now)
+            .judge_one(&newest.payload, judging, now)
             .await
         {
             Ok(eval) => eval,
@@ -663,13 +735,7 @@ impl IncomingRequestPendingJob {
             }
         };
 
-        self.pending_store
-            .remove_through(secret_key_hash, &newest.request_id)
-            .await
-            .map_err(IngestError::Retry)?;
-        self.pending_store
-            .acknowledge_skipped(secret_key_hash, &newest.skipped)
-            .await;
+        self.remove_through(secret_key_hash, &newest).await?;
         Ok(evaluated)
     }
 
@@ -697,6 +763,26 @@ impl IncomingRequestPendingJob {
             return Err(error);
         }
 
+        if let (IngestError::Passing(reason), Some(place)) = (&error, self.place_of(request)) {
+            tracing::warn!(
+                "{reason} Incoming request {} waits, and is judged again before those that came after it.",
+                request.request_id
+            );
+            place
+                .keep(&request.payload, 1)
+                .await
+                .map_err(|error| IngestError::Retry(error.to_string()))?;
+            return if remove_through_on_skip {
+                self.remove_through(secret_key_hash, request).await
+            } else {
+                self.pending_store
+                    .remove(secret_key_hash, &request.request_id)
+                    .await
+                    .map(|_| ())
+                    .map_err(IngestError::Retry)
+            };
+        }
+
         let failures = self
             .pending_store
             .count_failure(secret_key_hash, &request.request_id)
@@ -705,15 +791,10 @@ impl IncomingRequestPendingJob {
         if failures >= MAX_ATTEMPTS_PER_REQUEST {
             self.single_job
                 .give_up(&request.payload, &error.to_string())
-                .await;
+                .await
+                .map_err(|untold| IngestError::Retry(untold.to_string()))?;
             if remove_through_on_skip {
-                self.pending_store
-                    .remove_through(secret_key_hash, &request.request_id)
-                    .await
-                    .map_err(IngestError::Retry)?;
-                self.pending_store
-                    .acknowledge_skipped(secret_key_hash, &request.skipped)
-                    .await;
+                self.remove_through(secret_key_hash, request).await?;
             } else {
                 self.pending_store
                     .skip_after_failures(secret_key_hash, &request.request_id)
@@ -724,6 +805,28 @@ impl IncomingRequestPendingJob {
         }
 
         Err(error)
+    }
+
+    /// Removes the monitor's newest request, with those before it, which it supersedes.
+    async fn remove_through(
+        &self,
+        secret_key_hash: &str,
+        newest: &PendingIncomingRequest,
+    ) -> Result<(), IngestError> {
+        self.pending_store
+            .remove_through(secret_key_hash, &newest.request_id)
+            .await
+            .map_err(IngestError::Retry)?;
+        self.pending_store
+            .acknowledge_skipped(secret_key_hash, &newest.skipped)
+            .await;
+        Ok(())
+    }
+
+    /// Where a request waits that cannot be judged for now.
+    fn place_of(&self, request: &PendingIncomingRequest) -> Option<MessagePlace> {
+        let key = request.payload.get("secretKey").and_then(Value::as_str)?;
+        self.single_job.place_of(key, request.request_id.clone())
     }
 }
 
@@ -934,10 +1037,11 @@ impl IngestJob for MonitorSweepEvaluationJob {
         self.apply_at(data, Utc::now()).await
     }
 
-    async fn give_up(&self, data: &Value, error: &str) {
+    async fn give_up(&self, data: &Value, error: &str) -> Result<(), JobError> {
         self.evaluator
             .give_up_check(id_in(data, "monitorId"), error)
             .await;
+        Ok(())
     }
 }
 

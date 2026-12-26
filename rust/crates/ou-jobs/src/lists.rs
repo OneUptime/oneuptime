@@ -257,6 +257,72 @@ impl PgJobQueue {
         }))
     }
 
+    /// All items of `list`, the oldest first, none of them taken, each with how long it is not to
+    /// be tried yet: for a list whose items do not wait for each other. An item that is no JSON is
+    /// there as `Null`.
+    pub async fn items_of_list(
+        &self,
+        queue: &str,
+        list: &str,
+    ) -> Result<Vec<(ListItem, Duration)>, JobError> {
+        let rows = sqlx::query(
+            r#"SELECT "id", "payload", "attempts", "created_at",
+                      COALESCE(GREATEST(EXTRACT(EPOCH FROM "not_before" - NOW()), 0), 0)::float8
+                          AS "wait"
+               FROM "ou_job_list_items"
+               WHERE "queue" = $1 AND "list" = $2
+               ORDER BY "id""#,
+        )
+        .bind(queue)
+        .bind(list)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut items = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let (id, payload): (i64, String) = (row.try_get("id")?, row.try_get("payload")?);
+            let payload = read_stored_json(&payload).unwrap_or_else(|error| {
+                tracing::error!(%error, "The item {id} of the list {list} of {queue} is no JSON");
+                Value::Null
+            });
+            let wait: f64 = row.try_get("wait")?;
+            let item = ListItem {
+                id,
+                payload,
+                attempts: row.try_get("attempts")?,
+                created_at: row.try_get("created_at")?,
+            };
+            items.push((item, Duration::try_from_secs_f64(wait).unwrap_or_default()));
+        }
+        Ok(items)
+    }
+
+    /// Whether anything is in `list`.
+    pub async fn has_items_in_list(&self, queue: &str, list: &str) -> Result<bool, JobError> {
+        let has_items = sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM "ou_job_list_items" WHERE "queue" = $1 AND "list" = $2
+               )"#,
+        )
+        .bind(queue)
+        .bind(list)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(has_items)
+    }
+
+    /// Counts a try of an item that [`Self::items_of_list`] found, before it is made, as
+    /// [`Self::take_first_in_list`] does: how many times it was tried now. None when it is gone.
+    pub async fn count_try_in_list(&self, item_id: i64) -> Result<Option<i32>, JobError> {
+        let attempts = sqlx::query_scalar(
+            r#"UPDATE "ou_job_list_items" SET "attempts" = "attempts" + 1 WHERE "id" = $1
+               RETURNING "attempts""#,
+        )
+        .bind(item_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(attempts)
+    }
+
     /// Removes an item that is done, or given up, from its list.
     pub async fn remove_from_list(&self, item_id: i64) -> Result<(), JobError> {
         sqlx::query(r#"DELETE FROM "ou_job_list_items" WHERE "id" = $1"#)
@@ -455,6 +521,53 @@ mod tests {
         }
         queue.remove_from_list(item.id).await?;
         assert_eq!(next(&queue, "a").await?, Some(json!("two")));
+        Ok(())
+    }
+
+    /// Where the items of a list do not wait for each other, one that is not to be tried yet holds
+    /// up none behind it.
+    #[tokio::test]
+    async fn items_that_do_not_wait_for_each_other_are_read_all_at_once() -> TestResult {
+        let (_db, queue) = ou_testkit::or_skip!(queue().await?);
+        queue
+            .push_to_lists(
+                QUEUE,
+                &[items("a", &["one", "two"]), items("b", &["x"])],
+                100,
+            )
+            .await?;
+        let read = queue.items_of_list(QUEUE, "a").await?;
+        let seen: Vec<(&Value, i32, Duration)> = read
+            .iter()
+            .map(|(item, wait)| (&item.payload, item.attempts, *wait))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (&json!("one"), 0, Duration::ZERO),
+                (&json!("two"), 0, Duration::ZERO)
+            ]
+        );
+
+        let first = read[0].0.id;
+        assert_eq!(queue.count_try_in_list(first).await?, Some(1));
+        assert_eq!(queue.count_try_in_list(first).await?, Some(2));
+        queue
+            .try_again_in_list(first, &json!("one again"), 2, Duration::from_secs(60))
+            .await?;
+        let read = queue.items_of_list(QUEUE, "a").await?;
+        let (again, wait) = &read[0];
+        assert_eq!((&again.payload, again.attempts), (&json!("one again"), 2));
+        assert!(*wait > Duration::from_secs(50) && *wait <= Duration::from_secs(60));
+        assert_eq!(read[1].1, Duration::ZERO, "the second waits for nothing");
+
+        queue.remove_from_list(first).await?;
+        assert_eq!(queue.count_try_in_list(first).await?, None);
+        assert_eq!(queue.items_of_list(QUEUE, "a").await?.len(), 1);
+        assert!(queue.has_items_in_list(QUEUE, "a").await?);
+        queue.remove_from_list(read[1].0.id).await?;
+        assert!(!queue.has_items_in_list(QUEUE, "a").await?);
+        assert!(queue.has_items_in_list(QUEUE, "b").await?);
         Ok(())
     }
 

@@ -72,6 +72,7 @@ mod resource_parts;
 mod root_causes;
 mod scraped_histograms;
 mod security_events;
+mod sent_once;
 mod series_records;
 mod server_reports;
 mod silent_devices;

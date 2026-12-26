@@ -3,6 +3,7 @@
 
 mod affected_monitors;
 mod criteria_not_judged;
+mod given_up;
 mod no_probe_can_check;
 mod owner_notices;
 mod probe_behind_notice;
@@ -16,6 +17,7 @@ mod template_sync;
 mod tests;
 
 pub use criteria_not_judged::{criteria_not_judged_job, CRITERIA_NOT_JUDGED_JOB_NAME};
+pub use given_up::{not_judged_job, not_opened_job, NotOpened, NOT_OPENED_JOB_NAME};
 pub use no_probe_can_check::{
     checked_again_job, no_probe_can_check_job, no_probe_can_ping_job, NO_PROBE_CAN_CHECK_JOB_NAME,
 };
@@ -40,6 +42,7 @@ use crate::queues::QueueName;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use criteria_not_judged::say_which_criteria_are_not_judged;
+use given_up::say_what_was_not_opened;
 use no_probe_can_check::say_whether_a_probe_can_check;
 use ou_db_pg::metadata::find_table;
 use ou_jobs::lock::SharedLock;
@@ -95,9 +98,10 @@ pub(super) const RECEIVING_OPEN_GAP_MAX_TRUST_MS: i64 = 60 * 60 * 1_000;
 pub(super) const RECEIVING_MAX_EXTENSION_MS: i64 = 24 * 60 * 60 * 1_000;
 
 /// The jobs of these domains that Node's catalog does not have.
-static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 2] = [
+static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 3] = [
     tells_owners(NO_PROBE_CAN_CHECK_JOB_NAME),
     tells_owners(CRITERIA_NOT_JUDGED_JOB_NAME),
+    tells_owners(NOT_OPENED_JOB_NAME),
 ];
 
 /// A job that tells the owners of monitors about them, when something queues it.
@@ -185,6 +189,7 @@ impl DomainJobExecutor for MonitorsExecutor {
                 monitor_status_follow_up::follow_up_status_changes(&self.deps, ctx).await?
             }
             NO_PROBE_CAN_CHECK_JOB_NAME => say_whether_a_probe_can_check(&self.deps, ctx).await?,
+            NOT_OPENED_JOB_NAME => say_what_was_not_opened(&self.deps, ctx).await?,
             CRITERIA_NOT_JUDGED_JOB_NAME => {
                 say_which_criteria_are_not_judged(&self.deps, ctx).await?
             }
