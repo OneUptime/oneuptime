@@ -12,6 +12,7 @@
 
 use crate::claimed_monitor::{monitor_for_probe, read_test_steps, ClaimedMonitorRow};
 use crate::criteria::stored_id;
+use crate::handed_out_secrets::{note_handed_out, FilledIn};
 use crate::monitor_keys::KeySecrets;
 use crate::network_device_hydration::hydrate_network_device_monitors_on;
 use crate::probe_extras::{pending_work_feature, ProbeAuthCache, ProbePendingWorkHints};
@@ -834,6 +835,8 @@ pub struct PgProbeStore {
     secret_cache: Arc<MonitorSecretCache>,
     auth_cache: Option<ProbeAuthCache>,
     pending_work_hints: Option<ProbePendingWorkHints>,
+    /// Where it is noted which values of secrets the probes were handed.
+    cache: Option<Arc<dyn ServerCache>>,
     /// The release that this server runs, which a probe too old for a check is told to update to.
     release: Option<String>,
 }
@@ -862,6 +865,7 @@ impl PgProbeStore {
             secret_cache: Arc::new(MonitorSecretCache::new()),
             auth_cache: None,
             pending_work_hints: None,
+            cache: None,
             release: None,
         }
     }
@@ -873,10 +877,11 @@ impl PgProbeStore {
         self
     }
 
-    /// Remembers in the server's `cache` which probes were let in (`ProbeAuthCache`) and what
-    /// work waits for them (`ProbePendingWorkHints`).
+    /// Remembers in the server's `cache` which probes were let in (`ProbeAuthCache`), what work
+    /// waits for them (`ProbePendingWorkHints`), and which values of secrets they were handed.
     pub fn with_cache(mut self, cache: Arc<dyn ServerCache>) -> Self {
         self.auth_cache = Some(ProbeAuthCache::new(Arc::clone(&cache)));
+        self.cache = Some(Arc::clone(&cache));
         self.pending_work_hints = Some(ProbePendingWorkHints::new(Some(cache)));
         self
     }
@@ -1331,8 +1336,9 @@ impl PgProbeStore {
             }
             _ => claiming.commit().await?,
         }
-        let (claim, steps_made) = handed_out?;
+        let (claim, steps_made, filled_in) = handed_out?;
 
+        self.note_filled_in(probe, &filled_in, now).await;
         self.keep_steps_made(&steps_made).await;
         if (claimed.len() as i64) < claim_limit && stepped_over_flag {
             let due_before = claimed
@@ -1357,8 +1363,16 @@ impl PgProbeStore {
         Ok(claim)
     }
 
-    /// The `claimed` monitors as their probe gets them, and the probe steps made for them that
-    /// are to be kept.
+    /// Notes which values of secrets were filled into what the probe is handed: its checks are
+    /// read for them, whatever the secrets are by then.
+    async fn note_filled_in(&self, probe_id: Uuid, filled_in: &[FilledIn], now: DateTime<Utc>) {
+        if let Some(cache) = &self.cache {
+            note_handed_out(cache, &self.secrets, probe_id, filled_in, now).await;
+        }
+    }
+
+    /// The `claimed` monitors as their probe gets them, the probe steps made for them that are to
+    /// be kept, and the values of secrets that were filled in.
     async fn hand_out(
         &self,
         claiming: &mut PgConnection,
@@ -1366,7 +1380,7 @@ impl PgProbeStore {
         now: DateTime<Utc>,
         fallback: DateTime<Utc>,
         hand_secret_values_to_hide: bool,
-    ) -> Result<(MonitorClaim, Vec<StepsMade>), ProbeStoreError> {
+    ) -> Result<(MonitorClaim, Vec<StepsMade>, Vec<FilledIn>), ProbeStoreError> {
         let (steps, steps_made) = self.monitor_steps_of(claiming, claimed).await?;
         self.schedule_new_intervals(claiming, claimed, now, fallback)
             .await?;
@@ -1398,26 +1412,28 @@ impl PgProbeStore {
 
         // Hydrate Network Device SNMP credentials and substitute `{{monitorSecrets.*}}`
         // + attach TOTP parameters before handing monitors to probes (#14055).
-        self.hydrate_and_populate_monitors(
-            claiming,
-            &mut claim.monitors,
-            hand_secret_values_to_hide,
-        )
-        .await?;
-        Ok((claim, steps_made))
+        let filled_in = self
+            .hydrate_and_populate_monitors(
+                claiming,
+                &mut claim.monitors,
+                hand_secret_values_to_hide,
+            )
+            .await?;
+        Ok((claim, steps_made, filled_in))
     }
 
     /// Hydrates Network Device credentials and substitutes `{{monitorSecrets.*}}`
     /// and TOTP parameters onto claimed monitors (batch-loaded, zero extra DB queries
-    /// when no monitor references secrets or network devices).
+    /// when no monitor references secrets or network devices). Answers which values were filled in.
     async fn hydrate_and_populate_monitors(
         &self,
         claiming: &mut PgConnection,
         monitors: &mut [Value],
         hand_secret_values_to_hide: bool,
-    ) -> Result<(), ProbeStoreError> {
+    ) -> Result<Vec<FilledIn>, ProbeStoreError> {
+        let mut filled_in = Vec::new();
         if monitors.is_empty() {
-            return Ok(());
+            return Ok(filled_in);
         }
         hydrate_network_device_monitors_on(claiming, &self.secrets, monitors).await?;
 
@@ -1435,7 +1451,7 @@ impl PgProbeStore {
         }
 
         if monitor_ids_needing_secrets.is_empty() {
-            return Ok(());
+            return Ok(filled_in);
         }
 
         let secrets_by_monitor = load_secrets_for_monitors_on(
@@ -1458,15 +1474,16 @@ impl PgProbeStore {
                 .and_then(Value::as_str)
                 .map(ToString::to_string);
             if let Some(steps) = m.get_mut("monitorSteps") {
-                populate_secrets_in_monitor_steps(
+                let values = populate_secrets_in_monitor_steps(
                     steps,
                     mtype.as_deref(),
                     secrets,
                     hand_secret_values_to_hide,
                 );
+                filled_in.push((mid, values));
             }
         }
-        Ok(())
+        Ok(filled_in)
     }
 }
 

@@ -79,7 +79,13 @@ impl WorkerJobHandler for ProbeMonitorTestConsumer {
         // read it or its result is kept (`MonitorCheckSecretValues.hideInMonitorTestCheck`).
         check = self
             .evaluator
-            .hide_monitor_test_secret_values(project_id, monitor_id, &steps, &check)
+            .hide_monitor_test_secret_values(
+                (test_id, probe_id),
+                project_id,
+                monitor_id,
+                &steps,
+                &check,
+            )
             .await
             .map_err(|e| HandlerError::Failed(e.to_string()))?;
         // A probe that cannot ping reports what a connection to the host told it instead.

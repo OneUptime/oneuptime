@@ -16,7 +16,7 @@ use crate::json::is_uuid;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use ou_crypto::{
-    decrypt_with_rotation, legacy_hash_bare, timing_safe_equal, ENCRYPTED_VALUE_PREFIX,
+    decrypt_with_rotation, encrypt, legacy_hash_bare, timing_safe_equal, ENCRYPTED_VALUE_PREFIX,
 };
 use ou_db_pg::encrypted_json::{encrypted_fields, map_encrypted_texts};
 use ou_telemetry::scrub_built_in_patterns::BuiltInFinder;
@@ -89,6 +89,11 @@ impl KeySecrets {
             self.previous_encryption_secret.as_deref(),
         )
         .ok()
+    }
+
+    /// `text` encrypted as such a column is, for [`Self::reveal`] to read again.
+    pub(crate) fn conceal(&self, text: &str) -> String {
+        encrypt(text, &self.encryption_secret)
     }
 
     /// A JSON column's value as Node reads it (`EncryptedColumnValue.decrypt`):
