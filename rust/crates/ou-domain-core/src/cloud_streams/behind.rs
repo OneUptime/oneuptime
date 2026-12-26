@@ -244,6 +244,8 @@ mod tests {
             is_waiting: false,
             left,
             read_on_after: left.map(|_| Duration::ZERO),
+            skipped_batches: 0,
+            first_skipped: None,
         }
     }
 
