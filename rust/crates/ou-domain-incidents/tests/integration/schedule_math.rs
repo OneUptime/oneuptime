@@ -15,6 +15,7 @@ use ou_domain_incidents::schedule_math::{
     TimeLogStint, UserOverrideRecord, WallClockTime, WeeklyRestriction,
     ON_CALL_HOURS_SETTLE_SECONDS,
 };
+use ou_domain_incidents::schedule_math::{roster_state, RosterShift};
 use std::collections::{HashMap, HashSet};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -1827,6 +1828,223 @@ fn the_roster_changes_hands_when_the_pages_do() -> TestResult {
             [person(B), person(C)],
             "{start}"
         );
+    }
+    Ok(())
+}
+
+/// The roster at `now` says who is on call and who is next, and from when to when each is, as the
+/// timeline of the years around does.
+fn assert_as_in_the_timeline(
+    layers: &[LayerInput],
+    overrides: &[UserOverrideRecord],
+    now: DateTime<Utc>,
+) {
+    let years = Duration::days(1_500);
+    let caps = SimulationCaps::default();
+    let (from, until) = (now - years, now + years);
+    let resolved = ScheduleResolution::resolve(layers, overrides, None, from, until, caps);
+    let shifts = group_events_into_timeline_shifts(&resolved.events);
+    let timeline = roster_state(&shifts, now, None);
+    let roster = ScheduleResolution::roster_snapshot(layers, overrides, None, false, now);
+    let stated = |shift: Option<RosterShift>| {
+        shift.map(|shift| (shift.user_id, shift.start, shift.end, shift.turn_ends_at))
+    };
+    let on_call = roster
+        .current_user_id
+        .zip(roster.roster_start_at.zip(roster.roster_handoff_at))
+        .map(|(user, (start, end))| (user, start, end, roster.current_turn_ends_at));
+    let next = roster
+        .next_user_id
+        .zip(
+            roster
+                .roster_next_start_at
+                .zip(roster.roster_next_handoff_at),
+        )
+        .map(|(user, (start, end))| (user, start, end, roster.next_turn_ends_at));
+    assert_eq!(on_call, stated(timeline.current), "on call at {now}");
+    assert_eq!(next, stated(timeline.next), "next at {now}");
+}
+
+/// The roster names the beginning and the end of a turn however long that is, and of the one after
+/// it. So it says the same whenever it is read during a turn, and is not written again.
+#[test]
+fn the_roster_names_the_whole_of_a_turn_however_long_it_is() -> TestResult {
+    let start = "2026-01-05T09:00:00Z";
+    for (unit, count) in [
+        (RotationUnit::Week, 1),
+        (RotationUnit::Day, 45),
+        (RotationUnit::Month, 2),
+        (RotationUnit::Month, 3),
+        (RotationUnit::Month, 12),
+        (RotationUnit::Year, 1),
+    ] {
+        let layers = [rotating("L1", 1, &[A, B, C], start, unit, count)?];
+        for days in [0, 1, 29, 31, 58, 89, 150, 364, 366, 500] {
+            let now = t(start)? + Duration::days(days) + Duration::hours(3);
+            assert_as_in_the_timeline(&layers, &[], now);
+        }
+    }
+
+    let quarterly = [rotating("L1", 1, &[A, B], start, RotationUnit::Month, 3)?];
+    let read = |at: &str| -> Result<_, AnyError> {
+        let now = t(at)?;
+        Ok(ScheduleResolution::roster_snapshot(
+            &quarterly,
+            &[],
+            None,
+            false,
+            now,
+        ))
+    };
+    let roster = read("2026-02-20T10:11:12Z")?;
+    assert_eq!(
+        [
+            roster.roster_start_at,
+            roster.roster_handoff_at,
+            roster.roster_next_start_at,
+            roster.roster_next_handoff_at
+        ],
+        [
+            Some(t(start)?),
+            Some(t("2026-04-05T09:00:00Z")?),
+            Some(t("2026-04-05T09:00:00Z")?),
+            Some(t("2026-07-05T09:00:00Z")?)
+        ]
+    );
+    assert_eq!(read("2026-03-28T01:02:03Z")?, roster);
+
+    // The first turn of a weekly rotation that hands off for the first time after five months.
+    let mut late = rotating("L1", 1, &[A, B], start, RotationUnit::Week, 1)?;
+    late.config.hand_off_time = t("2026-06-05T09:00:00Z")?;
+    let roster = ScheduleResolution::roster_snapshot(
+        std::slice::from_ref(&late),
+        &[],
+        None,
+        false,
+        t("2026-02-20T10:11:12Z")?,
+    );
+    assert_eq!(roster.roster_start_at, Some(t(start)?));
+    assert_eq!(roster.roster_handoff_at, Some(t("2026-06-05T09:00:00Z")?));
+    assert_eq!(
+        roster.roster_next_handoff_at,
+        Some(t("2026-06-12T09:00:00Z")?)
+    );
+
+    // During the office hours of half a year: until when they go on is part of the message.
+    let mut office = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-01-05T00:00:00Z",
+        RotationUnit::Month,
+        6,
+    )?;
+    office.config.restriction_times = daily((9, 0, 0), (17, 0, 0));
+    let office = [office];
+    for at in [
+        "2026-01-20T10:00:00Z",
+        "2026-01-20T20:00:00Z",
+        "2026-06-20T10:00:00Z",
+    ] {
+        assert_as_in_the_timeline(&office, &[], t(at)?);
+    }
+    let january = t("2026-01-20T10:00:00Z")?;
+    let roster = ScheduleResolution::roster_snapshot(&office, &[], None, false, january);
+    assert_eq!(
+        roster.current_turn_ends_at,
+        Some(t("2026-07-04T17:00:00Z")?)
+    );
+    Ok(())
+}
+
+/// Somebody who stands in for a few days of a long turn is on call for these, and one who stands in
+/// for half a year for all of it, over all the turns of the person who is away.
+#[test]
+fn the_roster_names_the_whole_of_a_cover() -> TestResult {
+    let away = |from: &str, until: &str| -> Result<_, AnyError> {
+        Ok([UserOverrideRecord {
+            override_user_id: A.to_string(),
+            route_alerts_to_user_id: Some(D.to_string()),
+            on_call_duty_policy_id: None,
+            starts_at: t(from)?,
+            ends_at: t(until)?,
+        }])
+    };
+    let start = "2026-01-05T09:00:00Z";
+    let quarterly = [rotating("L1", 1, &[A, B], start, RotationUnit::Month, 3)?];
+    let weekly = [rotating("L1", 1, &[A], start, RotationUnit::Week, 1)?];
+    let a_week = away("2026-02-16T09:00:00Z", "2026-02-23T09:00:00Z")?;
+    let half_a_year = away("2026-02-01T12:00:00Z", "2026-08-03T12:00:00Z")?;
+    for (layers, overrides, now, on_call, next) in [
+        (
+            &quarterly,
+            &a_week,
+            "2026-02-12T12:00:00Z",
+            (A, "2026-01-05T09:00", "2026-02-16T09:00"),
+            (D, "2026-02-16T09:00", "2026-02-23T09:00"),
+        ),
+        (
+            &quarterly,
+            &a_week,
+            "2026-02-18T12:00:00Z",
+            (D, "2026-02-16T09:00", "2026-02-23T09:00"),
+            (A, "2026-02-23T09:00", "2026-04-05T09:00"),
+        ),
+        (
+            &quarterly,
+            &a_week,
+            "2026-03-30T12:00:00Z",
+            (A, "2026-02-23T09:00", "2026-04-05T09:00"),
+            (B, "2026-04-05T09:00", "2026-07-05T09:00"),
+        ),
+        (
+            &weekly,
+            &half_a_year,
+            "2026-04-20T12:00:00Z",
+            (D, "2026-02-01T12:00", "2026-08-03T12:00"),
+            (A, "2026-08-03T12:00", "2026-08-10T09:00"),
+        ),
+    ] {
+        let minute = |at: DateTime<Utc>| at.format("%Y-%m-%dT%H:%M").to_string();
+        let some = |text: &str| Some(text.to_string());
+        let roster = ScheduleResolution::roster_snapshot(layers, overrides, None, false, t(now)?);
+        assert_eq!(
+            (
+                roster.current_user_id,
+                roster.roster_start_at.map(minute),
+                roster.roster_handoff_at.map(minute)
+            ),
+            (some(on_call.0), some(on_call.1), some(on_call.2)),
+            "on call at {now}"
+        );
+        assert_eq!(
+            (
+                roster.next_user_id,
+                roster.roster_next_start_at.map(minute),
+                roster.roster_next_handoff_at.map(minute)
+            ),
+            (some(next.0), some(next.1), some(next.2)),
+            "next at {now}"
+        );
+    }
+    Ok(())
+}
+
+/// In the time of a turn that lasts for decades, an hourly layer has more turns than are gone
+/// through. The roster names who is on call all the same, whichever of the two comes first.
+#[test]
+fn a_turn_of_decades_beside_an_hourly_one_names_who_is_on_call() -> TestResult {
+    let start = "1990-01-01T00:00:00Z";
+    let now = t("2026-12-01T12:30:00Z")?;
+    for (decades, hourly) in [(1, 2), (2, 1)] {
+        let layers = [
+            rotating("L1", decades, &[A, B], start, RotationUnit::Year, 60)?,
+            rotating("L2", hourly, &[C, D], start, RotationUnit::Hour, 1)?,
+        ];
+        let roster = ScheduleResolution::roster_snapshot(&layers, &[], None, false, now);
+        let paged = ScheduleResolution::current_on_call_user(&layers, &[], None, now);
+        assert!(paged.is_some());
+        assert_eq!(roster.current_user_id, paged, "decades {decades}");
     }
     Ok(())
 }

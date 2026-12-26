@@ -609,6 +609,18 @@ pub fn roster_state(
     now: DateTime<Utc>,
     window_end: Option<DateTime<Utc>>,
 ) -> RosterState {
+    let (current, next) = current_and_next(shifts, now);
+    RosterState {
+        current: current.map(|index| to_roster_shift(shifts, index, window_end)),
+        next: next.map(|index| to_roster_shift(shifts, index, window_end)),
+    }
+}
+
+/// Which of `shifts` is on call at `now`, and which is next ([`roster_state`]).
+fn current_and_next(
+    shifts: &[TimelineShift],
+    now: DateTime<Utc>,
+) -> (Option<usize>, Option<usize>) {
     let current_index = shifts
         .iter()
         .position(|shift| shift.start <= now && shift.end > now);
@@ -622,10 +634,56 @@ pub fn roster_state(
             Some(current) => index > current && shift.start >= from,
             None => shift.start > from,
         });
-    RosterState {
-        current: current_index.map(|index| to_roster_shift(shifts, index, window_end)),
-        next: next_index.map(|index| to_roster_shift(shifts, index, window_end)),
+    (current_index, next_index)
+}
+
+/// The window that shows the whole of the two shifts a roster names at `now`, by the `shifts` found
+/// in `[from, until)`: the turn or the cover of one that is on call from `from` on is followed back
+/// to its beginning, and that of one which nothing follows before `until` to its end.
+fn window_of_the_whole(
+    layers: &[LayerInput],
+    shifts: &[TimelineShift],
+    (from, until): UtcInterval,
+    now: DateTime<Utc>,
+) -> UtcInterval {
+    let at_most = Duration::days(ROSTER_DAYS_AT_MOST);
+    let mut wider = (from, until);
+    let (current, next) = current_and_next(shifts, now);
+    for index in [current, next].into_iter().flatten() {
+        let shift = &shifts[index];
+        let (begins, ends) = longest_of(layers, shift);
+        if shift.start <= from {
+            wider.0 = wider.0.min(begins.max(now - at_most));
+        }
+        let is_last = shifts[index..]
+            .iter()
+            .all(|later| later.turn_key == shift.turn_key);
+        if is_last && ends >= until {
+            let ahead = ends.min(now + at_most) + Duration::days(ROSTER_DAYS_AHEAD);
+            wider.1 = wider.1.max(ahead);
+        }
     }
+    wider
+}
+
+/// From when to when `shift` can last, wherever it was cut: the cover that puts its person there,
+/// else the turn of the rotation it is part of.
+fn longest_of(layers: &[LayerInput], shift: &TimelineShift) -> UtcInterval {
+    if let Some(cover) = &shift.override_meta {
+        return (
+            cover.override_starts_at.unwrap_or(shift.start),
+            cover.override_ends_at.unwrap_or(shift.end),
+        );
+    }
+    let layer = layers
+        .iter()
+        .find(|layer| shift.layer_id.as_ref() == Some(&layer.layer_id));
+    layer.map_or((shift.start, shift.end), |layer| {
+        let tz = parse_timezone(layer.config.timezone.as_deref());
+        // A moment within the turn: where a shift begins or ends can be a second beside it.
+        let within = shift.start + (shift.end - shift.start) / 2;
+        turn_period_at(&layer.config, tz, within)
+    })
 }
 
 /// `shifts[index]` as the roster states it, with when its turn ends (Node's
@@ -736,6 +794,13 @@ pub enum NextInRotation {
     Person(String),
 }
 
+/// How many days before now whoever is on call and next is looked for at first.
+const ROSTER_DAYS_BACK: i64 = 30;
+/// And how many days after it.
+const ROSTER_DAYS_AHEAD: i64 = 90;
+/// How many days back and ahead a turn or a cover is followed: a century.
+const ROSTER_DAYS_AT_MOST: i64 = 36_525;
+
 /// Complete 4-step on-call schedule resolution pipeline (`ScheduleResolution`).
 #[derive(Debug, Clone, Copy)]
 pub struct ScheduleResolution;
@@ -760,22 +825,7 @@ impl ScheduleResolution {
         covers_only_active_hours: bool,
         now: DateTime<Utc>,
     ) -> ScheduleRosterSnapshot {
-        // Look back 30 days (to find full shift start of current turn) and ahead 90 days
-        // (to find handoff and next shift for monthly/quarterly rotations).
-        let window_start = now - Duration::days(30);
-        let window_end = now + Duration::days(90);
-        let resolved = Self::resolve(
-            layers,
-            overrides,
-            policy_id,
-            window_start,
-            window_end,
-            SimulationCaps::calendar_feed(),
-        );
-        let shifts = group_events_into_timeline_shifts(&resolved.events);
-        // Who is on call now and next, read from the shifts the timeline shows (Node's
-        // `ScheduleRoster.getRoster`), each with the rotation turn it is part of.
-        let roster = roster_state(&shifts, now, Some(window_end));
+        let roster = Self::roster(layers, overrides, policy_id, now);
         let current_shift = roster.current.as_ref();
         let next_shift = roster.next.as_ref();
         let roster_off_hours_until = if current_shift.is_none() {
@@ -797,6 +847,49 @@ impl ScheduleResolution {
             next_turn_ends_at: next_shift.and_then(|s| s.turn_ends_at),
         }
     }
+
+    /// Who is on call at `now` and next, read from the shifts the timeline shows (Node's
+    /// `ScheduleRoster.getRoster`), each with the rotation turn it is part of. They are looked for
+    /// from [`ROSTER_DAYS_BACK`] to [`ROSTER_DAYS_AHEAD`], and then again over the whole of a turn
+    /// or a cover that reaches beyond that: a rotation of months, a first turn of any length.
+    fn roster(
+        layers: &[LayerInput],
+        overrides: &[UserOverrideRecord],
+        policy_id: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> RosterState {
+        let mut window = (
+            now - Duration::days(ROSTER_DAYS_BACK),
+            now + Duration::days(ROSTER_DAYS_AHEAD),
+        );
+        let mut found_before = None;
+        loop {
+            let resolved = Self::resolve(
+                layers,
+                overrides,
+                policy_id,
+                window.0,
+                window.1,
+                SimulationCaps::calendar_feed(),
+            );
+            // Some layer has more turns in that time than are gone through, which may be all before
+            // `now`: what the shorter time showed stands.
+            if resolved.truncated {
+                if let Some(found) = found_before {
+                    return found;
+                }
+            }
+            let shifts = group_events_into_timeline_shifts(&resolved.events);
+            let found = roster_state(&shifts, now, Some(window.1));
+            let wider = window_of_the_whole(layers, &shifts, window, now);
+            if wider == window {
+                return found;
+            }
+            window = wider;
+            found_before = Some(found);
+        }
+    }
+
     /// Resolves `layers` + `overrides` over `[window_start, window_end)`.
     pub fn resolve(
         layers: &[LayerInput],
