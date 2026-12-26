@@ -19,7 +19,9 @@
 //! - Server-wide switched-off products (`serverProducts` JSONB);
 //! - Server email log (`ServerEmailLog` joined with `Project`).
 //!
-//! A write that changes the master API key, whether it is on, or Require SSO
+//! A write holds the row from its read on, and writes only the columns it
+//! changes: several master admins, and the server's senders, write to it.
+//! One that changes the master API key, whether it is on, or Require SSO
 //! to Sign In is announced to every server, as Node's
 //! `GlobalConfigService.onUpdateSuccess` announces it.
 
@@ -27,6 +29,7 @@ use super::{at, failed, flag, ms_of, uuid_text, PgCoreStore};
 use crate::files_settings::is_channel_failing;
 use crate::state::{
     GlobalConfigState, GlobalConfigStore, ServerAlertDestination, ServerEmailLogEntry,
+    SettingsChange,
 };
 use crate::DomainError;
 use async_trait::async_trait;
@@ -39,36 +42,34 @@ use ou_notifications::email_settings::email_set_up_problem;
 use ou_notifications::telephony_config::ServerTelephonyConfig;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
-use sqlx::Row;
+use sqlx::{Postgres, QueryBuilder, Row};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-/// The settings every server keeps a copy of, and is told of when they
-/// change: the master API key, whether it is on, and Require SSO to Sign In.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct KeptEverywhere {
-    master_api_key: Option<String>,
-    is_master_api_key_enabled: bool,
-    require_sso_for_login: bool,
-}
-
-impl KeptEverywhere {
-    fn of_row(row: &PgRow) -> Result<Self, sqlx::Error> {
-        Ok(Self {
-            master_api_key: row.try_get("masterApiKey")?,
-            is_master_api_key_enabled: flag(row, "isMasterApiKeyEnabled")?,
-            require_sso_for_login: flag(row, "requireSsoForLogin")?,
-        })
-    }
-
-    fn of_config(config: &GlobalConfigState) -> Self {
-        Self {
-            master_api_key: config.master_api_key_hash.clone(),
-            is_master_api_key_enabled: config.is_master_api_key_enabled,
-            require_sso_for_login: config.require_sso_for_login,
-        }
-    }
-}
+/// Reads the server's settings, and what says where its email, SMS and calls stand.
+const SETTINGS_SQL: &str = r#"SELECT "masterApiKey", "masterApiKeyHint", "isMasterApiKeyEnabled",
+    "masterApiKeyCreatedAt", "masterApiKeyCreatedByUserId",
+    "disableUserProjectCreation", "disablePushNotifications",
+    "letProjectsChooseCallVoice", "requireSsoForLogin", "disableSignup",
+    "allowUnverifiedAdminPhoneNotifications", "disableMagicLinkLogin",
+    "requireTwoFactorAuthForMasterAdmins",
+    "maxIncidentRetentionInDays", "maxAlertRetentionInDays",
+    "maxTelemetryRetentionInDays", "suggestServerAccountsWhenInviting",
+    "emailServerType", "smtpTransportType", "smtpAuthType", "smtpHost",
+    "smtpPort", "smtpUsername", "smtpPassword", "smtpFromEmail", "smtpFromName",
+    "smtpClientId", "smtpClientSecret", "smtpTokenUrl", "smtpScope",
+    "sendgridApiKey", "sendgridFromEmail", "sendgridFromName",
+    "amazonSesAuthenticationType", "amazonSesAccessKeyId",
+    "amazonSesSecretAccessKey", "amazonSesRegion", "amazonSesFromEmail",
+    "mailgunApiKey", "mailgunDomain", "mailgunFromEmail",
+    "postmarkServerToken", "postmarkFromEmail",
+    "resendApiKey", "resendFromEmail",
+    "serverSendingHealth", "serverSetupChoices",
+    "serverAlertDestinations", "serverProducts",
+    "metaWhatsAppAccessToken", "metaWhatsAppPhoneNumberId", "telegramBotToken",
+    "telegramBotUsername",
+    "slackAppHealth", "microsoftTeamsAppHealth", "backupScriptLastRun"
+    FROM "GlobalConfig" WHERE "_id" = $1"#;
 
 fn non_empty_str(val: Option<&str>) -> Option<&str> {
     val.map(str::trim).filter(|s| !s.is_empty())
@@ -347,11 +348,15 @@ impl PgCoreStore {
     /// in the order Node's `GlobalConfigService.onUpdateSuccess` does: the
     /// master API key (made, or turned on or off), then Require SSO to Sign
     /// In (turned on or off). Nothing when it changed neither.
-    async fn announce_settings_changed(&self, before: &KeptEverywhere, after: &KeptEverywhere) {
+    async fn announce_settings_changed(
+        &self,
+        before: &GlobalConfigState,
+        after: &GlobalConfigState,
+    ) {
         let Some(announcer) = self.access_changes.as_ref() else {
             return;
         };
-        if before.master_api_key != after.master_api_key
+        if before.master_api_key_hash != after.master_api_key_hash
             || before.is_master_api_key_enabled != after.is_master_api_key_enabled
         {
             announcer.announce(AccessChange::MasterApiKeyChanged).await;
@@ -388,86 +393,45 @@ impl PgCoreStore {
             _ => Some(json_str),
         }
     }
-}
 
-#[async_trait]
-impl GlobalConfigStore for PgCoreStore {
-    async fn get_stored_update_check(
+    /// The settings `row` has, or those of a server that has none yet, and where its email, SMS and
+    /// calls stand.
+    fn settings_of(
         &self,
-    ) -> Result<Option<ou_workers::update_check::StoredUpdateCheck>, DomainError> {
-        ou_workers::update_check::job::read_stored_update_check(&self.pool)
-            .await
-            .map_err(failed)
-    }
-
-    async fn get_server_telephony(&self) -> Result<ServerTelephonyConfig, DomainError> {
-        ServerTelephonyConfig::read(&self.pool, &self.env())
-            .await
-            .map_err(failed)
-    }
-
-    async fn get_global_config(&self) -> Result<GlobalConfigState, DomainError> {
+        row: Option<&PgRow>,
+        telephony: &ServerTelephonyConfig,
+    ) -> Result<GlobalConfigState, DomainError> {
         let env = self.env();
-        let telephony = self.get_server_telephony().await?;
-        let row = sqlx::query(
-            r#"SELECT "masterApiKey", "masterApiKeyHint", "isMasterApiKeyEnabled",
-               "masterApiKeyCreatedAt", "masterApiKeyCreatedByUserId",
-               "disableUserProjectCreation", "disablePushNotifications",
-               "letProjectsChooseCallVoice", "requireSsoForLogin", "disableSignup",
-               "allowUnverifiedAdminPhoneNotifications", "disableMagicLinkLogin",
-               "requireTwoFactorAuthForMasterAdmins",
-               "maxIncidentRetentionInDays", "maxAlertRetentionInDays",
-               "maxTelemetryRetentionInDays", "suggestServerAccountsWhenInviting",
-               "emailServerType", "smtpTransportType", "smtpAuthType", "smtpHost",
-               "smtpPort", "smtpUsername", "smtpPassword", "smtpFromEmail", "smtpFromName",
-               "smtpClientId", "smtpClientSecret", "smtpTokenUrl", "smtpScope",
-               "sendgridApiKey", "sendgridFromEmail", "sendgridFromName",
-               "amazonSesAuthenticationType", "amazonSesAccessKeyId",
-               "amazonSesSecretAccessKey", "amazonSesRegion", "amazonSesFromEmail",
-               "mailgunApiKey", "mailgunDomain", "mailgunFromEmail",
-               "postmarkServerToken", "postmarkFromEmail",
-               "resendApiKey", "resendFromEmail",
-               "serverSendingHealth", "serverSetupChoices",
-               "serverAlertDestinations", "serverProducts",
-               "metaWhatsAppAccessToken", "metaWhatsAppPhoneNumberId", "telegramBotToken",
-               "telegramBotUsername",
-               "slackAppHealth", "microsoftTeamsAppHealth", "backupScriptLastRun"
-               FROM "GlobalConfig" WHERE "_id" = $1"#,
-        )
-        .bind(Uuid::nil())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed)?;
         let mut config = GlobalConfigState::default();
         let Some(row) = row else {
             config.email_set_up_problem = email_set_up_problem(None, &env);
             config.email_configured = can_send_email_publicly(None, &env);
             config.email_sent_through = email_sent_through(None, &env);
-            say_sms_and_calls(&mut config, &telephony);
+            say_sms_and_calls(&mut config, telephony);
             return Ok(config);
         };
         let read = || -> Result<GlobalConfigState, sqlx::Error> {
             config.master_api_key_hash = row.try_get("masterApiKey")?;
             config.master_api_key_hint = row.try_get("masterApiKeyHint")?;
-            config.is_master_api_key_enabled = flag(&row, "isMasterApiKeyEnabled")?;
-            config.master_api_key_created_at_ms = ms_of(&row, "masterApiKeyCreatedAt")?;
+            config.is_master_api_key_enabled = flag(row, "isMasterApiKeyEnabled")?;
+            config.master_api_key_created_at_ms = ms_of(row, "masterApiKeyCreatedAt")?;
             config.master_api_key_created_by_user_id =
-                uuid_text(&row, "masterApiKeyCreatedByUserId")?;
-            config.disable_user_project_creation = flag(&row, "disableUserProjectCreation")?;
-            config.disable_push_notifications = flag(&row, "disablePushNotifications")?;
-            config.let_projects_choose_call_voice = flag(&row, "letProjectsChooseCallVoice")?;
-            config.require_sso_for_login = flag(&row, "requireSsoForLogin")?;
-            config.disable_signup = flag(&row, "disableSignup")?;
+                uuid_text(row, "masterApiKeyCreatedByUserId")?;
+            config.disable_user_project_creation = flag(row, "disableUserProjectCreation")?;
+            config.disable_push_notifications = flag(row, "disablePushNotifications")?;
+            config.let_projects_choose_call_voice = flag(row, "letProjectsChooseCallVoice")?;
+            config.require_sso_for_login = flag(row, "requireSsoForLogin")?;
+            config.disable_signup = flag(row, "disableSignup")?;
             config.allow_unverified_admin_phone_notifications =
-                flag(&row, "allowUnverifiedAdminPhoneNotifications")?;
-            config.disable_magic_link_login = flag(&row, "disableMagicLinkLogin")?;
+                flag(row, "allowUnverifiedAdminPhoneNotifications")?;
+            config.disable_magic_link_login = flag(row, "disableMagicLinkLogin")?;
             config.require_two_factor_auth_for_master_admins =
-                flag(&row, "requireTwoFactorAuthForMasterAdmins")?;
+                flag(row, "requireTwoFactorAuthForMasterAdmins")?;
             config.max_incident_retention_in_days = row.try_get("maxIncidentRetentionInDays")?;
             config.max_alert_retention_in_days = row.try_get("maxAlertRetentionInDays")?;
             config.max_telemetry_retention_in_days = row.try_get("maxTelemetryRetentionInDays")?;
             config.suggest_server_accounts_when_inviting =
-                flag(&row, "suggestServerAccountsWhenInviting")?;
+                flag(row, "suggestServerAccountsWhenInviting")?;
 
             let health: Option<Value> = row.try_get("serverSendingHealth")?;
             config.server_sending_health = health.clone();
@@ -509,7 +473,7 @@ impl GlobalConfigStore for PgCoreStore {
             config.email_set_up_problem = email_set_up_problem(Some(&email_cfg), &env);
             config.email_configured = can_send_email_publicly(Some(&email_cfg), &env);
             config.email_sent_through = email_sent_through(Some(&email_cfg), &env);
-            say_sms_and_calls(&mut config, &telephony);
+            say_sms_and_calls(&mut config, telephony);
             // `ServerChannelSetup.getExtendedSetUpProblem`: set, whether or not it decrypts.
             let has_text = |column: &str| -> Result<bool, sqlx::Error> {
                 let value: Option<String> = row.try_get(column)?;
@@ -539,101 +503,141 @@ impl GlobalConfigStore for PgCoreStore {
         read().map_err(failed)
     }
 
-    async fn set_global_config(&self, cfg: GlobalConfigState) -> Result<(), DomainError> {
-        let creator = cfg
-            .master_api_key_created_by_user_id
-            .as_deref()
-            .and_then(|id| Uuid::parse_str(id.trim()).ok());
-        let setup_choices_json = setup_choices_to_json(&cfg);
-        let encrypted_destinations =
-            self.encrypt_alert_destinations(&cfg.server_alert_destinations);
-        let server_products_json = server_products_to_json(&cfg);
+    /// The write of what `after` has other than `before`, and of nothing else: `None` when that is
+    /// nothing. How the server's sending fares is the senders' to say, and is never taken away.
+    fn write_of_what_changed(
+        &self,
+        before: &GlobalConfigState,
+        after: &GlobalConfigState,
+    ) -> Option<QueryBuilder<Postgres>> {
+        let mut write = QueryBuilder::<Postgres>::new(
+            r#"UPDATE "GlobalConfig" SET "version" = "version" + 1, "updatedAt" = now()"#,
+        );
+        let mut is_changed = false;
+        macro_rules! set {
+            ($column:literal, $before:expr => $after:expr, $value:expr) => {
+                if $before != $after {
+                    write.push(concat!(", \"", $column, "\" = "));
+                    write.push_bind($value);
+                    is_changed = true;
+                }
+            };
+            ($column:literal, $field:ident) => {
+                set!($column, before.$field => after.$field, &after.$field)
+            };
+        }
+        set!("masterApiKey", master_api_key_hash);
+        set!("masterApiKeyHint", master_api_key_hint);
+        set!("isMasterApiKeyEnabled", is_master_api_key_enabled);
+        set!(
+            "masterApiKeyCreatedAt",
+            before.master_api_key_created_at_ms => after.master_api_key_created_at_ms,
+            after.master_api_key_created_at_ms.and_then(at)
+        );
+        let creator = after.master_api_key_created_by_user_id.as_deref();
+        set!(
+            "masterApiKeyCreatedByUserId",
+            before.master_api_key_created_by_user_id.as_deref() => creator,
+            creator.and_then(|id| Uuid::parse_str(id.trim()).ok())
+        );
+        set!("disableUserProjectCreation", disable_user_project_creation);
+        set!("disablePushNotifications", disable_push_notifications);
+        set!("letProjectsChooseCallVoice", let_projects_choose_call_voice);
+        set!("requireSsoForLogin", require_sso_for_login);
+        set!("disableSignup", disable_signup);
+        set!(
+            "allowUnverifiedAdminPhoneNotifications",
+            allow_unverified_admin_phone_notifications
+        );
+        set!("disableMagicLinkLogin", disable_magic_link_login);
+        set!(
+            "requireTwoFactorAuthForMasterAdmins",
+            require_two_factor_auth_for_master_admins
+        );
+        set!("maxIncidentRetentionInDays", max_incident_retention_in_days);
+        set!("maxAlertRetentionInDays", max_alert_retention_in_days);
+        set!(
+            "maxTelemetryRetentionInDays",
+            max_telemetry_retention_in_days
+        );
+        set!(
+            "suggestServerAccountsWhenInviting",
+            suggest_server_accounts_when_inviting
+        );
+        if after.server_sending_health.is_some() {
+            set!("serverSendingHealth", server_sending_health);
+        }
+        let choices = setup_choices_to_json(after);
+        set!("serverSetupChoices", setup_choices_to_json(before) => choices, &choices);
+        set!(
+            "serverAlertDestinations",
+            before.server_alert_destinations => after.server_alert_destinations,
+            self.encrypt_alert_destinations(&after.server_alert_destinations)
+        );
+        let products = server_products_to_json(after);
+        set!("serverProducts", server_products_to_json(before) => products, &products);
+        write.push(r#" WHERE "_id" = "#).push_bind(Uuid::nil());
+        is_changed.then_some(write)
+    }
+}
 
+#[async_trait]
+impl GlobalConfigStore for PgCoreStore {
+    async fn get_stored_update_check(
+        &self,
+    ) -> Result<Option<ou_workers::update_check::StoredUpdateCheck>, DomainError> {
+        ou_workers::update_check::job::read_stored_update_check(&self.pool)
+            .await
+            .map_err(failed)
+    }
+
+    async fn get_server_telephony(&self) -> Result<ServerTelephonyConfig, DomainError> {
+        ServerTelephonyConfig::read(&self.pool, &self.env())
+            .await
+            .map_err(failed)
+    }
+
+    async fn get_global_config(&self) -> Result<GlobalConfigState, DomainError> {
+        let telephony = self.get_server_telephony().await?;
+        let row = sqlx::query(SETTINGS_SQL)
+            .bind(Uuid::nil())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        self.settings_of(row.as_ref(), &telephony)
+    }
+
+    async fn change_global_config(
+        &self,
+        change: &mut SettingsChange<'_>,
+    ) -> Result<GlobalConfigState, DomainError> {
+        let telephony = self.get_server_telephony().await?;
         let mut tx = self.pool.begin().await.map_err(failed)?;
-        // The row as it stands, held until this write is done: what the
-        // write changes of it is what is announced.
-        let before = sqlx::query(
-            r#"SELECT "masterApiKey", "isMasterApiKeyEnabled", "requireSsoForLogin"
-               FROM "GlobalConfig" WHERE "_id" = $1 FOR UPDATE"#,
-        )
-        .bind(Uuid::nil())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(failed)?;
-        let before = before
-            .as_ref()
-            .map(KeptEverywhere::of_row)
-            .transpose()
-            .map_err(failed)?
-            .unwrap_or_default();
+        // The one row, made where there is none, and held until this is done: whoever saves a
+        // setting meanwhile waits.
         sqlx::query(
-            r#"INSERT INTO "GlobalConfig" AS g ("_id", "masterApiKey", "masterApiKeyHint",
-               "isMasterApiKeyEnabled", "masterApiKeyCreatedAt", "masterApiKeyCreatedByUserId",
-               "disableUserProjectCreation", "disablePushNotifications",
-               "letProjectsChooseCallVoice", "requireSsoForLogin", "disableSignup",
-               "allowUnverifiedAdminPhoneNotifications", "disableMagicLinkLogin",
-               "requireTwoFactorAuthForMasterAdmins",
-               "maxIncidentRetentionInDays", "maxAlertRetentionInDays",
-               "maxTelemetryRetentionInDays", "suggestServerAccountsWhenInviting",
-               "serverSendingHealth", "serverSetupChoices",
-               "serverAlertDestinations", "serverProducts",
-               "version", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                       $17, $18, $19, $20, $21, $22, 1, now(), now())
-               ON CONFLICT ("_id") DO UPDATE SET "masterApiKey" = EXCLUDED."masterApiKey",
-               "masterApiKeyHint" = EXCLUDED."masterApiKeyHint",
-               "isMasterApiKeyEnabled" = EXCLUDED."isMasterApiKeyEnabled",
-               "masterApiKeyCreatedAt" = EXCLUDED."masterApiKeyCreatedAt",
-               "masterApiKeyCreatedByUserId" = EXCLUDED."masterApiKeyCreatedByUserId",
-               "disableUserProjectCreation" = EXCLUDED."disableUserProjectCreation",
-               "disablePushNotifications" = EXCLUDED."disablePushNotifications",
-               "letProjectsChooseCallVoice" = EXCLUDED."letProjectsChooseCallVoice",
-               "requireSsoForLogin" = EXCLUDED."requireSsoForLogin",
-               "disableSignup" = EXCLUDED."disableSignup",
-               "allowUnverifiedAdminPhoneNotifications" =
-                 EXCLUDED."allowUnverifiedAdminPhoneNotifications",
-               "disableMagicLinkLogin" = EXCLUDED."disableMagicLinkLogin",
-               "requireTwoFactorAuthForMasterAdmins" =
-                 EXCLUDED."requireTwoFactorAuthForMasterAdmins",
-               "maxIncidentRetentionInDays" = EXCLUDED."maxIncidentRetentionInDays",
-               "maxAlertRetentionInDays" = EXCLUDED."maxAlertRetentionInDays",
-               "maxTelemetryRetentionInDays" = EXCLUDED."maxTelemetryRetentionInDays",
-               "suggestServerAccountsWhenInviting" = EXCLUDED."suggestServerAccountsWhenInviting",
-               "serverSendingHealth" = COALESCE(EXCLUDED."serverSendingHealth", g."serverSendingHealth"),
-               "serverSetupChoices" = EXCLUDED."serverSetupChoices",
-               "serverAlertDestinations" = EXCLUDED."serverAlertDestinations",
-               "serverProducts" = EXCLUDED."serverProducts",
-               "version" = g."version" + 1, "updatedAt" = now()"#,
+            r#"INSERT INTO "GlobalConfig" ("_id", "version", "createdAt", "updatedAt")
+               VALUES ($1, 0, now(), now()) ON CONFLICT ("_id") DO NOTHING"#,
         )
         .bind(Uuid::nil())
-        .bind(&cfg.master_api_key_hash)
-        .bind(&cfg.master_api_key_hint)
-        .bind(cfg.is_master_api_key_enabled)
-        .bind(cfg.master_api_key_created_at_ms.and_then(at))
-        .bind(creator)
-        .bind(cfg.disable_user_project_creation)
-        .bind(cfg.disable_push_notifications)
-        .bind(cfg.let_projects_choose_call_voice)
-        .bind(cfg.require_sso_for_login)
-        .bind(cfg.disable_signup)
-        .bind(cfg.allow_unverified_admin_phone_notifications)
-        .bind(cfg.disable_magic_link_login)
-        .bind(cfg.require_two_factor_auth_for_master_admins)
-        .bind(cfg.max_incident_retention_in_days)
-        .bind(cfg.max_alert_retention_in_days)
-        .bind(cfg.max_telemetry_retention_in_days)
-        .bind(cfg.suggest_server_accounts_when_inviting)
-        .bind(&cfg.server_sending_health)
-        .bind(&setup_choices_json)
-        .bind(&encrypted_destinations)
-        .bind(&server_products_json)
         .execute(&mut *tx)
         .await
         .map_err(failed)?;
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!("{SETTINGS_SQL} FOR UPDATE")))
+            .bind(Uuid::nil())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failed)?;
+        let before = self.settings_of(row.as_ref(), &telephony)?;
+        let mut after = before.clone();
+        change(&mut after)?;
+        let Some(mut write) = self.write_of_what_changed(&before, &after) else {
+            return Ok(after);
+        };
+        write.build().execute(&mut *tx).await.map_err(failed)?;
         tx.commit().await.map_err(failed)?;
-        let after = KeptEverywhere::of_config(&cfg);
         self.announce_settings_changed(&before, &after).await;
-        Ok(())
+        Ok(after)
     }
 
     async fn list_server_email_logs(
