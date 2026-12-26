@@ -1149,6 +1149,21 @@ const UserViewNotificationMethods: FunctionComponent<
               <></>
             )}
 
+            {/*
+             * And when what is left is on channels that the project or the
+             * server has switched off (#18734). An older server never says so.
+             */}
+            {deletionPreview.reachability === "ChannelsSwitchedOff" ? (
+              <p className="mt-2 font-medium text-red-700">
+                {translator.translateTemplate(
+                  "The only methods left that could reach {{name}} will be on channels that are switched off, so pages will not reach them until a channel is switched on or they add another method.",
+                  { name: firstName },
+                )}
+              </p>
+            ) : (
+              <></>
+            )}
+
             {deletionPreview.isTruncated ? (
               <p className="mt-2 text-xs text-gray-500">
                 {translator.translateText(

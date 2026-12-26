@@ -51363,6 +51363,7 @@
   "The on-call rules, monitors and templates that page this policy. It pages nobody until one of them does.": "このポリシーを起動するオンコールルール、モニター、テンプレートです。いずれかが起動するまで、このポリシーは誰も呼び出しません。",
   "The one device at this address": "このアドレスにある唯一のデバイス",
   "The ones you may add user overrides on. Untick any it should leave alone.": "ユーザーオーバーライドを追加できるポリシーです。対象にしないもののチェックを外してください。",
+  "The only methods left that could reach {{name}} will be on channels that are switched off, so pages will not reach them until a channel is switched on or they add another method.": "{{name}} に届く可能性のある残りの方法は、オフになっているチャネルを使うものだけになるため、チャネルをオンにするか別の方法を追加するまで呼び出しは届きません。",
   "The only methods {{name}} will have left are ones whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} に残る方法は最近の呼び出しが配信されなかった方法だけになるため、別の方法を追加するまで呼び出しが届かない可能性があります。",
   "The only one there is": "唯一のもの",
   "The only repository AI can work in.": "AI が作業できる唯一のリポジトリです。",
