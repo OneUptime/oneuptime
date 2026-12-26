@@ -476,6 +476,7 @@ impl PgClickHouseToolExecutor {
         props.tenant_id = Some(self.caller.project_id.to_string());
         Some(crate::setup_actions::SetupActionContext {
             project_id: self.caller.project_id,
+            conversation: None,
             props,
             service: Arc::clone(&writer.service),
             pool: self.pool.clone(),

@@ -207,6 +207,7 @@ async fn create_workflow_action_traits_and_live_pg_execute_and_custom_fields() -
     hooks.register("Workflow", whose_change.clone())?;
     let ctx = SetupActionContext {
         project_id,
+        conversation: None,
         props,
         service: Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),

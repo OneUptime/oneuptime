@@ -111,6 +111,7 @@ async fn set_up_monitor_covers_refusals_prepare_check_and_execute_for_all_kinds(
     props.user_id = Some(user_id.to_string());
     let ctx = SetupActionContext {
         project_id,
+        conversation: None,
         props,
         service: Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),

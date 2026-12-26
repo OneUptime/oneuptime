@@ -122,6 +122,7 @@ async fn set_up_slo_covers_refusals_planned_monitors_prepare_and_execute() -> Te
     props.user_id = Some(user_id.to_string());
     let ctx = SetupActionContext {
         project_id,
+        conversation: None,
         props,
         service: Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
