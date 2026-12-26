@@ -14,7 +14,7 @@ use crate::replay_policy::{
     is_origin_allowed, SessionReplayGatePolicy, SessionReplayPolicyRefusal,
 };
 use crate::replay_string_map::{string_map, TRAIT_LIMITS};
-use crate::replay_valkey::{is_usable_user_ref, ReplayValkey};
+use crate::replay_valkey::{is_usable_user_ref, ReplayValkey, ValkeyError};
 use crate::rum_metrics::{
     Application, Counted, RumMetrics, DEVICE_TYPE_ATTRIBUTE, EVENTS, EVENT_NAME_ATTRIBUTE,
     PAGE_VIEWS, SESSIONS,
@@ -528,7 +528,12 @@ pub fn event_counts(application: &Application, batch: &Batch) -> Vec<Counted> {
         .collect()
 }
 
+/// Before the id of a batch that is stored.
 const BATCH_CLAIM_KEY_PREFIX: &str = "product-analytics:batch:";
+/// Behind it, while a request is storing the batch,
+const BATCH_BEING_STORED_KEY_SUFFIX: &str = ":storing";
+/// which is as long as it may take: a server that ended lets the batch go by then.
+const BATCH_BEING_STORED_SECONDS: u64 = 120;
 const BATCH_WRITTEN_KEY_PREFIX: &str = "product-analytics:written:";
 const ITEM_RATE_KEY_PREFIX: &str = "product-analytics:rate:";
 const ITEM_RATE_TTL_SECONDS: u64 = 120;
@@ -657,20 +662,18 @@ async fn file_batch(
         )
     })?;
 
-    let claim = format!(
+    let stored = format!(
         "{BATCH_CLAIM_KEY_PREFIX}{}:{}",
         policy.project_id, batch.batch_id
     );
-    match valkey
-        .set_if_absent(
-            &claim,
-            "1",
-            state.settings.product_analytics_batch_claim_ttl_seconds,
-        )
-        .await
-    {
-        Ok(true) => {}
-        Ok(false) => return Ok("duplicate"),
+    let being_stored = format!("{stored}{BATCH_BEING_STORED_KEY_SUFFIX}");
+    match claim_batch(valkey, &stored, &being_stored).await {
+        Ok(BatchClaim::New) => {}
+        Ok(BatchClaim::Stored) => return Ok("duplicate"),
+        Ok(BatchClaim::BeingStored) => {
+            let status = StatusCode::SERVICE_UNAVAILABLE;
+            return Err(Refusal::retry_after(status, "batch-being-stored", 10));
+        }
         Err(error) => {
             tracing::warn!(%error, "could not claim a product analytics batch");
             return Err(Refusal::unavailable("claim-unavailable"));
@@ -694,18 +697,58 @@ async fn file_batch(
         valkey,
         remembered_for_seconds: state.settings.product_analytics_batch_claim_ttl_seconds,
     };
-    if let Err(error) = stores
+    let result = stores
         .store(&application, &batch, &identity, &country_code, received_at)
-        .await
-    {
-        tracing::error!(%error, "could not store a product analytics batch of project {}", policy.project_id);
-        // Given back, so the batch lands when its recorder sends it again.
-        if let Err(error) = valkey.delete(&claim).await {
-            tracing::warn!(%error, "could not give a product analytics batch's claim back");
+        .await;
+    if result.is_ok() {
+        if let Err(error) = valkey
+            .set_if_absent(&stored, "1", stores.remembered_for_seconds)
+            .await
+        {
+            tracing::warn!(%error, "could not remember that a product analytics batch is stored");
         }
+    }
+    // One that is not stored lands when its recorder sends it again.
+    if let Err(error) = valkey.delete(&being_stored).await {
+        tracing::warn!(%error, "could not give a product analytics batch's claim back");
+    }
+    if let Err(error) = result {
+        tracing::error!(%error, "could not store a product analytics batch of project {}", policy.project_id);
         return Err(Refusal::unavailable("staging-failed"));
     }
     Ok("accepted")
+}
+
+/// What is known of a batch when it arrives.
+enum BatchClaim {
+    /// It is new, and the request that asked stores it.
+    New,
+    /// It is stored already.
+    Stored,
+    /// Another request stores it just now, and may not get to the end.
+    BeingStored,
+}
+
+/// Holds a batch for the request that asks, unless the key `stored` or `being_stored` says that
+/// it needs no storing.
+async fn claim_batch(
+    valkey: &dyn ReplayValkey,
+    stored: &str,
+    being_stored: &str,
+) -> Result<BatchClaim, ValkeyError> {
+    let is_held = valkey
+        .set_if_absent(being_stored, "1", BATCH_BEING_STORED_SECONDS)
+        .await?;
+    // Read once it is held: who held it before may have stored it by now.
+    let noted = valkey.get(stored).await;
+    if is_held && !matches!(noted, Ok(None)) {
+        valkey.delete(being_stored).await?;
+    }
+    Ok(match (noted?, is_held) {
+        (Some(_), _) => BatchClaim::Stored,
+        (None, true) => BatchClaim::New,
+        (None, false) => BatchClaim::BeingStored,
+    })
 }
 
 /// Whether the batch is taken (`gateBatch`): replay's policy, plus the

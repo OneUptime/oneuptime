@@ -44,6 +44,8 @@ use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::RwLock;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -62,13 +64,17 @@ const TABLES: [&str; 4] = [
     "RumSessionV1",
 ];
 
-/// Inserts each batch as it comes, as the app does.
-struct Inserts(ClickHouseClient);
+/// Inserts each batch as it comes, as the app does, and while nobody holds `turn`.
+struct Inserts {
+    ch: ClickHouseClient,
+    turn: Arc<RwLock<()>>,
+}
 
 #[async_trait]
 impl IngestBuffer for Inserts {
     async fn append(&self, record: &WalRecord) -> Result<(), ClickHouseError> {
-        self.0
+        let _turn = self.turn.read().await;
+        self.ch
             .insert_json_each_row_bytes(&record.table, &record.payload)
             .await
     }
@@ -88,6 +94,8 @@ struct Shop {
     ch: ClickHouseClient,
     valkey: Arc<ValkeyCacheBackend>,
     metrics: Arc<RumMetrics>,
+    /// Held by a test for as long as nothing is to be inserted.
+    inserts: Arc<RwLock<()>>,
     app: axum::Router,
     project: Uuid,
     application: Uuid,
@@ -199,7 +207,11 @@ impl Shop {
                 Arc::new(LocalCacheBackend::new(100)),
             )),
         });
-        let buffer: Arc<dyn IngestBuffer> = Arc::new(Inserts(ch.clone()));
+        let inserts = Arc::new(RwLock::new(()));
+        let buffer: Arc<dyn IngestBuffer> = Arc::new(Inserts {
+            ch: ch.clone(),
+            turn: Arc::clone(&inserts),
+        });
         let metrics = Arc::new(RumMetrics::new(Arc::new(IngestRumMetricStore::new(
             Arc::clone(&buffer),
             Some(otlp),
@@ -232,6 +244,7 @@ impl Shop {
             ch,
             valkey,
             metrics,
+            inserts,
             app: session_replay::router(state),
             project,
             application,
@@ -448,6 +461,65 @@ async fn a_batch_is_filed_under_its_application_and_counted_a_minute_at_a_time()
         ]
     );
     shop.forget(&[shop.claim_of('a')]).await
+}
+
+#[tokio::test]
+async fn a_batch_counts_as_taken_once_it_is_stored() -> TestResult {
+    let shop = ou_testkit::or_skip!(Shop::open(json!({})).await?);
+    let mut sent = batch('f');
+    sent["events"] = json!([
+        { "kind": "session", "name": "", "at": Utc::now().timestamp_millis() },
+    ]);
+    let stored = shop.claim_of('f');
+    let being_stored = format!("{stored}:storing");
+    let count = format!(
+        "SELECT toUInt32(count()) AS count FROM RumProductAnalyticsEventV1 WHERE projectId = '{}'",
+        shop.project
+    );
+
+    // The first request waits for its insert, and its server ends before that comes.
+    let held = shop.inserts.write().await;
+    let is_at_work = async {
+        loop {
+            if shop.valkey.client().exists(&being_stored).await? {
+                return Ok::<(), AnyError>(());
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        answer = shop.send(&[], &sent) => {
+            return Err(format!("answered before it was stored: {answer:?}").into());
+        }
+        is_at_work = is_at_work => is_at_work?,
+    }
+    drop(held);
+    let is_noted: bool = shop.valkey.client().exists(&stored).await?;
+    assert!(!is_noted);
+    // Until its time is up it may still be at work, so the recorder is told to come again.
+    let again = StatusCode::SERVICE_UNAVAILABLE;
+    assert_eq!(
+        shop.send(&[], &sent).await?,
+        (again, "batch-being-stored".to_string())
+    );
+    let time_left: i64 = shop.valkey.client().ttl(&being_stored).await?;
+    assert!((1..=120).contains(&time_left), "{time_left}");
+    let rows: Vec<Value> = shop.ch.query_json_rows(&count).await?;
+    assert_eq!(rows, [json!({ "count": 0 })]);
+
+    // Then the batch is stored, once.
+    shop.forget(std::slice::from_ref(&being_stored)).await?;
+    for reason in ["accepted", "duplicate"] {
+        assert_eq!(
+            shop.send(&[], &sent).await?,
+            (StatusCode::ACCEPTED, reason.to_string())
+        );
+        let is_held: bool = shop.valkey.client().exists(&being_stored).await?;
+        assert!(!is_held);
+    }
+    let rows: Vec<Value> = shop.ch.query_json_rows(&count).await?;
+    assert_eq!(rows, [json!({ "count": 1 })]);
+    shop.forget(&[stored]).await
 }
 
 /// `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`, as Node read it

@@ -1,13 +1,10 @@
-//! Shedding, inflight gate, deduplication ledger, JobEnqueuer, and ClickHouse IngestBuffer.
+//! Shedding, inflight gate, JobEnqueuer, and ClickHouse IngestBuffer.
 
 use super::*;
 use crate::aws_firehose_metrics::StreamedSeriesMemory;
 use crate::dsym::{DsymStore, DsymStoreBackend, DsymUploadWorker, PgDsymStore};
 use crate::kubernetes_cost::KubernetesCostTable;
-use crate::secondary_stores::{
-    CacheDedupStore, DedupClaimOutcome, DedupNamespace, DedupStore, PgSecondaryFeedStore,
-    SecondaryFeedStore,
-};
+use crate::secondary_stores::{CacheDedupStore, PgSecondaryFeedStore, SecondaryFeedStore};
 use crate::telemetry_writer::{
     WriterSheds, DEFAULT_WRITER_CONCURRENT_INSERTS, DEFAULT_WRITER_MAX_INFLIGHT_BYTES,
     DEFAULT_WRITER_MAX_INFLIGHT_REQUESTS,
@@ -30,12 +27,12 @@ use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::Semaphore;
 
 // ============================================================================
-// 2. Shedding, Inflight Gate & Deduplication Ledger
+// 2. Shedding & Inflight Gate
 // ============================================================================
 
 /// Telemetry signal category for load shedding.
@@ -294,49 +291,6 @@ impl Drop for WriterAdmissionGuard<'_> {
         self.controller
             .writer_inflight_bytes
             .fetch_sub(self.estimated_bytes, Ordering::SeqCst);
-    }
-}
-
-/// Bounded in-memory deduplication ledger with TTL expiry.
-#[derive(Debug)]
-pub struct DeduplicationLedger {
-    entries: Mutex<HashMap<String, Instant>>,
-    ttl: Duration,
-    max_entries: usize,
-}
-
-impl DeduplicationLedger {
-    /// Creates a deduplication ledger with given TTL and entry ceiling.
-    pub fn new(ttl: Duration, max_entries: usize) -> Self {
-        Self {
-            entries: Mutex::new(HashMap::new()),
-            ttl,
-            max_entries: max_entries.max(16),
-        }
-    }
-
-    /// Atomically claims `key`. Returns `true` if newly claimed, `false` if duplicate.
-    pub fn claim(&self, key: &str) -> bool {
-        let now = Instant::now();
-        let mut guard = self.entries.lock();
-        if guard.len() >= self.max_entries {
-            guard.retain(|_, exp| *exp > now);
-            if guard.len() >= self.max_entries {
-                guard.clear();
-            }
-        }
-        if let Some(exp) = guard.get(key) {
-            if *exp > now {
-                return false;
-            }
-        }
-        guard.insert(key.to_string(), now + self.ttl);
-        true
-    }
-
-    /// Releases a claimed key (e.g. if downstream enqueue failed).
-    pub fn release(&self, key: &str) {
-        self.entries.lock().remove(key);
     }
 }
 
@@ -681,10 +635,8 @@ pub struct TelemetryState {
     pub shedding: Arc<SheddingController>,
     /// GCP OIDC JWT verifier hook.
     pub gcp_oidc: Arc<dyn GcpOidcVerifier>,
-    /// AWS Firehose `X-Amz-Firehose-Request-Id` deduplication ledger.
-    pub firehose_dedup: Arc<DeduplicationLedger>,
-    /// GCP Pub/Sub `messageId` deduplication ledger.
-    pub pubsub_dedup: Arc<DeduplicationLedger>,
+    /// Which deliveries of AWS Firehose and GCP Pub/Sub are stored.
+    pub deliveries: CacheDedupStore,
     /// Optional OpenLineage / dbt / Android session store for inspection.
     pub side_effects: Arc<Mutex<Vec<SideEffectRecord>>>,
     /// The dSYMs each project uploaded, by binary UUID (in-memory fallback / tests).
@@ -693,8 +645,6 @@ pub struct TelemetryState {
     pub dsym_store: Option<Arc<dyn DsymStoreBackend>>,
     /// Serialized off-loop worker bounding concurrent dSYM uploads (429 + Retry-After).
     pub dsym_worker: Arc<DsymUploadWorker>,
-    /// Optional deduplication store (e.g. [`CacheDedupStore`]); overrides in-memory ledgers when set.
-    pub distributed_dedup: Option<Arc<dyn DedupStore>>,
     /// Optional production specialized-feed store (e.g. [`PgSecondaryFeedStore`]); overrides `side_effects` when set.
     pub feed_store: Option<Arc<dyn SecondaryFeedStore>>,
     /// Optional Vercel Marketplace integration client secret (`VERCEL_MARKETPLACE_CLIENT_SECRET`).
@@ -776,13 +726,11 @@ impl TelemetryState {
             job_enqueuer: enqueuer.clone(),
             shedding: Arc::new(SheddingController::new()),
             gcp_oidc: oidc.clone(),
-            firehose_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(3600), 10_000)),
-            pubsub_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(3600), 10_000)),
+            deliveries: CacheDedupStore::new(Arc::new(LocalCacheBackend::new(10_000))),
             side_effects: Arc::new(Mutex::new(Vec::new())),
             dsyms: Arc::new(DsymStore::new()),
             dsym_store: None,
             dsym_worker: Arc::new(DsymUploadWorker::new()),
-            distributed_dedup: None,
             feed_store: None,
             vercel_marketplace_client_secret: None,
             otlp_service: None,
@@ -811,7 +759,6 @@ impl TelemetryState {
         shedding: Arc<SheddingController>,
     ) -> Self {
         let stream_readings: Arc<dyn CacheBackend> = cache.clone();
-        let distributed_dedup: Arc<dyn DedupStore> = Arc::new(CacheDedupStore::new(cache));
         let dsym_store: Arc<dyn DsymStoreBackend> = Arc::new(PgDsymStore::new(pool.clone()));
         let feed_store: Arc<dyn SecondaryFeedStore> =
             Arc::new(PgSecondaryFeedStore::new(pool.clone()));
@@ -822,13 +769,11 @@ impl TelemetryState {
             job_enqueuer,
             shedding,
             gcp_oidc,
-            firehose_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(3600), 10_000)),
-            pubsub_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(3600), 10_000)),
+            deliveries: CacheDedupStore::new(cache),
             side_effects: Arc::new(Mutex::new(Vec::new())),
             dsyms: Arc::new(DsymStore::new()),
             dsym_store: Some(dsym_store),
             dsym_worker: Arc::new(DsymUploadWorker::new()),
-            distributed_dedup: Some(distributed_dedup),
             feed_store: Some(feed_store),
             vercel_marketplace_client_secret: None,
             otlp_service: None,
@@ -920,36 +865,6 @@ impl TelemetryState {
     pub fn with_writer_concurrent_inserts(mut self, inserts: usize) -> Self {
         self.writer_insert_turns = Arc::new(Semaphore::new(inserts.max(1)));
         self
-    }
-
-    /// Claims a deduplication key in the server's cache, or in the per-feed in-memory
-    /// [`DeduplicationLedger`] of a state made without one.
-    pub async fn claim_dedup(&self, namespace: DedupNamespace, key: &str) -> DedupClaimOutcome {
-        if let Some(ref store) = self.distributed_dedup {
-            return store.claim(namespace, key, namespace.default_ttl()).await;
-        }
-        let ledger = match namespace {
-            DedupNamespace::Firehose => &self.firehose_dedup,
-            DedupNamespace::PubSub => &self.pubsub_dedup,
-        };
-        if ledger.claim(key) {
-            DedupClaimOutcome::Claimed
-        } else {
-            DedupClaimOutcome::Duplicate
-        }
-    }
-
-    /// Releases a claimed deduplication key where [`Self::claim_dedup`] claimed it.
-    pub async fn release_dedup(&self, namespace: DedupNamespace, key: &str) {
-        if let Some(ref store) = self.distributed_dedup {
-            store.release(namespace, key).await;
-            return;
-        }
-        let ledger = match namespace {
-            DedupNamespace::Firehose => &self.firehose_dedup,
-            DedupNamespace::PubSub => &self.pubsub_dedup,
-        };
-        ledger.release(key);
     }
 
     /// Records a specialized-feed side effect (in-memory fallback / tests).

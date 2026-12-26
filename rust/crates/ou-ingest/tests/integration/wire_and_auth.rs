@@ -8,8 +8,8 @@ use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_ingest::auth::MemoryIngestBuffer;
 use ou_ingest::auth::{
     authenticate_http, authenticate_telemetry_token, check_signal_shed_429, CloudStreamConnection,
-    DeduplicationLedger, GcpOidcVerifier, IngestSignal, IoTDeviceCredential, JobEnqueuer, KeyType,
-    OidcClaims, PgJobEnqueuer, SheddingController, TelemetryIngestSurface, TelemetryKeyPolicy,
+    GcpOidcVerifier, IngestSignal, IoTDeviceCredential, JobEnqueuer, KeyType, OidcClaims,
+    PgJobEnqueuer, SheddingController, TelemetryIngestSurface, TelemetryKeyPolicy,
     TelemetryKeyStore, TelemetryState,
 };
 use ou_ingest::wire::{
@@ -358,7 +358,7 @@ fn compression_multipart_crypto_and_header_helpers() -> TestResult {
 }
 
 #[tokio::test]
-async fn auth_store_shedding_dedup_job_queue_and_buffer() -> TestResult {
+async fn auth_store_shedding_job_queue_and_buffer() -> TestResult {
     let (state, store, buffer, jobs, oidc) = TelemetryState::in_memory();
     let _ = format!("{state:?}");
     let _ = format!("{store:?}");
@@ -564,18 +564,6 @@ async fn auth_store_shedding_dedup_job_queue_and_buffer() -> TestResult {
     assert!(shed.try_acquire_writer(60).is_none());
     assert!(shed.try_acquire_writer(40).is_some());
     drop(first);
-
-    // DeduplicationLedger expiry + capacity eviction + release
-    let ledger = DeduplicationLedger::new(Duration::from_millis(20), 16);
-    assert!(ledger.claim("a"));
-    assert!(!ledger.claim("a"));
-    ledger.release("a");
-    assert!(ledger.claim("a"));
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    assert!(ledger.claim("a"));
-    for i in 0..20 {
-        let _ = ledger.claim(&format!("k-{i}"));
-    }
 
     // MemoryJobEnqueuer idempotency + failure toggle; only the ingest
     // queues are its backlog.
@@ -891,32 +879,6 @@ async fn rows_are_written_one_compact_json_object_a_line() -> TestResult {
     );
     assert_eq!(String::from_utf8(pending[0].payload.clone())?, expected);
     assert_eq!(buffer.rows_for_table("LogItemV3"), rows.to_vec());
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_full_dedup_ledger_evicts_expired_claims_before_live_ones() -> TestResult {
-    // The in-process stand-in for Node's Valkey claims (SET NX with a TTL)
-    // holds at most 16 here.
-    let ledger = DeduplicationLedger::new(Duration::from_millis(300), 16);
-    for i in 0..8 {
-        assert!(ledger.claim(&format!("old-{i}")));
-    }
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    for i in 0..8 {
-        assert!(ledger.claim(&format!("fresh-{i}")));
-    }
-    // Full: the expired claims make room, and the live ones stay claimed.
-    assert!(ledger.claim("new"));
-    assert!(!ledger.claim("fresh-0"));
-    assert!(!ledger.claim("new"));
-    // Full of live claims only: the ledger starts again rather than grow.
-    for i in 0..7 {
-        assert!(ledger.claim(&format!("more-{i}")));
-    }
-    assert!(ledger.claim("overflow"));
-    assert!(!ledger.claim("overflow"));
-    assert!(ledger.claim("fresh-0"));
     Ok(())
 }
 
