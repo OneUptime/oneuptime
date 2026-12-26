@@ -16,9 +16,9 @@ use ou_ingest::replay_artifacts::{
 };
 use ou_ingest::replay_liveness::{with_jitter, LAST_SEEN_THROTTLE_SECONDS};
 use ou_ingest::replay_policy::{
-    application_retention_in_days, frustration_signals_config, is_sampled, load_policy,
-    normalize_frustration_settings, parse_masking_mode, read_nullable_number, read_number,
-    read_page_rules, read_string_array, PolicyReadError, RumApplicationRow,
+    application_retention_in_days, frustration_signals_config, is_origin_allowed, is_sampled,
+    load_policy, new_application_view, normalize_frustration_settings, policy_of,
+    read_nullable_number, read_number, read_page_rules, PolicyReadError, RumApplicationRow,
     SessionReplayPolicyRefusal, SessionReplayPolicySource,
 };
 use ou_ingest::replay_valkey::{
@@ -27,6 +27,7 @@ use ou_ingest::replay_valkey::{
 };
 use ou_model_hooks::rum_application::normalize_user_property_keys;
 use ou_model_hooks::rum_application::replay_gate::kill_key;
+use ou_model_hooks::rum_application::replay_settings::parse_masking_mode;
 use serde_json::{json, Value};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -102,7 +103,7 @@ fn page_rules_and_property_keys_are_read_as_node_reads_them() -> TestResult {
     }
     for case in cases("maskingModes")? {
         assert_eq!(
-            parse_masking_mode(case.get("input")),
+            parse_masking_mode(case.get("input").and_then(Value::as_str)),
             text(&case, "mode")?,
             "{}",
             case["input"]
@@ -161,12 +162,64 @@ fn numbers_and_counters_are_read_as_javascript_reads_them() -> TestResult {
     assert_eq!(read_number(None, 1.0), 1.0);
     assert_eq!(read_nullable_number(Some(&Value::Null)), None);
     assert_eq!(read_nullable_number(Some(&json!(2.5))), Some(2.5));
-    assert_eq!(
-        read_string_array(Some(&json!([" a ", "", 5, "b"]))),
-        vec!["a", "b"]
-    );
-    assert!(read_string_array(Some(&json!("a"))).is_empty());
     Ok(())
+}
+
+/// What was saved before it was checked (#17862). A setting that hides something hides as much
+/// as it can have meant.
+#[test]
+fn a_privacy_setting_that_cannot_be_read_records_less_and_not_more() {
+    let policy = |settings: Value| {
+        let mut view = new_application_view();
+        view.extend(settings.as_object().cloned().unwrap_or_default());
+        let id = "app-1".to_string();
+        let app = RumApplicationRow {
+            id,
+            updated_at_ms: None,
+            view,
+        };
+        policy_of("project-1", &app)
+    };
+    let new = policy(json!({}));
+    assert_eq!(new.masking_mode, "MaskSensitiveInputsOnly");
+    assert_eq!(new.consent_mode, "NotRequired");
+    assert!(new.page_rules.never_record.is_empty());
+
+    // A single text is a list of one, and a text may hold the list.
+    let texts = policy(json!({
+        "sessionReplayMaskSelectors": " .customer-name ",
+        "sessionReplayBlockSelectors": "[\".id-document\", \"iframe.payment\"]",
+        "sessionReplayIgnoreErrorPatterns": "ResizeObserver loop",
+    }));
+    assert_eq!(texts.mask_selectors, [".customer-name"]);
+    assert_eq!(texts.block_selectors, [".id-document", "iframe.payment"]);
+    assert_eq!(texts.ignore_error_patterns, ["ResizeObserver loop"]);
+    assert_eq!(texts.masking_mode, new.masking_mode);
+    assert_eq!(texts.page_rules, new.page_rules);
+
+    for unreadable in [json!(5), json!({"selector": ".a"}), json!([".a", 5])] {
+        let masked = policy(json!({ "sessionReplayMaskSelectors": unreadable }));
+        assert_eq!(masked.masking_mode, "MaskAllText", "{unreadable}");
+        assert_eq!(masked.mask_selectors, ["*"], "{unreadable}");
+        assert_eq!(masked.page_rules, new.page_rules);
+        let blocked = policy(json!({
+            "sessionReplayBlockSelectors": unreadable,
+            "sessionReplayRecordOnlyPages": ["/checkout"],
+        }));
+        assert_eq!(blocked.page_rules.never_record, ["*"], "{unreadable}");
+        assert!(blocked.page_rules.record_only.is_empty());
+        assert_eq!(blocked.masking_mode, new.masking_mode);
+    }
+
+    let asks = policy(json!({"sessionReplayConsentMode": "Required"}));
+    assert_eq!(asks.consent_mode, "RequireExplicit");
+
+    let shop = Some("https://shop.example.com");
+    let other = Some("https://other.example.com");
+    let one = policy(json!({ "sessionReplayAllowedOrigins": shop }));
+    assert!(is_origin_allowed(&one, shop) && !is_origin_allowed(&one, other));
+    let none = policy(json!({"sessionReplayAllowedOrigins": { "origin": shop }}));
+    assert!(!is_origin_allowed(&none, shop) && !is_origin_allowed(&none, other));
 }
 
 #[test]

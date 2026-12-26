@@ -1,7 +1,7 @@
 //! A RUM application as the Dashboard and the API write it (Node's `RumApplicationService`), on
 //! a real PostgreSQL: a new one sends product analytics events (#17171), its session replay and
 //! product analytics settings are checked on every write and stored as the recorders read them
-//! (#17172), and a recording that is switched off stops on every server at once (#17173).
+//! (#17172, #17862), and a recording that is switched off stops on every server at once (#17173).
 
 use crate::support::{refusal, TestResult, World};
 use chrono::{Duration, Utc};
@@ -112,6 +112,36 @@ async fn a_setting_that_could_not_do_what_it_says_is_refused_on_create_and_on_up
             json!(4),
             "Product analytics can be kept for 3, 6, 13 or 25 months. Choose one of these.",
         ),
+        (
+            "sessionReplayMaskSelectors",
+            json!([".customer-name", "div["]),
+            "Additional mask selectors: \"div[\" is not a CSS selector: \"[\" is not closed.",
+        ),
+        (
+            "sessionReplayBlockSelectors",
+            json!(".id-document"),
+            "Block selectors must be a list of CSS selectors, such as [\"iframe.payment\", \".id-document\"].",
+        ),
+        (
+            "sessionReplayMaskingMode",
+            json!("maskAllText"),
+            "Masking mode must be MaskSensitiveInputsOnly, MaskInputsOnly or MaskAllText, not \"maskAllText\".",
+        ),
+        (
+            "sessionReplayConsentMode",
+            json!("Required"),
+            "Consent must be NotRequired or RequireExplicit, not \"Required\".",
+        ),
+        (
+            "sessionReplayCaptureTrigger",
+            json!("OnError"),
+            "When to upload a recording must be Always or OnErrorOrFrustration, not \"OnError\".",
+        ),
+        (
+            "sessionReplayAllowedOrigins",
+            json!("https://app.example.com"),
+            "Allowed origins must be a list of origins, such as [\"https://app.example.com\"].",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -155,6 +185,18 @@ async fn settings_are_stored_as_the_recorders_read_them_and_cleared_to_their_def
             "sessionReplayFrustrationSignals",
             json!({"customSignals": [{"id": "a", "name": " Paid ", "trigger": "event", "match": " paid "}]}),
         ),
+        (
+            "sessionReplayMaskSelectors",
+            json!([" .customer-name", ".customer-name", ""]),
+        ),
+        ("sessionReplayBlockSelectors", json!("[\"#id-document\"]")),
+        ("sessionReplayMaskingMode", json!("MaskAllText")),
+        ("sessionReplayConsentMode", json!("RequireExplicit")),
+        ("sessionReplayCaptureTrigger", json!("OnErrorOrFrustration")),
+        (
+            "sessionReplayAllowedOrigins",
+            json!(["https://app.example.com "]),
+        ),
     ];
     let settings = [
         json!(["/admin*"]),
@@ -171,6 +213,12 @@ async fn settings_are_stored_as_the_recorders_read_them_and_cleared_to_their_def
                 {"id": "a", "name": "Paid", "trigger": "event", "match": "paid", "isFrustration": true, "isEnabled": true},
             ],
         }),
+        json!([".customer-name"]),
+        json!(["#id-document"]),
+        json!("MaskAllText"),
+        json!("RequireExplicit"),
+        json!("OnErrorOrFrustration"),
+        json!(["https://app.example.com"]),
     ];
     let mut row = named(&world, "new", None);
     let mut all = json!({});
@@ -198,14 +246,25 @@ async fn settings_are_stored_as_the_recorders_read_them_and_cleared_to_their_def
         json!([]),
         json!(13),
         json!(null),
+        json!([]),
+        json!([]),
+        json!("MaskSensitiveInputsOnly"),
+        json!("NotRequired"),
+        json!("Always"),
+        json!([]),
     ];
+    let mut row = named(&world, "cleared", None);
+    for (column, _) in &sent {
+        row[*column] = json!(null);
+    }
+    let cleared = world.create(TABLE, row, &owner).await?;
     for ((column, _), default) in sent.iter().zip(&defaults) {
         world
             .update(TABLE, &[created], json!({ *column: null }), &owner)
             .await?;
         assert_eq!(
-            world.stored(TABLE, column, &[created]).await?,
-            std::slice::from_ref(default),
+            world.stored(TABLE, column, &[created, cleared]).await?,
+            [default.clone(), default.clone()],
             "{column}"
         );
     }

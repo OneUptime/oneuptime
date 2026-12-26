@@ -255,6 +255,8 @@ OneUptimeReplay.captureSession("installation test");
 | `recording-paused-page` | 頁面透過 `OneUptimeReplay.pause()` 暫停了錄製。在頁面呼叫 `OneUptimeReplay.resume()` 之前，不會擷取任何內容；訪客的操作會讓工作階段保持開啟，但不會恢復錄製。如果這個頁面應該被錄製，請找到它呼叫 `OneUptimeReplay.pause()` 的位置。 |
 | `recording-resumed-page` | 頁面透過 `OneUptimeReplay.resume()` 恢復了錄製。錄製在同一工作階段中以新快照繼續；如果該工作階段在暫停期間已結束，則在新的工作階段中繼續。 |
 | `recording-paused-page-rule` | 此應用程式的重播政策不錄製這個頁面（ **重播政策** 頁面上的 **只錄製這些頁面** 或 **永不錄製這些頁面** ），因此已暫停錄製，頁面內容和網址都不會被錄製。錄製會在政策錄製的下一個頁面上於同一個工作階段中繼續。如果這個頁面應該被錄製，請檢查這兩個清單。 |
+| `mask-selector-unreadable` | 此瀏覽器無法讀取應用程式 **重播政策** 頁面上 **額外的遮蔽選取器** 中的一個選取器，因此遮蔽所有文字：它無法判斷該選取器要隱藏什麼。`selector` 指出了它。請更正該選取器，或在撰寫時避免使用舊瀏覽器不支援的 CSS。 |
+| `block-selector-unreadable` | 此瀏覽器無法讀取應用程式 **重播政策** 頁面上 **封鎖選取器** 中的一個選取器，或初始化全域物件上 `blockSelectors` 中的一個，因此不錄製任何頁面：它無法判斷該選取器要排除什麼。`selector` 指出了它。請更正該選取器，或在撰寫時避免使用舊瀏覽器不支援的 CSS。 |
 | `session-rotated` | 開始了一個新的工作階段（使用者在閒置 30 分鐘後回來、工作階段達到 4 小時、 `identify()` 指定了與工作階段所屬使用者不同的使用者 — `rotationReason: "identity-change"` — 或同一位訪客的另一個分頁先開始了新的工作階段 — `rotationReason: "adopted"` ）。錄製以新的 ID 繼續， `onSessionChange` 監聽器會收到通知，此後傳往你自己來源的請求會帶有新的 ID。 |
 | `command-queue-not-an-array` | `window.OneUptimeReplayQueue` 不是陣列，因此佇列中的所有命令都被忽略。它必須是由 `[command, ...arguments]` 項目組成的陣列。 |
 | `command-queue-unknown-command` | 無法辨識佇列中某個命令的名稱 — 請對照 [JavaScript API](/docs/telemetry/session-replay#javascript-api) 檢查拼字。 |
