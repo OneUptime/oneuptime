@@ -4,8 +4,9 @@ use bytes::Bytes;
 use ou_schema_ir::{
     api_resource_category, is_after_create_column_kept_from_updates,
     is_pg_column_required_in_create_schema, is_pg_relation_required_in_create_schema,
-    openapi_spec_group, table_matches_openapi_groups, ChColumnDescriptor, ChTableDescriptor,
-    PgTableDescriptor, CH_TABLES, PG_TABLES,
+    made_without_a_create, openapi_spec_group, removed_without_a_delete,
+    table_matches_openapi_groups, ChColumnDescriptor, ChTableDescriptor, PgTableDescriptor,
+    CH_TABLES, PG_TABLES,
 };
 use ou_wire::{DEFAULT_LIMIT, LIMIT_MAX};
 use std::collections::BTreeMap;
@@ -909,6 +910,15 @@ fn list_changes_schema(lists: &[&str], words: &str) -> serde_json::Value {
     })
 }
 
+/// What an operation is described as, and of one the server always refuses, how it is done
+/// instead. Such an operation stays in the description: the Terraform provider is made from it.
+fn with_other_way(endpoint: String, other_way: Option<&str>) -> String {
+    match other_way {
+        Some(way) => format!("{endpoint}. OneUptime refuses it whatever is sent: {way}."),
+        None => endpoint,
+    }
+}
+
 fn insert_write_paths(
     base: &str,
     schema_name: &'static str,
@@ -930,7 +940,8 @@ fn insert_write_paths(
                 meta.shown_once_cols.join(", ")
             )
         } else {
-            format!("Endpoint to create a new {tag_name}")
+            let endpoint = format!("Endpoint to create a new {tag_name}");
+            with_other_way(endpoint, made_without_a_create(schema_name))
         };
         let mut created = serde_json::json!({
             "description": "Created successfully",
@@ -1021,7 +1032,10 @@ fn insert_write_paths(
         let mut delete_op = serde_json::json!({
             "operationId": format!("delete{schema_name}"),
             "summary": format!("Delete {tag_name}"),
-            "description": format!("Endpoint to delete an existing {tag_name} by ID"),
+            "description": with_other_way(
+                format!("Endpoint to delete an existing {tag_name} by ID"),
+                removed_without_a_delete(schema_name),
+            ),
             "tags": [tag_name],
             "parameters": [{
                 "name": "id",

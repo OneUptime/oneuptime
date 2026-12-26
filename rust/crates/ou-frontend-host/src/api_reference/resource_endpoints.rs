@@ -8,21 +8,15 @@ use super::resource_fields::ReferenceField;
 use ou_db_pg::enterprise_features::COMMUNITY_EDITION_MESSAGE;
 use ou_db_pg::table_permission::{missing_permission_refusal, missing_table_permission_refusal};
 use ou_db_pg::{list_order_spec, validate_uuid, DatabaseRequestType};
-use ou_schema_ir::{find_pg_table, is_api_excluded_permissions, permission_title};
+use ou_schema_ir::{
+    find_pg_table, is_api_excluded_permissions, made_without_a_create, permission_title,
+    removed_without_a_delete,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 
 /// The day the example of an aggregate looks at.
 const AGGREGATED_DAY: [&str; 2] = ["2026-01-15T00:00:00.000Z", "2026-01-16T00:00:00.000Z"];
-
-/// The records that come about in another way than a create here: a security key is registered
-/// with the browser it is in, a network endpoint is seen on a device, and a runbook's run is
-/// started as the runbook.
-const NOT_CREATED: [&str; 3] = ["UserWebAuthn", "NetworkEndpoint", "RunbookExecution"];
-
-/// The records that nobody deletes here: OneUptime takes its rules out of a web ACL first, which
-/// the Blocklist page's Remove does.
-const NOT_DELETED: [&str; 1] = ["SecurityBlockCloudWaf"];
 
 const OF_ONE_PERSON: &str =
     "AI conversations are personal and can only be accessed by the user who created them.";
@@ -219,10 +213,10 @@ impl ReferenceResource {
         let is_offered = match operation {
             DatabaseRequestType::Create => {
                 fields.iter().any(|field| !field.create.is_empty())
-                    && !NOT_CREATED.contains(&self.table_name.as_str())
+                    && made_without_a_create(&self.table_name).is_none()
             }
             DatabaseRequestType::Update => fields.iter().any(|field| !field.update.is_empty()),
-            DatabaseRequestType::Delete => !NOT_DELETED.contains(&self.table_name.as_str()),
+            DatabaseRequestType::Delete => removed_without_a_delete(&self.table_name).is_none(),
             DatabaseRequestType::Read => true,
         };
         if is_offered {
