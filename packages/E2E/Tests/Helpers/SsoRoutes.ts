@@ -526,9 +526,10 @@ export const expectSsoRouteAnswer: ExpectSsoRouteAnswerFunction = (data: {
 
   if (expected.message !== undefined) {
     /*
-     * Exactly { message }, which is what Response.sendErrorResponse sends: the
-     * route turned the request away on its own terms, and a rendered page or
-     * any other envelope is some other code answering.
+     * Exactly { error, message }, the same sentence in both, which is how the
+     * server words every refusal: the route turned the request away on its own
+     * terms, and a rendered page or any other envelope is some other code
+     * answering.
      */
     const parsed: Record<string, unknown> = parseJsonObject({
       body: response.body,
@@ -538,7 +539,7 @@ export const expectSsoRouteAnswer: ExpectSsoRouteAnswerFunction = (data: {
     expect(
       parsed,
       `${response.request} must answer with its route's own error message. ${found}`,
-    ).toEqual({ message: expected.message });
+    ).toEqual({ error: expected.message, message: expected.message });
   }
 
   if (expected.isEntityArray) {
