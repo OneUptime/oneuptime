@@ -22,6 +22,7 @@ use axum::Json;
 use chrono::Utc;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord, WorkspaceType};
 use ou_db_pg::PgService;
+use ou_markdown::{FeedMarkdown, MarkdownText};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -40,9 +41,9 @@ use crate::playbook_approval::{
     ApproveSomeForm, PressOutcome, PressedIn, SUBMIT_APPROVE_SOME,
 };
 use crate::public_note_approval::{
-    decide_public_note_approval, read_public_note_approval_value, validate_reject_reason,
-    PublicNoteDecision, APPROVE_PUBLIC_NOTE, SUBMIT_REJECT_PUBLIC_NOTE,
-    UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE, VIEW_REJECT_PUBLIC_NOTE,
+    read_public_note_approval_value, validate_reject_reason, PublicNotePress, PublicNotePressed,
+    APPROVE_PUBLIC_NOTE, SUBMIT_REJECT_PUBLIC_NOTE, UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE,
+    VIEW_REJECT_PUBLIC_NOTE,
 };
 use crate::record_channels::card::read_state;
 use crate::remediation_approval::{
@@ -50,9 +51,10 @@ use crate::remediation_approval::{
     RemediationPress, RemediationPressOutcome, SUBMIT_APPROVE_REMEDIATION,
 };
 use crate::router::NotificationRouterState;
-use crate::slack::SlackClient;
+use crate::slack::{markdown_to_slack_mrkdwn, SlackClient};
 use crate::workspace_app_outcomes::{self};
 use crate::workspace_broken_state::{connections_of, mark_connections_broken, BrokenNotice};
+use crate::workspace_message_time;
 
 /// What a question asked in Slack or Microsoft Teams is answered with on a server that does
 /// not answer it with OneUptime AI yet (#15091): said outright, never a summary of the
@@ -256,18 +258,19 @@ pub(super) fn record_move(action_id: &str) -> Option<RecordMove> {
     })
 }
 
-/// Outcome of a chat press on `ApprovePublicNote`, `ViewRejectPublicNote`, or `SubmitRejectPublicNote`.
+/// What a press of a public note's Approve or Reject, or its reason sent, came to.
 pub(super) enum PublicNoteApprovalPressed {
-    /// Decided, stale news, or refusal message to display to the user.
-    Answer(String),
-    /// Reject button pressed on a valid signed payload: open the Reject modal/card carrying `signed_value`.
+    /// Said to whoever pressed, as Markdown: [`slack_answer`] and [`teams_answer`] draw it.
+    Answer(MarkdownText),
+    /// They may reject the note: the form that asks why is opened, carrying `signed_value`.
     OpenRejectForm {
         project_id: Uuid,
         signed_value: String,
     },
 }
 
-/// Parameters for [`press_public_note_approval`] (`A4-T3-17`).
+/// A press of Approve or Reject on a public note's message, or its reason sent, by the chat
+/// account `chat_user_id`.
 pub(super) struct PublicNoteApprovalPress<'a> {
     pub(super) workspace: ChatWorkspace<'a>,
     pub(super) chat_user_id: &'a str,
@@ -276,11 +279,11 @@ pub(super) struct PublicNoteApprovalPress<'a> {
     pub(super) reject_reason: Option<&'a str>,
 }
 
-/// Executes a Slack or Microsoft Teams public note approval press (`A4-T3-17`).
+/// Reads a press as the member the chat account is connected to in the project its value was
+/// signed for, and hands it to what decides public notes.
 pub(super) async fn press_public_note_approval(
     state: &NotificationRouterState,
     pool: &PgPool,
-    service: &PgService,
     press: PublicNoteApprovalPress<'_>,
 ) -> PublicNoteApprovalPressed {
     let PublicNoteApprovalPress {
@@ -290,64 +293,58 @@ pub(super) async fn press_public_note_approval(
         signed_value,
         reject_reason,
     } = press;
+    let said =
+        |text: &str| PublicNoteApprovalPressed::Answer(FeedMarkdown::builder().text(text).build());
     let key = state.token_signing_key.as_deref().unwrap_or("");
-    let Some(parsed) = read_public_note_approval_value(signed_value, key) else {
-        return PublicNoteApprovalPressed::Answer(
-            UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE.to_owned(),
-        );
+    let Some(value) = read_public_note_approval_value(signed_value, key) else {
+        return said(UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE);
+    };
+    let reason;
+    let press = match action_id {
+        APPROVE_PUBLIC_NOTE => PublicNotePress::Approve,
+        VIEW_REJECT_PUBLIC_NOTE => PublicNotePress::StartReject,
+        SUBMIT_REJECT_PUBLIC_NOTE => match validate_reject_reason(reject_reason) {
+            Ok(given) => {
+                reason = given;
+                PublicNotePress::Reject { reason: &reason }
+            }
+            Err(message) => return said(&message),
+        },
+        _ => return said(UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE),
     };
     let member = match member_in_project(
         pool,
         state.auth_resolver.as_deref(),
         workspace,
-        parsed.project_id,
+        value.project_id,
         chat_user_id,
     )
     .await
     {
         Ok(member) => member,
-        Err(refusal) => return PublicNoteApprovalPressed::Answer(refusal.text(workspace)),
+        Err(refusal) => return said(&refusal.text(workspace)),
     };
-
-    match action_id {
-        VIEW_REJECT_PUBLIC_NOTE => PublicNoteApprovalPressed::OpenRejectForm {
-            project_id: parsed.project_id,
+    let Some(presses) = state.public_note_approvals.as_deref() else {
+        return said(TRY_AGAIN_MESSAGE);
+    };
+    match presses.press(&member, &value, press).await {
+        Ok(PublicNotePressed::Answer(answer)) => PublicNoteApprovalPressed::Answer(answer),
+        Ok(PublicNotePressed::AskForReason) => PublicNoteApprovalPressed::OpenRejectForm {
+            project_id: value.project_id,
             signed_value: signed_value.to_owned(),
         },
-        APPROVE_PUBLIC_NOTE => {
-            match decide_public_note_approval(
-                pool,
-                service,
-                &member,
-                &parsed,
-                PublicNoteDecision::Approve,
-            )
-            .await
-            {
-                Ok(out) => PublicNoteApprovalPressed::Answer(out.message),
-                Err(refusal) => PublicNoteApprovalPressed::Answer(refusal.text(workspace)),
-            }
-        }
-        SUBMIT_REJECT_PUBLIC_NOTE => {
-            let reason = match validate_reject_reason(reject_reason) {
-                Ok(r) => r,
-                Err(msg) => return PublicNoteApprovalPressed::Answer(msg),
-            };
-            match decide_public_note_approval(
-                pool,
-                service,
-                &member,
-                &parsed,
-                PublicNoteDecision::Reject { reason: &reason },
-            )
-            .await
-            {
-                Ok(out) => PublicNoteApprovalPressed::Answer(out.message),
-                Err(refusal) => PublicNoteApprovalPressed::Answer(refusal.text(workspace)),
-            }
-        }
-        _ => PublicNoteApprovalPressed::Answer(UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE.to_owned()),
+        Err(refusal) => said(&refusal.text(workspace)),
     }
+}
+
+/// An answer as Slack shows it: its own Markdown, and its times as Slack draws them.
+pub(super) fn slack_answer(answer: &MarkdownText) -> String {
+    workspace_message_time::to_slack(&markdown_to_slack_mrkdwn(answer.as_str()))
+}
+
+/// An answer as a card of Microsoft Teams shows it, with its times in UTC.
+pub(super) fn teams_answer(answer: &MarkdownText) -> String {
+    workspace_message_time::to_plain_text(answer.as_str())
 }
 
 /// What a press on a playbook step's approval came to, for the chat to show.

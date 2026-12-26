@@ -1,6 +1,6 @@
 //! Exhaustive Wave 3 tests: State timelines, atomic numbering, SLA computation,
-//! episode grouping & private-title HMAC dedup, postmortem CRDT & compaction,
-//! public note approval workflow, and all Wave 3 HTTP routes.
+//! episode grouping & private-title HMAC dedup, postmortem CRDT & compaction, and the Wave 3
+//! HTTP routes but those that approve public notes (`incidents::public_note_approvals`).
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -22,10 +22,8 @@ use ou_domain_incidents::state::{
     AffectedResourceEntry, AiActivityLogEntry, AlertRecord, CallSummaryStatus, EpisodeKind,
     EpisodeRecord, FileRecord, IncidentRecord, IncidentVideoCallRecord, IncidentsStore,
     MonitorSummary, NoteKind, NoteRecord, NumberKind, NumberSequenceConfig,
-    PostmortemActionItemRecord, PrivacyScope, ProjectRecord, PublicNoteApprovalPolicy,
-    PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus,
-    PublicNoteApprovalStepRecord, StateDefinition, StateTimelineRecordKind, StatusPageSummary,
-    WhoWasToldEntry,
+    PostmortemActionItemRecord, PrivacyScope, ProjectRecord, StateDefinition,
+    StateTimelineRecordKind, StatusPageSummary, WhoWasToldEntry,
 };
 use ou_domain_incidents::state_timeline::{
     can_access_related_record, NumberPrefixUtil, StateMoveState, StateMoveUtil,
@@ -660,9 +658,9 @@ async fn episode_grouping_private_hmac_interoperability_waiting_buffer_and_singl
 }
 
 // In memory only: it reads who was told and AI activity, which the Rust store does not read
-// from Node's tables yet; the postmortem and approval tests in `domain` run over them.
+// from Node's tables yet; the postmortem tests in `domain` run over them.
 #[tokio::test]
-async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResult {
+async fn postmortem_crdt_compaction_and_wave3_http_routes() -> TestResult {
     let (resolver, owner_jwt) = build_wave3_auth()?;
     let (state, inc_store, _oncall, _disp, _tr, clock, _members) =
         ou_domain_incidents::testing::bundle(resolver, "enc-secret");
@@ -794,41 +792,6 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
             attachment_ids: vec![FILE_1.to_string()],
             is_published: false,
             created_by_user_id: Some(USER_OTHER.to_string()),
-        })
-        .await?;
-    inc_store
-        .upsert_approval_policy(
-            NoteKind::IncidentPublicNote,
-            PublicNoteApprovalPolicy {
-                project_id: PROJ_ID.to_string(),
-                is_enabled: true,
-                steps: vec![PublicNoteApprovalPolicyStep {
-                    id: None,
-                    order: 1,
-                    name: "Owner Sign-off".to_string(),
-                    approver_user_ids: vec![USER_OWNER.to_string()],
-                    approver_team_ids: Vec::new(),
-                }],
-            },
-        )
-        .await?;
-    inc_store
-        .upsert_approval_request(PublicNoteApprovalRequestRecord {
-            id: "apr-1".to_string(),
-            project_id: PROJ_ID.to_string(),
-            note_kind: NoteKind::IncidentPublicNote,
-            note_id: NOTE_1.to_string(),
-            status: PublicNoteApprovalStatus::PendingApproval,
-            current_step_order: 1,
-            step_records: vec![PublicNoteApprovalStepRecord {
-                step_id: None,
-                order: 1,
-                status: "Pending".to_string(),
-                decided_by_user_id: None,
-                text: None,
-                decided_at: None,
-            }],
-            submitted_by_user_id: None,
         })
         .await?;
     inc_store
@@ -1070,26 +1033,6 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
     let (st, _) = req_json(
         &app,
         Method::POST,
-        &format!("/incident-public-note/{NOTE_1}/approve"),
-        owner,
-        Some(json!({ "comment": "Looks good" })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let (st, _) = req_json(
-        &app,
-        Method::POST,
-        "/incident-public-note/approval/policy",
-        owner,
-        Some(json!({})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let (st, _) = req_json(
-        &app,
-        Method::POST,
         "/incident-postmortem-action-item/track-from-postmortem",
         owner,
         Some(json!({ "incidentId": INC_1, "items": [{ "title": "Add alerts" }] })),
@@ -1244,76 +1187,10 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
             "/ai-activity/outcomes/records",
             json!({ "part": "rootCauses", "outcome": "confirmed", "skip": 0, "limit": 10 }),
         ),
-        (
-            "/incident-public-note/approval/notes",
-            json!({ "noteIds": [NOTE_1] }),
-        ),
     ] {
         let (st, _) = req_json(&app, Method::POST, path, owner, Some(payload)).await?;
         assert_eq!(st, StatusCode::OK, "failed route {path}");
     }
-
-    // Reject / resubmit / discard-edit approval lifecycle on a second pending note
-    const NOTE_2: &str = "b2222222-2222-4222-8222-222222222222";
-    inc_store
-        .upsert_note(NoteRecord {
-            id: NOTE_2.to_string(),
-            project_id: PROJ_ID.to_string(),
-            kind: NoteKind::IncidentPublicNote,
-            parent_id: INC_1.to_string(),
-            note: "Draft v1".to_string(),
-            pending_edit_note: Some("Draft v2".to_string()),
-            attachment_ids: Vec::new(),
-            is_published: false,
-            created_by_user_id: Some(USER_OWNER.to_string()),
-        })
-        .await?;
-    inc_store
-        .upsert_approval_request(PublicNoteApprovalRequestRecord {
-            id: "apr-2".to_string(),
-            project_id: PROJ_ID.to_string(),
-            note_kind: NoteKind::IncidentPublicNote,
-            note_id: NOTE_2.to_string(),
-            status: PublicNoteApprovalStatus::PendingApproval,
-            current_step_order: 1,
-            step_records: vec![PublicNoteApprovalStepRecord {
-                step_id: None,
-                order: 1,
-                status: "Pending".to_string(),
-                decided_by_user_id: None,
-                text: None,
-                decided_at: None,
-            }],
-            submitted_by_user_id: None,
-        })
-        .await?;
-    let (st, _) = req_json(
-        &app,
-        Method::POST,
-        &format!("/incident-public-note/{NOTE_2}/reject"),
-        owner,
-        Some(json!({ "reason": "Needs details" })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    let (st, _) = req_json(
-        &app,
-        Method::POST,
-        &format!("/incident-public-note/{NOTE_2}/resubmit"),
-        owner,
-        Some(json!({})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    let (st, _) = req_json(
-        &app,
-        Method::POST,
-        &format!("/incident-public-note/{NOTE_2}/discard-edit"),
-        owner,
-        Some(json!({})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // Grouping flapping & auto-resolve evaluation
     let flap = ou_domain_incidents::grouping::EpisodeGroupingEngine::evaluate_episode_flapping(

@@ -1,5 +1,5 @@
-//! The approval messages people got in Slack and Microsoft Teams, replaced once they no longer
-//! ask what is true (Node's `WorkspacePublicNoteApprovalMessages`, in the words of
+//! The approval messages people got in Slack, Microsoft Teams and Mattermost, replaced once they
+//! no longer ask what is true (Node's `WorkspacePublicNoteApprovalMessages`, in the words of
 //! `WorkspacePublicNoteApprovalActions.getReplacement`).
 //!
 //! Each copy is kept as it is sent: where it landed, and what it asked, as its buttons carry it.
@@ -102,9 +102,18 @@ pub(crate) struct CopiesOfDeleted {
     copies: Vec<ChatCopy>,
 }
 
+/// Whom news of a note is told to (`PublicNoteApprovalNewsFor`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToldTo {
+    /// Whoever pressed a button too late: they decided nothing, and are told so.
+    Press,
+    /// Whoever reads the message that asked, in its place.
+    Message,
+}
+
 /// What became of a note since a message asked about it (`getLateAnswer`).
 #[derive(Debug, PartialEq, Eq)]
-enum News<'a> {
+pub(super) enum News<'a> {
     Deleted,
     /// By its last step: published, or shown as edited.
     Approved {
@@ -134,7 +143,7 @@ impl<'a> News<'a> {
     /// What `value`'s message says in its place, of its note as it is now - none when it is gone.
     /// Nothing while it still asks what is true: the note waits, in the round and for the step
     /// it asked about, with the text it showed.
-    fn of(value: &PublicNoteApprovalValue, note: Option<&'a Note>) -> Option<Self> {
+    pub(super) fn of(value: &PublicNoteApprovalValue, note: Option<&'a Note>) -> Option<Self> {
         let Some(note) = note.filter(|note| note.record_id == value.record_id) else {
             return Some(Self::Deleted);
         };
@@ -229,13 +238,23 @@ impl<'a> News<'a> {
         record: Option<&Record>,
         by: &MarkdownText,
         waiting_for: MarkdownText,
+        to: ToldTo,
     ) -> (MarkdownText, &'static str) {
-        let on = match record {
-            Some(record) => FeedMarkdown::link(MarkdownArg::Text(&record.label), &record.notes_url),
-            None => FeedMarkdown::builder()
-                .lit("the ")
-                .text(host_of(value.kind).noun)
-                .build(),
+        let on = on_record(value.kind, record);
+        let is_press = to == ToldTo::Press;
+        let already = if is_press { " already" } else { "" };
+        let nothing_decided = if is_press {
+            ", so nothing was decided"
+        } else {
+            ""
+        };
+        // Somebody who came to decide it reads it as it is now first.
+        let after_change = |waiting_for| {
+            if is_press {
+                FeedMarkdown::as_markdown("Read it as it is now in OneUptime before you decide.")
+            } else {
+                waiting_for
+            }
         };
         let note = |new: &'static str, edit: &'static str| {
             FeedMarkdown::builder()
@@ -267,7 +286,9 @@ impl<'a> News<'a> {
                 "✅ ",
                 starts(),
                 FeedMarkdown::builder()
-                    .lit(" was approved")
+                    .lit(" was")
+                    .lit(already)
+                    .lit(" approved")
                     .markdown(by)
                     .build(),
                 then(
@@ -280,7 +301,9 @@ impl<'a> News<'a> {
                 "↩️ ",
                 starts(),
                 FeedMarkdown::builder()
-                    .lit(" was rejected")
+                    .lit(" was")
+                    .lit(already)
+                    .lit(" rejected")
                     .markdown(by)
                     .build(),
                 then(
@@ -293,7 +316,9 @@ impl<'a> News<'a> {
                 "📄 ",
                 starts(),
                 FeedMarkdown::builder()
-                    .lit(" was published without approval: public notes no longer need approval")
+                    .lit(" was published without approval")
+                    .lit(nothing_decided)
+                    .lit(": public notes no longer need approval")
                     .build(),
                 nothing,
                 "This public note was published without approval",
@@ -303,6 +328,7 @@ impl<'a> News<'a> {
                 starts(),
                 FeedMarkdown::builder()
                     .lit(" no longer waits for approval")
+                    .lit(nothing_decided)
                     .build(),
                 nothing,
                 "This public note no longer waits for approval",
@@ -312,8 +338,9 @@ impl<'a> News<'a> {
                 starts(),
                 FeedMarkdown::builder()
                     .lit(" was sent for approval again after you were asked about it")
+                    .lit(nothing_decided)
                     .build(),
-                waiting_for,
+                after_change(waiting_for),
                 "This public note was sent for approval again",
             ),
             Self::Changed => (
@@ -321,8 +348,9 @@ impl<'a> News<'a> {
                 starts(),
                 FeedMarkdown::builder()
                     .lit(" changed after you were asked about it")
+                    .lit(nothing_decided)
                     .build(),
-                waiting_for,
+                after_change(waiting_for),
                 "This public note changed after you were asked about it",
             ),
             Self::StepApproved { steps, index, .. } => {
@@ -332,7 +360,9 @@ impl<'a> News<'a> {
                     "✅ ",
                     starts(),
                     FeedMarkdown::builder()
-                        .lit(" was approved for ")
+                        .lit(" was")
+                        .lit(already)
+                        .lit(" approved for ")
                         .markdown(&step)
                         .markdown(by)
                         .build(),
@@ -345,6 +375,7 @@ impl<'a> News<'a> {
                 within(),
                 FeedMarkdown::builder()
                     .lit(" changed after you were asked about it")
+                    .lit(nothing_decided)
                     .build(),
                 waiting_for,
                 "The approval steps of this public note changed",
@@ -365,6 +396,17 @@ impl<'a> News<'a> {
             .markdown(&then)
             .build();
         (said, text)
+    }
+}
+
+/// "[Incident INC-42](its public notes)", or "the incident" when it cannot be read.
+pub(super) fn on_record(kind: PublicNoteKind, record: Option<&Record>) -> MarkdownText {
+    match record {
+        Some(record) => FeedMarkdown::link(MarkdownArg::Text(&record.label), &record.notes_url),
+        None => FeedMarkdown::builder()
+            .lit("the ")
+            .text(host_of(kind).noun)
+            .build(),
     }
 }
 
@@ -605,16 +647,41 @@ impl PublicNoteAsks {
         value: &PublicNoteApprovalValue,
         note: Option<&Note>,
     ) -> Result<(Vec<PostBlock>, &'static str), AskError> {
-        let record = match self
+        let record = self.record_of(value).await;
+        let (said, text) = self
+            .say(news, value, note, record.as_ref(), ToldTo::Message)
+            .await?;
+        let mut blocks = vec![PostBlock::Markdown(said.into_string())];
+        if let Some(record) = &record {
+            blocks.push(PostBlock::Buttons(vec![link_button(&record.notes_url)]));
+        }
+        Ok((blocks, text))
+    }
+
+    /// The record of the note a message asked about; none when it cannot be read.
+    pub(super) async fn record_of(&self, value: &PublicNoteApprovalValue) -> Option<Record> {
+        match self
             .read_record(value.kind, value.project_id, value.record_id)
             .await
         {
             Ok(record) => record,
             Err(error) => {
-                tracing::warn!(project_id = %value.project_id, note_id = %value.note_id, %error, "Public note approval: could not name the record of a public note for its chat messages");
+                tracing::warn!(project_id = %value.project_id, note_id = %value.note_id, %error, "Public note approval: could not name the record of a public note for a chat");
                 None
             }
-        };
+        }
+    }
+
+    /// `news` of the note `value`'s message asked about, with who decided it and whom it waits
+    /// for now, and the line its notification shows.
+    pub(super) async fn say(
+        &self,
+        news: &News<'_>,
+        value: &PublicNoteApprovalValue,
+        note: Option<&Note>,
+        record: Option<&Record>,
+        to: ToldTo,
+    ) -> Result<(MarkdownText, &'static str), AskError> {
         let (user_id, at) = news.decision();
         let name = match user_id {
             Some(id) => match self.names_in_project(value.project_id, &[id]).await {
@@ -632,17 +699,8 @@ impl PublicNoteAsks {
             }
             _ => MarkdownText::default(),
         };
-        let (said, text) = news.said(
-            value,
-            record.as_ref(),
-            &by_and_when(name.as_deref(), at),
-            waiting_for,
-        );
-        let mut blocks = vec![PostBlock::Markdown(said.into_string())];
-        if let Some(record) = &record {
-            blocks.push(PostBlock::Buttons(vec![link_button(&record.notes_url)]));
-        }
-        Ok((blocks, text))
+        let by = by_and_when(name.as_deref(), at);
+        Ok(news.said(value, record, &by, waiting_for, to))
     }
 
     /// Takes a copy out of the table: whether this pass took it. One that cannot be taken is
@@ -751,18 +809,18 @@ mod tests {
     fn decided(step_id: &str) -> Decision {
         Decision {
             step_id: Some(step_id.to_string()),
+            step_name: None,
             user_id: BEN,
             at: None,
+            said: None,
         }
     }
 
     fn round(approvals: Vec<Decision>) -> Round {
         Round {
             submitted_at: SENT_AT.to_string(),
-            submitted_by_user_id: Some(ANA),
             approvals,
-            rejection: None,
-            published_at: None,
+            ..Round::starting(DateTime::UNIX_EPOCH, Some(ANA))
         }
     }
 
@@ -800,6 +858,9 @@ mod tests {
             state,
             is_edit: state != NoteState::WaitingForApproval && state != NoteState::Rejected,
             text: "Checkout is slow.".to_string(),
+            pending: None,
+            version: None,
+            created_by_user_id: Some(ANA),
             round,
             waiting: None,
             columns: ApprovalColumns::default(),
@@ -1013,10 +1074,37 @@ mod tests {
             } else {
                 MarkdownText::default()
             };
-            let (markdown, notification) =
-                news.said(&asked(is_edit), Some(&record), &by, waiting_for);
+            let (markdown, notification) = news.said(
+                &asked(is_edit),
+                Some(&record),
+                &by,
+                waiting_for,
+                ToldTo::Message,
+            );
             assert_eq!(markdown.as_str(), said);
             assert_eq!(notification, text);
+        }
+
+        // Whoever pressed a button is told that it did nothing, and to read what changed.
+        for (news, said) in [
+            (&approved, format!(r"✅ This public note on {link} was already approved by **Ca\*rol**. It is published on status pages.")),
+            (&News::Rejected(&given), format!(r"↩️ This public note on {link} was already rejected by **Ca\*rol**. It is not published.")),
+            (&News::PublishedWithoutApproval, format!("📄 This public note on {link} was published without approval, so nothing was decided: public notes no longer need approval.")),
+            (&News::NoLongerWaits, format!("This public note on {link} no longer waits for approval, so nothing was decided.")),
+            (&News::SentAgain, format!("📝 This public note on {link} was sent for approval again after you were asked about it, so nothing was decided. Read it as it is now in OneUptime before you decide.")),
+            (&News::Changed, format!("📝 This public note on {link} changed after you were asked about it, so nothing was decided. Read it as it is now in OneUptime before you decide.")),
+            (&step_approved, format!(r"✅ This public note on {link} was already approved for step 1 of 2 (Team 1) by **Ca\*rol**. It waits for step 2 of 2 (Legal): Bob.")),
+            (&News::StepsChanged, format!("The approval steps of this public note on {link} changed after you were asked about it, so nothing was decided. It waits for step 2 of 2 (Legal): Bob.")),
+        ] {
+            let waiting_for = if news.says_who_is_next() {
+                waits()
+            } else {
+                MarkdownText::default()
+            };
+            let value = asked(false);
+            let (markdown, _) =
+                news.said(&value, Some(&record), &by, waiting_for, ToldTo::Press);
+            assert_eq!(markdown.as_str(), said);
         }
 
         // The record is gone too, or cannot be read.
@@ -1028,7 +1116,13 @@ mod tests {
                 "This public note on the incident no longer waits for approval.",
             ),
         ] {
-            let (markdown, _) = news.said(&asked(false), None, &nobody, MarkdownText::default());
+            let (markdown, _) = news.said(
+                &asked(false),
+                None,
+                &nobody,
+                MarkdownText::default(),
+                ToldTo::Message,
+            );
             assert_eq!(markdown.as_str(), said);
         }
     }

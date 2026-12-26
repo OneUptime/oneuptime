@@ -21,10 +21,8 @@ use ou_domain_incidents::schedule_math::{
 use ou_domain_incidents::state::{
     CallSummaryStatus, DomainError, FeedItemRecord, HolidayCalendarRecord, IncidentsStore,
     MonitorSummary, NoteKind, OnCallScheduleRecord, OnCallStore, PagingLadderStep,
-    PostmortemActionItemRecord, PrivacyScope, PublicNoteApprovalPolicy,
-    PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus,
-    PublicNoteApprovalStepRecord, StateDefinition, StateTimelineRecordKind, StateTimelineRow,
-    StoredScheduleLayer, StoredScheduleLayerUser,
+    PostmortemActionItemRecord, PrivacyScope, StateDefinition, StateTimelineRecordKind,
+    StateTimelineRow, StoredScheduleLayer, StoredScheduleLayerUser,
 };
 use ou_domain_incidents::twilio::TwilioAccountSource;
 use serde_json::{json, Value};
@@ -827,7 +825,6 @@ const ITEM_1: &str = "f1a2b3c4-d5e6-4f7a-8b9c-0d1e2f3a4b5c";
 const ITEM_2: &str = "f2a3b4c5-d6e7-4f8a-9b0c-1d2e3f4a5b6c";
 const ITEM_3: &str = "f3a4b5c6-d7e8-4f9a-8b1c-2d3e4f5a6b7c";
 const CALL: &str = "f4a5b6c7-d8e9-4fab-9b2c-3d4e5f6a7b8c";
-const PUBLIC_NOTE: &str = "f5a6b7c8-d9ea-4fbb-8b3c-4d5e6f7a8b9c";
 
 /// The posts of what OneUptime AI read in a call, as `CallSummaryPosts.toValue` keeps them
 /// (run under jest in `packages/Common`): a Slack message it can take back, a Microsoft
@@ -855,9 +852,9 @@ async fn call_columns(
     .await?)
 }
 
-/// An incident's action items, calls and public note approvals are kept as Node keeps them.
+/// An incident's action items and calls are kept as Node keeps them.
 #[tokio::test]
-async fn an_incident_s_action_items_calls_and_approvals_are_node_s() -> TestResult {
+async fn an_incident_s_action_items_and_calls_are_node_s() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(database().await?);
     node_writes_a_project(&pool).await?;
     node_writes_an_incident(&pool).await?;
@@ -957,94 +954,6 @@ async fn an_incident_s_action_items_calls_and_approvals_are_node_s() -> TestResu
     store.upsert_video_call(removed).await?;
     let (status, _, posts) = call_columns(&pool).await?;
     assert_eq!((status.as_deref(), posts), (Some("Pending"), None));
-
-    // Only a public note is approved.
-    let step = |order: u32, name: &str, user: &str| PublicNoteApprovalPolicyStep {
-        id: None,
-        order,
-        name: name.to_string(),
-        approver_user_ids: vec![user.to_string()],
-        approver_team_ids: Vec::new(),
-    };
-    let policy = PublicNoteApprovalPolicy {
-        project_id: PROJECT.to_string(),
-        is_enabled: true,
-        steps: vec![step(1, "Comms", ADA), step(2, "Legal", GRACE)],
-    };
-    let only_public = Err(DomainError::BadData(
-        "Only public notes are approved.".to_string(),
-    ));
-    assert_eq!(
-        store
-            .upsert_approval_policy(NoteKind::IncidentInternalNote, policy.clone())
-            .await,
-        only_public
-    );
-    store
-        .upsert_approval_policy(NoteKind::IncidentPublicNote, policy)
-        .await?;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "IncidentPublicNote" ("_id", "projectId", "incidentId", "note", "isPublished",
-               "approvalStatus", "version", "createdByActorType", "createdByUserId", "createdAt", "updatedAt")
-           VALUES ('{PUBLIC_NOTE}', '{PROJECT}', '{INCIDENT}', 'We are on it.', false, 'WaitingForApproval',
-               1, 'User', '{INVITED}', now(), now())"#
-    )))
-    .execute(&pool)
-    .await?;
-    let decided = |order: u32,
-                   status: &str,
-                   user: &str,
-                   text: &str,
-                   hour: u32|
-     -> Result<PublicNoteApprovalStepRecord, Box<dyn std::error::Error>> {
-        Ok(PublicNoteApprovalStepRecord {
-            step_id: None,
-            order,
-            status: status.to_string(),
-            decided_by_user_id: Some(user.to_string()),
-            text: Some(text.to_string()),
-            decided_at: Some(at(2026, 6, 1, hour)?),
-        })
-    };
-    let mut request = PublicNoteApprovalRequestRecord {
-        id: PUBLIC_NOTE.to_string(),
-        project_id: PROJECT.to_string(),
-        note_kind: NoteKind::IncidentInternalNote,
-        note_id: PUBLIC_NOTE.to_string(),
-        status: PublicNoteApprovalStatus::Rejected,
-        current_step_order: 2,
-        step_records: vec![
-            decided(1, "Rejected", ADA, "Not yet.", 11)?,
-            decided(1, "Approved", ADA, "Fine now.", 12)?,
-            decided(2, "Rejected", GRACE, "Not our words.", 13)?,
-        ],
-        submitted_by_user_id: Some(INVITED.to_string()),
-    };
-    assert_eq!(
-        store.upsert_approval_request(request.clone()).await,
-        only_public
-    );
-    // Rejected again: Node keeps the round since the note was sent again, which ends in the
-    // last rejection.
-    request.note_kind = NoteKind::IncidentPublicNote;
-    store.upsert_approval_request(request).await?;
-    let read = store
-        .get_approval_request(NoteKind::IncidentPublicNote, PUBLIC_NOTE)
-        .await?
-        .ok_or("no request")?;
-    assert_eq!(read.status, PublicNoteApprovalStatus::Rejected);
-    let records: Vec<(u32, &str, Option<&str>)> = read
-        .step_records
-        .iter()
-        .map(|r| (r.order, r.status.as_str(), r.text.as_deref()))
-        .collect();
-    assert_eq!(
-        records,
-        [
-            (1, "Approved", Some("Fine now.")),
-            (2, "Rejected", Some("Not our words."))
-        ]
-    );
     Ok(())
 }
 

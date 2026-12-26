@@ -2,13 +2,14 @@
 //! for and whom that step asks (Node's `PublicNoteApproval`, `PublicNoteApprovalPolicy` and
 //! `PublicNoteApprovalFeed.waitingFor`).
 
-use super::{AskError, PublicNoteAsks};
+use super::{table_named, AskError, PublicNoteAsks};
 use crate::policy_runs::shift_materializer::{people_in_project, FALLBACK_USER_NAME};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
-use ou_db_pg::{find_table, DbError, InteractionProps, PgRow};
+use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_notifications::public_note_approval::PublicNoteKind;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -24,7 +25,9 @@ pub(super) struct Host {
     label: &'static str,
     /// The record without its name: "the incident".
     pub(super) noun: &'static str,
-    event_type: WorkspaceEventType,
+    pub(super) event_type: WorkspaceEventType,
+    /// The project's switch that asks for the approval of such notes.
+    switch_column: &'static str,
     /// The column that names the note where whom it asked is kept (`PublicNoteApprovalRequest`,
     /// `WorkspacePublicNoteApprovalMessage`).
     pub(super) note_column: &'static str,
@@ -41,6 +44,7 @@ pub(super) const fn host_of(kind: PublicNoteKind) -> &'static Host {
             label: "Incident",
             noun: "incident",
             event_type: WorkspaceEventType::Incident,
+            switch_column: "requireApprovalForIncidentPublicNotes",
             note_column: "incidentPublicNoteId",
         },
         PublicNoteKind::IncidentEpisode => &Host {
@@ -51,6 +55,7 @@ pub(super) const fn host_of(kind: PublicNoteKind) -> &'static Host {
             label: "Episode",
             noun: "incident episode",
             event_type: WorkspaceEventType::IncidentEpisode,
+            switch_column: "requireApprovalForIncidentPublicNotes",
             note_column: "incidentEpisodePublicNoteId",
         },
         PublicNoteKind::ScheduledMaintenance => &Host {
@@ -61,24 +66,38 @@ pub(super) const fn host_of(kind: PublicNoteKind) -> &'static Host {
             label: "Scheduled Maintenance",
             noun: "maintenance event",
             event_type: WorkspaceEventType::ScheduledMaintenance,
+            switch_column: "requireApprovalForScheduledMaintenancePublicNotes",
             note_column: "scheduledMaintenancePublicNoteId",
         },
     }
 }
 
-/// Where a note, or its edit, is in its approval (`PublicNoteApprovalState`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NoteState {
+/// Where a public note, or its edit, is in its approval (`PublicNoteApprovalState`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum NoteState {
+    /// Not on status pages: it waits for an approver.
     WaitingForApproval,
+    /// Not on status pages: an approver said no.
     Rejected,
+    /// On status pages; an edit of it waits for an approver.
     EditWaitingForApproval,
+    /// On status pages; an edit of it was rejected.
     EditRejected,
+    /// On status pages, with nothing waiting.
     Published,
 }
 
 impl NoteState {
+    /// Where the note `row` holds is; the row has its `isPublished` and `approvalStatus`.
+    pub(crate) fn of_row(row: &PgRow) -> Self {
+        Self::of(
+            row.get("isPublished").and_then(Value::as_bool),
+            row.get("approvalStatus").and_then(Value::as_str),
+        )
+    }
+
     /// `PublicNoteApproval.getState`.
-    fn of(is_published: Option<bool>, status: Option<&str>) -> Self {
+    pub(super) fn of(is_published: Option<bool>, status: Option<&str>) -> Self {
         match (is_published, status) {
             (Some(false), Some("Rejected")) => Self::Rejected,
             (Some(false), _) => Self::WaitingForApproval,
@@ -88,7 +107,8 @@ impl NoteState {
         }
     }
 
-    pub(super) fn is_waiting(self) -> bool {
+    /// Whether it waits for an approver.
+    pub fn is_waiting(self) -> bool {
         matches!(
             self,
             Self::WaitingForApproval | Self::EditWaitingForApproval
@@ -98,47 +118,40 @@ impl NoteState {
     pub(super) fn is_rejected(self) -> bool {
         matches!(self, Self::Rejected | Self::EditRejected)
     }
+
+    /// Whether the note is on status pages, where it stays while an edit of it waits.
+    pub(crate) fn is_published(self) -> bool {
+        !matches!(self, Self::WaitingForApproval | Self::Rejected)
+    }
+
+    /// Whether it is an edit of a published note that waits or was rejected.
+    pub(crate) fn is_of_edit(self) -> bool {
+        matches!(self, Self::EditWaitingForApproval | Self::EditRejected)
+    }
 }
 
-/// Who decided a step of a round, and when.
+/// Who decided a step of a round, when, and what they said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Decision {
     /// The step it was decided for; an approval always names one.
     pub(super) step_id: Option<String>,
+    /// What the step was called then.
+    pub(super) step_name: Option<String>,
     pub(super) user_id: Uuid,
     /// None when the moment kept cannot be read.
     pub(super) at: Option<DateTime<Utc>>,
+    /// What an approver said to it, or why the note was rejected.
+    pub(super) said: Option<String>,
 }
+
+/// The keys an approval and a rejection keep what was said under, and the moment of one that an
+/// earlier version of this server wrote for a press in a chat.
+const APPROVAL_KEYS: (&str, &str) = ("comment", "approvedAt");
+const REJECTION_KEYS: (&str, &str) = ("reason", "rejectedAt");
 
 impl Decision {
-    /// The decision `value` keeps, its moment under `at` - or under `at_in_chat`, as one made
-    /// from a chat is written.
-    fn read(value: &Value, at_in_chat: &str) -> Option<Self> {
-        let text = |key: &str| value.get(key).and_then(Value::as_str);
-        Some(Self {
-            step_id: text("stepId")
-                .filter(|id| !id.is_empty())
-                .map(str::to_string),
-            user_id: Uuid::try_parse(text("userId")?).ok()?,
-            at: text("at").or_else(|| text(at_in_chat)).and_then(moment),
-        })
-    }
-}
-
-/// The round of approval a note is in (`PublicNoteApprovalRound`): when it was sent, which tells
-/// it apart from the rounds before, and what was decided since.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Round {
-    pub(super) submitted_at: String,
-    pub(super) submitted_by_user_id: Option<Uuid>,
-    pub(super) approvals: Vec<Decision>,
-    pub(super) rejection: Option<Decision>,
-    pub(super) published_at: Option<DateTime<Utc>>,
-}
-
-impl Round {
-    /// `PublicNoteApproval.readRound`: none for a note that was never sent for approval.
-    fn read(value: &Value) -> Option<Self> {
+    /// The decision `value` keeps.
+    fn read(value: &Value, (said, at_in_chat): (&str, &str)) -> Option<Self> {
         let text = |key: &str| {
             value
                 .get(key)
@@ -146,23 +159,157 @@ impl Round {
                 .filter(|text| !text.is_empty())
         };
         Some(Self {
+            step_id: text("stepId").map(str::to_string),
+            step_name: text("stepName").map(str::to_string),
+            user_id: Uuid::try_parse(text("userId")?).ok()?,
+            at: text("at").or_else(|| text(at_in_chat)).and_then(moment),
+            said: text(said).map(str::to_string),
+        })
+    }
+
+    /// The decision as Node keeps it.
+    fn to_json(&self, (said, _): (&str, &str)) -> Value {
+        let at = self.at.map(iso);
+        let given = [
+            ("stepId", self.step_id.as_deref()),
+            ("stepName", self.step_name.as_deref()),
+            ("at", at.as_deref()),
+            (said, self.said.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| Some((key.to_string(), json!(value?))));
+        let mut decision: Map<String, Value> = given.collect();
+        decision.insert("userId".to_string(), json!(self.user_id));
+        Value::Object(decision)
+    }
+}
+
+/// The round of approval a note is in (`PublicNoteApprovalRound`): when it was sent, which tells
+/// it apart from the rounds before, and what was decided since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Round {
+    pub(super) submitted_at: String,
+    pub(super) submitted_by_user_id: Option<Uuid>,
+    /// It is of an edit of a published note.
+    pub(crate) is_edit: bool,
+    /// Whoever edited the note wants subscribers told of the edit once it is approved.
+    pub(crate) notify_subscribers_of_edit: bool,
+    /// Whoever wrote the note chose the time it shows.
+    pub(crate) keep_posted_at: bool,
+    pub(super) approvals: Vec<Decision>,
+    pub(super) rejection: Option<Decision>,
+    pub(super) published_at: Option<DateTime<Utc>>,
+    /// The approval the note had before its edit was sent: `{ status, round }`, as its columns
+    /// held them.
+    pub(crate) before: Option<Value>,
+}
+
+impl Round {
+    /// One sent `now` by `submitted_by_user_id` (`PublicNoteApproval.startRound`).
+    pub(crate) fn starting(now: DateTime<Utc>, submitted_by_user_id: Option<Uuid>) -> Self {
+        Self {
+            submitted_at: iso(now),
+            submitted_by_user_id,
+            is_edit: false,
+            notify_subscribers_of_edit: false,
+            keep_posted_at: false,
+            approvals: Vec::new(),
+            rejection: None,
+            published_at: None,
+            before: None,
+        }
+    }
+
+    /// The next one, of the note sent as it is by `submitted_by_user_id`: nothing is decided in it
+    /// yet, and what was chosen for the note stands.
+    pub(crate) fn sent_again(
+        &self,
+        now: DateTime<Utc>,
+        submitted_by_user_id: Option<Uuid>,
+    ) -> Self {
+        Self {
+            is_edit: self.is_edit,
+            notify_subscribers_of_edit: self.notify_subscribers_of_edit,
+            keep_posted_at: self.keep_posted_at,
+            before: self.before.clone(),
+            ..Self::starting(now, submitted_by_user_id)
+        }
+    }
+
+    /// `PublicNoteApproval.readRound`: none for a note that was never sent for approval.
+    pub(crate) fn read(value: &Value) -> Option<Self> {
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+        };
+        let is = |key: &str| value.get(key) == Some(&Value::Bool(true));
+        Some(Self {
             submitted_at: text("submittedAt")?.to_string(),
             submitted_by_user_id: text("submittedByUserId").and_then(|id| Uuid::try_parse(id).ok()),
+            is_edit: is("isEdit"),
+            notify_subscribers_of_edit: is("notifySubscribersOfEdit"),
+            keep_posted_at: is("keepPostedAt"),
             approvals: value
                 .get("approvals")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(|given| Decision::read(given, "approvedAt"))
+                .filter_map(|given| Decision::read(given, APPROVAL_KEYS))
                 .filter(|given| given.step_id.is_some())
                 .collect(),
             // A rejection made from a chat is written as `rejected`.
             rejection: ["rejection", "rejected"]
                 .into_iter()
                 .filter_map(|key| value.get(key))
-                .find_map(|rejection| Decision::read(rejection, "rejectedAt")),
+                .find_map(|rejection| Decision::read(rejection, REJECTION_KEYS)),
             published_at: text("publishedAt").and_then(moment),
+            before: value
+                .get("before")
+                .filter(|before| before.is_object())
+                .cloned(),
         })
+    }
+
+    /// The round as both servers keep it (`PublicNoteApproval.toJSON`).
+    pub(crate) fn to_json(&self) -> Value {
+        let approvals: Vec<Value> = self
+            .approvals
+            .iter()
+            .map(|given| given.to_json(APPROVAL_KEYS))
+            .collect();
+        let mut round = Map::from_iter([
+            ("submittedAt".to_string(), json!(self.submitted_at)),
+            ("isEdit".to_string(), json!(self.is_edit)),
+            ("approvals".to_string(), Value::Array(approvals)),
+        ]);
+        let rejection = self.rejection.as_ref();
+        for (key, value) in [
+            (
+                "submittedByUserId",
+                self.submitted_by_user_id.map(|id| json!(id)),
+            ),
+            (
+                "notifySubscribersOfEdit",
+                (self.is_edit && self.notify_subscribers_of_edit).then_some(json!(true)),
+            ),
+            (
+                "keepPostedAt",
+                (!self.is_edit && self.keep_posted_at).then_some(json!(true)),
+            ),
+            (
+                "rejection",
+                rejection.map(|rejection| rejection.to_json(REJECTION_KEYS)),
+            ),
+            ("publishedAt", self.published_at.map(|at| json!(iso(at)))),
+            ("before", self.before.clone()),
+        ] {
+            if let Some(value) = value {
+                round.insert(key.to_string(), value);
+            }
+        }
+        Value::Object(round)
     }
 
     /// The approval `step_id` gave in this round.
@@ -174,6 +321,10 @@ impl Round {
                 .is_some_and(|id| id.eq_ignore_ascii_case(step_id))
         })
     }
+}
+
+pub(super) fn iso(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 fn moment(text: &str) -> Option<DateTime<Utc>> {
@@ -333,6 +484,11 @@ pub(super) struct Note {
     /// What an approver is asked about: the edit that waits, for a note that is published, else
     /// the note (`PublicNoteApprovalEngine.getTextToApprove`).
     pub(super) text: String,
+    /// The edit that waits, or was rejected.
+    pub(super) pending: Option<String>,
+    /// Which writing of the note this is: a decision is held to it.
+    pub(super) version: Option<i32>,
+    pub(super) created_by_user_id: Option<Uuid>,
     pub(super) round: Option<Round>,
     /// What it waits for; none for a note that does not wait, or that names no round.
     pub(super) waiting: Option<Waiting>,
@@ -363,6 +519,29 @@ fn number_of(row: &PgRow, host: &Host) -> String {
     }
 }
 
+/// Whether the project asks for its public notes of `kind` to be approved
+/// (`PublicNoteApprovalPolicy.isRequired`).
+pub(crate) async fn is_approval_required(
+    service: &PgService,
+    kind: PublicNoteKind,
+    project_id: &str,
+) -> Result<bool, DbError> {
+    let Ok(project_id) = Uuid::parse_str(project_id) else {
+        return Ok(false);
+    };
+    let (projects, switch) = (table_named("Project")?, host_of(kind).switch_column);
+    let select = Map::from_iter([(switch.to_string(), json!(true))]);
+    let project = service
+        .find_one_by_id(
+            projects,
+            project_id,
+            Some(&select),
+            &InteractionProps::root(),
+        )
+        .await?;
+    Ok(project.is_some_and(|project| project.get(switch) == Some(&json!(true))))
+}
+
 impl PublicNoteAsks {
     /// The note as it is now; none when it is gone.
     pub(super) async fn read_note(
@@ -378,10 +557,12 @@ impl PublicNoteAsks {
             Option<bool>,
             Option<String>,
             Option<Value>,
+            Option<i32>,
+            Option<Uuid>,
         );
         let row: Option<NoteRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             r#"SELECT "projectId", "{record}", "note", "pendingNote", "isPublished",
-                      "approvalStatus", "approval"
+                      "approvalStatus", "approval", "version", "createdByUserId"
                FROM "{table}"
                WHERE "_id" = $1 AND "deletedAt" IS NULL
                  AND "projectId" IS NOT NULL AND "{record}" IS NOT NULL"#,
@@ -391,10 +572,11 @@ impl PublicNoteAsks {
         .bind(note_id)
         .fetch_optional(&self.0.pool)
         .await?;
-        let Some((project_id, record_id, note, pending, is_published, status, approval)) = row
-        else {
+        let Some(row) = row else {
             return Ok(None);
         };
+        let (project_id, record_id, note, pending, is_published, status, approval, version, by) =
+            row;
         let state = NoteState::of(is_published, status.as_deref());
         let is_edit = is_published != Some(false);
         let round = approval.as_ref().and_then(Round::read);
@@ -412,9 +594,13 @@ impl PublicNoteAsks {
             state,
             is_edit,
             text: pending
+                .clone()
                 .filter(|text| is_edit && !text.is_empty())
                 .or(note)
                 .unwrap_or_default(),
+            pending,
+            version,
+            created_by_user_id: by,
             round,
             waiting,
             columns: ApprovalColumns {
@@ -427,7 +613,7 @@ impl PublicNoteAsks {
 
     /// The project's steps for `kind`, in their order, which of them a note in `round` waits
     /// for, and whom that step asks.
-    async fn read_waiting(
+    pub(super) async fn read_waiting(
         &self,
         kind: PublicNoteKind,
         project_id: Uuid,
@@ -486,7 +672,7 @@ impl PublicNoteAsks {
 
     /// Who is on each of these teams of the project now (`PublicNoteApprovalPolicy
     /// .getTeamMemberIds`), by team: nobody who was only invited.
-    async fn read_team_members(
+    pub(super) async fn read_team_members(
         &self,
         project_id: Uuid,
         team_ids: &[Uuid],
@@ -537,22 +723,28 @@ impl PublicNoteAsks {
             .build())
     }
 
+    /// What these teams are called; nothing of one that is gone.
+    pub(super) async fn team_names(
+        &self,
+        team_ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, String>, sqlx::Error> {
+        if team_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let teams: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"SELECT "_id", "name" FROM "Team"
+               WHERE "_id" = ANY($1) AND "deletedAt" IS NULL AND "name" <> ''"#,
+        )
+        .bind(team_ids)
+        .fetch_all(&self.0.pool)
+        .await?;
+        Ok(teams.into_iter().collect())
+    }
+
     /// Whom a step names: its people, as the project names them, then its teams.
     async fn names_on(&self, project_id: Uuid, step: &Step) -> Result<Vec<String>, AskError> {
         let people = self.names_in_project(project_id, &step.user_ids).await?;
-        let teams: HashMap<Uuid, String> = if step.team_ids.is_empty() {
-            HashMap::new()
-        } else {
-            sqlx::query_as::<_, (Uuid, String)>(
-                r#"SELECT "_id", "name" FROM "Team"
-                   WHERE "_id" = ANY($1) AND "deletedAt" IS NULL AND "name" <> ''"#,
-            )
-            .bind(&step.team_ids)
-            .fetch_all(&self.0.pool)
-            .await?
-            .into_iter()
-            .collect()
-        };
+        let teams = self.team_names(&step.team_ids).await?;
         Ok(step
             .user_ids
             .iter()
@@ -593,9 +785,7 @@ impl PublicNoteAsks {
         record_id: Uuid,
     ) -> Result<Option<Record>, AskError> {
         let host = host_of(kind);
-        let table = find_table(host.record_table).ok_or_else(|| {
-            DbError::Database(format!("No table is named {}.", host.record_table))
-        })?;
+        let table = table_named(host.record_table)?;
         let select: Map<String, Value> = ["title", host.number_column, host.prefixed_number_column]
             .into_iter()
             .map(|column| (column.to_string(), json!(true)))
@@ -645,18 +835,18 @@ mod tests {
 
     fn round(approved: &[(&str, Uuid)]) -> Round {
         Round {
-            submitted_at: "2026-06-01T10:00:00.000Z".to_string(),
-            submitted_by_user_id: Some(ANA),
             approvals: approved
                 .iter()
                 .map(|(step_id, user_id)| Decision {
                     step_id: Some((*step_id).to_string()),
+                    step_name: None,
                     user_id: *user_id,
                     at: None,
+                    said: None,
                 })
                 .collect(),
-            rejection: None,
-            published_at: None,
+            submitted_at: "2026-06-01T10:00:00.000Z".to_string(),
+            ..Round::starting(DateTime::<Utc>::MIN_UTC, Some(ANA))
         }
     }
 
@@ -737,6 +927,19 @@ mod tests {
             "rejected": { "userId": CAM.to_string(), "rejectedAt": "2026-06-01T12:00:00.000Z", "reason": "No." },
         });
         assert_eq!(Round::read(&chat), read);
+        // Written again, it is as Node writes it.
+        let written = read.map(|round| round.to_json()).unwrap_or_default();
+        assert_eq!(
+            written,
+            json!({
+                "submittedAt": "2026-06-01T10:00:00.000Z",
+                "submittedByUserId": ANA,
+                "isEdit": false,
+                "publishedAt": "2026-06-01T12:00:00.000Z",
+                "approvals": [{ "stepId": "1", "userId": BEN, "at": "2026-06-01T11:00:00.000Z" }],
+                "rejection": { "userId": CAM, "at": "2026-06-01T12:00:00.000Z", "reason": "No." },
+            })
+        );
         for unsent in [json!(null), json!({}), json!({ "submittedAt": "" })] {
             assert_eq!(Round::read(&unsent), None, "{unsent}");
         }
