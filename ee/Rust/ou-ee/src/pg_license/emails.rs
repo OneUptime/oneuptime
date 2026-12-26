@@ -12,7 +12,7 @@ use crate::license::{
     LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
 };
 use crate::license_hooks::mask_license_key;
-use crate::marketplace::{classify_marketplace_license, SelfHostedUsageState};
+use crate::marketplace::classify_marketplace_license;
 use crate::pg_billing::BillingMailer;
 use crate::server::or_logged;
 use async_trait::async_trait;
@@ -1028,12 +1028,7 @@ impl LicenseInputsLoader for PgLicenseStore {
         let configured = self.env_cfg.read().configured_marketplace?;
         let state = self.marketplace_state.read();
         let billing = state.as_ref().filter(|s| s.marketplace() == configured)?;
-        let usage = SelfHostedUsageState {
-            verified_at: billing.verified_at(),
-            refused_at: billing.refused_at(),
-            ..SelfHostedUsageState::default()
-        };
-        Some(classify_marketplace_license(&usage, now))
+        Some(classify_marketplace_license(billing, now))
     }
 }
 
@@ -1108,7 +1103,10 @@ pub fn to_app_license_snapshot(
         features,
         environment,
         token_source,
-        message: license_reason_message(snapshot.reason.as_deref(), snapshot.status),
+        message: snapshot
+            .message
+            .clone()
+            .or_else(|| license_reason_message(snapshot.reason.as_deref(), snapshot.status)),
         marketplace: is_marketplace.then_some(marketplace).flatten(),
     }
 }
