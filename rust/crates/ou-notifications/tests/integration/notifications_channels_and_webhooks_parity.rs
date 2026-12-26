@@ -16,7 +16,7 @@
 //!   and `MailService` recording real `serverSendingHealth` & `ProjectSMTPConfig.sendingHealth`.
 use crate::router_support::{
     get_with_headers, post_json, post_json_with_headers, router, send, FakeProvider,
-    RecordingMailTransport, TestAuthFixture, TestResult,
+    RecordedAnswers, RecordingMailTransport, TestAuthFixture, TestResult,
 };
 use async_trait::async_trait;
 use axum::body::Body;
@@ -1152,6 +1152,7 @@ async fn callbacks_amd_gateway_whatsapp_email_events_sinch_azure_and_slack_route
         ..NotificationRouterState::default()
     }
     .with_pg_stores(pool.clone(), Arc::clone(&service), None);
+    let domain = RecordedAnswers::acknowledging(&state.keypad_answers);
     state
         .alt_callback_secrets
         .sinch_voice_apps
@@ -1329,7 +1330,7 @@ async fn callbacks_amd_gateway_whatsapp_email_events_sinch_azure_and_slack_route
             .await?;
     assert_eq!(email_status, "Bounced");
 
-    // 5. Sinch `pie` DTMF "1" acknowledges timeline and returns hangup instruction
+    // 5. Sinch `pie` DTMF "1" has the page acknowledged and returns hangup instruction
     let sinch_path = "/api/notification/call/sinch-voice-callback";
     let sinch_body = json!({
         "event": "pie",
@@ -1368,18 +1369,9 @@ async fn callbacks_amd_gateway_whatsapp_email_events_sinch_azure_and_slack_route
     );
     let sinch_json = sinch_resp.json()?;
     assert_eq!(sinch_json["action"]["name"], "hangup");
-    let sinch_ack: bool = sqlx::query_scalar(
-        r#"SELECT "isAcknowledged" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
-    )
-    .bind(sinch_tl_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(
-        sinch_ack,
-        "Sinch pie DTMF 1 must acknowledge on-call timeline"
-    );
+    assert_eq!(*domain.asked.lock(), [("acknowledge", sinch_tl_id)]);
 
-    // 6. Azure ACS `RecognizeCompleted` DTMF "one" acknowledges timeline & `CreateCallFailed` 486 marks Busy
+    // 6. Azure ACS `RecognizeCompleted` DTMF "one" has the page acknowledged & `CreateCallFailed` 486 marks Busy
     let azure_dtmf = post_json(
         &app,
         &format!("/api/notification/call/azure-acs-events/{azure_call_id}/tok-azure-1"),
@@ -1395,15 +1387,9 @@ async fn callbacks_amd_gateway_whatsapp_email_events_sinch_azure_and_slack_route
         "azure_dtmf: {}",
         azure_dtmf.text()
     );
-    let azure_ack: bool = sqlx::query_scalar(
-        r#"SELECT "isAcknowledged" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
-    )
-    .bind(azure_tl_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(
-        azure_ack,
-        "Azure RecognizeCompleted DTMF 'one' must acknowledge timeline"
+    assert_eq!(
+        *domain.asked.lock(),
+        [("acknowledge", sinch_tl_id), ("acknowledge", azure_tl_id)]
     );
 
     let azure_busy = post_json(

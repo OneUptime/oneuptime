@@ -2,15 +2,12 @@
 //! a digit pressed on an on-call page, and what became of an email.
 
 use chrono::{DateTime, Utc};
-use ou_db_pg::on_call_run_feed::OnCallRunFeedNews;
 use ou_db_pg::DbError;
 use sqlx::Row;
 use uuid::Uuid;
 
 use crate::email_log::clip_text;
-use crate::notification_records::{
-    record_keypad_answer, KeypadAnswer, KEYPAD_ACKNOWLEDGEMENT_MOVES_ON_FROM,
-};
+use crate::notification_records::KEYPAD_ACKNOWLEDGEMENT_MOVES_ON_FROM;
 use crate::sending_health::{
     record_server_sending_outcome, ServerSendingChannel, ServerSendingOutcome,
 };
@@ -115,141 +112,23 @@ impl PgNotificationDataStore {
         timeline_id: &str,
         digit: &str,
     ) -> Result<bool, DbError> {
-        let Ok(uuid) = parse_uuid(timeline_id) else {
+        let Ok(timeline_id) = parse_uuid(timeline_id) else {
             return Ok(false);
         };
-        let row = sqlx::query(
-            r#"
-            SELECT "userNotificationLogId", "onCallDutyPolicyExecutionLogId", "status"
-            FROM "UserOnCallLogTimeline"
-            WHERE "_id" = $1 AND "deletedAt" IS NULL
-            "#,
-        )
-        .bind(uuid)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        let Some(row) = row else {
-            return Ok(false);
-        };
-        let user_log_id: Option<Uuid> = row.get("userNotificationLogId");
-        let exec_log_id: Option<Uuid> = row.get("onCallDutyPolicyExecutionLogId");
-        let trimmed = digit.trim();
-        // The server's incidents domain answers it as a key pressed on Twilio's call: the
-        // notification, then the run and the record, credited to the person.
-        if let Some(answers) = self.keypad_answers.get() {
-            return match trimmed {
-                "1" => {
-                    answers
-                        .acknowledge(
-                            uuid,
-                            &KEYPAD_ACKNOWLEDGEMENT_MOVES_ON_FROM,
-                            "Acknowledged via phone keypad.",
-                        )
-                        .await
-                }
-                "2" => answers.pass_on(uuid).await,
-                _ => Ok(false),
-            };
+        match digit.trim() {
+            "1" => {
+                self.keypad_answers
+                    .answers()?
+                    .acknowledge(
+                        timeline_id,
+                        &KEYPAD_ACKNOWLEDGEMENT_MOVES_ON_FROM,
+                        "Acknowledged via phone keypad.",
+                    )
+                    .await
+            }
+            "2" => self.keypad_answers.answers()?.pass_on(timeline_id).await,
+            _ => Ok(false),
         }
-        if trimmed == "1" {
-            // Written through the records' service, so the run's chat message and the step's
-            // channel list are drawn again, as for a key pressed on Twilio's call.
-            let acknowledged = KeypadAnswer::Acknowledged { at: Utc::now() };
-            if !record_keypad_answer(
-                &self.service,
-                uuid,
-                acknowledged,
-                "Acknowledged via phone keypad.",
-            )
-            .await?
-            {
-                return Ok(false);
-            }
-            if let Some(uid) = user_log_id {
-                let _ = sqlx::query(
-                    r#"
-                    UPDATE "UserOnCallLog"
-                    SET "status" = 'Completed',
-                        "statusMessage" = 'Acknowledged via phone keypad.',
-                        "updatedAt" = NOW()
-                    WHERE "_id" = $1 AND "deletedAt" IS NULL
-                    "#,
-                )
-                .bind(uid)
-                .execute(&self.pool)
-                .await;
-            }
-            if let Some(eid) = exec_log_id {
-                let ended = sqlx::query(
-                    r#"
-                    UPDATE "OnCallDutyPolicyExecutionLog"
-                    SET "status" = 'Execution Completed',
-                        "acknowledgedAt" = COALESCE("acknowledgedAt", NOW()),
-                        "statusMessage" = 'Acknowledged via phone keypad.',
-                        "updatedAt" = NOW()
-                    WHERE "_id" = $1
-                      AND "deletedAt" IS NULL
-                      AND COALESCE("status", '') NOT IN (
-                        'Execution Completed',
-                        'Execution Completed - No One Notified'
-                      )
-                    "#,
-                )
-                .bind(eid)
-                .execute(&self.pool)
-                .await;
-                if matches!(ended, Ok(res) if res.rows_affected() > 0) {
-                    self.run_feed
-                        .tell_run(eid, OnCallRunFeedNews::StatusWritten)
-                        .await;
-                }
-            }
-            return Ok(true);
-        }
-        if trimmed == "2" {
-            let msg = "User passed the page on via phone keypad.";
-            if !record_keypad_answer(&self.service, uuid, KeypadAnswer::PassedOn, msg).await? {
-                return Ok(false);
-            }
-            if let Some(uid) = user_log_id {
-                let _ = sqlx::query(
-                    r#"
-                    UPDATE "UserOnCallLog"
-                    SET "status" = 'Passed On',
-                        "statusMessage" = $2,
-                        "updatedAt" = NOW()
-                    WHERE "_id" = $1 AND "deletedAt" IS NULL
-                    "#,
-                )
-                .bind(uid)
-                .bind(msg)
-                .execute(&self.pool)
-                .await;
-            }
-            if let Some(eid) = exec_log_id {
-                let _ = sqlx::query(
-                    r#"
-                    UPDATE "OnCallDutyPolicyExecutionLog"
-                    SET "status" = 'Executing',
-                        "statusMessage" = $2,
-                        "updatedAt" = NOW()
-                    WHERE "_id" = $1
-                      AND "deletedAt" IS NULL
-                      AND COALESCE("status", '') NOT IN (
-                        'Execution Completed',
-                        'Execution Completed - No One Notified'
-                      )
-                    "#,
-                )
-                .bind(eid)
-                .bind(msg)
-                .execute(&self.pool)
-                .await;
-            }
-            return Ok(true);
-        }
-        Ok(false)
     }
 
     pub(super) async fn record_email_delivery_event_impl(

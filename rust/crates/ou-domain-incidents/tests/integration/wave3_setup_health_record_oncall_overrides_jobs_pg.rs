@@ -36,7 +36,7 @@ use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::hooks::{
     register_model_hooks, IncidentsHookDeps, USER_OVERRIDE_TEAM_NO_TEAM_REFUSAL,
 };
-use ou_domain_incidents::paging_feed::PagingFeedDeps;
+use ou_domain_incidents::paging_feed::{PagingFeed, PagingFeedDeps};
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::record_on_call::{
     on_record_state_changed, reevaluate_waiting_runs_on_record_change_with_feed,
@@ -45,7 +45,7 @@ use ou_domain_incidents::record_on_call::{
 use ou_domain_incidents::register_executors;
 use ou_domain_incidents::setup_health::SetupHealthSettings;
 use ou_domain_incidents::state::{
-    IncidentsDomainState, IncidentsSharedParts, IncidentsStore, ManualClock, OnCallStore,
+    IncidentsDomainState, IncidentsSharedParts, IncidentsStore, ManualClock,
     ReferenceAiDraftProvider, ReferenceTranscriptProvider, UndeliveredNotificationDispatcher,
 };
 use ou_model_hooks::{
@@ -75,15 +75,16 @@ fn build_state_with_pg(
     settings: SetupHealthSettings,
 ) -> Arc<IncidentsDomainState> {
     let incidents_store: Arc<dyn IncidentsStore> = Arc::new(PgIncidentsStore::new(pool.clone()));
-    let oncall_store: Arc<dyn OnCallStore> = Arc::new(PgOnCallStore::new(
-        pool.clone(),
-        ENC_SECRET.to_string(),
-        None,
-    ));
+    let mut oncall_store = PgOnCallStore::new(pool.clone(), ENC_SECRET, None);
+    if let Some(service) = &service {
+        let dashboard = DashboardUrl::new(true, "oneuptime.test");
+        let feed = PagingFeed::new(pool.clone(), Arc::clone(service), dashboard);
+        oncall_store = oncall_store.with_paging_feed(feed);
+    }
     let state = IncidentsDomainState::new(
         resolver,
         incidents_store,
-        oncall_store,
+        Arc::new(oncall_store),
         Arc::new(ReferenceAiDraftProvider),
         Arc::new(ReferenceTranscriptProvider::default()),
         Arc::new(UndeliveredNotificationDispatcher),

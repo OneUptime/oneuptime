@@ -170,6 +170,7 @@ pub(crate) fn build_state(
     .with_live_subscriber_notifier(live_notifier)
     .with_workspace_cache(workspace_cache)
     .with_hooked_service(database.service())
+    .with_on_call_answers(database.keypad_answers())
     .with_auth_resolver(parts.resolver())
     .with_trial_gate(database.trial_gate())
     .with_form_workflow_runs(database.workflow_runs())

@@ -20,7 +20,10 @@ use ou_db_pg::{
 use ou_domain_incidents::escalation::{
     EscalationEngine, TriggeredRecordKind, PAGING_LEVEL_MESSAGE_START,
 };
-use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_domain_incidents::hooks::{
+    register_model_hooks, IncidentAnalyticsMilestone, IncidentsHookDeps, MeasuredRecordKind,
+    MeasurementAndAnalyticsSink,
+};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::paging_feed::PagingFeed;
@@ -173,6 +176,14 @@ impl Kind {
             "alertSeverityId"
         } else {
             "incidentSeverityId"
+        }
+    }
+
+    pub(crate) const fn state_column(self) -> &'static str {
+        if self.is_of_alerts() {
+            "currentAlertStateId"
+        } else {
+            "currentIncidentStateId"
         }
     }
 
@@ -351,6 +362,43 @@ impl MailTransports for Mailbox {
     }
 }
 
+/// The records whose metrics - how long they took to be acknowledged among them - were written
+/// anew.
+#[derive(Debug, Default)]
+pub(crate) struct Measured(Mutex<Vec<Uuid>>);
+
+impl Measured {
+    /// Those since it was last asked.
+    pub(crate) fn take(&self) -> Vec<Uuid> {
+        std::mem::take(&mut *self.0.lock())
+    }
+}
+
+#[async_trait]
+impl MeasurementAndAnalyticsSink for Measured {
+    async fn refresh_measurements_and_metrics(
+        &self,
+        _: &PgService,
+        _: MeasuredRecordKind,
+        _: Uuid,
+        records: &[Uuid],
+    ) {
+        self.0.lock().extend(records);
+    }
+
+    async fn record_incident_severity_change(&self, _: Uuid, _: Uuid, _: Uuid) {}
+
+    async fn record_incident_milestone_metric(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: IncidentAnalyticsMilestone,
+    ) {
+    }
+
+    async fn tombstone_deleted_records(&self, _: MeasuredRecordKind, _: Uuid, _: &[Uuid]) {}
+}
+
 fn mail_service(service: &Arc<PgService>, mail: &Mailbox) -> Arc<MailService> {
     let env = ServerEmailEnvironmentReading {
         is_set: true,
@@ -417,6 +465,7 @@ pub(crate) struct OnCallWorld {
     /// What the job that runs people's rules sends with.
     pub(crate) live: Arc<LiveNotificationDispatcher>,
     pub(crate) starter: Arc<RunStarter>,
+    pub(crate) measured: Arc<Measured>,
     /// What the crates below this one tell of the runs they write.
     pub(crate) run_feed: OnCallRunFeedRelay,
     /// The project's chats: a test that fills it sees what they are told.
@@ -560,6 +609,7 @@ impl OnCallWorld {
         let cache = Arc::new(LocalCacheBackend::new(500));
         let starter_relay = RunStarterRelay::default();
         let run_feed = OnCallRunFeedRelay::default();
+        let measured = Arc::new(Measured::default());
         let chats = WorkspaceMessagingRelay::new();
         let dashboard_url = dashboard.clone();
         let mut hooks = PgHookRegistry::new();
@@ -578,6 +628,9 @@ impl OnCallWorld {
                 .with_dashboard_url(dashboard.clone())
                 .with_workspace_messaging(chats.clone())
                 .with_run_starter(starter_relay.clone())
+                .with_measurement_and_analytics_sink(
+                    Arc::clone(&measured) as Arc<dyn MeasurementAndAnalyticsSink>
+                )
                 .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>),
         )?;
         let service_on = |pool: PgPool| {
@@ -644,6 +697,7 @@ impl OnCallWorld {
             pager,
             live,
             starter,
+            measured,
             run_feed,
             chats,
             run_messages,
@@ -1098,6 +1152,77 @@ impl OnCallWorld {
             }),
         )
         .await
+    }
+
+    /// Opens an episode of `member`, an incident or an alert, that names `policies`.
+    pub(crate) async fn open_episode_of(
+        &self,
+        member: Kind,
+        record: Uuid,
+        policies: &[Uuid],
+    ) -> TestResult<Uuid> {
+        let (kind, table, record_column) = if member.is_of_alerts() {
+            (Kind::AlertEpisode, "AlertEpisodeMember", "alertId")
+        } else {
+            (Kind::IncidentEpisode, "IncidentEpisodeMember", "incidentId")
+        };
+        let episode = self.open(kind, Severity::Critical, policies).await?;
+        let (_, episode_column, _) = kind.state_timeline();
+        let row = json!({
+            "projectId": PROJECT,
+            episode_column: episode,
+            record_column: record,
+        });
+        self.create_row(table, row).await?;
+        Ok(episode)
+    }
+
+    /// The state the record is in.
+    pub(crate) async fn state_of(&self, kind: Kind, record: Uuid) -> TestResult<Option<Uuid>> {
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "{}" FROM "{}" WHERE "_id" = $1"#,
+            kind.state_column(),
+            kind.table()
+        )))
+        .bind(record)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Whom each move of the record to `state` is credited to.
+    pub(crate) async fn moved_by(
+        &self,
+        kind: Kind,
+        record: Uuid,
+        state: State,
+    ) -> TestResult<Vec<Option<Uuid>>> {
+        let (table, record_column, state_column) = kind.state_timeline();
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "createdByUserId" FROM "{table}"
+               WHERE "{record_column}" = $1 AND "{state_column}" = $2 AND "deletedAt" IS NULL"#
+        )))
+        .bind(record)
+        .bind(kind.state(state))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The first notification that went to `person` about the record.
+    pub(crate) async fn notification_of(
+        &self,
+        kind: Kind,
+        record: Uuid,
+        person: Uuid,
+    ) -> TestResult<Uuid> {
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id" FROM "UserOnCallLogTimeline"
+               WHERE "{}" = $1 AND "userId" = $2 ORDER BY "createdAt" LIMIT 1"#,
+            kind.triggered_by()
+        )))
+        .bind(record)
+        .bind(person)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     /// Moves the record to `state`, as a request with `props` does.

@@ -537,12 +537,12 @@ async fn execute_matrix_appservice_command(
         .clone()
         .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, state)));
     let moved = |action_id: Option<&'static str>, done: &'static str| {
-        let (service, member) = (&service, &member);
+        let (service, answers, member) = (&service, &state.on_call_answers, &member);
         async move {
             let Some(action_id) = action_id else {
                 return Err("unsupported record type.".to_owned());
             };
-            execute_chat_record_move(pool, service, member, action_id, record_id)
+            execute_chat_record_move(pool, service, answers, member, action_id, record_id)
                 .await
                 .map(|_| done)
                 .map_err(|refusal| refusal.text(workspace))

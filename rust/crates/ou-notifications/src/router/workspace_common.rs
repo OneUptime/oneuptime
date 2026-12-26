@@ -34,6 +34,7 @@ use crate::chat_members::{
 use crate::chat_pages::ChatPages;
 use crate::chat_reader::ChatReader;
 use crate::email_templates::ONEUPTIME_PRODUCT_NAME;
+use crate::on_call_answers::OnCallKeypadAnswersRelay;
 use crate::playbook_approval::{
     read_press_value, slack_ticked_fields, target_field, ApprovalAnswer, ApprovalPress,
     ApproveSomeForm, PressOutcome, PressedIn, SUBMIT_APPROVE_SOME,
@@ -161,6 +162,13 @@ pub(super) struct RecordMove {
     subject: &'static str,
     /// What a project without the state is answered with.
     missing_state: &'static str,
+}
+
+impl RecordMove {
+    /// Whether it acknowledges the record.
+    fn acknowledges(&self) -> bool {
+        matches!(self.state_sql, INCIDENT_ACKNOWLEDGED | ALERT_ACKNOWLEDGED)
+    }
 }
 
 const INCIDENT_ACKNOWLEDGED: &str = r#"SELECT "_id", "name" FROM "IncidentState" WHERE "projectId" = $1 AND "isAcknowledgedState" = true AND "deletedAt" IS NULL ORDER BY "order" ASC LIMIT 1"#;
@@ -764,6 +772,7 @@ async fn already_moved(
 pub(super) async fn apply_record_move(
     pool: &PgPool,
     service: &PgService,
+    answers: &OnCallKeypadAnswersRelay,
     member: &ChatMember,
     mv: RecordMove,
     record_id: Uuid,
@@ -788,7 +797,23 @@ pub(super) async fn apply_record_move(
     let mut data = Map::new();
     data.insert(mv.kind.key().to_owned(), json!(record_id.to_string()));
     data.insert(mv.state_column.to_owned(), json!(state_id.to_string()));
-    create_as_member(service, member, mv.timeline, data, Map::new(), mv.action).await?;
+    let row = data.clone();
+    let moved = create_as_member(service, member, mv.timeline, row, Map::new(), mv.action).await;
+    if let Err(refusal) = moved {
+        let may_acknowledge = mv.acknowledges()
+            && assert_may_create(service, member, mv.timeline, data, mv.action)
+                .await
+                .is_ok();
+        if let Some(answers) = answers.get().filter(|_| may_acknowledge) {
+            // Somebody got there first. The press says "I'm on it" all the same: it stops the
+            // pages of whoever pressed.
+            let answered = answers.acknowledge_pressed_late(member, mv.kind, record_id);
+            if let Err(error) = answered.await {
+                tracing::error!(%record_id, %error, "Could not answer the pages of whoever pressed Acknowledge");
+            }
+        }
+        return Err(refusal);
+    }
     Ok(format!(
         "{} marked as {}.",
         mv.subject,
@@ -807,6 +832,7 @@ pub fn is_chat_record_move_action(action_id: &str) -> bool {
 pub async fn execute_chat_record_move(
     pool: &PgPool,
     service: &PgService,
+    answers: &OnCallKeypadAnswersRelay,
     member: &ChatMember,
     action_id: &str,
     record_id: Uuid,
@@ -816,7 +842,7 @@ pub async fn execute_chat_record_move(
             "Unsupported action `{action_id}`."
         )));
     };
-    apply_record_move(pool, service, member, mv, record_id).await
+    apply_record_move(pool, service, answers, member, mv, record_id).await
 }
 
 fn note_table_and_action(
@@ -939,7 +965,7 @@ pub(super) async fn press_record_move(
             mv.action,
         )
         .await?;
-        apply_record_move(pool, service, &member, mv, record_id).await
+        apply_record_move(pool, service, &state.keypad_answers, &member, mv, record_id).await
     }
     .await;
     Some(moved.unwrap_or_else(|refusal| refusal.text(workspace)))

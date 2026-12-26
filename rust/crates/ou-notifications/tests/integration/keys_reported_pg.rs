@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_db_pg::DbError;
+use ou_notifications::chat_members::{ChatMember, ChatRecordKind};
 use ou_notifications::on_call_answers::{AfterKey, KeyPress, OnCallKeypadAnswers};
 use parking_lot::Mutex;
 use serde_json::json;
@@ -34,6 +35,15 @@ impl OnCallKeypadAnswers for Domain {
     async fn acknowledge(&self, timeline_id: Uuid, _: &[&str], _: &str) -> Result<bool, DbError> {
         self.asked.lock().push(("acknowledge", timeline_id));
         Ok(true)
+    }
+
+    async fn acknowledge_pressed_late(
+        &self,
+        _: &ChatMember,
+        _: ChatRecordKind,
+        _: Uuid,
+    ) -> Result<usize, DbError> {
+        Ok(0)
     }
 
     async fn pass_on(&self, timeline_id: Uuid) -> Result<bool, DbError> {
