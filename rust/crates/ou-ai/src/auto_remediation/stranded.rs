@@ -366,7 +366,7 @@ async fn leave_to_verification(
 /// What the feed calls the fix (`describeStrandedSource`). A round on a cluster or a resource is
 /// called by its own name, which says which one - also once the cluster is deleted, when its
 /// name is all that says so. Any other is its rule's.
-fn describe_source(suggestion: &Suggestion) -> String {
+pub(super) fn describe_source(suggestion: &Suggestion) -> String {
     let name = suggestion
         .rule_name_snapshot
         .as_deref()
