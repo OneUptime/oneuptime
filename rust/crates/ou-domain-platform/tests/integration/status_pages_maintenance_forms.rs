@@ -126,8 +126,6 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         id: form_id.clone(),
         project_id: project_id.clone(),
         share_key: Uuid::new_v4().to_string(),
-        custom_domain: None,
-        cname_verification_token: None,
         title: "Report an Outage".to_string(),
         description: "Embedded status page form".to_string(),
         fields: vec![json!({ "name": "summary", "type": "text" })],
@@ -709,6 +707,7 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
 async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_and_staff_follow_up(
 ) -> TestResult {
     let form_cname_token = Uuid::new_v4().to_string();
+    let new_cname_token = Uuid::new_v4().to_string();
     // Configure tight separate read (2) and submit (1) rate limit buckets to prove bucket isolation!
     let rl_store = Arc::new(InMemoryRateLimitStore::new());
     let cfg = FormRateLimitConfig {
@@ -730,8 +729,15 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
         id: form_id.clone(),
         project_id: project_id.clone(),
         share_key: share_key.clone(),
-        custom_domain: Some("forms.acme.test".to_string()),
-        cname_verification_token: Some(form_cname_token.clone()),
+        domains: vec![
+            // Added last, and not live yet.
+            StatusPageDomainRecord {
+                full_domain: "new.acme.test".to_string(),
+                cname_verification_token: new_cname_token.clone(),
+                ..StatusPageDomainRecord::default()
+            },
+            common::verified_domain("forms.acme.test", Some(&form_cname_token)),
+        ],
         title: "Support Intake".to_string(),
         description: "Report an issue".to_string(),
         fields: vec![json!({ "name": "title", "type": "text" })],
@@ -1008,7 +1014,7 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
     assert_eq!(mine.status, StatusCode::NOT_FOUND);
     assert_eq!(mine.json()?["message"], FOLLOW_UP_NOT_AVAILABLE);
     // FormAPI's CNAME check reads the token as a UUID and the host without
-    // its port or final dot, both in lower case.
+    // its port or final dot, both in lower case. Each domain has a token of its own.
     let upper_token = form_cname_token.to_ascii_uppercase();
     for (host, token, passes) in [
         ("forms.acme.test", form_cname_token.as_str(), true),
@@ -1019,6 +1025,9 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
             "00000000-0000-4000-8000-000000000000",
             false,
         ),
+        ("forms.acme.test", new_cname_token.as_str(), false),
+        ("new.acme.test", new_cname_token.as_str(), true),
+        ("new.acme.test", form_cname_token.as_str(), false),
         ("elsewhere.test", form_cname_token.as_str(), false),
     ] {
         let checked = send(
@@ -1165,8 +1174,7 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         id: form_id.clone(),
         project_id: project_id.clone(),
         share_key: share_key.clone(),
-        custom_domain: Some("cd-err.acme.test".to_string()),
-        cname_verification_token: None,
+        domains: vec![common::verified_domain("cd-err.acme.test", None)],
         title: "Intake".to_string(),
         description: "Desc".to_string(),
         fields: vec![],
@@ -2021,8 +2029,6 @@ async fn a_forms_allowlist_reads_the_address_the_proxy_wrote() -> TestResult {
             id: Uuid::new_v4().to_string(),
             project_id: Uuid::new_v4().to_string(),
             share_key: share_key.clone(),
-            custom_domain: None,
-            cname_verification_token: None,
             title: "Office only".to_string(),
             description: String::new(),
             fields: vec![json!({ "name": "summary", "type": "text" })],
@@ -2115,8 +2121,6 @@ fn open_form(share_key: &str) -> FormRecord {
         id: Uuid::new_v4().to_string(),
         project_id: Uuid::new_v4().to_string(),
         share_key: share_key.to_string(),
-        custom_domain: None,
-        cname_verification_token: None,
         title: "Intake".to_string(),
         description: String::new(),
         fields: vec![json!({ "name": "title", "type": "text" })],
@@ -2230,8 +2234,6 @@ fn form_record(id: &str, project_id: &str, is_enabled: bool) -> FormRecord {
         id: id.to_string(),
         project_id: project_id.to_string(),
         share_key: Uuid::new_v4().to_string(),
-        custom_domain: None,
-        cname_verification_token: None,
         title: format!("Form {id}"),
         description: String::new(),
         fields: Vec::new(),

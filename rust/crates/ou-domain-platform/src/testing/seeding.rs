@@ -428,23 +428,9 @@ impl TwinStore {
         .bind(SYSTEM_ACTOR)
         .execute(pool)
         .await?;
-        if let Some(full_domain) = &form.custom_domain {
-            let domain = seed_domain(pool, project, full_domain).await?;
-            sqlx::query(
-                r#"INSERT INTO "FormDomain" ("_id", "projectId", "domainId", "formId",
-                       "subdomain", "fullDomain", "cnameVerificationToken", "isCnameVerified",
-                       "version", "createdByActorType", "createdAt", "updatedAt")
-                   VALUES ($1, $2, $3, $4, '', $5, $6, true, 1, $7, now(), now())"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(project)
-            .bind(domain)
-            .bind(id)
-            .bind(full_domain)
-            .bind(form.cname_verification_token.clone().unwrap_or_default())
-            .bind(SYSTEM_ACTOR)
-            .execute(pool)
-            .await?;
+        // The newest is kept last.
+        for domain in form.domains.iter().rev() {
+            seed_custom_domain(pool, project, ("FormDomain", "formId"), id, domain).await?;
         }
         Ok(())
     }
@@ -526,24 +512,26 @@ pub(super) async fn seed_domain(
     Ok(domain)
 }
 
-pub(super) async fn seed_status_page_domain(
+/// Keeps a custom domain of the page or the form `owner`, in the table and by the column of its kind.
+pub(super) async fn seed_custom_domain(
     pool: &PgPool,
     project: Uuid,
-    status_page: Uuid,
+    (table, owner_column): (&str, &str),
+    owner: Uuid,
     domain: &StatusPageDomainRecord,
 ) -> SeedResult {
     let domain_id = seed_domain(pool, project, &domain.full_domain).await?;
-    sqlx::query(
-        r#"INSERT INTO "StatusPageDomain" ("_id", "projectId", "domainId", "statusPageId",
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "{table}" ("_id", "projectId", "domainId", "{owner_column}",
                "subdomain", "fullDomain", "cnameVerificationToken", "isCnameVerified",
                "isSslProvisioned", "isCustomCertificate", "version", "createdByActorType",
                "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, '', $5, $6, $7, $8, $9, 1, $10, now(), now())"#,
-    )
+           VALUES ($1, $2, $3, $4, '', $5, $6, $7, $8, $9, 1, $10, now(), now())"#
+    )))
     .bind(Uuid::new_v4())
     .bind(project)
     .bind(domain_id)
-    .bind(status_page)
+    .bind(owner)
     .bind(&domain.full_domain)
     .bind(&domain.cname_verification_token)
     .bind(domain.is_cname_verified)
