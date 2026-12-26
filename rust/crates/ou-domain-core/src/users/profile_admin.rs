@@ -3,7 +3,7 @@
 use super::*;
 use crate::account_emails::{admin_profile_updated_email_content, change_account_and_tell};
 use ou_db_pg::typed_values::phone;
-use ou_db_pg::{check_text_length, DbError};
+use ou_db_pg::{check_text_length, find_table, CreateBy, DbError, PgRow};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::owed_emails::OwedEmail;
 
@@ -721,19 +721,24 @@ async fn apply_bulk_profile_row_pg(
     match res {
         Ok(_) => {
             outcome.created_count += 1;
-            state.config.operator_slack.notify_user_created(
-                &UserCreatedNotice {
-                    email: Some(email_lower.to_string()),
-                    name: row.name.clone(),
-                    company_phone_number: row.phone.clone(),
-                    ..UserCreatedNotice::default()
-                },
-                Some(&new_id.to_string()),
-            );
+            tell_of_imported_account(state, new_id).await;
         }
         Err(err) => outcome.push_error(row, err.to_string()),
     }
     Ok(())
+}
+
+/// Tells of the account `id` an import made, as of every other new one
+/// (`UserService.onCreateSuccess`): the people who run the server read of it in their Slack
+/// channel, and it counts as a sign-up. The account stays whatever fails here: the log says so.
+async fn tell_of_imported_account(state: &CoreDomainState, id: Uuid) {
+    let (Some(records), Some(accounts)) = (state.records.as_deref(), find_table("User")) else {
+        return;
+    };
+    let made = CreateBy::new(PgRow::new(), InteractionProps::root());
+    if let Err(error) = records.announce_create(accounts, id, made).await {
+        tracing::error!(%id, %error, "Nobody could be told of an account an import made");
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

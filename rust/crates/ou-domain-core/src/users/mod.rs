@@ -76,7 +76,6 @@ pub(super) use ou_notifications::custom_channel::{
     DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS, DEFAULT_MQTT_TOPIC_TEMPLATE,
 };
 pub(super) use ou_notifications::email_service::MailService;
-pub(super) use ou_notifications::operator_slack::UserCreatedNotice;
 pub(super) use ou_notifications::project_messaging::{CannotSend, PaidMessagingChannel};
 pub(super) use ou_notifications::server_mail::ServerMail;
 pub(super) use ou_notifications::telephony_config::{

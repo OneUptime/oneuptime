@@ -4,6 +4,8 @@
 //! - `#14407` #2 item 12: Billing metered `extend_trial` error propagation
 //! - `#16132`/`#16133`/`#16137`: Auth/Enterprise/GlobalConfig live PG regressions.
 
+use super::operator_slack_webhooks_pg::{start_fake_slack, wait_for_posts};
+use super::saas_analytics::read_marketing_jobs;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -19,14 +21,18 @@ use ou_billing::{
     NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
     SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
 };
+use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    CreateBy, DbError, InteractionProps, PermissionScope, PgHookRegistry, PgRow, PgService,
-    PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    AccessChangeRelay, CreateBy, DbError, InteractionProps, PermissionRefreshRelay,
+    PermissionScope, PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
-use ou_domain_core::hooks::TeamMemberHooks;
+use ou_domain_core::hooks::{
+    register_model_hooks_with_billing, ProjectBillingConfig, TeamMemberHooks,
+};
 use ou_domain_core::pg_store::{SIGNED_IN_WITHOUT_SSO_REASON, SIGN_IN_SETTINGS_CLEARED_REASON};
+use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, PgCoreStore, UserStore};
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, ModelHookDeps, UserSeatLimitChecker,
@@ -40,6 +46,8 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::EmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::notification_records::NotificationRecords;
+use ou_notifications::operator_slack::OperatorSlackWebhooks;
+use ou_notifications::slack::SlackClient;
 use ou_testkit::or_skip;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -1819,6 +1827,80 @@ async fn seat_limit_enforced_on_team_member_invite_and_bulk_update_profiles_emai
     assert!(sent[0].2.contains("Master Admin (master@acme.test)"));
     assert!(sent[0].2.contains("Name, Phone Number, Timezone, Language"));
     assert!(sent[0].2.contains("marked as added by an administrator"));
+    Ok(())
+}
+
+/// Somebody an import adds is told of as every other new account is: the people who run the server
+/// read of them in their Slack channel, and they count as a sign-up without a password. Whoever
+/// had an account already is neither.
+#[tokio::test]
+async fn whoever_an_import_adds_is_told_of_as_a_new_account() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (slack, posts) = start_fake_slack()
+        .await
+        .map_err(|error| error.to_string())?;
+    let env = EnvSource::from_pairs([
+        (
+            "MARKETING_WEBHOOK_URL",
+            "https://marketing.example.com/events",
+        ),
+        ("MARKETING_WEBHOOK_SECRET", "a secret of this test"),
+    ]);
+    let billing = ProjectBillingConfig {
+        pool: Some(pool.clone()),
+        saas_analytics: Arc::new(SaasAnalytics::from_env(&env, false)),
+        operator_slack: OperatorSlackWebhooks {
+            on_created_user: Some(format!("{slack}/services/user")),
+            slack_client: Some(SlackClient::new(&slack, false)),
+            ..OperatorSlackWebhooks::default()
+        },
+        ..ProjectBillingConfig::default()
+    };
+    let mut config = PgServiceConfig::default();
+    let (permissions, access) = (PermissionRefreshRelay::new(), AccessChangeRelay::new());
+    register_model_hooks_with_billing(&mut config.hooks, permissions, access, billing)?;
+    let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+    let records = Arc::new(PgService::new(executor, config));
+    let h = seed_and_build_with(&pool, None, |state| state.records = Some(records)).await?;
+
+    let people = "email,name\ntarget@acme.test,Taylor Bulk\nnewcomer@acme.test,Nia Newcomer\n";
+    let (status, answered) = send_json(
+        &h.app,
+        Method::POST,
+        "/api/user/bulk-update-profiles",
+        Some(&h.master_jwt),
+        None,
+        Some(json!({ "csvText": people, "createMissingUsers": true })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    assert_eq!(answered["updatedCount"], 1, "{answered}");
+    assert_eq!(answered["createdCount"], 1, "{answered}");
+    let newcomer: Uuid =
+        sqlx::query_scalar(r#"SELECT "_id" FROM "User" WHERE "email" = 'newcomer@acme.test'"#)
+            .fetch_one(&pool)
+            .await?;
+
+    let posts = wait_for_posts(&posts, 1).await;
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0].path, "/services/user");
+    let said = posts[0].body.to_string();
+    assert!(said.contains("newcomer@acme.test"), "{said}");
+    assert!(said.contains("Nia Newcomer"), "{said}");
+
+    let mut sign_ups = read_marketing_jobs(&pool).await?;
+    for _ in 0..80 {
+        if !sign_ups.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        sign_ups = read_marketing_jobs(&pool).await?;
+    }
+    assert_eq!(sign_ups.len(), 1, "{sign_ups:?}");
+    let (id, event, _) = &sign_ups[0];
+    assert_eq!(*id, format!("sign_up:{newcomer}"));
+    let expected = json!({ "userId": newcomer, "hasPassword": false });
+    assert_eq!(event["data"]["data"], expected);
     Ok(())
 }
 

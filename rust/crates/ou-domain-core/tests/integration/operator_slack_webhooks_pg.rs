@@ -46,12 +46,12 @@ use uuid::Uuid;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[derive(Debug, Clone)]
-struct RecordedPost {
-    path: String,
-    body: Value,
+pub(super) struct RecordedPost {
+    pub(super) path: String,
+    pub(super) body: Value,
 }
 
-type SharedPosts = Arc<Mutex<Vec<RecordedPost>>>;
+pub(super) type SharedPosts = Arc<Mutex<Vec<RecordedPost>>>;
 
 async fn capture_slack_post(
     State(posts): State<SharedPosts>,
@@ -66,7 +66,7 @@ async fn capture_slack_post(
     "ok"
 }
 
-async fn start_fake_slack() -> TestResult<(String, SharedPosts)> {
+pub(super) async fn start_fake_slack() -> TestResult<(String, SharedPosts)> {
     let posts = SharedPosts::default();
     let app = Router::new()
         .fallback(capture_slack_post)
@@ -79,7 +79,7 @@ async fn start_fake_slack() -> TestResult<(String, SharedPosts)> {
     Ok((base, posts))
 }
 
-async fn wait_for_posts(posts: &SharedPosts, expected: usize) -> Vec<RecordedPost> {
+pub(super) async fn wait_for_posts(posts: &SharedPosts, expected: usize) -> Vec<RecordedPost> {
     for _ in 0..80 {
         let current = posts.lock().clone();
         if current.len() >= expected {
