@@ -760,6 +760,48 @@ async fn the_audit_log_says_who_changed_what_and_session_replay_who_is_in_two_co
     Ok(())
 }
 
+/// The audit log is read up to a minute ago (#20441), as an entry may be in it half a minute after
+/// its time: the five minutes of which some are later wait for the next scan.
+#[tokio::test]
+async fn the_audit_log_is_read_up_to_a_minute_ago() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let waits = seed_project(&pool).await?;
+    let is_read = seed_project(&pool).await?;
+    let now = Utc::now();
+    let key = |project| {
+        let key =
+            json!({ "resourceType": "API Key", "resourceName": "deploy", "action": "Create" });
+        audit_row(project, key, now - Duration::minutes(4))
+    };
+    store(&ch, "AuditLogV2", &[key(waits), key(is_read)]).await?;
+    let five_minutes = Duration::minutes(5);
+    turn_on(
+        &pool,
+        waits,
+        "audit-log",
+        now - five_minutes - Duration::seconds(35),
+    )
+    .await?;
+    turn_on(
+        &pool,
+        is_read,
+        "audit-log",
+        now - five_minutes - Duration::seconds(65),
+    )
+    .await?;
+
+    let summary = scan_telemetry_for_security_events(&deps(&pool, &ch), BUDGET).await?;
+    assert_eq!(
+        (summary.sources_failed, summary.events_found),
+        (0, 1),
+        "{summary:?}"
+    );
+    assert!(events_of(&ch, waits).await?.is_empty());
+    one(&events_of(&ch, is_read).await?, "api-key-created")?;
+    Ok(())
+}
+
 /// The kinds `project` watches, in order: each with whether it is on, and whether deleted.
 async fn sources_of(pool: &PgPool, project: Uuid) -> TestResult<Vec<(String, bool, bool)>> {
     Ok(sqlx::query_as(

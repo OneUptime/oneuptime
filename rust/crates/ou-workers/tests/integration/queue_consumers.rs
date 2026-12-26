@@ -8,7 +8,7 @@
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::routing::post;
 use axum::Router;
 use chrono::{Duration as ChronoDuration, NaiveDateTime, Utc};
@@ -18,7 +18,7 @@ use fred::interfaces::{KeysInterface, LuaInterface};
 use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::schema::{apply_clickhouse_baseline, ClickHouseBaseline, ClusterTarget};
-use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseError};
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseError, InsertCompression};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_delivery_ledger::is_last_attempt;
 use ou_jobs::{EnqueueJob, NackOutcome};
@@ -35,7 +35,7 @@ use ou_workers::consumers::ai_investigation::{
     AI_INVESTIGATION_NOT_REGISTERED_MESSAGE, RUN_AI_INVESTIGATION_JOB_NAME,
 };
 use ou_workers::consumers::audit_log_write::{
-    audit_log_write_job, AuditLogWriteConsumer, AUDIT_LOG_WRITE_JOB_NAME,
+    audit_log_write_job, store_audit_log_entries, AuditLogWriteConsumer, AUDIT_LOG_WRITE_JOB_NAME,
 };
 use ou_workers::consumers::marketing_event::sign_marketing_webhook_body;
 use ou_workers::consumers::record_created_follow_up::{
@@ -63,7 +63,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use uuid::{NoContext, Timestamp, Uuid};
 
@@ -676,6 +676,55 @@ async fn entries_that_wait_for_clickhouse_take_no_place_of_other_jobs() -> TestR
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(jobs.try_join_next().is_none(), "a job is done");
+    Ok(())
+}
+
+/// Whoever reads the audit log on from the last entry they read passes over none (#20441): an
+/// entry is timed when its insert goes out, however long it waited for a connection to ClickHouse,
+/// and the insert ends within half a minute, with its entries on every shard.
+#[tokio::test]
+async fn an_entry_is_timed_when_its_insert_goes_out() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let clickhouse = ClickHouseClient::new(ClickHouseConfig {
+        ingest_max_open_connections: 1,
+        insert_compression: InsertCompression::None,
+        ..ClickHouseConfig::new(format!("http://{}", listener.local_addr()?))
+    })?;
+    let (answered, mut inserts) = mpsc::unbounded_channel();
+    let answer = move |uri: Uri, rows: String| {
+        let answered = answered.clone();
+        async move {
+            if uri.to_string().contains("LogItemV3") {
+                tokio::time::sleep(Duration::from_millis(2_500)).await;
+            }
+            let _ = answered.send((Utc::now(), uri.to_string(), rows));
+        }
+    };
+    let server =
+        tokio::spawn(async move { axum::serve(listener, Router::new().fallback(answer)).await });
+
+    let entry = json!({ "_id": Uuid::now_v7(), "projectId": Uuid::new_v4() });
+    let payload = audit_log_write_job(&[entry]).payload;
+    let (logs, entries) = tokio::join!(
+        clickhouse.insert_json_each_row_bytes("LogItemV3", b"{}\n"),
+        store_audit_log_entries(&clickhouse, &payload, 1),
+    );
+    logs?;
+    entries?;
+    server.abort();
+    let (waited_until, logs, _) = inserts.recv().await.ok_or("no insert")?;
+    assert!(logs.contains("LogItemV3"), "{logs}");
+    let (_, insert, rows) = inserts.recv().await.ok_or("no insert of the entry")?;
+    let row: Value = serde_json::from_str(rows.trim())?;
+    let stored_at = row["createdAt"].as_str().ok_or("no time")?;
+    let stored_at = NaiveDateTime::parse_from_str(stored_at, "%Y-%m-%d %H:%M:%S")?.and_utc();
+    assert!(
+        stored_at.timestamp() >= waited_until.timestamp(),
+        "{stored_at} before {waited_until}"
+    );
+    for setting in ["max_execution_time=30", "distributed_foreground_insert=1"] {
+        assert!(insert.contains(setting), "{insert}");
+    }
     Ok(())
 }
 

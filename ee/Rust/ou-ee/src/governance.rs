@@ -21,7 +21,8 @@ pub const BRANDING_LOGO_MAX_BYTES: usize = 512 * 1024;
 /// Maximum decoded byte size for branding favicon (`128 KiB`).
 pub const BRANDING_FAVICON_MAX_BYTES: usize = 128 * 1024;
 
-/// Audit log export settle lag (`60` seconds — never reads entries newer than 60s).
+/// Audit log export settle lag (`60` seconds — never reads entries newer than 60s): an entry
+/// is in the audit log within half a minute of its time (`store_audit_log_entries`).
 pub const AUDIT_LOG_EXPORT_SETTLE_SECS: i64 = 60;
 
 /// Object-storage flush age threshold (`5` minutes).

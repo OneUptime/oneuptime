@@ -38,6 +38,7 @@ use parking_lot::Mutex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::ops::Range;
@@ -1698,13 +1699,43 @@ impl ClickHouseClient {
         ndjson_bytes: &[u8],
         insert_settings: &ClickHouseInsertSettings,
     ) -> Result<(), ClickHouseError> {
+        let body = compress_insert_body(ndjson_bytes, self.config.insert_compression)?;
+        let rows = Cow::Borrowed(ndjson_bytes);
+        self.insert_in_turn(table, insert_settings, || Ok((rows, body)))
+            .await
+    }
+
+    /// [`Self::insert_json_each_row_bytes_with_settings`] of rows that `make` makes once it is the
+    /// insert's turn, however long it waited for it: for rows that say when they are stored.
+    pub async fn insert_json_each_row_made_in_turn(
+        &self,
+        table: &str,
+        insert_settings: &ClickHouseInsertSettings,
+        make: impl FnOnce() -> Vec<u8> + Send,
+    ) -> Result<(), ClickHouseError> {
+        let compression = self.config.insert_compression;
+        self.insert_in_turn(table, insert_settings, || {
+            let rows = make();
+            let body = compress_insert_body(&rows, compression)?;
+            Ok((Cow::Owned(rows), body))
+        })
+        .await
+    }
+
+    /// Inserts into `table` the rows that `rows` gives in the insert's turn, with the body of the
+    /// request that sends them.
+    async fn insert_in_turn<'a>(
+        &self,
+        table: &str,
+        insert_settings: &ClickHouseInsertSettings,
+        rows: impl FnOnce() -> Result<(Cow<'a, [u8]>, Vec<u8>), ClickHouseError> + Send,
+    ) -> Result<(), ClickHouseError> {
         // `table` or `database.table`: a name alone, so the statement inserts
         // into that table and does nothing else.
         for part in table.splitn(2, '.') {
             bare_identifier(part)?;
         }
         let compression = self.config.insert_compression;
-        let body = compress_insert_body(ndjson_bytes, compression)?;
 
         let query = format!("INSERT INTO {table} FORMAT JSONEachRow");
         let extra_settings = insert_settings.http_query_pairs_for(table);
@@ -1716,6 +1747,7 @@ impl ClickHouseClient {
         let started = Instant::now();
         let insert_res: Result<(), ClickHouseError> = async {
             let _turn = self.insert_turn().await?;
+            let (rows, body) = rows()?;
             let mut request = self
                 .apply_auth(self.http.post(format!("{}/", self.config.url)))
                 .query(&query_pairs);
@@ -1728,12 +1760,11 @@ impl ClickHouseClient {
                 // What ClickHouse took, by table (Node's `telemetry.ingest.persisted.*`, counted
                 // for every insert of `AnalyticsDatabaseService`).
                 let collection = [("db.collection.name", collection_name(table))];
-                telemetry_ingest::PERSISTED_ROWS
-                    .add(ndjson_row_count(ndjson_bytes) as f64, &collection);
-                telemetry_ingest::PERSISTED_BYTES.add(ndjson_bytes.len() as f64, &collection);
+                telemetry_ingest::PERSISTED_ROWS.add(ndjson_row_count(&rows) as f64, &collection);
+                telemetry_ingest::PERSISTED_BYTES.add(rows.len() as f64, &collection);
                 // ClickHouse takes the table's inserts again (#12765).
                 crate::insert_refusals::clear(table);
-                self.notify_insert_accepted(table, ndjson_bytes);
+                self.notify_insert_accepted(table, &rows);
                 Ok(())
             } else {
                 let body = resp.text().outside().await.unwrap_or_default();
