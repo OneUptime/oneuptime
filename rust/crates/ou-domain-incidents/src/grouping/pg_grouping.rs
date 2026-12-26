@@ -367,7 +367,6 @@ pub async fn group_record_in_postgres_with_grouping_options(
             rule,
             raw_grouping_key: &raw_node_key,
             former_raw_keys: &former_raw_keys,
-            subject: &subject,
             rec_extra: &rec_extra,
             states: &states,
             window,
@@ -391,7 +390,6 @@ pub async fn group_record_in_postgres_with_grouping_options(
     let input = CreatePgEpisodeInput {
         kind,
         project_id,
-        record_id,
         rule,
         store_key: &store_key,
         subject: &subject,
@@ -640,9 +638,7 @@ async fn attach_candidate_and_eval_flapping_in_tx(
 struct PgGroupingBatch {
     records: Vec<Uuid>,
     severities: Vec<Option<Uuid>>,
-    is_first_private: bool,
-    first_title: String,
-    first_desc: Option<String>,
+    first: PgRecordGroupingExtra,
 }
 
 enum PgWaitingBufferResult {
@@ -882,16 +878,8 @@ async fn read_pg_episode_candidates_in_tx(
     Ok((active_ep, reopen_ep))
 }
 
-/// A record waiting for its group's episode: its id, title, description, severity, whether it is
-/// private, and when it came.
-type WaitingRecord = (
-    Uuid,
-    Option<String>,
-    Option<String>,
-    Option<Uuid>,
-    bool,
-    DateTime<Utc>,
-);
+/// A record waiting for its group's episode: its id, its severity, and when it came.
+type WaitingRecord = (Uuid, Option<Uuid>, DateTime<Utc>);
 
 struct PgWaitingBufferInput<'a> {
     project_id: Uuid,
@@ -899,7 +887,6 @@ struct PgWaitingBufferInput<'a> {
     rule: &'a PgGroupingRule,
     raw_grouping_key: &'a str,
     former_raw_keys: &'a [String],
-    subject: &'a RuleSubject,
     rec_extra: &'a PgRecordGroupingExtra,
     states: &'a [StateDefinition],
     /// How long after another a record may come, for a rule that asks.
@@ -957,7 +944,6 @@ async fn collect_pg_waiting_buffer_in_tx(
         rule,
         raw_grouping_key,
         former_raw_keys,
-        subject,
         rec_extra,
         states,
         window,
@@ -974,9 +960,7 @@ async fn collect_pg_waiting_buffer_in_tx(
         return Ok(PgWaitingBufferResult::Ready(PgGroupingBatch {
             records: vec![record_id],
             severities: vec![rec_extra.severity_id],
-            is_first_private: rec_extra.is_private,
-            first_title: subject.title.clone(),
-            first_desc: rec_extra.description.clone(),
+            first: rec_extra.clone(),
         }));
     }
 
@@ -1002,8 +986,7 @@ async fn collect_pg_waiting_buffer_in_tx(
     );
     // The others that wait, the newest first: one that is resolved is over and waits no more.
     let mut waiting_rows: Vec<WaitingRecord> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "_id", "title", "description", "{sev_col}", COALESCE("isPrivate", FALSE),
-                  "createdAt"
+        r#"SELECT "_id", "{sev_col}", "createdAt"
            FROM "{rec_table}"
            WHERE "projectId" = $1
              AND "groupingWaitKey" = ANY($2::text[])
@@ -1059,19 +1042,15 @@ async fn collect_pg_waiting_buffer_in_tx(
         ));
     }
 
+    let first = match waiting_rows.last() {
+        Some((id, ..)) => {
+            load_pg_record_grouping_extra(&mut **tx, meta.kind, project_id, *id).await?
+        }
+        None => None,
+    };
     let mut records = Vec::with_capacity(count);
     let mut severities = Vec::with_capacity(count);
-    let mut is_first_private = rec_extra.is_private;
-    let mut first_title = subject.title.clone();
-    let mut first_desc = rec_extra.description.clone();
-    for (idx, (id, title, description, severity_id, is_private, _)) in
-        waiting_rows.into_iter().rev().enumerate()
-    {
-        if idx == 0 {
-            is_first_private = is_private;
-            first_title = title.unwrap_or_default();
-            first_desc = description;
-        }
+    for (id, severity_id, _) in waiting_rows.into_iter().rev() {
         records.push(id);
         severities.push(severity_id);
     }
@@ -1081,16 +1060,13 @@ async fn collect_pg_waiting_buffer_in_tx(
     Ok(PgWaitingBufferResult::Ready(PgGroupingBatch {
         records,
         severities,
-        is_first_private,
-        first_title,
-        first_desc,
+        first: first.unwrap_or_else(|| rec_extra.clone()),
     }))
 }
 
 struct CreatePgEpisodeInput<'a> {
     kind: EpisodeKind,
     project_id: Uuid,
-    record_id: Uuid,
     rule: &'a PgGroupingRule,
     store_key: &'a str,
     subject: &'a RuleSubject,
@@ -1120,15 +1096,13 @@ async fn create_pg_episode_in_tx(
     let CreatePgEpisodeInput {
         kind,
         project_id,
-        record_id,
         rule,
         store_key,
-        subject,
-        rec_extra,
         states,
         batch,
         privacy_rules,
         now,
+        ..
     } = input;
     let num_row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "Project"
@@ -1160,36 +1134,13 @@ async fn create_pg_episode_in_tx(
 
     let highest_sev = highest_severity_in_tx(tx, meta.sev_table, &batch.severities).await?;
 
-    let template_rec = GroupableRecord {
-        id: record_id.to_string(),
-        project_id: project_id.to_string(),
-        kind,
-        title: batch.first_title.clone(),
-        description: batch.first_desc.clone(),
-        is_private: batch.is_first_private,
-        monitor_id: subject.monitors.first().map(|m| m.id.to_string()),
-        monitor_name: rec_extra.monitor_name.clone(),
-        severity_id: rec_extra.severity_id.map(|u| u.to_string()),
-        severity_name: rec_extra.severity_name.clone(),
-        label_ids: subject.label_ids.iter().map(Uuid::to_string).collect(),
-        service_ids: subject.service_ids.iter().map(Uuid::to_string).collect(),
-        affected_resource_id: None,
-        series_fingerprint: rec_extra.series_fingerprint.clone(),
-        created_at: now,
-    };
-
     let member_count = batch.records.len();
-    let (title_template, ep_title) = EpisodeTemplateVariables::title_of_new(
-        rule.episode_title_template.as_deref(),
-        rule.name.as_deref(),
-        &template_rec,
-        member_count,
-    );
-    let (desc_template, ep_desc) = EpisodeTemplateVariables::description_of_new(
-        rule.episode_description_template.as_deref(),
-        &template_rec,
-        member_count,
-    );
+    let templates = EpisodeTemplates {
+        rule_name: rule.name.as_deref().unwrap_or_default(),
+        title: rule.episode_title_template.as_deref(),
+        description: rule.episode_description_template.as_deref(),
+    };
+    let texts = EpisodeTexts::of_new(templates, batch.first.named_after(kind), member_count);
 
     let new_episode_id = Uuid::new_v4();
     let count_i32 = i32::try_from(member_count).unwrap_or(1);
@@ -1199,8 +1150,8 @@ async fn create_pg_episode_in_tx(
     let episode = RuleSubject {
         project_id,
         record_id: new_episode_id,
-        title: ep_title.clone(),
-        description: ep_desc.clone().unwrap_or_default(),
+        title: texts.title.clone(),
+        description: texts.description.clone().unwrap_or_default(),
         severity_id: highest_sev,
         created_by_user_id: None,
         creator_team_ids: HashSet::new(),
@@ -1242,10 +1193,10 @@ async fn create_pg_episode_in_tx(
             )
             .bind(new_episode_id)
             .bind(project_id)
-            .bind(&ep_title)
-            .bind(&ep_desc)
-            .bind(&title_template)
-            .bind(&desc_template)
+            .bind(&texts.title)
+            .bind(&texts.description)
+            .bind(&texts.title_template)
+            .bind(&texts.description_template)
             .bind(ep_num)
             .bind(&ep_num_with_prefix)
             .bind(created_state_id)
@@ -1283,10 +1234,10 @@ async fn create_pg_episode_in_tx(
             )
             .bind(new_episode_id)
             .bind(project_id)
-            .bind(&ep_title)
-            .bind(&ep_desc)
-            .bind(&title_template)
-            .bind(&desc_template)
+            .bind(&texts.title)
+            .bind(&texts.description)
+            .bind(&texts.title_template)
+            .bind(&texts.description_template)
             .bind(ep_num)
             .bind(&ep_num_with_prefix)
             .bind(created_state_id)
@@ -1315,8 +1266,8 @@ async fn create_pg_episode_in_tx(
             project_id,
             episode_id: new_episode_id,
             record_ids: &batch.records,
-            title_template: title_template.as_deref(),
-            desc_template: desc_template.as_deref(),
+            title_template: texts.title_template.as_deref(),
+            desc_template: texts.description_template.as_deref(),
             now,
             // Its owners are told of the episode, not of each record it opened with.
             added_by: MembersAddedBy {
@@ -1479,12 +1430,27 @@ pub(super) struct PgGroupingRule {
     pub(super) on_call_policy_ids: Vec<Uuid>,
 }
 
+/// What a record is grouped by besides what its rules match on, and what its episode is named by.
 #[derive(Debug, Clone)]
 pub(super) struct PgRecordGroupingExtra {
+    pub(super) title: Option<String>,
     pub(super) description: Option<String>,
     pub(super) is_private: bool,
     pub(super) severity_id: Option<Uuid>,
     pub(super) severity_name: Option<String>,
     pub(super) monitor_name: Option<String>,
     pub(super) series_fingerprint: Option<String>,
+}
+
+impl PgRecordGroupingExtra {
+    fn named_after(&self, kind: EpisodeKind) -> NamedAfter<'_> {
+        NamedAfter {
+            kind,
+            title: self.title.as_deref().unwrap_or_default(),
+            description: self.description.as_deref().unwrap_or_default(),
+            is_private: self.is_private,
+            monitor_name: self.monitor_name.as_deref().unwrap_or_default(),
+            severity_name: self.severity_name.as_deref().unwrap_or_default(),
+        }
+    }
 }

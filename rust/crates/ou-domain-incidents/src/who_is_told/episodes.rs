@@ -6,8 +6,9 @@
 
 use super::model::{RecordKind, Rule};
 use super::record_rules::RecordRule;
+use crate::grouping::{EpisodeTemplates, EpisodeTexts, NamedAfter};
 use crate::rules::{columns_match, texts_meet};
-use crate::state::DomainError;
+use crate::state::{DomainError, EpisodeKind};
 use ou_model_hooks::rule_criteria::validation_error;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -17,12 +18,12 @@ use uuid::Uuid;
 /// How many rules of a kind are read for a project (`MAX_RULES_EVALUATED_PER_PROJECT`).
 const MAX_RULES_EVALUATED_PER_PROJECT: i64 = 10_000;
 
-/// What stands in an episode's words for a private record's (`PRIVATE_ALERT_TEMPLATE_VALUE`,
-/// `PRIVATE_INCIDENT_TEMPLATE_VALUE`).
-fn private_value(kind: RecordKind) -> &'static str {
-    match kind {
-        RecordKind::Incident => "Private incident",
-        RecordKind::Alert => "Private alert",
+impl From<RecordKind> for EpisodeKind {
+    fn from(kind: RecordKind) -> Self {
+        match kind {
+            RecordKind::Incident => Self::Incident,
+            RecordKind::Alert => Self::Alert,
+        }
     }
 }
 
@@ -296,143 +297,21 @@ pub fn episode_rule_matches(
     }
 }
 
-/// What a grouping rule's episode is named after (`EpisodeTemplateValues`): what opened it -
-/// "Private alert" or "Private incident" for a private one - and its monitor's name. What
-/// opens is held in memory with its severity's id only, so `{{alertSeverity}}` and
-/// `{{incidentSeverity}}` are left empty, as its plan leaves them.
-#[derive(Debug, Clone, Copy)]
-pub struct OpenedBy<'a> {
-    pub kind: RecordKind,
-    pub title: &'a str,
-    pub description: &'a str,
-    pub is_private: bool,
-    /// The monitor's name, as what opened it holds its monitor: none for an incident an alert
-    /// incident rule declares, which holds its monitor by id only (`buildIncident`).
-    pub monitor_name: &'a str,
-    pub severity_id: &'a str,
-}
-
-/// How long an episode's title may be (`ColumnLength.LongText`).
-const EPISODE_TITLE_MAX_LENGTH: usize = 500;
-
-/// The count placeholder of an episode of `kind`: the one thing its stored templates leave to
-/// fill.
-fn count_placeholder(kind: RecordKind) -> &'static str {
-    match kind {
-        RecordKind::Incident => "{{incidentCount}}",
-        RecordKind::Alert => "{{alertCount}}",
-    }
-}
-
-/// Clears every `{{...}}` of `text` - "{{", one or more characters none of which is a "}",
-/// "}}" - and leaves a "{{" that starts none as written, with what follows it up to the next
-/// "}" (`clearPlaceholders`, `PLACEHOLDER_OR_UNCLOSED`).
-fn clear_placeholders(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find("{{") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
-        let run = after.find('}').unwrap_or(after.len());
-        let tail = &after[run..];
-        if run > 0 && tail.starts_with("}}") {
-            rest = &tail[2..];
-        } else {
-            out.push_str(&rest[start..start + 2 + run]);
-            rest = tail;
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// A template with what opened the episode put in, every other placeholder cleared but the
-/// count (`preprocessTemplate`): a value it does not have leaves its placeholder to be cleared.
-fn preprocess(kind: RecordKind, values: &OpenedBy<'_>, template: &str) -> String {
-    let (title, description) = match kind {
-        RecordKind::Incident => ("{{incidentTitle}}", "{{incidentDescription}}"),
-        RecordKind::Alert => ("{{alertTitle}}", "{{alertDescription}}"),
+/// The episode a grouping rule opens for what would open it, named by the function that names it
+/// when it does open ([`EpisodeTexts::of_new`]): with as many records as the rule waits for, the
+/// first record's severity, and the rule's episode labels.
+pub fn plan_new_episode(
+    rule: &RecordRule,
+    opened_by: NamedAfter<'_>,
+    severity_id: &str,
+) -> PlannedEpisode {
+    let templates = EpisodeTemplates {
+        rule_name: &rule.name,
+        title: rule.episode_title_template.as_deref(),
+        description: rule.episode_description_template.as_deref(),
     };
-    let (title_value, description_value) = if values.is_private {
-        (private_value(kind), private_value(kind))
-    } else {
-        (values.title, values.description)
-    };
-    let mut result = template.to_string();
-    for (placeholder, value) in [
-        (title, title_value),
-        (description, description_value),
-        ("{{monitorName}}", values.monitor_name),
-    ] {
-        if !value.is_empty() {
-            result = result.replace(placeholder, value);
-        }
-    }
-    // `clearPlaceholdersExcept`: the count stays where it is.
-    let count = count_placeholder(kind);
-    result
-        .split(count)
-        .map(clear_placeholders)
-        .collect::<Vec<_>>()
-        .join(count)
-}
-
-/// A template rendered for an episode of one record (`replaceTemplatePlaceholders`): the count
-/// put in, any placeholder left cleared.
-fn render(kind: RecordKind, values: &OpenedBy<'_>, template: &str) -> String {
-    let result = preprocess(kind, values, template).replace(count_placeholder(kind), "1");
-    clear_placeholders(&result)
-}
-
-/// At most `max` UTF-16 units of `text`, as JavaScript's `substring` cuts it - but for half a
-/// character, which a Rust string cannot hold.
-fn js_substring(text: &str, max: usize) -> String {
-    let mut units = 0;
-    let mut out = String::new();
-    for c in text.chars() {
-        units += c.len_utf16();
-        if units > max {
-            break;
-        }
-        out.push(c);
-    }
-    out
-}
-
-/// The episode a grouping rule opens for what opened it (`planNewEpisode`, `getEpisodeTexts`):
-/// its title from the rule's template - else its monitor's name, the rule's name for a private
-/// record, the record's title cut to 50, or "Untitled Episode" - its description from the
-/// rule's template, and the record's severity; with the rule's episode labels.
-pub fn plan_new_episode(rule: &RecordRule, opened_by: &OpenedBy<'_>) -> PlannedEpisode {
-    let kind = opened_by.kind;
-    let title = match rule
-        .episode_title_template
-        .as_deref()
-        .filter(|t| !t.is_empty())
-    {
-        None => {
-            if !opened_by.monitor_name.is_empty() {
-                opened_by.monitor_name.to_string()
-            } else if opened_by.is_private {
-                Some(rule.name.clone())
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| "Untitled Episode".to_string())
-            } else if !opened_by.title.is_empty() {
-                js_substring(opened_by.title, 50)
-            } else {
-                "Untitled Episode".to_string()
-            }
-        }
-        Some(template) => Some(render(kind, opened_by, template))
-            .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| "Untitled Episode".to_string()),
-    };
-    let description = rule
-        .episode_description_template
-        .as_deref()
-        .filter(|t| !t.is_empty())
-        .map(|template| render(kind, opened_by, template))
-        .unwrap_or_default();
+    let count = usize::try_from(rule.records_to_open_episode).unwrap_or(1);
+    let texts = EpisodeTexts::of_new(templates, opened_by, count.max(1));
     let mut label_ids: Vec<String> = Vec::new();
     for id in &rule.episode_label_ids {
         if !id.is_empty() && !label_ids.iter().any(|known| known.eq_ignore_ascii_case(id)) {
@@ -440,9 +319,9 @@ pub fn plan_new_episode(rule: &RecordRule, opened_by: &OpenedBy<'_>) -> PlannedE
         }
     }
     PlannedEpisode {
-        title: ou_markdown::fit::fit_text_to_length(&title, EPISODE_TITLE_MAX_LENGTH, "…"),
-        description,
-        severity_id: opened_by.severity_id.to_string(),
+        title: texts.title,
+        description: texts.description.unwrap_or_default(),
+        severity_id: severity_id.to_string(),
         label_ids,
     }
 }
@@ -514,93 +393,46 @@ mod tests {
         }
     }
 
-    fn opened_by<'a>(is_private: bool, monitor_name: &'a str) -> OpenedBy<'a> {
-        OpenedBy {
-            kind: RecordKind::Alert,
-            title: "Checkout is slow and getting slower every minute of the day, really",
+    #[test]
+    fn an_episode_is_planned_as_the_first_of_its_records_would_open_it() {
+        let slow = NamedAfter {
+            kind: EpisodeKind::Alert,
+            title: "Checkout is slow",
             description: "p95 above 2s",
-            is_private,
-            monitor_name,
-            severity_id: "minor",
-        }
-    }
-
-    #[test]
-    fn an_episode_is_titled_by_its_rule_s_template_else_after_what_opened_it() {
-        let templated = plan_new_episode(
-            &grouping(
-                Some("{{alertTitle}} ({{alertCount}}) {{alertSeverity}}"),
-                Some("{{monitorName}}: {{alertDescription}}"),
-            ),
-            &opened_by(false, "Checkout"),
-        );
-        assert_eq!(
-            templated.title,
-            "Checkout is slow and getting slower every minute of the day, really (1) "
-        );
-        assert_eq!(templated.description, "Checkout: p95 above 2s");
-        assert_eq!(templated.severity_id, "minor");
-        assert_eq!(templated.label_ids, vec!["ep".to_string()]);
-        // A private record's words are not the episode's.
-        let private = plan_new_episode(
-            &grouping(Some("{{alertTitle}}"), None),
-            &opened_by(true, ""),
-        );
-        assert_eq!(private.title, "Private alert");
-        // With no template: the monitor's name, the rule's name for a private record, the
-        // record's title cut to 50.
-        assert_eq!(
-            plan_new_episode(&grouping(None, None), &opened_by(false, "Checkout")).title,
-            "Checkout"
-        );
-        assert_eq!(
-            plan_new_episode(&grouping(None, None), &opened_by(true, "")).title,
-            "Checkout outages"
-        );
-        assert_eq!(
-            plan_new_episode(&grouping(None, None), &opened_by(false, "")).title,
-            "Checkout is slow and getting slower every minute o"
-        );
-    }
-
-    #[test]
-    fn a_placeholder_is_cleared_and_braces_that_start_none_are_kept_as_written() {
-        assert_eq!(clear_placeholders("a {{x}} b {{y z}}"), "a  b ");
-        assert_eq!(
-            clear_placeholders("{{a}b}} {{}} {{open"),
-            "{{a}b}} {{}} {{open"
-        );
-        assert_eq!(clear_placeholders("{{a{{b}} c"), " c");
-        let values = OpenedBy {
-            kind: RecordKind::Alert,
-            title: "Slow",
-            description: "",
             is_private: false,
-            monitor_name: "",
-            severity_id: "",
+            monitor_name: "Checkout",
+            severity_name: "Minor",
         };
-        // What it has no value for is cleared, the count put in.
+        let by_templates = RecordRule {
+            records_to_open_episode: 3,
+            ..grouping(
+                Some("{{monitorName}} ({{alertSeverity}}) x{{alertCount}}"),
+                Some("{{alertTitle}}: {{alertDescription}}"),
+            )
+        };
         assert_eq!(
-            render(
-                RecordKind::Alert,
-                &values,
-                "{{alertTitle}} on {{monitorName}} x{{alertCount}} {{incidentCount}}"
-            ),
-            "Slow on  x1 "
+            plan_new_episode(&by_templates, slow, "minor"),
+            PlannedEpisode {
+                title: "Checkout (Minor) x3".to_string(),
+                description: "Checkout is slow: p95 above 2s".to_string(),
+                severity_id: "minor".to_string(),
+                label_ids: vec!["ep".to_string()],
+            }
         );
-        // A title over what a title holds is cut, with "…" at its end.
-        let long = "a".repeat(600);
-        let rule = grouping(Some("{{alertTitle}}"), None);
-        let title = plan_new_episode(
-            &rule,
-            &OpenedBy {
-                title: &long,
-                ..values
-            },
-        )
-        .title;
-        assert_eq!(title.chars().count(), 500);
-        assert!(title.ends_with('…'));
+        // The rule names it, when neither the monitor nor the record may.
+        let private = NamedAfter {
+            is_private: true,
+            monitor_name: "",
+            ..slow
+        };
+        let planned = plan_new_episode(&grouping(None, None), private, "minor");
+        assert_eq!(planned.title, "Checkout outages");
+        assert_eq!(planned.description, "");
+        let counting = grouping(Some("{{alertTitle}} x{{alertCount}}"), None);
+        assert_eq!(
+            plan_new_episode(&counting, slow, "").title,
+            "Checkout is slow x1"
+        );
     }
 
     fn episode_rule(

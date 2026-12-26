@@ -260,82 +260,54 @@ pub(super) async fn load_pg_grouping_rules(
 }
 
 pub(super) async fn load_pg_record_grouping_extra(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     kind: EpisodeKind,
     project_id: Uuid,
     record_id: Uuid,
 ) -> Result<Option<PgRecordGroupingExtra>, DomainError> {
-    match kind {
+    let sql = match kind {
         EpisodeKind::Incident => {
-            let row = sqlx::query(
-                r#"SELECT i."description", COALESCE(i."isPrivate", FALSE) AS "isPrivate",
-                          i."incidentSeverityId", sev."name" AS "severityName",
-                          i."seriesFingerprint"
-                   FROM "Incident" i
-                   LEFT JOIN "IncidentSeverity" sev
-                     ON sev."_id" = i."incidentSeverityId" AND sev."deletedAt" IS NULL
-                   WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL"#,
-            )
-            .bind(record_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(pg_err("grouping"))?;
-            let Some(row) = row else {
-                return Ok(None);
-            };
-            let monitor_name: Option<String> = sqlx::query_scalar(
-                r#"SELECT m."name"
-                   FROM "IncidentMonitor" im
-                   JOIN "Monitor" m ON m."_id" = im."monitorId" AND m."deletedAt" IS NULL
-                   WHERE im."incidentId" = $1
-                   ORDER BY m."_id" ASC
-                   LIMIT 1"#,
-            )
-            .bind(record_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(pg_err("grouping"))?;
-
-            Ok(Some(PgRecordGroupingExtra {
-                description: row.try_get("description").ok().flatten(),
-                is_private: row.try_get("isPrivate").unwrap_or(false),
-                severity_id: row.try_get("incidentSeverityId").ok().flatten(),
-                severity_name: row.try_get("severityName").ok().flatten(),
-                monitor_name,
-                series_fingerprint: row.try_get("seriesFingerprint").ok().flatten(),
-            }))
+            r#"SELECT i."title", i."description", COALESCE(i."isPrivate", FALSE) AS "isPrivate",
+                      i."incidentSeverityId" AS "severityId", sev."name" AS "severityName",
+                      (SELECT m."name"
+                       FROM "IncidentMonitor" im
+                       JOIN "Monitor" m ON m."_id" = im."monitorId" AND m."deletedAt" IS NULL
+                       WHERE im."incidentId" = i."_id"
+                       ORDER BY m."_id" ASC
+                       LIMIT 1) AS "monitorName",
+                      i."seriesFingerprint"
+               FROM "Incident" i
+               LEFT JOIN "IncidentSeverity" sev
+                 ON sev."_id" = i."incidentSeverityId" AND sev."deletedAt" IS NULL
+               WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL"#
         }
         EpisodeKind::Alert => {
-            let row = sqlx::query(
-                r#"SELECT a."description", COALESCE(a."isPrivate", FALSE) AS "isPrivate",
-                          a."alertSeverityId", sev."name" AS "severityName",
-                          m."name" AS "monitorName", a."seriesFingerprint"
-                   FROM "Alert" a
-                   LEFT JOIN "Monitor" m
-                     ON m."_id" = a."monitorId" AND m."deletedAt" IS NULL
-                   LEFT JOIN "AlertSeverity" sev
-                     ON sev."_id" = a."alertSeverityId" AND sev."deletedAt" IS NULL
-                   WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL"#,
-            )
-            .bind(record_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(pg_err("grouping"))?;
-            let Some(row) = row else {
-                return Ok(None);
-            };
-            Ok(Some(PgRecordGroupingExtra {
-                description: row.try_get("description").ok().flatten(),
-                is_private: row.try_get("isPrivate").unwrap_or(false),
-                severity_id: row.try_get("alertSeverityId").ok().flatten(),
-                severity_name: row.try_get("severityName").ok().flatten(),
-                monitor_name: row.try_get("monitorName").ok().flatten(),
-                series_fingerprint: row.try_get("seriesFingerprint").ok().flatten(),
-            }))
+            r#"SELECT a."title", a."description", COALESCE(a."isPrivate", FALSE) AS "isPrivate",
+                      a."alertSeverityId" AS "severityId", sev."name" AS "severityName",
+                      m."name" AS "monitorName", a."seriesFingerprint"
+               FROM "Alert" a
+               LEFT JOIN "Monitor" m
+                 ON m."_id" = a."monitorId" AND m."deletedAt" IS NULL
+               LEFT JOIN "AlertSeverity" sev
+                 ON sev."_id" = a."alertSeverityId" AND sev."deletedAt" IS NULL
+               WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL"#
         }
-    }
+    };
+    let row = sqlx::query(sql)
+        .bind(record_id)
+        .bind(project_id)
+        .fetch_optional(executor)
+        .await
+        .map_err(pg_err("grouping"))?;
+    Ok(row.map(|row| PgRecordGroupingExtra {
+        title: row.try_get("title").ok().flatten(),
+        description: row.try_get("description").ok().flatten(),
+        is_private: row.try_get("isPrivate").unwrap_or(false),
+        severity_id: row.try_get("severityId").ok().flatten(),
+        severity_name: row.try_get("severityName").ok().flatten(),
+        monitor_name: row.try_get("monitorName").ok().flatten(),
+        series_fingerprint: row.try_get("seriesFingerprint").ok().flatten(),
+    }))
 }
 
 /// These ids as a key names them: sorted, each once.
