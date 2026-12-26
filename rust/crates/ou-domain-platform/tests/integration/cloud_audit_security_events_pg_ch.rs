@@ -24,6 +24,9 @@
 //!      its pre-read value while `recentChanges` keeps written change IDs, `lastPullResult.warnings`
 //!      contains `AUDIT_RECORDS_NOT_SAVED_WARNING`, and `SecurityTelemetrySource.lastError` is recorded.
 
+use crate::common::real_time::{
+    add_rule, close_queue, open_queue, stored, waiting, EVERY_EVENT, NOT_TOLD,
+};
 use async_trait::async_trait;
 use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
 use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
@@ -51,8 +54,8 @@ use ou_domain_core::infra_jobs::connection_reads::{
     read_single_cloud_connection_with_audit, CloudReading,
 };
 use ou_domain_platform::cloud_audit_security_events::{
-    PlatformCloudAuditSink, CLOUD_AUDIT_ACCOUNT_ATTRIBUTE, CLOUD_AUDIT_CONNECTION_ATTRIBUTE,
-    CLOUD_AUDIT_RECORD_TIME_ATTRIBUTE,
+    store_events, PlatformCloudAuditSink, CLOUD_AUDIT_ACCOUNT_ATTRIBUTE,
+    CLOUD_AUDIT_CONNECTION_ATTRIBUTE, CLOUD_AUDIT_RECORD_TIME_ATTRIBUTE,
 };
 use ou_domain_platform::security_event_rows::{build_security_event_row, TelemetryServiceMetadata};
 use ou_jobs::PgJobQueue;
@@ -1195,4 +1198,40 @@ async fn read_result(pool: &PgPool, connection_id: Uuid) -> TestResult<(Value, V
         summary.ok_or("missing lastPullResult")?,
         state.ok_or("missing pullState")?,
     ))
+}
+
+/// The project's rules that run in real time hear of an event before it is stored (#18824): of a
+/// record without an id of its own, and of one that other ways bring too.
+#[tokio::test]
+async fn a_record_the_rules_cannot_be_told_of_is_not_stored() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, ch) = or_skip!(
+        fresh_clickhouse_tables(&["SecurityEventItemV1", "ThreatIntelIndicatorItemV1"]).await?
+    );
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let project = seed_project(&pool).await?;
+    add_rule(&pool, project, EVERY_EVENT, 1).await?;
+    let store = async |uid: &str| {
+        let record = NormalizedEvent {
+            time: Utc::now(),
+            event_uid: uid.to_string(),
+            vendor_name: "Amazon Web Services".to_string(),
+            product_name: "AWS CloudTrail".to_string(),
+            ..NormalizedEvent::default()
+        };
+        store_events(&pool, &ch, "oneuptime", None, None, project, vec![record]).await
+    };
+    let records = ["log:a-line", "cloudtrail:a-call"];
+    for (stored_before, uid) in records.into_iter().enumerate() {
+        close_queue(&pool).await?;
+        let error = store(uid).await.err().unwrap_or_default();
+        assert!(error.contains(NOT_TOLD), "{uid}: {error}");
+        assert_eq!(stored(&ch, project).await?.len(), stored_before, "{uid}");
+        open_queue(&pool).await?;
+        assert_eq!(store(uid).await?.len(), 1, "{uid}");
+    }
+    let stored = stored(&ch, project).await?;
+    assert_eq!(stored.len(), 2);
+    assert_eq!(waiting(&pool).await?, stored);
+    Ok(())
 }

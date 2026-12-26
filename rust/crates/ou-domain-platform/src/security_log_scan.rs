@@ -757,8 +757,8 @@ async fn stored_and_new(
 }
 
 /// Enriches the security events of a page of the source's logs, puts the threats among them in line
-/// for their cases, stores both direct and shared-product records in ClickHouse, and screens them
-/// against real-time rules. Returns those that are stored.
+/// for their cases, queues them for the rules that run in real time, and stores both direct and
+/// shared-product records in ClickHouse. Returns those that are stored.
 async fn enrich_and_store_log_events(
     found: &mut FoundThreats<'_>,
     clickhouse: &ClickHouseClient,
@@ -804,7 +804,7 @@ async fn enrich_and_store_log_events(
 
     // 7. Store shared-product records once under per-product locks (`SecurityEventStoreOnce`);
     //    all other log events insert directly, but for those that a scan which failed has stored.
-    //    Each insert is screened at once: what fails after it leaves its events stored.
+    //    The cases and the real-time rules hear of them before they are stored.
     let SplitEvents { shared, rest } = split(events);
     let mut stored_events: Vec<NormalizedEvent> = Vec::new();
 
@@ -819,15 +819,14 @@ async fn enrich_and_store_log_events(
             (Vec::new(), rest)
         };
         let new_rows: Vec<Value> = new.iter().map(row_of).collect();
+        real_time::screen(&deps.pool, project_id, &new_rows).await?;
         insert_security_event_rows(clickhouse, &new_rows).await?;
-        real_time::screen(&deps.pool, project_id, &new_rows).await;
         stored_events.extend(new);
         stored_events.extend(stored);
     }
 
     for group in shared {
-        let mut group_rows_out: Vec<Value> = Vec::new();
-        let (found, rows_out) = (&mut *found, &mut group_rows_out);
+        let found = &mut *found;
         let kept = store_new(
             clickhouse,
             cluster,
@@ -840,16 +839,12 @@ async fn enrich_and_store_log_events(
                     .map(|event| build_security_event_row(event, project_id, service, now))
                     .collect();
                 found.add(&fresh, &group_rows).await?;
-                insert_security_event_rows_sync(clickhouse, &group_rows).await?;
-                *rows_out = group_rows;
-                Ok(())
+                real_time::screen(&deps.pool, project_id, &group_rows).await?;
+                insert_security_event_rows_sync(clickhouse, &group_rows).await
             },
         )
         .await?;
-        if !kept.is_empty() {
-            real_time::screen(&deps.pool, project_id, &group_rows_out).await;
-            stored_events.extend(kept);
-        }
+        stored_events.extend(kept);
     }
 
     Ok(stored_events)
