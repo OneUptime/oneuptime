@@ -28,6 +28,7 @@ mod expressions;
 mod filter_texts;
 mod finished_pods;
 mod flow_exporters;
+mod grouped_by_host;
 mod grouped_requests;
 mod hashed_addresses;
 mod history_of_parts;

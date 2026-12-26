@@ -4,7 +4,7 @@
 use super::{json_u64, TelemetryMonitorEvaluator};
 use crate::criteria::LeftOut;
 use crate::evaluator::EvaluationError;
-use crate::infra_scoping::{ch_in_list, ch_quote};
+use crate::infra_scoping::{attribute_of_row, ch_in_list, ch_quote};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -18,6 +18,11 @@ pub(super) const MAX_GROUPS: usize = 10_000;
 /// of the monitor have to fit into it as well.
 pub(super) const MAX_NAMED: usize = 5_000;
 
+/// As much of a value as a group is told apart by.
+fn of_group(value: &str) -> String {
+    format!("substringUTF8({value}, 1, 256)")
+}
+
 /// A monitor with "Group By".
 #[derive(Debug, Clone, Copy)]
 pub(super) struct GroupedMonitor<'a> {
@@ -29,12 +34,19 @@ pub(super) struct GroupedMonitor<'a> {
 }
 
 impl GroupedMonitor<'_> {
-    /// What a log or a span has for each of the attributes.
+    /// What a log or a span has for each of the attributes, itself or by its resource.
     pub(super) fn values(&self) -> Vec<String> {
         let values = self.group_by.iter();
         values
-            .map(|key| format!("substringUTF8(attributes[{}], 1, 256)", ch_quote(key)))
+            .map(|key| of_group(&attribute_of_row("attributes", key)))
             .collect()
+    }
+
+    /// What a log has for each of the attributes itself, as one array.
+    pub(super) fn own_values(&self) -> String {
+        let values = self.group_by.iter();
+        let values = values.map(|key| of_group(&format!("attributes[{}]", ch_quote(key))));
+        format!("[{}]", values.collect::<Vec<_>>().join(", "))
     }
 
     /// [`Self::values`] as the columns of a statement.

@@ -7,7 +7,7 @@ use super::kubernetes::LogLine;
 use super::Platform;
 use crate::criteria::PerSeriesMatch;
 use crate::criteria_types::compared::ComparedMetric;
-use crate::infra_scoping::{ch_quote, ch_ts};
+use crate::infra_scoping::{attribute_of_row, ch_quote, ch_ts};
 use crate::metric_eval::convert_metric_unit;
 use crate::telemetry_monitor::RowsOfCheck;
 use chrono::{DateTime, Duration, Utc};
@@ -134,10 +134,15 @@ pub(super) async fn of_series(
             format!("[{}]", key.join(", "))
         })
         .collect();
+    let values: Vec<String> = rows
+        .labels
+        .iter()
+        .map(|(_, attribute)| attribute_of_row("attributes", attribute))
+        .collect();
     let sql = format!(
         "SELECT {series} AS series, argMax({named}, time) AS named \
          FROM MetricItemV3 WHERE {conditions} AND has([{keys}], {series}) GROUP BY series",
-        series = array_of(rows.labels.iter().map(|(_, attribute)| attribute.as_str())),
+        series = format!("[{}]", values.join(", ")),
         named = array_of(attributes_of(platform)),
         conditions = rows.conditions.join(" AND "),
         keys = keys.join(", "),

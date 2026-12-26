@@ -20,7 +20,7 @@ use serde_json::{json, Map, Value};
 
 use crate::criteria::NotJudged;
 use crate::evaluator::{HashedAddresses, LookedFor};
-use crate::infra_scoping::ch_quote;
+use crate::infra_scoping::{attribute_of_row, ch_quote};
 
 /// The filters on attributes that a step, or one query of it, is saved with.
 pub(super) fn attributes_of(saved: &Map<String, Value>) -> Option<&Map<String, Value>> {
@@ -94,12 +94,7 @@ fn clause_of(
 ) -> Result<Option<String>, NotJudged> {
     let own = ch_quote(attribute);
     let of_resource = resource_attribute_key(attribute).map(|key| ch_quote(&key));
-    let held = match &of_resource {
-        None => format!("attributes[{own}]"),
-        Some(of_resource) => format!(
-            "if(mapContains(attributes, {own}), attributes[{own}], attributes[{of_resource}])"
-        ),
-    };
+    let held = attribute_of_row("attributes", attribute);
     // What compares with one text compares with a list of them when a token stands for it too.
     let compared_with =
         |looked_for: &LookedFor, [one, several]: [&str; 2]| match &looked_for.texts[..] {

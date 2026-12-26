@@ -10,7 +10,7 @@
 use super::{is_unknown_column_error, json_f64, TelemetryMonitorEvaluator};
 use crate::criteria_types::{extra_check_on, judges_freshness};
 use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
-use crate::infra_scoping::{ch_quote, METRIC_ROW_HAS_VALUE_SQL};
+use crate::infra_scoping::{attribute_of_row, METRIC_ROW_HAS_VALUE_SQL};
 use crate::metric_eval::{MetricSeriesArrival, SeriesArrivalRead};
 use crate::metric_formula::{formula_variables, MetricPoint};
 use crate::metric_zero_fill::{name_of, ZeroFill};
@@ -78,7 +78,7 @@ fn is_read_behind(query: &ArrivalQuery<'_>) -> bool {
 fn arrivals_sql(query: &ArrivalQuery<'_>, has_value_sql: &str) -> String {
     let keys = query.group_by.iter().enumerate();
     let group_columns: String = keys
-        .map(|(index, key)| format!(", attributes[{}] AS g_{index}", ch_quote(key)))
+        .map(|(index, key)| format!(", {} AS g_{index}", attribute_of_row("attributes", key)))
         .collect();
     let grouped = if query.group_by.is_empty() {
         // An empty window would otherwise read one row of zeros.
