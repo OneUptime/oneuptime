@@ -115,6 +115,7 @@ mod undelivered_levels_pg;
 mod unreadable_rows_pg;
 mod unsaved_parts_pg;
 mod until_answered_pg;
+mod unusable_methods_pg;
 mod user_overrides_pg;
 mod video_calls_rules_pg;
 mod wave10_final_push_pg;
