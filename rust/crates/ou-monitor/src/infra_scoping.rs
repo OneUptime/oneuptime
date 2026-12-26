@@ -8,8 +8,8 @@ use crate::metric_zero_fill::{MetricCatalog, MetricCatalogEntry};
 use crate::platform_filter_labels::{openstack_labels, storage_array_labels, FilterLabel};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{
-    is_mutable_metric_name, measured_rows, AggregationInterval, AggregationType, MeasuredFigure,
-    MeasuredPoints, MeasuredSteps, PercentileSamples, Statement,
+    is_mutable_metric_name, measured_rows, resource_attribute_key, AggregationInterval,
+    AggregationType, MeasuredFigure, MeasuredPoints, MeasuredSteps, PercentileSamples, Statement,
 };
 pub use ou_monitor_text::rolling_time::parse_rolling_time_seconds;
 use ou_telemetry::canonicalize_entity_value;
@@ -87,6 +87,20 @@ pub enum AbsenceKind {
 /// ClickHouse quote helper (`ou_db_ch::quote_clickhouse_string`).
 pub fn ch_quote(raw: &str) -> String {
     ou_db_ch::quote_clickhouse_string(raw)
+}
+
+/// What a row says of the attribute `key`, '' when nothing: its own attribute, else that of its
+/// resource. A key with `resource.` in front asks the resource alone. `attributes` is what the
+/// statement calls the row's attributes.
+pub(crate) fn attribute_of_row(attributes: &str, key: &str) -> String {
+    let own = ch_quote(key);
+    let Some(of_resource) = resource_attribute_key(key) else {
+        return format!("{attributes}[{own}]");
+    };
+    let of_resource = ch_quote(&of_resource);
+    format!(
+        "if(mapContains({attributes}, {own}), {attributes}[{own}], {attributes}[{of_resource}])"
+    )
 }
 
 /// ClickHouse IN list helper (`ou_db_ch::quote_clickhouse_in_list`).
@@ -1087,7 +1101,8 @@ pub(crate) fn distribution_metric_select(
         let mut group_cols = vec!["bucketMs".to_string()];
         for (idx, attr_key) in group_by.iter().enumerate() {
             let alias = format!("g_{idx}");
-            select_cols.push(format!("__series[{}] AS {alias}", ch_quote(attr_key)));
+            let value = attribute_of_row("__series", attr_key);
+            select_cols.push(format!("{value} AS {alias}"));
             group_cols.push(alias);
         }
         if reads_kept_until {
@@ -1133,7 +1148,8 @@ pub(crate) fn distribution_metric_select(
     let mut group_cols = vec!["bucketMs".to_string()];
     for (idx, attr_key) in group_by.iter().enumerate() {
         let alias = format!("g_{idx}");
-        select_cols.push(format!("attributes[{}] AS {alias}", ch_quote(attr_key)));
+        let value = attribute_of_row("attributes", attr_key);
+        select_cols.push(format!("{value} AS {alias}"));
         group_cols.push(alias);
     }
     if reads_kept_until {
@@ -1174,7 +1190,7 @@ pub(crate) fn latest_reading_clause(
     let bucket = bucket_ms_sql(bucket_secs, now);
     let series: String = group_by
         .iter()
-        .map(|attribute| format!(", attributes[{}]", ch_quote(attribute)))
+        .map(|attribute| format!(", {}", attribute_of_row("attributes", attribute)))
         .collect();
     format!(
         "({bucket}, time{series}) GLOBAL IN (\
@@ -1263,7 +1279,8 @@ pub(crate) fn scalar_metric_select(
     let mut group_cols = vec!["bucketMs".to_string()];
     for (idx, attr_key) in group_by.iter().enumerate() {
         let alias = format!("g_{idx}");
-        select_cols.push(format!("attributes[{}] AS {alias}", ch_quote(attr_key)));
+        let value = attribute_of_row("attributes", attr_key);
+        select_cols.push(format!("{value} AS {alias}"));
         group_cols.push(alias);
     }
     if reads_kept_until {

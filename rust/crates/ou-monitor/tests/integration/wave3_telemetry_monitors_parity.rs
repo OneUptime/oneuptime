@@ -1995,7 +1995,8 @@ async fn every_log_group_that_recovered_closes_its_record() -> TestResult {
 }
 
 /// Issue #16883: data that is late is not data that stopped. All three hosts report 90 every
-/// minute; "All Values over the last 30 minutes" is judged for the two whose data still arrives.
+/// minute; "All Values over the last 30 minutes" is judged for the two whose data still arrives,
+/// and also by `host.name`, which only the resource has (#20493).
 #[tokio::test]
 async fn metric_data_that_is_late_is_judged_as_long_as_it_keeps_arriving() -> TestResult {
     let Some(pg) = TestPg::open().await? else {
@@ -2030,22 +2031,26 @@ async fn metric_data_that_is_late_is_judged_as_long_as_it_keeps_arriving() -> Te
     }
     insert_metric_rows(&ch.client, &rows).await?;
 
-    let step = json!({
-        "rollingTime": "Past 30 Minutes",
-        "metricViewConfig": {
-            "queryConfigs": [{
-                "metricAliasData": { "metricVariable": "a" },
-                "metricQueryData": {
-                    "filterData": { "metricName": "queue.depth", "aggegationType": "Avg" },
-                    "groupByAttributeKeys": ["resource.host.name"]
-                }
-            }]
-        }
-    });
-    for (aggregation, expected) in [
-        ("All Values", vec!["late", "prompt"]),
-        ("Average", vec!["late", "prompt"]),
-        ("Any Value", vec!["late", "prompt", "stopped"]),
+    let step = |key: &str| {
+        json!({
+            "rollingTime": "Past 30 Minutes",
+            "metricViewConfig": {
+                "queryConfigs": [{
+                    "metricAliasData": { "metricVariable": "a" },
+                    "metricQueryData": {
+                        "filterData": { "metricName": "queue.depth", "aggegationType": "Avg" },
+                        "groupByAttributeKeys": [key]
+                    }
+                }]
+            }
+        })
+    };
+    let of_resource = "resource.host.name";
+    for (key, aggregation, expected) in [
+        (of_resource, "All Values", vec!["late", "prompt"]),
+        ("host.name", "All Values", vec!["late", "prompt"]),
+        (of_resource, "Average", vec!["late", "prompt"]),
+        (of_resource, "Any Value", vec!["late", "prompt", "stopped"]),
     ] {
         let filters = json!([{
             "checkOn": "Metric Value",
@@ -2059,9 +2064,9 @@ async fn metric_data_that_is_late_is_judged_as_long_as_it_keeps_arriving() -> Te
             monitor_type::METRICS,
             aggregation,
             "metricMonitor",
-            step.clone(),
+            step(key),
             filters,
-            "{{resource.host.name}}",
+            &format!("{{{{{key}}}}}"),
         )
         .await?;
         let opened = env.telemetry.evaluate_monitor(monitor, now).await?;
@@ -2071,7 +2076,7 @@ async fn metric_data_that_is_late_is_judged_as_long_as_it_keeps_arriving() -> Te
                 .fetch_all(&pg.pool)
                 .await?;
         hosts.sort();
-        assert_eq!(hosts, expected, "{aggregation}");
+        assert_eq!(hosts, expected, "{aggregation} by {key}");
     }
     Ok(())
 }

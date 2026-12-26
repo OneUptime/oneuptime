@@ -11,6 +11,7 @@ use crate::grouping::compute_series_fingerprint;
 use crate::infra_scoping::{ch_ts, non_empty_str};
 use crate::json::truthy;
 use crate::retry_hints::judged_criteria;
+use ou_db_ch::attribute_keys;
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -84,11 +85,13 @@ impl GroupedSpans<'_> {
     /// What is told of the device of each group; nothing for a group that is no device, such as a
     /// route. Not what the groups are made by already.
     fn told(&self) -> Vec<(&'static str, &'static str)> {
-        let is_grouped_by = |attribute: &str| self.of.group_by.iter().any(|by| by == attribute);
-        let is_device = DEVICE_KEYS.into_iter().any(is_grouped_by);
+        let group_by = self.of.group_by;
+        let is_device = group_by.iter().any(|by| DEVICE_KEYS.contains(&by.as_str()));
+        // `host.name` is read of the resource as well.
+        let known: Vec<String> = group_by.iter().flat_map(|by| attribute_keys(by)).collect();
         TOLD_OF_A_DEVICE
             .into_iter()
-            .filter(|(_, attribute)| is_device && !is_grouped_by(attribute))
+            .filter(|(_, attribute)| is_device && !known.iter().any(|key| key == attribute))
             .collect()
     }
 
@@ -438,13 +441,11 @@ mod tests {
             told(&["resource.device.id"], row_of_both),
             Some(json!({ "device.model.name": "Pixel 7" }))
         );
-        assert_eq!(
-            told(
-                &[INSTALL, "resource.host.name"],
-                json!({ "__told_0": "Pixel 7" })
-            ),
-            Some(json!({ "device.model.name": "Pixel 7" }))
-        );
+        for host in ["resource.host.name", "host.name"] {
+            let model = json!({ "__told_0": "Pixel 7" });
+            let expected = json!({ "device.model.name": "Pixel 7" });
+            assert_eq!(told(&[INSTALL, host], model), Some(expected), "{host}");
+        }
         assert_eq!(told(&["http.route"], row), None);
     }
 }

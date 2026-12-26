@@ -7,6 +7,7 @@ use crate::evaluator::EvaluationError;
 use crate::grouping::compute_series_fingerprint;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
+use std::collections::{BTreeSet, HashSet};
 
 /// What a log monitor with "Group By" asks.
 pub(super) struct GroupedLogs<'a> {
@@ -34,16 +35,20 @@ impl GroupedLogs<'_> {
                  ORDER BY {first}groupCount DESC, {aliases} LIMIT {MAX_GROUPS}"
             );
         };
+        let own = self.of.own_values();
         // Those that have recovered close what is open for them, and open nothing: they do not
         // take the place of one that fails.
         format!(
             "SELECT countIf(__isProblem = 1) AS groupCount, \
              if(maxIf(time, __isProblem = 0) > maxIf(time, __isProblem = 1), 1, 0) AS isResolved, \
              sum(groupCount) OVER (PARTITION BY isResolved) AS totalCount, \
-             count() OVER (PARTITION BY isResolved) AS totalGroupCount, {aliases} \
-             FROM (SELECT time, 1 AS __isProblem, {columns} FROM LogItemV3 WHERE {counted} \
+             count() OVER (PARTITION BY isResolved) AS totalGroupCount, \
+             groupUniqArrayIf(__own, __isProblem = 0) AS resolvedBy, {aliases} \
+             FROM (SELECT time, 1 AS __isProblem, {own} AS __own, {columns} \
+             FROM LogItemV3 WHERE {counted} \
              UNION ALL \
-             SELECT time, 0 AS __isProblem, {columns} FROM LogItemV3 WHERE {resolving}) \
+             SELECT time, 0 AS __isProblem, {own} AS __own, {columns} \
+             FROM LogItemV3 WHERE {resolving}) \
              GROUP BY {aliases} \
              ORDER BY isResolved ASC, {first}groupCount DESC, {aliases} \
              LIMIT {MAX_GROUPS} BY isResolved"
@@ -55,6 +60,12 @@ fn is_resolved(row: &Value) -> bool {
     json_u64(row.get("isResolved")) == Some(1)
 }
 
+/// What the logs that resolved a group have themselves for each of the attributes.
+fn resolved_by_logs_with(row: &Value) -> Vec<Vec<String>> {
+    let values = row.get("resolvedBy").cloned().unwrap_or_default();
+    serde_json::from_value(values).unwrap_or_default()
+}
+
 impl TelemetryMonitorEvaluator {
     /// Counts the logs of each group of a log monitor.
     pub(super) async fn count_log_groups(
@@ -64,13 +75,18 @@ impl TelemetryMonitorEvaluator {
         let statement = |first: &str| asked.statement(first);
         let found = self.read_groups(&asked.of, statement).await?;
         let (mut groups, mut resolved) = (Vec::new(), Vec::new());
+        let (mut failing, mut without_resource) = (HashSet::new(), BTreeSet::new());
         for row in &found.rows {
-            let labels = asked.of.labels(&asked.of.values_of(row));
+            let values = asked.of.values_of(row);
+            let labels = asked.of.labels(&values);
             let fingerprint = compute_series_fingerprint(&labels);
             if is_resolved(row) {
                 resolved.push(json!({ "fingerprint": fingerprint, "labels": labels }));
+                let logs = resolved_by_logs_with(row).into_iter();
+                without_resource.extend(logs.filter(|own| *own != values));
                 continue;
             }
+            failing.insert(fingerprint.clone());
             let count = json_u64(row.get("groupCount")).unwrap_or(0);
             groups.push(json!({
                 "fingerprint": fingerprint,
@@ -78,6 +94,16 @@ impl TelemetryMonitorEvaluator {
                 "count": count,
                 "logCount": count,
             }));
+        }
+        // Before the resource was asked too, a group was what the logs have themselves: all hosts
+        // that only their resource names were one. What is open for it is resolved by the log
+        // that resolves any of them, as it was then.
+        for own in without_resource {
+            let labels = asked.of.labels(&own);
+            let fingerprint = compute_series_fingerprint(&labels);
+            if !failing.contains(&fingerprint) {
+                resolved.push(json!({ "fingerprint": fingerprint, "labels": labels }));
+            }
         }
         // The logs of all groups that have not recovered, also of those that are not listed.
         let any = found.rows.iter().find(|row| !is_resolved(row));

@@ -76,19 +76,21 @@ async fn reasons_of(pool: &PgPool, check: &Evaluation) -> TestResult<Vec<String>
     Ok(reasons.await?)
 }
 
+/// What a point or a line of the container of a pod says of it.
+fn of_container(cluster: &str, pod: &str) -> Value {
+    json!({
+        "resource.k8s.cluster.name": cluster, "resource.k8s.namespace.name": "shop",
+        "resource.k8s.pod.name": pod, "resource.k8s.container.name": "api",
+        "resource.k8s.deployment.name": "api", "resource.k8s.node.name": "node-1",
+    })
+}
+
 /// The monitor judges twenty pods together, so nothing in what it compared says which three of
 /// them keep restarting.
 #[tokio::test]
 async fn the_incident_of_a_cluster_names_the_containers_that_restart() -> TestResult {
     let Some(project) = Project::open().await? else {
         return Ok(());
-    };
-    let of_container = |cluster: &str, pod: &str| {
-        json!({
-            "resource.k8s.cluster.name": cluster, "resource.k8s.namespace.name": "shop",
-            "resource.k8s.pod.name": pod, "resource.k8s.container.name": "api",
-            "resource.k8s.deployment.name": "api", "resource.k8s.node.name": "node-1",
-        })
     };
     let mut points = Vec::new();
     let mut point = |cluster: &str, number: i64, restarts: i64| {
@@ -203,6 +205,36 @@ Recommended actions: Check container logs with `kubectl logs api-7 -c api --prev
     assert_eq!(of_the_cluster, expected);
     // The change of the monitor's status says the same.
     assert_eq!(judged.root_cause.as_ref(), Some(reason));
+    Ok(())
+}
+
+/// The labels of a series have its pod and nothing else. The rest is read of the rows of that
+/// pod, whether the monitor asks the resource for its name or the rows (#20493).
+#[tokio::test]
+async fn the_incident_of_one_pod_says_where_it_runs() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let at = project.now - ChronoDuration::seconds(90);
+    let points = [("api-3", 1), ("api-7", 42)].map(|(pod, restarts)| {
+        let row = json!({
+            "name": RESTARTS, "metricPointType": "Gauge", "value": restarts,
+            "attributes": of_container("prod", pod),
+        });
+        project.row(Uuid::nil(), "time", at, row)
+    });
+    project.insert("MetricItemV3", &points).await?;
+    for pod in ["resource.k8s.pod.name", "k8s.pod.name"] {
+        let steps = steps_of_a_cluster(&project.seeded, &[pod]);
+        let kind = monitor_type::KUBERNETES;
+        let monitor = project.monitor_with_steps(kind, steps).await?;
+        let judged = project.judge(monitor, project.now).await?;
+        assert_eq!(judged.incidents_opened.len(), 1, "{pod}");
+        let reason = judged.root_cause.unwrap_or_default();
+        let named = "1. **Pod** `api-7` — **42**\n   - Namespace: `shop`\n   \
+                     - Deployment: `api`\n   - Node: `node-1`";
+        assert!(reason.contains(named), "{pod}: {reason}");
+    }
     Ok(())
 }
 
