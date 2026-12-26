@@ -70,7 +70,7 @@ Gemini CLI는 시작할 때 설정을 읽으므로, 다시 시작하고 프롬�
 이 블록의 설정 중 다음 세 가지가 특히 중요합니다.
 
 - `otlpProtocol: "http"`. Gemini CLI는 따로 지정하지 않으면 gRPC를 사용합니다. HTTP에서는 기본 URL에 `/v1/traces`, `/v1/metrics`, `/v1/logs` 를 직접 붙입니다. OneUptime은 포트 443에서 gRPC도 받지만([gRPC를 통한 OTLP](/docs/telemetry/open-telemetry#grpc를-통한-otlp) 참고), HTTP가 더 간단합니다.
-- `traces: true`. 기본적으로 꺼져 있으며, 이것이 없으면 Gemini CLI의 스팬에 모델도 토큰 수도 담기지 않아 가격을 매길 수 없습니다. Gemini CLI는 비용 메트릭도 보내지 않습니다. 호출 비용을 보려면 트레이스를 켜세요.
+- `traces: true`. 기본적으로 꺼져 있으며, 이것이 없으면 Gemini CLI의 스팬에 모델도 토큰 수도 담기지 않아 가격을 매길 수 없습니다. Gemini CLI는 비용 메트릭도 보내지 않습니다. 호출 비용을 보려면 트레이스를 켜세요. 이 비용은 Google의 정가로 계산한 추정치입니다. Gemini CLI의 호출은 프롬프트 캐시에서 온 토큰이 몇 개인지, 사고에 쓰인 토큰이 몇 개인지 알려 주지 않으므로, 앞의 것은 전체 가격으로 계산되고 뒤의 것은 빠집니다.
 - `logPrompts: false`. 아래 경고를 읽어 보세요.
 
 > [!WARNING]
