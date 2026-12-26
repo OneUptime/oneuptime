@@ -12,6 +12,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use axum::serve::Listener;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -518,17 +519,16 @@ impl SipInboundServer {
             mode,
             SipInboundTransportMode::Tcp | SipInboundTransportMode::Both
         ) {
-            let listener = TcpListener::bind((bind_host.as_str(), port)).await?;
+            let mut listener = TcpListener::bind((bind_host.as_str(), port)).await?;
             self.inner
                 .tcp_port
                 .store(listener.local_addr()?.port(), Ordering::SeqCst);
             let weak = Arc::downgrade(&self.inner);
             let task = tokio::spawn(async move {
                 loop {
-                    let Ok((stream, peer)) = listener.accept().await else {
-                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-                        continue;
-                    };
+                    // One that cannot be accepted is said in the log, and the next is tried a
+                    // moment later.
+                    let (stream, peer) = Listener::accept(&mut listener).await;
                     let Some(inner) = weak.upgrade() else {
                         break;
                     };

@@ -13,6 +13,7 @@ use std::net::IpAddr;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 
+use axum::serve::Listener;
 use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full, Limited};
@@ -308,7 +309,7 @@ impl SipVoiceGatewayServer {
             .clone()
             .filter(|host| !host.is_empty())
             .unwrap_or_else(|| "0.0.0.0".to_string());
-        let listener = TcpListener::bind((host.as_str(), self.state.config.port)).await?;
+        let mut listener = TcpListener::bind((host.as_str(), self.state.config.port)).await?;
         let port = listener.local_addr()?.port();
         self.port.store(port, Ordering::SeqCst);
 
@@ -316,13 +317,11 @@ impl SipVoiceGatewayServer {
         let shutdown = self.shutdown.clone();
         let accept = tokio::spawn(async move {
             loop {
-                let accepted = tokio::select! {
+                // One that cannot be accepted is said in the log, and the next is tried a moment
+                // later.
+                let (stream, _) = tokio::select! {
                     () = shutdown.cancelled() => break,
-                    accepted = listener.accept() => accepted,
-                };
-                let Ok((stream, _)) = accepted else {
-                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-                    continue;
+                    accepted = Listener::accept(&mut listener) => accepted,
                 };
                 let state = Arc::clone(&state);
                 let shutdown = shutdown.clone();
