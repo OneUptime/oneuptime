@@ -212,6 +212,25 @@ pub fn is_valid_telegram_secret_token(token: &str) -> bool {
             .all(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// Whether `token` is written as @BotFather writes a bot's token (`isValidTelegramBotToken`):
+/// `^\d{6,}:[A-Za-z0-9_-]{30,}$`.
+fn is_telegram_bot_token(token: &str) -> bool {
+    token.split_once(':').is_some_and(|(id, secret)| {
+        id.len() >= 6
+            && id.bytes().all(|byte| byte.is_ascii_digit())
+            && secret.len() >= 30
+            && secret
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+    })
+}
+
+/// What an administrator is told when Telegram could not be asked.
+pub(crate) const TELEGRAM_NOT_REACHED: &str = "Could not reach Telegram. Check that this server can connect to api.telegram.org over HTTPS and try again.";
+
+const SAVED_BOT_TOKEN_REFUSED: &str =
+    "Telegram did not accept the saved bot token. Check your bot token and try again.";
+
 /// Scrubs a Telegram bot token (and `bot<token>` URL path forms) from logs and error text.
 pub fn scrub_telegram_bot_token(text: &str, bot_token: &str) -> String {
     let trimmed = bot_token.trim();
@@ -380,152 +399,96 @@ impl TelegramClient {
         Ok((status, parsed))
     }
 
-    /// Calls Telegram's `getMe` to verify a bot token and return `(username, first_name)`.
-    pub async fn verify_bot_token(
+    /// The `result` of the Bot API's `method`, asked for an administrator who sets the bot up. An
+    /// error is what that person is told (Node's `callBotApi`): `token_refused` when Telegram does
+    /// not know the token, else why in Telegram's own words, without the token.
+    async fn ask_for_setup(
         &self,
         bot_token: &str,
-    ) -> Result<TelegramBotIdentity, MessagingError> {
-        let token = bot_token.trim();
-        if token.is_empty() {
-            return Err(MessagingError::Validation(
-                "Telegram bot token is required.".to_owned(),
-            ));
-        }
-        let url = format!("{}/bot{}/getMe", self.base_url.trim_end_matches('/'), token);
-        let resp = self.client.get(&url).send().outside().await.map_err(|e| {
-            MessagingError::Transport(scrub_telegram_bot_token(&e.to_string(), token))
+        method: &str,
+        body: &Value,
+        token_refused: &str,
+    ) -> Result<Value, String> {
+        let asked = self.call_bot_api(bot_token, method, body, Duration::from_secs(20));
+        let (status, answer) = asked.await.map_err(|error| {
+            tracing::warn!(%error, method, "Telegram was not reached");
+            TELEGRAM_NOT_REACHED.to_owned()
         })?;
-        let status = resp.status();
-        let body_text = resp.text().await.unwrap_or_default();
-        let parsed: Value = serde_json::from_str(&scrub_telegram_bot_token(&body_text, token))
-            .unwrap_or(Value::Null);
-        if !status.is_success() || parsed.get("ok") != Some(&Value::Bool(true)) {
-            let desc = parsed
+        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND) {
+            return Err(token_refused.to_owned());
+        }
+        if !status.is_success() || answer.get("ok") != Some(&Value::Bool(true)) {
+            let why = answer
                 .get("description")
                 .and_then(Value::as_str)
-                .unwrap_or("Failed to verify Telegram bot token.");
-            return Err(telegram_error(status, desc));
+                .unwrap_or("Telegram rejected the request");
+            return Err(format!("{}.", why.trim_end_matches('.')));
         }
-        let username = parsed
-            .pointer("/result/username")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
+        Ok(answer.get("result").cloned().unwrap_or_default())
+    }
+
+    /// Who the bot of `bot_token` is (`getMe`), or what to tell the administrator who gave it.
+    pub async fn verify_bot_token(&self, bot_token: &str) -> Result<TelegramBotIdentity, String> {
+        if !is_telegram_bot_token(bot_token.trim()) {
+            return Err("That does not look like a Telegram bot token. Paste the token @BotFather gave you (digits, a colon, then letters and numbers).".to_owned());
+        }
+        let refused = "Telegram did not accept this bot token. Check that you copied the full token from @BotFather.";
+        let bot = self
+            .ask_for_setup(bot_token, "getMe", &json!({}), refused)
+            .await?;
+        let text = |key: &str| {
+            let text = bot.get(key).and_then(Value::as_str).unwrap_or_default();
+            text.trim().to_owned()
+        };
+        let username = text("username");
         if username.is_empty() {
-            return Err(telegram_error(status, "Telegram bot has no username."));
+            return Err("Telegram did not return a username for this bot. Check the bot in @BotFather and try again.".to_owned());
         }
-        let first_name = parsed
-            .pointer("/result/first_name")
-            .and_then(Value::as_str)
-            .unwrap_or(&username)
-            .to_owned();
+        let first_name = Some(text("first_name")).filter(|name| !name.is_empty());
         Ok(TelegramBotIdentity {
+            first_name: first_name.unwrap_or_else(|| username.clone()),
             username,
-            first_name,
         })
     }
 
-    /// Registers a webhook URL and secret token with Telegram (`setWebhook`).
+    /// Has Telegram send the bot's messages to `webhook_url` (`setWebhook`), or says what to tell
+    /// the administrator.
     pub async fn register_webhook(
         &self,
         bot_token: &str,
         webhook_url: &str,
         secret_token: &str,
-    ) -> Result<(), MessagingError> {
-        let token = bot_token.trim();
-        let url = format!(
-            "{}/bot{}/setWebhook",
-            self.base_url.trim_end_matches('/'),
-            token
-        );
-        let payload = json!({
+    ) -> Result<(), String> {
+        let refused = "Telegram did not accept the saved bot token. Update your bot token and try registering the webhook again.";
+        let webhook = json!({
             "url": webhook_url,
             "secret_token": secret_token,
             "allowed_updates": ["message"],
         });
-        let resp = self
-            .client
-            .post(&url)
-            .json(&payload)
-            .send()
-            .outside()
+        self.ask_for_setup(bot_token, "setWebhook", &webhook, refused)
             .await
-            .map_err(|e| {
-                MessagingError::Transport(scrub_telegram_bot_token(&e.to_string(), token))
-            })?;
-        let status = resp.status();
-        let body_text = resp.text().await.unwrap_or_default();
-        let parsed: Value = serde_json::from_str(&scrub_telegram_bot_token(&body_text, token))
-            .unwrap_or(Value::Null);
-        if !status.is_success() || parsed.get("ok") != Some(&Value::Bool(true)) {
-            let desc = parsed
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or("Failed to register Telegram webhook.");
-            return Err(telegram_error(status, desc));
-        }
-        Ok(())
+            .map(drop)
+            .map_err(|why| scrub_telegram_bot_token(&why, secret_token))
     }
 
-    /// Removes any registered webhook on the bot (`deleteWebhook`).
-    pub async fn delete_webhook(&self, bot_token: &str) -> Result<(), MessagingError> {
-        let token = bot_token.trim();
-        let url = format!(
-            "{}/bot{}/deleteWebhook",
-            self.base_url.trim_end_matches('/'),
-            token
-        );
-        let resp = self
-            .client
-            .post(&url)
-            .json(&json!({}))
-            .send()
-            .outside()
+    /// Removes the bot's webhook (`deleteWebhook`), or says what to tell the administrator.
+    pub async fn delete_webhook(&self, bot_token: &str) -> Result<(), String> {
+        let keep = json!({ "drop_pending_updates": false });
+        self.ask_for_setup(bot_token, "deleteWebhook", &keep, SAVED_BOT_TOKEN_REFUSED)
             .await
-            .map_err(|e| {
-                MessagingError::Transport(scrub_telegram_bot_token(&e.to_string(), token))
-            })?;
-        let status = resp.status();
-        let body_text = resp.text().await.unwrap_or_default();
-        let parsed: Value = serde_json::from_str(&scrub_telegram_bot_token(&body_text, token))
-            .unwrap_or(Value::Null);
-        if !status.is_success() || parsed.get("ok") != Some(&Value::Bool(true)) {
-            let desc = parsed
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or("Failed to delete Telegram webhook.");
-            return Err(telegram_error(status, desc));
-        }
-        Ok(())
+            .map(drop)
     }
 
-    /// Returns Telegram's current `getWebhookInfo` status for the bot.
-    pub async fn get_webhook_info(
-        &self,
-        bot_token: &str,
-    ) -> Result<TelegramWebhookInfo, MessagingError> {
-        let token = bot_token.trim();
-        let url = format!(
-            "{}/bot{}/getWebhookInfo",
-            self.base_url.trim_end_matches('/'),
-            token
-        );
-        let resp = self.client.get(&url).send().outside().await.map_err(|e| {
-            MessagingError::Transport(scrub_telegram_bot_token(&e.to_string(), token))
-        })?;
-        let status = resp.status();
-        let body_text = resp.text().await.unwrap_or_default();
-        let parsed: Value = serde_json::from_str(&scrub_telegram_bot_token(&body_text, token))
-            .unwrap_or(Value::Null);
-        if !status.is_success() || parsed.get("ok") != Some(&Value::Bool(true)) {
-            let desc = parsed
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or("Failed to fetch Telegram webhook info.");
-            return Err(telegram_error(status, desc));
-        }
-        let result = parsed.get("result").cloned().unwrap_or(Value::Null);
+    /// How the bot's webhook does (`getWebhookInfo`), or what to tell the administrator.
+    pub async fn get_webhook_info(&self, bot_token: &str) -> Result<TelegramWebhookInfo, String> {
+        let result = self
+            .ask_for_setup(
+                bot_token,
+                "getWebhookInfo",
+                &json!({}),
+                SAVED_BOT_TOKEN_REFUSED,
+            )
+            .await?;
         Ok(TelegramWebhookInfo {
             url: result
                 .get("url")
@@ -575,16 +538,6 @@ pub struct TelegramWebhookInfo {
     /// Message for the most recent delivery error, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error_message: Option<String>,
-}
-
-/// Telegram's refusal of a message, in its own (token-scrubbed) words.
-fn telegram_error(status: StatusCode, description: &str) -> MessagingError {
-    MessagingError::Provider {
-        provider: "Telegram".to_owned(),
-        status_code: status.as_u16(),
-        tries: 1,
-        message: description.to_owned(),
-    }
 }
 
 // ============================================================================
@@ -970,13 +923,13 @@ mod telegram_client_error_unit_tests {
     async fn telegram_client_validation_api_refusal_missing_username_and_transport_scrubbing(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let dead = TelegramClient::new("http://127.0.0.1:1");
-        let secret_tok = "999999:SUPER_SECRET_BOT_TOKEN";
+        let secret_tok = "999999:SUPER_SECRET_BOT_TOKEN_of_a_bot";
 
-        // Empty bot token validation
+        // A value that is no token
         assert!(dead
             .verify_bot_token("   ")
             .await
-            .is_err_and(|e| e.to_string().contains("required")));
+            .is_err_and(|e| e.contains("does not look like a Telegram bot token")));
 
         // Transport errors scrub bot token across all 4 admin methods + call_bot_api
         for res in [
@@ -987,10 +940,11 @@ mod telegram_client_error_unit_tests {
             dead.get_webhook_info(secret_tok).await.map(|_| ()),
             dead.call_bot_api(secret_tok, "getUpdates", &json!({}), Duration::from_secs(1))
                 .await
-                .map(|_| ()),
+                .map(|_| ())
+                .map_err(|error| error.to_string()),
         ] {
             assert!(
-                res.is_err_and(|e| !e.to_string().contains(secret_tok)),
+                res.is_err_and(|e| !e.contains(secret_tok)),
                 "expected scrubbed transport error"
             );
         }
@@ -1043,19 +997,19 @@ mod telegram_client_error_unit_tests {
         assert!(client
             .verify_bot_token(secret_tok)
             .await
-            .is_err_and(|e| e.to_string().contains("no username")));
+            .is_err_and(|e| e.contains("did not return a username")));
         assert!(client
             .register_webhook(secret_tok, "https://app.test/wh", "sec-1234567890")
             .await
-            .is_err_and(|e| e.to_string().contains("bad webhook")));
+            .is_err_and(|e| e == "bad webhook."));
         assert!(client
             .delete_webhook(secret_tok)
             .await
-            .is_err_and(|e| e.to_string().contains("delete err")));
+            .is_err_and(|e| e == "delete err."));
         assert!(client
             .get_webhook_info(secret_tok)
             .await
-            .is_err_and(|e| e.to_string().contains("info unauthorized")));
+            .is_err_and(|e| e == SAVED_BOT_TOKEN_REFUSED));
 
         // Also test verify_bot_token non-200 status
         let fail_app = Router::new().fallback(any(|| async {
@@ -1072,7 +1026,7 @@ mod telegram_client_error_unit_tests {
         assert!(TelegramClient::new(&fail_base)
             .verify_bot_token(secret_tok)
             .await
-            .is_err_and(|e| e.to_string().contains("invalid token")));
+            .is_err_and(|e| e.contains("did not accept this bot token")));
 
         srv.abort();
         fail_srv.abort();

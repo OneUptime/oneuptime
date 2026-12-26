@@ -6,8 +6,9 @@ use super::*;
 use crate::email_log::clip_text;
 use crate::messaging_push::{
     is_valid_telegram_secret_token, send_signed_webhook_checked, verify_whatsapp_signature,
-    whatsapp_unknown_id_http_status, CertificateRefusal, TelegramClient, TelegramMessage,
-    WebhookCertificateCheck, WhatsAppDeliveryStatus, WhatsAppSending,
+    whatsapp_unknown_id_http_status, CertificateRefusal, MessagingError, TelegramClient,
+    TelegramMessage, WebhookCertificateCheck, WhatsAppDeliveryStatus, WhatsAppSending,
+    TELEGRAM_NOT_REACHED,
 };
 use crate::project_messaging::PaidMessagingChannel;
 use crate::router::stores::NewWebhookLog;
@@ -184,16 +185,17 @@ pub(super) async fn handle_telegram_send(
     }
 }
 
-/// Validates a Telegram webhook URL (`https://`, not loopback/private unless explicitly allowed).
-fn validate_telegram_webhook_url(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    let parsed = reqwest::Url::parse(trimmed)
-        .map_err(|_| "Webhook URL must be a valid HTTPS URL.".to_owned())?;
+/// The address Telegram sends the bot's messages to (`validateTelegramWebhookUrl`), or what is
+/// wrong with it.
+fn validate_telegram_webhook_url(raw: &str) -> Result<String, &'static str> {
+    let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
+        return Err("Webhook URL must be a valid HTTPS address (for example, https://status.example.com/api/notification/telegram/webhook).");
+    };
     if parsed.scheme() != "https" {
-        return Err("Telegram requires an HTTPS webhook URL.".to_owned());
+        return Err("Telegram webhooks require an HTTPS URL. Turn on Poll Telegram for Messages instead, or configure HTTPS for your OneUptime server.");
     }
-    if parsed.host_str().unwrap_or("").is_empty() {
-        return Err("Webhook URL is missing a hostname.".to_owned());
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Webhook URL must not include embedded credentials.");
     }
     Ok(parsed.to_string())
 }
@@ -251,12 +253,8 @@ pub(super) async fn handle_telegram_connect(
     let client = telegram_client_for_state(&state);
     let identity = match client.verify_bot_token(&bot_token).await {
         Ok(id) => id,
-        Err(e) => {
-            return answers::exception_answer(
-                ExceptionCode::BadDataException,
-                &e.to_string(),
-                &request_id,
-            );
+        Err(why) => {
+            return answers::exception_answer(ExceptionCode::BadDataException, &why, &request_id);
         }
     };
     let existing = match &state.data_store {
@@ -289,7 +287,12 @@ pub(super) async fn handle_telegram_connect(
         }
     }
     if should_poll {
-        let _ = client.delete_webhook(&bot_token).await;
+        if let Err(why) = client.delete_webhook(&bot_token).await {
+            tracing::warn!(
+                why,
+                "Could not remove the Telegram bot's webhook while turning polling on"
+            );
+        }
     }
     (
         StatusCode::OK,
@@ -352,9 +355,7 @@ pub(super) async fn handle_telegram_verify_bot(
             })),
         )
             .into_response(),
-        Err(e) => {
-            answers::exception_answer(ExceptionCode::BadDataException, &e.to_string(), &request_id)
-        }
+        Err(why) => answers::exception_answer(ExceptionCode::BadDataException, &why, &request_id),
     }
 }
 
@@ -404,14 +405,14 @@ pub(super) async fn handle_telegram_register_webhook(
         );
     };
     let default_url = format!(
-        "{}/notification/telegram/webhook",
+        "{}/api/notification/telegram/webhook",
         state.twilio_public_base_url.trim_end_matches('/')
     );
     let requested_url = body_wire_str(&body, &["webhookUrl", "webhook_url"]).unwrap_or(default_url);
     let webhook_url = match validate_telegram_webhook_url(&requested_url) {
         Ok(u) => u,
-        Err(msg) => {
-            return answers::exception_answer(ExceptionCode::BadDataException, &msg, &request_id);
+        Err(why) => {
+            return answers::exception_answer(ExceptionCode::BadDataException, why, &request_id);
         }
     };
     let prev_secret = global_cfg.webhook_secret_token.clone();
@@ -433,7 +434,7 @@ pub(super) async fn handle_telegram_register_webhook(
     }
 
     let client = telegram_client_for_state(&state);
-    if let Err(e) = client
+    if let Err(why) = client
         .register_webhook(&bot_token, &webhook_url, &secret_token)
         .await
     {
@@ -447,11 +448,7 @@ pub(super) async fn handle_telegram_register_webhook(
                 )
                 .await;
         }
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            &e.to_string(),
-            &request_id,
-        );
+        return answers::exception_answer(ExceptionCode::BadDataException, &why, &request_id);
     }
 
     (
@@ -496,9 +493,7 @@ pub(super) async fn handle_telegram_webhook_info(
     let client = telegram_client_for_state(&state);
     match client.get_webhook_info(&bot_token).await {
         Ok(info) => (StatusCode::OK, Json(info)).into_response(),
-        Err(e) => {
-            answers::exception_answer(ExceptionCode::BadDataException, &e.to_string(), &request_id)
-        }
+        Err(why) => answers::exception_answer(ExceptionCode::BadDataException, &why, &request_id),
     }
 }
 
@@ -578,7 +573,15 @@ pub(super) async fn handle_telegram_test(
                     ))
                     .await;
             }
-            provider_failure(&headers, &e)
+            // The test is there to find out why nothing arrives.
+            let why = match &e {
+                MessagingError::Provider { message, .. } => message.as_str(),
+                _ => {
+                    tracing::warn!(error = %e, "The Telegram test message got no answer");
+                    TELEGRAM_NOT_REACHED
+                }
+            };
+            answers::exception_answer(ExceptionCode::BadDataException, why, &request_id)
         }
     }
 }
