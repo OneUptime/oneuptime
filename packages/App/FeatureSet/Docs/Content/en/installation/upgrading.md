@@ -321,6 +321,7 @@ The releases before 18.8.0 run on Node.js, and do not look where the releases si
 - **A workflow schedule made or changed since the upgrade** can start up to an hour late where the older release keeps its queues in a Valkey of their own (`VALKEY_QUEUE_HOST`). For it to start on time, delete that Valkey's keys `queue:schedules-reconciled:*` before you go back.
 - **Runbook runs that are under way** are taken up by nobody, and each ends as failed once the time of its steps is over. Let them end before you go back, or run those runbooks again by hand. **Runbooks → Executions** lists them.
 - **Telemetry that ClickHouse had not taken yet** stays, with Docker Compose, in the `telemetry-wal` volume, which the older release does not read. Go back while ClickHouse answers: the app then writes what it holds within seconds. What is still in the volume is written once you upgrade again.
+- **Webhooks that AI agents registered for events**, and what you chose under **Earned Autonomy**, are not known to the older release. Register and choose them again there if you need them. They are back when you update again.
 
 #### The backup taken before an upgrade
 
@@ -644,11 +645,13 @@ master admin turned off ClickHouse's disk notification.
   they go on. The new release finishes by itself what was still to be done for
   the incidents, alerts, episodes and maintenance events of the day before, such
   as paging. It also goes on with the telemetry and workflow runs still queued
-  in the Valkey that `VALKEY_HOST` names; jobs left in any other queue are not
-  run. For the standalone quickstart, set `VALKEY_HOST=valkey` in its `.env`
-  before you update; an hour later, take it out again and run
-  `docker compose -f compose.quickstart.yml up -d`. On Kubernetes,
-  [the chart's upgrade notes](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/upgrade-notes.md#upgrade-notes)
+  in the old Valkey: the one that `VALKEY_HOST` names, or with Docker Compose
+  the one that the old release left running. Jobs left in any other queue are
+  not run. Once nothing is left in that Valkey, `npm start` removes its
+  container. On the standalone quickstart, you remove it yourself: see [Update
+  the quickstart](/docs/installation/docker-compose#update-the-quickstart). On
+  Kubernetes, [the chart's upgrade
+  notes](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/upgrade-notes.md#upgrade-notes)
   have the command that shows whether the queues are empty. Once they are, run
   `helm upgrade`. While it replaces the pods one by one, the new servers leave
   the scheduled jobs to the old ones until those have stopped, so none runs

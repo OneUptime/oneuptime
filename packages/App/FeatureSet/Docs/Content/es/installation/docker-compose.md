@@ -55,7 +55,7 @@ flowchart TB
 
 Una instalación nueva ejecuta `postgres:17`: `npm start` define `POSTGRES_VERSION=17` en `config.env` antes del primer arranque de PostgreSQL. Una instalación cuyo `config.env` no tiene `POSTGRES_VERSION` ejecuta `postgres:15` hasta que `npm run upgrade-postgres` la pasa a PostgreSQL 17 y al volumen `postgres-17`, como describe [Pasar PostgreSQL a una versión principal más reciente](#pasar-postgresql-a-una-versión-principal-más-reciente). El inicio rápido independiente ejecuta `postgres:15`.
 
-Sin Valkey, la `app` guarda en su propia memoria lo que guardaría Valkey. Lo escribe en PostgreSQL cuando se detiene, así que al reiniciar o actualizar OneUptime no se pierde nada. Si se la mata o su servidor falla, se avisa igualmente a todos a quienes iba a avisar: solo se pierden los últimos segundos de algunos recuentos, y quien estuviera iniciando sesión en ese momento empieza de nuevo. Si más adelante das a OneUptime un Valkey, su siguiente arranque pasa allí lo que había guardado.
+Sin Valkey, la `app` guarda en su propia memoria lo que guardaría Valkey. Lo escribe en PostgreSQL cuando se detiene, así que al reiniciar o actualizar OneUptime no se pierde nada. Si se la mata o su servidor falla, se avisa igualmente a todos a quienes iba a avisar: solo se pierden los últimos segundos de algunos recuentos, y quien estuviera iniciando sesión en ese momento empieza de nuevo. Si más adelante das a OneUptime un Valkey, o lo vuelves a desactivar, los recuentos se trasladan también, y lo que no debe perderse se queda en PostgreSQL.
 
 > [!NOTE]
 > Para ejecutar el servicio `valkey`, añade `ha` a `COMPOSE_PROFILES` y define `VALKEY_HOST=valkey` en `config.env`. Ejecuta [Valkey](https://valkey.io), el fork con licencia BSD de Redis 7.2, configurado mediante los ajustes `VALKEY_*`. Sirve cualquier servidor que hable el protocolo de Redis: apunta `VALKEY_HOST` a un Redis gestionado si lo prefieres. Estos ajustes se llamaban `REDIS_*` hasta la 13.0.0; los nombres antiguos se siguen leyendo y el contenedor sigue respondiendo al nombre de host `redis`. Un `config.env` antiguo no necesita cambios: cuando su `VALKEY_HOST` o `REDIS_HOST` apunta al servicio `valkey` y nada lo inicia, `npm start` vacía ese ajuste y lo dice.
@@ -1413,7 +1413,7 @@ Pon esto en `config.env`, conservando solo los perfiles que usas y sus ajustes d
 
 | Perfil | Qué añade | Ajustes correspondientes en `config.env` |
 | --- | --- | --- |
-| `worker` | Workers de cola BullMQ dedicados (`WORKER_REPLICAS`, por defecto `2`). | Define `DISABLE_QUEUE_WORKERS=true` para que `app` solo atienda API/UI/ingesta. |
+| `worker` | Workers que ejecutan los trabajos en segundo plano en lugar de `app` (`WORKER_REPLICAS`, por defecto `2`). | Define `DISABLE_QUEUE_WORKERS=true` para que `app` solo atienda API/UI/ingesta. |
 | `critical-worker` | Workers que se encargan en exclusiva de los avisos de guardia y las escaladas, los resultados de las sondas, las evaluaciones de los monitores de telemetría y el seguimiento de los incidentes nuevos, para que una avalancha de telemetría no pueda ralentizarlos (`CRITICAL_WORKER_REPLICAS`, por defecto `2`). | Define `WORKER_QUEUES=-critical` para que `app` y `worker` les dejen esas colas. |
 | `telemetry-writer` | Capa de escritura fan-in de tamaño fijo para ClickHouse (`TELEMETRY_WRITER_REPLICAS`, por defecto `2`). | Define `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`. |
 | `pgbouncer` | Agrupador de conexiones transaccionales PgBouncer en el puerto interno `6432`. | Define `DATABASE_HOST=pgbouncer` y `DATABASE_PORT=6432`. |
@@ -1663,7 +1663,13 @@ El archivo nuevo también trae cada valor predeterminado que cambió, para cada 
 
 Igual que con `npm run update`, las migraciones de base de datos de la nueva versión se ejecutan al arrancar la aplicación: `up -d` las espera hasta 20 minutos, e inicia `ingress`, `probe-1` y `global-runner` en cuanto la aplicación está lista. Si se detiene con `dependency failed to start` mientras `docker compose -f compose.quickstart.yml logs app` sigue diciendo `Still applying`, deja que la migración termine y después vuelve a ejecutar `docker compose -f compose.quickstart.yml up -d`.
 
-Desde la versión posterior a la 18.4.0, el Valkey del inicio rápido guarda sus datos en un volumen `valkey` y lee `VALKEY_APPEND_ONLY` del `.env`, como el de la instalación completa: si no está, vale `no`, y Valkey no guarda nada en disco, como antes. Pon ahí `VALKEY_APPEND_ONLY=yes` para conservar las aprobaciones de flujos de trabajo que nadie ha respondido aún y contadores como los de los límites de frecuencia cuando Valkey se reinicia. El ClamAV incluido solo arranca cuando el `.env` tiene `COMPOSE_PROFILES=clamav`, y OneUptime analiza con él los archivos subidos en cuanto también tiene `CLAMAV_HOST=clamav`.
+Hasta la 18.7, el inicio rápido ejecutaba un Valkey, que guardaba los trabajos en cola y las aprobaciones de flujos de trabajo que nadie había respondido aún. La nueva versión no necesita ninguno. Cuando actualizas desde ahí, se hace cargo por sí sola de lo que el Valkey antiguo aún guarda, y `up -d` deja ese contenedor en marcha para ello. Una hora después, elimina el contenedor:
+
+```bash
+docker compose -f compose.quickstart.yml rm --stop --force valkey
+```
+
+Para ejecutar de todos modos un Valkey con el inicio rápido, pon `COMPOSE_PROFILES=ha` y `VALKEY_HOST=valkey` en el `.env`, o `COMPOSE_PROFILES=clamav,ha` si también ejecutas ClamAV. No guarda nada en disco, así que, cuando se reinicia, los contadores de los límites de frecuencia empiezan de nuevo. Pon ahí también `VALKEY_APPEND_ONLY=yes` para conservarlos en su volumen `valkey`. El ClamAV incluido solo arranca cuando el `.env` tiene `COMPOSE_PROFILES=clamav`, y OneUptime analiza con él los archivos subidos en cuanto también tiene `CLAMAV_HOST=clamav`.
 
 El archivo nuevo también monta la carpeta `certs` que está a su lado en el ingress, y el archivo que indica `TRUSTED_CA_CERTIFICATES_FILE` en la aplicación, el ingress, la sonda, el Runner global y el doctor, como hace la instalación completa: tu propio certificado y tu propia autoridad de certificación funcionan desde el `.env`. Docker crea la carpeta `certs`, vacía, si no existe. Si tu `.env` ya define `TRUSTED_CA_CERTIFICATES_FILE`, que antes no llegaba a ningún contenedor, pon ese archivo en su sitio antes de actualizar: mientras no exista, `up -d` se detiene con el mensaje de Docker `bind source path does not exist` antes de reemplazar ningún contenedor.
 

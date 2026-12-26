@@ -55,7 +55,7 @@ flowchart TB
 
 En ny installation kører `postgres:17`: `npm start` sætter `POSTGRES_VERSION=17` i `config.env`, før PostgreSQL starter første gang. En installation, hvis `config.env` ikke har nogen `POSTGRES_VERSION`, kører `postgres:15`, indtil `npm run upgrade-postgres` flytter den til PostgreSQL 17 og volumet `postgres-17`, som [Flyt PostgreSQL til en nyere hovedversion](#flyt-postgresql-til-en-nyere-hovedversion) beskriver. Den selvstændige hurtigstart kører `postgres:15`.
 
-Uden Valkey holder `app` det i sin egen hukommelse, som Valkey ellers ville holde. Den skriver det til PostgreSQL, når den stopper, så der går intet tabt, når du genstarter eller opdaterer OneUptime. Bliver den dræbt, eller svigter dens server, bliver alle, den var ved at tilkalde, stadig tilkaldt: kun de sidste sekunder af nogle få optællinger går tabt, og den, der var ved at logge ind i det øjeblik, begynder forfra. Giver du senere OneUptime en Valkey, flytter den næste start det gemte derhen.
+Uden Valkey holder `app` det i sin egen hukommelse, som Valkey ellers ville holde. Den skriver det til PostgreSQL, når den stopper, så der går intet tabt, når du genstarter eller opdaterer OneUptime. Bliver den dræbt, eller svigter dens server, bliver alle, den var ved at tilkalde, stadig tilkaldt: kun de sidste sekunder af nogle få optællinger går tabt, og den, der var ved at logge ind i det øjeblik, begynder forfra. Giver du senere OneUptime en Valkey, eller slår du den fra igen, flytter det, der er talt, med, og det, der ikke må gå tabt, bliver i PostgreSQL.
 
 > [!NOTE]
 > For at køre tjenesten `valkey` skal du føje `ha` til `COMPOSE_PROFILES` og sætte `VALKEY_HOST=valkey` i `config.env`. Den kører [Valkey](https://valkey.io), den BSD-licenserede fork af Redis 7.2, konfigureret via indstillingerne `VALKEY_*`. Enhver server, der taler Redis-protokollen, virker: peg `VALKEY_HOST` på en administreret Redis, hvis du foretrækker det. Indtil 13.0.0 hed disse indstillinger `REDIS_*`; de gamle navne læses stadig, og containeren svarer stadig på værtsnavnet `redis`. En ældre `config.env` behøver ingen ændringer: når dens `VALKEY_HOST` eller `REDIS_HOST` peger på tjenesten `valkey`, og intet starter den, tømmer `npm start` indstillingen og siger det.
@@ -1413,7 +1413,7 @@ Sæt disse i `config.env`, og behold kun de profiler, du bruger, og deres indsti
 
 | Profil | Hvad den tilføjer | Matchende indstillinger i `config.env` |
 | --- | --- | --- |
-| `worker` | Dedikerede BullMQ-kø-workers (`WORKER_REPLICAS`, standard `2`). | Sæt `DISABLE_QUEUE_WORKERS=true`, så `app` kun håndterer API/UI/indlæsning. |
+| `worker` | Workers, der kører baggrundsjobbene i stedet for `app` (`WORKER_REPLICAS`, standard `2`). | Sæt `DISABLE_QUEUE_WORKERS=true`, så `app` kun håndterer API/UI/indlæsning. |
 | `critical-worker` | Workers, der alene tager vagttilkald og eskaleringer, sondernes resultater, telemetrimonitorernes evalueringer og nye hændelsers opfølgninger, så en strøm af telemetri ikke kan sinke dem (`CRITICAL_WORKER_REPLICAS`, standard `2`). | Sæt `WORKER_QUEUES=-critical`, så `app` og `worker` overlader de køer til dem. |
 | `telemetry-writer` | ClickHouse fan-in-skriverlag med fast størrelse (`TELEMETRY_WRITER_REPLICAS`, standard `2`). | Sæt `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`. |
 | `pgbouncer` | PgBouncer-transaktionsforbindelsespool på intern port `6432`. | Sæt `DATABASE_HOST=pgbouncer` og `DATABASE_PORT=6432`. |
@@ -1663,7 +1663,13 @@ Den nye fil medbringer også hver ændret standardværdi for hver indstilling, d
 
 Ligesom med `npm run update` kører den nye udgivelses databasemigreringer, når appen starter: `up -d` venter op til 20 minutter på dem og starter `ingress`, `probe-1` og `global-runner`, når appen er klar. Hvis den stopper med `dependency failed to start`, mens `docker compose -f compose.quickstart.yml logs app` stadig siger `Still applying`, så lad migreringen blive færdig, og kør derefter `docker compose -f compose.quickstart.yml up -d` igen.
 
-Fra udgivelsen efter 18.4.0 gemmer hurtigstartens Valkey sine data i en `valkey`-volume og læser `VALKEY_APPEND_ONLY` fra `.env`, ligesom den fulde installations gør: udeladt er den `no`, og Valkey gemmer intet på disken, som før. Sæt `VALKEY_APPEND_ONLY=yes` der for at beholde de godkendelser i arbejdsgange, som ingen har svaret på endnu, og tællere som dem for hastighedsgrænserne, når Valkey genstarter. Den medfølgende ClamAV starter kun, når `.env` har `COMPOSE_PROFILES=clamav`, og OneUptime scanner uploads med den, når `CLAMAV_HOST=clamav` også står der.
+Til og med 18.7 kørte hurtigstarten en Valkey, som holdt job i kø og de godkendelser i arbejdsgange, som ingen havde svaret på endnu. Den nye udgivelse har ikke brug for den. Når du opdaterer derfra, overtager den selv det, som den gamle Valkey stadig holder, og `up -d` lader den container køre videre til det. Fjern containeren en time senere:
+
+```bash
+docker compose -f compose.quickstart.yml rm --stop --force valkey
+```
+
+Vil du alligevel køre en Valkey med hurtigstarten, så sæt `COMPOSE_PROFILES=ha` og `VALKEY_HOST=valkey` i `.env`, eller `COMPOSE_PROFILES=clamav,ha`, hvis du også kører ClamAV. Den gemmer intet på disken, så når den genstarter, begynder tællerne for hastighedsgrænserne forfra. Sæt også `VALKEY_APPEND_ONLY=yes` der for at beholde dem i dens `valkey`-volume. Den medfølgende ClamAV starter kun, når `.env` har `COMPOSE_PROFILES=clamav`, og OneUptime scanner uploads med den, når `CLAMAV_HOST=clamav` også står der.
 
 Den nye fil monterer også mappen `certs` ved siden af den i ingressen og den fil, `TRUSTED_CA_CERTIFICATES_FILE` peger på, i appen, ingressen, sonden, den globale Runner og doctor, ligesom den fulde installation gør: dit eget certifikat og din egen certifikatudsteder virker fra `.env`. Docker opretter mappen `certs`, tom, når den ikke findes. Hvis din `.env` allerede sætter `TRUSTED_CA_CERTIFICATES_FILE`, som ikke nåede nogen container før, så læg filen på plads, før du opdaterer: så længe den ikke findes, stopper `up -d` med Dockers `bind source path does not exist`, før den erstatter nogen container.
 
