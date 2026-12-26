@@ -4748,7 +4748,8 @@ async fn a_change_is_in_the_audit_log_with_what_it_changed() -> TestResult {
     assert_eq!(
         ch.query_json_rows::<Value>(&entries).await?,
         [
-            changed(("Label", "Red"), "name", (json!("Blue"), json!("Red"))),
+            // A rename is found under the name the record had.
+            changed(("Label", "Blue"), "name", (json!("Blue"), json!("Red"))),
             changed(project, "enableAuditLogs", (json!(true), json!(false))),
             changed(project, "enableAuditLogs", (json!(false), json!(true))),
         ]
