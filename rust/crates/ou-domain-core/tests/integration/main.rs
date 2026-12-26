@@ -57,6 +57,7 @@ mod file_uploads;
 mod github_connect_state_valkey;
 mod github_pg_valkey;
 mod github_repositories_pg;
+mod global_probes_pg;
 mod guided_setup_run_pg;
 mod hosts_needing_attention_pg;
 mod infra_inventory_pg;

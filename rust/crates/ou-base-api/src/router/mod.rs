@@ -61,7 +61,7 @@ use handlers::{
     handle_count_by_group, handle_create, handle_delete_item, handle_get_item, handle_get_list,
     handle_markdown_files, handle_move_item, handle_record_ownership, handle_update_item,
 };
-pub use handlers::{middleware_error_answer, render_rows_as_csv, route_error_answer};
+pub use handlers::{middleware_error_answer, page_asked, render_rows_as_csv, route_error_answer};
 use left_undone::saying_what_is_left_undone;
 
 /// The models whose routes are named with capitals (`/onCallDutyPolicy-owner-user`), by the name in
