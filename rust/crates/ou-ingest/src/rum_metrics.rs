@@ -30,7 +30,7 @@ use ou_telemetry::BudgetSignal;
 use ou_telemetry::RUM_APPLICATION_ENTITY_TYPE;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -175,8 +175,8 @@ pub trait RumMetricStore: Send + Sync {
     async fn write(&self, rows: &[Value]) -> Result<(), String>;
     /// Writes the rows of what OneUptime counted itself.
     async fn write_counts(&self, rows: &[Value]) -> Result<(), String>;
-    /// The days the application's metrics are kept.
-    async fn retention_days(&self, application: &Application) -> i64;
+    /// The days the application's metrics are kept, unless that cannot be read now.
+    async fn retention_days(&self, application: &Application) -> Result<i64, String>;
     /// Puts metrics in the project's catalog, where charts and monitors pick
     /// them. A miss only delays that: the points are written.
     async fn register(&self, project_id: &str, entries: &[MetricTypeEntry]);
@@ -221,34 +221,30 @@ impl RumMetricStore for IngestRumMetricStore {
             .map_err(|error| error.to_string())
     }
 
-    async fn retention_days(&self, application: &Application) -> i64 {
+    async fn retention_days(&self, application: &Application) -> Result<i64, String> {
         let Some(otlp) = &self.otlp else {
-            return DEFAULT_RETENTION_DAYS;
+            return Ok(DEFAULT_RETENTION_DAYS);
         };
         let project = otlp
             .pipeline_config
             .get_project_config(&application.project_id, BudgetSignal::Metrics)
-            .await;
+            .await
+            .map_err(|error| error.to_string())?;
         let mut own: (Option<i32>, Option<Value>) = (None, None);
         if let (Some(pool), Ok(id), Ok(project_id)) = (
             otlp.service_resolver.pg_pool(),
             Uuid::parse_str(&application.id),
             Uuid::parse_str(&application.project_id),
         ) {
-            match sqlx::query_as(APPLICATION_RETENTION_SQL)
+            own = sqlx::query_as(APPLICATION_RETENTION_SQL)
                 .bind(id)
                 .bind(project_id)
                 .fetch_optional(pool)
                 .await
-            {
-                Ok(found) => own = found.unwrap_or_default(),
-                Err(error) => tracing::warn!(
-                    %error,
-                    "could not read how long RUM application {id} keeps its metrics; its project's retention is used"
-                ),
-            }
+                .map_err(|error| format!("RUM application {id} could not be read: {error}"))?
+                .unwrap_or_default();
         }
-        resolve_telemetry_retention_days(
+        Ok(resolve_telemetry_retention_days(
             TelemetryPillar::Metrics,
             None,
             own.1.as_ref(),
@@ -256,7 +252,7 @@ impl RumMetricStore for IngestRumMetricStore {
             project.project_retention_config.as_ref(),
             (project.retention_days > 0).then_some(project.retention_days),
             project.max_retention_days,
-        )
+        ))
     }
 
     async fn register(&self, project_id: &str, entries: &[MetricTypeEntry]) {
@@ -305,7 +301,7 @@ impl RumMetrics {
         if points.is_empty() {
             return Ok(());
         }
-        let retention_days = self.store.retention_days(application).await;
+        let retention_days = self.store.retention_days(application).await?;
         let rows: Vec<Value> = points
             .iter()
             .map(|sent| {
@@ -354,7 +350,9 @@ impl RumMetrics {
         self.write_minutes(None).await;
     }
 
-    /// Writes the minutes that began at `last_start_ms` or before, or all.
+    /// Writes the minutes that began at `last_start_ms` or before, or all. While it cannot be read
+    /// for how long an application's metrics are kept, its minutes wait for the next time, unless
+    /// there is none.
     async fn write_minutes(&self, last_start_ms: Option<i64>) {
         let mut due: Vec<(Counted, u64)> = Vec::new();
         self.counts.lock().retain(|counted, count| {
@@ -369,13 +367,39 @@ impl RumMetrics {
         }
         due.sort();
         let written_at = Utc::now();
-        let mut kept_for: BTreeMap<&Application, i64> = BTreeMap::new();
+        let applications: BTreeSet<Application> = due
+            .iter()
+            .map(|(counted, _)| counted.application.clone())
+            .collect();
+        let mut kept_for: BTreeMap<Application, i64> = BTreeMap::new();
+        for application in applications {
+            match self.store.retention_days(&application).await {
+                Ok(days) => {
+                    kept_for.insert(application, days);
+                }
+                Err(error) => tracing::warn!(
+                    %error,
+                    "could not read how long RUM application {} keeps its metrics",
+                    application.id
+                ),
+            }
+        }
+        if last_start_ms.is_some() {
+            let mut counts = self.counts.lock();
+            due.retain(|(counted, count)| {
+                let is_known = kept_for.contains_key(&counted.application);
+                if !is_known {
+                    *counts.entry(counted.clone()).or_default() += count;
+                }
+                is_known
+            });
+        }
+        if due.is_empty() {
+            return;
+        }
         let mut names: BTreeMap<&str, HashSet<&str>> = BTreeMap::new();
         for (counted, _) in &due {
             let application = &counted.application;
-            if !kept_for.contains_key(application) {
-                kept_for.insert(application, self.store.retention_days(application).await);
-            }
             names
                 .entry(&application.project_id)
                 .or_default()
@@ -465,6 +489,7 @@ impl RumMetrics {
 mod tests {
     use super::*;
     use crate::auth::MemoryIngestBuffer;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[tokio::test]
     async fn rum_metrics_store_and_shutdown_loop_cover_all_paths() {
@@ -476,7 +501,7 @@ mod tests {
             project_id: "00000000-0000-0000-0000-000000000001".to_string(),
             id: "00000000-0000-0000-0000-0000000000aa".to_string(),
         };
-        assert_eq!(store.retention_days(&app).await, DEFAULT_RETENTION_DAYS);
+        assert_eq!(store.retention_days(&app).await, Ok(DEFAULT_RETENTION_DAYS));
         store.register(&app.project_id, &[]).await;
 
         assert!(!description(EVENTS).is_empty());
@@ -510,5 +535,80 @@ mod tests {
         let _ = tx.send(true);
         let _ = runner.await;
         assert!(buf.rows_for_table("MetricItemV3").len() >= 2);
+    }
+
+    /// Says for how long metrics are kept only once that can be read.
+    #[derive(Default)]
+    struct ReadLater {
+        can_be_read: AtomicBool,
+        written: Mutex<Vec<Value>>,
+    }
+
+    #[async_trait]
+    impl RumMetricStore for ReadLater {
+        async fn write(&self, rows: &[Value]) -> Result<(), String> {
+            self.written.lock().extend_from_slice(rows);
+            Ok(())
+        }
+
+        async fn write_counts(&self, rows: &[Value]) -> Result<(), String> {
+            self.write(rows).await
+        }
+
+        async fn retention_days(&self, _: &Application) -> Result<i64, String> {
+            if self.can_be_read.load(Ordering::Relaxed) {
+                Ok(7)
+            } else {
+                Err("PostgreSQL is away".to_string())
+            }
+        }
+
+        async fn register(&self, _: &str, _: &[MetricTypeEntry]) {}
+    }
+
+    /// Nothing is written while nobody can say for how long it is kept (#18869), but for what a
+    /// server counted that stops.
+    #[tokio::test]
+    async fn metrics_wait_until_it_can_be_read_for_how_long_they_are_kept() -> Result<(), String> {
+        let store = Arc::new(ReadLater::default());
+        let metrics = RumMetrics::new(store.clone());
+        let app = Application {
+            project_id: "00000000-0000-0000-0000-000000000001".to_string(),
+            id: "00000000-0000-0000-0000-0000000000aa".to_string(),
+        };
+        let now = Utc::now();
+        let begun = now - ChronoDuration::minutes(2);
+        let viewed = || {
+            let device = (DEVICE_TYPE_ATTRIBUTE, "desktop".to_string());
+            Counted::new(&app, PAGE_VIEWS, [device], begun)
+        };
+        let point = MetricPoint {
+            name: "cart.size".to_string(),
+            value: 3.0,
+            time: now,
+            attributes: BTreeMap::new(),
+        };
+        let points = std::slice::from_ref(&point);
+
+        metrics.count([viewed()]).await;
+        metrics.write_finished(now).await;
+        assert!(metrics.write_gauges(&app, points, now).await.is_err());
+        assert!(store.written.lock().is_empty());
+
+        store.can_be_read.store(true, Ordering::Relaxed);
+        metrics.count([viewed()]).await;
+        metrics.write_finished(now).await;
+        metrics.write_gauges(&app, points, now).await?;
+        let values = |store: &ReadLater| -> Vec<Value> {
+            let mut rows = store.written.lock();
+            rows.drain(..).map(|row| row["value"].clone()).collect()
+        };
+        assert_eq!(values(&store), [json!(2), json!(3.0)]);
+
+        store.can_be_read.store(false, Ordering::Relaxed);
+        metrics.count([viewed()]).await;
+        metrics.write_all().await;
+        assert_eq!(values(&store), [json!(1)]);
+        Ok(())
     }
 }

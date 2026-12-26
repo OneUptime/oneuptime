@@ -2,12 +2,13 @@
 //! model prices on PostgreSQL, read as Node's `LogPipelineService`,
 //! `TracePipelineService`, `LogDropFilterService`, `TraceDropFilterService`,
 //! `MetricPipelineRuleService` and `LlmModelPriceService` read them for a
-//! batch: only for a project with an enabled row (`ConfiguredProjects`),
-//! kept until a write says they changed (`PipelineCache`), and none of a
-//! kind that cannot be read, said once a minute (`loadProjectConfigOrNone`).
+//! batch: only for a project with an enabled row (`ConfiguredProjects`), and
+//! kept until a write says they changed (`PipelineCache`). While they cannot
+//! be read, a batch goes by what was read last. Where nothing was, it is held
+//! back: what cannot be read is not an answer (#18869).
 
 use crate::auth::BudgetSignal;
-use crate::otlp_http::{PipelineConfigProvider, ProjectPipelineConfig};
+use crate::otlp_http::{PipelineConfigProvider, ProjectPipelineConfig, SettingsUnreadableError};
 use crate::pipelines::{
     compiled_grok_cached, is_openstack_default_drop_filter, resolve_key_value_parser_options,
     trim_js, CategoryRule, DropFilterAction, DropFilterRule, LlmModelPrice, LogPipeline,
@@ -39,8 +40,6 @@ use uuid::Uuid;
 /// How long whether Security Events reads a project's logs is kept
 /// (`SECURITY_EVENTS_READS_CACHE_TTL_MS`).
 pub const SECURITY_EVENTS_READS_TTL: Duration = Duration::from_secs(60);
-/// How long a read of it that failed answers no (`SECURITY_EVENTS_READS_FAILURE_TTL_MS`).
-pub const SECURITY_EVENTS_READS_FAILURE_TTL: Duration = Duration::from_secs(10);
 /// How many processors' wrong settings are remembered as said before all are
 /// forgotten (`MAX_LOGGED_INVALID_KEY_VALUE_CONFIGS`, `MAX_LOGGED_INVALID_GROK_PATTERNS`).
 const MAX_LOGGED_INVALID_PROCESSORS: usize = 1000;
@@ -203,27 +202,24 @@ struct SecurityEventsReads {
 }
 
 impl SecurityEventsReads {
-    async fn reads_logs(&self, project: Uuid) -> bool {
+    async fn reads_logs(&self, project: Uuid) -> Result<bool, ConfigReadError> {
         let key = format!("{project}:log");
         if let Some(reads) = self.kept.lock().get(&key, self.clock.now()) {
-            return reads;
+            return Ok(reads);
         }
         let found = sqlx::query_scalar::<_, String>(SECURITY_LOG_SOURCE_SQL)
             .bind(project)
             .fetch_optional(&self.pool)
-            .await;
-        let (reads, ttl) = match found {
-            Ok(found) => (found.is_some(), SECURITY_EVENTS_READS_TTL),
-            Err(err) => {
-                let message = format!(
-                    "SecurityEventsReadTelemetry: could not read whether Security Events reads the logs of project {project}; its hashed addresses are not kept for Security Events for now."
-                );
-                tracing::warn!(error = %err, "{message}");
-                (false, SECURITY_EVENTS_READS_FAILURE_TTL)
-            }
-        };
-        self.kept.lock().set(&key, reads, ttl, self.clock.now());
-        reads
+            .await
+            .map_err(|err| {
+                ConfigReadError::Unreadable(format!("whether Security Events reads them: {err}"))
+            })?;
+        let reads = found.is_some();
+        let now = self.clock.now();
+        self.kept
+            .lock()
+            .set(&key, reads, SECURITY_EVENTS_READS_TTL, now);
+        Ok(reads)
     }
 }
 
@@ -326,26 +322,34 @@ impl PgPipelineConfigProvider {
         }
     }
 
-    async fn load_project_retention(&self, project_id: &str) -> ProjectRetention {
+    /// How long the project keeps its telemetry; what was read last while that cannot be read.
+    async fn load_project_retention(
+        &self,
+        surface: &str,
+        project_id: &str,
+    ) -> Result<ProjectRetention, SettingsUnreadableError> {
         let key = project_id.trim().to_lowercase();
         let Ok(project) = Uuid::parse_str(&key) else {
-            return ProjectRetention::default();
+            return Ok(ProjectRetention::default());
         };
         let now = self.clock.now();
         let last = self.project_retention.lock().get(&key, now);
         if let Some(last) = last.as_ref().filter(|last| now < last.read_again_at) {
-            return last.retention.clone();
+            return Ok(last.retention.clone());
         }
         let (retention, holds_for) = match ProjectRetention::read(&self.pool, project).await {
             Ok(retention) => (retention, PROJECT_RETENTION_TTL),
             Err(error) => {
+                let Some(last) = last else {
+                    let what = "retention settings";
+                    return Err(self.held_back(surface, what, project_id, &error.into()));
+                };
                 tracing::warn!(
                     project_id,
                     %error,
-                    "A project's retention could not be read; the one read last is used, or 15 days"
+                    "A project's retention could not be read; the one read last is used"
                 );
-                let last = last.map(|last| last.retention);
-                (last.unwrap_or_default(), FAILED_READ_RETRY)
+                (last.retention, FAILED_READ_RETRY)
             }
         };
         let read = LastRetention {
@@ -354,44 +358,60 @@ impl PgPipelineConfigProvider {
         };
         let mut kept = self.project_retention.lock();
         kept.set(&key, read, LAST_RETENTION_TTL, now);
-        retention
+        Ok(retention)
     }
 
-    /// `kind`'s of the project, or none, said once a minute, when it cannot
-    /// be read (`loadProjectConfigOrNone`).
-    async fn load_or_none<T: Default + Send + Sync + 'static>(
+    /// `kind`'s of the project, or none, said once a minute, when they are more than is read:
+    /// held back for them, its telemetry would never be stored.
+    async fn load<T: Default + Send + Sync + 'static>(
         &self,
         surface: &str,
-        what: &str,
+        what: &'static str,
         kind: &Kind<T>,
         project_id: &str,
         read: impl FnOnce(PgPool, Uuid) -> ConfigLoad<Arc<ReadRules<T>>>,
-    ) -> Arc<ReadRules<T>> {
+    ) -> Result<Arc<ReadRules<T>>, SettingsUnreadableError> {
         let key = project_id.trim().to_lowercase();
         // No row's project is anything but an id.
         let Ok(project) = Uuid::parse_str(&key) else {
-            return Arc::default();
+            return Ok(Arc::default());
         };
         let pool = self.pool.clone();
         match kind.load(&key, move || read(pool, project)).await {
-            Ok(found) => found,
-            Err(err) => {
+            Ok(found) => Ok(found),
+            Err(err @ ConfigReadError::TooLarge(_)) => {
                 self.failed_loads.without(surface, what, project_id, &err);
-                Arc::default()
+                Ok(Arc::default())
             }
+            Err(err) => Err(self.held_back(surface, what, project_id, &err)),
         }
     }
 
-    /// `bytes` for a batch's rules, or none, said once a minute, when others hold them.
-    async fn hold(&self, surface: &str, project_id: &str, bytes: usize) -> Option<HeldRules> {
-        match HeldRules::wait_for(bytes).await {
-            Ok(held) => Some(held),
-            Err(err) => {
-                let err = ConfigReadError(err.to_string());
-                self.failed_loads
-                    .without(surface, "rules", project_id, &err);
-                None
-            }
+    /// `bytes` for a batch's rules.
+    async fn hold(
+        &self,
+        surface: &str,
+        project_id: &str,
+        bytes: usize,
+    ) -> Result<HeldRules, SettingsUnreadableError> {
+        HeldRules::wait_for(bytes).await.map_err(|err| {
+            let err = ConfigReadError::Unreadable(err.to_string());
+            self.held_back(surface, "rules", project_id, &err)
+        })
+    }
+
+    /// Says once a minute that a batch is held back for the project's `what`.
+    fn held_back(
+        &self,
+        surface: &str,
+        what: &'static str,
+        project_id: &str,
+        err: &ConfigReadError,
+    ) -> SettingsUnreadableError {
+        self.failed_loads.held_back(surface, what, project_id, err);
+        SettingsUnreadableError {
+            project_id: project_id.to_string(),
+            what,
         }
     }
 }
@@ -402,26 +422,32 @@ impl PipelineConfigProvider for PgPipelineConfigProvider {
         &self,
         project_id: &str,
         signal: BudgetSignal,
-    ) -> ProjectPipelineConfig {
+    ) -> Result<ProjectPipelineConfig, SettingsUnreadableError> {
+        let surface = match signal {
+            BudgetSignal::Logs => "OTLP logs",
+            BudgetSignal::Traces => "OTLP traces",
+            BudgetSignal::Metrics => "OTLP metrics",
+            BudgetSignal::Profiles => "OTLP profiles",
+            BudgetSignal::SecurityEvents => "Security events",
+        };
         let mut config = ProjectPipelineConfig::default();
-        let retention = self.load_project_retention(project_id).await;
+        let retention = self.load_project_retention(surface, project_id).await?;
         config.retention_days = retention.default_days;
         config.project_retention_config = retention.config;
         config.max_retention_days = retention.max_days;
         match signal {
             BudgetSignal::Logs => {
-                let surface = "OTLP logs";
                 let security_events = Arc::clone(&self.security_events);
                 let invalid = Arc::clone(&self.invalid_processors);
                 let (pipelines, filters) = tokio::join!(
-                    self.load_or_none(
+                    self.load(
                         surface,
                         "log pipelines",
                         &self.log_pipelines,
                         project_id,
                         move |pool, project| read_log_pipelines(pool, project, invalid).boxed(),
                     ),
-                    self.load_or_none(
+                    self.load(
                         surface,
                         "log drop filters",
                         &self.log_drop_filters,
@@ -431,25 +457,23 @@ impl PipelineConfigProvider for PgPipelineConfigProvider {
                         },
                     ),
                 );
+                let (pipelines, filters) = (pipelines?, filters?);
                 let bytes = pipelines.memory_of_filters() + filters.memory_of_filters();
-                if let Some(memory) = self.hold(surface, project_id, bytes).await {
-                    config.memory = memory;
-                    config.log_pipelines = pipelines.rules.clone();
-                    config.log_drop_filters = filters.rules.rules.clone();
-                    config.security_events_reads_logs = filters.rules.security_events_reads_logs;
-                }
+                config.memory = self.hold(surface, project_id, bytes).await?;
+                config.log_pipelines = pipelines.rules.clone();
+                config.log_drop_filters = filters.rules.rules.clone();
+                config.security_events_reads_logs = filters.rules.security_events_reads_logs;
             }
             BudgetSignal::Traces => {
-                let surface = "OTLP traces";
                 let (pipelines, filters, prices) = tokio::join!(
-                    self.load_or_none(
+                    self.load(
                         surface,
                         "trace pipelines",
                         &self.trace_pipelines,
                         project_id,
                         |pool, project| read_trace_pipelines(pool, project).boxed(),
                     ),
-                    self.load_or_none(
+                    self.load(
                         surface,
                         "trace drop filters",
                         &self.trace_drop_filters,
@@ -459,7 +483,7 @@ impl PipelineConfigProvider for PgPipelineConfigProvider {
                                 .boxed()
                         },
                     ),
-                    self.load_or_none(
+                    self.load(
                         surface,
                         "LLM model prices",
                         &self.llm_prices,
@@ -467,34 +491,30 @@ impl PipelineConfigProvider for PgPipelineConfigProvider {
                         |pool, project| read_prices(pool, project).boxed(),
                     ),
                 );
+                let (pipelines, filters, prices) = (pipelines?, filters?, prices?);
                 let compiled = pipelines.memory_of_filters() + filters.memory_of_filters();
                 let bytes = prices.memory() + compiled;
-                if let Some(memory) = self.hold(surface, project_id, bytes).await {
-                    config.memory = memory;
-                    config.trace_pipelines = pipelines.rules.clone();
-                    config.trace_drop_filters = filters.rules.clone();
-                    config.llm_price_overrides = prices.rules.clone();
-                }
+                config.memory = self.hold(surface, project_id, bytes).await?;
+                config.trace_pipelines = pipelines.rules.clone();
+                config.trace_drop_filters = filters.rules.clone();
+                config.llm_price_overrides = prices.rules.clone();
             }
             BudgetSignal::Metrics => {
-                let surface = "OTLP metrics";
                 let rules = self
-                    .load_or_none(
+                    .load(
                         surface,
                         "metric pipeline rules",
                         &self.metric_rules,
                         project_id,
                         |pool, project| read_metric_rules(pool, project).boxed(),
                     )
-                    .await;
-                if let Some(memory) = self.hold(surface, project_id, rules.memory()).await {
-                    config.memory = memory;
-                    config.metric_rules = rules.rules.clone();
-                }
+                    .await?;
+                config.memory = self.hold(surface, project_id, rules.memory()).await?;
+                config.metric_rules = rules.rules.clone();
             }
             BudgetSignal::Profiles | BudgetSignal::SecurityEvents => {}
         }
-        config
+        Ok(config)
     }
 }
 
@@ -555,7 +575,7 @@ async fn read_log_drop_filters(
     let (counted, rules) = drop_filters_of(&pool, project, kind).await?;
     // Asked only of a project with one of OneUptime's own filters.
     let security_events_reads_logs = rules.iter().any(is_openstack_default_drop_filter)
-        && security_events.reads_logs(project).await;
+        && security_events.reads_logs(project).await?;
     Ok(counted.made_into(LogDropFilters {
         rules,
         security_events_reads_logs,
@@ -572,7 +592,7 @@ async fn read_pipeline_rows(
     pipeline_column: &str,
 ) -> Result<(RuleRows, Vec<PgRow>, HashMap<String, Vec<ProcessorRow>>), ConfigReadError> {
     let &[pipeline_table, processor_table] = kind.tables() else {
-        return Err(ConfigReadError(format!(
+        return Err(ConfigReadError::Unreadable(format!(
             "{} have no processors.",
             kind.what()
         )));

@@ -238,16 +238,24 @@ async fn a_request_with_nothing_to_store_is_refused_and_one_that_cannot_be_filed
     let away = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(std::time::Duration::from_millis(50))
         .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
-    let pipeline = Pipeline::over(Arc::new(PgTelemetryServiceStore::new(away)))?;
-    let (app, buffer) = ingest(&pipeline, Uuid::new_v4());
-    let (status, answer) = post(&app, "", &[], r#"{"message":"seen"}"#).await?;
-    assert_eq!(
-        (status, answer),
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({ "error": "The security events could not be stored. Send them again." })
-        )
-    );
-    assert!(buffer.rows_for_table("SecurityEventItemV1").is_empty());
+    let without_services = Pipeline::over(Arc::new(PgTelemetryServiceStore::new(away)))?;
+    // Nor is anything stored while nobody can say for how long its project keeps it (#18869).
+    let project = Uuid::new_v4();
+    let without_settings = Pipeline::in_memory()?;
+    without_settings
+        .projects
+        .set_unreadable(project.to_string(), true);
+    for pipeline in [without_services, without_settings] {
+        let (app, buffer) = ingest(&pipeline, project);
+        let (status, answer) = post(&app, "", &[], r#"{"message":"seen"}"#).await?;
+        assert_eq!(
+            (status, answer),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "error": "The security events could not be stored. Send them again." })
+            )
+        );
+        assert!(buffer.rows_for_table("SecurityEventItemV1").is_empty());
+    }
     Ok(())
 }

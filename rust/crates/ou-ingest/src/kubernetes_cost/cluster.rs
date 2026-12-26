@@ -119,14 +119,17 @@ pub struct KubernetesCostRetention {
 
 /// [`KubernetesCostRetention`] of the cluster `cluster_id` of a project whose retention is
 /// `project` (its pipeline configuration): the cluster's own settings count while the Enterprise
-/// feature `telemetry-retention` is active, and both are held to the project's maximum. A cluster
-/// that cannot be read keeps its project's retention.
+/// feature `telemetry-retention` is active, and both are held to the project's maximum.
+///
+/// # Errors
+///
+/// When the cluster cannot be read.
 pub async fn kubernetes_cost_retention(
     pool: Option<&PgPool>,
     project_id: &str,
     cluster_id: &str,
     project: &ProjectPipelineConfig,
-) -> KubernetesCostRetention {
+) -> Result<KubernetesCostRetention, sqlx::Error> {
     let mut cluster: (Option<i64>, Option<Value>) = (None, None);
     if let (Some(pool), Ok(project_uuid), Ok(cluster_uuid)) = (
         pool,
@@ -135,7 +138,7 @@ pub async fn kubernetes_cost_retention(
     ) {
         // The cluster's own retention: its days and its telemetry retention config.
         type ClusterRetentionRow = (Option<i32>, Option<Value>);
-        let read: Result<Option<ClusterRetentionRow>, sqlx::Error> = sqlx::query_as(
+        let read: Option<ClusterRetentionRow> = sqlx::query_as(
             r#"SELECT "retainTelemetryDataForDays", "telemetryRetentionConfig"
                FROM "KubernetesCluster"
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
@@ -143,16 +146,12 @@ pub async fn kubernetes_cost_retention(
         .bind(cluster_uuid)
         .bind(project_uuid)
         .fetch_optional(pool)
-        .await;
-        match read {
-            Ok(Some((days, config))) => {
-                cluster = (
-                    days.map(i64::from),
-                    config.filter(|config| !config.is_null()),
-                );
-            }
-            Ok(None) => {}
-            Err(error) => tracing::warn!(%error, "a cluster's retention could not be read"),
+        .await?;
+        if let Some((days, config)) = read {
+            cluster = (
+                days.map(i64::from),
+                config.filter(|config| !config.is_null()),
+            );
         }
     }
     let project_days = (project.retention_days > 0).then_some(project.retention_days);
@@ -179,8 +178,8 @@ pub async fn kubernetes_cost_retention(
         project_days,
         max,
     );
-    KubernetesCostRetention {
+    Ok(KubernetesCostRetention {
         allocation_days: held(allocation_days),
         metrics_days,
-    }
+    })
 }

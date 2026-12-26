@@ -78,7 +78,7 @@ struct Server {
     /// What it writes beside the costs.
     written: Arc<MemoryIngestBuffer>,
     catalog: Arc<Catalog>,
-    _pipeline: Pipeline,
+    pipeline: Pipeline,
 }
 
 impl Server {
@@ -105,7 +105,7 @@ impl Server {
             app: secondary::router(state),
             written,
             catalog,
-            _pipeline: pipeline,
+            pipeline,
         })
     }
 
@@ -442,8 +442,9 @@ async fn a_cluster_is_known_by_its_costs_as_by_its_other_telemetry() -> TestResu
     Ok(())
 }
 
-/// While ClickHouse does not answer, an agent is told to send its report again, and nothing says
-/// that the hour cost something: sent again, the hour is there with its metrics.
+/// While ClickHouse does not answer, or nobody can say for how long the project keeps its costs
+/// (#18869), an agent is told to send its report again, and nothing says that the hour cost
+/// something: sent again, the hour is there with its metrics.
 #[tokio::test]
 async fn a_report_that_could_not_be_stored_is_asked_for_again() -> TestResult {
     let (_pg, pool) = or_skip!(fresh_pool().await?);
@@ -469,6 +470,14 @@ async fn a_report_that_could_not_be_stored_is_asked_for_again() -> TestResult {
         project,
         KubernetesCostTable::new(&clickhouse, locks()),
     )?;
+    let projects = &server.pipeline.projects;
+    projects.set_unreadable(project.to_string(), true);
+    assert_eq!(
+        server.send(&report).await?,
+        (StatusCode::SERVICE_UNAVAILABLE, Some("5".to_string()))
+    );
+    assert!(stored(&clickhouse).await?.is_empty());
+    projects.set_unreadable(project.to_string(), false);
     assert_eq!(server.send(&report).await?, (StatusCode::OK, None));
     assert_eq!(stored(&clickhouse).await?.len(), 2);
     assert_eq!((server.metrics().len(), server.catalog().len()), (4, 4));

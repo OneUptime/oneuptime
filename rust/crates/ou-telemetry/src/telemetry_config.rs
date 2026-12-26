@@ -169,12 +169,18 @@ impl TelemetryConfigKind {
 
 /// A read of configuration that failed: why, for the log alone.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct ConfigReadError(pub String);
+pub enum ConfigReadError {
+    /// It cannot be read now.
+    #[error("{0}")]
+    Unreadable(String),
+    /// It is more than is read, until somebody makes it less.
+    #[error("{0}")]
+    TooLarge(String),
+}
 
 impl From<sqlx::Error> for ConfigReadError {
     fn from(err: sqlx::Error) -> Self {
-        Self(err.to_string())
+        Self::Unreadable(err.to_string())
     }
 }
 
@@ -1257,8 +1263,8 @@ impl FailedLoads {
         tracing::error!(error = %err, "{message}");
     }
 
-    /// A batch is not stored without its project's `what`, which this server
-    /// never read, and is tried again.
+    /// A batch is not stored while its project's `what` cannot be had, and is
+    /// tried again.
     pub fn held_back(&self, surface: &str, what: &str, project_id: &str, err: &ConfigReadError) {
         let Some(not_logged) = self.due(surface, what, "held back") else {
             return;
@@ -1269,7 +1275,7 @@ impl FailedLoads {
             String::new()
         };
         let message = format!(
-            "{surface}: could not read the {what} of project {project_id}, and this server has never read them; this batch is not stored without them, and is tried again{since}"
+            "{surface}: the {what} of project {project_id} are not available; this batch is not stored without them, and is tried again{since}"
         );
         tracing::warn!(error = %err, "{message}");
     }

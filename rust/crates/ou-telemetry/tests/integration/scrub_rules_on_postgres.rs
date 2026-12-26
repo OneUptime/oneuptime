@@ -545,8 +545,8 @@ async fn telemetry_is_not_stored_without_the_rules_its_project_is_known_to_have(
     // Said once a minute for each, as Node says a batch held back.
     let said = logged.with("this batch is not stored without them");
     let expected = [
-        format!("WARN ou_telemetry::telemetry_config: OTLP logs: could not read the log scrub rules of project {other}, and this server has never read them; this batch is not stored without them, and is tried again error="),
-        format!("WARN ou_telemetry::telemetry_config: OTLP traces: could not read the trace scrub rules of project {other}, and this server has never read them; this batch is not stored without them, and is tried again error="),
+        format!("WARN ou_telemetry::telemetry_config: OTLP logs: the log scrub rules of project {other} are not available; this batch is not stored without them, and is tried again error="),
+        format!("WARN ou_telemetry::telemetry_config: OTLP traces: the trace scrub rules of project {other} are not available; this batch is not stored without them, and is tried again error="),
     ];
     assert_eq!(said.len(), expected.len(), "{said:?}");
     for (line, expected) in said.iter().zip(&expected) {

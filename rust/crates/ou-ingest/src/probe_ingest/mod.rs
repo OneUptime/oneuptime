@@ -78,7 +78,7 @@ use ou_telemetry::decode_budget;
 use ou_telemetry::decode_share::{in_its_share, unpack_in_share};
 use ou_telemetry::named_logs::{NamedLogFiler, NamedLogProcessing, NamedService};
 use ou_telemetry::otlp_codec::LogItemV3;
-use ou_telemetry::otlp_http::OtlpIngestService;
+use ou_telemetry::otlp_http::{IngestProcessError, OtlpIngestService};
 use ou_telemetry::pipelines::ScrubSidecars;
 use ou_telemetry::service_resolution::{ServiceResolutionError, SERVICE_ENTITY_TYPE};
 use parking_lot::{Mutex, RwLock};

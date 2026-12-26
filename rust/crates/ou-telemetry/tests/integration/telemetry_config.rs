@@ -370,7 +370,7 @@ impl Rows {
                     rows.let_go.notified().await;
                 }
                 if rows.fail.load(Ordering::SeqCst) {
-                    return Err(ConfigReadError("Postgres is down".into()));
+                    return Err(ConfigReadError::Unreadable("Postgres is down".into()));
                 }
                 Ok(projects)
             }
@@ -644,7 +644,7 @@ impl Loads {
                     loads.let_go.notified().await;
                 }
                 if loads.fail.load(Ordering::SeqCst) {
-                    return Err(ConfigReadError("Postgres is down".into()));
+                    return Err(ConfigReadError::Unreadable("Postgres is down".into()));
                 }
                 Ok(value)
             }
@@ -851,7 +851,10 @@ async fn a_read_that_fails_answers_what_was_read_last() -> TestResult {
     // Never read here: nothing to fall back on.
     loads.fail.store(true, Ordering::SeqCst);
     let failed = get(&cache, "p1", &loads).await;
-    assert_eq!(failed, Err(ConfigReadError("Postgres is down".into())));
+    assert_eq!(
+        failed,
+        Err(ConfigReadError::Unreadable("Postgres is down".into()))
+    );
     assert_eq!(
         failed.err().map(|err| err.to_string()).as_deref(),
         Some("Postgres is down")
