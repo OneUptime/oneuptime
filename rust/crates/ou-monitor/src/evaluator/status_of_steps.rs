@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::OnceCell;
 
 /// Where that is kept: a key for each monitor with several steps.
-const NAMESPACE: &str = "monitor-status-of-steps";
+pub(super) const NAMESPACE: &str = "monitor-status-of-steps";
 /// A step that missed this many checks counts no more.
 const CHECKS_TO_MISS: i64 = 3;
 /// A step counts at least this long. The devices of a Network Device monitor are polled at times of

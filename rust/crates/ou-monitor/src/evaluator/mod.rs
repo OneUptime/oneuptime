@@ -149,10 +149,13 @@ const EVALUATION_LOCK_ATTEMPTS: u32 = 20;
 const EVALUATION_LOCK_RETRY: Duration = Duration::from_millis(100);
 
 /// How the keys start of what a check leaves the next one, which a server copies to PostgreSQL:
-/// the series behind a status, and the network devices that answered a connection made in place
-/// of a ping.
-pub const LEFT_FOR_NEXT_CHECK: [&str; 2] =
-    [kept_status::NAMESPACE, without_ping::DEVICES_THAT_ANSWERED];
+/// the status that each step led its monitor to, the series behind a status, and the network
+/// devices that answered a connection made in place of a ping.
+pub const LEFT_FOR_NEXT_CHECK: [&str; 3] = [
+    status_of_steps::NAMESPACE,
+    kept_status::NAMESPACE,
+    without_ping::DEVICES_THAT_ANSWERED,
+];
 
 /// The key of the monitor's evaluation lock, as redis-semaphore's `Mutex`
 /// names Node's (`mutex:<namespace>-<monitorId>`).
