@@ -1235,49 +1235,6 @@ pub fn auto_resolve_templates_of_templates_removed(
     removed
 }
 
-/// Formats the timeline root-cause Markdown for an incident or alert resolved when a
-/// template operation removes its opening criteria or template (`MonitorCriteriaReplaced.getRootCause`).
-pub fn criteria_replaced_root_cause(
-    is_incident: bool,
-    because: CriteriaReplacedBecause,
-    monitor_name: &str,
-    template_name: &str,
-    is_criteria_kept: bool,
-) -> String {
-    let noun = if is_incident { "incident" } else { "alert" };
-    if is_criteria_kept {
-        match because {
-            CriteriaReplacedBecause::SyncedFromTemplate => {
-                return format!(
-                    "The criteria of the template **{template_name}** were synced to the monitor **{monitor_name}**, and the template took this {noun} out of the criteria that opened it. This {noun} was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new {noun}."
-                );
-            }
-            CriteriaReplacedBecause::CriteriaChanged => {
-                return format!(
-                    "The criteria of the monitor **{monitor_name}** were changed, and this {noun} was taken out of the criteria that opened it. This {noun} was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new {noun}."
-                );
-            }
-            CriteriaReplacedBecause::LinkedToTemplate
-            | CriteriaReplacedBecause::ClearedOnUnlink => {}
-        }
-    }
-
-    match because {
-        CriteriaReplacedBecause::LinkedToTemplate => format!(
-            "The monitor **{monitor_name}** was linked to the template **{template_name}**, and its criteria replaced the ones that opened this {noun}. This {noun} was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there, the monitor's new criteria open a new {noun}."
-        ),
-        CriteriaReplacedBecause::ClearedOnUnlink => format!(
-            "The monitor **{monitor_name}** was unlinked from the template **{template_name}**, and the template's criteria were cleared from it. This {noun} was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now."
-        ),
-        CriteriaReplacedBecause::SyncedFromTemplate => format!(
-            "The criteria of the template **{template_name}** were synced to the monitor **{monitor_name}**, and the template no longer has the criteria that opened this {noun}. This {noun} was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new {noun}."
-        ),
-        CriteriaReplacedBecause::CriteriaChanged => format!(
-            "The criteria of the monitor **{monitor_name}** were changed, and the ones that opened this {noun} were removed. This {noun} was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new {noun}."
-        ),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1661,7 +1618,9 @@ mod tests {
         ] {
             for kept in [false, true] {
                 for is_inc in [true, false] {
-                    let msg = criteria_replaced_root_cause(is_inc, because, "Mon", "Tpl", kept);
+                    let nobody = MarkdownText::default();
+                    let msg =
+                        criteria_replaced_root_cause(is_inc, because, "Mon", "Tpl", kept, &nobody);
                     assert!(msg.contains("Mon"));
                 }
             }

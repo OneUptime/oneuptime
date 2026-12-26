@@ -21,6 +21,7 @@ mod inventory_items;
 mod logged;
 mod naming_rules;
 mod packet_capture;
+mod resolve_reasons;
 mod scans_of_other_sites;
 mod site_rollups;
 mod support;

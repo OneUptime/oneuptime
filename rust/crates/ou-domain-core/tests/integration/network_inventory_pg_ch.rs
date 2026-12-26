@@ -1822,7 +1822,8 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
 
     let alert_tl_count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*)::bigint FROM "AlertStateTimeline"
-           WHERE "alertId" = $1 AND "alertStateId" = $2 AND "rootCause" = 'Monitor was disabled.'"#,
+           WHERE "alertId" = $1 AND "alertStateId" = $2
+             AND "rootCause" LIKE 'Monitoring was turned off for the monitor **Lifecycle Mon**. %'"#,
     )
     .bind(open_alert_id)
     .bind(alert_resolved)

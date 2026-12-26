@@ -12,7 +12,9 @@ pub(super) use ou_db_pg::{
     find_table, CarryForward, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnUpdate, PgHookRegistry, PgService, UpdateBy,
 };
+pub(super) use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 pub use ou_model_hooks::monitor_template_change::CriteriaReplacedBecause;
+pub(super) use ou_model_hooks::{feed, DashboardUrl};
 pub(super) use ou_tz::Tz;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::{PgPool, Row as _};
@@ -24,12 +26,14 @@ pub(super) use uuid::Uuid;
 
 mod lifecycle;
 mod recommendation_coverage;
+mod resolve_reasons;
 mod template_sync;
 #[cfg(test)]
 mod tests;
 
 pub use lifecycle::*;
 pub use recommendation_coverage::*;
+pub use resolve_reasons::*;
 pub use template_sync::*;
 
 /// Default template fields synced when `fields` is omitted (Node omits `customFields` by default).

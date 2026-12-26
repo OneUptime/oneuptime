@@ -457,7 +457,7 @@ async fn a4_t2_09_monitor_lifecycle_and_team_member_hooks_honor_updated_ids() ->
         .with_postgres(pool.clone())
         .with_cache(cache.clone());
     register_model_hooks(&mut registry, &deps)?;
-    registry.register_additional("Monitor", Arc::new(MonitorLifecycleHooks))?;
+    registry.register_additional("Monitor", Arc::new(MonitorLifecycleHooks::default()))?;
     let billing = ProjectBillingConfig {
         cache: Some(cache),
         pool: Some(pool.clone()),
@@ -634,9 +634,10 @@ async fn a4_t2_09_monitor_lifecycle_and_team_member_hooks_honor_updated_ids() ->
     .fetch_one(&pool)
     .await?;
     assert_eq!(resolved_timeline.0, inc_resolved);
-    assert_eq!(
-        resolved_timeline.1.as_deref(),
-        Some("Monitor was disabled.")
+    let why = resolved_timeline.1.ok_or("why it is resolved")?;
+    assert!(
+        why.contains(" turned off monitoring for the monitor **Guarded Mon**. "),
+        "{why}"
     );
 
     // TeamMemberHooks: 0-row update MUST NOT accept sibling invitations or trigger post-update side effects!

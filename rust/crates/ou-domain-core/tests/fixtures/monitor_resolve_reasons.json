@@ -1,0 +1,326 @@
+[
+ {
+  "kind": "incident",
+  "reason": "TurnedOff",
+  "isCriteriaKept": false,
+  "by": "",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "Monitoring was turned off for the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)**. This incident was set to resolve on its own once the monitor recovered, and nothing checks the monitor while its monitoring is off, so it was resolved now. If monitoring is turned back on while the problem is still there, a new incident is opened."
+ },
+ {
+  "kind": "incident",
+  "reason": "LinkedToTemplate",
+  "isCriteriaKept": false,
+  "by": "",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** was linked to the template **Shops & \\_co\\_**, and its criteria replaced the ones that opened this incident. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there, the monitor's new criteria open a new incident."
+ },
+ {
+  "kind": "incident",
+  "reason": "LinkedToTemplate",
+  "isCriteriaKept": true,
+  "by": "",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** was linked to the template **Shops & \\_co\\_**, and its criteria replaced the ones that opened this incident. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there, the monitor's new criteria open a new incident."
+ },
+ {
+  "kind": "incident",
+  "reason": "ClearedOnUnlink",
+  "isCriteriaKept": false,
+  "by": "",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** was unlinked from the template **Shops & \\_co\\_**, and the template's criteria were cleared from it. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now."
+ },
+ {
+  "kind": "incident",
+  "reason": "ClearedOnUnlink",
+  "isCriteriaKept": true,
+  "by": "",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** was unlinked from the template **Shops & \\_co\\_**, and the template's criteria were cleared from it. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now."
+ },
+ {
+  "kind": "incident",
+  "reason": "SyncedFromTemplate",
+  "isCriteriaKept": false,
+  "by": "",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The criteria of the template **Shops & \\_co\\_** were synced to the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)**, and the template no longer has the criteria that opened this incident. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident."
+ },
+ {
+  "kind": "incident",
+  "reason": "SyncedFromTemplate",
+  "isCriteriaKept": true,
+  "by": "",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The criteria of the template **Shops & \\_co\\_** were synced to the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)**, and the template took this incident out of the criteria that opened it. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident."
+ },
+ {
+  "kind": "incident",
+  "reason": "CriteriaChanged",
+  "isCriteriaKept": false,
+  "by": "",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The criteria of the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** were changed, and the ones that opened this incident were removed. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident."
+ },
+ {
+  "kind": "incident",
+  "reason": "CriteriaChanged",
+  "isCriteriaKept": true,
+  "by": "",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The criteria of the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** were changed, and this incident was taken out of the criteria that opened it. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident."
+ },
+ {
+  "kind": "incident",
+  "reason": "TurnedOff",
+  "isCriteriaKept": false,
+  "by": "Ada [x] *y*",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "[Ada \\[x\\] \\*y\\*](https://oneuptime.example.com/dashboard/p1/settings/users/u1) turned off monitoring for the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)**. This incident was set to resolve on its own once the monitor recovered, and nothing checks the monitor while its monitoring is off, so it was resolved now. If monitoring is turned back on while the problem is still there, a new incident is opened."
+ },
+ {
+  "kind": "incident",
+  "reason": "LinkedToTemplate",
+  "isCriteriaKept": false,
+  "by": "Ada [x] *y*",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** was linked to the template **Shops & \\_co\\_**, and its criteria replaced the ones that opened this incident. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there, the monitor's new criteria open a new incident."
+ },
+ {
+  "kind": "incident",
+  "reason": "LinkedToTemplate",
+  "isCriteriaKept": true,
+  "by": "Ada [x] *y*",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** was linked to the template **Shops & \\_co\\_**, and its criteria replaced the ones that opened this incident. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there, the monitor's new criteria open a new incident."
+ },
+ {
+  "kind": "incident",
+  "reason": "ClearedOnUnlink",
+  "isCriteriaKept": false,
+  "by": "Ada [x] *y*",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** was unlinked from the template **Shops & \\_co\\_**, and the template's criteria were cleared from it. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now."
+ },
+ {
+  "kind": "incident",
+  "reason": "ClearedOnUnlink",
+  "isCriteriaKept": true,
+  "by": "Ada [x] *y*",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** was unlinked from the template **Shops & \\_co\\_**, and the template's criteria were cleared from it. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now."
+ },
+ {
+  "kind": "incident",
+  "reason": "SyncedFromTemplate",
+  "isCriteriaKept": false,
+  "by": "Ada [x] *y*",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The criteria of the template **Shops & \\_co\\_** were synced to the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)**, and the template no longer has the criteria that opened this incident. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident."
+ },
+ {
+  "kind": "incident",
+  "reason": "SyncedFromTemplate",
+  "isCriteriaKept": true,
+  "by": "Ada [x] *y*",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The criteria of the template **Shops & \\_co\\_** were synced to the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)**, and the template took this incident out of the criteria that opened it. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident."
+ },
+ {
+  "kind": "incident",
+  "reason": "CriteriaChanged",
+  "isCriteriaKept": false,
+  "by": "Ada [x] *y*",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "[Ada \\[x\\] \\*y\\*](https://oneuptime.example.com/dashboard/p1/settings/users/u1) changed the criteria of the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** and removed the ones that opened this incident. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident."
+ },
+ {
+  "kind": "incident",
+  "reason": "CriteriaChanged",
+  "isCriteriaKept": true,
+  "by": "Ada [x] *y*",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "[Ada \\[x\\] \\*y\\*](https://oneuptime.example.com/dashboard/p1/settings/users/u1) changed the criteria of the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** and took this incident out of the criteria that opened it. This incident was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new incident."
+ },
+ {
+  "kind": "alert",
+  "reason": "TurnedOff",
+  "isCriteriaKept": false,
+  "by": "",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "Monitoring was turned off for the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)**. This alert was set to resolve on its own once the monitor recovered, and nothing checks the monitor while its monitoring is off, so it was resolved now. If monitoring is turned back on while the problem is still there, a new alert is opened."
+ },
+ {
+  "kind": "alert",
+  "reason": "LinkedToTemplate",
+  "isCriteriaKept": false,
+  "by": "",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** was linked to the template **Shops & \\_co\\_**, and its criteria replaced the ones that opened this alert. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there, the monitor's new criteria open a new alert."
+ },
+ {
+  "kind": "alert",
+  "reason": "LinkedToTemplate",
+  "isCriteriaKept": true,
+  "by": "",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** was linked to the template **Shops & \\_co\\_**, and its criteria replaced the ones that opened this alert. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there, the monitor's new criteria open a new alert."
+ },
+ {
+  "kind": "alert",
+  "reason": "ClearedOnUnlink",
+  "isCriteriaKept": false,
+  "by": "",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** was unlinked from the template **Shops & \\_co\\_**, and the template's criteria were cleared from it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now."
+ },
+ {
+  "kind": "alert",
+  "reason": "ClearedOnUnlink",
+  "isCriteriaKept": true,
+  "by": "",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** was unlinked from the template **Shops & \\_co\\_**, and the template's criteria were cleared from it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now."
+ },
+ {
+  "kind": "alert",
+  "reason": "SyncedFromTemplate",
+  "isCriteriaKept": false,
+  "by": "",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The criteria of the template **Shops & \\_co\\_** were synced to the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)**, and the template no longer has the criteria that opened this alert. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert."
+ },
+ {
+  "kind": "alert",
+  "reason": "SyncedFromTemplate",
+  "isCriteriaKept": true,
+  "by": "",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The criteria of the template **Shops & \\_co\\_** were synced to the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)**, and the template took this alert out of the criteria that opened it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert."
+ },
+ {
+  "kind": "alert",
+  "reason": "CriteriaChanged",
+  "isCriteriaKept": false,
+  "by": "",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The criteria of the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** were changed, and the ones that opened this alert were removed. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert."
+ },
+ {
+  "kind": "alert",
+  "reason": "CriteriaChanged",
+  "isCriteriaKept": true,
+  "by": "",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The criteria of the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** were changed, and this alert was taken out of the criteria that opened it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert."
+ },
+ {
+  "kind": "alert",
+  "reason": "TurnedOff",
+  "isCriteriaKept": false,
+  "by": "Ada [x] *y*",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "[Ada \\[x\\] \\*y\\*](https://oneuptime.example.com/dashboard/p1/settings/users/u1) turned off monitoring for the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)**. This alert was set to resolve on its own once the monitor recovered, and nothing checks the monitor while its monitoring is off, so it was resolved now. If monitoring is turned back on while the problem is still there, a new alert is opened."
+ },
+ {
+  "kind": "alert",
+  "reason": "LinkedToTemplate",
+  "isCriteriaKept": false,
+  "by": "Ada [x] *y*",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** was linked to the template **Shops & \\_co\\_**, and its criteria replaced the ones that opened this alert. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there, the monitor's new criteria open a new alert."
+ },
+ {
+  "kind": "alert",
+  "reason": "LinkedToTemplate",
+  "isCriteriaKept": true,
+  "by": "Ada [x] *y*",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** was linked to the template **Shops & \\_co\\_**, and its criteria replaced the ones that opened this alert. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there, the monitor's new criteria open a new alert."
+ },
+ {
+  "kind": "alert",
+  "reason": "ClearedOnUnlink",
+  "isCriteriaKept": false,
+  "by": "Ada [x] *y*",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** was unlinked from the template **Shops & \\_co\\_**, and the template's criteria were cleared from it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now."
+ },
+ {
+  "kind": "alert",
+  "reason": "ClearedOnUnlink",
+  "isCriteriaKept": true,
+  "by": "Ada [x] *y*",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** was unlinked from the template **Shops & \\_co\\_**, and the template's criteria were cleared from it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now."
+ },
+ {
+  "kind": "alert",
+  "reason": "SyncedFromTemplate",
+  "isCriteriaKept": false,
+  "by": "Ada [x] *y*",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The criteria of the template **Shops & \\_co\\_** were synced to the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)**, and the template no longer has the criteria that opened this alert. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert."
+ },
+ {
+  "kind": "alert",
+  "reason": "SyncedFromTemplate",
+  "isCriteriaKept": true,
+  "by": "Ada [x] *y*",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "The criteria of the template **Shops & \\_co\\_** were synced to the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)**, and the template took this alert out of the criteria that opened it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert."
+ },
+ {
+  "kind": "alert",
+  "reason": "CriteriaChanged",
+  "isCriteriaKept": false,
+  "by": "Ada [x] *y*",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "[Ada \\[x\\] \\*y\\*](https://oneuptime.example.com/dashboard/p1/settings/users/u1) changed the criteria of the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** and removed the ones that opened this alert. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that those criteria are gone, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert."
+ },
+ {
+  "kind": "alert",
+  "reason": "CriteriaChanged",
+  "isCriteriaKept": true,
+  "by": "Ada [x] *y*",
+  "monitorName": "**x** [y](https://example.com)",
+  "templateName": "Shops & _co_",
+  "said": "[Ada \\[x\\] \\*y\\*](https://oneuptime.example.com/dashboard/p1/settings/users/u1) changed the criteria of the monitor **\\*\\*x\\*\\* \\[y\\](https://example.com)** and took this alert out of the criteria that opened it. This alert was set to resolve on its own once the monitor recovered, and nothing can resolve it now that its criteria no longer has it, so it was resolved now. If the problem is still there and the monitor's criteria still check for it, they open a new alert."
+ }
+]

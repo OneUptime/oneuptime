@@ -21,7 +21,7 @@ use sqlx::{PgConnection, PgPool};
 use std::sync::Arc;
 use uuid::Uuid;
 
-const READ_AGE: &str = "oneuptime.managed_device.connection.read.age";
+pub(super) const READ_AGE: &str = "oneuptime.managed_device.connection.read.age";
 const BATTERY: &str = "oneuptime.managed_device.battery.level";
 
 /// The records' service with the hooks the server has for them, in its order.
@@ -32,7 +32,7 @@ fn service(pool: &PgPool) -> Result<PgService, AnyError> {
     let incidents = IncidentsHookDeps::new(false).with_postgres(pool.clone());
     ou_domain_incidents::hooks::register_model_hooks(&mut hooks, &incidents)?;
     register_model_hooks_with_deps(&mut hooks, CoreHookDeps::default())?;
-    hooks.register_additional("Monitor", Arc::new(MonitorLifecycleHooks))?;
+    hooks.register_additional("Monitor", Arc::new(MonitorLifecycleHooks::default()))?;
     Ok(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
@@ -61,24 +61,24 @@ fn keep_telemetry_in(store: &TestClickHouseDatabase) -> TestResult {
 
 /// A monitor of Retail's, and what it has open.
 #[derive(Clone, Copy)]
-struct Watching {
-    monitor: Uuid,
+pub(super) struct Watching {
+    pub(super) monitor: Uuid,
     /// An alert and an incident it resolves itself once what it reads is well again.
-    alert: Uuid,
-    incident: Uuid,
+    pub(super) alert: Uuid,
+    pub(super) incident: Uuid,
     /// An alert that waits for a person.
-    kept_alert: Uuid,
+    pub(super) kept_alert: Uuid,
 }
 
 /// Retail's project, with Olive, who owns it, two device managers and what they brought:
 /// "Stores", which last read its devices two hours ago, and "Kiosks".
-struct Retail {
+pub(super) struct Retail {
     pool: PgPool,
-    service: PgService,
-    project: Uuid,
-    olive: Uuid,
+    pub(super) service: PgService,
+    pub(super) project: Uuid,
+    pub(super) olive: Uuid,
     stores: Uuid,
-    kiosks: Uuid,
+    pub(super) kiosks: Uuid,
     /// A device of Stores' whose host in Inventory was made for it.
     till: Uuid,
     till_host: Uuid,
@@ -107,7 +107,7 @@ async fn id(conn: &mut PgConnection, sql: &'static str, binds: &[Uuid]) -> Resul
 }
 
 impl Retail {
-    async fn on(db: &TestPgDatabase, pool: PgPool) -> Result<Self, AnyError> {
+    pub(super) async fn on(db: &TestPgDatabase, pool: PgPool) -> Result<Self, AnyError> {
         let service = service(&pool)?;
         let mut conn = keyless(db).await?;
         let conn = &mut conn;
@@ -226,7 +226,7 @@ impl Retail {
         })
     }
 
-    fn olive(&self) -> InteractionProps {
+    pub(super) fn olive(&self) -> InteractionProps {
         signed_in(self.olive, self.project, "ProjectOwner")
     }
 
@@ -248,7 +248,11 @@ impl Retail {
     }
 
     /// Why each record a monitor has open is resolved, once for each time it was.
-    async fn resolved(&self, table: &str, record: Uuid) -> Result<Vec<String>, AnyError> {
+    pub(super) async fn resolved(
+        &self,
+        table: &str,
+        record: Uuid,
+    ) -> Result<Vec<String>, AnyError> {
         let its_id = table.to_lowercase();
         let sql = format!(
             r#"SELECT COALESCE(t."rootCause", '') FROM "{table}" r
@@ -344,7 +348,9 @@ impl Retail {
     }
 }
 
-fn connections(table: &str) -> Result<&'static ou_schema_ir::PgTableDescriptor, DbError> {
+pub(super) fn connections(
+    table: &str,
+) -> Result<&'static ou_schema_ir::PgTableDescriptor, DbError> {
     find_table(table).ok_or_else(|| DbError::Database(format!("there is no {table}")))
 }
 
@@ -387,7 +393,7 @@ async fn device(
 }
 
 /// A monitor that reads `metric` of `connections`, with what it has open.
-async fn monitor(
+pub(super) async fn monitor(
     conn: &mut PgConnection,
     project: Uuid,
     metric: &str,

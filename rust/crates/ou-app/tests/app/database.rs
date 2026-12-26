@@ -65,7 +65,7 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
     ou_domain_platform::public_form::register_form_template_hooks(&mut each_crates)?;
     each_crates.register_additional(
         "Monitor",
-        Arc::new(ou_domain_core::monitors_parity::MonitorLifecycleHooks),
+        Arc::new(ou_domain_core::monitors_parity::MonitorLifecycleHooks::default()),
     )?;
     ou_workflow::hooks::register_model_hooks(&mut each_crates, &workflow)?;
     ou_domain_platform::security_data_hooks::register_model_hooks(
