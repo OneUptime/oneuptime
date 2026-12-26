@@ -1321,6 +1321,7 @@ mod tests {
     mod asked_for;
     mod browser_slots;
     mod device_polls;
+    mod device_rounds;
     mod first_checks;
     mod own_faults;
     mod results_that_wait;
