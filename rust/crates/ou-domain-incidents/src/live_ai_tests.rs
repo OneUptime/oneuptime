@@ -67,6 +67,47 @@ Alice: Rollback started
     assert_eq!(plain_lines[2].speaker, None);
 }
 
+/// What a model is given of a line holds no token or password, and all else that was said.
+#[test]
+fn a_transcripts_line_is_written_for_a_model_without_its_secrets() {
+    const TOKEN: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N";
+    let written = |speaker: &str, text: String| {
+        let line = TranscriptLine {
+            time: Some("00:00:01".to_string()),
+            speaker: Some(speaker.to_string()),
+            text,
+        };
+        format_transcript_line(7, &line)
+    };
+    let line = written(
+        "Priya Shah",
+        format!("Sign in with {TOKEN} and look at L8."),
+    );
+    assert!(!line.contains(TOKEN), "{line}");
+    assert!(
+        line.starts_with("L7 [00:00:01] Priya Shah: Sign in with "),
+        "{line}"
+    );
+    assert!(line.ends_with(" and look at L8."), "{line}");
+    // The name before the colon is what a value is called here, and nobody who spoke.
+    let line = written("Password", "correct-horse-battery".to_string());
+    assert!(!line.contains("correct-horse-battery"), "{line}");
+}
+
+/// A transcript is read to its end, however many of the remarks it may have it has.
+#[test]
+fn a_transcript_is_read_to_its_last_remark() {
+    let kept: Vec<String> = (1..=MAX_TRANSCRIPT_LINES)
+        .map(|number| format!("00:00:01\tAna\tremark {number}"))
+        .collect();
+    let read = parse_transcript_lines(&kept.join("\n"));
+    assert_eq!(read.len(), MAX_TRANSCRIPT_LINES);
+    assert_eq!(
+        read.last().map(|line| line.text.clone()),
+        Some(format!("remark {MAX_TRANSCRIPT_LINES}"))
+    );
+}
+
 #[test]
 fn format_split_and_parse_call_summary_part_answer_cover_all_validation_rules() {
     ou_testkit::trace_everything();
@@ -97,9 +138,20 @@ fn format_split_and_parse_call_summary_part_answer_cover_all_validation_rules() 
     );
 
     assert!(split_transcript_into_parts(&[], 100).is_empty());
-    let parts = split_transcript_into_parts(&lines, 75);
-    assert!(parts.len() >= 2);
-    assert_eq!(parts[0].first_line_number, 1);
+    let written: Vec<String> = lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| format_transcript_line(index + 1, line))
+        .collect();
+    let parts = split_transcript_into_parts(&written, 75);
+    assert_eq!(parts.len(), 3);
+    assert_eq!(
+        parts
+            .iter()
+            .map(|part| (part.first_line_number, part.lines))
+            .collect::<Vec<_>>(),
+        [(1, &written[..1]), (2, &written[1..2]), (3, &written[2..])]
+    );
 
     // Invalid JSON / missing braces -> BadData
     assert!(parse_call_summary_part_answer("no json here", &lines, 1..=3).is_err());
