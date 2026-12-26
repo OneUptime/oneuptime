@@ -200,6 +200,40 @@ async fn other_settings_are_read_again_at_once() -> TestResult {
     Ok(())
 }
 
+/// Which accounts an organization has is asked again once the connection may read another one.
+#[tokio::test]
+async fn the_accounts_found_in_an_organization_are_not_those_of_another() -> TestResult {
+    let api = or_skip!(started().await?);
+    let listed = json!({
+        "organizationAccounts": [{ "id": "123456789012" }],
+        "organizationListedAt": "2026-12-18T10:00:00.000Z",
+        "organizationAccountCount": 1,
+    });
+    let reads = |account: &str, regions: &str| {
+        let role = format!("arn:aws:iam::{account}:role/OneUptimeReadOnly");
+        json!({ "roleArn": role, "readScope": "organization", "regions": regions })
+    };
+    let before = reads("123456789012", "us-east-1");
+    let aws = connect(&api, "aws", &before, &json!({})).await?;
+    let projects = |ids: &str| json!({ "readScope": "organization", "projectIds": ids });
+    let gcp = connect(&api, "gcp", &projects("acme-data-456"), &google_key()?).await?;
+    let changes = [
+        (&aws, reads("123456789012", "eu-central-1"), listed.clone()),
+        (&aws, reads("210987654321", "eu-central-1"), json!({})),
+        (&gcp, projects("acme-data-789"), json!({})),
+    ];
+    for (id, settings, stays) in changes {
+        sqlx::query(r#"UPDATE "CloudConnection" SET "pullState" = $1"#)
+            .bind(&listed)
+            .execute(&api.pool)
+            .await?;
+        ok(api.update(PATH, id, sent(&settings, &json!({}))).await?);
+        let row = api.saved(TABLE, id).await?;
+        assert_eq!(row["pullState"], stays, "{settings}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_cloud_connection_that_cannot_work_is_refused() -> TestResult {
     let api = or_skip!(started().await?);
