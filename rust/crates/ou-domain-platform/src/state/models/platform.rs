@@ -257,7 +257,8 @@ pub struct DashboardRecord {
     pub stored_promql_queries: BTreeMap<String, String>,
     /// Widget config JSON.
     pub view_config: Value,
-    /// Asset bytes (favicon, logo, dark-theme-logo).
+    /// Its images (favicon, logo, dark-theme-logo) by key, for a store to keep. A dashboard that is
+    /// read comes without them (`PlatformStore::images_of` reads them).
     pub assets: BTreeMap<String, Vec<u8>>,
     /// Asset MIME types (`favicon`, `logo`, `dark-theme-logo`).
     #[serde(default)]

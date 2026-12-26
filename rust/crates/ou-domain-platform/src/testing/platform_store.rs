@@ -8,13 +8,13 @@ use crate::state::{
     ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedFacts,
     CalendarFeedKind, CalendarFeedRecord, CalendarFeedSchedule, DashboardRecord, DataSourceRecord,
     FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings,
-    HashedSecret, NoticeRecipient, PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord,
-    SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord,
-    SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord,
-    StatusPageContent, StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord,
-    StatusPageSubscriberFull, StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult,
-    StoredFile, SubscriberMessageTemplate, UnsubscribedSubscriberOutcome, UserShiftSchedule,
-    VisitorRequest,
+    HashedSecret, ImageOwner, NoticeRecipient, PlatformStore, PlaybookRunStatus,
+    ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord, SecurityCaseRecord,
+    SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
+    SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
+    StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord, StatusPageSubscriberFull,
+    StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult, StoredFile,
+    SubscriberMessageTemplate, UnsubscribedSubscriberOutcome, UserShiftSchedule, VisitorRequest,
 };
 use crate::topology::{
     TopologyCollectionRequest, TopologyCollectionSearchRequest,
@@ -27,7 +27,7 @@ use ou_db_pg::hooks::create_limit::CreateLimit;
 use ou_db_pg::job_with_record::JobWithRecord;
 use serde_json::Value;
 use sqlx::PgPool;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 #[async_trait]
@@ -450,6 +450,18 @@ impl PlatformStore for TwinStore {
         match &self.postgres {
             Some(store) => store.get_file(file_id).await,
             None => self.memory.get_file(file_id).await,
+        }
+    }
+
+    async fn images_of(
+        &self,
+        owner: ImageOwner,
+        owner_id: &str,
+        names: &[&str],
+    ) -> StoreResult<BTreeMap<String, StoredFile>> {
+        match &self.postgres {
+            Some(store) => store.images_of(owner, owner_id, names).await,
+            None => self.memory.images_of(owner, owner_id, names).await,
         }
     }
 

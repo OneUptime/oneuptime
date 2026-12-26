@@ -10,12 +10,13 @@ use crate::maintenance_calendar::TeamMaintenanceCalendarData;
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::oncall_calendar_feed::ScheduleSegments;
 use crate::pg_subscribers::is_subscription_status_active;
+use crate::public_form::FORM_LOGO_MAX_BYTES;
 use crate::security_protected_addresses::{ProtectedAddressGroup, ProtectedAddresses};
 use crate::state::{
     ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedFacts,
     CalendarFeedKind, CalendarFeedRecord, CalendarFeedSchedule, DashboardRecord, DataSourceRecord,
     FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings,
-    HashedSecret, NoticeRecipient, PlatformConfig, PlatformStore, PlaybookRunStatus,
+    HashedSecret, ImageOwner, NoticeRecipient, PlatformConfig, PlatformStore, PlaybookRunStatus,
     ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord, SecurityCaseRecord,
     SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
     SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
@@ -252,8 +253,7 @@ const STATUS_PAGE_COLUMNS: &str = r#"
     sp."isArchived", sp."enableSearchEngineIndexing", sp."enableMasterPassword",
     sp."masterPassword", sp."masterPasswordSalt", sp."ipWhitelist", sp."requireSsoForLogin",
     sp."showAnnouncementsOnStatusPage",
-    sp."showScheduledMaintenanceEventsOnStatusPage", sp."faviconFileId", sp."logoFileId",
-    sp."darkThemeLogoFileId", sp."coverImageFileId",
+    sp."showScheduledMaintenanceEventsOnStatusPage",
     COALESCE((SELECT p."isBlocked" FROM "Project" p WHERE p."_id" = sp."projectId" AND p."deletedAt" IS NULL LIMIT 1), FALSE) AS "isProjectBlocked",
     EXISTS (SELECT 1 FROM "StatusPageSSO" sso WHERE sso."statusPageId" = sp."_id"
             AND sso."isEnabled" AND sso."deletedAt" IS NULL) AS "ssoEnabled",
@@ -275,14 +275,6 @@ fn domain_of(row: &PgRow) -> Result<StatusPageDomainRecord, sqlx::Error> {
         is_custom_certificate: row.try_get("isCustomCertificate")?,
     })
 }
-
-/// The page's images, by the names its asset routes serve them under.
-const ASSET_COLUMNS: [(&str, &str); 4] = [
-    ("faviconFileId", "favicon"),
-    ("logoFileId", "logo"),
-    ("darkThemeLogoFileId", "dark-theme-logo"),
-    ("coverImageFileId", "cover-image"),
-];
 
 const SUBSCRIBER_COLUMNS: &str = r#"
     s."_id", s."statusPageId", s."projectId", s."subscriberEmail", s."unsubscribeToken",
@@ -421,44 +413,6 @@ impl PgPlatformStore {
         let domains = self
             .domains_of("StatusPageDomain", "statusPageId", id)
             .await?;
-        let mut named = Vec::new();
-        for (column, name) in ASSET_COLUMNS {
-            named.extend(
-                row.try_get::<Option<Uuid>, _>(column)?
-                    .map(|file_id| (file_id, name)),
-            );
-        }
-        let file_ids: Vec<Uuid> = named.iter().map(|(file_id, _)| *file_id).collect();
-        let files = if file_ids.is_empty() {
-            Vec::new()
-        } else {
-            // Only files belonging to the status page's own project are served (`FileOwnership`).
-            sqlx::query(
-                r#"SELECT "_id", "file", "fileType" FROM "File"
-                   WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(&file_ids)
-            .bind(project_id_uuid)
-            .fetch_all(&self.pool)
-            .await?
-        };
-        let mut assets = BTreeMap::new();
-        let mut asset_file_types = BTreeMap::new();
-        for file in &files {
-            let file_id: Uuid = file.try_get("_id")?;
-            let bytes: Vec<u8> = file.try_get("file")?;
-            let file_type: Option<String> = file.try_get("fileType")?;
-            for (_, name) in named.iter().filter(|(named_id, _)| *named_id == file_id) {
-                assets.insert(name.to_string(), bytes.clone());
-                if let Some(ft) = file_type
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    asset_file_types.insert(name.to_string(), ft.to_string());
-                }
-            }
-        }
         // `verifyHashedColumnValue` is asked only of a page whose master
         // password is turned on and set.
         let enabled: bool = row.try_get("enableMasterPassword")?;
@@ -495,8 +449,8 @@ impl PgPlatformStore {
             show_scheduled_maintenance_events: row
                 .try_get("showScheduledMaintenanceEventsOnStatusPage")?,
             embedded_form_ids: row.try_get("formIds")?,
-            assets,
-            asset_file_types,
+            assets: BTreeMap::new(),
+            asset_file_types: BTreeMap::new(),
         }))
     }
 
@@ -717,12 +671,15 @@ impl PgPlatformStore {
         if ids.is_empty() {
             return Ok(form);
         }
+        // A larger one is not shown, whichever of the two it is.
         let files = sqlx::query(
             r#"SELECT "_id", "fileType", "file" FROM "File"
-               WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+               WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL
+                 AND octet_length("file") <= $3"#,
         )
         .bind(&ids)
         .bind(project_uuid)
+        .bind(i64::try_from(FORM_LOGO_MAX_BYTES).unwrap_or(i64::MAX))
         .fetch_all(&self.pool)
         .await?;
         for row in &files {
@@ -1080,30 +1037,16 @@ impl PlatformStore for PgPlatformStore {
     }
 
     async fn get_file(&self, file_id: &str) -> StoreResult<Option<StoredFile>> {
-        let Some(id) = id_of(file_id) else {
-            return Ok(None);
-        };
-        let row = sqlx::query(
-            r#"SELECT "_id", "projectId", "name", "fileType", "file" FROM "File"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed)?;
-        row.map(|row| {
-            Ok(StoredFile {
-                id: id_text(&row, "_id")?,
-                project_id: row
-                    .try_get::<Option<Uuid>, _>("projectId")?
-                    .map(|id| id.to_string()),
-                name: row.try_get("name")?,
-                file_type: row.try_get("fileType")?,
-                bytes: row.try_get("file")?,
-            })
-        })
-        .transpose()
-        .map_err(failed)
+        self.pg_get_file(file_id).await
+    }
+
+    async fn images_of(
+        &self,
+        owner: ImageOwner,
+        owner_id: &str,
+        names: &[&str],
+    ) -> StoreResult<BTreeMap<String, StoredFile>> {
+        self.pg_images_of(owner, owner_id, names).await
     }
 
     async fn find_form_by_share_key(&self, share_key: &str) -> StoreResult<Option<FormRecord>> {
@@ -1615,6 +1558,18 @@ mod tests {
             Some("image/x-icon")
         );
         assert!(store.get_form(&form_id.to_string()).await?.is_some());
+
+        // A logo that is too large to be shown is not read, and the favicon still is.
+        sqlx::query(
+            r#"UPDATE "File" SET "file" = decode(repeat('00', $2), 'hex') WHERE "_id" = $1"#,
+        )
+        .bind(logo_id)
+        .bind(i32::try_from(FORM_LOGO_MAX_BYTES + 1)?)
+        .execute(&pool)
+        .await?;
+        let form = store.get_form(&form_id.to_string()).await?.ok_or("form")?;
+        assert_eq!(form.branding_logo, None);
+        assert!(form.branding_favicon.is_some());
         assert!(store.get_form("not-a-uuid").await?.is_none());
         Ok(())
     }

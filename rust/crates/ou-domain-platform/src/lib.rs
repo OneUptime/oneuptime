@@ -48,6 +48,7 @@ pub mod oauth_state;
 pub mod oncall_calendar_feed;
 pub mod openstack_audit_join;
 mod pg_content;
+mod pg_files;
 mod pg_forms_security;
 mod pg_ops;
 mod pg_slo;

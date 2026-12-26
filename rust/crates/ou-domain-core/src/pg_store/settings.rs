@@ -29,6 +29,7 @@ use crate::DomainError;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_config::each_once;
+use ou_db_pg::stored_files::{hold_for_files, size_of_files, COPIES_WHILE_SENT};
 use ou_db_pg::{list_order_spec, InteractionProps, CUSTOM_FIELD_RECORD_KINDS};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
@@ -338,6 +339,8 @@ impl SettingsStore for PgCoreStore {
         let Some(id) = id_of(id) else {
             return Ok(None);
         };
+        let size = size_of_files(self.pool(), &[id]).await.map_err(failed)?;
+        hold_for_files(size.saturating_mul(COPIES_WHILE_SENT))?;
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(r#"{FILE_COLUMNS}"_id" = $1"#)))
             .bind(id)
             .fetch_optional(self.pool())
@@ -350,14 +353,17 @@ impl SettingsStore for PgCoreStore {
         &self,
         token: &str,
     ) -> Result<Option<StoredFileRecord>, DomainError> {
-        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"{FILE_COLUMNS}"imageAccessToken" = $1"#
-        )))
+        let id: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "File" WHERE "imageAccessToken" = $1 AND "deletedAt" IS NULL"#,
+        )
         .bind(token)
         .fetch_optional(self.pool())
         .await
         .map_err(failed)?;
-        row.as_ref().map(stored_file).transpose().map_err(failed)
+        match id {
+            Some(id) => self.get_file_by_id(&id.to_string()).await,
+            None => Ok(None),
+        }
     }
 
     async fn get_custom_field_record(

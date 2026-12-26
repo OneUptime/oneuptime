@@ -5,7 +5,8 @@ use crate::file_response::{
 };
 use crate::pg_store::id_of;
 use crate::state::{
-    AttachmentHolder, AttachmentOwner, PlatformDomainState, StatusPageRecord, StoredFile,
+    AttachmentHolder, AttachmentOwner, ImageOwner, PlatformDomainState, StatusPageRecord,
+    StoredFile,
 };
 use crate::status_page_content;
 use crate::{ip_allowlist_allows, PlatformError, RequestHeaders};
@@ -394,10 +395,14 @@ pub(super) async fn status_page_asset_inner(
     } else {
         PRIVATE_STATUS_PAGE_IMAGE_CACHE_CONTROL
     };
-    if let Some(bytes) = page.assets.get(asset_key).cloned() {
+    let mut images = state
+        .store
+        .images_of(ImageOwner::StatusPage, &page.id, &[asset_key])
+        .await?;
+    if let Some(image) = images.remove(asset_key) {
         return Ok(cached_image_response(
-            bytes,
-            page.asset_file_types.get(asset_key).map(String::as_str),
+            image.bytes,
+            Some(&image.file_type),
             default_content_type,
             cache_control,
             headers,

@@ -101,6 +101,15 @@ pub enum AttachmentOwner {
     ScheduledMaintenanceInternalNote,
 }
 
+/// What shows images of its own to its visitors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageOwner {
+    /// A `StatusPage`: its `favicon`, `logo`, `dark-theme-logo` and `cover-image`.
+    StatusPage,
+    /// A `Dashboard`: its `favicon`, `logo` and `dark-theme-logo`.
+    Dashboard,
+}
+
 /// A record files are attached to, as the attachment routes read it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -582,10 +591,11 @@ pub struct FormRecord {
     /// Optional favicon `File._id` (`Form.faviconFileId`).
     #[serde(default)]
     pub favicon_file_id: Option<String>,
-    /// Owned branding logo `(fileType, bytes)` loaded only when `File.projectId == form.projectId`.
+    /// Owned branding logo `(fileType, bytes)` loaded only when `File.projectId == form.projectId`,
+    /// and only one that is small enough to be shown.
     #[serde(default)]
     pub branding_logo: Option<(String, Vec<u8>)>,
-    /// Owned branding favicon `(fileType, bytes)` loaded only when `File.projectId == form.projectId`.
+    /// Owned branding favicon `(fileType, bytes)`, loaded as the logo is.
     #[serde(default)]
     pub branding_favicon: Option<(String, Vec<u8>)>,
     /// Whether the owning project's billing plan includes Forms (`PlanType::Growth`) and is paid.

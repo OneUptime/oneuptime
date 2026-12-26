@@ -93,6 +93,7 @@ pub mod session_audit;
 pub mod sql_guard;
 pub mod sql_script;
 pub mod stored_boolean;
+pub mod stored_files;
 pub mod table_permission;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

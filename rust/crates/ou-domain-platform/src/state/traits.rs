@@ -14,7 +14,7 @@ use ou_db_pg::hooks::create_limit::CreateLimit;
 use ou_db_pg::job_with_record::JobWithRecord;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -420,6 +420,14 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     ) -> StoreResult<Option<AttachmentHolder>>;
     /// A stored file (`File` by ID).
     async fn get_file(&self, file_id: &str) -> StoreResult<Option<StoredFile>>;
+    /// The images `names` of a status page or a public dashboard, as far as it has them, for the
+    /// answer that sends them: neither is loaded with its images.
+    async fn images_of(
+        &self,
+        owner: ImageOwner,
+        owner_id: &str,
+        names: &[&str],
+    ) -> StoreResult<BTreeMap<String, StoredFile>>;
 
     // -- Forms & Follow-Ups -------------------------------------------------
     /// Looks up a form by share key.
