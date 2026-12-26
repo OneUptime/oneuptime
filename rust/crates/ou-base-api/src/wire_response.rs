@@ -27,7 +27,8 @@ const MAX_RELATION_DEPTH: usize = 8;
 /// their OneUptime `{ "_type": ..., "value": ... }` envelopes.
 ///
 /// Idempotent: values that are `null` or already carry a `"_type"` envelope
-/// are preserved as-is.
+/// are preserved as-is. The bytes of a file stay as the server holds them:
+/// [`ou_wire::AsSent`] writes them as clients read them.
 pub fn encode_row_for_wire(table: &'static PgTableDescriptor, row: PgRow) -> PgRow {
     encode_row_depth(table, row, 0)
 }
