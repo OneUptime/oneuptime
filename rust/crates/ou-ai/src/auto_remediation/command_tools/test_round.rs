@@ -323,7 +323,6 @@ impl Round {
             resources: self.resource.iter().cloned().collect(),
             held_resources: Vec::new(),
             breaker_tripped_resources: Vec::new(),
-            is_cluster_round: self.cluster.is_some(),
         })
     }
 
