@@ -76,7 +76,7 @@ const ANSWER = {
       level: "fix",
       title: "Valkey",
       sentence:
-        "Valkey does not answer, so nobody can sign in, and open pages no longer update by themselves.",
+        "Valkey does not answer, so nobody can sign in, and open pages no longer update by themselves. Checks, incidents and paging go on without it.",
       fixSentence:
         "Check that Valkey is running, and read its log for the reason.",
     },
@@ -101,7 +101,7 @@ const ANSWER = {
 
 // What the script prints of ANSWER: each finding with OneUptime's id last (#12821).
 const ANSWER_LINES = [
-  "fix|Valkey|Valkey does not answer, so nobody can sign in, and open pages no longer update by themselves.|Check that Valkey is running, and read its log for the reason.|valkey",
+  "fix|Valkey|Valkey does not answer, so nobody can sign in, and open pages no longer update by themselves. Checks, incidents and paging go on without it.|Check that Valkey is running, and read its log for the reason.|valkey",
   // A bar or a line break in the words cannot break a line apart.
   "fix|Email|Not set up yet: OneUptime cannot send invitations.|Finish it on the Server setup page.|setup-email",
   "warn|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.||update-available",

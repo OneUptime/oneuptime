@@ -75,8 +75,6 @@ pub struct WorkerConfig {
     pub disable_queue_workers: bool,
     /// Whether ClickHouse schema sync & data migrations run on boot (`RUN_DATABASE_MIGRATIONS_ON_BOOT`).
     pub run_database_migrations_on_boot: bool,
-    /// Whether ClickHouse connection failure at boot is non-fatal.
-    pub clickhouse_connect_non_fatal: bool,
     /// Whether deterministic FNV-1a staggering is enabled (`WORKER_CRON_STAGGER_ENABLED`, default `true`).
     pub cron_stagger_enabled: bool,
     /// Whether Enterprise Edition jobs are enabled (`ee_enabled`).
@@ -107,10 +105,6 @@ impl std::fmt::Debug for WorkerConfig {
             .field(
                 "run_database_migrations_on_boot",
                 &self.run_database_migrations_on_boot,
-            )
-            .field(
-                "clickhouse_connect_non_fatal",
-                &self.clickhouse_connect_non_fatal,
             )
             .field("cron_stagger_enabled", &self.cron_stagger_enabled)
             .field("ee_enabled", &self.ee_enabled)
@@ -154,8 +148,6 @@ impl WorkerConfig {
             false,
             &mut warnings,
         );
-        let clickhouse_connect_non_fatal =
-            env.parse_bool("CLICKHOUSE_CONNECT_NON_FATAL", false, false, &mut warnings);
         let cron_stagger_enabled =
             env.parse_bool("WORKER_CRON_STAGGER_ENABLED", true, false, &mut warnings);
 
@@ -192,7 +184,6 @@ impl WorkerConfig {
             is_development,
             disable_queue_workers,
             run_database_migrations_on_boot,
-            clickhouse_connect_non_fatal,
             cron_stagger_enabled,
             ee_enabled,
             enable_queue_dashboard,
@@ -703,19 +694,17 @@ impl WorkerRuntime {
         })
     }
 
-    /// Opens the worker job-pulling gate after datastore readiness is confirmed,
-    /// when database and startup migrations have already run externally before
-    /// worker startup.
+    /// Opens the worker job-pulling gate once PostgreSQL is there, when database and startup
+    /// migrations have already run externally before worker startup. It does not wait for
+    /// ClickHouse, which checks and paging go on without.
     pub fn open_boot_gate(
         &self,
         postgres_connected: bool,
         clickhouse_connected: bool,
     ) -> Result<BootStatus, WorkerError> {
-        let status = self.boot.open_after_external_migrations(
-            postgres_connected,
-            clickhouse_connected,
-            self.config.clickhouse_connect_non_fatal,
-        )?;
+        let status = self
+            .boot
+            .open_after_external_migrations(postgres_connected, clickhouse_connected)?;
         Ok(status)
     }
 
@@ -732,7 +721,6 @@ impl WorkerRuntime {
             .run_boot(
                 postgres_connected,
                 clickhouse_connected,
-                self.config.clickhouse_connect_non_fatal,
                 self.config.run_database_migrations_on_boot,
                 migration_hooks,
                 startup_migrations,
@@ -1565,10 +1553,6 @@ mod unit_tests {
             rt_fatal.open_boot_gate(false, true),
             Err(WorkerError::Boot(BootError::PostgresNotConnected))
         ));
-        assert!(matches!(
-            rt_fatal.open_boot_gate(true, false),
-            Err(WorkerError::Boot(BootError::ClickHouseNotConnected))
-        ));
         // Before gate opens, claim_job & process_next_raw_job refuse with BootGateClosed.
         assert!(matches!(
             rt_fatal
@@ -1589,9 +1573,8 @@ mod unit_tests {
             .await?
             .is_none());
 
-        // Non-fatal ClickHouse opens boot gate even when clickhouse_connected == false!
+        // The gate opens while ClickHouse is away too (#17777).
         let mut cfg_nf = cfg_empty.clone();
-        cfg_nf.clickhouse_connect_non_fatal = true;
         cfg_nf.disable_queue_workers = true;
         let rt_dis = WorkerRuntime::in_memory(cfg_nf);
         let nf_status = rt_dis.open_boot_gate(true, false)?;

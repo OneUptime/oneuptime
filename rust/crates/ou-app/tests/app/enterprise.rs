@@ -700,6 +700,7 @@ async fn the_composed_server_runs_the_modules_init_and_serves_its_routers() -> T
             longest_retry: Duration::from_millis(20),
         },
         datastore_wait: Duration::from_secs(5),
+        clickhouse_tables: Default::default(),
         health_interval: Duration::from_millis(50),
         enterprise: Some(Arc::clone(&module) as Arc<dyn EnterpriseModule>),
         migrations: None,

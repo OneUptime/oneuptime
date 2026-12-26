@@ -89,7 +89,7 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 
 ### ClickHouse svarar inte
 
-ClickHouse innehåller loggar, mätvärden, spår och monitorresultat. Medan den inte svarar sparas inget av dem. De vanliga orsakerna: dess container eller podd har stannat, dess disk är full, eller minnet tog slut.
+ClickHouse innehåller loggar, mätvärden, spår och monitorresultat. Medan den inte svarar sparas inget av dem. Monitorer för loggar, mätvärden och spår väntar på den. Alla andra monitorer, incidenter och jourutlarmningar fortsätter. OneUptime startar också utan den och använder den så snart den svarar. De vanliga orsakerna: dess container eller podd har stannat, dess disk är full, eller minnet tog slut.
 
 :::tabs
 @tab Docker Compose
@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey svarar inte
 
-Valkey innehåller OneUptimes cache, dess räknare för hastighetsgränser och dess lås, och förmedlar liveuppdateringarna. Så länge den inte svarar stannar liveuppdateringarna, och ingen kan logga in, eftersom försöken inte kan räknas. Monitorer, jourutlarmningar och de andra bakgrundsjobben fortsätter. De vanliga orsakerna: dess container eller podd har stannat, minnet tog slut, eller lösenordet som OneUptime ansluter med är inte Valkeys.
+Valkey innehåller OneUptimes cache, dess räknare för hastighetsgränser och dess lås, och förmedlar liveuppdateringarna. Så länge den inte svarar stannar liveuppdateringarna, och ingen kan logga in, eftersom försöken inte kan räknas. Monitorer, jourutlarmningar och de andra bakgrundsjobben fortsätter. OneUptime startar också utan den och använder den så snart den svarar. De vanliga orsakerna: dess container eller podd har stannat, minnet tog slut, eller lösenordet som OneUptime ansluter med är inte Valkeys.
 
 :::tabs
 @tab Docker Compose
