@@ -683,6 +683,104 @@ async fn a_restore_that_stops_after_the_switch_keeps_the_backup_it_restored() ->
     drop_kept(&pool).await
 }
 
+/// The backup taken before a restore is the way back. A restore that stops after the switch lists
+/// it too, though the restored data is older than that backup.
+#[tokio::test]
+async fn a_restore_that_stops_after_the_switch_lists_the_backup_taken_before_it() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_backup_db, backup_pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(false).await?;
+    let backup = acme.back_up(false).await?;
+    // The restore ends right after the switch, as above.
+    let then = format!(
+        "{} CREATE VIEW ou_jobs AS SELECT 1 AS id;",
+        rows_read_while_it_ran(&acme, &backup).await?
+    );
+    let here = destination_at(&acme.storage.endpoint);
+    let held = data_of_a_backup(backup_pool, &["Old shop"], Some(here), &then).await?;
+    acme.tools.every_dump_holds(&held);
+    let first = json!({ "takeBackupFirst": true });
+    let id = acme
+        .queue("restore", false, Some(backup.id), Some(first))
+        .await?;
+    acme.run_next().await?;
+    let run = acme.run(id).await?;
+    assert_eq!(run.status, "failed", "{run:?}");
+    assert_eq!(projects(&pool).await?, vec!["Old shop"]);
+    let taken_first = run.safety_backup_run_id.ok_or("a backup was taken first")?;
+    let listed = acme.run(taken_first).await?;
+    assert_eq!(
+        (listed.trigger.as_str(), listed.status.as_str()),
+        ("before-restore", "succeeded")
+    );
+
+    // The server stopped before it could list it, and starts again.
+    sqlx::query(r#"DELETE FROM "BackupRun" WHERE _id = $1"#)
+        .bind(taken_first)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "BackupRun" SET status = 'running', "heartbeatAt" = NOW() - INTERVAL '1 hour'
+           WHERE _id = $1"#,
+    )
+    .bind(id)
+    .execute(&pool)
+    .await?;
+    acme.tick().await?;
+    let run = acme.run(id).await?;
+    assert!(
+        run.error()
+            .starts_with("OneUptime stopped after the restored PostgreSQL was switched in; "),
+        "{}",
+        run.error()
+    );
+    assert_eq!(acme.run(taken_first).await?.status, "succeeded");
+    drop_kept(&pool).await
+}
+
+/// The backup taken before a restore holds that restore's row, which was running then. Once it
+/// is restored itself, that row is neither a failure nor one to clean up after.
+#[tokio::test]
+async fn going_back_to_the_backup_before_a_restore_is_no_failure_of_that_restore() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_backup_db, backup_pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(false).await?;
+    add_master_admin(&pool, "admin@acme.test").await?;
+    let backup = acme.back_up(false).await?;
+    let (running, queued) = (Uuid::new_v4(), Uuid::new_v4());
+    let then = format!(
+        r#"{} INSERT INTO "BackupRun" (_id, version, kind, trigger, status, "startedAt",
+                  "heartbeatAt", "runnerState", steps)
+              VALUES ('{running}', 1, 'restore', 'manual', 'running', NOW() - INTERVAL '1 hour',
+                  NOW() - INTERVAL '1 hour', '{{"takeBackupFirst": true}}',
+                  '[{{"key": "back-up-current-data", "status": "running"}}]'),
+                  ('{queued}', 1, 'restore', 'manual', 'queued', NULL, NULL, NULL, NULL);
+              INSERT INTO "User" (_id, version, email, "isMasterAdmin", slug, "isEmailVerified")
+              VALUES (gen_random_uuid(), 1, 'admin@acme.test', true, 'admin', true);"#,
+        rows_read_while_it_ran(&acme, &backup).await?
+    );
+    let here = destination_at(&acme.storage.endpoint);
+    let held = data_of_a_backup(backup_pool, &["Old shop"], Some(here), &then).await?;
+    let run = restore_postgres(&acme, backup.id, &held).await?;
+    assert_eq!(run.status, "succeeded", "{run:?}");
+    for id in [running, queued] {
+        let ended = acme.run(id).await?;
+        assert_eq!(ended.status, "cancelled", "{ended:?}");
+        assert_eq!(
+            ended.error(),
+            "The data was restored from a backup that was made before this ended, so how it ended is not known here."
+        );
+        assert!(ended.finished_at.is_some() && ended.steps.is_none());
+    }
+    assert_eq!(acme.run(backup.id).await?.status, "succeeded");
+    // Nothing starts or is cleaned up after, and nobody is told of a failure.
+    assert_eq!(acme.tick().await?.summary, "nothing was due");
+    assert!(acme.mailbox.take().is_empty());
+    drop_kept(&pool).await
+}
+
 /// A storage that does not answer when the list of backups is read, at the end of a restore,
 /// leaves the restored backup where it is, and in the list (#18505).
 #[tokio::test]
