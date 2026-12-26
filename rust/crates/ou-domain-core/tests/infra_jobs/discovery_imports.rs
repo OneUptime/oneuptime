@@ -44,17 +44,17 @@ fn service(pool: &PgPool) -> Result<PgService, AnyError> {
 }
 
 /// A project with an owner who imports, a probe, a Ping template, and a finished scan.
-struct Fleet {
+pub(crate) struct Fleet {
     pool: PgPool,
     service: PgService,
     plans: MonitorPlanCheck,
     props: InteractionProps,
-    project: Uuid,
+    pub(crate) project: Uuid,
     user: Uuid,
     team: Uuid,
-    probe: Uuid,
+    pub(crate) probe: Uuid,
     template: Uuid,
-    scan: Uuid,
+    pub(crate) scan: Uuid,
 }
 
 async fn insert_id(
@@ -71,7 +71,7 @@ fn person_reader(pool: &PgPool) -> PgPersonProps {
     PgPersonProps::new(pool.clone(), &EnvSource::default(), false)
 }
 
-async fn fleet(db: &TestPgDatabase, pool: &PgPool) -> Result<Fleet, AnyError> {
+pub(crate) async fn fleet(db: &TestPgDatabase, pool: &PgPool) -> Result<Fleet, AnyError> {
     ou_jobs::PgJobQueue::new(pool.clone())
         .ensure_schema()
         .await?;
@@ -182,7 +182,7 @@ async fn fleet(db: &TestPgDatabase, pool: &PgPool) -> Result<Fleet, AnyError> {
 }
 
 impl Fleet {
-    fn asker(&self) -> Asker<'_> {
+    pub(crate) fn asker(&self) -> Asker<'_> {
         Asker {
             service: &self.service,
             pool: &self.pool,
@@ -208,7 +208,7 @@ impl Fleet {
     }
 
     /// What a person asks of the scan's hosts at `addresses`, each given the Ping monitor.
-    fn body(&self, addresses: &[&str]) -> Result<Map<String, Value>, AnyError> {
+    pub(crate) fn body(&self, addresses: &[&str]) -> Result<Map<String, Value>, AnyError> {
         let body = json!({
             "scanId": self.scan.to_string(),
             "ipAddresses": addresses,
@@ -221,7 +221,7 @@ impl Fleet {
     }
 
     /// One run of the project's import job, which reads the people who asked afresh.
-    async fn run(&self) -> Result<u64, AnyError> {
+    pub(crate) async fn run(&self) -> Result<u64, AnyError> {
         let person = person_reader(&self.pool);
         Ok(self
             .runner(&person)
@@ -230,7 +230,7 @@ impl Fleet {
     }
 
     /// What came of an import, asked for and run.
-    async fn imported(&self, body: &Map<String, Value>) -> Result<Value, AnyError> {
+    pub(crate) async fn imported(&self, body: &Map<String, Value>) -> Result<Value, AnyError> {
         let asked = self.asker().import_scan(body).await;
         let id = asked.map_err(|err| err.message().to_string())?;
         self.run().await?;
@@ -248,7 +248,7 @@ impl Fleet {
         Ok(self.import(id).await?.view(Some(self.user), true))
     }
 
-    async fn device(&self, hostname: &str) -> Result<Value, AnyError> {
+    pub(crate) async fn device(&self, hostname: &str) -> Result<Value, AnyError> {
         Ok(sqlx::query_scalar(
             r#"SELECT to_jsonb(d) FROM "NetworkDevice" d
                WHERE "projectId" = $1 AND "hostname" = $2 AND "deletedAt" IS NULL"#,
