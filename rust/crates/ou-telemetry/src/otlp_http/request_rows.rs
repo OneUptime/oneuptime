@@ -101,7 +101,7 @@ impl<'a> RequestRows<'a> {
         // committed, never failing or delaying the batch if vault storage is unavailable.
         if !sidecars.address_vault.is_empty() || !sidecars.user_vault.is_empty() {
             flush_security_vaults(
-                self.service.wal_writer.as_ref(),
+                &*self.service.wal_writer,
                 self.service.service_resolver.pg_pool(),
                 self.project_id,
                 &sidecars.address_vault,

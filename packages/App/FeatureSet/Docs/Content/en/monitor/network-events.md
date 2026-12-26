@@ -248,7 +248,7 @@ A pipeline belongs to its project. To use one in another project, create it ther
 
 - **Syslog over TLS** (RFC 5425). The probe takes plain UDP and TCP; keep the path between the devices and the probe on a network you trust.
 - **Sharing parsers between projects.** A pipeline cannot be exported and imported yet.
-- **Events from SNMP traps other than the four standard ones.** A vendor's own traps are stored as logs and alerted on with the **SNMP Trap Received (Trap OID)** criteria of the [Network Device monitor](/docs/monitor/network-device-monitor).
+- **Events from SNMP traps other than the four standard ones.** A vendor's own traps are stored as logs and alerted on with the **SNMP Trap Received (Trap OID)** criteria of the [Network Device monitor](/docs/monitor/network-device-monitor). To have such a trap on the Events pages, name its event in a [log pipeline](/docs/telemetry/log-pipelines) whose filter matches `attributes.snmpTrap.oid`.
 - **Cambium cnMatrix switches, Aruba mobility controllers and FortiGate in CEF mode.** Their messages are stored and searchable; no events are read out of them yet.
 - **A live tail.** The Events page shows what had arrived when it was opened; use its refresh button, or the live tail of **Logs**.
 

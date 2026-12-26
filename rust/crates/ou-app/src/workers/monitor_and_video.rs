@@ -106,11 +106,14 @@ pub(super) fn snmp_trap_history(composition: &Composition) -> Option<SnmpTrapHis
         return None;
     }
     let stores = &composition.datastores;
+    crate::ingest::count_dropped_records(&stores.postgres);
     let filer = match composition.otlp_service() {
         Some(ingest) => NamedLogFiler::of(&ingest),
         None => NamedLogFiler::new(
             stores.postgres.clone(),
             stores.cache.clone(),
+            stores.clickhouse.clone(),
+            composition.database.config().encryption_secret,
             DashboardUrl::from_env(env),
         ),
     };

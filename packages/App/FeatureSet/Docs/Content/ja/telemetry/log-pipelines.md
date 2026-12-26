@@ -13,7 +13,7 @@
 
 ## パイプラインの実行のしくみ
 
-パイプラインは、OneUptime が取り込むすべてのログ (OpenTelemetry のログ、syslog、Fluentd のいずれも) に対して、破棄フィルターとスクラブルールのあと、ログが保存される前に実行されます。
+パイプラインは、OneUptime が取り込むすべてのログ (OpenTelemetry のログ、syslog、Fluentd、SNMP トラップのログのいずれも) に対して、破棄フィルターとスクラブルールのあと、ログが保存される前に実行されます。
 
 ```mermaid title="ログの取り込み中にパイプラインが実行される位置"
 flowchart TB

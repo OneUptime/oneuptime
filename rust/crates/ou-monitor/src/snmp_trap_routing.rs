@@ -16,7 +16,9 @@ use ou_network_events::text::{is_js_whitespace, js_prefix, js_trim};
 use ou_telemetry::named_logs::{named_log_retention_date, NamedLogFiler};
 use ou_telemetry::otlp_codec::{
     format_ch_datetime, format_ch_datetime64, LogItemV3, ScalarEntityKeys,
+    TABLE_SCRUB_RULE_VALUE_COUNT_V1,
 };
+use ou_telemetry::pipelines::ScrubSidecars;
 use ou_telemetry::service_resolution::SERVICE_ENTITY_TYPE;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -40,6 +42,8 @@ const DNS_BUDGET_PER_SENDER: Duration = Duration::from_secs(5);
 const SERVICE_OF_UNKNOWN_SENDERS: &str = "network-devices";
 /// The attribute of a trap's log with the name of the device that sent it.
 const DEVICE_NAME_ATTRIBUTE: &str = "networkDevice.name";
+/// The attribute of a trap's log with the address it came from.
+const SOURCE_IP_ATTRIBUTE: &str = "snmpTrap.sourceIp";
 /// The attribute of the log of a trap from no device with the site to add the device to.
 const SITE_ID_ATTRIBUTE: &str = "networkSite.id";
 /// The severity of a trap's log: a trap says of itself how bad it is only by what it is.
@@ -748,7 +752,7 @@ pub fn build_snmp_trap_log_row(
         snmp_trap_event_attributes(trap, trap.get("interfaceName").and_then(Value::as_str));
     for (key, value) in [
         ("snmpTrap.oid", trap_oid.to_string()),
-        ("snmpTrap.sourceIp", source_ip.to_string()),
+        (SOURCE_IP_ATTRIBUTE, source_ip.to_string()),
         ("snmpTrap.version", version.to_string()),
         (
             "snmpTrap.varbindCount",
@@ -853,7 +857,8 @@ pub fn build_snmp_trap_log_row(
 }
 
 /// The history of the traps: a log of each, in the project of the device that sent it, under the
-/// service named as that device, where its syslog is too.
+/// service named as that device, where its syslog is too, and read by the project's drop filters,
+/// scrub rules and pipelines as its syslog is.
 #[derive(Debug, Clone)]
 pub struct SnmpTrapHistory {
     clickhouse: ClickHouseClient,
@@ -865,48 +870,92 @@ impl SnmpTrapHistory {
         Self { clickhouse, filer }
     }
 
-    /// Keeps the `logs` of a trap: how many of them. One that cannot be kept is said in the
-    /// server's log, and its trap is judged all the same.
+    /// Keeps the `logs` of a trap: how many of them. One that a drop filter of its project
+    /// discards is not kept, and neither is one whose project's scrub rules cannot be read. What
+    /// cannot be kept is said in the server's log. The trap is judged all the same.
     async fn keep(&self, logs: Vec<LogItemV3>, now: DateTime<Utc>) -> usize {
         let mut rows = Vec::with_capacity(logs.len());
+        let mut hidden = ScrubSidecars::default();
         for log in logs {
             let project_id = log.project_id.clone();
-            match self.row(log, now, now).await {
-                Ok(row) => rows.push(row),
+            match self.row(log, now, &mut hidden).await {
+                Ok(row) => rows.extend(row),
                 Err(error) => {
                     tracing::error!(project_id, "An SNMP trap is missing in the logs: {error}");
                 }
             }
         }
-        match self.insert(&rows).await {
-            Ok(()) => rows.len(),
-            Err(error) => {
-                tracing::error!("An SNMP trap is missing in the logs: {error}");
-                0
-            }
+        if let Err(error) = self.insert(&rows).await {
+            tracing::error!("An SNMP trap is missing in the logs: {error}");
+            return 0;
         }
+        if let Err(error) = self.count_hidden(&hidden).await {
+            tracing::warn!("What scrub rules hid in SNMP traps is not counted: {error}");
+        }
+        rows.len()
     }
 
-    /// The log of a trap as it is stored: under the service of the device that sent it, and from
-    /// when it was `written` for as long as the project keeps such logs.
+    /// The log of a trap as it is stored, under the service of the device that sent it: `None`
+    /// when a drop filter discards it.
     async fn row(
+        &self,
+        log: LogItemV3,
+        now: DateTime<Utc>,
+        hidden: &mut ScrubSidecars,
+    ) -> Result<Option<String>, String> {
+        let processing = self.filer.processing(&log.project_id).await;
+        let processing = processing.map_err(|error| error.to_string())?;
+        let service = service_of(&log);
+        let service = self
+            .filer
+            .service(&log.project_id, &service, now)
+            .await
+            .map_err(|error| format!("the service {service}: {error}"))?;
+        let address = log.attributes.get(SOURCE_IP_ATTRIBUTE).map(String::as_str);
+        let device = sender_name(&log)
+            .or(address)
+            .unwrap_or_default()
+            .to_string();
+        processing
+            .file(log, &service, &device, now, hidden)
+            .map(|log| serde_json::to_string(&log))
+            .transpose()
+            .map_err(|error| error.to_string())
+    }
+
+    /// The log of a trap that was `written` before, under the service of the device that sent it.
+    async fn row_again(
         &self,
         mut log: LogItemV3,
         written: DateTime<Utc>,
         now: DateTime<Utc>,
     ) -> Result<String, String> {
-        let device = log.attributes.get(DEVICE_NAME_ATTRIBUTE);
-        let service = match device.map(|name| js_trim(name)) {
-            None | Some("") => SERVICE_OF_UNKNOWN_SENDERS.to_string(),
-            Some(name) => name.to_string(),
-        };
+        let service = service_of(&log);
         let days = self
             .filer
-            .file(&mut log, &service, now)
+            .file_again(&mut log, &service, now)
             .await
             .map_err(|error| format!("the service {service}: {error}"))?;
         log.retention_date = named_log_retention_date(written, days);
         serde_json::to_string(&log).map_err(|error| error.to_string())
+    }
+
+    /// Counts the values that each scrub rule changed in the logs just stored.
+    async fn count_hidden(&self, hidden: &ScrubSidecars) -> Result<(), String> {
+        let counts = hidden.value_counts.iter().map(serde_json::to_string);
+        let counts: Vec<String> = counts
+            .collect::<Result<_, _>>()
+            .map_err(|error| error.to_string())?;
+        if counts.is_empty() {
+            return Ok(());
+        }
+        self.clickhouse
+            .insert_json_each_row_bytes(
+                TABLE_SCRUB_RULE_VALUE_COUNT_V1,
+                counts.join("\n").as_bytes(),
+            )
+            .await
+            .map_err(|error| error.to_string())
     }
 
     async fn insert(&self, rows: &[String]) -> Result<(), String> {
@@ -990,7 +1039,7 @@ impl SnmpTrapHistory {
                             .map_err(|error| format!("{}: {error}", log.created_at))?
                             .and_utc();
                     log.severity_text = TRAP_SEVERITY.to_string();
-                    rows.push(self.row(log, written, now).await?);
+                    rows.push(self.row_again(log, written, now).await?);
                 }
                 self.insert(&rows).await?;
                 filed += rows.len();
@@ -1011,6 +1060,18 @@ impl SnmpTrapHistory {
         }
         Ok(filed)
     }
+}
+
+/// The name of the device that sent the trap of `log`, when it is known.
+fn sender_name(log: &LogItemV3) -> Option<&str> {
+    let name = js_trim(log.attributes.get(DEVICE_NAME_ATTRIBUTE)?);
+    (!name.is_empty()).then_some(name)
+}
+
+/// The service that the log of a trap is filed under.
+fn service_of(log: &LogItemV3) -> String {
+    let service = sender_name(log).unwrap_or(SERVICE_OF_UNKNOWN_SENDERS);
+    service.to_string()
 }
 
 /// Writes a trap into the history of the network it came from, and finds what it is to be judged

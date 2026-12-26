@@ -13,7 +13,7 @@ Pipelines finns under **Loggar → Inställningar → Pipelines**.
 
 ## Så körs en pipeline
 
-Pipelines körs på varje logg som OneUptime tar in, oavsett om det är OpenTelemetry-loggar, syslog eller Fluentd, efter drop-filter och scrub-regler och innan loggen lagras:
+Pipelines körs på varje logg som OneUptime tar in, oavsett om det är OpenTelemetry-loggar, syslog, Fluentd eller loggen av en SNMP-trap, efter drop-filter och scrub-regler och innan loggen lagras:
 
 ```mermaid title="Var pipelines körs medan en logg tas in"
 flowchart TB

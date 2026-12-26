@@ -13,7 +13,7 @@
 
 ## 管道的运行方式
 
-管道会在 OneUptime 摄取的每条日志上运行（OpenTelemetry 日志、syslog 和 Fluentd 都一样），运行时机在丢弃过滤器和清理规则之后、日志存储之前：
+管道会在 OneUptime 摄取的每条日志上运行（OpenTelemetry 日志、syslog、Fluentd 和 SNMP Trap 的日志都一样），运行时机在丢弃过滤器和清理规则之后、日志存储之前：
 
 ```mermaid title="摄取日志时管道运行的位置"
 flowchart TB
