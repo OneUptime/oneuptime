@@ -401,7 +401,7 @@ A Slack or Microsoft Teams channel gets a short message: the total and its chang
 - **Email Addresses** outside the project, such as your accountant's, and Slack and Microsoft Teams channels need the Cloud Admin permission, or Project Admin or Project Owner, because OneUptime can't tell who reads them. They get the report as the person who added them may read it, and stop getting it if that person loses the permission. An API key can't set them. Without the permission you can still change the rest of the report, and take addresses and channels away. If the person who added them loses it, someone who has it can save them again.
 - Anyone who may make the other Cloud records, Cloud Member and up, can make, change and delete reports. A Cloud Viewer can read them.
 
-A report goes to at most 200 people, 25 addresses and 10 channels of each kind. **Last Send** says when it last went out, and who it left out and why.
+A report goes to at most 200 people, 25 addresses and 10 channels of each kind. **Last Send** says when it last went out, and who it left out and why. A report that cannot be read when it is due, or that has not reached everyone, is tried again every minute until the next one is due, and nobody gets it twice. **Last Send** says **Not sent** while it has reached nobody, and **Preview** lists what went wrong.
 
 ### A section for each team
 

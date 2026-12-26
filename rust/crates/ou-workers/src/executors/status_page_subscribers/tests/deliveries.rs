@@ -239,7 +239,10 @@ async fn resources_are_named_by_their_groups_on_every_channel() -> TestResult {
 }
 
 /// A mail server of the page's own, with `from` as its sender.
-async fn page_has_its_own_mail_server(shop: &Subscribed, from: &str) -> TestResult<Uuid> {
+pub(super) async fn page_has_its_own_mail_server(
+    shop: &Subscribed,
+    from: &str,
+) -> TestResult<Uuid> {
     let server = json!({
         "name": "Ours",
         "hostname": "smtp.example.com",

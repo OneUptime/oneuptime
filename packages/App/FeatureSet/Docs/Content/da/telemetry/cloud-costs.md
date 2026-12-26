@@ -401,7 +401,7 @@ En Slack- eller Microsoft Teams-kanal får en kort besked: totalen og dens ændr
 - **E-mailadresser** uden for projektet, f.eks. din revisors, og Slack- og Microsoft Teams-kanaler kræver tilladelsen Cloudadministrator, eller Projektadministrator eller Projektejer, fordi OneUptime ikke kan vide, hvem der læser dem. De får rapporten, som den person, der tilføjede dem, må læse den, og holder op med at få den, hvis personen mister tilladelsen. En API-nøgle kan ikke angive dem. Uden tilladelsen kan du stadig ændre resten af rapporten og fjerne adresser og kanaler. Mister den person, der tilføjede dem, tilladelsen, kan en, der har den, gemme dem igen.
 - Den, der må oprette de andre Cloud-poster, fra Cloudmedlem og op, kan oprette, ændre og slette rapporter. Den, der har Cloud på niveauet Seer, kan læse dem.
 
-En rapport går til højst 200 personer, 25 adresser og 10 kanaler af hver slags. **Seneste udsendelse** viser, hvornår den sidst blev sendt, og hvem den udelod og hvorfor.
+En rapport går til højst 200 personer, 25 adresser og 10 kanaler af hver slags. **Seneste udsendelse** viser, hvornår den sidst blev sendt, og hvem den udelod og hvorfor. En rapport, der ikke kan læses, når den skal sendes, eller som ikke er nået ud til alle, prøves igen hvert minut, indtil den næste skal sendes, og ingen får den to gange. **Seneste udsendelse** viser **Ikke sendt**, så længe den ikke har nået nogen, og **Forhåndsvisning** viser, hvad der gik galt.
 
 ### Et afsnit til hvert team
 

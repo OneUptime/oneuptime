@@ -2934,6 +2934,57 @@ async fn recurring_scheduled_maintenance_reminders_and_monitor_pause() -> TestRe
 }
 
 #[test]
+fn a_reminder_that_was_due_as_a_maintenance_starts_is_left_to_its_job_pg() -> TestResult {
+    on_a_deep_stack(a_reminder_that_was_due_as_a_maintenance_starts_is_left_to_its_job)
+}
+
+/// The job that sends the reminders says in the event's feed that it was too late for this one. A
+/// reminder that was to come is not due any more.
+async fn a_reminder_that_was_due_as_a_maintenance_starts_is_left_to_its_job() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let p = seed_project(pool).await?;
+    let (was_due, to_come) = (Uuid::new_v4(), Uuid::new_v4());
+    for (event, reminder_in_minutes) in [(was_due, -1), (to_come, 30)] {
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenance"
+                   ("_id", "version", "projectId", "title", "slug", "startsAt", "endsAt",
+                    "currentScheduledMaintenanceStateId",
+                    "nextSubscriberNotificationBeforeTheEventAt")
+               VALUES ($1, 1, $2, 'Patch', $3, NOW() - INTERVAL '1 second',
+                       NOW() + INTERVAL '1 hour', $4, NOW() + make_interval(mins => $5))"#,
+        )
+        .bind(event)
+        .bind(p.project_id)
+        .bind(format!("patch-{}", event.simple()))
+        .bind(p.maint_scheduled)
+        .bind(reminder_in_minutes)
+        .execute(pool)
+        .await?;
+    }
+
+    let deps = build_executor_deps(pool, build_service(pool)?);
+    let started = run_domain_job(&deps, "ScheduledMaintenance:ChangeStateToOngoing").await?;
+    assert_eq!(started, 2);
+    for (event, is_due_still) in [(was_due, true), (to_come, false)] {
+        let is_ongoing_and_due: (bool, bool) = sqlx::query_as(
+            r#"SELECT "currentScheduledMaintenanceStateId" = $2,
+                      "nextSubscriberNotificationBeforeTheEventAt" IS NOT NULL
+               FROM "ScheduledMaintenance" WHERE "_id" = $1"#,
+        )
+        .bind(event)
+        .bind(p.maint_ongoing)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(is_ongoing_and_due, (true, is_due_still));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_template_whose_first_event_ends_before_it_starts_still_makes_its_events_pg() -> TestResult {
     on_a_deep_stack(a_template_whose_first_event_ends_before_it_starts_still_makes_its_events)
 }

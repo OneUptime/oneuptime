@@ -14,6 +14,7 @@ pub use runtime::*;
 pub mod affected_resources;
 pub mod after_a_change;
 pub mod backlog;
+pub mod begun_notices;
 pub mod bullmq_cutover;
 pub mod catalog;
 pub mod consumers;

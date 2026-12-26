@@ -21,6 +21,7 @@ pub mod email;
 pub mod figures;
 pub mod job;
 pub mod routes;
+mod run;
 pub mod sender;
 pub mod words;
 

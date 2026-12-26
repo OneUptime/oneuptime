@@ -9,6 +9,7 @@ use super::own_texts::{own_chat, own_sms};
 use super::pages::{PageMailServer, PageSend, PageTemplate, PreparedPage, PreparedSend};
 use super::webhook_body::webhook_body;
 use super::*;
+use crate::begun_notices::BegunNotice;
 use crate::execution::JobDeadline;
 use crate::executors::support::ExecutorDeps;
 use crate::subscriber_webhook::post_to_subscriber_webhook;
@@ -30,6 +31,7 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -299,6 +301,10 @@ pub(super) struct Sender<'a> {
     kind: SubscriberNotificationJobKind,
     payload: &'a EventNotificationPayload,
     affected_status_pages: &'a str,
+    /// What notes who is told, when the next run goes on with what this one could not finish.
+    begun: Option<&'a BegunNotice>,
+    /// It could not be noted who is told: nobody else is.
+    cannot_note: AtomicBool,
     /// How many subscribers are written to at the same time.
     pub(super) concurrency: usize,
     /// The email addresses and phone numbers that were told, when each of them is told once
@@ -329,6 +335,8 @@ struct Reader {
 /// What became of the messages to one subscriber.
 #[derive(Debug, Default)]
 pub(super) struct Told {
+    /// An earlier run told them.
+    is_told_before: bool,
     pub(super) outcomes: Vec<(Channel, Outcome)>,
     /// Of the email.
     pub(super) subject: Option<String>,
@@ -388,11 +396,13 @@ pub(super) fn record_of(
             fields.note(send, delivery);
         }
     }
+    let is_with_some = |notice: &BegunNotice| notice.is_with_some;
     DeliveryRecord {
         pages,
         left_out: prepared.left_out.clone(),
         is_once_per_address: prepared.is_once_per_address,
-        goes_on: !payload.already_notified_pages.is_empty(),
+        goes_on: !payload.already_notified_pages.is_empty()
+            || prepared.begun.as_ref().is_some_and(is_with_some),
         is_project_blocked: prepared.is_project_blocked,
         custom_fields_sent: payload
             .incident_custom_fields
@@ -437,6 +447,8 @@ impl<'a> Sender<'a> {
             kind,
             payload,
             affected_status_pages: &prepared.affected_status_pages,
+            begun: prepared.begun.as_ref(),
+            cannot_note: AtomicBool::new(false),
             concurrency: deps
                 .env
                 .get_non_empty("SUBSCRIBER_NOTIFICATION_SEND_CONCURRENCY")
@@ -510,21 +522,33 @@ impl<'a> Sender<'a> {
                     break;
                 }
             };
-            let told: Vec<Option<Told>> = stream::iter(subscribers)
+            let told: Vec<Result<Told, Stopped>> = stream::iter(subscribers)
                 .map(|subscriber| async move {
                     if is_out_of_time() {
-                        return None;
+                        return Err(Stopped::OutOfTime);
                     }
-                    Some(self.tell(message, &subscriber).await)
+                    if !self.is_told_first_now(subscriber.id).await? {
+                        return Ok(Told {
+                            is_told_before: true,
+                            ..Told::default()
+                        });
+                    }
+                    Ok(self.tell(message, &subscriber).await)
                 })
                 .buffer_unordered(self.concurrency)
                 .collect()
                 .await;
             for told in told {
-                let Some(told) = told else {
-                    delivery.stop(Stopped::OutOfTime);
-                    continue;
+                let told = match told {
+                    Ok(told) => told,
+                    Err(why) => {
+                        delivery.stop(why);
+                        continue;
+                    }
                 };
+                if told.is_told_before {
+                    delivery.count_told_before();
+                }
                 for (channel, outcome) in told.outcomes {
                     delivery.count(channel, outcome);
                 }
@@ -532,7 +556,7 @@ impl<'a> Sender<'a> {
                     delivery.note_subject(subject);
                 }
             }
-            if next.is_none() {
+            if next.is_none() || delivery.has_stopped() {
                 break;
             }
             after = next;
@@ -663,6 +687,26 @@ impl<'a> Sender<'a> {
             told.outcomes.push((Channel::Webhook, outcome));
         }
         told
+    }
+
+    /// Notes that the subscriber is told now. False when an earlier run told them.
+    async fn is_told_first_now(&self, subscriber: Uuid) -> Result<bool, Stopped> {
+        let Some(notice) = self.begun else {
+            return Ok(true);
+        };
+        if self.cannot_note.load(Ordering::Relaxed) {
+            return Err(Stopped::Failed);
+        }
+        let taken = notice.take(&self.deps.pool, &subscriber.to_string()).await;
+        taken.map_err(|error| {
+            self.cannot_note.store(true, Ordering::Relaxed);
+            tracing::error!(
+                job = self.kind.job_name(),
+                %error,
+                "The next run goes on with a notification: whom it goes to could not be noted"
+            );
+            Stopped::Failed
+        })
     }
 
     /// The email, and its subject unless the address had it before.

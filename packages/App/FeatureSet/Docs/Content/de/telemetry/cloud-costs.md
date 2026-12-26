@@ -401,7 +401,7 @@ Ein Slack- oder Microsoft Teams-Kanal bekommt eine kurze Nachricht: die Summe un
 - **E-Mail-Adressen** außerhalb des Projekts, etwa die Ihrer Buchhaltung, sowie Slack- und Microsoft Teams-Kanäle erfordern die Berechtigung Cloud-Administrator, Projektadministrator oder Projektinhaber, weil OneUptime nicht wissen kann, wer sie liest. Sie bekommen den Bericht so, wie die Person, die sie hinzugefügt hat, ihn lesen darf, und bekommen ihn nicht mehr, wenn diese Person die Berechtigung verliert. Ein API-Schlüssel kann sie nicht festlegen. Ohne die Berechtigung können Sie den Rest des Berichts trotzdem ändern und Adressen und Kanäle entfernen. Verliert die Person, die sie hinzugefügt hat, die Berechtigung, kann jemand, der sie hat, sie erneut speichern.
 - Wer die anderen Cloud-Datensätze anlegen darf, ab Cloud-Mitglied, kann Berichte anlegen, ändern und löschen. Ein Cloud-Betrachter kann sie lesen.
 
-Ein Bericht geht an höchstens 200 Personen, 25 Adressen und 10 Kanäle jeder Art. **Letzter Versand** sagt, wann er zuletzt hinausging, und wen er ausgelassen hat und warum.
+Ein Bericht geht an höchstens 200 Personen, 25 Adressen und 10 Kanäle jeder Art. **Letzter Versand** sagt, wann er zuletzt hinausging, und wen er ausgelassen hat und warum. Ein Bericht, der zum fälligen Zeitpunkt nicht gelesen werden kann oder nicht alle erreicht hat, wird jede Minute erneut versucht, bis der nächste fällig ist, und niemand bekommt ihn zweimal. **Letzter Versand** sagt **Nicht gesendet**, solange er niemanden erreicht hat, und **Vorschau** listet auf, was schiefging.
 
 ### Ein Abschnitt für jedes Team
 

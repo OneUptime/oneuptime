@@ -401,7 +401,7 @@ Un canale Slack o Microsoft Teams riceve un breve messaggio: il totale e la sua 
 - Gli **Indirizzi email** fuori dal progetto, come quello del tuo commercialista, e i canali Slack e Microsoft Teams richiedono il permesso Amministratore del cloud, oppure Amministratore del progetto o Proprietario del progetto, perché OneUptime non può sapere chi li legge. Ricevono il report come può leggerlo la persona che li ha aggiunti, e smettono di riceverlo se quella persona perde il permesso. Una chiave API non può impostarli. Senza il permesso puoi comunque modificare il resto del report e togliere indirizzi e canali. Se la persona che li ha aggiunti perde il permesso, chi ce l'ha può salvarli di nuovo.
 - Chi può creare gli altri record Cloud, da Membro del cloud in su, può creare, modificare ed eliminare i report. Un Visualizzatore del cloud può leggerli.
 
-Un report arriva al massimo a 200 persone, 25 indirizzi e 10 canali di ogni tipo. **Ultimo invio** dice quando è partito l'ultima volta, chi ha escluso e perché.
+Un report arriva al massimo a 200 persone, 25 indirizzi e 10 canali di ogni tipo. **Ultimo invio** dice quando è partito l'ultima volta, chi ha escluso e perché. Un report che non può essere letto quando è previsto, o che non è arrivato a tutti, viene ritentato ogni minuto finché non è il momento del successivo, e nessuno lo riceve due volte. **Ultimo invio** dice **Non inviato** finché non ha raggiunto nessuno, e **Anteprima** elenca che cosa non ha funzionato.
 
 ### Una sezione per ogni team
 

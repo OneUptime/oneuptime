@@ -87,7 +87,7 @@ API'en og Terraform afviser en regel, der ville vente på, at begivenheden start
 
 Ejerne får hver påmindelse som **Påmindelse om vedligeholdelse**, som er slået til via e-mail for hvert nyt medlem. At gemme, ændre eller slette en påmindelsesregel matcher hver begivenhed, der ikke er fuldført, igen. For at stoppe påmindelserne for én begivenhed slår du **Send påmindelser** fra på dens side **Indstillinger**; den gemmer, så snart du slår den om.
 
-Disse påmindelser er til dit team. De påmindelser, dine statussideabonnenter får, før en begivenhed starter, indstilles på selve begivenheden under **Påmindelser før begivenheden**.
+Disse påmindelser er til dit team. De påmindelser, dine statussideabonnenter får, før en begivenhed starter, indstilles på selve begivenheden under **Påmindelser før begivenheden**. En påmindelse, der ikke kan sendes, når den skal, prøves igen hvert minut, indtil begivenheden starter, eller dens næste påmindelse skal sendes, og ingen får den to gange. Begivenhedens feed siger, når en påmindelse er opgivet.
 
 ## Indstillinger
 
