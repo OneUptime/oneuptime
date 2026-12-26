@@ -516,19 +516,25 @@ describe("an account with two-factor authentication on", () => {
     );
   });
 
-  test("a wrong code is said under the code, not the password", async () => {
-    confirmationAnswers.push(refusal(REAUTHENTICATION_MESSAGES.wrongCode));
-    await openPrompt();
+  test.each([
+    ["a wrong code", REAUTHENTICATION_MESSAGES.wrongCode],
+    ["a code that was used already", REAUTHENTICATION_MESSAGES.usedCode],
+  ])(
+    "%s is said under the code, not the password",
+    async (_name: string, message: string) => {
+      confirmationAnswers.push(refusal(message));
+      await openPrompt();
 
-    type("reauthentication-password", "the right password");
-    type("reauthentication-code", "000000");
-    await pressConfirm();
+      type("reauthentication-password", "the right password");
+      type("reauthentication-code", "000000");
+      await pressConfirm();
 
-    await waitFor(() => {
-      expect(readText(dialog())).toContain(REAUTHENTICATION_MESSAGES.wrongCode);
-    });
-    expect(screen.queryByTestId("modal-error")).toBeNull();
-  });
+      await waitFor(() => {
+        expect(readText(dialog())).toContain(message);
+      });
+      expect(screen.queryByTestId("modal-error")).toBeNull();
+    },
+  );
 
   test("a backup code instead: its own field and words, sent in place of a code", async () => {
     const { answer } = await openPrompt();

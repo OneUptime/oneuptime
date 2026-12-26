@@ -49010,6 +49010,7 @@
   "That budget window has rolled over and usage is back under the ceiling; this is the last exhaustion, not a live one. Raise the budget if you expect the same traffic again.": "해당 예산 기간이 지나 사용량이 다시 상한 아래로 내려왔습니다. 현재 진행 중인 소진이 아니라 마지막 소진 기록입니다. 같은 트래픽이 다시 예상되면 예산을 늘리세요.",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "코드가 올바르지 않습니다. 인증 앱에 지금 표시된 6자리 코드를 입력하세요.",
   "That code is not right. Enter the code from the latest message we sent, or send a new code.": "코드가 올바르지 않습니다. 가장 최근에 보내드린 메시지의 코드를 입력하거나 새 코드를 보내세요.",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "이 코드는 이미 사용되었습니다. 인증 앱에 다음 코드가 표시될 때까지 기다렸다가 그 코드를 입력하세요.",
   "That counts as down, so an incident opens.": "다운으로 간주되므로 인시던트가 열립니다.",
   "That counts as down, so its status changes to Offline.": "다운으로 간주되므로 상태가 오프라인으로 바뀝니다.",
   "That credential's secret. Set both or neither.": "That credential's secret. Set both or neither.",

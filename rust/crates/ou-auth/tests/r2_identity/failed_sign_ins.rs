@@ -3,13 +3,17 @@
 //! each leave an entry for the account, after the answer - and the answer says nothing about
 //! whether there is an account. Past the bound, attempts are counted into the next entry.
 
-use crate::common::{user, App, Idp, TestResult, PROJECT};
+use crate::common::{user, App, Idp, TestResult, HOST, PROJECT, SECRET};
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::Utc;
-use ou_auth::crypto_tokens::{generate_totp_secret, totp_otp_url, verify_totp_code};
+use ou_auth::crypto_tokens::{
+    generate_totp_code, generate_totp_secret, totp_code_step, totp_otp_url,
+};
 use ou_auth::failed_sign_ins::FailedSignIns;
+use ou_auth::passkeys::FailingChallengeStore;
 use ou_auth::router::{IdentityStore, TotpAuthenticatorRecord};
+use ou_auth::{AuthConfig, HttpProtocol};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::session_audit::{SignInFailureAuditEvent, SignInFailureReason};
 use ou_db_pg::RecordingAuditEmitter;
@@ -25,8 +29,15 @@ fn password() -> String {
 
 /// A server whose failed sign-ins are recorded in `recorder`'s audit log.
 fn recorded_by(recorder: &Arc<RecordingAuditEmitter>) -> Result<App, Box<dyn std::error::Error>> {
+    with_audit_log(App::new()?, recorder)
+}
+
+fn with_audit_log(
+    app: App,
+    recorder: &Arc<RecordingAuditEmitter>,
+) -> Result<App, Box<dyn std::error::Error>> {
     let failed = FailedSignIns::new(recorder.clone(), Arc::new(LocalCacheBackend::new(100)));
-    App::new()?.changed(|state| state.with_failed_sign_ins(failed))
+    app.changed(|state| state.with_failed_sign_ins(failed))
 }
 
 /// What the audit log holds, once the work after the answers is done.
@@ -90,9 +101,8 @@ async fn a_blocked_account_is_recorded_once_its_password_is_proved() -> TestResu
     Ok(())
 }
 
-async fn wrong_codes_at_the_second_step_are_recorded() -> TestResult {
-    let recorder = Arc::new(RecordingAuditEmitter::default());
-    let app = recorded_by(&recorder)?;
+/// Ada, who signs in with an authenticator app: the app's secret.
+async fn ada_with_an_app(app: &App) -> Result<String, Box<dyn std::error::Error>> {
     let mut ada = user(ADA, &password())?;
     ada.enable_two_factor_auth = true;
     let ada = app.store.upsert_user(ada).await?;
@@ -107,10 +117,17 @@ async fn wrong_codes_at_the_second_step_are_recorded() -> TestResult {
             is_verified: true,
         })
         .await?;
+    Ok(secret)
+}
+
+async fn wrong_codes_at_the_second_step_are_recorded() -> TestResult {
+    let recorder = Arc::new(RecordingAuditEmitter::default());
+    let app = recorded_by(&recorder)?;
+    let secret = ada_with_an_app(&app).await?;
     let now = u64::try_from(Utc::now().timestamp())?;
     let wrong = (0..1_000)
         .map(|n| format!("{n:06}"))
-        .find(|code| !verify_totp_code(&secret, code, now))
+        .find(|code| totp_code_step(&secret, code, now).is_none())
         .ok_or("every code is right")?;
     let with = |field: &str, code: &str| json!({ "data": { "email": ADA, "password": password(), field: code } });
     let (status, _, _) = app
@@ -134,6 +151,25 @@ async fn wrong_codes_at_the_second_step_are_recorded() -> TestResult {
             (SignInFailureReason::WrongBackupCode, Some("Password")),
         ]
     );
+    Ok(())
+}
+
+/// While used codes cannot be kept no code signs in, and that is no failure
+/// of whoever entered it.
+async fn a_code_that_cannot_be_marked_as_used_signs_nobody_in_and_is_not_recorded() -> TestResult {
+    let recorder = Arc::new(RecordingAuditEmitter::default());
+    let config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
+    let app = App::with_challenges(config, Arc::new(FailingChallengeStore))?;
+    let app = with_audit_log(app, &recorder)?;
+    let secret = ada_with_an_app(&app).await?;
+    let code = generate_totp_code(&secret, u64::try_from(Utc::now().timestamp())?)?;
+    let step = json!({ "data": { "email": ADA, "password": password(), "code": code } });
+    let (status, headers, answer) = app.post("/api/identity/verify-totp-auth", step).await?;
+    let message = "Unable to sign you in right now. Please try again shortly.";
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(answer, json!({ "message": message }));
+    assert!(!headers.contains_key(header::SET_COOKIE));
+    assert_eq!(reasons(&recorded(&app, &recorder).await?), []);
     Ok(())
 }
 
@@ -203,6 +239,7 @@ ou_auth::twin_tests!(
     a_wrong_password_is_recorded_for_the_account_and_answered_as_for_no_account,
     a_blocked_account_is_recorded_once_its_password_is_proved,
     wrong_codes_at_the_second_step_are_recorded,
+    a_code_that_cannot_be_marked_as_used_signs_nobody_in_and_is_not_recorded,
     attempts_past_the_bound_are_counted_into_the_next_entry,
     a_refused_single_sign_on_names_the_projects_provider,
     without_an_audit_log_nothing_is_counted,

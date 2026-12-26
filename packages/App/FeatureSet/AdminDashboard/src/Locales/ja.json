@@ -4893,6 +4893,7 @@
   "Two-factor authentication is on, so also enter a code from your authenticator app, or use your security key or a backup code.": "2 要素認証が有効になっているため、認証アプリのコードも入力するか、セキュリティキーまたはバックアップコードを使用してください。",
   "That password is not right. Check it and try again.": "このパスワードは正しくありません。確認して、もう一度お試しください。",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "このコードは正しくありません。認証アプリに現在表示されている 6 桁のコードを入力してください。",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "このコードはすでに使用されています。認証アプリに次のコードが表示されるのを待って、それを入力してください。",
   "That backup code is not right, or it was already used. Each backup code works once.": "このバックアップコードは正しくないか、すでに使用されています。各バックアップコードは 1 回だけ使用できます。",
   "Your security key was not accepted. Try it again, or confirm it's you another way.": "セキュリティキーが受け入れられませんでした。もう一度試すか、別の方法で本人確認を行ってください。",
   "Your passkey was not accepted. Try it again, or confirm it's you another way.": "パスキーが受け入れられませんでした。もう一度試すか、別の方法で本人確認を行ってください。",

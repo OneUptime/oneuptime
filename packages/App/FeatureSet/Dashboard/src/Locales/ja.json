@@ -49010,6 +49010,7 @@
   "That budget window has rolled over and usage is back under the ceiling; this is the last exhaustion, not a live one. Raise the budget if you expect the same traffic again.": "その予算の期間は切り替わり、使用量は上限を下回っています。これは直近に予算を使い切ったときの記録で、現在も続いているものではありません。同じトラフィックが再び見込まれる場合は、予算を引き上げてください。",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "このコードは正しくありません。認証アプリに現在表示されている 6 桁のコードを入力してください。",
   "That code is not right. Enter the code from the latest message we sent, or send a new code.": "そのコードは正しくありません。最新のメッセージに記載のコードを入力するか、新しいコードを送信してください。",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "このコードはすでに使用されています。認証アプリに次のコードが表示されるのを待って、それを入力してください。",
   "That counts as down, so an incident opens.": "ダウンと見なされるため、インシデントが作成されます。",
   "That counts as down, so its status changes to Offline.": "ダウンと見なされるため、ステータスがオフラインに変わります。",
   "That credential's secret. Set both or neither.": "That credential's secret. Set both or neither.",

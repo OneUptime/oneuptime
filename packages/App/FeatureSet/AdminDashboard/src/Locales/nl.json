@@ -4893,6 +4893,7 @@
   "Two-factor authentication is on, so also enter a code from your authenticator app, or use your security key or a backup code.": "Tweefactorauthenticatie is ingeschakeld, dus voer ook een code uit uw authenticator-app in, of gebruik uw beveiligingssleutel of een back-upcode.",
   "That password is not right. Check it and try again.": "Dat wachtwoord klopt niet. Controleer het en probeer het opnieuw.",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "Die code klopt niet. Voer de 6-cijferige code in die uw authenticator-app nu toont.",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "Die code is al gebruikt. Wacht tot uw authenticator-app de volgende toont en voer die in.",
   "That backup code is not right, or it was already used. Each backup code works once.": "Die back-upcode klopt niet of is al gebruikt. Elke back-upcode werkt maar één keer.",
   "Your security key was not accepted. Try it again, or confirm it's you another way.": "Uw beveiligingssleutel is niet geaccepteerd. Probeer het opnieuw, of bevestig op een andere manier dat u het bent.",
   "Your passkey was not accepted. Try it again, or confirm it's you another way.": "Uw passkey is niet geaccepteerd. Probeer het opnieuw, of bevestig op een andere manier dat u het bent.",

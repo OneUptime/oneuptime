@@ -4893,6 +4893,7 @@
   "Two-factor authentication is on, so also enter a code from your authenticator app, or use your security key or a backup code.": "Двухфакторная аутентификация включена, поэтому также введите код из приложения-аутентификатора или используйте ключ безопасности либо резервный код.",
   "That password is not right. Check it and try again.": "Этот пароль неверен. Проверьте его и повторите попытку.",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "Этот код неверен. Введите 6-значный код, который сейчас показывает приложение-аутентификатор.",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "Этот код уже использован. Дождитесь, пока приложение-аутентификатор покажет следующий, и введите его.",
   "That backup code is not right, or it was already used. Each backup code works once.": "Этот резервный код неверен или уже использован. Каждый резервный код действует только один раз.",
   "Your security key was not accepted. Try it again, or confirm it's you another way.": "Ваш ключ безопасности не принят. Попробуйте ещё раз или подтвердите, что это вы, другим способом.",
   "Your passkey was not accepted. Try it again, or confirm it's you another way.": "Ваш ключ доступа не принят. Попробуйте ещё раз или подтвердите, что это вы, другим способом.",

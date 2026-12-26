@@ -49010,6 +49010,7 @@
   "That budget window has rolled over and usage is back under the ceiling; this is the last exhaustion, not a live one. Raise the budget if you expect the same traffic again.": "That budget window has rolled over and usage is back under the ceiling; this is the last exhaustion, not a live one. Raise the budget if you expect the same traffic again.",
   "That code is not right. Enter the 6-digit code your authenticator app shows now.": "That code is not right. Enter the 6-digit code your authenticator app shows now.",
   "That code is not right. Enter the code from the latest message we sent, or send a new code.": "That code is not right. Enter the code from the latest message we sent, or send a new code.",
+  "That code was used already. Wait for your authenticator app to show the next one, then enter it.": "That code was used already. Wait for your authenticator app to show the next one, then enter it.",
   "That counts as down, so an incident opens.": "That counts as down, so an incident opens.",
   "That counts as down, so its status changes to Offline.": "That counts as down, so its status changes to Offline.",
   "That credential's secret. Set both or neither.": "That credential's secret. Set both or neither.",
