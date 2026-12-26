@@ -53,6 +53,8 @@ use ou_db_pg::unique_constraints::NUMBERS_TAKEN_NAME_KEY;
 use ou_db_pg::{CreateBy, DatabaseRequestType, DbError, InteractionProps, PgRow, PgService};
 use ou_security::normalized_event::NormalizedEvent;
 use ou_security::telemetry_signals::SecurityTelemetrySourceKind;
+/// Product name on setup test events.
+pub use ou_telemetry::security_event_rows::SETUP_TEST_PRODUCT_NAME;
 use ou_wire::ExceptionCode;
 use ou_workers::ExecutorDeps;
 use serde::Serialize;
@@ -79,8 +81,6 @@ pub const SETUP_TEST_USER: &str = "setup-test-user";
 pub const SETUP_TEST_HOST: &str = "oneuptime-setup-test";
 /// Vendor name on setup test events (`SETUP_TEST_VENDOR_NAME`).
 pub const SETUP_TEST_VENDOR_NAME: &str = "OneUptime";
-/// Product name on setup test events (`SETUP_TEST_PRODUCT_NAME`).
-pub const SETUP_TEST_PRODUCT_NAME: &str = "OneUptime setup test";
 /// Attribute key stamped on setup test events (`SETUP_TEST_ATTRIBUTE`).
 pub const SETUP_TEST_ATTRIBUTE: &str = "oneuptime.setup_test";
 /// Number of failed sign-ins sent by the setup test (`SETUP_TEST_EVENT_COUNT`).

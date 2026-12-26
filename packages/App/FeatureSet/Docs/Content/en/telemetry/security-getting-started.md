@@ -22,7 +22,7 @@ Open **Products → Security Events**. On **Overview**, click **Turn on recommen
 
 ### Send a test attack
 
-Click **Send a test attack**. A dozen failed sign-ins from one documentation address go through the real pipeline: they are stored, the brute force rule matches them, and a case opens. Nobody is paged, and no SIEM receives them.
+Click **Send a test attack**. A dozen failed sign-ins from one documentation address go through the real pipeline: they are stored, the brute force rule matches them, and a case opens. Nobody is paged, and no SIEM receives them. These events belong to the test alone: your other rules, threat intel feeds and monitors don't count them, and **Run on Past Events** leaves them out.
 
 ### Open the case
 

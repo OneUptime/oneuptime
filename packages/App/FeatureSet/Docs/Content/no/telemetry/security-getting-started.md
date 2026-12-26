@@ -22,7 +22,7 @@ Det kreves rollen Prosjekteier, Prosjektadministrator eller Sikkerhetsadministra
 
 ### Send et testangrep
 
-Klikk på **Send et testangrep**. Et dusin mislykkede pålogginger fra én dokumentasjonsadresse går gjennom den virkelige behandlingen: De lagres, brute force-regelen fanger dem, og en sak åpnes. Ingen blir varslet, og ingen SIEM mottar dem.
+Klikk på **Send et testangrep**. Et dusin mislykkede pålogginger fra én dokumentasjonsadresse går gjennom den virkelige behandlingen: De lagres, brute force-regelen fanger dem, og en sak åpnes. Ingen blir varslet, og ingen SIEM mottar dem. Disse hendelsene hører bare til testen: De andre reglene dine, feeder med trusseletterretning og monitorer teller dem ikke, og **Kjør på tidligere hendelser** utelater dem.
 
 ### Åpne saken
 

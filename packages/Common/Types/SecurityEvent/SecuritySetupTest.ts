@@ -6,7 +6,8 @@
  *
  * Every event the test writes carries SETUP_TEST_PRODUCT_NAME, which is how
  * the rest of the product keeps the test to itself: SIEM destinations never
- * send these events, and the test's rule reads only them.
+ * send these events, the test's rule reads only them, and no other rule, no
+ * threat intel feed and no monitor counts them.
  */
 
 // A documentation address (RFC 5737), never a real attacker.

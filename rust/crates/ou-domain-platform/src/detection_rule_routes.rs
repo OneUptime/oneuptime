@@ -6,7 +6,9 @@ use crate::caller::RequestHeaders;
 use crate::caller_guard::{first_refusal, Check, Envelope};
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::detection_reads::{check_read_fits, push_second, read_date, read_number, read_text};
-use crate::detection_rule_exceptions::{exceptions_match, load_exceptions_for_project};
+use crate::detection_rule_exceptions::{
+    exceptions_match, is_no_test_event, load_exceptions_for_project,
+};
 use crate::security_arrivals::iso;
 use crate::security_data::SECURITY_EVENT_READ;
 use crate::security_data_hooks::common::{id_of, object, select, table, text_of};
@@ -473,6 +475,7 @@ fn uncounted_statement(
         any.join(" OR ")
     ));
     push_second(&mut stmt, until);
+    stmt.push_sql(" AND ").append(&is_no_test_event());
     push_event_filter(&mut stmt, filter);
     stmt
 }
