@@ -1991,7 +1991,8 @@ const newestBackupBy = (cwd, version, fileSystem) => {
  * What going back from `from` to the older release `target` says, and
  * whether it may go on (#12887). The database stays as the newer release
  * left it, so the schema migrations since `target` are read: one that
- * breaks it stops the update, with the backup to go back with instead.
+ * breaks it, or that nobody can read, stops the update, with the backup to
+ * go back with instead.
  * Going back on a backup `target` made (`restoring`, npm run rollback with
  * ONEUPTIME_ROLLBACK_RESTORE) needs no check: the backup has its schema.
  */
@@ -2072,7 +2073,7 @@ const goingBack = (options) => {
     return true;
   }
 
-  if (check.breaking.length === 0) {
+  if (check.breaking.length === 0 && check.unread.length === 0) {
     log(
       ok(
         check.since === 0
@@ -2087,7 +2088,9 @@ const goingBack = (options) => {
 
   log(
     stop(
-      `Going back to ${target} would leave it on a database it cannot use, so nothing was updated or restarted, and the checkout is where it was.`,
+      check.breaking.length > 0
+        ? `Going back to ${target} would leave it on a database it cannot use, so nothing was updated or restarted, and the checkout is where it was.`
+        : `Whether ${target} can use the database as ${newest} left it is not known, so nothing was updated or restarted, and the checkout is where it was.`,
     ),
   );
 

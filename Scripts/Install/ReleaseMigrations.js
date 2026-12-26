@@ -91,9 +91,10 @@ const nodeMigrationsOf = (source) => {
 };
 
 /*
- * Pure: the server's own migrations among the files of its folder, by name.
- * The folder also has the last ones of the releases before 18.8 as SQL: the
- * finished list names those already. null when the folder has no migration.
+ * Pure: the server's own migrations among the files of its folder, as
+ * { timestamp, name }. The folder also has the last ones of the releases
+ * before 18.8 as SQL: the finished list names those already. null when the
+ * folder has no migration.
  */
 const ownMigrationsOf = (files, nodeMigrations) => {
   const listed = new Set(
@@ -119,7 +120,7 @@ const ownMigrationsOf = (files, nodeMigrations) => {
       return !listed.has(`${match[2]}${match[1]}`);
     })
     .map((match) => {
-      return match[2];
+      return { timestamp: Number(match[1]), name: match[2] };
     });
 };
 
@@ -176,9 +177,10 @@ const readerOf = (options) => {
 
 /*
  * What the server of the release at `commit` runs (this folder's when null):
- * { node: timestamps, own: names }. null when either list cannot be read.
+ * { node, own }, each migration as { timestamp, name }. null when either
+ * list cannot be read.
  */
-const releaseMigrationsOf = (options) => {
+const migrationsOf = (options) => {
   const release = readerOf(options);
 
   for (const file of NODE_MIGRATIONS_FILES) {
@@ -199,17 +201,26 @@ const releaseMigrationsOf = (options) => {
       ? []
       : ownMigrationsOf(release.list(OWN_MIGRATIONS_FOLDER) || [], node);
 
-    return own
-      ? {
-          node: node.map((migration) => {
-            return migration.timestamp;
-          }),
-          own: own,
-        }
-      : null;
+    return own ? { node: node, own: own } : null;
   }
 
   return null;
+};
+
+// migrationsOf, as a database records them: { node: timestamps, own: names }, or null.
+const releaseMigrationsOf = (options) => {
+  const found = migrationsOf(options);
+
+  return (
+    found && {
+      node: found.node.map((migration) => {
+        return migration.timestamp;
+      }),
+      own: found.own.map((migration) => {
+        return migration.name;
+      }),
+    }
+  );
 };
 
 // Pure: how many of `listed` are not in `ran`, where one entry of `ran` answers for one of `listed`.
@@ -249,7 +260,7 @@ module.exports = {
   NODE_MIGRATIONS_FILES,
   OWN_MIGRATIONS_FOLDER,
   nodeMigrationsOf,
-  ownMigrationsOf,
+  migrationsOf,
   releaseMigrationsOf,
   pendingCountOf,
 };
