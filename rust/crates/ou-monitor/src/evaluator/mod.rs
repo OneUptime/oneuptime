@@ -61,7 +61,7 @@ use crate::monitor_log::{
     read_monitor_log_retention_days, ClickHouseMonitorLogWriter, MonitorLogRecord,
     MonitorLogWriter, ProbeLastLogWriteFence,
 };
-use crate::monitor_metrics::{extract_monitor_metric_points, MonitorMetricPoint};
+use crate::monitor_metrics::{extract_monitor_metric_points, MonitorMetricPoint, PortLookedBackOn};
 use crate::probe_agreement::{
     can_reuse_compact_verdict, check_probe_agreement, criteria_hash_of_step, read_assigned_probes,
     CacheProbeVerdictStore, CompactProbeVerdict, InMemoryProbeVerdictStore, ProbeAgreementInput,

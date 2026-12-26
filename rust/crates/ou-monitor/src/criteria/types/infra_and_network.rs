@@ -392,12 +392,17 @@ pub(crate) fn interface_matches_scope(iface: &Value, scope: Option<&str>) -> boo
         return true;
     };
     let wanted = wanted.to_lowercase();
-    let is_wanted = |field: &str, field_of_optic: &str| {
+    names_of_interface(iface).any(|name| name == wanted)
+}
+
+/// The names that a filter finds a port under, or the optic in it.
+pub(crate) fn names_of_interface(iface: &Value) -> impl Iterator<Item = String> + '_ {
+    let fields = [("name", "interfaceName"), ("alias", "interfaceAlias")];
+    fields.into_iter().filter_map(|(field, field_of_optic)| {
         let name = iface.get(field).or_else(|| iface.get(field_of_optic));
-        name.and_then(Value::as_str)
-            .is_some_and(|name| name.trim().to_lowercase() == wanted)
-    };
-    is_wanted("name", "interfaceName") || is_wanted("alias", "interfaceAlias")
+        let name = name.and_then(Value::as_str)?;
+        Some(name.trim().to_lowercase())
+    })
 }
 
 pub(super) fn interface_is_down(iface: &Value) -> Option<bool> {
@@ -422,19 +427,36 @@ fn row_index_of_scope(scope: &str) -> Option<&str> {
     prefix.eq_ignore_ascii_case("index:").then(|| index.trim())
 }
 
-pub(super) fn snmp_table_row_matches(row: &Value, scope: Option<&str>) -> bool {
-    let Some(wanted) = scope.map(str::trim).filter(|s| !s.is_empty() && *s != "*") else {
-        return true;
-    };
-    let row_index = row.get("index").and_then(Value::as_str).unwrap_or("");
-    if let Some(wanted) = row_index_of_scope(wanted) {
-        return row_index == wanted;
+/// What a filter calls a row of a table.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(crate) enum NameOfRow {
+    Index(String),
+    /// Its name, or its index in the place of one.
+    Label(String),
+}
+
+impl NameOfRow {
+    /// The row that a scope names; `None` for one that names every row.
+    pub(crate) fn of_scope(scope: &str) -> Option<Self> {
+        let scope = Some(scope.trim()).filter(|scope| !scope.is_empty() && *scope != "*")?;
+        Some(match row_index_of_scope(scope) {
+            Some(index) => Self::Index(index.to_string()),
+            None => Self::Label(scope.to_lowercase()),
+        })
     }
-    let row_label = row.get("label").and_then(Value::as_str).unwrap_or("");
-    let wanted = wanted.to_lowercase();
-    [row_label, row_index]
-        .iter()
-        .any(|name| name.trim().to_lowercase() == wanted)
+}
+
+/// The names that a filter finds a row under.
+pub(crate) fn names_of_table_row(row: &Value) -> Vec<NameOfRow> {
+    let text = |field: &str| row.get(field).and_then(Value::as_str).unwrap_or("");
+    let label = |field| NameOfRow::Label(text(field).trim().to_lowercase());
+    let index = NameOfRow::Index(text("index").to_string());
+    vec![index, label("label"), label("index")]
+}
+
+pub(super) fn snmp_table_row_matches(row: &Value, scope: Option<&str>) -> bool {
+    let wanted = scope.and_then(NameOfRow::of_scope);
+    wanted.is_none_or(|wanted| names_of_table_row(row).contains(&wanted))
 }
 
 pub(super) fn genuine_number(val: &Value) -> Option<f64> {

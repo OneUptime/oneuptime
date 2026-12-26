@@ -4,8 +4,8 @@
 
 use super::checks::{CheckCondition, CheckQuery, CheckSummary, PreviousCheck};
 use super::{
-    HourBaseline, InterfaceHistoryQuery, MonitorSeriesReader, MonitorStepSeriesScope, SeriesSample,
-    WindowAggregate, MAX_WINDOW_ROWS, PROBE_ID_ATTRIBUTE,
+    HourBaseline, InterfaceHistoryQuery, MonitorSeriesReader, MonitorStepSeriesScope, OfEachPart,
+    SeriesSample, WindowAggregate, WindowOfPart, MAX_WINDOW_ROWS, PROBE_ID_ATTRIBUTE,
 };
 use crate::criteria_types::percentile_of;
 use crate::monitor_metrics::MonitorMetricPoint;
@@ -54,6 +54,20 @@ impl<'a> WithThisCheck<'a> {
             .filter(|point| is_asked_for(point))
             .collect()
     }
+}
+
+/// `query` up to the check that measured the first of `points`, when it measured any.
+fn before<'q>(query: &CheckQuery<'q>, points: &[&MonitorMetricPoint]) -> CheckQuery<'q> {
+    let first = points.first();
+    CheckQuery {
+        to: first.map_or(query.to, |point| just_before(point.time)),
+        ..*query
+    }
+}
+
+/// The part a point is of, by the attribute that tells them apart.
+fn part_of(point: &MonitorMetricPoint, apart_by: &str) -> String {
+    point.attributes.get(apart_by).cloned().unwrap_or_default()
 }
 
 /// The last moment before a check that was made at `at`.
@@ -191,6 +205,54 @@ impl MonitorSeriesReader for WithThisCheck<'_> {
             checks.add(point.time, condition.is_met(point.value));
         }
         Ok(checks)
+    }
+
+    async fn read_window_of_each(
+        &self,
+        query: &CheckQuery<'_>,
+        apart_by: &str,
+        percentile: Option<f64>,
+    ) -> OfEachPart<WindowOfPart> {
+        let measured = self.measured_of(query);
+        let kept = before(query, &measured);
+        let kept = self.kept.read_window_of_each(&kept, apart_by, percentile);
+        let Some(mut windows) = kept.await? else {
+            return Ok(None);
+        };
+        for point in measured {
+            let window = windows.entry(part_of(point, apart_by)).or_default();
+            window.add(point.value, percentile);
+        }
+        Ok(Some(windows))
+    }
+
+    async fn summarize_checks_of_each(
+        &self,
+        query: &CheckQuery<'_>,
+        apart_by: &str,
+        condition: &CheckCondition,
+    ) -> OfEachPart<CheckSummary> {
+        let measured = self.measured_of(query);
+        let kept = before(query, &measured);
+        let kept = self
+            .kept
+            .summarize_checks_of_each(&kept, apart_by, condition);
+        let Some(mut summaries) = kept.await? else {
+            return Ok(None);
+        };
+        for point in measured {
+            let checks = summaries.entry(part_of(point, apart_by)).or_default();
+            checks.add(point.time, condition.is_met(point.value));
+        }
+        Ok(Some(summaries))
+    }
+
+    async fn read_previous_check_of_each(
+        &self,
+        query: &CheckQuery<'_>,
+        apart_by: &str,
+    ) -> OfEachPart<PreviousCheck> {
+        self.kept.read_previous_check_of_each(query, apart_by).await
     }
 
     async fn read_previous_check(
