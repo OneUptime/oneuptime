@@ -11,11 +11,15 @@
 //! What tells a status page's private user, at the address they had, that it was changed goes the
 //! same way (`PrivateUserEmailAddressChangedNotice`, #10156).
 //!
+//! Both emails are jobs of the queue, written together with what they tell of: a mail server that
+//! is away for a while, or a server that stops right after the write, keeps nobody from them.
+//!
 //! The hooks run in the model hooks' crate, which sends no mail: they ask a
 //! [`PrivateUserInvitations`], which the app puts in the [`PrivateUserInvitationsRelay`] once it
 //! has its mail service and its counts. Until then, private users are written with their link
 //! and no invitation is sent, as before.
 
+use crate::job_with_record::JobWithRecord;
 use crate::DbError;
 use async_trait::async_trait;
 use std::any::Any;
@@ -52,7 +56,7 @@ pub enum InvitationDecision {
     AlreadySent,
 }
 
-/// What a private user's invitation is sent with, once the user is written.
+/// What a private user's invitation is sent with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrivateUserInvitation {
     /// The kind of resource the user is a private user of.
@@ -121,9 +125,29 @@ pub trait PrivateUserInvitations: Send + Sync {
     /// Gives an invitation's count back: its create ended before it was sent.
     async fn give_back(&self, kind: PrivateUserResource, resource_id: &str, count: InvitationCount);
 
+    /// The job that sends the invitation, to be queued in the transaction that writes the user
+    /// with the link's hash. `None` where there is no queue, as in a unit test: it is then sent
+    /// once the user is written ([`Self::send`]).
+    async fn job_of(
+        &self,
+        _invitation: &PrivateUserInvitation,
+    ) -> Result<Option<JobWithRecord>, DbError> {
+        Ok(None)
+    }
+
     /// Sends the invitation, once the user is written with the link's hash. A failure is
     /// logged, and fails nothing: the user is written.
     async fn send(&self, invitation: PrivateUserInvitation);
+
+    /// The job that tells a private user, at the address they had, that it was changed, to be
+    /// queued in the transaction that writes the change. `None` as in [`Self::job_of`]: they are
+    /// then told once it is written ([`Self::tell_previous_address`]).
+    async fn job_of_address_change(
+        &self,
+        _change: &PrivateUserAddressChange,
+    ) -> Result<Option<JobWithRecord>, DbError> {
+        Ok(None)
+    }
 
     /// Tells a private user, at the address they had, that it was changed, once it is. A failure
     /// is logged, and fails nothing.
