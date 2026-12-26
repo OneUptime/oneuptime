@@ -50,6 +50,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+mod kept;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const SECRET: &str = "security-case-notifications-test-secret";
@@ -347,6 +349,53 @@ async fn mail_server(pool: &PgPool) -> TestResult {
     Ok(())
 }
 
+/// A server on `pool`: the service that runs the cases' hooks, and what its jobs run with. What it
+/// sends is kept in `mailbox` and `channels`.
+fn server(
+    pool: &PgPool,
+    mailbox: &Arc<Mailbox>,
+    channels: &Arc<Channels>,
+) -> TestResult<(Arc<PgService>, ExecutorDeps)> {
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(
+        &mut hooks,
+        &SecurityDataHookDeps::new(Some(pool.clone()), None),
+    )?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ));
+    let mail = Arc::new(MailService::new(
+        Arc::new(PgEmailStore::new(Arc::clone(&service))),
+        Arc::new(ToMailbox(Arc::clone(mailbox))),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: false,
+            server_support_email: None,
+            year: None,
+        },
+        "https://oneuptime.example.com/admin".to_string(),
+    ));
+    let workspace: Arc<dyn WorkspaceMessaging> = channels.clone();
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::clone(&service),
+        Arc::new(LocalCacheBackend::new(1_000)),
+    )
+    .with_env(EnvSource::from_pairs([
+        ("HOST", "oneuptime.example.com"),
+        ("HTTP_PROTOCOL", "https"),
+    ]))
+    .with_mail_service(mail)
+    .with_workspace_messaging(workspace);
+    Ok((service, deps))
+}
+
 async fn world(pool: &PgPool) -> TestResult<World> {
     mail_server(pool).await?;
     PgJobQueue::new(pool.clone()).ensure_schema().await?;
@@ -428,45 +477,9 @@ async fn world(pool: &PgPool) -> TestResult<World> {
     .await?;
     setting(pool, project, fay, EVENT_SECURITY_CASE_OPENED, false, None).await?;
 
-    let mut hooks = PgHookRegistry::new();
-    register_model_hooks(
-        &mut hooks,
-        &SecurityDataHookDeps::new(Some(pool.clone()), None),
-    )?;
-    let service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig {
-            encryption_secret: SECRET.to_string(),
-            hooks,
-            ..PgServiceConfig::default()
-        },
-    ));
     let mailbox = Arc::new(Mailbox::default());
-    let mail = Arc::new(MailService::new(
-        Arc::new(PgEmailStore::new(Arc::clone(&service))),
-        Arc::new(ToMailbox(Arc::clone(&mailbox))),
-        ServerEmailEnvironmentReading::default(),
-        EmailRenderSettings {
-            branding: None,
-            is_billing_enabled: false,
-            server_support_email: None,
-            year: None,
-        },
-        "https://oneuptime.example.com/admin".to_string(),
-    ));
     let channels = Arc::new(Channels::default());
-    let workspace: Arc<dyn WorkspaceMessaging> = channels.clone();
-    let deps = ExecutorDeps::new(
-        pool.clone(),
-        Arc::clone(&service),
-        Arc::new(LocalCacheBackend::new(1_000)),
-    )
-    .with_env(EnvSource::from_pairs([
-        ("HOST", "oneuptime.example.com"),
-        ("HTTP_PROTOCOL", "https"),
-    ]))
-    .with_mail_service(mail)
-    .with_workspace_messaging(workspace);
+    let (service, deps) = server(pool, &mailbox, &channels)?;
     Ok(World {
         pool: pool.clone(),
         service,

@@ -6,7 +6,7 @@ use crate::security_case_targets::TargetMoments;
 use crate::security_case_values::CaseValues;
 use crate::security_data_hooks::common::{holds_any_of, table};
 use crate::security_data_hooks::security_case_feed::{
-    create_security_case_feed_item, SecurityCaseFeedItem,
+    write_security_case_feed_item, SecurityCaseFeedItem,
 };
 use crate::security_signals::entities::{merge_security_entities, SecurityEntity};
 use chrono::{DateTime, Utc};
@@ -21,6 +21,9 @@ use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::cloud_cost_report::is_project_member;
 use ou_model_hooks::feed::{member_name, team_name, user_text, FEED_NOBODY_NAMED, GRAY_500};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_workers::executors::owner_notifications::{
+    owners_told, start_telling_owner_with, OwnerDeliveryOutcome, Settled,
+};
 use ou_workers::owner_words::{PUSH_DATA_VAR, PUSH_REQUIRE_INTERACTION_VAR, PUSH_TAG_VAR};
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
@@ -30,6 +33,31 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
+
+/// The people a notice is for who can read its case.
+#[derive(Debug, Default)]
+pub(super) struct Readers {
+    pub(super) people: Vec<Recipient>,
+    /// How many others there are of whom the database did not say whether they can.
+    pub(super) unknown: usize,
+}
+
+/// The people a notice is for, being told ([`Notifier::start_telling`]).
+#[derive(Debug, Default)]
+pub(super) struct Telling {
+    started: Vec<Result<Result<Settled, OwnerDeliveryOutcome>, sqlx::Error>>,
+    /// How many are to be asked about again.
+    unknown: usize,
+}
+
+impl Telling {
+    /// Both of them, as one.
+    pub(super) fn and(mut self, others: Self) -> Self {
+        self.started.extend(others.started);
+        self.unknown += others.unknown;
+        self
+    }
+}
 
 impl<'a> Notifier<'a> {
     /// The people on the case: its team's members, and its assignee (`getPeopleOnCase`).
@@ -50,17 +78,26 @@ impl<'a> Notifier<'a> {
 
     /// The people among `people` who can read the case - and hold one of `also_holding`, when
     /// given - by the check their own read goes through; anyone who has left the project reads
-    /// nothing (`whoCanRead`).
+    /// nothing (`whoCanRead`). One of whom the database does not say is asked about again by the
+    /// next try.
     pub(super) async fn who_can_read(
         &self,
         ids: CaseIds,
         people: Vec<Recipient>,
         also_holding: &[&str],
-    ) -> Vec<Recipient> {
-        let mut readers = Vec::new();
+    ) -> Readers {
+        let mut readers = Readers::default();
         for person in unique_people(people) {
-            if self.can_read_case(ids, person.user_id, also_holding).await {
-                readers.push(person);
+            match self.can_read_case(ids, person.user_id, also_holding).await {
+                Ok(true) => readers.people.push(person),
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::error!(
+                        user_id = %person.user_id, case_id = %ids.case_id, error = %error,
+                        "SecurityCaseNotifications: could not tell whether a user can read a case"
+                    );
+                    readers.unknown += 1;
+                }
             }
         }
         readers
@@ -68,35 +105,32 @@ impl<'a> Notifier<'a> {
 
     /// Whether `user_id` can read the case: a member of its project, holding a role that reads
     /// cases (and one of `also_holding`), whose own read of it finds it (`canReadCase`).
+    ///
+    /// # Errors
+    ///
+    /// When the database does not say.
     pub(super) async fn can_read_case(
         &self,
         ids: CaseIds,
         user_id: Uuid,
         also_holding: &[&str],
-    ) -> bool {
+    ) -> Result<bool, DbError> {
         let project = ids.project_id.to_string();
-        let props =
-            match props_of_person_in_project(self.pool(), &user_id.to_string(), &project).await {
-                Ok(props) => props,
-                Err(error) => {
-                    tracing::error!(
-                        %user_id, case_id = %ids.case_id, error = %error,
-                        "SecurityCaseNotifications: could not tell whether a user can read a case"
-                    );
-                    return false;
-                }
-            };
-        if !is_project_member(&props, &project) {
-            return false;
-        }
-        let Ok(case_table) = table("SecurityCase") else {
-            return false;
+        let person = user_id.to_string();
+        let props = match props_of_person_in_project(self.pool(), &person, &project).await {
+            Ok(props) => props,
+            Err(error) if error.is_refusal() => return Ok(false),
+            Err(error) => return Err(error),
         };
+        if !is_project_member(&props, &project) {
+            return Ok(false);
+        }
+        let case_table = table("SecurityCase")?;
         if !holds_any_of(&props, &project, case_table.read_permissions()) {
-            return false;
+            return Ok(false);
         }
         if !also_holding.is_empty() && !holds_any_of(&props, &project, also_holding) {
-            return false;
+            return Ok(false);
         }
         let mut query = Map::new();
         query.insert("_id".into(), json!(ids.case_id.to_string()));
@@ -109,15 +143,9 @@ impl<'a> Notifier<'a> {
             .find_by(case_table, query, Some(&select), None, 0, 1, &props, false)
             .await
         {
-            Ok(found) => !found.rows.is_empty(),
-            Err(DbError::NotAuthorized(_)) => false,
-            Err(error) => {
-                tracing::error!(
-                    %user_id, case_id = %ids.case_id, error = %error,
-                    "SecurityCaseNotifications: could not tell whether a user can read a case"
-                );
-                false
-            }
+            Ok(found) => Ok(!found.rows.is_empty()),
+            Err(error) if error.is_refusal() => Ok(false),
+            Err(error) => Err(error),
         }
     }
 
@@ -416,35 +444,36 @@ impl<'a> Notifier<'a> {
 
     // ---------- Sending ----------
 
-    /// Each person as they chose to hear; one person's failure is nobody else's
-    /// (`sendToPeople`). `url` is where the push opens, when not the case's Overview.
-    /// `workspace_dms` are the direct message in each language the people read: each gets theirs.
-    pub(super) async fn send_to_people<F>(
+    /// Starts to tell each of `readers` as they chose to hear; one person's failure is nobody
+    /// else's, and whoever an earlier try told is not told again (`sendToPeople`). `url` is where
+    /// the push opens, when not the case's Overview. `workspace_dms` are the direct message in
+    /// each language the people read: each gets theirs. [`Self::finish_telling`] hears how it
+    /// went.
+    pub(super) async fn start_telling<F>(
         &self,
         facts: &Facts,
-        recipients: &[Recipient],
+        readers: Readers,
         url: Option<&str>,
         run_id: Option<Uuid>,
         workspace_dms: Option<&[PlaybookApprovalDirectMessage]>,
         message: F,
-    ) -> Vec<Recipient>
+    ) -> Telling
     where
         F: Fn(&Recipient) -> Message,
     {
-        let mut notified = Vec::new();
+        let mut telling = Telling {
+            unknown: readers.unknown,
+            ..Telling::default()
+        };
         let push_url = url.unwrap_or(&facts.url);
         let push_tag = format!("security-case-{}", facts.case_id);
-        for recipient in recipients {
+        for recipient in &readers.people {
             let message = message(recipient);
             // A member who joined before these events existed gets them now.
-            if let Err(error) =
-                ensure_security_case_settings(self.pool(), facts.project_id, recipient.user_id)
-                    .await
-            {
-                tracing::error!(
-                    user_id = %recipient.user_id, case_id = %facts.case_id, error = %error,
-                    "SecurityCaseNotifications: could not notify a user about a case"
-                );
+            let settings =
+                ensure_security_case_settings(self.pool(), facts.project_id, recipient.user_id);
+            if let Err(error) = settings.await {
+                telling.started.push(Err(error));
                 continue;
             }
             let mut vars = message.email_vars;
@@ -513,34 +542,109 @@ impl<'a> Notifier<'a> {
                     language: Some(dm.language.clone()),
                 }),
             };
-            let sent = self
-                .notifications
-                .start_user_notification_with_options(&request, &options)
-                .await;
-            match sent {
-                Ok(_) => notified.push(recipient.clone()),
-                Err(error) => tracing::error!(
-                    user_id = %recipient.user_id, case_id = %facts.case_id, error = %error,
-                    "SecurityCaseNotifications: could not notify a user about a case"
-                ),
+            let row = self.notice.row_of(facts.ids(), recipient.user_id);
+            let started =
+                start_telling_owner_with(self.pool(), &self.notifications, &row, &request, options);
+            telling.started.push(Ok(started.await));
+        }
+        telling
+    }
+
+    /// Waits until each of them is told or cannot be, and has the case's feed say who was, with
+    /// the line that `feed` makes of how many they are.
+    ///
+    /// # Errors
+    ///
+    /// Somebody is still to be told, or the feed does not say yet who was. The next try goes on
+    /// with that.
+    pub(super) async fn finish_telling(
+        &self,
+        facts: &Facts,
+        telling: Telling,
+        feed: impl Fn(&str) -> String,
+        display_color: &'static str,
+    ) -> Result<Vec<Recipient>, String> {
+        let (_, not_told) = owners_told(telling.started).await;
+        let news = self
+            .told_since(facts)
+            .await
+            .map_err(|error| format!("Who was told about the case could not be read: {error}"))?;
+        let (rows, told): (Vec<Uuid>, Vec<Recipient>) = news.into_iter().unzip();
+        if !told.is_empty() {
+            self.record_in_feed(facts, &told, &feed(&people(told.len())), display_color)
+                .await
+                .map_err(|error| format!("The case's feed could not say who was told: {error}"))?;
+            self.note_in_feed(facts, &rows).await;
+        }
+        let left = telling.unknown + not_told.len();
+        if left > 0 {
+            let why = not_told.first().map_or(
+                "the database did not say whether they can read the case",
+                String::as_str,
+            );
+            return Err(format!(
+                "{} still to be told of the case: {why}",
+                people(left)
+            ));
+        }
+        Ok(told)
+    }
+
+    /// Those this notice told of whom the case's feed does not say so yet, with the row of each,
+    /// in the order they were told.
+    async fn told_since(&self, facts: &Facts) -> Result<Vec<(Uuid, Recipient)>, sqlx::Error> {
+        let rows = sqlx::query(
+            r#"SELECT told."_id", told."userId", u."name", u."email", u."timezone",
+                      u."clockFormat", u."language"
+               FROM "OwnerNotificationDelivery" told
+               LEFT JOIN "User" u ON u."_id" = told."userId" AND u."deletedAt" IS NULL
+               WHERE told."projectId" = $1 AND told."kind" = $2 AND told."resourceId" = $3
+                 AND told."eventId" = $4 AND told."status" = 'Sent'
+                 AND told."feedStatus" = 'Pending' AND told."deletedAt" IS NULL
+               ORDER BY told."createdAt" ASC, told."_id" ASC"#,
+        )
+        .bind(facts.project_id)
+        .bind(self.notice.delivery_kind())
+        .bind(facts.case_id)
+        .bind(self.notice.id())
+        .fetch_all(self.pool())
+        .await?;
+        let mut told = Vec::new();
+        for row in &rows {
+            if let Some(person) = recipient_of(row) {
+                told.push((row.try_get("_id")?, person));
             }
         }
-        notified
+        Ok(told)
+    }
+
+    /// Notes that the case's feed says of the people of `rows` that they were told.
+    async fn note_in_feed(&self, facts: &Facts, rows: &[Uuid]) {
+        let noted = sqlx::query(
+            r#"UPDATE "OwnerNotificationDelivery"
+               SET "feedStatus" = 'Written', "updatedAt" = NOW(), "version" = "version" + 1
+               WHERE "_id" = ANY($1)"#,
+        )
+        .bind(rows)
+        .execute(self.pool())
+        .await;
+        if let Err(error) = noted {
+            tracing::error!(
+                case_id = %facts.case_id, %error,
+                "SecurityCaseNotifications: could not note that a case's feed says who was told"
+            );
+        }
     }
 
     /// The case's feed says who was told, one name each - a member by their name, else the
-    /// part of their address before the "@", never their address. Nothing when nobody was told
-    /// (`recordInFeed`).
-    pub(super) async fn record_in_feed(
+    /// part of their address before the "@", never their address (`recordInFeed`).
+    async fn record_in_feed(
         &self,
         facts: &Facts,
         notified: &[Recipient],
         feed_info: &str,
         display_color: &'static str,
-    ) {
-        if notified.is_empty() {
-            return;
-        }
+    ) -> Result<(), DbError> {
         let names: Vec<String> = notified
             .iter()
             .map(|person| {
@@ -552,7 +656,7 @@ impl<'a> Notifier<'a> {
         let items: Vec<MarkdownArg<'_>> = names.iter().map(MarkdownArg::from).collect();
         let more = FeedMarkdown::bullet_list(&items, None).into_string();
         let (project, case) = (facts.project_id.to_string(), facts.case_id.to_string());
-        create_security_case_feed_item(
+        write_security_case_feed_item(
             &self.deps.service,
             &SecurityCaseFeedItem {
                 project_id: &project,
@@ -565,11 +669,12 @@ impl<'a> Notifier<'a> {
                 posted_at: None,
             },
         )
-        .await;
+        .await
     }
 
     /// The channels and chats of the project's Security Case rules that match the case and post
-    /// this notice (`postToChannels`). Never fails: the people were told already.
+    /// this notice (`postToChannels`), unless an earlier try posted it. Never fails: each channel
+    /// has tries of its own.
     pub(super) async fn post_to_channels(
         &self,
         facts: &Facts,
@@ -577,6 +682,9 @@ impl<'a> Notifier<'a> {
         markdown: String,
         notification_text: String,
     ) {
+        if self.notice.is_in_channels() {
+            return;
+        }
         let mut message = WorkspaceMessage::new(
             WorkspaceRecord::new(
                 facts.project_id.to_string(),
@@ -588,6 +696,7 @@ impl<'a> Notifier<'a> {
         message.notification_text = Some(notification_text);
         message.update_kinds = Some(update_kinds);
         self.deps.workspace_messaging.post_message(&message).await;
+        self.notice.note_in_channels(self.pool()).await;
     }
 }
 

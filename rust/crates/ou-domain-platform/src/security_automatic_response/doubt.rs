@@ -5,24 +5,30 @@
 //! Every minute, for each project with blocks its policies made still in force, every such address
 //! is asked at once whether a signed-in user used it since it was blocked. One that was is lifted -
 //! as OneUptime, through the blocklist's one way in, which records it, takes it off every edge and
-//! tells its case - and its record says who was seen. A trial run's would-have blocks are asked the
-//! same, so its summary can say how many it would have lifted. When OneUptime cannot tell, nothing
-//! is lifted: the block ends by itself.
+//! tells its case - and its record says who was seen. That and the owners' emails are written with
+//! the lift: a block that could not be lifted is lifted by the next pass. A trial run's would-have
+//! blocks are asked the same, so its summary can say how many it would have lifted. When OneUptime
+//! cannot tell, nothing is lifted: the block ends by itself.
 
 use super::markdown::{describe_signed_in_user_names, lifted_on_doubt_markdown};
 use super::owners;
 use super::policy::{BlockDuration, ACTED_OUTCOMES};
 use super::signed_in::{SignedInManyCheck, SignedInReader, SignedInUser, MAX_ADDRESSES};
+use crate::security_data_hooks::common::object;
 use crate::security_data_hooks::security_block_rules::{STATE_ACTIVE, STATE_LIFTED};
 use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem, EVENT_RESPONSE_ACTION,
 };
+use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use ou_db_pg::{find_table, InteractionProps, PgRow};
+use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::writes_with_record::WritesWithRecord;
+use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, UpdateBy};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_workers::ExecutorDeps;
 use serde_json::json;
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// How far back the sweep looks: the longest a policy's block lasts
@@ -186,12 +192,65 @@ async fn check_project(
             if seen.is_empty() {
                 continue;
             }
-            if record_doubt(deps, project_id, action, &seen, now).await? {
-                lifted += 1;
+            match record_doubt(deps, project_id, action, &seen, now).await {
+                Ok(is_lifted) => lifted += u64::from(is_lifted),
+                Err(error) => {
+                    tracing::error!(%project_id, action = %action.id, %error, "SecurityAutomaticResponseDoubt: could not lift the block of an address a signed-in user was seen from; the next pass does");
+                }
             }
         }
     }
     Ok(lifted)
+}
+
+/// The doubt about one action, seen to: noted on it, and the project's owners told of it.
+#[derive(Debug, Clone)]
+struct SeenTo {
+    action_id: Uuid,
+    seen_at: DateTime<Utc>,
+    detail: String,
+    letters: Vec<JobWithRecord>,
+}
+
+impl SeenTo {
+    /// Notes it. False when that was done before.
+    async fn note(&self, connection: &mut PgConnection) -> Result<bool, sqlx::Error> {
+        let noted = sqlx::query(
+            r#"UPDATE "SecurityAutomaticResponseAction" SET "doubtSeenAt" = $2, "doubtDetail" = $3
+               WHERE "_id" = $1 AND "doubtSeenAt" IS NULL"#,
+        )
+        .bind(self.action_id)
+        .bind(self.seen_at)
+        .bind(&self.detail)
+        .execute(&mut *connection)
+        .await?;
+        let is_first = noted.rows_affected() > 0;
+        if is_first {
+            for letter in &self.letters {
+                letter.queue_on(connection).await?;
+            }
+        }
+        Ok(is_first)
+    }
+}
+
+/// With the lift of the action's block.
+#[async_trait]
+impl WritesWithRecord for SeenTo {
+    fn columns(&self) -> &'static [&'static str] {
+        &["_id"]
+    }
+
+    async fn write(
+        &self,
+        connection: &mut PgConnection,
+        _before: &PgRow,
+        _after: &PgRow,
+    ) -> Result<(), DbError> {
+        let noted = self.note(connection).await;
+        noted.map_err(|error| DbError::Database(error.to_string()))?;
+        Ok(())
+    }
 }
 
 /// One address a signed-in user was seen from: the doubt recorded, and - for a live block - the
@@ -209,42 +268,23 @@ async fn record_doubt(
         "A signed-in user was seen from {} after the policy acted on it: {who}.",
         action.value
     );
-    // Once: of two passes at the same moment, one records it.
-    let claimed = sqlx::query(
-        r#"UPDATE "SecurityAutomaticResponseAction" SET "doubtSeenAt" = $2, "doubtDetail" = $3
-           WHERE "_id" = $1 AND "doubtSeenAt" IS NULL"#,
-    )
-    .bind(action.id)
-    .bind(now)
-    .bind(&doubt_detail)
-    .execute(&deps.pool)
-    .await
-    .map_err(|error| error.to_string())?;
-    let is_first = claimed.rows_affected() > 0;
-    if !is_first || action.is_trial_run {
-        return Ok(is_first);
-    }
-    let Some(block_id) = action.block_id else {
-        return Ok(false);
+    let mut seen_to = SeenTo {
+        action_id: action.id,
+        seen_at: now,
+        detail: doubt_detail,
+        letters: Vec::new(),
+    };
+    let live_block = action.block_id.filter(|_| !action.is_trial_run);
+    let Some(block_id) = live_block else {
+        // Once: of two passes at the same moment, one records it.
+        let is_first = note_alone(&deps.pool, &seen_to).await?;
+        return Ok(is_first && action.is_trial_run);
     };
     let policy_name = action
         .policy_name
         .as_deref()
         .filter(|name| !name.is_empty())
         .unwrap_or("automatic response");
-    if !lift(
-        deps,
-        project_id,
-        block_id,
-        &format!(
-            "A signed-in user ({who}) was seen from {}, so the {policy_name} policy lifted its block.",
-            action.value
-        ),
-    )
-    .await?
-    {
-        return Ok(false);
-    }
     let address = FeedMarkdown::code(&action.value);
     let first = FeedMarkdown::template(
         &[
@@ -275,15 +315,25 @@ async fn record_doubt(
         .as_deref()
         .filter(|name| !name.is_empty())
         .unwrap_or("Automatic response");
-    let told = owners::tell(
-        deps,
-        project_id,
-        &format!("{subject_name} policy lifted its block of {}", action.value),
-        message.as_str(),
-    )
-    .await;
+    let subject = format!("{subject_name} policy lifted its block of {}", action.value);
+    seen_to.letters = owners::letters(deps, project_id, &subject, message.as_str()).await?;
+    let is_anybody_told = !seen_to.letters.is_empty();
+    let seen_to = Arc::new(seen_to);
+    let reason = format!(
+        "A signed-in user ({who}) was seen from {}, so the {policy_name} policy lifted its block.",
+        action.value
+    );
+    if !lift(deps, project_id, block_id, &reason, Arc::clone(&seen_to)).await? {
+        // It ended meanwhile: nothing is left to lift, or to tell anybody.
+        let noted = SeenTo {
+            letters: Vec::new(),
+            ..Arc::unwrap_or_clone(seen_to)
+        };
+        note_alone(&deps.pool, &noted).await?;
+        return Ok(false);
+    }
     if let Some(case_id) = action.case_id {
-        let line = lifted_on_doubt_markdown(&action.value, policy_name, &names, told > 0);
+        let line = lifted_on_doubt_markdown(&action.value, policy_name, &names, is_anybody_told);
         create_security_case_feed_item(
             &deps.service,
             &SecurityCaseFeedItem {
@@ -302,34 +352,37 @@ async fn record_doubt(
     Ok(true)
 }
 
+/// Notes a doubt about an action whose block is not to be lifted. False when that was done before.
+async fn note_alone(pool: &PgPool, seen_to: &SeenTo) -> Result<bool, String> {
+    let noted = async {
+        let mut connection = pool.acquire().await?;
+        seen_to.note(&mut connection).await
+    };
+    noted.await.map_err(|error| error.to_string())
+}
+
 /// Lifts one active block, with why, as OneUptime, through the blocklist's one way in: its hooks
-/// record it, take it off every edge and tell its case (`SecurityBlockService.lift`). Whether it
-/// was lifted: false for a block that ended meanwhile, or is gone.
+/// record it, take it off every edge and tell its case (`SecurityBlockService.lift`); `seen_to` is
+/// written with it. Whether it was lifted: false for a block that ended meanwhile, or is gone.
 async fn lift(
     deps: &ExecutorDeps,
     project_id: Uuid,
     block_id: Uuid,
     reason: &str,
+    seen_to: Arc<SeenTo>,
 ) -> Result<bool, String> {
-    let state: Option<String> = sqlx::query_scalar(
-        r#"SELECT "state" FROM "SecurityBlock"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(block_id)
-    .bind(project_id)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(|error| error.to_string())?;
-    if state.as_deref() != Some(STATE_ACTIVE) {
-        return Ok(false);
-    }
     let table = find_table("SecurityBlock").ok_or("Unknown table: SecurityBlock")?;
     let mut data = PgRow::new();
     data.insert("state".to_string(), json!(STATE_LIFTED));
     data.insert("liftReason".to_string(), json!(reason));
-    deps.service
-        .update_one_by_id(table, block_id, data, None, &InteractionProps::root())
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(true)
+    let active = object([
+        ("_id", json!(block_id)),
+        ("projectId", json!(project_id)),
+        ("state", json!(STATE_ACTIVE)),
+    ]);
+    let mut update_by = UpdateBy::new(active, data, InteractionProps::root());
+    update_by.limit = 1;
+    update_by.writes.push(seen_to);
+    let lifted = deps.service.update_by(table, update_by).await;
+    Ok(lifted.map_err(|error| error.to_string())? > 0)
 }

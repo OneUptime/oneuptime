@@ -20,7 +20,7 @@ use ou_config::EnvSource;
 use ou_crypto::encrypt;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
-use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::testing::{fresh_pool, Outage};
 use ou_db_pg::{
     PgHookRegistry, PgService, PgServiceConfig, RealtimeEvent, RealtimeEventEmitter, SqlxPgExecutor,
 };
@@ -779,6 +779,21 @@ async fn block_address_regression_writes_step_check_feed_and_enqueues_step_regre
         })],
     )
     .await?;
+
+    // While the queue cannot take the notice, the step stays as it was: the next look finds that
+    // it stopped holding.
+    let outage = Outage::of_writes(&pool, &["ou_jobs"]).await?;
+    let unwritten = runner.check_case_now(seeded.project_id, case_id, t2).await;
+    outage.end(&pool).await?;
+    assert!(unwritten.is_err(), "{unwritten:?}");
+    let state_unwritten: String = sqlx::query_scalar(
+        r#"SELECT "state" FROM "SecurityCaseStepCheck" WHERE "securityCaseId" = $1 AND "stepKey" = $2"#,
+    )
+    .bind(case_id)
+    .bind(format!("contain:block-ip:{ip}"))
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(state_unwritten, "Looks Done");
 
     let second = runner
         .check_case_now(seeded.project_id, case_id, t2)

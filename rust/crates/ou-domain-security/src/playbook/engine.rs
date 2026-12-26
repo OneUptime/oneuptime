@@ -17,6 +17,7 @@
 
 use super::action::PlaybookAction;
 use super::actions::{self, said, StepContext};
+use super::approvals::leave_waiting;
 use super::condition::why_skipped;
 use super::containment::containment_entity_type;
 use super::escalate::{self, HoldDecision};
@@ -59,6 +60,9 @@ pub const STALE_QUEUED_SECONDS: i32 = 2 * 60;
 pub const STALE_RUNNING_SECONDS: i32 = 30 * 60;
 /// The most runs of each kind one pass reads.
 const RECOVER_LIMIT: i64 = 500;
+/// How long a run that goes on from where it stands waits in the queue: long enough for the
+/// database to be back.
+const GO_ON_DELAY: Duration = Duration::from_secs(15);
 
 /// `SecurityCaseFeedEventType`'s kinds a run writes.
 pub const EVENT_PLAYBOOK_RUN: &str = "PlaybookRun";
@@ -93,12 +97,11 @@ pub fn now_text() -> String {
 /// whose worker died is recovered as a whole. Never failing: a run its queue lost is queued again
 /// by [`recover_runs`].
 pub async fn enqueue_run(pool: &PgPool, run_id: Uuid) {
-    let mut job = worker_job(
-        RUN_PLAYBOOK_JOB,
-        json!({ "runId": run_id }),
-        Duration::ZERO,
-        None,
-    );
+    enqueue_run_in(pool, run_id, Duration::ZERO).await;
+}
+
+async fn enqueue_run_in(pool: &PgPool, run_id: Uuid, delay: Duration) {
+    let mut job = worker_job(RUN_PLAYBOOK_JOB, json!({ "runId": run_id }), delay, None);
     job.max_attempts = 1;
     let what = format!("SecurityPlaybookEngine: could not queue run {run_id}:");
     enqueue(Some(pool), &job, &what).await;
@@ -631,8 +634,10 @@ pub async fn ai_name(deps: &ExecutorDeps) -> String {
     format!("{} AI", product.as_deref().unwrap_or("OneUptime"))
 }
 
-/// Leaves the run waiting for somebody to approve its step, and tells who may: the people asked
-/// themselves, and the channels the project's Security Case rules name for approvals.
+/// Leaves the run waiting for somebody to approve its step, and has whoever may told: the people
+/// asked themselves, and the channels the project's Security Case rules name for approvals. When
+/// that cannot be written, the run is queued again and comes back to the step, of which nothing
+/// was done.
 async fn wait_for_approval(
     run: &Run,
     name: StepName<'_>,
@@ -642,13 +647,19 @@ async fn wait_for_approval(
     let deps = progress.deps;
     progress.results[index].status = StepStatus::WaitingForApproval;
     progress.save(index).await?;
-    let is_waiting = move_run(
-        &deps.pool,
-        run.id,
-        RunStatus::Running,
-        RunStatus::WaitingForApproval,
-    )
-    .await?;
+    let is_waiting = match leave_waiting(&deps.pool, run).await {
+        Ok(is_waiting) => is_waiting,
+        Err(error) => {
+            tracing::error!(
+                run_id = %run.id, %error,
+                "SecurityPlaybookEngine: a run could not be left waiting for approval, and is queued again"
+            );
+            if move_run(&deps.pool, run.id, RunStatus::Running, RunStatus::Queued).await? {
+                enqueue_run_in(&deps.pool, run.id, GO_ON_DELAY).await;
+            }
+            return Ok(());
+        }
+    };
     if is_waiting {
         let proposed: Vec<String> = progress.results[index]
             .targets
@@ -667,7 +678,6 @@ async fn wait_for_approval(
             },
         )
         .await;
-        super::approvals::tell_approvers(deps, run).await;
     }
     Ok(())
 }
@@ -883,8 +893,9 @@ pub struct Recovered {
     pub ended: u64,
 }
 
-/// Queues again the runs their queue lost, the one waiting longest first, and fails the runs whose
-/// worker died: a step half done is never repeated (`recoverRuns`).
+/// Queues again the runs their queue lost, the one waiting longest first, and those whose worker
+/// died as they came to a step that waits for approval; fails the other runs whose worker died: a
+/// step half done is never repeated (`recoverRuns`).
 ///
 /// # Errors
 ///
@@ -910,6 +921,25 @@ pub async fn recover_runs(deps: &ExecutorDeps) -> Result<Recovered, String> {
     .await
     .map_err(|error| format!("The queued playbook runs could not be read: {error}"))?;
     for run_id in lost {
+        enqueue_run(&deps.pool, run_id).await;
+        recovered.queued += 1;
+    }
+    // Nothing was done of a step that waits for approval: the run goes on from there.
+    let not_begun: Vec<Uuid> = sqlx::query_scalar(
+        r#"UPDATE "SecurityPlaybookRun" SET "status" = $1, "updatedAt" = NOW()
+           WHERE "status" = $2 AND "deletedAt" IS NULL
+             AND "updatedAt" < NOW() - make_interval(secs => $3)
+             AND "stepResults" -> "currentStepIndex"::int ->> 'status' = $4
+           RETURNING "_id""#,
+    )
+    .bind(RunStatus::Queued.as_str())
+    .bind(RunStatus::Running.as_str())
+    .bind(f64::from(STALE_RUNNING_SECONDS))
+    .bind(StepStatus::WaitingForApproval.as_str())
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(|error| format!("The runs that came to an approval could not be read: {error}"))?;
+    for run_id in not_begun {
         enqueue_run(&deps.pool, run_id).await;
         recovered.queued += 1;
     }
