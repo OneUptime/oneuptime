@@ -12,7 +12,7 @@ use crate::monitors::check_budget::cap_attempt_timeout;
 use crate::monitors::network::HostResolver;
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::sql::is_js_space;
-use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY_PAUSE};
+use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
 use crate::unreadable::{self, Unreadable};
 use crate::wire::{PingMonitorResponse, ProbeAttempt};
 use chrono::{DateTime, Utc};
@@ -238,8 +238,9 @@ pub(crate) struct PingCheck<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PingOutcome {
     pub(crate) is_online: bool,
-    /// `None` when the host answered.
-    pub(crate) is_timeout: Option<bool>,
+    /// Whether the probe could send its pings on every attempt and the host answered none. That
+    /// another machine reports the host as unreachable is no answer of the host.
+    pub(crate) is_timeout: bool,
     /// The average round trip, rounded up to whole milliseconds.
     pub(crate) response_time_in_ms: Option<f64>,
     pub(crate) failure_cause: String,
@@ -274,6 +275,7 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
     let mut attempt_number = 1u32;
     let mut last_resolved_address: Option<String> = None;
     let mut last_statistics: Option<PingMonitorResponse> = None;
+    let mut is_timeout = true;
     loop {
         let message = format!("Pinging host: {monitor_id}  {host} - Retry: {attempt_number}");
         tracing::debug!("{message}");
@@ -290,6 +292,7 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
                     last_resolved_address.clone_from(&reading.numeric_host);
                 }
                 if reading.is_alive() {
+                    is_timeout = false;
                     let message = format!("Pinging host {monitor_id} {host} success: {output}");
                     tracing::debug!("{message}");
                     let statistics = reading.statistics();
@@ -312,7 +315,7 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
                     }
                     return Some(PingOutcome {
                         is_online: true,
-                        is_timeout: None,
+                        is_timeout,
                         response_time_in_ms: response_time,
                         failure_cause: String::new(),
                         probe_attempts: attempts,
@@ -330,6 +333,7 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
             Err(dead) => Some(dead),
         };
         let is_permanent = dead.as_ref().is_some_and(|dead| dead.is_permanent);
+        is_timeout &= dead.as_ref().is_some_and(|dead| dead.is_timeout);
         let error = match (dead, check.monitor_id) {
             (Some(dead), None) => dead.cause,
             (Some(dead), Some(id)) if dead.is_probe_side => {
@@ -376,24 +380,16 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
                 return None;
             }
         }
-        let (is_online, is_timeout, failure_cause) = if failure.contains("timeout")
-            && failure.contains("exceeded")
-        {
-            let message =
-                format!("Ping Monitor - Timeout exceeded {monitor_id} {host} - ERROR: {failure}");
-            tracing::debug!("{message}");
-            (true, true, probe_timeout_failure_cause(attempt_number))
-        } else if failure.contains("AggregateError") {
-            let cause = format!(
+        let failure_cause = if failure.contains("AggregateError") {
+            format!(
                 "Request failed with AggregateError (all connection attempts failed). {failure}"
-            );
-            (false, false, cause)
+            )
         } else {
-            (false, false, failure)
+            failure
         };
         return Some(PingOutcome {
-            is_online,
-            is_timeout: Some(is_timeout),
+            is_online: false,
+            is_timeout,
             response_time_in_ms: None,
             failure_cause,
             probe_attempts: attempts,
@@ -428,6 +424,7 @@ async fn address_to_ping(
             cause: error.to_string(),
             is_probe_side: false,
             is_permanent: true,
+            is_timeout: false,
         }),
         Err(error) => {
             tracing::debug!("Could not look up {host}: {error}");
@@ -702,6 +699,8 @@ struct DeadHost {
     /// The probe cannot ping, or cannot send to this address, and retrying will not change
     /// that.
     is_permanent: bool,
+    /// The probe could send the pings, and the host answered none of them.
+    is_timeout: bool,
 }
 
 impl From<Unreadable> for DeadHost {
@@ -710,6 +709,7 @@ impl From<Unreadable> for DeadHost {
             cause: unreadable.to_string(),
             is_probe_side: true,
             is_permanent: false,
+            is_timeout: false,
         }
     }
 }
@@ -728,6 +728,7 @@ fn describe_dead_host(target: &PingTarget, output: &str) -> DeadHost {
             cause: failure.describe_for_ipv6(host),
             is_probe_side: true,
             is_permanent: true,
+            is_timeout: false,
         };
     }
     if has_marker(&PING_INFRA_FAILURE_MARKERS) {
@@ -738,6 +739,7 @@ fn describe_dead_host(target: &PingTarget, output: &str) -> DeadHost {
             ),
             is_probe_side: true,
             is_permanent: true,
+            is_timeout: false,
         };
     }
     if let Some(failure) = failure {
@@ -745,6 +747,7 @@ fn describe_dead_host(target: &PingTarget, output: &str) -> DeadHost {
             cause: failure.describe_for_ipv4(host),
             is_probe_side: failure.is_certain(),
             is_permanent: failure.is_certain(),
+            is_timeout: !failure.is_certain(),
         };
     }
     if has_marker(&PING_NAME_RESOLUTION_MARKERS) {
@@ -755,13 +758,27 @@ fn describe_dead_host(target: &PingTarget, output: &str) -> DeadHost {
             ),
             is_probe_side: false,
             is_permanent: false,
+            is_timeout: false,
         };
     }
     DeadHost {
         cause: format!("No ICMP echo reply from {host} ({PING_PACKET_COUNT} sent)"),
         is_probe_side: false,
         is_permanent: false,
+        is_timeout: could_send(output),
     }
+}
+
+/// Whether ping, which printed `output` and no reply, tells of no failure of its own. A warning,
+/// such as "ping: warning: got ICMP 3 (Destination Unreachable)", is none.
+fn could_send(output: &str) -> bool {
+    !output.lines().any(|line| {
+        let line = line.trim().to_lowercase();
+        ["ping: ", "ping6: "]
+            .iter()
+            .filter_map(|name| line.strip_prefix(name))
+            .any(|failure| !failure.starts_with("warning: "))
+    })
 }
 
 /// Whether a failed ping's message shows a failure retrying will not change
@@ -789,7 +806,7 @@ enum SendFailureKind {
 }
 
 /// The words in ping's output that show each kind, most specific first (`OUTPUT_MARKERS`).
-const SEND_FAILURE_MARKERS: [(&str, SendFailureKind); 6] = [
+const SEND_FAILURE_MARKERS: [(&str, SendFailureKind); 7] = [
     (
         "cannot assign requested address",
         SendFailureKind::NoSourceAddress,
@@ -807,6 +824,8 @@ const SEND_FAILURE_MARKERS: [(&str, SendFailureKind); 6] = [
         SendFailureKind::NetworkUnreachable,
     ),
     ("no route to host", SendFailureKind::NoRouteToHost),
+    // The same in the words of another C library.
+    ("host is unreachable", SendFailureKind::NoRouteToHost),
     ("unreachable host", SendFailureKind::NoRouteToHost),
 ];
 
@@ -901,6 +920,15 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+    /// What ping prints when a router answers in place of the host.
+    const UNREACHABLE: &str = "PING 192.0.2.1 (192.0.2.1) 56(84) bytes of data.
+From 10.0.0.1 icmp_seq=1 Destination Host Unreachable
+From 10.0.0.1 icmp_seq=2 Destination Host Unreachable
+
+--- 192.0.2.1 ping statistics ---
+5 packets transmitted, 0 received, +2 errors, 100% packet loss, time 820ms
+";
+
     #[tokio::test]
     async fn the_reply_wait_is_cut_to_what_the_check_has_left() {
         // Uncut, the timeout rounded up to whole seconds.
@@ -961,7 +989,7 @@ mod tests {
             expected_args
         );
         assert!(res.is_online);
-        assert_eq!(res.is_timeout, None);
+        assert!(!res.is_timeout);
         assert_eq!(res.failure_cause, "");
         assert_eq!(res.response_time_in_ms, Some(1.0));
         assert_eq!(
@@ -1090,7 +1118,7 @@ mod tests {
         assert!(started.elapsed() >= RETRY_PAUSE);
         let cause = "Error: Unable to reach host 192.0.2.1. No ICMP echo reply from 192.0.2.1 (5 sent) Monitor ID: mon-1";
         assert!(!res.is_online);
-        assert_eq!(res.is_timeout, Some(false));
+        assert!(res.is_timeout);
         assert_eq!(res.failure_cause, cause);
         assert_eq!(res.response_time_in_ms, None);
         assert_eq!(res.ping_response, None);
@@ -1197,26 +1225,100 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_timeout_the_error_names_is_online_but_timed_out() -> TestResult {
+    async fn a_check_is_timed_out_when_the_host_answered_no_ping_of_any_attempt() -> TestResult {
+        let slow = ANSWERED.replace("0.041/0.050/", "0.041/10000.250/");
+        let not_sent = "ping: sendmsg: Invalid argument";
+        let runs = [
+            (UNANSWERED, UNANSWERED, false, true),
+            (UNANSWERED, UNREACHABLE, false, true),
+            (UNREACHABLE, UNANSWERED, false, true),
+            (UNANSWERED, not_sent, false, false),
+            (not_sent, UNANSWERED, false, false),
+            (UNANSWERED, ANSWERED, true, false),
+            (slow.as_str(), UNANSWERED, false, false),
+        ];
+        let checks = runs.map(|(first, second, is_online, is_timeout)| async move {
+            let dir = tempfile::tempdir()?;
+            let script = format!(
+                "if [ -e \"$0.ran\" ]; then cat <<'OUTPUT'\n{second}\nOUTPUT\nelse touch \"$0.ran\"; cat <<'OUTPUT'\n{first}\nOUTPUT\nfi"
+            );
+            write_script(dir.path(), "ping", &script)?;
+            let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
+            let res = bounded(ping(&target("192.0.2.1")?, check(&program, 1))).await?;
+            let said = (res.is_online, res.is_timeout, res.probe_attempts.len());
+            assert_eq!(said, (is_online, is_timeout, 2), "{first}\n{second}");
+            TestResult::Ok(())
+        });
+        futures::future::try_join_all(checks).await?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_ping_without_an_answer_of_the_host_has_timed_out_when_the_probe_could_send() -> TestResult
+    {
+        let host = target("192.0.2.1")?;
+        for output in [
+            // Silence, in the words of two kinds of ping.
+            UNANSWERED,
+            "PING 192.0.2.1: 56 data bytes\nRequest timeout for icmp_seq 0\n",
+            // Nobody answered for the address, or a router answered in place of the host.
+            UNREACHABLE,
+            "ping: sendmsg: No route to host",
+            "ping: sendto: Host is unreachable",
+            "From 10.0.0.1 icmp_seq=1 Destination Net Unreachable",
+            "From 10.0.0.1 icmp_seq=1 Time to live exceeded",
+            "92 bytes from 10.0.0.1: Destination Net Unreachable",
+            "ping: warning: got ICMP 3 (Destination Unreachable)",
+        ] {
+            assert!(describe_dead_host(&host, output).is_timeout, "{output}");
+        }
+        for output in [
+            "ping: socket: Operation not permitted",
+            "ping: sendmsg: Operation not permitted",
+            "ping: connect: Network is unreachable",
+            "ping: sendmsg: Cannot assign requested address",
+            "ping: sendmsg: Invalid argument",
+            "ping: host.example: Name or service not known",
+            "ping: bad address 'host.example'",
+        ] {
+            assert!(!describe_dead_host(&host, output).is_timeout, "{output}");
+        }
+        // "No route to host" for an IPv6 address says that the probe has no IPv6 route.
+        let host = target("2001:db8::1")?;
+        for (output, is_timeout) in [
+            (
+                "From 2001:db8::9 icmp_seq=1 Destination unreachable: Address unreachable",
+                true,
+            ),
+            ("ping: sendmsg: No route to host", false),
+            ("ping: connect: Network is unreachable", false),
+        ] {
+            let dead = describe_dead_host(&host, output);
+            assert_eq!(dead.is_timeout, is_timeout, "{output}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_host_s_name_does_not_say_how_its_ping_failed() -> TestResult {
         let dir = tempfile::tempdir()?;
-        fake_ping(dir.path(), "ping", UNANSWERED, 1)?;
+        fake_ping(dir.path(), "ping", "ping: sendmsg: Invalid argument", 1)?;
         let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
-        // The TS probe looks for the words in the whole error, the host's name with it.
         let res = bounded(ping(
             &target("timeout.exceeded.example")?,
             check(&program, 0),
         ))
         .await?;
-        assert!(res.is_online);
-        assert_eq!(res.is_timeout, Some(true));
+        assert!(!res.is_online);
+        assert!(!res.is_timeout);
         assert_eq!(
             res.failure_cause,
-            "Request was tried 1 times and it timed out."
+            "Error: Unable to reach host timeout.exceeded.example. No ICMP echo reply from timeout.exceeded.example (5 sent) Monitor ID: mon-1"
         );
 
         let res = bounded(ping(&target("AggregateError.example")?, check(&program, 0))).await?;
         assert!(!res.is_online);
-        assert_eq!(res.is_timeout, Some(false));
+        assert!(!res.is_timeout);
         assert_eq!(
             res.failure_cause,
             "Request failed with AggregateError (all connection attempts failed). Error: Unable to reach host AggregateError.example. No ICMP echo reply from AggregateError.example (5 sent) Monitor ID: mon-1"

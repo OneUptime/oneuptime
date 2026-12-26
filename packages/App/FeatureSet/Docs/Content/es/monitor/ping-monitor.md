@@ -85,7 +85,7 @@ Los criterios deciden cuándo el host cuenta como en línea, degradado o sin con
 | **Tiempo de respuesta (en ms)** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | El tiempo medio de ida y vuelta de las respuestas. |
 | **Pérdida de paquetes (en %)** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | La parte de las cinco solicitudes de eco que no recibió respuesta. |
 | **Jitter (en ms)** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | La desviación estándar de los tiempos de ida y vuelta entre los paquetes enviados en una comprobación. |
-| **Tiempo de espera de la solicitud agotado** | **Verdadero**, **Falso** | Si el ping agotó el tiempo de espera en todos los intentos. |
+| **Tiempo de espera de la solicitud agotado** | **Verdadero**, **Falso** | Si el ping agotó el tiempo de espera en todos los intentos. Esto incluye un host que se notifica como inaccesible, pero no un ping que la sonda no pudo enviar. |
 
 Con dos o más filtros, **Condición de coincidencia** decide si deben coincidir **Todos** o basta con **Cualquiera**. Las **Acciones** de un criterio deciden qué hace: cambiar el estado del monitor, crear una alerta, declarar un incidente, o varias de estas cosas.
 

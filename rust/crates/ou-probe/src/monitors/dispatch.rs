@@ -272,7 +272,7 @@ impl MonitorExecutor {
             };
             let out = ping(&target, check).await?;
             resp.is_online = Some(out.is_online);
-            resp.is_timeout = out.is_timeout;
+            resp.is_timeout = Some(out.is_timeout);
             resp.response_time_in_ms = out.response_time_in_ms;
             resp.failure_cause = out.failure_cause;
             resp.total_attempts = Some(u32::try_from(out.probe_attempts.len()).unwrap_or(u32::MAX));
