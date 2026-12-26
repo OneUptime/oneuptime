@@ -1,6 +1,7 @@
 //! One run of `Slo:EvaluateSlos` over many SLOs (#17425): it measures all that are due while its
 //! time lasts, a slow one holds up no other, what it does not reach leads the next run, and only
-//! an edit the result depends on brings an SLO's next measurement forward.
+//! an edit the result depends on brings an SLO's next measurement forward. And run after run
+//! (#18764): each SLO is measured every five minutes.
 
 use crate::common::TestResult;
 use chrono::{DateTime, Duration, Timelike, Utc};
@@ -17,6 +18,7 @@ use ou_workers::execution::{DeadlineReason, JobDeadline};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Postgres, Transaction};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -149,6 +151,14 @@ impl Slos {
         Ok(held)
     }
 
+    /// The SLOs whose last measurement is of `time` or later.
+    async fn measured_since(&self, time: DateTime<Utc>) -> TestResult<Vec<Uuid>> {
+        let measured = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "ServiceLevelObjective" WHERE "lastEvaluatedAt" >= $1"#,
+        );
+        Ok(measured.bind(time).fetch_all(&self.pool).await?)
+    }
+
     async fn next_measurement(&self, slo: Uuid) -> TestResult<DateTime<Utc>> {
         let next = sqlx::query_scalar(
             r#"SELECT "nextEvaluationAt" FROM "ServiceLevelObjective" WHERE "_id" = $1"#,
@@ -239,6 +249,40 @@ async fn what_a_run_does_not_reach_leads_the_next() -> TestResult {
         slos.measured().await?,
         [due[1], due[2], due[3], due[4], due[0]]
     );
+    Ok(())
+}
+
+/// Runs begin a minute apart, some a little sooner and some later, and take each SLO a while after
+/// they began.
+#[tokio::test]
+async fn an_slo_is_measured_in_every_fifth_run() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let slos = Slos::over(&pool, 2)?;
+    let (_, made) = slos.project_with(5).await?;
+    let first = Utc::now();
+    let mut runs_of: BTreeMap<Uuid, Vec<i64>> = BTreeMap::new();
+    let milliseconds_late = [0, 30, 900, 0, 12_000, -40, 700, 20_000, 0, 5, -900, 60, 0];
+    for (run, late) in (0..).zip(milliseconds_late) {
+        if run == 2 {
+            slos.edit(made[1], json!({ "targetPercentage": 98 }), None)
+                .await?;
+        }
+        let begins = first + Duration::minutes(run) + Duration::milliseconds(late);
+        evaluate_due_slos(&slos.deps, begins).await?;
+        for slo in slos.measured_since(begins).await? {
+            runs_of.entry(slo).or_default().push(run);
+        }
+    }
+    for (slo, runs) in [
+        (made[0], vec![0, 5, 10]),
+        // An edit had it measured at once. It goes on from there.
+        (made[1], vec![0, 2, 7, 12]),
+        (made[2], vec![0, 5, 10]),
+        (made[3], vec![0, 5, 10]),
+        (made[4], vec![0, 5, 10]),
+    ] {
+        assert_eq!(runs_of.remove(&slo), Some(runs));
+    }
     Ok(())
 }
 
