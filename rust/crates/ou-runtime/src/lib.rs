@@ -12,6 +12,7 @@
 pub mod app_metrics;
 pub mod faults;
 pub mod fleet_logs;
+pub mod hidden_values;
 pub mod ingest_metrics;
 pub mod job_places;
 pub mod log_level;

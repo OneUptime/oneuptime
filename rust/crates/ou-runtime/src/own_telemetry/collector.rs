@@ -1,4 +1,5 @@
 use super::*;
+use crate::hidden_values::hide_in_field;
 use crate::log_lines::without_credential;
 
 /// Field name in a global probe's `/alive` answer carrying self-monitoring config (`#12833`).
@@ -1154,7 +1155,7 @@ impl FieldCollectorVisitor {
         let value = if self.of_a_line {
             without_credential(field.name(), value)
         } else {
-            value
+            hide_in_field(value)
         };
         let text = match value {
             Value::String(text) => text,
