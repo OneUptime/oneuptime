@@ -750,7 +750,8 @@ async fn a_reconciliation_that_cannot_be_written_is_logged_and_a_failed_write_of
         "unexpected db error: {}",
         errors[1]
     );
-    // The rows of a comparison that cannot be written fail the run.
+    // ClickHouse does not take the rows of a comparison: it is noted all the same, and the run
+    // goes on.
     run(
         &pool,
         &format!(
@@ -759,11 +760,16 @@ async fn a_reconciliation_that_cannot_be_written_is_logged_and_a_failed_write_of
     )
     .await?;
     let refusing = RecordingWriter::refusing(&[id(PROJECT)]);
-    let failed =
-        compare_all_reconciliations(&pool, &refusing, &MonitorMetricRetention::new(), now()).await;
+    let (logged, guard) = Logged::start();
+    let compared =
+        compare_all_reconciliations(&pool, &refusing, &MonitorMetricRetention::new(), now())
+            .await?;
+    drop(guard);
+    assert_eq!(compared, 1);
+    assert!(kept(&pool, in_step).await?[6].is_some());
     assert_eq!(
-        failed.map_err(|error| error.to_string()),
-        Err("ClickHouse refused the insert".to_string())
+        logged.at("ERROR")[0],
+        format!("Data Observability: what the reconciliations of project {PROJECT} compared was not taken and is tried again: ClickHouse refused the insert")
     );
     Ok(())
 }

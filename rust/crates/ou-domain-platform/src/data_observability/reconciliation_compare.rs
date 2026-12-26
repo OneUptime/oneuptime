@@ -10,8 +10,10 @@
 //! set to run at the same time, so their next values are read together.
 //!
 //! The reconciliations are read 200 at a time, oldest first, up to 20,000 a
-//! run; each page's metric rows are written once the page is compared, and a
-//! write that fails fails the run, as Node's does.
+//! run. Each page's metric rows are written before its comparisons are noted,
+//! since a pair is compared once. Those ClickHouse does not take are noted
+//! with the comparison and written by a job
+//! ([`owed_metrics`](crate::data_observability::owed_metrics)).
 
 use crate::data_observability::js::{
     clamp_utf16, decimal_column_text, decimal_column_value, opt_to_ms,
@@ -20,6 +22,7 @@ use crate::data_observability::metric_rows::{
     build_metric_row, write_metric_rows, MetricDefinition, MetricRowsWriter, MetricValue,
     RowsByProject,
 };
+use crate::data_observability::owed_metrics::{OwedBy, OwedMetrics};
 use crate::data_observability::reconciliation::{
     reconcile_sides, ReconciliationOutcome, ReconciliationSide, ToleranceType,
 };
@@ -27,8 +30,8 @@ use crate::data_observability::CheckError;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use serde_json::Value;
-use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap};
+use sqlx::{PgConnection, PgPool, Row};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 /// The job this runs.
@@ -292,7 +295,7 @@ pub async fn find_side_checks(
 /// Sets both checks to run at `at` (`runBothAt`), without their hooks: none
 /// when the reconciliation is missing either.
 async fn run_both_at(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     check_ids: impl IntoIterator<Item = Uuid>,
     at: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
@@ -303,27 +306,37 @@ async fn run_both_at(
         )
         .bind(id)
         .bind(at)
-        .execute(pool)
+        .execute(&mut *conn)
         .await?;
     }
     Ok(())
 }
 
-/// One reconciliation (`compareOne`): its row and its checks' next runs as
-/// its outcome says, and the metric rows of a new comparison.
-pub async fn compare_one(
-    pool: &PgPool,
-    reconciliation: &ReconciliationRow,
-    source: Option<&SideCheckRow>,
-    target: Option<&SideCheckRow>,
-    now: DateTime<Utc>,
+/// What a look at one reconciliation's two sides came to, as it is about to be
+/// noted.
+struct Look<'a> {
+    reconciliation: &'a ReconciliationRow,
+    /// Its two checks, when both are there.
+    checks: Option<(&'a SideCheckRow, &'a SideCheckRow)>,
+    source: ReconciliationSide,
+    target: ReconciliationSide,
+    outcome: ReconciliationOutcome,
+    /// The metric rows of a new comparison.
+    rows: Vec<Value>,
+}
+
+/// Looks at one reconciliation (`compareOne`). None when there is nothing to
+/// note: its first save makes its checks, and a pair is compared once.
+fn look_at<'a>(
+    reconciliation: &'a ReconciliationRow,
+    source: Option<&'a SideCheckRow>,
+    target: Option<&'a SideCheckRow>,
     retention_days: i64,
-) -> Result<Vec<Value>, CheckError> {
-    // Not set up yet: its first save makes its checks.
+) -> Option<Look<'a>> {
     if reconciliation.source_data_check_id.is_none()
         && reconciliation.target_data_check_id.is_none()
     {
-        return Ok(Vec::new());
+        return None;
     }
     // `Number(tolerance) || 0`: a column holding no number is 0.
     let tolerance = reconciliation.tolerance.unwrap_or(0.0);
@@ -335,125 +348,161 @@ pub async fn compare_one(
         ToleranceType::read(&reconciliation.tolerance_type),
         tolerance,
     );
-    let interval_in_minutes = reconciliation
-        .interval_in_minutes
-        .filter(|minutes| *minutes != 0)
-        .unwrap_or(DEFAULT_DATA_CHECK_INTERVAL_IN_MINUTES);
-    let status_changed = reconciliation.status.as_deref() != Some(outcome.status().as_str());
-    match outcome {
-        ReconciliationOutcome::NotCompared { status, message } => {
-            if status_changed || reconciliation.status_message.as_deref() != Some(message.as_str())
-            {
+    let mut rows = Vec::new();
+    if let ReconciliationOutcome::Compared {
+        comparison,
+        compared_at,
+        ..
+    } = &outcome
+    {
+        if reconciliation
+            .compared_at
+            .is_some_and(|kept| kept.timestamp_millis() >= compared_at.timestamp_millis())
+        {
+            return None;
+        }
+        let drifted = if comparison.is_drifted { 1.0 } else { 0.0 };
+        for (metric_name, value) in [
+            (DRIFTED_METRIC, drifted),
+            (DIFFERENCE_METRIC, comparison.difference),
+            (DIFFERENCE_PERCENT_METRIC, comparison.difference_percent),
+        ] {
+            rows.push(reconciliation_metric_row(
+                reconciliation,
+                metric_name,
+                value,
+                *compared_at,
+                retention_days,
+            ));
+        }
+    }
+    Some(Look {
+        reconciliation,
+        checks: source.zip(target),
+        source: source_side,
+        target: target_side,
+        outcome,
+        rows,
+    })
+}
+
+impl Look<'_> {
+    /// Notes it on the reconciliation, with its checks' next runs, and in the
+    /// same transaction its rows when they are `owed`.
+    async fn note(
+        self,
+        pool: &PgPool,
+        now: DateTime<Utc>,
+        is_owed: bool,
+    ) -> Result<(), sqlx::Error> {
+        let mut tx = pool.begin().await?;
+        self.write(&mut tx, now).await?;
+        if is_owed && !self.rows.is_empty() {
+            let owed = OwedMetrics {
+                project_id: self.reconciliation.project_id,
+                owed_by: OwedBy::Reconciliation,
+                owed_since: Utc::now(),
+                rows: self.rows,
+                check: None,
+            };
+            owed.job().queue_on(&mut tx).await?;
+        }
+        tx.commit().await
+    }
+
+    async fn write(&self, conn: &mut PgConnection, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
+        let reconciliation = self.reconciliation;
+        let status_changed =
+            reconciliation.status.as_deref() != Some(self.outcome.status().as_str());
+        match &self.outcome {
+            ReconciliationOutcome::NotCompared { status, message } => {
+                if status_changed
+                    || reconciliation.status_message.as_deref() != Some(message.as_str())
+                {
+                    sqlx::query(
+                        r#"UPDATE "DataReconciliation"
+                           SET "status" = $2, "statusMessage" = $3,
+                               "statusChangedAt" = CASE WHEN $4 THEN $5 ELSE "statusChangedAt" END,
+                               "updatedAt" = CURRENT_TIMESTAMP
+                           WHERE "_id" = $1"#,
+                    )
+                    .bind(reconciliation.id)
+                    .bind(status.as_str())
+                    .bind(clamp_utf16(message, STATUS_MESSAGE_MAX_LENGTH).as_ref())
+                    .bind(status_changed)
+                    .bind(now)
+                    .execute(&mut *conn)
+                    .await?;
+                }
+                // Read too far apart: both run at the later of their next runs,
+                // together, when both checks have one and they differ.
+                let later = self.checks.and_then(|(source, target)| {
+                    let next_runs: Vec<i64> = [source, target]
+                        .iter()
+                        .map(|check| check.next_run_at.map_or(0, |at| at.timestamp_millis()))
+                        .filter(|time| *time > 0)
+                        .collect();
+                    match next_runs[..] {
+                        [first, second] if first != second => {
+                            DateTime::<Utc>::from_timestamp_millis(first.max(second))
+                                .map(|at| ([source.id, target.id], at))
+                        }
+                        _ => None,
+                    }
+                });
+                if let Some((check_ids, at)) = later {
+                    run_both_at(conn, check_ids, at).await?;
+                }
+                Ok(())
+            }
+            ReconciliationOutcome::Compared {
+                status,
+                comparison,
+                compared_at,
+            } => {
+                let numeric = |value: Option<f64>| value.and_then(decimal_column_text);
                 sqlx::query(
                     r#"UPDATE "DataReconciliation"
-                       SET "status" = $2, "statusMessage" = $3,
-                           "statusChangedAt" = CASE WHEN $4 THEN $5 ELSE "statusChangedAt" END,
+                       SET "status" = $2, "statusMessage" = NULL,
+                           "sourceValue" = $3::numeric, "targetValue" = $4::numeric,
+                           "difference" = $5::numeric, "differencePercent" = $6::numeric,
+                           "comparedAt" = $7,
+                           "statusChangedAt" = CASE WHEN $8 THEN $9 ELSE "statusChangedAt" END,
                            "updatedAt" = CURRENT_TIMESTAMP
                        WHERE "_id" = $1"#,
                 )
                 .bind(reconciliation.id)
                 .bind(status.as_str())
-                .bind(clamp_utf16(&message, STATUS_MESSAGE_MAX_LENGTH).as_ref())
+                .bind(numeric(self.source.value))
+                .bind(numeric(self.target.value))
+                .bind(decimal_column_text(comparison.difference))
+                .bind(decimal_column_text(comparison.difference_percent))
+                .bind(compared_at)
                 .bind(status_changed)
                 .bind(now)
-                .execute(pool)
+                .execute(&mut *conn)
                 .await?;
+                let interval_in_minutes = reconciliation
+                    .interval_in_minutes
+                    .filter(|minutes| *minutes != 0)
+                    .unwrap_or(DEFAULT_DATA_CHECK_INTERVAL_IN_MINUTES);
+                // A comparison needs both sides read, so both checks are there.
+                let check_ids = self.checks.map(|(source, target)| [source.id, target.id]);
+                run_both_at(
+                    conn,
+                    check_ids.into_iter().flatten(),
+                    *compared_at + Duration::minutes(interval_in_minutes),
+                )
+                .await
             }
-            // Read too far apart: both run at the later of their next runs,
-            // together, when both checks have one and they differ.
-            let later = source.zip(target).and_then(|(source, target)| {
-                let next_runs: Vec<i64> = [source, target]
-                    .iter()
-                    .map(|check| check.next_run_at.map_or(0, |at| at.timestamp_millis()))
-                    .filter(|time| *time > 0)
-                    .collect();
-                match next_runs[..] {
-                    [first, second] if first != second => {
-                        DateTime::<Utc>::from_timestamp_millis(first.max(second))
-                            .map(|at| ([source.id, target.id], at))
-                    }
-                    _ => None,
-                }
-            });
-            if let Some((check_ids, at)) = later {
-                run_both_at(pool, check_ids, at).await?;
-            }
-            Ok(Vec::new())
-        }
-        ReconciliationOutcome::Compared {
-            status,
-            comparison,
-            compared_at,
-        } => {
-            // A pair already compared: nothing new.
-            if reconciliation
-                .compared_at
-                .is_some_and(|kept| kept.timestamp_millis() >= compared_at.timestamp_millis())
-            {
-                return Ok(Vec::new());
-            }
-            let numeric = |value: Option<f64>| value.and_then(decimal_column_text);
-            sqlx::query(
-                r#"UPDATE "DataReconciliation"
-                   SET "status" = $2, "statusMessage" = NULL,
-                       "sourceValue" = $3::numeric, "targetValue" = $4::numeric,
-                       "difference" = $5::numeric, "differencePercent" = $6::numeric,
-                       "comparedAt" = $7,
-                       "statusChangedAt" = CASE WHEN $8 THEN $9 ELSE "statusChangedAt" END,
-                       "updatedAt" = CURRENT_TIMESTAMP
-                   WHERE "_id" = $1"#,
-            )
-            .bind(reconciliation.id)
-            .bind(status.as_str())
-            .bind(numeric(source_side.value))
-            .bind(numeric(target_side.value))
-            .bind(decimal_column_text(comparison.difference))
-            .bind(decimal_column_text(comparison.difference_percent))
-            .bind(compared_at)
-            .bind(status_changed)
-            .bind(now)
-            .execute(pool)
-            .await?;
-            // A comparison needs both sides read, so both checks are there.
-            let check_ids = source
-                .zip(target)
-                .map(|(source, target)| [source.id, target.id]);
-            run_both_at(
-                pool,
-                check_ids.into_iter().flatten(),
-                compared_at + Duration::minutes(interval_in_minutes),
-            )
-            .await?;
-            Ok(vec![
-                reconciliation_metric_row(
-                    reconciliation,
-                    DRIFTED_METRIC,
-                    if comparison.is_drifted { 1.0 } else { 0.0 },
-                    compared_at,
-                    retention_days,
-                ),
-                reconciliation_metric_row(
-                    reconciliation,
-                    DIFFERENCE_METRIC,
-                    comparison.difference,
-                    compared_at,
-                    retention_days,
-                ),
-                reconciliation_metric_row(
-                    reconciliation,
-                    DIFFERENCE_PERCENT_METRIC,
-                    comparison.difference_percent,
-                    compared_at,
-                    retention_days,
-                ),
-            ])
         }
     }
 }
 
 /// One page of reconciliations (`compareMany`): their checks read in one
-/// statement, the retention read, each compared, then the page's metric rows
-/// written a project at a time. Returns how many were compared.
+/// statement, the retention read, each compared, the page's metric rows
+/// written a project at a time, then each noted. Returns how many were
+/// compared.
 pub async fn compare_many(
     pool: &PgPool,
     writer: &dyn MetricRowsWriter,
@@ -483,23 +532,45 @@ pub async fn compare_many(
         checks.iter().map(|check| (check.id, check)).collect();
     let side = |id: Option<Uuid>| id.and_then(|id| check_by_id.get(&id).copied());
     let retention_days = retention.retention_days(pool, Utc::now()).await;
+    let looks: Vec<Look<'_>> = reconciliations
+        .iter()
+        .filter_map(|reconciliation| {
+            look_at(
+                reconciliation,
+                side(reconciliation.source_data_check_id),
+                side(reconciliation.target_data_check_id),
+                retention_days,
+            )
+        })
+        .collect();
     let mut rows_by_project = RowsByProject::default();
-    let mut compared = 0;
-    for reconciliation in reconciliations {
-        match compare_one(
-            pool,
-            reconciliation,
-            side(reconciliation.source_data_check_id),
-            side(reconciliation.target_data_check_id),
-            now,
-            retention_days,
+    for look in &looks {
+        rows_by_project.add(look.reconciliation.project_id, look.rows.clone());
+    }
+    let mut refused: HashSet<Uuid> = HashSet::new();
+    for (project_id, rows) in rows_by_project.into_projects() {
+        let written = write_metric_rows(
+            writer,
+            project_id,
+            &rows,
+            &DATA_RECONCILIATION_METRICS,
+            usize::MAX,
         )
-        .await
-        {
-            Ok(rows) => {
-                rows_by_project.add(reconciliation.project_id, rows);
-                compared += 1;
-            }
+        .await;
+        if let Err(error) = written {
+            tracing::error!(
+                "Data Observability: what the reconciliations of project {project_id} compared was not taken and is tried again: {error}"
+            );
+            refused.insert(project_id);
+        }
+    }
+    // Those with nothing to note are done.
+    let mut compared = (reconciliations.len() - looks.len()) as u64;
+    for look in looks {
+        let reconciliation = look.reconciliation;
+        let is_owed = refused.contains(&reconciliation.project_id);
+        match look.note(pool, now, is_owed).await {
+            Ok(()) => compared += 1,
             Err(error) => {
                 tracing::error!(
                     "Data Observability: could not compare reconciliation {}",
@@ -508,16 +579,6 @@ pub async fn compare_many(
                 tracing::error!("{error}");
             }
         }
-    }
-    for (project_id, rows) in rows_by_project.into_projects() {
-        write_metric_rows(
-            writer,
-            project_id,
-            &rows,
-            &DATA_RECONCILIATION_METRICS,
-            usize::MAX,
-        )
-        .await?;
     }
     Ok(compared)
 }

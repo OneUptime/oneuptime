@@ -109,6 +109,14 @@ pub fn build_metric_row(value: &MetricValue<'_>) -> Value {
     })
 }
 
+/// Makes `row` one as of `at`. How long it is kept stays as it was.
+pub(super) fn set_row_time(row: &mut Value, at: DateTime<Utc>) {
+    if let Some(fields) = row.as_object_mut() {
+        fields.insert("time".to_string(), json!(clickhouse_date_time(at)));
+        fields.insert("timeUnixNano".to_string(), json!(unix_nano_text(at)));
+    }
+}
+
 /// Why a project's metric rows were not written.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]

@@ -15,7 +15,8 @@
 //!
 //! Each writes its rows through a [`metric_rows::MetricRowsWriter`], with the
 //! days the server keeps OneUptime's own metric rows
-//! (`ou_db_pg::monitor_metric_retention`).
+//! (`ou_db_pg::monitor_metric_retention`). What is found only once and ClickHouse does not take is
+//! written later ([`owed_metrics`]).
 //!
 //! And the collection of each store's tables, with the checks due on it, on
 //! OneUptime's own workers (`DataObservability:CollectDueStores`,
@@ -66,6 +67,7 @@ pub mod lineage;
 pub mod metric_rows;
 pub mod mongo_checks;
 pub mod overview;
+pub mod owed_metrics;
 pub mod personal_data_columns;
 pub mod pipeline_schedule;
 pub mod pipeline_schedule_check;
