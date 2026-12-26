@@ -1,6 +1,7 @@
 //! `PgExecutor` trait, execution request types, and production `SqlxPgExecutor`.
 
 use super::*;
+use crate::empty_values::falls_back_to_its_default;
 use crate::hooks::create_limit::{decide, CreateLimit};
 use crate::job_with_record::JobWithRecord;
 use crate::metadata::{find_column, find_relation, join_table_columns};
@@ -9,8 +10,8 @@ use crate::props::{DbError, InteractionProps};
 use crate::query::{
     compile_m2m_batch_read, decode_bytea_value, decode_pg_bytea_hex, encode_bytea_wire,
     extract_uuid, is_virtual_column, quote_ident, quote_table_ident, select_column_sql,
-    validate_uuid, CompiledSql, ParamBinder, ScopedQueryBranch, SelectPlan, SortItem, SqlParam,
-    COUNT_BY_GROUP_MAX_GROUPS,
+    unwrap_typed_wire_scalar, validate_uuid, CompiledSql, ParamBinder, ScopedQueryBranch,
+    SelectPlan, SortItem, SqlParam, COUNT_BY_GROUP_MAX_GROUPS,
 };
 use crate::query_timeout::{CancelOnTimeoutPool, TimedTransaction};
 use crate::read_replica::ReplicaReads;
@@ -22,7 +23,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::TryStreamExt as _;
 use ou_runtime::app_metrics::database::DbPoolRole;
-use ou_schema_ir::PgTableDescriptor;
+use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use ou_wire::read_stored_json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -673,9 +674,6 @@ pub(super) fn normalize_bytea_base64_for_hooks(table: &PgTableDescriptor, row: &
     }
 }
 
-/// Normalizes any remaining valid string values on `bytea` columns (such as `""` or base64 written
-/// by a hook) into Node's `JSONFunctions` `Buffer` wire form right before storage so the returned
-/// record matches what Postgres reads back (#14303).
 /// Whether `data` switches on a rule some list limits (`isEnabled: true` on a rule kind with
 /// lists): what `RuleEmptiedLimits.refuseSwitchOnWhileEmptied` is asked of.
 pub(super) fn is_rule_switch_on(table: &PgTableDescriptor, data: &PgRow) -> bool {
@@ -683,6 +681,9 @@ pub(super) fn is_rule_switch_on(table: &PgTableDescriptor, data: &PgRow) -> bool
         && !rule_emptied_limits::lists_of(table.table_name).is_empty()
 }
 
+/// Normalizes any remaining valid string values on `bytea` columns (such as `""` or base64 written
+/// by a hook) into Node's `JSONFunctions` `Buffer` wire form right before storage so the returned
+/// record matches what Postgres reads back (#14303).
 pub(super) fn normalize_bytea_for_wire(table: &PgTableDescriptor, row: &mut PgRow) {
     for col in table.columns() {
         if col.sql_type != "bytea" {
@@ -707,25 +708,13 @@ pub(super) fn check_required_fields(
     row: &mut PgRow,
     props: &InteractionProps,
 ) -> Result<(), DbError> {
-    const SYSTEM_AUTO_COLUMNS: [&str; 5] =
-        ["_id", "createdAt", "updatedAt", "deletedAt", "version"];
     for col in table.columns() {
-        if col.default_value.is_some()
-            && !col.nullable
-            && matches!(row.get(col.name), Some(Value::Null))
-        {
+        if falls_back_to_its_default(col) && matches!(row.get(col.name), Some(Value::Null)) {
             row.remove(col.name);
             continue;
         }
         // A column the database lets be empty is asked for of callers only.
-        if !col.required
-            || (col.nullable && props.is_root)
-            || col.default_value.is_some()
-            || col.primary
-            || col.computed
-            || is_virtual_column(table.table_name, col.name)
-            || SYSTEM_AUTO_COLUMNS.contains(&col.name)
-        {
+        if !col.required || (col.nullable && props.is_root) || is_filled_in_for_it(table, col) {
             continue;
         }
         let is_given = |value: Option<&Value>| match value {
@@ -773,6 +762,32 @@ pub(super) fn check_required_lists(
     missing.map_or(Ok(()), |list| {
         Err(required_field_missing(list.property_name, list.title))
     })
+}
+
+/// Refuses an update that takes away the value of a column that always has one, before PostgreSQL
+/// does it with words that help nobody. A setting with a default gets that instead
+/// (`read_emptied_settings`).
+pub(super) fn check_emptied_fields(table: &PgTableDescriptor, data: &PgRow) -> Result<(), DbError> {
+    let emptied = data
+        .iter()
+        .filter(|(_, value)| unwrap_typed_wire_scalar(value).is_ok_and(|value| value.is_null()))
+        .filter_map(|(name, _)| find_column(table, name))
+        .find(|col| !col.nullable && !is_filled_in_for_it(table, col));
+    match emptied {
+        Some(col) => Err(required_field_missing(col.name, col.title)),
+        None => Ok(()),
+    }
+}
+
+/// Whether something other than a write gives `col` its value: a default, the database or OneUptime.
+fn is_filled_in_for_it(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> bool {
+    const SYSTEM_AUTO_COLUMNS: [&str; 5] =
+        ["_id", "createdAt", "updatedAt", "deletedAt", "version"];
+    col.default_value.is_some()
+        || col.primary
+        || col.computed
+        || is_virtual_column(table.table_name, col.name)
+        || SYSTEM_AUTO_COLUMNS.contains(&col.name)
 }
 
 /// `getRequiredFieldMessage`: its name, which an API client sends, and its title, which a
