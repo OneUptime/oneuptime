@@ -3614,8 +3614,21 @@ async fn connecting_github_takes_a_role_that_adds_code_repositories_on_the_growt
         ],
     );
     refused(fx.get(uri).by_member().send().await?);
-    grant(&fx.resolver, MEMBER, PROJECT, &["CreateCodeRepository"]);
-    fx.get(uri).by_member().send().await?.assert_ok();
+    // Whoever may add a repository by hand connects GitHub (#18827), Code's own levels too.
+    for role in ["CodeViewer", "EditCodeRepository", "NetworkAdmin"] {
+        grant(&fx.resolver, MEMBER, PROJECT, &[role]);
+        refused(fx.get(uri).by_member().send().await?);
+    }
+    for role in [
+        "ProjectMember",
+        "SettingsMember",
+        "CodeAdmin",
+        "CodeMember",
+        "CreateCodeRepository",
+    ] {
+        grant(&fx.resolver, MEMBER, PROJECT, &[role]);
+        fx.get(uri).by_member().send().await?.assert_ok();
+    }
     grant(&fx.resolver, MASTER, PROJECT, &["Viewer"]);
     fx.get(uri).by_master().send().await?.assert_ok();
 

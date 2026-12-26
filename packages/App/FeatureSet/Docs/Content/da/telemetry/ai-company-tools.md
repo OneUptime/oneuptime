@@ -29,7 +29,7 @@ Chattene kommer ind på samme måde som dine apps' AI-kald, så scrub-regler, dr
 
 ## Før du begynder
 
-- Rollen Projektejer eller Projektadministrator. Kun de kan forbinde, ændre eller fjerne et værktøj.
+- Rollen Projektejer, Projektadministrator eller AI-/LLM-administrator. Kun de kan forbinde, ændre eller fjerne et værktøj.
 - En administrator af værktøjet til at oprette legitimationsoplysningerne: hvert værktøjs afsnit nedenfor fortæller hvem.
 - Dine folk informeret og svaret fra jeres juridiske afdeling eller HR.
 
@@ -139,7 +139,7 @@ For Copilot giver du administratorsamtykke til appens Graph-tilladelser, og ogs�
 :::
 
 :::details Nogen kan ikke se samtalerne
-**Hvem der kan læse samtaler** står på **Projektejere og Projektadministratorer**. En Projektejer eller Projektadministrator kan ændre det med **Rediger** i forbindelsens række.
+**Hvem der kan læse samtaler** står på **Projektejere og Projektadministratorer**. En Projektejer, Projektadministrator eller AI-/LLM-administrator kan ændre det med **Rediger** i forbindelsens række.
 :::
 
 :::details Samtalerne viser, hvem der spurgte, men ingen ord

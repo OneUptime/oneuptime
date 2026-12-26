@@ -36,7 +36,7 @@ pub(super) use ou_db_pg::server_products::{
     TELEMETRY_INGESTION_PRODUCTS,
 };
 pub(super) use ou_db_pg::table_permission::{
-    check_model_permissions, check_table_level_permissions, ModelPermissions,
+    check_model_permissions, check_table_level_permissions, ModelPermissions, CODE_REPOSITORY,
 };
 pub(super) use ou_db_pg::typed_values::refused_value;
 pub(super) use ou_db_pg::{

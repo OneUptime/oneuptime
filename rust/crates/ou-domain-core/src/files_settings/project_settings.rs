@@ -410,7 +410,7 @@ pub(crate) async fn assert_may_finish_github_connect_for_ids(
         .await?
         .ok_or_else(github_connect_refusal)?;
     assert_on_plan(state, &props, PlanType::Growth)?;
-    if !holds_any_project_permission(&props, project_id, CODE_REPOSITORY_CREATE_PERMISSIONS) {
+    if !may_add_code_repositories(&props, project_id) {
         return Err(github_connect_refusal());
     }
     Ok(())
@@ -464,15 +464,14 @@ pub(super) async fn started_by_props(
 pub const GITHUB_CONNECT_PERMISSION_MESSAGE: &str =
     "You do not have permission to add code repositories to this project.";
 
-/// Who may add a code repository (CodeRepository's `@TableAccessControl`).
-pub(super) const CODE_REPOSITORY_CREATE_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "SettingsAdmin",
-    "SettingsMember",
-    "CreateCodeRepository",
-];
+/// Whether the person may connect a repository to the project: who may add one by hand.
+fn may_add_code_repositories(props: &InteractionProps, project_id: &str) -> bool {
+    holds_any_project_permission(
+        props,
+        project_id,
+        &CODE_REPOSITORY.names(DatabaseRequestType::Create),
+    )
+}
 
 /// What a project's plan answers when it cannot be read (Node's
 /// `CallerPlan.PLAN_UNKNOWN_MESSAGE`).
@@ -495,7 +494,7 @@ pub(crate) fn assert_may_start_github_connect(
         assert_authenticated_project_member(props, &project_id).map_err(github_connect_refused)?;
     assert_credential_can_write(props).map_err(github_connect_refused)?;
     assert_on_plan(state, props, PlanType::Growth)?;
-    if !holds_any_project_permission(props, &project_id, CODE_REPOSITORY_CREATE_PERMISSIONS) {
+    if !may_add_code_repositories(props, &project_id) {
         return Err(github_connect_refusal());
     }
     Ok((project_id, user_id))

@@ -31462,7 +31462,7 @@
   "Nobody on the internet can read it": "網際網路上沒有人能讀取它",
   "Nobody on the internet can write to it": "網際網路上沒有人能寫入它",
   "Nobody on these policies' first levels can receive this fire drill right now, so it would send nothing. A later level can.": "這些策略的第一層級目前沒有人能收到此故障演練，因此它不會傳送任何內容。後續層級可以。",
-  "Nobody owns this resource, so a Project Owner or Project Admin approves it.": "這個資源沒有擁有者，因此由專案擁有者或專案管理員核准。",
+  "Nobody owns this resource, so a Project Owner, Project Admin or Cloud Admin approves it.": "這個資源沒有擁有者，因此由專案擁有者、專案管理員或雲端管理員核准。",
   "Nobody owns this sensitive store": "此敏感資料儲存區沒有擁有者",
   "Nobody owns this store yet. An owner gets its issues; owner rules can name owners for every store like it.": "此資料儲存區尚無擁有者。擁有者會收到其問題；擁有者規則可為所有類似的資料儲存區指定擁有者。",
   "Nobody owns this store.": "此資料儲存區沒有擁有者。",

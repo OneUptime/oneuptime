@@ -38,7 +38,7 @@ async fn ai_drafts_read_the_record_with_the_callers_permissions() -> TestResult 
             READ_INCIDENTS_REFUSAL.to_string(),
         ),
         (
-            "CreateIncidentPublicNote",
+            "CreateIncidentInternalNote",
             format!("/incident/generate-note-from-ai/{INC_1}"),
             READ_INCIDENTS_REFUSAL.to_string(),
         ),
@@ -78,8 +78,19 @@ async fn ai_drafts_read_the_record_with_the_callers_permissions() -> TestResult 
     Ok(())
 }
 
-/// Who may ask for each draft (Node's lists, refused with `BadDataException`), and a record
-/// that is missing, another project's or private to others is "not found".
+/// The refusal of a draft, naming who may save it.
+fn no_draft(draft: &str, area: &str, granular: &str) -> String {
+    refusal(
+        "generate",
+        draft,
+        &format!(
+            "Project Owner, Project Admin, Project Member, {area} Admin, {area} Member, {granular}"
+        ),
+    )
+}
+
+/// Who may ask for each draft is named to whoever may not, and a record that is missing,
+/// another project's or private to others is "not found".
 async fn ai_drafts_answer_who_may_ask_and_what_is_missing() -> TestResult {
     let w = World::new().await?;
     let mut secret = incident(INC_2);
@@ -90,23 +101,47 @@ async fn ai_drafts_answer_who_may_ask_and_what_is_missing() -> TestResult {
     w.store.upsert_alert(secret_alert).await?;
     let viewer = w.sign_in(LIMITED, &["IncidentViewer", "AlertViewer"])?;
     for (uri, message) in [
-        (format!("/incident/generate-postmortem-from-ai/{INC_2}"), "You do not have permission to generate postmortem for this incident. You need to have one of these permissions: Project Owner, Project Admin, Edit Project Incident."),
-        (format!("/incident/generate-note-from-ai/{INC_2}"), "You do not have permission to generate notes for this incident."),
-        (format!("/incident-episode/generate-postmortem-from-ai/{EP_1}"), "You do not have permission to generate postmortem for this episode. You need to have one of these permissions: Project Owner, Project Admin, Edit Incident Episode."),
-        (format!("/alert/generate-note-from-ai/{ALERT_1}"), "You do not have permission to generate notes for this alert."),
+        (
+            format!("/incident/generate-postmortem-from-ai/{INC_2}"),
+            no_draft(
+                "a postmortem for this incident",
+                "Incident",
+                "Edit Incident",
+            ),
+        ),
+        (
+            format!("/incident/generate-note-from-ai/{INC_2}"),
+            no_draft(
+                "an internal note for this incident",
+                "Incident",
+                "Create Incident Internal Note",
+            ),
+        ),
+        (
+            format!("/incident-episode/generate-postmortem-from-ai/{EP_1}"),
+            no_draft(
+                "a postmortem for this episode",
+                "Incident",
+                "Edit Incident Episode",
+            ),
+        ),
+        (
+            format!("/alert/generate-note-from-ai/{ALERT_1}"),
+            no_draft(
+                "a note for this alert",
+                "Alert",
+                "Create Alert Internal Note",
+            ),
+        ),
     ] {
-        assert_refused(&w.post(&uri, &viewer, json!({})).await?, StatusCode::BAD_REQUEST, message);
+        assert_refused(
+            &w.post(&uri, &viewer, json!({})).await?,
+            StatusCode::BAD_REQUEST,
+            &message,
+        );
     }
 
-    let writer = w.sign_in(
-        MEMBER,
-        &[
-            "ProjectMember",
-            "EditProjectIncident",
-            "EditIncidentEpisode",
-            "EditAlert",
-        ],
-    )?;
+    let writer = w.sign_in(MEMBER, &["ProjectMember"])?;
     let missing = "d9999999-9999-4999-8999-999999999999";
     for (uri, message) in [
         (
@@ -143,6 +178,115 @@ async fn ai_drafts_answer_who_may_ask_and_what_is_missing() -> TestResult {
             StatusCode::NOT_FOUND,
             message,
         );
+    }
+    Ok(())
+}
+
+/// A draft asks what saving it asks (#18827): writing the postmortem, or adding that kind of
+/// note. Whoever may do that by hand may have it drafted, and nobody else. Node let only a
+/// Project Owner, a Project Admin and some custom roles draft.
+async fn ai_drafts_ask_what_saving_the_draft_asks() -> TestResult {
+    let w = World::new().await?;
+    let missing = "d9999999-9999-4999-8999-999999999999";
+    for (route, note_type, area, saves, reads, saves_another, not_found) in [
+        (
+            "/incident/generate-postmortem-from-ai",
+            None,
+            "Incident",
+            "EditProjectIncident",
+            "ReadProjectIncident",
+            "CreateIncidentInternalNote",
+            "Incident not found",
+        ),
+        (
+            "/incident/generate-note-from-ai",
+            Some("internal"),
+            "Incident",
+            "CreateIncidentInternalNote",
+            "ReadProjectIncident",
+            "CreateIncidentPublicNote",
+            "Incident not found",
+        ),
+        (
+            "/incident/generate-note-from-ai",
+            Some("public"),
+            "Incident",
+            "CreateIncidentPublicNote",
+            "ReadProjectIncident",
+            "CreateIncidentInternalNote",
+            "Incident not found",
+        ),
+        (
+            "/incident-episode/generate-postmortem-from-ai",
+            None,
+            "Incident",
+            "EditIncidentEpisode",
+            "ReadIncidentEpisode",
+            "EditProjectIncident",
+            "Episode not found",
+        ),
+        (
+            "/alert/generate-note-from-ai",
+            None,
+            "Alert",
+            "CreateAlertInternalNote",
+            "ReadAlert",
+            "EditAlert",
+            "Alert not found",
+        ),
+        (
+            "/scheduled-maintenance/generate-note-from-ai",
+            Some("internal"),
+            "ScheduledMaintenance",
+            "CreateScheduledMaintenanceInternalNote",
+            "ReadProjectScheduledMaintenance",
+            "EditProjectScheduledMaintenance",
+            "Scheduled Maintenance not found",
+        ),
+        (
+            "/scheduled-maintenance/generate-note-from-ai",
+            Some("public"),
+            "ScheduledMaintenance",
+            "CreateScheduledMaintenancePublicNote",
+            "ReadProjectScheduledMaintenance",
+            "CreateScheduledMaintenanceInternalNote",
+            "Scheduled Maintenance not found",
+        ),
+    ] {
+        let uri = format!("{route}/{missing}");
+        let body = json!({ "noteType": note_type });
+        let [admin, member, viewer] =
+            ["Admin", "Member", "Viewer"].map(|level| format!("{area}{level}"));
+        // Past who may ask: the record is looked for, and there is none.
+        for roles in [
+            vec!["ProjectMember"],
+            vec![admin.as_str()],
+            vec![member.as_str()],
+            vec![saves, reads],
+        ] {
+            let caller = w.sign_in(LIMITED, &roles)?;
+            let answer = w.post(&uri, &caller, body.clone()).await?;
+            assert_eq!(
+                (answer.0, answer.1["message"].as_str()),
+                (StatusCode::NOT_FOUND, Some(not_found)),
+                "{uri} {body} {roles:?}"
+            );
+        }
+        for roles in [
+            vec!["Viewer"],
+            vec![viewer.as_str()],
+            vec![saves_another, reads],
+            vec!["NetworkAdmin"],
+        ] {
+            let caller = w.sign_in(LIMITED, &roles)?;
+            let (status, answer) = w.post(&uri, &caller, body.clone()).await?;
+            let said = answer["message"].as_str().unwrap_or_default();
+            assert!(
+                status == StatusCode::BAD_REQUEST
+                    && said.starts_with("You do not have permission to generate a"),
+                "{uri} {body} {roles:?}: {status} {answer}"
+            );
+        }
     }
     Ok(())
 }
@@ -696,6 +840,7 @@ async fn active_incidents_refuse_a_read_that_reaches_no_project() -> TestResult 
 ou_domain_incidents::twin_tests!(
     ai_drafts_read_the_record_with_the_callers_permissions,
     ai_drafts_answer_who_may_ask_and_what_is_missing,
+    ai_drafts_ask_what_saving_the_draft_asks,
     subscriber_audience_reads_ids_as_node_does,
     subscriber_audience_counts_who_the_pages_tell,
     public_note_reach_counts_the_events_pages,

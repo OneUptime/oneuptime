@@ -31462,7 +31462,7 @@
   "Nobody on the internet can read it": "Ninguém na internet pode lê-lo",
   "Nobody on the internet can write to it": "Ninguém na internet pode gravar nele",
   "Nobody on these policies' first levels can receive this fire drill right now, so it would send nothing. A later level can.": "Ninguém nos primeiros níveis dessas políticas pode receber este simulado agora, então ele não enviaria nada. Um nível seguinte pode.",
-  "Nobody owns this resource, so a Project Owner or Project Admin approves it.": "Ninguém é proprietário deste recurso, então um Proprietário do projeto ou um Administrador do projeto o aprova.",
+  "Nobody owns this resource, so a Project Owner, Project Admin or Cloud Admin approves it.": "Ninguém é proprietário deste recurso, então um Proprietário do projeto, um Administrador do projeto ou um Administrador da nuvem o aprova.",
   "Nobody owns this sensitive store": "Este repositório sensível não tem proprietário",
   "Nobody owns this store yet. An owner gets its issues; owner rules can name owners for every store like it.": "Este repositório ainda não tem proprietário. Um proprietário recebe os problemas dele; regras de proprietário podem definir proprietários para todos os repositórios semelhantes.",
   "Nobody owns this store.": "Ninguém é proprietário deste repositório de dados.",

@@ -18,7 +18,6 @@
 
 use super::actions::{self, Ask};
 use super::code_fix;
-use super::owners::REQUEST_PERMISSIONS;
 use super::runner::Engine;
 use super::summary;
 use crate::shown_image_access::build_pg_service;
@@ -37,24 +36,13 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
-use ou_db_pg::InteractionProps;
+use ou_db_pg::table_permission::{ModelPermissions, CLOUD_COST_RECOMMENDATION, CLOUD_RESOURCE};
+use ou_db_pg::{DatabaseRequestType, InteractionProps};
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
-
-/// Who reads the project's savings: who reads its cloud resources.
-pub const READ_PERMISSIONS: [&str; 8] = [
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "Viewer",
-    "SettingsAdmin",
-    "SettingsMember",
-    "SettingsViewer",
-    "ReadCloudResource",
-];
 
 /// Why a person who may not read or ask for savings is refused.
 pub const ROUTE_REFUSED_MESSAGE: &str =
@@ -68,35 +56,37 @@ const NO_DATABASE: &str =
 /// What a route lets in, and what it refuses while a product is switched off.
 #[derive(Debug, Clone, Copy)]
 struct Gate {
-    /// Who it lets in.
-    permissions: &'static [&'static str],
+    /// The records it is about, and what whoever it lets in may do with them.
+    asks: (ModelPermissions, DatabaseRequestType),
     /// It changes a customer's cloud (or a change of one): refused while Cloud is off.
     changes: bool,
     /// It starts a task in Code: refused while Code is off.
     starts_code_work: bool,
 }
 
-/// A read: the dialog's offer, the strip, a schedule's preview.
+/// A read: the dialog's offer, the strip, a schedule's preview. Who may read the savings
+/// the page lists.
 const READS: Gate = Gate {
-    permissions: &READ_PERMISSIONS,
+    asks: (CLOUD_COST_RECOMMENDATION, DatabaseRequestType::Read),
     changes: false,
     starts_code_work: false,
 };
-/// Approve, dismiss, undo: let in like a read, decided by the change's owners.
+/// Approve, dismiss, undo: who may read the project's cloud resources, decided by the
+/// change's owners.
 const ACTS: Gate = Gate {
-    permissions: &READ_PERMISSIONS,
+    asks: (CLOUD_RESOURCE, DatabaseRequestType::Read),
     changes: true,
     starts_code_work: false,
 };
 /// Apply: who may edit the project's cloud resources.
 const REQUESTS: Gate = Gate {
-    permissions: &REQUEST_PERMISSIONS,
+    asks: (CLOUD_RESOURCE, DatabaseRequestType::Update),
     changes: true,
     starts_code_work: false,
 };
 /// The pull request: as apply, and while Code is on.
 const STARTS_CODE_WORK: Gate = Gate {
-    permissions: &REQUEST_PERMISSIONS,
+    asks: (CLOUD_RESOURCE, DatabaseRequestType::Update),
     changes: true,
     starts_code_work: true,
 };
@@ -181,7 +171,7 @@ impl Entered {
 }
 
 /// Lets a request in as Node's route does: someone signed in, the products it needs on,
-/// a person of the project, who holds one of the route's permissions.
+/// a person of the project, who may do what the route asks.
 async fn enter(
     state: &CoreDomainState,
     headers: &HeaderMap,
@@ -208,7 +198,8 @@ async fn enter(
     if gate.changes {
         assert_credential_can_write(&props)?;
     }
-    assert_permitted_in_project(&props, &project, gate.permissions, ROUTE_REFUSED_MESSAGE)?;
+    let (model, op) = gate.asks;
+    assert_permitted_in_project(&props, &project, &model.names(op), ROUTE_REFUSED_MESSAGE)?;
     let project_id = Uuid::parse_str(&project)
         .map_err(|_| DomainError::BadData(crate::PROJECT_ID_REQUIRED_MESSAGE.to_string()))?;
     let now = DateTime::<Utc>::from_timestamp_millis(

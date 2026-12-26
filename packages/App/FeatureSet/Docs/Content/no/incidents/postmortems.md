@@ -107,7 +107,7 @@ Klikk på **Generate with AI**. Dialogen **Lag etteranalyse med AI** tilbyr en d
 
 Klikk på **Generate with AI** nederst i dialogen. OneUptime AI leser hendelsen (beskrivelsen, rotårsaken og utbedringen, statustidslinjen, de offentlige og private notatene, meldingene i hendelsens Slack- eller Microsoft Teams-kanal og det som ble sagt i [samtalene](/docs/workspace-connections/video-calls#transkripsjoner-av-samtaler)) og skriver etteranalysen etter disposisjonen din. Den settes inn på samme måte som en mal.
 
-Å generere krever at KI er slått på for prosjektet, under **Prosjektinnstillinger → KI → AI-funksjoner**, og en LLM-leverandør: se [LLM-leverandører](/docs/ai/llm-provider). Det krever også rollen Prosjekteier eller Prosjektadministrator, eller en egendefinert rolle med tillatelsen Edit Incident: andre roller kan skrive etteranalysen, men ikke generere den.
+Å generere krever at KI er slått på for prosjektet, under **Prosjektinnstillinger → KI → AI-funksjoner**, og en LLM-leverandør: se [LLM-leverandører](/docs/ai/llm-provider). Det krever også rollen Prosjekteier, Prosjektadministrator, Prosjektmedlem, Hendelsesadministrator eller Hendelsesmedlem, eller en egendefinert rolle med tillatelsen Edit Incident: den som kan skrive etteranalysen, kan også generere den.
 
 ### La OneUptime AI skrive et utkast når en hendelse løses
 
@@ -252,7 +252,7 @@ For en privat hendelse leses oppgaven og pull-forespørselen bare av dem som få
 
 En hendelsesepisode har også en side **Etteranalyse**, under **Undersøkelse**: én gjennomgang for alle hendelsene i episoden. Klikk på **Rediger evaluering** for å skrive den, og på **Lagre endringer** for å lagre den: en episodes etteranalyse skrives i en dialog, ikke sammen, og har verken kommentarer eller versjonshistorikk. **Bruk mal** og **Generate with AI**, på kortet, åpner den dialogen med etteranalysen utfylt, så du kan lese og endre den før du lagrer, og KI leser episoden og medlemshendelsene.
 
-En episodes etteranalyse er bare notatet: den har ingen vedlegg, og ingen statusside viser den. OneUptime AI skriver ikke et utkast av seg selv når en episode løses. Å generere en krever rollen Prosjekteier eller Prosjektadministrator, eller en egendefinert rolle med tillatelsen Edit Incident Episode. Den har heller ingen status, og listen over etteranalyser utelater den.
+En episodes etteranalyse er bare notatet: den har ingen vedlegg, og ingen statusside viser den. OneUptime AI skriver ikke et utkast av seg selv når en episode løses. Å generere en krever rollen Prosjekteier, Prosjektadministrator, Prosjektmedlem, Hendelsesadministrator eller Hendelsesmedlem, eller en egendefinert rolle med tillatelsen Edit Incident Episode. Den har heller ingen status, og listen over etteranalyser utelater den.
 
 Varsler og vedlikeholdshendelser har ingen etteranalyse.
 
@@ -287,7 +287,7 @@ Prosjektet har ennå ingen mal for etteranalyse, eller rollen din kan ikke lese 
 :::
 
 :::details Generate with AI sier at KI er slått av, eller at du mangler tillatelse
-Slå på KI under **Prosjektinnstillinger → KI → AI-funksjoner**. Å generere krever rollen Prosjekteier eller Prosjektadministrator, eller en egendefinert rolle med tillatelsen Edit Incident, også for den som kan redigere etteranalysen.
+Slå på KI under **Prosjektinnstillinger → KI → AI-funksjoner**. Å generere krever rollen Prosjekteier, Prosjektadministrator, Prosjektmedlem, Hendelsesadministrator eller Hendelsesmedlem, eller en egendefinert rolle med tillatelsen Edit Incident.
 :::
 
 :::details Etteranalysen vises ikke på statussiden

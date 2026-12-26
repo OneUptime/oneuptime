@@ -189,6 +189,8 @@ struct SecurityFixture {
     agent_a_key: String,
     agent_hashed_id: String,
     agent_hashed_key: String,
+    /// Who may sign in, and with what.
+    people: Arc<InMemoryAuthResolver>,
 }
 
 /// Saves an OpenAI-compatible provider at `base_url`: `project`'s, or a global one no project
@@ -215,6 +217,7 @@ fn build_fixture() -> SecurityFixture {
     let project_b = Uuid::new_v4().to_string();
 
     let resolver = Arc::new(InMemoryAuthResolver::new("ai-security-jwt-secret"));
+    let people = Arc::clone(&resolver);
     for pid in [&project_a, &project_b] {
         resolver.add_project(ProjectAuthState {
             project_id: pid.clone(),
@@ -439,6 +442,7 @@ fn build_fixture() -> SecurityFixture {
         agent_a_key,
         agent_hashed_id,
         agent_hashed_key,
+        people,
     }
 }
 
@@ -1529,9 +1533,59 @@ async fn security_case_triage_and_response_enforce_tenant_isolation() -> TestRes
     Ok(())
 }
 
-/// The AI connection test and read-now routes check the caller as Node does (a signed-in
-/// member, Project Owner or Admin) before anything is tested, read or queued; settings the form
-/// can fix are the test's answer, and a store that holds no connection says so.
+/// Whoever may change an AI connection tests it and reads it now (#18827): the Admin of LLM
+/// Observability as a Project Owner or Admin does, but no lower level and no other product's.
+#[tokio::test]
+async fn an_llm_observability_admin_tests_and_reads_ai_connections() -> TestResult {
+    let f = build_fixture();
+    let connection =
+        "/api/llm-observability-connection/00000000-0000-4000-8000-000000000001/read-now";
+    for (role, may) in [
+        ("ProjectAdmin", true),
+        ("LlmObservabilityAdmin", true),
+        ("LlmObservabilityViewer", false),
+        ("ProjectMember", false),
+        ("TelemetryAdmin", false),
+        ("NetworkAdmin", false),
+    ] {
+        let user_id = Uuid::new_v4().to_string();
+        f.people.set_user_tenant_permissions(
+            user_id.clone(),
+            f.project_a.clone(),
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: vec![UserPermission::allow(role)],
+            },
+            vec![],
+        );
+        let bearer = format!(
+            "Bearer {}",
+            f.people.sign_user_jwt(&UserSessionClaims {
+                user_id,
+                session_id: None,
+                is_master_admin: false,
+                exp: Some(Utc::now().timestamp() + 3600),
+            })?
+        );
+        let person = [
+            ("authorization", bearer.as_str()),
+            ("projectid", f.project_a.as_str()),
+        ];
+        // The key is of the wrong kind: the answer says so, and nobody is asked.
+        let body =
+            json!({"provider": "openai", "config": {}, "secrets": {"adminKey": "sk-proj-abc"}});
+        for uri in ["/api/llm-observability-connection/test", connection] {
+            let (_, resp) = send(&f.app, Method::POST, uri, &person, Some(body.clone())).await?;
+            let is_refused = resp["message"] == "Project Owners, Project Admins and LLM Observability Admins can test and read AI connections.";
+            assert_eq!(is_refused, !may, "{uri} as {role}: {resp}");
+        }
+    }
+    Ok(())
+}
+
+/// The AI connection test and read-now routes check the caller, a signed-in member who may
+/// change AI connections, before anything is tested, read or queued; settings the form can fix
+/// are the test's answer, and a store that holds no connection says so.
 #[tokio::test]
 async fn ai_connection_test_and_read_now_refuse_after_checking_the_caller() -> TestResult {
     let f = build_fixture();

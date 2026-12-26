@@ -31462,7 +31462,7 @@
   "Nobody on the internet can read it": "Ingen på internettet kan læse det",
   "Nobody on the internet can write to it": "Ingen på internettet kan skrive til det",
   "Nobody on these policies' first levels can receive this fire drill right now, so it would send nothing. A later level can.": "Ingen på disse politikkers første niveauer kan modtage denne beredskabsøvelse lige nu, så den ville ikke sende noget. Et senere niveau kan.",
-  "Nobody owns this resource, so a Project Owner or Project Admin approves it.": "Ingen ejer denne ressource, så en Projektejer eller Projektadministrator godkender den.",
+  "Nobody owns this resource, so a Project Owner, Project Admin or Cloud Admin approves it.": "Ingen ejer denne ressource, så en Projektejer, Projektadministrator eller Cloudadministrator godkender den.",
   "Nobody owns this sensitive store": "Ingen ejer dette følsomme datalager",
   "Nobody owns this store yet. An owner gets its issues; owner rules can name owners for every store like it.": "Ingen ejer dette datalager endnu. En ejer får dets problemer; ejerregler kan angive ejere for alle lignende datalagre.",
   "Nobody owns this store.": "Ingen ejer dette datalager.",

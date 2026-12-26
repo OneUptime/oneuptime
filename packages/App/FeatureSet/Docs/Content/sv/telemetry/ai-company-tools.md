@@ -29,7 +29,7 @@ Chattarna kommer in på samma sätt som dina appars AI-anrop, så scrub-regler, 
 
 ## Innan du börjar
 
-- Rollen Projektägare eller Projektadministratör. Bara de kan ansluta, ändra eller ta bort ett verktyg.
+- Rollen Projektägare, Projektadministratör eller AI-/LLM-administratör. Bara de kan ansluta, ändra eller ta bort ett verktyg.
 - En administratör av verktyget som skapar inloggningsuppgifterna: varje verktygs avsnitt nedan säger vem.
 - Dina medarbetare informerade, och svaret från er juridiska avdelning eller HR.
 
@@ -139,7 +139,7 @@ För Copilot ger du administratörsmedgivande för appens Graph-behörigheter, o
 :::
 
 :::details Någon kan inte se konversationerna
-**Vem som kan läsa konversationer** är satt till **Projektägare och Projektadministratörer**. En Projektägare eller Projektadministratör kan ändra det med **Redigera** på anslutningens rad.
+**Vem som kan läsa konversationer** är satt till **Projektägare och Projektadministratörer**. En Projektägare, Projektadministratör eller AI-/LLM-administratör kan ändra det med **Redigera** på anslutningens rad.
 :::
 
 :::details Konversationerna visar vem som frågade, men inga ord
