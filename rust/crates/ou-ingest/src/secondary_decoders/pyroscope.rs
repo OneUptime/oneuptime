@@ -497,7 +497,10 @@ pub fn decode_pyroscope_profile(
         ));
     }
 
-    let mut res_attrs = vec![kv_str("service.name", service_name)];
+    let mut res_attrs = vec![
+        kv_str("service.name", service_name),
+        kv_str("telemetry.sdk.name", "pyroscope"),
+    ];
     if !spy_name.trim().is_empty() {
         res_attrs.push(kv_str("pyroscope.spy", spy_name));
     }
@@ -563,8 +566,10 @@ fn wrap_pyroscope_profile(
                 dropped_attributes_count: 0,
             }),
             scope_profiles: vec![ScopeProfiles {
+                // As the Node server named it: a filter finds older profiles and new ones.
                 scope: Some(InstrumentationScope {
-                    name: "oneuptime-pyroscope".to_string(),
+                    name: "pyroscope".to_string(),
+                    version: "1.0.0".to_string(),
                     ..InstrumentationScope::default()
                 }),
                 profiles: vec![profile],
