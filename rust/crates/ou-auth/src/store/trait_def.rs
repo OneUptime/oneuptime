@@ -619,6 +619,15 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         &self,
         user: PrivateUserRecord,
     ) -> Result<PrivateUserRecord, AuthError>;
+    /// Whom an identity provider of `resource` signs in there as `email`: the private user of
+    /// that address or, for somebody new, one added as single sign-on's (`isSsoUser`), who has
+    /// no password and is sent no invitation. Added once, however many of their sign-ins come at
+    /// the same moment.
+    async fn private_user_of_provider(
+        &self,
+        resource: &PrivateResourceConfig,
+        email: &str,
+    ) -> Result<PrivateUserRecord, AuthError>;
     /// Keeps the hash of the token of a `link` made for the private user `user_id` of `kind`,
     /// in place of the last such link, and answers them as they are now. Nothing else is
     /// written: a password they set meanwhile stays. `None` when they were deleted meanwhile.

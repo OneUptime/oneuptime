@@ -450,6 +450,13 @@ impl IdentityStore for MinimalTraitStore {
     ) -> Result<PrivateUserRecord, AuthError> {
         self.0.upsert_private_user(user).await
     }
+    async fn private_user_of_provider(
+        &self,
+        resource: &PrivateResourceConfig,
+        email: &str,
+    ) -> Result<PrivateUserRecord, AuthError> {
+        self.0.private_user_of_provider(resource, email).await
+    }
     async fn keep_private_user_link(
         &self,
         kind: PrivateResourceKind,

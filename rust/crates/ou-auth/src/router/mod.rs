@@ -118,18 +118,19 @@ use crate::request_origin::{
 };
 use crate::request_transport::request_cookie_protocol;
 use crate::saml::{
-    create_saml_request_url, decode_message_base64, encode_uri_component, filter_project_teams,
-    is_usable_single_logout_url, verify_saml_response, GlobalSsoAttachment, GlobalSsoProvisioning,
-    ProjectSsoGateOutcome, ProjectSsoGateReason, ProjectSsoGateUser, ProjectSsoIdentityBinding,
-    ProjectSsoSignInGate, SamlAssertionOneTimeUse, SamlLogoutMessageKind, SamlProviderKind,
-    SamlServiceProvider, SamlSingleLogout, SsoTeamMembershipOutcome,
-    PROJECT_SSO_CONFIRMATION_REQUIRED_ERROR, PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE,
-    PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE, PROJECT_SSO_IDENTITY_MISMATCH_ERROR,
-    PROJECT_SSO_SIGN_IN_REFUSED_ERROR, PROJECT_SSO_SIGN_IN_REFUSED_TITLE,
-    SAML_SIGN_OUT_NOT_CONFIRMED_MESSAGE, SAML_SIGN_OUT_NOT_CONFIRMED_TITLE,
-    SAML_SIGN_OUT_NOT_SET_UP_MESSAGE, SAML_SIGN_OUT_NOT_SET_UP_TITLE,
-    SAML_SIGN_OUT_REQUEST_REFUSED_MESSAGE, SAML_SIGN_OUT_REQUEST_REFUSED_TITLE,
-    SAML_STATUS_REQUESTER, SAML_STATUS_RESPONDER, SAML_STATUS_SUCCESS,
+    create_saml_request_url, cut_to_account_name, decode_message_base64, encode_uri_component,
+    filter_project_teams, is_usable_single_logout_url, verify_saml_response, GlobalSsoAttachment,
+    GlobalSsoProvisioning, ProjectSsoGateOutcome, ProjectSsoGateReason, ProjectSsoGateUser,
+    ProjectSsoIdentityBinding, ProjectSsoSignInGate, SamlAssertionOneTimeUse,
+    SamlLogoutMessageKind, SamlProviderKind, SamlServiceProvider, SamlSingleLogout,
+    SsoTeamMembershipOutcome, PROJECT_SSO_CONFIRMATION_REQUIRED_ERROR,
+    PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE, PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE,
+    PROJECT_SSO_IDENTITY_MISMATCH_ERROR, PROJECT_SSO_SIGN_IN_REFUSED_ERROR,
+    PROJECT_SSO_SIGN_IN_REFUSED_TITLE, SAML_SIGN_OUT_NOT_CONFIRMED_MESSAGE,
+    SAML_SIGN_OUT_NOT_CONFIRMED_TITLE, SAML_SIGN_OUT_NOT_SET_UP_MESSAGE,
+    SAML_SIGN_OUT_NOT_SET_UP_TITLE, SAML_SIGN_OUT_REQUEST_REFUSED_MESSAGE,
+    SAML_SIGN_OUT_REQUEST_REFUSED_TITLE, SAML_STATUS_REQUESTER, SAML_STATUS_RESPONDER,
+    SAML_STATUS_SUCCESS,
 };
 use crate::second_step;
 use crate::server_sending::{

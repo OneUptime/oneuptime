@@ -242,7 +242,7 @@ pub async fn finish_on_page(
 }
 
 /// A project OIDC provider at `DISCOVERY`, as its administrator set it up.
-fn project_provider(issuer_url: &str) -> OidcProviderConfig {
+pub fn project_provider(issuer_url: &str) -> OidcProviderConfig {
     OidcProviderConfig {
         id: Uuid::new_v4().to_string(),
         owner_id: Some(PROJECT.to_string()),
