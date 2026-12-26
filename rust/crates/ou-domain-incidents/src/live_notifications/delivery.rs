@@ -36,6 +36,7 @@ use ou_notifications::custom_channel::{
     CustomChannelReference, CustomChannelTestInput,
 };
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::installation_brand;
 use ou_notifications::messaging_push::PushDeliveryLevel;
 use ou_notifications::push_receipts::{ExpoPushReceiptQueue, PendingExpoPushReceipt};
 use ou_notifications::push_support::{
@@ -285,6 +286,10 @@ impl LiveNotificationDispatcher {
             ),
         };
 
+        // Named here already, so that its log says what is sent.
+        let brand = installation_brand();
+        let (push_title, push_body) = (brand.text(&push_title), brand.text(&push_body));
+
         let (entity_type, entity_id, event_type_key, title_field) = if page.is_test_page {
             (
                 "test-page",
@@ -530,6 +535,9 @@ impl LiveNotificationDispatcher {
     ) -> Result<String, NotSent> {
         let short_ack = self.create_short_link(&ctx.ack_link).await;
         let short_pass = self.create_short_link(&ctx.pass_on_link).await;
+        let brand = installation_brand();
+        let product = escape_html(brand.name());
+        let title = escape_html(&brand.text(ctx.clean_title));
         let html = match ctx.facts {
             Some(facts) => facts.words(ctx.content).telegram_html(&PageLinks {
                 view: &ctx.view_link,
@@ -537,15 +545,13 @@ impl LiveNotificationDispatcher {
                 escalate: &short_pass,
             }),
             None if ctx.page.is_test_page => format!(
-                "<b>[TEST] OneUptime On-Call Test Page</b>\n\nProject: {}\n{}\n\n<a href=\"{}\">Acknowledge test page</a>",
+                "<b>[TEST] {product} On-Call Test Page</b>\n\nProject: {}\n{title}\n\n<a href=\"{}\">Acknowledge test page</a>",
                 escape_html(&ctx.content.project_name),
-                escape_html(ctx.clean_title),
                 escape_html(&short_ack),
             ),
             None => format!(
-                "🚨 <b>OneUptime On-Call Page</b>\n\nProject: {}\n{}\n\n<a href=\"{}\">Acknowledge</a> | <a href=\"{}\">Escalate</a>",
+                "🚨 <b>{product} On-Call Page</b>\n\nProject: {}\n{title}\n\n<a href=\"{}\">Acknowledge</a> | <a href=\"{}\">Escalate</a>",
                 escape_html(&ctx.content.project_name),
-                escape_html(ctx.clean_title),
                 escape_html(&short_ack),
                 escape_html(&short_pass)
             ),
@@ -641,15 +647,18 @@ impl LiveNotificationDispatcher {
             } else {
                 format!("[Acknowledge]({short_ack}) | [Escalate]({short_pass})")
             };
+            let brand = installation_brand();
+            let heading = brand.text("OneUptime On-Call Page");
             let markdown = format!(
-                "🚨 **OneUptime On-Call Page** ({})\n\n{}\n\n{answers}",
-                ctx.content.project_name, ctx.clean_title
+                "🚨 **{heading}** ({})\n\n{}\n\n{answers}",
+                ctx.content.project_name,
+                brand.text(ctx.clean_title)
             );
             ctx.channel_dispatcher
                 .send_workspace_dm(
                     platform,
                     &target.destination,
-                    "OneUptime On-Call Page",
+                    &heading,
                     &markdown,
                     &ctx.about,
                 )

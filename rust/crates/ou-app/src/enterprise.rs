@@ -257,6 +257,12 @@ pub trait EnterpriseModule: Send + Sync + fmt::Debug {
         None
     }
 
+    /// The same from what is already in memory, for the text messages, calls and push messages
+    /// that ask as they go out: `None` as well while nothing is read.
+    fn held_product_branding(&self) -> Option<ProductBranding> {
+        None
+    }
+
     /// Whether the installation's license lets it show its own name and logo right now
     /// (Node's `WhiteLabelEntitlement.isWhiteLabelAllowed`). A license may end, or be renewed,
     /// while the server runs, so every email asks again.

@@ -1,5 +1,7 @@
 //! The settings one SMS or call goes out on, through a provider that is not Twilio.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -10,6 +12,7 @@ use super::{
     TwimlStep, TWILIO_CALLBACK_RETRY_FRAGMENT,
 };
 use crate::delivery_reports::with_provider_config;
+use crate::installation_brand::InstallationBrand;
 use crate::router::alt_callbacks::{alt_provider_status_callback_url, pressed_key_url};
 use crate::smpp_snpp::{SmppSettings, SnppSettings, DEFAULT_SMPP_PORT, DEFAULT_SNPP_PORT};
 
@@ -36,6 +39,15 @@ pub struct AlternativeCallGather {
 }
 
 impl AlternativeCallGather {
+    /// The question with the installation's name in what it says.
+    pub(crate) fn in_the_name_of(mut self, brand: &InstallationBrand) -> Self {
+        let said = [&mut self.intro_message, &mut self.no_input_message];
+        for said in said.into_iter().flatten() {
+            *said = brand.text(said).into_owned();
+        }
+        self
+    }
+
     /// The question a call that says `steps` asks, when it waits for a key.
     pub fn of(steps: &[TwimlStep]) -> Option<Self> {
         steps.iter().find_map(|step| match step {
@@ -432,6 +444,21 @@ impl AlternativeProviderConfig {
         }
         self.call_id = Some(log_id);
         self
+    }
+
+    /// These settings with the installation's name in all that they have a call say.
+    pub(super) fn in_the_name_of(&self, brand: &InstallationBrand) -> Cow<'_, Self> {
+        let says_nothing = self.dtmf_gather.is_none() && self.about.in_language.is_none();
+        if says_nothing || brand.product_name.is_none() {
+            return Cow::Borrowed(self);
+        }
+        let mut named = self.clone();
+        let asked = named.dtmf_gather.take();
+        named.dtmf_gather = asked.map(|asked| asked.in_the_name_of(brand));
+        if let Some(call) = &mut named.about.in_language {
+            call.message = brand.text(&call.message).into_owned();
+        }
+        Cow::Owned(named)
     }
 
     /// The account messages go out on, by a name of its own.

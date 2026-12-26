@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use super::handlers::{signed_by_provider, signed_by_sinch, ProviderRequest};
 use super::parse_telephony_provider_kind;
+use crate::installation_brand::installation_brand;
 use crate::on_call_answers::{AfterKey, KeyPress};
 use crate::router::call_keypad::{CALL_WRONG_KEY_ASKS, WRONG_KEYS_QUERY_PARAM};
 use crate::router::stores::CallLogCallbackRecord;
@@ -188,6 +189,7 @@ fn say(
     after: &AfterKey,
 ) -> Response {
     let query = uri.query().unwrap_or_default();
+    let brand = installation_brand();
     let question = after.asked_again.as_ref().map(|again| {
         let mut answers = form_urlencoded::Serializer::new(String::new());
         for (name, value) in form_urlencoded::parse(query.as_bytes()) {
@@ -200,13 +202,13 @@ fn say(
         let path = rewrite_twilio_public_path(uri.path());
         AlternativeCallGather {
             action_url: Some(format!("{base}{path}?{}", answers.finish())),
-            ..again.question.clone()
+            ..again.question.clone().in_the_name_of(&brand)
         }
     });
     let voice = query_value(query, VOICE_PARAM);
     let language = query_value(query, LANGUAGE_PARAM);
     let script = CallScript {
-        said: &after.said,
+        said: &brand.text(&after.said),
         question: question.as_ref(),
         voice: voice.as_deref(),
         language: language.as_deref(),

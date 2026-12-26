@@ -12,6 +12,7 @@ use axum::http::{Request, StatusCode};
 use axum::Router;
 use ou_notifications::chat_ai::{ChatAiAnswer, ChatAiAnswerer, ChatAiOutcome, ChatAiRequest};
 use ou_notifications::router::NotificationRouterState;
+use ou_notifications::{set_installation_brand, InstallationBrand};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -221,6 +222,33 @@ async fn a_mention_and_a_personal_chat_are_answered_once() -> TestResult {
     let stranger = teams.message("aad-stranger", PERSONAL_CHAT, "personal", "what is down?");
     teams.deliver(&stranger).await?;
     assert_eq!(teams.once_written(written + 1).await, ASKED.repeat(6));
+    Ok(())
+}
+
+/// On an installation with a name of its own, its help and what stands under an answer name it.
+#[tokio::test]
+async fn the_bot_goes_by_the_installation_s_name() -> TestResult {
+    let (_db, teams) = ou_testkit::or_skip!(teams().await?);
+    let mut written = 0;
+    for (own, name) in [(None, "OneUptime"), (Some("Acme Ops"), "Acme Ops")] {
+        set_installation_brand(Arc::new(move || InstallationBrand {
+            product_name: own.map(str::to_owned),
+            ..InstallationBrand::default()
+        }));
+        for (typed, wrote, says) in [
+            ("help", 1, format!("a question for {name} AI too")),
+            ("what is down?", 2, format!("Written by {name} AI, which")),
+        ] {
+            let message = teams.message(RESPONDER_TEAMS, PERSONAL_CHAT, "personal", typed);
+            teams.deliver(&message).await?;
+            written += wrote;
+            teams.once_written(written).await;
+            let answers = teams.connector.requests();
+            let answer = answers.last().ok_or("no answer")?;
+            let answer = String::from_utf8_lossy(&answer.body);
+            assert!(answer.contains(&says), "{says}: {answer}");
+        }
+    }
     Ok(())
 }
 
