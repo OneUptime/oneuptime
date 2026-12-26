@@ -226,7 +226,7 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 
 在 OneUptime 專案中，建立監看該運算式的 [指標監測器](/docs/monitor/metrics-monitor)，省略選擇器，並把它的比較移到 **何時發出警示**。
 
-A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+OneUptime 專案中沒有 `pod` 標籤。運算式依它分組的地方，請改寫為 `resource_k8s_pod_name`，在 Kubernetes 之外則寫 `resource_host_name`，這樣每個處理程序都會有自己的警示。
 
 ### OneUptimeCriticalJobFailing
 
