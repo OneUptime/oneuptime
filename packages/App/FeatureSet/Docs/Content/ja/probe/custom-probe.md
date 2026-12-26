@@ -598,10 +598,10 @@ Docker Engine 27 以降は、ネットワーク用の IPv6 サブネットを選
 | `PROBE_HOST_IP_ADDRESSES` | なし | ホストのネットワークを使わないプローブのための、カンマ区切りのホストの IP アドレス。チェックインのたびにプローブ自身のアドレスと並べて送られます。 [プローブを実行する](#プローブを実行する) を参照してください。 |
 | `PROBE_INGEST_BATCH_SIZE` | `50` | プローブが1回のバッチリクエストでOneUptimeにまとめて送信するチェック結果の最大件数（1〜200）。 |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | プローブが途中バッチを送信するまでの最大待機時間（ミリ秒、0〜10000）。 |
-| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptimeが混雑している間にプローブのメモリに保持する未送信チェック結果の最大件数（1〜50000）。 |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptimeが混雑している間にプローブのメモリに保持する未送信チェック結果の最大件数（1〜50000）。合計で最大256 MBを使用します。 |
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | プローブが1回のバッチリクエストでOneUptimeにまとめて送信するネットワーク機器ポーリング結果の最大件数（1〜100）。 |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | プローブがネットワーク機器ポーリング結果の途中バッチを送信するまでの最大待機時間（ミリ秒、0〜10000）。 |
-| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptimeが混雑している間にプローブのメモリに保持する未送信ネットワーク機器ポーリング結果の最大件数（1〜20000）。 |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptimeが混雑している間にプローブのメモリに保持する未送信ネットワーク機器ポーリング結果の最大件数（1〜20000）。合計で最大256 MBを使用します。 |
 | `PROBE_SEND_RECENT_LOGS` | `true` | `false` にすると、プローブがログに記録した警告とエラー、OneUptime に接続できなかった時点、起動時の設定を、チェックインで一切送りません。それらはプローブ自身のログに残ります。 [チェックイン時にプローブが送るもの](#チェックイン時にプローブが送るもの) を参照してください。 |
 
 セルフホストの OneUptime が動かすプローブでは、`PROBE_SEND_RECENT_LOGS` は、Docker Compose なら `config.env` の `GLOBAL_PROBE_1_SEND_RECENT_LOGS`（`GLOBAL_PROBE_2_NAME` で名前を付けたプローブでは `GLOBAL_PROBE_2_SEND_RECENT_LOGS`）、Helm チャートなら値の `probes.<name>.sendRecentLogs` です。

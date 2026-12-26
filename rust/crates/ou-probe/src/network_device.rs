@@ -4,7 +4,7 @@
 //! - `packages/Probe/Jobs/NetworkDevice/FetchDiagnostics.ts`
 //! - `packages/Probe/Utils/NetworkDevice/NetworkDeviceResponseBatcher.ts`
 
-use crate::batcher::{is_retryable_client_error, NETWORK_DEVICE_BATCHES};
+use crate::batcher::{is_retryable_client_error, MAX_QUEUED_BYTES, NETWORK_DEVICE_BATCHES};
 use crate::client::{ProbeApiClient, ProbeClientError};
 use crate::config::ProbeConfig;
 use crate::monitors::snmp::{poll_snmp_monitor, walk_oid_tree, SnmpPollConfig, SnmpWalkRequest};
@@ -624,22 +624,20 @@ impl NetworkDeviceResponseBatcher {
         let device_id = report.network_device_id.clone();
         let payload = serde_json::to_value(&report)
             .map_err(|e| format!("failed to serialize device poll report: {e}"))?;
-        let estimated_bytes = serde_json::to_vec(&payload)
-            .map(|v| v.len())
-            .unwrap_or(512)
-            .min(self.config.max_batch_bytes);
+        let estimated_bytes = serde_json::to_vec(&payload).map(|v| v.len()).unwrap_or(512);
 
         let (tx, rx) = oneshot::channel();
         let trigger_now;
         let spawn_timer;
         {
             let mut guard = self.state.lock();
-            if guard.items.len() >= self.config.max_queue_size {
+            let pending = guard.items.len();
+            let bytes = guard.queued_bytes.saturating_add(estimated_bytes);
+            if pending >= self.config.max_queue_size || pending > 0 && bytes > MAX_QUEUED_BYTES {
                 self.dropped_count.fetch_add(1, Ordering::Relaxed);
                 NETWORK_DEVICE_BATCHES.dropped(1, "queue_full");
                 return Err(format!(
-                    "Reporting the poll of network device {device_id} to OneUptime failed: Network device poll ingest buffer is full ({} pending reports)",
-                    self.config.max_queue_size
+                    "Reporting the poll of network device {device_id} to OneUptime failed: Network device poll ingest buffer is full ({pending} pending reports)"
                 ));
             }
             let was_empty = guard.items.is_empty();
@@ -649,7 +647,7 @@ impl NetworkDeviceResponseBatcher {
                 estimated_bytes,
                 tx,
             });
-            guard.queued_bytes = guard.queued_bytes.saturating_add(estimated_bytes);
+            guard.queued_bytes = bytes;
             trigger_now = self.config.flush_interval.is_zero()
                 || guard.items.len() >= self.config.batch_size
                 || guard.queued_bytes >= self.config.max_batch_bytes;
