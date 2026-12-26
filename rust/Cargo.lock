@@ -267,6 +267,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "async-native-tls"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37dd6b179962fe4048a6f81d4c0d7ed419a21fdf49204b4c6b04971693358e79"
+dependencies = [
+ "futures-util",
+ "native-tls",
+ "thiserror",
+ "url",
+]
+
+[[package]]
 name = "async-trait"
 version = "0.1.92"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5180,6 +5192,7 @@ dependencies = [
  "hyper-util",
  "md-5 0.10.6",
  "mongodb",
+ "native-tls",
  "ou-config",
  "ou-data-classifier",
  "ou-data-source-reader",
@@ -5197,6 +5210,7 @@ dependencies = [
  "ou-security-connectors",
  "ou-sqlx",
  "ou-testkit",
+ "ou-tls",
  "parking_lot",
  "percent-encoding",
  "quick-xml",
@@ -5223,7 +5237,6 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
- "webpki-roots 0.26.11",
  "x509-parser",
 ]
 
@@ -5689,6 +5702,7 @@ dependencies = [
  "openssl",
  "ou-tls",
  "parking_lot",
+ "rustls-native-certs",
  "tempfile",
  "thiserror",
  "tokio",
@@ -7757,6 +7771,7 @@ version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e07324791de2bdaed058af4aa433a0b5ec5c0beac407a9797419c19805df2415"
 dependencies = [
+ "async-native-tls",
  "async-trait",
  "asynchronous-codec",
  "byteorder",
@@ -7773,14 +7788,10 @@ dependencies = [
  "once_cell",
  "pin-project-lite",
  "pretty-hex",
- "rustls-native-certs",
  "rustls-pki-types",
- "rustls-webpki",
  "secrecy",
  "thiserror",
  "tiberius-macros",
- "tokio-rustls",
- "tokio-util",
  "tracing",
  "uuid",
  "zeroize",

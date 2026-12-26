@@ -284,7 +284,8 @@ impl From<Connector> for TlsConnector {
     }
 }
 
-/// The outbound proxies the environment names, which reqwest goes through by itself.
+/// The outbound proxies the environment names: those reqwest goes through by itself, and those of
+/// a probe's own settings.
 pub fn proxies_of_the_environment() -> Vec<String> {
     [
         "HTTPS_PROXY",
@@ -293,6 +294,8 @@ pub fn proxies_of_the_environment() -> Vec<String> {
         "http_proxy",
         "ALL_PROXY",
         "all_proxy",
+        "HTTPS_PROXY_URL",
+        "HTTP_PROXY_URL",
     ]
     .iter()
     .filter_map(|variable| std::env::var(variable).ok())

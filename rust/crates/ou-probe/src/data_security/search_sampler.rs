@@ -4,7 +4,7 @@ use super::sql_sampler::push_warning;
 use super::*;
 use ou_config::TextRoom;
 use ou_data_classifier::index_mapping::{MappedFields, MappingRules};
-use ou_http_kit::{read_answer, PinnedRequestError};
+use ou_http_kit::{read_answer, trusting_only, PinnedRequestError};
 
 // ============================================================================
 // Search Cluster Sampler (`SearchStoreConnection`, `SearchEndpointCheck`,
@@ -899,14 +899,17 @@ fn build_search_http_client(
     secrets: &[String],
 ) -> Result<Client, String> {
     let clean = |err: &str| sanitize_error_message(err, secrets);
-    let mut builder = trusted_cas.trusted_by(Client::builder());
+    let mut builder = match &connection.ca_certificate_pem {
+        // Its own CA alone, as Node's client given one.
+        Some(pem) => {
+            Certificate::from_pem(pem.as_bytes())
+                .map_err(|e| format!("Could not read the connection: {}", clean(&e.to_string())))?;
+            trusting_only(Client::builder(), pem.as_bytes())
+        }
+        None => trusted_cas.trusted_by(Client::builder()),
+    };
     if connection.danger_accept_invalid_certs {
         builder = builder.danger_accept_invalid_certs(true);
-    }
-    if let Some(ref pem) = connection.ca_certificate_pem {
-        let cert = Certificate::from_pem(pem.as_bytes())
-            .map_err(|e| format!("Could not read the connection: {}", clean(&e.to_string())))?;
-        builder = builder.add_root_certificate(cert);
     }
     builder
         .redirect(reqwest::redirect::Policy::none())

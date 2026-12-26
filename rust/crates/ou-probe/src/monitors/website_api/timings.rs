@@ -2,9 +2,6 @@
 
 use crate::wire::HttpPhaseTimings;
 use parking_lot::Mutex;
-use rustls::client::{ClientSessionStore, Tls12ClientSessionValue, Tls13ClientSessionValue};
-use rustls::pki_types::ServerName;
-use rustls::NamedGroup;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -21,8 +18,7 @@ struct Moments {
 }
 
 /// Notes the moments of the connection a request is sent over, which the HTTP client does not
-/// tell: it is a layer around the client's connecting, and the session store of its TLS, which
-/// is asked for a saved session as a handshake begins. It keeps none: a check connects anew.
+/// tell: it is a layer around the client's connecting, and is told of the TLS handshake.
 #[derive(Debug, Clone, Default)]
 pub(super) struct ConnectClock(Arc<Mutex<Moments>>);
 
@@ -69,39 +65,10 @@ where
     }
 }
 
-impl ClientSessionStore for ConnectClock {
-    fn set_kx_hint(&self, _server_name: ServerName<'static>, _group: NamedGroup) {}
-
-    fn kx_hint(&self, _server_name: &ServerName<'_>) -> Option<NamedGroup> {
-        None
-    }
-
-    fn set_tls12_session(
-        &self,
-        _server_name: ServerName<'static>,
-        _session: Tls12ClientSessionValue,
-    ) {
-    }
-
-    fn tls12_session(&self, _server_name: &ServerName<'_>) -> Option<Tls12ClientSessionValue> {
-        None
-    }
-
-    fn remove_tls12_session(&self, _server_name: &ServerName<'static>) {}
-
-    fn insert_tls13_ticket(
-        &self,
-        _server_name: ServerName<'static>,
-        _ticket: Tls13ClientSessionValue,
-    ) {
-    }
-
-    fn take_tls13_ticket(
-        &self,
-        _server_name: &ServerName<'static>,
-    ) -> Option<Tls13ClientSessionValue> {
-        self.0.lock().handshake_began = Some(Instant::now());
-        None
+impl ConnectClock {
+    /// Notes that a TLS handshake ended now, and took `took`.
+    pub(super) fn handshake_done(&self, took: Duration) {
+        self.0.lock().handshake_began = Instant::now().checked_sub(took);
     }
 }
 

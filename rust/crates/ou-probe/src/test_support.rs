@@ -415,10 +415,18 @@ pub(crate) async fn spawn_changing_collector(
 /// so a new connection attempt hangs until the caller gives up. Keep both values alive.
 pub(crate) async fn saturated_listener(
 ) -> std::io::Result<(tokio::net::TcpListener, tokio::net::TcpStream)> {
+    saturated_listener_on(std::net::Ipv4Addr::LOCALHOST).await
+}
+
+/// [`saturated_listener`] on `address`, which may stand for all of this machine's.
+pub(crate) async fn saturated_listener_on(
+    address: std::net::Ipv4Addr,
+) -> std::io::Result<(tokio::net::TcpListener, tokio::net::TcpStream)> {
     let socket = tokio::net::TcpSocket::new_v4()?;
-    socket.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))?;
+    socket.bind(std::net::SocketAddr::from((address, 0)))?;
     let listener = socket.listen(0)?;
-    let queued = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
+    let port = listener.local_addr()?.port();
+    let queued = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await?;
     Ok((listener, queued))
 }
 
@@ -487,6 +495,15 @@ pub(crate) fn loopback_ssrf_policy() -> ou_http_kit::SsrfPolicy {
             .collect(),
         ..ou_http_kit::SsrfPolicy::default()
     }
+}
+
+/// A policy that lets checks reach this machine by its name too: `localhost` may be either
+/// loopback address.
+pub(crate) fn localhost_policy() -> ou_http_kit::SsrfPolicy {
+    let mut policy = loopback_ssrf_policy();
+    let this_machine = ou_http_kit::AllowlistEntry::parse("localhost");
+    policy.allowlist.extend(this_machine);
+    policy
 }
 
 /// A raw fake's task: resolves to the request bytes it read.

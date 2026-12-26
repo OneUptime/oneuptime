@@ -178,7 +178,11 @@ impl SqlSamplerSession {
                     cfg.trust_cert();
                 }
                 let client = tokio::time::timeout(CONNECT_TIMEOUT, async {
-                    let tcp = TcpStream::connect((host_only, parsed.port))
+                    let addresses: Vec<SocketAddr> = lookup_host((host_only, parsed.port))
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .collect();
+                    let tcp = connect_to_one_of(&addresses)
                         .await
                         .map_err(|e| e.to_string())?;
                     let _ = tcp.set_nodelay(true);

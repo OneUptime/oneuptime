@@ -1,197 +1,49 @@
 use super::*;
 use crate::monitors::network::HostResolver;
-use crate::test_support::self_signed_localhost_leaf;
-use aes::cipher::BlockEncrypt;
 use async_trait::async_trait;
-use base64::engine::general_purpose::STANDARD;
+use ou_tls::testing::{Certificate, Server, Speaks, Wanted};
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio_rustls::TlsAcceptor;
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
-fn aes_cbc_encrypt_test(key: &[u8], iv: &[u8; 16], plaintext: &[u8]) -> Vec<u8> {
-    let pad = 16 - (plaintext.len() % 16);
-    let mut padded = plaintext.to_vec();
-    padded.resize(plaintext.len() + pad, pad as u8);
-    let mut out = Vec::with_capacity(padded.len());
-    let mut prev = *iv;
-    for chunk in padded.as_chunks::<16>().0 {
-        let mut block = [0u8; 16];
-        for i in 0..16 {
-            block[i] = chunk[i] ^ prev[i];
-        }
-        let blk = aes::Block::from_mut_slice(&mut block);
-        match key.len() {
-            16 => Aes128::new_from_slice(key)
-                .map(|c| c.encrypt_block(blk))
-                .unwrap_or(()),
-            24 => Aes192::new_from_slice(key)
-                .map(|c| c.encrypt_block(blk))
-                .unwrap_or(()),
-            32 => Aes256::new_from_slice(key)
-                .map(|c| c.encrypt_block(blk))
-                .unwrap_or(()),
-            _ => {}
-        }
-        prev = block;
-        out.extend_from_slice(&block);
-    }
-    out
-}
-
-fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = vec![tag];
-    if body.len() < 0x80 {
-        out.push(body.len() as u8);
-    } else if body.len() <= 0xFF {
-        out.push(0x81);
-        out.push(body.len() as u8);
-    } else {
-        out.push(0x82);
-        out.push((body.len() >> 8) as u8);
-        out.push((body.len() & 0xFF) as u8);
-    }
-    out.extend_from_slice(body);
-    out
-}
-
 // ---------------------------------------------------------------------------
-// 2. Encrypted PEM keys (traditional AES-128/192/256 + PKCS#8 PBES2/PBKDF2)
+// 2. The client's certificate and key
 // ---------------------------------------------------------------------------
 
 #[test]
-fn encrypted_pem_decryption_covers_traditional_pkcs8_and_all_errors() -> TestResult {
-    let raw_key_payload = b"mock-der-key-bytes-1234567890";
-    let iv: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
-    let pass = "s3cr3t-pass";
-
-    // Traditional encrypted PEM: AES-128-CBC (RSA), AES-192-CBC (EC), AES-256-CBC (RSA)
-    for (cipher_name, key_len, header) in [
-        ("AES-128-CBC", 16usize, "RSA PRIVATE KEY"),
-        ("AES-192-CBC", 24usize, "EC PRIVATE KEY"),
-        ("AES-256-CBC", 32usize, "RSA PRIVATE KEY"),
-    ] {
-        let key = evp_bytes_to_key_md5(pass.as_bytes(), &iv[..8], key_len);
-        let ct = aes_cbc_encrypt_test(&key, &iv, raw_key_payload);
-        let pem = format!(
-            "-----BEGIN {header}-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: {cipher_name},{}\n\n{}\n-----END {header}-----\n",
-            hex::encode(iv),
-            STANDARD.encode(&ct)
-        );
-        let parsed = parse_client_private_key_pem(&pem, Some(pass))?;
-        assert!(!parsed.secret_der().is_empty());
-        // Missing passphrase error
-        assert!(parse_client_private_key_pem(&pem, None).is_err());
-        // Wrong passphrase -> bad padding error
-        assert!(parse_client_private_key_pem(&pem, Some("wrong-pass")).is_err());
+fn a_client_s_key_may_be_encrypted_in_the_old_form_or_the_new() -> TestResult {
+    let own = Certificate::self_signed(Wanted::default())?;
+    let (certificate, secret) = (own.pem()?, "open sesame");
+    let given = |key: &str, passphrase| {
+        load_client_identity(Some(&certificate), Some(key), passphrase).map(|own| own.is_some())
+    };
+    for key in [own.key_pem()?, own.old_key_pem(None)?] {
+        assert_eq!(given(&key, None), Ok(true));
     }
-
-    // Traditional PEM error cases
-    assert!(decrypt_traditional_encrypted_pem(
-        "-----BEGIN RSA PRIVATE KEY-----\n-----END RSA PRIVATE KEY-----",
-        pass
-    )
-    .is_err());
-    assert!(decrypt_traditional_encrypted_pem(
-        "-----BEGIN RSA PRIVATE KEY-----\nDEK-Info: BADHEADER\n-----END RSA PRIVATE KEY-----",
-        pass
-    )
-    .is_err());
-    assert!(decrypt_traditional_encrypted_pem("-----BEGIN RSA PRIVATE KEY-----\nDEK-Info: DES-EDE3-CBC,0011\n-----END RSA PRIVATE KEY-----", pass).is_err());
-    assert!(decrypt_traditional_encrypted_pem("-----BEGIN RSA PRIVATE KEY-----\nDEK-Info: AES-128-CBC,ZZZZ\n-----END RSA PRIVATE KEY-----", pass).is_err());
-    assert!(decrypt_traditional_encrypted_pem("-----BEGIN RSA PRIVATE KEY-----\nDEK-Info: AES-128-CBC,00112233\n-----END RSA PRIVATE KEY-----", pass).is_err());
-    assert!(decrypt_traditional_encrypted_pem(&format!("-----BEGIN RSA PRIVATE KEY-----\nDEK-Info: AES-128-CBC,{}\n!!!not-b64!!!\n-----END RSA PRIVATE KEY-----", hex::encode(iv)), pass).is_err());
-    assert!(aes_cbc_decrypt(&[0u8; 16], &[0u8; 8], &[0u8; 16]).is_err());
-    assert!(aes_cbc_decrypt(&[0u8; 12], &iv, &[0u8; 16]).is_err());
-
-    // PKCS#8 PBES2 + PBKDF2 (SHA1 / SHA256 / SHA512) + AES-128/192/256-CBC!
-    const OID_PBES2: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d];
-    const OID_PBKDF2: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0c];
-    const OID_HMAC_SHA1: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x02, 0x07];
-    const OID_HMAC_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x02, 0x09];
-    const OID_HMAC_SHA512: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x02, 0x0b];
-    const OID_AES128_CBC: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x02];
-    const OID_AES192_CBC: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x16];
-    const OID_AES256_CBC: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2a];
-
-    let salt = b"12345678";
-    for (prf, prf_oid, enc_oid, key_len) in [
-        (Pbkdf2Prf::Sha1, OID_HMAC_SHA1, OID_AES128_CBC, 16usize),
-        (Pbkdf2Prf::Sha256, OID_HMAC_SHA256, OID_AES192_CBC, 24usize),
-        (Pbkdf2Prf::Sha512, OID_HMAC_SHA512, OID_AES256_CBC, 32usize),
+    for key in [
+        own.old_key_pem(Some(secret))?,
+        own.encrypted_key_pem(secret)?,
     ] {
-        let dk = pbkdf2_hmac(prf, pass.as_bytes(), salt, 2, key_len);
-        let ct = aes_cbc_encrypt_test(&dk, &iv, raw_key_payload);
-
-        let mut pbkdf2_inner = Vec::new();
-        pbkdf2_inner.extend_from_slice(&der_tlv(0x04, salt));
-        pbkdf2_inner.extend_from_slice(&der_tlv(0x02, &[2])); // iterations = 2
-        pbkdf2_inner.extend_from_slice(&der_tlv(0x02, &[key_len as u8])); // explicit key len
-        pbkdf2_inner.extend_from_slice(&der_tlv(0x30, &der_tlv(0x06, prf_oid)));
-
-        let mut kdf_seq = der_tlv(0x06, OID_PBKDF2);
-        kdf_seq.extend_from_slice(&der_tlv(0x30, &pbkdf2_inner));
-
-        let mut enc_seq = der_tlv(0x06, enc_oid);
-        enc_seq.extend_from_slice(&der_tlv(0x04, &iv));
-
-        let mut pbes2_params = der_tlv(0x30, &kdf_seq);
-        pbes2_params.extend_from_slice(&der_tlv(0x30, &enc_seq));
-
-        let mut alg_id = der_tlv(0x06, OID_PBES2);
-        alg_id.extend_from_slice(&der_tlv(0x30, &pbes2_params));
-
-        let mut top = der_tlv(0x30, &alg_id);
-        top.extend_from_slice(&der_tlv(0x04, &ct));
-        let der = der_tlv(0x30, &top);
-
-        let pem = format!(
-            "-----BEGIN ENCRYPTED PRIVATE KEY-----\n{}\n-----END ENCRYPTED PRIVATE KEY-----\n",
-            STANDARD.encode(&der)
-        );
-        let parsed = parse_client_private_key_pem(&pem, Some(pass))?;
-        assert_eq!(parsed.secret_der(), raw_key_payload);
-        assert!(parse_client_private_key_pem(&pem, None).is_err());
+        assert_eq!(given(&key, Some(secret)), Ok(true));
+        assert!(given(&key, Some("another")).is_err());
+        let needs_it = given(&key, None).err().unwrap_or_default();
+        assert!(needs_it.contains("needs its passphrase"), "{needs_it}");
     }
-
-    // DER & PKCS#8 error branches
-    assert!(read_der_tlv(&[]).is_err());
-    assert!(read_der_tlv(&[0x30]).is_err());
-    assert!(read_der_tlv(&[0x30, 0x80]).is_err());
-    assert!(read_der_tlv(&[0x30, 0x05, 0x01]).is_err());
-    assert!(der_uint(&[]).is_err());
-    assert_eq!(der_uint(&[0x00, 0x80]), Ok(0x80));
-    assert!(decrypt_pkcs8_encrypted_pem(
-        "-----BEGIN ENCRYPTED PRIVATE KEY-----\n!!!\n-----END ENCRYPTED PRIVATE KEY-----",
-        pass
-    )
-    .is_err());
-    assert!(decrypt_pkcs8_encrypted_pem(
-        &format!(
-            "-----BEGIN ENCRYPTED PRIVATE KEY-----\n{}\n-----END ENCRYPTED PRIVATE KEY-----",
-            STANDARD.encode(der_tlv(0x04, b"x"))
-        ),
-        pass
-    )
-    .is_err());
-
-    // load_client_identity (empty, bad cert PEM, no cert found, valid cert + key)
-    assert!(load_client_identity(None, None, None)?.is_none());
-    assert!(load_client_identity(Some("not-a-cert"), Some("k"), None).is_err());
-    let (cert_der, key_der) = self_signed_localhost_leaf()?;
-    let cert_pem = format!(
-        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
-        STANDARD.encode(&cert_der)
-    );
-    let key_pem = format!(
-        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-        STANDARD.encode(key_der.secret_der())
-    );
-    assert!(load_client_identity(Some(&cert_pem), Some(&key_pem), None)?.is_some());
+    assert!(given("no key", None).is_err());
+    // Both, or none is shown.
+    let key = own.key_pem()?;
+    for (certificate, key) in [
+        (None, None),
+        (Some(certificate.as_str()), None),
+        (Some(certificate.as_str()), Some(" ")),
+        (None, Some(key.as_str())),
+    ] {
+        assert!(load_client_identity(certificate, key, None)?.is_none());
+    }
+    assert!(load_client_identity(Some("no certificate"), Some(&key), None).is_err());
     Ok(())
 }
 
@@ -519,69 +371,30 @@ async fn ssrf_and_error_classification_cover_all_ipv4_ipv6_proxy_io_and_tls_bran
         assert!(!f.failure_cause.is_empty());
     }
 
-    // 6. ClassifyingTlsVerifier over real self-signed TLS listener (SelfSigned + allow_self_signed)
-    let (cert_der, key_der) = self_signed_localhost_leaf()?;
-    let srv_cfg = Arc::new(
-        rustls::ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-            .with_safe_default_protocol_versions()?
-            .with_no_client_auth()
-            .with_single_cert(vec![CertificateDer::from(cert_der)], key_der)?,
-    );
-    let acceptor = TlsAcceptor::from(srv_cfg);
-    let tls_l = TcpListener::bind("127.0.0.1:0").await?;
-    let tls_p = tls_l.local_addr()?.port();
-    let tls_srv = tokio::spawn(async move {
-        for _ in 0..2 {
-            if let Ok((st, _)) = tls_l.accept().await {
-                let acc = acceptor.clone();
-                tokio::spawn(async move {
-                    if let Ok(mut t) = acc.accept(st).await {
-                        let mut b = [0u8; 256];
-                        let _ = t.read(&mut b).await;
-                        let _ = t.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
-                        let _ = t.shutdown().await;
-                    }
-                });
-            }
-        }
-    });
-    let fail_slot = Arc::new(Mutex::new(None));
-    let cfg_strict = build_classifying_tls_config(
-        &TrustedCas::default(),
-        Arc::clone(&fail_slot),
-        false,
-        None,
-        None,
-    )?;
-    let strict_client = reqwest::Client::builder()
-        .use_preconfigured_tls(cfg_strict)
-        .build()?;
-    let err = strict_client
-        .get(format!("https://localhost:{tls_p}/"))
-        .send()
-        .await
-        .err()
-        .ok_or("expected self-signed err")?;
-    let classified = classify_reqwest_error(
-        &err,
-        "localhost",
-        false,
-        Duration::from_secs(5),
-        fail_slot.lock().clone(),
-    );
-    assert_eq!(classified.error_code.as_deref(), Some("SELF_SIGNED_CERT"));
+    Ok(())
+}
 
-    let allow_slot = Arc::new(Mutex::new(None));
-    let cfg_allow =
-        build_classifying_tls_config(&TrustedCas::default(), allow_slot, true, None, None)?;
-    let allow_client = reqwest::Client::builder()
-        .use_preconfigured_tls(cfg_allow)
-        .build()?;
-    let ok_resp = allow_client
-        .get(format!("https://localhost:{tls_p}/"))
-        .send()
-        .await?;
-    assert_eq!(ok_resp.status(), StatusCode::OK);
-    let _ = tls_srv.await;
+#[tokio::test]
+async fn a_self_signed_server_is_taken_where_the_step_says_so() -> TestResult {
+    let own = Certificate::self_signed(Wanted::default())?;
+    let answer = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+    let server = Server::answering(Speaks::Tls13.server(&own, None)?, answer).await?;
+    let get = |allow_self_signed| {
+        let tls = HopTls {
+            allow_self_signed,
+            ..HopTls::default()
+        };
+        let url = format!("https://localhost:{}/", server.port());
+        async move {
+            let client = Client::builder()
+                .use_preconfigured_tls(tls.connector(&TrustedCas::default())?)
+                .build()?;
+            Ok::<_, crate::test_support::BoxError>(client.get(url).send().await)
+        }
+    };
+    let error = get(false).await?.err().ok_or("it was taken")?;
+    let failure = classify_reqwest_error(&error, "localhost", false, Duration::from_secs(5));
+    assert_eq!(failure.error_code.as_deref(), Some("SELF_SIGNED_CERT"));
+    assert_eq!(get(true).await??.status(), StatusCode::OK);
     Ok(())
 }

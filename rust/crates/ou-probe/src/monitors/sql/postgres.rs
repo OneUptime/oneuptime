@@ -2,16 +2,16 @@
 //! node-postgres (`SqlMonitor.runPostgresQuery`, `DatabaseMonitor.openPostgresSession`).
 
 use crate::monitors::sql::{
-    js_iso_string, json_cell, socket_error_message, validator::runnable_query, DbError, JsRow,
-    RowsRead, SqlConnectionConfig,
+    js_iso_string, json_cell, socket_error_message, tls_error_message, validator::runnable_query,
+    DbError, JsRow, RowsRead, SqlConnectionConfig,
 };
 use chrono::DateTime;
 use futures::TryStreamExt;
+use ou_http_kit::in_nodes_order;
 use serde_json::Value;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow, PgSslMode};
 use sqlx::{Column, Connection, Executor, Row, TypeInfo};
-use std::net::IpAddr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The name a SQL Query check's session gives itself (`application_name`).
 const SQL_MONITOR_APPLICATION_NAME: &str = "OneUptimeProbe-SQLMonitor";
@@ -37,53 +37,24 @@ pub(crate) async fn connect(
 ) -> Result<PgSession, DbError> {
     let port = config.port()?;
     let timeout = config.connection_timeout();
-    let connection = match config.pinned_ips.as_deref().filter(|ips| !ips.is_empty()) {
-        Some(ips) => {
-            let deadline = Instant::now() + timeout;
-            let mut last_err = None;
-            let mut established = None;
-            for &ip in ips {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(DbError::new(
-                        "Connection terminated due to connection timeout",
-                    ));
-                }
-                let options =
-                    connect_options(config, port, application_name, read_only_default, Some(ip));
-                let connecting = ou_postgres_relay::connect(&options);
-                match tokio::time::timeout(remaining, connecting).await {
-                    Ok(Ok(conn)) => {
-                        established = Some(conn);
-                        break;
-                    }
-                    Ok(Err(error)) => {
-                        last_err = Some(pg_error(error, &ip.to_string(), port));
-                    }
-                    Err(_) => {
-                        return Err(DbError::new(
-                            "Connection terminated due to connection timeout",
-                        ));
-                    }
-                }
-            }
-            match established {
-                Some(conn) => conn,
-                None => {
-                    return Err(last_err.unwrap_or_else(|| {
-                        DbError::new("Connection terminated due to connection timeout")
-                    }));
-                }
-            }
-        }
-        None => {
-            let options = connect_options(config, port, application_name, read_only_default, None);
-            tokio::time::timeout(timeout, ou_postgres_relay::connect(&options))
-                .await
-                .map_err(|_| DbError::new("Connection terminated due to connection timeout"))?
-                .map_err(|error| pg_error(error, &config.host, port))?
+    let options = connect_options(config, port, application_name, read_only_default);
+    let approved = config.pinned_ips.as_deref().filter(|ips| !ips.is_empty());
+    let connecting = async {
+        match approved {
+            Some(approved) => ou_postgres_relay::connect_at(&options, approved).await,
+            None => ou_postgres_relay::connect(&options).await,
         }
     };
+    let connection = tokio::time::timeout(timeout, connecting)
+        .await
+        .map_err(|_| DbError::new("Connection terminated due to connection timeout"))?
+        .map_err(|error| {
+            // Of several addresses, it tells of the last one that was tried.
+            let addresses = (approved.unwrap_or_default().iter()).map(|&ip| (ip, port).into());
+            let last = in_nodes_order(addresses).pop();
+            let tried = last.map_or_else(|| config.host.clone(), |last| last.ip().to_string());
+            pg_error(error, &tried, port)
+        })?;
     Ok(PgSession {
         connection,
         host: config.host.clone(),
@@ -100,7 +71,6 @@ fn connect_options(
     port: u16,
     application_name: &str,
     read_only_default: bool,
-    hostaddr: Option<IpAddr>,
 ) -> PgConnectOptions {
     let statement_timeout = config.statement_timeout_whole_ms().to_string();
     let mut settings = vec![("statement_timeout", statement_timeout.as_str())];
@@ -112,7 +82,7 @@ fn connect_options(
         (true, true) => PgSslMode::VerifyFull,
         (true, false) => PgSslMode::Require,
     };
-    let mut options = PgConnectOptions::new_without_pgpass()
+    let options = PgConnectOptions::new_without_pgpass()
         .host(&config.host)
         .port(port)
         .username(&config.username)
@@ -121,9 +91,6 @@ fn connect_options(
         .options(settings)
         .statement_cache_capacity(0)
         .ssl_mode(ssl_mode);
-    if let Some(ip) = hostaddr {
-        options = options.hostaddr(ip);
-    }
     if config.database_name.is_empty() {
         options
     } else {
@@ -231,6 +198,7 @@ fn pg_error(error: sqlx::Error, host: &str, port: u16) -> DbError {
         sqlx::Error::Tls(error) if error.to_string() == "server does not support TLS" => {
             DbError::new("The server does not support SSL connections")
         }
+        sqlx::Error::Tls(error) => DbError::new(tls_error_message(error.as_ref(), host, port)),
         sqlx::Error::Protocol(message)
             if message.starts_with("unexpected response from SSLRequest") =>
         {
@@ -464,7 +432,7 @@ mod tests {
     #[test]
     fn sessions_ask_for_what_the_step_sets() -> TestResult {
         let mut config = config_for("127.0.0.1:5432".parse()?);
-        let options = connect_options(&config, 5432, SQL_MONITOR_APPLICATION_NAME, true, None);
+        let options = connect_options(&config, 5432, SQL_MONITOR_APPLICATION_NAME, true);
         assert_eq!(
             options.get_application_name(),
             Some("OneUptimeProbe-SQLMonitor")
@@ -478,12 +446,12 @@ mod tests {
         assert!(matches!(options.get_ssl_mode(), PgSslMode::Disable));
         config.database_name = String::new();
         config.use_ssl = true;
-        let options = connect_options(&config, 5432, "app", false, None);
+        let options = connect_options(&config, 5432, "app", false);
         assert_eq!(options.get_options(), Some("-c statement_timeout=1"));
         assert_eq!(options.get_database(), None);
         assert!(matches!(options.get_ssl_mode(), PgSslMode::VerifyFull));
         config.reject_unauthorized_ssl = false;
-        let options = connect_options(&config, 5432, "app", false, None);
+        let options = connect_options(&config, 5432, "app", false);
         assert!(matches!(options.get_ssl_mode(), PgSslMode::Require));
         Ok(())
     }
@@ -839,17 +807,9 @@ mod tests {
             }),
             1_000.0,
         );
-        // Verify connect_options keeps the original hostname for TLS SNI / VerifyFull
-        // while pinning the dial IP via hostaddr.
-        let opts = connect_options(
-            &config,
-            server.addr.port(),
-            "app",
-            true,
-            Some(server.addr.ip()),
-        );
+        // The certificate is compared with the host's name, whatever address is connected to.
+        let opts = connect_options(&config, server.addr.port(), "app", true);
         assert_eq!(opts.get_host(), "db.nonexistent.invalid");
-        assert!(format!("{opts:?}").contains(&server.addr.ip().to_string()));
 
         // Live dial using unresolvable hostname + pinned IP succeeds without OS DNS.
         config.use_ssl = false;
