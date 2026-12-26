@@ -915,13 +915,8 @@ pub(super) async fn seen_profile_picture(
             return Ok(None);
         }
     }
-    let Some(user) = state.store.get_user(person).await? else {
-        return Ok(None);
-    };
-    let mime_type = user
-        .profile_picture_mime
-        .unwrap_or_else(|| "image/png".to_string());
-    Ok(user.profile_picture_bytes.map(|bytes| StoredFileRecord {
+    let picture = state.store.profile_picture(person).await?;
+    Ok(picture.map(|picture| StoredFileRecord {
         id: String::new(),
         project_id: None,
         uploader_user_id: Some(person.to_string()),
@@ -929,8 +924,8 @@ pub(super) async fn seen_profile_picture(
         is_public: false,
         is_icon: false,
         name: "profile-picture".to_string(),
-        mime_type,
-        bytes,
+        mime_type: picture.mime_type.unwrap_or_else(|| "image/png".to_string()),
+        bytes: picture.bytes,
         readable_record_project_ids: Vec::new(),
     }))
 }

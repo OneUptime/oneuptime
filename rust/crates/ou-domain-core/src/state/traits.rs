@@ -331,6 +331,8 @@ pub enum AccountChange<'a> {
 pub trait UserStore: Send + Sync {
     /// Fetches a user by ID.
     async fn get_user(&self, user_id: &str) -> Result<Option<UserRecord>, DomainError>;
+    /// The picture of a user, for the answer that shows it: no account is read with its picture.
+    async fn profile_picture(&self, user_id: &str) -> Result<Option<ProfilePicture>, DomainError>;
     /// Lists all users.
     async fn list_users(&self) -> Result<Vec<UserRecord>, DomainError>;
     /// Inserts a user, or writes the whole account over the one there. An action on somebody's
@@ -1736,6 +1738,12 @@ mod coverage_push_tests {
     impl UserStore for BareStore {
         async fn get_user(&self, user_id: &str) -> Result<Option<UserRecord>, DomainError> {
             self.0.get_user(user_id).await
+        }
+        async fn profile_picture(
+            &self,
+            user_id: &str,
+        ) -> Result<Option<ProfilePicture>, DomainError> {
+            self.0.profile_picture(user_id).await
         }
         async fn list_users(&self) -> Result<Vec<UserRecord>, DomainError> {
             self.0.list_users().await

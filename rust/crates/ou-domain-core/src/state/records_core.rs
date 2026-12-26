@@ -626,9 +626,10 @@ pub struct UserRecord {
     /// When that sign-in link stops working (`magicLinkExpires`), epoch ms.
     #[serde(default)]
     pub magic_link_expires_at_ms: Option<i64>,
-    /// Profile picture raw bytes.
+    /// The bytes of their picture, for a store to keep. An account that is read comes without them
+    /// (`UserStore::profile_picture` reads them).
     pub profile_picture_bytes: Option<Vec<u8>>,
-    /// Profile picture MIME type.
+    /// The type of that picture.
     pub profile_picture_mime: Option<String>,
     /// Whether routine notification emails are reduced.
     pub reduce_routine_emails: bool,
@@ -640,6 +641,15 @@ pub struct UserRecord {
     /// Total non-deleted 2FA backup codes (used + unused) for `GET /user-two-factor-backup-code/status`.
     #[serde(default)]
     pub backup_codes_total_count: usize,
+}
+
+/// The picture of a person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfilePicture {
+    /// Its bytes.
+    pub bytes: Vec<u8>,
+    /// Its type, as its file says it.
+    pub mime_type: Option<String>,
 }
 
 impl std::fmt::Debug for UserRecord {
