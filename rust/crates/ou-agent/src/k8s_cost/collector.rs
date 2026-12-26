@@ -418,7 +418,7 @@ impl K8sCostCollector {
                             continue;
                         }
                     };
-                    tell_health(engine, &cfg, &ctx.health);
+                    tell_health(engine, &ctx.health);
                     look_for_prices(engine, &engine_http, look_again_after, &ctx.health).await;
 
                     let mut next_end_ms = match last_shipped_end_ms {
@@ -456,9 +456,9 @@ impl K8sCostCollector {
                                     .await;
                                     attach_memory_peaks(&mut rows, &peaks);
                                 }
-                                // The path it answered at may have told which engine it is.
-                                tell_health(engine, &cfg, &ctx.health);
-                                let mut engine_info = engine.told(cfg.rate_card.as_deref());
+                                // Its answer may have told which engine it is, and whose prices it has.
+                                tell_health(engine, &ctx.health);
+                                let mut engine_info = engine.told();
                                 engine_info.memory_peaks_from = Some(match cfg.prometheus_url {
                                     Some(_) if cfg.prometheus_bundled => "bundled".to_string(),
                                     Some(_) => "configured".to_string(),
@@ -591,8 +591,8 @@ async fn look_for_prices(
 }
 
 /// Tells the health page which engine is read.
-fn tell_health(engine: &Engine, cfg: &K8sCostConfig, health: &HealthState) {
-    let told = engine.told(cfg.rate_card.as_deref());
+fn tell_health(engine: &Engine, health: &HealthState) {
+    let told = engine.told();
     health.set_cost_engine(
         Some(engine.client.base_url.clone()),
         Some(CostEngineHealth {
@@ -629,7 +629,7 @@ pub(super) async fn reconcile_kubecost_corrections(
                     .collect();
                 let new_fp = correction_fingerprint(&rows);
                 if corrections.record_checked(c_end_ms, new_fp) && !rows.is_empty() {
-                    let engine_info = Some(engine.told(cfg.rate_card.as_deref()));
+                    let engine_info = Some(engine.told());
                     if let Err(err) = shipper.ship(rows, engine_info, true).await {
                         corrections.record_error(err.to_string());
                         warn!(error = %err, "failed to ship Kubecost correction window");
