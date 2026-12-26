@@ -432,23 +432,13 @@ async fn read_policies(
             continue;
         }
         let mut policy_notes = Vec::new();
-        let repeat = field(escalation, "repeat");
-        #[allow(clippy::cast_possible_truncation)]
-        let repeat_times = as_number(field(repeat, "count"))
-            .unwrap_or(0.0)
-            .floor()
-            .max(0.0) as i64;
-        let repeat_wait = as_number(field(repeat, "waitInterval"));
-        let last_level_wait = match repeat_wait {
-            Some(wait) if repeat_times > 0 && wait > 0.0 => wait.ceil(),
-            _ => DEFAULT_ESCALATE_AFTER_IN_MINUTES,
-        };
+        let repeat = repeat_of(escalation);
         let levels = to_levels(
             as_array(field(escalation, "rules")),
             people,
             schedules,
             &mut policy_notes,
-            last_level_wait,
+            repeat.map(|(_, wait)| wait),
         );
         let owner_team_id = as_string(field(field(escalation, "ownerTeam"), "id"));
         policies.push(ImportedPolicy {
@@ -460,7 +450,7 @@ async fn read_policies(
                 vec![owner_team_id]
             },
             levels,
-            repeat_times,
+            repeat_times: repeat.map_or(0, |(times, _)| times),
             is_unreadable: None,
             notes: policy_notes,
             source_id,
@@ -469,15 +459,28 @@ async fn read_policies(
     Ok(policies)
 }
 
+/// How often an escalation starts again, and how many minutes after its last
+/// rule it does. An interval of 0 is how Opsgenie turns the repeat off.
+fn repeat_of(escalation: &Value) -> Option<(i64, f64)> {
+    let repeat = field(escalation, "repeat");
+    let wait = as_number(field(repeat, "waitInterval")).filter(|wait| *wait > 0.0)?;
+    let times = as_number(field(repeat, "count")).filter(|times| *times >= 1.0)?;
+    #[allow(clippy::cast_possible_truncation)]
+    let times = times.floor() as i64;
+    Some((times, wait.ceil()))
+}
+
 /// Opsgenie rules, each "page this recipient N minutes after the alert was
 /// created", as levels: rules with the same delay page together, and each
-/// level waits until the next delay.
+/// level waits until the next delay. In an escalation that starts again
+/// `wait_before_repeat` minutes after its last rule, the last level waits for
+/// that and for the first rule's delay, which passes again then.
 fn to_levels(
     rules: &[Value],
     people: &PeopleIndex,
     schedules: &[ImportedSchedule],
     notes: &mut Vec<ToolImportNote>,
-    last_level_wait_minutes: f64,
+    wait_before_repeat: Option<f64>,
 ) -> Vec<ImportedPolicyLevel> {
     let mut by_delay: BTreeMap<i64, ImportedPolicyLevel> = BTreeMap::new();
     let mut noted: HashSet<NoteCode> = HashSet::new();
@@ -546,10 +549,11 @@ fn to_levels(
         }
     }
     let delays: Vec<i64> = by_delay.keys().copied().collect();
-    if let Some(first) = delays.first().filter(|first| **first > 0) {
+    let first_delay = delays.first().copied().unwrap_or(0);
+    if first_delay > 0 {
         notes.push(note_with(
             NoteCode::PolicyFirstStepWaits,
-            [("minutes", NoteValue::from(*first))],
+            [("minutes", NoteValue::from(first_delay))],
         ));
     }
     let mut levels: Vec<ImportedPolicyLevel> = delays
@@ -560,7 +564,9 @@ fn to_levels(
             #[allow(clippy::cast_precision_loss)]
             let escalate_after_minutes = match delays.get(index + 1) {
                 Some(next) => ((next - delay).max(1)) as f64,
-                None => last_level_wait_minutes,
+                None => wait_before_repeat.map_or(DEFAULT_ESCALATE_AFTER_IN_MINUTES, |wait| {
+                    wait + first_delay as f64
+                }),
             };
             Some(ImportedPolicyLevel {
                 escalate_after_minutes,
@@ -666,6 +672,22 @@ mod tests {
     }
 
     #[test]
+    fn a_repeat_has_an_interval_and_one_of_no_minutes_is_turned_off() {
+        let repeat = |repeat: Value| repeat_of(&json!({ "repeat": repeat }));
+        assert_eq!(
+            repeat(json!({ "waitInterval": 10, "count": 3 })),
+            Some((3, 10.0))
+        );
+        for off in [
+            json!({ "waitInterval": 0, "count": 1 }),
+            json!({ "waitInterval": 10, "count": 0 }),
+            Value::Null,
+        ] {
+            assert_eq!(repeat(off.clone()), None, "{off}");
+        }
+    }
+
+    #[test]
     fn rules_with_the_same_delay_page_together() {
         let people = PeopleIndex::new(&[ImportedPerson {
             source_id: "u1".into(),
@@ -684,7 +706,7 @@ mod tests {
             &people,
             &[],
             &mut notes,
-            30.0,
+            None,
         );
         assert_eq!(levels.len(), 2);
         assert_eq!(levels[0].escalate_after_minutes, 10.0);
@@ -960,7 +982,9 @@ mod tests {
         assert_eq!(snap.policies.len(), 1);
         assert_eq!(snap.policies[0].repeat_times, 2);
         assert_eq!(snap.policies[0].levels.len(), 2);
-        assert_eq!(snap.policies[0].levels[1].escalate_after_minutes, 15.0);
+        assert_eq!(snap.policies[0].levels[0].escalate_after_minutes, 5.0);
+        // The interval of the repeat, and the first rule's delay, which passes again.
+        assert_eq!(snap.policies[0].levels[1].escalate_after_minutes, 20.0);
         assert!(snap.policies[0]
             .notes
             .iter()

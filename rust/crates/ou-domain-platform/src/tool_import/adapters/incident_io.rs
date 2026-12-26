@@ -577,8 +577,9 @@ struct PathFlattener<'a> {
     schedules: &'a [ImportedSchedule],
     notes: Vec<ToolImportNote>,
     levels: Vec<ImportedPolicyLevel>,
-    /// The first level's node id ("" until there is one).
-    first_level_node_id: String,
+    /// The nodes up to the first level, that one too, each with how long the path has waited when
+    /// it comes to it.
+    until_first_level: Vec<(String, f64)>,
     repeat_times: i64,
     wait_before_first_level_minutes: f64,
 }
@@ -590,7 +591,7 @@ impl<'a> PathFlattener<'a> {
             schedules,
             notes: Vec::new(),
             levels: Vec::new(),
-            first_level_node_id: String::new(),
+            until_first_level: Vec::new(),
             repeat_times: 0,
             wait_before_first_level_minutes: 0.0,
         }
@@ -624,8 +625,15 @@ impl<'a> PathFlattener<'a> {
 
     fn walk(&mut self, nodes: &[Value]) {
         for node in nodes {
+            if self.levels.is_empty() {
+                let reached = (
+                    as_string(field(node, "id")),
+                    self.wait_before_first_level_minutes,
+                );
+                self.until_first_level.push(reached);
+            }
             match as_string(field(node, "type")).to_lowercase().as_str() {
-                "level" => self.add_level(&as_string(field(node, "id")), field(node, "level")),
+                "level" => self.add_level(field(node, "level")),
                 "delay" => {
                     let delay = field(node, "delay");
                     let minutes = (as_number(field(delay, "delay_seconds"))
@@ -670,11 +678,8 @@ impl<'a> PathFlattener<'a> {
                         .max(0.0) as i64;
                     self.repeat_times = repeat_times;
                     let to_node = as_string(field(repeat, "to_node"));
-                    if !to_node.is_empty()
-                        && !self.first_level_node_id.is_empty()
-                        && to_node != self.first_level_node_id
-                    {
-                        self.note_once(note(NoteCode::PolicyRepeatsFromLater));
+                    if !to_node.is_empty() {
+                        self.start_again_at(&to_node);
                     }
                     // Nothing after a repeat node runs.
                     return;
@@ -685,10 +690,22 @@ impl<'a> PathFlattener<'a> {
         }
     }
 
-    fn add_level(&mut self, node_id: &str, level: &Value) {
-        if self.first_level_node_id.is_empty() {
-            self.first_level_node_id = node_id.to_string();
+    /// A repeat goes back to `to_node`. From the first level, or from a node before it, the whole
+    /// path is run again, as a policy is, and what it waits from there to that level passes again:
+    /// the last level waits for it. A repeat from a later level is noted.
+    fn start_again_at(&mut self, to_node: &str) {
+        let Some(last) = self.levels.last_mut() else {
+            return;
+        };
+        match (self.until_first_level.iter()).find(|(node_id, _)| node_id == to_node) {
+            Some((_, waited)) => {
+                last.escalate_after_minutes += self.wait_before_first_level_minutes - waited;
+            }
+            None => self.note_once(note(NoteCode::PolicyRepeatsFromLater)),
         }
+    }
+
+    fn add_level(&mut self, level: &Value) {
         let ack_seconds = as_number(field(level, "time_to_ack_seconds"));
         if !as_string(field(level, "time_to_ack_interval_condition")).is_empty() {
             self.note_once(note(NoteCode::PolicyWorkingHours));
@@ -1699,6 +1716,45 @@ mod tests {
         );
         assert_eq!(policy.repeat_times, 2);
         Ok(())
+    }
+
+    #[test]
+    fn a_path_that_waits_first_waits_again_each_time_it_repeats() {
+        let people = PeopleIndex::new(&[]);
+        let delay = |id: &str, seconds: i64| value!({ "id": id, "type": "delay", "delay": { "delay_seconds": seconds } });
+        let level = |id: &str, seconds: i64| value!({ "id": id, "type": "level", "level": { "time_to_ack_seconds": seconds } });
+        // Pages ten minutes after the alert, and five minutes later somebody else.
+        let repeated_from = |to_node: &str| {
+            let repeat = value!({ "repeat_times": 2, "to_node": to_node });
+            let path = PathFlattener::new(&people, &[]).flatten(&[
+                delay("n1", 420),
+                delay("n2", 180),
+                level("n3", 300),
+                level("n4", 900),
+                value!({ "id": "n5", "type": "repeat", "repeat": repeat }),
+            ]);
+            let waits = path.levels.iter().map(|level| level.escalate_after_minutes);
+            (waits.collect::<Vec<_>>(), codes(&path.notes))
+        };
+        let first_step_waits = vec![NoteCode::PolicyFirstStepWaits];
+        for (to_node, last_wait) in [("n1", 25.0), ("n2", 18.0), ("n3", 15.0)] {
+            assert_eq!(
+                repeated_from(to_node),
+                (vec![5.0, last_wait], first_step_waits.clone()),
+                "{to_node}"
+            );
+        }
+        // OneUptime has no repeat from a later step: it says so, and waits what the level does.
+        assert_eq!(
+            repeated_from("n4"),
+            (
+                vec![5.0, 15.0],
+                vec![
+                    NoteCode::PolicyRepeatsFromLater,
+                    NoteCode::PolicyFirstStepWaits
+                ]
+            )
+        );
     }
 
     #[tokio::test]
