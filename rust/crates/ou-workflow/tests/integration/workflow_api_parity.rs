@@ -2224,6 +2224,59 @@ async fn model_schema_matches_node_contract_for_incident_monitor_and_secrets() -
     Ok(())
 }
 
+// ModelSchema.ts describeColumns: the builder shows a field's example in gray in its empty box, or
+// else what the field says there.
+#[tokio::test]
+async fn model_schema_gives_what_the_empty_box_of_a_field_shows() -> TestResult {
+    let f = fixture();
+    for (table, field, example, placeholder) in [
+        ("Monitor", "name", Some("Production API Server"), None),
+        ("Monitor", "monitoringInterval", Some("*/5 * * * *"), None),
+        ("Monitor", "disableActiveMonitoring", None, None),
+        (
+            "Incident",
+            "title",
+            Some("Database connection failure in production"),
+            None,
+        ),
+        ("Incident", "labels", None, None),
+        (
+            "StatusPage",
+            "masterPassword",
+            None,
+            Some("Enter a new master password"),
+        ),
+    ] {
+        let uri = format!("/workflow/model-schema/{table}?access=write");
+        let request = Request::builder().uri(uri).body(Body::empty())?;
+        let answer = send(&f.app, request).await?.json()?;
+        let mut fields = answer["columns"].as_array().ok_or(table)?.iter();
+        let described = fields.find(|it| it["id"] == field).ok_or(field)?;
+        let shown = [("example", example), ("placeholder", placeholder)];
+        for (key, text) in shown {
+            assert_eq!(
+                described.get(key),
+                text.map(Value::from).as_ref(),
+                "{table}.{field}: {key}"
+            );
+        }
+    }
+
+    // The fields of a related record are described with theirs too.
+    let request = Request::builder().uri("/workflow/model-schema/Incident");
+    let answer = send(&f.app, request.body(Body::empty())?).await?.json()?;
+    let mut fields = answer["columns"].as_array().ok_or("columns")?.iter();
+    let severity = fields.find(|it| it["id"] == "incidentSeverity");
+    let severity = severity.ok_or("the severity")?;
+    let mut fields = severity["relatedColumns"]
+        .as_array()
+        .ok_or("its fields")?
+        .iter();
+    let name = fields.find(|it| it["id"] == "name").ok_or("its name")?;
+    assert!(name["example"].is_string(), "{name}");
+    Ok(())
+}
+
 // Common/Server/Types/Workflow/Components/IncomingEmail.ts init and deliverEmail.
 #[tokio::test]
 async fn incoming_email_is_delivered_as_node_delivers_it() -> TestResult {
