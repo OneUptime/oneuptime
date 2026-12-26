@@ -155,6 +155,7 @@ import {
 import SpanUtil from "../../Utils/SpanUtil";
 import TelemetryQueryTimeRange from "Common/Utils/Telemetry/TelemetryQueryTimeRange";
 import escapeRegExp from "Common/Utils/RegExpEscape";
+import { addToOwnList } from "Common/Utils/LookupTable";
 import { buildUrlScopeOverrides } from "../../Utils/InitialSavedView";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -1412,16 +1413,10 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         const attrKey: string = filter.facetKey.substring(
           ATTRIBUTE_CHIP_PREFIX.length,
         );
-        if (!attributeChipValues[attrKey]) {
-          attributeChipValues[attrKey] = [];
-        }
-        attributeChipValues[attrKey]!.push(filter.value);
+        addToOwnList(attributeChipValues, attrKey, filter.value);
         continue;
       }
-      if (!facetGroups[filter.facetKey]) {
-        facetGroups[filter.facetKey] = [];
-      }
-      facetGroups[filter.facetKey]!.push(filter.value);
+      addToOwnList(facetGroups, filter.facetKey, filter.value);
     }
 
     /*
@@ -2047,16 +2042,10 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
             const attrKey: string = filter.facetKey.substring(
               ATTRIBUTE_CHIP_PREFIX.length,
             );
-            if (!attributeChipValues[attrKey]) {
-              attributeChipValues[attrKey] = [];
-            }
-            attributeChipValues[attrKey]!.push(filter.value);
+            addToOwnList(attributeChipValues, attrKey, filter.value);
             continue;
           }
-          if (!groups[filter.facetKey]) {
-            groups[filter.facetKey] = [];
-          }
-          groups[filter.facetKey]!.push(filter.value);
+          addToOwnList(groups, filter.facetKey, filter.value);
         }
 
         const parsed: ParsedTraceSearch = parseTraceSearch(submittedSearch);
@@ -2067,10 +2056,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
           if (omitFacetKey && isTraceFieldOfFacet(key, omitFacetKey)) {
             continue;
           }
-          if (!groups[key]) {
-            groups[key] = [];
-          }
-          groups[key]!.push(...fieldFilters[key]!);
+          addToOwnList(groups, key, ...fieldFilters[key]!);
         }
 
         /*

@@ -75,6 +75,7 @@ import {
 import {
   LOGS_EXPLORER_FACET_KEYS,
   buildLogsFacetFiltersFromQuery,
+  buildLogsSearchTextFromQuery,
   getLogsFacetChipDisplayKey,
   getLogsQueryValues,
 } from "./LogsFacetFilters";
@@ -467,6 +468,13 @@ interface InitialUrlState {
 interface ApplySavedViewOptions {
   overrideTimeRange?: RangeStartAndEndDateTime | undefined;
   overrideFacetFilters?: Map<string, Set<string>> | undefined;
+  // The link's search, applied over the view as one submitted in the bar is.
+  overrideSearch?: string | undefined;
+  /*
+   * The view the page opens on arrives after the page does: what somebody has
+   * started to type in the search bar by then stays there.
+   */
+  keepsDraftSearch?: boolean | undefined;
   /*
    * The page the same link was on, and its page size when it named one: a
    * reload of a view's page 3 opens page 3, not page 1 (issue #4709).
@@ -2156,12 +2164,43 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       > = options?.overrideFacetFilters ||
       buildLogsFacetFiltersFromQuery(mergedQuery, baseQuery);
 
+      /*
+       * The search bar says what the list is filtered by, so a view replaces
+       * its text: with the link's own search, or with what the view asks and
+       * no chip shows. It used to keep the text of the search before, which
+       * the list did not apply until the next change of a chip did.
+       */
+      const previousSearch: string = submittedSearchRef.current;
+      const nextSearch: string =
+        options?.overrideSearch ||
+        buildLogsSearchTextFromQuery(mergedQuery, baseQuery);
+
+      setSearchQuery((current: string): string => {
+        return options?.keepsDraftSearch && current !== previousSearch
+          ? current
+          : nextSearch;
+      });
+      setSubmittedSearch(nextSearch);
+      submittedSearchRef.current = nextSearch;
+
       setTimeRange(nextTimeRange);
 
       setAppliedFacetFilters(nextFacetFilters);
       setFilterOptions(
-        options?.overrideFacetFilters
-          ? applyLogsFacetFiltersToQuery(mergedQuery, nextFacetFilters)
+        options?.overrideFacetFilters || options?.overrideSearch
+          ? applyLogsFacetFiltersToQuery(
+              preserveBaseAttributesInTypedFilter(
+                {
+                  ...buildSavedViewQueryForOverrides({
+                    savedQuery: mergedQuery as unknown as JSONObject,
+                    baseQuery: baseQuery as unknown as JSONObject,
+                  }),
+                  ...queryStringToFilter(nextSearch),
+                } as unknown as Query<Log>,
+                logQueryAttributes,
+              ),
+              nextFacetFilters,
+            )
           : mergedQuery,
       );
       setPage(options?.overridePage || 1);
@@ -2174,7 +2213,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       setSelectedSavedViewId(savedView.id?.toString() || null);
       disableLiveMode();
     },
-    [disableLiveMode, props],
+    [disableLiveMode, logQueryAttributes, props],
   );
 
   /*
@@ -2344,9 +2383,9 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
         resolution.savedView,
         /*
          * A view the URL named is applied UNDER the scope the same URL
-         * carries - its window, its chips and its page - so a reload of a
-         * view's page 3 opens on page 3 (issue #4709); a project default
-         * (nobody asked for it) is applied as saved.
+         * carries - its window, its chips, its search and its page - so a
+         * reload of a view's page 3 opens on page 3 (issue #4709); a project
+         * default (nobody asked for it) is applied as saved.
          */
         resolution.source === "url" && initialUrlState
           ? {
@@ -2356,12 +2395,16 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
               overrideFacetFilters: initialUrlState.hasFilters
                 ? initialUrlState.facetFilters
                 : undefined,
+              overrideSearch: initialUrlState.hasSearch
+                ? initialUrlState.search.trim()
+                : undefined,
+              keepsDraftSearch: true,
               overridePage: initialUrlState.page,
               overridePageSize: initialUrlState.hasPageSize
                 ? initialUrlState.pageSize
                 : undefined,
             }
-          : undefined,
+          : { keepsDraftSearch: true },
       );
     }
 

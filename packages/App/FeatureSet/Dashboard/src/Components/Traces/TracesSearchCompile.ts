@@ -51,6 +51,11 @@ import {
   predicateToQueryValue,
   stripQuotes,
 } from "Common/Types/Telemetry/TelemetrySearchQuery";
+import {
+  addToOwnList,
+  readOwnValue,
+  writeOwnValue,
+} from "Common/Utils/LookupTable";
 
 /** Chip facet-key prefix that routes a value into the attributes map. */
 export const ATTRIBUTE_CHIP_PREFIX: string = "attributes.";
@@ -200,11 +205,7 @@ export const parseTraceSearch: ParseTraceSearchFunction = (
       continue;
     }
 
-    if (!fieldFilters[token.key]) {
-      fieldFilters[token.key] = [];
-    }
-
-    fieldFilters[token.key]!.push(...values);
+    addToOwnList(fieldFilters, token.key, ...values);
   }
 
   return {
@@ -257,13 +258,18 @@ export const resolveTraceSearchChip: ResolveTraceSearchChipFunction = (
     return null;
   }
 
-  if (TRACE_KNOWN_FIELD_KEYS.has(lowerFieldKey)) {
+  const column: string | undefined = readOwnValue(
+    TRACE_FIELD_ALIAS_MAP,
+    lowerFieldKey,
+  );
+
+  if (column !== undefined) {
     if (MAPPED_FIELD_KEYS.has(lowerFieldKey)) {
       return null;
     }
 
     return {
-      facetKey: TRACE_FIELD_ALIAS_MAP[lowerFieldKey]!,
+      facetKey: column,
       value: predicate.value,
     };
   }
@@ -384,8 +390,8 @@ export const compileTraceAttributeFilters: CompileTraceAttributeFiltersFunction 
     const payloadAttributeSearches: Record<string, string> = {};
 
     for (const [key, condition] of conditions) {
-      queryAttributes[key] = condition;
-      payloadAttributes[key] = serializeQueryValue(condition);
+      writeOwnValue(queryAttributes, key, condition);
+      writeOwnValue(payloadAttributes, key, serializeQueryValue(condition));
     }
 
     for (const [key, value] of Object.entries(sources.legacyContainsChips)) {
@@ -394,23 +400,27 @@ export const compileTraceAttributeFilters: CompileTraceAttributeFiltersFunction 
       }
 
       // The endpoints join their `attributeSearches` with `attributes`.
-      queryAttributes[key] = joinAttributeConditions(
-        conditions.get(key),
-        new Search(value),
+      writeOwnValue(
+        queryAttributes,
+        key,
+        joinAttributeConditions(conditions.get(key), new Search(value)),
       );
-      payloadAttributeSearches[key] = value;
+      writeOwnValue(payloadAttributeSearches, key, value);
     }
 
     for (const [key, value] of Object.entries(sources.listOnlyScope || {})) {
-      queryAttributes[key] =
-        queryAttributes[key] === undefined
+      const typed: unknown = readOwnValue(queryAttributes, key);
+
+      writeOwnValue(
+        queryAttributes,
+        key,
+        typed === undefined
           ? value
           : joinAttributeConditions(
               asOneCondition(value),
-              queryAttributes[key] as
-                | SearchQueryValue
-                | Array<SearchQueryValue>,
-            );
+              typed as SearchQueryValue | Array<SearchQueryValue>,
+            ),
+      );
     }
 
     return { queryAttributes, payloadAttributes, payloadAttributeSearches };
@@ -532,7 +542,7 @@ type ToSpanKindFunction = (value: string) => string;
 
 /** A kind value — typed (`server`) or already an enum string — as the enum. */
 export const toSpanKind: ToSpanKindFunction = (value: string): string => {
-  return SPAN_KIND_VALUE_MAP[value.trim().toLowerCase()] || value;
+  return readOwnValue(SPAN_KIND_VALUE_MAP, value.trim().toLowerCase()) || value;
 };
 
 type ToNumericQueryValueFunction = (
@@ -842,13 +852,9 @@ export const readTraceExclusions: (data: {
     key: string,
     value: string,
   ): void => {
-    const values: Array<string> = groups[key] || [];
-
-    if (!values.includes(value)) {
-      values.push(value);
+    if (!readOwnValue(groups, key)?.includes(value)) {
+      addToOwnList(groups, key, value);
     }
-
-    groups[key] = values;
   };
 
   for (const chip of data.chips) {
@@ -990,12 +996,12 @@ export const applyTraceExclusionsToQuery: (
       isServiceFacetKey(column) ||
       Object.prototype.hasOwnProperty.call(resourceFilters, column) ||
       values.length === 0 ||
-      query[column] !== undefined
+      readOwnValue(query, column) !== undefined
     ) {
       continue;
     }
 
-    query[column] = toExcludedValue(values);
+    writeOwnValue(query, column, toExcludedValue(values));
   }
 };
 

@@ -10,7 +10,7 @@ import Log from "Common/Models/AnalyticsModels/Log";
 import RangeStartAndEndDateTime, {
   RangeStartAndEndDateTimeUtil,
 } from "Common/Types/Time/RangeStartAndEndDateTime";
-import { readOwnValue } from "Common/Utils/LookupTable";
+import { readOwnValue, writeOwnValue } from "Common/Utils/LookupTable";
 import {
   SearchQueryValue,
   compileAttributeChipValues,
@@ -611,15 +611,18 @@ export const preserveBaseAttributesInTypedFilter: PreserveBaseAttributesInTypedF
     };
 
     for (const [key, pinned] of Object.entries(baseAttributes)) {
-      const typed: unknown = attributes[key];
+      const typed: unknown = readOwnValue(attributes, key);
 
-      attributes[key] =
+      writeOwnValue(
+        attributes,
+        key,
         typed === undefined
           ? pinned
           : joinAttributeConditions(
               pinned as SearchQueryValue,
               typed as SearchQueryValue | Array<SearchQueryValue>,
-            );
+            ),
+      );
     }
 
     return { ...filter, attributes } as unknown as Query<Log>;
