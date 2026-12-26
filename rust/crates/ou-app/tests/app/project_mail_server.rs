@@ -1,5 +1,6 @@
 //! A project's own mail server can be changed once it is saved, and none of its credentials is
-//! given back (#16944).
+//! given back (#16944). Signed in to in another way, it keeps only the credential of that way
+//! (#18925).
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -245,6 +246,99 @@ fn whoever_runs_a_project_changes_every_setting_of_its_mail_server() -> TestResu
             assert_eq!(now["name"], json!(name));
             assert_eq!(now["sendingHealth"], json!({ "status": "failing" }));
         }
+        Ok(())
+    })
+}
+
+/// Each way a config sends, and the credential it signs in with, as its Edit dialog has them
+/// (`SmtpConfigStoredCredentials.test.ts`). Each is another way than the one before it.
+const WAYS: [(&str, &str, Option<&str>); 9] = [
+    ("SMTP", "OAuth", Some("clientSecret")),
+    ("SMTP", "None", None),
+    ("SMTP", "Username and Password", Some("password")),
+    ("SendGrid", "Username and Password", Some("sendgridApiKey")),
+    ("Mailgun", "Username and Password", Some("mailgunApiKey")),
+    (
+        "Postmark",
+        "Username and Password",
+        Some("postmarkServerToken"),
+    ),
+    ("Resend", "Username and Password", Some("resendApiKey")),
+    (
+        "Amazon SES",
+        "Username and Password",
+        Some("amazonSesSecretAccessKey"),
+    ),
+    (
+        "Microsoft Graph",
+        "Username and Password",
+        Some("clientSecret"),
+    ),
+];
+
+/// A config whose way of signing in changes keeps the credential of the new way, saved before or
+/// given with the change, and no other. A change of anything else leaves them all (#18925).
+#[test]
+fn a_mail_server_signed_in_to_in_another_way_keeps_only_that_ways_credential() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let pool = services.db.connect().await?;
+        let env = services.env(&[("ENCRYPTION_SECRET", ENCRYPTION_SECRET)]);
+        let files = image()?;
+        let server = compose(&env, files.path(), Vec::new()).await?;
+        mounted(&server).await?;
+        let server = &server.router;
+        let project = Uuid::new_v4();
+        let owner = signed_in_owner(&pool, &env, Uuid::new_v4(), project).await?;
+        let project = project.to_string();
+        let caller = [("cookie", owner.as_str()), ("tenantid", project.as_str())];
+        let config = json!({
+            "projectId": project, "name": "Mail", "hostname": "mail.example.com", "port": 587,
+            "secure": true, "username": "ops", "fromEmail": "ops@example.com", "fromName": "Ops",
+        });
+        let made = ask(server, caller, Method::POST, "/api/smtp-config", config).await?;
+        assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+        let made = made.json()?;
+        let id = made["_id"].as_str().ok_or("the mail server has no id")?;
+        let path = format!("/api/smtp-config/{id}");
+
+        let credentials = |of: &dyn Fn(&str) -> Value| {
+            let all = CREDENTIALS.map(|credential| (credential.to_string(), of(credential)));
+            Value::Object(all.into_iter().collect())
+        };
+        let saved = credentials(&|credential| json!(format!("saved-{credential}")));
+        let change = async |change: Value| -> TestResult<Value> {
+            let said = format!("{change}");
+            let answer = ask(server, caller, Method::PUT, &path, change).await?;
+            assert_eq!(answer.status, StatusCode::OK, "{said}: {}", answer.body);
+            let now = kept(&pool, id).await?;
+            Ok(credentials(&|credential| now[credential].clone()))
+        };
+
+        for (transport, authentication, used) in WAYS {
+            assert_eq!(change(saved.clone()).await?, saved);
+            assert_eq!(change(json!({ "name": "Mail 2" })).await?, saved);
+            let way = json!({ "transportType": transport, "authType": authentication });
+            let left = credentials(&|credential| match used {
+                Some(used) if used == credential => saved[credential].clone(),
+                _ => Value::Null,
+            });
+            assert_eq!(change(way.clone()).await?, left, "{way}");
+        }
+
+        // Microsoft Graph and a mail server with OAuth sign in with the same client secret.
+        assert_eq!(change(saved.clone()).await?, saved);
+        let with_oauth = json!({ "transportType": "SMTP", "authType": "OAuth" });
+        assert_eq!(change(with_oauth).await?, saved);
+
+        let given = json!({ "authType": "Username and Password", "password": "given" });
+        let left = credentials(&|credential| match credential {
+            "password" => json!("given"),
+            _ => Value::Null,
+        });
+        assert_eq!(change(given).await?, left);
         Ok(())
     })
 }

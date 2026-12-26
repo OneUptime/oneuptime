@@ -22,6 +22,8 @@ import {
   CredentialBinding,
   SavedCredentialSetting,
   SavedCredentialSettings,
+  SignInSetting,
+  SignInSettings,
 } from "Common/Utils/SavedCredentials";
 import {
   MONITOR_STEPS_VALUES_CASES_FILE,
@@ -68,6 +70,12 @@ import fs from "fs";
  * and avoids backtick-escaping the JSON fixtures inside the test file.
  */
 const STATIC_FILES_DIR: string = path.join(__dirname, "..", "StaticFiles");
+
+// An attribute that an update writes, by its Go field name.
+interface UpdateAttribute {
+  fieldName: string;
+  attr: TerraformAttribute;
+}
 
 // A person attribute and its email companion, as the generated Go names them.
 export interface PersonAttributeFields {
@@ -3591,6 +3599,7 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
 
     conditionalAssignments.push(
       ...this.generateCredentialsForAnotherAddress(resource),
+      ...this.generateCredentialsForAnotherSignIn(resource),
     );
 
     if (heldInUpdate.size > 0) {
@@ -3620,28 +3629,6 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
     }
 
     const documents: SavedCredentialSetting["documents"] = setting.documents;
-    const updateSchema: Record<string, TerraformAttribute> =
-      resource.operationSchemas?.update || {};
-
-    // The attributes an update writes these columns with, by Go field name.
-    const attributesOf: (
-      columns: Array<string>,
-    ) => Array<{ fieldName: string; attr: TerraformAttribute }> = (
-      columns: Array<string>,
-    ): Array<{ fieldName: string; attr: TerraformAttribute }> => {
-      return Object.entries(updateSchema)
-        .filter(([name, attr]: [string, TerraformAttribute]): boolean => {
-          return !attr.computed && columns.includes(attr.apiFieldName || name);
-        })
-        .map(([name, attr]: [string, TerraformAttribute]) => {
-          return {
-            fieldName: StringUtils.toPascalCase(
-              this.sanitizeAttributeName(name),
-            ),
-            attr: { ...attr, apiFieldName: attr.apiFieldName || name },
-          };
-        });
-    };
 
     return setting.bindings.flatMap(
       (binding: CredentialBinding): Array<string> => {
@@ -3651,9 +3638,10 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
           },
         );
 
-        const changes: Array<string> = attributesOf(
+        const changes: Array<string> = this.updateAttributesOf(
+          resource,
           documents ? [documents.settings] : address,
-        ).map(({ fieldName }: { fieldName: string }): string => {
+        ).map(({ fieldName }: UpdateAttribute): string => {
           return documents
             ? `SettingsChanged(data.${fieldName}, state.${fieldName}, ${address
                 .map((name: string): string => {
@@ -3663,35 +3651,87 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
             : `ValueChanged(data.${fieldName}, state.${fieldName})`;
         });
 
-        const credentials: Array<string> = attributesOf(
+        return this.generateCredentialsAlong(
+          resource,
+          "A saved credential is only sent to the address it was entered for: another one takes what is configured along (see savedcredentials.go).",
+          changes,
           documents ? [documents.credentials] : binding.credentials || [],
-        ).map(
-          ({
-            fieldName,
-            attr,
-          }: {
-            fieldName: string;
-            attr: TerraformAttribute;
-          }): string => {
-            return `        if !data.${fieldName}.IsNull() && !data.${fieldName}.IsUnknown() {
+        );
+      },
+    );
+  }
+
+  /*
+   * A setting that is signed in to in another way keeps only the credential
+   * it then uses (#18925). The configured credentials go along with the
+   * change, so that the one of a way it goes back to is there.
+   */
+  private generateCredentialsForAnotherSignIn(
+    resource: TerraformResource,
+  ): Array<string> {
+    const setting: SignInSetting | undefined =
+      SignInSettings[resource.tableName || ""];
+
+    if (!setting) {
+      return [];
+    }
+
+    return this.generateCredentialsAlong(
+      resource,
+      "Signed in to in another way, a setting keeps only the credential it then uses: what is configured goes along (see savedcredentials.go).",
+      this.updateAttributesOf(resource, setting.ways).map(
+        ({ fieldName }: UpdateAttribute): string => {
+          return `ValueChanged(data.${fieldName}, state.${fieldName})`;
+        },
+      ),
+      setting.credentials,
+    );
+  }
+
+  // The attributes an update writes these columns with.
+  private updateAttributesOf(
+    resource: TerraformResource,
+    columns: Array<string>,
+  ): Array<UpdateAttribute> {
+    return Object.entries(resource.operationSchemas?.update || {})
+      .filter(([name, attr]: [string, TerraformAttribute]): boolean => {
+        return !attr.computed && columns.includes(attr.apiFieldName || name);
+      })
+      .map(([name, attr]: [string, TerraformAttribute]): UpdateAttribute => {
+        return {
+          fieldName: StringUtils.toPascalCase(this.sanitizeAttributeName(name)),
+          attr: { ...attr, apiFieldName: attr.apiFieldName || name },
+        };
+      });
+  }
+
+  // Sends the configured ones of these credentials when one of the changes is planned.
+  private generateCredentialsAlong(
+    resource: TerraformResource,
+    comment: string,
+    changes: Array<string>,
+    columns: Array<string>,
+  ): Array<string> {
+    const credentials: Array<string> = this.updateAttributesOf(
+      resource,
+      columns,
+    ).map(({ fieldName, attr }: UpdateAttribute): string => {
+      return `        if !data.${fieldName}.IsNull() && !data.${fieldName}.IsUnknown() {
             ${this.generateValueAssignment(fieldName, attr.apiFieldName!, attr)}
         }`;
-          },
-        );
+    });
 
-        if (changes.length === 0 || credentials.length === 0) {
-          return [];
-        }
+    if (changes.length === 0 || credentials.length === 0) {
+      return [];
+    }
 
-        return [
-          `
-    // A saved credential is only sent to the address it was entered for: another one takes what is configured along (see savedcredentials.go).
+    return [
+      `
+    // ${comment}
     if ${changes.join(" || ")} {
 ${credentials.join("\n")}
     }`,
-        ];
-      },
-    );
+    ];
   }
 
   private generateChangeCheckCondition(

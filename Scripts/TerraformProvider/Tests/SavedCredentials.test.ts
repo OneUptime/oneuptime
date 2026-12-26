@@ -7,6 +7,8 @@ import {
   CredentialBinding,
   SavedCredentialSetting,
   SavedCredentialSettings,
+  SignInSetting,
+  SignInSettings,
 } from "Common/Utils/SavedCredentials";
 import { ResourceGenerator } from "../Core/ResourceGenerator";
 import { OpenAPISpec } from "../Core/Types";
@@ -240,6 +242,52 @@ describe("the update of a setting that keeps a credential beside an address", ()
           }
         },
       );
+    },
+  );
+
+  /*
+   * A setting that is signed in to in another way keeps only the credential it
+   * then uses: the server removes the others. Changed back, it needs the one
+   * of the way it goes back to, which did not change in the configuration.
+   */
+  test.each(Object.keys(SignInSettings))(
+    "%s sends the configured credentials along with another way of signing in (#18925)",
+    async (table: string) => {
+      const setting: SignInSetting = SignInSettings[table]!;
+      const columns: Record<string, any> = { name: TEXT };
+
+      for (const way of setting.ways) {
+        columns[way] = TEXT;
+      }
+
+      for (const credential of setting.credentials) {
+        columns[credential] = SECRET;
+      }
+
+      const parts: Array<string> = (await updateOf(table, columns)).split(
+        "// Signed in to in another way",
+      );
+
+      expect(parts).toHaveLength(2);
+
+      const part: string = parts[1]!;
+
+      expect(
+        part.substring(part.indexOf("    if "), part.indexOf(" {\n")),
+      ).toBe(
+        `    if ${setting.ways
+          .map((way: string): string => {
+            return `ValueChanged(data.${goName(way)}, state.${goName(way)})`;
+          })
+          .join(" || ")}`,
+      );
+
+      for (const credential of setting.credentials) {
+        expect(part).toContain(
+          `if !data.${goName(credential)}.IsNull() && !data.${goName(credential)}.IsUnknown() {
+            requestDataMap["${credential}"] = data.${goName(credential)}.ValueString()`,
+        );
+      }
     },
   );
 

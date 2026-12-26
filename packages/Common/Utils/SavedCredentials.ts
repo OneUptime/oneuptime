@@ -53,6 +53,38 @@ export interface SavedCredentialSetting {
   bindings: Array<CredentialBinding>;
 }
 
+/*
+ * A SETTING THAT IS SIGNED IN TO IN ANOTHER WAY KEEPS ONLY THE CREDENTIAL IT
+ * THEN USES.
+ *
+ * The columns that say how, and the credentials the ways use. The server
+ * removes the others as it saves such a change
+ * (rust/crates/ou-domain-core/src/cloud_parity/notification_hooks.rs). The
+ * Terraform provider sends only what changed, so it sends the configured
+ * credentials along with the change: one that was removed before is there
+ * again.
+ */
+export interface SignInSetting {
+  ways: Array<string>;
+  credentials: Array<string>;
+}
+
+export const SignInSettings: Record<string, SignInSetting> = {
+  ProjectSMTPConfig: {
+    ways: ["transportType", "authType", "amazonSesAuthenticationType"],
+    credentials: [
+      "password",
+      "clientSecret",
+      "amazonSesAccessKeyId",
+      "amazonSesSecretAccessKey",
+      "sendgridApiKey",
+      "mailgunApiKey",
+      "postmarkServerToken",
+      "resendApiKey",
+    ],
+  },
+};
+
 const url: (field: string) => AddressField = (field: string): AddressField => {
   return { field, part: AddressPart.Url };
 };
