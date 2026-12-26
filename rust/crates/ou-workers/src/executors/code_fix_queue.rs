@@ -37,7 +37,8 @@ const GLOBAL_RUNNER_CODE_FIXES_SINCE_VERSION: (u64, u64, u64) = (14, 0, 94);
 /// never take code fixes (`KUBERNETES_AGENT_RUNNER_NAME_PATTERN`).
 const KUBERNETES_AGENT_RUNNER_NAME_PATTERN: &str = "kubernetes-agent/%";
 
-/// The recipes the server carries out itself: never a Runner's, so never "orphaned".
+/// The recipes the server carries out itself: never a Runner's, so never "orphaned", and tried
+/// again by the job that does them when a server stops in the middle.
 const SERVER_RUN_TASK_TYPES: [&str; 1] = ["GitHubPullRequestProductionReview"];
 
 /// Attempts in all: the first, and two more by itself (`CODE_TASK_MAX_ATTEMPTS`).
@@ -869,25 +870,27 @@ async fn may_have_written(
 /// Settles the code fixes whose Runner stopped reporting before `cutoff`
 /// (`CodeFixRunQueue.markStaleRunAsError`): one with attempts left that cannot have
 /// written anything is queued again for a later attempt, with a note in its
-/// conversation; any other fails, saying it was not tried again. Answers how many runs
-/// were settled.
+/// conversation; any other fails, saying it was not tried again. Those the server carries
+/// out itself have no Runner and are left alone. Answers how many runs were settled.
 pub async fn settle_stale_runs(
     pool: &PgPool,
     now: DateTime<Utc>,
     cutoff: DateTime<Utc>,
 ) -> Result<u64, HandlerError> {
     let stale = sqlx::query(
-        r#"SELECT "_id", "projectId", "codeFixTaskType", "codeTaskId", "autoRetryCount"
+        r#"SELECT "_id", "projectId", "codeTaskId", "autoRetryCount"
            FROM "AIRun"
            WHERE "deletedAt" IS NULL
              AND "status" = 'Running'
              AND "runType" = 'CodeFix'
+             AND ("codeFixTaskType" IS NULL OR "codeFixTaskType" <> ALL($3))
              AND COALESCE("lastHeartbeatAt", "startedAt", "createdAt") < $1
            ORDER BY "_id" ASC
            LIMIT $2"#,
     )
     .bind(cutoff)
     .bind(STALE_BATCH_SIZE)
+    .bind(&SERVER_RUN_TASK_TYPES[..])
     .fetch_all(pool)
     .await
     .map_err(failed)?;
@@ -896,15 +899,10 @@ pub async fn settle_stale_runs(
     for row in &stale {
         let run_id: Uuid = row.try_get("_id").map_err(failed)?;
         let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let task_type: Option<String> = row.try_get("codeFixTaskType").map_err(failed)?;
         let code_task_id: Option<Uuid> = row.try_get("codeTaskId").map_err(failed)?;
         let retries_done = i64::from(row.try_get::<i32, _>("autoRetryCount").map_err(failed)?);
 
-        let is_run_by_server = task_type
-            .as_deref()
-            .is_some_and(|t| SERVER_RUN_TASK_TYPES.contains(&t));
-        if !is_run_by_server
-            && may_try_again(retries_done)
+        if may_try_again(retries_done)
             && !may_have_written(pool, run_id, code_task_id)
                 .await
                 .map_err(failed)?
@@ -1257,6 +1255,13 @@ mod tests {
             .execute(&pool)
             .await?;
         let alive = insert_fix(&pool, project_id, None, "Running", 1).await?;
+        // The server does a production review itself: its own job does it again.
+        let review = insert_fix(&pool, project_id, None, "Running", 30).await?;
+        sqlx::query(r#"UPDATE "AIRun" SET "codeFixTaskType" = $2 WHERE "_id" = $1"#)
+            .bind(review)
+            .bind(SERVER_RUN_TASK_TYPES[0])
+            .execute(&pool)
+            .await?;
 
         assert_eq!(settle_stale_runs(&pool, now, cutoff).await?, 3);
 
@@ -1296,7 +1301,12 @@ mod tests {
                 )
             );
         }
-        assert_eq!(status_and_error(&pool, alive).await?.0, "Running");
+        for left_alone in [alive, review] {
+            assert_eq!(
+                status_and_error(&pool, left_alone).await?,
+                ("Running".to_string(), None)
+            );
+        }
         Ok(())
     }
 

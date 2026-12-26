@@ -81,6 +81,7 @@ use ou_notifications::email_settings::read_server_email_environment;
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::smtp_egress::EgressPolicy;
+use ou_runtime::StartupGate;
 use ou_telemetry::ingestion_keys::{
     BillingDisabled, IngestionKeyError, PayAsYouGo, ProjectAdmission,
 };
@@ -1673,6 +1674,7 @@ async fn billing_hooks_read_replica_valkey_cache_and_code_webhooks_cover_product
         llm: Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
         profiles: Arc::new(AnalyticsTelemetryReads::new(analytics_state)),
         server_products,
+        gate: StartupGate::new("OneUptime", "postgres"),
         dashboard_url: "http://localhost/dashboard".into(),
         product_name: "OneUptime".into(),
     };
