@@ -14,6 +14,7 @@ use ou_notifications::email::EmailMessage;
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::teams::MicrosoftTeamsClient;
+use ou_notifications::tries::{asked_wait, Failure, NotDone, WayOut};
 use ou_notifications::workflow_approval::people_of;
 use ou_notifications::workspace_bot_posts::{
     answer_or_refusal, json_answer, MattermostBot, MattermostChannel, ServerError,
@@ -465,6 +466,30 @@ struct ConnectedMattermost<'a> {
     team_id: Option<String>,
 }
 
+impl ConnectedMattermost<'_> {
+    /// One call, made once.
+    async fn ask(
+        &self,
+        method: &Method,
+        url: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, NotDone<ServerError>> {
+        let answer = self
+            .backend
+            .call_mattermost_server(method.clone(), url, &self.access_token, body)
+            .await
+            .map_err(|not_done| not_done.map(|error| ServerError::unanswered(error.to_string())))?;
+        let (server, said) = (WorkspaceType::Mattermost, json_answer(&answer.body));
+        answer_or_refusal(server, answer.status, said, &self.access_token).map_err(|error| {
+            NotDone {
+                error,
+                failure: Failure::of_status(answer.status.as_u16()),
+                asked_wait: asked_wait(&answer.headers),
+            }
+        })
+    }
+}
+
 #[async_trait]
 impl MattermostBot for ConnectedMattermost<'_> {
     async fn call(
@@ -474,13 +499,8 @@ impl MattermostBot for ConnectedMattermost<'_> {
         body: Option<&Value>,
     ) -> Result<Value, ServerError> {
         let url = format!("{}{path}", self.server_url);
-        let answer = self
-            .backend
-            .call_mattermost_server(method, &url, &self.access_token, body)
-            .await
-            .map_err(|error| ServerError::unanswered(error.to_string()))?;
-        let said = json_answer(&answer.body);
-        let server = WorkspaceType::Mattermost;
-        answer_or_refusal(server, answer.status, said, &self.access_token)
+        let tries = self.backend.chat_tries(WayOut::to_own_chat(&method, path));
+        let answered = tries.run(|| self.ask(&method, &url, body)).await;
+        answered.map_err(|not_done| not_done.error)
     }
 }

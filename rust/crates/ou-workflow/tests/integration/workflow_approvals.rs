@@ -927,10 +927,10 @@ async fn the_messages_say_what_became_of_a_request() -> Result<(), Box<dyn std::
     Ok(())
 }
 
-// A card is posted once: the server may have taken it before it said it could not. What the run's
-// log is told of it names neither the server nor the bot's token.
+// A card is not posted again when the server may have taken it before its answer was given up on.
+// What the run's log is told of it names neither the server nor the bot's token.
 #[tokio::test]
-async fn a_card_mattermost_did_not_take_is_not_posted_again(
+async fn a_card_that_mattermost_may_have_taken_is_not_posted_again(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let posts = Arc::new(AtomicUsize::new(0));
     let router = Router::new()
@@ -938,7 +938,7 @@ async fn a_card_mattermost_did_not_take_is_not_posted_again(
             "/api/v4/posts",
             post(|AxumState(posts): AxumState<Arc<AtomicUsize>>| async move {
                 posts.fetch_add(1, Ordering::SeqCst);
-                StatusCode::SERVICE_UNAVAILABLE
+                StatusCode::GATEWAY_TIMEOUT
             }),
         )
         .with_state(Arc::clone(&posts));
@@ -959,7 +959,8 @@ async fn a_card_mattermost_did_not_take_is_not_posted_again(
         let live = LiveIntegrationBackend::new()
             .with_workspace_auth_loader(Arc::new(StaticWorkspaceAuth { base_url }))
             .with_token_signing_key("test-workflow-approval-signing-key")
-            .with_ssrf_policy(policy);
+            .with_ssrf_policy(policy)
+            .with_chat_first_wait(Duration::from_millis(1));
         let args = card.as_object().cloned().unwrap_or_default();
         let sent = live
             .execute_integration("request-approval-notify", PROJECT, &args)
@@ -969,7 +970,7 @@ async fn a_card_mattermost_did_not_take_is_not_posted_again(
     assert_eq!(
         said,
         [
-            Err("The Mattermost server could not answer just now. Check that it is running, then try again in a few minutes. Mattermost said: HTTP 503.".to_owned()),
+            Err("The Mattermost server could not answer just now. Check that it is running, then try again in a few minutes. Mattermost said: HTTP 504.".to_owned()),
             Err("Could not reach Mattermost (ECONNREFUSED).".to_owned()),
         ]
     );

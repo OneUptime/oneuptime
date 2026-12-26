@@ -12,7 +12,7 @@ use chrono::Utc;
 use ou_http_kit::parse_retry_after;
 use ou_runtime::job_places::WaitsOutside;
 use reqwest::header::{HeaderMap, RETRY_AFTER};
-use reqwest::{RequestBuilder, Response, StatusCode};
+use reqwest::{Method, RequestBuilder, Response, StatusCode};
 
 use crate::messaging_push::certificate_refusal_of;
 use crate::webhook_target::RefusedTarget;
@@ -102,6 +102,11 @@ impl Failure {
     }
 }
 
+/// The ends of the addresses of a company's own chat server where a second request changes nothing
+/// more: whoever is in a channel is not added to it again, and two people have one direct message
+/// channel.
+const ENDS_THE_SAME_TWICE: [&str; 4] = ["/members", "/channels/direct", "/invite", "/leave"];
+
 /// How a message leaves OneUptime, or a question that one needs first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WayOut {
@@ -152,6 +157,19 @@ impl WayOut {
         Self::Smtp,
         Self::Pager,
     ];
+
+    /// How a company's own Mattermost or Matrix server is asked for `path`. A message to a Matrix
+    /// room goes out under an id of its own, with a PUT: the room has it once however often it is
+    /// sent.
+    pub fn to_own_chat(method: &Method, path: &str) -> Self {
+        let ends_the_same =
+            *method != Method::POST || ENDS_THE_SAME_TWICE.iter().any(|end| path.ends_with(end));
+        if ends_the_same {
+            Self::OwnChatRequest
+        } else {
+            Self::OwnChatPost
+        }
+    }
 
     /// The table: how often each is sent at most, the least wait before the second time (each next
     /// one is twice as long), the longest at once, and the last failure it is sent again after.

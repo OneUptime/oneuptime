@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use http::StatusCode;
 use ou_http_kit::{classify_ip, AddressTier, SsrfPolicy};
 use ou_markdown::{fit_text_to_length, TRUNCATED_TEXT_NOTE};
+use ou_notifications::tries::{answered_within, asked_wait, Failure, NotDone, Tries};
 use ou_runtime::job_places::WaitsOutside;
 use ou_sandbox::DnsLookup;
 use serde_json::{json, Map, Value};
@@ -44,12 +45,15 @@ const MAX_NAME_LENGTH: usize = 64;
 /// How much of an answer is read: Mattermost answers "ok", or a short JSON error.
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
-/// How long the step may take, looking up the server included.
+/// How long the step may take to post the message once, looking up the server included.
 const MAX_STEP_TIME: Duration = Duration::from_secs(30);
-/// With less than this for it, the step does not start.
+/// With less than this for it, the message is not posted.
 const MIN_STEP_TIME: Duration = Duration::from_secs(2);
-/// What is kept of the step's time for the request, once the server is looked up.
+/// What is kept of that time for the request, once the server is looked up.
 const MIN_REQUEST_TIME: Duration = Duration::from_secs(1);
+/// What the step says when it has less than [`MIN_STEP_TIME`].
+const NOT_ENOUGH_TIME: &str =
+    "Not enough of the workflow's run time is left to send a message to Mattermost.";
 
 /// The codes Node gives a certificate that was not trusted.
 const UNTRUSTED_CERTIFICATE_CODES: [&str; 9] = [
@@ -72,6 +76,8 @@ pub(crate) struct MattermostSender<'a> {
     pub(crate) dns_lookup: &'a dyn DnsLookup,
     /// What OneUptime says it is.
     pub(crate) user_agent: &'a str,
+    /// How a message is sent again while the server is away.
+    pub(crate) tries: Tries,
 }
 
 /// The step's settings, read and checked.
@@ -99,14 +105,8 @@ pub(crate) async fn run_mattermost_send_message(
             "Message Text is longer than a Mattermost post can be (16,383 characters), so it was cut to fit and ends with \"{TRUNCATED_TEXT_NOTE}\"."
         ));
     }
-    let sent = match step_time(ctx.remaining_workflow_ms) {
-        Some(time) => sender.send(&settings, time).await,
-        None => Err(
-            "Not enough of the workflow's run time is left to send a message to Mattermost."
-                .to_string(),
-        ),
-    };
-    match sent {
+    let run_has = Duration::from_millis(ctx.remaining_workflow_ms);
+    match sender.send(&settings, run_has).await {
         Ok(()) => {
             ctx.logs.push(match &settings.channel {
                 Some(channel) => format!("Mattermost took the message for {channel}."),
@@ -121,13 +121,17 @@ pub(crate) async fn run_mattermost_send_message(
     }
 }
 
-/// How long the step may take: always inside what is left of the workflow's own time. `None`
-/// when that is not enough to start.
-fn step_time(remaining_workflow_ms: u64) -> Option<Duration> {
-    let time = Duration::from_millis(remaining_workflow_ms)
+/// How long the step may take to post the message once: always inside what the run has left of its
+/// own time.
+fn time_to_post(run_has: Duration) -> Duration {
+    run_has
         .saturating_sub(WORKFLOW_TIME_MARGIN)
-        .min(MAX_STEP_TIME);
-    (time >= MIN_STEP_TIME).then_some(time)
+        .min(MAX_STEP_TIME)
+}
+
+/// [`time_to_post`] as the step begins: `None` when that is not enough to start.
+fn step_time(run_has: Duration) -> Option<Duration> {
+    Some(time_to_post(run_has)).filter(|time| *time >= MIN_STEP_TIME)
 }
 
 /// Every setting, or what to change about the first that cannot work.
@@ -294,8 +298,25 @@ fn read_icon_url(value: &str) -> Result<String, String> {
 }
 
 impl MattermostSender<'_> {
-    /// Posts the message, or says why Mattermost does not have it.
-    async fn send(&self, settings: &Settings, time: Duration) -> Result<(), String> {
+    /// Posts the message, again while the server is away and the run has the time for it, or says
+    /// why Mattermost does not have it. `run_has` is all the time the run has left.
+    async fn send(&self, settings: &Settings, run_has: Duration) -> Result<(), String> {
+        if step_time(run_has).is_none() {
+            return Err(NOT_ENOUGH_TIME.to_string());
+        }
+        let began = Instant::now();
+        let post = || {
+            let left = run_has.saturating_sub(began.elapsed());
+            self.send_once(settings, time_to_post(left))
+        };
+        // Each request ends before the run does.
+        let sent = answered_within(run_has, self.tries.run(post)).await;
+        let sent = sent.unwrap_or_else(|| Err(NotDone::for_good(NOT_ENOUGH_TIME.to_string())));
+        sent.map_err(|not_done| not_done.error)
+    }
+
+    /// Posts the message once, within `time`.
+    async fn send_once(&self, settings: &Settings, time: Duration) -> Result<(), NotDone<String>> {
         let started = Instant::now();
         let target = WebhookTarget {
             label: URL_LABEL,
@@ -308,9 +329,9 @@ impl MattermostSender<'_> {
         )
         .await;
         let Ok(addresses) = looked_up else {
-            return Err("Looking up the Mattermost server took all the time the step had, so the message was not sent.".to_string());
+            return Err(NotDone::for_good("Looking up the Mattermost server took all the time the step had, so the message was not sent.".to_string()));
         };
-        let addresses = addresses?;
+        let addresses = addresses.map_err(|refused| NotDone::from(refused).map(String::from))?;
         // A proxy that leads to the internet does not reach a server on a private network.
         let is_direct = addresses
             .iter()
@@ -326,18 +347,23 @@ impl MattermostSender<'_> {
             max_response_bytes: MAX_RESPONSE_BYTES,
             is_direct,
         };
-        let answer = post.send().outside().await.map_err(|none| match none {
-            NoAnswer::NotSent(words) => words,
-            NoAnswer::Failed(code) => describe_failure(&code, time_left),
+        let answer = post.send().outside().await.map_err(|none| {
+            let failure = none.failure();
+            let words = match none {
+                NoAnswer::NotSent(words) => words,
+                NoAnswer::Failed(code) => describe_failure(&code, time_left),
+            };
+            NotDone::after(failure, words)
         })?;
         if answer.status.is_success() {
             return Ok(());
         }
-        Err(describe_answer(
-            answer.status,
-            &String::from_utf8_lossy(&answer.body),
-            settings,
-        ))
+        let said = String::from_utf8_lossy(&answer.body);
+        Err(NotDone {
+            error: describe_answer(answer.status, &said, settings),
+            failure: Failure::of_status(answer.status.as_u16()),
+            asked_wait: asked_wait(&answer.headers),
+        })
     }
 }
 
