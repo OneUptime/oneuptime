@@ -895,14 +895,35 @@ async fn auto_assign_incident_commander(
         return Ok(());
     }
 
-    // Do not reassign someone who already holds a role on this incident.
-    let user_has_role: bool = sqlx::query_scalar(
+    // Somebody who holds a role on the incident keeps it, and is not made its commander too: a
+    // Scribe who resolves it stays its Scribe. A role a policy gave them as it paged them about
+    // the incident, or about an episode it is in, does not count: being paged is not taking a
+    // part, so whoever acknowledges first takes command
+    // (`OnCallPolicyIncidentRole.getRoleIdsGivenByPages`).
+    let holds_role_of_their_own: bool = sqlx::query_scalar(
         r#"SELECT EXISTS(
-               SELECT 1 FROM "IncidentMember"
-               WHERE "projectId" = $1
-                 AND "incidentId" = $2
-                 AND "userId" = $3
-                 AND "deletedAt" IS NULL
+               SELECT 1 FROM "IncidentMember" held
+               WHERE held."projectId" = $1
+                 AND held."incidentId" = $2
+                 AND held."userId" = $3
+                 AND held."deletedAt" IS NULL
+                 AND NOT EXISTS(
+                     SELECT 1 FROM "UserOnCallLog" page
+                     JOIN "OnCallDutyPolicy" policy
+                       ON policy."_id" = page."onCallDutyPolicyId"
+                      AND policy."projectId" = $1
+                      AND policy."deletedAt" IS NULL
+                     WHERE page."projectId" = $1
+                       AND page."userId" = $3
+                       AND page."deletedAt" IS NULL
+                       AND policy."incidentRoleId" = held."incidentRoleId"
+                       AND (page."triggeredByIncidentId" = $2
+                            OR page."triggeredByIncidentEpisodeId" IN (
+                                SELECT "incidentEpisodeId" FROM "IncidentEpisodeMember"
+                                WHERE "projectId" = $1
+                                  AND "incidentId" = $2
+                                  AND "deletedAt" IS NULL))
+                 )
            )"#,
     )
     .bind(project_id)
@@ -911,7 +932,7 @@ async fn auto_assign_incident_commander(
     .fetch_one(pool)
     .await
     .map_err(|e| DbError::Database(e.to_string()))?;
-    if user_has_role {
+    if holds_role_of_their_own {
         return Ok(());
     }
 
