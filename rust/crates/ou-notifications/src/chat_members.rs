@@ -24,8 +24,8 @@ use ou_base_api::AuthResolver;
 use ou_db_pg::record_privacy::{kind_of, should_bypass_record_privacy};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceType};
 use ou_db_pg::{
-    find_table, CreateBy, DatabaseRequestType, DbError, InteractionProps, PgService,
-    PLAN_UNKNOWN_MESSAGE,
+    find_table, is_reference_refusal, CreateBy, DatabaseRequestType, DbError, InteractionProps,
+    PgService, PLAN_UNKNOWN_MESSAGE,
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -745,9 +745,16 @@ fn failed(error: &DbError, action: &str) -> ChatRefusal {
     ChatRefusal::Unavailable(format!("Could not {action}. Please try again in a minute."))
 }
 
+/// What whoever sent a form is told when something picked in it is not in the project, or not any
+/// more (Node's `MICROSOFT_TEAMS_UNAVAILABLE_REFERENCE_MESSAGE`).
+const PICK_IT_AGAIN: &str = "One of the values you picked (a monitor, label, on-call policy, severity or status) is not available in this project any more. Please pick it again.";
+
 /// What a refused write tells the person who asked for it.
 pub fn write_refusal(error: DbError, action: &str) -> ChatRefusal {
     match error {
+        DbError::BadData(message) if is_reference_refusal(&message) => {
+            ChatRefusal::Said(format!("Could not {action}: {PICK_IT_AGAIN}"))
+        }
         DbError::NotAuthorized(message) | DbError::Forbidden(message) => {
             ChatRefusal::Said(format!("You do not have permission to {action}. {message}"))
         }
@@ -1005,6 +1012,7 @@ pub(crate) async fn find_as_member(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_pg::refusal_message;
     use std::sync::Arc;
 
     #[test]
@@ -1042,6 +1050,14 @@ mod tests {
             ChatRefusal::Said(
                 "Could not acknowledge this incident: The incident is in this state already."
                     .to_owned()
+            )
+        );
+        // The API names the record by its id. Who picked it from a list never saw one.
+        let gone = refusal_message(Some("incident"), &[r#"Monitors "6f1c3a8e""#.to_owned()]);
+        assert_eq!(
+            write_refusal(DbError::BadData(gone), "declare the incident"),
+            ChatRefusal::Said(
+                "Could not declare the incident: One of the values you picked (a monitor, label, on-call policy, severity or status) is not available in this project any more. Please pick it again.".to_owned()
             )
         );
         // Something passing is no answer about the person: they are asked to try again, and
