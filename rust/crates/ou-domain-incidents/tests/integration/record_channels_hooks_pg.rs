@@ -23,10 +23,10 @@ use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::props::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, OnCallRunReader, PlaybookApproval, PlaybookApprovalRendered,
-    WorkspaceAccount, WorkspaceChannelNameSource, WorkspaceChannelsCreated, WorkspaceInviteReason,
-    WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessagesOfMany, WorkspaceMessaging,
-    WorkspaceMessagingRelay, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
-    WorkspaceType,
+    WorkspaceAccount, WorkspaceChannelNameSource, WorkspaceChannelsCreated, WorkspaceEventType,
+    WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessagesOfMany,
+    WorkspaceMessaging, WorkspaceMessagingRelay, WorkspacePostedMessage, WorkspaceRecord,
+    WorkspaceRecordChannel, WorkspaceType, RECORD_FOLLOW_UP_QUEUE,
 };
 use ou_db_pg::SqlxPgExecutor;
 use ou_db_pg::{CreateBy, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig};
@@ -44,7 +44,9 @@ use ou_domain_incidents::record_on_call::FollowUpPaging;
 use ou_domain_incidents::state::{NotificationDispatcher, ReferenceAiDraftProvider};
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_jobs::PgJobQueue;
 use ou_model_hooks::record_entries::RecordFeeds;
+use ou_model_hooks::record_follow_up::{hold, let_go};
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
@@ -564,6 +566,18 @@ impl World {
         Ok(())
     }
 
+    /// A rule that groups the project's incidents into an episode.
+    async fn group_incidents(&self) -> TestResult {
+        self.execute(format!(
+            r#"INSERT INTO "IncidentGroupingRule" ("_id", "version", "projectId", "name", "priority",
+                   "isEnabled", "enableTimeWindow", "timeWindowMinutes")
+               VALUES ('{}', 1, '{}', 'Checkout outages', 1, TRUE, TRUE, 30)"#,
+            Uuid::new_v4(),
+            self.project
+        ))
+        .await
+    }
+
     /// The states and severities alerts and maintenance events start in.
     async fn seed_other_kinds(&self) -> TestResult<(Uuid, Uuid)> {
         let project = self.project;
@@ -709,6 +723,24 @@ impl World {
             payload,
         )
         .await
+    }
+
+    /// Takes the next job off the queue of the new records' follow-up jobs and runs it, as a worker
+    /// does that has a place free.
+    async fn take_a_turn(&self) -> TestResult {
+        let queue = PgJobQueue::new(self.pool.clone());
+        let job = queue
+            .claim_next(RECORD_FOLLOW_UP_QUEUE, "worker-1", Duration::from_secs(60))
+            .await?
+            .ok_or("no job is due")?;
+        self.run_job(
+            "RecordCreatedFollowUp",
+            FollowUpHandlerKind::RecordCreated,
+            job.payload,
+        )
+        .await?;
+        queue.ack(job.id, "worker-1").await?;
+        Ok(())
     }
 
     /// Runs the job that tells an episode's channels of a record a grouping rule added to it, as
@@ -1062,6 +1094,120 @@ async fn an_incident_opens_its_slack_channel_and_is_told_there_as_it_changes() -
     Ok(())
 }
 
+/// #18534: however many alerts of another project wait for their channels, a new incident has its
+/// own within the next two turns of a worker.
+#[tokio::test]
+async fn an_incidents_channel_does_not_wait_behind_the_alert_storm_of_another_project() -> TestResult
+{
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule("Slack", json!({ "shouldCreateNewChannel": true }))
+        .await?;
+    let storming = Uuid::new_v4().to_string();
+    for _ in 0..500 {
+        let alert = Uuid::new_v4().to_string();
+        let alert = WorkspaceRecord::new(storming.clone(), WorkspaceEventType::Alert, alert);
+        hold(Some(&world.pool), &alert).await;
+        let_go(Some(&world.pool), &alert, false).await;
+    }
+
+    world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({}),
+        )
+        .await?;
+    for _ in 0..2 {
+        world.take_a_turn().await?;
+    }
+
+    let created = world.sent("conversations.create");
+    assert_eq!(created.len(), 1, "{created:?}");
+    assert_eq!(created[0]["name"], "incident-1");
+    let still_waiting: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ou_jobs"
+           WHERE "status" = 'queued' AND "payload" #>> '{data,projectId}' = $1"#,
+    )
+    .bind(&storming)
+    .fetch_one(&world.pool)
+    .await?;
+    assert_eq!(still_waiting, 499);
+    Ok(())
+}
+
+#[test]
+fn each_follow_up_job_waits_in_the_line_of_its_project() -> TestResult {
+    on_a_deep_stack(each_follow_up_job_naming_its_project)
+}
+
+/// #18534: whatever a follow-up job is for, it names its project, by which the turns go.
+async fn each_follow_up_job_naming_its_project() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.group_incidents().await?;
+    // Some are off the queue again by the time their write answers.
+    sqlx::raw_sql(
+        r#"CREATE TABLE "queued" ("job" TEXT, "project" TEXT);
+           CREATE FUNCTION note_queued() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN
+               INSERT INTO "queued"
+               VALUES (NEW."payload"->>'jobName', NEW."payload" #>> '{data,projectId}');
+               RETURN NULL;
+           END $$;
+           CREATE TRIGGER note_queued AFTER INSERT ON "ou_jobs" FOR EACH ROW
+           WHEN (NEW."queue" = 'RecordCreatedFollowUp') EXECUTE FUNCTION note_queued()"#,
+    )
+    .execute(&world.pool)
+    .await?;
+
+    let incident = world
+        .create(
+            "Incident",
+            json!({ "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity }),
+            json!({}),
+        )
+        .await?;
+    let title = json!({ "title": "Checkout down for everyone" });
+    world
+        .service
+        .update_one_by_id(
+            find_table("Incident").ok_or("no such table")?,
+            Uuid::parse_str(&incident)?,
+            title.as_object().cloned().unwrap_or_default(),
+            None,
+            &InteractionProps::root(),
+        )
+        .await?;
+    let (_, acknowledged) = world.states[1];
+    world
+        .create(
+            "IncidentStateTimeline",
+            json!({ "projectId": world.project, "incidentId": incident, "incidentStateId": acknowledged }),
+            json!({ "deferStateChangeFeed": true }),
+        )
+        .await?;
+
+    let queued: Vec<(String, Option<String>)> =
+        sqlx::query_as(r#"SELECT DISTINCT "job", "project" FROM "queued" ORDER BY "job""#)
+            .fetch_all(&world.pool)
+            .await?;
+    let expected = [
+        "EpisodeMembersAddedPost",
+        "RecordChangedPaging",
+        "RecordCreatedFollowUp",
+        "RecordStateChangeFollowUp",
+        "RecordStateChangeSteps",
+    ]
+    .map(|job| (job.to_string(), Some(world.project.to_string())));
+    assert_eq!(queued, expected);
+    Ok(())
+}
+
 /// #17047: a run that pages as its incident is created is told in the incident's channel after
 /// the message that says what the incident is, and that one message is edited as the run goes on.
 #[tokio::test]
@@ -1412,15 +1558,7 @@ async fn an_episode_a_grouping_rule_opens_opening_its_channel() -> TestResult {
             json!({ "shouldCreateNewChannel": true }),
         )
         .await?;
-    world
-        .execute(format!(
-            r#"INSERT INTO "IncidentGroupingRule" ("_id", "version", "projectId", "name", "priority",
-                   "isEnabled", "enableTimeWindow", "timeWindowMinutes")
-               VALUES ('{}', 1, '{}', 'Checkout outages', 1, TRUE, TRUE, 30)"#,
-            Uuid::new_v4(),
-            world.project
-        ))
-        .await?;
+    world.group_incidents().await?;
 
     // An incident the rule groups opens an episode, whose follow-up job opens its channel.
     let incident = world
