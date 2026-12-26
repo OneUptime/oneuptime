@@ -1,7 +1,8 @@
 //! `IncidentSla:CheckSlaBreaches` and `IncidentSla:SendNoteReminders` as the server runs
 //! them, on an incident made the way the product makes one (its SLA comes from the incident's
-//! hooks): each deadline it misses tells the incident's owners, in the words of Node's
-//! `IncidentSlaBreachNotice`, by the email they actually receive; and its rule's reminder
+//! hooks): each deadline it misses is marked with a job that tells the incident's owners once,
+//! whatever fails or stops meanwhile, in the words of Node's `IncidentSlaBreachNotice`, by the
+//! email they actually receive; and its rule's reminder
 //! notes are posted with their placeholders filled, tell no owner, and tell subscribers as
 //! the incident says.
 
@@ -16,6 +17,7 @@ use ou_db_pg::{
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::node_dates::server_date;
+use ou_domain_incidents::sla_breach_notice::TELL_OWNERS_OF_BREACH_JOB;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -47,6 +49,8 @@ const SECRET: &str = "sla-breach-notice-secret";
 #[derive(Debug, Default)]
 struct Mailbox {
     sent: Mutex<Vec<EmailMessage>>,
+    /// Whose next email the mail server refuses.
+    refused: Mutex<Option<String>>,
 }
 
 #[derive(Debug)]
@@ -59,6 +63,15 @@ impl MailTransport for ToMailbox {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        if self
+            .0
+            .refused
+            .lock()
+            .take_if(|to| *to == message.to)
+            .is_some()
+        {
+            return Err(EmailError::Validation("the mail server is busy".to_owned()));
+        }
         self.0.sent.lock().push(message.clone());
         Ok(Some(format!("msg-{}", Uuid::new_v4().simple())))
     }
@@ -124,10 +137,15 @@ fn deps(pool: &PgPool, mailbox: &Arc<Mailbox>) -> TestResult<ExecutorDeps> {
     .with_mail_service(mail))
 }
 
-async fn run(deps: &ExecutorDeps, job: &'static str) -> TestResult<u64> {
+fn registry(deps: &ExecutorDeps) -> DomainExecutorRegistry {
     let mut registry = DomainExecutorRegistry::ported_only();
     ou_workers::register_executors(&mut registry, deps);
     ou_domain_incidents::register_executors(&mut registry, deps);
+    registry
+}
+
+async fn run(deps: &ExecutorDeps, job: &'static str) -> TestResult<u64> {
+    let registry = registry(deps);
     let spec = find_job_spec(job, false).ok_or("the job is in the catalog")?;
     assert!(registry.runs(spec), "{job} runs on the server");
     let ctx = WorkerJobContext::new(job, spec.queue, json!({}), JobDeadline::none());
@@ -136,6 +154,41 @@ async fn run(deps: &ExecutorDeps, job: &'static str) -> TestResult<u64> {
         .execute(spec, &ctx)
         .await?
         .records_processed)
+}
+
+/// The notices that wait in the queue: each one's id, queue and payload.
+async fn waiting_notices(pool: &PgPool) -> TestResult<Vec<(i64, String, Value)>> {
+    let waiting = sqlx::query_as(
+        r#"SELECT "id", "queue", "payload" FROM "ou_jobs"
+           WHERE "payload" ->> 'jobName' = $1 ORDER BY "id""#,
+    );
+    let waiting = waiting.bind(TELL_OWNERS_OF_BREACH_JOB);
+    Ok(waiting.fetch_all(pool).await?)
+}
+
+/// Runs each notice that waits in the queue once, as the worker does: one that fails stays there
+/// for its next try. How many owners were told, and what failed.
+async fn tell_owners(deps: &ExecutorDeps) -> TestResult<(u64, Vec<String>)> {
+    let registry = registry(deps);
+    let spec = (registry.extra_jobs().iter().copied())
+        .find(|spec| spec.name == TELL_OWNERS_OF_BREACH_JOB)
+        .ok_or("the worker knows the job")?;
+    let (mut told, mut failed) = (0, Vec::new());
+    for (id, queue, payload) in waiting_notices(&deps.pool).await? {
+        assert_eq!(queue, spec.queue.as_str());
+        let ctx = WorkerJobContext::new(spec.name, spec.queue, payload, JobDeadline::none());
+        match registry.resolve(spec).execute(spec, &ctx).await {
+            Ok(done) => {
+                told += done.records_processed;
+                sqlx::query(r#"DELETE FROM "ou_jobs" WHERE "id" = $1"#)
+                    .bind(id)
+                    .execute(&deps.pool)
+                    .await?;
+            }
+            Err(error) => failed.push(error.to_string()),
+        }
+    }
+    Ok((told, failed))
 }
 
 async fn exec(pool: &PgPool, sql: &str, ids: &[Uuid]) -> TestResult {
@@ -172,9 +225,70 @@ async fn ensure_ou_jobs_table(pool: &PgPool) -> TestResult {
     Ok(())
 }
 
+/// Lets one deadline of the incident's SLA pass.
+async fn miss(pool: &PgPool, incident: Uuid, deadline: &str) -> TestResult {
+    let sql = format!(
+        r#"UPDATE "IncidentSla" SET "{deadline}" = NOW() - INTERVAL '1 minute' WHERE "incidentId" = $1"#
+    );
+    exec(pool, &sql, &[incident]).await
+}
+
+/// The status of the incident's SLA, and whether it says when its owners were told.
+async fn sla(pool: &PgPool, incident: Uuid) -> TestResult<(String, bool)> {
+    let sla = sqlx::query_as(
+        r#"SELECT "status", "breachNotificationSentAt" IS NOT NULL FROM "IncidentSla"
+           WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+    );
+    Ok(sla.bind(incident).fetch_one(pool).await?)
+}
+
+/// Somebody of the project's team who gets "Incident created" by email: the SLA breach setting
+/// they have none of yet is made from it.
+async fn member(pool: &PgPool, project: Uuid, team: Uuid, name: &str) -> TestResult<Uuid> {
+    let person = Uuid::new_v4();
+    let email = format!("{}@acme.test", name.to_lowercase());
+    for (table, columns, values) in [
+        (
+            "User",
+            r#""_id", "email", "name", "slug", "isEmailVerified""#,
+            format!("'{person}', '{email}', '{name} Owner', '{person}', TRUE"),
+        ),
+        (
+            "TeamMember",
+            r#""projectId", "teamId", "userId", "hasAcceptedInvitation""#,
+            format!("'{project}', '{team}', '{person}', TRUE"),
+        ),
+        (
+            "UserEmail",
+            r#""projectId", "userId", "email", "isVerified", "verificationCode""#,
+            format!("'{project}', '{person}', '{email}', TRUE, '000000'"),
+        ),
+        (
+            "UserNotificationEmailRollupSetting",
+            r#""projectId", "userId", "isEnabled""#,
+            format!("'{project}', '{person}', FALSE"),
+        ),
+        (
+            "UserNotificationSetting",
+            r#""projectId", "userId", "eventType", "alertByEmail""#,
+            format!("'{project}', '{person}', '{EVENT_INCIDENT_CREATED_OWNER}', TRUE"),
+        ),
+    ] {
+        let sql = format!(r#"INSERT INTO "{table}" ({columns}, "version") VALUES ({values}, 1)"#);
+        exec(pool, &sql, &[]).await?;
+    }
+    Ok(person)
+}
+
+/// Makes `person` an owner of the incident.
+async fn own(pool: &PgPool, project: Uuid, incident: Uuid, person: Uuid) -> TestResult {
+    exec(pool, r#"INSERT INTO "IncidentOwnerUser" ("projectId", "incidentId", "userId", "isOwnerNotified", "createdAt", "updatedAt", "version") VALUES ($1, $2, $3, TRUE, NOW(), NOW(), 1)"#, &[project, incident, person]).await
+}
+
 /// What [`seed`] made.
 struct Seed {
     project: Uuid,
+    team: Uuid,
     ana: Uuid,
     rule: Uuid,
     incident: Uuid,
@@ -190,27 +304,12 @@ async fn seed(pool: &PgPool, extra: Value) -> TestResult<Seed> {
     .cloned()
     .unwrap_or_default();
     incident_data.extend(extra.as_object().cloned().unwrap_or_default());
-    // A project, and Ana, who owns the incident and gets "Incident created" by email: the
-    // SLA breach setting she has none of yet is made from it.
-    let (project, ana, team) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (project, team) = (Uuid::new_v4(), Uuid::new_v4());
     exec(pool, r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version") VALUES ($1, NOW(), NOW(), 1) ON CONFLICT ("_id") DO NOTHING"#, &[Uuid::nil()]).await?;
     exec(pool, r#"UPDATE "GlobalConfig" SET "emailServerType" = 'Custom SMTP', "smtpHost" = 'smtp.test.local', "smtpPort" = 587, "smtpFromEmail" = 'alerts@oneuptime.com', "smtpFromName" = 'OneUptime' WHERE "_id" = $1"#, &[Uuid::nil()]).await?;
     exec(pool, r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version") VALUES ($1, 'Acme', 'acme-' || $1::text, NOW(), NOW(), 1)"#, &[project]).await?;
-    exec(pool, r#"INSERT INTO "User" ("_id", "email", "name", "slug", "isEmailVerified", "createdAt", "updatedAt", "version") VALUES ($1, 'ana@acme.test', 'Ana Owner', 'ana-' || $1::text, TRUE, NOW(), NOW(), 1)"#, &[ana]).await?;
     exec(pool, r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'Owners', 'owners-' || $1::text, NOW(), NOW(), 1)"#, &[team, project]).await?;
-    exec(pool, r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt", "version") VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#, &[Uuid::new_v4(), project, team, ana]).await?;
-    exec(pool, r#"INSERT INTO "UserEmail" ("_id", "projectId", "userId", "email", "isVerified", "verificationCode", "createdAt", "updatedAt", "version") VALUES ($1, $2, $3, 'ana@acme.test', TRUE, '000000', NOW(), NOW(), 1)"#, &[Uuid::new_v4(), project, ana]).await?;
-    exec(pool, r#"INSERT INTO "UserNotificationEmailRollupSetting" ("_id", "projectId", "userId", "isEnabled", "createdAt", "updatedAt", "version") VALUES ($1, $2, $3, FALSE, NOW(), NOW(), 1)"#, &[Uuid::new_v4(), project, ana]).await?;
-    sqlx::query(
-        r#"INSERT INTO "UserNotificationSetting" ("_id", "projectId", "userId", "eventType", "alertByEmail", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project)
-    .bind(ana)
-    .bind(EVENT_INCIDENT_CREATED_OWNER)
-    .execute(pool)
-    .await?;
+    let ana = member(pool, project, team, "Ana").await?;
     for (name, order, flag) in [
         ("Created", 1, "isCreatedState"),
         ("Acknowledged", 2, "isAcknowledgedState"),
@@ -250,9 +349,10 @@ async fn seed(pool: &PgPool, extra: Value) -> TestResult<Seed> {
             .and_then(Value::as_str)
             .ok_or("the incident's id")?,
     )?;
-    exec(pool, r#"INSERT INTO "IncidentOwnerUser" ("_id", "projectId", "incidentId", "userId", "isOwnerNotified", "createdAt", "updatedAt", "version") VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#, &[Uuid::new_v4(), project, incident, ana]).await?;
+    own(pool, project, incident, ana).await?;
     Ok(Seed {
         project,
+        team,
         ana,
         rule,
         incident,
@@ -266,12 +366,7 @@ async fn each_missed_deadline_tells_the_incidents_owner_in_the_notices_words() -
     let pool = &pool;
     ensure_ou_jobs_table(pool).await?;
 
-    let Seed {
-        project: _,
-        ana,
-        rule: _,
-        incident,
-    } = seed(pool, json!({})).await?;
+    let Seed { ana, incident, .. } = seed(pool, json!({})).await?;
     let number: String = sqlx::query_scalar(
         r#"SELECT COALESCE(NULLIF("incidentNumberWithPrefix", ''), '#' || "incidentNumber"::text) FROM "Incident" WHERE "_id" = $1"#,
     )
@@ -282,19 +377,19 @@ async fn each_missed_deadline_tells_the_incidents_owner_in_the_notices_words() -
     let told = ToldWorkflows::install(pool);
     let mailbox = Arc::new(Mailbox::default());
     let deps = deps(pool, &mailbox)?;
-    let sla_status = || async {
-        sqlx::query_scalar::<_, String>(
-            r#"SELECT "status" FROM "IncidentSla" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(incident)
-        .fetch_one(pool)
-        .await
-    };
 
     // 1. Nobody acknowledged it in time.
     exec(pool, r#"UPDATE "IncidentSla" SET "slaStartedAt" = NOW() - INTERVAL '20 minutes', "responseDeadline" = NOW() - INTERVAL '10 minutes', "resolutionDeadline" = NOW() + INTERVAL '40 minutes' WHERE "incidentId" = $1"#, &[incident]).await?;
     run(&deps, JOB).await?;
-    assert_eq!(sla_status().await?, "Response Breached");
+    assert_eq!(
+        sla(pool, incident).await?,
+        ("Response Breached".to_owned(), false)
+    );
+    assert_eq!(tell_owners(&deps).await?, (1, vec![]));
+    assert_eq!(
+        sla(pool, incident).await?,
+        ("Response Breached".to_owned(), true)
+    );
     let emails = std::mem::take(&mut *mailbox.sent.lock());
     assert_eq!(emails.len(), 1, "{emails:?}");
     assert_eq!(emails[0].to, "ana@acme.test");
@@ -323,12 +418,14 @@ async fn each_missed_deadline_tells_the_incidents_owner_in_the_notices_words() -
 
     // 2. Nothing changed: nobody is told again.
     run(&deps, JOB).await?;
+    assert_eq!(tell_owners(&deps).await?, (0, vec![]));
     assert!(mailbox.sent.lock().is_empty());
 
     // 3. Nor resolved in time: she is told of that breach too.
-    exec(pool, r#"UPDATE "IncidentSla" SET "resolutionDeadline" = NOW() - INTERVAL '1 minute' WHERE "incidentId" = $1"#, &[incident]).await?;
+    miss(pool, incident, "resolutionDeadline").await?;
     run(&deps, JOB).await?;
-    assert_eq!(sla_status().await?, "Resolution Breached");
+    assert_eq!(sla(pool, incident).await?.0, "Resolution Breached");
+    assert_eq!(tell_owners(&deps).await?, (1, vec![]));
     let emails = std::mem::take(&mut *mailbox.sent.lock());
     assert_eq!(emails.len(), 1, "{emails:?}");
     assert_eq!(
@@ -341,11 +438,139 @@ async fn each_missed_deadline_tells_the_incidents_owner_in_the_notices_words() -
         .html
         .contains("This incident was not resolved before its SLA resolution deadline."));
 
-    // The workflows that wait for the SLA started on each breach, and on nothing between them.
-    let statuses: Vec<Value> = (told.updated("IncidentSla").into_iter())
-        .map(|(_, columns)| columns["status"].clone())
-        .collect();
-    assert_eq!(statuses, ["Response Breached", "Resolution Breached"]);
+    // The workflows that wait for the SLA started on each breach, those that watch when its
+    // owners were first told then, and on nothing between them.
+    assert_eq!(
+        told.columns_updated("IncidentSla"),
+        ["status", "breachNotificationSentAt", "status"]
+    );
+    Ok(())
+}
+
+/// What the notice takes cannot be read for a moment: the incident shows the missed deadline all
+/// the same, and Ana is told of it by the next try, once.
+#[tokio::test]
+async fn a_notice_that_failed_is_sent_by_its_next_try() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let Seed { incident, .. } = seed(pool, json!({})).await?;
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(pool, &mailbox)?;
+
+    for (deadline, status, missed) in [
+        ("responseDeadline", "Response Breached", "response"),
+        ("resolutionDeadline", "Resolution Breached", "resolution"),
+    ] {
+        miss(pool, incident, deadline).await?;
+        run(&deps, JOB).await?;
+        assert_eq!(sla(pool, incident).await?.0, status);
+        for table in [
+            "Incident",
+            "IncidentOwnerUser",
+            "User",
+            "UserNotificationSetting",
+            "OwnerNotificationDelivery",
+        ] {
+            let away = format!(r#"ALTER TABLE "{table}" RENAME TO "away""#);
+            exec(pool, &away, &[]).await?;
+            let tried = tell_owners(&deps).await?;
+            let back = format!(r#"ALTER TABLE "away" RENAME TO "{table}""#);
+            exec(pool, &back, &[]).await?;
+            assert_eq!((tried.0, tried.1.len()), (0, 1), "{table}: {tried:?}");
+            assert!(mailbox.sent.lock().is_empty(), "{table}");
+        }
+        assert_eq!(tell_owners(&deps).await?, (1, vec![]), "{missed}");
+        let emails = std::mem::take(&mut *mailbox.sent.lock());
+        assert_eq!(emails.len(), 1, "{emails:?}");
+        let words = format!("missed its {missed} deadline");
+        assert!(emails[0].subject.contains(&words), "{}", emails[0].subject);
+
+        run(&deps, JOB).await?;
+        assert_eq!(tell_owners(&deps).await?, (0, vec![]), "{missed}");
+    }
+    assert!(mailbox.sent.lock().is_empty());
+    Ok(())
+}
+
+/// Bo's email is refused at first. The next try tells him, and Ana, who was told, not again.
+#[tokio::test]
+async fn an_owner_who_was_told_is_not_told_again_with_another() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let seeded = seed(pool, json!({})).await?;
+    let bo = member(pool, seeded.project, seeded.team, "Bo").await?;
+    own(pool, seeded.project, seeded.incident, bo).await?;
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(pool, &mailbox)?;
+    let told = || -> Vec<String> {
+        let sent = std::mem::take(&mut *mailbox.sent.lock());
+        sent.into_iter().map(|email| email.to).collect()
+    };
+
+    miss(pool, seeded.incident, "responseDeadline").await?;
+    run(&deps, JOB).await?;
+    *mailbox.refused.lock() = Some("bo@acme.test".to_owned());
+    // A try that could not tell everybody fails, and counts nobody.
+    let (counted, failed) = tell_owners(&deps).await?;
+    assert_eq!((counted, failed.len()), (0, 1), "{failed:?}");
+    assert_eq!(told(), ["ana@acme.test"]);
+    assert_eq!(tell_owners(&deps).await?, (1, vec![]));
+    assert_eq!(told(), ["bo@acme.test"]);
+    Ok(())
+}
+
+/// A server that stops right after it marked the deadline, or that cannot write the notice down
+/// with it, and two servers that look at the same time.
+#[tokio::test]
+async fn a_deadline_is_marked_together_with_its_notice() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let Seed { incident, .. } = seed(pool, json!({})).await?;
+    let mailbox = Arc::new(Mailbox::default());
+    let stops = deps(pool, &mailbox)?;
+
+    miss(pool, incident, "responseDeadline").await?;
+    exec(
+        pool,
+        r#"CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN RAISE EXCEPTION 'the connection was lost'; END $$"#,
+        &[],
+    )
+    .await?;
+    exec(
+        pool,
+        r#"CREATE TRIGGER refuse BEFORE INSERT ON "ou_jobs" FOR EACH ROW EXECUTE FUNCTION refuse()"#,
+        &[],
+    )
+    .await?;
+    run(&stops, JOB).await?;
+    assert_eq!(sla(pool, incident).await?.0, "On Track");
+    exec(pool, r#"DROP TRIGGER refuse ON "ou_jobs""#, &[]).await?;
+
+    let other = deps(pool, &mailbox)?;
+    let (one, two) = tokio::join!(run(&stops, JOB), run(&other, JOB));
+    one?;
+    two?;
+    drop((stops, other));
+    assert_eq!(sla(pool, incident).await?.0, "Response Breached");
+    let waiting = waiting_notices(pool).await?;
+    let [(_, queue, payload)] = waiting.as_slice() else {
+        return Err(format!("one notice waits: {waiting:?}").into());
+    };
+
+    let next = deps(pool, &mailbox)?;
+    assert_eq!(tell_owners(&next).await?, (1, vec![]));
+    // The queue hands a job out again when it does not hear that it was done.
+    sqlx::query(r#"INSERT INTO "ou_jobs" ("queue", "payload") VALUES ($1, $2)"#)
+        .bind(queue)
+        .bind(payload)
+        .execute(pool)
+        .await?;
+    assert_eq!(tell_owners(&next).await?, (0, vec![]));
+    assert_eq!(mailbox.sent.lock().len(), 1);
     Ok(())
 }
 
@@ -385,6 +610,8 @@ async fn an_incident_that_is_opened_again_is_told_of_when_it_takes_too_long() ->
     service
         .delete_by(timeline, DeleteBy::by_id(last, InteractionProps::root()))
         .await?;
+    // Its first SLA is over, though it was answered too late: no later deadline counts for it.
+    exec(pool, r#"UPDATE "IncidentSla" SET "status" = 'Response Breached', "resolutionDeadline" = NOW() - INTERVAL '1 minute' WHERE "incidentId" = $1 AND "resolvedAt" IS NOT NULL"#, &[incident]).await?;
 
     let mailbox = Arc::new(Mailbox::default());
     let deps = deps(pool, &mailbox)?;
@@ -405,6 +632,7 @@ async fn an_incident_that_is_opened_again_is_told_of_when_it_takes_too_long() ->
         .execute(pool)
         .await?;
         run(&deps, JOB).await?;
+        tell_owners(&deps).await?;
         let statuses: Vec<String> = sqlx::query_scalar(
             r#"SELECT "status" FROM "IncidentSla" WHERE "incidentId" = $1
                ORDER BY "resolvedAt" NULLS LAST"#,
@@ -412,7 +640,11 @@ async fn an_incident_that_is_opened_again_is_told_of_when_it_takes_too_long() ->
         .bind(incident)
         .fetch_all(pool)
         .await?;
-        assert_eq!(statuses, ["Met", status], "open for {minutes_open} minutes");
+        assert_eq!(
+            statuses,
+            ["Response Breached", status],
+            "open for {minutes_open} minutes"
+        );
         let sent = std::mem::take(&mut *mailbox.sent.lock());
         assert_eq!(
             sent.len(),
@@ -438,6 +670,7 @@ async fn sla_note_reminders_are_filled_in_tell_no_owner_and_follow_their_inciden
         ana,
         rule,
         incident,
+        ..
     } = seed(
         pool,
         json!({"shouldStatusPageSubscribersBeNotifiedOnIncidentCreated": false}),
