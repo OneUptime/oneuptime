@@ -33,6 +33,8 @@ const WORKFLOW: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 const REQUESTER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const FIRST: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const SECOND: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+/// The team of the Mattermost connection of [`StaticWorkspaceAuth`].
+pub(crate) const MATTERMOST_TEAM: &str = "platformteam12345678901234";
 
 fn node(id: &str, component_id: &str, is_trigger: bool, args: Value) -> WorkflowNode {
     WorkflowNode {
@@ -392,7 +394,7 @@ impl WorkspaceAuthLoader for StaticWorkspaceAuth {
                 workspace_project_id: None,
                 misc_data: Some(json!({
                     "serverUrl": self.base_url,
-                    "teamId": "mm-team-1",
+                    "teamId": MATTERMOST_TEAM,
                 })),
             }),
             _ => None,
@@ -452,7 +454,7 @@ async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
             ),
         )
         .route(
-            "/api/v4/teams/mm-team-1/channels/name/oncall",
+            &format!("/api/v4/teams/{MATTERMOST_TEAM}/channels/name/oncall"),
             get(|| async { AxumJson(json!({ "id": "mmchan12345678901234567890" })) }),
         )
         .route(
@@ -460,7 +462,7 @@ async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
             post(
                 |AxumState(log): AxumState<CapturedCalls>, AxumJson(body): AxumJson<Value>| async move {
                     log.lock().push(("mattermost".to_owned(), body));
-                    AxumJson(json!({ "id": "post-1" }))
+                    AxumJson(json!({ "id": "thecardthatwasposted123456" }))
                 },
             ),
         )
@@ -692,7 +694,7 @@ async fn a_card_mattermost_did_not_take_is_not_posted_again(
     assert_eq!(
         said,
         [
-            Err("Mattermost API returned HTTP 503".to_owned()),
+            Err("The Mattermost server could not answer just now. Check that it is running, then try again in a few minutes. Mattermost said: HTTP 503.".to_owned()),
             Err("Could not reach Mattermost (ECONNREFUSED).".to_owned()),
         ]
     );

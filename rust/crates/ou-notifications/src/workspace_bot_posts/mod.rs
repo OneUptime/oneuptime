@@ -24,6 +24,7 @@
 
 mod channels;
 pub mod mattermost_action_context;
+mod mattermost_channels;
 mod mattermost_matrix;
 mod teams;
 #[cfg(test)]
@@ -35,9 +36,12 @@ pub use mattermost_action_context::{
     verify_mattermost_action_press, verify_mattermost_dialog_state, MattermostAction,
     MattermostPressedAction, MattermostSignedActions, MAX_MATTERMOST_ACTIONS_PER_CONTEXT,
 };
-pub use mattermost_matrix::CheckedMattermostServer;
+use mattermost_channels::{find_channel, post_in_channel, teams_of_bot};
+pub use mattermost_channels::{post_in_channel_named, MattermostBot};
 pub(crate) use mattermost_matrix::*;
+pub use mattermost_matrix::{answer_or_refusal, CheckedMattermostServer};
 
+use async_trait::async_trait;
 pub(super) use chrono::Utc;
 use ou_config::EnvSource;
 pub(super) use ou_db_pg::workspace_messaging::{WorkspaceMention, WorkspaceType};
@@ -978,17 +982,17 @@ fn is_mattermost_channel_name(value: &str) -> bool {
 /// Why a call to a Mattermost or Matrix server failed: its status and the error it named, when it
 /// answered, and the words a person reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ServerError {
+pub struct ServerError {
     /// Its HTTP status; none when it did not answer, or was not called.
-    pub(crate) status: Option<u16>,
+    pub status: Option<u16>,
     /// Mattermost's error id, Matrix's `errcode`.
-    pub(crate) code: String,
-    pub(crate) message: String,
+    pub code: String,
+    pub message: String,
 }
 
 impl ServerError {
     /// A call that had no answer, or was not made: why, in words a person can act on.
-    fn unanswered(message: String) -> Self {
+    pub fn unanswered(message: String) -> Self {
         Self {
             status: None,
             code: String::new(),
@@ -1329,11 +1333,17 @@ impl WorkspaceBotPosts {
                     .map(|channel| channel.is_some())
                     .map_err(|not_posted| not_posted.reason)
             }
-            WorkspaceType::Mattermost => self
-                .find_mattermost_channel(&mattermost_server(&auth)?, channel_name, team_id)
-                .await
-                .map(|channel| channel.is_some())
-                .map_err(|err| err.message),
+            WorkspaceType::Mattermost => {
+                let server = &mattermost_server(&auth)?;
+                let bot = BotOfConnection {
+                    posts: self,
+                    server,
+                };
+                find_channel(&bot, channel_name, team_id, server.team_id.as_deref())
+                    .await
+                    .map(|channel| channel.is_some())
+                    .map_err(|err| err.message)
+            }
             WorkspaceType::Matrix => self
                 .find_matrix_room(&auth, channel_name)
                 .await

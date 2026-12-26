@@ -2,6 +2,7 @@
 
 mod affected_resources;
 mod approval_store;
+mod approvals_in_mattermost;
 mod behind_a_proxy;
 mod coverage_live_pg_and_runtime;
 mod coverage_steps_and_integrations;
