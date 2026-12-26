@@ -131,6 +131,8 @@ flowchart TB
 
 **監測器群組代表其中的每個監測器。** 頁面上的資源要麼是監測器，要麼是監測器群組。選擇了某個監測器群組的訂閱者，會收到該群組中任何監測器的事件、維護事件（包括其備註）和公告的通知，就像他們選擇了那個監測器一樣，狀態頁面也是這樣顯示它們的。只選擇了其他資源的人不會收到通知；同時選擇了某個監測器和包含它的群組的人，只會收到一則通知，而不是兩則。
 
+**Whoever picked every resource of a group gets what you add to the group.** The subscribe form lists the page's resources group by group. A subscriber who has all the resources of a group also hears about one you add to it later, or move into it, and has nothing to update. A subscriber who left some of them out keeps exactly what they picked, and a resource in no group is added to nobody's picks.
+
 這些選擇會記錄在訂閱者記錄上，分別為 **Is Subscribed to All Resources**（`isSubscribedToAllResources`，預設 true）、**Is Subscribed to All Event Types**（`isSubscribedToAllEventTypes`，預設 true）、**Subscribed to Resources** 和 **Subscribed to Event Types**。
 
 **訂閱者只能在自己頁面的資源中選擇。** 不論由誰寫入，**Subscribed to Resources** 指向的都是訂閱者自己所在狀態頁面的資源：頁面上的訪客、儀表板上的隊友、API 金鑰或工作流程。訪客從頁面向他們顯示的內容中選擇，所以監測器已封存、因而被頁面隱藏的資源是無法選擇的。另一個狀態頁面的資源，或頁面對訪客隱藏的資源，會像不符合任何內容的 ID 一樣，被一個指出欄位和 ID 的 `400` 拒絕。變更只會檢查它所新增的資源，所以訂閱會保留它已經指向的資源，例如在被選取之後其監測器才被封存的資源。訂閱者只會透過自己頁面的資源收到某個事件的通知。
