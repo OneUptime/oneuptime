@@ -33,7 +33,7 @@ use crate::chat_members::{
     ChatRefusal, ChatWorkspace, TRY_AGAIN_MESSAGE,
 };
 use crate::chat_pages::ChatPages;
-use crate::chat_reader::ChatReader;
+use crate::chat_reader::{server_address, ChatReader};
 use crate::chat_record_moves::{RecordMove, RecordMoves};
 use crate::installation_brand::installation_name;
 use crate::playbook_approval::{
@@ -82,10 +82,7 @@ pub(super) fn unknown_button(product_name: &str) -> String {
 
 /// The server's own address, when it knows it.
 pub(super) fn base_url_of(state: &NotificationRouterState) -> Option<&str> {
-    let dashboard_url = state.broken_notice.dashboard_url.as_deref()?;
-    dashboard_url
-        .trim_end_matches('/')
-        .strip_suffix("/dashboard")
+    server_address(state.broken_notice.dashboard_url.as_deref()?)
 }
 
 /// What `member` is shown is read through this; none without a database.
@@ -150,6 +147,27 @@ pub(super) async fn slack_bot_token_for_workspace(
         Some(project_id) => bot_token_of(state, *project_id, "Slack").await,
         None => None,
     }
+}
+
+/// The name of a project, in a chat workspace that `projects` are connected to. None where it is
+/// the only one: nobody has to be told which.
+pub(super) async fn name_of_one_of(
+    pool: &PgPool,
+    projects: &[Uuid],
+    project_id: Uuid,
+) -> Option<String> {
+    if projects.len() < 2 {
+        return None;
+    }
+    let name: Result<Option<String>, sqlx::Error> =
+        sqlx::query_scalar(r#"SELECT "name" FROM "Project" WHERE "_id" = $1"#)
+            .bind(project_id)
+            .fetch_optional(pool)
+            .await;
+    name.unwrap_or_else(|error| {
+        tracing::warn!(%error, "Could not read the name of a project for a chat.");
+        None
+    })
 }
 
 /// A press by somebody who has not connected their account yet: the project to connect it in,

@@ -9,7 +9,7 @@
 //! and a private incident they do not own. A command lists only what the member may read, and
 //! nothing for an account that is not connected. Notification Logs name whoever pressed a button
 //! that did something, and nobody whose press did nothing.
-use crate::router_support::{router, send, FakeProvider, Reply, TestResult};
+use crate::router_support::{router, send, until, Captured, FakeProvider, Reply, TestResult};
 use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
@@ -469,6 +469,12 @@ async fn notes(pool: &PgPool, incident: Uuid) -> Result<Vec<(String, Option<Uuid
     .await
 }
 
+/// What Slack was sent at `path`.
+fn sent(slack: &FakeProvider, path: &str) -> Vec<Captured> {
+    let requests = slack.requests().into_iter();
+    requests.filter(|request| request.path == path).collect()
+}
+
 fn message(answer: &Value) -> &str {
     answer["message"].as_str().unwrap_or_default()
 }
@@ -672,7 +678,10 @@ async fn a_slack_button_changes_nothing_for_anybody_who_may_not_change_the_incid
 
     // An account that is not connected to anybody in OneUptime.
     let answer = press(&app, STRANGER, "AcknowledgeIncident", &incident).await?;
-    assert_eq!(message(&answer), NOT_CONNECTED);
+    assert_eq!(
+        message(&answer),
+        "Connect your Slack account to acknowledge this incident"
+    );
 
     // A member whose role only reads.
     let answer = press(&app, VIEWER, "ResolveIncident", &incident).await?;
@@ -1071,13 +1080,18 @@ async fn a_note_form_is_opened_only_for_a_member_who_could_save_it() -> TestResu
     assert!(message(&refused)
         .starts_with("You do not have permission to add a private note to this incident."));
     let stranger = press(&app, STRANGER, "AddIncidentNote", &incident).await?;
-    assert_eq!(message(&stranger), NOT_CONNECTED);
-    assert!(slack.requests().is_empty(), "no form was opened");
+    assert_eq!(
+        message(&stranger),
+        "Connect your Slack account to add a note to this incident"
+    );
+    assert!(sent(&slack, "/views.open").is_empty(), "no form was opened");
 
     let opened = press(&app, RESPONDER, "AddIncidentNote", &incident).await?;
     assert_eq!(message(&opened), "Opened note dialog.");
-    let request = slack.single_request()?;
-    assert_eq!(request.path, "/views.open");
+    let forms = sent(&slack, "/views.open");
+    let [request] = &forms[..] else {
+        return Err(format!("{forms:?}").into());
+    };
     let view = request.json()?;
     assert_eq!(view["view"]["private_metadata"], json!(incident));
     Ok(())
@@ -1186,32 +1200,41 @@ async fn a_pin_saves_a_message_as_a_note_only_for_a_member_who_may_add_it() -> T
     Ok(())
 }
 
-/// `/oneuptime <text>`, typed by the Slack account `person`.
+/// `/oneuptime <text>`, typed in the incident's channel by the Slack account `person`, and what
+/// they alone are told: at once, or behind the request.
 async fn command(
     app: &Router,
+    slack: &FakeProvider,
     person: &str,
     text: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let body = format!(
-        "command=%2Foneuptime&text={}&team_id={SLACK_TEAM}&user_id={person}",
-        url::form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>()
-    );
-    let reply = slack_post(
-        app,
-        "/api/slack/command",
-        &body,
-        "application/x-www-form-urlencoded",
-    )
-    .await?;
+    const ANSWERS: &str = "/answers";
+    let before = sent(slack, ANSWERS).len();
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs([
+            ("command", "/oneuptime"),
+            ("text", text),
+            ("team_id", SLACK_TEAM),
+            ("user_id", person),
+            ("channel_id", CHANNEL),
+            ("response_url", &format!("{}{ANSWERS}", slack.base_url)),
+        ])
+        .finish();
+    let form = "application/x-www-form-urlencoded";
+    let reply = slack_post(app, "/api/slack/command", &body, form).await?;
     assert_eq!(reply.status, StatusCode::OK);
-    Ok(reply.json()?["text"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned())
+    if !reply.body.is_empty() {
+        return Ok(reply.text());
+    }
+    until(|| sent(slack, ANSWERS).len() > before).await;
+    let answers = sent(slack, ANSWERS);
+    let answer = answers.get(before).ok_or("no answer")?.json()?;
+    assert_eq!(answer["response_type"], "ephemeral");
+    Ok(answer.to_string())
 }
 
 #[tokio::test]
-async fn a_command_lists_only_what_the_member_may_read() -> TestResult {
+async fn a_command_shows_only_what_the_member_may_read() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -1219,30 +1242,49 @@ async fn a_command_lists_only_what_the_member_may_read() -> TestResult {
     let slack = FakeProvider::start(StatusCode::OK, r#"{"ok":true}"#).await?;
     let app = app(&world, &slack, None);
 
-    let listed = command(&app, RESPONDER, "incident").await?;
+    // In the incident's own channel.
+    let shown = command(&app, &slack, RESPONDER, "incident").await?;
+    assert!(shown.contains("Checkout is down"), "{shown}");
+    for (person, why) in [
+        (
+            STRANGER,
+            "Connect your Slack account to declare an incident",
+        ),
+        (LEFT, NOT_A_MEMBER),
+    ] {
+        let refused = command(&app, &slack, person, "incident").await?;
+        assert!(refused.contains(why), "{refused}");
+        assert!(!refused.contains("Checkout is down"), "{refused}");
+    }
+
+    // The Home lists what is open: no private incident they do not own, and none of a project
+    // that is connected to another workspace.
+    let opened = json!({
+        "type": "event_callback",
+        "team_id": SLACK_TEAM,
+        "event": { "type": "app_home_opened", "user": RESPONDER, "tab": "home" },
+    });
+    let events = "/api/slack/events";
+    slack_post(&app, events, &opened.to_string(), "application/json").await?;
+    until(|| !sent(&slack, "/views.publish").is_empty()).await;
+    let homes = sent(&slack, "/views.publish");
+    let listed = homes.first().ok_or("no Home was drawn")?.json()?;
+    let listed = listed.to_string();
     assert!(listed.contains("Checkout is down"), "{listed}");
     assert!(!listed.contains("Payroll export leaked"), "{listed}");
     assert!(!listed.contains("Another project's incident"), "{listed}");
 
-    for person in [STRANGER, LEFT] {
-        let refused = command(&app, person, "incident").await?;
-        assert!(!refused.contains("Checkout is down"), "{refused}");
-        let expected = if person == STRANGER {
-            NOT_CONNECTED
-        } else {
-            NOT_A_MEMBER
-        };
-        assert_eq!(refused, expected);
-    }
-
-    let summary = command(&app, RESPONDER, "oncall").await?;
-    assert!(summary.starts_with("Open incidents: *1*"), "{summary}");
+    let on_call = command(&app, &slack, RESPONDER, "oncall").await?;
+    assert!(on_call.contains("No on-call schedules yet."), "{on_call}");
 
     // A question is not answered with OneUptime AI on this server yet, and says so rather than
     // showing the member's records in its place (#15091).
-    let asked = command(&app, RESPONDER, "ask why is checkout slow?").await?;
-    assert_eq!(asked, ou_notifications::router::CHAT_AI_NOT_AVAILABLE);
-    assert!(!asked.contains("Open incidents"), "{asked}");
+    let asked = command(&app, &slack, RESPONDER, "ask why is checkout slow?").await?;
+    assert!(
+        asked.contains(ou_notifications::router::CHAT_AI_NOT_AVAILABLE),
+        "{asked}"
+    );
+    assert!(!asked.contains("Checkout is down"), "{asked}");
     Ok(())
 }
 
@@ -1252,6 +1294,13 @@ async fn a_menu_offers_choices_only_to_a_connected_member() -> TestResult {
         return Ok(());
     };
     let world = world(pool).await?;
+    exec(
+        &world.pool,
+        r#"INSERT INTO "Service" ("_id", "projectId", "name", "slug", "version")
+           SELECT $1, "projectId", 'checkout', 'checkout', 1 FROM "Incident" WHERE "_id" = $2"#,
+        &[s(id()), s(world.incident)],
+    )
+    .await?;
     let slack = FakeProvider::start(StatusCode::OK, r#"{"ok":true}"#).await?;
     let app = app(&world, &slack, None);
     let load = |person: &str| {
@@ -1259,8 +1308,8 @@ async fn a_menu_offers_choices_only_to_a_connected_member() -> TestResult {
             "type": "block_suggestion",
             "team": { "id": SLACK_TEAM },
             "user": { "id": person },
-            "action_id": "incident_severity",
-            "value": ""
+            "action_id": "affectedResources",
+            "value": "check"
         });
         format!(
             "payload={}",
@@ -1277,7 +1326,7 @@ async fn a_menu_offers_choices_only_to_a_connected_member() -> TestResult {
     )
     .await?
     .json()?;
-    assert_eq!(offered["options"][0]["text"]["text"], "Critical");
+    assert_eq!(offered["options"][0]["text"]["text"], "checkout (Service)");
 
     let stranger = slack_post(
         &app,

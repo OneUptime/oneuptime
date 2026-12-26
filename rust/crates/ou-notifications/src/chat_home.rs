@@ -20,11 +20,11 @@ use ou_db_pg::DbError;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{json, Value};
 
+use crate::chat_answers::connect_button;
 use crate::chat_commands::{ChatCommand, CommandStyle};
 use crate::chat_members::find_if_allowed;
 use crate::chat_open_records::{OpenKind, OpenRecords};
 use crate::chat_reader::{moment_of, text_of, ChatReader, Row};
-use crate::workspace_ask_to_connect::CONNECT_ACTION_ID;
 use crate::workspace_bot_posts::{PostBlock, PostButton};
 use crate::workspace_message_time::{date_and_time, time};
 use crate::workspace_refusal::workspace_display_name;
@@ -221,26 +221,40 @@ impl<'a> ChatReader<'a> {
 }
 
 impl Home<'_> {
-    /// The Home as a chat draws it. What somebody can do comes first: the lists can be long.
+    /// The Home as a chat draws it.
     pub(crate) fn blocks(&self, style: CommandStyle<'_>, buttons: HomeButtons) -> Vec<PostBlock> {
-        let mut blocks = vec![greeting(self.first_name.as_deref())];
-        if let Some(project) = &self.project_name {
-            let line = FeedMarkdown::template(
-                &["Here's what is happening in **", "**", ""],
-                &[
-                    MarkdownArg::Text(project),
-                    MarkdownArg::Text(full_stop_after(project)),
-                ],
-            );
-            blocks.push(PostBlock::Markdown(line.into_string()));
-        }
-        blocks.extend([
+        let mut blocks = vec![self.greeting()];
+        blocks.extend(self.project_line());
+        blocks.extend(self.body(style, buttons));
+        blocks
+    }
+
+    pub(crate) fn greeting(&self) -> PostBlock {
+        greeting(self.first_name.as_deref())
+    }
+
+    /// Which project it is of; none when its name could not be read.
+    pub(crate) fn project_line(&self) -> Option<PostBlock> {
+        let project = self.project_name.as_ref()?;
+        let line = FeedMarkdown::template(
+            &["Here's what is happening in **", "**", ""],
+            &[
+                MarkdownArg::Text(project),
+                MarkdownArg::Text(full_stop_after(project)),
+            ],
+        );
+        Some(PostBlock::Markdown(line.into_string()))
+    }
+
+    /// The rest of it. What somebody can do comes first: the lists can be long.
+    pub(crate) fn body(&self, style: CommandStyle<'_>, buttons: HomeButtons) -> Vec<PostBlock> {
+        let mut blocks = vec![
             buttons.block(),
             PostBlock::Divider,
             PostBlock::Markdown("📟 **Your on-call**".to_owned()),
             PostBlock::Markdown(self.shifts().into_string()),
             PostBlock::Divider,
-        ]);
+        ];
         blocks.extend(self.list(&self.incidents, OpenKind::Incidents));
         blocks.extend(self.list(&self.alerts, OpenKind::Alerts));
         blocks.extend([
@@ -450,7 +464,7 @@ impl Shift {
 }
 
 /// "👋 Hi Ana", or "👋 Hi there" to somebody without a name.
-fn greeting(first_name: Option<&str>) -> PostBlock {
+pub(crate) fn greeting(first_name: Option<&str>) -> PostBlock {
     PostBlock::Header(format!("👋 Hi {}", first_name.unwrap_or("there")))
 }
 
@@ -484,25 +498,40 @@ pub(crate) fn not_connected_blocks(
     product_name: &str,
     connect_url: Option<&str>,
 ) -> Vec<PostBlock> {
-    let workspace = workspace_display_name(workspace);
-    let mut connect = FeedMarkdown::template(
+    let chat = workspace_display_name(workspace);
+    let connect = FeedMarkdown::template(
         &[
             "🔗 **Connect your ",
             " account** to see your on-call shifts and the open incidents and alerts here, and to declare incidents and page people from ",
             ".",
         ],
-        &[MarkdownArg::Text(workspace), MarkdownArg::Text(workspace)],
-    )
-    .into_string();
+        &[MarkdownArg::Text(chat), MarkdownArg::Text(chat)],
+    );
+    let mut blocks = vec![PostBlock::Header(format!("👋 Welcome to {product_name}"))];
+    blocks.extend(connect_blocks(
+        workspace,
+        product_name,
+        &connect,
+        connect_url,
+    ));
+    blocks
+}
+
+/// Asks somebody to connect their account: `why`, and the button that does it. Without its link,
+/// where to connect in the Dashboard.
+pub(crate) fn connect_blocks(
+    workspace: WorkspaceType,
+    product_name: &str,
+    why: &MarkdownText,
+    connect_url: Option<&str>,
+) -> [PostBlock; 2] {
+    let chat = workspace_display_name(workspace);
+    let mut why = why.as_str().to_owned();
     if connect_url.is_some() {
-        connect.push_str(" It takes one click.");
+        why.push_str(" It takes one click.");
     }
     let how = match connect_url {
-        Some(url) => PostBlock::LinkButton {
-            title: format!("Connect {workspace} account"),
-            action_id: CONNECT_ACTION_ID.to_owned(),
-            url: url.to_owned(),
-        },
+        Some(url) => connect_button(workspace, url),
         None => PostBlock::Markdown(
             FeedMarkdown::template(
                 &[
@@ -513,18 +542,14 @@ pub(crate) fn not_connected_blocks(
                 ],
                 &[
                     MarkdownArg::Text(product_name),
-                    MarkdownArg::Text(workspace),
-                    MarkdownArg::Text(workspace),
+                    MarkdownArg::Text(chat),
+                    MarkdownArg::Text(chat),
                 ],
             )
             .into_string(),
         ),
     };
-    vec![
-        PostBlock::Header(format!("👋 Welcome to {product_name}")),
-        PostBlock::Markdown(connect),
-        how,
-    ]
+    [PostBlock::Markdown(why), how]
 }
 
 #[cfg(test)]
