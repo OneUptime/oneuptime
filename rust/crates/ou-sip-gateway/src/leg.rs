@@ -5,6 +5,7 @@
 //! Each call is a task of its own. Whatever becomes of the one who placed it, the other end is
 //! told: a [`Leg`] that is dropped stops the ringing, or hangs up.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,7 +25,8 @@ use crate::sip_message::{
 };
 use crate::sound::Sound;
 use crate::transaction::{AnswersGiven, Repeats, RequestId, SipTimers};
-use crate::transport::{SipEndpointConfig, SipTransport};
+use crate::transport::{Heard, SipEndpointConfig, SipTransport, To};
+use crate::way::Way;
 use crate::GatewayError;
 
 /// For how long somebody may still pick up once the ring time is over: their answer and the
@@ -71,14 +73,20 @@ pub(crate) struct Call {
 }
 
 impl Call {
-    /// Writes the request `method` with the number `cseq` and the Via branch `branch` to `to`.
+    /// Writes the request `method` with the number `cseq` and the Via branch `branch` to `to`: to
+    /// who was dialled, or `way` once somebody picked up.
     fn request(
         &self,
         (method, cseq, branch): (&str, u64, &str),
         to: &str,
+        way: Option<&Way>,
         extra: &[(&str, &str)],
         body: Option<&str>,
     ) -> Vec<u8> {
+        let (request_uri, routes) = match way {
+            Some(way) => way.head(),
+            None => (self.request_uri.clone(), Vec::new()),
+        };
         let via = format!(
             "SIP/2.0/{} {}:{};branch={branch};rport",
             self.transport.transport_name, self.transport.local_address, self.transport.local_port
@@ -92,16 +100,26 @@ impl Call {
             ("Call-ID", &self.call_id),
             ("CSeq", &cseq),
         ];
+        headers.extend(routes.iter().map(|route| ("Route", route.as_str())));
         if method != "CANCEL" {
             headers.push(("Contact", &self.contact));
         }
         headers.extend_from_slice(extra);
-        serialize_sip_request(method, &self.request_uri, &headers, body)
+        serialize_sip_request(method, &request_uri, &headers, body)
     }
 
     /// Sends `message`. What is lost is sent again, or asked for again.
     async fn send(&self, message: &[u8]) {
         let _ = self.transport.send(message).await;
+    }
+
+    /// The nearest station of `way`; none when what is sent takes the connection of the call.
+    async fn station(&self, way: &Way) -> Option<SocketAddr> {
+        if self.transport.is_udp() {
+            way.station().await
+        } else {
+            None
+        }
     }
 
     fn is_of_this_call(&self, message: &SipMessage) -> bool {
@@ -125,13 +143,14 @@ impl Call {
     /// Words the answer to a request of the other end.
     fn answer_to(&self, request: &SipMessage, reply: &Reply) -> Vec<u8> {
         let copied = |name: &str| request.header(name).unwrap_or_default();
-        let mut headers = vec![
-            ("Via", copied("via")),
+        let vias = request.header_values("via").iter();
+        let mut headers: Vec<(&str, &str)> = vias.map(|via| ("Via", via.as_str())).collect();
+        headers.extend([
             ("From", copied("from")),
             ("To", copied("to")),
             ("Call-ID", &self.call_id),
             ("CSeq", copied("cseq")),
-        ];
+        ]);
         headers.extend(reply.headers(&self.contact));
         let (code, reason) = reply.status;
         serialize_sip_response(code, reason, &headers, reply.sound.as_deref())
@@ -211,10 +230,12 @@ struct OpenInvite {
     is_taken_back: bool,
 }
 
-/// A final answer that was confirmed: by whom it is, and the ACK it gets each time it comes.
+/// Somebody who picked up: the ACK their answer gets each time it comes, and the way to them.
 struct Confirmed {
     tag: String,
     ack: Vec<u8>,
+    way: Way,
+    station: Option<SocketAddr>,
 }
 
 /// What the one who placed a call may have to know.
@@ -222,7 +243,7 @@ enum Event {
     /// The telephone system has the INVITE.
     IsHeard,
     /// The final answer to the open INVITE.
-    Answered(Arc<SipMessage>),
+    Answered(Arc<Heard>),
     /// The other end hung up.
     HungUp,
     /// Nobody wants the call any more.
@@ -237,7 +258,7 @@ struct Line {
     /// What requests of the other end that come again are answered.
     given: AnswersGiven,
     ring_time: RingTime,
-    messages: broadcast::Receiver<Arc<SipMessage>>,
+    messages: broadcast::Receiver<Arc<Heard>>,
     cseq: u64,
     invites: Vec<Invite>,
     open: Option<OpenInvite>,
@@ -252,7 +273,7 @@ struct Line {
 }
 
 /// The next message of the telephone system.
-async fn next(messages: &mut broadcast::Receiver<Arc<SipMessage>>) -> Arc<SipMessage> {
+async fn next(messages: &mut broadcast::Receiver<Arc<Heard>>) -> Arc<Heard> {
     loop {
         match messages.recv().await {
             Ok(message) => return message,
@@ -332,7 +353,7 @@ impl Line {
     async fn invite(
         &mut self,
         signature: Option<&(&str, String)>,
-    ) -> Result<Result<Arc<SipMessage>, Rung>, GatewayError> {
+    ) -> Result<Result<Arc<Heard>, Rung>, GatewayError> {
         let (cseq, branch) = (self.next_cseq(), random_branch());
         let mut extra = vec![
             ("User-Agent", "OneUptime-SipVoiceGateway/1.0"),
@@ -343,7 +364,7 @@ impl Line {
         }
         let head = ("INVITE", cseq, branch.as_str());
         let offer = Some(self.in_call.sound().offer());
-        let invite = self.call.request(head, &self.call.to, &extra, offer);
+        let invite = self.call.request(head, &self.call.to, None, &extra, offer);
         self.call.transport.send(&invite).await?;
         self.invites.push(Invite {
             cseq,
@@ -426,8 +447,7 @@ impl Line {
         let system = self.call.transport.peer_ip();
         self.in_call.sound().belongs_to(&self.call.call_id, system);
         let agreed = self.in_call.agree(&answer.body).await;
-        let tag = self.acknowledge(answer);
-        self.confirm(answer).await;
+        let tag = self.acknowledge(answer).await;
         match agreed {
             Ok(()) => Rung::PickedUp,
             Err((status, why)) => {
@@ -497,7 +517,7 @@ impl Line {
     }
 
     /// Does what a message asks for, each time it comes.
-    async fn hear(&mut self, message: Arc<SipMessage>) -> Option<Event> {
+    async fn hear(&mut self, message: Arc<Heard>) -> Option<Event> {
         if !self.call.is_of_this_call(&message) {
             return None;
         }
@@ -533,15 +553,16 @@ impl Line {
     }
 
     /// Answers a request of the other end, and does what it asks for.
-    async fn answer(&mut self, request: &SipMessage) -> Option<Event> {
+    async fn answer(&mut self, request: &Arc<Heard>) -> Option<Event> {
         let method = request.method.as_deref().unwrap_or_default();
         if method == "ACK" {
             self.in_call.confirmed(request).await;
             return None;
         }
         let id = RequestId::of(request);
+        let asker = To::SenderOf(request);
         if let Some(answer) = self.given.to(&id) {
-            self.call.send(&answer).await;
+            let _ = self.call.transport.send_to(asker, &answer, true).await;
             return None;
         }
         // Only the first who picked up is on the line. The others were hung up on.
@@ -554,10 +575,16 @@ impl Line {
         };
         let answer = self.call.answer_to(request, &reply);
         self.given.keep(&id, &answer);
+        if matches!((method, reply.status.0), ("INVITE" | "UPDATE", 200)) {
+            if let Some(other) = self.answers.first_mut() {
+                other.way.follow(request);
+                other.station = self.call.station(&other.way).await;
+            }
+        }
         if method == "INVITE" {
             self.answer_until_confirmed(answer, request);
         } else {
-            self.call.send(&answer).await;
+            let _ = self.call.transport.send_to(asker, &answer, false).await;
         }
         if method != "BYE" || !is_on_the_line {
             return None;
@@ -568,9 +595,9 @@ impl Line {
 
     /// Sends the final answer to an INVITE of the other end until it confirms that (RFC 3261,
     /// 13.3.1.4 and 17.2.1). The call goes on without, too.
-    fn answer_until_confirmed(&self, answer: Vec<u8>, invite: &SipMessage) {
+    fn answer_until_confirmed(&self, answer: Vec<u8>, invite: &Arc<Heard>) {
         let (cseq, _) = parse_cseq_header(invite.header("cseq")).unwrap_or_default();
-        let call = Arc::clone(&self.call);
+        let (call, invite) = (Arc::clone(&self.call), Arc::clone(invite));
         tokio::spawn(async move {
             let is_ack = |message: &SipMessage| {
                 message.method.as_deref() == Some("ACK")
@@ -578,9 +605,10 @@ impl Line {
                     && parse_cseq_header(message.header("cseq")).is_some_and(|(seq, _)| seq == cseq)
             };
             let limit = call.timers.waits_for;
+            let asker = To::SenderOf(&invite);
             let _ = call
                 .transport
-                .ask(&answer, &call.timers, limit, is_ack)
+                .ask(asker, &answer, &call.timers, limit, is_ack)
                 .await;
         });
     }
@@ -602,7 +630,7 @@ impl Line {
     async fn cancel(&mut self) {
         if let Some(open) = &mut self.open {
             let head = ("CANCEL", open.cseq, open.branch.as_str());
-            open.unanswered = self.call.request(head, &self.call.to, &[], None);
+            open.unanswered = self.call.request(head, &self.call.to, None, &[], None);
             open.repeats = Repeats::of_message(&self.call.timers, self.call.transport.is_udp());
             self.call.send(&open.unanswered).await;
         }
@@ -621,35 +649,41 @@ impl Line {
         if answer.code() >= 300 {
             let head = ("ACK", invite.cseq, invite.branch.as_str());
             self.call
-                .send(&self.call.request(head, &to, &[], None))
+                .send(&self.call.request(head, &to, None, &[], None))
                 .await;
             return;
         }
         let tag = extract_tag_from_header(Some(&to));
-        if let Some(confirmed) = self.answers.iter().find(|answer| answer.tag == tag) {
-            self.call.send(&confirmed.ack).await;
+        if let Some(Confirmed { ack, station, .. }) =
+            self.answers.iter().find(|answer| answer.tag == tag)
+        {
+            let station = To::Station(*station);
+            let _ = self.call.transport.send_to(station, ack, true).await;
             return;
         }
         // Another phone of the same number was picked up too, or this one when nobody waited for
         // it any more.
-        self.acknowledge(answer);
-        if let Some(confirmed) = self.answers.last() {
-            self.call.send(&confirmed.ack).await;
-        }
+        self.acknowledge(answer).await;
         self.hang_up_on(&tag);
     }
 
-    /// Words the ACK of a 2xx answer, and keeps it for when that comes again: the tag it is of.
-    fn acknowledge(&mut self, answer: &SipMessage) -> String {
+    /// Confirms a 2xx answer that came for the first time, and keeps the ACK for when it comes
+    /// again: the tag it is of.
+    async fn acknowledge(&mut self, answer: &SipMessage) -> String {
         let to = self.call.to_of(answer);
         let tag = extract_tag_from_header(Some(&to));
         let (cseq, _) = parse_cseq_header(answer.header("cseq")).unwrap_or_default();
-        let ack = self
-            .call
-            .request(("ACK", cseq, &random_branch()), &to, &[], None);
+        let way = Way::of_answer(answer, &self.call.request_uri);
+        let station = self.call.station(&way).await;
+        let head = ("ACK", cseq, &*random_branch());
+        let ack = self.call.request(head, &to, Some(&way), &[], None);
+        let to_station = To::Station(station);
+        let _ = self.call.transport.send_to(to_station, &ack, false).await;
         self.answers.push(Confirmed {
             tag: tag.clone(),
             ack,
+            way,
+            station,
         });
         tag
     }
@@ -657,13 +691,16 @@ impl Line {
     /// Hangs up on the one with the tag `tag`, until the telephone system has heard it.
     fn hang_up_on(&mut self, tag: &str) {
         let cseq = self.next_cseq();
+        let Some(other) = self.answers.iter().find(|answer| answer.tag == tag) else {
+            return;
+        };
         let to = match tag {
             "" => self.call.to.clone(),
             tag => format!("{};tag={tag}", self.call.to),
         };
-        let bye = self
-            .call
-            .request(("BYE", cseq, &random_branch()), &to, &[], None);
+        let station = other.station;
+        let head = ("BYE", cseq, &*random_branch());
+        let bye = self.call.request(head, &to, Some(&other.way), &[], None);
         let call = Arc::clone(&self.call);
         let holds_a_stop = call.calls.go_on();
         tokio::spawn(async move {
@@ -674,7 +711,7 @@ impl Line {
             let limit = call.timers.waits_for;
             let _ = call
                 .transport
-                .ask(&bye, &call.timers, limit, is_heard)
+                .ask(To::Station(station), &bye, &call.timers, limit, is_heard)
                 .await;
         });
     }
