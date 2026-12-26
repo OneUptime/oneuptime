@@ -530,24 +530,9 @@ impl MonitorExecutor {
         };
         match ping(&target, check).await {
             Some(out) => {
-                let avg = out
-                    .ping_response
-                    .as_ref()
-                    .and_then(|p| p.avg_round_trip_time_in_ms)
-                    .or(out.response_time_in_ms);
-                let loss = out.ping_response.as_ref().map(|p| p.packet_loss_percent);
+                let packets = out.statistics.as_ref();
                 let failure =
                     (!out.is_online && !out.failure_cause.is_empty()).then_some(out.failure_cause);
-                let packets_sent = out
-                    .ping_response
-                    .as_ref()
-                    .map(|p| p.packets_sent)
-                    .or(out.packets_sent);
-                let packets_received = out
-                    .ping_response
-                    .as_ref()
-                    .map(|p| p.packets_received)
-                    .or(out.packets_received);
                 let resolved_address = pinned_ip.map(|ip| ip.to_string());
                 let resolved_host = resolved_address
                     .as_ref()
@@ -555,15 +540,15 @@ impl MonitorExecutor {
                 (
                     DeviceReachabilityCheck {
                         is_online: out.is_online,
-                        avg_rtt_ms: avg,
-                        packet_loss_percent: loss,
+                        avg_rtt_ms: packets.and_then(|p| p.avg_round_trip_time_in_ms),
+                        packet_loss_percent: packets.map(|p| p.packet_loss_percent),
                         failure_cause: failure,
                         resolved_host,
                         resolved_address,
-                        packets_sent,
-                        packets_received,
+                        packets_sent: packets.map(|p| p.packets_sent),
+                        packets_received: packets.map(|p| p.packets_received),
                     },
-                    out.ping_response,
+                    out.statistics,
                 )
             }
             None => (
