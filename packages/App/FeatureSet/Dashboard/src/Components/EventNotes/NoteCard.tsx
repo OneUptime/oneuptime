@@ -17,6 +17,7 @@ import { formatList, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
+import { ResendNotificationOptions } from "../StatusPageSubscribers/SubscriberNotificationStatus";
 import {
   NOTE_ADDED_BY,
   NoteActionFailedCopy,
@@ -95,8 +96,12 @@ export interface ComponentProps {
   // Throws with a message the card shows when the save is refused.
   onSaveEdit: (values: NoteComposerValues) => Promise<void>;
   onDelete: () => Promise<void>;
-  onRetryPostedNotification?: (() => Promise<void>) | undefined;
-  onRetryUpdateNotification?: (() => Promise<void>) | undefined;
+  onRetryPostedNotification?:
+    | ((options: ResendNotificationOptions) => Promise<void>)
+    | undefined;
+  onRetryUpdateNotification?:
+    | ((options: ResendNotificationOptions) => Promise<void>)
+    | undefined;
   /*
    * Offers Resend for a posted notification that went out, and asks before
    * it or a Retry is sent, with this confirmation. Left out, only a failed

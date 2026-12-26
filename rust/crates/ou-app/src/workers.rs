@@ -728,6 +728,7 @@ pub(crate) async fn start_with(
     let external_mcp =
         crate::features::external_mcp_access(env, &composition.datastores, &composition.database);
     let mut executors = DomainExecutorRegistry::ported_only();
+    let deps = deps.with_shutdown_signal(runtime.shutdown_begun());
     register_core_and_security_executors(
         &mut executors,
         CoreSecurityExecutorsInput {

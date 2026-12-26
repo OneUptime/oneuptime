@@ -462,7 +462,7 @@ if (notesMode !== "empty") {
     by: people.sam,
     status: StatusPageSubscriberNotificationStatus.Failed,
     statusMessage:
-      "The SMTP relay refused the connection (421 Too many connections). 1,284 subscribers were not notified.",
+      "The SMTP relay refused the connection (421 Too many connections). 1,284 subscribers were not notified. Retry sends it only to the subscribers who were not sent it yet.",
     note: "**Identified.** The 502s are caused by an expired certificate on one of our EU load balancers. We are rotating it now.\n\n- Card payments in the EU may fail\n- Orders placed in other regions are not affected",
     attachments: [
       file(1, "lb-eu-west-1-errors.png", MimeType.png),

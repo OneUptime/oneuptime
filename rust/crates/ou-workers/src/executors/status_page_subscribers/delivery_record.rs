@@ -4,15 +4,18 @@
 
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_notifications::email_log::redact_subscription_credentials;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+use super::sending::RETRY_GOES_ON;
 use super::STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE;
 
 /// How many status pages a message names before it counts the rest.
 const MAX_LISTED_PAGES: usize = 25;
 
 /// The channels subscribers are reached on, in the order they are listed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) enum Channel {
     Email,
     Sms,
@@ -22,6 +25,29 @@ pub(super) enum Channel {
 }
 
 impl Channel {
+    const ALL: [Self; 5] = [
+        Self::Email,
+        Self::Sms,
+        Self::Slack,
+        Self::MicrosoftTeams,
+        Self::Webhook,
+    ];
+
+    /// What it is called where a message that failed is kept.
+    pub(super) const fn key(self) -> &'static str {
+        match self {
+            Self::Email => "email",
+            Self::Sms => "sms",
+            Self::Slack => "slack",
+            Self::MicrosoftTeams => "microsoftTeams",
+            Self::Webhook => "webhook",
+        }
+    }
+
+    pub(super) fn of_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|channel| channel.key() == key)
+    }
+
     const fn name(self) -> &'static str {
         match self {
             Self::Email => "email",
@@ -92,12 +118,16 @@ fn by_channel(counts: &Counts) -> String {
     listed.join(", ")
 }
 
-/// What a notification did on one status page.
-#[derive(Debug, Clone, Default)]
+/// What a notification did on one status page. While it is sent, the counts and the subject are
+/// kept with how far it has come.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub(super) struct PageDelivery {
     /// The page's name in the dashboard.
     name: String,
+    #[serde(skip)]
     passed_over: Option<PassedOver>,
+    #[serde(skip)]
     stopped: Option<Stopped>,
     sent: Counts,
     failed: Counts,
@@ -105,6 +135,7 @@ pub(super) struct PageDelivery {
     /// Of the first email.
     subject: Option<String>,
     /// Why the page's own mail server cannot be used.
+    #[serde(skip)]
     mail_server_problem: Option<String>,
 }
 
@@ -121,6 +152,41 @@ impl PageDelivery {
         Self {
             passed_over: Some(reason),
             ..Self::to(name, None)
+        }
+    }
+
+    /// Goes on with the page as it is now.
+    pub(super) fn go_on_to(&mut self, name: &str, mail_server_problem: Option<String>) {
+        name.clone_into(&mut self.name);
+        self.mail_server_problem = mail_server_problem;
+    }
+
+    /// The same counts, for a page that is not told of it any more: what failed there is not
+    /// missing.
+    pub(super) fn without_failures(self) -> Self {
+        Self {
+            failed: Counts::default(),
+            ..self
+        }
+    }
+
+    pub(super) fn has_failures(&self) -> bool {
+        !self.failed.is_empty()
+    }
+
+    /// How many messages were sent.
+    pub(super) fn sent(&self) -> u64 {
+        total(&self.sent)
+    }
+
+    /// Takes back that a message on `channel` failed: it is sent again, or there is nobody to
+    /// send it to any more.
+    pub(super) fn forget_failure(&mut self, channel: Channel) {
+        if let Some(failed) = self.failed.get_mut(&channel) {
+            *failed = failed.saturating_sub(1);
+            if *failed == 0 {
+                self.failed.remove(&channel);
+            }
         }
     }
 
@@ -193,8 +259,7 @@ impl PageDelivery {
         }
         let mut text = self.counts();
         text.push_str(match self.stopped {
-            Some(Stopped::OutOfTime) => ", then the send ran out of time.",
-            Some(Stopped::Failed) => ", then sending failed part-way.",
+            Some(_) => ", then sending failed part-way.",
             None => ".",
         });
         if let Some(problem) = self.mail_server() {
@@ -307,28 +372,53 @@ pub(super) struct DeliveryRecord {
     /// An earlier run told some pages, and only the others are told again.
     pub(super) goes_on: bool,
     pub(super) is_project_blocked: bool,
-    /// The pages whose subscribers were all told that an incident was created, by this run or
-    /// one before it. No other notification remembers them.
-    pub(super) told_pages: Vec<String>,
     /// The values of the incident's custom fields that went out with it.
     pub(super) custom_fields_sent: MarkdownText,
 }
 
 impl DeliveryRecord {
     pub(super) fn settlement(&self) -> Settlement {
-        if self.pages.iter().any(PageDelivery::fell_short) {
+        if self.is_project_blocked {
+            Settlement::Skipped
+        } else if self.pages.iter().any(PageDelivery::fell_short) {
             Settlement::FellShort
-        } else if self.goes_on || self.pages.iter().any(|page| !page.sent.is_empty()) {
+        } else if self.goes_on || self.sent() > 0 {
             Settlement::Sent
         } else {
             Settlement::Skipped
         }
     }
 
+    pub(super) fn sent(&self) -> u64 {
+        self.pages.iter().map(PageDelivery::sent).sum()
+    }
+
+    fn failed(&self) -> u64 {
+        self.pages.iter().map(|page| total(&page.failed)).sum()
+    }
+
+    /// What the notification says while it is still sent: how many messages went out so far, on
+    /// which pages.
+    pub(super) fn message_under_way(&self) -> String {
+        let sent = match self.sent() {
+            1 => "1 message was sent".to_owned(),
+            sent => format!("{sent} messages were sent"),
+        };
+        let failed = match self.failed() {
+            0 => String::new(),
+            failed => format!(", {failed} failed"),
+        };
+        let mut sentences = vec![format!(
+            "This notification is still being sent. So far {sent}{failed}."
+        )];
+        let has_begun = |page: &&PageDelivery| page.sent() > 0 || page.has_failures();
+        sentences.extend(listed(self.pages.iter().filter(has_begun)));
+        sentences.join(" ")
+    }
+
     /// The notification's status message: whether everyone was sent it, what was sent and what
-    /// failed on each page, and what Retry does (`toStatusMessage`). `sent_message` says that
-    /// everyone was. `retries_only_missed`: Retry sends to the pages that fell short alone.
-    pub(super) fn status_message(&self, sent_message: &str, retries_only_missed: bool) -> String {
+    /// failed on each page, and what Retry does. `sent_message` says that everyone was.
+    pub(super) fn status_message(&self, sent_message: &str) -> String {
         if self.is_project_blocked {
             return STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE.to_owned();
         }
@@ -337,8 +427,7 @@ impl DeliveryRecord {
         if settlement != Settlement::FellShort && !has_started {
             return self.nobody_was_told();
         }
-        let failed: u64 = self.pages.iter().map(|page| total(&page.failed)).sum();
-        let sent: u64 = self.pages.iter().map(|page| total(&page.sent)).sum();
+        let (sent, failed) = (self.sent(), self.failed());
         let mut sentences: Vec<String> = Vec::new();
         if settlement != Settlement::FellShort {
             let nobody = "Not sent to any subscriber.";
@@ -351,40 +440,15 @@ impl DeliveryRecord {
             } else {
                 "Not every subscriber was sent this notification.".to_owned()
             });
-            let is_out_of_time = |page: &PageDelivery| {
-                page.stopped == Some(Stopped::OutOfTime)
-                    || page.passed_over == Some(PassedOver::OutOfTime)
-            };
-            if self.pages.iter().any(is_out_of_time) {
-                sentences.push(
-                    "The send ran out of time before it reached every subscriber.".to_owned(),
-                );
-            }
-            if self
-                .pages
-                .iter()
-                .any(|page| page.stopped == Some(Stopped::Failed))
-            {
+            if self.pages.iter().any(|page| page.stopped.is_some()) {
                 sentences.push("Sending to a status page failed part-way.".to_owned());
             }
         }
         sentences.extend(listed(
-            self.pages
-                .iter()
-                .filter(|page| page.passed_over.is_none() || page.fell_short()),
+            self.pages.iter().filter(|page| page.passed_over.is_none()),
         ));
         if settlement == Settlement::FellShort {
-            sentences.push(if retries_only_missed {
-                let missed = self.pages.iter().filter(|page| page.fell_short());
-                let missed: Vec<String> = missed.map(|page| on_one_line(&page.name)).collect();
-                format!(
-                    "Retry sends it again only to the status pages that were not sent it in full: {}.",
-                    enumerated(&missed)
-                )
-            } else {
-                "Retry sends it again to every status page, including the subscribers who already got it."
-                    .to_owned()
-            });
+            sentences.push(RETRY_GOES_ON.to_owned());
         }
         sentences.join(" ")
     }
@@ -476,21 +540,6 @@ fn listed<'a>(pages: impl Iterator<Item = &'a PageDelivery>) -> Vec<String> {
         more => sentences.push(format!("And {more} more status pages.")),
     }
     sentences
-}
-
-/// "Site 03, Site 05 and Site 07", the first ones by name and the rest counted.
-fn enumerated(names: &[String]) -> String {
-    match names.split_at_checked(MAX_LISTED_PAGES) {
-        Some((listed, more)) if !more.is_empty() => {
-            format!("{} and {} more", listed.join(", "), more.len())
-        }
-        _ => match names.split_last() {
-            Some((last, before)) if !before.is_empty() => {
-                format!("{} and {last}", before.join(", "))
-            }
-            _ => names.concat(),
-        },
-    }
 }
 
 fn on_one_line(name: &str) -> String {

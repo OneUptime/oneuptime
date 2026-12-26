@@ -72,6 +72,7 @@ import SubscriberNotificationStatus, {
   SubscriberNotificationResendConfirmation,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/StatusPageSubscribers/SubscriberNotificationStatus";
 import SubscriberNotificationResendCopy from "../../../../App/FeatureSet/Dashboard/src/Components/StatusPageSubscribers/SubscriberNotificationResendCopy";
+import SubscriberNotificationResend from "../../../Types/StatusPage/SubscriberNotificationResend";
 import StatusPageSubscriberNotificationStatus from "../../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
 
 afterEach(() => {
@@ -83,6 +84,8 @@ const CONFIRMATION: SubscriberNotificationResendConfirmation = {
     SubscriberNotificationResendCopy.incidentCreatedResendDescription,
   retryDescription:
     SubscriberNotificationResendCopy.incidentCreatedRetryDescription,
+  retryStartsOverDescription:
+    SubscriberNotificationResendCopy.incidentCreatedRetryStartsOverDescription,
   retryToAllStatusPagesLabel:
     SubscriberNotificationResendCopy.incidentCreatedRetryToAllStatusPagesLabel,
   retryToAllStatusPagesDescription:
@@ -91,6 +94,9 @@ const CONFIRMATION: SubscriberNotificationResendConfirmation = {
     <div data-testid="audience">Will notify: Site 03 (up to 41 email)</div>
   ),
 };
+
+// What the server writes while it knows who was not sent a notification.
+const RETRY_GOES_ON_MESSAGE: string = `Not every subscriber was sent this notification. ${SubscriberNotificationResend.retryGoesOnMessage}`;
 
 function renderBadge(data: {
   status: StatusPageSubscriberNotificationStatus;
@@ -124,7 +130,7 @@ function openDetails(): HTMLElement {
   return screen.getByRole("dialog", { name: "Notification Status Details" });
 }
 
-describe("SubscriberNotificationStatus without a confirmation: as before", () => {
+describe("SubscriberNotificationStatus without a confirmation", () => {
   test("a failure offers Retry, which sends it again at once", () => {
     const onResend: MockFunction = renderBadge({
       status: StatusPageSubscriberNotificationStatus.Failed,
@@ -134,6 +140,12 @@ describe("SubscriberNotificationStatus without a confirmation: as before", () =>
     const dialog: HTMLElement = openDetails();
 
     expect(within(dialog).getByText("SMTP relay refused.")).toBeVisible();
+    // It goes to everybody again: there is nothing to choose.
+    expect(
+      within(dialog).queryByTestId(
+        "subscriber-notification-retry-to-everybody",
+      ),
+    ).toBeNull();
 
     act(() => {
       fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
@@ -141,6 +153,66 @@ describe("SubscriberNotificationStatus without a confirmation: as before", () =>
 
     expect(onResend).toHaveBeenCalledWith({ isToAllStatusPages: false });
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  test.each([false, true])(
+    "a failure whose Retry goes on asks whether everybody is to be told again: %s",
+    (isToEverybody: boolean) => {
+      const onResend: MockFunction = renderBadge({
+        status: StatusPageSubscriberNotificationStatus.Failed,
+        message: RETRY_GOES_ON_MESSAGE,
+      });
+
+      const dialog: HTMLElement = openDetails();
+
+      expect(within(dialog).getByText(RETRY_GOES_ON_MESSAGE)).toBeVisible();
+      expect(
+        within(dialog).getByText(
+          SubscriberNotificationResendCopy.retryToAllSubscribersLabel,
+        ),
+      ).toBeVisible();
+
+      const box: HTMLElement = within(dialog).getByTestId(
+        "subscriber-notification-retry-to-everybody",
+      );
+      expect(box).not.toBeChecked();
+
+      if (isToEverybody) {
+        act(() => {
+          fireEvent.click(box);
+        });
+      }
+
+      act(() => {
+        fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+      });
+
+      expect(onResend).toHaveBeenCalledTimes(1);
+      expect(onResend).toHaveBeenCalledWith({
+        isToAllStatusPages: isToEverybody,
+      });
+    },
+  );
+
+  test("one that is being sent says how far it has come", () => {
+    const message: string =
+      "This notification is still being sent. So far 40 messages were sent.";
+
+    renderBadge({
+      status: StatusPageSubscriberNotificationStatus.InProgress,
+      message: message,
+    });
+
+    const dialog: HTMLElement = openDetails();
+
+    expect(within(dialog).getByText(message)).toBeVisible();
+    expect(within(dialog).queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  test("and has no details before anybody was sent it", () => {
+    renderBadge({ status: StatusPageSubscriberNotificationStatus.InProgress });
+
+    expect(screen.queryByRole("button", { name: /more details/ })).toBeNull();
   });
 
   test("a success offers nothing: not even the details button", () => {
@@ -229,10 +301,10 @@ describe("SubscriberNotificationStatus with a confirmation (the incident-created
     ).toBeInTheDocument();
   });
 
-  test("a failure offers Retry, which says it resumes after the pages already reached", () => {
+  test("a failure offers Retry, which says it goes on with those who were not sent it", () => {
     const onResend: MockFunction = renderBadge({
       status: StatusPageSubscriberNotificationStatus.Failed,
-      message: "Not every subscriber was sent this notification.",
+      message: RETRY_GOES_ON_MESSAGE,
       confirmation: CONFIRMATION,
     });
 
@@ -261,6 +333,28 @@ describe("SubscriberNotificationStatus with a confirmation (the incident-created
     });
 
     expect(onResend).toHaveBeenCalledWith({ isToAllStatusPages: false });
+  });
+
+  test("one whose message doesn't say that is sent again to whole status pages", () => {
+    renderBadge({
+      status: StatusPageSubscriberNotificationStatus.Failed,
+      message: "Not every subscriber was sent this notification.",
+      confirmation: CONFIRMATION,
+    });
+
+    fireEvent.click(
+      within(openDetails()).getByRole("button", { name: "Retry" }),
+    );
+
+    expect(
+      within(
+        screen.getByRole("dialog", {
+          name: SubscriberNotificationResendCopy.retryConfirmTitle,
+        }),
+      ).getByTestId("subscriber-notification-resend-description"),
+    ).toHaveTextContent(
+      SubscriberNotificationResendCopy.incidentCreatedRetryStartsOverDescription,
+    );
   });
 
   /*

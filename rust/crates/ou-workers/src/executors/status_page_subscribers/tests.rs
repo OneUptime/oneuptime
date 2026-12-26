@@ -49,6 +49,7 @@ mod postmortems;
 mod report_figures;
 mod rollup_emails;
 mod rollup_runs;
+mod sendings;
 mod skip_reasons;
 mod subscribed;
 mod texts;

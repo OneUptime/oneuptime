@@ -11,10 +11,9 @@
  * looking up its English text, so a string with no entry silently stays
  * English.
  *
- * What the two kinds of notification reach differs, and the confirmations say
- * so: a note (like a state change) is sent to every status page again, while
- * Retry of the incident-created notification resumes after the pages it
- * already reached (see SubscriberNotificationResend in Common).
+ * Resend goes to everybody again, Retry only to those who were not sent it -
+ * unless somebody asks for everybody, or it is not known any more who was
+ * (see SubscriberNotificationResend in Common).
  */
 
 export const SubscriberNotificationResendCopy: {
@@ -33,8 +32,10 @@ export const SubscriberNotificationResendCopy: {
   noteRetryDescription: string;
   incidentCreatedResendDescription: string;
   incidentCreatedRetryDescription: string;
+  incidentCreatedRetryStartsOverDescription: string;
   incidentCreatedRetryToAllStatusPagesLabel: string;
   incidentCreatedResendToAllStatusPagesDescription: string;
+  retryToAllSubscribersLabel: string;
 
   // Errors.
   queueError: string;
@@ -49,17 +50,21 @@ export const SubscriberNotificationResendCopy: {
   resendConfirmTitle: "Send this notification again?",
   retryConfirmTitle: "Retry this notification?",
   noteResendDescription:
-    "This note is sent again to the subscribers of every status page this incident reaches now, including the pages that were sent it before. Notes and state changes are always sent to every page again; only a retry of the incident-created notification resumes where it stopped. If the status pages this incident is limited to have changed since the note was posted, it goes to the pages it is limited to now.",
+    "This note is sent again to the subscribers of every status page this incident reaches now, including the pages that were sent it before. If the status pages this incident is limited to have changed since the note was posted, it goes to the pages it is limited to now.",
   noteRetryDescription:
-    "Retry sends this note again to the subscribers of every status page this incident reaches now, including the pages that were sent it before: notes and state changes do not resume where they stopped, only the incident-created notification does. If the status pages this incident is limited to have changed since the note was posted, it goes to the pages it is limited to now.",
+    "Retry sends this note only to the subscribers who were not sent it yet. If the status pages this incident is limited to have changed since the note was posted, it goes to the pages it is limited to now.",
   incidentCreatedResendDescription:
     "The notification that this incident was created is sent again to the subscribers of every status page this incident reaches now, including the pages that were already sent it. If the status pages this incident is limited to have changed since it went out, it goes to the pages it is limited to now.",
   incidentCreatedRetryDescription:
-    "Retry resumes after the status pages that were already reached: only the pages of this incident's current scope that were not sent the notification in full are sent it now, including pages added since. Unlike notes and state changes, which are sent to every page again, the pages already reached are not sent it twice.",
+    "Retry sends it only to the subscribers who were not sent it yet, including those of the status pages added to this incident since. Nobody who already got it is sent it twice.",
+  incidentCreatedRetryStartsOverDescription:
+    "Retry sends it again to the status pages that were not sent it in full, including the subscribers who already got it.",
   incidentCreatedRetryToAllStatusPagesLabel:
     "Send it to every status page again, including the pages already reached",
   incidentCreatedResendToAllStatusPagesDescription:
     "The notification that this incident was created is sent again to the subscribers of every status page this incident reaches now, including the pages the failed send already reached.",
+  retryToAllSubscribersLabel:
+    "Send it to every subscriber again, including those who already got it",
 
   queueError: "Could not queue the notification again.",
 };
