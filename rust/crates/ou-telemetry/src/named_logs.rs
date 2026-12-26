@@ -152,12 +152,13 @@ impl NamedLogFiler {
         let versions = Arc::new(versions);
         let scrub_rules =
             PgScrubRuleStore::new(pool.clone(), Arc::clone(&versions), Arc::clone(&clock));
-        let projects = PgPipelineConfigProvider::new(pool.clone(), versions, clock);
+        let projects = PgPipelineConfigProvider::new(pool.clone(), Arc::clone(&versions), clock);
         let services = PgTelemetryServiceStore::new(pool)
             .with_valkey(valkey)
             .with_dashboard_url(dashboard_url.clone());
         let shared = cache.unwrap_or_else(|| Arc::new(LocalCacheBackend::new(SHARED_ANSWERS_KEPT)));
-        let services = TelemetryServiceResolver::new(Arc::new(services), shared);
+        let services =
+            TelemetryServiceResolver::new(Arc::new(services), shared).with_names_told_by(versions);
         Self {
             services: Arc::new(services.with_dashboard_url(dashboard_url)),
             projects: Arc::new(projects),

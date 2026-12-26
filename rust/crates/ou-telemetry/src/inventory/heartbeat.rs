@@ -230,8 +230,14 @@ pub fn extras_fingerprint(extras: &Extras) -> String {
 }
 
 /// `updateLastSeen(id, extras)` after a snapshot: the row seen alive now, with the extras
-/// this batch says when they changed. An empty text says nothing.
-pub async fn write_extras(pool: &PgPool, target: &HeartbeatTarget, id: &str, extras: &Extras) {
+/// this batch says when they changed. An empty text says nothing. `false` as for
+/// [`write_heartbeat`].
+pub async fn write_extras(
+    pool: &PgPool,
+    target: &HeartbeatTarget,
+    id: &str,
+    extras: &Extras,
+) -> bool {
     let metadata: Vec<(&'static str, MetadataValue)> = extras
         .iter()
         .filter_map(|(column, value)| match value {
@@ -240,28 +246,29 @@ pub async fn write_extras(pool: &PgPool, target: &HeartbeatTarget, id: &str, ext
             Some(value) => Some((*column, value.clone())),
         })
         .collect();
-    write_heartbeat(pool, target, id, &metadata, &extras_fingerprint(extras)).await;
+    write_heartbeat(pool, target, id, &metadata, &extras_fingerprint(extras)).await
 }
 
 /// `ResourceHeartbeat.write`: the row `id` seen alive now, with `metadata` when it
-/// changed (by `fingerprint`) and the window allows. Never fails: a failure is logged.
+/// changed (by `fingerprint`) and the window allows. Never fails: a failure is logged. `false`
+/// when there was no such row to write, or another writer held it.
 pub async fn write_heartbeat(
     pool: &PgPool,
     target: &HeartbeatTarget,
     id: &str,
     metadata: &[(&'static str, MetadataValue)],
     fingerprint: &str,
-) {
+) -> bool {
     let namespace = target.namespace(metadata);
     let memo_key = format!("{namespace}:{id}:{fingerprint}");
     if MEMO.lock().get(&memo_key, Instant::now()).is_some() {
-        return;
+        return true;
     }
     // `SingleFlight`: one write at a time per row and metadata in this process.
     if !IN_FLIGHT.lock().insert(memo_key.clone()) {
-        return;
+        return true;
     }
-    write_once(
+    let had_a_row = write_once(
         pool,
         target,
         &namespace,
@@ -273,6 +280,7 @@ pub async fn write_heartbeat(
     )
     .await;
     IN_FLIGHT.lock().remove(&memo_key);
+    had_a_row
 }
 
 /// `ResourceHeartbeat.write` of a row whose liveness is columns of its own rather than a
@@ -323,6 +331,7 @@ fn remember(memo_key: &str, target: &HeartbeatTarget) {
     MEMO.lock().set(memo_key, true, ttl, Instant::now());
 }
 
+/// `false` when there was no such row to write, or another writer held it.
 #[allow(clippy::too_many_arguments)]
 async fn write_once(
     pool: &PgPool,
@@ -333,7 +342,7 @@ async fn write_once(
     metadata: &[(&'static str, MetadataValue)],
     fingerprint: &str,
     memo_key: &str,
-) {
+) -> bool {
     let liveness_key = format!("{namespace}-{id}");
     let fingerprint_key = format!("{namespace}-fingerprint-{id}");
     let window_key = format!("{namespace}-write-window-{id}");
@@ -354,7 +363,7 @@ async fn write_once(
         if gates_answered {
             remember(memo_key, target);
         }
-        return;
+        return true;
     }
 
     let written = update_row(
@@ -376,6 +385,7 @@ async fn write_once(
             if write_metadata {
                 release_claims(&[&fingerprint_key, &window_key]).await;
             }
+            return false;
         }
         Err(err) => {
             tracing::warn!(
@@ -395,6 +405,7 @@ async fn write_once(
             }
         }
     }
+    true
 }
 
 /// Whether what a batch says of a row is written now: it changed (by `fingerprint`), and nothing
