@@ -58,14 +58,24 @@ pub(super) struct DataTypePage {
 static PAGES: LazyLock<HashMap<String, DataTypePage>> =
     LazyLock::new(|| serde_json::from_str(include_str!("data_types.json")).unwrap_or_default());
 
-/// Where each type is described, by the name texts call it: its own, and `Date`'s.
+/// Where each type is described, by the name texts call it: its own, and `Date`'s and the
+/// telemetry tables' `DateTime64`'s.
 static TYPE_PATHS: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
     let types = REFERENCE_DATA_TYPES.iter();
     types
         .map(|data_type| (data_type.name, data_type.path))
-        .chain([("Date", "date-time")])
+        .chain([("Date", "date-time"), ("DateTime64", "date-time")])
         .collect()
 });
+
+/// Where the type is described that the schema calls `kind`: `Hashed String` is `HashedString`,
+/// and a big or a small positive number is a `PositiveNumber`.
+pub(super) fn path_of(kind: &str) -> Option<&'static str> {
+    let size = ["Big ", "Small "];
+    let sized = size.iter().find_map(|size| kind.strip_prefix(size));
+    let name = sized.unwrap_or(kind).replace(' ', "");
+    TYPE_PATHS.get(name.as_str()).copied()
+}
 
 /// The page of the type at `path`.
 pub(super) fn page_of(path: &str) -> Option<&'static DataTypePage> {

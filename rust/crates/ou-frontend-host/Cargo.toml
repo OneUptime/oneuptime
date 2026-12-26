@@ -28,6 +28,7 @@ icu_properties.workspace = true
 minijinja.workspace = true
 moka.workspace = true
 ou-admin = { version = "18.8.0", path = "../ou-admin" }
+ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
 ou-auth.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true

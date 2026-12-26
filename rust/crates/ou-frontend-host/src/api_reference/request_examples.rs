@@ -39,6 +39,18 @@ impl Sample {
         )
     }
 
+    /// The value, its fields in no order.
+    pub(super) fn to_value(&self) -> Value {
+        match self {
+            Self::Plain(value) => value.clone(),
+            Self::List(items) => items.iter().map(Self::to_value).collect(),
+            Self::Object(fields) => fields
+                .iter()
+                .map(|(name, value)| (name.clone(), value.to_value()))
+                .collect(),
+        }
+    }
+
     /// The value as JSON, `indent` spaces a level.
     pub(super) fn to_json(&self, indent: usize) -> String {
         let json = Syntax {

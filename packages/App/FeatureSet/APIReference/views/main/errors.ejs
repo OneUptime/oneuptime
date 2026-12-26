@@ -121,11 +121,11 @@
          <%= t('pages.errors.errorMessages') %>
       </h2>
       <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
-         <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+         <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0">
             <p class="text-ink-muted leading-relaxed"><%- t('pages.errors.errorMessagesBody') %></p>
             <p class="text-ink-muted leading-relaxed"><%= t('pages.errors.errorMessagesExample') %></p>
          </div>
-         <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0 2xl:sticky 2xl:top-20">
+         <div class="[&>:first-child]:mt-0 [&>:last-child]:mb-0 2xl:sticky 2xl:top-20">
             <%- include('../partials/code', {title: t('pages.errors.exampleResponseTitle'), requestUrl: "", requestType: "", code: "{\n  \"error\": \"Label with the same name already exists.\",\n  \"refusalCode\": \"name_taken\"\n}" }) -%>
          </div>
       </div>
