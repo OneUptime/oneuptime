@@ -1061,6 +1061,7 @@ pub struct SecurityTelemetrySearch {
 
 /// One place (message or attribute key) where a value was seen (`SecurityTelemetryPlaceJson`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct SecurityTelemetryPlaceJson {
     /// `""` for message body, or attribute key.

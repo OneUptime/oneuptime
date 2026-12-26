@@ -629,14 +629,7 @@ impl SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityCases:WorkCasesWithAi" => {
-                let product = self
-                    .deps
-                    .branding
-                    .product_name()
-                    .await
-                    .filter(|name| !name.trim().is_empty())
-                    .unwrap_or_else(|| "OneUptime".to_owned());
-                let ai_name = format!("{product} AI");
+                let ai_name = crate::security_case_ai_runs::ai_name(&self.deps).await;
                 let started = crate::security_case_ai_response::start_due_looks(
                     &self.deps.pool,
                     &self.deps.service,

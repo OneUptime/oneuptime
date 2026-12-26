@@ -426,6 +426,23 @@ async fn a_step_near_a_limit_is_told_to_wrap_up_in_node_words() -> TestResult {
     assert_eq!(last_message(&script.asked.lock()[0]), "Summarise.");
     assert!(script.asked.lock()[0].tools.is_none());
 
+    // The project allows a run one call: its answer says so.
+    let (run, script) = runner(vec![answer("in one call")]);
+    let mut request = toolbox_step();
+    let one_call = AIAgentRunLimits {
+        max_llm_calls: Some(1),
+        ..AIAgentRunLimits::default()
+    };
+    request.run_limits = Some(one_call.clone());
+    let result = run.run(&request).await?;
+    assert_eq!(result.content, "in one call");
+    assert_eq!(result.stop_reason, Some(AIRunStopReason::ModelCalls));
+    assert_eq!(
+        result.stop_note_text,
+        Some(one_call.stop_note_text(AIRunStopReason::ModelCalls))
+    );
+    assert!(script.asked.lock()[0].tools.is_none());
+
     // The project's own token limit, one call away: its note links its setting.
     let (run, script) = runner(vec![with_usage(search(), 15), answer("tokens")]);
     let mut request = toolbox_step();
