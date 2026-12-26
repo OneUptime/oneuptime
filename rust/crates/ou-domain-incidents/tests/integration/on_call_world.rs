@@ -1051,6 +1051,7 @@ impl OnCallWorld {
             Arc::clone(&self.cache) as Arc<dyn CacheBackend>,
         )
         .with_mail_service(mail_service(&self.service, &self.mail))
+        .with_workspace_messaging(Arc::new(self.chats.clone()))
     }
 
     /// What the emails to `person` ("ada") say, as HTML.
