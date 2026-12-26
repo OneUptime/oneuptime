@@ -143,6 +143,20 @@ pub fn webhook_answer_message(delivery: &SignedWebhookDelivery) -> Option<String
     })
 }
 
+// What a page's notification says once it went out, in Node's words (`OnCallSentLine.ts`): the
+// Dashboard reads these lines back to say them in the reader's language. An SMS and a call have
+// theirs from `ou_notifications::voice_sms::TakenMessage`.
+
+/// A WhatsApp or Telegram message that its provider took.
+fn message_id_line(id: &str) -> String {
+    format!("Message ID: {id}")
+}
+
+/// A direct message that `workspace` took.
+fn sent_on_line(workspace: &str) -> String {
+    format!("Message sent on {workspace}.")
+}
+
 /// Default Expo Push send endpoint.
 pub const DEFAULT_EXPO_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
 
