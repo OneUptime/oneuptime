@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::otlp_codec::ExceptionItemV3;
+use ou_runtime::turns::Turns;
 
 /// The rows of a request that the log does not have yet.
 pub(super) struct RequestRows<'a> {
@@ -23,6 +24,8 @@ pub(super) struct RequestRows<'a> {
     stored_only: Vec<Vec<String>>,
     /// About what the lines and the exceptions come to.
     bytes: usize,
+    /// The turns in which the request's records are read.
+    turns: Turns,
 }
 
 impl<'a> RequestRows<'a> {
@@ -42,7 +45,13 @@ impl<'a> RequestRows<'a> {
             exceptions: Vec::new(),
             stored_only: Vec::new(),
             bytes: 0,
+            turns: Turns::start(),
         }
+    }
+
+    /// Before each of the request's records: lets what else the server does have its turn.
+    pub(super) async fn next_record(&mut self) {
+        self.turns.next().await;
     }
 
     /// Adds a row of `table`.
