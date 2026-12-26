@@ -1,13 +1,13 @@
 //! What the Page someone form offers: the project's on-call schedules, people, teams and on-call
 //! policies, as the member reads them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use super::{ChatPages, MAX_ROWS};
-use crate::chat_members::ChatRefusal;
+use crate::chat_members::{ChatRefusal, TRY_AGAIN_MESSAGE};
 use crate::chat_reader::{id_of, text_of, Row};
 use crate::chat_shared_names::{
     details, has_twins, label, Reader, DESCRIPTION_LENGTH, SCHEDULE_DESCRIPTION_LENGTH,
@@ -89,14 +89,15 @@ impl ChatPages<'_> {
         let person = json!({ "_id": true, "name": true, "email": true });
         // A description and a day tell two of one name apart.
         let named = json!({ "_id": true, "name": true, "description": true, "createdAt": true });
-        let scheduled = json!({
-            "_id": true, "name": true, "description": true, "createdAt": true,
-            "currentUserOnRoster": person,
-        });
         let limit = u32::try_from(MAX_CHOICES).unwrap_or(u32::MAX);
         let query = |column: &str, value: bool| Map::from_iter([(column.to_owned(), json!(value))]);
-        let (schedules, members, teams, policies) = tokio::try_join!(
-            self.rows("OnCallDutyPolicySchedule", Map::new(), &scheduled, limit),
+        let ((schedules, on_call), members, teams, policies) = tokio::try_join!(
+            async {
+                let table = "OnCallDutyPolicySchedule";
+                let schedules = self.rows(table, Map::new(), &named, limit).await?;
+                let on_call = self.on_call_now(&schedules).await?;
+                Ok::<_, ChatRefusal>((schedules, on_call))
+            },
             async {
                 let select = json!({ "_id": true, "userId": true, "user": person });
                 let accepted = query("hasAcceptedInvitation", true);
@@ -120,7 +121,7 @@ impl ChatPages<'_> {
             Reader::default()
         };
         let groups = [
-            schedule_choices(&schedules, &reader),
+            schedule_choices(&schedules, &on_call, &reader),
             person_choices(&members, self.reader.member.user_id),
             named_choices(ChoiceKind::Team, &teams, "Unnamed team", &reader),
             named_choices(ChoiceKind::Policy, &policies, "Unnamed policy", &reader),
@@ -129,6 +130,22 @@ impl ChatPages<'_> {
             .into_iter()
             .filter(|group| !group.choices.is_empty())
             .collect())
+    }
+
+    /// Who a page to each of `schedules` goes to now, by name. The page works it out, not the
+    /// schedule's roster: that is as old as the last hand-off, and follows an override of the one
+    /// policy that pages the schedule, which a page from a chat does not.
+    async fn on_call_now(&self, schedules: &[Row]) -> Result<HashMap<Uuid, String>, ChatRefusal> {
+        let ids: Vec<Uuid> = schedules.iter().filter_map(id_of).collect();
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let not_known = || ChatRefusal::Unavailable(TRY_AGAIN_MESSAGE.to_owned());
+        let pages = self.on_call.get().ok_or_else(not_known)?;
+        pages
+            .on_call_now(self.reader.member.project_id, &ids)
+            .await
+            .map_err(|_| not_known())
     }
 }
 
@@ -144,17 +161,13 @@ fn group(kind: ChoiceKind, mut choices: Vec<Choice>) -> ChoiceGroup {
 }
 
 /// "Primary (Ada Lovelace on call now)": a schedule pages whoever is on call in it when the page
-/// goes out.
-fn schedule_choices(rows: &[Row], reader: &Reader) -> ChoiceGroup {
+/// goes out. `on_call` names them by schedule.
+fn schedule_choices(rows: &[Row], on_call: &HashMap<Uuid, String>, reader: &Reader) -> ChoiceGroup {
     let twins = details(rows, reader, SCHEDULE_DESCRIPTION_LENGTH);
     let choices = rows.iter().filter_map(|row| {
         let id = id_of(row)?;
         let name = text_of(row, "name").unwrap_or("Unnamed schedule");
-        let on_call = row
-            .get("currentUserOnRoster")
-            .and_then(Value::as_object)
-            .and_then(name_of_person)
-            .unwrap_or("nobody");
+        let on_call = on_call.get(&id).map_or("nobody", String::as_str);
         let twin = twins.get(&id).map(String::as_str).unwrap_or_default();
         Some(Choice {
             value: ChoiceKind::Schedule.value(id),
@@ -230,13 +243,17 @@ mod tests {
     #[test]
     fn a_schedule_says_who_is_on_call_in_it() {
         let id = Uuid::from_u128(1);
+        let on_call = HashMap::from([
+            (id, "Ada".to_owned()),
+            (Uuid::from_u128(2), "grace@example.com".to_owned()),
+        ]);
         let group = schedule_choices(
             &rows(json!([
-                { "_id": id, "name": " Primary ", "currentUserOnRoster": { "name": "Ada" } },
-                { "_id": Uuid::from_u128(2), "name": "Backup",
-                  "currentUserOnRoster": { "name": " ", "email": "grace@example.com" } },
+                { "_id": id, "name": " Primary " },
+                { "_id": Uuid::from_u128(2), "name": "Backup" },
                 { "_id": Uuid::from_u128(3), "name": null },
             ])),
+            &on_call,
             &Reader::default(),
         );
         assert_eq!(group.label, "On-call schedules");

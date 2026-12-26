@@ -22,7 +22,7 @@ use crate::schedule_math::UserOverrideRecord;
 use crate::state::DomainError;
 use chrono::{DateTime, Duration, Utc};
 use ou_delivery_ledger::timing;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// The most people, teams and on-call schedules a page names (`MAX_ON_CALL_DIRECT_PAGE_TARGETS`).
@@ -428,6 +428,42 @@ impl EscalationEngine {
             }
         }
         Ok(outcome)
+    }
+
+    /// Whom a direct page to each of these schedules of the project goes to now, by schedule. A
+    /// schedule nobody is on call in is left out.
+    pub(crate) async fn on_call_in_schedules(
+        &self,
+        project_id: &str,
+        schedule_ids: &[String],
+    ) -> Result<HashMap<String, String>, DomainError> {
+        let overrides: Vec<UserOverrideRecord> = self
+            .oncall_store
+            .list_overrides(project_id)
+            .await?
+            .into_iter()
+            .map(|stored| stored.record)
+            .collect();
+        let named = NamedTargets {
+            schedule_ids,
+            ..NamedTargets::default()
+        };
+        let steps = self
+            .resolve_targets(project_id, None, named, &overrides, self.clock.now())
+            .await?
+            .into_steps(&HashSet::new());
+        let on_call = steps.into_iter().filter_map(|step| {
+            let (user_id, through) = match step {
+                TargetStep::Page(person) => (person.user_id, person.through),
+                // On call in another of the schedules too.
+                TargetStep::Skip(skipped) if skipped.reason == SkipReason::NamedAlready => {
+                    (skipped.user_id?, skipped.through)
+                }
+                TargetStep::Skip(_) => return None,
+            };
+            Some((through.schedule_id?, user_id))
+        });
+        Ok(on_call.collect())
     }
 
     /// Pages one person of a direct page, and says in `outcome` whether it reached them.
