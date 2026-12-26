@@ -31,6 +31,8 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+mod sent_again;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// What a server worker's thread has: a create runs hooks that create more inside them.

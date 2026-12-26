@@ -774,12 +774,24 @@ async fn live_pg_subscriber_notification_hooks() -> Result<(), Box<dyn std::erro
     .bind(incident_id)
     .execute(&pool)
     .await?;
-    let mut resend_blocked = UpdateBy::new(inc_q.clone(), Map::new(), root_props());
-    resend_blocked
-        .misc_data_props
-        .insert(INCIDENT_RESEND_TO_ALL_PAGES_KEY.to_string(), json!(true));
-    let err = svc.update_by(inc_table, resend_blocked).await;
-    assert!(err.is_err(), "resend while InProgress must be refused");
+    // The Dashboard's Resend sends the status beside the wish: an update has to write something.
+    let resend = |status: &str| {
+        let created_status = "subscriberNotificationStatusOnIncidentCreated";
+        let mut resend = UpdateBy::new(
+            inc_q.clone(),
+            only_kv(created_status, json!(status)),
+            root_props(),
+        );
+        resend
+            .misc_data_props
+            .insert(INCIDENT_RESEND_TO_ALL_PAGES_KEY.to_string(), json!(true));
+        resend
+    };
+    let in_flight = DbError::BadData(INCIDENT_CREATED_IN_FLIGHT_MESSAGE.to_string());
+    assert_eq!(
+        svc.update_by(inc_table, resend("Pending")).await,
+        Err(in_flight)
+    );
 
     // Resend to all pages after Success -> Pending + clears statusPagesNotifiedOnCreation to []
     sqlx::query(
@@ -788,11 +800,28 @@ async fn live_pg_subscriber_notification_hooks() -> Result<(), Box<dyn std::erro
     .bind(incident_id)
     .execute(&pool)
     .await?;
-    let mut resend_ok = UpdateBy::new(inc_q, Map::new(), root_props());
-    resend_ok
-        .misc_data_props
-        .insert(INCIDENT_RESEND_TO_ALL_PAGES_KEY.to_string(), json!(true));
-    svc.update_by(inc_table, resend_ok).await?;
+    let conflicting = DbError::BadData(INCIDENT_CREATED_CONFLICTING_STATUS_MESSAGE.to_string());
+    assert_eq!(
+        svc.update_by(inc_table, resend("Success")).await,
+        Err(conflicting)
+    );
+    // Whoever may only read incidents is told what they may not do, and nothing about this one.
+    let project = project_id.to_string();
+    let viewer = ou_db_pg::UserTenantAccessPermission {
+        permissions: vec![ou_db_pg::UserPermission::allow("Viewer")],
+        is_sso_sign_in_awaited: false,
+    };
+    let mut by_viewer = resend("Pending");
+    by_viewer.props = InteractionProps::for_user(Uuid::new_v4().to_string(), Some(project.clone()));
+    let held = &mut by_viewer.props.user_tenant_access_permission;
+    held.insert(project, viewer);
+    let refused = svc.update_by(inc_table, by_viewer).await;
+    let may_not = "You do not have permission to update incidents. ";
+    assert!(
+        matches!(&refused, Err(DbError::NotAuthorized(why)) if why.starts_with(may_not)),
+        "{refused:?}"
+    );
+    assert_eq!(svc.update_by(inc_table, resend("Pending")).await?, 1);
     let (st_after, message_after, pages_after): (String, Option<String>, Option<Value>) =
         sqlx::query_as(
             r#"SELECT "subscriberNotificationStatusOnIncidentCreated",

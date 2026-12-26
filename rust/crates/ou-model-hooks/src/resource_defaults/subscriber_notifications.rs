@@ -113,9 +113,14 @@ pub const INCIDENT_CREATED_SKIPPED_REFUSAL_MESSAGE: &str =
     "Subscribers were never sent the notification that this incident was created (it was skipped), so there is nothing to send again.";
 
 /// Refusal when "Resend to all pages" also sets `subscriberNotificationStatusOnIncidentCreated`
-/// (`IncidentCreatedResend.conflictingStatusMessage`).
+/// to anything but `Pending` (`IncidentCreatedResend.conflictingStatusMessage`).
 pub const INCIDENT_CREATED_CONFLICTING_STATUS_MESSAGE: &str =
     "A request to send the incident-created notification to every status page again cannot also set its status. Leave the status out.";
+
+/// Refusal when somebody who may not edit incidents asks for "Resend to all pages"
+/// (`IncidentCreatedResend.noPermissionMessage`).
+pub const INCIDENT_CREATED_NO_PERMISSION_MESSAGE: &str =
+    "You do not have permission to send the incident-created notification again. It needs the permission to edit incidents.";
 
 /// Refusal when resending a notification currently being sent (`SubscriberNotificationResend.beingSentMessage`).
 pub const SUBSCRIBER_NOTIFICATION_BEING_SENT_MESSAGE: &str =
@@ -222,8 +227,9 @@ pub(super) struct PostmortemRecheckCarry {
 ///   `postmortemNote`) and hidden->shown incident visibility transitions for waiting postmortems,
 ///   setting `subscriberNotificationStatusOnPostmortemPublished = 'Pending'`.
 /// - Handles `miscDataProps.notifySubscribersOfIncidentCreatedOnPublish` on hidden->shown publish.
-/// - Handles `miscDataProps.resendIncidentCreatedToAllStatusPages` ("Resend to all pages") and
-///   direct API resend (`subscriberNotificationStatusOnIncidentCreated = 'Pending'`), clearing
+/// - Handles `miscDataProps.resendIncidentCreatedToAllStatusPages` ("Resend to all pages"), beside
+///   which the Dashboard sends the status `Pending`, and direct API resend
+///   (`subscriberNotificationStatusOnIncidentCreated = 'Pending'`), clearing
 ///   `statusPagesNotifiedOnCreation = []` where required and refusing while `'InProgress'`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct IncidentSubscriberNotificationHooks;
@@ -269,14 +275,26 @@ impl ModelHooks for IncidentSubscriberNotificationHooks {
                 "subscriberNotificationStatusOnPostmortemPublished",
             );
 
-        if wants_resend_all
-            && update_by
-                .data
-                .contains_key("subscriberNotificationStatusOnIncidentCreated")
-        {
-            return Err(DbError::BadData(
-                INCIDENT_CREATED_CONFLICTING_STATUS_MESSAGE.to_string(),
-            ));
+        if wants_resend_all {
+            // `Pending` beside the wish asks for the same, any other status for something else.
+            let created_status = "subscriberNotificationStatusOnIncidentCreated";
+            if update_by.data.contains_key(created_status)
+                && !queues_notification(&update_by.data, created_status)
+            {
+                return Err(DbError::BadData(
+                    INCIDENT_CREATED_CONFLICTING_STATUS_MESSAGE.to_string(),
+                ));
+            }
+            let resent = Map::from_iter([
+                (created_status.to_string(), json!("Pending")),
+                (
+                    "subscriberNotificationStatusMessage".to_string(),
+                    json!(INCIDENT_RESEND_ALL_QUEUED_MESSAGE),
+                ),
+                ("statusPagesNotifiedOnCreation".to_string(), json!([])),
+            ]);
+            let refusal = INCIDENT_CREATED_NO_PERMISSION_MESSAGE;
+            check_caller_may_write(ctx, &update_by, &resent, refusal)?;
         }
 
         if !writes_postmortem
@@ -533,12 +551,41 @@ pub struct SubscriberUpdateNotificationHooks {
     pub(super) spec: SubscriberUpdateNotificationSpec,
 }
 
+/// Refuses with `refusal` an update that asks for more than it writes itself, unless the caller
+/// may write `columns` too.
+///
+/// Asked before any record is read, so that a refusal says nothing about the record. An expired
+/// session or an unpaid plan keeps its own words.
+fn check_caller_may_write(
+    ctx: HookContext<'_>,
+    update_by: &UpdateBy,
+    columns: &Map<String, Value>,
+    refusal: &str,
+) -> Result<(), DbError> {
+    let props = &update_by.props;
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    ctx.service
+        .rbac()
+        .check_update_permission(ctx.table, &update_by.query, columns, props)
+        .map(|_| ())
+        .map_err(|error| refused_as(refusal, error))
+}
+
+/// `error` in the words of `refusal`, when it is about a permission that is missing.
+fn refused_as(refusal: &str, error: DbError) -> DbError {
+    match error {
+        DbError::NotAuthorized(_) | DbError::BadData(_) => {
+            DbError::NotAuthorized(refusal.to_string())
+        }
+        other => other,
+    }
+}
+
 /// Refuses with `refusal` a request to tell subscribers about a public note, unless the caller
 /// may write `columns` of it and post a note that tells subscribers. An editor can change the
 /// whole text first, so with the permission to edit alone this would be a way to post.
-///
-/// Asked before any note is read, so that a refusal says nothing about the note. An expired
-/// session or an unpaid plan keeps its own words.
 fn check_caller_may_tell_subscribers(
     ctx: HookContext<'_>,
     update_by: &UpdateBy,
@@ -557,19 +604,12 @@ fn check_caller_may_tell_subscribers(
         "shouldStatusPageSubscribersBeNotifiedOnNoteCreated".to_string(),
         Value::Bool(true),
     )]);
-    let rbac = ctx.service.rbac();
-    rbac.check_update_permission(ctx.table, &update_by.query, &queued, props)
+    check_caller_may_write(ctx, update_by, &queued, refusal)?;
+    ctx.service
+        .rbac()
+        .check_create_permission(ctx.table, &note_that_tells, props, Vec::new())
         .map(|_| ())
-        .and_then(|()| {
-            rbac.check_create_permission(ctx.table, &note_that_tells, props, Vec::new())
-                .map(|_| ())
-        })
-        .map_err(|error| match error {
-            DbError::NotAuthorized(_) | DbError::BadData(_) => {
-                DbError::NotAuthorized(refusal.to_string())
-            }
-            other => other,
-        })
+        .map_err(|error| refused_as(refusal, error))
 }
 
 #[async_trait]
@@ -765,8 +805,9 @@ fn apply_incident_created_resend_and_renotify(
 
     if direct_created_resend {
         // Direct API resend/retry (`SubscriberNotificationResend`):
-        // Refuse while InProgress; clear `statusPagesNotifiedOnCreation` after Success
-        // (preserving it on Retry after Failed so already-notified pages are not double-sent).
+        // Refuse while InProgress; clear `statusPagesNotifiedOnCreation` after Success or Skipped
+        // (preserving it on Retry after Failed so already-notified pages are not double-sent, and
+        // while it is queued, for the pages that a send for added ones is to leave out).
         let mut should_clear_pages = false;
         for row in matched {
             let stored_status = row
@@ -777,7 +818,7 @@ fn apply_incident_created_resend_and_renotify(
                     SUBSCRIBER_NOTIFICATION_BEING_SENT_MESSAGE.to_string(),
                 ));
             }
-            if stored_status == Some("Success") {
+            if !matches!(stored_status, Some("Failed" | "Pending")) {
                 should_clear_pages = true;
             }
         }
@@ -786,8 +827,11 @@ fn apply_incident_created_resend_and_renotify(
         }
     }
 
-    // 2. Hidden -> shown renotify (`IncidentCreatedRenotify`)
-    if wants_renotify_on_publish {
+    // 2. Hidden -> shown renotify (`IncidentCreatedRenotify`); a status the request sets itself
+    // is left as it says.
+    if wants_renotify_on_publish
+        && !patch.contains_key("subscriberNotificationStatusOnIncidentCreated")
+    {
         let mut should_queue_renotify = false;
         for row in matched {
             let stored_created_status = row
