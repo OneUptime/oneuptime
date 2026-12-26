@@ -282,9 +282,11 @@ impl PlatformStore for InMemoryPlatformStore {
             .map(StatusPageSubscriberFull::from_record))
     }
 
-    async fn list_subscribers_full(
+    async fn list_subscribers_with(
         &self,
         status_page_id: &str,
+        _column: &str,
+        _contact: &str,
     ) -> StoreResult<Vec<StatusPageSubscriberFull>> {
         let full_map = self.subscribers_full.read();
         let basic_map = self.subscribers.read();

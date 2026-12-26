@@ -160,9 +160,11 @@ impl PgPlatformStore {
             .map_err(failed)
     }
 
-    pub(crate) async fn pg_list_subscribers_full(
+    pub(crate) async fn pg_list_subscribers_with(
         &self,
         status_page_id: &str,
+        column: &str,
+        contact: &str,
     ) -> StoreResult<Vec<StatusPageSubscriberFull>> {
         let Some(page_uuid) = id_of(status_page_id) else {
             return Ok(Vec::new());
@@ -187,9 +189,28 @@ impl PgPlatformStore {
                       ), ARRAY[]::text[]) AS "resourceIds"
                FROM "StatusPageSubscriber" s
                WHERE s."statusPageId" = $1 AND s."deletedAt" IS NULL
+                 AND CASE $2::text
+                   WHEN 'subscriberEmail'
+                     THEN LOWER(TRIM(s."subscriberEmail")) = LOWER(TRIM($3::text))
+                   WHEN 'subscriberPhone'
+                     THEN regexp_replace(s."subscriberPhone", '[^0-9]', '', 'g')
+                       IN ($4::text, '00' || $4::text)
+                   WHEN 'slackWorkspaceName'
+                     THEN LOWER(TRIM(s."slackWorkspaceName")) = LOWER(TRIM($3::text))
+                   WHEN 'microsoftTeamsWorkspaceName'
+                     THEN LOWER(TRIM(s."microsoftTeamsWorkspaceName")) = LOWER(TRIM($3::text))
+                   WHEN 'slackIncomingWebhookUrl'
+                     THEN s."slackIncomingWebhookUrl" IS NOT NULL
+                   WHEN 'microsoftTeamsIncomingWebhookUrl'
+                     THEN s."microsoftTeamsIncomingWebhookUrl" IS NOT NULL
+                   ELSE s."subscriberWebhook" IS NOT NULL
+                 END
                ORDER BY s."createdAt" ASC, s."_id" ASC"#,
         )
         .bind(page_uuid)
+        .bind(column)
+        .bind(contact)
+        .bind(ou_security::subscriber_messages::phone_line(contact))
         .fetch_all(self.pool())
         .await
         .map_err(failed)?;
