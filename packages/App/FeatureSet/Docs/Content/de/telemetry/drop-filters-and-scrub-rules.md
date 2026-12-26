@@ -50,7 +50,7 @@ Klicken Sie auf **Protokoll-Drop-Filter erstellen**, oder für Spans auf **Trace
 Behalten Sie unter **Aktion** die Option **Verwerfen**, um jeden passenden Datensatz zu verwerfen, oder wählen Sie **Stichprobe** und geben Sie unter **Stichprobenprozentsatz** an, wie viel Prozent behalten werden, von 1 bis 99. Legen Sie den Filter dann an.
 :::
 
-Der Filter beginnt innerhalb weniger Sekunden zu verwerfen. Um ihn zu speichern, ohne schon etwas zu verwerfen, schalten Sie **Aktiviert** unter **Erweitert** aus, bevor Sie ihn anlegen.
+Der Filter beginnt innerhalb weniger Sekunden zu verwerfen. Um ihn zu speichern, ohne schon etwas zu verwerfen, schalten Sie **Aktiviert** unter **Weitere Felder** aus, bevor Sie ihn anlegen.
 
 > [!WARNING]
 > Ein verworfener Datensatz lässt sich nicht zurückholen. Halten Sie die Abfrage eines Filters eng, und beobachten Sie nach dem Anlegen seinen Zähler **Verworfen**.

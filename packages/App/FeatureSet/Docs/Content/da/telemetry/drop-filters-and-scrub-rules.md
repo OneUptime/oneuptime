@@ -50,7 +50,7 @@ Klik på **Opret Log Drop-filter**, eller på **Opret Spor Drop-filter** for spa
 Under **Handling** skal du beholde **Kassér** for at smide hver matchende post væk, eller vælge **Stikprøve** og angive den **Stikprøveprocent**, der skal beholdes, fra 1 til 99. Opret derefter filteret.
 :::
 
-Filteret begynder at kassere inden for få sekunder. For at gemme det uden at kassere noget endnu skal du slå **Aktiveret** fra under **Avanceret**, før du opretter det.
+Filteret begynder at kassere inden for få sekunder. For at gemme det uden at kassere noget endnu skal du slå **Aktiveret** fra under **Flere felter**, før du opretter det.
 
 > [!WARNING]
 > En kasseret post kan ikke hentes tilbage. Hold et filters forespørgsel snæver, og hold øje med dets **Kasseret**-tæller, efter du har oprettet det.

@@ -593,7 +593,7 @@ What that means for the numbers:
 
 ### Prices
 
-Prices are yours and they're optional. Without them the page shows usage. Under **Prices**, set a currency and a price per hour for a vCPU, a GB of memory, a GB of volume, a floating IP, a GB of image and a GB of snapshot. **Advanced** has a price per instance-hour by flavor, which is then the whole of that flavor's price, a price by volume type, and a switch to leave out shut-off instances. A month is about 730 hours.
+Prices are yours and they're optional. Without them the page shows usage. Under **Prices**, set a currency and a price per hour for a vCPU, a GB of memory, a GB of volume, a floating IP, a GB of image and a GB of snapshot. **More fields** has a price per instance-hour by flavor, which is then the whole of that flavor's price, a price by volume type, and a switch to leave out shut-off instances. A month is about 730 hours.
 
 A price of zero means no price, not a free cloud. What has no price is said to have none, and a project that used something unpriced is counted on the page, so a total of what is priced is never passed off as all of it. Today's prices apply to the whole of every period shown, last month's too, so changing a price doesn't read as a project's usage moving. A price changed now shows within 15 minutes.
 

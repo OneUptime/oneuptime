@@ -140,7 +140,7 @@ Un hallazgo nunca guarda los valores de un atributo: solo el nombre del atributo
 
 **Métricas → IA → Ajustes** contiene dos interruptores: **Encontrar problemas de métricas y métricas faltantes**, activado de forma predeterminada en todos los proyectos (de solo lectura; no cambia ningún código), y **Mejorar las métricas y añadir las que faltan con pull requests**, desactivado hasta que lo actives. Con **Habilitar IA** desactivado, los problemas de sus métricas se siguen encontrando, pero la IA de OneUptime no hace nada con ellos. Para abrir pull requests, la IA de OneUptime necesita un repositorio conectado en [Código](/docs/ai/ai-agent): la página indica primero lo que falta. El código de cada repositorio se cambia en el Runner que el repositorio elige en Código.
 
-La IA de OneUptime abre por su cuenta como máximo 5 pull requests al día (UTC), una por hallazgo, y nunca más que el límite de pull requests de IA abiertas de un repositorio.
+La IA de OneUptime abre por su cuenta como máximo 5 pull requests al día (UTC), para toda la telemetría que corrige, una por hallazgo, y nunca más que el límite de pull requests de IA abiertas de un repositorio.
 
 ### Reglas de IA
 

@@ -185,7 +185,7 @@ OneUptime AI ne apre una da solo solo per un'eccezione sollevata nel vostro codi
 
 **Eccezioni → IA → Impostazioni** contiene due interruttori: **Trova le eccezioni nuove e in aumento**, attivo per impostazione predefinita per ogni progetto (di sola lettura; non modifica alcun codice), e **Correggi le eccezioni nuove e in aumento con pull request**, disattivato finché non lo attivi. Finché **Trova le eccezioni nuove e in aumento** è disattivato, le eccezioni nuove e in aumento restano agli insight IA, come prima: vedere [AI SRE](/docs/ai/ai-sre#insight-rilevamento-proattivo). Con **Abilita IA** disattivato, vengono ancora trovate, ma OneUptime AI non ne fa nulla. Per aprire pull request, OneUptime AI ha bisogno di un repository collegato in [Codice](/docs/ai/ai-agent): la pagina dice prima cosa manca. Il codice di ogni repository viene modificato sul Runner che il repository sceglie in Codice.
 
-OneUptime AI apre da solo al massimo 5 pull request al giorno (UTC), una per rilevamento, e mai più del limite di pull request IA aperte di un repository.
+OneUptime AI apre da solo al massimo 5 pull request al giorno (UTC), per tutta la telemetria che corregge, una per rilevamento, e mai più del limite di pull request IA aperte di un repository.
 
 ### Regole IA
 

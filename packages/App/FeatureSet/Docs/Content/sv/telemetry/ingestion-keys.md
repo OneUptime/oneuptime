@@ -57,11 +57,11 @@ Gå till **Projektinställningar → Telemetri och APM → Intagningsnycklar**. 
 
 ### Namnge nyckeln och välj dess typ
 
-Klicka på **Skapa intagningsnyckel**. Dialogrutan börjar med namnet **Servernyckel** och typen **Server**. Välj **Nyckeltyp** och byt namn på nyckeln efter det som ska använda den, till exempel `checkout-collector`. En **Beskrivning** finns under **Avancerad**.
+Klicka på **Skapa intagningsnyckel**. Dialogrutan börjar med namnet **Servernyckel** och typen **Server**. Välj **Nyckeltyp** och byt namn på nyckeln efter det som ska använda den, till exempel `checkout-collector`. En **Beskrivning** finns under **Fler fält**.
 
 ### Lägg till en webbläsarnyckels ursprung eller en mobilnyckels app
 
-En **Webbläsare**-nyckel ber om sina **Tillåtna ursprung** i nästa steg, **Webbläsarinställningar**, med sitt **Fäst tjänstnamn** under **Avancerad**. Se [Lås ned en webbläsarnyckel](#lås-ned-en-webbläsarnyckel). En **Mobil**-nyckel ber i stället om sitt **Fäst tjänstnamn** på den första sidan: `service.name` för appen som den följer med i.
+En **Webbläsare**-nyckel ber om sina **Tillåtna ursprung** i nästa steg, **Webbläsarinställningar**, med sitt **Fäst tjänstnamn** under **Fler fält**. Se [Lås ned en webbläsarnyckel](#lås-ned-en-webbläsarnyckel). En **Mobil**-nyckel ber i stället om sitt **Fäst tjänstnamn** på den första sidan: `service.name` för appen som den följer med i.
 
 ### Skapa nyckeln och kopiera dess hemlighet
 

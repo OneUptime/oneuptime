@@ -127,7 +127,7 @@ Open **Products → Infrastructure → Hosts**, click **Add Host**, and select *
 
 ### Pick a protocol, probe and profile
 
-Choose **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP**, or **Bare-Metal BMC (Redfish)**. Enter the host's IP address or hostname, pick your custom probe, and select the credential profile. Open **More fields** to change the port, TLS setting, collection interval (1 to 60 minutes), or process and service options.
+Choose **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP**, or **Bare-Metal BMC (Redfish)**. Enter the host's IP address or hostname, pick your custom probe, and select the credential profile. Open **More fields** to change the port, TLS setting or collection interval (1 to 60 minutes), and what is collected: **Collect service states** is on, and **Collect top processes** is off until you switch it on.
 
 ### Test connection and trust the fingerprint
 
@@ -176,6 +176,9 @@ resource "oneuptime_host" "web_prod_01" {
   collection_probe_id            = var.custom_probe_id
   host_credential_profile_id     = oneuptime_host_credential_profile.linux_ssh.id
   collection_interval_in_minutes = 1
+
+  # Top processes are off by default. maxProcesses is how many to read, 25 if left out.
+  collection_options = jsonencode({ collectProcesses = true, maxProcesses = 50 })
 }
 ```
 
@@ -200,7 +203,7 @@ Open any host's **Settings** page:
 | Concurrent collections per probe | 16 | Slower collections never stack |
 | Largest report per collection | 16 MiB | Use the OpenTelemetry Collector for larger hosts |
 | Connection test timeouts | 90 seconds to start, 120 seconds to run | Up to 10 active tests per project |
-| Top processes collected | 25 | Configurable up to 100 |
+| Top processes collected | None until you switch on **Collect top processes**, then 25 | From 1 to 100, with `maxProcesses` in the host's `collectionOptions` over the API or Terraform |
 | Bulk CSV import | 1 batch | Up to 250 hosts per import |
 
 ## Troubleshooting

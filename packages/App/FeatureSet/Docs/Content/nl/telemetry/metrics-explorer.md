@@ -140,7 +140,7 @@ Een bevinding slaat nooit de waarden van een attribuut op: alleen de naam van he
 
 **Metrieken → AI → Instellingen** bevat twee schakelaars: **Metriekproblemen en ontbrekende metrieken vinden**, standaard aan voor elk project (alleen-lezen; wijzigt geen code), en **Metrieken verbeteren en ontbrekende toevoegen met pull requests**, uit totdat u deze aanzet. Staat **AI inschakelen** uit, dan worden problemen in uw metrieken nog gevonden, maar doet OneUptime AI er niets mee. Om pull requests te openen heeft OneUptime AI een repository nodig die in [Code](/docs/ai/ai-agent) is gekoppeld: de pagina zegt eerst wat ontbreekt. De code van elke repository wordt gewijzigd op de Runner die de repository in Code kiest.
 
-OneUptime AI opent zelf maximaal 5 pull requests per dag (UTC), één per bevinding, en nooit meer dan de limiet van een repository voor open AI-pull requests.
+OneUptime AI opent zelf maximaal 5 pull requests per dag (UTC), voor alle telemetrie die het oplost samen, één per bevinding, en nooit meer dan de limiet van een repository voor open AI-pull requests.
 
 ### AI-regels
 

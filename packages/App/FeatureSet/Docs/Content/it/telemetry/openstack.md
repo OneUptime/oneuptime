@@ -593,7 +593,7 @@ Cosa significa per i numeri:
 
 ### Prezzi
 
-I prezzi sono tuoi e sono facoltativi. Senza, la pagina mostra l'utilizzo. In **Prezzi**, imposta una valuta e un prezzo orario per una vCPU, un GB di memoria, un GB di volume, un floating IP, un GB di immagine e un GB di snapshot. **Avanzato** ha un prezzo per ora-istanza per flavor, che allora è l'intero prezzo di quel flavor, un prezzo per tipo di volume, e un interruttore per escludere le istanze spente. Un mese è circa 730 ore.
+I prezzi sono tuoi e sono facoltativi. Senza, la pagina mostra l'utilizzo. In **Prezzi**, imposta una valuta e un prezzo orario per una vCPU, un GB di memoria, un GB di volume, un floating IP, un GB di immagine e un GB di snapshot. **Altri campi** ha un prezzo per ora-istanza per flavor, che allora è l'intero prezzo di quel flavor, un prezzo per tipo di volume, e un interruttore per escludere le istanze spente. Un mese è circa 730 ore.
 
 Un prezzo pari a zero significa nessun prezzo, non un cloud gratuito. Ciò che non ha prezzo viene dichiarato tale, e un progetto che ha usato qualcosa senza prezzo viene contato nella pagina, così un totale di ciò che ha prezzo non viene mai spacciato per il totale. I prezzi di oggi si applicano all'intero di ogni periodo mostrato, anche al mese scorso, quindi cambiare un prezzo non si legge come un movimento dell'utilizzo di un progetto. Un prezzo cambiato ora compare entro 15 minuti.
 

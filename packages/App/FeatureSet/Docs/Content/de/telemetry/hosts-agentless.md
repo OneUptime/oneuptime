@@ -127,7 +127,7 @@ Die Sonde ruft ausschließlich HTTP-`GET`-Endpunkte unter `/redfish/v1/` auf und
 
 ### Protokoll, Sonde und Profil wählen
 
-Wählen Sie **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** oder **Bare-Metal BMC (Redfish)**. Geben Sie die IP-Adresse oder den Hostnamen des Hosts ein, wählen Sie Ihre benutzerdefinierte Sonde und das Zugangsdatenprofil. Öffnen Sie **Weitere Felder**, um Port, TLS-Einstellung, Erfassungsintervall (1 bis 60 Minuten) oder Prozess- und Dienstoptionen anzupassen.
+Wählen Sie **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** oder **Bare-Metal BMC (Redfish)**. Geben Sie die IP-Adresse oder den Hostnamen des Hosts ein, wählen Sie Ihre benutzerdefinierte Sonde und das Zugangsdatenprofil. Öffnen Sie **Weitere Felder**, um Port, TLS-Einstellung oder Erfassungsintervall (1 bis 60 Minuten) anzupassen und festzulegen, was erfasst wird: **Dienststatus erfassen** ist eingeschaltet, und **Top-Prozesse erfassen** ist aus, bis Sie es einschalten.
 
 ### Verbindung testen und Fingerabdruck vertrauen
 
@@ -176,6 +176,9 @@ resource "oneuptime_host" "web_prod_01" {
   collection_probe_id            = var.custom_probe_id
   host_credential_profile_id     = oneuptime_host_credential_profile.linux_ssh.id
   collection_interval_in_minutes = 1
+
+  # Top processes are off by default. maxProcesses is how many to read, 25 if left out.
+  collection_options = jsonencode({ collectProcesses = true, maxProcesses = 50 })
 }
 ```
 
@@ -200,7 +203,7 @@ resource "oneuptime_host" "web_prod_01" {
 | Gleichzeitige Erfassungen pro Sonde | 16 | Langsamere Erfassungen stauen sich nie auf |
 | Größter Bericht pro Erfassung | 16 MiB | Nutzen Sie für größere Hosts den OpenTelemetry Collector |
 | Timeouts für Verbindungstests | 90 Sekunden bis zum Start, 120 Sekunden Laufzeit | Bis zu 10 aktive Tests pro Projekt |
-| Erfasste Top-Prozesse | 25 | Konfigurierbar bis 100 |
+| Erfasste Top-Prozesse | Keine, bis Sie **Top-Prozesse erfassen** einschalten, dann 25 | 1 bis 100, mit `maxProcesses` in den `collectionOptions` des Hosts über die API oder Terraform |
 | CSV-Massenimport | 1 Stapel | Bis zu 250 Hosts pro Import |
 
 ## Fehlerbehebung

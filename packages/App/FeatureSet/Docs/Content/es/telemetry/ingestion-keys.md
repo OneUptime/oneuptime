@@ -57,11 +57,11 @@ Vaya a **Ajustes del proyecto → Telemetría y APM → Claves de ingesta**. **T
 
 ### Nombrar la clave y elegir su tipo
 
-Haga clic en **Crear clave de ingesta**. El cuadro empieza con el nombre **Clave de servidor** y el tipo **Servidor**. Elija el **Tipo de clave** y cambie el nombre de la clave según lo que la vaya a usar, por ejemplo `checkout-collector`. Hay una **Descripción** en **Avanzado**.
+Haga clic en **Crear clave de ingesta**. El cuadro empieza con el nombre **Clave de servidor** y el tipo **Servidor**. Elija el **Tipo de clave** y cambie el nombre de la clave según lo que la vaya a usar, por ejemplo `checkout-collector`. Hay una **Descripción** en **Más campos**.
 
 ### Añadir los orígenes de una clave de navegador o la aplicación de una clave móvil
 
-Una clave de **Navegador** pide sus **Orígenes permitidos** en el paso siguiente, **Ajustes del navegador**, con su **Nombre de servicio fijado** en **Avanzado**. Consulte [Proteger una clave de navegador](#proteger-una-clave-de-navegador). Una clave **Móvil** pide en cambio su **Nombre de servicio fijado** en la primera página: el `service.name` de la aplicación en la que viaja.
+Una clave de **Navegador** pide sus **Orígenes permitidos** en el paso siguiente, **Ajustes del navegador**, con su **Nombre de servicio fijado** en **Más campos**. Consulte [Proteger una clave de navegador](#proteger-una-clave-de-navegador). Una clave **Móvil** pide en cambio su **Nombre de servicio fijado** en la primera página: el `service.name` de la aplicación en la que viaja.
 
 ### Crear la clave y copiar su secreto
 

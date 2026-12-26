@@ -50,7 +50,7 @@ Klicka på **Skapa Logg Drop Filter**, eller på **Skapa Spår-droppfilter** fö
 Under **Åtgärd** behåller du **Kassera** för att kasta varje matchande post, eller väljer **Stickprov** och anger den **Stickprovsprocent** som ska behållas, från 1 till 99. Skapa sedan filtret.
 :::
 
-Filtret börjar kassera inom några sekunder. För att spara det utan att kassera något ännu stänger du av **Aktiverad** under **Avancerad** innan du skapar det.
+Filtret börjar kassera inom några sekunder. För att spara det utan att kassera något ännu stänger du av **Aktiverad** under **Fler fält** innan du skapar det.
 
 > [!WARNING]
 > En kasserad post går inte att få tillbaka. Håll ett filters fråga smal, och håll ett öga på dess **Kasserade**-räknare efter att du har skapat det.

@@ -57,11 +57,11 @@ Allez dans **Paramètres du projet → Télémétrie & APM → Clés d'ingestion
 
 ### Nommer la clé et choisir son type
 
-Cliquez sur **Créer une clé d'ingestion**. La boîte de dialogue commence avec le nom **Clé serveur** et le type **Serveur**. Choisissez le **Type de clé**, et renommez la clé d'après ce qui l'utilisera, par exemple `checkout-collector`. Une **Description** se trouve sous **Avancé**.
+Cliquez sur **Créer une clé d'ingestion**. La boîte de dialogue commence avec le nom **Clé serveur** et le type **Serveur**. Choisissez le **Type de clé**, et renommez la clé d'après ce qui l'utilisera, par exemple `checkout-collector`. Une **Description** se trouve sous **Plus de champs**.
 
 ### Ajouter les origines d'une clé de navigateur ou l'application d'une clé mobile
 
-Une clé **Navigateur** demande ses **Origines autorisées** à l'étape suivante, **Paramètres du navigateur**, avec son **Nom du service épinglé** sous **Avancé**. Voir [Verrouiller une clé de navigateur](#verrouiller-une-clé-de-navigateur). Une clé **Mobile** demande plutôt son **Nom du service épinglé** sur la première page : le `service.name` de l'application dans laquelle elle est livrée.
+Une clé **Navigateur** demande ses **Origines autorisées** à l'étape suivante, **Paramètres du navigateur**, avec son **Nom du service épinglé** sous **Plus de champs**. Voir [Verrouiller une clé de navigateur](#verrouiller-une-clé-de-navigateur). Une clé **Mobile** demande plutôt son **Nom du service épinglé** sur la première page : le `service.name` de l'application dans laquelle elle est livrée.
 
 ### Créer la clé et copier son secret
 

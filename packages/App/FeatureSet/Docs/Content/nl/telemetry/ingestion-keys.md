@@ -57,11 +57,11 @@ Ga naar **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**. **Tel
 
 ### De sleutel een naam en een type geven
 
-Klik op **Ingestiesleutel aanmaken**. Het dialoogvenster begint met de naam **Serversleutel** en het type **Server**. Kies het **Sleuteltype** en geef de sleutel een naam naar wat hem gaat gebruiken, zoals `checkout-collector`. Een **Beschrijving** staat onder **Geavanceerd**.
+Klik op **Ingestiesleutel aanmaken**. Het dialoogvenster begint met de naam **Serversleutel** en het type **Server**. Kies het **Sleuteltype** en geef de sleutel een naam naar wat hem gaat gebruiken, zoals `checkout-collector`. Een **Beschrijving** staat onder **Meer velden**.
 
 ### De origins van een browsersleutel of de app van een mobiele sleutel toevoegen
 
-Een **Browser**-sleutel vraagt om zijn **Toegestane origins** in de volgende stap, **Browserinstellingen**, met zijn **Vastgezette servicenaam** onder **Geavanceerd**. Zie [Een browsersleutel afschermen](#een-browsersleutel-afschermen). Een **Mobiel**-sleutel vraagt in plaats daarvan op de eerste pagina om zijn **Vastgezette servicenaam**: de `service.name` van de app waarin hij wordt meegeleverd.
+Een **Browser**-sleutel vraagt om zijn **Toegestane origins** in de volgende stap, **Browserinstellingen**, met zijn **Vastgezette servicenaam** onder **Meer velden**. Zie [Een browsersleutel afschermen](#een-browsersleutel-afschermen). Een **Mobiel**-sleutel vraagt in plaats daarvan op de eerste pagina om zijn **Vastgezette servicenaam**: de `service.name` van de app waarin hij wordt meegeleverd.
 
 ### De sleutel aanmaken en het geheim kopiëren
 

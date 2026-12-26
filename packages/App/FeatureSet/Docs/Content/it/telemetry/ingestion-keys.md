@@ -57,11 +57,11 @@ Andate in **Impostazioni del progetto → Telemetria e APM → Chiavi di acquisi
 
 ### Dare un nome alla chiave e sceglierne il tipo
 
-Fate clic su **Crea chiave di acquisizione**. La finestra parte con il nome **Chiave server** e il tipo **Server**. Scegliete il **Tipo di chiave** e rinominate la chiave in base a chi la userà, ad esempio `checkout-collector`. Una **Descrizione** si trova in **Avanzato**.
+Fate clic su **Crea chiave di acquisizione**. La finestra parte con il nome **Chiave server** e il tipo **Server**. Scegliete il **Tipo di chiave** e rinominate la chiave in base a chi la userà, ad esempio `checkout-collector`. Una **Descrizione** si trova in **Altri campi**.
 
 ### Aggiungere le origini di una chiave Browser o l'app di una chiave Mobile
 
-Una chiave **Browser** chiede le sue **Origini consentite** al passaggio successivo, **Impostazioni del browser**, con il suo **Nome del servizio fissato** in **Avanzato**. Vedete [Proteggere una chiave Browser](#proteggere-una-chiave-browser). Una chiave **Mobile** chiede invece il suo **Nome del servizio fissato** nella prima pagina: il `service.name` dell'app in cui viaggia.
+Una chiave **Browser** chiede le sue **Origini consentite** al passaggio successivo, **Impostazioni del browser**, con il suo **Nome del servizio fissato** in **Altri campi**. Vedete [Proteggere una chiave Browser](#proteggere-una-chiave-browser). Una chiave **Mobile** chiede invece il suo **Nome del servizio fissato** nella prima pagina: il `service.name` dell'app in cui viaggia.
 
 ### Creare la chiave e copiarne il segreto
 

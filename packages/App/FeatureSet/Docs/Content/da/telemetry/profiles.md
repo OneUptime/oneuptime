@@ -245,7 +245,8 @@ En pprof kan erklære flere sampletyper; hver uploadet profil gemmes under én a
 
 | Profiltype | Vises som | Enhed |
 | --- | --- | --- |
-| `cpu`, `samples` | CPU-tid | nanosekunder |
+| `cpu` | CPU-tid | nanosekunder |
+| `samples` | CPU-tid | antal |
 | `wall` | Vægur-tid | nanosekunder |
 | `inuse_space`, `alloc_space`, `heap` | Hukommelse (bytes) | bytes |
 | `inuse_objects`, `alloc_objects` | Hukommelse (antal objekter) | antal |
@@ -312,7 +313,7 @@ Native kode bygget uden symboler når kun profileren som adresser, fx `0x270675`
 
 Klik på en funktion for at åbne dens panel: dens andel som **Egen**, **Total** og **Din kode**, **Hvem kalder den** og **Hvad den kalder**, et link til dens fil og linje i dit repository, når et er forbundet, og **Fremhæv i flammegrafen**. For en funktion fra et bibliotek eller runtime nævner panelet den funktion i din egen kode, der kalder den, hvor en ændring kan gøre den billigere. Et link under andelene opretter en advarsel om funktionens andel, over det, den tager i dag: se [Profil-monitor](/docs/monitor/profiles-monitor).
 
-Når en funktion i din egen kode tager mindst 5 % af profilens tid eller hukommelse, eller dens andel er vokset med 3 point eller mere siden det tidsvindue, den sammenlignes med, tilbyder panelet **Ret med AI**: OneUptime AI starter en opgave i det repository, der indeholder funktionen, med profilen som bevis, og åbner en pull request, som du gennemgår (se [Code](/docs/ai/ai-agent)). OneUptime AI læser også profiler i sine svar og undersøgelser, så du kan spørge, hvilke funktioner der bruger mest CPU-tid.
+Når en funktion i din egen kode tager mindst 5 % af profilens tid eller hukommelse, eller dens andel er vokset med 3 point eller mere siden det tidsvindue, den sammenlignes med, tilbyder panelet **Ret med AI**: OneUptime AI starter en opgave i det repository, der indeholder funktionen, med profilen som bevis, og åbner en pull request, som du gennemgår (se [Code](/docs/ai/ai-agent)). Det kræver mindst 100 samples i tidsvinduet, heraf 20 af funktionen. OneUptime AI læser også profiler i sine svar og undersøgelser, så du kan spørge, hvilke funktioner der bruger mest CPU-tid.
 
 ### Én profil
 
@@ -349,7 +350,7 @@ Hver time læser OneUptime op til ti tjenester grundigt og gemmer højst to funk
 
 **Produkter → Profiler → AI → Indstillinger** rummer to kontakter: **Find langsom kode**, der er slået til som standard for alle projekter (skrivebeskyttet; ændrer ingen kode), og **Ret langsom kode med pull requests**, der er slået fra, indtil du slår den til. Er **Aktivér AI** slået fra, findes langsom kode stadig, men OneUptime AI gør intet med den. For at åbne pull requests skal OneUptime AI have et repository forbundet i [Kode](/docs/ai/ai-agent): siden siger først, hvad der mangler. Koden i hvert repository ændres på den Runner, som repositoryet vælger i Kode.
 
-OneUptime AI åbner selv højst 5 pull requests om dagen (UTC), én for hvert fund, og aldrig flere end et repositorys grænse for åbne AI-pull requests.
+OneUptime AI åbner selv højst 5 pull requests om dagen (UTC), for al den telemetri, den retter, tilsammen, én for hvert fund, og aldrig flere end et repositorys grænse for åbne AI-pull requests.
 
 ### AI-regler
 

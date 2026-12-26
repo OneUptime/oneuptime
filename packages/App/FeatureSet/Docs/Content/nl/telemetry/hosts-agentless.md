@@ -127,7 +127,7 @@ Open **Producten → Infrastructuur → Hosts**, klik op **Host toevoegen** en k
 
 ### Kies een protocol, sonde en profiel
 
-Kies **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** of **Bare-metal BMC (Redfish)**. Vul het IP-adres of de hostnaam in, kies je aangepaste sonde en selecteer het inloggegevensprofiel. Open **Meer velden** om de poort, TLS-instelling, het verzamelinterval (1 tot 60 minuten) of proces- en serviceopties aan te passen.
+Kies **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** of **Bare-metal BMC (Redfish)**. Vul het IP-adres of de hostnaam in, kies je aangepaste sonde en selecteer het inloggegevensprofiel. Open **Meer velden** om de poort, TLS-instelling of het verzamelinterval (1 tot 60 minuten) aan te passen, en wat er wordt verzameld: **Servicestatussen verzamelen** staat aan, en **Topprocessen verzamelen** staat uit tot je het aanzet.
 
 ### Test de verbinding en vertrouw de vingerafdruk
 
@@ -176,6 +176,9 @@ resource "oneuptime_host" "web_prod_01" {
   collection_probe_id            = var.custom_probe_id
   host_credential_profile_id     = oneuptime_host_credential_profile.linux_ssh.id
   collection_interval_in_minutes = 1
+
+  # Top processes are off by default. maxProcesses is how many to read, 25 if left out.
+  collection_options = jsonencode({ collectProcesses = true, maxProcesses = 50 })
 }
 ```
 
@@ -200,7 +203,7 @@ Open de pagina **Instellingen** van een host:
 | Gelijktijdige verzamelingen per sonde | 16 | Tragere verzamelingen stapelen zich nooit op |
 | Grootste rapport per verzameling | 16 MiB | Gebruik de OpenTelemetry Collector voor grotere hosts |
 | Time-outs voor verbindingstests | 90 seconden om te starten, 120 seconden om uit te voeren | Maximaal 10 actieve tests per project |
-| Verzamelde topprocessen | 25 | Instelbaar tot 100 |
+| Verzamelde topprocessen | Geen tot je **Topprocessen verzamelen** aanzet, daarna 25 | Van 1 tot 100, met `maxProcesses` in de `collectionOptions` van de host, via de API of Terraform |
 | Bulk CSV-import | 1 batch | Maximaal 250 hosts per import |
 
 ## Problemen oplossen

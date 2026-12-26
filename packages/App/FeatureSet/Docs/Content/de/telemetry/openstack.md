@@ -593,7 +593,7 @@ Was das für die Zahlen bedeutet:
 
 ### Preise
 
-Preise gehören Ihnen und sind optional. Ohne sie zeigt die Seite die Nutzung. Legen Sie unter **Preise** eine Währung und einen Stundenpreis für eine vCPU, ein GB Arbeitsspeicher, ein GB Volume, eine Floating-IP, ein GB Image und ein GB Snapshot fest. Unter **Erweitert** gibt es einen Preis pro Instanzstunde je Flavor, der dann der gesamte Preis dieses Flavors ist, einen Preis je Volume-Typ und einen Schalter, um abgeschaltete Instanzen auszulassen. Ein Monat hat etwa 730 Stunden.
+Preise gehören Ihnen und sind optional. Ohne sie zeigt die Seite die Nutzung. Legen Sie unter **Preise** eine Währung und einen Stundenpreis für eine vCPU, ein GB Arbeitsspeicher, ein GB Volume, eine Floating-IP, ein GB Image und ein GB Snapshot fest. Unter **Weitere Felder** gibt es einen Preis pro Instanzstunde je Flavor, der dann der gesamte Preis dieses Flavors ist, einen Preis je Volume-Typ und einen Schalter, um abgeschaltete Instanzen auszulassen. Ein Monat hat etwa 730 Stunden.
 
 Ein Preis von null heißt kein Preis, nicht eine kostenlose Cloud. Was keinen Preis hat, wird als ohne Preis ausgewiesen, und ein Projekt, das etwas Unbepreistes nutzte, wird auf der Seite gezählt, sodass eine Summe des Bepreisten nie als alles ausgegeben wird. Die heutigen Preise gelten für den gesamten gezeigten Zeitraum, auch den letzten Monat, sodass eine Preisänderung nicht wie eine Bewegung der Nutzung eines Projekts aussieht. Ein jetzt geänderter Preis erscheint innerhalb von 15 Minuten.
 

@@ -245,7 +245,8 @@ Un pprof peut déclarer plusieurs types d'échantillons ; chaque profil envoyé 
 
 | Type de profil | Affiché comme | Unité |
 | --- | --- | --- |
-| `cpu`, `samples` | Temps CPU | nanosecondes |
+| `cpu` | Temps CPU | nanosecondes |
+| `samples` | Temps CPU | nombre |
 | `wall` | Temps réel écoulé | nanosecondes |
 | `inuse_space`, `alloc_space`, `heap` | Mémoire (octets) | octets |
 | `inuse_objects`, `alloc_objects` | Mémoire (nombre d'objets) | nombre |
@@ -312,7 +313,7 @@ Le code natif compilé sans symboles n'arrive au profileur que sous forme d'adre
 
 Cliquez sur une fonction pour ouvrir son panneau : sa part en **Propre**, **Total** et **Votre code**, **Qui l'appelle** et **Ce qu'elle appelle**, un lien vers son fichier et sa ligne dans votre dépôt quand un dépôt est connecté, et **Mettre en évidence dans le graphique en flammes**. Pour une fonction d'une bibliothèque ou de l'environnement d'exécution, le panneau nomme la fonction de votre propre code qui l'appelle, là où une modification peut la rendre moins coûteuse. Un lien sous les parts crée une alerte sur la part de la fonction, au-dessus de ce qu'elle prend aujourd'hui : voir [Surveillance des profils](/docs/monitor/profiles-monitor).
 
-Quand une fonction de votre propre code prend au moins 5 % du temps ou de la mémoire du profil, ou que sa part a augmenté de 3 points ou plus depuis la période à laquelle on la compare, le panneau propose **Corriger avec l'IA** : OneUptime AI lance une tâche dans le dépôt qui contient la fonction, avec le profil comme preuve, et ouvre une pull request à relire (voir [Code](/docs/ai/ai-agent)). OneUptime AI lit aussi les profils dans ses réponses et ses investigations : vous pouvez donc lui demander quelles fonctions utilisent le plus de temps CPU.
+Quand une fonction de votre propre code prend au moins 5 % du temps ou de la mémoire du profil, ou que sa part a augmenté de 3 points ou plus depuis la période à laquelle on la compare, le panneau propose **Corriger avec l'IA** : OneUptime AI lance une tâche dans le dépôt qui contient la fonction, avec le profil comme preuve, et ouvre une pull request à relire (voir [Code](/docs/ai/ai-agent)). Il faut au moins 100 échantillons dans la période, dont 20 de la fonction. OneUptime AI lit aussi les profils dans ses réponses et ses investigations : vous pouvez donc lui demander quelles fonctions utilisent le plus de temps CPU.
 
 ### Un seul profil
 
@@ -349,7 +350,7 @@ Chaque heure, OneUptime lit en détail jusqu'à dix services et enregistre au pl
 
 **Produits → Profils → IA → Paramètres** contient deux interrupteurs : **Trouver le code lent**, activé par défaut pour chaque projet (en lecture seule ; ne modifie aucun code), et **Corriger le code lent avec des pull requests**, désactivé jusqu'à ce que vous l'activiez. Avec **Activer l'IA** désactivé, le code lent est toujours trouvé, mais OneUptime AI n'en fait rien. Pour ouvrir des pull requests, OneUptime AI a besoin d'un dépôt connecté dans [Code](/docs/ai/ai-agent) : la page indique d'abord ce qui manque. Le code de chaque dépôt est modifié sur le Runner que le dépôt choisit dans Code.
 
-OneUptime AI ouvre de lui-même au plus 5 pull requests par jour (UTC), une par constat, et jamais plus que la limite de pull requests IA ouvertes d'un dépôt.
+OneUptime AI ouvre de lui-même au plus 5 pull requests par jour (UTC), pour toute la télémétrie qu'il corrige, une par constat, et jamais plus que la limite de pull requests IA ouvertes d'un dépôt.
 
 ### Règles IA
 

@@ -50,7 +50,7 @@ Haga clic en **Crear Filtro de descarte de registros**, o en **Crear Filtro de d
 En **Acción**, deje **Descartar** para desechar cada entrada que coincida, o elija **Muestra** e indique el **Porcentaje de muestreo** que conservar, de 1 a 99. Luego cree el filtro.
 :::
 
-El filtro empieza a descartar en unos segundos. Para guardarlo sin descartar nada todavía, desactive **Habilitado** en **Avanzado** antes de crearlo.
+El filtro empieza a descartar en unos segundos. Para guardarlo sin descartar nada todavía, desactive **Habilitado** en **Más campos** antes de crearlo.
 
 > [!WARNING]
 > Una entrada descartada no se puede recuperar. Mantenga acotada la consulta de un filtro, y vigile su contador **Descartado** después de crearlo.

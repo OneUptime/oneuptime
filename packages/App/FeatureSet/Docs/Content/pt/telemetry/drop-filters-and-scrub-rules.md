@@ -50,7 +50,7 @@ Clique em **Criar: Log Descarte Filtro**, ou em **Criar: Trace Descarte Filtro**
 Em **Ação**, mantenha **Descartar** para jogar fora cada entrada correspondente, ou escolha **Amostra** e informe a **Porcentagem de amostragem** a manter, de 1 a 99. Depois crie o filtro.
 :::
 
-O filtro começa a descartar em poucos segundos. Para salvá-lo sem descartar nada ainda, desative **Habilitado** em **Avançado** antes de criá-lo.
+O filtro começa a descartar em poucos segundos. Para salvá-lo sem descartar nada ainda, desative **Habilitado** em **Mais campos** antes de criá-lo.
 
 > [!WARNING]
 > Uma entrada descartada não pode ser recuperada. Mantenha a consulta de um filtro restrita, e acompanhe a contagem **Descartadas** dele depois de criá-lo.

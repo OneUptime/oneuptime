@@ -127,7 +127,7 @@ Ouvrez **Produits → Infrastructure → Hôtes**, cliquez sur **Ajouter un hôt
 
 ### Choisir un protocole, une sonde et un profil
 
-Choisissez **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** ou **BMC bare-metal (Redfish)**. Saisissez l'adresse IP ou le nom d'hôte, sélectionnez votre sonde personnalisée et choisissez le profil d'identifiants. Ouvrez **Plus de champs** pour modifier le port, le réglage TLS, l'intervalle de collecte (de 1 à 60 minutes) ou les options de processus et de services.
+Choisissez **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** ou **BMC bare-metal (Redfish)**. Saisissez l'adresse IP ou le nom d'hôte, sélectionnez votre sonde personnalisée et choisissez le profil d'identifiants. Ouvrez **Plus de champs** pour modifier le port, le réglage TLS ou l'intervalle de collecte (de 1 à 60 minutes), et ce qui est collecté : **Collecter les états des services** est activé, et **Collecter les principaux processus** est désactivé tant que vous ne l'activez pas.
 
 ### Tester la connexion et approuver l'empreinte
 
@@ -176,6 +176,9 @@ resource "oneuptime_host" "web_prod_01" {
   collection_probe_id            = var.custom_probe_id
   host_credential_profile_id     = oneuptime_host_credential_profile.linux_ssh.id
   collection_interval_in_minutes = 1
+
+  # Top processes are off by default. maxProcesses is how many to read, 25 if left out.
+  collection_options = jsonencode({ collectProcesses = true, maxProcesses = 50 })
 }
 ```
 
@@ -200,7 +203,7 @@ Ouvrez la page **Paramètres** de n'importe quel hôte :
 | Collectes simultanées par sonde | 16 | Les collectes plus lentes ne s'empilent jamais |
 | Rapport maximal par collecte | 16 Mio | Utilisez l'OpenTelemetry Collector pour les hôtes plus volumineux |
 | Délais d'expiration des tests de connexion | 90 secondes pour démarrer, 120 secondes d'exécution | Jusqu'à 10 tests actifs par projet |
-| Principaux processus collectés | 25 | Configurable jusqu'à 100 |
+| Principaux processus collectés | Aucun tant que vous n'activez pas **Collecter les principaux processus**, puis 25 | De 1 à 100, avec `maxProcesses` dans les `collectionOptions` de l'hôte, par l'API ou Terraform |
 | Importation CSV en masse | 1 lot | Jusqu'à 250 hôtes par importation |
 
 ## Dépannage

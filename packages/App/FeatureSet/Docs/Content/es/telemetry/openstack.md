@@ -593,7 +593,7 @@ Qué significa eso para los números:
 
 ### Precios
 
-Los precios son tuyos y son opcionales. Sin ellos la página muestra el uso. En **Precios**, define una moneda y un precio por hora de una vCPU, un GB de memoria, un GB de volumen, una IP flotante, un GB de imagen y un GB de snapshot. **Avanzado** tiene un precio por hora de instancia por flavor, que pasa a ser entonces todo el precio de ese flavor, un precio por tipo de volumen y un interruptor para dejar fuera las instancias apagadas. Un mes son unas 730 horas.
+Los precios son tuyos y son opcionales. Sin ellos la página muestra el uso. En **Precios**, define una moneda y un precio por hora de una vCPU, un GB de memoria, un GB de volumen, una IP flotante, un GB de imagen y un GB de snapshot. **Más campos** tiene un precio por hora de instancia por flavor, que pasa a ser entonces todo el precio de ese flavor, un precio por tipo de volumen y un interruptor para dejar fuera las instancias apagadas. Un mes son unas 730 horas.
 
 Un precio de cero significa que no hay precio, no una nube gratuita. Lo que no tiene precio se dice que no lo tiene, y un proyecto que usó algo sin precio se cuenta en la página, de modo que un total de lo que tiene precio nunca se hace pasar por el total. Los precios de hoy se aplican a todos los periodos mostrados, también al del mes pasado, así que cambiar un precio no se lee como un movimiento en el uso de un proyecto. Un precio cambiado ahora se muestra en 15 minutos.
 

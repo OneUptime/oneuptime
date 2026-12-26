@@ -80,13 +80,22 @@ services:
     user: "0:0"
     mem_limit: 640m
     restart: unless-stopped
+    depends_on:
+      oneuptime-podman-agent-config-check:
+        condition: service_completed_successfully
     volumes:
       - /run/podman/podman.sock:/run/podman/podman.sock:ro
       - /var/lib/containers/storage:/var/lib/containers/storage:ro
-    environment:
+    environment: &collector-environment
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
       - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - PODMAN_HOST_NAME=my-podman-host
+      # Log operators of your own. Their values go into .env.
+      - ONEUPTIME_LOG_OPERATOR_1
+      - ONEUPTIME_LOG_OPERATOR_2
+      - ONEUPTIME_LOG_OPERATOR_3
+      - ONEUPTIME_LOG_OPERATOR_4
+      - ONEUPTIME_LOG_OPERATOR_5
     logging:
       driver: json-file
       options:
@@ -107,6 +116,13 @@ services:
       - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman
       - PODMAN_HOST_NAME=my-podman-host
+  # Checks the configuration, with your log operators, before the agent starts.
+  oneuptime-podman-agent-config-check:
+    image: oneuptime/podman-agent:release
+    container_name: oneuptime-podman-agent-config-check
+    command: ["validate", "--config=/etc/otelcol-contrib/config.yaml"]
+    environment: *collector-environment
+    restart: "no"
 ```
 
 在該資料夾中啟動它：
@@ -217,7 +233,7 @@ export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if
 Collector 遇到無法建置的 operator 時不會啟動，因此請在代理程式執行它們之前先檢查：
 
 - 帶著這些變數執行 `install.sh` 時，它會先用 Collector 自己的 `validate` 檢查它們，然後才變更你現有的代理程式。如果 Collector 拒絕它們，指令碼會停止並顯示 Collector 的訊息，你的代理程式則會繼續執行。
-- 使用 Podman Compose 時，將它們寫入 `docker-compose.yml` 旁邊的 `.env`，每個值都用單引號括起來，然後執行 `podman compose up -d`。`oneuptime-podman-agent-config-check` 服務會先執行同樣的檢查。當 `podman compose` 執行的是 Docker Compose 時，只有檢查通過，代理程式才會啟動；podman-compose 則不論檢查結果如何都會啟動代理程式，因此請用 `podman compose logs oneuptime-podman-agent-config-check` 查看檢查的輸出。
+- 使用 Podman Compose 時，將它們寫入 `docker-compose.yml` 旁邊的 `.env`，每個值都用單引號括起來，然後執行 `podman compose up -d`。`oneuptime-podman-agent-config-check` 服務會先執行同樣的檢查。當 `podman compose` 執行的是 Docker Compose 時，只有檢查通過，代理程式才會啟動；podman-compose 則不論檢查結果如何都會啟動代理程式，因此請用 `podman compose logs oneuptime-podman-agent-config-check` 查看檢查的輸出。沒有該服務的 `docker-compose.yml` 不會將它們傳給代理程式：請改用 [啟動代理程式](#啟動代理程式) 中的檔案，並填入你自己的值。
 - 使用 Podman CLI 時，請自己執行檢查，帶上代理程式的其他變數，然後用同樣的 `-e` 旗標啟動代理程式：
 
 ```bash

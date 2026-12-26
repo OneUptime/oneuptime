@@ -57,11 +57,11 @@ Gå til **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler**. **Tel
 
 ### Gi nøkkelen et navn, og velg type
 
-Klikk på **Opprett inntaksnøkkel**. Dialogen starter med navnet **Servernøkkel** og typen **Server**. Velg **Nøkkeltype**, og gi nøkkelen nytt navn etter det som skal bruke den, for eksempel `checkout-collector`. En **Beskrivelse** ligger under **Avansert**.
+Klikk på **Opprett inntaksnøkkel**. Dialogen starter med navnet **Servernøkkel** og typen **Server**. Velg **Nøkkeltype**, og gi nøkkelen nytt navn etter det som skal bruke den, for eksempel `checkout-collector`. En **Beskrivelse** ligger under **Flere felt**.
 
 ### Legg til origins for en nettlesernøkkel eller appen for en mobilnøkkel
 
-En **Nettleser**-nøkkel ber om sine **Tillatte opprinnelser** i neste trinn, **Nettleserinnstillinger**, med sitt **Festet tjenestenavn** under **Avansert**. Se [Lås ned en nettlesernøkkel](#lås-ned-en-nettlesernøkkel). En **Mobil**-nøkkel ber i stedet om sitt **Festet tjenestenavn** på den første siden: `service.name` for appen den følger med i.
+En **Nettleser**-nøkkel ber om sine **Tillatte opprinnelser** i neste trinn, **Nettleserinnstillinger**, med sitt **Festet tjenestenavn** under **Flere felt**. Se [Lås ned en nettlesernøkkel](#lås-ned-en-nettlesernøkkel). En **Mobil**-nøkkel ber i stedet om sitt **Festet tjenestenavn** på den første siden: `service.name` for appen den følger med i.
 
 ### Opprett nøkkelen, og kopier hemmeligheten
 

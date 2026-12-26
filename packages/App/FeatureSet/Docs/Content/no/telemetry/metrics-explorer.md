@@ -140,7 +140,7 @@ Et funn lagrer aldri verdiene til et attributt: bare attributtets navn, hvor man
 
 **Målinger → KI → Innstillinger** har to brytere: **Finn målingsproblemer og manglende målinger**, på som standard for alle prosjekter (skrivebeskyttet; endrer ingen kode), og **Forbedre målinger og legg til de som mangler med pull-forespørsler**, av til du slår den på. Når **Aktiver AI** er av, blir problemer i målingene dine fortsatt funnet, men OneUptime AI gjør ingenting med dem. For å åpne pull-forespørsler trenger OneUptime AI et kodelager koblet til i [Kode](/docs/ai/ai-agent): siden sier først hva som mangler. Koden i hvert kodelager endres på Runneren kodelageret velger i Kode.
 
-OneUptime AI åpner selv høyst 5 pull-forespørsler per dag (UTC), én for hvert funn, og aldri flere enn et kodelagers grense for åpne KI-pull-forespørsler.
+OneUptime AI åpner selv høyst 5 pull-forespørsler per dag (UTC), for all telemetrien den retter samlet, én for hvert funn, og aldri flere enn et kodelagers grense for åpne KI-pull-forespørsler.
 
 ### KI-regler
 

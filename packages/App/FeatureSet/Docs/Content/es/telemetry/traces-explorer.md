@@ -135,7 +135,7 @@ La IA de OneUptime abre por su cuenta la pull request de una operación que fall
 
 **Trazas → IA → Ajustes** contiene dos interruptores: **Encontrar operaciones lentas o que fallan**, activado de forma predeterminada en todos los proyectos (de solo lectura; no cambia ningún código), y **Corregir operaciones lentas o que fallan con pull requests**, desactivado hasta que lo actives. Con **Habilitar IA** desactivado, las operaciones lentas o que fallan se siguen encontrando, pero la IA de OneUptime no hace nada con ellas. Para abrir pull requests, la IA de OneUptime necesita un repositorio conectado en [Código](/docs/ai/ai-agent): la página indica primero lo que falta. El código de cada repositorio se cambia en el Runner que el repositorio elige en Código.
 
-La IA de OneUptime abre por su cuenta como máximo 5 pull requests al día (UTC), una por hallazgo, y nunca más que el límite de pull requests de IA abiertas de un repositorio.
+La IA de OneUptime abre por su cuenta como máximo 5 pull requests al día (UTC), para toda la telemetría que corrige, una por hallazgo, y nunca más que el límite de pull requests de IA abiertas de un repositorio.
 
 ### Reglas de IA
 

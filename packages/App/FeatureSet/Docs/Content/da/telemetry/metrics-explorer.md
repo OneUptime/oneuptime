@@ -140,7 +140,7 @@ Et fund gemmer aldrig en attributs værdier: kun attributtens navn, hvor mange v
 
 **Metrikker → AI → Indstillinger** rummer to kontakter: **Find metrikproblemer og manglende metrikker**, der er slået til som standard for alle projekter (skrivebeskyttet; ændrer ingen kode), og **Forbedr metrikker og tilføj de manglende med pull requests**, der er slået fra, indtil du slår den til. Er **Aktivér AI** slået fra, findes problemer i dine metrikker stadig, men OneUptime AI gør intet med dem. For at åbne pull requests skal OneUptime AI have et repository forbundet i [Kode](/docs/ai/ai-agent): siden siger først, hvad der mangler. Koden i hvert repository ændres på den Runner, som repositoryet vælger i Kode.
 
-OneUptime AI åbner selv højst 5 pull requests om dagen (UTC), én for hvert fund, og aldrig flere end et repositorys grænse for åbne AI-pull requests.
+OneUptime AI åbner selv højst 5 pull requests om dagen (UTC), for al den telemetri, den retter, tilsammen, én for hvert fund, og aldrig flere end et repositorys grænse for åbne AI-pull requests.
 
 ### AI-regler
 

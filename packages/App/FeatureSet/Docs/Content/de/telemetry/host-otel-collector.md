@@ -795,11 +795,21 @@ receivers:
       # A new entry starts with a timestamp; continuation lines (the
       # "at ...", "File ...", "Caused by: ..." frames) are folded into it.
       line_start_pattern: '^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}'
+    operators:
+      # Reads an entry's level, such as ERROR, from its first line. An entry
+      # without one is sent as it is.
+      - type: regex_parser
+        regex: '^.*?\b(?P<level>TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL)\b'
+        on_error: send_quiet
+        severity:
+          parse_from: attributes.level
+          mapping:
+            fatal: critical
 ```
 
 `start_at: end` liest nur neue Zeilen; verwenden Sie `beginning`, um die Dateien beim ersten Lauf von Anfang an zu lesen. Der Collector merkt sich seine Position in jeder Datei und setzt daher nach einem Neustart korrekt fort.
 
-OneUptime durchsucht Logzeilen der Stufen error und fatal nach Stacktraces und gruppiert sie unter **Ausnahmen**, beim Host. Dafür muss ein mehrzeiliger Stacktrace (Java, Python, .NET, Ruby) als ein Datensatz ankommen, was `multiline` leistet; ohne das wird jeder Frame zu einem eigenen Log. Wenn Ihre Anwendung die OpenTelemetry-Attribute `exception.type`, `exception.message` und `exception.stacktrace` selbst schreiben kann, ist das noch zuverlässiger.
+OneUptime durchsucht Logzeilen der Stufen error und fatal nach Stacktraces und gruppiert sie unter **Ausnahmen**, beim Host. Dafür braucht eine Zeile ihre Stufe, die `operators` aus ihrem Text liest: Ein Receiver `filelog` liest von sich aus keine, und eine Zeile ohne Stufe wird nicht durchsucht. Außerdem muss ein mehrzeiliger Stacktrace (Java, Python, .NET, Ruby) als ein Datensatz ankommen, was `multiline` leistet; ohne das wird jeder Frame zu einem eigenen Log. Wenn Ihre Anwendung die OpenTelemetry-Attribute `exception.type`, `exception.message` und `exception.stacktrace` selbst schreiben kann, ist das noch zuverlässiger.
 
 Auf einem systemd-Host wiederholen `/var/log/syslog` und `/var/log/messages`, was das Journal bereits enthält; lesen Sie also das eine oder das andere.
 
@@ -1298,30 +1308,7 @@ processors:
 > [!WARNING]
 > Behalten Sie den Schutz `UNSPECIFIED`. `SEVERITY_NUMBER_UNSPECIFIED` ist `0` und `SEVERITY_NUMBER_WARN` ist `13`, daher ist ein nacktes `severity_number < SEVERITY_NUMBER_WARN` für jeden Datensatz wahr, dessen Schweregrad nie geparst wurde. Ein einfacher Receiver `filelog` parst keinen Schweregrad aus der Zeile; ohne den Schutz löscht die Bedingung also stillschweigend jede gelesene Zeile, ohne irgendwo einen Fehler. Mit dem Schutz bleiben ungeparste Datensätze erhalten und kommen mit dem Schweregrad `Unspecified` an, was Ihnen zeigt, dass Sie einen Schweregrad-Parser brauchen.
 
-Um Logdateien richtig nach Schweregrad zu filtern, parsen Sie ihn zuerst mit einem Operator [`severity_parser`](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/pkg/stanza/docs/operators/severity_parser.md) am Receiver:
-
-```yaml
-receivers:
-  filelog/app:
-    include:
-      - /var/log/myapp/*.log
-    start_at: end
-    operators:
-      # Pull a level out of lines like "2026-01-01 ERROR something broke".
-      - type: regex_parser
-        regex: '(?i)(?P<level>TRACE|DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)'
-        parse_from: body
-        # Lines with no recognisable level fall through unparsed rather
-        # than being discarded, and are then kept by the guard above.
-        on_error: send
-      - type: severity_parser
-        parse_from: attributes.level
-        preset: default
-        mapping:
-          warn: warning
-          error: err
-          fatal: panic
-```
+Um Logdateien nach Schweregrad zu filtern, lassen Sie ihn zuerst vom Receiver lesen, wie im Beispiel unter [Logdateien](#logdateien).
 
 Auf einem systemd-Host braucht das Journal nichts davon: `priority:` von `journald` filtert in `journalctl` selbst nach Stufe.
 

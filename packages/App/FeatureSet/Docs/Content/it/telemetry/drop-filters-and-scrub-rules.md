@@ -50,7 +50,7 @@ Fate clic su **Crea: Log Scarto Filtro**, oppure su **Crea: Trace Scarto Filtro*
 In **Azione**, lasciate **Scarta** per buttare via ogni record corrispondente, oppure scegliete **Campione** e inserite la **Percentuale di campionamento** da conservare, da 1 a 99. Poi create il filtro.
 :::
 
-Il filtro inizia a scartare entro pochi secondi. Per salvarlo senza scartare ancora nulla, disattivate **Abilitato** in **Avanzato** prima di crearlo.
+Il filtro inizia a scartare entro pochi secondi. Per salvarlo senza scartare ancora nulla, disattivate **Abilitato** in **Altri campi** prima di crearlo.
 
 > [!WARNING]
 > Un record scartato non si può recuperare. Tenete ristretta la query di un filtro, e controllate il suo conteggio **Scartati** dopo averlo creato.

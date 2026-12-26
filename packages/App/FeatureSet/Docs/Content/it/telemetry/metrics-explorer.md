@@ -140,7 +140,7 @@ Un rilevamento non memorizza mai i valori di un attributo: solo il nome dell'att
 
 **Metriche → IA → Impostazioni** contiene due interruttori: **Trova problemi nelle metriche e metriche mancanti**, attivo per impostazione predefinita per ogni progetto (di sola lettura; non modifica alcun codice), e **Migliora le metriche e aggiungi quelle mancanti con pull request**, disattivato finché non lo attivi. Con **Abilita IA** disattivato, i problemi nelle vostre metriche vengono ancora trovati, ma OneUptime AI non ne fa nulla. Per aprire pull request, OneUptime AI ha bisogno di un repository collegato in [Codice](/docs/ai/ai-agent): la pagina dice prima cosa manca. Il codice di ogni repository viene modificato sul Runner che il repository sceglie in Codice.
 
-OneUptime AI apre da solo al massimo 5 pull request al giorno (UTC), una per rilevamento, e mai più del limite di pull request IA aperte di un repository.
+OneUptime AI apre da solo al massimo 5 pull request al giorno (UTC), per tutta la telemetria che corregge, una per rilevamento, e mai più del limite di pull request IA aperte di un repository.
 
 ### Regole IA
 
