@@ -12,7 +12,9 @@ use ou_ai::{
     INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
 };
 use ou_db_ch::testing::fresh_clickhouse_tables;
-use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
+use ou_db_ch::{
+    format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient, ClickHouseConfig,
+};
 use ou_db_pg::DbError;
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::refused_telemetry::clear_refused_telemetry_cache;
@@ -689,5 +691,76 @@ correlation:
             .unwrap_or(0)
             < 20 * 86_400
     );
+    Ok(())
+}
+
+/// Whoever tries a rule on a month of events can choose a shorter period, or try again.
+#[tokio::test]
+async fn a_retrohunt_says_why_its_events_could_not_be_read() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["SecurityEventItemV1"]).await?);
+    let project_id = seed_project(&pool, 15).await?;
+    let at = Utc::now() - Duration::hours(1);
+    let events = ["alice", "bob", "carol"]
+        .map(|user| auth_event(project_id, user, "203.0.113.10", at, at, json!({})));
+    store_events(&ch, &events).await?;
+
+    let mut of_one_row = ClickHouseConfig::new(chdb.server().base_url.clone());
+    of_one_row.database = chdb.database().to_string();
+    of_one_row.username = chdb.server().username.clone();
+    of_one_row.password = chdb.server().password.clone();
+    of_one_row.read_ceilings = vec![("max_rows_to_read", 1)];
+    let away = ClickHouseConfig::new("http://127.0.0.1:1");
+
+    let rule = r"
+title: Failed sign-in
+id: failed-sign-in
+detection:
+  sel:
+    className: Authentication
+  condition: sel
+";
+    let correlation = format!(
+        r"{rule}---
+title: Repeated failed sign-ins
+correlation:
+  type: event_count
+  rules:
+    - failed-sign-in
+  group-by:
+    - principalIp
+  timespan: 10m
+  condition:
+    gte: 2
+"
+    );
+    for (config, status, why) in [
+        (
+            of_one_row,
+            StatusCode::BAD_REQUEST,
+            "more than one query may read",
+        ),
+        (
+            away,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Telemetry storage is not answering right now",
+        ),
+    ] {
+        let state = build_state(&pool, Some(ClickHouseClient::new(config)?), None);
+        for yaml in [rule, correlation.as_str()] {
+            let answer = post_as(
+                &state,
+                project_id,
+                "SecurityViewer",
+                "/api/detection-rule/retrohunt",
+                json!({ "sigmaRuleYaml": yaml, "periodInHours": 24 }),
+            )
+            .await?;
+            let body = answer.json()?;
+            assert_eq!(answer.status, status, "{body}");
+            let said = body["error"].as_str().unwrap_or_default();
+            assert!(said.contains(why), "{body}");
+        }
+    }
     Ok(())
 }

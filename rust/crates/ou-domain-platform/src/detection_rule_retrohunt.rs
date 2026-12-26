@@ -41,8 +41,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_analytics_api::scope::TelemetryServiceFilter;
 use ou_cache::CacheBackend;
 use ou_db_ch::{
-    format_clickhouse_datetime64, ChParamType, ClickHouseClient, ClickHouseError, QuerySettings,
-    Statement,
+    format_clickhouse_datetime64, ChParamType, ClickHouseClient, QuerySettings, Statement,
 };
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{InteractionProps, PgRow, PgService};
@@ -823,33 +822,6 @@ fn source_restriction(filter: &TelemetryServiceFilter) -> Option<Statement> {
     Some(stmt)
 }
 
-fn map_clickhouse_error(error: ClickHouseError) -> PlatformError {
-    match error {
-        ClickHouseError::Timeout(message) => PlatformError::Thrown {
-            code: ExceptionCode::QueryTimeoutException,
-            message,
-        },
-        ClickHouseError::BadQuery(message) => bad_data(message),
-        other => PlatformError::Internal(other.to_string()),
-    }
-}
-
-fn map_correlation_error(message: String) -> PlatformError {
-    let lower = message.to_lowercase();
-    if lower.contains("timeout_exceeded") || lower.contains("query timeout") {
-        return PlatformError::Thrown {
-            code: ExceptionCode::QueryTimeoutException,
-            message,
-        };
-    }
-    if message.contains("more values than one read can send")
-        || message.contains("more watchlist values than one read can send")
-    {
-        return bad_data(message);
-    }
-    PlatformError::Internal(message)
-}
-
 /// Parses, resolves project references, binds watchlists, and compiles every Sigma rule
 /// (`DetectionRuleRetrohunt.loadDefinition`).
 ///
@@ -908,8 +880,9 @@ pub struct DetectionRetrohuntInput<'a> {
 
 /// # Errors
 ///
-/// Returns `BadDataException` for invalid inputs/YAML, `QueryTimeoutException` (504) on
-/// ClickHouse query timeout, or `Internal` on backing store failures.
+/// Returns `BadDataException` for invalid inputs/YAML and for a period that is too large to read,
+/// `QueryTimeoutException` (504) on ClickHouse query timeout, `ServiceUnavailableException` when
+/// ClickHouse does not answer, or `Internal` on backing store failures.
 pub async fn run_detection_retrohunt(
     pool: &PgPool,
     clickhouse: &ClickHouseClient,
@@ -977,8 +950,7 @@ pub async fn run_detection_retrohunt(
             };
             let matched = read
                 .find_matches(&Correlation { correlation, steps }, clickhouse)
-                .await
-                .map_err(|failure| map_correlation_error(failure.into()))?;
+                .await?;
             summarize_correlation_retrohunt(
                 &matched,
                 RetrohuntSummaryWindow {
@@ -1013,7 +985,7 @@ pub async fn run_detection_retrohunt(
             let rows = clickhouse
                 .query_statement_json_values(&statement, &QuerySettings::interactive())
                 .await
-                .map_err(map_clickhouse_error)?;
+                .map_err(|error| PlatformError::thrown_read(error.into()))?;
 
             let uncounted =
                 if let Some(uncounted_stmt) = build_uncounted_retrohunt_statement(&query) {
@@ -1021,7 +993,7 @@ pub async fn run_detection_retrohunt(
                     let uncounted_rows = clickhouse
                         .query_statement_json_values(&uncounted_stmt, &QuerySettings::interactive())
                         .await
-                        .map_err(map_clickhouse_error)?;
+                        .map_err(|error| PlatformError::thrown_read(error.into()))?;
                     read_uncounted_retrohunt_row(uncounted_rows.first(), &counting)
                 } else {
                     None
