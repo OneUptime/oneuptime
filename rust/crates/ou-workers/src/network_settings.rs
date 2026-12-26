@@ -140,13 +140,6 @@ impl HealthNetworkSettings {
         }
     }
 
-    /// A switch of the environment, as Node reads `"true"`.
-    fn is_on(&self, name: &str) -> bool {
-        self.env
-            .get_non_empty(name)
-            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
-    }
-
     /// Where pushes to the mobile app go, while a phone or tablet is registered
     /// for them (`readPushUrl`); none when none is, or the devices cannot be read.
     async fn push_url(&self) -> Option<String> {
@@ -215,7 +208,7 @@ impl NetworkSettingsSource for HealthNetworkSettings {
         .await
         .map_err(|err| err.to_string())?
         .flatten();
-        let is_billing_enabled = self.is_on("BILLING_ENABLED");
+        let is_billing_enabled = self.env.is_switch_on("BILLING_ENABLED");
         Ok(NetworkCheckSettings {
             email: if states.email.set_up_problem.is_none() {
                 self.email().await
@@ -232,8 +225,9 @@ impl NetworkSettingsSource for HealthNetworkSettings {
                 .is_none(),
             is_slack_set_up: env.get_non_empty("SLACK_APP_CLIENT_ID").is_some(),
             microsoft_teams_origins: self.microsoft_teams_origins(),
-            orders_certificates: self.is_on("PROVISION_SSL") || has_acme_certificate.is_some(),
-            update_check_url: (!self.is_on("DISABLE_UPDATE_CHECK")).then(|| {
+            orders_certificates: self.env.is_switch_on("PROVISION_SSL")
+                || has_acme_certificate.is_some(),
+            update_check_url: (!self.env.is_switch_on("DISABLE_UPDATE_CHECK")).then(|| {
                 env.get_non_empty("LATEST_RELEASE_CHECK_URL")
                     .unwrap_or_else(|| DEFAULT_LATEST_RELEASE_CHECK_URL.to_string())
             }),
@@ -258,8 +252,9 @@ impl NetworkSettingsSource for HealthNetworkSettings {
                     .unwrap_or_else(|| DEFAULT_ENTERPRISE_LICENSE_SERVER_URL.to_string())
             }),
             // As the Workers' check-in job decides: never on OneUptime's cloud.
-            check_in_url: (!is_billing_enabled && !self.is_on("DISABLE_INSTANCE_CHECK_IN"))
-                .then(|| INSTANCE_CHECK_IN_URL.to_string()),
+            check_in_url: (!is_billing_enabled
+                && !self.env.is_switch_on("DISABLE_INSTANCE_CHECK_IN"))
+            .then(|| INSTANCE_CHECK_IN_URL.to_string()),
             push_url: self.push_url().await,
         })
     }

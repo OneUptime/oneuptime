@@ -1068,9 +1068,7 @@ pub(super) fn build_server_products_answer(cfg: &crate::state::GlobalConfigState
         .get_non_empty(SERVER_PRODUCTS_ENV_VAR)
         .unwrap_or_default();
     let starting = parse_server_products_starting_value(&starting_text);
-    let is_stopped = env
-        .get_non_empty("DISABLE_TELEMETRY_INGESTION")
-        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let is_stopped = env.is_switch_on("DISABLE_TELEMETRY_INGESTION");
 
     let saved: Option<ServerProductsSettings> = cfg.saved_server_products();
 

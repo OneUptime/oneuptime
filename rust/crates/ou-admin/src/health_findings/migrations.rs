@@ -140,7 +140,7 @@ impl MigrateJob {
     /// The migrate Job `RUN_DATABASE_MIGRATIONS_ON_BOOT=false` says runs the
     /// migrations, as `env` names it; `None` when the app runs them.
     pub fn from_env(env: &ou_config::EnvSource) -> Option<Self> {
-        if env.get("RUN_DATABASE_MIGRATIONS_ON_BOOT") != Some("false") {
+        if env.is_switch_on("RUN_DATABASE_MIGRATIONS_ON_BOOT") {
             return None;
         }
         Some(Self {

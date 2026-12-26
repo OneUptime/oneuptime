@@ -268,7 +268,7 @@ impl SetupConfig {
             value.is_empty() || value == "secret" || value.starts_with("please-change-this")
         });
         let encryption = EncryptionSettings {
-            allow_mismatch: trimmed("ALLOW_ENCRYPTION_SECRET_MISMATCH").to_lowercase() == "true",
+            allow_mismatch: env.is_switch_on("ALLOW_ENCRYPTION_SECRET_MISMATCH"),
             secret,
             previous,
             is_insecure,

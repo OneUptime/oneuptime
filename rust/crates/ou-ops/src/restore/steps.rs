@@ -1,5 +1,7 @@
 //! Restore preflight checks, staging restore, cutover, rollback, and summary printing.
 
+use ou_config::settings_list::is_switch_on;
+
 use super::*;
 
 pub(super) async fn check_backup_and_key(
@@ -76,7 +78,8 @@ pub(super) async fn check_backup_and_key(
         console.say(line);
     }
     plan.key_check_status = key_check.exit_code;
-    let allow_mismatch = env.get("ALLOW_ENCRYPTION_SECRET_MISMATCH") == Some("true");
+    let allows = "ALLOW_ENCRYPTION_SECRET_MISMATCH";
+    let allow_mismatch = is_switch_on(allows, env.get(allows));
     if plan.key_check_status == EXIT_DOES_NOT_MATCH {
         if allow_mismatch {
             console.say("ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with, and ALLOW_ENCRYPTION_SECRET_MISMATCH is true: restoring anyway. Its stored credentials will read as empty, password sign-ins will fail, and API, probe and ingestion keys will not match until ENCRYPTION_SECRET is the backup's.");

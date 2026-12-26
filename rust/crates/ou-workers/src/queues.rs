@@ -332,7 +332,7 @@ impl QueueName {
             Self::TelemetryMonitorEvaluation => QueuePolicy {
                 queue: self,
                 concurrency_env: Some("TELEMETRY_MONITOR_EVALUATION_CONCURRENCY"),
-                default_concurrency: 100,
+                default_concurrency: 25,
                 lock_duration: Duration::from_secs(60),
                 drain_delay_secs: None,
                 max_stalled_count: 1,

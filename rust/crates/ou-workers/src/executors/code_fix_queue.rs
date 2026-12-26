@@ -178,11 +178,7 @@ fn retry_note(attempt: i64, failure: &str, delay_in_minutes: i64) -> String {
 /// global Runners: on OneUptime Cloud, or where `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY` is
 /// set (`GlobalRunnerRepositoryTokens.keepsConnectionTokensOffGlobalRunners`).
 pub fn keeps_connection_tokens_off_global_runners(deps: &ExecutorDeps) -> bool {
-    deps.billing_enabled
-        || deps
-            .env
-            .get_non_empty("GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY")
-            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
+    deps.billing_enabled || deps.env.is_switch_on("GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY")
 }
 
 /// A release `value` (`v14.0.94`, `14.0.94-beta`) as numbers and whether it is a

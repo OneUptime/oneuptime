@@ -707,7 +707,7 @@ pub fn is_collected_here(engine: &str) -> bool {
 pub fn default_collector_transport() -> Arc<dyn ConnectorTransport> {
     let env = ou_config::EnvSource::from_process_env().unwrap_or_default();
     let mut warnings = Vec::new();
-    let block_private = env.parse_switch("BILLING_ENABLED", false, false, &mut warnings)
+    let block_private = env.parse_switch("BILLING_ENABLED", false, true, &mut warnings)
         || env.parse_switch(
             "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
             false,

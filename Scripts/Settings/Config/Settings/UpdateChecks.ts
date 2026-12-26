@@ -72,7 +72,6 @@ const UpdateChecksSettings: SettingGroupDefinition = {
       type: SettingType.Boolean,
       description:
         "Keeps the app from sending its own traces, logs and metrics.",
-      isExact: true,
       helm: [
         "app.disableTelemetryCollection",
         "worker.disableTelemetryCollection",
@@ -88,7 +87,6 @@ const UpdateChecksSettings: SettingGroupDefinition = {
       type: SettingType.Boolean,
       description:
         "Keeps the probes from sending their own traces, logs and metrics.",
-      isExact: true,
       readBy: [SettingReader.Probe],
       helm: "probes.one.disableTelemetryCollection",
       template: {
@@ -100,7 +98,6 @@ const UpdateChecksSettings: SettingGroupDefinition = {
       type: SettingType.Boolean,
       description:
         "Keeps the ingress from sending its own traces, logs and metrics.",
-      isExact: true,
       readBy: [SettingReader.Ingress],
       helm: "nginx.disableTelemetryCollection",
       template: {
@@ -112,7 +109,6 @@ const UpdateChecksSettings: SettingGroupDefinition = {
       type: SettingType.Boolean,
       description:
         "Keeps the Runner from sending its own traces, logs and metrics.",
-      isExact: true,
       readBy: [SettingReader.Runner],
       helm: "globalRunner.disableTelemetryCollection",
       template: {

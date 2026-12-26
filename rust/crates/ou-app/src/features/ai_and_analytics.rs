@@ -240,10 +240,7 @@ pub(crate) fn code_hosts_block_private_addresses(
 /// Whether global Runners stay out of repositories reached with their connection's own token:
 /// on OneUptime Cloud, and wherever `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY` says so.
 pub(super) fn keeps_connection_tokens_off_global_runners(env: &EnvSource) -> bool {
-    crate::billing_enabled(env)
-        || env
-            .get_non_empty("GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY")
-            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
+    crate::billing_enabled(env) || env.is_switch_on("GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY")
 }
 
 /// Code's tasks (`CodeTaskRuns`): what its routes serve, and what everything else starts a task

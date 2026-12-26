@@ -53,6 +53,11 @@ const FeaturesSettings: SettingGroupDefinition = {
     {
       name: "TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT",
       type: SettingType.Integer,
+      defaultValue: "85",
+      min: 0,
+      max: 100,
+      description:
+        "While Valkey uses more than this percentage of its maxmemory, every project's bulk telemetry is answered 429 with a Retry-After. 0 never refuses it, and without a maxmemory nothing is refused.",
       helm: "telemetry.valkeyMemoryLimitPercent",
       template: {
         value: "85",
@@ -182,7 +187,7 @@ const FeaturesSettings: SettingGroupDefinition = {
     },
     {
       name: "CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED",
-      type: SettingType.String,
+      type: SettingType.Boolean,
       restart: SettingRestart.Live,
       startingValueOf: "/admin/health/clickhouse",
       template: {
@@ -214,7 +219,7 @@ const FeaturesSettings: SettingGroupDefinition = {
     },
     {
       name: "CLICKHOUSE_DATA_PRUNING_ENABLED",
-      type: SettingType.String,
+      type: SettingType.Boolean,
       restart: SettingRestart.Live,
       startingValueOf: "/admin/health/clickhouse",
       template: {
@@ -638,11 +643,17 @@ const FeaturesSettings: SettingGroupDefinition = {
     },
     {
       name: "MCP_ALLOW_DESTRUCTIVE",
-      type: SettingType.String,
+      type: SettingType.Boolean,
+      description:
+        "Whether an agent may remove a store's owners through the MCP server, which deletes them.",
+      defaultValue: "true",
     },
     {
       name: "MCP_READ_ONLY",
-      type: SettingType.String,
+      type: SettingType.Boolean,
+      description:
+        "Leaves only the tools that change nothing in the MCP server.",
+      defaultValue: "false",
     },
     {
       name: "MCP_REQUEST_RATE_LIMIT_PER_IP_PER_WINDOW",

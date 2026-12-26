@@ -13,6 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use ou_config::settings_list::is_switch_on;
 
 use crate::backup::{self, BackupArgs};
 use crate::before_update::{can_pull, has_room_for_images};
@@ -594,8 +595,10 @@ async fn run_pre_update_backups(
     run_backup: bool,
     console: &mut Console<'_>,
 ) -> bool {
-    let skip_pre_upgrade = is_truthy(install.env.get("SKIP_PRE_UPGRADE_BACKUP"));
-    let is_enterprise = is_truthy(install.env.get("IS_ENTERPRISE_EDITION"))
+    // As the server reads the two.
+    let is_on = |name: &str| is_switch_on(name, install.env.get(name));
+    let skip_pre_upgrade = is_on("SKIP_PRE_UPGRADE_BACKUP");
+    let is_enterprise = is_on("IS_ENTERPRISE_EDITION")
         || install
             .env
             .or("APP_TAG", "")

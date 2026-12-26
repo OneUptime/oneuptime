@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use bytes::Bytes;
+use ou_config::settings_list::is_switch_on;
 use ou_http_kit::egress::{check_address, ip_literal, BlockedAddress};
 use ou_http_kit::{
     causes, certificate_name_mismatch, certificate_problem, node_tls_config_with,
@@ -73,15 +74,6 @@ const MAX_TOKEN_LIFETIME_SECS: f64 = 24.0 * 60.0 * 60.0;
 /// How many tokens the Runner keeps before it forgets them all.
 const MAX_CACHED_TOKENS: usize = 500;
 
-/// Node's `parseBooleanEnvVar` of a switch that is off by default: on
-/// only when it says true (trimmed and in any case, or exactly so).
-fn switch_on(context: &ProxyContext<'_>, name: &str, exact: bool) -> bool {
-    context.base_env.get(name).is_some_and(|value| match exact {
-        true => value == "true",
-        false => js_trim(value).eq_ignore_ascii_case("true"),
-    })
-}
-
 /// The egress check of a call's requests (`DataSourceEgressGuard`, with
 /// the call's `allowPrivateNetwork`).
 struct Egress<'a> {
@@ -98,9 +90,9 @@ struct Egress<'a> {
 
 impl<'a> Egress<'a> {
     fn new(target: &HttpTarget, context: &ProxyContext<'a>) -> Self {
+        let is_on = |name: &str| is_switch_on(name, context.base_env.get(name).map(String::as_str));
         let deployment_blocks_private =
-            switch_on(context, "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", false)
-                || switch_on(context, "BILLING_ENABLED", true);
+            is_on("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES") || is_on("BILLING_ENABLED");
         Self {
             block_private: !target.allow_private_network,
             include_detail: !deployment_blocks_private,

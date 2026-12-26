@@ -15,6 +15,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_auth::set_up_problems::{EMAIL_NOT_SET_UP, PUSH_TURNED_OFF};
+use ou_config::EnvSource;
 use ou_db_pg::DbError;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch, DeliveryProvider};
 use ou_wire::ExceptionCode;
@@ -42,8 +43,8 @@ use crate::email_templates::{EmailEnvelope, ONEUPTIME_PRODUCT_NAME};
 use crate::messaging_push::PushDeliveryLevel;
 use crate::push_support::{
     build_expo_push_client, classify_push_device_type, push_failure_reason, push_provider,
-    send_push_to_device, DevicePushMessage, PushTransportKind, SinglePushDispatchResult,
-    DEFAULT_VAPID_SUBJECT,
+    send_push_to_device, vapid_subject, DevicePushMessage, PushTransportKind,
+    SinglePushDispatchResult,
 };
 use crate::push_switch::is_push_turned_off;
 use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
@@ -762,15 +763,12 @@ async fn send_server_test_push(
             std::env::var("PUSH_NOTIFICATION_RELAY_URL").ok().as_deref(),
         ),
     };
-    let vapid_subject = std::env::var("VAPID_SUBJECT")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_VAPID_SUBJECT.to_owned());
+    let subject = vapid_subject(&EnvSource::from_process_env().unwrap_or_default());
     // As for a page: only to the push services of the browsers, unless private addresses may be
     // reached.
     let only_push_services = !state.webhook_ssrf_policy.allow_private_networks;
     let (expo_client, vapid_keys) = (&expo_client, vapid_keys.as_ref());
-    let vapid_subject = vapid_subject.as_str();
+    let subject = subject.as_str();
     let sends = devices.iter().map(|device| async move {
         let msg = DevicePushMessage {
             device_token: &device.device_token,
@@ -793,7 +791,7 @@ async fn send_server_test_push(
             &msg,
             expo_client,
             vapid_keys,
-            vapid_subject,
+            subject,
             only_push_services,
             &state.webhook_ssrf_policy,
         )

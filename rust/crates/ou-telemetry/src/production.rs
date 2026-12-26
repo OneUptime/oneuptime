@@ -174,7 +174,7 @@ impl ProductionOtlpConfig {
             .unwrap_or_else(|| self.wal_config.wal.dir.clone());
         self.wal_config = WalBatcherConfig::from_env(dir, env);
         let mut warnings = Vec::new();
-        self.log_exception_extraction_enabled = env.parse_bool(
+        self.log_exception_extraction_enabled = env.parse_switch(
             "TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED",
             true,
             false,

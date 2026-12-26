@@ -135,15 +135,13 @@ impl DatabaseDiscoverySettings {
                 &mut warnings,
             )
             .max(1);
-        let auto_create_budget = env
-            .parse_int(
-                AUTO_CREATE_BUDGET_SETTING,
-                DEFAULT_AUTO_CREATE_BUDGET,
-                None,
-                None,
-                &mut warnings,
-            )
-            .max(0);
+        let auto_create_budget = env.parse_int(
+            AUTO_CREATE_BUDGET_SETTING,
+            DEFAULT_AUTO_CREATE_BUDGET,
+            Some(0),
+            None,
+            &mut warnings,
+        );
         for warning in warnings {
             tracing::warn!("{}: {}", warning.key, warning.message);
         }
@@ -706,9 +704,11 @@ mod tests {
             (AUTO_CREATE_BUDGET_SETTING, "7"),
         ]);
         assert_eq!((set.min_calls, set.auto_create_budget), (25, 7));
-        // Below the least, the least: 0 calls is 1, and a budget below 0 makes no database.
-        let low = read(&[(MIN_CALLS_SETTING, "0"), (AUTO_CREATE_BUDGET_SETTING, "-5")]);
+        // 0 calls is 1, 0 makes no database, and a budget below 0 is none: the default is used.
+        let low = read(&[(MIN_CALLS_SETTING, "0"), (AUTO_CREATE_BUDGET_SETTING, "0")]);
         assert_eq!((low.min_calls, low.auto_create_budget), (1, 0));
+        let below = read(&[(AUTO_CREATE_BUDGET_SETTING, "-5")]);
+        assert_eq!(below.auto_create_budget, 500);
         let junk = read(&[
             (MIN_CALLS_SETTING, "many"),
             (AUTO_CREATE_BUDGET_SETTING, "1.5"),

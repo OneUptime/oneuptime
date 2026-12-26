@@ -136,6 +136,7 @@ const PerformanceSettings: SettingGroupDefinition = {
       type: SettingType.Integer,
       defaultValue: "4",
       min: 1,
+      max: 64,
       helm: [
         "app.telemetryFanInMaxConcurrentInserts",
         "worker.telemetryFanInMaxConcurrentInserts",
@@ -402,6 +403,7 @@ const PerformanceSettings: SettingGroupDefinition = {
       type: SettingType.Integer,
       defaultValue: "1883",
       min: 1,
+      max: 65535,
       template: {
         value: "1883",
       },
@@ -850,7 +852,9 @@ const PerformanceSettings: SettingGroupDefinition = {
     },
     {
       name: "TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT",
-      type: SettingType.String,
+      type: SettingType.Boolean,
+      description:
+        "TELEMETRY_WAIT_FOR_ASYNC_INSERT for the telemetry writer's own inserts. Unset, that one decides for them too.",
     },
     {
       name: "WORKER_CRITICAL_CONCURRENCY",

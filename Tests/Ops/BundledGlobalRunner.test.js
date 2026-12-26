@@ -157,6 +157,9 @@ describe("the bundled global Runner in Docker Compose", () => {
         // Which of its own traces are sent (#12167).
         "OPENTELEMETRY_TRACES_SAMPLE_RATIO",
         "OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO",
+        // OpenTelemetry's own names for it (#18697).
+        "OTEL_TRACES_SAMPLER",
+        "OTEL_TRACES_SAMPLER_ARG",
         "PORT",
       ].sort(),
     );

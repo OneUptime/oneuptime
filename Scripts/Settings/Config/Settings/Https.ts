@@ -92,7 +92,6 @@ const HttpsSettings: SettingGroupDefinition = {
       type: SettingType.String,
       description:
         "Where Let's Encrypt writes when a certificate is about to expire.",
-      defaultValue: "notifications@example.com",
       helm: "letsEncrypt.email",
       template: {
         value: "",

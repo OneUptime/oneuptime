@@ -34,10 +34,11 @@ use ou_runtime::own_telemetry::{
     read_bounded_ms, read_otlp_headers, read_prometheus_port, read_trace_sample_ratio,
     resolve_otlp_signal_headers, resolve_trace_propagation_hosts, self_monitoring_change_notify,
     DeltaTemporality, LogExportLimits, OtlpResourceAttribute, OtlpSignal, OwnTelemetryCollector,
-    SelfMonitoringFailureReporter, SelfMonitoringTarget, DEFAULT_INGEST_TRACES_SAMPLE_RATIO,
-    INGEST_TRACES_SAMPLE_RATIO_SETTING, NOTHING_EXPORTED_WITHOUT_A_HEADER,
-    NOT_SERVED_WITH_TELEMETRY_OFF, OTLP_ENDPOINT_SETTING, OTLP_HEADERS_SETTING,
-    OWN_TELEMETRY_INTERNAL_TARGET, PROMETHEUS_PORT_SETTING, TRACES_SAMPLE_RATIO_SETTING,
+    SelfMonitoringFailureReporter, SelfMonitoringTarget, TracesSampler,
+    DEFAULT_INGEST_TRACES_SAMPLE_RATIO, INGEST_TRACES_SAMPLE_RATIO_SETTING,
+    NOTHING_EXPORTED_WITHOUT_A_HEADER, NOT_SERVED_WITH_TELEMETRY_OFF, OTLP_ENDPOINT_SETTING,
+    OTLP_HEADERS_SETTING, OWN_TELEMETRY_INTERNAL_TARGET, PROMETHEUS_PORT_SETTING,
+    TRACES_SAMPLE_RATIO_SETTING,
 };
 use ou_runtime::{RuntimeState, ShutdownSignal};
 use ou_telemetry::ingestion_keys::KeySecrets;
@@ -249,6 +250,8 @@ pub struct OwnTelemetry {
     pub trace_sample_ratio: f64,
     /// Trace sampling ratio for telemetry-ingest requests (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`).
     pub ingest_trace_sample_ratio: f64,
+    /// The sampler that decides in place of the two (`OTEL_TRACES_SAMPLER`).
+    pub traces_sampler: Option<TracesSampler>,
     /// Bounded OTLP log export queue limits (`OTEL_BLRP_*`).
     pub log_limits: LogExportLimits,
     /// Whether dynamic Monitor This OneUptime (`#12833`) is available (true iff no env endpoint).
@@ -268,7 +271,8 @@ impl OwnTelemetry {
     /// `bind_host`.
     pub fn from_env(env: &EnvSource, bind_host: &str, service_name: &str) -> Self {
         let mut warnings = Vec::new();
-        let disabled = env.parse_switch("DISABLE_TELEMETRY", false, true, &mut warnings);
+        let disabled = env.parse_switch("DISABLE_TELEMETRY", false, false, &mut warnings);
+        let traces_sampler = TracesSampler::from_env(env, &mut warnings);
         let mut problems: Vec<String> = warnings.into_iter().map(|w| w.message).collect();
 
         let prometheus = match read_prometheus_port(env.get(PROMETHEUS_PORT_SETTING)) {
@@ -385,6 +389,7 @@ impl OwnTelemetry {
             delta,
             trace_sample_ratio,
             ingest_trace_sample_ratio,
+            traces_sampler,
             log_limits,
             self_monitoring_available,
             propagation_hosts,
@@ -761,6 +766,7 @@ impl OwnTelemetry {
         let _measuring = process::measure();
         configure_trace_propagation_hosts(self.propagation_hosts.clone());
         collector.set_log_queue_capacity(self.log_limits.max_queue_size);
+        collector.set_traces_sampler(self.traces_sampler);
 
         let has_static_otlp =
             self.metrics_url.is_some() || self.traces_url.is_some() || self.logs_url.is_some();
@@ -1386,7 +1392,20 @@ mod tests {
             ("OPENTELEMETRY_EXPORTER_OTLP_HEADERS", "none"),
             ("OTEL_METRIC_EXPORT_INTERVAL", "15000"),
             ("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "Delta"),
+            ("OTEL_TRACES_SAMPLER", "always_off"),
         ]);
+        assert_eq!(
+            collector.traces_sampler.map(TracesSampler::ratio),
+            Some(0.0)
+        );
+        // A sampler OneUptime has not is named, and the two shares decide.
+        let unknown = read(&[("OTEL_TRACES_SAMPLER", "xray")]);
+        assert_eq!(unknown.traces_sampler, None);
+        assert!(
+            unknown.problems[0].contains("OTEL_TRACES_SAMPLER"),
+            "{:?}",
+            unknown.problems
+        );
         assert_eq!(
             collector.metrics_url.as_deref(),
             Some("http://collector:4318/v1/metrics")

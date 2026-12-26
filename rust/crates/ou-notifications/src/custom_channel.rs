@@ -65,13 +65,6 @@ pub const MQTT_TOPIC_TEMPLATE_TOKENS: &[&str] = &[
 
 const HEALTH_REPEAT_WINDOW_SECS: i64 = 60 * 60;
 
-/// Whether an `ALLOW_PRIVATE_NETWORK_WEBHOOKS` value opens private addresses: only `true`,
-/// exactly as written (Node's `PrivateNetworkWebhookConfig.isPrivateNetworkAllowed`). A near
-/// miss in a security switch fails closed: `TRUE`, `1`, `yes` or `on` keep it off.
-fn allows_private_network_webhooks(allow_private_raw: Option<&str>) -> bool {
-    allow_private_raw == Some("true")
-}
-
 /// What a project's webhooks and workflow steps may reach on this installation: public addresses,
 /// private ones with `ALLOW_PRIVATE_NETWORK_WEBHOOKS`, and whatever
 /// `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` names (`#14456`).
@@ -85,9 +78,8 @@ pub fn webhook_ssrf_policy(env: &EnvSource) -> SsrfPolicy {
     let is_billed = env.parse_switch("BILLING_ENABLED", false, true, &mut warnings);
     let listed = env.get("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST");
     SsrfPolicy {
-        allow_private_networks: allows_private_network_webhooks(
-            env.get("ALLOW_PRIVATE_NETWORK_WEBHOOKS"),
-        ),
+        // Only `true`, exactly as written: a near miss in a security switch keeps it off.
+        allow_private_networks: env.is_switch_on("ALLOW_PRIVATE_NETWORK_WEBHOOKS"),
         allowlist: WebhookAllowlist::read(listed.unwrap_or_default()).entries,
         opaque_errors: should_block_private_addresses(env, is_billed, &mut warnings),
         ..SsrfPolicy::default()
@@ -1034,13 +1026,9 @@ mod tests {
         for near_miss in ["TRUE", "True", "1", "yes", "on", " true"] {
             let policy = policy(&[("ALLOW_PRIVATE_NETWORK_WEBHOOKS", near_miss)]);
             assert!(!policy.allow_private_networks, "{near_miss:?}");
-            assert!(
-                !allows_private_network_webhooks(Some(near_miss)),
-                "{near_miss:?}"
-            );
         }
-        assert!(allows_private_network_webhooks(Some("true")));
-        assert!(!allows_private_network_webhooks(None));
+        assert!(policy(&[("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true")]).allow_private_networks);
+        assert!(!policy(&[]).allow_private_networks);
     }
 
     /// An entry nobody can read allows nothing, so the log names it, and nothing of a pasted
