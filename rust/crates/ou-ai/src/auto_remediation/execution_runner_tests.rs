@@ -178,9 +178,10 @@ async fn prepare_resource_round_fails_closed_when_iac_cloud_resource_lookup_erro
     .execute(&pool)
     .await?;
 
-    // Drop IncidentCloudResource in this isolated test DB so load_linked_cloud_resources_for_account
-    // fails with a real PostgreSQL error while CloudAccount & hold/breaker queries still succeed.
-    sqlx::query(r#"DROP TABLE "IncidentCloudResource" CASCADE"#)
+    // Drop the tags of cloud resources in this isolated test DB so that
+    // load_linked_cloud_resources_for_account fails with a real PostgreSQL error, while what the
+    // incident is linked to, CloudAccount and the hold and breaker queries are still read.
+    sqlx::query(r#"ALTER TABLE "CloudResource" DROP COLUMN "cloudTags" CASCADE"#)
         .execute(&pool)
         .await?;
 

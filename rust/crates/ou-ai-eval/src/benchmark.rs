@@ -851,7 +851,7 @@ impl InvestigationBenchmark {
         let project_id = Uuid::new_v4().to_string();
 
         let executor = Arc::new(ScenarioToolExecutor::new(scenario.clone()));
-        let base_tools = offered_tools(true, false);
+        let base_tools = offered_tools(true);
         let system_prompt = investigation_system_instructions(
             scenario.prompt_time(),
             &base_tools,

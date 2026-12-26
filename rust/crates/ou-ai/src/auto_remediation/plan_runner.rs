@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use chrono::{Duration, Utc};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
-use serde_json::Map;
+use serde_json::{json, Map, Value};
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use uuid::Uuid;
 
@@ -41,12 +41,13 @@ use crate::prompt_text::{field, MAX_PROMPT_FIELD_LENGTH};
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::remediation::MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR;
 use crate::run_attempts::fail_or_requeue;
+use crate::run_readers::RunReaders;
 
 use super::feed::{say, FixNote};
 use super::fix_run::{run_fix, FixRun, FixRunEnd};
 use super::lasting_fix::repositories_of_rule;
 use super::mcp_fix_runner::{allowance_of, rule_mcp_servers};
-use super::read_audience::FixAudience;
+use super::read_audience::fix_readers;
 use super::round_run::{is_another_runs_round, ExplainNoFixTool, EXPLAIN_NO_RUNBOOK_RULE};
 use super::runbook_start::{start_runbook, RunbookStart, StartRefusal};
 use super::suggestion::{Subject, Suggestion, COLUMNS, DEFAULT_VERIFICATION_WINDOW_MINUTES};
@@ -305,21 +306,22 @@ pub(crate) async fn execute_plan(
 
     // Who reads the pick: everyone who may see the incident or alert, with the rule's runbooks
     // named. A pick that cannot tell who reads it is tried again.
-    let audience = match FixAudience::read(pool, project_id, &rule_runbooks.runbook_ids).await {
-        Ok(audience) => audience,
+    let runbooks = rule_runbooks.runbook_ids.iter();
+    let named = runbooks.map(|runbook_id| ("Runbook", *runbook_id));
+    let readers = match fix_readers(services, project_id, subject, named).await {
+        Ok(readers) => readers,
         Err(error) => {
             let error = format!("Failed to build remediation planning context: {error}");
             return Err(retry(pool, run_id, attempt, &error).await);
         }
     };
-    let candidates =
-        match load_candidates(pool, project_id, &rule_runbooks.runbook_ids, &audience).await {
-            Ok(candidates) => candidates,
-            Err(error) => {
-                let error = format!("Failed to build remediation planning context: {error}");
-                return Err(retry(pool, run_id, attempt, &error).await);
-            }
-        };
+    let candidates = match load_candidates(&readers, &rule_runbooks.runbook_ids).await {
+        Ok(candidates) => candidates,
+        Err(error) => {
+            let error = format!("Failed to build remediation planning context: {error}");
+            return Err(retry(pool, run_id, attempt, &error).await);
+        }
+    };
     if candidates.is_empty() {
         settle(
             remediation,
@@ -334,7 +336,7 @@ pub(crate) async fn execute_plan(
         complete_quietly(pool, run_id).await;
         return Ok(executed(run_id, None, 0, 0, 0));
     }
-    let brief = match planning_brief(pool, &planning, subject, &candidates, &audience).await {
+    let brief = match planning_brief(pool, &planning, subject, &candidates, &readers).await {
         Ok(brief) => brief,
         Err(error) => {
             let error = format!("Failed to build remediation planning context: {error}");
@@ -351,6 +353,7 @@ pub(crate) async fn execute_plan(
         run_id,
         project_id,
         subject,
+        readers: readers.clone(),
         feature: AI_REMEDIATION_PLANNING_FEATURE,
         persona: INVESTIGATION_PERSONA.to_string(),
         question: INVESTIGATION_QUESTION.to_string(),
@@ -378,7 +381,7 @@ pub(crate) async fn execute_plan(
                 selected,
                 &analysis,
                 is_quiet_when_none,
-                Some(&audience),
+                Some(&readers),
             )
             .await
             .map(|_| ())
@@ -548,41 +551,35 @@ async fn read_rule_runbooks(
 /// rule names - else every enabled runbook of the project. Read for everyone who reads the pick:
 /// of every runbook, none an owner or a label sets apart from some of them.
 async fn load_candidates(
-    pool: &PgPool,
-    project_id: Uuid,
+    readers: &RunReaders,
     rule_runbook_ids: &[Uuid],
-    audience: &FixAudience,
-) -> Result<Vec<Candidate>, sqlx::Error> {
-    let kept = audience.kept_or_every_row("Runbook", "r", 3);
-    let only: Vec<Uuid> = rule_runbook_ids
-        .iter()
-        .copied()
-        .take(MAX_CANDIDATE_RUNBOOKS)
-        .collect();
-    let sql = format!(
-        r#"SELECT r."_id", r."name", r."description" FROM "Runbook" r
-            WHERE r."projectId" = $1 AND r."isEnabled" = TRUE AND r."deletedAt" IS NULL
-              AND (cardinality($2::uuid[]) = 0 OR r."_id" = ANY($2::uuid[]))
-              AND {kept}
-            ORDER BY r."createdAt" DESC, r."_id" ASC
-            LIMIT $4"#
-    );
-    let rows = sqlx::query(AssertSqlSafe(sql))
-        .bind(project_id)
-        .bind(&only)
-        .bind(audience.named_ids("Runbook"))
-        .bind(i64::try_from(MAX_CANDIDATE_RUNBOOKS).unwrap_or(50))
-        .fetch_all(pool)
+) -> Result<Vec<Candidate>, String> {
+    let mut query = Map::from_iter([("isEnabled".to_string(), Value::Bool(true))]);
+    if !rule_runbook_ids.is_empty() {
+        let only: Vec<&Uuid> = rule_runbook_ids
+            .iter()
+            .take(MAX_CANDIDATE_RUNBOOKS)
+            .collect();
+        query.insert(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": only }),
+        );
+    }
+    let columns = ["_id", "name", "description"];
+    let runbooks = readers
+        .find("Runbook", query, &columns, MAX_CANDIDATE_RUNBOOKS)
         .await?;
-    rows.iter()
-        .map(|row| {
-            Ok(Candidate {
-                id: row.try_get("_id")?,
-                name: row.try_get("name")?,
-                description: row.try_get("description")?,
+    Ok(runbooks
+        .iter()
+        .filter_map(|runbook| {
+            let text = |column: &str| runbook.get(column).and_then(Value::as_str);
+            Some(Candidate {
+                id: Uuid::parse_str(text("_id")?).ok()?,
+                name: text("name").map(str::to_string),
+                description: text("description").map(str::to_string),
             })
         })
-        .collect()
+        .collect())
 }
 
 /// The analysis an investigation of the record posted, the newest (`PostedRootCause.getForSubject`).
@@ -618,7 +615,7 @@ async fn planning_brief(
     planning: &PlanningFix,
     subject: Subject,
     candidates: &[Candidate],
-    audience: &FixAudience,
+    readers: &RunReaders,
 ) -> Result<String, sqlx::Error> {
     let fix = &planning.fix;
     let mut lines: Vec<String> = vec![planning_framing(planning.is_full_auto), String::new()];
@@ -645,7 +642,7 @@ async fn planning_brief(
             project_id: fix.project_id,
             suggestion_id: fix.id,
             subject: Some(subject),
-            audience,
+            readers,
         },
         &ids,
         Utc::now(),
@@ -848,19 +845,19 @@ async fn settle(
     runbook: Option<&Candidate>,
     rationale: &str,
     is_quiet_when_none: bool,
-    audience: Option<&FixAudience>,
+    readers: Option<&RunReaders>,
 ) -> Result<Settled, sqlx::Error> {
     let fix = &planning.fix;
     let pool = &remediation.pool;
     // How the runbook went before, for the person approving it.
-    let track_record = match (runbook, audience) {
-        (Some(runbook), Some(audience)) => read_runbook_track_records(
+    let track_record = match (runbook, readers) {
+        (Some(runbook), Some(readers)) => read_runbook_track_records(
             pool,
             ReadFor {
                 project_id: fix.project_id,
                 suggestion_id: fix.id,
                 subject: fix.subject(),
-                audience,
+                readers,
             },
             &[runbook.id],
             Utc::now(),

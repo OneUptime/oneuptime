@@ -649,12 +649,23 @@ mod tests {
         let aws_id = Uuid::new_v4();
         let cr_id = Uuid::new_v4();
         let cr_no_acct = Uuid::new_v4();
+        // An investigation reads a cloud account through its connection.
+        let connection_id = Uuid::new_v4();
         sqlx::query(
-            r#"INSERT INTO "CloudAccount" ("_id", "version", "projectId", "name", "provider", "accountId", "environment", "aiRemediationMode", "isAiInvestigationEnabled", "isAiLogReadEnabled")
-               VALUES ($1, 1, $2, 'AWS Prod', 'aws', '999888777666', 'Production', 'Disabled', TRUE, TRUE)"#,
+            r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "secrets")
+               VALUES ($1, 1, $2, 'AWS Prod', 'aws', '')"#,
+        )
+        .bind(connection_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudAccount" ("_id", "version", "projectId", "name", "provider", "accountId", "environment", "aiRemediationMode", "isAiInvestigationEnabled", "isAiLogReadEnabled", "cloudConnectionId")
+               VALUES ($1, 1, $2, 'AWS Prod', 'aws', '999888777666', 'Production', 'Disabled', TRUE, TRUE, $3)"#,
         )
         .bind(aws_id)
         .bind(project_id)
+        .bind(connection_id)
         .execute(&pool)
         .await?;
         sqlx::query(

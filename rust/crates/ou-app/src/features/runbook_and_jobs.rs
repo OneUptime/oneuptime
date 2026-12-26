@@ -13,11 +13,12 @@ use ou_ai::external_mcp::toolkit::{
     ExternalMcpAccess, McpPurpose, McpRunToolkit, McpServerAllowance, CALL_MCP_TOOL, LIST_MCP_TOOLS,
 };
 use ou_ai::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
+use ou_ai::run_readers::RunReaders;
 use ou_ai::service::PINNED_LLM_PROVIDER_GONE_MESSAGE;
 use ou_ai::store::parse_uuid;
-use ou_ai::toolbox::{build_full_toolbox_definitions, PgClickHouseToolExecutor, ToolCallerContext};
+use ou_ai::toolbox::build_full_toolbox_definitions;
 use ou_config::{EnvSource, FeatureSet};
-use ou_db_pg::{PgService, ReadAudience};
+use ou_db_pg::{PgService, ReadAudienceSubject};
 use ou_http_kit::SsrfPolicy;
 use ou_runbook::{
     redact_secrets, truncate_step_output, AiStepExecutionContext, DefaultWorkerStepExecutor,
@@ -40,6 +41,7 @@ const RUNBOOK_ROUTER: &str = "ou_runbook::server_api::build_router (/runbook, /r
 const RUNBOOK_AI_STEP_FEATURE: &str = "Runbook AI Step";
 const RUNBOOK_AI_CANCELLED_MESSAGE: &str =
     "Runbook execution was cancelled while the AI step was running.";
+const READERS_NOT_KNOWN_MESSAGE: &str = "OneUptime could not work out who may read what this step writes, so OneUptime AI read nothing. Run the step again.";
 const DEFAULT_AGENTIC_MAX_STEPS: u32 = 8;
 const DEFAULT_AGENTIC_MAX_TOOL_CALLS: u64 = 25;
 const RUNBOOK_AI_CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -218,36 +220,28 @@ impl AiBackedRunbookStepExecutor {
         self
     }
 
-    fn resolve_observability_executor(
+    /// What the step reads the project with when its toolbox is on. What it writes is read by
+    /// everyone who may open the runbook's runs, so it reads only what all of them may.
+    async fn observability_tools(
         &self,
         project_id: Uuid,
-    ) -> Arc<dyn ObservabilityToolExecutor> {
+        is_toolbox_on: bool,
+    ) -> Result<Arc<dyn ObservabilityToolExecutor>, String> {
         #[cfg(test)]
-        if let Some(override_exec) = &self.observability_override {
-            return Arc::clone(override_exec);
+        if let Some(executor) = &self.observability_override {
+            return Ok(Arc::clone(executor));
         }
-        if let Some(rt) = &self.runtime {
-            // RunbookExecution outputs are readable by every RunbookViewer in the project.
-            // Scope the observability toolbox to the project's non-private ReadAudience
-            // (`shared_report_of: Some(Uuid::nil())` + `ReadAudience::of_project(project_id)`)
-            // so private incidents, private alerts, internal notes, and restricted resources
-            // can never leak into runbook step outputs (`AIStepExecutor.ts:747-760`).
-            let audience_props = ReadAudience::of_project(project_id).read_props();
-            let executor = PgClickHouseToolExecutor::new(
-                rt.pool.clone(),
-                rt.clickhouse.clone(),
-                ToolCallerContext {
-                    project_id,
-                    user_id: None,
-                    ai_run_id: None,
-                    allow_mutations: false,
-                    shared_report_of: Some(Uuid::nil()),
-                },
-            )
-            .with_viewer_resource_access(Arc::clone(&rt.service), audience_props);
-            return Arc::new(executor);
-        }
-        Arc::new(UnavailableObservabilityExecutor)
+        let Some(runtime) = self.runtime.as_ref().filter(|_| is_toolbox_on) else {
+            return Ok(Arc::new(UnavailableObservabilityExecutor));
+        };
+        let (service, clickhouse) = (&runtime.service, runtime.clickhouse.as_ref());
+        let everyone = ReadAudienceSubject {
+            project_id,
+            ..ReadAudienceSubject::default()
+        };
+        RunReaders::of_subject(&runtime.pool, Some(service), clickhouse, &everyone)
+            .await
+            .map(|readers| readers.tools())
     }
 
     fn resolve_cancellation_probe(&self, execution_id: Uuid) -> Option<Arc<dyn CancellationProbe>> {
@@ -435,7 +429,14 @@ impl AiBackedRunbookStepExecutor {
         call_ctx.store_content_previews = false;
 
         let llm_backend = Arc::new(ProjectLlmBackend::new(Arc::clone(&self.llm), call_ctx));
-        let observability = self.resolve_observability_executor(ctx.project_id);
+        let tools = self.observability_tools(ctx.project_id, enable_toolbox);
+        let observability = match tools.await {
+            Ok(observability) => observability,
+            Err(error) => {
+                tracing::error!(project_id = %ctx.project_id, "Runbook AI step: could not tell who reads what it writes: {error}");
+                return failed_ai_result(READERS_NOT_KNOWN_MESSAGE.to_string());
+            }
+        };
         let cancellation = self.resolve_cancellation_probe(ctx.execution_id);
 
         let mut runner = AgenticStepRunner::new(llm_backend, observability);
