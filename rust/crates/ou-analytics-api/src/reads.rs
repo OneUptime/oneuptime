@@ -217,9 +217,9 @@ pub async fn count_rows_as(
     Ok(count_in_answer(&rows).unwrap_or(0))
 }
 
-/// The project and the profiles' read scope `props` reads `table` with, as the Profiler's
-/// routes hold a request of theirs to it.
-async fn profile_scope(
+/// The project and the read scope `props` reads `table` with, as the telemetry's routes hold a
+/// request of theirs to it.
+pub(crate) async fn read_scope_for(
     state: &AnalyticsApiState,
     props: &InteractionProps,
     table: &str,
@@ -243,7 +243,7 @@ pub async fn profile_types(
     props: &InteractionProps,
     body: &Value,
 ) -> Result<Value, AnalyticsApiError> {
-    let (project_id, scope) = profile_scope(state, props, "ProfileItemV3").await?;
+    let (project_id, scope) = read_scope_for(state, props, "ProfileItemV3").await?;
     profile_types_of(state, &project_id, &scope, body).await
 }
 
@@ -258,7 +258,7 @@ pub async fn function_list(
     props: &InteractionProps,
     body: &Value,
 ) -> Result<Value, AnalyticsApiError> {
-    let (project_id, scope) = profile_scope(state, props, "ProfileSampleItemV3").await?;
+    let (project_id, scope) = read_scope_for(state, props, "ProfileSampleItemV3").await?;
     function_list_of(state, &project_id, &scope, body, FUNCTION_LIST_LIMIT).await
 }
 
@@ -270,7 +270,7 @@ pub async fn function_focus(
     props: &InteractionProps,
     body: &Value,
 ) -> Result<Value, AnalyticsApiError> {
-    let (project_id, scope) = profile_scope(state, props, "ProfileSampleItemV3").await?;
+    let (project_id, scope) = read_scope_for(state, props, "ProfileSampleItemV3").await?;
     let focus = function_focus_of(state, &project_id, &scope, body, READABLE_FRAMES).await?;
     serde_json::from_str(&focus).map_err(|error| AnalyticsApiError::Internal(error.to_string()))
 }

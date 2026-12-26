@@ -196,8 +196,9 @@ impl SharedToolReader for SharedToolReads {
             api: telemetry
                 .as_ref()
                 .map(|telemetry| telemetry as &dyn McpApiClient),
-            analytics: None,
+            analytics: telemetry.as_ref().map(|telemetry| telemetry.routes.state()),
             pool: Some(read.pool),
+            asker: telemetry.as_ref().map(|telemetry| &telemetry.asker),
             products: self.products.as_ref(),
             dashboard_base_url: None,
             status_pages: self.status_pages.as_ref(),

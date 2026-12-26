@@ -416,7 +416,8 @@ pub struct AgenticStepRunRequest {
     /// Optional exclusions from the 22 observability tools.
     pub exclude_toolbox_tool_names: Option<Vec<String>>,
     /// What this step's model is told of a toolbox tool in place of the toolbox's own words: of a
-    /// command, which hosts and accounts it may name and what each of them accepts.
+    /// command, which hosts and accounts it may name and what each of them accepts; of the tools of
+    /// the project's MCP servers, which servers there are (`McpRunToolkit::tools`).
     pub toolbox_definitions: Vec<LLMToolDefinition>,
     /// Whether the toolbox's instructions are added to the system message (default `true`).
     pub inject_observability_instructions: bool,

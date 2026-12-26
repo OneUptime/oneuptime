@@ -39,7 +39,7 @@ const TRACES: [&str; 2] = [
     "4bf92f3577b34da6a3ce929d0e0e4736",
 ];
 /// The tables the tools read.
-const TABLES: [&str; 11] = [
+const TABLES: [&str; 12] = [
     "SpanItemV3",
     "ExceptionItemV3",
     "RumSessionV1",
@@ -48,6 +48,7 @@ const TABLES: [&str; 11] = [
     "MetricBaselineHourly",
     "ProfileItemV3",
     "ProfileSampleItemV3",
+    "ProfileStackV1",
     "SecurityEventItemV1",
     "ChangeEventV1",
     "ThreatIntelIndicatorItemV1",
@@ -470,6 +471,12 @@ impl Curious {
                     json!({ "type": "attributeKeys", "telemetryType": "Trace" }),
                 ]
             }
+            "query_telemetry_resources" => {
+                return vec![
+                    json!({ "resourceType": "Host" }),
+                    json!({ "resourceType": "KubernetesCluster" }),
+                ]
+            }
             "search_incidents" => json!({ "searchText": "export" }),
             "search_alerts" => json!({ "searchText": "documents" }),
             "query_metrics" => json!({ "metricName": "queue.depth", "aggregationType": "Max" }),
@@ -745,7 +752,7 @@ async fn what_the_incident_names_itself_is_read_whatever_label_it_carries() -> T
         }
         // It names no other of the payments team's.
         for (tool, kept) in [
-            ("lookup_context", r#""name":"payroll""#),
+            ("lookup_context", "name=payroll"),
             ("query_incidents", "payroll export late"),
             ("top_exceptions", "payroll export failed"),
         ] {

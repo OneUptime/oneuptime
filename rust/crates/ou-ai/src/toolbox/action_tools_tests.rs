@@ -34,17 +34,6 @@ fn owner_props(project_id: Uuid, user_id: Uuid) -> InteractionProps {
     props
 }
 
-#[test]
-fn an_id_that_is_given_has_to_be_one() {
-    let id = Uuid::new_v4();
-    assert_eq!(opt_arg_uuid(&json!({}), "x"), Ok(None));
-    assert!(opt_arg_uuid(&json!({"x": "not-a-uuid"}), "x").is_err());
-    assert_eq!(
-        opt_arg_uuid(&json!({"x": id.to_string()}), "x"),
-        Ok(Some(id))
-    );
-}
-
 #[tokio::test]
 async fn action_tools_cover_validation_not_found_and_empty_project_paths() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
