@@ -1040,6 +1040,12 @@ impl ChannelDispatcher {
         self
     }
 
+    /// What posts to Microsoft Teams: of the cloud that `MICROSOFT_TEAMS_CLOUD` names, unless
+    /// another was given.
+    pub fn teams_client(&self) -> &MicrosoftTeamsClient {
+        &self.teams_client
+    }
+
     /// Overrides the Microsoft Teams client.
     #[must_use]
     pub fn with_teams_client(mut self, client: MicrosoftTeamsClient) -> Self {

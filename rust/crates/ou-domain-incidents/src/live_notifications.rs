@@ -67,7 +67,7 @@ use ou_notifications::rules::{
     UserRuleEvaluationPolicy, FALLBACK_CLAIM_KEY,
 };
 use ou_notifications::slack::SlackClient;
-use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::teams::MicrosoftTeamsClient;
 use ou_notifications::voice_sms::AlternativeTelephonyDispatcher;
 use ou_runtime::app_metrics::notification::TriggerType;
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
@@ -77,7 +77,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 use waiting::FeedOfSendResults;
 
@@ -136,7 +136,10 @@ pub struct LiveNotificationDispatcher {
     telegram_client: TelegramClient,
     whatsapp_client: WhatsAppClient,
     slack_client: SlackClient,
-    teams_client: MicrosoftTeamsClient,
+    /// What posts to Microsoft Teams: a test's own client, or the one that
+    /// [`ChannelDispatcher::new`] makes for the cloud in `MICROSOFT_TEAMS_CLOUD`, kept from the
+    /// first page on, so that the pages share the token of the bot.
+    teams_client: OnceLock<MicrosoftTeamsClient>,
     twilio_base_url: Option<String>,
     /// What a test sends with through the providers besides Twilio.
     alternative_dispatcher: Option<AlternativeTelephonyDispatcher>,
@@ -223,7 +226,7 @@ impl LiveNotificationDispatcher {
             telegram_client: TelegramClient::default(),
             whatsapp_client: WhatsAppClient::default(),
             slack_client: SlackClient::new(DEFAULT_SLACK_API_BASE_URL, true),
-            teams_client: MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, true),
+            teams_client: OnceLock::new(),
             twilio_base_url: None,
             alternative_dispatcher: None,
             webhook_ssrf_policy: None,
@@ -319,19 +322,23 @@ impl LiveNotificationDispatcher {
         if let Some(ref prev) = self.previous_encryption_secret {
             env.set("ENCRYPTION_SECRET_PREVIOUS", prev.clone());
         }
-        let mut dispatcher = ChannelDispatcher::new(
+        let dispatcher = ChannelDispatcher::new(
             self.pool.clone(),
             self.mail_service.clone(),
             &env,
             self.billing_enabled,
             self.public_base_url.clone(),
-        )
-        .with_telegram_client(self.telegram_client.clone())
-        .with_whatsapp_client(self.whatsapp_client.clone())
-        .with_slack_client(self.slack_client.clone())
-        .with_teams_client(self.teams_client.clone())
-        .with_ssrf_policy(self.effective_webhook_ssrf_policy(&env))
-        .with_enterprise_features(Arc::clone(&self.enterprise_features));
+        );
+        let teams_client = self
+            .teams_client
+            .get_or_init(|| dispatcher.teams_client().clone());
+        let mut dispatcher = dispatcher
+            .with_telegram_client(self.telegram_client.clone())
+            .with_whatsapp_client(self.whatsapp_client.clone())
+            .with_slack_client(self.slack_client.clone())
+            .with_teams_client(teams_client.clone())
+            .with_ssrf_policy(self.effective_webhook_ssrf_policy(&env))
+            .with_enterprise_features(Arc::clone(&self.enterprise_features));
         if let Some(alternative) = &self.alternative_dispatcher {
             dispatcher = dispatcher.with_alternative_dispatcher(alternative.clone());
         }
@@ -467,7 +474,7 @@ impl LiveNotificationDispatcher {
 
     /// Overrides the Microsoft Teams client.
     pub fn with_teams_client(mut self, client: MicrosoftTeamsClient) -> Self {
-        self.teams_client = client;
+        self.teams_client = OnceLock::from(client);
         self
     }
 
