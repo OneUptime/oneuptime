@@ -43,3 +43,5 @@ ou-http-kit = { workspace = true, features = ["testing"] }
 rcgen.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
+# The most memory a test took.
+ou-testkit.workspace = true
