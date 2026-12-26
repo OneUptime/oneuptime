@@ -896,28 +896,32 @@ impl LiveNotificationDispatcher {
 
             let links =
                 page_action_links(ctx.signing_key, ctx.base_url, &ctx.timeline_id_str, ctx.now);
+            let words = match ctx.facts {
+                Some(facts) => facts.words(content).custom_channel(),
+                None => PushWords {
+                    title: ctx.clean_title.to_string(),
+                    body: ctx.message.to_string(),
+                },
+            };
             let payload = build_custom_channel_page_payload(&CustomChannelPageInput {
                 event: event.to_string(),
                 notification_id: ctx.timeline_id_str.clone(),
                 sent_at: ctx.now,
                 channel: channel_ref,
-                title: ctx.clean_title.to_string(),
-                message: ctx.message.to_string(),
+                title: words.title,
+                message: words.body,
                 project: project_ref,
                 team: team_ref,
                 user,
                 record_type: record_type.to_string(),
                 record: CustomChannelRecord {
                     id: record_id.to_string(),
-                    number: (!content.record_number.trim().is_empty())
-                        .then(|| content.record_number.clone()),
+                    number: content.record_number.clone(),
                     title: content.record_title.clone(),
                     description: content.record_description.clone(),
-                    severity: (!content.severity_name.trim().is_empty())
-                        .then(|| content.severity_name.clone()),
-                    state: (!content.state_name.trim().is_empty())
-                        .then(|| content.state_name.clone()),
-                    url: Some(ctx.view_link.clone()),
+                    severity: content.severity_name.clone(),
+                    state: content.state_name.clone(),
+                    url: ctx.view_link.clone(),
                 },
                 on_call_policy: policy_ref,
                 escalation_rule: rule_ref,
