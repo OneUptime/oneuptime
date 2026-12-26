@@ -694,6 +694,87 @@ async fn an_aws_accounts_streamed_logs_are_of_the_resources_they_come_from() -> 
     Ok(())
 }
 
+/// A record that breaks off, or is no Base64, costs its delivery none of the others: refused,
+/// Firehose would send them all again until it gives them all up. A delivery that is too large is
+/// refused whole.
+#[tokio::test]
+async fn a_broken_record_costs_a_delivery_none_of_its_others() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_cloud_stream(CloudStreamConnection::aws("aws-1", "proj-1", "fh-secret"));
+    let app = secondary::router(state);
+    let packed = |record: Value| {
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(record.to_string().as_bytes())?;
+        gz.finish()
+    };
+    let log = |message: &str| {
+        json!({
+            "messageType": "DATA_MESSAGE",
+            "owner": "123456789012",
+            "logGroup": "/ecs/web",
+            "logEvents": [{ "id": "e-1", "timestamp": 1_766_499_990_000_i64, "message": message }],
+        })
+    };
+    let metric = |name: &str| {
+        json!({
+            "account_id": "123456789012",
+            "region": "eu-west-1",
+            "namespace": "Shop",
+            "metric_name": name,
+            "dimensions": {},
+            "timestamp": 1_766_499_960_000_i64,
+            "value": { "sum": 1, "count": 1, "min": 1, "max": 1 },
+        })
+    };
+    let too_large = packed(json!("x".repeat(8 * 1024 * 1024)))?;
+    for (signal, table, column, [first, broken, last]) in [
+        (
+            "logs",
+            "LogItemV3",
+            "body",
+            ["first", "broken", "last"].map(log),
+        ),
+        (
+            "metrics",
+            "MetricItemV3",
+            "name",
+            ["first", "broken", "last"].map(metric),
+        ),
+    ] {
+        let (first, broken, last) = (packed(first)?, packed(broken)?, packed(last)?);
+        let broken = &broken[..broken.len() - 12];
+        for (id, records, status) in [
+            ("1", [&first[..], broken, &last], StatusCode::OK),
+            (
+                "2",
+                [&first, broken, &too_large],
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+        ] {
+            let mut records = Vec::from(records.map(|record| BASE64_STD.encode(record)));
+            records.insert(1, "no Base64!".to_string());
+            let records: Vec<Value> = records.iter().map(|data| json!({ "data": data })).collect();
+            let delivery = json!({ "requestId": format!("{signal}-{id}"), "records": records });
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(format!("/aws-firehose/v1/{signal}"))
+                .header("x-amz-firehose-access-key", "fh-secret")
+                .body(Body::from(delivery.to_string()))?;
+            assert_eq!(send(&app, request).await?.0, status, "{signal} {id}");
+        }
+        let stored = buffer.rows_for_table(table);
+        let stored: Vec<&str> = stored
+            .iter()
+            .filter_map(|row| row[column].as_str())
+            .collect();
+        assert!(
+            matches!(stored[..], [one, other] if one.ends_with("first") && other.ends_with("last")),
+            "{stored:?}"
+        );
+    }
+    Ok(())
+}
+
 /// A Google Cloud project's logs are of the resources that their entries name, and an audit log's
 /// entry is kept whole. Google sends the id of a message under two names.
 #[tokio::test]
@@ -2259,7 +2340,7 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
         )
         .await?
         .0,
-        StatusCode::BAD_REQUEST
+        StatusCode::OK
     );
     // Corrupt gzip record (starts with gzip magic 0x1f 0x8b)
     assert_eq!(
@@ -2276,7 +2357,7 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
         )
         .await?
         .0,
-        StatusCode::BAD_REQUEST
+        StatusCode::OK
     );
     // Gzip record exceeding 8 MiB decoded
     let mut gz_9m = GzEncoder::new(Vec::new(), Compression::fast());

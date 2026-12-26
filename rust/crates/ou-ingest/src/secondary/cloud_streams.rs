@@ -24,7 +24,8 @@ pub(super) struct FirehoseEnvelope {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct FirehoseRecord {
-    pub(super) data: String,
+    #[serde(default)]
+    pub(super) data: Option<String>,
 }
 
 /// Node's per-connection Firehose RPM ceiling (`CLOUD_STREAM_REQUESTS_PER_MINUTE`).
@@ -189,6 +190,8 @@ struct FirehoseMetricSightingAccum {
 
 struct DecodedFirehoseBatch {
     total_decoded: usize,
+    /// How many of the records hold nothing that is read, and are left out.
+    unreadable: usize,
     raw_metric_resources: Vec<ResourceMetrics>,
     logs: GroupedLogs,
 }
@@ -219,7 +222,11 @@ pub(super) async fn handle_firehose(
     note_project(&conn.project_id);
 
     let delivery = read_firehose_delivery(&state, &conn, &headers, body, &hdr_request_id).await;
-    let UnpackedDelivery { envelope, records } = match delivery {
+    let UnpackedDelivery {
+        envelope,
+        records,
+        unreadable,
+    } = match delivery {
         Ok(delivery) => delivery,
         Err(resp) => return resp,
     };
@@ -256,10 +263,21 @@ pub(super) async fn handle_firehose(
         region: &region,
     };
 
+    let sent = records.len() + unreadable;
     let batch = match decode_firehose_records(&delivery, records, is_metrics, now_ns).await {
         Ok(batch) => batch,
         Err(resp) => return resp,
     };
+    let unreadable = unreadable + batch.unreadable;
+    if unreadable > 0 {
+        tracing::warn!(
+            connection = conn.connection_id,
+            request = request_id,
+            unreadable,
+            records = sent,
+            "a delivery of an AWS stream held records that cannot be read: they were left out"
+        );
+    }
 
     let _ = envelope.timestamp;
     ingest_and_note_firehose_batch(&delivery, stack, now, batch).await
@@ -437,6 +455,8 @@ struct UnpackedDelivery {
     envelope: FirehoseEnvelope,
     /// The bytes of its records.
     records: Vec<Vec<u8>>,
+    /// How many more it has, which cannot be unpacked.
+    unreadable: usize,
 }
 
 /// Why a delivery is not read: the status it is answered with, what its connection is noted to
@@ -455,7 +475,28 @@ impl UnreadableDelivery {
     }
 }
 
-/// Unpacks a delivery and its records, and says to how many bytes.
+/// The bytes of a record, unpacked; `None` for one that cannot be. Fails for one that unpacks to
+/// more than a record may.
+fn bytes_of_record(data: &str) -> Result<Option<Vec<u8>>, WireCodecError> {
+    let Ok(sent) = BASE64_STD.decode(data.trim()) else {
+        return Ok(None);
+    };
+    if is_gzip_magic(&sent) {
+        return match gunzip_bounded(&sent, FIREHOSE_MAX_RECORD_BYTES) {
+            Err(error @ WireCodecError::TooLarge { .. }) => Err(error),
+            read => Ok(read.ok()),
+        };
+    }
+    if sent.len() > FIREHOSE_MAX_RECORD_BYTES {
+        let max_bytes = FIREHOSE_MAX_RECORD_BYTES;
+        return Err(WireCodecError::TooLarge { max_bytes });
+    }
+    Ok(Some(sent))
+}
+
+/// Unpacks a delivery and its records, and says to how many bytes. A broken record is counted and
+/// left out: refused, Firehose would send the same one again, and the good ones with it, until it
+/// gives up on all of them. A delivery that is too large is refused whole.
 fn unpack_firehose_delivery(
     headers: &HeaderMap,
     body: &[u8],
@@ -471,25 +512,15 @@ fn unpack_firehose_delivery(
     let mut envelope: FirehoseEnvelope = js_json::from_slice(&json)
         .map_err(|_| UnreadableDelivery::malformed("Invalid Firehose JSON envelope."))?;
     let mut records = Vec::with_capacity(envelope.records.len());
-    let mut unpacked_bytes = 0;
+    let (mut unpacked_bytes, mut unreadable) = (0, 0);
     for record in std::mem::take(&mut envelope.records) {
-        let sent = BASE64_STD
-            .decode(record.data.trim())
-            .map_err(|_| UnreadableDelivery::malformed("Invalid base64 record payload."))?;
-        let bytes = if is_gzip_magic(&sent) {
-            gunzip_bounded(&sent, FIREHOSE_MAX_RECORD_BYTES)
-        } else if sent.len() > FIREHOSE_MAX_RECORD_BYTES {
-            let max_bytes = FIREHOSE_MAX_RECORD_BYTES;
-            Err(WireCodecError::TooLarge { max_bytes })
-        } else {
-            Ok(sent)
-        };
-        let bytes = bytes.map_err(|err| match err {
-            WireCodecError::TooLarge { .. } => {
-                UnreadableDelivery::too_large("Firehose record exceeds 8 MiB decoded limit.")
-            }
-            _ => UnreadableDelivery::malformed("Corrupt gzip record payload."),
+        let bytes = bytes_of_record(record.data.as_deref().unwrap_or("")).map_err(|_| {
+            UnreadableDelivery::too_large("Firehose record exceeds 8 MiB decoded limit.")
         })?;
+        let Some(bytes) = bytes else {
+            unreadable += 1;
+            continue;
+        };
         unpacked_bytes += bytes.len();
         if unpacked_bytes > max_decoded {
             let message = "Firehose batch exceeds 32 MiB total decoded limit.";
@@ -497,7 +528,12 @@ fn unpack_firehose_delivery(
         }
         records.push(bytes);
     }
-    Ok((UnpackedDelivery { envelope, records }, unpacked_bytes))
+    let delivery = UnpackedDelivery {
+        envelope,
+        records,
+        unreadable,
+    };
+    Ok((delivery, unpacked_bytes))
 }
 
 async fn read_firehose_delivery(
@@ -582,6 +618,8 @@ impl FirehoseDeliveryContext<'_> {
     }
 }
 
+/// Reads the records of a delivery for what they are. One that is nothing AWS sends is counted and
+/// left out.
 async fn decode_firehose_records(
     ctx: &FirehoseDeliveryContext<'_>,
     records: Vec<Vec<u8>>,
@@ -592,6 +630,7 @@ async fn decode_firehose_records(
         conn, service_name, ..
     } = *ctx;
     let total_decoded = records.iter().map(Vec::len).sum();
+    let mut unreadable: usize = 0;
     let mut raw_metric_resources: Vec<ResourceMetrics> = Vec::new();
     let mut logs = GroupedLogs::new();
     let mut unpacked = Unpacked::default();
@@ -658,19 +697,24 @@ async fn decode_firehose_records(
         }
 
         // 3. Fallback for generic JSON / plain-text log lines sent directly to /aws-firehose/v1/logs.
-        if !recognized && !is_metrics {
-            let text = String::from_utf8_lossy(&rec_bytes);
-            let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-            if let Err(err) = unpacked.records(lines.clone().count(), 0) {
-                return Err(ctx.too_large(err).await);
+        if !recognized {
+            match std::str::from_utf8(&rec_bytes) {
+                Ok(text) if !is_metrics => {
+                    let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+                    if let Err(err) = unpacked.records(lines.clone().count(), 0) {
+                        return Err(ctx.too_large(err).await);
+                    }
+                    let of_no_group = logs.entry(Default::default()).or_default();
+                    of_no_group.extend(lines.map(|line| log_of_line(line, now_ns)));
+                }
+                _ => unreadable += 1,
             }
-            let of_no_group = logs.entry(Default::default()).or_default();
-            of_no_group.extend(lines.map(|line| log_of_line(line, now_ns)));
         }
     }
 
     Ok(DecodedFirehoseBatch {
         total_decoded,
+        unreadable,
         raw_metric_resources,
         logs,
     })
@@ -694,6 +738,7 @@ async fn ingest_and_note_firehose_batch(
         total_decoded,
         raw_metric_resources,
         logs,
+        ..
     } = batch;
     let mut log_groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for ((account, group), events) in &logs {
@@ -1978,5 +2023,36 @@ mod tests {
         );
         let bad = read_firehose_delivery(&st, &conn, &bad_enc, Body::from("not-gzip"), "r1").await;
         assert_eq!(bad.err().map(|r| r.status()), Some(StatusCode::BAD_REQUEST));
+    }
+
+    #[tokio::test]
+    async fn records_that_cannot_be_read_are_counted() -> Result<(), Box<dyn std::error::Error>> {
+        let (state, ..) = TelemetryState::in_memory();
+        let conn = CloudStreamConnection::aws("aws-1", "proj-1", "key");
+        let ctx = FirehoseDeliveryContext {
+            state: &state,
+            conn: &conn,
+            service_name: "",
+            request_id: "1",
+            dedup_key: "1",
+            region: "",
+        };
+        // A gzip that breaks off, bytes that are no text and no metrics, and a line of a log.
+        let records = [&[0x1f, 0x8b, 0x08, 0x00][..], &[0xff, 0xfe], b"a line"];
+        let mut records = Vec::from(records.map(|bytes| BASE64_STD.encode(bytes)));
+        records.push("no Base64!".to_string());
+        let records: Vec<Value> = records.iter().map(|data| json!({ "data": data })).collect();
+        let sent = json!({ "records": records }).to_string();
+        for (is_metrics, unreadable, lines) in [(false, 3, 1), (true, 4, 0)] {
+            let unpacked = unpack_firehose_delivery(&HeaderMap::new(), sent.as_bytes());
+            let (delivery, _) = unpacked.map_err(|refusal| refusal.2)?;
+            let batch = decode_firehose_records(&ctx, delivery.records, is_metrics, 1)
+                .await
+                .map_err(|refusal| refusal.status().to_string())?;
+            let read = batch.logs.values().map(Vec::len).sum::<usize>();
+            let left_out = delivery.unreadable + batch.unreadable;
+            assert_eq!((left_out, read), (unreadable, lines));
+        }
+        Ok(())
     }
 }
