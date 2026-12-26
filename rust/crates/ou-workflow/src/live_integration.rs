@@ -49,7 +49,7 @@ use crate::approval::{NOTIFY, UPDATE};
 pub use crate::approval_cards::build_teams_workflow_adaptive_card;
 use crate::approval_cards::{resolve_teams_channel_id, resolve_teams_service_url};
 
-use crate::chat_webhook::{clean_reason, refused, NoAnswer, WebhookPost};
+use crate::chat_webhook::{clean_reason, refused, sent_in_time, NoAnswer, WebhookPost};
 use crate::components::{
     default_dns_lookup, ComponentRunContext, ComponentRunOutcome, IntegrationBackend,
 };
@@ -980,7 +980,8 @@ impl LiveIntegrationBackend {
                     .await
             }
             StepMessage::Telegram { bot_token, message } => {
-                self.send_to_telegram(bot_token, message).await
+                let sending = self.send_to_telegram(bot_token, message);
+                sent_in_time("Telegram", time_left, sending).await
             }
         }
     }
@@ -994,14 +995,14 @@ impl LiveIntegrationBackend {
     ) -> Result<Value, WorkflowError> {
         match target {
             ChatTarget::Connected(channel) => {
-                let posted = self
-                    .post_in_connected_slack(
-                        project_id,
-                        "Slack is not connected for this project. Connect Slack in Project Settings, or provide a Slack Incoming Webhook URL.",
-                        channel,
-                        &SlackMessage::Markdown(text),
-                    )
-                    .await?;
+                let message = SlackMessage::Markdown(text);
+                let posting = self.post_in_connected_slack(
+                    project_id,
+                    "Slack is not connected for this project. Connect Slack in Project Settings, or provide a Slack Incoming Webhook URL.",
+                    channel,
+                    &message,
+                );
+                let posted = sent_in_time("Slack", time_left, posting).await?;
                 Ok(json!({
                     "delivered": true,
                     "ts": posted.ts,
@@ -1174,39 +1175,48 @@ impl LiveIntegrationBackend {
         message: &TeamsMessage,
         time_left: Option<Duration>,
     ) -> Result<Value, WorkflowError> {
-        let TeamsMessage { text, title, .. } = message;
         match &message.target {
             ChatTarget::Connected(channel) => {
-                let (teams_client, conversation_id, service_url, bot_token) = self
-                    .resolve_connected_teams_target(project_id, channel, message.team_id.clone())
-                    .await?;
-                let posted = teams_client
-                    .send_proactive_card(
-                        service_url.as_deref(),
-                        &conversation_id,
-                        &bot_token,
-                        title.as_deref().unwrap_or_default(),
-                        text,
-                        &[],
-                    )
-                    .await
-                    .map_err(|e| {
-                        WorkflowError::ServiceUnavailable(format!(
-                            "Microsoft Teams API failed: {e}"
-                        ))
-                    })?;
-                Ok(json!({
-                    "delivered": true,
-                    "activityId": posted.activity_id,
-                    "channel": conversation_id,
-                }))
+                let posting = self.post_in_connected_teams(project_id, channel, message);
+                sent_in_time("Microsoft Teams", time_left, posting).await
             }
             ChatTarget::Webhook(url) => {
-                let card = build_teams_workflow_adaptive_card(title.as_deref(), text);
+                let card =
+                    build_teams_workflow_adaptive_card(message.title.as_deref(), &message.text);
                 self.post_to_chat_webhook("Microsoft Teams", url, &card, time_left)
                     .await
             }
         }
+    }
+
+    /// Posts in a channel of the Microsoft Teams the project is connected to.
+    async fn post_in_connected_teams(
+        &self,
+        project_id: &str,
+        channel: &str,
+        message: &TeamsMessage,
+    ) -> Result<Value, WorkflowError> {
+        let (teams_client, conversation_id, service_url, bot_token) = self
+            .resolve_connected_teams_target(project_id, channel, message.team_id.clone())
+            .await?;
+        let posted = teams_client
+            .send_proactive_card(
+                service_url.as_deref(),
+                &conversation_id,
+                &bot_token,
+                message.title.as_deref().unwrap_or_default(),
+                &message.text,
+                &[],
+            )
+            .await
+            .map_err(|e| {
+                WorkflowError::ServiceUnavailable(format!("Microsoft Teams API failed: {e}"))
+            })?;
+        Ok(json!({
+            "delivered": true,
+            "activityId": posted.activity_id,
+            "channel": conversation_id,
+        }))
     }
 
     async fn send_to_telegram(

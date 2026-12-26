@@ -5846,6 +5846,7 @@ dependencies = [
  "chrono",
  "flate2",
  "fred",
+ "futures",
  "hex",
  "hmac 0.12.1",
  "http",

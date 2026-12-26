@@ -20,6 +20,41 @@ use crate::webhook_target::RefusedTarget;
 /// How long one request waits for its answer.
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long the answer of a service may take that did answer the last time.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
+
+tokio::task_local! {
+    /// Until when somebody waits for what comes of a task's requests: see [`answered_within`].
+    static WAITED_FOR_UNTIL: Instant;
+}
+
+/// What comes of `sending`, or `None` when that takes longer than `time`. What it sends is sent
+/// again only while the answer to that can come in time, so that a service which wants to be left
+/// alone for longer is given up on at once, for its own reason.
+pub async fn answered_within<F: Future>(time: Duration, sending: F) -> Option<F::Output> {
+    let sent = tokio::time::timeout(time, sending);
+    let sent = match Instant::now().checked_add(time) {
+        Some(end) => WAITED_FOR_UNTIL.scope(end, sent).await,
+        None => sent.await,
+    };
+    sent.ok()
+}
+
+/// Whether somebody still waits for the answer to a request that failed with `failure` and is sent
+/// again after `wait`.
+fn is_waited_for(failure: Failure, wait: Duration) -> bool {
+    // Where the last answer did not come, the next one may take as long.
+    let answer = if failure < Failure::TimedOut {
+        ANSWERS_WITHIN
+    } else {
+        REQUEST_TIMEOUT
+    };
+    let is_in_time = |end: &Instant| {
+        wait.saturating_add(answer) <= end.saturating_duration_since(Instant::now())
+    };
+    WAITED_FOR_UNTIL.try_with(is_in_time).unwrap_or(true)
+}
+
 /// What a request failed with, by how sure it is that nobody took it: the surest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Failure {
@@ -273,7 +308,7 @@ impl Tries {
 
     /// The wait before a request is sent again that failed for the `tries`-th time, the first time
     /// at `began`: as long as the service `asked` for, else longer each time. `None` when it is
-    /// not sent again.
+    /// not sent again, or nobody would wait for its answer ([`answered_within`]).
     pub fn next_wait(
         self,
         failure: Failure,
@@ -294,7 +329,8 @@ impl Tries {
             }
         }
         .min(self.longest_wait);
-        (began.elapsed().saturating_add(wait) <= self.begins_within).then_some(wait)
+        let is_in_time = began.elapsed().saturating_add(wait) <= self.begins_within;
+        (is_in_time && is_waited_for(failure, wait)).then_some(wait)
     }
 
     /// The same for a request that was `sent` like this. `None` also when it was answered for good.
@@ -493,6 +529,37 @@ mod tests {
             assert!((25..=30).contains(&wait.as_secs()), "{wait:?}");
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_request_is_sent_again_only_while_somebody_waits_for_its_answer() {
+        let next = |failure, asked| {
+            let asked = Some(Duration::from_secs(asked));
+            let tries = WayOut::ChatRequest.tries();
+            tries.next_wait(failure, asked, 1, Instant::now())
+        };
+        let wait = |seconds| Some(Duration::from_secs(seconds));
+        assert_eq!(next(Failure::NotTaken, 60), wait(60));
+        for (time, failure, asked, expected) in [
+            (70, Failure::NotTaken, 60, wait(60)),
+            (62, Failure::NotTaken, 60, None),
+            (62, Failure::NotTaken, 7, wait(7)),
+            (30, Failure::Failed, 7, wait(7)),
+            // It took its time once, and may do so again.
+            (30, Failure::Unanswered, 7, None),
+            (62, Failure::Unanswered, 7, wait(7)),
+        ] {
+            let sending = async { next(failure, asked) };
+            let said = answered_within(Duration::from_secs(time), sending).await;
+            assert_eq!(
+                said,
+                Some(expected),
+                "{failure:?}, {asked} of {time} seconds"
+            );
+        }
+        assert_eq!(answered_within(Duration::MAX, async { 1 }).await, Some(1));
+        let never = std::future::pending::<()>();
+        assert_eq!(answered_within(Duration::from_millis(1), never).await, None);
     }
 
     #[test]

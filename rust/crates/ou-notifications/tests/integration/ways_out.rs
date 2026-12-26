@@ -299,6 +299,37 @@ async fn what_may_have_been_taken_is_sent_again_only_where_that_does_no_harm() -
     .await
 }
 
+/// Whoever reads why a message to a chat failed looks whether it is there, before they send it
+/// again.
+#[tokio::test]
+async fn a_message_to_a_chat_that_may_be_there_says_so() -> TestResult {
+    let (hangs_up, _) = hang_up_server().await?;
+    let refuses = refused_url().await?;
+    let text = [SlackBlockInput::Markdown(TEXT.to_owned())];
+    let built = build_slack_blocks(&text, &HashMap::new(), false);
+    let channel = "19:ops@thread.tacv2";
+    let may_be_there = "the connection broke off. The message may have been sent all the same.";
+    for (base, ending) in [
+        (hangs_up, may_be_there),
+        (refuses.to_string(), "the connection was refused."),
+    ] {
+        let mut slack = SlackClient::new(&base, false);
+        slack.retry_max_attempts = 0;
+        let sent = slack.chat_post_message("xoxb-1", "C1", TEXT, &built, None);
+        let sent = sent.await.map(drop).map_err(why);
+        let reason = format!("Slack could not be reached: {ending}");
+        assert_eq!(sent, Err(reason));
+
+        let mut teams = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+        teams.retry_max_attempts = 0;
+        let sent = teams.send_proactive_card(Some(&base), channel, "a-token", "", TEXT, &[]);
+        let sent = sent.await.map(drop).map_err(why);
+        let reason = format!("Microsoft Teams could not be reached: {ending}");
+        assert_eq!(sent, Err(reason));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn what_is_not_reached_for_a_moment_is_reached() -> TestResult {
     on_every_way(|way| async move {
