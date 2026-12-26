@@ -29,6 +29,7 @@ use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_markdown::MarkdownText;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// How a kind of record is named, and where its feed is.
 struct Kind {
@@ -148,6 +149,7 @@ struct Post {
 /// An entry of a record's feed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordEntry {
+    id: Option<Uuid>,
     event_type: &'static str,
     markdown: String,
     more_information: Option<String>,
@@ -164,6 +166,7 @@ impl RecordEntry {
     /// An entry of `event_type` saying `markdown`, which no channel hears of.
     pub fn new(event_type: &'static str, markdown: impl Into<String>) -> Self {
         Self {
+            id: None,
             event_type,
             markdown: markdown.into(),
             more_information: None,
@@ -230,6 +233,14 @@ impl RecordEntry {
     #[must_use]
     pub fn at(mut self, at: DateTime<Utc>) -> Self {
         self.posted_at = Some(at);
+        self
+    }
+
+    /// Written as the row `id` of its feed: where an earlier try has written that row, the entry
+    /// is only posted.
+    #[must_use]
+    pub(crate) fn with_id(mut self, id: Uuid) -> Self {
+        self.id = Some(id);
         self
     }
 
@@ -494,6 +505,7 @@ impl RecordFeeds {
             )));
         };
         let RecordEntry {
+            id,
             event_type,
             markdown,
             more_information,
@@ -508,6 +520,9 @@ impl RecordFeeds {
         let user_id = user_id.filter(|id| !id.is_empty());
         let is_saved = saved_from_chat_message.is_some();
         let mut extra = Map::new();
+        if let Some(id) = id {
+            extra.insert("_id".to_string(), json!(id));
+        }
         if let Some(message) = saved_from_chat_message {
             extra.insert("savedFromChatMessage".to_string(), message);
         }
@@ -549,13 +564,22 @@ impl RecordFeeds {
         {
             Ok(row) => row,
             Err(error) => {
-                tracing::error!(
-                    "{}: a feed item was not written (project {}, record {}): {error}",
-                    kind.feed.table,
-                    record.project_id,
-                    record.id
-                );
-                return Err(error);
+                let written = match id {
+                    Some(id) => {
+                        find_by_id(service, kind.feed.table, &id.to_string(), &["_id"]).await
+                    }
+                    None => Ok(None),
+                };
+                let Ok(Some(row)) = written else {
+                    tracing::error!(
+                        "{}: a feed item was not written (project {}, record {}): {error}",
+                        kind.feed.table,
+                        record.project_id,
+                        record.id
+                    );
+                    return Err(error);
+                };
+                row
             }
         };
         let feed_id = created

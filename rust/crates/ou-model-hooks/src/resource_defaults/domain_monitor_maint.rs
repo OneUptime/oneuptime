@@ -564,13 +564,6 @@ async fn complete_written_steps(
     Ok(())
 }
 
-/// The monitors an update writes the name, the description or the labels of, as they were
-/// before it: what their "Monitor Updated" entries compare them with.
-#[derive(Debug, Clone)]
-pub(super) struct EditedMonitors {
-    pub(super) before: Vec<PgRow>,
-}
-
 /// What a deleted monitor's channels hear before those its rules archive are archived
 /// (`MonitorService.onBeforeDelete`).
 pub const MONITOR_DELETED_IN_ITS_CHANNELS: &str =
@@ -1093,10 +1086,11 @@ impl ModelHooks for MonitorHooks {
             complete_written_steps(ctx, &mut update_by, &matched).await?;
         }
         if tells {
-            return Ok(OnUpdate::with_carry_forward(
-                update_by,
-                CarryForward::new(EditedMonitors { before: matched }),
-            ));
+            let (written, props) = (&update_by.data, &update_by.props);
+            let owed = OwedLines::of_edits(WorkspaceEventType::Monitor, written, &matched, props)
+                .queue_with(&mut update_by);
+            let carry_forward = CarryForward::new(owed);
+            return Ok(OnUpdate::with_carry_forward(update_by, carry_forward));
         }
         Ok(OnUpdate::new(update_by))
     }
@@ -1234,27 +1228,10 @@ impl ModelHooks for MonitorHooks {
         }
 
         // 4. Write "Monitor Updated" feed entries when carried forward.
-        let Some(edited) = on_update.carry_forward.take::<EditedMonitors>() else {
-            return Ok(());
-        };
-        let (data, props) = (&on_update.update_by.data, &on_update.update_by.props);
-        for row in &edited.before {
-            let (Some(id), Some(project_id)) = (
-                row.get("_id").and_then(ou_db_pg::relation_id::read),
-                row.get("projectId").and_then(ou_db_pg::relation_id::read),
-            ) else {
-                continue;
-            };
-            if !updated_ids
-                .iter()
-                .any(|updated| updated.to_string().eq_ignore_ascii_case(&id))
-            {
-                continue;
+        if let Some(owed) = on_update.carry_forward.take::<Arc<OwedLines>>() {
+            for id in updated_ids {
+                owed.tell(ctx.service, &self.feeds, &id.to_string()).await;
             }
-            let record = WorkspaceRecord::new(&project_id, WorkspaceEventType::Monitor, &id);
-            self.feeds
-                .tell_edited(ctx.service, &record, data, row, props)
-                .await;
         }
         Ok(())
     }

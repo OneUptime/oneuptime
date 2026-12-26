@@ -113,6 +113,7 @@ use ou_model_hooks::edit_entries::select_to_tell;
 use ou_model_hooks::feed::{GREEN_500, RED_500};
 use ou_model_hooks::js;
 use ou_model_hooks::openstack_scoped_rules::{self, ScopedRecord, ScopedRulesMatch};
+use ou_model_hooks::owed_lines::{OwedLines, Says};
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::record_follow_up::{self, StepsDone};
@@ -942,6 +943,8 @@ pub(crate) const DECLARED_BY_ALERT_INCIDENT_RULE_KEY: &str = "declaredByAlertInc
 #[derive(Debug, Clone)]
 pub(super) struct EditedEpisodes {
     before: Vec<PgRow>,
+    /// What it owes their feeds.
+    owed: Arc<OwedLines>,
 }
 
 /// The incidents or alerts an update writes, as they were before it: what its feed entry compares
@@ -951,6 +954,8 @@ pub(super) struct EditedEpisodes {
 struct EditedRecords {
     before: Vec<PgRow>,
     scope_changes: std::collections::HashMap<String, StatusPageScopeCarry>,
+    /// What it owes their feeds.
+    owed: Arc<OwedLines>,
 }
 
 /// Rows and episodes captured before an incident/alert delete so `on_delete_success` can

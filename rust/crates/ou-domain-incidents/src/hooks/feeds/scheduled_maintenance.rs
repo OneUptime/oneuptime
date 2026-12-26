@@ -35,6 +35,8 @@ struct DeletedMaintenanceEvents {
 #[derive(Debug)]
 struct UpdatedMaintenanceSnapshot {
     rows: Vec<PgRow>,
+    /// What the update owes the events' feeds.
+    owed: Arc<OwedLines>,
 }
 
 /// The columns an update writes, whole or entry by entry (`addToList`).
@@ -297,9 +299,12 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
+        let kind = WorkspaceEventType::ScheduledMaintenance;
+        let owed =
+            OwedLines::of_edits(kind, &written, &rows, &update_by.props).queue_with(&mut update_by);
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(UpdatedMaintenanceSnapshot { rows }),
+            CarryForward::new(UpdatedMaintenanceSnapshot { rows, owed }),
         ))
     }
 
@@ -358,10 +363,7 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
                 WorkspaceEventType::ScheduledMaintenance,
                 id.as_str(),
             );
-            let props = &on_update.update_by.props;
-            self.feeds
-                .tell_edited(ctx.service, &record, &written, &row, props)
-                .await;
+            snapshot.owed.tell(ctx.service, &self.feeds, &id).await;
             topic_follows_edit(&self.feeds, &record, &written).await;
             if let (Ok(project), Ok(event)) = (Uuid::parse_str(&project_id), Uuid::parse_str(&id)) {
                 let event = (project, event);

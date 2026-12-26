@@ -5,8 +5,8 @@
 //! Wires:
 //! - Follow-up job enqueues onto PostgreSQL `"ou_jobs"` (`QueueName::RecordCreatedFollowUp`):
 //!   `RecordCreatedFollowUp`, `RecordStateChangeFollowUp`, `RecordStateChangeSteps`,
-//!   `EpisodeMembersAddedPost`, `RecordChangedPaging`, `DeclaredAlertsFollowUp`, and
-//!   `RecordVideoCalls`.
+//!   `EpisodeMembersAddedPost`, `RecordChangedPaging`, `DeclaredAlertsFollowUp`,
+//!   `RecordVideoCalls`, and `RecordLineOwed`.
 //! - Immediate activity feed entries on `IncidentFeed`, `AlertFeed`, `IncidentEpisodeFeed`,
 //!   `AlertEpisodeFeed`, `ScheduledMaintenanceFeed`, and `OnCallDutyPolicyFeed` for creates,
 //!   state changes, edits, owners added/removed, internal notes, episode members, and on-call
@@ -52,23 +52,20 @@ use ou_db_pg::{
     HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry,
     PgRow, PgService, UpdateBy,
 };
-use ou_markdown::MarkdownArg;
 use ou_model_hooks::alert_episode_feed::ALERT_EPISODE_FEED;
 use ou_model_hooks::alert_feed::ALERT_FEED;
-use ou_model_hooks::card_facts;
 use ou_model_hooks::column_value::to_stored_boolean;
 use ou_model_hooks::edit_entries::select_to_tell;
-use ou_model_hooks::entry_words::owner_changed;
 use ou_model_hooks::feed::{
-    create_feed_item, team_name, text_markdown, try_create_feed_item, user_markdown, FeedItem,
-    FeedTable, GRAY_500, RED_500, SCHEDULED_MAINTENANCE_FEED,
+    create_feed_item, try_create_feed_item, FeedItem, FeedTable, SCHEDULED_MAINTENANCE_FEED,
 };
 use ou_model_hooks::incident_episode_feed::INCIDENT_EPISODE_FEED;
 use ou_model_hooks::incident_feed::{FeedApiKeyActor, INCIDENT_FEED};
 use ou_model_hooks::note_entries::{NoteKind, NoteTable, NOTE_TABLES};
+use ou_model_hooks::owed_lines::{OwedLine, OwedLines, Says};
 use ou_model_hooks::owner_feeds::OwnerKind;
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
-use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
+use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::record_follow_up::{self, StepsDone};
 use ou_model_hooks::state_changes::{in_background, StateChange};
 use ou_workers::consumers::record_created_follow_up::{
@@ -625,64 +622,37 @@ struct OwnerFeedHooks {
 
 #[derive(Debug)]
 struct DeletedOwnerRows {
-    rows: Vec<PgRow>,
+    /// The line that each owes its record's feed, by its id.
+    lines: Vec<(String, OwedLine)>,
     /// The changes these are to alerts, each with the job that was queued with the delete.
     alerts: Vec<(RecordChange, JobWithRecord)>,
 }
 
 impl OwnerFeedHooks {
-    /// Writes in a record's feed that the owner of `row` was added to it or removed from it, and
-    /// posts it in the record's channels. An owner nobody can name is not written about.
-    async fn tell(
-        &self,
-        service: &PgService,
-        row: &PgRow,
-        is_removed: bool,
-        made_by: Option<&str>,
-        props: &InteractionProps,
-    ) -> Result<(), DbError> {
+    /// What a write of the owner `row` owes the feed and the channels of its record: that the owner
+    /// was added to it, by whoever the row says created it, or removed from it; else by whoever
+    /// `props` are.
+    fn line(&self, row: &PgRow, is_removed: bool, props: &InteractionProps) -> Option<OwedLine> {
         let OwnerTable {
             record_type,
             record_column,
             owner,
             ..
         } = self.of;
-        let record = WorkspaceRecord::new(
-            id_of(row, "projectId"),
-            record_type,
-            id_of(row, record_column),
-        );
-        let owner_id = id_of(row, owner.column());
-        if record.project_id.is_empty() || record.id.is_empty() || owner_id.is_empty() {
-            return Ok(());
+        let project_id = project_of(row, props.tenant_id.as_deref())?;
+        let record = WorkspaceRecord::new(project_id, record_type, id_of(row, record_column));
+        let id = id_of(row, owner.column());
+        if record.project_id.is_empty() || record.id.is_empty() || id.is_empty() {
+            return None;
         }
-        let (named, fact) = match owner {
-            OwnerKind::User => {
-                let dashboard = &self.feeds.dashboard_url;
-                let project = Some(record.project_id.as_str());
-                let user = user_markdown(service, dashboard, &owner_id, project).await?;
-                (user, card_facts::owner_user(&owner_id))
-            }
-            OwnerKind::Team => {
-                let team = team_name(service, &owner_id).await?.unwrap_or_default();
-                (text_markdown(&team), card_facts::owner_team(&owner_id))
-            }
+        let says = Says::Owner {
+            kind: owner,
+            id,
+            is_removed,
         };
-        if named.is_empty() {
-            return Ok(());
-        }
-        let name = self.feeds.name(service, &record).await?.markdown();
-        let said = owner_changed(owner, is_removed, MarkdownArg::Markdown(&named), &name);
-        let entry = if is_removed {
-            RecordEntry::new(owner.removed_event_type(), said).color(RED_500)
-        } else {
-            RecordEntry::new(owner.added_event_type(), said)
-                .color(GRAY_500)
-                .shown_on_card_as(vec![fact])
-        };
-        let entry = entry.made_by(made_by, props).posted_with_author();
-        self.feeds.write(service, &record, entry).await;
-        Ok(())
+        let creator = row.get("createdByUserId").and_then(Value::as_str);
+        let made_by = creator.filter(|_| !is_removed);
+        Some(OwedLine::new(&record, says, made_by, props))
     }
 
     /// Adds a new owner to the record's channels whose rules add its owners, in the background.
@@ -743,27 +713,23 @@ impl OwnerFeedHooks {
             change.page_now(feed, &self.run_starter, job).await;
         }
     }
-
-    fn log_failure(&self, told: Result<(), DbError>) {
-        if let Err(err) = told {
-            error!(
-                table = self.of.table,
-                error = %err,
-                "an owner added or removed could not be written in its record's feed"
-            );
-        }
-    }
 }
 
 #[async_trait]
 impl ModelHooks for OwnerFeedHooks {
-    /// A new owner of an alert brings the job that pages for it, should this server stop. A new
-    /// alert's own job does that for the owners its create adds.
+    /// A new owner brings the job of the line that tells of it. One of an alert also brings the job
+    /// that pages for it, should this server stop. A new alert's own job does that for the owners
+    /// its create adds.
     async fn on_create_permitted(
         &self,
         _ctx: HookContext<'_>,
         on_create: &mut OnCreate,
     ) -> Result<(), DbError> {
+        let CreateBy { data, props, .. } = &on_create.create_by;
+        if let Some(line) = self.line(data, false, props) {
+            on_create.create_by.writes.push(Arc::new(line.job()));
+            on_create.carry_forward = CarryForward::new(line);
+        }
         let create_by = &on_create.create_by;
         if names_creator_of_new_record(create_by) {
             return Ok(());
@@ -786,12 +752,11 @@ impl ModelHooks for OwnerFeedHooks {
         on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let made_by = created.get("createdByUserId").and_then(Value::as_str);
-        let props = &on_create.create_by.props;
-        self.log_failure(
-            self.tell(ctx.service, &created, false, made_by, props)
-                .await,
-        );
+        let line = (on_create.carry_forward.take::<OwedLine>())
+            .or_else(|| self.line(&created, false, &on_create.create_by.props));
+        if let Some(line) = line {
+            line.tell(ctx.service, &self.feeds).await;
+        }
         self.invite(&created).await;
         // A new record's creator counts as its owner from the start.
         if !names_creator_of_new_record(&on_create.create_by) {
@@ -822,12 +787,19 @@ impl ModelHooks for OwnerFeedHooks {
         let alerts: Vec<_> = changes
             .map(|change| (change, change.job(Uuid::new_v4())))
             .collect();
+        let lines: Vec<_> = rows
+            .iter()
+            .filter_map(|row| Some((id_of(row, "_id"), self.line(row, true, &delete_by.props)?)))
+            .collect();
         delete_by
             .jobs
             .extend(alerts.iter().map(|(_, job)| job.clone()));
+        delete_by
+            .jobs
+            .extend(lines.iter().map(|(_, line)| line.job()));
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(DeletedOwnerRows { rows, alerts }),
+            CarryForward::new(DeletedOwnerRows { lines, alerts }),
         ))
     }
 
@@ -840,19 +812,19 @@ impl ModelHooks for OwnerFeedHooks {
         let Some(carried) = on_delete.carry_forward.take::<DeletedOwnerRows>() else {
             return Ok(());
         };
-        let props = &on_delete.delete_by.props;
-        let mut removed = carried.rows;
-        removed.retain(|row| {
-            let id = id_of(row, "_id");
-            deleted_ids
+        for (id, line) in &carried.lines {
+            let is_deleted = deleted_ids
                 .iter()
-                .any(|deleted| deleted.to_string().eq_ignore_ascii_case(&id))
-        });
-        if removed.is_empty() {
-            return Ok(());
+                .any(|deleted| deleted.to_string().eq_ignore_ascii_case(id));
+            if is_deleted {
+                line.tell(ctx.service, &self.feeds).await;
+            } else {
+                // Another write removed the owner meanwhile, and tells of it.
+                line.withdraw(ctx.service).await;
+            }
         }
-        for row in &removed {
-            self.log_failure(self.tell(ctx.service, row, true, None, props).await);
+        if deleted_ids.is_empty() {
+            return Ok(());
         }
         for (change, job) in &carried.alerts {
             self.page_for(ctx, change, job).await;

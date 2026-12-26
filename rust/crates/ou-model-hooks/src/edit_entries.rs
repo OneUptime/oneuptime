@@ -500,6 +500,14 @@ pub fn select_to_tell(record: WorkspaceEventType, written: &PgRow) -> Option<Map
     Some(select)
 }
 
+/// Leaves in `row` what an edit that writes `written` changes of its record, by the name of a
+/// column or by that of the id it goes by.
+pub(crate) fn keep_written(row: &mut PgRow, written: &PgRow) {
+    row.retain(|column, _| {
+        written.contains_key(column) || written.contains_key(&format!("{column}Id"))
+    });
+}
+
 /// A related record's id and name.
 type Related<'a> = (&'a str, &'a str);
 
@@ -842,54 +850,50 @@ impl Said {
     }
 }
 
-impl RecordFeeds {
-    /// Writes in the feed of an incident, an alert, an episode, a maintenance event or a monitor
-    /// what an edit changed of it, and posts it in its channels. `before` is the record as
-    /// [`select_to_tell`] read it before the edit.
-    pub async fn tell_edited(
-        &self,
-        service: &PgService,
-        record: &WorkspaceRecord,
-        written: &PgRow,
-        before: &PgRow,
-        props: &InteractionProps,
-    ) {
-        if let Err(error) = self
-            .try_tell_edited(service, record, written, before, props)
-            .await
-        {
-            tracing::error!(
-                record_id = %record.id,
-                event_type = record.event_type.as_str(),
-                error = %error,
-                "what an edit changed could not be written in its record's feed"
-            );
-        }
-    }
+/// The entry of an edit of a `record` that says `markdown` and is kept to its feed; none for a
+/// kind whose edits are not told.
+pub(crate) fn edited_as(
+    record: WorkspaceEventType,
+    markdown: &str,
+    props: &InteractionProps,
+) -> Option<RecordEntry> {
+    let edits = edits_of(record)?;
+    let entry = RecordEntry::new(edits.entry_type, markdown).color(GRAY_500);
+    Some(entry.made_by(None, props))
+}
 
-    async fn try_tell_edited(
+impl RecordFeeds {
+    /// What the feed of an incident, an alert, an episode, a maintenance event or a monitor says
+    /// an edit changed of it, and its channels hear; none for an edit that changed nothing.
+    /// `before` is the record as [`select_to_tell`] read it before the edit. Where `is_late`, others
+    /// may have edited it since: what this edit does not write is not told as its own.
+    pub(crate) async fn edited_entry(
         &self,
         service: &PgService,
         record: &WorkspaceRecord,
-        written: &PgRow,
-        before: &PgRow,
+        (written, before): (&PgRow, &PgRow),
         props: &InteractionProps,
-    ) -> Result<(), DbError> {
+        is_late: bool,
+    ) -> Result<Option<RecordEntry>, DbError> {
         let (Some(edits), Some(select), Some(table)) = (
             edits_of(record.event_type),
             select_to_tell(record.event_type, written),
             record.event_type.table().and_then(find_table),
         ) else {
-            return Ok(());
+            return Ok(None);
         };
         let root = InteractionProps::root();
         let query = Map::from_iter([("_id".to_string(), json!(record.id))]);
         let found = service
             .find_by(table, query, Some(&select), None, 0, 1, &root, false)
             .await?;
-        let Some(after) = found.rows.first() else {
-            return Ok(());
+        let Some(mut after) = found.rows.into_iter().next() else {
+            return Ok(None);
         };
+        if is_late {
+            keep_written(&mut after, written);
+        }
+        let after = &after;
         let mut said = Said::default();
         text_changes(edits, before, after, &mut said);
         list_changes(edits, before, after, &mut said);
@@ -910,7 +914,7 @@ impl RecordFeeds {
             monitor_status_changes(before, after, &mut said);
         }
         if said.kinds.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let user_id = props.user_id.clone().filter(|id| !id.is_empty());
         // A monitor's entries are credited to a person alone: an API key's change has no author
@@ -942,8 +946,7 @@ impl RecordFeeds {
                 entry = entry.as_updates(said.kinds);
             }
         }
-        self.write(service, record, entry).await;
-        Ok(())
+        Ok(Some(entry))
     }
 }
 
@@ -974,30 +977,18 @@ fn postmortem_note(name: &RecordName, has_note: bool) -> String {
 }
 
 impl RecordFeeds {
-    /// Writes in an incident's feed that its postmortem note is another than before, and posts it
-    /// in its channels (`writePostmortemNoteFeedItem`).
-    pub async fn tell_postmortem_note(
+    /// What an incident's feed says, and its channels hear, of a postmortem note that is another
+    /// than before, or is gone (`writePostmortemNoteFeedItem`).
+    pub(crate) async fn postmortem_note_entry(
         &self,
         service: &PgService,
         incident: &WorkspaceRecord,
-        note: &str,
+        has_note: bool,
         props: &InteractionProps,
-    ) {
-        match self.name(service, incident).await {
-            Ok(name) => {
-                let said = postmortem_note(&name, !note.trim().is_empty());
-                let entry = RecordEntry::new("PostmortemNote", said)
-                    .color(BLUE_500)
-                    .made_by(None, props)
-                    .posted();
-                self.write(service, incident, entry).await;
-            }
-            Err(error) => tracing::error!(
-                incident_id = %incident.id,
-                error = %error,
-                "that a postmortem note changed could not be written in its incident's feed"
-            ),
-        }
+    ) -> Result<RecordEntry, DbError> {
+        let name = self.name(service, incident).await?;
+        let entry = RecordEntry::new("PostmortemNote", postmortem_note(&name, has_note));
+        Ok(entry.color(BLUE_500).made_by(None, props).posted())
     }
 }
 

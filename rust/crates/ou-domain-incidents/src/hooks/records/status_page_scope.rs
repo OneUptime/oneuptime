@@ -8,12 +8,10 @@ use super::{
     columns, find_rows, id_of, object, readable_status_pages, refuse, table,
     unreadable_status_pages_message,
 };
-use crate::hooks::{write_feed_entry, FeedEntryWrite, FeedRecordKind};
 use ou_config::each_once;
-use ou_db_pg::{DbError, HookContext, InteractionProps, PgRow, UpdateBy};
+use ou_db_pg::{DbError, HookContext, InteractionProps, UpdateBy};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::column_value::to_stored_boolean;
-use ou_model_hooks::feed::GRAY_500;
 use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -337,52 +335,23 @@ pub(super) async fn apply_status_page_scope_to_update_with_notifications(
     Ok(carries)
 }
 
-/// Writes the status-page scope-change feed entry and requeues the incident-created notification
-/// if a concurrent send finished without reaching the newly added pages (`A4-T2-18`).
-pub(super) async fn finish_status_page_scope_update(
+/// What an incident's feed says of a `change` of the status pages it is shown on; none when the
+/// change adds and takes off none.
+pub(super) async fn status_page_scope_markdown(
     ctx: HookContext<'_>,
     dashboard_url: &DashboardUrl,
     project_id: &str,
-    incident_id: Uuid,
     change: &StatusPageScopeCarry,
-    props: &InteractionProps,
-) {
-    let inc_id_str = incident_id.to_string();
-    if !change.added_status_page_ids.is_empty() || !change.removed_status_page_ids.is_empty() {
-        if let Some(markdown) =
-            build_status_page_scope_feed_markdown(ctx, dashboard_url, project_id, change).await
-        {
-            write_feed_entry(
-                ctx.service,
-                FeedEntryWrite {
-                    kind: FeedRecordKind::Incident,
-                    project_id,
-                    record_id: &inc_id_str,
-                    event_type: "IncidentUpdated",
-                    markdown: format!("**Incident was updated.**{markdown}"),
-                    more_info: None,
-                    display_color: Some(GRAY_500.to_string()),
-                },
-                props,
-            )
-            .await;
-        }
+) -> Result<Option<String>, DbError> {
+    if change.added_status_page_ids.is_empty() && change.removed_status_page_ids.is_empty() {
+        return Ok(None);
     }
-    requeue_created_notification_if_added_pages_were_missed(ctx, incident_id, change).await;
-}
-
-async fn build_status_page_scope_feed_markdown(
-    ctx: HookContext<'_>,
-    dashboard_url: &DashboardUrl,
-    project_id: &str,
-    change: &StatusPageScopeCarry,
-) -> Option<String> {
     let changed = [
         &change.added_status_page_ids,
         &change.removed_status_page_ids,
     ];
     let all_ids = each_once(changed.into_iter().flatten().cloned());
-    let pages: Vec<PgRow> = match find_rows(
+    let pages = find_rows(
         ctx,
         "StatusPage",
         object([
@@ -393,18 +362,7 @@ async fn build_status_page_scope_feed_markdown(
         None,
         super::super::LIMIT_PER_PROJECT,
     )
-    .await
-    {
-        Ok(rows) => rows,
-        Err(err) => {
-            tracing::error!(
-                project_id,
-                error = %err,
-                "Failed loading status page names for incident scope change feed"
-            );
-            return None;
-        }
-    };
+    .await?;
 
     let format_lines = |ids: &[String]| -> MarkdownText {
         let lines: Vec<MarkdownText> = ids
@@ -436,7 +394,7 @@ async fn build_status_page_scope_feed_markdown(
         FeedMarkdown::join(&args, "")
     };
 
-    let mut markdown = String::new();
+    let mut markdown = "**Incident was updated.**".to_string();
     if !change.added_status_page_ids.is_empty() {
         markdown.push_str("\n\n**📣 Status Pages Added**:\n");
         markdown.push_str(format_lines(&change.added_status_page_ids).as_str());
@@ -453,10 +411,12 @@ async fn build_status_page_scope_feed_markdown(
     if change.notification_queued {
         markdown.push_str("\nSubscribers of the added status pages will be sent the notification that this incident was created.\n");
     }
-    Some(markdown)
+    Ok(Some(markdown))
 }
 
-async fn requeue_created_notification_if_added_pages_were_missed(
+/// Has the notification that an incident was created sent to the status pages an update added,
+/// where one on its way had passed them by (`A4-T2-18`).
+pub(super) async fn requeue_created_notification_if_added_pages_were_missed(
     ctx: HookContext<'_>,
     incident_id: Uuid,
     change: &StatusPageScopeCarry,

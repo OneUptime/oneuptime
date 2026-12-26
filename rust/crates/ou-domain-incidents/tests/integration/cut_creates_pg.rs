@@ -458,6 +458,20 @@ impl Acme {
         });
         self.add(pool, "Incident", "Login is down", incident)
             .await?;
+        // Every record has the line of its first state. A change after it has a job of its own.
+        for (kind, title) in [("Alert", "Payments fail"), ("Incident", "Login is down")] {
+            let column = kind.to_lowercase();
+            let first = json!({
+                format!("{column}Id"): self.id_of(title),
+                format!("{column}StateId"): self.id_of(&format!("{kind}State Created")),
+                "startsAt": last_week,
+                "createdAt": last_week,
+                "isOwnerNotified": true,
+            });
+            let table = format!("{kind}StateTimeline");
+            self.add(pool, &table, &format!("First state of {title}"), first)
+                .await?;
+        }
         Ok(())
     }
 

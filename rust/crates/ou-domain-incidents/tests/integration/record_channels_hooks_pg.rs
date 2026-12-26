@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::state_moves_pg::{fail_next, has_failed};
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -1200,11 +1201,235 @@ async fn each_follow_up_job_naming_its_project() -> TestResult {
         "EpisodeMembersAddedPost",
         "RecordChangedPaging",
         "RecordCreatedFollowUp",
+        "RecordLineOwed",
         "RecordStateChangeFollowUp",
         "RecordStateChangeSteps",
     ]
     .map(|job| (job.to_string(), Some(world.project.to_string())));
     assert_eq!(queued, expected);
+    Ok(())
+}
+
+impl World {
+    /// Takes the jobs of the lines that changes still owe a feed off their queue, as a worker does
+    /// whose time they wait for no longer: what each is told.
+    async fn take_owed_lines(&self) -> TestResult<Vec<Value>> {
+        let jobs: Vec<(Value, bool)> = sqlx::query_as(
+            r#"DELETE FROM "ou_jobs" WHERE "payload"->>'jobName' = 'RecordLineOwed'
+               RETURNING "payload", "available_at" <= NOW()"#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        assert!(jobs.iter().all(|(_, may_run)| *may_run), "{jobs:?}");
+        Ok(jobs.into_iter().map(|(told, _)| told).collect())
+    }
+
+    /// Writes a line that is owed, as the worker writes it.
+    async fn write_owed_line(&self, told: &Value) -> TestResult {
+        let kind = FollowUpHandlerKind::OwedLine;
+        self.run_job("RecordLineOwed", kind, told.clone()).await
+    }
+
+    /// The time that each line of a record's feed that says `words` is given.
+    async fn lines_saying(
+        &self,
+        (feed, column, _): (&str, &str, &str),
+        record: &str,
+        words: &str,
+    ) -> TestResult<Vec<chrono::DateTime<chrono::Utc>>> {
+        Ok(sqlx::query_scalar(AssertSqlSafe(format!(
+            r#"SELECT "postedAt" FROM "{feed}"
+               WHERE "{column}" = $1::uuid AND strpos("feedInfoInMarkdown", $2) > 0"#
+        )))
+        .bind(record)
+        .bind(words)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+}
+
+/// #19147: what an edit changed is in its record's feed, and told in its channels, also where the
+/// feed could not be written right after the edit: once, dated at the edit. A line that is refused,
+/// as its record is gone, is given up.
+#[test]
+fn an_edit_is_told_once_also_where_its_line_failed_at_first() -> TestResult {
+    on_a_deep_stack(an_edit_whose_line_failed_at_first)
+}
+
+async fn an_edit_whose_line_failed_at_first() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let (incident, bob) = world.incident_in_its_channels().await?;
+    let title = "Checkout down for everyone";
+    let is_told = |post: &Value| words(post).contains(title);
+    let of_an_edit = r#"NEW."incidentFeedEventType" = 'IncidentUpdated'"#;
+    fail_next(&world.pool, "IncidentFeed", "INSERT", of_an_edit).await?;
+    world
+        .update_as("Incident", &incident, json!({ "title": title }), bob)
+        .await?;
+    let edited_by = chrono::Utc::now();
+    assert!(has_failed(&world.pool).await?);
+    let lines = world.lines_saying(INCIDENT_FEED, &incident, title).await?;
+    assert!(lines.is_empty(), "{lines:?}");
+    let owed = world.take_owed_lines().await?;
+    assert_eq!(owed.len(), 1, "{owed:?}");
+
+    world.write_owed_line(&owed[0]).await?;
+    let lines = world.lines_saying(INCIDENT_FEED, &incident, title).await?;
+    assert!(
+        matches!(lines.as_slice(), [at] if *at < edited_by),
+        "{lines:?}, all before {edited_by}"
+    );
+    let authors = world
+        .authors(INCIDENT_FEED, &incident, "IncidentUpdated")
+        .await?;
+    assert_eq!(authors, [Some(bob)]);
+    world.slack_post_soon(is_told).await.ok_or("no message")?;
+    let posts = world.sent("chat.postMessage");
+    let told = posts.iter().filter(|post| is_told(post)).count();
+    assert_eq!(told, 1, "{posts:?}");
+
+    // A server that stopped before it was done with the job leaves the line to the next one.
+    world.write_owed_line(&owed[0]).await?;
+    let lines = world.lines_saying(INCIDENT_FEED, &incident, title).await?;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+
+    let of_an_owner = r#"NEW."incidentFeedEventType" = 'OwnerUserAdded'"#;
+    fail_next(&world.pool, "IncidentFeed", "INSERT", of_an_owner).await?;
+    let owner = json!({ "projectId": world.project, "incidentId": incident, "userId": bob });
+    world.create_as("IncidentOwnerUser", owner, bob).await?;
+    assert!(has_failed(&world.pool).await?);
+    let owed = world.take_owed_lines().await?;
+    assert_eq!(owed.len(), 1, "{owed:?}");
+    world.delete_as("Incident", &incident, bob).await?;
+    world.write_owed_line(&owed[0]).await
+}
+
+/// #19147: an edit of an alert, an episode, a maintenance event or a monitor keeps its line until
+/// it is written, as one of an incident does.
+#[test]
+fn an_edit_of_each_kind_of_record_keeps_its_line() -> TestResult {
+    on_a_deep_stack(edits_of_each_kind_whose_lines_fail_at_first)
+}
+
+async fn edits_of_each_kind_whose_lines_fail_at_first() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let (alert_severity, scheduled) = world.seed_other_kinds().await?;
+    world.seed_monitor_status().await?;
+    let bob = world.person("bob", "U_BOB").await?;
+    let (project, now) = (world.project, chrono::Utc::now());
+    let kinds = [
+        (
+            "Alert",
+            ALERT_FEED,
+            json!({ "projectId": project, "title": "Disk full", "alertSeverityId": alert_severity }),
+        ),
+        (
+            "AlertEpisode",
+            (
+                "AlertEpisodeFeed",
+                "alertEpisodeId",
+                "alertEpisodeFeedEventType",
+            ),
+            json!({ "projectId": project, "title": "Disks full", "alertSeverityId": alert_severity }),
+        ),
+        (
+            "IncidentEpisode",
+            (
+                "IncidentEpisodeFeed",
+                "incidentEpisodeId",
+                "incidentEpisodeFeedEventType",
+            ),
+            json!({ "projectId": project, "title": "Checkout outage", "incidentSeverityId": world.severity }),
+        ),
+        (
+            "ScheduledMaintenance",
+            (
+                "ScheduledMaintenanceFeed",
+                "scheduledMaintenanceId",
+                "scheduledMaintenanceFeedEventType",
+            ),
+            json!({
+                "projectId": project, "title": "Database upgrade",
+                "currentScheduledMaintenanceStateId": scheduled,
+                "startsAt": now.to_rfc3339(), "endsAt": (now + chrono::Duration::hours(1)).to_rfc3339(),
+            }),
+        ),
+        (
+            "Monitor",
+            MONITOR_FEED,
+            json!({ "projectId": project, "name": "Checkout API", "monitorType": "Manual" }),
+        ),
+    ];
+    for (table, feed, record) in kinds {
+        let edit = if record.get("title").is_some() {
+            json!({ "title": "Renamed" })
+        } else {
+            json!({ "name": "Renamed" })
+        };
+        let id = world.create(table, record, json!({})).await?;
+        let of_the_edit = r#"NEW."feedInfoInMarkdown" LIKE '%Renamed%'"#;
+        fail_next(&world.pool, feed.0, "INSERT", of_the_edit).await?;
+        world.update_as(table, &id, edit, bob).await?;
+        assert!(has_failed(&world.pool).await?, "{table}");
+        let owed = world.take_owed_lines().await?;
+        assert_eq!(owed.len(), 1, "{table}: {owed:?}");
+        world.write_owed_line(&owed[0]).await?;
+        let lines = world.lines_saying(feed, &id, "Renamed").await?;
+        assert_eq!(lines.len(), 1, "{table}: {lines:?}");
+    }
+    Ok(())
+}
+
+/// #19147: the job that keeps a line is gone once the line is written.
+#[test]
+fn a_line_that_is_written_leaves_no_job() -> TestResult {
+    on_a_deep_stack(changes_whose_lines_are_written_at_once)
+}
+
+async fn changes_whose_lines_are_written_at_once() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let bob = world.person("bob", "U_BOB").await?;
+    let incident = json!({
+        "projectId": world.project, "title": "Checkout down", "incidentSeverityId": world.severity,
+    });
+    let incident = world.create("Incident", incident, json!({})).await?;
+    let (page, project) = (Uuid::new_v4(), world.project);
+    world
+        .execute(format!(
+            r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug",
+                   "showIncidentsOnStatusPage", "isArchived")
+               VALUES ('{page}', 1, '{project}', 'Public', '{page}', TRUE, FALSE)"#
+        ))
+        .await?;
+    for edit in [
+        json!({ "title": "Checkout slow", "postmortemNote": "The disk was full." }),
+        json!({ "statusPages": [{ "_id": page }] }),
+    ] {
+        world.update_as("Incident", &incident, edit, bob).await?;
+    }
+    let owner = json!({ "projectId": world.project, "incidentId": incident, "userId": bob });
+    let owner = world.create_as("IncidentOwnerUser", owner, bob).await?;
+    world.delete_as("IncidentOwnerUser", &owner, bob).await?;
+    for (event_type, count) in [
+        ("IncidentUpdated", 2),
+        ("PostmortemNote", 1),
+        ("OwnerUserAdded", 1),
+        ("OwnerUserRemoved", 1),
+    ] {
+        let said = world.entries(INCIDENT_FEED, &incident, event_type).await?;
+        assert_eq!(said.len(), count, "{event_type}: {said:?}");
+    }
+    let shown = "**Incident was updated.**\n\n**📣 Status Pages Added**:\n- [Public](";
+    let lines = world.lines_saying(INCIDENT_FEED, &incident, shown).await?;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let left = world.take_owed_lines().await?;
+    assert!(left.is_empty(), "{left:?}");
     Ok(())
 }
 

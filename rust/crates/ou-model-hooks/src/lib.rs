@@ -78,6 +78,7 @@ pub mod off_hours;
 mod openstack_alert_links;
 pub mod openstack_notice_deliveries;
 pub mod openstack_scoped_rules;
+pub mod owed_lines;
 pub mod owner_feeds;
 pub mod owner_picks;
 pub mod packet_capture;

@@ -21,6 +21,8 @@
 //!   declared it asked, where the server that did so did not get to all of them.
 //! - `WorkspacePostsOwed`: what was asked for in the chats and could not be done then, as what it
 //!   goes by could not be read.
+//! - `RecordLineOwed`: a line that a change of a record owes its feed, and the line's message in the
+//!   record's channels, where the server that made the change did not get to them.
 //! - `RecordVideoCalls`: the video calls that the project's rules ask for on an incident or an
 //!   alert, new or changed, so that nobody waits for Zoom, Google or Microsoft. One at a time for
 //!   each record: the next one finds the calls of the one before.
@@ -71,6 +73,8 @@ pub const EPISODE_MEMBERS_ADDED_POST_JOB: &str = "EpisodeMembersAddedPost";
 pub const RECORD_CHANGED_PAGING_JOB: &str = "RecordChangedPaging";
 /// Job name for the alerts an incident was declared from, which are acknowledged behind it.
 pub const DECLARED_ALERTS_FOLLOW_UP_JOB: &str = "DeclaredAlertsFollowUp";
+/// Job name for a line that a change of a record owes its feed.
+pub const RECORD_LINE_OWED_JOB: &str = ou_model_hooks::owed_lines::RECORD_LINE_OWED_JOB;
 /// Job name for the video calls that the project's rules ask for on an incident or an alert.
 pub const RECORD_VIDEO_CALLS_JOB: &str = "RecordVideoCalls";
 
@@ -97,6 +101,8 @@ pub enum FollowUpHandlerKind {
     DeclaredAlerts,
     /// What is still owed to the chats (`WorkspacePostsOwed`).
     OwedPosts,
+    /// A line that a change of a record owes its feed (`RecordLineOwed`).
+    OwedLine,
     /// The video calls that the project's rules ask for (`RecordVideoCalls`).
     RecordVideoCalls,
 }
@@ -198,6 +204,10 @@ impl RecordCreatedFollowUpConsumer {
             },
             FollowUpHandlerKind::OwedPosts => {
                 self.do_what_is_owed(data, ctx.is_last_attempt()).await
+            }
+            FollowUpHandlerKind::OwedLine => {
+                let written = self.feeds.write_owed_line(&self.deps.service, data).await;
+                written.map_err(failed)
             }
             FollowUpHandlerKind::RecordVideoCalls => self.start_video_calls(data).await,
         }
