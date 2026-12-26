@@ -550,12 +550,6 @@ fn telemetry_and_resource_default_hooks(
                 resource_defaults::CustomDomainTableKind::Form,
             )),
         ),
-        (
-            "CustomRole",
-            Arc::new(resource_defaults::CustomRoleHooks::new(
-                deps.postgres.clone(),
-            )),
-        ),
     ]
 }
 
