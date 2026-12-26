@@ -1,12 +1,13 @@
 //! The places of the network device polls, as many as `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`
 //! says. A poll keeps one until its device is reported, and a device has one poll at a time, so
-//! one that answers slowly takes one place and holds up no other device.
+//! one that answers slowly takes one place and holds up no other device. A poll that takes very
+//! long gives its place back and goes on without.
 
 use ou_config::js::json_number;
 use ou_runtime::app_metrics::probe;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::hash_map::{Entry, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore};
@@ -20,8 +21,8 @@ const LONGEST_WAIT_FOR_HALF: Duration = Duration::from_secs(1);
 pub(crate) struct DevicePollPlaces {
     places: Arc<Semaphore>,
     capacity: usize,
-    /// The devices polled now, by id.
-    polled: Mutex<HashSet<String>>,
+    /// The devices polled now, by id, and whether the poll still has its place.
+    polled: Mutex<HashMap<String, bool>>,
     /// The round that asks for devices now, if one does.
     round: Mutex<Option<Asking>>,
 }
@@ -61,9 +62,10 @@ impl DevicePollPlaces {
         self.capacity
     }
 
-    /// The polls that run now.
+    /// The places that polls have now.
     pub(crate) fn in_use(&self) -> usize {
-        self.polled.lock().len()
+        let polled = self.polled.lock();
+        polled.values().filter(|has_place| **has_place).count()
     }
 
     fn waiting(&self) -> usize {
@@ -112,11 +114,14 @@ impl DevicePollPlaces {
         id: &str,
         place: OwnedSemaphorePermit,
     ) -> Option<RunningPoll> {
-        let is_new = self.polled.lock().insert(id.to_string());
-        is_new.then(|| RunningPoll {
+        match self.polled.lock().entry(id.to_string()) {
+            Entry::Occupied(_) => return None,
+            Entry::Vacant(not_polled) => not_polled.insert(true),
+        };
+        Some(RunningPoll {
             places: Arc::clone(self),
             id: id.to_string(),
-            _place: place,
+            place: Some(place),
         })
     }
 }
@@ -179,7 +184,19 @@ fn permits(count: usize) -> u32 {
 pub(crate) struct RunningPoll {
     places: Arc<DevicePollPlaces>,
     id: String,
-    _place: OwnedSemaphorePermit,
+    /// `None` once it was given back.
+    place: Option<OwnedSemaphorePermit>,
+}
+
+impl RunningPoll {
+    /// Gives the place to another device. The poll goes on without one, and until it ends its own
+    /// device gets no second poll.
+    pub(crate) fn give_back_place(&mut self) {
+        if let Some(has_place) = self.places.polled.lock().get_mut(&self.id) {
+            *has_place = false;
+        }
+        drop(self.place.take());
+    }
 }
 
 impl Drop for RunningPoll {
@@ -247,6 +264,29 @@ mod tests {
         assert_eq!(places.places.available_permits(), 1);
         drop(poll);
         assert_eq!(places.places.available_permits(), 2);
+        let next = places.begin_poll("device-1", round.places(1).await?);
+        assert!(next.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_poll_without_its_place_is_still_the_only_one_of_its_device() -> TestResult {
+        let places = DevicePollPlaces::new(1);
+        let round = places.begin_round();
+        let poll = places.begin_poll("device-1", round.places(1).await?);
+        let mut poll = poll.ok_or("no poll")?;
+        assert_eq!(places.in_use(), 1);
+        poll.give_back_place();
+        assert_eq!(places.in_use(), 0);
+        assert_eq!(places.places.available_permits(), 1);
+
+        let second = places.begin_poll("device-1", round.places(1).await?);
+        assert!(second.is_none());
+        let other = places.begin_poll("device-2", round.places(1).await?);
+        assert!(other.is_some());
+        assert_eq!(places.in_use(), 1);
+        drop(other);
+        drop(poll);
         let next = places.begin_poll("device-1", round.places(1).await?);
         assert!(next.is_some());
         Ok(())

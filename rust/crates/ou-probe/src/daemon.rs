@@ -331,7 +331,8 @@ pub const ALIVE_INTERVAL: Duration = Duration::from_secs(60);
 /// Interval between SNMPv3 trap receiver user syncs (`SyncSnmpTrapReceiver.ts`: 30 seconds).
 const DEFAULT_SNMP_TRAP_SYNC_INTERVAL: Duration = Duration::from_secs(30);
 
-/// Default per-device poll deadline (`DEVICE_POLL_DEADLINE_MS` in `FetchList.ts`: 10 minutes).
+/// How long the poll of a network device keeps its place among the polls
+/// (`DEVICE_POLL_DEADLINE_MS` in `FetchList.ts`: 10 minutes).
 const NETWORK_DEVICE_POLL_DEADLINE: Duration = Duration::from_secs(10 * 60);
 
 /// Native Rust Probe daemon instance.
@@ -3272,13 +3273,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_device_poll_that_does_not_end_is_given_up_at_its_deadline() -> TestResult {
+    async fn a_device_poll_that_takes_long_is_reported_when_it_ends() -> TestResult {
         let requested_limits = Arc::new(Mutex::new(Vec::<u64>::new()));
         let reported_batches = Arc::new(Mutex::new(Vec::<Value>::new()));
         let limits_c = Arc::clone(&requested_limits);
         let reports_c = Arc::clone(&reported_batches);
 
-        // Silent UDP socket so the SNMP poll hangs until the per-device deadline fires.
+        // It never answers over SNMP, so its poll takes longer than it may keep its place.
         let silent_udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
         let silent_port = silent_udp.local_addr()?.port();
 
@@ -3306,8 +3307,8 @@ mod tests {
                                         "hostname": "127.0.0.1",
                                         "port": silent_port,
                                         "communityString": "public",
-                                        "timeout": 10000,
-                                        "retries": 2,
+                                        "timeout": 500,
+                                        "retries": 0,
                                         "oids": [{ "oid": "1.3.6.1.2.1.1.1.0" }]
                                     }
                                 }],
@@ -3338,16 +3339,10 @@ mod tests {
             MonitorExecutor::from_config(&cfg)
                 .with_ssrf_policy(crate::test_support::loopback_ssrf_policy()),
         );
-        // Override 10-minute deadline in test to 200ms so deadline enforcement executes fast.
-        daemon.network_device_poll_deadline = Duration::from_millis(200);
+        daemon.network_device_poll_deadline = Duration::from_millis(100);
 
-        let started = Instant::now();
         let polled = daemon.poll_and_execute_network_devices_once().await?;
         assert_eq!(polled, 1);
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "per-device deadline must abort stalled SNMP poll promptly"
-        );
         assert_eq!(*requested_limits.lock(), vec![25]);
 
         daemon.network_device_batcher.flush().await;
@@ -3355,17 +3350,32 @@ mod tests {
         assert_eq!(reports.len(), 1);
         let first_report = &reports[0]["responses"][0];
         assert_eq!(first_report["networkDeviceId"], "nd-deadline-1");
-        assert_eq!(first_report["isOnline"], false);
-        assert!(first_report["pingResponse"]["failureCause"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("deadline"));
+        // What its SNMP and its ping said, each for itself.
+        let snmp = &first_report["snmpResponse"];
+        assert_eq!(snmp["isOnline"], false);
+        assert!(
+            snmp["failureCause"].to_string().contains("timed out"),
+            "{snmp}"
+        );
+        let ping = &first_report["pingResponse"];
+        assert_eq!(first_report["isOnline"], ping["isOnline"]);
+        assert!(!ping.to_string().contains("deadline"), "{ping}");
 
         // OneUptime's own metrics of the poll, its slots and the batch that reported it.
         use ou_runtime::app_metrics::probe;
-        let timed_out = [("poll_mode", "snmp"), ("outcome", "timeout")];
-        assert_eq!(probe::NETWORK_DEVICE_POLL_COUNT.sum_of(&timed_out), 1.0);
-        assert_eq!(probe::NETWORK_DEVICE_POLL_DURATION.count_of(&timed_out), 1);
+        let count = |outcome| {
+            let of_outcome = [("poll_mode", "snmp"), ("outcome", outcome)];
+            (
+                probe::NETWORK_DEVICE_POLL_COUNT.sum_of(&of_outcome),
+                probe::NETWORK_DEVICE_POLL_DURATION.count_of(&of_outcome),
+            )
+        };
+        assert_eq!(count("timeout"), (1.0, 1));
+        let found = match ping["isOnline"].as_bool() {
+            Some(true) => "online",
+            _ => "offline",
+        };
+        assert_eq!(count(found), (1.0, 1));
         assert_eq!(
             probe::NETWORK_DEVICE_POLL_SLOTS_CAPACITY.read_now(),
             vec![(25.0, Vec::new())]

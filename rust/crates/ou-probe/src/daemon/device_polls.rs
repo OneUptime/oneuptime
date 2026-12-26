@@ -10,6 +10,7 @@ use crate::network_device::{
 };
 use ou_runtime::ShutdownController;
 use rand::Rng;
+use std::pin::pin;
 
 impl ProbeDaemon {
     /// Polls the network devices that are due, for as long as the probe runs. The polls that run
@@ -164,14 +165,15 @@ pub(super) async fn next_round(
     }
 }
 
-/// Polls `device` (ping and, where it is asked for, SNMP) within `deadline` and hands on what it
-/// found. It keeps its place, `_running`, until that is taken.
+/// Polls `device` (ping and, where it is asked for, SNMP) and hands on what it found. It keeps its
+/// place until that is taken, or until `deadline`: one that takes longer goes on without, and is
+/// reported when it ends, as every other.
 async fn poll_and_report(
     executor: MonitorExecutor,
     batcher: NetworkDeviceResponseBatcher,
     deadline: Duration,
     device: DevicePollConfig,
-    _running: RunningPoll,
+    mut running: RunningPoll,
 ) {
     let started = Instant::now();
     let mode = || {
@@ -181,21 +183,33 @@ async fn poll_and_report(
         };
         device.poll_mode.as_deref().unwrap_or(of_config).to_string()
     };
-    let poll = unreadable::checking(
+    let mut poll = pin!(unreadable::checking(
         format!("Network device {}", device.network_device_id),
         unreadable::part(poll_network_device(&executor, &device)),
-    );
-    let polled = tokio::time::timeout(deadline, poll).await;
-    let mut has_arrived = matches!(polled, Ok(Some(_)));
+    ));
+    let polled = match tokio::time::timeout(deadline, &mut poll).await {
+        Ok(polled) => polled,
+        Err(_) => {
+            tracing::warn!(
+                device_id = %device.network_device_id,
+                deadline_secs = deadline.as_secs(),
+                "the poll of a network device takes long: its place goes to another device, and it is reported when it ends"
+            );
+            record_device_poll(&mode(), "timeout", started.elapsed());
+            running.give_back_place();
+            poll.await
+        }
+    };
+    let mut has_arrived = polled.is_some();
     let report = match polled {
         // A device whose polls never came to an end would keep its status.
-        Ok(None) => {
+        None => {
             let mode = mode();
             record_device_poll(&mode, "error", started.elapsed());
             let cause = unreadable::not_read("this device");
             Some(failed_device_poll(&device, mode, cause))
         }
-        Ok(Some(report)) => {
+        Some(report) => {
             if let Some(report) = &report {
                 let outcome = if report.is_online {
                     "online"
@@ -205,20 +219,6 @@ async fn poll_and_report(
                 record_device_poll(&report.poll_mode, outcome, started.elapsed());
             }
             report
-        }
-        Err(_) => {
-            tracing::warn!(
-                device_id = %device.network_device_id,
-                deadline_secs = deadline.as_secs(),
-                "network device poll exceeded per-device deadline; releasing slot"
-            );
-            let mode = mode();
-            record_device_poll(&mode, "timeout", started.elapsed());
-            let cause = format!(
-                "Network device poll exceeded {}s deadline.",
-                deadline.as_secs()
-            );
-            Some(failed_device_poll(&device, mode, cause))
         }
     };
     if let Some(report) = report {
