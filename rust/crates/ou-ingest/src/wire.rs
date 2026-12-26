@@ -905,6 +905,26 @@ pub struct ParsedMultipart {
 }
 
 impl ParsedMultipart {
+    /// The form of these parts, the text of each field as `text` reads it by its name.
+    pub(crate) fn of(parts: Vec<MultipartPart<'_>>, text: impl Fn(&str, &[u8]) -> String) -> Self {
+        let mut form = Self::default();
+        for part in parts {
+            let field_name = part.field_name;
+            match part.file_name {
+                Some(file_name) => form.files.push(MultipartFile {
+                    field_name,
+                    file_name,
+                    bytes: part.payload.to_vec(),
+                }),
+                None => {
+                    let text = text(&field_name, part.payload);
+                    form.fields.push((field_name, text));
+                }
+            }
+        }
+        form
+    }
+
     /// Returns the first trimmed text value for `name`.
     pub fn field(&self, name: &str) -> Option<&str> {
         self.fields
@@ -938,12 +958,33 @@ pub fn parse_multipart_form(
     body: &[u8],
     max_files: usize,
 ) -> Result<ParsedMultipart, WireCodecError> {
+    let parts = multipart_parts(content_type, body, max_files)?;
+    Ok(ParsedMultipart::of(parts, |_, payload| {
+        String::from_utf8_lossy(payload).into_owned()
+    }))
+}
+
+/// A part of a `multipart/form-data` payload, as it was sent.
+pub(crate) struct MultipartPart<'a> {
+    pub(crate) field_name: String,
+    /// What a file is called; none for a field.
+    file_name: Option<String>,
+    pub(crate) payload: &'a [u8],
+}
+
+/// The parts of a `multipart/form-data` payload, at most `max_files` of them files.
+pub(crate) fn multipart_parts<'a>(
+    content_type: &str,
+    body: &'a [u8],
+    max_files: usize,
+) -> Result<Vec<MultipartPart<'a>>, WireCodecError> {
     let boundary = extract_multipart_boundary(content_type).ok_or_else(|| {
         WireCodecError::InvalidMultipart("missing multipart/form-data boundary".to_string())
     })?;
 
     let delimiter = format!("--{boundary}").into_bytes();
-    let mut result = ParsedMultipart::default();
+    let mut parts = Vec::new();
+    let mut files = 0;
     let mut pos = find_subsequence(body, &delimiter, 0).ok_or_else(|| {
         WireCodecError::InvalidMultipart("opening boundary not found".to_string())
     })?;
@@ -983,26 +1024,22 @@ pub fn parse_multipart_form(
         let headers = String::from_utf8_lossy(header_bytes);
         let (field_name, file_name) = parse_content_disposition(&headers)?;
 
-        if let Some(fname) = file_name {
-            if result.files.len() >= max_files {
-                return Err(WireCodecError::TooLarge {
-                    max_bytes: max_files,
-                });
-            }
-            result.files.push(MultipartFile {
-                field_name,
-                file_name: fname,
-                bytes: payload.to_vec(),
+        files += usize::from(file_name.is_some());
+        if files > max_files {
+            return Err(WireCodecError::TooLarge {
+                max_bytes: max_files,
             });
-        } else {
-            let text = String::from_utf8_lossy(payload).into_owned();
-            result.fields.push((field_name, text));
         }
+        parts.push(MultipartPart {
+            field_name,
+            file_name,
+            payload,
+        });
 
         pos = next_delim;
     }
 
-    Ok(result)
+    Ok(parts)
 }
 
 /// The next `delimiter` at the start of a line, searching from `part_start`
