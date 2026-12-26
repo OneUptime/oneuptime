@@ -1,12 +1,13 @@
 //! Recurring maintenance templates over a real PostgreSQL (#18591): each event of a schedule is
 //! created once, together with the time its template waits for next, and one that cannot be
-//! created is tried again for as long as its work is not over.
+//! created is tried again for as long as its work is not over. A new template begins with its
+//! first event, so that one has to be ahead (#20593).
 
 use super::monitor_holds_pg::World;
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::UpdateBy;
+use ou_db_pg::{CreateBy, DbError, InteractionProps, UpdateBy};
 use ou_domain_incidents::domain_jobs::schedule_recurring_maintenance_events;
 use ou_testkit::or_skip;
 use ou_workers::execution::JobDeadline;
@@ -117,6 +118,23 @@ impl Planned {
 
     async fn sql(&self, sql: &'static str) -> TestResult {
         sqlx::raw_sql(sql).execute(&self.world.pool).await?;
+        Ok(())
+    }
+
+    /// Writes a template's first event, so far from now, past the server.
+    async fn move_first_event(&self, template: Uuid, first: First) -> TestResult {
+        let [created, starts, ends] = first.map(|from_now| self.now + from_now);
+        sqlx::query(
+            r#"UPDATE "ScheduledMaintenanceTemplate"
+               SET "firstEventScheduledAt" = $2, "firstEventStartsAt" = $3, "firstEventEndsAt" = $4
+               WHERE "_id" = $1"#,
+        )
+        .bind(template)
+        .bind(created)
+        .bind(starts)
+        .bind(ends)
+        .execute(&self.world.pool)
+        .await?;
         Ok(())
     }
 
@@ -349,5 +367,86 @@ async fn a_change_writes_the_next_time_of_a_template_only_where_it_moves() -> Te
     .await?;
     let same_time_zone = of_all(json!({ "timezone": "UTC" }));
     p.world.service.update_by(templates, same_time_zone).await?;
+    Ok(())
+}
+
+/// A new template as the page sends it, with its first event so far from now.
+fn new_template(p: &Planned, first: First, recurs: bool) -> Map<String, Value> {
+    let [created, starts, ends] = first.map(|from_now| (p.now + from_now).to_rfc3339());
+    object(json!({
+        "projectId": p.world.project,
+        "templateName": format!("Patches {}", Uuid::new_v4()),
+        "title": "Patches",
+        "isRecurringEvent": recurs,
+        "recurringInterval": every("Week"),
+        "timezone": "UTC",
+        "firstEventScheduledAt": created,
+        "firstEventStartsAt": starts,
+        "firstEventEndsAt": ends,
+    }))
+}
+
+#[tokio::test]
+async fn a_new_template_that_recurs_begins_with_a_first_event_that_is_ahead() -> TestResult {
+    let p = or_skip!(Planned::start().await?);
+    let templates = find_table(TEMPLATE).ok_or("no templates")?;
+    let minutes = |first: [i64; 3]| first.map(Duration::minutes);
+    let year = 365 * 24 * 60;
+    let (scheduled, start) = (
+        "Scheduled time should be in the future.",
+        "Start date should be in the future.",
+    );
+    let passed = [
+        // The minute it is as the form is filled in, for work that starts tonight.
+        (minutes([0, 120, 180]), scheduled),
+        (minutes([-60, 120, 180]), scheduled),
+        (minutes([-60, -30, 60]), start),
+        // Another year in one of the pickers, and in all.
+        (minutes([60, 120 - year, 180]), start),
+        (minutes([60 - year, 120 - year, 180 - year]), start),
+    ];
+    let writers = [p.world.owner(), InteractionProps::root()];
+    for (first, said) in passed {
+        for writer in &writers {
+            let create = CreateBy::new(new_template(&p, first, true), writer.clone());
+            let refusal = p.world.service.create_with(templates, create).await;
+            assert!(
+                matches!(&refusal, Err(DbError::BadData(words)) if words == said),
+                "{first:?}: {:?}",
+                refusal.map(|created| created.record)
+            );
+        }
+        // One that does not recur is kept with any times: it plans nothing by them.
+        let create = CreateBy::new(new_template(&p, first, false), p.world.owner());
+        let created = p.world.service.create_with(templates, create).await?;
+        let next = created.record.get("scheduleNextEventAt");
+        assert!(next.is_none_or(Value::is_null), "{first:?}: {next:?}");
+    }
+    // Over before it starts is what the times say of each other.
+    let create = CreateBy::new(
+        new_template(&p, minutes([60, 120, 180 - year]), true),
+        p.world.owner(),
+    );
+    let refusal = p.world.service.create_with(templates, create).await;
+    assert!(
+        matches!(&refusal, Err(DbError::BadData(words)) if words.contains("End")),
+        "{:?}",
+        refusal.map(|created| created.record)
+    );
+
+    let ahead = minutes([60, 120, 180]);
+    let create = CreateBy::new(new_template(&p, ahead, true), p.world.owner());
+    let created = p.world.service.create_with(templates, create).await?;
+    let id = created.record.get("_id").and_then(Value::as_str);
+    let template = Uuid::parse_str(id.ok_or("no ID")?)?;
+    assert_eq!(p.waits_for(template).await?, Some(ahead[0]));
+
+    // Once its first event is over, a change goes through, and the schedule goes on.
+    let nine_days_ago = today().map(|from_now| from_now - Duration::days(9));
+    p.move_first_event(template, nine_days_ago).await?;
+    let renamed = json!({ "title": "Security patches", "isRecurringEvent": true });
+    p.world.update(TEMPLATE, template, renamed).await?;
+    let next = nine_days_ago[0] + Duration::days(14);
+    assert_eq!(p.waits_for(template).await?, Some(next));
     Ok(())
 }
