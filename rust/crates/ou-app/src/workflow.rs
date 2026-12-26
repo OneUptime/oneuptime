@@ -1,7 +1,6 @@
 //! Workflow engine and HTTP API (`/workflow/*` and `/api/huntress/webhook/{secretkey}`),
-//! built on PostgreSQL (`PgWorkflowStore`, `PgWorkflowQueue`, `PgBaseModelStore`),
-//! Valkey in HA mode (`ValkeyApprovalStorage`) or shared PostgreSQL storage
-//! (`PgApprovalStorage`) in zero-Valkey mode, live outbound & domain integrations
+//! built on PostgreSQL (`PgWorkflowStore`, `PgWorkflowQueue`, `PgBaseModelStore`,
+//! `PgApprovalStorage`), live outbound & domain integrations
 //! (`LiveIntegrationBackend`, `ou-ai`, `ou-runbook`, On-Call paging, ClickHouse health
 //! verification), and the shared `PgAuthResolver`.
 
@@ -40,9 +39,9 @@ use ou_workflow::oauth2_token::{
 use ou_workflow::{
     ApprovalStorage, ApprovalStore, BaseModelStore, IrcTlsConnector, KitIrcTlsConnector,
     LiveIntegrationBackend, PgApprovalStorage, PgBaseModelStore, PgWorkflowQueue, PgWorkflowStore,
-    RunbookStartBackend, RunbookStartRequest, RunbookStartResult, ValkeyApprovalStorage,
-    WorkflowEngine, WorkflowEngineConfig, WorkflowEngineParts, WorkflowError, WorkflowQueue,
-    WorkflowState, WorkflowStore,
+    RunbookStartBackend, RunbookStartRequest, RunbookStartResult, WorkflowEngine,
+    WorkflowEngineConfig, WorkflowEngineParts, WorkflowError, WorkflowQueue, WorkflowState,
+    WorkflowStore,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -52,6 +51,7 @@ use uuid::Uuid;
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
 use crate::features::{Context, WiredParts, WiringParts};
+use crate::left_in_valkey::Approvals;
 
 mod ai_text;
 mod on_call_page;
@@ -134,11 +134,11 @@ fn build_parts(parts: WiringParts<'_>, ai_service: Arc<AiService>) -> WorkflowPa
     let model_store: Arc<dyn BaseModelStore> =
         Arc::new(PgBaseModelStore::new(pool.clone(), database.service()));
 
-    // Share approval state across HTTP routes and workers: Valkey in HA mode, or PostgreSQL
-    // (`ou_workflow_approvals`) in zero-Valkey mode so approvals raised by workers can always
-    // be answered over HTTP and survive restarts (#14457 Finding 6).
-    let approval_storage: Arc<dyn ApprovalStorage> = match &datastores.cache {
-        Some(valkey) => Arc::new(ValkeyApprovalStorage::new(valkey)),
+    // In PostgreSQL (`ou_workflow_approvals`) on every server, so an approval that a worker asks
+    // for can be given over HTTP (#14457 Finding 6), and neither a restart nor a Valkey that is
+    // emptied loses it (#18722).
+    let approval_storage: Arc<dyn ApprovalStorage> = match &datastores.left_in_valkey {
+        Some(left) => Arc::new(Approvals::new(Arc::clone(left))),
         None => Arc::new(PgApprovalStorage::new(pool.clone())),
     };
 
@@ -265,8 +265,7 @@ fn build_parts(parts: WiringParts<'_>, ai_service: Arc<AiService>) -> WorkflowPa
 }
 
 /// Builds the production [`WorkflowEngine`] on PostgreSQL (`PgWorkflowStore`,
-/// `PgWorkflowQueue`, `PgBaseModelStore`), Valkey (`ValkeyApprovalStorage`) or
-/// shared PostgreSQL (`PgApprovalStorage`), and [`LiveIntegrationBackend`],
+/// `PgWorkflowQueue`, `PgBaseModelStore`, [`Approvals`]) and [`LiveIntegrationBackend`],
 /// honoring `WORKFLOW_TIMEOUT_IN_MS`, `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`,
 /// `ALLOW_PRIVATE_NETWORK_WEBHOOKS`, and `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST`
 /// from the environment (`#14459` F8), its Page steps paging through the notification channels

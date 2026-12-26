@@ -8,7 +8,7 @@ use fred::prelude::KeysInterface;
 use ou_cache::testing::each_server_cache;
 use ou_cache::{
     AtomicCacheBackend, CacheBackend, CacheScript, CacheStructures, CopiedKey, CopiedValue,
-    DistributedLock, LocalCacheBackend, LockLease, ScriptAnswer,
+    DistributedLock, LocalCacheBackend, LockLease, ScriptAnswer, WholeValue,
 };
 use uuid::Uuid;
 
@@ -263,6 +263,15 @@ async fn a_valkey_takes_over_what_a_server_held_itself() -> TestResult {
     valkey.set(&key("known"), "new".to_string(), HOUR).await?;
 
     assert_eq!(valkey.take_over(server.changed()).await?, 7);
+    // Each can be read there as the server would write it down.
+    for name in ["text", "number", "hash", "set", "list", "stream", "scores"] {
+        let copy = server.written(vec![key(name)]).pop();
+        let copy = copy.and_then(|copy| copy.value).ok_or(name)?;
+        let (whole, left) = valkey.read_whole(&key(name)).await?.ok_or(name)?;
+        let held: WholeValue = serde_json::from_str(&copy.text)?;
+        assert_eq!(whole, held, "{name}");
+        assert!(left.is_some_and(|left| left <= HOUR), "{name}: {left:?}");
+    }
     let text = valkey.get(&key("text")).await?;
     assert_eq!(text.as_deref(), Some("é\n\""));
     assert_eq!(valkey.get(&key("known")).await?.as_deref(), Some("new"));
@@ -288,6 +297,16 @@ async fn a_valkey_takes_over_what_a_server_held_itself() -> TestResult {
     let left: i64 = valkey.client().pttl(key("hash")).await?;
     let hour = i64::try_from(HOUR.as_millis())?;
     assert!(left > hour - 60_000 && left <= hour, "{left}");
+
+    // One that does not expire is read as such.
+    let for_ever = key("for ever");
+    let _: () = valkey
+        .client()
+        .set(&for_ever, "a mark", None, None, false)
+        .await?;
+    let mark = WholeValue::Text("a mark".to_string());
+    assert_eq!(valkey.read_whole(&for_ever).await?, Some((mark, None)));
+    assert_eq!(valkey.read_whole(&key("never set")).await?, None);
 
     for name in cache.keys_starting_with(&start).await? {
         cache.delete(&name).await?;

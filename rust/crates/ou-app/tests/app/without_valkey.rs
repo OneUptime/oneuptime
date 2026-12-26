@@ -17,7 +17,7 @@ use ou_admin::telemetry_refusals::{TelemetryIngestRefusalsFleet, TelemetryIngest
 use ou_app::boot::{self, BootPolicy};
 use ou_app::features::{Composition, Routes};
 use ou_app::kept_keys::{copied_keys_start, KEPT_IN_POSTGRES};
-use ou_cache::{AtomicCacheBackend, CacheBackend, CacheStructures};
+use ou_cache::{CacheBackend, CacheStructures};
 use ou_db_ch::insert_refusals;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::ClickHouseError;
@@ -238,8 +238,8 @@ fn an_alert_answered_with_200_is_judged_by_the_server_that_starts_next() -> Test
 }
 
 /// What says that pages are under way is not in the memory of a server without Valkey, so the next
-/// server finishes what this one is killed in the middle of. One that was given a Valkey since
-/// goes on with it there (#17552).
+/// server finishes what this one is killed in the middle of, also one that was given a Valkey since
+/// (#17552).
 #[test]
 fn a_page_under_way_is_known_to_the_server_that_starts_next() -> TestResult {
     on_a_stack_of_its_own(|| async {
@@ -270,20 +270,15 @@ fn a_page_under_way_is_known_to_the_server_that_starts_next() -> TestResult {
         drop(next);
 
         let with_valkey = composition(&services, &[]).await?;
-        let Some(valkey) = with_valkey.datastores.cache.clone() else {
-            return Err("this server has no Valkey".into());
-        };
-        with_valkey
-            .datastores
-            .take_over_kept_values(&with_valkey.env)
-            .await;
+        assert!(with_valkey.datastores.cache.is_some());
         for key in &under_way {
-            assert_eq!(valkey.take(key).await?.as_ref(), Some(&run), "{key}");
+            let taken = with_valkey.datastores.atomic_cache().take(key).await?;
+            assert_eq!(taken.as_ref(), Some(&run), "{key}");
         }
         let without = server(&services, "default", "all").await?;
         for key in &under_way {
             let kept = without.datastores.cache_backend().get(key).await?;
-            assert_eq!(kept, None, "{key} is Valkey's now");
+            assert_eq!(kept, None, "{key} is taken");
         }
         Ok(())
     })

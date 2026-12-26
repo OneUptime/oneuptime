@@ -132,42 +132,76 @@ impl NodeWorkers {
     /// A Valkey that does not list its connections, as some managed ones, tells by the key a
     /// worker keeps there; one that does not answer tells of none.
     pub async fn running(&self) -> Option<BTreeSet<String>> {
-        let client = self.valkey.client();
-        let list = CustomCommand::new_static("CLIENT", ClusterHash::Random, false);
-        match client.custom::<String, _>(list, vec!["LIST"]).await {
-            Ok(connections) => {
-                node_releases(&connections, client.client_config().database.unwrap_or(0))
-            }
+        match self.connections().await {
+            Ok(connections) => node_releases(&connections, self.database()),
             Err(err) => {
                 debug!(error = %err, "Valkey does not list its connections");
-                let is_there: i64 = client.exists(NODE_WORKER_CHECK_KEY).await.unwrap_or(0);
-                (is_there > 0).then(BTreeSet::new)
+                let is_checked = self.keeps_a_check().await.unwrap_or(false);
+                is_checked.then(BTreeSet::new)
             }
         }
     }
+
+    /// Whether any server of such a release is connected now that works on a queue, whichever one:
+    /// BullMQ names its connection after that.
+    ///
+    /// # Errors
+    ///
+    /// When Valkey does not answer.
+    pub async fn any_server_runs(&self) -> Result<bool, fred::error::Error> {
+        match self.connections().await {
+            Ok(connections) => {
+                Ok(names_of(&connections, self.database()).any(|name| name.starts_with("bull:")))
+            }
+            Err(err) => {
+                debug!(error = %err, "Valkey does not list its connections");
+                self.keeps_a_check().await
+            }
+        }
+    }
+
+    fn database(&self) -> u8 {
+        let config = self.valkey.client().client_config();
+        config.database.unwrap_or(0)
+    }
+
+    async fn connections(&self) -> Result<String, fred::error::Error> {
+        let list = CustomCommand::new_static("CLIENT", ClusterHash::Random, false);
+        self.valkey.client().custom(list, vec!["LIST"]).await
+    }
+
+    /// Whether a worker checked for stalled jobs in the last half a minute.
+    async fn keeps_a_check(&self) -> Result<bool, fred::error::Error> {
+        let is_there: i64 = self.valkey.client().exists(NODE_WORKER_CHECK_KEY).await?;
+        Ok(is_there > 0)
+    }
 }
 
-/// The releases of the workers of Node's scheduled jobs among `connections` (`CLIENT LIST`'s
-/// answer) to `database`, or `None` where there is no such worker. BullMQ names a worker's
-/// connection after its queue, `bull:` and the name in base64, and `:w:` with the worker's own
-/// name, which is its release. Another database holds another installation's queues.
-fn node_releases(connections: &str, database: u8) -> Option<BTreeSet<String>> {
-    let workers = NODE_SCHEDULE_QUEUES.map(|queue| format!("bull:{}", BASE64.encode(queue)));
-    let mut releases = None;
-    for connection in connections.lines() {
+/// The names of `connections` (`CLIENT LIST`'s answer) to `database` that have one. Another
+/// database is another installation's.
+fn names_of(connections: &str, database: u8) -> impl Iterator<Item = &str> {
+    connections.lines().filter_map(move |connection| {
         let field = |name: &str| {
             connection
                 .split_whitespace()
                 .find_map(|field| field.strip_prefix(name)?.strip_prefix('='))
         };
-        let Some(name) = field("name") else {
-            continue;
-        };
+        let is_here = field("db").is_none_or(|db| db.parse() == Ok(database));
+        field("name").filter(|_| is_here)
+    })
+}
+
+/// The releases of the workers of Node's scheduled jobs among `connections` to `database`, or
+/// `None` where there is no such worker. BullMQ names a worker's connection after its queue,
+/// `bull:` and the name in base64, and `:w:` with the worker's own name, which is its release.
+fn node_releases(connections: &str, database: u8) -> Option<BTreeSet<String>> {
+    let workers = NODE_SCHEDULE_QUEUES.map(|queue| format!("bull:{}", BASE64.encode(queue)));
+    let mut releases = None;
+    for name in names_of(connections, database) {
         let (worker, release) = name
             .split_once(":w:")
             .map_or((name, None), |(worker, release)| (worker, Some(release)));
-        let is_here = field("db").is_none_or(|db| db.parse() == Ok(database));
-        if workers.iter().any(|named| named == worker) && is_here {
+        if workers.iter().any(|named| named == worker) {
             releases
                 .get_or_insert_with(BTreeSet::new)
                 .extend(release.map(str::to_owned));
@@ -205,5 +239,18 @@ mod tests {
         );
         // Older releases gave their workers no name.
         assert_eq!(releases(&[connection("bull:V29ya2Vy", 0)]), Some(vec![]));
+    }
+
+    #[test]
+    fn the_connections_to_this_installations_database_are_told_from_the_others() {
+        let connections = [
+            connection("bull:VGVsZW1ldHJ5:w:18.7.6", 0),
+            connection("", 0),
+            connection("bull:V29ya2Vy", 3),
+            "id=9 name=app db=0".to_owned(),
+        ]
+        .join("\n");
+        let names = Vec::from_iter(names_of(&connections, 0));
+        assert_eq!(names, ["bull:VGVsZW1ldHJ5:w:18.7.6", "", "app"]);
     }
 }

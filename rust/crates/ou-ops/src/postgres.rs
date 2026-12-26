@@ -16,8 +16,8 @@ use crate::settings::Environment;
 pub const CONTAINER_FOLDER: &str = "/var/lib/postgresql/data";
 
 /// What waits or runs in OneUptime's own queue, when each workflow with a schedule runs next, and
-/// what a server without Valkey keeps of its work under way. backup.sh and the Enterprise Edition's
-/// backups leave out the same tables.
+/// what the server keeps of its work under way. backup.sh and the Enterprise Edition's backups
+/// leave out the same tables.
 const QUEUE_TABLES: [&str; 10] = [
     "ou_jobs",
     "ou_job_dead_letters",

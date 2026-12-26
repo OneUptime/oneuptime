@@ -1,9 +1,14 @@
 //! Where approval requests are kept (Node's `WorkflowApprovalStorageBackend`).
 //!
+//! [`PgApprovalStorage`] keeps them in PostgreSQL: every server shares them, and
+//! neither a restart nor a Valkey that is emptied loses one.
+//!
 //! [`ValkeyApprovalStorage`] keeps them in Valkey, as Node's
-//! `RedisWorkflowApprovalStorageBackend` does: every replica shares them, and a
-//! restart keeps them. They are kept under Node's keys and in Node's shape, so a
-//! request made on any server, Node's or this one, can be decided on any other.
+//! `RedisWorkflowApprovalStorageBackend` does. It is there for the time in which
+//! servers of a Node release run beside this one, which look nowhere else.
+//!
+//! Both keep them under Node's keys and in Node's shape, so a request made on any
+//! server, Node's or this one, can be decided on any other.
 //! A request is kept as its JSON under `workflow-approval-<project>:<approval>`.
 //! Each project's pending requests are listed, newest first, as a JSON array
 //! under `workflow-approval-index-<project>`. A request is replaced only if it
@@ -17,6 +22,7 @@
 #[cfg(any(test, feature = "testkit"))]
 use std::collections::HashMap;
 use std::fmt::Debug;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use fred::prelude::*;
@@ -38,6 +44,20 @@ pub const INDEX_NAMESPACE: &str = "workflow-approval-index";
 const CAS_SET_IF_EQUAL_LUA: &str = "if redis.call('GET', KEYS[1]) == ARGV[1] then \
      redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]) return 1 \
      else return 0 end";
+
+const TAKE_REQUEST_OVER_SQL: &str = r#"
+    INSERT INTO "ou_workflow_approvals" AS kept ("key", "value", "expires_at")
+    VALUES ($1, $2, NOW() + make_interval(secs => $3))
+    ON CONFLICT ("key") DO UPDATE
+    SET "value" = EXCLUDED."value", "expires_at" = EXCLUDED."expires_at"
+    WHERE kept."expires_at" <= NOW()"#;
+
+const TAKE_LIST_OVER_SQL: &str = r#"
+    INSERT INTO "ou_workflow_approvals" AS kept ("key", "value", "expires_at")
+    VALUES ($1, $2, NOW() + make_interval(secs => $3))
+    ON CONFLICT ("key") DO UPDATE
+    SET "value" = EXCLUDED."value",
+        "expires_at" = GREATEST(kept."expires_at", EXCLUDED."expires_at")"#;
 
 /// What Node's cache says when it cannot be reached (`GlobalCache`'s
 /// `DatabaseNotConnectedException`, a 500).
@@ -109,6 +129,16 @@ pub fn record_key(project_id: &str, approval_id: &str) -> String {
     format!("{}:{}", project_key(project_id), js::js_trim(approval_id))
 }
 
+/// Where Valkey and PostgreSQL keep the request `approval_id` of `project_id`.
+pub fn request_key(project_id: &str, approval_id: &str) -> String {
+    format!("{CACHE_NAMESPACE}-{}", record_key(project_id, approval_id))
+}
+
+/// Where both keep the list of the project's pending requests.
+pub fn list_key(project_id: &str) -> String {
+    format!("{INDEX_NAMESPACE}-{}", project_key(project_id))
+}
+
 /// `parseApprovalRecord`: the request kept as `raw`, or none when `raw` is not one.
 fn parse_record(raw: Option<String>) -> Option<StoredApproval> {
     let raw = raw.filter(|raw| !raw.is_empty())?;
@@ -150,11 +180,6 @@ impl ValkeyApprovalStorage {
         Self {
             client: valkey.client().clone(),
         }
-    }
-
-    /// The key GlobalCache keeps `key` of `namespace` under (`formatKey`).
-    fn key(namespace: &str, key: &str) -> String {
-        format!("{namespace}-{key}")
     }
 
     /// The client, while it is connected: Node sends nothing on a cache that
@@ -211,7 +236,7 @@ impl ApprovalStorage for ValkeyApprovalStorage {
         project_id: &str,
         approval_id: &str,
     ) -> Result<Option<StoredApproval>, WorkflowError> {
-        let key = Self::key(CACHE_NAMESPACE, &record_key(project_id, approval_id));
+        let key = request_key(project_id, approval_id);
         Ok(parse_record(self.get_text(key).await?))
     }
 
@@ -220,8 +245,7 @@ impl ApprovalStorage for ValkeyApprovalStorage {
         record: &ApprovalRecord,
         ttl_seconds: u64,
     ) -> Result<(), WorkflowError> {
-        let key = record_key(&record.project_id, &record.approval_id);
-        let key = Self::key(CACHE_NAMESPACE, &key);
+        let key = request_key(&record.project_id, &record.approval_id);
         self.set_text(key, record_json(record), ttl_seconds).await
     }
 
@@ -233,7 +257,7 @@ impl ApprovalStorage for ValkeyApprovalStorage {
         next: &ApprovalRecord,
         ttl_seconds: u64,
     ) -> Result<bool, WorkflowError> {
-        let key = Self::key(CACHE_NAMESPACE, &record_key(project_id, approval_id));
+        let key = request_key(project_id, approval_id);
         let args = vec![
             expected_raw_json.to_string(),
             record_json(next),
@@ -248,7 +272,7 @@ impl ApprovalStorage for ValkeyApprovalStorage {
     }
 
     async fn get_pending_ids(&self, project_id: &str) -> Result<Vec<String>, WorkflowError> {
-        let key = Self::key(INDEX_NAMESPACE, &project_key(project_id));
+        let key = list_key(project_id);
         let Some(raw) = self.get_text(key).await?.filter(|raw| !raw.is_empty()) else {
             return Ok(Vec::new());
         };
@@ -261,7 +285,7 @@ impl ApprovalStorage for ValkeyApprovalStorage {
         approval_ids: &[String],
         ttl_seconds: u64,
     ) -> Result<(), WorkflowError> {
-        let key = Self::key(INDEX_NAMESPACE, &project_key(project_id));
+        let key = list_key(project_id);
         let ids = serde_json::Value::from(approval_ids.to_vec()).to_string();
         self.set_text(key, ids, ttl_seconds).await
     }
@@ -354,8 +378,39 @@ impl PgApprovalStorage {
         Self { pool }
     }
 
-    fn key(namespace: &str, key: &str) -> String {
-        format!("{namespace}-{key}")
+    /// Takes over the text that a Valkey held under `key`, a request or a project's list of them
+    /// (see the top of this file), where it had `left` to last. A request that is here stays. Of
+    /// two lists all requests stay listed, those of the Valkey's first.
+    pub async fn take_over(
+        &self,
+        key: &str,
+        value: &str,
+        left: Duration,
+    ) -> Result<(), WorkflowError> {
+        let is_list = ou_cache::is_in_namespace(key, INDEX_NAMESPACE);
+        let (sql, value) = if is_list {
+            let ids = |list: &str| serde_json::from_str::<Vec<String>>(list).unwrap_or_default();
+            let mut all = ids(value);
+            for id in ids(&self.get_value(key).await?.unwrap_or_default()) {
+                if !all.contains(&id) {
+                    all.push(id);
+                }
+            }
+            (TAKE_LIST_OVER_SQL, serde_json::Value::from(all).to_string())
+        } else {
+            (TAKE_REQUEST_OVER_SQL, value.to_string())
+        };
+        sqlx::query(sql)
+            .bind(key)
+            .bind(value)
+            .bind(left.as_secs_f64())
+            .execute(&self.pool)
+            .await
+            .map_err(|err| {
+                tracing::error!(%err, "PostgreSQL could not take a workflow approval over");
+                WorkflowError::Internal(format!("Workflow approval write failed: {err}"))
+            })?;
+        Ok(())
     }
 
     async fn get_value(&self, key: &str) -> Result<Option<String>, WorkflowError> {
@@ -405,7 +460,7 @@ impl ApprovalStorage for PgApprovalStorage {
         project_id: &str,
         approval_id: &str,
     ) -> Result<Option<StoredApproval>, WorkflowError> {
-        let key = Self::key(CACHE_NAMESPACE, &record_key(project_id, approval_id));
+        let key = request_key(project_id, approval_id);
         Ok(parse_record(self.get_value(&key).await?))
     }
 
@@ -414,10 +469,7 @@ impl ApprovalStorage for PgApprovalStorage {
         record: &ApprovalRecord,
         ttl_seconds: u64,
     ) -> Result<(), WorkflowError> {
-        let key = Self::key(
-            CACHE_NAMESPACE,
-            &record_key(&record.project_id, &record.approval_id),
-        );
+        let key = request_key(&record.project_id, &record.approval_id);
         self.put_value(&key, &record_json(record), ttl_seconds)
             .await
     }
@@ -430,7 +482,7 @@ impl ApprovalStorage for PgApprovalStorage {
         next: &ApprovalRecord,
         ttl_seconds: u64,
     ) -> Result<bool, WorkflowError> {
-        let key = Self::key(CACHE_NAMESPACE, &record_key(project_id, approval_id));
+        let key = request_key(project_id, approval_id);
         let ttl = ttl_seconds.max(1) as f64;
         let updated = sqlx::query(
             "UPDATE \"ou_workflow_approvals\" \
@@ -451,7 +503,7 @@ impl ApprovalStorage for PgApprovalStorage {
     }
 
     async fn get_pending_ids(&self, project_id: &str) -> Result<Vec<String>, WorkflowError> {
-        let key = Self::key(INDEX_NAMESPACE, &project_key(project_id));
+        let key = list_key(project_id);
         let Some(raw) = self.get_value(&key).await?.filter(|raw| !raw.is_empty()) else {
             return Ok(Vec::new());
         };
@@ -464,7 +516,7 @@ impl ApprovalStorage for PgApprovalStorage {
         approval_ids: &[String],
         ttl_seconds: u64,
     ) -> Result<(), WorkflowError> {
-        let key = Self::key(INDEX_NAMESPACE, &project_key(project_id));
+        let key = list_key(project_id);
         let ids = serde_json::Value::from(approval_ids.to_vec()).to_string();
         self.put_value(&key, &ids, ttl_seconds).await
     }

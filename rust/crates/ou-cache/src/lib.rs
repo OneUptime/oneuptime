@@ -8,6 +8,7 @@
 //! `Mutex` and `Semaphore`), on Valkey as Node keeps them, or in the process.
 
 mod copies;
+mod kept_outside;
 mod local_backend;
 mod outage;
 mod own_keys;
@@ -18,9 +19,10 @@ pub mod testing;
 mod tests;
 mod valkey_backend;
 
-pub use copies::{CopiedKey, CopiedValue};
+pub use copies::{CopiedKey, CopiedValue, WholeValue};
 /// What a script answers, as Valkey gives it.
 pub use fred::types::Value as ScriptAnswer;
+pub use kept_outside::KeptStore;
 pub use local_backend::*;
 pub use outage::LockWhileAwayToo;
 pub use own_keys::{OwnKeys, StreamEntry};
