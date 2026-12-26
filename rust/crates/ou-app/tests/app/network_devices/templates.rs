@@ -427,6 +427,78 @@ fn a_monitor_that_gets_another_template_keeps_what_is_its_own() -> TestResult {
     })
 }
 
+/// Issue #20534: an empty probe agreement asks for all probes, and a template may have no labels.
+/// Whatever brings them to a monitor brings that too, to one or to many, and counts them as synced.
+/// Without an interval in the template a monitor keeps its own.
+#[test]
+fn what_a_template_leaves_empty_reaches_its_monitors() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(api) = Api::open().await? else {
+            return Ok(());
+        };
+        let network = &api.network;
+        let first = api.template_with_everything("First").await?;
+        let empty = api.template("Empty", json!({})).await?;
+        let own = json!({
+            "minimumProbeAgreement": 1, "monitoringInterval": "*/10 * * * *",
+            "labels": [api.label("Payments").await?],
+        });
+        let mut monitors = Vec::new();
+        for address in ["10.62.0.1", "10.62.0.2", "10.62.0.3"] {
+            let device = network.device(address, json!({})).await?;
+            let steps = network
+                .device_steps(Some(device), "First", is_down())
+                .await?;
+            let monitor = json!({
+                "name": address, "monitorType": "Network Device", "monitorSteps": steps,
+                "monitorTemplateId": first,
+            });
+            let monitor = network.create("Monitor", with(monitor, own.clone()));
+            monitors.push(monitor.await?);
+        }
+        let mut of_empty = runs(Some(empty), "Empty", Some(("*/10 * * * *", 1)));
+        of_empty.3 = None;
+
+        // Linked, alone and with others, a monitor keeps its labels.
+        let link = format!("/monitor-template/{empty}/link-monitor/{}", monitors[0]);
+        api.post(&link, json!({ "applyTemplateSettings": true }))
+            .await?;
+        let others = json!({ "monitorIds": &monitors[1..] });
+        let change = api.moved_to(empty, others).await?;
+        assert_eq!(change["progress"]["changed"], 2, "{change}");
+        let own_labels = json!(["Payments"]);
+        for monitor in &monitors {
+            assert_eq!(api.runs(*monitor).await?, of_empty);
+            assert_eq!(api.own(*monitor).await?["labels"], own_labels);
+        }
+
+        network.update("Monitor", &monitors, own.clone()).await?;
+        let sync = format!("/monitor-template/{empty}/sync-to-linked-monitors");
+        let synced_all = json!({ "totalLinkedMonitors": 3, "syncedMonitors": 3 });
+        for (fields, labels) in [
+            (
+                json!(["monitoringInterval", "minimumProbeAgreement"]),
+                own_labels,
+            ),
+            (json!(["labels"]), json!([])),
+        ] {
+            let synced = api.post(&sync, json!({ "fields": fields })).await?;
+            assert_eq!(synced, synced_all, "{fields}");
+            for monitor in &monitors {
+                assert_eq!(api.runs(*monitor).await?, of_empty, "{fields}");
+                assert_eq!(api.own(*monitor).await?["labels"], labels, "{fields}");
+            }
+        }
+
+        network.update("Monitor", &monitors[..1], own).await?;
+        let sync = format!("/monitor-template/{empty}/sync-to-monitor/{}", monitors[0]);
+        api.post(&sync, json!({})).await?;
+        assert_eq!(api.runs(monitors[0]).await?, of_empty);
+        assert_eq!(api.own(monitors[0]).await?["labels"], json!([]));
+        Ok(())
+    })
+}
+
 /// Issues #17362 and #17366: a network alert policy that gets another template moves its monitors
 /// there. They stay its own and keep what is theirs. One that a person unlinked or linked to
 /// another template is that person's: the policy neither changes, pauses nor deletes it, and gives
