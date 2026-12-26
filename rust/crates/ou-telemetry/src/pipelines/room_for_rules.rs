@@ -28,16 +28,49 @@ pub(super) const LONGEST_FOR_A_RECORD: Duration = Duration::from_secs(10);
 /// How much rules read before the time is looked at again.
 const BYTES_AT_ONCE: usize = 64 * 1024;
 
+/// The time that a project's rules have for all that they read.
+#[derive(Debug)]
+pub(super) struct TimeToRead {
+    time: WorkTime,
+    is_over: bool,
+    /// How much is read until the time is looked at again.
+    until_next_look: usize,
+}
+
+impl TimeToRead {
+    pub(super) fn of(longest: Duration) -> Self {
+        Self {
+            time: WorkTime::up_to(longest),
+            is_over: false,
+            until_next_look: 0,
+        }
+    }
+
+    /// Whether there is time for a rule to read `bytes` more.
+    pub(super) fn is_left_for(&mut self, bytes: usize) -> bool {
+        let read = bytes.saturating_add(BYTES_BESIDES);
+        if let Some(until_next_look) = self.until_next_look.checked_sub(read) {
+            self.until_next_look = until_next_look;
+        } else {
+            self.until_next_look = BYTES_AT_ONCE;
+            self.is_over = self.is_over || self.time.is_over();
+        }
+        !self.is_over
+    }
+
+    /// Whether there was none left for something.
+    pub(super) fn is_over(&self) -> bool {
+        self.is_over
+    }
+}
+
 /// What a project's rules may still add to a record, and the time they have for it.
 #[derive(Debug)]
 pub(super) struct RoomForRules {
     left: usize,
-    time: WorkTime,
-    is_over: bool,
-    /// How many times the record is read between two looks at the time.
-    readings_at_once: usize,
-    /// How many of these are left.
-    readings: usize,
+    /// What the texts of the record take.
+    texts: usize,
+    time: TimeToRead,
     is_held_back: bool,
 }
 
@@ -52,24 +85,17 @@ impl RoomForRules {
         let record = RECORD_BYTES.saturating_add(texts);
         Self {
             left: record.saturating_mul(TIMES_A_RECORD).min(MOST_ADDED_BYTES),
-            time: WorkTime::up_to(longest),
-            is_over: false,
-            readings_at_once: BYTES_AT_ONCE / texts.saturating_add(BYTES_BESIDES),
-            readings: 0,
+            texts,
+            time: TimeToRead::of(longest),
             is_held_back: false,
         }
     }
 
     /// Whether there is time to read the record once more.
     pub(super) fn has_time(&mut self) -> bool {
-        if let Some(left) = self.readings.checked_sub(1) {
-            self.readings = left;
-        } else {
-            self.readings = self.readings_at_once;
-            self.is_over = self.is_over || self.time.is_over();
-        }
-        self.is_held_back |= self.is_over;
-        !self.is_over
+        let has_time = self.time.is_left_for(self.texts);
+        self.is_held_back |= !has_time;
+        has_time
     }
 
     /// Whether `filter` takes `row`. None does any more once there is no time.

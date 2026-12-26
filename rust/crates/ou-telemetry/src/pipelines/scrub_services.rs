@@ -40,6 +40,71 @@ pub fn replay_scrub_rules(
         .collect()
 }
 
+/// A project's rules as they read the values of a session replay, one after the other. They have a
+/// limited time for all of it.
+pub struct ReplayReader<'a> {
+    rules: &'a [CompiledScrubRule],
+    project_id: &'a str,
+    secret: &'a str,
+    time: TimeToRead,
+}
+
+impl std::fmt::Debug for ReplayReader<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReplayReader")
+            .field("rules", &self.rules.len())
+            .field("project_id", &self.project_id)
+            .field("time", &self.time)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> ReplayReader<'a> {
+    /// The rules of `project_id`, with the `secret` that a Hash rule's tokens are made with. What
+    /// this thread reads with them from now on may take as long as a record of the telemetry.
+    pub fn new(rules: &'a [CompiledScrubRule], project_id: &'a str, secret: &'a str) -> Self {
+        Self::for_up_to(LONGEST_FOR_A_RECORD, rules, project_id, secret)
+    }
+
+    /// As [`Self::new`], with `longest` for it.
+    pub fn for_up_to(
+        longest: Duration,
+        rules: &'a [CompiledScrubRule],
+        project_id: &'a str,
+        secret: &'a str,
+    ) -> Self {
+        Self {
+            rules,
+            project_id,
+            secret,
+            time: TimeToRead::of(longest),
+        }
+    }
+
+    /// Whether every rule had time for each of the values so far.
+    pub fn had_time(&self) -> bool {
+        !self.time.is_over()
+    }
+
+    /// [`scrub_replay_tags`], if there is time for it.
+    pub fn tags(
+        &mut self,
+        tags: &BTreeMap<String, String>,
+        rum_application_id: &str,
+    ) -> BTreeMap<String, String> {
+        if !self.time.is_left_for(usize::MAX) {
+            return tags.clone();
+        }
+        scrub_replay_tags(
+            tags,
+            self.rules,
+            self.project_id,
+            rum_application_id,
+            self.secret,
+        )
+    }
+}
+
 /// The keys a value is read under, one for each set of types they name (`keysReadApart`,
 /// #11501): a pattern rule reads a value under a key by the types the key names, and a Custom
 /// rule alike under any, so a field's `name="phone"` and `type="tel"` read it alike - once.
@@ -76,10 +141,9 @@ pub fn scrub_replay_text(
     value: &str,
     key: Option<&str>,
     also_keys: &[String],
-    rules: &[CompiledScrubRule],
-    project_id: &str,
-    secret: &str,
+    reader: &mut ReplayReader<'_>,
 ) -> ReplayValueScrub {
+    let (rules, project_id, secret) = (reader.rules, reader.project_id, reader.secret);
     let mut outcome = ReplayValueScrub::default();
     if value.is_empty() {
         return outcome;
@@ -101,6 +165,9 @@ pub fn scrub_replay_text(
             ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys
         )
     }) {
+        if !reader.time.is_left_for(result.len()) {
+            break;
+        }
         let scrubbed = scrub_value_under_keys(
             &result,
             &read_under,
@@ -132,14 +199,16 @@ pub fn scrub_replay_value_for_key(
     key: &str,
     value: &str,
     also_keys: &[String],
-    rules: &[CompiledScrubRule],
-    project_id: &str,
-    secret: &str,
+    reader: &mut ReplayReader<'_>,
 ) -> ReplayValueScrub {
+    let (rules, project_id, secret) = (reader.rules, reader.project_id, reader.secret);
     for compiled in rules
         .iter()
         .filter(|compiled| compiled.rule.pattern_type == ScrubPatternType::SensitiveKeys)
     {
+        if !reader.time.is_left_for(key.len()) {
+            break;
+        }
         let Some(regex) = compiled.regex.as_ref() else {
             continue;
         };
@@ -156,7 +225,7 @@ pub fn scrub_replay_value_for_key(
             };
         }
     }
-    scrub_replay_text(value, Some(key), also_keys, rules, project_id, secret)
+    scrub_replay_text(value, Some(key), also_keys, reader)
 }
 
 /// A number under `key` in a session replay recording, as a log rule reads one
@@ -169,10 +238,9 @@ pub fn scrub_replay_value_for_key(
 pub fn scrub_replay_number(
     key: &str,
     number: &serde_json::Number,
-    rules: &[CompiledScrubRule],
-    project_id: &str,
-    secret: &str,
+    reader: &mut ReplayReader<'_>,
 ) -> (Option<String>, u64) {
+    let (rules, project_id, secret) = (reader.rules, reader.project_id, reader.secret);
     if number.as_f64().is_none_or(|value| !value.is_finite()) {
         return (None, 0);
     }
@@ -181,6 +249,9 @@ pub fn scrub_replay_number(
     let mut changes = 0u64;
     let mut hidden = HiddenInRecord::of(text.len(), false);
     for compiled in rules {
+        if !reader.time.is_left_for(result.len()) {
+            break;
+        }
         match compiled.rule.pattern_type {
             ScrubPatternType::NamedKeys => {}
             ScrubPatternType::SensitiveKeys => {
@@ -1247,16 +1318,17 @@ mod tests {
             "rum-app-1",
         );
         assert_eq!(filtered.len(), 5);
+        let mut reader = ReplayReader::new(&filtered, "proj-1", "sec");
 
         // replay_keys_read_apart deduplicates keys naming identical data types.
         let apart = replay_keys_read_apart(&["phone", "tel", "", "email", "ssn"]);
         assert!(apart.len() >= 2);
 
         // Empty and oversized values.
-        let empty = scrub_replay_text("", None, &[], &filtered, "proj-1", "sec");
+        let empty = scrub_replay_text("", None, &[], &mut reader);
         assert_eq!(empty, ReplayValueScrub::default());
         let big = "a".repeat(MAX_REPLAY_SCANNED_TEXT_UNITS + 10);
-        let oversized = scrub_replay_text(&big, None, &[], &filtered, "proj-1", "sec");
+        let oversized = scrub_replay_text(&big, None, &[], &mut reader);
         assert!(oversized.is_oversized);
 
         // Email in free text & phone under key/also_keys.
@@ -1264,9 +1336,7 @@ mod tests {
             "contact alice@example.com now",
             Some("comment"),
             &[],
-            &filtered,
-            "proj-1",
-            "sec",
+            &mut reader,
         );
         assert_eq!(email_res.changes, 1);
         assert!(email_res
@@ -1278,15 +1348,12 @@ mod tests {
             "415-555-0199",
             Some("value"),
             &["data-phone".to_string()],
-            &filtered,
-            "proj-1",
-            "sec",
+            &mut reader,
         );
         assert!(phone_res.changes >= 1);
 
         // scrub_replay_value_for_key hits SensitiveKeys by key or also_keys, else delegates.
-        let by_key =
-            scrub_replay_value_for_key("user_password", "hunter2", &[], &filtered, "proj-1", "sec");
+        let by_key = scrub_replay_value_for_key("user_password", "hunter2", &[], &mut reader);
         assert_eq!(by_key.changes, 1);
         assert_ne!(by_key.scrubbed.as_deref(), Some("hunter2"));
 
@@ -1294,32 +1361,27 @@ mod tests {
             "value",
             "tok-xyz",
             &["auth_token".to_string()],
-            &filtered,
-            "proj-1",
-            "sec",
+            &mut reader,
         );
         assert_eq!(by_also.changes, 1);
 
-        let delegated =
-            scrub_replay_value_for_key("note", "bob@example.com", &[], &filtered, "proj-1", "sec");
+        let delegated = scrub_replay_value_for_key("note", "bob@example.com", &[], &mut reader);
         assert_eq!(delegated.changes, 1);
 
         // scrub_replay_number: phone under phone key, custom under matching vs non-matching key,
         // sensitive key with sensitive digits, and unchanged normal number.
         let phone_num = serde_json::Number::from(4_155_550_199_u64);
-        let (scrubbed_phone, ch_phone) =
-            scrub_replay_number("phone", &phone_num, &filtered, "proj-1", "sec");
+        let (scrubbed_phone, ch_phone) = scrub_replay_number("phone", &phone_num, &mut reader);
         assert!(scrubbed_phone.is_some() && ch_phone >= 1);
 
         let pin_num = serde_json::Number::from(123_456_u64);
-        let (scrubbed_pin, ch_pin) =
-            scrub_replay_number("pin_code", &pin_num, &filtered, "proj-1", "sec");
+        let (scrubbed_pin, ch_pin) = scrub_replay_number("pin_code", &pin_num, &mut reader);
         assert!(scrubbed_pin.is_some() && ch_pin >= 1);
-        let (unmatched_pin, _) = scrub_replay_number("count", &pin_num, &filtered, "proj-1", "sec");
+        let (unmatched_pin, _) = scrub_replay_number("count", &pin_num, &mut reader);
         assert!(unmatched_pin.is_none());
 
         let ssn_num = serde_json::Number::from(123_456_789_u64);
-        let _ = scrub_replay_number("user_ssn_secret", &ssn_num, &filtered, "proj-1", "sec");
+        let _ = scrub_replay_number("user_ssn_secret", &ssn_num, &mut reader);
 
         // scrub_replay_tags: empty tags/rules shortcut + scrubbing named/email/sensitive keys.
         let empty_tags = BTreeMap::new();
@@ -1335,5 +1397,29 @@ mod tests {
 
         assert!(is_sensitive_attribute_key("api_secret_key"));
         assert!(!is_sensitive_attribute_key("http.method"));
+    }
+
+    #[test]
+    fn rules_that_have_no_time_leave_a_recording_unread_and_say_so() {
+        let email = mk_rule(
+            "r-email",
+            ScrubPatternType::Email,
+            ScrubActionType::Redact,
+            None,
+            None,
+            vec![],
+        );
+        let rules = replay_scrub_rules(vec![email], "rum-app-1");
+        let tags = BTreeMap::from([("contact".to_string(), "alice@example.com".to_string())]);
+        for (longest, has_time) in [(LONGEST_FOR_A_RECORD, true), (Duration::ZERO, false)] {
+            let mut reader = ReplayReader::for_up_to(longest, &rules, "proj-1", "sec");
+            let text = scrub_replay_value_for_key("note", "alice@example.com", &[], &mut reader);
+            assert_eq!(text.scrubbed.is_some(), has_time);
+            assert_eq!(reader.had_time(), has_time);
+
+            let mut reader = ReplayReader::for_up_to(longest, &rules, "proj-1", "sec");
+            assert_eq!(reader.tags(&tags, "rum-app-1") != tags, has_time);
+            assert_eq!(reader.had_time(), has_time);
+        }
     }
 }
