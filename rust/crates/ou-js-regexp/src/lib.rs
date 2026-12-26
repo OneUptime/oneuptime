@@ -14,7 +14,7 @@ mod tries;
 mod visits;
 mod walk;
 
-use automaton::Automaton;
+use automaton::{Automaton, Reading};
 use backtrack::BacktrackRegex;
 use linear::{char_after, LinearReader};
 use ou_js_values::utf16::utf16_len;
@@ -26,7 +26,7 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock, Weak};
 use visits::Visits;
-use walk::Walker;
+use walk::{Walker, Walking};
 
 /// Why a pattern does not compile, or why its matches in a text are not told.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -83,25 +83,52 @@ struct Automata {
 }
 
 impl Automata {
+    /// Looks for matches in one text.
+    fn search(&self) -> Search<'_> {
+        let many = self.many_groups.as_ref();
+        Search {
+            automata: self,
+            regex: self.regex.reading(),
+            finds: many.map(|many| many.finds.reading()),
+            walking: None,
+        }
+    }
+}
+
+/// An expression that is looked for in one text. What its automata worked out for a match is there
+/// for the next one.
+struct Search<'a> {
+    automata: &'a Automata,
+    regex: Reading<'a>,
+    /// The expression without its groups, when it has many.
+    finds: Option<Reading<'a>>,
+    walking: Option<Walking<'a>>,
+}
+
+impl Search<'_> {
     /// Where the first match from `from` on is, or only one that starts there when `anchored`.
     fn find(
-        &self,
+        &mut self,
         text: &str,
         from: usize,
         anchored: bool,
         visits: &mut Visits,
     ) -> Result<Option<(usize, usize)>, PatternError> {
-        let many = self.many_groups.as_ref();
-        let regex = many.map_or(&self.regex, |many| &many.finds);
-        let find = || {
-            let found = regex.find(&searched(text, from..text.len(), anchored));
+        let automata = self.automata;
+        let many = automata.many_groups.as_ref();
+        let regex = many.map_or(&automata.regex, |many| &many.finds);
+        let reading = self.finds.as_mut().unwrap_or(&mut self.regex);
+        let mut find = || {
+            let found = reading.find(&searched(text, from..text.len(), anchored));
             found.map(|found| (found.start(), found.end()))
         };
         if visits.in_one_go(regex.steps(), text.len() - from) {
             return Ok(find());
         }
-        if let Some(walker) = self.walker.get_or_init(|| self.parsed.walker()) {
-            return walker.find(text, from, anchored, visits);
+        let walker = automata.walker.get_or_init(|| automata.parsed.walker());
+        if let Some(walker) = walker {
+            let walking = self.walking.get_or_insert_with(|| walker.walking());
+            return walking.find(text, from, anchored, visits);
         }
         // Only a list of thousands of words has no walker. `regex-automata` reads a text once for
         // all of them, and knows of a match by the longest word's length after it.
@@ -114,43 +141,48 @@ impl Automata {
 
     /// The same match, and where its groups are.
     fn groups(
-        &self,
+        &mut self,
         text: &str,
         from: usize,
         anchored: bool,
         visits: &mut Visits,
     ) -> Result<Option<MatchGroups>, PatternError> {
-        let steps = self.regex.steps();
+        let automata = self.automata;
+        let steps = automata.regex.steps();
         // `regex-automata` says where a match starts, and then only the reader what is JavaScript's.
-        let is_ours = self.repeats_nothing || self.repeats_groups;
-        let in_one_go = !is_ours && self.many_groups.is_none();
+        let is_ours = automata.repeats_nothing || automata.repeats_groups;
+        let in_one_go = !is_ours && automata.many_groups.is_none();
         if in_one_go && visits.in_one_go(steps, text.len() - from) {
             return Ok(self.known_groups(text, from..text.len(), anchored));
         }
         let Some((start, end)) = self.find(text, from, anchored, visits)? else {
             return Ok(None);
         };
-        if self.parsed.group_count == 0 && !self.repeats_nothing {
+        if automata.parsed.group_count == 0 && !automata.repeats_nothing {
             return Ok(Some(vec![Some((start, end))]));
         }
-        let many = self.many_groups.as_ref();
+        let many = automata.many_groups.as_ref();
         let is_long = many.is_some_and(|many| end - start >= many.long);
         if !is_ours && !is_long && visits.in_one_go(steps, end - start) {
             return Ok(self.known_groups(text, start..end, true));
         }
-        match self.reader.get_or_init(|| self.parsed.reader()) {
+        let reader = automata.reader.get_or_init(|| automata.parsed.reader());
+        match reader {
             Some(reader) => reader.match_at(text, start, visits),
-            None => self.parsed.match_within(text, start, true, visits),
+            None => automata.parsed.match_within(text, start, true, visits),
         }
     }
-}
 
-impl Automata {
     /// The match in this part of the text and its groups, as `regex-automata` finds them: it does not
     /// know a last group in a part that is there no times.
-    fn known_groups(&self, text: &str, part: Range<usize>, anchored: bool) -> Option<MatchGroups> {
+    fn known_groups(
+        &mut self,
+        text: &str,
+        part: Range<usize>,
+        anchored: bool,
+    ) -> Option<MatchGroups> {
         let mut groups = self.regex.groups(&searched(text, part, anchored))?;
-        groups.resize(self.parsed.group_count + 1, None);
+        groups.resize(self.automata.parsed.group_count + 1, None);
         Some(groups)
     }
 }
@@ -332,7 +364,7 @@ impl JsRegExp {
         anchored: bool,
         visits: &mut Visits,
     ) -> Result<Option<RegExpMatch>, PatternError> {
-        let groups = self.groups_at(text, byte_offset, anchored, visits)?;
+        let groups = self.groups_at(&mut self.search(), text, byte_offset, anchored, visits)?;
         Ok(groups.and_then(|groups| self.match_of(text, &groups, (0, 0))))
     }
 
@@ -363,10 +395,19 @@ impl JsRegExp {
         })
     }
 
+    /// Looks for matches in one text; none of an expression that is tried one way after the other.
+    fn search(&self) -> Option<Search<'_>> {
+        match self.matcher.as_ref() {
+            CompiledMatcher::Automata(automata) => Some(automata.search()),
+            CompiledMatcher::Backtrack(_) => None,
+        }
+    }
+
     /// Where the first match from `byte_offset` on and its groups are, or only a match that starts
     /// there when `anchored`.
     fn groups_at(
         &self,
+        search: &mut Option<Search<'_>>,
         text: &str,
         byte_offset: usize,
         anchored: bool,
@@ -375,11 +416,10 @@ impl JsRegExp {
         if byte_offset > text.len() {
             return Ok(None);
         }
-        match self.matcher.as_ref() {
-            CompiledMatcher::Automata(automata) => {
-                automata.groups(text, byte_offset, anchored, visits)
-            }
-            CompiledMatcher::Backtrack(parsed) => {
+        match search {
+            Some(search) => search.groups(text, byte_offset, anchored, visits),
+            None => {
+                let parsed = self.matcher.parsed();
                 parsed.match_within(text, byte_offset, anchored, visits)
             }
         }
@@ -420,9 +460,10 @@ impl JsRegExp {
             return Ok(ranges);
         };
         let mut visits = Visits::of_text(text);
+        let mut search = automata.search();
         let mut next = Some(0);
         while let Some(from) = next {
-            let Some((start, end)) = automata.find(text, from, false, &mut visits)? else {
+            let Some((start, end)) = search.find(text, from, false, &mut visits)? else {
                 break;
             };
             ranges.push((start, end));
@@ -442,7 +483,7 @@ impl JsRegExp {
         let mut visits = Visits::of_text(text);
         let parsed = match self.matcher.as_ref() {
             CompiledMatcher::Automata(automata) if !automata.repeats_groups => {
-                return automata.groups(text, 0, false, &mut visits);
+                return automata.search().groups(text, 0, false, &mut visits);
             }
             matcher => matcher.parsed(),
         };
@@ -477,6 +518,7 @@ impl JsRegExp {
     fn matches<'a>(&'a self, text: &'a str, visits: Visits) -> Matches<'a> {
         Matches {
             regex: self,
+            search: self.search(),
             text,
             next: Some(0),
             counted: (0, 0),
@@ -509,6 +551,7 @@ fn after_match(text: &str, start: usize, end: usize) -> Option<usize> {
 /// The matches of an expression in a text, from left to right.
 struct Matches<'a> {
     regex: &'a JsRegExp,
+    search: Option<Search<'a>>,
     text: &'a str,
     /// Where the next one is looked for, in bytes; none after the last.
     next: Option<usize>,
@@ -524,7 +567,8 @@ impl Matches<'_> {
             return Ok(None);
         };
         let (regex, text) = (self.regex, self.text);
-        let Some(groups) = regex.groups_at(text, from, regex.sticky, &mut self.visits)? else {
+        let (search, visits) = (&mut self.search, &mut self.visits);
+        let Some(groups) = regex.groups_at(search, text, from, regex.sticky, visits)? else {
             return Ok(None);
         };
         let found = regex.match_of(text, &groups, self.counted);
@@ -750,15 +794,16 @@ mod tests {
                 continue;
             };
             let walker = automata.parsed.walker().ok_or("it has too many steps")?;
+            let (mut reading, mut walking) = (automata.regex.reading(), walker.walking());
             let name = format!("/{pattern}/{flags} in {text:?}");
             // With a limit and without, from every place, and only there.
             for from in (0..=text.len()).filter(|&from| text.is_char_boundary(from)) {
                 for anchored in [false, true] {
                     let searched = searched(&text, from..text.len(), anchored);
-                    let found = automata.regex.find(&searched);
+                    let found = reading.find(&searched);
                     let found = found.map(|found| (found.start(), found.end()));
                     for mut visits in [Visits::of_the_server(), Visits::of_text(&text)] {
-                        let walked = walker.find(&text, from, anchored, &mut visits)?;
+                        let walked = walking.find(&text, from, anchored, &mut visits)?;
                         assert_eq!(walked, found, "{name} from {from}, only there: {anchored}");
                     }
                 }
@@ -770,7 +815,7 @@ mod tests {
             let mut visits = Visits::of_text(&text);
             let (mut ranges, mut next) = (Vec::new(), Some(0));
             while let Some(from) = next {
-                let Some((start, end)) = walker.find(&text, from, false, &mut visits)? else {
+                let Some((start, end)) = walking.find(&text, from, false, &mut visits)? else {
                     break;
                 };
                 ranges.push((start, end));
