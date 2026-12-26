@@ -33,6 +33,7 @@ use url::Url;
 
 mod collector;
 mod engines;
+mod readings;
 mod services;
 
 pub use collector::*;
@@ -71,9 +72,6 @@ pub const CORRECTION_READS_PER_TICK: usize = 12;
 
 /// Default engine HTTP timeout (120 seconds, matching Node `HttpClient.ts:9`).
 pub const COST_ENGINE_HTTP_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// Maximum time to hold an incomplete Kubecost hour before shipping anyway (3 hours).
-pub const KUBECOST_INCOMPLETE_MAX_HOLD: Duration = Duration::from_secs(3 * 3600);
 
 /// Configuration for [`K8sCostCollector`].
 #[derive(Clone)]
@@ -985,41 +983,21 @@ impl CostEngineClient {
         }))
     }
 
-    /// Queries Kubecost's `/model/clusters/status` (best-effort) for `lastCollectedTime`.
-    pub async fn fetch_cluster_last_collected_time(&self) -> Option<DateTime<Utc>> {
-        let url = format!("{}/model/clusters/status", self.base_url);
-        let resp = self.http.get(&url).send().await.ok()?;
-        if !resp.status().is_success() {
+    /// What the engine answers at an address that not every engine has. A Kubecost has them below
+    /// `/model`.
+    async fn data(&self, name: &str, query: &[(&str, &str)]) -> Option<Value> {
+        let below = match self.engine_kind() {
+            Some("Kubecost") => "/model",
+            _ => "",
+        };
+        let request = self.http.get(format!("{}{below}/{name}", self.base_url));
+        let answer = request.query(query).send().await.ok()?;
+        if !answer.status().is_success() {
             return None;
         }
-        let body: Value = resp.json().await.ok()?;
-        parse_kubecost_last_collected(&body)
+        let mut body: Value = answer.json().await.ok()?;
+        Some(body.get_mut("data")?.take()).filter(|data| !data.is_null())
     }
-}
-
-/// Extracts the most recent `lastCollectedTime` from Kubecost `/model/clusters/status`.
-pub fn parse_kubecost_last_collected(body: &Value) -> Option<DateTime<Utc>> {
-    let mut latest: Option<DateTime<Utc>> = None;
-    let mut inspect = |item: &Value| {
-        for key in ["lastCollectedTime", "lastUpdated", "end"] {
-            if let Some(raw) = item.get(key).and_then(Value::as_str) {
-                if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
-                    let utc = dt.with_timezone(&Utc);
-                    latest = Some(latest.map_or(utc, |prev| prev.max(utc)));
-                }
-            }
-        }
-    };
-    if let Some(arr) = body.get("data").and_then(Value::as_array) {
-        for item in arr {
-            inspect(item);
-        }
-    } else if let Some(obj) = body.get("data").and_then(Value::as_object) {
-        for item in obj.values() {
-            inspect(item);
-        }
-    }
-    latest
 }
 
 /// Ships chunked gzipped cost allocation payloads to `POST <url>/telemetry/kubernetes-cost/ingest`.
