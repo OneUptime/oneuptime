@@ -725,7 +725,7 @@ export default class Service extends BaseModel {
     required: false,
     title: "Metric Cardinality Budget",
     description:
-      "Max number of distinct metric series this service may emit per metric. When exceeded, the highest-cardinality attribute is auto-bucketed. Null inherits the project default.",
+      "Not enforced: OneUptime does not limit how many series a service sends of one metric. Use metric pipeline rules to remove an attribute that has too many values, or to drop a metric.",
   })
   public metricCardinalityBudget?: number = undefined;
 
@@ -762,7 +762,7 @@ export default class Service extends BaseModel {
     required: false,
     title: "Metric Downsampling Retention (days per tier)",
     description:
-      "Per-tier retention override (raw, 1m, 5m, 1h, 1d) in days. Null fields inherit the project default.",
+      "Not enforced: every resolution of this service's metrics (raw, 1m, 5m, 1h, 1d) is kept equally long. Use Telemetry Data Retention Overrides or Retain Telemetry Data For Days to set how long.",
   })
   public metricDownsamplingRetentionDays?: MetricDownsamplingRetentionDays =
     undefined;
