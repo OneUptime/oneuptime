@@ -97,7 +97,7 @@ pub(super) fn read_session_ids(
 
 /// How many rows the request asks for (`readLimitFromBody`): `usual` when it does not say, and
 /// never more than `most`.
-pub(super) fn read_limit(
+pub(crate) fn read_limit(
     body: &Map<String, Value>,
     usual: u32,
     most: u32,

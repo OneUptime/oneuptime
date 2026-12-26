@@ -1,7 +1,6 @@
 //! Product Analytics overview (summary/trend/breakdown) and people endpoints.
 
 use super::*;
-use ou_model_hooks::js;
 
 const SESSION_PAGES_SQL: &str = "if(empty(paPages), [''], paPages)";
 
@@ -294,12 +293,7 @@ pub async fn rum_pa_summary(
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let pa = prepare_pa(&st, &h, raw_body).await?;
-    let dormant_days = pa
-        .body
-        .get("dormantAfterDays")
-        .and_then(Value::as_i64)
-        .filter(|d| matches!(d, 7 | 14 | 30 | 60 | 90))
-        .unwrap_or(30);
+    let dormant_days = question::dormant_after_days(&pa.body)?;
     let now = Utc::now();
     let dormant_before = now - ChronoDuration::days(dormant_days);
     let span = pa.end - pa.start;
@@ -337,7 +331,7 @@ pub async fn rum_pa_trend(
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let pa = prepare_pa(&st, &h, raw_body).await?;
-    let time_zone = resolve_pa_timezone(&pa.body)?;
+    let time_zone = question::time_zone(&pa.body)?;
     let db = st.client.database();
 
     let monthly_lookback = PRODUCT_ANALYTICS_MONTHLY_WINDOW_DAYS - 1;
@@ -537,32 +531,21 @@ pub async fn rum_pa_breakdown(
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let pa = prepare_pa(&st, &h, raw_body).await?;
-    let dimension = pa
-        .body
-        .get("dimension")
-        .or_else(|| pa.body.get("by"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("deviceType");
-
-    let (canonical_dim, select_dim, is_page, is_entry_page) = match dimension {
-        "deviceType" => ("deviceType", "max(deviceType)", false, false),
-        "browser" | "browserName" => ("browser", "max(browserName)", false, false),
-        "operatingSystem" | "osName" => ("operatingSystem", "max(osName)", false, false),
-        "country" | "countryCode" => ("country", "max(countryCode)", false, false),
-        "appVersion" => ("appVersion", "max(appVersion)", false, false),
-        "entryPage" => ("entryPage", "max(entryPage)", false, true),
-        "page" => ("page", "groupUniqArrayArray(pages)", true, false),
-        other => {
-            return Err(AnalyticsApiError::BadData(format!(
-                "Unsupported product analytics breakdown dimension: {other}"
-            )));
-        }
+    let dimension = question::dimension(&pa.body)?;
+    let is_page = dimension == "page";
+    let is_entry_page = dimension == "entryPage";
+    let select_dim = match dimension {
+        "browser" => "max(browserName)",
+        "operatingSystem" => "max(osName)",
+        "country" => "max(countryCode)",
+        "appVersion" => "max(appVersion)",
+        "entryPage" => "max(entryPage)",
+        "page" => "groupUniqArrayArray(pages)",
+        _ => "max(deviceType)",
     };
 
     let db = st.client.database();
-    let limit = PRODUCT_ANALYTICS_BREAKDOWN_LIMIT;
+    let limit = PRODUCT_ANALYTICS_BREAKDOWN_LIMIT as usize;
     let col_alias = if is_page {
         format!("{select_dim} AS paPages")
     } else {
@@ -682,7 +665,7 @@ pub async fn rum_pa_breakdown(
     Ok((
         StatusCode::OK,
         Json(json!({
-            "dimension": canonical_dim,
+            "dimension": dimension,
             "rows": items,
             "hasMore": has_more,
             "totalUsers": total_users,
@@ -692,19 +675,6 @@ pub async fn rum_pa_breakdown(
         .into_response())
 }
 
-/// What the people are searched for; empty when they are not.
-fn read_people_search(body: &Map<String, Value>) -> Result<String, AnalyticsApiError> {
-    match body.get("search") {
-        None | Some(Value::Null) => Ok(String::new()),
-        Some(Value::String(text)) if js::length(text) <= PRODUCT_ANALYTICS_SEARCH_MAX_LENGTH => {
-            Ok(text.trim().to_string())
-        }
-        _ => Err(AnalyticsApiError::BadData(format!(
-            "search must be text of at most {PRODUCT_ANALYTICS_SEARCH_MAX_LENGTH} characters."
-        ))),
-    }
-}
-
 /// `POST /telemetry/rum/product-analytics/people`
 pub async fn rum_pa_people(
     State(st): State<Arc<AnalyticsApiState>>,
@@ -712,30 +682,11 @@ pub async fn rum_pa_people(
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let pa = prepare_pa(&st, &h, raw_body).await?;
-    let filter = pa
-        .body
-        .get("filter")
-        .and_then(Value::as_str)
-        .unwrap_or("active");
-    let search = read_people_search(&pa.body)?;
-    let dormant_days = pa
-        .body
-        .get("dormantAfterDays")
-        .and_then(Value::as_i64)
-        .filter(|d| matches!(d, 7 | 14 | 30 | 60 | 90))
-        .unwrap_or(30);
-    let limit = pa
-        .body
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(50)
-        .clamp(1, 200) as usize;
-    let offset = pa
-        .body
-        .get("offset")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        .min(10_000);
+    let filter = question::people_filter(&pa.body)?;
+    let search = question::people_search(&pa.body)?;
+    let dormant_days = question::dormant_after_days(&pa.body)?;
+    let limit = read_limit(&pa.body, 50, 200)? as usize;
+    let offset = question::offset(&pa.body)?;
 
     let include_label = pa.reader.can_read_identity(&st, &pa.application).await?;
     if !search.is_empty() && !include_label {
@@ -961,38 +912,22 @@ pub async fn rum_pa_person(
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let pa = prepare_pa(&st, &h, raw_body).await?;
-    let person_key = pa
-        .body
-        .get("personKey")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AnalyticsApiError::BadData("personKey is required".to_string()))?
-        .to_string();
-    let limit = pa
-        .body
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(50)
-        .clamp(1, 200) as usize;
-    let offset = pa
-        .body
-        .get("offset")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        .min(10_000);
+    let question::Person {
+        key: person_key,
+        id,
+        is_identified,
+    } = question::person(&pa.body)?;
+    let limit = read_limit(&pa.body, 50, 200)? as usize;
+    let offset = question::offset(&pa.body)?;
     let include_label = pa.reader.can_read_identity(&st, &pa.application).await?;
     let db = st.client.database();
     let now = Utc::now();
 
-    let (kind, id) = if let Some(rest) = person_key.strip_prefix("u:") {
-        ("identified", rest.to_string())
-    } else if let Some(rest) = person_key.strip_prefix("v:") {
-        ("visitor", rest.to_string())
+    let kind = if is_identified {
+        "identified"
     } else {
-        ("visitor", person_key.clone())
+        "visitor"
     };
-    let is_identified = kind == "identified";
 
     let append_sessions_of_person = |stmt: &mut Statement, columns: &[&str]| {
         let id_clone = id.clone();
@@ -1180,29 +1115,4 @@ pub async fn rum_pa_person(
         })),
     )
         .into_response())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Issue #18799: the search box of the page takes 200 characters of any script, counted as
-    /// JavaScript counts them.
-    #[test]
-    fn people_are_searched_for_with_what_the_box_lets_in() {
-        let search = |text: Value| {
-            let body = Map::from_iter([("search".to_string(), text)]);
-            read_people_search(&body).ok()
-        };
-        for character in ["a", "\u{0436}", "\u{3042}"] {
-            let longest = character.repeat(200);
-            assert_eq!(search(json!(longest)), Some(longest));
-            assert_eq!(search(json!(character.repeat(201))), None);
-        }
-        assert!(search(json!("\u{1f600}".repeat(100))).is_some());
-        assert_eq!(search(json!("\u{1f600}".repeat(101))), None);
-        assert_eq!(search(json!(" kim ")).as_deref(), Some("kim"));
-        assert_eq!(search(Value::Null).as_deref(), Some(""));
-        assert_eq!(search(json!(7)), None);
-    }
 }
