@@ -119,6 +119,7 @@ mod slack_uninstall_pg;
 mod sms_or_call_auto_recharge;
 mod smtp_egress;
 mod subscriber_preview_pg;
+mod summary_schedule_pg;
 mod teams_bot_tokens;
 mod teams_cards;
 mod teams_client;
