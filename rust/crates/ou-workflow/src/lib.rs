@@ -134,8 +134,8 @@ pub use redaction::{
     WORKFLOW_LOG_REDACTED_VALUE,
 };
 pub use run_queue::{
-    count_30d_workflow_runs, workflow_quota_cache_key, workflow_quota_cache_ttl, PgRunQueue,
-    QueuedRun, RunQueueError, RunRequest, WorkflowQuotaCache,
+    count_30d_workflow_runs, run_id_of, workflow_quota_cache_key, workflow_quota_cache_ttl,
+    PgRunQueue, QueuedRun, RunQueueError, RunRequest, WorkflowQuotaCache,
     DEFAULT_WORKFLOW_QUOTA_CACHE_TTL_SECONDS, WORKFLOW_QUOTA_CACHE_TTL_ENV,
     WORKFLOW_QUOTA_KEY_PREFIX, WORKFLOW_RUN_JOB_NAME,
 };

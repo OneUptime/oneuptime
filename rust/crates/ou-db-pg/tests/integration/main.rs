@@ -13,6 +13,7 @@ mod copied_values;
 mod deeply_nested_json;
 mod deleted_resource_limits;
 mod empty_values;
+mod encrypted_columns;
 mod explicit_nulls;
 mod file_references;
 mod join_tables;

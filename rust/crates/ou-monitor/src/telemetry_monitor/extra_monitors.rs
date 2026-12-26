@@ -26,123 +26,15 @@ use crate::records::{steps_of_row, MessageKey};
 use crate::waiting_messages::{id_of_message, MessagePlace};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use fred::interfaces::{ClientLike, KeysInterface, LuaInterface};
-use fred::types::{Expiration, SetOptions};
-use ou_cache::{AtomicCacheBackend, CacheBackend};
-use ou_config::EnvSource;
-use ou_db_pg::PlanType;
-use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
+use ou_jobs::JobError;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
-use ou_workers::queues::QueueName;
+use ou_workflow::{run_id_of, PgRunQueue, RunRequest};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
-
-/// Key prefix matching Node's `QueueWorkflow.WORKFLOW_QUOTA_KEY_PREFIX` and
-/// `ou-workflow/src/run_queue.rs::WORKFLOW_QUOTA_KEY_PREFIX`.
-const WORKFLOW_QUOTA_KEY_PREFIX: &str = "oneuptime:workflow:quota:30d:";
-const DEFAULT_WORKFLOW_QUOTA_CACHE_TTL_SECONDS: u64 = 300;
-const WORKFLOW_QUOTA_CACHE_TTL_ENV: &str = "WORKFLOW_QUOTA_CACHE_TTL_SECONDS";
-const SUBSCRIPTION_UNPAID_REFUSAL: &str = "Workflow cannot run because subscription is unpaid.";
-const INCREMENT_IF_EXISTS_LUA: &str =
-    "if redis.call('EXISTS', KEYS[1]) == 1 then return redis.call('INCR', KEYS[1]) end return -1";
-
-/// Subscription plan mapping (`SUBSCRIPTION_PLAN_*`) used by incoming-email workflow
-/// quota enforcement (`SubscriptionPlan.from_env`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkflowSubscriptionPlan {
-    pub name: String,
-    pub monthly_plan_id: String,
-    pub yearly_plan_id: String,
-}
-
-impl WorkflowSubscriptionPlan {
-    fn from_env<I: IntoIterator<Item = (String, String)>>(vars: I) -> Vec<Self> {
-        let mut plans: Vec<(i64, Self)> = vars
-            .into_iter()
-            .filter(|(name, _)| name.starts_with("SUBSCRIPTION_PLAN_"))
-            .map(|(_, value)| {
-                let parts: Vec<&str> = value.split(',').collect();
-                let part = |at: usize| parts.get(at).copied().unwrap_or_default().to_string();
-                let order = part(5).trim().parse::<i64>().unwrap_or_default();
-                (
-                    order,
-                    Self {
-                        name: part(0),
-                        monthly_plan_id: part(1),
-                        yearly_plan_id: part(2),
-                    },
-                )
-            })
-            .collect();
-        plans.sort_by_key(|(order, _)| *order);
-        plans.into_iter().map(|(_, plan)| plan).collect()
-    }
-}
-
-#[derive(Clone)]
-struct WorkflowEmailQuotaCache {
-    reader: Arc<dyn CacheBackend>,
-    atomic: Arc<dyn AtomicCacheBackend>,
-    ttl: Duration,
-}
-
-impl std::fmt::Debug for WorkflowEmailQuotaCache {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WorkflowEmailQuotaCache")
-            .field("ttl", &self.ttl)
-            .finish_non_exhaustive()
-    }
-}
-
-/// How many workflow runs a project on `plan` may execute in any rolling 30-day window
-/// (`WorkflowPlan` in `Common/Types/Workflow/WorkflowPlan.ts`).
-fn workflow_runs_allowed(plan: PlanType) -> i64 {
-    match plan {
-        PlanType::Free => 0,
-        PlanType::Growth => 500,
-        PlanType::Scale => 2000,
-        PlanType::Enterprise => 9_999_999,
-    }
-}
-
-/// `SubscriptionStatusUtil.isSubscriptionActive`: null/empty, or Stripe active/trialing/past_due.
-fn is_subscription_active(status: Option<&str>) -> bool {
-    match status {
-        None | Some("") => true,
-        Some(s) => matches!(s, "active" | "trialing" | "past_due"),
-    }
-}
-
-fn workflow_quota_cache_ttl() -> Duration {
-    let env = EnvSource::from_process_env().unwrap_or_default();
-    let mut warnings = Vec::new();
-    let secs = env.parse_int(
-        WORKFLOW_QUOTA_CACHE_TTL_ENV,
-        DEFAULT_WORKFLOW_QUOTA_CACHE_TTL_SECONDS as i64,
-        Some(0),
-        None,
-        &mut warnings,
-    );
-    for warning in &warnings {
-        tracing::warn!(key = %warning.key, "{}", warning.message);
-    }
-    Duration::from_secs(u64::try_from(secs).unwrap_or(DEFAULT_WORKFLOW_QUOTA_CACHE_TTL_SECONDS))
-}
-
-fn workflow_quota_cache_key(project_id: Uuid) -> String {
-    format!("{WORKFLOW_QUOTA_KEY_PREFIX}{project_id}")
-}
-
-enum WorkflowEmailPlanOutcome {
-    Allow { plan: Option<PlanType> },
-    Refuse { refusal: String },
-    Drop,
-}
 
 // ============================================================================
 // Server Monitor & Incoming Email Ingest Jobs + CheckOnlineStatus + Probe Status
@@ -274,15 +166,14 @@ fn address_of(data: &Value) -> Option<&str> {
     text_in(data, "customLocalPart").or_else(|| text_in(data, "secretKey"))
 }
 
-/// Processes queued Incoming Email monitor reports on `MonitorIngest`.
+/// Processes the emails queued on `MonitorIngest`: judges those to a monitor, and starts the
+/// workflow of those to a workflow.
 #[derive(Debug, Clone)]
 pub struct IncomingEmailIngestJob {
     evaluator: PgMonitorEvaluator,
     keys: MonitorKeys,
     inbound_domain: Option<String>,
-    billing_enabled_override: Option<bool>,
-    subscription_plans: Option<Vec<WorkflowSubscriptionPlan>>,
-    quota_cache_override: Option<WorkflowEmailQuotaCache>,
+    workflow_runs: Option<Arc<PgRunQueue>>,
 }
 
 impl IncomingEmailIngestJob {
@@ -292,9 +183,7 @@ impl IncomingEmailIngestJob {
             evaluator,
             keys,
             inbound_domain: None,
-            billing_enabled_override: None,
-            subscription_plans: None,
-            quota_cache_override: None,
+            workflow_runs: None,
         }
     }
 
@@ -307,32 +196,11 @@ impl IncomingEmailIngestJob {
         self
     }
 
-    /// Configures explicit billing enforcement and subscription plans (primarily for tests
-    /// or callers that pre-load `SUBSCRIPTION_PLAN_*` outside process environment).
+    /// Starts the runs of the workflows that emails are sent to with `runs`, as every other trigger
+    /// does. Without it such an email fails.
     #[must_use]
-    pub fn with_billing_config(
-        mut self,
-        billing_enabled: bool,
-        plans: Vec<WorkflowSubscriptionPlan>,
-    ) -> Self {
-        self.billing_enabled_override = Some(billing_enabled);
-        self.subscription_plans = Some(plans);
-        self
-    }
-
-    /// Attaches an explicit 30-day workflow quota cache backend and TTL.
-    #[must_use]
-    pub fn with_workflow_quota_cache(
-        mut self,
-        reader: Arc<dyn CacheBackend>,
-        atomic: Arc<dyn AtomicCacheBackend>,
-        ttl: Duration,
-    ) -> Self {
-        self.quota_cache_override = Some(WorkflowEmailQuotaCache {
-            reader,
-            atomic,
-            ttl,
-        });
+    pub fn with_workflow_runs(mut self, runs: Arc<PgRunQueue>) -> Self {
+        self.workflow_runs = Some(runs);
         self
     }
 
@@ -491,209 +359,15 @@ fn incoming_email_request(
 }
 
 impl IncomingEmailIngestJob {
-    async fn count_30d_workflow_runs_pg(&self, project_id: Uuid) -> Result<i64, sqlx::Error> {
-        sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "WorkflowLog"
-               WHERE "projectId" = $1
-                 AND "createdAt" BETWEEN now() - interval '30 days' AND now()
-                 AND "workflowStatus" NOT IN ('Workflow Count Exceeded', 'Not Scheduled')
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .fetch_one(self.evaluator.pool())
-        .await
-    }
-
-    async fn get_or_count_30d_workflow_runs(&self, project_id: Uuid) -> Result<i64, sqlx::Error> {
-        let key = workflow_quota_cache_key(project_id);
-        let (override_cache, ttl) = match &self.quota_cache_override {
-            Some(c) => (Some((&c.reader, &c.atomic)), c.ttl),
-            None => (None, workflow_quota_cache_ttl()),
-        };
-
-        if !ttl.is_zero() {
-            if let Some((reader, _)) = override_cache {
-                if let Ok(Some(raw)) = reader.get(&key).await {
-                    if let Ok(parsed) = raw.trim().parse::<i64>() {
-                        if parsed >= 0 {
-                            return Ok(parsed);
-                        }
-                    }
-                }
-            } else if let Some((reader, _)) = self.evaluator.quota_cache_backends() {
-                if let Ok(Some(raw)) = reader.get(&key).await {
-                    if let Ok(parsed) = raw.trim().parse::<i64>() {
-                        if parsed >= 0 {
-                            return Ok(parsed);
-                        }
-                    }
-                }
-            } else if let Some(valkey) = self.evaluator.valkey_client() {
-                if valkey.is_connected() {
-                    if let Ok(Some(raw)) = valkey.get::<Option<String>, _>(&key).await {
-                        if let Ok(parsed) = raw.trim().parse::<i64>() {
-                            if parsed >= 0 {
-                                return Ok(parsed);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        let count = self.count_30d_workflow_runs_pg(project_id).await?;
-
-        if !ttl.is_zero() {
-            if let Some((_, atomic)) = override_cache {
-                let _ = atomic.set_if_absent(&key, count.to_string(), ttl).await;
-            } else if let Some((_, atomic)) = self.evaluator.quota_cache_backends() {
-                let _ = atomic.set_if_absent(&key, count.to_string(), ttl).await;
-            } else if let Some(valkey) = self.evaluator.valkey_client() {
-                if valkey.is_connected() {
-                    let secs = i64::try_from(ttl.as_secs()).unwrap_or(300).max(1);
-                    let _: Result<(), _> = valkey
-                        .set(
-                            &key,
-                            count.to_string(),
-                            Some(Expiration::EX(secs)),
-                            Some(SetOptions::NX),
-                            false,
-                        )
-                        .await;
-                }
-            }
-        }
-
-        Ok(count)
-    }
-
-    async fn increment_workflow_quota_cache(&self, project_id: Uuid) {
-        let key = workflow_quota_cache_key(project_id);
-        let (override_cache, ttl) = match &self.quota_cache_override {
-            Some(c) => (Some(&c.atomic), c.ttl),
-            None => (None, workflow_quota_cache_ttl()),
-        };
-        if ttl.is_zero() {
-            return;
-        }
-        if let Some(atomic) = override_cache {
-            let _ = atomic.increment_if_exists(&key).await;
-        } else if let Some((_, atomic)) = self.evaluator.quota_cache_backends() {
-            let _ = atomic.increment_if_exists(&key).await;
-        } else if let Some(valkey) = self.evaluator.valkey_client() {
-            if valkey.is_connected() {
-                let _: Result<i64, _> = valkey
-                    .eval(INCREMENT_IF_EXISTS_LUA, vec![key], Vec::<String>::new())
-                    .await;
-            }
-        }
-    }
-
-    async fn check_workflow_plan(
-        &self,
-        project_id: Uuid,
-    ) -> Result<WorkflowEmailPlanOutcome, IngestError> {
-        let billing_enabled = self
-            .billing_enabled_override
-            .unwrap_or_else(|| self.evaluator.is_billing_enabled());
-        if !billing_enabled {
-            return Ok(WorkflowEmailPlanOutcome::Allow { plan: None });
-        }
-
-        let row: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-            r#"SELECT "paymentProviderPlanId", "paymentProviderSubscriptionStatus",
-                      "paymentProviderMeteredSubscriptionStatus"
-               FROM "Project"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .fetch_optional(self.evaluator.pool())
-        .await
-        .map_err(|e| IngestError::Retry(format!("failed to read project billing plan: {e}")))?;
-
-        let Some((plan_id, sub_status, metered_status)) = row else {
-            tracing::debug!(
-                project_id = %project_id,
-                "project missing while delivering incoming workflow email; ignoring"
-            );
-            return Ok(WorkflowEmailPlanOutcome::Drop);
-        };
-
-        let plan_id = plan_id.unwrap_or_default();
-        if plan_id.trim().is_empty() {
-            tracing::debug!(
-                project_id = %project_id,
-                "project has no billing plan configured for workflow email delivery; ignoring"
-            );
-            return Ok(WorkflowEmailPlanOutcome::Drop);
-        }
-
-        let env_plans;
-        let plans: &[WorkflowSubscriptionPlan] = match &self.subscription_plans {
-            Some(configured) => configured.as_slice(),
-            None => {
-                env_plans = WorkflowSubscriptionPlan::from_env(std::env::vars());
-                env_plans.as_slice()
-            }
-        };
-        let Some(plan) = plans
-            .iter()
-            .find(|p| p.monthly_plan_id == plan_id || p.yearly_plan_id == plan_id)
-            .and_then(|p| PlanType::parse(&p.name))
-        else {
-            tracing::debug!(
-                project_id = %project_id,
-                "project plan ID is not recognized for workflow email delivery; ignoring"
-            );
-            return Ok(WorkflowEmailPlanOutcome::Drop);
-        };
-
-        if !is_subscription_active(sub_status.as_deref())
-            || !is_subscription_active(metered_status.as_deref())
-        {
-            return Ok(WorkflowEmailPlanOutcome::Refuse {
-                refusal: SUBSCRIPTION_UNPAID_REFUSAL.to_string(),
-            });
-        }
-
-        let allowed = workflow_runs_allowed(plan);
-        if allowed == 0 {
-            return Ok(WorkflowEmailPlanOutcome::Refuse {
-                refusal: format!(
-                    "Workflows do not run on the {} plan. Upgrade to the {} plan or above to run them.",
-                    plan.as_str(),
-                    PlanType::Growth.as_str()
-                ),
-            });
-        }
-
-        let ran = self
-            .get_or_count_30d_workflow_runs(project_id)
-            .await
-            .map_err(|e| IngestError::Retry(format!("failed to count 30d workflow runs: {e}")))?;
-        if ran >= allowed {
-            return Ok(WorkflowEmailPlanOutcome::Refuse {
-                refusal: format!(
-                    "Workflow cannot run because it already ran {ran} in the last 30 days. Your current plan limit is {allowed}"
-                ),
-            });
-        }
-
-        Ok(WorkflowEmailPlanOutcome::Allow { plan: Some(plan) })
-    }
-
-    /// Delivers an email addressed to `workflow-<secretKey>@...` by enforcing project
-    /// billing plan / unpaid-subscription / 30-day quota guards, creating a `WorkflowLog`
-    /// row (`Scheduled` or `Workflow Count Exceeded`), incrementing the 30-day quota cache,
-    /// and enqueuing a `Workflow:Run` job onto `QueueName::Workflow`, masking the bearer
-    /// `workflow_secret_key` everywhere in the payload
-    /// (`IncomingEmailWorkflowDelivery.ts` + `QueueWorkflow.addWorkflowToQueue`).
+    /// Starts the workflow whose address, `workflow-<key>@...`, an email was sent to, if it still
+    /// waits for emails: once, however often the email's job is tried. What its run is handed does
+    /// not show the key (`IncomingEmailWorkflowDelivery.ts`).
     async fn deliver_workflow_email(
         &self,
         workflow_secret_key: &str,
         data: &Value,
     ) -> Result<(), IngestError> {
-        let Some(wf) = self
+        let Some(workflow) = self
             .keys
             .find_workflow_by_incoming_email_key(workflow_secret_key)
             .await
@@ -702,100 +376,43 @@ impl IncomingEmailIngestJob {
             tracing::debug!("incoming email addressed to unknown workflow key; ignoring");
             return Ok(());
         };
-        if wf.trigger_id.as_deref() != Some("incoming-email")
-            || wf.is_archived
-            || !wf.is_enabled
-            || wf.is_project_blocked
+        if workflow.trigger_id.as_deref() != Some("incoming-email")
+            || workflow.is_archived
+            || !workflow.is_enabled
+            || workflow.is_project_blocked
         {
             tracing::debug!(
-                workflow_id = %wf.workflow_id,
+                workflow_id = %workflow.workflow_id,
                 "workflow cannot accept incoming email (wrong trigger, archived, disabled, or blocked)"
             );
             return Ok(());
         }
+        let runs = self.workflow_runs.as_ref().ok_or_else(|| {
+            IngestError::Retry("This process cannot start an email's workflow.".to_string())
+        })?;
 
-        let now = Utc::now();
-        let email = build_workflow_trigger_email(data, workflow_secret_key, now);
-        let log_id = Uuid::new_v4();
-        let trigger_values_text = email.to_string();
-        let can_run_again = trigger_values_text.encode_utf16().count() <= 1024 * 1024;
-        let time_prefix = now.format("%b %-d, %Y, %H:%M:%S UTC");
-
-        let plan = match self.check_workflow_plan(wf.project_id).await? {
-            WorkflowEmailPlanOutcome::Drop => return Ok(()),
-            WorkflowEmailPlanOutcome::Refuse { refusal } => {
-                let refusal_log = format!("{time_prefix}: {refusal}");
-                sqlx::query(
-                    r#"INSERT INTO "WorkflowLog"
-                           ("_id", "version", "projectId", "workflowId", "workflowStatus", "isTestRun",
-                            "canRunAgain", "triggerValues", "logs", "createdAt", "updatedAt")
-                       VALUES ($1, 1, $2, $3, 'Workflow Count Exceeded', false, $4, $5, $6, $7, $7)"#,
-                )
-                .bind(log_id)
-                .bind(wf.project_id)
-                .bind(wf.workflow_id)
-                .bind(can_run_again)
-                .bind(can_run_again.then_some(trigger_values_text))
-                .bind(&refusal_log)
-                .bind(now)
-                .execute(self.evaluator.pool())
-                .await
-                .map_err(|e| {
-                    IngestError::Retry(format!("failed to create refused WorkflowLog: {e}"))
-                })?;
-                return Ok(());
-            }
-            WorkflowEmailPlanOutcome::Allow { plan } => plan,
+        let workflow_id = workflow.workflow_id.to_string();
+        // The ingest wrote into it when it came, which tells it from the same email sent again.
+        let message = id_of_message(workflow_secret_key, data);
+        let run_id = run_id_of(&["incoming-email", &workflow_id, &message]);
+        let email = build_workflow_trigger_email(data, workflow_secret_key, Utc::now());
+        let run = RunRequest {
+            workflow_id,
+            return_values: match email {
+                Value::Object(values) => values,
+                _ => Map::new(),
+            },
         };
-
-        let log_line = format!("{time_prefix}: Workflow {} Scheduled.", wf.workflow_id);
-
-        sqlx::query(
-            r#"INSERT INTO "WorkflowLog"
-                   ("_id", "version", "projectId", "workflowId", "workflowStatus", "isTestRun",
-                    "canRunAgain", "triggerValues", "logs", "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, $3, 'Scheduled', false, $4, $5, $6, $7, $7)"#,
-        )
-        .bind(log_id)
-        .bind(wf.project_id)
-        .bind(wf.workflow_id)
-        .bind(can_run_again)
-        .bind(can_run_again.then_some(trigger_values_text))
-        .bind(&log_line)
-        .bind(now)
-        .execute(self.evaluator.pool())
-        .await
-        .map_err(|e| IngestError::Retry(format!("failed to create WorkflowLog: {e}")))?;
-
-        if plan.is_some_and(|p| workflow_runs_allowed(p) > 0) {
-            self.increment_workflow_quota_cache(wf.project_id).await;
+        match runs.add_run_to_queue(&run_id, run).await {
+            Ok(_) => Ok(()),
+            Err(error) if error.is_refusal() => {
+                tracing::debug!(workflow_id = %workflow.workflow_id, "{error}");
+                Ok(())
+            }
+            Err(error) => Err(IngestError::Retry(format!(
+                "An email's workflow could not be started: {error}"
+            ))),
         }
-
-        let queue = PgJobQueue::new(self.evaluator.pool().clone());
-        let wf_queue = QueueName::Workflow;
-        let mut job = EnqueueJob::new(
-            wf_queue.as_str(),
-            json!({
-                "jobName": "Workflow:Run",
-                "isScheduledRun": false,
-                "dueAt": now.to_rfc3339(),
-                "data": {
-                    "data": email,
-                    "workflowLogId": log_id.to_string(),
-                    "workflowId": wf.workflow_id.to_string(),
-                    "callChain": [],
-                    "runOnlyComponentId": Value::Null,
-                    "isResume": false,
-                },
-            }),
-        );
-        job.max_attempts = wf_queue.policy().retry.max_attempts;
-        job.idempotency_key = Some(log_id.to_string());
-        queue
-            .enqueue(&job)
-            .await
-            .map_err(|e| IngestError::Retry(format!("failed to enqueue workflow run: {e}")))?;
-        Ok(())
     }
 }
 
