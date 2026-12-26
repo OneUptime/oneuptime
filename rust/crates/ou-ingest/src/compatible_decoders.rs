@@ -160,9 +160,19 @@ struct RawPromSeries {
     metadata: Option<PromMetadata>,
 }
 
-/// Returns true when the HTTP `Content-Type` requests Prometheus Remote Write 2.0.
-pub fn is_prometheus_v2_content_type(content_type: &str) -> bool {
-    content_type.contains("io.prometheus.write.v2.Request")
+/// Whether a request with this `Content-Type` is remote write 2.0, not 1.0, which names its
+/// message or none. `None` for a message that is not read (Node's `versionOf`).
+pub fn is_prometheus_v2(content_type: &str) -> Option<bool> {
+    let proto = content_type.split(';').skip(1).find_map(|parameter| {
+        let (name, value) = parameter.split_once('=')?;
+        let is_proto = name.trim().eq_ignore_ascii_case("proto");
+        is_proto.then(|| value.trim().trim_matches('"'))
+    });
+    match proto {
+        None | Some("prometheus.WriteRequest") => Some(false),
+        Some("io.prometheus.write.v2.Request") => Some(true),
+        Some(_) => None,
+    }
 }
 
 /// Decodes Prometheus Remote Write 1.0 or 2.0 protobuf bytes into a typed [`DecodedPrometheusWrite`].
@@ -1023,10 +1033,19 @@ mod tests {
 
     #[test]
     fn decodes_prometheus_v1_metrics_metadata_exemplars_native_histograms_and_refusals() {
-        assert!(is_prometheus_v2_content_type(
-            "application/x-protobuf;proto=io.prometheus.write.v2.Request"
-        ));
-        assert!(!is_prometheus_v2_content_type("application/x-protobuf"));
+        for (content_type, is_v2) in [
+            ("application/x-protobuf;proto=io.prometheus.write.v2.Request", Some(true)),
+            (
+                "application/x-protobuf; mode=stateless; Proto = \"io.prometheus.write.v2.Request\"",
+                Some(true),
+            ),
+            ("application/x-protobuf;proto=prometheus.WriteRequest", Some(false)),
+            ("application/x-protobuf", Some(false)),
+            ("", Some(false)),
+            ("application/x-protobuf;proto=foo.Bar", None),
+        ] {
+            assert_eq!(is_prometheus_v2(content_type), is_v2, "{content_type}");
+        }
 
         let mut req = ProtoWriter::new();
 
