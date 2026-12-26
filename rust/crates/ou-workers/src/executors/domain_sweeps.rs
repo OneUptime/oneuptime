@@ -17,6 +17,7 @@ use crate::executors::support::{failed, ExecutorDeps};
 use crate::receiving_coverage::ReceivingCoverage;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_telemetry::inventory::iot;
 use ou_telemetry::inventory::kubernetes::store::refresh_counts;
 use sqlx::Row;
 use std::sync::Arc;
@@ -797,10 +798,12 @@ async fn cleanup_stale_storage_array_resources(
 /// marks silent fleets `'disconnected'`; for connected fleets, batch-marks stale
 /// **registered** devices (having a live `IoTDeviceCredential` row) down
 /// (`isUp = FALSE`) without deleting them, and batch-deletes only stale unregistered
-/// (or shadowed old-kind) devices anchored to `fleet.lastSeenAt`.
+/// devices anchored to `fleet.lastSeenAt`.
 /// Neither while no device of the fleet is fresh (see
 /// `cleanup_connected_parent_children`): a fleet whose devices are not read
 /// any more has not lost them all, and they are not all down.
+/// In every fleet, a device that earlier releases gave a second row, for the messages that did not
+/// name its kind, is one again, and the fleet's own row says how many devices it has.
 async fn cleanup_stale_iot_resources(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -812,7 +815,9 @@ async fn cleanup_stale_iot_resources(
         mark_stale_collectors_disconnected(deps, "IoTFleet", "lastSeenAt", deadline).await?;
     let stale_minutes = read_stale_minutes(deps, "IOT_INVENTORY_STALE_MINUTES", 5);
 
-    let mut total_touched = 0u64;
+    let mut total_touched = iot::merge_second_rows(&deps.pool, None)
+        .await
+        .map_err(failed)?;
     let mut after_id: Option<Uuid> = None;
     while !deadline.has_passed() {
         let fleets = fetch_connected_parents(&deps.pool, "IoTFleet", after_id).await?;
@@ -827,7 +832,7 @@ async fn cleanup_stale_iot_resources(
             .map(|(_, _, last_seen)| *last_seen - ChronoDuration::minutes(stale_minutes))
             .collect();
 
-        // Registered, non-shadowed devices: flip isUp = FALSE and keep them visible.
+        // Registered devices: flip isUp = FALSE and keep them visible.
         let marked_offline = sqlx::query(
             r#"UPDATE "IoTDevice" AS d
                SET "isUp" = FALSE,
@@ -849,14 +854,6 @@ async fn cleanup_stale_iot_resources(
                        AND c."iotFleetId" = d."iotFleetId"
                        AND c."externalId" = d."externalId"
                        AND c."deletedAt" IS NULL
-                 )
-                 AND NOT EXISTS (
-                     SELECT 1 FROM "IoTDevice" AS d2
-                     WHERE d2."iotFleetId" = d."iotFleetId"
-                       AND d2."externalId" = d."externalId"
-                       AND d2."kind" <> d."kind"
-                       AND d2."lastSeenAt" > d."lastSeenAt"
-                       AND d2."deletedAt" IS NULL
                  )"#,
         )
         .bind(&fleet_ids)
@@ -865,7 +862,7 @@ async fn cleanup_stale_iot_resources(
         .await
         .map_err(failed)?;
 
-        // Unregistered or shadowed devices: delete.
+        // Unregistered devices: delete.
         let deleted = sqlx::query(
             r#"DELETE FROM "IoTDevice" AS d
                USING UNNEST($1::uuid[], $2::timestamptz[]) AS p(fleet_id, cutoff)
@@ -877,22 +874,12 @@ async fn cleanup_stale_iot_resources(
                        AND fresh."lastSeenAt" >= p.cutoff
                        AND fresh."deletedAt" IS NULL
                  )
-                 AND (
-                     NOT EXISTS (
-                         SELECT 1 FROM "IoTDeviceCredential" AS c
-                         WHERE c."projectId" = d."projectId"
-                           AND c."iotFleetId" = d."iotFleetId"
-                           AND c."externalId" = d."externalId"
-                           AND c."deletedAt" IS NULL
-                     )
-                     OR EXISTS (
-                         SELECT 1 FROM "IoTDevice" AS d2
-                         WHERE d2."iotFleetId" = d."iotFleetId"
-                           AND d2."externalId" = d."externalId"
-                           AND d2."kind" <> d."kind"
-                           AND d2."lastSeenAt" > d."lastSeenAt"
-                           AND d2."deletedAt" IS NULL
-                     )
+                 AND NOT EXISTS (
+                     SELECT 1 FROM "IoTDeviceCredential" AS c
+                     WHERE c."projectId" = d."projectId"
+                       AND c."iotFleetId" = d."iotFleetId"
+                       AND c."externalId" = d."externalId"
+                       AND c."deletedAt" IS NULL
                  )"#,
         )
         .bind(&fleet_ids)
@@ -908,6 +895,23 @@ async fn cleanup_stale_iot_resources(
             break;
         }
     }
+
+    let counted_otherwise: Vec<String> = sqlx::query_scalar(
+        r#"SELECT f."_id"::text
+           FROM "IoTFleet" AS f
+           LEFT JOIN "IoTDevice" AS d ON d."iotFleetId" = f."_id" AND d."deletedAt" IS NULL
+           WHERE f."deletedAt" IS NULL
+           GROUP BY f."_id"
+           HAVING (f."deviceCount", f."onlineDeviceCount") IS DISTINCT FROM (
+               COUNT(d."_id")::int, COUNT(d."_id") FILTER (WHERE d."isUp" IS TRUE)::int
+           )"#,
+    )
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(failed)?;
+    iot::refresh_counts(&deps.pool, &counted_otherwise)
+        .await
+        .map_err(failed)?;
     Ok(total_touched)
 }
 

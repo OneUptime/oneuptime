@@ -48,7 +48,8 @@ impl Pump {
             topic: topic("telemetry"),
             qos: 1,
             packet_id: Some(1),
-            payload: br#"{"iot_battery_percent": 80}"#.to_vec(),
+            payload: br#"{"metrics": {"iot_battery_percent": 80}, "attributes": {"iot.device.kind": "Pump"}}"#
+                .to_vec(),
         };
         [connect.encode(), reading.encode()]
     }
@@ -85,16 +86,18 @@ fn mqtt_at(url: &str) -> String {
     url.replacen("http", "ws", 1) + "/mqtt"
 }
 
-/// Waits until the inventory says of pump-1 whether it is up, and its battery.
+/// Waits until the inventory says of pump-1 whether it is up, and its battery. It is one device,
+/// though its Last Will does not say, as its readings do, that it is a pump.
 async fn inventory_says(pool: &PgPool, is_up: bool) -> TestResult {
     let started = Instant::now();
     loop {
-        let found: Vec<(Option<bool>, Option<f64>)> = sqlx::query_as(
-            r#"SELECT "isUp", "latestBatteryPercent"::float8 FROM "IoTDevice" WHERE "externalId" = 'pump-1'"#,
+        let found: Vec<(String, Option<bool>, Option<f64>)> = sqlx::query_as(
+            r#"SELECT "kind", "isUp", "latestBatteryPercent"::float8
+               FROM "IoTDevice" WHERE "externalId" = 'pump-1'"#,
         )
         .fetch_all(pool)
         .await?;
-        let expected = [(Some(is_up), Some(80.0))];
+        let expected = [("Pump".to_string(), Some(is_up), Some(80.0))];
         if found == expected || started.elapsed() > LIMIT {
             assert_eq!(found, expected);
             return Ok(());

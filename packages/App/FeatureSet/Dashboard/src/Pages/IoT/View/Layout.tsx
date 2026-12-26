@@ -39,7 +39,7 @@ const IoTFleetViewLayout: FunctionComponent<
          * same source the overview page and the list pages use, so the
          * sidebar badges can never drift from them. The cached count
          * columns on the fleet row (deviceCount/onlineDeviceCount) are
-         * written by the ingest path from the SAME inventory buffer
+         * counted from the SAME table by the ingest path and its cleanup
          * (single-source rule), so no write-back is needed here —
          * unlike the K8s layout, which updates them client-side.
          */

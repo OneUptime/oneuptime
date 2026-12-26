@@ -108,15 +108,6 @@ pub const VMWARE_VCENTER: HeartbeatTarget = HeartbeatTarget {
     describe: "vmware vcenter",
 };
 
-/// `IoTFleetService.updateLastSeen`'s row.
-pub const IOT_FLEET: HeartbeatTarget = HeartbeatTarget {
-    table: "IoTFleet",
-    cache_namespace: "iot-fleet-last-seen",
-    throttle_seconds: 60,
-    gated_by_columns: false,
-    describe: "iot fleet",
-};
-
 /// `XcpNgPoolService.updateLastSeen`'s row.
 pub const XCP_NG_POOL: HeartbeatTarget = HeartbeatTarget {
     table: "XcpNgPool",
@@ -498,12 +489,11 @@ mod tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     /// What has a heartbeat, and one of the columns its batches fill.
-    const KINDS: [(&HeartbeatTarget, &str); 10] = [
+    const KINDS: [(&HeartbeatTarget, &str); 9] = [
         (&DOCKER_SWARM_CLUSTER, "nodeCount"),
         (&PROXMOX_CLUSTER, "nodeCount"),
         (&CEPH_CLUSTER, "osdCount"),
         (&VMWARE_VCENTER, "vmCount"),
-        (&IOT_FLEET, "deviceCount"),
         (&XCP_NG_POOL, "vmCount"),
         (&OPENSTACK_CLOUD, "instanceCount"),
         (&STORAGE_ARRAY, "volumeCount"),
