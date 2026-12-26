@@ -86,6 +86,7 @@ use ou_domain_core::{
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_telemetry::cloud_stream_readings::{StreamedCollectedReadings, StreamedReadingValue};
 use ou_testkit::or_skip;
+use ou_workers::execution::JobDeadline;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -2466,7 +2467,9 @@ async fn live_cloud_client_error_branches_fleet_reader_hosts_and_probe_capacity_
         }),
         longest_pause: Some(std::time::Duration::from_millis(1)),
     };
-    let out1 = reader.run(dm_conn_id, Utc::now()).await?;
+    let out1 = reader
+        .run(dm_conn_id, Utc::now(), &JobDeadline::none())
+        .await?;
     assert!(matches!(out1, FleetOutcome::Ran(_)), "{out1:?}");
     let dev_count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "ManagedDevice" WHERE "connectionId" = $1 AND "deletedAt" IS NULL"#,
@@ -2478,12 +2481,16 @@ async fn live_cloud_client_error_branches_fleet_reader_hosts_and_probe_capacity_
 
     // Second run removes iPad-02 -> exercises update + release_devices
     dm_mode.store(1, std::sync::atomic::Ordering::SeqCst);
-    let out2 = reader.run(dm_conn_id, Utc::now()).await?;
+    let out2 = reader
+        .run(dm_conn_id, Utc::now(), &JobDeadline::none())
+        .await?;
     assert!(matches!(out2, FleetOutcome::Ran(_)), "{out2:?}");
 
     // Third run gets 401 -> records failure summary & lastError
     dm_mode.store(2, std::sync::atomic::Ordering::SeqCst);
-    let out3 = reader.run(dm_conn_id, Utc::now()).await?;
+    let out3 = reader
+        .run(dm_conn_id, Utc::now(), &JobDeadline::none())
+        .await?;
     assert!(matches!(out3, FleetOutcome::Ran(_)), "{out3:?}");
 
     // Disabled connection skips cleanly
@@ -2492,7 +2499,9 @@ async fn live_cloud_client_error_branches_fleet_reader_hosts_and_probe_capacity_
         .execute(&pool)
         .await?;
     assert_eq!(
-        reader.run(dm_conn_id, Utc::now()).await?,
+        reader
+            .run(dm_conn_id, Utc::now(), &JobDeadline::none())
+            .await?,
         FleetOutcome::Skipped
     );
 

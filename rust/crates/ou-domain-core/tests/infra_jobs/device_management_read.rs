@@ -16,6 +16,7 @@ use ou_domain_core::device_management::runner::{FleetOutcome, FleetReader};
 use ou_domain_core::device_management::transport::{Answer, Request, Transport, Unsent};
 use ou_domain_core::infra_jobs::connection_reads::MDM_READ_DUE_JOB;
 use ou_testkit::TestPgDatabase;
+use ou_workers::execution::{DeadlineReason, JobDeadline};
 use parking_lot::Mutex;
 use reqwest::Url;
 use serde_json::{json, Value};
@@ -42,6 +43,8 @@ struct Esper {
     heartbeat_at: DateTime<Utc>,
     synced_at: DateTime<Utc>,
     refuses: bool,
+    /// The server stops, and ends this job, while this path is asked.
+    stops_at: Mutex<Option<(&'static str, JobDeadline)>>,
 }
 
 impl Esper {
@@ -51,6 +54,7 @@ impl Esper {
             heartbeat_at: now - Duration::minutes(3),
             synced_at: now - Duration::minutes(10),
             refuses,
+            stops_at: Mutex::new(None),
         }
     }
 
@@ -142,6 +146,11 @@ impl Transport for Esper {
             url.host_str().unwrap_or(""),
             url.path()
         ));
+        if let Some((path, job)) = &*self.stops_at.lock() {
+            if url.path() == *path {
+                job.end(DeadlineReason::Shutdown("the server stops".to_string()));
+            }
+        }
         if self.refuses || !signed {
             return Ok(Answer::new(
                 401,
@@ -251,7 +260,7 @@ async fn a_read_stores_the_fleet_as_esper_lists_it() -> TestResult {
     let esper = Arc::new(Esper::new(now, false));
 
     let FleetOutcome::Ran(summary) = reader(&pool, &env, Arc::clone(&esper))
-        .run(fleet.connection, now)
+        .run(fleet.connection, now, &JobDeadline::none())
         .await?
     else {
         return Err("the read ran".into());
@@ -499,7 +508,7 @@ async fn a_removed_device_goes_once_its_host_can() -> TestResult {
     let mut outage = Some(Outage::of_writes(&pool, &["InventoryItem"]).await?);
     for stay in [1, 0] {
         let ran = reader(&pool, &env, Arc::clone(&esper))
-            .run(fleet.connection, now)
+            .run(fleet.connection, now, &JobDeadline::none())
             .await?;
         assert!(matches!(ran, FleetOutcome::Ran(_)), "{ran:?}");
         let devices_and_hosts: (i64, i64) = sqlx::query_as(
@@ -518,6 +527,51 @@ async fn a_removed_device_goes_once_its_host_can() -> TestResult {
     Ok(())
 }
 
+/// When the server stops, the read asks Esper nothing more. Without the whole list of devices it
+/// says nothing of itself, and with it what it did not get to; either way the next read is due a
+/// minute later (#19308).
+#[tokio::test]
+async fn a_read_that_the_server_s_stop_ends_goes_on_a_minute_later() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let fleet = fleet(&db).await?;
+    let env = EnvSource::default();
+    let started = Utc::now();
+    let mut now = started;
+    // What is asked while the server stops, how much was asked by then, and what is said.
+    let stops = [
+        ("/api/user_info/", 1, None),
+        ("/api/v2/heartbeat/", 4, Some("partial")),
+    ];
+    for (path, requests, status) in stops {
+        let esper = Arc::new(Esper::new(started, false));
+        let job = JobDeadline::none();
+        *esper.stops_at.lock() = Some((path, job.clone()));
+        let outcome = reader(&pool, &env, Arc::clone(&esper))
+            .run(fleet.connection, now, &job)
+            .await?;
+        assert_eq!(outcome == FleetOutcome::Stopped, status.is_none());
+        assert_eq!(esper.requests.lock().len(), requests, "{path}");
+        let (error, said, is_soon, devices): (Option<String>, Option<String>, bool, i64) =
+            sqlx::query_as(
+                r#"SELECT "lastError", "lastPullResult"->>'status',
+                     "nextPullAt" BETWEEN $2 AND $2 + interval '61 seconds',
+                     (SELECT count(*) FROM "ManagedDevice" WHERE "connectionId" = $1
+                        AND "removedAt" IS NULL)
+                   FROM "DeviceManagementConnection" WHERE "_id" = $1"#,
+            )
+            .bind(fleet.connection)
+            .bind(now)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!((error, said.as_deref()), (None, status), "{path}");
+        assert!(is_soon, "{path}");
+        // Those Esper lists are stored once it listed them all; until then the one of before.
+        assert_eq!(devices, if status.is_some() { 2 } else { 1 }, "{path}");
+        now += Duration::minutes(1);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_key_esper_refuses_is_said_on_the_connection() -> TestResult {
     let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -527,7 +581,7 @@ async fn a_key_esper_refuses_is_said_on_the_connection() -> TestResult {
     let esper = Arc::new(Esper::new(now, true));
 
     let FleetOutcome::Ran(summary) = reader(&pool, &env, Arc::clone(&esper))
-        .run(fleet.connection, now)
+        .run(fleet.connection, now, &JobDeadline::none())
         .await?
     else {
         return Err("the read ran".into());

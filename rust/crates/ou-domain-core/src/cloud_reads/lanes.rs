@@ -33,6 +33,7 @@ use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use ou_workers::execution::JobDeadline;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
@@ -69,6 +70,47 @@ const INVENTORY_LISTED_AT: &str = "inventoryListedAt";
 pub fn lane_duration(max: Duration, deadline: Instant, now: Instant) -> Option<Duration> {
     let left = deadline.saturating_duration_since(now);
     (left >= CLOUD_LANE_MIN_TIME).then(|| max.min(left))
+}
+
+/// When a read is over: a little before the job it runs in is stopped, and as soon as the server
+/// stops.
+#[derive(Debug, Clone)]
+pub struct ReadEnd {
+    at: Instant,
+    job: JobDeadline,
+}
+
+impl ReadEnd {
+    /// The end of a read that began at `started` in `job`.
+    pub fn of_read(started: Instant, job: &JobDeadline) -> Self {
+        Self {
+            at: started + CLOUD_READ_DEADLINE,
+            job: job.clone(),
+        }
+    }
+
+    /// The end of a read that has `left`, whatever job it runs in.
+    pub fn within(left: Duration) -> Self {
+        Self {
+            at: Instant::now() + left,
+            job: JobDeadline::none(),
+        }
+    }
+
+    /// Whether the server stops: what the read did not get to is left to the next one.
+    pub fn has_stopped(&self) -> bool {
+        self.job.has_passed()
+    }
+
+    /// What a lane may take: `max` at most, in what is left of the read. `None` when that is too
+    /// little to start.
+    pub fn budget(&self, max_requests: u32, max: Duration) -> Option<ReadBudget> {
+        if self.has_stopped() {
+            return None;
+        }
+        let duration = lane_duration(max, self.at, Instant::now())?;
+        Some(ReadBudget::new(max_requests, duration).within(&self.job))
+    }
 }
 
 fn iso(time: DateTime<Utc>) -> String {
@@ -123,7 +165,7 @@ pub struct LaneAsk<'a> {
     /// When the read started: whether the lane is due, and what it records.
     pub now: DateTime<Utc>,
     /// When the read must be over.
-    pub deadline: Instant,
+    pub end: &'a ReadEnd,
 }
 
 fn is_refused_credential(error: &CloudError) -> bool {
@@ -164,32 +206,31 @@ fn kept_warnings(ask: &LaneAsk<'_>, state: &Map<String, Value>) -> Vec<String> {
 /// (`runInventory`). `inventoryListedAt` moves on whether or not the listing finished: an
 /// account too large to list within one budget is listed again in full next time rather than
 /// every minute. A listing that found more resources than one read adds lists again on the next
-/// read instead, until every one of them is there. A refused credential is the error: it fails
-/// the read; so does a failure to keep what was listed.
+/// read instead, until every one of them is there, and so does one that the server's stop ended.
+/// A refused credential is the error: it fails the read; so does a failure to keep what was
+/// listed.
 pub async fn run_inventory(
     ask: &LaneAsk<'_>,
     state: &mut Map<String, Value>,
 ) -> Result<InventoryLaneOutcome, CloudError> {
-    let Some(duration) = lane_duration(CLOUD_INVENTORY_MAX_DURATION, ask.deadline, Instant::now())
-    else {
+    let budget = ask
+        .end
+        .budget(CLOUD_INVENTORY_MAX_REQUESTS, CLOUD_INVENTORY_MAX_DURATION)
+        .filter(|_| is_inventory_due(state, ask.now));
+    let Some(budget) = budget else {
         return Ok(InventoryLaneOutcome {
             warnings: kept_warnings(ask, state),
             ..InventoryLaneOutcome::default()
         });
     };
-    if !is_inventory_due(state, ask.now) {
-        return Ok(InventoryLaneOutcome {
-            warnings: kept_warnings(ask, state),
-            ..InventoryLaneOutcome::default()
-        });
-    }
-    let budget = ReadBudget::new(CLOUD_INVENTORY_MAX_REQUESTS, duration);
     let inventory = match read_inventory(ask, state, &budget).await {
         None => return Ok(InventoryLaneOutcome::default()),
         Some(Ok(inventory)) => inventory,
         Some(Err(error)) if is_refused_credential(&error) => return Err(error),
         Some(Err(error)) => {
-            state.insert(INVENTORY_LISTED_AT.to_string(), Value::from(iso(ask.now)));
+            if !ask.end.has_stopped() {
+                state.insert(INVENTORY_LISTED_AT.to_string(), Value::from(iso(ask.now)));
+            }
             let mut warnings = vec![format!(
                 "Could not list the account's resources: {}",
                 error.message
@@ -228,7 +269,9 @@ pub async fn run_inventory(
     } else {
         ask.now
     };
-    state.insert(INVENTORY_LISTED_AT.to_string(), Value::from(iso(listed_at)));
+    if !ask.end.has_stopped() {
+        state.insert(INVENTORY_LISTED_AT.to_string(), Value::from(iso(listed_at)));
+    }
 
     let mut warnings = inventory.warnings.clone();
     if !inventory.complete {
@@ -249,6 +292,7 @@ pub async fn run_inventory(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_workers::execution::DeadlineReason;
 
     #[test]
     fn a_lane_runs_only_with_twenty_seconds_left() {
@@ -277,6 +321,23 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_read_ends_in_time_and_with_its_job() {
+        let max = CLOUD_INVENTORY_MAX_DURATION;
+        assert!(ReadEnd::within(Duration::from_secs(19))
+            .budget(2, max)
+            .is_none());
+        let job = JobDeadline::none();
+        let end = ReadEnd::of_read(Instant::now(), &job);
+        let begun = end.budget(2, max);
+        assert!(begun.as_ref().is_some_and(ReadBudget::take));
+        assert!(!end.has_stopped());
+        job.end(DeadlineReason::Shutdown("the server stops".to_string()));
+        assert!(end.has_stopped());
+        assert!(end.budget(2, max).is_none());
+        assert!(begun.is_some_and(|budget| budget.is_spent()));
     }
 
     #[test]
@@ -334,7 +395,7 @@ mod tests {
             project_id: settings.project_id,
             connection_id: settings.connection_id,
             now,
-            deadline: Instant::now() + Duration::from_secs(5),
+            end: &ReadEnd::within(Duration::from_secs(5)),
         };
         assert!(
             !run_inventory(&short_ask, &mut Map::new())
@@ -347,7 +408,7 @@ mod tests {
         let mut fresh_state =
             Map::from_iter([(INVENTORY_LISTED_AT.to_string(), Value::from(iso(now)))]);
         let long_ask = LaneAsk {
-            deadline: Instant::now() + Duration::from_secs(120),
+            end: &ReadEnd::within(Duration::from_secs(120)),
             ..short_ask
         };
         assert!(
@@ -356,6 +417,22 @@ mod tests {
                 .map_err(|e| e.message)?
                 .ran
         );
+
+        // The server stops -> skipped, and due again on the next read
+        let job = JobDeadline::none();
+        job.end(DeadlineReason::Shutdown("the server stops".to_string()));
+        let stopped_ask = LaneAsk {
+            end: &ReadEnd::of_read(Instant::now(), &job),
+            ..long_ask
+        };
+        let mut due_state = Map::new();
+        assert!(
+            !run_inventory(&stopped_ask, &mut due_state)
+                .await
+                .map_err(|e| e.message)?
+                .ran
+        );
+        assert!(due_state.is_empty());
 
         // 3. Unsupported provider -> skipped
         let unknown_ask = LaneAsk {
@@ -475,11 +552,12 @@ pub async fn run_changes_with_audit(
     audit: Option<&dyn CloudAuditSink>,
     state: &mut Map<String, Value>,
 ) -> Result<ChangesLaneOutcome, CloudError> {
-    let Some(duration) = lane_duration(CLOUD_CHANGES_MAX_DURATION, ask.deadline, Instant::now())
-    else {
+    let budget = ask
+        .end
+        .budget(CLOUD_CHANGES_MAX_REQUESTS, CLOUD_CHANGES_MAX_DURATION);
+    let Some(budget) = budget else {
         return Ok(ChangesLaneOutcome::default());
     };
-    let budget = ReadBudget::new(CLOUD_CHANGES_MAX_REQUESTS, duration);
     let snapshot = snapshot_window(state);
     // Security Events' Cloud audit logs: whether this read keeps its records.
     let (audit_source, is_audit_known) = match audit {
@@ -717,7 +795,7 @@ mod changes_and_audit_lane_tests {
             project_id: aws_settings.project_id,
             connection_id: aws_settings.connection_id,
             now,
-            deadline: Instant::now() + Duration::from_secs(5),
+            end: &ReadEnd::within(Duration::from_secs(5)),
         };
         assert!(
             !run_changes(&short_ask, &sink, &mut Map::new())
@@ -728,7 +806,7 @@ mod changes_and_audit_lane_tests {
 
         // 2. Unsupported provider -> skipped
         let long_ask = LaneAsk {
-            deadline: Instant::now() + Duration::from_secs(120),
+            end: &ReadEnd::within(Duration::from_secs(120)),
             ..short_ask
         };
         let unknown_ask = LaneAsk {

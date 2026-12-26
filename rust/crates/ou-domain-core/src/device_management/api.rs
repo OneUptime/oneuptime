@@ -15,6 +15,7 @@ use crate::network_controller::meraki::{encode, substring_utf16};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_runtime::job_places::WaitsOutside;
+use ou_workers::execution::JobDeadline;
 use reqwest::Method;
 use serde_json::{Map, Value};
 use std::sync::Arc;
@@ -113,6 +114,8 @@ pub struct Budget {
 struct Pacer {
     budget: Budget,
     deadline: Instant,
+    /// The job the run is in, which ends when the server stops.
+    job: JobDeadline,
     requests_per_second: f64,
     slowest: f64,
     last_request_started_at: Option<Instant>,
@@ -124,6 +127,7 @@ impl Pacer {
         Self {
             budget,
             deadline: Instant::now() + budget.max_duration,
+            job: JobDeadline::none(),
             requests_per_second,
             slowest,
             last_request_started_at: None,
@@ -132,13 +136,17 @@ impl Pacer {
     }
 
     fn has_budget_for(&self, requests: usize) -> bool {
-        self.used + requests <= self.budget.max_requests && Instant::now() < self.deadline
+        self.used + requests <= self.budget.max_requests
+            && Instant::now() < self.deadline
+            && !self.job.has_passed()
     }
 
     async fn pause(&self, pause: Duration) {
-        tokio::time::sleep(pause.min(self.budget.longest_pause))
-            .outside()
-            .await;
+        let pause = tokio::time::sleep(pause.min(self.budget.longest_pause)).outside();
+        tokio::select! {
+            () = pause => {}
+            () = self.job.cancelled() => {}
+        }
     }
 
     /// `backoffMs`: twice as long each time, give or take half.
@@ -218,6 +226,13 @@ impl Api {
             token: None,
             was_rate_limited: false,
         })
+    }
+
+    /// The same, which asks nothing more once `job` ends.
+    #[must_use]
+    pub fn within(mut self, job: &JobDeadline) -> Self {
+        self.pacer.job = job.clone();
+        self
     }
 
     /// The service.
