@@ -30,7 +30,7 @@ use ou_domain_incidents::policy_runs::in_flight::{
 use ou_notifications::rules::ON_CALL_RULE_CLAIM_CACHE_NAMESPACE;
 use ou_telemetry::openstack_log_defaults::ensure_for_project;
 use ou_telemetry::TelemetryInsertBackpressure;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -384,6 +384,52 @@ fn health_says_what_goes_wrong_on_a_server_without_valkey() -> TestResult {
     })
 }
 
+/// A server without Valkey says that it has none wherever Health shows Valkey, and checks none
+/// (#17580).
+#[test]
+fn health_checks_no_valkey_on_a_server_without_one() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let server = server(&services, "default", "all").await?;
+        ou_app::record_this_process();
+        let (routes, _) = server.mount().await?;
+        let cookie = master_admin_cookie(&server.datastores.postgres, &server.env).await?;
+        let mut pages = Vec::new();
+        for page in ["", "/versions", "/running-processes", "/logs"] {
+            let path = format!("/api/admin/health{page}");
+            let answer = get(&routes, &path, &[("cookie", &cookie)]).await?;
+            assert_eq!(answer.status, StatusCode::OK, "{path}: {}", answer.body);
+            pages.push(answer.json()?);
+        }
+        let [health, versions, processes, logs] = pages.as_slice() else {
+            return Err("a page is missing".into());
+        };
+
+        let checks: Vec<&str> = [&health["checked"], &health["unchecked"]]
+            .into_iter()
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter_map(|check| check.as_str().or_else(|| check["check"].as_str()))
+            .collect();
+        assert!(checks.contains(&"postgres"), "{checks:?}");
+        assert!(
+            !checks.iter().any(|check| check.starts_with("valkey")),
+            "{checks:?}"
+        );
+        assert_eq!(health["valkey"]["configured"], false);
+        let datastores = versions["datastores"].to_string();
+        assert!(datastores.contains("PostgreSQL"), "{datastores}");
+        assert!(!datastores.contains("Valkey"), "{datastores}");
+        assert_eq!(processes["valkey"], json!({ "configured": false }));
+        assert_eq!(logs["redis"]["configured"], false);
+        server.gate.begin_shutdown();
+        server.drain_background_tasks(Duration::from_secs(5)).await;
+        Ok(())
+    })
+}
+
 /// What a server without Valkey counted, and how its process ended, is known to the one that
 /// starts next (#17579).
 #[test]
@@ -414,7 +460,7 @@ fn what_a_server_counted_and_how_it_ended_is_known_to_the_next_one() -> TestResu
         let stopped = json!(runs.identity().boot_id);
         let is_known = ends
             .iter()
-            .filter_map(|end| serde_json::from_str::<serde_json::Value>(end).ok())
+            .filter_map(|end| serde_json::from_str::<Value>(end).ok())
             .any(|end| end["event"] == "stopped" && end["bootId"] == stopped);
         assert!(is_known, "{ends:?}");
         next.gate.begin_shutdown();

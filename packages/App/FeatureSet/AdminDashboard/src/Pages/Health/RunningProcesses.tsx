@@ -309,13 +309,17 @@ const RunningProcesses: FunctionComponent = (): ReactElement => {
             className="mt-4 text-sm text-gray-500"
             data-testid="fleet-processes-valkey"
           >
-            {valkey
-              ? translator.translateTemplate(
-                  "Valkey server: {{release}}.",
-                  { release: describeValkeyRelease(valkey) },
-                  { setsValuesApart: true },
-                )
-              : translator.translateText("Valkey's release could not be read.")}
+            {valkey?.["configured"] === false
+              ? translator.translateText("This OneUptime runs without Valkey.")
+              : valkey
+                ? translator.translateTemplate(
+                    "Valkey server: {{release}}.",
+                    { release: describeValkeyRelease(valkey) },
+                    { setsValuesApart: true },
+                  )
+                : translator.translateText(
+                    "Valkey's release could not be read.",
+                  )}
           </p>
 
           {stopped.length > 0 ? (

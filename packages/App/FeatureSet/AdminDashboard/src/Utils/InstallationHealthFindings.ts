@@ -27,6 +27,8 @@ export type InstallationHealthFindingsState =
       findings: Array<InstallationHealthFinding>;
       // The checks that could not run (the answer's `unchecked`).
       unchecked?: Array<InstallationHealthCheck> | undefined;
+      // The server runs without Valkey: there is none to say anything of.
+      isWithoutValkey?: boolean | undefined;
       /*
        * Which check answered: 0 for the page's first, one more for each
        * Re-check or Try again. This browser's own findings can come after

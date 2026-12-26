@@ -749,9 +749,12 @@ pub async fn run_valkey_commands_within(
     read_only: bool,
     command_timeout: Duration,
 ) -> Result<Value, String> {
-    let Some(valkey) = valkey.filter(|valkey| valkey.client().is_connected()) else {
-        return Err("Valkey is not connected on this instance.".to_string());
+    let Some(valkey) = valkey else {
+        return Err("This OneUptime runs without Valkey.".to_string());
     };
+    if !valkey.client().is_connected() {
+        return Err("Valkey is not connected on this instance.".to_string());
+    }
     let lines: Vec<&str> = input
         .lines()
         .map(str::trim)
