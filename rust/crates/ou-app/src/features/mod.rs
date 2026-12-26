@@ -1342,6 +1342,7 @@ impl Builder {
         let frontend = self.frontend;
         let fallback = move |request: Request| {
             let frontend = frontend.clone();
+            ou_runtime::note_that_no_route_took(&request);
             async move { answer_unrouted(frontend.as_deref(), request).await }
         };
         let router = self

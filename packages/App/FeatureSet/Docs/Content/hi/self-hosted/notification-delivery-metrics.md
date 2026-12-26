@@ -29,7 +29,7 @@ flowchart TB
 
 ## इन्हें चालू करें
 
-जब तक OneUptime के पास OpenTelemetry एक्सपोर्टर नहीं होता, कुछ भी दर्ज नहीं होता: उसके बिना मेट्रिक्स की कोई लागत नहीं होती और वे कहीं नहीं रखे जाते। इसे उसी प्रोजेक्ट की Server [इंजेशन कुंजी](/docs/telemetry/ingestion-keys) के साथ किसी OneUptime प्रोजेक्ट की ओर, या HTTP पर OTLP लेने वाले किसी भी बैकएंड की ओर इंगित करें। एक्सपोर्टर हो या न हो, Admin Dashboard में OneUptime स्वास्थ्य के अंतर्गत डिलीवरी पेज पिछले एक दिन के हर प्रोजेक्ट के संदेश गिनता है, और यह भी कि वे क्यों विफल हुए।
+Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. इसे उसी प्रोजेक्ट की Server [इंजेशन कुंजी](/docs/telemetry/ingestion-keys) के साथ किसी OneUptime प्रोजेक्ट की ओर, या HTTP पर OTLP लेने वाले किसी भी बैकएंड की ओर इंगित करें। एक्सपोर्टर हो या न हो, Admin Dashboard में OneUptime स्वास्थ्य के अंतर्गत डिलीवरी पेज पिछले एक दिन के हर प्रोजेक्ट के संदेश गिनता है, और यह भी कि वे क्यों विफल हुए।
 
 :::tabs
 @tab Kubernetes

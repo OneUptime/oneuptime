@@ -29,7 +29,7 @@ flowchart TB
 
 ## Включите их
 
-Ничего не записывается, пока у OneUptime нет экспортёра OpenTelemetry: без него метрики ничего не стоят и нигде не хранятся. Направьте его в проект OneUptime с серверным [ключом приёма](/docs/telemetry/ingestion-keys) этого проекта или в любой бэкенд, который принимает OTLP по HTTP. С экспортёром или без него страница «Доставка» в разделе «Состояние OneUptime» в Admin Dashboard подсчитывает сообщения каждого проекта за последние сутки и причины их сбоев.
+Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. Направьте его в проект OneUptime с серверным [ключом приёма](/docs/telemetry/ingestion-keys) этого проекта или в любой бэкенд, который принимает OTLP по HTTP. С экспортёром или без него страница «Доставка» в разделе «Состояние OneUptime» в Admin Dashboard подсчитывает сообщения каждого проекта за последние сутки и причины их сбоев.
 
 :::tabs
 @tab Kubernetes
