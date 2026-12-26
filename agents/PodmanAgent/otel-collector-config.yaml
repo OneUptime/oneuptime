@@ -99,6 +99,9 @@ receivers:
     poll_interval: 1s
     include_file_path: true
     include_file_name: false
+    # The part of a long line that ends in a space keeps it (see
+    # join-long-line). trim-line-end takes the spaces from the end of a line.
+    preserve_trailing_whitespaces: true
     operators:
       # Parse Podman's k8s-file (CRI) log line format:
       #   <RFC3339Nano timestamp> <stream> <P|F> <message>
@@ -127,24 +130,49 @@ receivers:
       - type: move
         from: attributes.stream
         to: attributes["log.iostream"]
-      # The k8s-file driver splits long lines into multiple partial (P)
-      # records, and a multi-line stack trace (e.g. a Node.js error with
-      # "    at ..." frames) arrives as many separate log records.
-      # Recombine consecutive entries from the same container log file
-      # into a single record so exceptions show up as one log line in the
-      # OneUptime UI. We treat any line that begins with whitespace or a
-      # closing bracket/brace/paren as a continuation of the previous
-      # entry, which covers stack frames, pretty-printed JSON, and
-      # multi-line error details. source_identifier keeps records from
-      # different containers from being merged together.
+      # A container writes to stdout and stderr at once, so the lines of each are
+      # put together on their own. This says which of the two a line is of, and
+      # max_sources is twice its default for it.
+      - type: add
+        id: name-entry-source
+        field: attributes.entry_source
+        value: 'EXPR(attributes["log.file.path"] + attributes["log.iostream"])'
+      # The k8s-file driver writes a line longer than 8 KB in parts, each marked
+      # P and the last one F. They are put together first, so that one line is
+      # one log with the level it names (issue #20568).
+      - type: recombine
+        id: join-long-line
+        combine_field: body
+        combine_with: ""
+        is_last_entry: 'attributes.logtag != "P"'
+        source_identifier: attributes.entry_source
+        max_sources: 2000
+        force_flush_period: 5s
+        max_log_size: 1048576
+      - type: add
+        id: trim-line-end
+        if: 'body endsWith " " or body endsWith "\t" or body endsWith "\r"'
+        field: body
+        value: 'EXPR(trimPrefix(trim("|" + body, " \t\r"), "|"))'
+      # A multi-line stack trace (e.g. a Node.js error with "    at ..."
+      # frames) arrives as many separate log records. Recombine consecutive
+      # entries of the same container and stream into a single record so
+      # exceptions show up as one log line in the OneUptime UI. We treat any
+      # line that begins with whitespace or a closing bracket/brace/paren as a
+      # continuation of the previous entry, which covers stack frames,
+      # pretty-printed JSON, and multi-line error details.
       - type: recombine
         id: recombine-multiline
         combine_field: body
         combine_with: "\n"
         is_first_entry: 'body matches "^[^\\s\\}\\)\\]]"'
-        source_identifier: attributes["log.file.path"]
+        source_identifier: attributes.entry_source
+        max_sources: 2000
         force_flush_period: 5s
         max_log_size: 1048576
+      - type: remove
+        id: remove-entry-source
+        field: attributes.entry_source
       # Operators of your own (issue #11225), for a format the readers below
       # do not know: up to five, each one stanza operator, as JSON, in
       # ONEUPTIME_LOG_OPERATOR_1 to ONEUPTIME_LOG_OPERATOR_5. They run on
@@ -761,6 +789,14 @@ exporters:
       enabled: true
       num_consumers: 4
       queue_size: 512
+      # OneUptime takes a request of up to 64 MB. What the batch processor put
+      # together leaves in several requests when it is larger, as many long
+      # lines at once can be; anything smaller leaves at once, as it is.
+      batch:
+        flush_timeout: 1s
+        min_size: 0
+        max_size: 33554432
+        sizer: bytes
 
 service:
   pipelines:

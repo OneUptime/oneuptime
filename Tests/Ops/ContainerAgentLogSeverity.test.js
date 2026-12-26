@@ -1704,7 +1704,7 @@ describe("agent-log-severity-behaviour.sh", () => {
     }
   };
 
-  test("runs the chart on the collector it pins and on 0.96.0, with and without minSeverity=ERROR, and the three agents", () => {
+  test("runs the chart on the collector it pins and on 0.96.0, on a node with Docker, with and without minSeverity=ERROR, and the three agents", () => {
     const script = readRepoFile(SCRIPT);
     const render = script.substring(
       script.indexOf("helm template behaviour"),
@@ -1716,6 +1716,9 @@ describe("agent-log-severity-behaviour.sh", () => {
     expect(script).toContain("\nkubernetes_case kubernetes-pinned\n");
     expect(script).toContain(
       "\nkubernetes_case kubernetes-0.96.0 --set image.tag=0.96.0\n",
+    );
+    expect(script).toContain(
+      "\nkubernetes_case kubernetes-docker-runtime --docker-runtime\n",
     );
     expect(script).toContain(
       "\nkubernetes_case kubernetes-min-error --min-severity ERROR --set filters.logs.minSeverity=ERROR\n",
@@ -1784,7 +1787,7 @@ describe("agent-log-severity-behaviour.sh", () => {
 
       expect(
         JSON.parse(fs.readFileSync(path.join(dir, "cases.json"), "utf8")),
-      ).toHaveLength(withExample.length);
+      ).toHaveLength(withExample.length + behaviour.LONG_LINES.length);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1819,12 +1822,14 @@ describe("agent-log-severity-behaviour.sh", () => {
     }
   });
 
-  test("writes every case, and every line of prose on both streams, as its own container", () => {
-    const records = behaviour.allRecords();
+  test("writes every case, every line of prose on both streams and every long line, as its own container", () => {
+    expect(behaviour.allRecords()).toHaveLength(
+      CASES.length + 2 * PROSE.length,
+    );
 
-    expect(records).toHaveLength(CASES.length + 2 * PROSE.length);
+    const records = [...behaviour.allRecords(), ...behaviour.LONG_LINES];
 
-    for (const layout of ["pods", "docker", "podman"]) {
+    for (const layout of ["pods", "pods-docker", "docker", "podman"]) {
       const { cases, files } = writtenFiles(layout, "/logs");
 
       expect(cases).toHaveLength(records.length);
@@ -1993,9 +1998,13 @@ describe("agent-log-severity-behaviour.sh", () => {
 
     for (const file of files) {
       const id = file.path.split("/")[2];
-      const { times } = cases.find((entry) => {
-        return entry.id === id;
+      const entry = cases.find((candidate) => {
+        return candidate.id === id;
       });
+      const times = [
+        ...entry.times,
+        ...(entry.beside ? entry.beside.times : []),
+      ].sort();
 
       expect(times).toHaveLength(file.lines.length);
 

@@ -273,6 +273,10 @@ data:
         poll_interval: {{ include "kubernetes-agent.logPollInterval" . }}
         include_file_path: true
         include_file_name: false
+        # The part of a long line that ends in a space keeps it (see
+        # join-long-line). trim-line-end takes the spaces from the end of a line,
+        # and the line break that Docker keeps there.
+        preserve_trailing_whitespaces: true
         operators:
           # Parse CRI log format
           - type: router
@@ -287,10 +291,19 @@ data:
           # Docker JSON log format
           - type: json_parser
             id: parser-docker
-            output: extract-metadata-from-filepath
             timestamp:
               parse_from: attributes.time
               layout: '%Y-%m-%dT%H:%M:%S.%LZ'
+          # Docker has no mark for a part of a long line: only the last part
+          # ends in a line break. The others get the mark P of the two formats
+          # below. A short text without a line break is no part: a program wrote
+          # it last, before it ended.
+          - type: add
+            id: mark-docker-part
+            if: 'not (attributes.log endsWith "\n") and len(attributes.log) >= 4096'
+            field: attributes.logtag
+            value: P
+            output: extract-metadata-from-filepath
           # CRI log format
           - type: regex_parser
             id: parser-cri
@@ -315,6 +328,31 @@ data:
           - type: move
             from: attributes.log
             to: body
+          # A container writes to stdout and stderr at once, so the lines of each
+          # are put together on their own. This says which of the two a line is
+          # of, and max_sources is twice its default for it.
+          - type: add
+            id: name-entry-source
+            field: attributes.entry_source
+            value: 'EXPR(attributes["log.file.path"] + attributes.stream)'
+          # Container runtimes write a line longer than 16 KB (CRI-O: 8 KB) in
+          # parts, each marked P and the last one F. They are put together before
+          # anything reads them, so that one line is one log with the level it
+          # names (issue #20568).
+          - type: recombine
+            id: join-long-line
+            combine_field: body
+            combine_with: ""
+            is_last_entry: 'attributes.logtag != "P"'
+            source_identifier: attributes.entry_source
+            max_sources: 2000
+            force_flush_period: 5s
+            max_log_size: 1048576
+          - type: add
+            id: trim-line-end
+            if: 'body endsWith " " or body endsWith "\n" or body endsWith "\t" or body endsWith "\r"'
+            field: body
+            value: 'EXPR(trimPrefix(trim("|" + body, " \n\t\r"), "|"))'
           {{- if and (eq (include "kubernetes-agent.ebpfEnabled" .) "true") .Values.ebpf.logToTraceCorrelation }}
           # OBI's log enricher zeroes out the original stdout buffer with
           # NULs (then re-emits the enriched line separately), so each
@@ -398,15 +436,17 @@ data:
           # A line starts a new record unless it begins with whitespace or a
           # closing bracket/brace/paren, which covers stack frames and wrapped
           # structured output. source_identifier keys on the per-container log
-          # file path so records from different pods/containers never merge.
+          # file path and the stream, so records from different pods, containers
+          # or streams never merge.
           # This mirrors the recombine operator the Docker agent already ships.
           - type: recombine
             id: recombine-multiline
-            output: {{ if $openStackCloud }}openstack-route{{ else }}move-stream{{ end }}
+            output: {{ if $openStackCloud }}openstack-route{{ else }}remove-entry-source{{ end }}
             combine_field: body
             combine_with: "\n"
             is_first_entry: 'body matches "^[^\\s\\}\\)\\]]"'
-            source_identifier: attributes["log.file.path"]
+            source_identifier: attributes.entry_source
+            max_sources: 2000
             force_flush_period: 5s
             max_log_size: 1048576
           {{- if $openStackCloud }}
@@ -421,22 +461,26 @@ data:
             routes:
               - output: openstack-recombine
                 expr: 'attributes.namespace in {{ $openStack.namespaces | default (list "openstack") | toJson }}'
-            default: move-stream
+            default: remove-entry-source
           - type: recombine
             id: openstack-recombine
             output: openstack-cloud-name
             combine_field: body
             combine_with: "\n"
             is_first_entry: 'not ((body matches "^(?:\\x1b\\[[0-9;]*m)*(?:\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3} \\d+ )?(?:ERROR|TRACE|CRITICAL) [A-Za-z0-9_.-]+ " and not (body matches "^(?:\\x1b\\[[0-9;]*m)*(?:\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3} \\d+ )?[A-Z]+ [A-Za-z0-9_.-]+ (?:\\x1b\\[[0-9;]*m)*\\[(?:\\x1b\\[[0-9;]*m)*(?:-|None|req-)")) or body matches "^(?:[ \\t]+\\S|Traceback \\(most recent call last\\):|[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Timeout|Refused|Failure)(?:: |$))")'
-            source_identifier: attributes["log.file.path"]
+            source_identifier: attributes.entry_source
+            max_sources: 2000
             force_flush_period: 5s
             max_log_size: 1048576
           - type: add
             id: openstack-cloud-name
             field: resource["openstack.cloud.name"]
             value: {{ $openStackCloud | quote }}
-            output: move-stream
+            output: remove-entry-source
           {{- end }}
+          - type: remove
+            id: remove-entry-source
+            field: attributes.entry_source
           - type: move
             id: move-stream
             from: attributes.stream
@@ -1207,6 +1251,16 @@ data:
           enabled: true
           num_consumers: 5
           queue_size: 256
+          {{- if eq (include "kubernetes-agent.collectorAtLeast" (dict "root" . "version" "0.131.0")) "true" }}
+          # OneUptime takes a request of up to 64 MB. What the batch processor put
+          # together leaves in several requests when it is larger, as many long
+          # lines at once can be; anything smaller leaves at once, as it is.
+          batch:
+            flush_timeout: 1s
+            min_size: 0
+            max_size: 33554432
+            sizer: bytes
+          {{- end }}
         retry_on_failure:
           enabled: true
           initial_interval: 5s
