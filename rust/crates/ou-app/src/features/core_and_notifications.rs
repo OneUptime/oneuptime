@@ -394,6 +394,7 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
         mail_service: Some(mail),
         user_emails: Some(Arc::new(PgUserEmails::new(context.database.service()))),
         twilio_public_base_url: context.config.base_url(),
+        issues_free_custom_domain_certificates: env.issues_free_custom_domain_certificates(),
         twilio_status_callback_checks: Some(Arc::new(twilio_status_callback_checks)),
         keypad_signing_secret: context.signing_key.active_key().to_string(),
         keypad_answers: context.database.keypad_answers(),

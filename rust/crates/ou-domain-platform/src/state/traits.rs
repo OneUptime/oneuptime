@@ -343,12 +343,7 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
                 .clone()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| page.name.clone()),
-            status_page_url: page
-                .domains
-                .iter()
-                .find(|d| d.is_cname_verified && !d.full_domain.trim().is_empty())
-                .map(|d| format!("https://{}", d.full_domain.trim()))
-                .unwrap_or_default(),
+            domains: page.domains.clone(),
             is_archived: page.is_archived,
             is_project_blocked: page.is_project_blocked,
             is_public_status_page: page.is_public,

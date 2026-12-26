@@ -28,6 +28,7 @@ use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::{ConfigWarning, DatastoreConfig, EnvSource};
 use ou_db_ch::ClickHouseConfig;
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
+use ou_db_pg::page_addresses::PageAddresses;
 use ou_db_pg::server_products::{
     off_product_of_record_table, parse_server_products_starting_value, product_off_message,
     server_products_off, OffProduct, ProductKey, ServerProductOffReason, ServerProducts,
@@ -357,6 +358,16 @@ impl PlatformConfig {
     pub fn with_subscription_plans(mut self, plans: Vec<SubscriptionPlan>) -> Self {
         self.subscription_plans = plans;
         self
+    }
+
+    /// Where this installation serves its status pages and forms, as links name them.
+    pub fn page_addresses(&self) -> PageAddresses {
+        let is_https = self.http_protocol.eq_ignore_ascii_case("https");
+        let protocol = if is_https { "https" } else { "http" };
+        PageAddresses::new(
+            &format!("{protocol}://{}", self.host),
+            self.issues_free_custom_domain_certificates,
+        )
     }
 
     /// Resolves a project's `paymentProviderPlanId` to a [`PlanType`].
@@ -1997,10 +2008,9 @@ mod tests {
             .await
             .ok()
             .flatten();
-        assert_eq!(
-            policy.as_ref().map(|p| p.status_page_url.as_str()),
-            Some("https://status.example.test")
-        );
+        let domains = policy.iter().flat_map(|policy| &policy.domains);
+        let domains: Vec<&str> = domains.map(|domain| domain.full_domain.as_str()).collect();
+        assert_eq!(domains, ["status.example.test"]);
         assert!(store
             .get_status_page_subscriber_policy("missing-page")
             .await

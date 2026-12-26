@@ -21,6 +21,7 @@ use axum::{Json, Router};
 use chrono::{Datelike, Duration as ChronoDuration, TimeZone, Timelike};
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
+use ou_db_pg::page_addresses::PageAddresses;
 use ou_db_pg::{find_table, InteractionProps};
 use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
@@ -43,6 +44,7 @@ mod delivery_records;
 mod due_later;
 mod first_states;
 mod next_reports;
+mod page_links;
 mod postmortems;
 mod report_figures;
 mod rollup_emails;
@@ -2746,10 +2748,11 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
     assert_eq!(ann_st, "Skipped");
 
     // 6. Test status page report: Ok + ProjectBlocked / Archived / Gone refusals
+    let on_ou_test = PageAddresses::new("https://ou.test", false);
     let ok_rep = build_test_status_page_report(
         &pool,
         &mail_svc,
-        "https://ou.test",
+        &on_ou_test,
         proj_id,
         page_id,
         "tester@example.com",
@@ -2771,7 +2774,7 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
         build_test_status_page_report(
             &pool,
             &mail_svc,
-            "https://ou.test",
+            &on_ou_test,
             proj_id,
             arch_page,
             "t@example.com",
@@ -2785,7 +2788,7 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
         build_test_status_page_report(
             &pool,
             &mail_svc,
-            "https://ou.test",
+            &on_ou_test,
             proj_id,
             Uuid::new_v4(),
             "t@example.com",
@@ -2817,7 +2820,7 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
         build_test_status_page_report(
             &pool,
             &mail_svc,
-            "https://ou.test",
+            &on_ou_test,
             blk_proj,
             blk_page,
             "t@example.com",
@@ -2922,7 +2925,7 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
     let scoped_rep = build_test_status_page_report(
         &pool,
         &mail_svc,
-        "https://ou.test",
+        &on_ou_test,
         proj_id,
         page_id,
         "t@example.com",
@@ -3066,7 +3069,8 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
     .await?;
     let loaded_pages = load(vec![page_id]).await?;
     assert_eq!(loaded_pages.len(), 1);
-    assert_eq!(loaded_pages[0].url, "https://status.acme.test");
+    let address = on_ou_test.of_status_page(&pool, page_id).await?;
+    assert_eq!(address, "https://status.acme.test");
     assert_eq!(loaded_pages[0].footer_text, "Custom Footer Text");
     assert!(loaded_pages[0]
         .logo_url

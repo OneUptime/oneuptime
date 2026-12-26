@@ -13,11 +13,10 @@ async fn figures(
     now: DateTime<Utc>,
 ) -> TestResult<(Vec<(String, String)>, String)> {
     let mail = shop.deps.mail_service.as_deref().ok_or("no mail service")?;
-    let base_url = "https://oneuptime.example.com";
     let report = build_test_status_page_report(
         &shop.pool,
         mail,
-        base_url,
+        &shop.deps.page_addresses(),
         shop.project,
         shop.page,
         "reader@example.com",

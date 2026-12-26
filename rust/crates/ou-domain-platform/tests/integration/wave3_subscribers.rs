@@ -106,7 +106,7 @@ async fn subscriber_validation_duplicates_confirmation_manage_and_hooks_in_memor
         status_page_id: page_id.clone(),
         project_id: project_id.clone(),
         page_title: "Acme Cloud".to_string(),
-        status_page_url: "https://status.acme.test".to_string(),
+        domains: vec![common::verified_domain("status.acme.test", None)],
         enable_email_subscribers: true,
         enable_sms_subscribers: true,
         enable_slack_subscribers: true,
@@ -325,7 +325,6 @@ async fn subscriber_validation_duplicates_confirmation_manage_and_hooks_in_memor
         status_page_id: priv_page_id.clone(),
         project_id: project_id.clone(),
         page_title: "Private Page".to_string(),
-        status_page_url: format!("/status-page/{priv_page_id}"),
         limit_subscribers_to_private_users: true,
         ..StatusPageSubscriberPolicy::default()
     });
@@ -946,7 +945,6 @@ async fn subscriber_envelopes_languages_urls_and_empty_update_refusal() -> TestR
         status_page_id: page_id.clone(),
         project_id: project_id.clone(),
         page_title: "Nordic Cloud".to_string(),
-        status_page_url: String::new(),
         enable_email_subscribers: true,
         show_subscriber_page_on_status_page: true,
         ..StatusPageSubscriberPolicy::default()
@@ -2205,7 +2203,7 @@ async fn a4_t3_09_10_20_project_sms_flag_ssl_domain_subscription_rules_and_manag
 
     // 3. A4-T3-09 & A4-T3-10 live PG policy assertions:
     //    - Project.enableSmsNotifications read from PG
-    //    - Custom domain requires isSslProvisioned OR isCustomCertificate
+    //    - The page is linked at its domain with a certificate before one without
     //    - past_due is active, canceled/metered unpaid is inactive
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let pg_cfg = PlatformConfig::default();
@@ -2249,7 +2247,7 @@ async fn a4_t3_09_10_20_project_sms_flag_ssl_domain_subscription_rules_and_manag
     .bind(format!("dom-{}", base_dom_id.simple()))
     .execute(&pool)
     .await?;
-    // Older domain: CNAME verified, NO SSL provisioned and NO custom cert -> MUST be skipped!
+    // Older domain: CNAME verified, NO SSL provisioned and NO custom cert
     sqlx::query(
         r#"INSERT INTO "StatusPageDomain" (
                "_id", "projectId", "statusPageId", "domainId", "subdomain", "fullDomain",
@@ -2283,7 +2281,12 @@ async fn a4_t3_09_10_20_project_sms_flag_ssl_domain_subscription_rules_and_manag
         .await?
         .ok_or("expected PG subscriber policy")?;
     assert!(!policy.enable_project_sms_notifications);
-    assert_eq!(policy.status_page_url, "https://cert.example.test");
+    let linked = ou_domain_platform::status_pages_forms::status_page_url(
+        &pg_cfg,
+        &policy.status_page_id,
+        &policy.domains,
+    );
+    assert_eq!(linked, "https://cert.example.test");
     assert!(
         !policy.is_subscription_unpaid,
         "past_due + active metered must be treated as active (not unpaid)"
