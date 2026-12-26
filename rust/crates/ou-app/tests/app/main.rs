@@ -11,6 +11,7 @@ mod ai_startup_and_seat_limits;
 mod ai_tool_creates;
 mod alerting_monitors;
 mod approval_inbox;
+mod audit_log_asked_for;
 mod auth;
 mod boot;
 mod client_routes;

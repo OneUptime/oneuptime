@@ -6,49 +6,23 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use chrono::Utc;
-use ou_app::datastores::Datastores;
 use ou_app::enterprise::EnterpriseModule;
 use ou_app::keys::token_signing_key;
-use ou_app::{AppFiles, BootPolicy, ServerInputs};
 use ou_auth::crypto_tokens::{JsonWebToken, UserSessionClaims};
 use ou_auth::store::{IdentityStore, UserRecord};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
-use ou_config::AppConfig;
-use ou_db_pg::{AuditEmitter, RecordingAuditEmitter};
 use ou_domain_platform::oauth_state::cache_key_for_state;
 use ou_ingest::probe_heartbeat::{
     ProbeReplicaDiagnosticsStore, PROBE_REPLICA_DIAGNOSTICS_KEY_PREFIX,
 };
-use ou_runtime::RuntimeState;
 use ou_testkit::service_url;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::support::{get, identity_store, image, logged, post_json, Services, TestResult, LIMIT};
-
-/// An Enterprise module that keeps an audit log, as the Enterprise Edition's does: the
-/// server's states are to write to it.
-#[derive(Debug, Default)]
-struct AuditLogging {
-    audit: Arc<RecordingAuditEmitter>,
-}
-
-#[async_trait]
-impl EnterpriseModule for AuditLogging {
-    fn name(&self) -> &str {
-        "audit-logging"
-    }
-
-    fn version(&self) -> &str {
-        "0.0.1"
-    }
-
-    fn audit_log_recorder(&self, _: &Datastores) -> Option<Arc<dyn AuditEmitter>> {
-        Some(Arc::clone(&self.audit) as Arc<dyn AuditEmitter>)
-    }
-}
+use crate::support::{
+    compose_with, get, identity_store, image, post_json, AuditLogging, Services, TestResult, LIMIT,
+};
 
 /// A project, its owner signed in, a probe of the project's and a public status page
 /// that takes email subscribers, as Node's tables keep them.
@@ -190,7 +164,6 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
     let Some(valkey_url) = service_url("OU_TEST_VALKEY_URL")? else {
         return Ok(());
     };
-    logged();
     let pool = services.db.connect().await?;
     ou_jobs::PgJobQueue::new(pool.clone())
         .ensure_schema()
@@ -201,30 +174,9 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
         ("ZOOM_APP_CLIENT_ID", "zoom-client"),
         ("ZOOM_APP_CLIENT_SECRET", "zoom-secret"),
     ]);
-    let config = AppConfig::from_env(&env, None, None)?;
     let module = Arc::new(AuditLogging::default());
-    let runtime = RuntimeState::new("app", "OneUptime", "1.0.0", "abc");
-    runtime.gate().open();
-    let server = ou_app::compose(ServerInputs {
-        config: &config,
-        env: &env,
-        env_names: Vec::new(),
-        runtime,
-        files: AppFiles {
-            root: files.path().to_path_buf(),
-        },
-        boot_steps: Vec::new(),
-        boot_policy: BootPolicy {
-            first_retry: Duration::from_millis(10),
-            longest_retry: Duration::from_millis(20),
-        },
-        datastore_wait: Duration::from_secs(5),
-        clickhouse_tables: Default::default(),
-        health_interval: Duration::from_millis(50),
-        enterprise: Some(Arc::clone(&module) as Arc<dyn EnterpriseModule>),
-        migrations: None,
-    })
-    .await?;
+    let enterprise = Arc::clone(&module) as Arc<dyn EnterpriseModule>;
+    let server = compose_with(&env, files.path(), Vec::new(), Some(enterprise)).await?;
     let mounts = server
         .routes
         .mounted_within(LIMIT)
