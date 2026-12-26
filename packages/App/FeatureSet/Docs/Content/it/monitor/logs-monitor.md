@@ -230,7 +230,7 @@ Il valore di ogni attributo di Group By è una [variabile di modello](/docs/moni
 - Fino a 10 attributi. Ogni combinazione distinta dei loro valori è un gruppo.
 - Un log che non porta un attributo di Group By viene contato con un **valore vuoto** per quell'attributo, quindi i log senza l'attributo formano un gruppo a sé, il cui avviso non nomina alcun valore per esso. Se tutti gli avvisi arrivano senza valore di gruppo, controllate la chiave dell'attributo: una pipeline dei log con un prefisso di destinazione salva `con_name` come `sophos.con_name`.
 - I valori di gruppo più lunghi di 256 caratteri vengono troncati a 256.
-- Per ogni controllo vengono valutati al massimo **100 gruppi**: i 100 con più log. Quando ne corrispondono di più, gli altri vengono saltati per quel controllo e viene registrato un avviso nel log; restringete i filtri del monitor per coprirli.
+- **Ogni gruppo viene valutato a ogni controllo**, fino a 10.000 gruppi. Quando ne corrispondono di più, il controllo prende prima i gruppi con un avviso o un incidente aperto, poi quelli con più log. Per gli altri in quel controllo nulla si apre né si risolve, e il log del monitor dice quanti sono. In quel caso restringete i filtri del monitor o raggruppate per attributi con meno valori.
 
 ### La valutazione dei criteri cambia
 

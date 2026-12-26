@@ -107,7 +107,7 @@ Met **Groeperen op attributen** ingesteld telt de monitor de overeenkomende span
 
 Een apparaat dat geen spans meer verstuurt, laat in het venster geen span achter om een groep van te maken. Daarom telt een gegroepeerde monitor waarvan de regel ook bij nul spans kan overeenkomen, zoals **Minder dan** `1`, ook elke groep die in de week voor het venster spans verstuurde en erin geen, als 0. Een groep die langer dan die week stil is, valt weg, en haar waarschuwing wordt opgelost.
 
-Als geen van de groepen een span verstuurt, is de hele app stil geworden, niet één apparaat: geen enkele groep waarschuwt, en de open waarschuwingen blijven open tot er spans binnenkomen. Een niet-gegroepeerde monitor, zoals **App Stopped Reporting**, waarschuwt daarvoor. Per controle worden hoogstens 100 groepen beoordeeld, de stille eerst.
+Als geen van de groepen een span verstuurt, is de hele app stil geworden, niet één apparaat: geen enkele groep waarschuwt, en de open waarschuwingen blijven open tot er spans binnenkomen. Een niet-gegroepeerde monitor, zoals **App Stopped Reporting**, waarschuwt daarvoor. Elke groep wordt bij elke controle beoordeeld, tot 10.000 die spans hebben verstuurd en 10.000 die stil zijn geworden. Zijn het er meer, dan gaat bij die controle voor de overige niets open of dicht, en het logboek van de monitor meldt hoeveel het er zijn: maak de filters van de monitor nauwer, of groepeer op attributen met minder waarden.
 
 ## Criteria
 

@@ -230,7 +230,7 @@ Every group-by attribute's value is a [template variable](/docs/monitor/incident
 - Up to 10 attributes. Each distinct combination of their values is one group.
 - A log that does not carry a group-by attribute is counted under an **empty value** for it, so logs missing the attribute form a group of their own whose alert names no value for it. If every alert arrives without a group value, check the attribute key - a log pipeline with a target prefix stores `con_name` as `sophos.con_name`.
 - Group values longer than 256 characters are cut to 256.
-- At most **100 groups** are evaluated per check: the 100 with the most logs. When more match, the rest are skipped for that check and a warning is logged - narrow the monitor's filters to cover them.
+- **Every group is evaluated on every check**, up to 10,000 groups. When more match, the check takes the groups with an alert or incident open first, then those with the most logs. Nothing opens or resolves for the rest on that check, and the monitor's log says how many they are. Then narrow the monitor's filters, or group by attributes with fewer values.
 
 ### Criteria evaluation differs
 

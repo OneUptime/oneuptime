@@ -107,7 +107,7 @@ Når **Gruppér efter attributter** er angivet, tæller monitoren de matchende s
 
 En enhed, der holder op med at sende spans, efterlader intet span i vinduet at danne en gruppe af. Derfor tæller en grupperet monitor, hvis regel også kan matche ved nul spans, såsom **Færre end** `1`, også hver gruppe, der sendte spans i ugen før vinduet og ingen i det, som 0. En gruppe, der har været stille i længere end den uge, falder ud, og dens advarsel løses.
 
-Når ingen af grupperne sender et span, er hele appen blevet stille, ikke én enhed: ingen gruppe advarer, og de åbne advarsler forbliver åbne, indtil der ankommer spans. En ugrupperet monitor, såsom **App Stopped Reporting**, advarer om det. Højst 100 grupper vurderes i ét tjek, de stille først.
+Når ingen af grupperne sender et span, er hele appen blevet stille, ikke én enhed: ingen gruppe advarer, og de åbne advarsler forbliver åbne, indtil der ankommer spans. En ugrupperet monitor, såsom **App Stopped Reporting**, advarer om det. Hver gruppe vurderes ved hvert tjek, op til 10.000, der har sendt spans, og 10.000, der er blevet stille. Er der flere, åbnes eller løses intet for resten ved det tjek, og monitorens log siger, hvor mange de er: indsnævr monitorens filtre, eller gruppér efter attributter med færre værdier.
 
 ## Kriterier
 

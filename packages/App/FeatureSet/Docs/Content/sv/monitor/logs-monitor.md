@@ -230,7 +230,7 @@ Värdet för varje Group By-attribut är en [mallvariabel](/docs/monitor/inciden
 - Upp till 10 attribut. Varje distinkt kombination av deras värden är en grupp.
 - En logg som saknar ett Group By-attribut räknas med ett **tomt värde** för det, så loggar utan attributet bildar en egen grupp, vars larm inte nämner något värde för det. Kommer alla larm utan gruppvärde kontrollerar du attributets nyckel: en loggpipeline med målprefix lagrar `con_name` som `sophos.con_name`.
 - Gruppvärden på över 256 tecken kortas till 256.
-- Högst **100 grupper** utvärderas per kontroll: de 100 med flest loggar. Matchar fler grupper hoppas resten över i den kontrollen och en varning loggas; begränsa monitorns filter för att täcka dem.
+- **Varje grupp utvärderas vid varje kontroll**, upp till 10 000 grupper. När fler matchar tar kontrollen först grupperna med ett öppet larm eller en öppen incident, sedan dem med flest loggar. För resten öppnas eller löses inget vid den kontrollen, och monitorns logg säger hur många de är. Begränsa då monitorns filter, eller gruppera efter attribut med färre värden.
 
 ### Utvärderingen av kriterier skiljer sig
 

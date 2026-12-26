@@ -126,10 +126,8 @@ impl TelemetryMonitorEvaluator {
             rest = others;
         }
 
-        let (records, ids) = (self.evaluator.records(), (of.project_id, of.monitor_id));
-        let mut known = records.series_with_open_records(ids.0, ids.1).await?;
-        let behind_status = self.evaluator.read_series_behind_status(ids.1, of.step);
-        known.extend(behind_status.await?);
+        let ids = (of.project_id, of.monitor_id);
+        let known = self.series_acted_on(ids, of.step).await?;
         let judged = Some(series.len());
         let mut ranked: Vec<(Rank, NamedSeries<'_>)> = std::mem::take(series)
             .into_iter()
